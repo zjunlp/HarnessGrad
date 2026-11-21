@@ -143,12 +143,16 @@ class Client:
         self.timeout = timeout
         self.opener = build_opener(_NoRedirect())
 
-    def complete(self, *, model, temperature, messages, deadline=None):
+    def complete(self, *, model, temperature, messages, deadline=None, thinking=None):
         if deadline is not None and (isinstance(deadline, bool)
                 or not isinstance(deadline, (int, float)) or not math.isfinite(deadline)):
             raise EndpointError('method endpoint deadline must be finite')
-        payload = json.dumps({'model': model, 'temperature': temperature, 'messages': messages},
-                             ensure_ascii=False, allow_nan=False).encode('utf-8')
+        if thinking not in (None, 'enabled', 'disabled'):
+            raise EndpointError('thinking must be enabled or disabled when explicitly configured')
+        body = {'model': model, 'temperature': temperature, 'messages': messages}
+        if thinking is not None:
+            body['thinking'] = {'type': thinking}
+        payload = json.dumps(body, ensure_ascii=False, allow_nan=False).encode('utf-8')
         sent = 0
         for attempt in range(1, MAX_RETRIES + 2):
             timeout = self.timeout

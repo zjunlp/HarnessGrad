@@ -1,0 +1,119 @@
+"""Candidate snapshots and authoritative static checks; never execute a proposal."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import stat
+
+from harnessgrad.core.snapshot import collect
+from harnessgrad.execution.harness_validation import check
+from harnessgrad.improvement.contracts import is_relative_path
+from .contracts import digest
+
+EXCLUDED = {'.git', '__pycache__', '.state', '_harnessgrad', '.env', '.venv', 'venv', 'node_modules'}
+
+
+def source_files(root):
+    """Refuse unsafe filesystem objects before copying or sending sources to a model."""
+    root = Path(root)
+    files = {}
+    def visit(directory):
+        for path in sorted(directory.iterdir()):
+            if path.name in EXCLUDED or path.name.endswith('.pyc'):
+                continue
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError('harness source contains a symlink')
+            if stat.S_ISDIR(info.st_mode):
+                visit(path)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                files[str(path.relative_to(root))] = path
+            else:
+                raise ValueError('harness source contains a special file or hardlink')
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('harness must be an ordinary source directory')
+    visit(root)
+    return files
+
+
+def capture(source, destination):
+    files = source_files(source)
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=False)
+    for name, path in files.items():
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+    return identity(destination)
+
+
+def identity(root):
+    return digest(collect(root))
+
+
+def text_sources(root):
+    output = {}
+    size = 0
+    for name, path in source_files(root).items():
+        try:
+            content = path.read_text(encoding='utf-8')
+        except UnicodeDecodeError:
+            continue
+        size += len(content.encode())
+        if size > 2 * 1024 * 1024:
+            raise ValueError('selected source exceeds 2 MiB; configure a narrower harness root')
+        output[name] = content
+    return output
+
+
+def apply_proposal(parent, destination, proposal, *, adaptation=False):
+    from methods.apply import apply
+    from eval.run.candidate import validate
+    if 'no_change' in proposal:
+        return {'changed': False, 'problems': [], 'reason': str(proposal['no_change'])}
+    edits = proposal.get('files')
+    if not isinstance(edits, list):
+        raise ValueError('candidate proposal needs a file edit list')
+    manifest = None
+    ordinary = []
+    for edit in edits:
+        if (not isinstance(edit, dict) or not is_relative_path(edit.get('path', ''))
+                or any(part in EXCLUDED for part in Path(edit['path']).parts)):
+            raise ValueError('candidate edit names a forbidden path')
+        if 'old' in edit or 'new' in edit:
+            if (not isinstance(edit.get('old'), str) or not isinstance(edit.get('new'), str)
+                    or {'find', 'replace', 'content', 'delete'} & edit.keys()):
+                raise ValueError('old/new replacement needs both strings and no competing edit mode')
+            # The role contract uses old/new; the shared editor uses find/replace.
+            # Keep the original proposal intact for its receipt and retain the
+            # shared editor's unique-match, protected-path and size checks.
+            edit = {key: value for key, value in edit.items() if key not in ('old', 'new')} | {
+                'find': edit['old'], 'replace': edit['new']}
+        if adaptation and edit['path'] == 'harness.json':
+            if manifest is not None or set(edit) != {'path', 'content'}:
+                raise ValueError('adaptation needs one complete manifest')
+            manifest = json.loads(edit['content'])
+            if not isinstance(manifest, dict):
+                raise ValueError('invalid adapted manifest')
+        else:
+            ordinary.append(edit)
+    destination = Path(destination)
+    if destination.exists():
+        raise ValueError('candidate output must be a fresh directory')
+    if ordinary:
+        _, problems = apply(Path(parent), destination, ordinary)
+    else:
+        capture(parent, destination)
+        problems = []
+    if manifest is not None:
+        (destination / 'harness.json').write_text(json.dumps(manifest), encoding='utf-8')
+    # Apply problems and syntax/interface problems are never treated as a score.
+    problems += validate(destination)
+    return {'changed': identity(parent) != identity(destination), 'problems': problems,
+            'path': str(destination), 'sha256': identity(destination),
+            'hypothesis': proposal.get('hypothesis', '')}
+
+
+def basic_check(path):
+    return check(Path(path))

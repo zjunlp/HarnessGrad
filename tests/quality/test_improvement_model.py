@@ -113,3 +113,17 @@ def test_validate_config_keeps_constructor_error_messages():
         validate_config(base_url='http://user:private@localhost',api_key=KEY)
     with pytest.raises(EndpointError,match='timeout must be finite and positive'):
         validate_config(base_url='http://127.0.0.1:1/v1',api_key=KEY,timeout=False)
+
+
+def test_explicit_thinking_option_and_unchanged_default(endpoint):
+    url, requests, plan = endpoint
+    plan.extend([(200,response(),{},False), (200,response(),{},False)])
+    for thinking in (None, 'disabled'):
+        callback=JsonModel(base_url=url,api_key=KEY,model='fixture',max_calls=1,
+                           system_prompt='Return JSON.',thinking=thinking)
+        assert callback('test') == {}
+    assert 'thinking' not in requests[0]
+    assert requests[1]['thinking'] == {'type':'disabled'}
+    with pytest.raises(EndpointError,match='thinking must'):
+        Client(base_url=url,api_key=KEY).complete(model='fixture',temperature=0,messages=[],thinking='unsupported')
+    assert len(requests) == 2

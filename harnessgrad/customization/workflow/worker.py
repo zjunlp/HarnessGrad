@@ -1,0 +1,59 @@
+"""One durable scheduler job; workers survive the scheduling CLI exiting."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+import time
+
+from .contracts import digest, implementation_identity, read_json
+from .store import atomic, lock, process_identity
+
+
+def execute(request, directory):
+    kind, payload = request['kind'], request['payload']
+    expected = payload.get('implementation_sha256')
+    if expected is not None and expected != implementation_identity():
+        raise ValueError('execution implementation changed after submission')
+    if kind == 'agent':
+        from .agents import invoke
+        return invoke(payload['role'], payload['context'], timeout=payload['timeout'])
+    if kind == 'sources':
+        from .data import load_source
+        return {'sources': [load_source(source, timeout=payload['timeout']) for source in payload['sources']]}
+    if kind == 'check_scorers':
+        from .execution import check_scorers
+        return {'checks': check_scorers(payload['questions'], execution=payload['execution'], scratch=directory)}
+    if kind == 'measure':
+        from .execution import measure
+        return measure(payload, run_root=directory.parent.parent,
+                       progress=lambda value: atomic(directory / 'progress.json', value))
+    raise ValueError('unknown worker operation')
+
+
+def main(argv=None):
+    directory = Path((sys.argv[1:] if argv is None else argv)[0]).resolve()
+    try:
+        with lock(directory / '.execution.lock', blocking=False):
+            if (directory / 'result.json').exists() or (directory / 'started.json').exists():
+                return 0
+            request = read_json(directory / 'request.json')
+            atomic(directory / 'started.json', {'process': process_identity(os.getpid()),
+                                                'pgid': os.getpgrp(), 'at': time.time()})
+            started = time.monotonic()
+            try:
+                output = execute(request, directory)
+                result = {'status': 'completed', 'output': output}
+            except Exception as exc:
+                # Existing EndpointError is credential-safe. Do not include provider
+                # response bodies, arbitrary stdout or Python locals in receipts.
+                result = {'status': 'failed', 'error': f'{type(exc).__name__}: {exc}'}
+            result.update(input_sha256=digest(request), elapsed_s=time.monotonic() - started)
+            atomic(directory / 'result.json', result)
+            return 0 if result['status'] == 'completed' else 1
+    except BlockingIOError:
+        return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -18,7 +18,7 @@ class JsonModel:
 
     def __init__(self, *, base_url: str, api_key: str, model: str,
                  max_calls: int, system_prompt: str, timeout: float = 180,
-                 client=None, deadline: float | None = None):
+                 client=None, deadline: float | None = None, thinking: str | None = None):
         if not isinstance(model, str) or not model.strip():
             raise ValueError('model name is required')
         if type(max_calls) is not int or max_calls < 1:
@@ -30,6 +30,9 @@ class JsonModel:
         self.model = model
         self.system_prompt = system_prompt
         self.deadline = deadline
+        if thinking not in (None, 'enabled', 'disabled'):
+            raise ValueError('thinking must be enabled or disabled when explicitly configured')
+        self.thinking = thinking
         self.max_calls = max_calls
         self.calls = 0
         self.attempts = 0
@@ -40,6 +43,8 @@ class JsonModel:
             raise ValueError('logical model call limit reached')
         self.calls += 1
         options = {'deadline': self.deadline} if self.deadline is not None else {}
+        if self.thinking is not None:
+            options['thinking'] = self.thinking
         try:
             result = self._client.complete(model=self.model, temperature=0.0, messages=[
                 {'role': 'system', 'content': self.system_prompt},

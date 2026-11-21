@@ -10,6 +10,7 @@ Start with the path that matches your task. The large reference files at the rep
 - [WTM-Bench](../data/datasets/wtm_bench/README.md) and its [workbook-grouped train, validation, and test partition](../experiments/splits/wtm-bench/README.md).
 - [Harness authoring](writing_a_harness.md) and [bring your own harness](bring-your-own-harness.md).
 - [Customization proposals](customization.md) — generate a reviewable candidate from selected feedback.
+- [Domain customization workflow](domain-customization.md) — construct development data, improve and validate a Harness, and resume durable tasks.
 - [Bring your own method](bring-your-own-method.md) and [dataset onboarding](dataset-onboarding.md).
 
 ## Architecture and interfaces

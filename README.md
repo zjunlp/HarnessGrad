@@ -264,6 +264,8 @@ Start from a base or saved candidate, edit its files with an assistant and evalu
 > [!TIP]
 > Already have a harness? Run `harnessgrad customize inspect --root ./my-harness` to see the components declared in its manifest, or see [bring your own harness](docs/bring-your-own-harness.md) for the entrypoint and manifest format.
 
+For the persistent multi-agent development loop, automatic question construction, validation, and resume, see [domain customization](docs/domain-customization.md). The existing proposal commands below remain available.
+
 <a id="customize-quick-start"></a>
 
 ### 🚀 Quick start

@@ -1,0 +1,180 @@
+"""Strict, credential-free configuration and content identities."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from harnessgrad.improvement.contracts import reject_json_constant, unique_json_object
+
+SCHEMA = 'harnessgrad.domain.v1'
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+
+def digest(value):
+    return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text(encoding='utf-8'),
+                      object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
+
+
+def identifier(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}', value):
+        raise ValueError('invalid identifier')
+    return value
+
+
+def number(value, name, *, minimum=0, maximum=None):
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < minimum
+            or (maximum is not None and value > maximum)):
+        raise ValueError(f'invalid {name}')
+    return value
+
+
+def positive_int(value, name):
+    if type(value) is not int or value < 1:
+        raise ValueError(f'{name} must be a positive integer')
+    return value
+
+
+def text(value, name):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f'{name} must be nonempty text')
+    return value
+
+
+def configuration(raw, *, base):
+    """Resolve explicit paths, without opening tests or discovering a local dataset."""
+    allowed = {'schema', 'goal', 'harness', 'sources', 'protocol', 'data', 'execution',
+               'acceptance', 'target', 'seed'}
+    if not isinstance(raw, dict) or set(raw) - allowed:
+        raise ValueError('unknown domain configuration field')
+    result = json.loads(encode(raw))
+    if result.get('schema') != SCHEMA:
+        raise ValueError(f'schema must be {SCHEMA}')
+    text(result.get('goal'), 'goal')
+    result['harness'] = str((Path(base) / text(result.get('harness'), 'harness')).resolve())
+    sources = result.setdefault('sources', [])
+    if not isinstance(sources, list):
+        raise ValueError('sources must be a list')
+    ids = set()
+    for source in sources:
+        if not isinstance(source, dict) or set(source) - {'id', 'path', 'url', 'text', 'title'}:
+            raise ValueError('invalid source declaration')
+        sid = identifier(source.get('id'))
+        if sid in ids or sum(key in source for key in ('path', 'url', 'text')) != 1:
+            raise ValueError('sources need unique ids and exactly one path, url or text')
+        ids.add(sid)
+        if 'path' in source:
+            source['path'] = str((Path(base) / text(source['path'], 'source path')).resolve())
+        for key in ('url', 'text'):
+            if key in source:
+                text(source[key], f'source {key}')
+    protocol = result.get('protocol')
+    if not isinstance(protocol, dict) or set(protocol) != {
+            'description', 'external_knowledge', 'network', 'aggregation', 'turn_aggregation'}:
+        raise ValueError('protocol needs description, information permissions and explicit score aggregation')
+    if protocol['aggregation'] != 'mean_task_score' or protocol['turn_aggregation'] != 'mean':
+        raise ValueError('this authored QA adapter supports mean_task_score and mean turn aggregation only')
+    text(protocol['description'], 'protocol description')
+    if type(protocol['external_knowledge']) is not bool or protocol['network'] not in ('none', 'internet'):
+        raise ValueError('invalid protocol permissions')
+    if not protocol['external_knowledge'] and protocol['network'] != 'none':
+        raise ValueError('closed-book protocol cannot grant internet access')
+    data = result.get('data')
+    if (not isinstance(data, dict) or not {'questions', 'validation_fraction'} <= set(data)
+            or set(data) - {'questions', 'validation_fraction', 'batch_size', 'imports'}):
+        raise ValueError('data needs questions and validation_fraction')
+    declarations = data.get('imports', [])
+    if not isinstance(declarations, list):
+        raise ValueError('data imports must be a list')
+    import_ids = set(ids)
+    for index, declaration in enumerate(declarations):
+        if not isinstance(declaration, dict) or set(declaration) - {'id', 'path', 'purpose', 'format'}:
+            raise ValueError('invalid development import declaration')
+        sid = identifier(declaration.setdefault('id', f'input-{index + 1}'))
+        if sid in import_ids:
+            raise ValueError('import and document source ids must be unique')
+        import_ids.add(sid)
+        path = (Path(base) / text(declaration.get('path'), 'import path')).resolve()
+        declaration['path'] = str(path)
+        declaration.setdefault('format', path.suffix.lower().lstrip('.'))
+        declaration.setdefault('purpose', 'pool')
+        if declaration['format'] not in ('json', 'jsonl', 'csv'):
+            raise ValueError('development import format must be json, jsonl or csv')
+        if declaration['purpose'] not in ('train', 'validation', 'pool'):
+            raise ValueError('development imports accept train, validation or pool; tests are separate')
+    if declarations:
+        if type(data['questions']) is not int or data['questions'] < 0:
+            raise ValueError('questions must be a nonnegative generated-question count')
+        purposes = {item['purpose'] for item in declarations}
+        if data['questions'] == 0 and 'pool' not in purposes and purposes != {'train', 'validation'}:
+            raise ValueError('a missing development partition requires a positive generated-question count')
+    else:
+        positive_int(data['questions'], 'questions')
+    number(data['validation_fraction'], 'validation_fraction', minimum=0.01, maximum=0.99)
+    if 'batch_size' in data:
+        positive_int(data['batch_size'], 'batch_size')
+    execution = result.get('execution')
+    required = {'request_timeout_s', 'actor_timeout_s', 'verify_timeout_s', 'trials'}
+    if not isinstance(execution, dict) or set(execution) != required:
+        raise ValueError('execution needs explicit request, actor, verifier timeouts and trials')
+    for name, value in execution.items():
+        positive_int(value, name)
+    acceptance = result.get('acceptance')
+    if not isinstance(acceptance, dict) or set(acceptance) - {'alpha', 'min_gain', 'hard_floors'}:
+        raise ValueError('invalid acceptance policy')
+    number(acceptance.get('alpha'), 'alpha', minimum=0.000001, maximum=0.5)
+    number(acceptance.get('min_gain'), 'min_gain', maximum=1)
+    floors = acceptance.setdefault('hard_floors', {})
+    if not isinstance(floors, dict):
+        raise ValueError('hard_floors must map categories to normalized scores')
+    for name, value in floors.items():
+        text(name, 'floor category')
+        number(value, 'hard floor', maximum=1)
+    if result.get('target') is not None:
+        number(result['target'], 'target', maximum=1)
+    result['seed'] = str(result.get('seed', '0'))
+    return result
+
+
+def model_identity(env):
+    """Public identity; credentials are never copied into durable run state."""
+    for role in ('AGENT', 'METHOD', 'JUDGE'):
+        url = env.get(f'HG_{role}_BASE_URL', '')
+        parts = urlsplit(url)
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError('model endpoint must not embed credentials or query parameters')
+    result = {role: {key: env.get(f'HG_{role}_{key}', '')
+                     for key in ('MODEL', 'BASE_URL', 'BACKEND')}
+              for role in ('AGENT', 'METHOD', 'JUDGE')}
+    for role, settings in result.items():
+        prefix = f'HG_{role}_'
+        settings['parameters'] = {key[len(prefix):]: value for key, value in sorted(env.items())
+                                  if key.startswith(prefix)
+                                  and not re.search(r'KEY|SECRET|PASSWORD|CREDENTIAL|(?:^|_)TOKEN$', key)
+                                  and key[len(prefix):] not in settings}
+    return result
+
+
+def implementation_identity():
+    """Pin the workflow and shared execution/scoring code, never local datasets or dotenv."""
+    root = Path(__file__).resolve().parents[3]
+    files = set()
+    for directory in ('harnessgrad/customization/workflow', 'harnessgrad/execution',
+                      'eval/run', 'eval/verification', 'eval/service', 'eval/containers'):
+        files.update((root / directory).rglob('*.py'))
+    for name in ('methods/endpoint_client.py', 'methods/apply.py', 'methods/source_tree.py',
+                 'harnessgrad/core/snapshot.py', 'harnessgrad/improvement/model.py'):
+        files.add(root / name)
+    return digest({str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+                   for path in sorted(files)})

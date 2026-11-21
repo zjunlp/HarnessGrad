@@ -57,8 +57,13 @@ def _read_request(path: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == 'workflow':
+        from harnessgrad.entrypoints.domain_customization import main as workflow_main
+        return workflow_main(argv[1:])
     parser = argparse.ArgumentParser(prog='harnessgrad customize', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('workflow', help='run, inspect and resume domain customization')
     inspect = sub.add_parser('inspect', help='show declared harness components without running it')
     inspect.add_argument('--root', type=Path, required=True, help='trusted harness root')
     collect = sub.add_parser('collect', help='read selected files into a request without a model call')
