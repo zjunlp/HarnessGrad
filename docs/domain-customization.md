@@ -1,15 +1,19 @@
 # Domain customization workflow
 
+This guide documents the current commands and implementation contract. For the
+role boundaries, planning rules and lifecycle design, see the
+[domain customization design](domain-customization-design.md).
+
 `harnessgrad customize workflow` runs a persistent, single-candidate customization
 loop. It accepts an existing Harness or a user-supplied source directory, constructs
 development questions, independently verifies them, measures the baseline, analyzes
 training failures, edits candidates and applies independent validation acceptance.
 The older `customize inspect/collect/propose/review/patch` commands are unchanged.
 
-This first implementation uses **authored QA**, with explicit mean task score and
-mean turn score aggregation. It does not claim to implement SuperOceanQA, EarthSE,
-or any other named benchmark's official protocol. No dataset registry is searched.
-There is no default final-test location and no ocean dataset is loaded implicitly.
+The workflow uses **authored QA**, with explicit mean task score and
+mean turn score aggregation. Official benchmark protocols require a corresponding
+adapter and independent checks. No dataset registry is searched, and there is no
+default final-test dataset or location.
 
 ## Start a run
 
@@ -31,14 +35,12 @@ recorded; credentials are not copied to requests, snapshots or reports. The role
 use independent, explicitly constructed contexts. They do not inherit a shared chat
 history or a shell with access to the evaluator's files.
 
-The initial 2026-11-20 live checks used `Ling-3.1-flash` from the user's existing
-`.env`; the expanded checks also use explicitly configured `hy4-flash`. The existing model transport's
-HTTP behavior is reused, including its existing retries; this workflow adds no
-special 429 handling and never silently switches models. For a network-isolated actor,
-a fixed-upstream bridge supports the configured HTTP/HTTPS model service without
-granting general network access. It accepts only model API paths, pins the configured
-model, replaces the actor credential with a temporary route token, and does not follow
-upstream redirects or introduce retries.
+The workflow reuses the existing model transport, including its retry behavior,
+and never silently switches models. For a network-isolated actor, a fixed-upstream
+bridge supports the configured HTTP/HTTPS model service without granting general
+network access. It accepts only model API paths, pins the configured model, replaces
+the actor credential with a temporary route token, and does not follow upstream
+redirects or introduce retries.
 
 For providers supporting the `thinking` request field, explicitly set
 `HG_METHOD_THINKING=disabled` and `HG_JUDGE_THINKING=disabled` to configure the
@@ -46,8 +48,8 @@ development roles. On the isolated native model route, `HG_AGENT_THINKING=disabl
 pins the same setting for the measured actor's chat-completions requests. `enabled`
 is also accepted; leaving these unset preserves the provider's defaults. These
 settings enter model identity and cannot change during a measured comparison.
-Only select values supported by the configured provider. The enlarged engineering
-validation uses this explicit setting with hy4-flash; it does not change retry logic.
+Only select values supported by the configured provider. This setting does not
+change retry logic.
 
 An example configuration:
 
@@ -97,10 +99,13 @@ are candidate source changes and participate in candidate identity and acceptanc
    adaptation; the scheduler applies it on a copy and checks it without executing it.
 2. Builder creates source-backed questions. Verifier first solves public questions
    without the builder's references, then audits the references, evidence and scoring.
+   Independent solving receives batch-local opaque IDs and public turn text, with no
+   per-question category/family/original ID: in classification tasks these metadata
+   can disclose the answer. Original IDs are restored only after the solve reply.
 3. The program groups related variants and near-duplicates, partitions train/validation,
    and checks custom scorers before publishing a data version.
 4. Run the full initial training set and validation set through the existing
-   `eval.run.runner.run_one` sandbox. Gold stays in the evaluation worker. Save each
+   `eval.run.runner.run_one` sandbox. Reference answers stay in the evaluation worker. Save each
    completed question/trial separately.
 5. Analyst receives training records and aggregate validation feedback. Main chooses
    improvement, research, data expansion, a training-side diagnostic, a scoped helper,
@@ -118,14 +123,34 @@ are candidate source changes and participate in candidate identity and acceptanc
    and scoring stay with the evaluator; candidate behavior cannot assume those
    fields exist at runtime. Recorded turn answers are the actual scored submissions,
    while a trace may also contain intermediate model replies.
+   Runtime task IDs use a digest of the current and earlier public question text.
+   Authored IDs, answer metadata and unrevealed later turns do not influence that ID.
 7. The program compares complete paired validation records and either adopts the
    candidate or retains the incumbent. A new adopted version gets a full training
    run before further improvement. Rejected candidates do not invalidate unchanged
    incumbent records. Adding independent training questions reuses valid original
    observations and measures the added questions.
 
+After comparison, `last_candidate_feedback` pairs the latest checked candidate's
+actual file changes with its objective, hypothesis, parent/candidate identities and
+aggregate comparison. Main, Analyst and Improve receive this evidence even when
+the candidate was rejected. The change summary includes text diffs and file hashes;
+binary changes have hashes without decoded content. Per-question validation records
+are excluded, and data-building roles do not receive candidate-change feedback.
+Edits still apply to the current adopted source. A previous diff is evidence to
+inspect, not a patch to reapply automatically or permission to adopt a rejected version.
+
 The Main Agent's plan includes objective, rationale and confidence. Error history,
 decisions and observed execution costs are available for subsequent decisions.
+`workflow_progress` distinguishes `completed_comparisons`,
+`latest_completed_comparison` and `active_failure`: a rejected candidate still
+counts as a completed comparison, and a repaired historical failure is not active.
+Main and Analyst receive the same program-derived completion state.
+Job-local retry guidance is attached only to the failed request; it does not replace
+the active construction objective. New construction starts with its own purpose and
+current batch count, independently of prior import/solve recovery instructions.
+Failed measurements include their persisted completed/total progress when available;
+an incomplete job can have reusable scored receipts without a complete aggregate score.
 An unavailable Main Agent produces a durable `incomplete` state, not a fabricated
 decision. Research and helper roles return advice; requests for more work remain
 Main's responsibility and pass through the scheduler.
@@ -154,9 +179,12 @@ rewrite their files into the internal scoring schema.
 Paths resolve relative to the task configuration. `purpose` is `train`, `validation`
 or `pool` (the default for an unassigned collection). The scheduler preserves fixed
 purposes; related questions crossing fixed train/validation boundaries are rejected
-instead of being moved silently. An unassigned pool is grouped and split. Exact
-duplicates are excluded with a retained-record link; conflicting scoring definitions
-are refused. Connected near-duplicates share the same statistical family.
+instead of being moved silently. An unassigned pool is grouped and split when no
+validation file is supplied; with supplied validation it augments training only.
+Exact duplicates in supplied validation retain their original scoring weight and
+share a statistical family. Other duplicates are excluded with a retained-record
+link; conflicting scoring definitions are refused. Pool records overlapping fixed
+validation are excluded rather than added to its denominator.
 
 `questions` is the number of **additional generated questions** when imports exist.
 Use zero when importing a complete train/validation pair or an unassigned pool.
@@ -166,14 +194,63 @@ set is never split to manufacture validation. Without imports, `questions` retai
 its original meaning as the initial generated collection size.
 
 Original bytes are captured under `imports/<source-id>/original`, with content
-hashes and format/purpose receipts. Conversion produces one explicit mapping per
-original record, including proposed changes and whether external source information
-was supplied. No literature source is invented to fill a missing citation. Verifier
-first solves public questions without the original answer records, then audits the
-conversion, originals and proposed references. Uncertain/rejected questions remain
-withheld and appear in `data_issues`; versions and review jobs preserve the evidence.
+hashes and format/purpose receipts. Builder proposes one reusable mapping per source;
+the independent data verifier audits its meaning and supplies expected converted
+fields for up to eight examples spread across the source (bounded by `batch_size`).
+The scheduler compares all example fields and validates conversion of every source
+record before publishing any batch. Approved mappings live in `imports/mappings/`.
+Subsequent batches use deterministic conversion, not further model transcription.
+Every output retains a link to its original record and the mapping digest. No
+literature source is invented to fill a missing citation.
+
+A template has `id`, `family`, `category`, and `turns`. Nested objects and arrays
+contain expressions: `{"field":["intent"]}` reads each row's intent value;
+`{"literal":"intent"}` explicitly writes a constant. `{"record_id":true}` uses
+the scheduler's portable record ID. `number` and `text` wrap an expression for an
+explicit scalar conversion. Field paths support nested keys and array indices;
+native multi-turn/scoring arrays can be copied whole. No arbitrary mapping code
+runs, and unsupported structures fail explicitly without free-form fallback.
+An optional plan-level `supporting_sources` list cites supplied reference documents;
+unknown IDs are rejected. The program adds original-file provenance and computes
+the original-record hash. These `sources`/`evidence` fields are outside the four-field
+template and are explicitly identified as program-produced to the independent reviewer.
+
+Verifier first solves public questions without original answer records, then audits
+the converted questions. Rejected/uncertain training and pool questions remain
+withheld. **Supplied validation always retains its original records and references**;
+review objections become `retained_original_validation_with_flag` entries in
+`data_issues`. The scheduler does not treat disagreement as permission to change
+the denominator. Unusable scoring or missing fields block evaluation. Command
+scorers still require independent executable test cases even for disputed records.
+Detailed objections remain in evaluator job artifacts, outside Main/Improve context.
+
+`validation-versions/<digest>.json` binds the published questions and scoring.
+Summaries include the version, total count, original supplied count and flagged
+count. Resume, measurement and acceptance reuse that version. Revision of original
+questions/answers requires an explicitly revised input and a new run, with fresh
+review and measurements; conversion itself never corrects references. Generated
+validation may be filtered during construction, then freezes for comparison.
 Main can request `review_imports` after an initial import failure, before measurement.
 It cannot rewrite an already measured imported dataset through this operation.
+Main receives separate import progress (original, reviewed, approved and withheld
+record counts) before publication. Retrying a malformed batch preserves completed
+batches. `review_imports` instead restarts conversion/review of **all** originals and
+records the discarded pass's counts and digest; it is for a supported need to revisit
+earlier records. `revise_mapping` repairs only the current source's unapproved
+mapping, using detailed review feedback confined to data roles. Retrying a mapping
+review does not change its proposed template. Existing runs using the older free-form
+conversion policy cannot be upgraded in place; start a new run and preserve old evidence.
+
+JSON/JSONL imports reject duplicate fields and nonfinite numbers, including numeric
+overflow. CSV imports require unique nonempty column names and a consistent number
+of fields; quoted commas, quoted newlines and explicit empty cells remain supported.
+All declared files are parsed before publishing any import snapshots or the baseline,
+so malformed input can be corrected before retrying initialization in that directory.
+Already initialized originals remain immutable.
+
+Exact duplicate detection preserves operators, case and turn boundaries: `2+2`
+and `2*2`, or case-sensitive literals, must not silently become one question.
+Similarity grouping still keeps related variants in the same statistical family.
 
 Raw imported originals and their declared input files are protected evaluator paths.
 A Harness runtime declaration that would expose them is rejected. This API imports
@@ -184,10 +261,38 @@ development files only; final tests still use the separate frozen-version comman
 `batch_size` is optional and explicit. Both import conversion and generated data
 can be solved and reviewed in batches, with progress persisted between jobs. For
 generated collections, `questions` counts attempted questions, not approvals:
-rejected questions are recorded rather than repeatedly regenerated until they pass.
-Only independently approved questions enter the published dataset. No partial
+rejected questions are recorded rather than silently replaced inside that attempt.
+An explicit approved-data delivery target can justify a new Main-planned attempt.
+Only independently approved generated questions enter the published dataset. No partial
 initial collection is measured before publication. Solve/Verifier receive the source
 documents cited by their current questions rather than every source in the run.
+
+Main receives program-derived counts of completed training/validation construction
+attempts and diagnostics, with attempted and approved counts for each publication.
+A completed attempt with withheld questions is not unfinished work to repeat until
+enough questions pass. An expansion with no approved questions retains the existing
+data, phase and valid measurements. If initial data still lack a partition, publication
+fails explicitly. Failed publication of generated data can be rebuilt by an explicit
+Main decision; unpublished batch counters are reset and the discarded draft digest
+is recorded, while existing published data stay unchanged.
+Main also receives published category counts per partition, without validation
+question text. An explicit delivery target such as 120 approved questions with at
+least 8 per category can justify further construction; this differs from completing
+one scoped construction attempt. These are decision inputs, not a guarantee that
+every model will choose the right recovery or ending.
+
+Builder receives the previous generated batch's questions, independent solutions and
+review reasons on its next construction request. This closes the data-repair loop:
+it can address the verifier's actual objection instead of inferring it from counts.
+Detailed feedback stays with the data roles. Main and Analyst receive only counts
+of allowlisted issues (duplicate, reference error, ambiguity, unsupported content,
+scorer error, protocol mismatch or unspecified); review text cannot enter that field.
+
+Malformed model JSON still fails the operation. Failed-job receipts retain known
+usage and safe structural diagnostics: response length, JSON envelope type, parse
+position and a known finish reason. They exclude raw replies and provider bodies.
+These diagnostics distinguish some failure modes but do not establish their cause:
+for example, `finish_reason=stop` does not mean the returned JSON is complete.
 
 ### Executable records
 
@@ -214,6 +319,9 @@ unmeasured. A wrong answer can legitimately have score zero.
 Multi-turn records are evaluated as dialogues: subsequent prompts include previous
 public questions and actual answers. References never enter this history. Repetitions
 are recorded separately, then averaged per question before statistical comparison.
+Actor task IDs are stable digests derived only from public question text; authored
+IDs, categories and references remain evaluator metadata. This prevents a descriptive
+question ID from disclosing a classification label or expected answer.
 
 Validation is development data. Construction history is not claimed to be isolated
 from its creators. Existing validation questions are available to data roles for
@@ -278,9 +386,8 @@ python -m harnessgrad.cli customize workflow test \
 The file must explicitly contain `{"questions": [...]}` in the supported schema.
 It is opened only by this command and only after freezing. Final jobs/results are
 stored in `final-test/`; they never update Main's state or feedback history. This path
-is covered by synthetic fixtures and an authorized live run using a preselected
-eight-question public GSM8K subset, followed by a separate preselected 30-question
-public BBH subset. The server's ocean test datasets remain deferred.
+is exercised by the repository's workflow tests using synthetic fixtures. A real
+test run requires its own explicit dataset and configuration.
 
 The user-facing `status` command reads the separate test state and reports
 `running`, `completed` or `incomplete` after testing starts. The earlier frozen
@@ -288,81 +395,41 @@ The user-facing `status` command reads the separate test state and reports
 
 ## Verification and current boundaries
 
-`tests/quality/test_domain_customization.py` exercises real workers and Bubblewrap
-with a local scripted model endpoint and synthetic tasks, including adoption/rejection,
-repair after a syntax error, reconnect/resume, incomplete coverage, clustered statistics,
-gold boundaries, authored scorer isolation and the separate final-test path.
+The repository contains focused checks for the implementation:
 
-The 2026-11-20 live arithmetic scenario used Loop 0.3.0 and Ling-3.1-flash. It built
-and independently verified 12 development questions, split six/six by family,
-measured the baseline, applied a real Improve proposal, formally measured the
-candidate and retained the baseline because both validation scores were six/six.
-The separately frozen version then scored eight/eight on the preselected public
-test subset. Development state and delivery hashes were unchanged by final testing.
-The run exercised candidate rejection; adoption is covered by the controlled tests.
-The workflow regression suite passed 27 tests after fixing replacement-field
-translation and final-test status reporting. Full evidence is in the workspace
-report `reports/domain-e2e-gsm8k-hy-20261120/README.md`.
+- [Workflow tests](../tests/quality/test_domain_customization.py) use real workers,
+  Bubblewrap, a local scripted model endpoint and synthetic tasks. They exercise
+  adoption/rejection, syntax repair, reconnect/resume, incomplete coverage,
+  clustered statistics, evaluator isolation and separate final testing.
+- [Import tests](../tests/quality/test_domain_imports.py) check file parsing, declared
+  purposes, overlap handling and preservation of original inputs.
+- [Mapping tests](../tests/quality/test_domain_mapping.py) check deterministic
+  conversion, independent expected outputs, fixed-validation disputes, version
+  checks, scoped recovery and persisted partial progress.
+- [Shared model tests](../tests/quality/test_improvement_model.py) cover reply parsing
+  and safe failure diagnostics.
 
-The 2026-11-21 expansion adds user-file import and broader execution coverage;
-run records and frozen implementation snapshots are separate under
-`reports/domain-validation-expanded-20261121/`. The BBH run imported 80 records and
-independently approved 39 training/37 validation questions. Baseline validation was
-35/37; two candidates scored 34/37 and 33/37, were rejected, and the frozen baseline
-scored 28/30 on the separate test. Development and delivery hashes remained unchanged.
+These are control tests, not evidence that arbitrary generated data, a particular
+model or every external Harness will work correctly. Run results must identify the
+source version, inputs, effective configuration and completed measurements.
 
-Mixed-question live runs covered exact, numeric, rubric and command scoring plus
-two-turn questions. Loop finished five training/four validation records with full
-scores; MiniAgent finished five/five with scores of 3/5 and 5/5. A minimal independent
-QA script without the HarnessGrad entrypoint was adapted and executed using Ling-3.1-flash
-for development roles and hy4-flash for answering and rubric judging. All 12 imported
-records were approved. Baseline training scored 4/6 and validation 5/6; candidate
-validation scored 6/6 (rejected with p=0.5, insufficient evidence) and 4/6 (rejected).
-The workflow froze the baseline. Candidates ran formal validation after static checks,
-without training-question preflights. Generated auxiliary adapter tests were not executed.
+This implementation supports the `files` QA execution contract. Other interactive
+environments and official benchmark aggregation need corresponding adapters and
+independent protocol checks. A compliant user Harness can be used directly;
+compatibility proposals do not automatically install arbitrary dependencies. The
+source snapshot boundary refuses symbolic links, special files and hardlinked sources.
 
-These runs exposed Main assigning fixed-question edits and repeating an already
-completed comparison after confusing repaired historical failures with active ones.
-Main's instructions now explicitly constrain edits to candidate Harness files and
-prohibit candidate preflights. The program supplies `workflow_progress`, including
-`completed_comparisons`, `latest_completed_comparison` and `active_failure`, so a
-rejected candidate still counts as a completed comparison. Analyst receives the same
-completion semantics. Separate live role replays used the original failed contexts
-and the same planning models: one produced a candidate-internal editing plan and the
-other returned `finish` after the requested comparison. Neither replay executed
-Actor tasks or changed frozen run state. Evidence is in `main-edit-scope-replay.json`
-and `main-completion-replay.json` in the expansion report.
+Initial imported text files are limited to 2 MiB each and to the documented formats.
+Imports are an initialization entrypoint; appending external files to an already
+measured run is not currently exposed. Mapping operators and type checks do not
+prove that a proposed field's meaning is correct. Independent review can also
+misjudge a reference or exclude an otherwise valid answer format.
 
-The latest v7 workflow/import/shared-model regression passed 56 tests with no failures
-or skips (246.78 seconds); the log and JUnit XML are retained. The preceding v4
-architecture/dependency/CLI check passed 61 tests and 486 subtests; those architecture
-boundaries did not change in the subsequent role-context fixes. Historical overlapping
-checks are listed separately in `regressions.json` and are not cumulative test counts.
-
-This implementation supports the `files` QA execution contract, not arbitrary interactive
-environments or arbitrary official benchmark aggregation. Those require a corresponding
-adapter and independent protocol tests. A compliant user Harness can be used directly;
-compatibility proposals do not automatically install arbitrary dependencies. Symbolic
-links, special files and hardlinked sources are refused by the source snapshot boundary.
-Model judgment and near-duplicate grouping are not proofs of semantic nonoverlap or
-protocol compliance. No finite total termination bound is promised without a total
-execution limit. Only the portions of existing improvement components actually used
-are reported; this is not a complete GEPA/DGM search implementation.
-The live test adds a numeric-only output contract to eight public GSM8K questions;
-its score is not an official full-benchmark result or evidence of domain improvement.
-The original 2026-11-20 live scenario used generated development data. Native import supports the file
-shapes described above, not arbitrary binary files or arbitrary benchmark environments.
-No claim of reliable improvement follows from the expanded engineering runs. The BBH partition
-has five families on each side, not 20 independent groups. The analysis also exposed
-an unsupported trace interpretation and a candidate gate on unavailable category
-metadata; subsequent role contexts now state the actual public execution contract.
-Raw model reports and the independent audits are both retained.
-Initial imported text files are limited to 2 MiB each. Imports are an initialization
-entrypoint; adding external files to an already measured run is not currently exposed.
-The mixed dialogue training fixture does not explicitly exclude unit suffixes;
-its strict numeric scorer rejects otherwise correct quantities with units. Different
-Harness runs independently approve different subsets, so these scores do not rank
-the Harnesses. Targeted role replays demonstrate the stated decisions for those
-contexts, not a new full live workflow on the latest source or a guarantee of correct
-future planning. Replay prose still contains factual mistakes; program receipts remain
-authoritative. All unsuccessful earlier runs and the extra comparison are retained.
+Model judgment and near-duplicate grouping do not prove semantic nonoverlap or
+protocol compliance. Acceptance alpha applies to one comparison, not the probability
+of any mistaken adoption across an adaptive search. A finite total termination bound
+is not promised without a total execution limit. Main's prose remains separate from
+authoritative program receipts; partial scored receipts are not a complete aggregate.
+Only the existing improvement components actually invoked are used; this workflow
+does not implement complete GEPA/DGM search strategies. Broader design boundaries
+are described in the [design limitations](domain-customization-design.md#limitations).

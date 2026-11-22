@@ -16,6 +16,7 @@ Start with the path that matches your task. The large reference files at the rep
 ## Architecture and interfaces
 
 - [Architecture map](architecture.md) — current source ownership and compatibility imports.
+- [Domain customization design](domain-customization-design.md) — cross-domain roles, feedback loops, data boundaries, acceptance and recovery.
 - [Shared foundation](shared-foundation.md) — common harness and method primitives, workflow boundaries and an offline composition example.
 - [Import direction](import-direction.md) — enforced and historical dependency edges.
 - [Import migration](import-migration.md) — removed import paths and their replacements.

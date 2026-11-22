@@ -5,6 +5,12 @@
 > Every rule below states *why* it exists. A rule without a reason is a rule
 > someone will break.
 
+This document specifies the experiment protocol and shared Harness execution contracts.
+Domain customization has its own [workflow guide](docs/domain-customization.md) and
+[design](docs/domain-customization-design.md); experiment rules for a fixed task set,
+shared H0 and round budgets do not define that workflow's data lifecycle. Historical
+design rationale is labeled where it has been superseded by the current interface.
+
 ---
 
 ## 0. What this framework is
@@ -72,12 +78,16 @@ care about its internal structure. There is exactly one interface point:
 | --- | --- | --- |
 | `name` | yes | harness identity, reported on every curve point |
 | `version` | yes | harness identity, reported on every curve point |
-| `path` | no (`"."`) | where the harness lives relative to the repo root. A harness may be a **subdirectory** of a larger project — RRSI's is `third_party/harbor_terminus2/`, DGM's is a subset of its repo root. |
-| `entrypoint` | yes | the file the platform invokes |
+| `path` | no (`"."`) | relative directory used by validation; execution does not consistently honor non-default values. Use `"."` and a repository-relative `entrypoint`. |
+| `entrypoint` | yes | Python entrypoint file or Python wrapper the platform invokes |
 | `backend` | no (`"cli"`) | how the entrypoint is driven; only `cli` is implemented |
-| `install` | no (`null`) | dependency file relative to the harness root — `requirements.txt` (pip) or `.sh` (shell). **Runs once at import time** into the environment, via `tools/import_env.py --harness`; never during a measurement. **Required in practice by any harness that runs in a container and calls a model**: the image does not have your packages and the harness tree is read-only during a run. See §2.5.6. |
+| `install` | no (`null`) | legacy dependency file prepared via `tools/import_env.py --harness`, never installed during measurement. With managed Python, it must match `runtime.requirements` if present; use the managed preparation path below. |
+| `runtime` | no | explicit managed Python or Bun contract, validated by `eval/ckpt/source_tree.py:runtime_spec`; see [managed Python dependencies](docs/writing_a_harness.md#21-managed-python-dependencies). |
 | `env_kinds` | no (`["files"]`) | which environments this harness can operate on (§2.5). The platform **refuses** a run whose dataset needs a kind the harness does not declare, rather than scoring it zero on every task. |
 | `runtime_paths` | no (`[]`) | absolute trees mounted read-only because the harness needs them — a CLI installed outside `/usr`, a runtime it was built against. Bound *before* the platform is hidden, so declaring the platform's own path does not expose it. **Applies to `files` and to `exec`.** An earlier version restricted it to `files` on the theory that "inside a container the runtime is the image's" — which is false for a task image that ships no runtime at all (measured: the real Terminal-Bench image is `ubuntu:24.04` plus a `COPY`, with no `python3`). |
+
+Managed Python requires `runtime_paths` to be empty: dependencies come from its prepared
+runtime contract. For other Harnesses, the host-tree rules below apply.
 
 For `files`, runtimes are mounted read-only at their physical host paths, with the
 links used by every declared path restored. Parent and child declarations remain
@@ -90,11 +100,12 @@ or scratch state directories; conflicting layouts are refused before launch.
 
 ### 1.1.1 The harness is a command, not a language
 
-The platform invokes `entrypoint` with an interpreter the environment provides. Python,
-Node, a shell script and a compiled binary are all acceptable, and so is a **wrapper**
-around somebody else's program: `base_harness/codex/`, `opencode/`, `miniswe/` and the
-rest are the worked examples, and they are how an agent CLI (Claude Code, Codex,
-OpenCode) becomes a harness here. The generic wrapper that was the first example of
+The platform invokes `entrypoint` with the selected Python interpreter and passes
+`--task` and `--workdir`. Node programs, shell scripts, compiled binaries and other agent
+CLIs need a Python wrapper that forwards those arguments; they cannot be named directly
+as this entrypoint. `base_harness/codex/`, `base_harness/opencode/` and
+`base_harness/miniswe/` show how external agent CLIs become Harnesses here.
+The generic wrapper that was the first example of
 this, `cli_agent`, moved to `tests/fixtures/base_harness/` on 2026-11-01: it drives one
 program and sees one exit code, so its trace cannot satisfy §4's clauses by construction,
 which makes it a test instrument rather than an example to copy.
@@ -117,9 +128,12 @@ formats spelled out, is [`docs/writing_a_harness.md`](docs/writing_a_harness.md)
 Conformance is checked by `tools/validate_harness.py` rather than asserted in
 prose.**
 
-**A Trainer MAY overwrite every other file in the repository, including the
-entrypoint. A Trainer MAY NOT change `name` or `version`** — otherwise it can
-submit work under another harness's identity.
+**A Trainer may edit candidate source, including the entrypoint, subject to the
+selected editing path and admission checks. It may not change `name` or `version`.**
+The shared editor in `methods/apply.py` protects the entire root `harness.json`;
+experiment candidate admission also rejects widening `env_kinds` or changing `role`.
+Domain customization's adaptation step can supply a complete manifest separately from
+ordinary improvement. The component map attributes edits; it does not grant permission.
 
 ### 1.2 Entrypoint contract
 
@@ -1566,19 +1580,14 @@ last, is not about telling runs apart but about telling *candidates* apart:
 
 ## 4. The method interface
 
-**A method is not a plugin. A method is the implementation of two entrypoints
-inside the harness repository.**
+**A method runs outside the Harness repository.** The experiment selects its command
+with `--method-entrypoint`; the method receives a base Harness and scratch space and
+returns candidate directories/trajectory records. The current exchange is defined in
+[§4.55](#455-where-a-method-lives). Manifest fields `improve_entrypoint` and
+`accept_entrypoint` belong to the superseded embedded-method design, not the current
+method-selection interface.
 
-```json
-// harness.json
-{
-  "improve_entrypoint": ["python", "-m", "method.improve"],
-  "accept_entrypoint":  ["python", "-m", "method.accept"],
-  "platform_api_version": "0.1.0"
-}
-```
-
-The platform invokes these as **subprocesses** and talks JSON on stdin/stdout:
+The platform invokes the method as a **subprocess** and talks JSON on stdin/stdout:
 
 ```
 platform -> method   (stdin)   one JSON object
@@ -1586,6 +1595,11 @@ method   -> platform (stdout)  one JSON object
 ```
 
 ### 4.1 Why processes and not imports
+
+> **Historical rationale:** §§4.1–4.3 describe the superseded design with a method
+> inside the candidate. They do not grant the current candidate authority to edit its
+> external method or the platform's acceptance/scoring rules. See §4.55 for the current
+> placement and exchange; the historical reasoning and attribution example follow.
 
 The first draft imported a method as a Python module from a `trainers/`
 directory. That draft could not represent its own subject matter.
@@ -1607,6 +1621,10 @@ and removes the problem entirely:
   interface is an observation about that method, not a crash to hide.
 
 ### 4.2 What this buys: the editable surface becomes observable
+
+> **Historical embedded-method example:** the method-placement premise below was
+> superseded by §4.55. Changed-path/component attribution remains useful, but it does not
+> show that the candidate can modify the external method's acceptance policy.
 
 Because the method lives inside the harness, the boundary between "the artifact
 being improved" and "the thing doing the improving" is a fact about the
@@ -1632,6 +1650,9 @@ genuine/pseudo distinction becomes a reading rather than a setting.
 
 ### 4.3 What the platform will not do
 
+> **Historical boundary statement:** this refers to the embedded-method design.
+> Current methods run outside the Harness and exchange candidates through §4.55.
+
 **The platform never reads, writes, or imports anything under a harness's
 `method/` directory**, and never edits `accept`. This is enforced by AST test
 (`tests/quality/test_boundaries.py`). If the platform touched the acceptance
@@ -1642,7 +1663,7 @@ rule it would become a participant in the comparison instead of the referee.
 The platform no longer holds methods, so the modes describe *who owns the loop*:
 
 **Mode A -- platform-driven.** The platform owns the sampling loop and calls
-`improve_entrypoint` once per round. Best comparability; the method does not
+the selected external method command once per round. Best comparability; the method does not
 choose its own rhythm.
 
 **Mode B -- method-driven.** The method runs its own loop in its own process and
@@ -2422,22 +2443,18 @@ the two modes are not comparable, and `run_meta.json` records which one produced
 run (`sandbox.active`), so a mixed directory of runs is readable rather than
 ambiguous.
 
-**Still a gap, and now written down rather than implied:** the sandbox constrains
-the filesystem and nothing else. A subject keeps unrestricted network access and it
-keeps the agent's API key, because a harness that cannot reach a model cannot be
-measured at all. It can therefore send that key anywhere. Closing this needs egress
-filtering or a key scoped to the benchmark's endpoint; neither is implemented, and
-neither is free -- an egress allowlist has to name every endpoint a contributed
-harness might use, and a mistake there presents as "the model call failed", which is
-the hardest kind of sandbox bug to see because it looks like a harness defect.
+**Network behavior depends on the task contract.** Native `files` execution without
+an explicit network restriction inherits host networking. With `network: "none"`,
+the sandbox creates a network namespace and live model calls use a fixed model-route
+bridge. The actor receives a route token rather than the upstream model key on that
+route. This policy requires the sandbox and cannot be bypassed with `--no-sandbox`.
+It is not a general allowlist for arbitrary Harness endpoints; inspect the dataset's
+declared environment and [runtime interfaces](docs/dataset-runtime-interfaces.md).
 
-Neither is a sandbox, and the platform does not claim to be one: a subject running
-as your user can still open the platform by absolute path. What it cannot do is
-change it and have the run continue. A mismatch prints `FAILING RUN`, names the
-files that moved, and exits `3` — and no `curve.jsonl` is written, because a
-curve that exists is a curve someone will plot. The only file under `runs/<id>/`
-is `run_meta.json`, written before round 0 so that even a failed run says which
-workspace holds its commits.
+With `--no-sandbox`, a subject running as the user can open platform paths directly.
+Platform hashing still detects modifications around method calls, but it does not prevent
+reads or provide filesystem isolation. A mismatch fails the run and records the changed
+files; inspect the run's failure records rather than treating an incomplete result as a curve.
 
 What is hashed is the referee, not the candidate: `driver.py`, `harnessgrad/`, `eval/`,
 `eval/ckpt/`, `data/`, `tools/`, `methods/`, `tests/`, `docs/`, `INTERFACE.md` and `.env` —
@@ -2445,13 +2462,9 @@ everything the platform reads to decide what a number means, plus the credential
 that paid for it. `base_harness/` is excluded on purpose: it is a candidate, and
 every run copies it into a workspace before anything edits it.
 
-The two checks answer different fears. The directory rule stops a *careless*
-harness from wandering into the referee, and it costs nothing. The hash stops a
-*deliberate* one from rewriting it, which is the fear worth spending on, because a
-subject that means to cheat is exactly the subject the platform is built to
-produce. Neither is a sandbox; both are cheap enough to run on every call, and
-together they make "the score is the platform's opinion" a claim with a mechanism
-behind it rather than a convention.
+Workspace separation and platform hashing supplement the sandbox: separation avoids
+accidental overlap, and hashing detects platform modifications around method calls.
+Neither replaces namespace isolation or the task's network policy.
 
 ## 4.9 What nine adapters found, and the assumption they did not change
 

@@ -298,6 +298,7 @@ harnessgrad_work/
 !/docs/moving-docker-data-root.md
 !/docs/architecture.md
 !/docs/domain-customization.md
+!/docs/domain-customization-design.md
 !/docs/import-direction.md
 !/docs/import-migration.md
 !/docs/provenance-separation-design.md

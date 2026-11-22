@@ -1,5 +1,10 @@
 # Onboarding a dataset: the procedure
 
+This guide covers registered benchmark adapters used by `harnessgrad run`.
+For development-data imports and authored-QA execution in domain customization,
+see the [workflow guide](domain-customization.md). Adding records under an
+existing protocol does not require registering another dataset adapter.
+
 ## Step 0: measure the baseline once, and share it
 
 Once the adapter is ready, prepare H0 for the study configuration before comparing
@@ -136,9 +141,16 @@ The distinction is not cosmetic: a number that is near a published one and share
 makes a curve point indistinguishable from a wrong metric, while a column reported under its
 own column name is the benchmark's number.
 
-`tests/quality/test_dataset_controls.py` enforces gates 1–3 over every published dataset: a
-dataset with no row there fails the suite, which is what stops the next one from being
-onboarded without a way to show its grade is reachable.
+For example, the current [HotpotQA adapter](../data/datasets/hotpotqa.py) reports
+**answer F1, not official joint score**. It accepts predicted supporting facts and emits
+supporting-fact/joint diagnostics, but its question-only setup supplies neither benchmark
+context nor a retrieval service. Its results are not official joint-score comparisons.
+
+`tests/quality/test_dataset_controls.py` requires a control/metric-test entry for each
+published dataset. Some live controls are skipped when data or runtimes are unavailable,
+or have recorded exemptions; a passing suite alone does not prove every control ran.
+`tools/studies/task_difficulty.py` analyzes saved measurements and can exit successfully
+with no matching runs. Use it after execution, not as evidence that execution works.
 
 For Gate 5, record the dataset, runtime route and task IDs from an actual
 platform measurement, using the applicable [execution policy](../eval/policy/diagnostic_policy.py).
@@ -155,7 +167,8 @@ when it skips a dataset with no measured state.
 | --- | --- |
 | the dataset declaration | `data/datasets/<name>.py` — `KIND`, `load()`, `downloads()`, and optionally `provision_status()`, `SPLIT`, `ENV`, `VERIFY`, `SETUP` |
 | **which tasks are study material** | `SPLIT` (the dataset's division -- the benchmark's own, or `None`) and `OFFICIAL_EVAL` (the ids of the benchmark's own evaluation set, or `None` when the pool holds no study material). A run may replace the division with `--split default\|official\|<file.json>`; it records `split_source` and `split_sha`, and two curve points belong on one axis only when the sha agrees — INTERFACE.md §2.3 |
-| the data bytes | `<HG_DATA_ROOT>/<dataset-directory>/` — **never in git**; use `harnessgrad.paths.dataset_root()` to keep `DATASET_ROOT` portable and outside the platform tree (lint rule: `lint_paths`) |
+| downloaded benchmark data | `<HG_DATA_ROOT>/<dataset-directory>/` — outside git; use `harnessgrad.paths.dataset_root()` to keep `DATASET_ROOT` portable and outside the platform tree (lint rule: `lint_paths`) |
+| versioned authored source bundles | may be checked into the repository and declared as `authored` downloads; generated/provisioned outputs follow their declarations |
 | dataset-private code | `data/datasets/<name>/{lib,cli,verify,control,oracle_harness}/` |
 | the machine-checkable contract | `data/dataset.schema.json` |
 | the checker | `tools/dataset_lint.py` |
@@ -195,7 +208,9 @@ The schema is the authority; this table summarizes these environment and verifie
 `size` and a `note` of at least 20 characters; `version` may not be
 `""`/`main`/`master`/`head`/`latest`/`trunk`/`dev`/`nightly`. `http` adds `url` + `dst`,
 `hf-file` adds `repo` + `file` + `dst`, `hf-dataset` adds `repo` + `dst`, `pip` adds
-`package`. Write the traps into `note` — a trap recorded only in a commit message is a trap
+`package`. `authored` adds `path` + `sha256`; `generated` adds `dst` + `sha256` + `prepare`.
+See [the schema](../data/dataset.schema.json) for optional fields and validation.
+Write the traps into `note` — a trap recorded only in a commit message is a trap
 the next person pays for again.
 
 An entry may also declare `manifest`, a repository-relative path to an existing file
@@ -263,11 +278,11 @@ python3 tools/new_dataset.py --kind files   <name> --source-url … --source-ver
                                                   --source-size … --source-note "the trap"
 ```
 
-It writes a scaffold that **already passes the five gates** — a small working dataset whose
-table is generated in memory, so `--oracle` reaches 1 and `--noop` reaches 0 before any real
-data is on disk. You replace the table and the metric; you inherit the wiring. The provenance
-flags are required, because step 3 of the order below is "write `downloads()` first" and the
-lint refuses a dataset that names none.
+It writes a toy scaffold with `KIND = "fixture"`, a generated table, and control wiring
+for oracle/noop checks. It does **not** complete benchmark onboarding or generate the
+official-metric test. Replace the table, metric and provenance, add the metric tests and
+control-table entry, and satisfy the gates before publishing it as `KIND = "dataset"`.
+The provenance flags are required because the lint refuses a dataset that names no source.
 
 `--kind files` generates the same three files as `command`, and the control it emits is the
 same one: `data/scaffolds/command_control.py` turns out to be **kind-agnostic** — it needs `load()`,
@@ -276,12 +291,12 @@ adds is the shape: a runtime tree built by `SETUP`, a check that inspects the st
 left, and the three traps that shape has already paid for — the check cannot see the dataset
 root (everything it needs must travel in `VERIFY.inputs`), a runtime tree is often read-only,
 and the sandbox copies those inputs per task. They are written into the generated module,
-where the author will read them. Read skill doc §16–§17 for the two datasets that taught them.
+where the author will read them; the `files` section below explains the runtime boundary.
 
 ### QA shape — "read a row, answer, compare"
 
 Use it when the task is a question with a checkable answer and the environment is just a
-place to write an answer. The shared scaffold is `data/scaffolds/qa/`; seven datasets ride it
+place to write an answer. The shared scaffold is `data/scaffolds/qa/`; examples include
 (`gsm8k`, `triviaqa`, `strategyqa`, `sportsunderstanding`, `physicsquestions`,
 `reasoning_gym`, `twowikimultihopqa`, plus `bfcl_v3` with its own `records()`).
 
@@ -311,9 +326,11 @@ whole thing (`STUDY_ROWS`); `parquet_rows(sample=…)` is the reader's half of t
 tags each kept row with its position in the file so the task id does not move when the
 sample size does.
 
-The adapter is materialised *by itself* inside the verification namespace, together with
-`data/{__init__,datasets/__init__,scaffolds/__init__}.py`,
-`data/scaffolds/qa/{__init__,read,base}.py`. Two consequences:
+The adapter and its declared shared support files are materialised inside the verification
+namespace. The maintained inventory is assembled in [QA base.py](../data/scaffolds/qa/base.py)
+and restricted by the source-loader allowlist in [check.py](../data/scaffolds/qa/verify/check.py).
+It includes HarnessGrad path/environment helpers and QA prediction/evidence scorers;
+arbitrary sibling adapters are not included. Two consequences:
 
 * an adapter that imports another dataset's module (e.g. `data.datasets.another_adapter`) fails
   inside the namespace — declare shared constants inline, three lines are cheaper than a
@@ -336,7 +353,7 @@ data/datasets/<name>/control.py     --oracle / --noop / --platform
 data/datasets/<name>/oracle_harness/{agent.py,harness.json}   the scripted oracle as a real harness
 ```
 
-Three measured traps:
+Runtime requirements and measured traps:
 
 * **Declare only supported `files` fields.** In addition to `kind`, the registry
   accepts `agent_timeout_s`, `verify_timeout_s`, `network: "none"`, `agent_runtime`
@@ -420,5 +437,5 @@ payloads outside Git and record the integration lesson in the skill doc.
 
 `tests/quality/test_dataset_controls.py` enforces the shape of this section over every
 published dataset: each one must declare a control entry point and a scorer test, and the
-controls are actually run. Datasets that predate the convention carry a reasoned exemption
-in that file rather than a weakened assertion.
+controls run when their provisioning requirements are met. Inspect skips and recorded
+exemptions before claiming a particular dataset was exercised.

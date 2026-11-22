@@ -1,21 +1,26 @@
 # Shared foundation for harness workflows
 
-HarnessGrad has an established experiment protocol and is exploring customization and personal evolution. They may reuse mechanisms but must retain separate evidence access, execution policies and selection rules. The current experiment implementation and its isolation boundary remain authoritative.
+HarnessGrad separates experiment runs, standalone customization proposals, the domain customization workflow and personal integration foundations. They reuse mechanisms while retaining separate evidence access, execution policies and selection rules. The experiment protocol governs experiment runs; it does not define every workflow's data lifecycle or acceptance policy.
 
 ## Workflow responsibilities
 
 The shared layer provides reusable mechanisms; each workflow remains responsible for its own inputs, execution and decision to adopt a candidate.
 
-| Concern | Experiments | Customization | Personal harness integration |
-| --- | --- | --- | --- |
-| Input and feedback | Existing study channel and measured history | Explicitly selected local text and caller-labeled feedback | Future integration must define user-selected sources and access policy |
-| Proposal mechanisms | Existing method entry points and experiment-specific selection | Reusable proposal stages composed for the supplied surfaces | Can call shared proposal stages with its own feedback and callback |
-| Execution and evaluation | Existing sandbox, datasets, scoring and receipts | No task execution or effectiveness measurement in the proposal command | Not supplied by the shared stages |
-| Candidate adoption | Existing experiment measurement and selection | Candidate JSON and diff for review; no automatic application | Future integration must define review, adoption and recovery |
+| Concern | Experiments | Standalone proposals | Domain customization | Personal integration foundations |
+| --- | --- | --- | --- | --- |
+| Input and feedback | Study channel and measured history | Selected text and caller-labeled feedback | Imported or constructed development data; training records and validation summaries | Explicit synthetic session imports and selected native surfaces; no automatic history scan |
+| Proposal mechanisms | Method entry points and experiment-specific selection | Shared stages composed for supplied text surfaces | Main plans; Improve edits one candidate using allowed feedback | Shared model sessions and selected-surface candidate rendering; no connected feedback planner |
+| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | No task execution or effectiveness measurement | Authored-QA training, independent validation and a separate frozen-version test | Model-call and storage foundations; no connected automatic evaluation loop |
+| Candidate adoption | Experiment measurement and selection | Candidate JSON and diff; no automatic application | Scheduler applies the configured validation acceptance policy | Project application, adoption and rollback remain unconnected |
+
+The [proposal guide](customization.md) covers `customize inspect/collect/propose/review/patch`.
+The [domain workflow guide](domain-customization.md) covers `customize workflow` and its
+persistent execution and acceptance. The [personal foundation guide](personal-evolution.md)
+describes the implemented service, records, model interface and selected-surface adapter.
 
 The [repository map](architecture.md#area-map) identifies the current module owners. Remaining module aliases support existing callers during migration; removed imports are listed in the [migration guide](import-migration.md). Experiment provenance remains bound to the platform content that produced it.
 
-## First extracted unit
+## Shared Harness mechanisms
 
 `harnessgrad.core.components` owns the existing component declaration and change-attribution implementation. The former `harnessgrad.components` import now fails with migration guidance; use the core path. A refusal guard prevents fallback to a stale editable installation. Attribution reports paths a manifest cannot place; it does not grant or restrict edits.
 
@@ -51,11 +56,20 @@ The [repository map](architecture.md#area-map) identifies the current module own
 
 ## Customization proposal composition
 
-`harnessgrad.improvement` exposes `Feedback`, `index_feedback`, `is_relative_path`, `selected_surfaces` and `text_diff` as reusable input and text contracts, and `Proposal`, `MemorySkillProposal`, `skillopt_proposal`, `ace_proposal` and `evo_harness_proposal` as the shared in-memory API. For example, `from harnessgrad.improvement import Feedback, skillopt_proposal` gives a workflow the feedback type and a proposal stage. A workflow supplies its own feedback and model callback; each stage loads its method mechanism only when called. The stages do not collect personal sessions, evaluate or apply changes. Offline customization input collection and review use the contracts without importing the methods package or model transport. The former `harnessgrad.customization.contracts` import now directs callers to the shared contracts. Customization composes these stages at its workflow edge; experiment implementations remain separate.
+`harnessgrad.improvement` exposes `Feedback`, `index_feedback`, `is_relative_path`, `selected_surfaces` and `text_diff` as reusable input and text contracts, and `Proposal`, `MemorySkillProposal`, `skillopt_proposal`, `ace_proposal`, `evo_harness_proposal` and `gepa_proposal` as the shared in-memory API. For example, `from harnessgrad.improvement import Feedback, skillopt_proposal` gives a workflow the feedback type and a proposal stage. A workflow supplies its own feedback and model callback; each stage loads its method mechanism only when called. The stages do not collect personal sessions, evaluate or apply changes. Offline customization input collection and review use the contracts without importing the methods package or model transport. The former `harnessgrad.customization.contracts` import now directs callers to the shared contracts. Standalone customization proposals compose these stages at their command boundary; the domain workflow and experiment policies organize their own editing and evaluation.
 
-The experiment port bridge also loads each extracted stage on demand. Loading an unrelated policy does not require the ACE, SkillOpt or EvoHarness proposal modules. Its generic path check retains the fix-branch implementation, while the three affected policies continue to own their original parent selection, evidence projection and candidate measurement.
+The experiment port bridge also loads each extracted stage on demand. Loading an unrelated policy does not require the ACE, SkillOpt or EvoHarness proposal modules. Its resource-path check rejects absolute paths, backslashes, colons, parent traversal and resolved paths outside the Harness root. The policies continue to own their parent selection, evidence projection and candidate measurement.
 
-`harnessgrad.customization.proposals.propose_customization` is an in-memory composition boundary for customization: the caller supplies selected feedback, a model callback and skill and/or instruction text. It uses SkillOpt's fast reflection/editing for skill files and ACE's reflection/curation for a separate instruction file. No method selection is required from the end user. The returned candidate contains a diff and stage provenance; it is not measured, automatically adopted or written to disk. This is an initial fixed composition of two existing port stages, not a complete method, intelligent method router, deployment workflow or evidence of improvement. A failure raises rather than returning a partial candidate. The caller must control what feedback is passed to the model, budget model calls, validate and evaluate candidates, and handle user review and publication. The `harnessgrad customize collect` command reads explicitly selected files offline; `harnessgrad customize propose` supplies an explicit endpoint callback and logical call limit. `harnessgrad customize propose --with-memory` optionally adds the shared memory/skill stage; `--refine-instruction` adds a failure-focused instruction rewrite. Neither option requires a method choice. `harnessgrad customize review` checks proposal consistency offline, can compare selected source files, and can optionally attribute changed paths using declared components. `harnessgrad customize patch` exports a source-checked patch without applying it. Neither evaluates the candidate. See [customization proposals](customization.md). Experiment method paths and policies are unchanged.
+`harnessgrad.customization.proposals.propose_customization` is an in-memory composition boundary for customization: the caller supplies selected feedback, a model callback and skill and/or instruction text. It uses SkillOpt's fast reflection/editing for skill files and ACE's reflection/curation for a separate instruction file. No method selection is required from the end user. The returned candidate contains a diff and stage provenance; it is not measured, automatically adopted or written to disk. This is a fixed composition of two existing port stages, not a complete method, intelligent method router, deployment workflow or evidence of improvement. A failure raises rather than returning a partial candidate. The caller must control what feedback is passed to the model, budget model calls, validate and evaluate candidates, and handle user review and publication. The `harnessgrad customize collect` command reads explicitly selected files offline; `harnessgrad customize propose` supplies an explicit endpoint callback and logical call limit. `harnessgrad customize propose --with-memory` optionally adds the shared memory/skill stage; `--refine-instruction` adds a failure-focused instruction rewrite. Neither option requires a method choice. `harnessgrad customize review` checks proposal consistency offline, can compare selected source files, and can optionally attribute changed paths using declared components. `harnessgrad customize patch` exports a source-checked patch without applying it. Neither evaluates the candidate. See [customization proposals](customization.md). Experiment method paths and policies are unchanged.
+
+## Shared JSON model interface
+
+`harnessgrad.improvement.model.JsonModel` supplies strict JSON calls, logical call
+limits and observed transport usage. Standalone proposals, domain workflow roles
+and personal model sessions reuse it with their own prompts and configuration.
+`harnessgrad.customization.model.ProposalModel` retains the proposal-specific wrapper.
+The shared model interface does not select evidence, schedule work or adopt candidates;
+those decisions remain with its caller.
 
 ## Offline composition example
 
@@ -75,11 +89,11 @@ The provider's import change alters its source bytes and thus ChessBench's loade
 
 The experiment platform content digest includes paths and bytes under `harnessgrad/`, `tools/`, `docs/` and other protected roots. Refactoring these files changes that identity even when execution and scoring semantics are preserved. Historical receipts remain unchanged, and a refactored checkout must not silently reuse an old baseline, cached score or checkpoint whose existing admission checks reject its provenance. A fresh compatible baseline or explicitly verified migration is necessary; passing focused offline tests does not establish comparability across platform identities. The integrity controls check that the relocated implementations themselves, as well as the retained compatibility files, remain inside the platform snapshot; a change to a relocated implementation changes the content digest.
 
-## Boundaries for later work
+## Workflow boundaries
 
 - **Experiments** retain the current driver, method subprocess protocol, isolated feedback channel, scoring and receipts. Historical runs must not be rewritten.
-- **Customization** may eventually obtain domain material or build environments under its own explicit execution and evidence policy. It cannot silently reuse benchmark-private material.
-- **Personal evolution** is not implemented here. A future integration needs user-selected sources, per-harness capability checks and candidate review and recovery.
+- **Standalone proposals** return unevaluated text edits. **Domain customization** already imports or constructs development data, runs authored-QA tasks and applies validation acceptance. It does not provide arbitrary benchmark/environment adapters or access to benchmark-private material.
+- **Personal integration** provides a local service, persistent records, bounded model sessions and selected-surface candidate rendering. Automatic history discovery and the feedback-to-edit-to-apply/rollback loop remain unconnected; native Harness loading is not established by rendering a candidate.
 - A method's proposal logic is distinct from its selection strategy. Existing methods may require staged, scored experiment history. Do not invent scores, pass private data or advertise a partial method execution as the full published algorithm.
 - Methods currently run with only `methods/` and explicitly declared files visible in their sandbox. Moving their dependencies into `harnessgrad.core` requires an explicit packaging, sandbox visibility and compatibility design; importing the package from a method directly would break that boundary.
 
