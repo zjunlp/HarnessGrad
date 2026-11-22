@@ -51,6 +51,14 @@ settings enter model identity and cannot change during a measured comparison.
 Only select values supported by the configured provider. This setting does not
 change retry logic.
 
+For compatible providers, `HG_METHOD_RESPONSE_FORMAT=json_object` explicitly asks
+for JSON-object responses from the development roles. `HG_JUDGE_RESPONSE_FORMAT`
+independently controls rubric judges and accepts the same value. Leaving either
+unset preserves its existing request shape. These options enter model identity;
+unsupported values fail validation, and provider rejection does not trigger a
+silent format fallback. Replies still undergo strict JSON and role validation.
+The options do not change the measured actor's output format.
+
 An example configuration:
 
 ```json
@@ -86,6 +94,11 @@ universal defaults. Execution settings are required explicitly. There is no over
 fee, token, round or run-duration budget. Existing executor isolation limits remain
 in effect. Individual transport and actor/verifier requests have their declared
 execution boundaries; an error is returned to the Main Agent for a recovery decision.
+For development roles and rubric Judge calls, `request_timeout_s` bounds the whole
+logical model call, including transport attempts, response reads and retry waits.
+Retries use the remaining time; they do not reset this deadline. A later recovery
+chosen by Main creates a separate recorded job with its own declared boundary.
+
 
 Sources may contain explicit `text`, a UTF-8 `path`, or a public HTTPS `url`. The
 Builder uses these snapshots and can receive additional research requested by Main.
@@ -290,7 +303,10 @@ scorer error, protocol mismatch or unspecified); review text cannot enter that f
 
 Malformed model JSON still fails the operation. Failed-job receipts retain known
 usage and safe structural diagnostics: response length, JSON envelope type, parse
-position and a known finish reason. They exclude raw replies and provider bodies.
+position, an allowlisted JSON syntax-error category and a known finish reason.
+They exclude raw replies and provider bodies. `json_error=extra_data` identifies
+content after a parsed value; `object_prefix` only describes the first character
+and does not establish truncation.
 These diagnostics distinguish some failure modes but do not establish their cause:
 for example, `finish_reason=stop` does not mean the returned JSON is complete.
 

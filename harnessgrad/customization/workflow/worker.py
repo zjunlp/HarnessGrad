@@ -48,6 +48,15 @@ def main(argv=None):
                 # Existing EndpointError is credential-safe. Do not include provider
                 # response bodies, arbitrary stdout or Python locals in receipts.
                 result = {'status': 'failed', 'error': f'{type(exc).__name__}: {exc}'}
+                from harnessgrad.improvement.model import EndpointError, ModelReplyError
+                if isinstance(exc, ModelReplyError):
+                    result['diagnostics'] = exc.diagnostics
+                    result['output'] = {'usage': exc.usage}
+                if isinstance(exc, EndpointError):
+                    result['diagnostics'] = {'response_received': exc.response_received,
+                                             'transport_attempts': exc.attempts}
+                    if hasattr(exc, 'usage'):
+                        result['output'] = {'usage': exc.usage}
             result.update(input_sha256=digest(request), elapsed_s=time.monotonic() - started)
             atomic(directory / 'result.json', result)
             return 0 if result['status'] == 'completed' else 1

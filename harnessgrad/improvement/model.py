@@ -8,9 +8,18 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from methods.endpoint_client import Client, EndpointError
+from methods.endpoint_client import Client, EndpointError as EndpointError
 
 from harnessgrad.improvement.contracts import reject_json_constant, unique_json_object
+
+
+class ModelReplyError(ValueError):
+    """A malformed reply with safe structural diagnostics and observed usage."""
+
+    def __init__(self, *, diagnostics, usage):
+        super().__init__('model reply must be one JSON object')
+        self.diagnostics = diagnostics
+        self.usage = usage
 
 
 class JsonModel:
@@ -18,7 +27,8 @@ class JsonModel:
 
     def __init__(self, *, base_url: str, api_key: str, model: str,
                  max_calls: int, system_prompt: str, timeout: float = 180,
-                 client=None, deadline: float | None = None, thinking: str | None = None):
+                 client=None, deadline: float | None = None, thinking: str | None = None,
+                 response_format: str | None = None):
         if not isinstance(model, str) or not model.strip():
             raise ValueError('model name is required')
         if type(max_calls) is not int or max_calls < 1:
@@ -33,6 +43,9 @@ class JsonModel:
         if thinking not in (None, 'enabled', 'disabled'):
             raise ValueError('thinking must be enabled or disabled when explicitly configured')
         self.thinking = thinking
+        if response_format not in (None, 'json_object'):
+            raise ValueError('response_format must be json_object when explicitly configured')
+        self.response_format = response_format
         self.max_calls = max_calls
         self.calls = 0
         self.attempts = 0
@@ -45,12 +58,18 @@ class JsonModel:
         options = {'deadline': self.deadline} if self.deadline is not None else {}
         if self.thinking is not None:
             options['thinking'] = self.thinking
+        if self.response_format is not None:
+            options['response_format'] = self.response_format
+        system_prompt = self.system_prompt
+        if self.response_format == 'json_object':
+            system_prompt += '\nReturn exactly one JSON object.'
         try:
             result = self._client.complete(model=self.model, temperature=0.0, messages=[
-                {'role': 'system', 'content': self.system_prompt},
+                {'role': 'system', 'content': system_prompt},
                 {'role': 'user', 'content': prompt}], **options)
         except EndpointError as exc:
             self.attempts += exc.attempts
+            exc.usage = self.usage()
             raise
         self.attempts += result.transport_attempts
         usage = result.usage
@@ -60,13 +79,40 @@ class JsonModel:
             'transport_attempts': result.transport_attempts,
             'unknown_transport_attempts': result.unknown_transport_attempts,
         })
+        content = result.choices[0].message.content
+        stripped = content.lstrip() if isinstance(content, str) else ''
+        finish = getattr(result.choices[0], 'finish_reason', None)
+        diagnostics = {
+            'reply_characters': len(content) if isinstance(content, str) else None,
+            'envelope': ('empty' if not stripped else 'markdown_fence' if stripped.startswith('```')
+                         else 'object_prefix' if stripped.startswith('{') else 'other'),
+            'finish_reason': finish if finish in (None, 'stop', 'length', 'tool_calls',
+                                                  'content_filter', 'function_call') else 'other',
+        }
         try:
-            value = json.loads(result.choices[0].message.content, object_pairs_hook=unique_json_object,
+            value = json.loads(content, object_pairs_hook=unique_json_object,
                                parse_constant=reject_json_constant)
-        except (TypeError, ValueError, RecursionError):
-            raise ValueError('model reply must be one JSON object') from None
+        except (TypeError, ValueError, RecursionError) as exc:
+            diagnostics['failure'] = 'invalid_json'
+            if isinstance(exc, json.JSONDecodeError):
+                diagnostics.update(position=exc.pos, line=exc.lineno, column=exc.colno)
+                # Classify syntax without persisting parser text or reply data.
+                # In particular, extra trailing data is not a truncated object.
+                diagnostics['json_error'] = {
+                    'Extra data': 'extra_data',
+                    'Expecting value': 'expected_value',
+                    'Expecting property name enclosed in double quotes': 'expected_property',
+                    "Expecting ':' delimiter": 'expected_colon',
+                    "Expecting ',' delimiter": 'expected_comma',
+                    'Unterminated string starting at': 'unterminated_string',
+                    'Invalid control character at': 'invalid_control_character',
+                }.get(exc.msg, 'other')
+            # Do not retain exception text, raw replies or provider bodies: even
+            # duplicate-key error messages can contain model-generated secrets.
+            raise ModelReplyError(diagnostics=diagnostics, usage=self.usage()) from None
         if not isinstance(value, dict):
-            raise ValueError('model reply must be one JSON object')
+            raise ModelReplyError(diagnostics={**diagnostics, 'failure': 'non_object'},
+                                  usage=self.usage())
         return value
 
     def usage(self) -> dict:
