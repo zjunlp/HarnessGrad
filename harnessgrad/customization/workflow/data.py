@@ -7,6 +7,8 @@ independently reviewed by the data roles; evaluator code never enters a candidat
 from __future__ import annotations
 
 import html
+import math
+from collections import Counter
 import re
 import unicodedata
 import time
@@ -14,7 +16,39 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from .contracts import digest, identifier, number, positive_int, text
+from .contracts import digest, identifier, number, positive_int, text, validate_turn_scoring
+
+
+def assert_scoring_protocol(rows, protocol):
+    """Enforce declared public scorer parameters without rewriting any question."""
+    if 'turn_scoring' not in protocol:
+        return
+    rules = protocol['turn_scoring']
+    validate_turn_scoring(rules)
+    differences = Counter()
+    for row in rows:
+        turns = row.get('turns') if isinstance(row, dict) else None
+        if not isinstance(turns, list) or len(turns) != len(rules):
+            differences[(0, 'turn_count')] += 1
+            continue
+        for index, (turn, required) in enumerate(zip(turns, rules)):
+            observed = turn.get('scoring') if isinstance(turn, dict) else None
+            observed = observed if isinstance(observed, dict) else {}
+            for key, expected in required.items():
+                actual = observed.get(key)
+                if type(actual) in (int, float) and type(expected) in (int, float):
+                    same = math.isfinite(actual) and actual == expected
+                else:
+                    same = type(actual) is type(expected) and actual == expected
+                if not same:
+                    differences[(index + 1, key)] += 1
+    if differences:
+        # Field names come only from the validated public constraint schema.
+        # Do not expose question IDs, answers, model-authored values or prose.
+        details = ', '.join(f'turn {index} {key} ({count} records)'
+                            for (index, key), count in sorted(differences.items()))
+        raise ValueError('question scoring violates fixed protocol: ' + details +
+                         '. Use protocol.turn_scoring; examples do not override its settings.')
 
 
 def load_source(source, *, timeout):
@@ -72,8 +106,10 @@ def scoring(rule):
     if kind == 'exact':
         if not isinstance(rule['answers'], list) or not rule['answers']:
             raise ValueError('exact scoring needs answer alternatives')
-        for answer in rule['answers']:
-            text(answer, 'answer')
+        for index, answer in enumerate(rule['answers']):
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError(f'exact scorer answers[{index}] must be a nonempty string; '
+                                 f'got {type(answer).__name__}. answers is a flat list, not a list of answer lists.')
         if type(rule['case_sensitive']) is not bool:
             raise ValueError('case_sensitive must be boolean')
     elif kind == 'numeric':
@@ -141,13 +177,16 @@ def normalized(value):
 
 
 def prompt_key(row):
-    return normalized(' '.join(turn['prompt'] for turn in row['turns']))
+    # Exact duplicates must preserve mathematical operators, case-sensitive
+    # literals and dialogue boundaries. Similarity grouping is a separate rule.
+    return tuple(turn['prompt'] for turn in row['turns'])
 
 
 def overlaps(left, right):
     if left['family'] == right['family'] or prompt_key(left) == prompt_key(right):
         return True
-    a, b = prompt_key(left), prompt_key(right)
+    a, b = (normalized(' '.join(turn['prompt'] for turn in row['turns']))
+            for row in (left, right))
     # Near-identical wording is grouped even when a builder supplies different IDs.
     def grams(value):
         return {value[i:i + 4] for i in range(max(1, len(value) - 3))}
@@ -202,21 +241,36 @@ def append_questions(dataset, rows, *, side):
     return {**dataset, side: canonical_families(dataset[side] + rows)}
 
 
-def review_result(rows, reply):
+def review_result(rows, reply, *, retain_ids=frozenset()):
     reviews = reply.get('reviews')
     if not isinstance(reviews, list) or len(reviews) != len(rows):
-        raise ValueError('verifier must review every assigned question')
+        received = len(reviews) if isinstance(reviews, list) else 0
+        raise ValueError(f'verifier must review every assigned question: expected {len(rows)} reviews, '
+                         f'received {received}; return the full current batch, not a sample. '
+                         'The questions are already prepared; repair this reply without re-importing data.')
+    if any(not isinstance(item, dict) or not isinstance(item.get('id'), str) for item in reviews):
+        raise ValueError('verifier reviews must be objects with question ids')
     indexed = {item.get('id'): item for item in reviews}
-    if len(indexed) != len(rows) or set(indexed) != {row['id'] for row in rows}:
-        raise ValueError('verifier returned missing or duplicate question ids')
+    assigned = {row['id'] for row in rows}
+    if len(indexed) != len(rows) or set(indexed) != assigned:
+        raise ValueError('verifier returned missing or duplicate question ids: '
+                         f'{len(assigned - set(indexed))} assigned ids missing, '
+                         f'{len(set(indexed) - assigned)} unassigned ids, '
+                         f'{len(reviews) - len(indexed)} repeated entries in the verifier reply. '
+                         'Copy every assigned questions[].id exactly once, not an incident id '
+                         'inside the question. The current batch is already prepared; '
+                         'repair this review reply without re-importing data.')
     accepted = []
     for row in rows:
         review = indexed[row['id']]
         if review.get('verdict') not in ('pass', 'reject', 'uncertain'):
             raise ValueError('invalid question review verdict')
+        if review.get('subject', 'unspecified') not in {
+                'question', 'reference', 'conversion', 'scorer', 'independent_solution', 'unspecified'}:
+            raise ValueError('invalid question review subject')
         text(review.get('reason'), 'review reason')
-        if review['verdict'] == 'pass':
-            family = identifier(review.get('family'))
+        if review['verdict'] == 'pass' or row['id'] in retain_ids:
+            family = row['family'] if row['id'] in retain_ids else identifier(review.get('family'))
             turns = []
             for index, turn in enumerate(row['turns']):
                 rule = turn['scoring']

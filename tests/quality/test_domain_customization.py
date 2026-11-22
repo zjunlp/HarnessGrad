@@ -81,30 +81,59 @@ def endpoint():
             requests.append(request)
             system = request['messages'][0]['content']
             context = json.loads(request['messages'][1]['content'])
-            if 'You are the data builder.' in system:
+            if 'independent data verifier reviewing possible shared cases' in system:
+                components = []
+                for component in context['components']:
+                    groups = {}
+                    for row in component['questions']:
+                        groups.setdefault(row['family'], []).append(row['id'])
+                    components.append({'id': component['id'], 'groups': [
+                        {'ids': ids, 'reason': 'Distinct supplied case inputs.'} for ids in groups.values()]})
+                reply = {'verdict': 'pass', 'reason': 'Shared wording alone is not a shared case.', 'components': components}
+                if mode.get('bad_overlap_once') and not mode.get('overlap_failed'):
+                    mode['overlap_failed'] = True
+                    reply['components'][0]['groups'].pop()
+            elif 'You are the data builder.' in system:
                 start = len(context['existing_questions'])
                 reply = {'questions': fixture_questions(start + context['count'])[start:]}
-            elif 'same data builder, now converting' in system:
-                rows, mappings = [], []
-                for record in context['import_records']:
+            elif 'data builder specifying a reusable import mapping' in system:
+                sample = context['source_rows'][0]
+                field = lambda name: {'field': [name]}
+                literal = lambda value: {'literal': value}
+                turns = field('turns') if 'turns' in sample else [{'prompt': field('question'),
+                    'scoring': {'kind': literal('exact'), 'answers': [field('answer')],
+                                'case_sensitive': literal(True)}}]
+                template = {'id': field('id'), 'family': field('family') if 'family' in sample else field('id'),
+                            'category': field('category') if 'category' in sample else literal('reverse'),
+                            'turns': turns}
+                mode['mapping_calls'] = mode.get('mapping_calls', 0) + 1
+                if mode.get('bad_mapping_once') and mode['mapping_calls'] == 1:
+                    template['category'] = literal('category')
+                if mode.get('bad_mapping_root_call') == mode['mapping_calls']:
+                    template['id'] = {'field': ['content', 'id']}
+                if mode.get('bare_mapping_constants_once') and mode['mapping_calls'] == 1:
+                    template['turns'][0]['scoring']['kind'] = 'exact'
+                    template['turns'][0]['scoring']['case_sensitive'] = True
+                if mode.get('wrong_protocol_once') and mode['mapping_calls'] == 1:
+                    template['turns'][0]['scoring']['case_sensitive'] = literal(False)
+                reply = {'template': template, 'explanation': 'Faithfully read original fields.'}
+            elif 'independent data verifier reviewing a proposed import mapping' in system:
+                checks = []
+                for record in context['original_examples']:
                     raw = record['content']
-                    changes = ['Convert original fields to the declared QA schema.']
-                    if 'turns' in raw:
-                        turns = raw['turns']
-                    else:
-                        answer = raw['answer']
-                        if mode.get('correct_import'):
-                            answer = raw['question'].split()[-1][::-1]
-                            changes.append('Proposed reference correction using the character reversal rule.')
-                        turns = [{'prompt': raw['question'], 'scoring': {
-                            'kind': 'exact', 'answers': [answer], 'case_sensitive': True}}]
-                    qid = raw['id']
-                    rows.append({'id': qid, 'family': raw.get('family', 'family-' + qid),
-                        'category': raw.get('category', 'reverse'), 'sources': [record['source_id']],
-                        'evidence': 'User-provided exercise; external literature not supplied.', 'turns': turns})
-                    mappings.append({'record_id': record['record_id'], 'question_id': qid,
-                                     'changes': changes, 'source_status': 'not_provided'})
-                reply = {'questions': rows, 'mappings': mappings}
+                    turns = raw.get('turns', [{'prompt': raw.get('question'), 'scoring': {
+                        'kind': 'exact', 'answers': [raw.get('answer')], 'case_sensitive': True}}])
+                    checks.append({'record_id': record['record_id'], 'expected': {
+                        'id': raw['id'], 'family': raw.get('family', raw['id']),
+                        'category': raw.get('category', 'reverse'), 'turns': turns}})
+                reply = {'verdict': 'pass', 'reason': 'Independent field-level expectations.', 'checks': checks}
+                if mode.get('wrong_review_ids_once') and not mode.get('review_ids_failed'):
+                    mode['review_ids_failed'] = True
+                    for item in reply['checks']:
+                        item['record_id'] = item['expected']['id']
+                if mode.get('reject_mapping_review_once') and not mode.get('mapping_review_rejected'):
+                    mode['mapping_review_rejected'] = True
+                    reply.update(verdict='reject', reason='mapping-private-review-reason')
             elif 'Solve each public question' in system:
                 assert all('scoring' not in turn for row in context['questions'] for turn in row['turns'])
                 reply = {'solutions': [{'id': row['id'], 'answers': [row['turns'][0]['prompt'].split()[-1][::-1]],
@@ -114,6 +143,9 @@ def endpoint():
                 reply = {'reviews': [{'id': row['id'], 'verdict': 'uncertain' if row['id'] in mode.get('withhold', []) else 'pass',
                                       'family': row['family'], 'reason': 'Independent solution agrees.'}
                                      for row in context['questions']]}
+                for review in reply['reviews']:
+                    if review['id'] in mode.get('scorer_tests', {}):
+                        review['scorer_tests'] = mode['scorer_tests'][review['id']]
             elif 'failure analyst' in system:
                 reply = {'findings': [{'problem': 'Returns the label unchanged.', 'evidence_ids': ['q0'],
                                       'hypothesis': 'Missing reversal.', 'confidence': 1.0,
@@ -122,9 +154,25 @@ def endpoint():
                 assert 'Never direct Improve to edit fixed training/validation question text' in system
                 assert 'does not forbid changing Harness internal prompts' in system
                 if context['error']:
-                    reply = {'action': 'retry' if mode['broken_once'] or mode.get('retry_errors') else 'incomplete',
+                    reply = {'action': ('revise_mapping' if 'revise_mapping' in context['allowed_actions'] and (mode.get('bad_mapping_once') or mode.get('revise_bad_mapping'))
+                                         else 'retry' if mode['broken_once'] or mode.get('retry_errors') else 'incomplete'),
                              'reason': 'Repair the reported operation.', 'objective': 'Return valid Python.',
                              'confidence': 1.0, 'attempted': [], 'unresolved': [context['error']]}
+                elif mode.get('growth_cycle'):
+                    progress = context['workflow_progress']
+                    if not progress['completed_train_expansion_attempts']:
+                        reply = {'action': 'build_train', 'count': 2, 'reason': 'Extend training once.',
+                                 'objective': 'Add two new independent training questions.', 'confidence': 1.0}
+                    elif not progress['completed_validation_expansion_attempts']:
+                        reply = {'action': 'extend_validation', 'count': 2, 'reason': 'Extend validation once.',
+                                 'objective': 'Add two new independent validation questions.', 'confidence': 1.0}
+                    elif not progress['completed_diagnostics']:
+                        reply = {'action': 'diagnostic', 'task_ids': [context['training_ids'][0]],
+                                 'reason': 'Check one existing training record.', 'objective': 'Independent stability check.',
+                                 'confidence': 1.0}
+                    else:
+                        reply = {'action': 'finish', 'reason': 'All requested data operations completed.',
+                                 'confidence': 1.0, 'attempted': ['training', 'validation', 'diagnostic'], 'unresolved': []}
                 elif any(item['kind'] == 'acceptance' for item in context['history']):
                     reply = {'action': 'finish', 'reason': 'Improvement checked; no further supported plan.',
                              'confidence': 1.0, 'attempted': ['reversal'], 'unresolved': []}
@@ -150,7 +198,11 @@ def endpoint():
                         'entrypoint': 'agent.py', 'backend': 'cli', 'env_kinds': ['files']})}]}
             else:
                 reply = {'summary': 'Scoped result.', 'evidence': [], 'missing': [], 'suggestions': []}
-            payload = json.dumps({'choices': [{'message': {'content': json.dumps(reply)}}],
+            content, finish_reason = json.dumps(reply), 'stop'
+            if mode.get('invalid_solve_once') and 'Solve each public question' in system:
+                mode['invalid_solve_once'] = False
+                content, finish_reason = '{"private-response-canary":', 'length'
+            payload = json.dumps({'choices': [{'message': {'content': content}, 'finish_reason': finish_reason}],
                                   'model': 'scripted', 'usage': {'prompt_tokens': 1, 'completion_tokens': 1}}).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -187,9 +239,137 @@ def drive(flow, *, stop=None, timeout=80):
     pytest.fail('fixture workflow did not terminate; state=' + json.dumps(flow.status()))
 
 
+def test_independent_solver_blinds_answer_metadata_and_restores_ids(tmp_path, monkeypatch):
+    flow = Workflow(tmp_path / 'run', env={})
+    config = fixture_config(tmp_path)
+    flow.initialize(config)
+    state = flow.store.read()
+    rows = fixture_questions(2)
+    for index, row in enumerate(rows):
+        row.update(id=f'answer-secret-{index}', category=f'label-secret-{index}',
+                   family=f'family-secret-{index}', evidence='reference-secret')
+    state.update(stage='solve', draft=rows)
+    captured = {}
+    def capture(state, role, context, awaiting):
+        captured.update(context)
+        state['awaiting'] = awaiting
+    monkeypatch.setattr(flow, '_agent', capture)
+    flow._dispatch(state)
+    wire = json.dumps(captured)
+    assert all(value not in wire for value in ('answer-secret', 'label-secret',
+                                               'family-secret', 'reference-secret'))
+    assert [q['id'] for q in captured['questions']] == ['question-1', 'question-2']
+    assert [q['turns'] for q in captured['questions']] == [
+        [{'prompt': turn['prompt']} for turn in row['turns']] for row in rows]
+    reply = {'reply': {'solutions': [
+        {'id': 'question-2', 'answers': ['second']},
+        {'id': 'question-1', 'answers': ['first']} ]}}
+    flow._consume(state, reply, 'solve-job')
+    assert state['solutions'] == [{'id': 'answer-secret-1', 'answers': ['second']},
+                                  {'id': 'answer-secret-0', 'answers': ['first']}]
+    assert reply['reply']['solutions'][0]['id'] == 'question-2'
+    assert state['stage'] == 'verify'
+    for ids in (['question-1', 'question-1'], ['answer-secret-0', 'answer-secret-1']):
+        state['awaiting'] = 'solve'
+        with pytest.raises(ValueError, match='did not solve every question'):
+            flow._consume(state, {'reply': {'solutions': [{'id': qid} for qid in ids]}}, 'bad-solve')
+
+
+def test_main_receives_approved_category_counts_without_validation_text(tmp_path):
+    flow = Workflow(tmp_path / 'run', env={})
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    rows = fixture_questions(5)
+    for row, category in zip(rows, ['a', 'a', 'b', 'a', 'c']):
+        row['category'] = category
+    state['dataset'] = {'train': rows[:2], 'validation': rows[2:]}
+    context = flow._main_context(state)
+    assert context['data_coverage'] == {
+        'train': {'count': 2, 'categories': {'a': 2}},
+        'validation': {'count': 3, 'categories': {'a': 1, 'b': 1, 'c': 1}}}
+    assert all(row['turns'][0]['prompt'] not in json.dumps(context) for row in rows[2:])
+
+
+def test_import_recovery_reports_completed_batches_and_restart_scope(tmp_path):
+    flow = Workflow(tmp_path / 'run', env={})
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    rows = fixture_questions(3)
+    state.update(import_records=[{'record_id': f'r{i}'} for i in range(9)],
+                 import_index=4, import_accepted=rows, import_batch=[{'record_id': 'r4'}],
+                 error='current import batch omitted mappings',
+                 failed_operation={'awaiting': 'import', 'job': 'failed-batch'})
+    before = flow._main_context(state)
+    assert before['data_counts'] == {'train': 0, 'validation': 0}
+    assert before['import_progress'] == {'original_records': 9, 'reviewed_records': 4,
+        'approved_records': 3, 'withheld_records': 1, 'last_assigned_batch_records': 1,
+        'retained_records': 3, 'flagged_original_validation_records': 0,
+        'flagged_original_training_records': 0, 'flagged_original_pool_records': 0,
+        'published': False}
+    assert {'retry', 'review_imports'} <= set(before['allowed_actions'])
+    flow._decide(state, {'action': 'review_imports', 'reason': 'A systemic mapping error affects prior batches.',
+                        'objective': 'Recheck all original mappings.', 'confidence': 1.0})
+    assert state['import_index'] == 0 and state['import_accepted'] == []
+    event = next(event for event in state['events'] if event['kind'] == 'imports_review_restarted')
+    assert event['reviewed_records'] == 4 and event['approved_records'] == 3
+    assert event['previous_review_sha256'] == digest(rows)
+
+
+def test_worker_persists_safe_reply_diagnostics_and_failed_call_usage(tmp_path, endpoint):
+    env, _, mode = endpoint
+    mode.update(invalid_solve_once=True, retry_errors=True)
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(fixture_config(tmp_path))
+    state = drive(flow, stop=lambda s: bool(s['error']))
+    assert state['stage'] == 'plan'
+    failed = state['failed_operation']
+    assert failed['awaiting'] == 'solve'
+    diagnostics = failed['diagnostics']
+    assert diagnostics['envelope'] == 'object_prefix'
+    assert diagnostics['finish_reason'] == 'length'
+    assert diagnostics['position'] == diagnostics['reply_characters']
+    job = read_json(flow.store.root / 'jobs' / failed['job'] / 'result.json')
+    assert job['diagnostics'] == diagnostics
+    completed = next(e for e in state['events'] if e['kind'] == 'job_completed' and e['job'] == failed['job'])
+    assert job['output']['usage'] == completed['usage']
+    assert completed['usage']['calls'][0]['completion_tokens'] == 1
+    assert all('private-response-canary' not in path.read_text()
+               for path in flow.store.root.rglob('*.json'))
+    assert drive(flow)['stage'] == 'frozen'
+
+
+def test_generated_review_feedback_reaches_builder_but_not_main(tmp_path, monkeypatch):
+    flow = Workflow(tmp_path / 'run', env={})
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    rows = fixture_questions(3)
+    rows[0]['turns'][0]['prompt'] = 'private-validation-question'
+    reviews = [
+        {'id': rows[0]['id'], 'verdict': 'reject', 'family': rows[0]['family'],
+         'issue': 'duplicate', 'reason': 'private-validation-reason'},
+        {'id': rows[1]['id'], 'verdict': 'uncertain', 'family': rows[1]['family'],
+         'issue': 'private-untrusted-issue-label', 'reason': 'A disputed reference.'},
+        {'id': rows[2]['id'], 'verdict': 'pass', 'family': rows[2]['family'], 'reason': 'Verified.'}]
+    state.update(awaiting='verify', draft=rows, draft_origin='generated',
+                 data_purpose='validation', solutions=[{'id': rows[0]['id'],
+                                                       'answers': ['private-independent-answer']}])
+    flow._consume(state, {'reply': {'reviews': reviews}}, 'review-job')
+    assert state['history'][-1]['issue_counts'] == {'duplicate': 1, 'unspecified': 1}
+    main = json.dumps(flow._main_context(state))
+    assert all(secret not in main for secret in ('private-validation-question',
+        'private-validation-reason', 'private-independent-answer', 'private-untrusted-issue-label'))
+    captured = {}
+    monkeypatch.setattr(flow, '_agent', lambda state, role, context, awaiting: captured.update(context))
+    state['stage'] = 'build'
+    flow._dispatch(state)
+    assert captured['review_feedback']['reviews'] == reviews
+    assert captured['review_feedback']['questions'] == rows
+    assert captured['review_feedback']['independent_solutions'] == state['solutions']
+
+
 @pytest.mark.parametrize('reject', [False, True])
 @pytest.mark.parametrize('edit_style', ['content', 'old_new'])
-def test_full_workflow_real_workers_sandbox_and_independent_adoption(tmp_path, endpoint, reject, edit_style):
+def test_full_workflow_real_workers_sandbox_and_independent_adoption(tmp_path, endpoint, reject, edit_style, monkeypatch):
     env, requests, mode = endpoint
     mode['reject'] = reject
     mode['edit_style'] = edit_style
@@ -210,6 +390,32 @@ def test_full_workflow_real_workers_sandbox_and_independent_adoption(tmp_path, e
     assert progress['prepared_candidates'] == 1
     assert progress['latest_completed_comparison']['adopted'] is (not reject)
     assert progress['active_failure'] is None
+    feedback = state['last_candidate_feedback']
+    checked_path = next(e['proposal']['path'] for e in state['events']
+                        if e['kind'] == 'candidate_checked' and
+                        e['proposal'].get('sha256') == decisions[0]['candidate'])
+    assert feedback['parent_sha256'] == initial['sha256']
+    assert feedback['candidate_sha256'] == decisions[0]['candidate']
+    assert feedback['changes'] == artifacts.source_changes(initial['path'], checked_path)
+    assert any(change['path'] == 'agent.py' and change['diff'] for change in feedback['changes'])
+    assert feedback['comparison']['adopted'] is (not reject)
+    assert 'per_task' not in json.dumps(feedback)
+    assert all(row['turns'][0]['prompt'] not in json.dumps(feedback)
+               for row in state['dataset']['validation'])
+    assert flow._main_context(state)['last_candidate_feedback'] == feedback
+    analyze_contexts = [json.loads(r['messages'][1]['content']) for r in requests
+                        if 'failure analyst' in r['messages'][0]['content']]
+    assert analyze_contexts[-1]['last_candidate_feedback'] == feedback
+    captured = {}
+    monkeypatch.setattr(flow, '_agent', lambda state, role, context, awaiting: captured.update(context))
+    state['stage'] = 'edit'
+    flow._dispatch(state)
+    assert captured['last_candidate_feedback'] == feedback
+    assert captured['sources'] == artifacts.text_sources(state['current']['path'])
+    captured.clear()
+    state['stage'] = 'build'
+    flow._dispatch(state)
+    assert 'last_candidate_feedback' not in captured
     train_ids = {row['id'] for row in state['dataset']['train']}
     for request in requests:
         system = request['messages'][0]['content']
@@ -223,6 +429,32 @@ def test_full_workflow_real_workers_sandbox_and_independent_adoption(tmp_path, e
     assert 'fixture-secret' not in (tmp_path / 'run' / 'state.json').read_text()
     assert read_json(tmp_path / 'run' / 'delivery.json')['final_test'] == 'not_run'
     assert (Path(config['harness']) / 'agent.py').read_text() == actor_source()
+
+
+def test_source_change_feedback_tracks_text_binary_additions_and_deletions(tmp_path):
+    before, after = tmp_path / 'before', tmp_path / 'after'
+    before.mkdir()
+    after.mkdir()
+    (before / 'old.txt').write_text('deleted text\n')
+    (after / 'new.txt').write_text('added text\n')
+    (before / 'rule.py').write_text('answer = 1\n')
+    (after / 'rule.py').write_text('answer = 2\n')
+    (after / 'empty.txt').write_text('')
+    (before / 'no-newline.txt').write_text('alpha')
+    (after / 'no-newline.txt').write_text('beta')
+    (before / 'asset.bin').write_bytes(b'\xff\xfe')
+    (after / 'asset.bin').write_bytes(b'\xff\x00')
+    for directory in (before, after):
+        (directory / 'unchanged.txt').write_text('same\n')
+    changes = {item['path']: item for item in artifacts.source_changes(before, after)}
+    assert set(changes) == {'old.txt', 'new.txt', 'rule.py', 'empty.txt', 'asset.bin', 'no-newline.txt'}
+    assert changes['old.txt']['after_sha256'] is None and '-deleted text' in changes['old.txt']['diff']
+    assert changes['new.txt']['before_sha256'] is None and '+added text' in changes['new.txt']['diff']
+    assert '-answer = 1' in changes['rule.py']['diff'] and '+answer = 2' in changes['rule.py']['diff']
+    assert changes['empty.txt']['before_sha256'] is None and changes['empty.txt']['after_sha256']
+    assert changes['asset.bin']['binary'] and 'diff' not in changes['asset.bin']
+    assert changes['asset.bin']['before_sha256'] != changes['asset.bin']['after_sha256']
+    assert '-alpha\n\\ No newline at end of file\n+beta\n' in changes['no-newline.txt']['diff']
 
 
 @pytest.mark.parametrize('fields', [
@@ -321,8 +553,8 @@ def test_measurement_resumes_only_unfinished_trials_and_checks_identity(tmp_path
     calls = []
 
     def actor(repo, task, **kw):
-        calls.append(task['task_id'])
-        if task['task_id'].startswith('q1') and calls.count(task['task_id']) == 1:
+        calls.append(task['goal'])
+        if task['goal'] == rows[1]['turns'][0]['prompt'] and calls.count(task['goal']) == 1:
             raise RuntimeError('authored execution interruption')
         label = re.search(r'label: ([0-9a-f]+)', task['goal']).group(1)
         return {'answer': label[::-1], 'trace': '', 'exit_code': 0, 'verdict': {}}
@@ -331,14 +563,59 @@ def test_measurement_resumes_only_unfinished_trials_and_checks_identity(tmp_path
     with pytest.raises(RuntimeError, match='interruption'):
         execution.measure(payload, run_root=root, progress=lambda value: None, actor=actor)
     result = execution.measure(payload, run_root=root, progress=lambda value: None, actor=actor)
-    assert calls == ['q0-turn-0', 'q1-turn-0', 'q1-turn-0', 'q2-turn-0']
+    assert calls == [rows[index]['turns'][0]['prompt'] for index in (0, 1, 1, 2)]
     assert len(result['measurements']) == 3
     payload['questions'] = rows + fixture_questions(4)[3:]
     execution.measure(payload, run_root=root, progress=lambda value: None, actor=actor)
-    assert calls[-1] == 'q3-turn-0' and len(calls) == 5
+    assert calls[-1] == fixture_questions(4)[3]['turns'][0]['prompt'] and len(calls) == 5
     (path / 'agent.py').write_text(actor_source(True))
     with pytest.raises(ValueError, match='changed'):
         execution.measure(payload, run_root=root, progress=lambda value: None, actor=actor)
+
+
+def test_actor_public_input_does_not_change_with_answer_metadata(tmp_path, monkeypatch):
+    config = fixture_config(tmp_path)
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    path = Path(config['harness'])
+    row = fixture_questions(1)[0]
+    row.update(id='correct-answer-secret', category='correct-category-secret',
+               family='correct-family-secret')
+    payload = {'config': config, 'candidate': {'path': str(path), 'sha256': artifacts.identity(path)},
+               'questions': [row], 'models': {}, 'sample': 'formal', 'run_id': 'blind'}
+    seen = []
+    def actor(repo, task, **kwargs):
+        seen.append(deepcopy(task))
+        return {'answer': 'unused', 'trace': '', 'exit_code': 0, 'verdict': {}}
+    execution.measure(payload, run_root=tmp_path / 'receipts', progress=lambda _: None, actor=actor)
+    row.update(id='different-answer-secret', category='different-category-secret',
+               family='different-family-secret')
+    row['turns'][0]['scoring']['answers'] = ['new-reference-secret']
+    execution.measure(payload, run_root=tmp_path / 'receipts', progress=lambda _: None, actor=actor)
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert 'secret' not in json.dumps(seen)
+    assert seen[0]['goal'] == row['turns'][0]['prompt']
+
+
+def test_actor_task_id_does_not_depend_on_future_turns(tmp_path, monkeypatch):
+    config = fixture_config(tmp_path)
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    path = Path(config['harness'])
+    row = fixture_questions(1)[0]
+    row['turns'].append(deepcopy(row['turns'][0]))
+    row['turns'][1]['prompt'] = 'Unrevealed follow-up question A.'
+    payload = {'config': config, 'candidate': {'path': str(path), 'sha256': artifacts.identity(path)},
+               'questions': [row], 'models': {}, 'sample': 'formal', 'run_id': 'future-blind'}
+    seen = []
+    def actor(repo, task, **kwargs):
+        seen.append(deepcopy(task))
+        return {'answer': 'unused', 'trace': '', 'exit_code': 0, 'verdict': {}}
+    execution.measure(payload, run_root=tmp_path / 'receipts', progress=lambda _: None, actor=actor)
+    row['turns'][1]['prompt'] = 'A different unrevealed follow-up question B.'
+    execution.measure(payload, run_root=tmp_path / 'receipts', progress=lambda _: None, actor=actor)
+    assert len(seen) == 4
+    assert seen[0] == seen[2]
+    assert seen[1]['task_id'] != seen[3]['task_id']
+    assert 'follow-up' not in json.dumps(seen[0])
 
 
 def measurement(rows, value):
@@ -421,17 +698,79 @@ def test_validation_expansion_changes_phase_but_training_expansion_does_not(tmp_
     state['dataset'] = original
     state['validation_measurements'] = measurement(original['validation'], 0.5)
     state['train_measurements'] = measurement(original['train'], 0.5)
+    flow.store.event(state, 'baseline_measured', phase=1)
     state['data_purpose'] = 'train'
     state['verified'] = fixture_questions(13)[12:]
     flow._publish_data(state)
     assert state['phase'] == 1 and state['stage'] == 'train'
     assert state['dataset']['validation'] == original['validation']
+    assert flow._main_context(state)['workflow_progress']['completed_train_expansion_attempts'] == 1
     state['data_purpose'] = 'validation'
     state['verified'] = fixture_questions(14)[13:]
     flow._publish_data(state)
     assert state['phase'] == 2 and state['stage'] == 'validate_current'
     assert state['validation_measurements'] == {}
     assert state['phase_reference'] == state['current']
+    assert flow._main_context(state)['workflow_progress']['completed_validation_expansion_attempts'] == 1
+
+
+def test_rejected_validation_expansion_does_not_create_an_empty_phase(tmp_path):
+    flow = Workflow(tmp_path / 'run', env={})
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    original = data.partition(fixture_questions(), fraction=.5, seed='empty-expansion')
+    state.update(dataset=original, train_measurements=measurement(original['train'], 1),
+                 validation_measurements=measurement(original['validation'], 1),
+                 data_purpose='validation', verified=[], data_attempted=2)
+    flow.store.event(state, 'baseline_measured', phase=1)
+    flow._publish_data(state)
+    assert state['phase'] == 1 and state['stage'] == 'analyze'
+    assert state['dataset'] == original
+    assert state['validation_measurements'] == measurement(original['validation'], 1)
+    progress = flow._main_context(state)['workflow_progress']
+    assert progress['completed_validation_expansion_attempts'] == 1
+    assert progress['construction_publications'][-1]['attempted'] == 2
+    assert progress['construction_publications'][-1]['approved'] == 0
+
+
+def test_failed_publication_can_rebuild_unpublished_data_without_zero_size_batches(tmp_path):
+    from copy import deepcopy
+    flow = Workflow(tmp_path / 'run', env={})
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    original = data.partition(fixture_questions(), fraction=.5, seed='publication-repair')
+    overlap = deepcopy(original['validation'][0])
+    overlap['id'] = 'new-overlapping-question'
+    state.update(dataset=original, train_measurements=measurement(original['train'], 1),
+                 validation_measurements=measurement(original['validation'], 1),
+                 data_purpose='train', verified=[overlap], draft_origin='generated',
+                 requested_count=2, data_attempted=2, data_seen=[overlap], data_batches=[overlap])
+    with pytest.raises(ValueError, match='other partition'):
+        flow._publish_data(state)
+    flow._failure(state, 'new question overlaps the other partition', {'stage': 'publish'})
+    assert 'rebuild_data' in flow._main_context(state)['allowed_actions']
+    flow._decide(state, {'action': 'rebuild_data', 'reason': 'Replace unpublished overlapping questions.',
+                         'objective': 'Use independent templates.', 'confidence': 1})
+    assert state['stage'] == 'build' and state['requested_count'] == 2
+    assert not {'data_attempted', 'data_seen', 'data_batches'} & state.keys()
+    assert state['dataset'] == original
+    assert any(e['kind'] == 'unpublished_data_rebuild' for e in state['events'])
+
+
+def test_real_data_growth_counts_completed_operations_and_reuses_unchanged_trials(tmp_path, endpoint):
+    env, _, mode = endpoint
+    mode['growth_cycle'] = True
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(fixture_config(tmp_path))
+    state = drive(flow, timeout=120)
+    assert state['stage'] == 'frozen', state.get('error')
+    assert state['phase'] == 2 and state['attempt'] == 0
+    assert {side: len(rows) for side, rows in state['dataset'].items()} == {'train': 8, 'validation': 8}
+    progress = flow._main_context(state)['workflow_progress']
+    assert progress['completed_train_expansion_attempts'] == 1
+    assert progress['completed_validation_expansion_attempts'] == 1
+    assert progress['completed_diagnostics'] == 1
+    assert len(list((flow.store.root / 'observations').glob('*.json'))) == 17
 
 
 def test_independent_verifier_must_supply_custom_scorer_tests():

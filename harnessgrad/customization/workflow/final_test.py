@@ -6,7 +6,7 @@ import time
 
 from .acceptance import summary
 from .contracts import digest, model_identity, read_json
-from .data import questions
+from .data import assert_scoring_protocol, questions
 from .store import Store, atomic
 
 
@@ -25,6 +25,7 @@ def launch(workflow, dataset):
         if not isinstance(raw, dict) or set(raw) != {'questions'}:
             raise ValueError('final dataset needs the explicit authored questions schema')
         rows = questions(raw['questions'])
+        assert_scoring_protocol(rows, original['config']['protocol'])
         store = Store(workflow.store.root / 'final-test')
         identity = digest({'dataset': rows, 'candidate': original['current'],
                            'models': original['models'], 'config': original['config_sha256']})

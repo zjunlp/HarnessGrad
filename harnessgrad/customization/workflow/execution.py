@@ -17,6 +17,7 @@ import time
 from . import agents
 from .artifacts import identity
 from .contracts import digest, encode, number, read_json
+from .data import assert_scoring_protocol
 from .store import atomic
 
 
@@ -113,6 +114,7 @@ def _measure(payload, *, run_root, progress, actor=None):
     from harnessgrad.execution import candidate_runtime
     actor = run_one if actor is None else actor
     config = payload['config']
+    assert_scoring_protocol(payload['questions'], config['protocol'])
     Path(os.environ.get('HARNESSGRAD_WORK_ROOT', str(Path(run_root) / 'runtime'))).mkdir(parents=True, exist_ok=True)
     candidate = payload['candidate']
     if identity(candidate['path']) != candidate['sha256']:
@@ -161,7 +163,11 @@ def _measure(payload, *, run_root, progress, actor=None):
                 goal = turn['prompt']
                 if dialogue:
                     goal = 'Previous conversation:\n' + encode(dialogue) + '\nCurrent question:\n' + goal
-                task = {'task_id': row['id'] + '-turn-' + str(turn_index), 'goal': goal,
+                # Authored IDs may encode labels/references. Runtime identity is
+                # derived only from already-public dialogue text, and remains
+                # stable across candidates, trials and evaluator metadata edits.
+                public_id = digest([item['prompt'] for item in row['turns'][:turn_index + 1]])
+                task = {'task_id': 'qa-' + public_id + '-turn-' + str(turn_index), 'goal': goal,
                         'submission': {'kind': 'text'}}
                 started = time.monotonic()
                 raw = actor(repo, task, sandbox=True, setup={'files': []},

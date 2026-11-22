@@ -103,6 +103,22 @@ chosen by Main creates a separate recorded job with its own declared boundary.
 Sources may contain explicit `text`, a UTF-8 `path`, or a public HTTPS `url`. The
 Builder uses these snapshots and can receive additional research requested by Main.
 Research and question generation do not grant the measured Harness retrieval rights.
+
+When the task has a uniform turn layout, optional `protocol.turn_scoring` can make
+its declared public scorer settings executable. For example:
+`[{"kind":"exact","case_sensitive":true},{"kind":"numeric","absolute_tolerance":0.000001,"relative_tolerance":0}]`.
+This fixes the number of turns and the listed settings. Exact and numeric rules
+require all shown settings; rubric and command rules accept only `kind`. Reference
+answers, rubric criteria and scorer code remain in private per-question records,
+never in this public configuration. The task/evaluation owner supplies the settings
+before initialization; they are frozen with the protocol and cannot be edited by
+Main or Improve. Every imported source, generated batch, publication, measurement
+and final-test input must match. Agreement between Builder and Verifier cannot
+override a mismatch; the program reports field locations and counts without
+rewriting records or exposing reference values. Omitting the field preserves the
+existing per-question schema, including mixed turn layouts. This check does not
+automatically translate natural-language requirements or replace semantic review.
+
 `external_knowledge: false` requires actor network isolation. Knowledge or tool edits
 are candidate source changes and participate in candidate identity and acceptance.
 
@@ -223,17 +239,48 @@ the scheduler's portable record ID. `number` and `text` wrap an expression for a
 explicit scalar conversion. Field paths support nested keys and array indices;
 native multi-turn/scoring arrays can be copied whole. No arbitrary mapping code
 runs, and unsupported structures fail explicitly without free-form fallback.
+Import mapping diagnostics report all unwrapped constant locations together. The
+template requires explicit `literal` expressions even for scoring kind, booleans
+and numerical tolerances; concrete scoring output examples are not templates.
+Review checks use the platform's original record IDs, supplied separately as
+`required_record_ids`. A source question ID belongs in `expected.id`; substituting
+it for a check's `record_id` is rejected with field-specific repair guidance.
+Diagnostics expose schema field locations, not private values or arbitrary keys.
+Builder receives original examples directly in `source_rows`, with scheduler IDs
+separate in `source_record_ids`. Field paths start at each original row, exactly
+the object shown to Builder; internal evaluator wrappers are not another path level.
+A literal `content` key in the original data remains a normal nested field; the
+program never silently strips a path prefix. Mapping retries and `revise_mapping`
+return the same source's rejected plan to Builder as `repair.previous_mapping`.
+Plans from other sources are not used as the current repair proposal.
 An optional plan-level `supporting_sources` list cites supplied reference documents;
 unknown IDs are rejected. The program adds original-file provenance and computes
-the original-record hash. These `sources`/`evidence` fields are outside the four-field
-template and are explicitly identified as program-produced to the independent reviewer.
+the original-record hash. These `sources`/`evidence` fields stay in the full converted
+artifact; `converted_examples` in the mapping review contains only the four template
+fields. The original input remains available separately. Review checks allow equal
+JSON numeric values such as `720` and `720.0`; they still distinguish strings and
+booleans, require exact numeric equality, and never rewrite the stored original or
+relax its scoring tolerance.
+Mapping review assesses faithful conversion; the subsequent Solve/Verifier step
+assesses reference correctness. A disputed original answer is not permission to
+rewrite it during mapping. Main receives only the active review's verdict and
+program-checked counts of matching, mismatching, missing or invalid example checks.
+These counts never override a rejection. A reviewer retry receives its own previous
+reply and those counts, allowing it to revisit a mistaken rejection without asking
+Builder to change a correct mapping. Example contents and review prose stay with
+the data roles.
 
 Verifier first solves public questions without original answer records, then audits
-the converted questions. Rejected/uncertain training and pool questions remain
-withheld. **Supplied validation always retains its original records and references**;
-review objections become `retained_original_validation_with_flag` entries in
-`data_issues`. The scheduler does not treat disagreement as permission to change
-the denominator. Unusable scoring or missing fields block evaluation. Command
+the converted questions. **Semantic review objections do not remove user-provided
+training, pool or validation records.** The preserved question/reference is distinct
+from an independent solver's prediction; a disagreement does not itself establish
+a bad reference or a changed conversion. Reviews identify their `subject` as
+question, reference, conversion, scorer, independent_solution or unspecified.
+Objections become `retained_original_train_with_flag`,
+`retained_original_pool_with_flag` or `retained_original_validation_with_flag`
+entries in `data_issues`. Deterministic duplicate/overlap rules still apply. The
+scheduler checks conversion fidelity before review and again before publication.
+Unusable scoring or missing fields block evaluation. Command
 scorers still require independent executable test cases even for disputed records.
 Detailed objections remain in evaluator job artifacts, outside Main/Improve context.
 
@@ -253,6 +300,9 @@ earlier records. `revise_mapping` repairs only the current source's unapproved
 mapping, using detailed review feedback confined to data roles. Retrying a mapping
 review does not change its proposed template. Existing runs using the older free-form
 conversion policy cannot be upgraded in place; start a new run and preserve old evidence.
+The preserved-import policy is `reviewed_mapping_preserved_imports_v2`; older
+policies that filtered disputed training records require a fresh run even before
+measurement rather than silently reinterpreting their reviewed batches.
 
 JSON/JSONL imports reject duplicate fields and nonfinite numbers, including numeric
 overflow. CSV imports require unique nonempty column names and a consistent number
@@ -264,6 +314,20 @@ Already initialized originals remain immutable.
 Exact duplicate detection preserves operators, case and turn boundaries: `2+2`
 and `2*2`, or case-sensitive literals, must not silently become one question.
 Similarity grouping still keeps related variants in the same statistical family.
+For imported questions, character similarity only proposes relatedness components.
+This screening can miss paraphrases with substantially different wording; a completed
+review certifies coverage of the proposed components, not exhaustive semantic deduplication.
+Declare known shared-case relationships with `family`. Check proposal recall separately
+from the reviewer's grouping accuracy.
+Before publication, the independent data verifier groups their underlying cases from
+public prompts and opaque question/family IDs; it receives no reference answers,
+categories or declared partition labels. Common templates and follow-up wording do
+not establish a shared case. Complete coverage is required, and exact duplicates or
+declared families cannot be split by the reviewer. An uncertain review blocks
+publication. Confirmed same-case questions still cannot cross fixed train/validation
+uses. The grouping receipt binds the reviewed input version, and its detailed reasons
+remain on the data side. This extra review does not run the candidate Harness.
+Generated-question partitioning retains its existing conservative similarity grouping.
 
 Raw imported originals and their declared input files are protected evaluator paths.
 A Harness runtime declaration that would expose them is rejected. This API imports
@@ -279,6 +343,11 @@ An explicit approved-data delivery target can justify a new Main-planned attempt
 Only independently approved generated questions enter the published dataset. No partial
 initial collection is measured before publication. Solve/Verifier receive the source
 documents cited by their current questions rather than every source in the run.
+Their requests declare `expected_question_count`; a partial response reports expected
+and returned counts and blocks the entire batch. The assigned questions already exist
+before publication, so a missing answer/review is not proof of missing imported data.
+Recovery should correct the reply without silently dropping records or restarting
+unchanged sources solely because the published count is still zero.
 
 Main receives program-derived counts of completed training/validation construction
 attempts and diagnostics, with attempted and approved counts for each publication.

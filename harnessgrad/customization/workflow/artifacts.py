@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import difflib
+import hashlib
 from pathlib import Path
 import shutil
 import stat
@@ -65,6 +67,35 @@ def text_sources(root):
             raise ValueError('selected source exceeds 2 MiB; configure a narrower harness root')
         output[name] = content
     return output
+
+
+def source_changes(parent, candidate):
+    """Describe actual checked file changes, without running candidate code."""
+    before_files, after_files = source_files(parent), source_files(candidate)
+    before_text, after_text = text_sources(parent), text_sources(candidate)
+    def sha(path):
+        if path is None:
+            return None
+        with path.open('rb') as stream:
+            return hashlib.file_digest(stream, 'sha256').hexdigest()
+    changes = []
+    for name in sorted(before_files.keys() | after_files.keys()):
+        before, after = sha(before_files.get(name)), sha(after_files.get(name))
+        if before == after:
+            continue
+        change = {'path': name, 'before_sha256': before, 'after_sha256': after}
+        if ((name not in before_files or name in before_text)
+                and (name not in after_files or name in after_text)):
+            lines = difflib.unified_diff(
+                before_text.get(name, '').splitlines(keepends=True),
+                after_text.get(name, '').splitlines(keepends=True),
+                fromfile='parent/' + name, tofile='candidate/' + name)
+            change['diff'] = ''.join(line if line.endswith('\n')
+                                     else line + '\n\\ No newline at end of file\n' for line in lines)
+        else:
+            change['binary'] = True
+        changes.append(change)
+    return changes
 
 
 def apply_proposal(parent, destination, proposal, *, adaptation=False):

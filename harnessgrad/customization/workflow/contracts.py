@@ -52,6 +52,26 @@ def text(value, name):
     return value
 
 
+def validate_turn_scoring(rules):
+    """Public per-turn scorer settings, never per-question reference material."""
+    if not isinstance(rules, list) or not rules:
+        raise ValueError('protocol turn_scoring must be a nonempty list')
+    fields = {'exact': {'kind', 'case_sensitive'},
+              'numeric': {'kind', 'absolute_tolerance', 'relative_tolerance'},
+              'rubric': {'kind'}, 'command': {'kind'}}
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get('kind'), str):
+            raise ValueError('invalid protocol turn scoring constraint')
+        kind = rule['kind']
+        if kind not in fields or set(rule) != fields[kind]:
+            raise ValueError('protocol turn scoring needs explicit scorer settings without references')
+        if kind == 'exact' and type(rule['case_sensitive']) is not bool:
+            raise ValueError('protocol case_sensitive must be boolean')
+        if kind == 'numeric':
+            for key in ('absolute_tolerance', 'relative_tolerance'):
+                number(rule[key], 'protocol ' + key)
+
+
 def configuration(raw, *, base):
     """Resolve explicit paths, without opening tests or discovering a local dataset."""
     allowed = {'schema', 'goal', 'harness', 'sources', 'protocol', 'data', 'execution',
@@ -80,9 +100,12 @@ def configuration(raw, *, base):
             if key in source:
                 text(source[key], f'source {key}')
     protocol = result.get('protocol')
-    if not isinstance(protocol, dict) or set(protocol) != {
-            'description', 'external_knowledge', 'network', 'aggregation', 'turn_aggregation'}:
+    required_protocol = {'description', 'external_knowledge', 'network', 'aggregation', 'turn_aggregation'}
+    if (not isinstance(protocol, dict) or not required_protocol <= set(protocol)
+            or set(protocol) - required_protocol - {'turn_scoring'}):
         raise ValueError('protocol needs description, information permissions and explicit score aggregation')
+    if 'turn_scoring' in protocol:
+        validate_turn_scoring(protocol['turn_scoring'])
     if protocol['aggregation'] != 'mean_task_score' or protocol['turn_aggregation'] != 'mean':
         raise ValueError('this authored QA adapter supports mean_task_score and mean turn aggregation only')
     text(protocol['description'], 'protocol description')
