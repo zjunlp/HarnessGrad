@@ -71,3 +71,53 @@ def test_owned_name_publication_precedes_runtime_entry(tmp_path, monkeypatch):
         'schema': 'harnessgrad.native-cleanup.v1', 'containers': [runtime.name]}
     with pytest.raises(FileExistsError):
         supervisor.publish_runtime(runtime)
+
+
+def test_repeated_stop_allows_export_child_to_finish(tmp_path):
+    worker = tmp_path / 'worker.py'
+    worker.write_text("""import signal, subprocess, sys, threading
+from pathlib import Path
+
+ready, exporting, release, receipt = map(Path, sys.argv[1:])
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+ready.touch()
+if not stop.wait(5):
+    sys.exit(1)
+child = subprocess.run([sys.executable, '-c', '''
+import sys, time
+from pathlib import Path
+exporting, release = map(Path, sys.argv[1:])
+exporting.touch()
+while not release.exists():
+    time.sleep(.005)
+''', str(exporting), str(release)])
+if child.returncode:
+    sys.exit(3)
+receipt.write_text('{}')
+""")
+    ready, exporting, release, receipt = [tmp_path / name for name in
+                                          ('ready', 'exporting', 'release', 'receipt')]
+
+    def request_shutdown():
+        for marker, sig in ((ready, signal.SIGTERM), (exporting, signal.SIGINT)):
+            deadline = time.monotonic() + 3
+            while not marker.exists():
+                if time.monotonic() >= deadline:
+                    return
+                time.sleep(.005)
+            os.kill(os.getpid(), sig)
+        time.sleep(.05)
+        release.touch()
+
+    sender = threading.Thread(target=request_shutdown)
+    sender.start()
+    try:
+        result = supervisor.supervise(SimpleNamespace(receipt=receipt), worker,
+                                      list(map(str, (ready, exporting, release, receipt))),
+                                      worker_flag='HG_TEST_WORKER', grace_s=4)
+    finally:
+        sender.join(timeout=7)
+    assert result == 0
+    assert release.exists()
+    assert json.loads(receipt.read_text())['supervisor']['forced_stop'] is False

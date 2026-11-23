@@ -80,9 +80,9 @@ def supervise(args, entrypoint, argv, *, worker_flag, ownership_env='HG_NATIVE_C
     proc = None
     previous = {}
     def stop(*_):
+        # The poll loop sends TERM once. Re-forwarding it during the grace
+        # period can kill a new child that is exporting the final result.
         stopped.set()
-        if proc is not None:
-            kill_group(proc, signal.SIGTERM)
     for sig in (signal.SIGTERM, signal.SIGINT):
         previous[sig] = signal.signal(sig, stop)
     ownership = args.receipt.parent / (label + '-owned-' + uuid.uuid4().hex + '.json')
