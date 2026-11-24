@@ -9,14 +9,16 @@ from pathlib import Path
 import time
 import uuid
 
-from .acceptance import compare, summary
+from .acceptance import compare, summary, reachability
 from .artifacts import apply_proposal, basic_check, capture, identity, source_changes, text_sources
-from .contracts import SCHEMA, digest, implementation_identity, model_identity, number, positive_int, read_json, text
-from .data import append_questions, assert_scoring_protocol, partition, public_question, questions, review_result
+from .contracts import SCHEMA, digest, implementation_identity, model_identity, positive_int, read_json, text
+from .data import append_questions, assert_scoring_protocol, normalize_reviews, partition, public_question, questions, review_result
 from .store import Store, atomic
 from . import imports as user_data
 from . import import_mapping
+from . import evidence
 from . import overlap
+from . import stopping, planning, runtime_contract
 
 TERMINAL = {'frozen', 'incomplete'}
 
@@ -53,6 +55,27 @@ def data_coverage(dataset):
     return {side: {'count': len(rows),
                    'categories': dict(sorted(Counter(row['category'] for row in rows).items()))}
             for side, rows in dataset.items()}
+
+
+def resource_records(events):
+    """Keep every completion identity/timing, without repeating per-call metadata."""
+    records = []
+    for event in events:
+        if event['kind'] != 'job_completed':
+            continue
+        usage = event.get('usage') or {}
+        calls = usage.get('calls', [])
+        complete_usage = (usage.get('logical_calls', len(calls)) == len(calls)
+                          and all(not c.get('unknown_transport_attempts', 0) for c in calls))
+        known = lambda key: sum(c[key] for c in calls if isinstance(c.get(key), (int, float))) \
+            if complete_usage and calls and all(isinstance(c.get(key), (int, float)) for c in calls) else None
+        records.append({'job': event['job'], 'status': event['status'], 'elapsed_s': event.get('elapsed_s'),
+                        'reported_calls': len(calls), 'reported_input_tokens': known('prompt_tokens'),
+                        'reported_output_tokens': known('completion_tokens'),
+                        'logical_calls': usage.get('logical_calls'),
+                        'transport_attempts': usage.get('transport_attempts'),
+                        'usage_note': 'reported_calls counts usage receipts, not requests reaching the provider; missing usage is unknown'})
+    return records
 
 
 class Workflow:
@@ -150,22 +173,93 @@ class Workflow:
     def _context(self, state):
         return {'goal': state['config']['goal'], 'protocol': state['config']['protocol'],
                 'workflow_progress': workflow_progress(state),
-                'actor_contract': {
-                    'task_fields': ['task_id', 'goal', 'submission', 'cli_task'],
-                    'goal': 'Public question; later turns include prior public questions and actual answers.',
-                    'cli_task': 'Platform-rendered public goal and delivery instructions for CLI adapters.',
-                    'submission': {'kind': 'text'},
-                    'output': 'Write the final answer to answer.txt in the supplied workdir.',
-                    'metadata': 'category, family, sources, evidence and scoring are evaluator-only; '
-                                'they are NOT fields of the runtime task. Implement behavior using '
-                                'the public goal, not unavailable metadata or question-ID lookups.',
-                    'observations': 'Each measured turn.answer is the actual scored submission. '
-                                    'Trace events can contain intermediate or superseded replies; '
-                                    'inspect the Harness source before alleging a scoring mismatch.'}}
+                'actor_contract': runtime_contract.contract()}
+
+    def _state_facts(self, state):
+        return {**planning.ledger(state), 'completion': self._completion(state),
+                'validation': self._validation_summary(state) if state['validation_measurements'] else None,
+                'acceptance_reachability': self._acceptance_reachability(state)}
+
+    def _closure_gate(self, state):
+        key = planning.closure_key(state)
+        previous = [r for r in state.get('closure_requests', []) if r['key'] == key]
+        facts, jobs = {}, []
+        for record in previous:
+            jid = record.get('job')
+            if jid:
+                jobs.append(jid)
+                request = read_json(self.store.root / 'jobs' / jid / 'request.json')
+                facts.update({f['id']: f for f in request['payload']['context']['program_facts']})
+        return {'evidence_version': key, 'previous': previous, 'review_jobs': jobs,
+                'facts': list(facts.values()), 'fact_ids': list(facts),
+                'used_responses': [r['response_key'] for r in previous]}
+
+    def _edit_context(self, state, task_ids=None):
+        training = self._training(state)
+        if task_ids is not None:
+            training = [item for item in training if item['question']['id'] in task_ids]
+        return {**self._context(state), 'sources': text_sources(state['current']['path']),
+                'objective': state.get('objective', 'Improve the candidate'), 'training': training,
+                'training_scope': {'selected': [x['question']['id'] for x in training],
+                                   'total': len(state['dataset']['train']), 'aggregates_cover_full_partitions': True},
+                'runtime_example': runtime_contract.training_example(training),
+                'state_facts': self._state_facts(state), 'analysis': state['analysis'],
+                'last_candidate_feedback': state.get('last_candidate_feedback'),
+                'provided_materials': state['sources'], 'resources': state['knowledge']}
 
     def _training(self, state):
-        return [{'question': row, 'trials': state['train_measurements'].get(row['id'], [])}
-                for row in state['dataset']['train']]
+        # Review prose can quote other records, including validation questions.
+        # Only scoped codes and this training record's import identity may cross.
+        reviews = {item['id']: {'status': item['status'], 'record_id': item.get('record_id'),
+                               **{key: item.get('review', {}).get(key)
+                                  for key in ('verdict', 'issue', 'subject')}}
+                   for item in state.get('data_issues', [])
+                   if item.get('status', '').startswith('retained_original_')}
+        for review in reviews.values():
+            if review['issue'] not in {'duplicate', 'reference_error', 'ambiguous', 'unsupported',
+                                       'scorer_error', 'protocol_mismatch'}:
+                review['issue'] = 'unspecified'
+        return evidence.training_context(state['dataset']['train'], state['train_measurements'], reviews=reviews)
+
+    def _analysis_context(self, state, task_ids=None):
+        facts = [evidence.fact('workflow_progress', {
+            'candidate_sha256': state['current']['sha256'],
+            'config_sha256': state['config_sha256'], 'phase': state['phase']}, workflow_progress(state))]
+        for side in ('train', 'validation'):
+            rows = state['dataset'][side]
+            report = summary(rows, state[side + '_measurements'], state['config']['execution']['trials'])
+            facts.append(evidence.fact(side + '_summary', {
+                'partition': side, 'candidate_sha256': state['current']['sha256'],
+                'dataset_sha256': digest(rows)}, {
+                    'score': report['score'], 'count': report['count'], 'categories': report['categories'],
+                    'category_counts': dict(Counter(row['category'] for row in rows))}))
+        feedback = state.get('last_candidate_feedback')
+        capacity = self._acceptance_reachability(state)
+        facts.append(evidence.fact('acceptance_reachability', {
+            'candidate_sha256': state['current']['sha256'],
+            'dataset_sha256': digest(state['dataset']['validation']),
+            'policy_sha256': digest(state['config']['acceptance'])}, capacity))
+        if feedback:
+            comparison = feedback['comparison']
+            facts.append(evidence.fact('validation_comparison', {
+                'partition': 'validation', 'parent_sha256': feedback['parent_sha256'],
+                'candidate_sha256': feedback['candidate_sha256'],
+                'validation_version': comparison.get('validation_version')}, comparison))
+        training = self._training(state)
+        if task_ids is not None:
+            training = [item for item in training if item['question']['id'] in set(task_ids)]
+        return {**self._context(state), 'training': training, 'evidence_contract': 'references_v2',
+                'acceptance_reachability': capacity,
+                'analysis_objective': state.get('objective'),
+                'training_scope': {'selected': [item['question']['id'] for item in training],
+                                   'total': len(state['dataset']['train']),
+                                   'aggregates_cover_full_partitions': True},
+                'provided_materials': state['sources'],
+                'runtime_example': runtime_contract.training_example(training),
+                'state_facts': self._state_facts(state),
+                'current_candidate_sha256': state['current']['sha256'], 'program_facts': facts,
+                'validation': self._validation_summary(state), 'history': state['history'],
+                'last_candidate_feedback': feedback}
 
     def _previous_mapping(self, state):
         """Return a rejected plan only to the same source's data builder."""
@@ -194,6 +288,37 @@ class Workflow:
         cited = {sid for row in state['draft'] for sid in row['sources']}
         return [source for source in state['sources'] if source['id'] in cited]
 
+    def _completion(self, state):
+        reports = {}
+        for side in ('train', 'validation'):
+            try:
+                rows = state['dataset'][side]
+                reports[side] = summary(rows, state[side + '_measurements'], state['config']['execution']['trials']) if rows else None
+            except ValueError:
+                reports[side] = None
+        target = state['config'].get('target')
+        score = reports['validation']['score'] if reports['validation'] else None
+        floors = state['config']['acceptance']['hard_floors']
+        hard_failures = [key for key, floor in floors.items()
+                         if reports['validation'] is None or reports['validation']['categories'].get(key, -1) < floor]
+        return {'candidate_sha256': state['current']['sha256'], 'target': target,
+                'validation_score': score, 'target_met': score >= target if score is not None and target is not None else None,
+                'measurements_complete': all(reports.values()),
+                'active_candidate': state['candidate'] is not None, 'hard_failures': hard_failures}
+
+    def _acceptance_reachability(self, state):
+        try:
+            return reachability(state['dataset']['validation'], state['validation_measurements'],
+                                trials=state['config']['execution']['trials'], policy=state['config']['acceptance'])
+        except ValueError:
+            return {'status': 'unknown', 'reason': 'Current validation measurements are incomplete.'}
+
+    def _advisory_recovery(self, state):
+        failure = state.get('advisory_failure') or state.get('failed_operation') or {}
+        return (failure.get('awaiting') in ('analyze', 'review_finish')
+                and (state.get('failed_operation') or {}).get('awaiting') in ('analyze', 'review_finish', 'helper')
+                and self._completion(state)['measurements_complete'] and not state['candidate'])
+
     def _main_context(self, state):
         ready = bool(state['dataset']['train'] and state['validation_measurements'])
         if state['error']:
@@ -210,12 +335,54 @@ class Workflow:
                 allowed.append('rebuild_data')
             if operation.get('awaiting') in ('sources', 'research_sources'):
                 allowed.append('research')
+            if self._advisory_recovery(state):
+                allowed.extend(['reanalyze', 'improve', 'diagnostic'])
+                if not self._completion(state)['hard_failures']:
+                    allowed.append('finish')
         elif ready:
             allowed = ['improve', 'build_train', 'extend_validation', 'research',
                        'diagnostic', 'delegate', 'finish', 'incomplete']
+            completion = self._completion(state)
+            if not completion['measurements_complete'] or completion['active_candidate'] or completion['hard_failures']:
+                allowed.remove('finish')
         else:
             allowed = ['research', 'build_train', 'incomplete']
+        failed = state.get('failed_operation') or {}
+        if (failed.get('awaiting') == 'review_finish' and
+                failed.get('diagnostics', {}).get('failure', '').startswith('repeated_invalid')):
+            allowed = [a for a in allowed if a != 'retry']
+        allowed.append('adjust_execution')
+        capacity = self._acceptance_reachability(state)
+        if capacity['status'] == 'unreachable' and 'improve' in allowed:
+            allowed.remove('improve')
+        reply_repair = None
+        if failed.get('awaiting') in ('verify', 'review_finish') and failed.get('job'):
+            result_path = self.store.root / 'jobs' / failed['job'] / 'result.json'
+            result = read_json(result_path) if result_path.exists() else {}
+            output = result.get('output', {})
+            repairs = output.get('contract_repairs', output.get('decision_repairs', []))
+            if repairs:
+                reply_repair = planning.repair_diagnostics(failed['awaiting'], repairs[-1]['error'])
+                request = read_json(self.store.root / 'jobs' / failed['job'] / 'request.json')
+                if planning.repeated_review_recovery(request, result, state['implementation_sha256']):
+                    allowed = [a for a in allowed if a != 'retry']
+                    reply_repair = {**reply_repair, 'repeated_recovery': True,
+                        'recovery': 'A separately scheduled corrective retry already returned the same invalid control '
+                                    'after receiving that exact feedback. Rewording the objective or using a new job ID '
+                                    'does not change the evidence. Choose justified different work or end incomplete.'}
         return {**self._context(state), 'allowed_actions': allowed,
+                'retry_role': {'edit': 'improve', 'plan': 'main'}.get(failed.get('awaiting'), failed.get('awaiting')),
+                'reply_repair': reply_repair,
+                'state_facts': self._state_facts(state), 'closure_gate': self._closure_gate(state),
+                'finish_basis_options': ['scope_complete', 'no_supported_plan'] +
+                    (['target_met'] if self._completion(state)['target_met'] else []) +
+                    (['statistical_limit'] if capacity['status'] == 'unreachable' else []),
+                'execution_policy': {'role_timeouts': state.get('role_timeouts', {}),
+                    'initial_request_timeout_s': state['config']['execution']['request_timeout_s']},
+                'execution_profile': planning.execution_profile(state['events']),
+                'training_catalog': [{'id': q['id'], 'category': q['category'],
+                    'scores': [x['score'] for x in state['train_measurements'].get(q['id'], [])]}
+                    for q in state['dataset']['train']],
                 'current': state['current']['sha256'], 'phase': state['phase'],
                 'analysis': state['analysis'], 'validation': self._validation_summary(state)
                 if state['validation_measurements'] else None,
@@ -248,6 +415,12 @@ class Workflow:
                                                for issue in state.get('data_issues', []))},
                 'last_candidate_feedback': state.get('last_candidate_feedback'),
                 'target': state['config'].get('target'), 'history': state['history'],
+                'completion': self._completion(state), 'finish_feedback': state.get('finish_feedback'),
+                'acceptance_reachability': capacity,
+                'adoption_blocked_actions': ['improve'] if capacity['status'] == 'unreachable' else [],
+                'provided_materials': state['sources'],
+                'helper_capabilities': {'file_access': False, 'network': False, 'execution': False,
+                                        'provided_materials_in_context': True, 'training_selection': 'task_ids'},
                 'recovery_note': state.get('recovery_note'),
                 'knowledge': state['knowledge'], 'helper_reports': state['helper_reports'],
                 'error': state['error'], 'failed_operation': state['failed_operation'],
@@ -258,12 +431,12 @@ class Workflow:
                                      if event['kind'] == 'main_decision'][-20:],
                 'recent_failures': [event for event in state['events']
                                     if event['kind'] == 'execution_failed'][-20:],
-                'resource_records': [event for event in state['events'] if event['kind'] == 'job_completed']}
+                'resource_records': resource_records(state['events'])}
 
     def _agent(self, state, role, context, awaiting):
         state['awaiting'] = awaiting
         self.store.submit(state, 'agent', {'role': role, 'context': context,
-                                         'timeout': state['config']['execution']['request_timeout_s']}, env=self.env)
+                                         'timeout': state.get('role_timeouts', {}).get(role, state['config']['execution']['request_timeout_s'])}, env=self.env)
 
     def _measure(self, state, side, candidate, awaiting, *, rows=None, sample='formal'):
         state['awaiting'] = awaiting
@@ -278,6 +451,8 @@ class Workflow:
             state = self.store.read()
             if digest(state['config']) != state['config_sha256']:
                 raise ValueError('run configuration changed; comparisons cannot resume')
+            if state.get('role_timeouts_sha256', digest({})) != digest(state.get('role_timeouts', {})):
+                raise ValueError('development execution settings changed outside scheduler')
             user_data.check_snapshots(state.get('import_receipts', []))
             self._check_validation_version(state)
             if state.get('implementation_sha256') != self.implementation:
@@ -294,7 +469,13 @@ class Workflow:
                     return 'running'
                 pending = state['pending']
                 state['pending'] = None
+                request = read_json(self.store.root / 'jobs' / pending['id'] / 'request.json')
+                payload = request['payload']
+                if payload.get('role') == 'review_finish' and state.get('closure_requests'):
+                    state['closure_requests'][-1]['job'] = pending['id']
                 self.store.event(state, 'job_completed', job=pending['id'],
+                                 role=payload.get('role', request['kind']), timeout_s=payload.get('timeout'),
+                                 input_bytes=len(json.dumps(payload.get('context', {})).encode()),
                                  status=result['status'], elapsed_s=result.get('elapsed_s'),
                                  usage=result.get('output', {}).get('usage'))
                 if result['status'] != 'completed':
@@ -317,6 +498,10 @@ class Workflow:
             return state['stage']
 
     def _failure(self, state, error, operation):
+        if operation.get('awaiting') in ('analyze', 'review_finish'):
+            state['advisory_failure'] = operation
+        elif operation.get('awaiting') != 'helper':
+            state.pop('advisory_failure', None)
         state['error'] = error
         state['failed_operation'] = operation
         self.store.event(state, 'execution_failed', error=error, operation=operation)
@@ -338,7 +523,12 @@ class Workflow:
                        'training': self._training(state) if stage == 'edit' else [],
                        'analysis': state['analysis'] if stage == 'edit' else None,
                        'last_candidate_feedback': state.get('last_candidate_feedback') if stage == 'edit' else None,
-                       'resources': state['knowledge'] if config['protocol']['external_knowledge'] else []}
+                       # Design-time material does not grant the Actor runtime retrieval.
+                       'provided_materials': state['sources'] if stage == 'edit' else [],
+                       'resources': state['knowledge'] if stage == 'edit' else []}
+            if stage == 'edit':
+                ids = state.pop('improve_task_ids', ((state.get('analysis') or {}).get('training_scope') or {}).get('selected'))
+                context = self._edit_context(state, ids)
             self._agent(state, 'adapt' if stage == 'adapt' else 'improve', context, stage)
         elif stage in ('sources', 'research_sources'):
             state['awaiting'] = stage
@@ -421,7 +611,7 @@ class Workflow:
                     state['import_plans'][state['mapping_source']]['plan'], state['draft'],
                     allowed_sources={s['id'] for s in state['sources']}, protocol=config['protocol'])
             self._agent(state, 'verify', {**self._context(state), 'sources': self._draft_sources(state),
-                'expected_question_count': len(state['draft']),
+                'expected_question_count': len(state['draft']), 'review_contract': 'outcome_v2',
                 'questions': state['draft'], 'independent_solutions': state['solutions'],
                 'preserved_import_ids': [row['id'] for row in state['draft']] if imported else [],
                 'conversion_fidelity_checked': imported,
@@ -453,18 +643,70 @@ class Workflow:
         elif stage == 'accept':
             self._accept(state)
         elif stage == 'analyze':
-            self._agent(state, 'analyze', {**self._context(state), 'training': self._training(state),
-                'validation': self._validation_summary(state), 'history': state['history'],
-                'last_candidate_feedback': state.get('last_candidate_feedback')}, 'analyze')
+            self._agent(state, 'analyze', self._analysis_context(state, state.pop('analysis_task_ids', None)), 'analyze')
+        elif stage == 'review_finish':
+            context = {**self._analysis_context(state, []), 'completion': self._completion(state),
+                       'proposed_finish': state['proposed_finish'], 'analysis': state['analysis'],
+                       'advisory_issue': state.get('closure_advisory_issue'),
+                       'current_sources': text_sources(state['current']['path']),
+                       'continuation_actions': ['improve', 'diagnostic', 'research', 'build_train', 'extend_validation']}
+            # Analyst findings can cite training receipts even though closure
+            # omits the full training set. Rebuild only those cited facts from
+            # current receipts; never trust copied fact bodies in the narrative.
+            cited = {fid for finding in (state['analysis'] or {}).get('findings', [])
+                     for fid in finding.get('evidence_ids', [])}
+            for item in self._training(state):
+                for trial in item['trials']:
+                    if (trial['evidence_id'] in cited and
+                            trial['candidate_sha256'] == state['current']['sha256']):
+                        context['program_facts'].append(evidence.training_fact(item['question'], trial))
+            if context['acceptance_reachability']['status'] == 'unreachable':
+                # Review only routes that can change this proven adoption limit.
+                # Uncertainty about other closure obligations can still be reported;
+                # filtering impossible routes is not automatic approval.
+                context['adoption_blocked_actions'] = ['improve', 'diagnostic', 'research', 'build_train']
+                context['continuation_actions'] = ['extend_validation']
+            context['program_facts'].append(evidence.fact('completion',
+                {'candidate_sha256': state['current']['sha256'], 'config_sha256': state['config_sha256']},
+                context['completion']))
+            context['program_facts'].append(evidence.fact('task_scope',
+                {'config_sha256': state['config_sha256']},
+                {'goal': state['config']['goal'], 'protocol': state['config']['protocol']}))
+            response = state['proposed_finish'].get('finish_response')
+            if response:
+                prior = read_json(self.store.root / 'jobs' / response['review_job'] / 'result.json')
+                context['repair'] = {'previous_review': prior.get('output', {}).get('reply'),
+                                     'error': response['reason'], 'correction': response}
+            self._agent(state, 'review_finish', context, 'review_finish')
+            if state.get('pending'):
+                state['closure_requests'][-1]['job'] = state['pending']['id']
         elif stage == 'plan':
-            self._agent(state, 'main', self._main_context(state), 'plan')
+            context = self._main_context(state)
+            # A resume note supplies evidence for the next Main request, not
+            # fresh authorization for every later retry. The durable job input
+            # retains it across controller restarts and records its provenance.
+            note = state.pop('recovery_note', None)
+            try:
+                self._agent(state, 'main', context, 'plan')
+            except Exception:
+                if note is not None and not state.get('pending'):
+                    state['recovery_note'] = note
+                raise
         elif stage == 'research':
             self._agent(state, 'research', {**self._context(state), 'objective': state['objective'],
                 'sources': state['sources']}, 'research')
         elif stage == 'helper':
             self._agent(state, 'helper', {**self._context(state), 'objective': state['objective'],
                 'analysis': state['analysis'], 'history': state['history'],
-                'error': state['error']}, 'helper')
+                'current_candidate_sha256': state['current']['sha256'],
+                'provided_materials': state['sources'], 'resources': state['knowledge'],
+                'current_sources': text_sources(state['current']['path']),
+                'training': [item for item in self._training(state)
+                             if item['question']['id'] in state.get('helper_task_ids', [])],
+                'validation': self._validation_summary(state) if state['validation_measurements'] else None,
+                'allowed_next_actions': self._main_context(state)['allowed_actions'],
+                'capabilities': {'file_access': False, 'network': False, 'execution': False},
+                'failed_operation': state['failed_operation'], 'error': state['error']}, 'helper')
         elif stage == 'diagnostic':
             rows = [row for row in state['dataset']['train'] if row['id'] in state['diagnostic_ids']]
             self._measure(state, 'train', state['current'], 'diagnostic', rows=rows,
@@ -546,6 +788,7 @@ class Workflow:
             state['solutions'] = [{**item, 'id': originals[item['id']]} for item in solutions]
             state['stage'] = 'verify'
         elif awaiting == 'verify':
+            output = {**output, 'reply': normalize_reviews(output['reply'])}
             fixed = {item['question_id'] for item in state.get('import_mapping', [])} \
                 if state.get('draft_origin') == 'import' else set()
             state['verified'] = review_result(state['draft'], output['reply'], retain_ids=fixed)
@@ -642,11 +885,27 @@ class Workflow:
             # Acceptance is a separate durable boundary, safely replayed after restart.
             state['stage'] = 'accept'
         elif awaiting == 'analyze':
-            text(output['reply'].get('summary'), 'analysis summary')
-            if not isinstance(output['reply'].get('findings'), list):
-                raise ValueError('analysis needs findings')
-            state['analysis'] = output['reply']
+            context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
+            state['analysis'] = evidence.validate_analysis(output['reply'], context)
+            state['analysis']['training_scope'] = context.get('training_scope')
+            state.pop('advisory_failure', None)
             state['stage'] = 'plan'
+        elif awaiting == 'review_finish':
+            context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
+            if context['completion'] != self._completion(state):
+                raise ValueError('candidate or completion state changed during finish review')
+            review = stopping.review(output['reply'], context)
+            state.pop('advisory_failure', None)
+            state['finish_feedback'] = {'job': jid, **review}
+            self.store.event(state, 'finish_reviewed', job=jid, verdict=review['verdict'], basis=review['basis'])
+            if review['verdict'] == 'approve':
+                decision = state.pop('proposed_finish')
+                state['stage'] = 'frozen'
+                state['stop_basis'] = review['basis']
+                self._deliver(state, decision)
+            else:
+                state.pop('proposed_finish', None)
+                state['stage'] = 'plan'
         elif awaiting == 'plan':
             self._decide(state, output['reply'])
         elif awaiting in ('adapt', 'edit'):
@@ -792,13 +1051,15 @@ class Workflow:
         decision = compare(state['dataset']['validation'], state['validation_measurements'],
                            state['candidate_measurements'], trials=state['config']['execution']['trials'],
                            policy=state['config']['acceptance'])
+        validation_version = state.get('validation_version')
         self.store.event(state, 'acceptance', attempt=state['attempt'], decision=decision,
-                         parent=state['current']['sha256'], candidate=state['candidate']['sha256'])
+                         parent=state['current']['sha256'], candidate=state['candidate']['sha256'],
+                         validation_version=validation_version)
         # Main/Improve receive aggregate/category feedback, never validation gold.
         report = {key: value for key, value in decision.items() if key not in ('baseline', 'candidate')}
         for key in ('baseline', 'candidate'):
             report[key] = {name: value for name, value in decision[key].items() if name != 'per_task'}
-        report['validation_version'] = state.get('validation_version')
+        report['validation_version'] = validation_version
         state['history'].append({'kind': 'acceptance', 'attempt': state['attempt'], **report})
         change = state.pop('candidate_change', None)
         state['last_candidate_feedback'] = ({**change, 'attempt': state['attempt'], 'comparison': report}
@@ -816,24 +1077,46 @@ class Workflow:
     def _decide(self, state, decision):
         if not isinstance(decision, dict):
             raise ValueError('main decision must be an object')
-        action = decision.get('action')
-        if action not in self._main_context(state)['allowed_actions']:
-            raise ValueError('main agent requested an unavailable action')
-        text(decision.get('reason'), 'decision reason')
-        number(decision.get('confidence'), 'decision confidence', maximum=1)
-        permitted = {'action', 'reason', 'objective', 'confidence', 'count', 'urls',
-                     'task_ids', 'unresolved', 'attempted'}
-        if set(decision) - permitted:
-            raise ValueError('main agent attempted an undeclared control change')
+        planning.validate_plan(decision, self._main_context(state))
+        action = decision['action']
         self.store.event(state, 'main_decision', decision=decision)
         state['decision'] = decision
         if action in ('finish', 'incomplete'):
             if not isinstance(decision.get('unresolved'), list) or not isinstance(decision.get('attempted'), list):
                 raise ValueError('ending requires attempted work and unresolved issues')
+            if action == 'finish':
+                completion = self._completion(state)
+                advisory = bool(state['error']) and self._advisory_recovery(state)
+                if (not completion['measurements_complete'] or completion['active_candidate']
+                        or completion['hard_failures'] or (state['error'] and not advisory)):
+                    raise ValueError('finish requires completed current measurements and no unresolved required work')
+                if advisory:
+                    state['closure_advisory_issue'] = {'error': state['error'],
+                                                       'operation': state['failed_operation']}
+                    self.store.event(state, 'advisory_failure_replanned', **state['closure_advisory_issue'],
+                                     action='finish', reason=decision['reason'])
+                    state['error'] = state['failed_operation'] = None
+                    state['analysis'] = None
+                    state.pop('advisory_failure', None)
+                if completion['target_met'] is not True or advisory or state.get('closure_advisory_issue'):
+                    state.setdefault('closure_requests', []).append({
+                        'key': planning.closure_key(state), 'response_key': planning.response_key(decision.get('finish_response'))})
+                    state['proposed_finish'] = decision
+                    state['stage'] = 'review_finish'
+                    return
+                state['stop_basis'] = 'target_met'
             state['stage'] = 'frozen' if action == 'finish' else 'incomplete'
             self._deliver(state, decision)
             return
         objective = text(decision.get('objective'), 'task objective')
+        if action == 'adjust_execution':
+            previous = dict(state.get('role_timeouts', {}))
+            state['role_timeouts'] = previous | decision['role_timeouts']
+            state['role_timeouts_sha256'] = digest(state['role_timeouts'])
+            self.store.event(state, 'development_execution_adjusted', previous=previous,
+                             current=state['role_timeouts'], reason=decision['reason'])
+            state['stage'] = 'plan'
+            return
         if action == 'retry':
             failed = state['failed_operation']
             if not failed:
@@ -844,13 +1127,39 @@ class Workflow:
                 # Feed error/correction into role repair, rather than repeating an
                 # unchanged model request. Measurement receipts are reused by identity.
                 if request['kind'] == 'agent':
+                    role = request['payload']['role']
+                    if 'task_ids' in decision:
+                        if role not in ('analyze', 'improve', 'helper'):
+                            raise ValueError('retry scope only applies to training-side analyze/improve/helper jobs')
+                        if role == 'analyze':
+                            request['payload']['context'] = self._analysis_context(state, decision['task_ids'])
+                        elif role == 'improve':
+                            request['payload']['context'] = self._edit_context(state, decision['task_ids'])
+                        else:
+                            request['payload']['context']['training'] = [x for x in self._training(state)
+                                if x['question']['id'] in decision['task_ids']]
+                            request['payload']['context']['training_scope'] = {
+                                'selected': decision['task_ids'], 'total': len(state['dataset']['train']),
+                                'aggregates_cover_full_partitions': True}
+                    request['payload']['timeout'] = state.get('role_timeouts', {}).get(role,
+                        state['config']['execution']['request_timeout_s'])
                     context = request['payload']['context']
+                    if role in ('verify', 'review_finish'):
+                        result_path = self.store.root / 'jobs' / failed['job'] / 'result.json'
+                        result = read_json(result_path) if result_path.exists() else {}
+                        output = result.get('output', {})
+                        repairs = output.get('contract_repairs', output.get('decision_repairs', []))
+                        if repairs:
+                            # The original private reply returns only to its own
+                            # reviewer, never to Main or the candidate improver.
+                            context['contract_repair'] = {'previous_reply': repairs[-1]['reply'],
+                                                          'error': repairs[-1]['error']}
                     if request['payload']['role'] == 'map_import' and 'import_records' in context:
                         # An unmeasured run may retain an older rejected request.
                         # Preserve its assigned examples, but remove wrapper ambiguity.
                         context.update(import_mapping.builder_examples(context.pop('import_records')))
                     repair = {'error': state['error'], 'objective': objective}
-                    if request['payload']['role'] in ('adapt', 'improve', 'map_import', 'review_mapping', 'review_overlap'):
+                    if request['payload']['role'] in ('adapt', 'improve', 'analyze', 'map_import', 'review_mapping', 'review_overlap', 'review_finish'):
                         result_path = self.store.root / 'jobs' / failed['job'] / 'result.json'
                         result = read_json(result_path) if result_path.exists() else {}
                         previous = result.get('output', {}).get('reply')
@@ -873,10 +1182,28 @@ class Workflow:
                 state['error'] = state['failed_operation'] = None
             return
         state['objective'] = objective
+        if state['error'] and action in ('reanalyze', 'improve', 'diagnostic'):
+            if not self._advisory_recovery(state):
+                raise ValueError('cannot bypass required data, scorer or measurement failures')
+            self.store.event(state, 'advisory_failure_replanned', error=state['error'],
+                             operation=state['failed_operation'], action=action, reason=decision['reason'])
+            state['error'] = state['failed_operation'] = None
+            state['analysis'] = None
+            state.pop('advisory_failure', None)
+            state.pop('proposed_finish', None)
+        if action in ('reanalyze', 'improve', 'diagnostic', 'build_train', 'extend_validation'):
+            state.pop('finish_feedback', None)
+            state.pop('closure_advisory_issue', None)
+        state.pop('stop_basis', None)
         if action == 'improve':
             if state['candidate']:
                 raise ValueError('only one candidate may be active')
+            if 'task_ids' in decision:
+                state['improve_task_ids'] = decision['task_ids']
             state['stage'] = 'edit'
+        elif action == 'reanalyze':
+            state['analysis_task_ids'] = decision['task_ids']
+            state['stage'] = 'analyze'
         elif action == 'rebuild_data':
             if (state['failed_operation'] or {}).get('stage') == 'publish':
                 self.store.event(state, 'unpublished_data_rebuild',
@@ -943,16 +1270,26 @@ class Workflow:
             state['diagnostic_ids'] = ids
             state['stage'] = 'diagnostic'
         elif action == 'delegate':
+            state['helper_task_ids'] = decision.get('task_ids', [])
             state['stage'] = 'helper'
 
     def _deliver(self, state, decision):
         report = {'status': state['stage'], 'current': state['current'], 'phase': state['phase'],
                   'attempts': state['attempt'], 'reason': decision['reason'],
-                  'unresolved': decision['unresolved'], 'attempted': decision['attempted'],
+                  'unresolved': decision['unresolved'], 'attempted': planning.ledger(state),
+                  'state_facts': self._state_facts(state),
+                  'agent_assessment': {'reason': decision['reason'], 'unresolved': decision['unresolved'],
+                                       'attempted_claims': decision['attempted'],
+                                       'verification': 'Agent judgment, not verified historical facts'},
+                  'development_execution': state.get('role_timeouts', {}),
                   'final_test': 'not_run', 'models': state['models'],
                   'config_sha256': state['config_sha256'], 'data_sha256': digest(state['dataset']),
                   'data_issues': state.get('data_issues', []),
                   'implementation_sha256': state['implementation_sha256'],
+                  'completion': self._completion(state), 'stop_basis': state.get('stop_basis'),
+                  'acceptance_reachability': self._acceptance_reachability(state),
+                  'closure_advisory_issue': state.get('closure_advisory_issue'),
+                  'finish_review': state.get('finish_feedback'),
                   'validation': self._validation_summary(state) if state['validation_measurements'] else None}
         atomic(self.store.root / 'delivery.json', report)
 

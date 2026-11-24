@@ -81,7 +81,25 @@ def endpoint():
             requests.append(request)
             system = request['messages'][0]['content']
             context = json.loads(request['messages'][1]['content'])
-            if 'independent data verifier reviewing possible shared cases' in system:
+            if 'independently review a proposed finish' in system:
+                fact = next(f for f in context['program_facts'] if f['kind'] == 'completion')
+                reply = {'verdict': 'approve', 'basis': 'scope_complete',
+                         'reason': 'The fixture requested this scoped check; remaining actions are outside it.',
+                         'remaining_gaps': ['The configured target is not established.'],
+                         'alternatives': [{'action': action, 'disposition': 'outside_scope',
+                            'reason': 'Outside the explicit fixture scope.', 'evidence_ids': [fact['id']]}
+                            for action in context['continuation_actions']],
+                         'assessment': {'summary': 'Retain the measured result with an unmet goal.',
+                             'findings': [{'problem': 'Goal gap.', 'hypothesis': 'Scope ended, not score ceiling.',
+                                'suggestion': 'Record the gap.', 'confidence': 1.0, 'evidence_ids': [fact['id']],
+                                'observations': [{'evidence_id': fact['id'], 'field': ['target_met'],
+                                                  'value': fact['values']['target_met']}]}]}}
+                if mode.get('reject_finish_once') and not mode.get('finish_rejected'):
+                    mode['finish_rejected'] = True
+                    reply.update(verdict='reject', reason='A concrete correction remains available.')
+                    next(a for a in reply['alternatives'] if a['action'] ==
+                         mode.get('reject_finish_action', 'improve'))['disposition'] = 'available'
+            elif 'independent data verifier reviewing possible shared cases' in system:
                 components = []
                 for component in context['components']:
                     groups = {}
@@ -141,15 +159,25 @@ def endpoint():
                                        for row in context['questions']]}
             elif 'independently audit' in system:
                 reply = {'reviews': [{'id': row['id'], 'verdict': 'uncertain' if row['id'] in mode.get('withhold', []) else 'pass',
-                                      'family': row['family'], 'reason': 'Independent solution agrees.'}
+                                      'family': row['family'], 'issue': 'ambiguous' if row['id'] in mode.get('withhold', []) else 'none', 'reason': 'Independent solution agrees.'}
                                      for row in context['questions']]}
                 for review in reply['reviews']:
                     if review['id'] in mode.get('scorer_tests', {}):
                         review['scorer_tests'] = mode['scorer_tests'][review['id']]
             elif 'failure analyst' in system:
-                reply = {'findings': [{'problem': 'Returns the label unchanged.', 'evidence_ids': ['q0'],
+                trial = context['training'][0]['trials'][0]
+                fid = trial['evidence_id']
+                reply = {'findings': [{'problem': 'Inspect the scored training outcome.', 'evidence_ids': [fid],
+                                      'observations': [{'evidence_id': fid, 'field': ['score'], 'value': trial['score']}],
                                       'hypothesis': 'Missing reversal.', 'confidence': 1.0,
                                       'suggestion': 'Reverse before submitting.'}], 'summary': 'Reversal missing.'}
+                mode['analysis_calls'] = mode.get('analysis_calls', 0) + 1
+                if mode.get('bad_analysis_once') and mode['analysis_calls'] == 1:
+                    finding = reply['findings'][0]
+                    if mode['bad_analysis_once'] == 'id':
+                        finding['evidence_ids'] = ['invented-question-id']
+                    else:
+                        finding['observations'][0]['value'] = 1 - trial['score']
             elif 'global main agent' in system:
                 assert 'Never direct Improve to edit fixed training/validation question text' in system
                 assert 'does not forbid changing Harness internal prompts' in system
@@ -176,9 +204,16 @@ def endpoint():
                 elif any(item['kind'] == 'acceptance' for item in context['history']):
                     reply = {'action': 'finish', 'reason': 'Improvement checked; no further supported plan.',
                              'confidence': 1.0, 'attempted': ['reversal'], 'unresolved': []}
+                elif context['acceptance_reachability']['status'] == 'unreachable':
+                    reply = {'action': 'finish', 'reason': 'This scoped fixture has no authorized evidence expansion.',
+                             'confidence': 1.0, 'attempted': ['full baseline measurements'],
+                             'unresolved': ['Fixed evidence cannot support candidate adoption; target remains unmet.']}
                 else:
                     reply = {'action': 'improve', 'reason': 'Training shows unchanged labels.',
                              'objective': 'Implement label reversal.', 'confidence': 1.0}
+                if mode.get('main_missing_confidence_once') and not mode.get('main_confidence_failed'):
+                    mode['main_confidence_failed'] = True
+                    reply.pop('confidence')
                 if mode.get('main_invalid'):
                     reply = 'not a decision object'
             elif 'implement a single candidate' in system:
@@ -356,6 +391,9 @@ def test_generated_review_feedback_reaches_builder_but_not_main(tmp_path, monkey
     state.update(awaiting='verify', draft=rows, draft_origin='generated',
                  data_purpose='validation', solutions=[{'id': rows[0]['id'],
                                                        'answers': ['private-independent-answer']}])
+    with pytest.raises(ValueError, match='invalid question review issue'):
+        flow._consume(state, {'reply': {'reviews': reviews}}, 'review-job')
+    reviews[1]['issue'] = 'unspecified'
     flow._consume(state, {'reply': {'reviews': reviews}}, 'review-job')
     assert state['history'][-1]['issue_counts'] == {'duplicate': 1, 'unspecified': 1}
     main = json.dumps(flow._main_context(state))
@@ -894,6 +932,53 @@ def test_main_recovery_does_not_resurrect_a_resolved_failure(tmp_path, endpoint)
     assert restored['stage'] == 'plan'
     assert restored['error'] is None and restored['failed_operation'] is None
     assert flow._main_context(restored)['workflow_progress']['active_failure'] is None
+
+
+def test_recovery_note_belongs_to_one_durable_main_request(tmp_path, endpoint, monkeypatch):
+    env, _, _ = endpoint
+    monkeypatch.setattr(Store, 'launch', lambda self, jid, **kwargs: None)
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    state['stage'] = 'plan'
+    flow.store.save(state)
+    flow.resume(recovery_note='A fresh endpoint probe succeeded.')
+    flow.step()
+    state = flow.store.read()
+    first = state['pending']
+    directory = flow.store.root / 'jobs' / first['id']
+    request = read_json(directory / 'request.json')
+    assert request['payload']['context']['recovery_note'] == 'A fresh endpoint probe succeeded.'
+    assert state.get('recovery_note') is None
+    flow = Workflow(flow.store.root, env=env)
+    flow.resume()
+    assert flow.store.read()['pending'] == first
+    assert read_json(directory / 'request.json') == request
+    atomic(directory / 'result.json', {'status': 'failed', 'error': 'fixture transport failed',
+                                       'input_sha256': first['input_sha256']})
+    assert flow.step() == 'incomplete'
+    flow.resume()
+    flow.step()
+    next_job = flow.store.read()['pending']['id']
+    assert read_json(flow.store.root / 'jobs' / next_job / 'request.json')['payload']['context']['recovery_note'] is None
+    flow.resume(recovery_note='A second, independent probe succeeded.')
+    assert flow.store.read()['recovery_note'] == 'A second, independent probe succeeded.'
+    assert read_json(flow.store.root / 'jobs' / next_job / 'request.json')['payload']['context']['recovery_note'] is None
+
+
+def test_recovery_note_survives_failure_before_assignment(tmp_path, endpoint, monkeypatch):
+    env, _, _ = endpoint
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    state['stage'] = 'plan'
+    flow.store.save(state)
+    flow.resume(recovery_note='New scoped evidence.')
+    def fail(*args, **kwargs):
+        raise RuntimeError('fixture failure before a request was saved')
+    monkeypatch.setattr(flow.store, 'submit', fail)
+    flow.step()
+    assert flow.store.read()['recovery_note'] == 'New scoped evidence.'
 
 
 def test_candidate_application_can_resume_before_state_commit(tmp_path, endpoint):

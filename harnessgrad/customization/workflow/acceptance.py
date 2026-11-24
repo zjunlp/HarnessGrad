@@ -29,6 +29,32 @@ def summary(rows, measurements, trials):
             'per_task': per_task}
 
 
+def reachability(rows, baseline, *, trials, policy):
+    """A necessary-condition certificate, not a prediction of candidate ability.
+
+    Scores are bounded by one. Only families with a non-perfect baseline can
+    improve. In a sign-flip test, the event that all positive differences keep
+    their signs alone has probability 2**-k; every negative difference, under
+    either sign, is at least its observed negative value. Thus no comparison
+    can have p below 2**-k when at most k families can improve.
+    """
+    report = summary(rows, baseline, trials)
+    families = {row['family'] for row in rows if report['per_task'][row['id']] < 1.0}
+    p_floor = 2.0 ** -len(families)
+    max_gain = 1.0 - report['score']
+    reasons = []
+    if max_gain <= policy['min_gain']:
+        reasons.append('insufficient_score_headroom')
+    if p_floor > policy['alpha']:
+        reasons.append('insufficient_independent_families')
+    return {'status': 'unreachable' if reasons else 'not_ruled_out', 'reasons': reasons,
+            'baseline_score': report['score'], 'score_upper_bound': 1.0,
+            'maximum_gain': max_gain, 'improvable_families': len(families),
+            'p_value_lower_bound': p_floor, 'alpha': policy['alpha'], 'min_gain': policy['min_gain'],
+            'scope': 'Current baseline measurements, dataset and acceptance policy only; '
+                     'not an ability ceiling or permission to change data or policy.'}
+
+
 def compare(rows, baseline, candidate, *, trials, policy):
     a, b = summary(rows, baseline, trials), summary(rows, candidate, trials)
     delta = b['score'] - a['score']
@@ -55,6 +81,9 @@ def compare(rows, baseline, candidate, *, trials, policy):
                      for _ in range(16383))
         p = (exceed + 1) / 16384
         method = 'paired-family-sign-flip-monte-carlo'
+        # Sampling cannot provide evidence stronger than a proven probability
+        # bound. Exact enumeration already satisfies this bound.
+        p = max(p, 2.0 ** -sum(value > 0 for value in differences))
     adopted = not failures and delta > policy['min_gain'] and p <= policy['alpha']
     return {'adopted': adopted, 'baseline': a, 'candidate': b, 'delta': delta,
             'p_value': p, 'method': method, 'independent_families': len(groups),

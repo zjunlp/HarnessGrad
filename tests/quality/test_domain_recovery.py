@@ -1,0 +1,274 @@
+"""Advisory failures must not deadlock measured work or turn into unsupported success."""
+from copy import deepcopy
+import json
+import time
+
+import pytest
+
+from harnessgrad.customization.workflow import stopping, worker, agents
+from harnessgrad.customization.workflow import data
+from harnessgrad.customization.workflow.contracts import digest, read_json
+from harnessgrad.customization.workflow.engine import Workflow, resource_records
+from harnessgrad.customization.workflow.store import atomic
+from methods.endpoint_client import EndpointError
+from test_domain_customization import endpoint, fixture_config, fixture_questions, drive
+
+
+def prepared(tmp_path, env, *, score=0.5):
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    state['stage'] = 'plan'
+    state['sources'] = [{'id': 'provided', 'text': 'Primary rule: reverse the label.'}]
+    rows = fixture_questions(12)
+    state['dataset'] = {'train': rows[:6], 'validation': rows[6:]}
+    for side, selected in state['dataset'].items():
+        state[side + '_measurements'] = {row['id']: [{
+            'status': 'scored', 'score': score, 'turns': [{'score': score, 'answer': 'measured-answer'}],
+            'candidate_sha256': state['current']['sha256'], 'question_sha256': digest(row),
+            'identity': digest([side, row['id']]), 'trial': 0, 'sample': 'formal'}] for row in selected}
+    flow.store.save(state)
+    return flow, state
+
+
+def decision(action, **extra):
+    return {'action': action, 'reason': 'A specific evidence-based decision.',
+            'objective': 'Repair only the advisory step.', 'confidence': 0.7, **extra}
+
+
+def complete_job(flow, *, timeout=15):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        flow.step()
+        state = flow.store.read()
+        if not state['pending']:
+            return state
+        time.sleep(0.03)
+    raise AssertionError('local fixture job did not finish')
+
+
+def stop_context(flow, state, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(flow, '_agent', lambda s, role, context, awaiting: captured.update(context))
+    flow._decide(state, decision('finish', attempted=['one comparison'], unresolved=['Target unmet']))
+    assert state['stage'] == 'review_finish'
+    flow._dispatch(state)
+    return captured
+
+
+def valid_review(context):
+    fact = next(f for f in context['program_facts'] if f['kind'] == 'completion')
+    return {'verdict': 'approve', 'basis': 'scope_complete', 'reason': 'User requested a bounded comparison.',
+            'remaining_gaps': ['Target unmet; the scoped work is complete.'],
+            'alternatives': [{'action': action, 'disposition': 'outside_scope',
+                              'reason': 'Outside the requested comparison.', 'evidence_ids': [fact['id']]}
+                             for action in context['continuation_actions']],
+            'assessment': {'summary': 'Scope complete with a measured target gap.', 'findings': [{
+                'problem': 'Unmet target.', 'hypothesis': 'Scope is distinct from target attainment.',
+                'suggestion': 'Record the gap.', 'confidence': 0.7, 'evidence_ids': [fact['id']],
+                'observations': [{'evidence_id': fact['id'], 'field': ['target_met'], 'value': False}]}]}}
+
+
+def test_helper_gets_materials_current_code_and_only_selected_training(tmp_path, endpoint, monkeypatch):
+    env, _, _ = endpoint
+    flow, state = prepared(tmp_path, env)
+    flow._failure(state, 'analysis transport failed', {'awaiting': 'analyze', 'job': 'old-analysis'})
+    original = deepcopy(state['dataset'])
+    context = flow._main_context(state)
+    assert {'reanalyze', 'improve', 'diagnostic'} <= set(context['allowed_actions'])
+    assert context['provided_materials'] == state['sources']
+    captured = {}
+    monkeypatch.setattr(flow, '_agent', lambda s, role, c, awaiting: captured.update(c))
+    flow._decide(state, decision('delegate', task_ids=['q0']))
+    flow._dispatch(state)
+    assert captured['provided_materials'] == state['sources']
+    assert captured['current_sources'] and captured['capabilities']['file_access'] is False
+    assert [x['question']['id'] for x in captured['training']] == ['q0']
+    serialized = json.dumps(captured)
+    for row in state['dataset']['validation']:
+        assert row['turns'][0]['prompt'] not in serialized
+        assert row['turns'][0]['scoring']['answers'][0] not in serialized
+    assert state['dataset'] == original
+    flow._failure(state, 'helper transport also failed', {'awaiting': 'helper', 'job': 'helper'})
+    assert 'reanalyze' in flow._main_context(state)['allowed_actions']
+
+
+def test_reanalyze_scopes_existing_receipts_but_preserves_full_aggregates(tmp_path, endpoint, monkeypatch):
+    env, _, _ = endpoint
+    flow, state = prepared(tmp_path, env)
+    before = deepcopy((state['dataset'], state['train_measurements'], state['validation_measurements']))
+    flow._failure(state, 'analysis unavailable', {'awaiting': 'analyze', 'job': 'old'})
+    captured = {}
+    monkeypatch.setattr(flow, '_agent', lambda s, role, c, awaiting: captured.update(c))
+    with pytest.raises(ValueError, match='only training'):
+        flow._decide(state, decision('reanalyze', task_ids=['q6']))
+    flow._decide(state, decision('reanalyze', task_ids=['q0', 'q2']))
+    assert state['error'] is None and state['analysis'] is None
+    flow._dispatch(state)
+    assert [x['question']['id'] for x in captured['training']] == ['q0', 'q2']
+    assert captured['training_scope']['total'] == 6
+    assert captured['analysis_objective'] == 'Repair only the advisory step.'
+    aggregate = next(f for f in captured['program_facts'] if f['kind'] == 'train_summary')
+    assert aggregate['values']['count'] == 6
+    assert before == (state['dataset'], state['train_measurements'], state['validation_measurements'])
+    assert any(e['kind'] == 'advisory_failure_replanned' for e in state['events'])
+
+
+@pytest.mark.parametrize('operation', ['verify', 'check_scorers', 'train', 'validate_candidate', 'adapt'])
+def test_required_failures_cannot_use_advisory_escape(tmp_path, endpoint, operation):
+    env, _, _ = endpoint
+    flow, state = prepared(tmp_path, env)
+    flow._failure(state, 'required work failed', {'awaiting': operation, 'job': 'failed'})
+    assert not {'reanalyze', 'improve', 'diagnostic'} & set(flow._main_context(state)['allowed_actions'])
+    with pytest.raises(ValueError, match='unavailable action'):
+        flow._decide(state, decision('improve'))
+
+
+def test_incomplete_measurements_cannot_bypass_analysis_or_finish(tmp_path, endpoint):
+    env, _, _ = endpoint
+    flow, state = prepared(tmp_path, env)
+    state['train_measurements'].pop('q0')
+    flow._failure(state, 'analysis failed', {'awaiting': 'analyze', 'job': 'failed'})
+    assert 'reanalyze' not in flow._main_context(state)['allowed_actions']
+    state['error'] = state['failed_operation'] = None
+    assert 'finish' not in flow._main_context(state)['allowed_actions']
+    with pytest.raises(ValueError, match='unavailable action'):
+        flow._decide(state, decision('finish', attempted=[], unresolved=[]))
+
+
+@pytest.mark.parametrize('fault', ['available', 'missing_action', 'invented_evidence', 'wrong_fact', 'missing_gap'])
+def test_finish_approval_requires_coverage_and_checked_evidence(tmp_path, endpoint, monkeypatch, fault):
+    env, _, _ = endpoint
+    flow, state = prepared(tmp_path, env)
+    context = stop_context(flow, state, monkeypatch)
+    reply = valid_review(context)
+    if fault == 'available':reply['alternatives'][0]['disposition'] = 'available'
+    elif fault == 'missing_action':reply['alternatives'].pop()
+    elif fault == 'invented_evidence':reply['alternatives'][0]['evidence_ids'] = ['fiction']
+    elif fault == 'wrong_fact':reply['assessment']['findings'][0]['observations'][0]['value'] = True
+    else:reply['remaining_gaps'] = []
+    with pytest.raises(ValueError):stopping.review(reply, context)
+    assert not (flow.store.root / 'delivery.json').exists()
+
+
+def test_real_finish_review_can_reject_then_approve_a_scoped_ending_below_target(tmp_path, endpoint):
+    env, _, mode = endpoint
+    mode['reject_finish_once'] = True
+    flow, state = prepared(tmp_path, env)
+    ending = decision('finish', attempted=['scoped comparison'], unresolved=['Target unmet'])
+    flow._decide(state, ending);flow.store.save(state)
+    result = complete_job(flow)
+    assert result['stage'] == 'plan' and result['finish_feedback']['verdict'] == 'reject'
+    assert not (flow.store.root / 'delivery.json').exists()
+    gate = flow._closure_gate(result)
+    ending['finish_response'] = {'review_job': gate['review_jobs'][-1], 'issue': 'misapplied_scope',
+                                'evidence_ids': [gate['fact_ids'][-1]],
+                                'reason': 'The rejected alternative expands the explicit comparison scope.'}
+    flow._decide(result, ending);flow.store.save(result)
+    result = complete_job(flow)
+    assert result['stage'] == 'frozen'
+    delivery = read_json(flow.store.root / 'delivery.json')
+    assert delivery['completion']['target_met'] is False
+    assert delivery['stop_basis'] == 'scope_complete' and delivery['finish_review']['verdict'] == 'approve'
+
+
+def test_real_worker_recovers_advisory_failure_into_full_measured_improvement(tmp_path, endpoint):
+    env, _, _ = endpoint
+    flow, state = prepared(tmp_path, env, score=0.0)
+    flow._failure(state, 'analysis endpoint unavailable', {'awaiting': 'analyze', 'job': 'failed'})
+    state['analysis'] = {'summary': 'Stale unsupported advice.'}
+    flow._decide(state, decision('improve'))
+    assert state['analysis'] is None and state['error'] is None
+    flow.store.save(state)
+    result = drive(flow)
+    assert result['stage'] == 'frozen' and result['stop_basis'] == 'target_met'
+    comparisons = [h for h in result['history'] if h['kind'] == 'acceptance']
+    assert len(comparisons) == 1 and comparisons[0]['candidate']['count'] == 6
+    assert len(result['train_measurements']) == 6
+
+
+def test_initial_transport_failure_keeps_attempts_and_unknown_usage(tmp_path, monkeypatch):
+    class Client:
+        def complete(self, **kwargs):
+            raise EndpointError('method endpoint transport failed after 2 attempt(s)',
+                                response_received=False, attempts=2)
+    env = {'HG_METHOD_MODEL': 'fixture'}
+    monkeypatch.setattr(worker, 'execute', lambda *args: agents.invoke(
+        'analyze', {}, timeout=2, env=env, client=Client()))
+    job = tmp_path / 'job';job.mkdir()
+    atomic(job / 'request.json', {'kind': 'agent', 'payload': {}})
+    assert worker.main([str(job)]) == 1
+    result = read_json(job / 'result.json')
+    assert result['diagnostics']['transport_attempts'] == 2
+    records = resource_records([{'kind': 'job_completed', 'job': 'failed', 'status': 'failed',
+                                'usage': result['output']['usage']}])
+    assert records[0]['logical_calls'] == 1 and records[0]['transport_attempts'] == 2
+    assert records[0]['reported_calls'] == 0 and records[0]['reported_input_tokens'] is None
+
+
+def test_real_scoped_reanalysis_returns_checked_scope_without_remeasuring(tmp_path, endpoint):
+    env, requests, _ = endpoint
+    flow, state = prepared(tmp_path, env)
+    flow._failure(state, 'analysis unavailable', {'awaiting': 'analyze', 'job': 'failed'})
+    original = deepcopy(state['train_measurements'])
+    flow._decide(state, decision('reanalyze', task_ids=['q1', 'q3']))
+    flow.store.save(state)
+    result = complete_job(flow)
+    assert result['stage'] == 'plan' and result['analysis']['training_scope']['selected'] == ['q1', 'q3']
+    assert result['train_measurements'] == original
+    assert not list((flow.store.root / 'observations').glob('*.json'))
+    context = json.loads(requests[-1]['messages'][1]['content'])
+    assert len(context['training']) == 2 and context['training_scope']['total'] == 6
+
+
+def test_unknown_transport_attempts_prevent_claiming_a_complete_token_total():
+    records = resource_records([{'kind': 'job_completed', 'job': 'partial', 'status': 'completed',
+        'usage': {'logical_calls': 1, 'transport_attempts': 2,
+                  'calls': [{'prompt_tokens': 10, 'completion_tokens': 5, 'unknown_transport_attempts': 1}]}}])
+    assert records[0]['transport_attempts'] == 2 and records[0]['reported_input_tokens'] is None
+
+
+def test_nested_reference_array_error_locates_shape_without_disclosing_answer():
+    rows = fixture_questions(1)
+    secret = rows[0]['turns'][0]['scoring']['answers'][0]
+    rows[0]['turns'][0]['scoring']['answers'] = [[secret]]
+    with pytest.raises(ValueError) as caught:
+        data.questions(rows, sources={'provided'})
+    assert 'answers[0]' in str(caught.value) and 'got list' in str(caught.value)
+    assert secret not in str(caught.value)
+
+
+def test_alternative_fact_values_are_program_bound_without_duplicate_model_copy(tmp_path, endpoint, monkeypatch):
+    env, _, _ = endpoint
+    flow, state = prepared(tmp_path, env)
+    context = stop_context(flow, state, monkeypatch)
+    reply = valid_review(context)
+    fact = next(f for f in context['program_facts'] if f['kind'] == 'validation_summary')
+    reply['alternatives'][0]['evidence_ids'] = [fact['id']]
+    checked = stopping.review(reply, context)
+    assert checked['alternatives'][0]['evidence'] == [fact]
+    assert checked['alternatives'][0]['evidence'][0]['binding']['candidate_sha256'] == state['current']['sha256']
+    assert 'evidence' not in reply['alternatives'][0]
+
+
+def test_finish_review_can_cite_actual_user_scope(tmp_path, endpoint, monkeypatch):
+    env, _, _ = endpoint
+    flow, state = prepared(tmp_path, env)
+    context = stop_context(flow, state, monkeypatch)
+    fact = next(f for f in context['program_facts'] if f['kind'] == 'task_scope')
+    assert fact['values'] == {key: state['config'][key] for key in ('goal', 'protocol')}
+    reply = valid_review(context)
+    reply['alternatives'][0]['evidence_ids'] = [fact['id']]
+    assert stopping.review(reply, context)['alternatives'][0]['evidence'] == [fact]
+
+
+def test_review_id_error_locates_bad_reply_without_exposing_private_ids():
+    rows = fixture_questions(2)
+    reply = {'reviews': [{'id': 'invented-private-id'}] * 2}
+    with pytest.raises(ValueError) as caught:
+        data.review_result(rows, reply)
+    message = str(caught.value)
+    assert '2 assigned ids missing, 1 unassigned ids, 1 repeated entries' in message
+    assert 'repair this review reply without re-importing' in message
+    assert 'invented-private-id' not in message
+    assert all(row['id'] not in message for row in rows)

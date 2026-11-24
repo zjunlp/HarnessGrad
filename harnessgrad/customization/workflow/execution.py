@@ -19,6 +19,7 @@ from .artifacts import identity
 from .contracts import digest, encode, number, read_json
 from .data import assert_scoring_protocol
 from .store import atomic
+from .runtime_contract import public_task
 
 
 def command_score(rule, answer, *, timeout, scratch):
@@ -170,15 +171,7 @@ def _measure(payload, *, run_root, progress, actor=None):
             attempt_root = Path(tempfile.mkdtemp(prefix='attempt-', dir=trial_root))
             dialogue, turn_results = [], []
             for turn_index, turn in enumerate(row['turns']):
-                goal = turn['prompt']
-                if dialogue:
-                    goal = 'Previous conversation:\n' + encode(dialogue) + '\nCurrent question:\n' + goal
-                # Authored IDs may encode labels/references. Runtime identity is
-                # derived only from already-public dialogue text, and remains
-                # stable across candidates, trials and evaluator metadata edits.
-                public_id = digest([item['prompt'] for item in row['turns'][:turn_index + 1]])
-                task = {'task_id': 'qa-' + public_id + '-turn-' + str(turn_index), 'goal': goal,
-                        'submission': {'kind': 'text'}}
+                task = public_task([item['prompt'] for item in row['turns'][:turn_index + 1]], dialogue)
                 started = time.monotonic()
                 raw = actor(repo, task, sandbox=True, setup={'files': []},
                             # Execution only; trusted scoring below has custody of gold.

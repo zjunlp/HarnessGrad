@@ -57,6 +57,11 @@ def main(argv=None):
                                              'transport_attempts': exc.attempts}
                     if hasattr(exc, 'usage'):
                         result['output'] = {'usage': exc.usage}
+                from .agents import MainDecisionError
+                if isinstance(exc, MainDecisionError):
+                    result['diagnostics'] = exc.diagnostics
+                    result['output'] = {'usage': exc.usage, 'role': exc.role,
+                                       'decision_repairs' if exc.role == 'main' else 'contract_repairs': exc.repairs}
             result.update(input_sha256=digest(request), elapsed_s=time.monotonic() - started)
             atomic(directory / 'result.json', result)
             return 0 if result['status'] == 'completed' else 1

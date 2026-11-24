@@ -495,6 +495,8 @@ def test_failed_measurement_reports_persisted_partial_progress_to_main(tmp_path,
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
     state.update(stage='train', awaiting='train', pending={'id': 'partial-measurement'})
+    atomic(flow.store.root / 'jobs/partial-measurement/request.json',
+           {'kind': 'measure', 'payload': {}})
     atomic(flow.store.root / 'jobs/partial-measurement/progress.json',
            {'completed': 194, 'total': 210, 'measurement_id': 'opaque-measurement'})
     flow.store.save(state)

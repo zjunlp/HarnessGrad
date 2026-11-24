@@ -72,6 +72,37 @@ def validate_turn_scoring(rules):
                 number(rule[key], 'protocol ' + key)
 
 
+def validate_main_decision(decision, *, allowed_actions, training_ids=()):
+    """Validate control syntax without executing or changing any workflow state."""
+    if not isinstance(decision, dict):
+        raise ValueError('main decision must be an object')
+    action = decision.get('action')
+    if not isinstance(action, str) or action not in allowed_actions:
+        raise ValueError('main agent requested an unavailable action; choose from allowed_actions')
+    text(decision.get('reason'), 'decision reason')
+    number(decision.get('confidence'), 'decision confidence', maximum=1)
+    permitted = {'action', 'reason', 'objective', 'confidence', 'count', 'urls',
+                 'task_ids', 'unresolved', 'attempted', 'finish_response', 'finish_basis', 'role_timeouts'}
+    if set(decision) - permitted:
+        raise ValueError('main agent attempted an undeclared control change')
+    if action in ('finish', 'incomplete'):
+        if not isinstance(decision.get('unresolved'), list) or not isinstance(decision.get('attempted'), list):
+            raise ValueError('ending requires attempted work and unresolved issues')
+        return
+    text(decision.get('objective'), 'task objective')
+    if action in ('build_train', 'extend_validation'):
+        positive_int(decision.get('count'), 'question count')
+    if action == 'research':
+        urls = decision.get('urls', [])
+        if not isinstance(urls, list) or any(not isinstance(url, str) for url in urls):
+            raise ValueError('research urls must be a list')
+    if action in ('diagnostic', 'reanalyze') or (action in ('delegate', 'improve', 'retry') and 'task_ids' in decision):
+        ids = decision.get('task_ids')
+        if (not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids)
+                or set(ids) - set(training_ids)):
+            raise ValueError('diagnostics and advisory scopes may select only training questions')
+
+
 def configuration(raw, *, base):
     """Resolve explicit paths, without opening tests or discovering a local dataset."""
     allowed = {'schema', 'goal', 'harness', 'sources', 'protocol', 'data', 'execution',

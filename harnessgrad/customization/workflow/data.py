@@ -241,7 +241,33 @@ def append_questions(dataset, rows, *, side):
     return {**dataset, side: canonical_families(dataset[side] + rows)}
 
 
+REVIEW_OUTCOMES = {'pass': ('pass', 'none')} | {
+    verdict + ':' + issue: (verdict, issue)
+    for verdict in ('reject', 'uncertain')
+    for issue in ('duplicate', 'reference_error', 'ambiguous', 'unsupported',
+                  'scorer_error', 'protocol_mismatch', 'unspecified')}
+
+
+def normalize_reviews(reply):
+    """Expand the reviewer's single chosen outcome, never infer or repair a verdict."""
+    if not isinstance(reply, dict) or not isinstance(reply.get('reviews'), list):
+        raise ValueError('verifier reply must contain a reviews list')
+    reviews = []
+    for review in reply['reviews']:
+        if isinstance(review, dict) and 'outcome' in review:
+            if 'verdict' in review or 'issue' in review:
+                raise ValueError('review must choose one outcome, not competing verdict/issue fields')
+            outcome = review['outcome']
+            if not isinstance(outcome, str) or outcome not in REVIEW_OUTCOMES:
+                raise ValueError('invalid review outcome; choose a documented pass or problem outcome')
+            verdict, issue = REVIEW_OUTCOMES[outcome]
+            review = {k: v for k, v in review.items() if k != 'outcome'} | {'verdict': verdict, 'issue': issue}
+        reviews.append(review)
+    return {**reply, 'reviews': reviews}
+
+
 def review_result(rows, reply, *, retain_ids=frozenset()):
+    reply = normalize_reviews(reply)
     reviews = reply.get('reviews')
     if not isinstance(reviews, list) or len(reviews) != len(rows):
         received = len(reviews) if isinstance(reviews, list) else 0
@@ -267,7 +293,17 @@ def review_result(rows, reply, *, retain_ids=frozenset()):
             raise ValueError('invalid question review verdict')
         if review.get('subject', 'unspecified') not in {
                 'question', 'reference', 'conversion', 'scorer', 'independent_solution', 'unspecified'}:
-            raise ValueError('invalid question review subject')
+            raise ValueError('invalid question review subject; choose exactly one of question, '
+                             'reference, conversion, scorer, independent_solution, unspecified')
+        issue = review.get('issue', 'none' if review['verdict'] == 'pass' else 'unspecified')
+        allowed_issues = {'none', 'duplicate', 'reference_error', 'ambiguous', 'unsupported',
+                          'scorer_error', 'protocol_mismatch', 'unspecified'}
+        if issue not in allowed_issues:
+            raise ValueError('invalid question review issue')
+        if (review['verdict'] == 'pass') != (issue == 'none'):
+            raise ValueError('question review verdict/issue conflict: pass requires none; '
+                             'reject/uncertain require a problem code. Correct this review, '
+                             'not the original question or reference.')
         text(review.get('reason'), 'review reason')
         if review['verdict'] == 'pass' or row['id'] in retain_ids:
             family = row['family'] if row['id'] in retain_ids else identifier(review.get('family'))
