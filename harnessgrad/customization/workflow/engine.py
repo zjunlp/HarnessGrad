@@ -850,7 +850,7 @@ class Workflow:
                         # Preserve its assigned examples, but remove wrapper ambiguity.
                         context.update(import_mapping.builder_examples(context.pop('import_records')))
                     repair = {'error': state['error'], 'objective': objective}
-                    if request['payload']['role'] in ('map_import', 'review_mapping', 'review_overlap'):
+                    if request['payload']['role'] in ('adapt', 'improve', 'map_import', 'review_mapping', 'review_overlap'):
                         result_path = self.store.root / 'jobs' / failed['job'] / 'result.json'
                         result = read_json(result_path) if result_path.exists() else {}
                         previous = result.get('output', {}).get('reply')

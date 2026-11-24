@@ -196,6 +196,9 @@ def endpoint():
                 reply = {'hypothesis': 'Expose the existing CLI without behavior changes.', 'files': [
                     {'path': 'harness.json', 'content': json.dumps({'name': 'user-harness', 'version': '0.1.0',
                         'entrypoint': 'agent.py', 'backend': 'cli', 'env_kinds': ['files']})}]}
+                mode['adapt_calls'] = mode.get('adapt_calls', 0) + 1
+                if mode.get('rewrite_adapt_once') and mode['adapt_calls'] == 1:
+                    reply['files'].append({'path': 'agent.py', 'content': actor_source(True)})
             else:
                 reply = {'summary': 'Scoped result.', 'evidence': [], 'missing': [], 'suggestions': []}
             content, finish_reason = json.dumps(reply), 'stop'
@@ -970,10 +973,50 @@ def test_missing_edit_span_is_repaired_before_any_candidate_execution(tmp_path, 
     assert mode['edits'] == 2 and state['attempt'] == 1
     checks = [e for e in state['events'] if e['kind'] == 'candidate_checked']
     assert checks[0]['proposal']['problems'] and not checks[1]['proposal']['problems']
+    edit_jobs = [read_json(flow.store.root / 'jobs' / e['job'] / 'request.json')
+                 for e in state['events'] if e['kind'] == 'submitted']
+    edit_jobs = [q for q in edit_jobs if q['kind'] == 'agent' and q['payload']['role'] == 'improve']
+    rejected = read_json(flow.store.root / 'jobs' / edit_jobs[0]['id'] / 'result.json')['output']['reply']
+    repair = edit_jobs[1]['payload']['context']['repair']
+    assert repair['previous_proposal'] == rejected
+    assert rejected['files'][0]['old'] == 'nonexistent source span'
+    assert 'find' in repair['error']
+    assert edit_jobs[1]['payload']['context']['sources'] == edit_jobs[0]['payload']['context']['sources']
     candidate_jobs = [read_json(p) for p in (flow.store.root / 'jobs').glob('*/request.json')
                       if read_json(p)['kind'] == 'measure'
                       and read_json(p)['payload']['candidate']['sha256'] == state['current']['sha256']]
     assert len(candidate_jobs) == 2  # Formal validation, then full post-adoption training.
+
+
+@pytest.mark.parametrize('role,status,include', [
+    ('improve', 'failed', False), ('verify', 'completed', False), ('adapt', 'completed', True),
+])
+def test_retry_scopes_rejected_proposals_to_valid_source_edits(tmp_path, endpoint, monkeypatch, role, status, include):
+    env, _, _ = endpoint
+    monkeypatch.setattr(Store, 'launch', lambda self, jid, **kwargs: None)
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(fixture_config(tmp_path))
+    state = flow.store.read()
+    state.update(stage='plan', error='fixture rejection',
+                 failed_operation={'job': 'prior-role',
+                                   'awaiting': {'adapt': 'adapt', 'improve': 'edit', 'verify': 'verify'}[role]})
+    directory = flow.store.root / 'jobs' / 'prior-role'
+    atomic(directory / 'request.json', {'kind': 'agent', 'payload': {
+        'role': role, 'timeout': 20, 'context': {'sources': {'agent.py': 'current source'},
+        'repair': {'previous_proposal': {'stale': True}}}}})
+    previous = {'files': [{'path': 'agent.py', 'content': 'fixture rejected source'}]}
+    atomic(directory / 'result.json', {'status': status, 'output': {'reply': previous}})
+    original = (directory / 'request.json').read_bytes()
+    flow._decide(state, {'action': 'retry', 'reason': 'Repair this operation.',
+                         'objective': 'Use the checked source and failure evidence.', 'confidence': 1.0})
+    request = read_json(flow.store.root / 'jobs' / state['pending']['id'] / 'request.json')
+    repair = request['payload']['context']['repair']
+    assert ('previous_proposal' in repair) is include
+    if include:
+        assert repair['previous_proposal'] == previous
+    assert 'stale' not in json.dumps(repair)
+    assert (directory / 'request.json').read_bytes() == original
+    assert request['payload']['context']['sources'] == {'agent.py': 'current source'}
 
 
 def test_scorer_crash_is_unmeasured_not_zero(tmp_path, monkeypatch):
@@ -992,6 +1035,55 @@ def test_scorer_crash_is_unmeasured_not_zero(tmp_path, monkeypatch):
         execution.measure(payload, run_root=root, progress=lambda value: None, actor=actor)
     assert not list((root / 'observations').glob('*.json'))
     assert list((root / 'measurements').glob('*/q0-0/actor-turn-0.json'))
+
+
+@pytest.mark.parametrize('failure', ['actor', 'scorer'])
+def test_retry_preserves_failed_dialogue_attempt_and_reuses_scored_receipt(tmp_path, monkeypatch, failure):
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    config = fixture_config(tmp_path)
+    rows = fixture_questions(1)
+    rows[0]['turns'] *= 2
+    path = Path(config['harness'])
+    payload = {'config': config, 'candidate': {'path': str(path), 'sha256': artifacts.identity(path)},
+               'questions': rows, 'models': {}, 'sample': 'formal', 'run_id': 'retry-evidence'}
+    root = tmp_path / 'receipts'
+    calls = []
+    original_score = execution.score_answer
+
+    def actor(*args, **kwargs):
+        calls.append(kwargs['trial_id'])
+        return {'answer': rows[0]['turns'][0]['scoring']['answers'][0],
+                'trace': f'attempt-call-{len(calls)}', 'stderr': '', 'verdict': {},
+                'exit_code': 1 if failure == 'actor' and len(calls) == 2 else 0}
+
+    def score(*args, **kwargs):
+        if failure == 'scorer' and len(calls) == 2:
+            raise RuntimeError('fixture scorer transport failure')
+        return original_score(*args, **kwargs)
+
+    monkeypatch.setattr(execution, 'score_answer', score)
+    with pytest.raises(RuntimeError):
+        execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
+    assert len(calls) == 2
+    assert not list((root / 'observations').glob('*.json'))
+    attempts = list((root / 'measurements').glob('*/q0-0/attempt-*'))
+    assert len(attempts) == 1
+    preserved = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in attempts[0].glob('actor-turn-*.json')}
+    assert len(preserved) == 2
+
+    execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
+    assert len(calls) == 4
+    assert all(p.read_bytes() == raw and p.stat().st_mtime_ns == mtime for p, (raw, mtime) in preserved.items())
+    attempts = list((root / 'measurements').glob('*/q0-0/attempt-*'))
+    assert len(attempts) == 2 and all(len(list(p.glob('actor-turn-*.json'))) == 2 for p in attempts)
+    receipt = next((root / 'observations').glob('*.json'))
+    saved = (receipt.read_bytes(), receipt.stat().st_mtime_ns)
+    assert read_json(receipt)['score'] == 1.0
+
+    execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
+    assert len(calls) == 4  # Completed receipts bypass execution and create no new attempt.
+    assert (receipt.read_bytes(), receipt.stat().st_mtime_ns) == saved
+    assert len(list((root / 'measurements').glob('*/q0-0/attempt-*'))) == 2
 
 
 def test_main_invalid_response_ends_explicitly_incomplete(tmp_path, endpoint):

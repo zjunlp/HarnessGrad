@@ -99,6 +99,13 @@ def check_scorers(rows, *, execution, scratch):
     return checks
 
 
+def private_artifact_paths(run_root):
+    """Evaluator artifacts, excluding public Harness workspaces under this root."""
+    return tuple(Path(run_root) / name for name in
+                 ('state.json', 'jobs', 'observations', 'delivery.json',
+                  'imports', 'validation-versions'))
+
+
 def measure(payload, *, run_root, progress, actor=None):
     from .model_bridge import actor_model_route
     with actor_model_route(payload['config']) as route:
@@ -158,6 +165,9 @@ def _measure(payload, *, run_root, progress, actor=None):
                 continue
             trial_root = cache / (row['id'] + '-' + str(trial))
             trial_root.mkdir(exist_ok=True)
+            # A retry can reach the same question after actor or scorer failure.
+            # Preserve every attempt, including earlier turns of failed dialogues.
+            attempt_root = Path(tempfile.mkdtemp(prefix='attempt-', dir=trial_root))
             dialogue, turn_results = [], []
             for turn_index, turn in enumerate(row['turns']):
                 goal = turn['prompt']
@@ -179,10 +189,12 @@ def _measure(payload, *, run_root, progress, actor=None):
                             trial_id=key + '-' + str(turn_index),
                             harness_runtime_identity=runtime_id,
                             _private_paths=(
-                                *(Path(run_root) / name for name in
-                                  ('state.json', 'jobs', 'observations', 'delivery.json', 'final-test', 'imports')),
+                                *private_artifact_paths(run_root),
+                                Path(run_root) / 'final-test',
                                 *(Path(item['path']) for item in config['data'].get('imports', [])),
                                 *(Path(path) for path in payload.get('private_paths', []))))
+                atomic(attempt_root / f'actor-turn-{turn_index}.json', raw)
+                # Retain the existing latest-result location for inspection tools.
                 atomic(trial_root / f'actor-turn-{turn_index}.json', raw)
                 if raw.get('invalid') or raw.get('tampered') or raw.get('verdict', {}).get('unmeasured'):
                     raise RuntimeError('actor execution did not produce a valid measurement: ' +
@@ -213,7 +225,7 @@ def _measure(payload, *, run_root, progress, actor=None):
                 answer = raw.get('answer')
                 if not isinstance(answer, str):
                     raise RuntimeError('actor response is unavailable')
-                scored = score_answer(turn['scoring'], answer, execution=execution, scratch=trial_root)
+                scored = score_answer(turn['scoring'], answer, execution=execution, scratch=attempt_root)
                 dialogue += [{'role': 'user', 'content': turn['prompt']},
                              {'role': 'assistant', 'content': answer}]
                 turn_results.append({**scored, 'answer': answer, 'trace': raw.get('trace', ''),

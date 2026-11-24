@@ -139,6 +139,18 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
         problems = []
     if manifest is not None:
         (destination / 'harness.json').write_text(json.dumps(manifest), encoding='utf-8')
+    if adaptation:
+        # Compatibility must not silently turn the supplied baseline into an
+        # improved or degraded policy before the first measurement. Existing
+        # behavior files are immutable here; add a wrapper when needed. Manifest
+        # metadata is the only existing file this phase may replace.
+        before, after = source_files(parent), source_files(destination)
+        changed = [name for name, path in before.items()
+                   if name != 'harness.json' and (name not in after
+                       or after[name].read_bytes() != path.read_bytes())]
+        if changed:
+            problems.append('adaptation changed existing behavior files; preserve their bytes '
+                            'and add a compatibility wrapper instead: ' + ', '.join(sorted(changed)))
     # Apply problems and syntax/interface problems are never treated as a score.
     problems += validate(destination)
     return {'changed': identity(parent) != identity(destination), 'problems': problems,

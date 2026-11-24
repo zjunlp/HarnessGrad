@@ -323,6 +323,8 @@ Use last_candidate_feedback to inspect the previous candidate's actual changes a
 aggregate gains/regressions. State how this proposal addresses those effects; avoid merely
 restating the same rules. Previous diffs are evidence, not edits to apply automatically:
 all replacements must match current sources, which remain the adopted Harness.
+repair.previous_proposal, when present, is the exact rejected proposal. Use it with
+repair.error to correct the failed edit against current sources; do not reapply it unchanged.
 Return {"hypothesis":"...","files":[{"path":"relative/path","content":"complete new content"}]}.
 An edit may instead use {"path":"...","old":"unique old text","new":"replacement"}
 or {"path":"...","delete":true}. Return {"no_change":"reason"} if no defensible edit.
@@ -334,6 +336,8 @@ The scheduler owns measured reports; do not claim that checks ran or invent thei
 ''',
     'adapt': '''You adapt a user-provided Harness to the public HarnessGrad entrypoint
 contract, preserving its behavior. This is compatibility work before domain improvement.
+When repair.previous_proposal is present, correct that rejected proposal using repair.error
+and the current source files. It is feedback, not an already applied version.
 Return {"hypothesis":"compatibility explanation","files":[{"path":"...","content":"..."}]}.
 For a standard-library Python program, a complete minimal harness.json is:
 {"name":"user-harness","version":"0.1.0","entrypoint":"entrypoint.py","backend":"cli","env_kinds":["files"]}.
@@ -346,6 +350,11 @@ must be an included file (empty for standard-library-only), never a list or a co
 The entrypoint receives --task <public JSON file> --workdir <task directory>, writes
 answer.txt and trace.jsonl there. The task's public question is in task["goal"]. Preserve
 the original system prompt, model request, and answer behavior; prefer a small wrapper.
+Existing files other than harness.json are read-only during adaptation: their bytes
+must remain identical, including prompts and executable code. Add a new wrapper and
+point the manifest to it if the existing entrypoint needs a different interface.
+Do not reimplement domain logic in that wrapper. If unchanged files already satisfy
+the CLI contract, only add or correct harness.json. Domain improvements happen later.
 Do not add domain knowledge, expected answers, hidden
 external paths, credentials or new dependencies. Keep required runtimes explicitly declared.
 ''',

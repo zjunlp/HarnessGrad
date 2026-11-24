@@ -126,6 +126,11 @@ are candidate source changes and participate in candidate identity and acceptanc
 
 1. Capture a clean baseline. If necessary, the compatibility role proposes entrypoint
    adaptation; the scheduler applies it on a copy and checks it without executing it.
+   Existing files other than `harness.json` must retain identical bytes. Interface
+   differences require an added wrapper rather than edits to prompts or behavior
+   code before baseline measurement. The manifest may be added or corrected.
+   This prevents direct source rewrites; static checks do not prove that a new
+   wrapper is behaviorally equivalent to the original program.
 2. Builder creates source-backed questions. Verifier first solves public questions
    without the builder's references, then audits the references, evidence and scoring.
    Independent solving receives batch-local opaque IDs and public turn text, with no
@@ -178,8 +183,20 @@ Main and Analyst receive the same program-derived completion state.
 Job-local retry guidance is attached only to the failed request; it does not replace
 the active construction objective. New construction starts with its own purpose and
 current batch count, independently of prior import/solve recovery instructions.
+After a structured source proposal fails static checks, an Adapt/Improve retry receives
+that exact proposal as `repair.previous_proposal`, alongside the error and correction
+objective. Current `sources` remain authoritative; the rejected proposal was not adopted.
+Only the immediately preceding proposal is included. Failed model responses and other
+roles' outputs are excluded from this source-edit feedback path.
 Failed measurements include their persisted completed/total progress when available;
 an incomplete job can have reusable scored receipts without a complete aggregate score.
+Each execution attempt keeps its raw turn results under
+`measurements/<measurement>/<question>-<trial>/attempt-*/actor-turn-<turn>.json`.
+Retries preserve failed actor and scorer attempts, including earlier dialogue turns;
+the question directory's `actor-turn-<turn>.json` remains a latest-result view.
+Scored receipts are reused without another actor call or attempt directory.
+If a worker exits before returning a raw result, an attempt can lack that turn's file;
+no response or score is fabricated for it.
 An unavailable Main Agent produces a durable `incomplete` state, not a fabricated
 decision. Research and helper roles return advice; requests for more work remain
 Main's responsibility and pass through the scheduler.
@@ -453,6 +470,8 @@ Artifacts live under the user-selected run directory:
 - `jobs/`: exact assigned inputs, worker progress/results and usage receipts.
 - `versions/`: baseline and immutable candidate snapshots.
 - `observations/`: complete question/trial measurements with identities.
+- `validation-versions/`: private snapshots of validation questions and scoring;
+  explicit actor runtime mounts that expose these archives are refused.
 - `measurements/`: isolated source workspaces and private execution diagnostics.
 - `delivery.json`: adopted version, validation summary, ending reason and unresolved work.
 
@@ -474,6 +493,12 @@ stored in `final-test/`; they never update Main's state or feedback history. Thi
 is exercised by the repository's workflow tests using synthetic fixtures. A real
 test run requires its own explicit dataset and configuration.
 
+Final actors retain the development run's private-artifact exclusions, including
+its state, job records, observations, imports and validation archives. Declaring
+these files or directories as Harness runtime mounts does not grant access. The
+separate final dataset and final job records are also private; public Harness
+execution workspaces remain available to their own actor.
+
 The user-facing `status` command reads the separate test state and reports
 `running`, `completed` or `incomplete` after testing starts. The earlier frozen
 `delivery.json` remains a snapshot of the handoff and is not rewritten with test feedback.
@@ -491,6 +516,8 @@ The repository contains focused checks for the implementation:
 - [Mapping tests](../tests/quality/test_domain_mapping.py) check deterministic
   conversion, independent expected outputs, fixed-validation disputes, version
   checks, scoped recovery and persisted partial progress.
+- [Isolation tests](../tests/quality/test_domain_isolation.py) check that runtime
+  directory, file and alias mounts cannot expose private validation snapshots.
 - [Shared model tests](../tests/quality/test_improvement_model.py) cover reply parsing
   and safe failure diagnostics.
 

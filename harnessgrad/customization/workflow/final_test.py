@@ -7,6 +7,7 @@ import time
 from .acceptance import summary
 from .contracts import digest, model_identity, read_json
 from .data import assert_scoring_protocol, questions
+from .execution import private_artifact_paths
 from .store import Store, atomic
 
 
@@ -43,7 +44,12 @@ def launch(workflow, dataset):
             store.submit(state, 'measure', {'run_id': original['run_id'] + '-final',
                          'config': original['config'], 'models': original['models'],
                          'implementation_sha256': original['implementation_sha256'],
-                         'private_paths': [str(Path(dataset).resolve())],
+                         # Final measurement has its own root. Keep parent
+                         # development artifacts private as well; do not hide
+                         # the entire parent/final-test tree, which also hosts
+                         # the public candidate execution workspace.
+                         'private_paths': [str(Path(dataset).resolve()),
+                                           *(str(path) for path in private_artifact_paths(workflow.store.root))],
                          'questions': rows, 'candidate': original['current'], 'sample': 'final'}, env=workflow.env)
         return {'status': 'running', 'count': len(rows)}
 
