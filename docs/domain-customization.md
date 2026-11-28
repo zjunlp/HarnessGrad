@@ -750,6 +750,7 @@ Artifacts live under the user-selected run directory:
 - `jobs/`: exact assigned inputs, worker progress/results and usage receipts.
 - `versions/`: baseline and immutable candidate snapshots.
 - `observations/`: complete question/trial measurements with identities.
+- `checkpoints/`: private, valid actor answers and scored turns; stable dialogue recovery.
 - `grading/`: private rubric calibration judgments, controls and failed attempts.
 - `relations/`: private retrieval vectors, candidate pairs, review and publication receipts.
 - `validation-versions/`: private snapshots of validation questions and scoring;
@@ -774,6 +775,29 @@ It is opened only by this command and only after freezing. Final jobs/results ar
 stored in `final-test/`; they never update Main's state or feedback history. This path
 is exercised by the repository's workflow tests using synthetic fixtures. A real
 test run requires its own explicit dataset and configuration.
+
+After an incomplete test, explicitly resume on the evaluator side:
+
+```sh
+python -m harnessgrad.cli customize workflow test \
+  --run-dir /absolute/path/domain-run-001 \
+  --dataset /absolute/path/final-authored-qa.json \
+  --env-file /absolute/path/HarnessGrad/.env --resume
+```
+
+Dataset contents and original protected file path, frozen candidate, model/endpoints, execution/scorer configuration and executor
+implementation must match. Already scored trials, including wrong answers, are reused.
+Valid actor answers are checkpointed before grading; judge failure resumes that original
+answer rather than rerunning the actor. Earlier turns retain their actual dialogue.
+Invalid or interrupted actor executions do not create reusable answer checkpoints.
+Per-turn grading evidence is stored beneath the private checkpoints directory.
+
+Each explicit resume schedules at most one new attempt. Live workers/children prevent
+duplicate scheduling; requests during an active attempt attach to its status, and
+completed tests return the existing report. `final-test/reports/<job>.json` preserves
+each attempt's report alongside the current `report.json`. Full score aggregation
+requires all planned trials. Historical runs pinned to another implementation cannot
+be migrated by bypassing the identity checks; use a new run to validate changed code.
 
 Final actors retain the development run's private-artifact exclusions, including
 its state, job records, observations, imports and validation archives. Declaring

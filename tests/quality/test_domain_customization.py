@@ -1183,6 +1183,7 @@ def test_retry_preserves_failed_dialogue_attempt_and_reuses_scored_receipt(tmp_p
     root = tmp_path / 'receipts'
     calls = []
     original_score = execution.score_answer
+    score_failed = False
 
     def actor(*args, **kwargs):
         calls.append(kwargs['trial_id'])
@@ -1191,7 +1192,9 @@ def test_retry_preserves_failed_dialogue_attempt_and_reuses_scored_receipt(tmp_p
                 'exit_code': 1 if failure == 'actor' and len(calls) == 2 else 0}
 
     def score(*args, **kwargs):
-        if failure == 'scorer' and len(calls) == 2:
+        nonlocal score_failed
+        if failure == 'scorer' and len(calls) == 2 and not score_failed:
+            score_failed = True
             raise RuntimeError('fixture scorer transport failure')
         return original_score(*args, **kwargs)
 
@@ -1206,7 +1209,7 @@ def test_retry_preserves_failed_dialogue_attempt_and_reuses_scored_receipt(tmp_p
     assert len(preserved) == 2
 
     execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
-    assert len(calls) == 4
+    assert len(calls) == (3 if failure == 'actor' else 2)
     assert all(p.read_bytes() == raw and p.stat().st_mtime_ns == mtime for p, (raw, mtime) in preserved.items())
     attempts = list((root / 'measurements').glob('*/q0-0/attempt-*'))
     assert len(attempts) == 2 and all(len(list(p.glob('actor-turn-*.json'))) == 2 for p in attempts)
@@ -1215,7 +1218,7 @@ def test_retry_preserves_failed_dialogue_attempt_and_reuses_scored_receipt(tmp_p
     assert read_json(receipt)['score'] == 1.0
 
     execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
-    assert len(calls) == 4  # Completed receipts bypass execution and create no new attempt.
+    assert len(calls) == (3 if failure == 'actor' else 2)  # Completed receipts bypass execution.
     assert (receipt.read_bytes(), receipt.stat().st_mtime_ns) == saved
     assert len(list((root / 'measurements').glob('*/q0-0/attempt-*'))) == 2
 

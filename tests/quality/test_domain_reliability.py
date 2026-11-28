@@ -271,6 +271,70 @@ def test_judge_structural_repair_uses_original_deadline_and_triggers_audit(tmp_p
     assert len(Model.calls) == 3 and Model.calls[0] == Model.calls[1]
 
 
+def test_final_resume_keeps_wrong_scores_and_saved_multiturn_answers(tmp_path, monkeypatch):
+    from harnessgrad.customization.workflow import worker
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    flow = Workflow(tmp_path / 'run'); config = fixture_config(tmp_path)
+    config['execution']['judge_audit_fraction'] = 0
+    flow.initialize(config); state = flow.store.read(); state['stage'] = 'frozen'; flow.store.save(state)
+    before = (flow.store.root / 'state.json').read_bytes()
+    rows = fixture_questions(2)
+    rows[1]['turns'] = [{'prompt': 'How long?', 'scoring': RULE}, {'prompt': 'Repeat it.', 'scoring': RULE}]
+    dataset = tmp_path / 'final.json'; atomic(dataset, {'questions': rows})
+    monkeypatch.setattr(Store, 'launch', lambda *a, **kw: None)
+    actor_calls, judge_calls = [], []
+    def actor(repo, task, **kw):
+        actor_calls.append(task)
+        return {'answer': '24 hours' if len(actor_calls) > 1 else 'wrong', 'exit_code': 0, 'trace': '', 'verdict': {}}
+    def judge(role, context, **kw):
+        judge_calls.append(context)
+        if len(judge_calls) == 2: raise RuntimeError('fixture judge 502')
+        return judgment(context)
+    monkeypatch.setattr(agents, 'invoke', judge)
+    assert final_test.launch(flow, dataset)['status'] == 'running'
+    store = Store(flow.store.root / 'final-test')
+    def complete_attempt():
+        pending = store.read()['pending']; directory = store.root / 'jobs' / pending['id']
+        request = read_json(directory / 'request.json')
+        try:
+            output = execution.measure(request['payload'], run_root=store.root, progress=lambda _: None, actor=actor)
+            result = {'status': 'completed', 'output': output}
+        except RuntimeError as exc:
+            result = {'status': 'failed', 'error': str(exc)}
+        atomic(directory / 'result.json', {**result, 'input_sha256': digest(request)})
+        return final_test.poll(flow)
+    assert complete_attempt()['status'] == 'incomplete'
+    receipts = {p: p.read_bytes() for p in (store.root / 'observations').glob('*.json')}
+    assert len(receipts) == 1 and read_json(next(iter(receipts)))['score'] == 0
+    old_job = store.read()['pending']['id']
+    assert final_test.launch(flow, dataset)['status'] == 'incomplete'
+    relocated = tmp_path / 'relocated-final.json'; atomic(relocated, {'questions': rows})
+    with pytest.raises(ValueError, match='dataset path changed'):
+        final_test.launch(flow, relocated, resume=True)
+    with lock(store.root / 'jobs' / old_job / '.execution.lock'):
+        with pytest.raises(ValueError, match='still active'): final_test.launch(flow, dataset, resume=True)
+    with monkeypatch.context() as child_check:
+        atomic(store.root / 'jobs' / old_job / 'started.json', {'pgid': 12345})
+        child_check.setattr(final_test, 'group_active', lambda pgid: pgid == 12345)
+        with pytest.raises(ValueError, match='child is still active'):
+            final_test.launch(flow, dataset, resume=True)
+    atomic(store.root / 'jobs' / old_job / 'started.json', {})
+    assert final_test.launch(flow, dataset, resume=True)['status'] == 'running'
+    new_job = store.read()['pending']['id']; assert new_job != old_job
+    assert flow.status()['final_test'] == 'running'
+    assert final_test.launch(flow, dataset, resume=True)['status'] == 'running'
+    assert store.read()['pending']['id'] == new_job  # Attach, no duplicate scheduling.
+    result = complete_attempt()
+    assert result['status'] == 'completed' and len(actor_calls) == 3
+    assert judge_calls[1] == judge_calls[2]  # Failed scorer receives the identical saved dialogue/answer.
+    assert all(p.read_bytes() == content for p, content in receipts.items())
+    assert len(list((store.root / 'reports').glob('*.json'))) == 2
+    assert (flow.store.root / 'state.json').read_bytes() == before
+    assert final_test.launch(flow, dataset, resume=True)['status'] == 'completed'
+    rows[0]['turns'][0]['prompt'] += ' changed'; atomic(dataset, {'questions': rows})
+    with pytest.raises(ValueError, match='different inputs'): final_test.launch(flow, dataset, resume=True)
+
+
 def test_thousand_questions_candidate_retrieval_is_bounded_not_all_pairs(tmp_path):
     result = retrieval.candidates(fixture_questions(1000), {'lexical_top_k': 5}, root=tmp_path)
     assert 0 < len(result['pairs']) <= 5000

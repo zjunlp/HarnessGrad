@@ -135,10 +135,10 @@ class Workflow:
         # test results into scheduler state or the development-agent context.
         test_report = self.store.root / 'final-test' / 'report.json'
         test_state = self.store.root / 'final-test' / 'state.json'
-        if test_report.exists():
-            result['final_test'] = read_json(test_report)['status']
-        elif test_state.exists():
+        if test_state.exists():
             result['final_test'] = read_json(test_state)['stage']
+        elif test_report.exists():
+            result['final_test'] = read_json(test_report)['status']
         if state['pending']:
             result['job'] = {**state['pending'], 'progress': self.store.progress(state['pending']['id'])}
         if state['validation_measurements']:

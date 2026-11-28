@@ -114,7 +114,7 @@ def private_artifact_paths(run_root):
     """Evaluator artifacts, excluding public Harness workspaces under this root."""
     return tuple(Path(run_root) / name for name in
                  ('state.json', 'jobs', 'observations', 'delivery.json',
-                  'imports', 'validation-versions', 'grading', 'relations'))
+                  'imports', 'validation-versions', 'checkpoints', 'relations', 'grading', 'reports', 'report.json'))
 
 
 def measure(payload, *, run_root, progress, actor=None):
@@ -196,7 +196,13 @@ def _measure(payload, *, run_root, progress, actor=None):
             for turn_index, turn in enumerate(row['turns']):
                 task = public_task([item['prompt'] for item in row['turns'][:turn_index + 1]], dialogue)
                 started = time.monotonic()
-                raw = actor(repo, task, sandbox=True, setup={'files': []},
+                checkpoint_root = Path(run_root) / 'checkpoints' / key / str(turn_index)
+                checkpoint = checkpoint_root / 'turn.json'
+                binding = digest({'trial': key, 'turn': turn_index, 'task': task})
+                saved = read_json(checkpoint) if checkpoint.exists() else None
+                if saved and saved.get('binding') != binding:
+                    raise ValueError('saved turn belongs to different inputs or dialogue')
+                raw = saved['actor'] if saved else actor(repo, task, sandbox=True, setup={'files': []},
                             # Execution only; trusted scoring below has custody of gold.
                             verifier={'kind': 'answer', 'expected': None, 'trial_evidence': {'version': 1}}, env=environment,
                             timeout_s=execution['actor_timeout_s'],
@@ -241,13 +247,22 @@ def _measure(payload, *, run_root, progress, actor=None):
                 answer = raw.get('answer')
                 if not isinstance(answer, str):
                     raise RuntimeError('actor response is unavailable')
-                scored = score_answer(turn['scoring'], answer, execution=execution, scratch=attempt_root,
-                                      question=task, models=payload['models'])
+                if not saved:
+                    saved = {'binding': binding, 'actor': raw, 'actor_elapsed_s': time.monotonic() - started}
+                    atomic(checkpoint, saved)
+                if 'scored' in saved:
+                    turn_result = saved['scored']
+                else:
+                    scoring_started = time.monotonic()
+                    scored = score_answer(turn['scoring'], answer, execution=execution, scratch=checkpoint_root,
+                                          question=task, models=payload['models'])
+                    turn_result = {**scored, 'answer': answer, 'trace': raw.get('trace', ''),
+                                   'exit_code': raw.get('exit_code'),
+                                   'elapsed_s': saved['actor_elapsed_s'] + time.monotonic() - scoring_started}
+                    atomic(checkpoint, {**saved, 'scored': turn_result})
                 dialogue += [{'role': 'user', 'content': turn['prompt']},
                              {'role': 'assistant', 'content': answer}]
-                turn_results.append({**scored, 'answer': answer, 'trace': raw.get('trace', ''),
-                                     'exit_code': raw.get('exit_code'),
-                                     'elapsed_s': time.monotonic() - started})
+                turn_results.append(turn_result)
             if identity(candidate['path']) != candidate['sha256']:
                 raise ValueError('candidate changed during measurement')
             stored = {'identity': key, 'status': 'scored', 'turns': turn_results,

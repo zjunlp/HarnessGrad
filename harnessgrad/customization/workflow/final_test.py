@@ -8,12 +8,14 @@ from .acceptance import summary
 from .contracts import digest, model_identity, read_json
 from .data import assert_scoring_protocol, questions
 from .execution import private_artifact_paths
-from .store import Store, atomic
+from .store import Store, atomic, lock, alive, group_active
 
 
-def launch(workflow, dataset):
+def launch(workflow, dataset, *, resume=False):
     with workflow.store.transaction():
         original = workflow.store.read()
+        if digest(original['config']) != original['config_sha256']:
+            raise ValueError('frozen configuration changed')
         if original['stage'] != 'frozen':
             raise ValueError('final test requires a frozen adopted version')
         if original['implementation_sha256'] != workflow.implementation:
@@ -35,11 +37,55 @@ def launch(workflow, dataset):
                 state = store.read()
                 if state['identity'] != identity:
                     raise ValueError('final test already exists with different inputs')
+                if state.get('dataset_path') != str(Path(dataset).resolve()):
+                    raise ValueError('final-test dataset path changed; reuse the original protected file')
+                if state.get('implementation_sha256') != workflow.implementation:
+                    raise ValueError('final-test implementation identity is missing or changed')
+                if state['questions'] != rows or state['trials'] != original['config']['execution']['trials']:
+                    raise ValueError('saved final-test dataset or trial count changed')
+                if state['stage'] == 'running':
+                    return {'status': 'running', 'count': state['count']}
+                if resume and state['stage'] == 'incomplete':
+                    pending = state['pending']
+                    request = read_json(store.root / 'jobs' / pending['id'] / 'request.json')
+                    if digest(request) != pending['input_sha256']:
+                        raise ValueError('final-test request changed after scheduling')
+                    expected = {'questions': rows, 'candidate': original['current'], 'models': original['models'],
+                                'config': original['config'], 'sample': 'final',
+                                'implementation_sha256': workflow.implementation}
+                    if request['kind'] != 'measure' or any(request['payload'].get(k) != v for k, v in expected.items()):
+                        raise ValueError('final-test request no longer matches frozen inputs')
+                    directory = store.root / 'jobs' / pending['id']
+                    try:
+                        with lock(directory / '.execution.lock', blocking=False):
+                            started = read_json(directory / 'started.json') if (directory / 'started.json').exists() else {}
+                            if alive(started.get('process')) or group_active(started.get('pgid')):
+                                raise ValueError('previous final-test worker or child is still active')
+                    except BlockingIOError:
+                        raise ValueError('previous final-test worker is still active') from None
+                    result = store.poll(state, env=workflow.env)
+                    if result is None:
+                        raise ValueError('previous final-test worker is still active')
+                    if result['status'] not in ('failed', 'interrupted'):
+                        raise ValueError('only an unsuccessful final-test attempt may resume')
+                    old_report = read_json(store.root / 'report.json')
+                    archive = store.root / 'reports' / (pending['id'] + '.json')
+                    if archive.exists() and read_json(archive) != old_report:
+                        raise ValueError('historical final-test report changed')
+                    atomic(archive, old_report)
+                    state['stage'] = 'running'
+                    store.event(state, 'resumed', previous_job=pending['id'])
+                    store.submit(state, 'measure', request['payload'], env=workflow.env)
+                    return {'status': 'running', 'count': state['count']}
                 if (store.root / 'report.json').exists():
                     return read_json(store.root / 'report.json')
                 return {'status': state['stage'], 'count': state['count']}
+            if resume:
+                raise ValueError('cannot resume a final test that has not started')
             state = {'identity': identity, 'events': [], 'pending': None,
                      'stage': 'running', 'count': len(rows), 'created_at': time.time(),
+                     'dataset_path': str(Path(dataset).resolve()),
+                     'implementation_sha256': workflow.implementation,
                      'questions': rows, 'trials': original['config']['execution']['trials']}
             store.submit(state, 'measure', {'run_id': original['run_id'] + '-final',
                          'config': original['config'], 'models': original['models'],
@@ -70,6 +116,8 @@ def poll(workflow):
         else:
             report = {'status': 'incomplete', 'error': result.get('error'), 'identity': state['identity']}
         state['stage'] = report['status']
+        store.event(state, 'attempt_finished', job=state['pending']['id'], status=report['status'])
+        atomic(store.root / 'reports' / (state['pending']['id'] + '.json'), report)
         atomic(store.root / 'report.json', report)
         store.save(state)
         # Deliberately no update to the customization state, history, or main context.

@@ -42,7 +42,7 @@ def test_validation_archive_cannot_be_exposed_by_runtime_mount(tmp_path, monkeyp
 @pytest.mark.parametrize('artifact', [
     'state.json', 'jobs/private.json', 'observations/private.json',
     'delivery.json', 'imports/private.json', 'validation-versions/private.json', 'final-input.json',
-    'grading/private.json', 'relations/private.json',
+    'checkpoints/private.json', 'grading/private.json', 'relations/private.json',
 ])
 def test_final_actor_cannot_mount_parent_development_artifacts(tmp_path, monkeypatch, artifact):
     monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')

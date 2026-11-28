@@ -25,6 +25,8 @@ def main(argv=None):
         if command == 'test':
             item.add_argument('--dataset', type=Path, required=True,
                               help='explicit final-test file; read only after the run is frozen')
+            item.add_argument('--resume', action='store_true',
+                              help='resume an incomplete final test with exactly the original inputs')
         if command in ('run', 'resume', 'test'):
             item.add_argument('--detach', action='store_true', help='submit one durable job and return')
         if command == 'resume':
@@ -46,7 +48,7 @@ def main(argv=None):
             flow.resume(recovery_note=args.recovery_note)
         if args.command == 'test':
             from harnessgrad.customization.workflow import final_test
-            report = final_test.launch(flow, args.dataset)
+            report = final_test.launch(flow, args.dataset, resume=args.resume)
             while report['status'] == 'running' and not args.detach:
                 time.sleep(0.5)
                 report = final_test.poll(flow)
