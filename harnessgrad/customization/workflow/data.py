@@ -121,7 +121,18 @@ def scoring(rule):
         if not isinstance(rule['criteria'], list) or not rule['criteria']:
             raise ValueError('rubric needs criteria')
         for criterion in rule['criteria']:
-            text(criterion, 'criterion')
+            if isinstance(criterion, str):
+                text(criterion, 'criterion')
+            else:
+                if not isinstance(criterion, dict) or set(criterion) != {'kind', 'requirement', 'equivalents'}:
+                    raise ValueError('structured criterion needs kind, requirement and equivalents')
+                if criterion['kind'] not in ('content', 'absence'):
+                    raise ValueError('criterion kind must be content or absence')
+                text(criterion['requirement'], 'criterion requirement')
+                if not isinstance(criterion['equivalents'], list):
+                    raise ValueError('criterion equivalents must be a list')
+                for equivalent in criterion['equivalents']:
+                    text(equivalent, 'acceptable equivalent')
     else:
         text(rule['code'], 'scorer code')
         compile(rule['code'], '<authored-scorer>', 'exec')
@@ -314,6 +325,10 @@ def review_result(rows, reply, *, retain_ids=frozenset()):
                     cases = review.get('scorer_tests', {}).get(str(index))
                     independent = scoring({**rule, 'cases': cases})
                     rule = {**rule, 'cases': rule['cases'] + independent['cases']}
+                if rule['kind'] == 'rubric':
+                    from .grading import validate_cases
+                    validate_cases(review.get('rubric_tests', {}).get(str(index)), rule['criteria'],
+                                   previous_turns=index)
                 turns.append({**turn, 'scoring': rule})
             accepted.append({**row, 'family': family, 'turns': turns})
     return accepted

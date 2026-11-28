@@ -43,6 +43,11 @@ def response(content='{}', usage=None):
     return json.dumps({'choices':[{'message':{'content':content}}],'usage':usage}).encode()
 
 
+JUDGE_CONTEXT = {'answer': '24 hours', 'criteria': ['Give the retention duration.']}
+JUDGE_REPLY = {'reason': 'The answer states the duration.', 'criteria': [
+    {'index': 0, 'verdict': 'met', 'quotes': ['24 hours'], 'reason': 'Correct duration.'}]}
+
+
 @pytest.mark.parametrize('content',['[]','{"x":1,"x":2}','{"x":NaN}','not JSON'])
 def test_shared_callback_rejects_invalid_json_without_echoing(content):
     client=ScriptedModelClient([content])
@@ -222,12 +227,12 @@ def test_domain_role_json_format_is_explicit_and_independent_by_role(endpoint):
     from harnessgrad.customization.workflow.agents import invoke
     from harnessgrad.customization.workflow.contracts import model_identity
     url, requests, plan = endpoint
-    plan.extend([(200, response(), {}, False), (200, response(), {}, False)])
+    plan.extend([(200, response(), {}, False), (200, response(json.dumps(JUDGE_REPLY)), {}, False)])
     env = {f'HG_{role}_{name}': value for role in ('METHOD', 'JUDGE')
            for name, value in [('BASE_URL', url), ('API_KEY', KEY), ('MODEL', 'fixture')]}
     env['HG_METHOD_RESPONSE_FORMAT'] = 'json_object'
     invoke('solve', {}, timeout=10, env=env)
-    invoke('judge', {}, timeout=10, env=env)
+    invoke('judge', JUDGE_CONTEXT, timeout=10, env=env)
     assert requests[0]['response_format'] == {'type': 'json_object'}
     assert 'response_format' not in requests[1]
     identity = model_identity(env)
@@ -255,13 +260,14 @@ def test_domain_role_timeout_includes_transport_retry_wait(endpoint, role):
 def test_domain_role_can_retry_within_remaining_time(endpoint, role):
     from harnessgrad.customization.workflow.agents import invoke
     url, requests, plan = endpoint
+    context, reply = (JUDGE_CONTEXT, JUDGE_REPLY) if role == 'judge' else ({}, {'ok': True})
     plan.extend([(503, b'private failure', {'Retry-After': '0.01'}, False),
-                 (200, response('{"ok":true}'), {}, False)])
+                 (200, response(json.dumps(reply)), {}, False)])
     prefix = 'HG_JUDGE_' if role == 'judge' else 'HG_METHOD_'
     env = {prefix + key: value for key, value in
            [('BASE_URL', url), ('API_KEY', KEY), ('MODEL', 'fixture')]}
-    result = invoke(role, {}, timeout=2, env=env)
-    assert result['reply'] == {'ok': True} and len(requests) == 2
+    result = invoke(role, context, timeout=2, env=env)
+    assert result['reply'] == reply and len(requests) == 2
     assert result['usage']['transport_attempts'] == 2
 
 

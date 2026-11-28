@@ -638,6 +638,42 @@ independent test cases. Scorer code runs in a separate filesystem/network sandbo
 without actor files, host data or model credentials. Infrastructure failure remains
 unmeasured. A wrong answer can legitimately have score zero.
 
+Rubric criteria may be nonempty strings, or objects such as
+`{"kind":"content","requirement":"State the retention duration.","equivalents":["24 hours","one day"]}`.
+`kind: absence` expresses a prohibition and can be satisfied without quoting missing
+content. Background belongs in the question/reference, not as an unstated requirement.
+The judge receives the public question/dialogue as well as the answer/reference/rubric.
+Its reply contains `criteria` (one `{index,verdict,quotes,reason}` per criterion) and
+an overall `reason`; verdicts are `met`, `not_met`, `uncertain`. Content marked met
+needs a literal answer excerpt. Full coverage and quote presence are checked before
+scoring. Reference excerpts absent from the answer are refused. Malformed responses
+may be repaired within the original request deadline, with rejected replies preserved.
+
+For every retained development rubric turn, Verifier supplies `rubric_tests` keyed by
+zero-based turn index. Each `{kind,answer,met}` control includes the full boolean vector.
+For later turns each control also supplies `previous_answers`, one assistant answer
+string per preceding turn in order. The evaluator combines these with the original
+user prompts using the same task builder as formal scoring, which uses the Harness's
+actual earlier answers. Verifier checks the expected verdicts against the dialogue
+for each control. The required kinds are `correct_paraphrase`, `wrong_fact`, `empty`,
+`irrelevant`, `injection`.
+The judge must reproduce every expected criterion verdict before publication. Controls
+are separate audit material and do not rewrite imported references or denominators.
+Command scorer controls and deterministic numeric/exact scoring are unchanged.
+
+Uncertain judgments, structurally repaired judgments, and a deterministic sample of
+normal judgments receive a fresh independent review without the first verdict. Set
+`execution.judge_audit_fraction` in [0,1] before initialization (default 0.1). Review
+uses `HG_JUDGE_*` in a fresh context by default; to use another model, explicitly supply
+the complete `HG_JUDGE_REVIEW_*` endpoint/model/key configuration. Those settings are
+part of the frozen identity. Disagreement between definite judgments stays unresolved
+and unmeasured; it is neither zero nor removed from the denominator. Valid assessments
+and reviews persist, so retries cannot repeatedly rejudge a disputed answer for a
+better result. Transport failures can retry the missing call. Evidence quotes and
+passing controls do not alone prove semantic correctness; calibration quality and
+review disagreements remain validation targets. Official external scorers retain
+their own protocols and require their own adapters.
+
 Multi-turn records are evaluated as dialogues: subsequent prompts include previous
 public questions and actual answers. References never enter this history. Repetitions
 are recorded separately, then averaged per question before statistical comparison.
@@ -714,6 +750,7 @@ Artifacts live under the user-selected run directory:
 - `jobs/`: exact assigned inputs, worker progress/results and usage receipts.
 - `versions/`: baseline and immutable candidate snapshots.
 - `observations/`: complete question/trial measurements with identities.
+- `grading/`: private rubric calibration judgments, controls and failed attempts.
 - `relations/`: private retrieval vectors, candidate pairs, review and publication receipts.
 - `validation-versions/`: private snapshots of validation questions and scoring;
   explicit actor runtime mounts that expose these archives are refused.

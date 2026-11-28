@@ -23,7 +23,10 @@ def execute(request, directory):
         return {'sources': [load_source(source, timeout=payload['timeout']) for source in payload['sources']]}
     if kind == 'check_scorers':
         from .execution import check_scorers
-        return {'checks': check_scorers(payload['questions'], execution=payload['execution'], scratch=directory)}
+        scratch = directory.parent.parent / 'grading' / 'calibration'
+        scratch.mkdir(parents=True, exist_ok=True)
+        return {'checks': check_scorers(payload['questions'], execution=payload['execution'], scratch=scratch,
+                    rubric_checks=payload.get('rubric_checks'), models=payload.get('models'))}
     if kind == 'check_relations':
         from .relations import check
         return check(payload['questions'], payload['retrieval'], root=directory.parent.parent / 'relations',

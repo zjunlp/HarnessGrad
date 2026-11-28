@@ -183,10 +183,12 @@ def configuration(raw, *, base):
         data['retrieval'] = retrieval_configuration(data['retrieval'])
     execution = result.get('execution')
     required = {'request_timeout_s', 'actor_timeout_s', 'verify_timeout_s', 'trials'}
-    if not isinstance(execution, dict) or set(execution) != required:
+    if not isinstance(execution, dict) or not required <= set(execution) or set(execution) - required - {'judge_audit_fraction'}:
         raise ValueError('execution needs explicit request, actor, verifier timeouts and trials')
-    for name, value in execution.items():
-        positive_int(value, name)
+    for name in required:
+        positive_int(execution[name], name)
+    if 'judge_audit_fraction' in execution:
+        number(execution['judge_audit_fraction'], 'judge_audit_fraction', maximum=1)
     acceptance = result.get('acceptance')
     if not isinstance(acceptance, dict) or set(acceptance) - {'alpha', 'min_gain', 'hard_floors'}:
         raise ValueError('invalid acceptance policy')
@@ -206,14 +208,15 @@ def configuration(raw, *, base):
 
 def model_identity(env):
     """Public identity; credentials are never copied into durable run state."""
-    for role in ('AGENT', 'METHOD', 'JUDGE'):
+    roles = ('AGENT', 'METHOD', 'JUDGE') + (('JUDGE_REVIEW',) if any(k.startswith('HG_JUDGE_REVIEW_') for k in env) else ())
+    for role in roles:
         url = env.get(f'HG_{role}_BASE_URL', '')
         parts = urlsplit(url)
         if parts.username or parts.password or parts.query or parts.fragment:
             raise ValueError('model endpoint must not embed credentials or query parameters')
     result = {role: {key: env.get(f'HG_{role}_{key}', '')
                      for key in ('MODEL', 'BASE_URL', 'BACKEND')}
-              for role in ('AGENT', 'METHOD', 'JUDGE')}
+              for role in roles}
     for role, settings in result.items():
         prefix = f'HG_{role}_'
         settings['parameters'] = {key[len(prefix):]: value for key, value in sorted(env.items())

@@ -627,7 +627,8 @@ class Workflow:
             assert_scoring_protocol(state['verified'], config['protocol'])
             state['awaiting'] = stage
             self.store.submit(state, 'check_scorers', {'questions': state['verified'],
-                              'execution': config['execution']}, env=self.env)
+                              'execution': config['execution'], 'models': state['models'],
+                              'rubric_checks': state.get('rubric_checks', {})}, env=self.env)
         elif stage == 'publish':
             self._publish_data(state)
             if state['stage'] != 'check_relations':
@@ -797,6 +798,7 @@ class Workflow:
                 if state.get('draft_origin') == 'import' else set()
             state['verified'] = review_result(state['draft'], output['reply'], retain_ids=fixed)
             reviews = output['reply']['reviews']
+            state['rubric_checks'] = {r['id']: r.get('rubric_tests', {}) for r in reviews}
             issue_codes = {'duplicate', 'reference_error', 'ambiguous', 'unsupported',
                            'scorer_error', 'protocol_mismatch'}
             issues = Counter()

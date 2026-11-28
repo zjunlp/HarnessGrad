@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from . import agents
+from . import agents, grading
 from .artifacts import identity
 from .contracts import digest, encode, number, read_json
 from .data import assert_scoring_protocol
@@ -58,7 +58,7 @@ def command_score(rule, answer, *, timeout, scratch):
         return number(score, 'authored score', maximum=1)
 
 
-def score_answer(rule, answer, *, execution, scratch, judge=agents.invoke):
+def score_answer(rule, answer, *, execution, scratch, judge=None, question=None, models=None):
     kind = rule['kind']
     usage = None
     if kind == 'exact':
@@ -72,24 +72,34 @@ def score_answer(rule, answer, *, execution, scratch, judge=agents.invoke):
         score = float(math.isfinite(value) and math.isclose(value, rule['value'],
                       rel_tol=rule['relative_tolerance'], abs_tol=rule['absolute_tolerance']))
     elif kind == 'rubric':
-        result = judge('judge', {'answer': answer, 'reference': rule['reference'],
-                                'criteria': rule['criteria']}, timeout=execution['request_timeout_s'])
-        met = result['reply'].get('met')
-        if (not isinstance(met, list) or len(met) != len(rule['criteria'])
-                or any(type(value) is not bool for value in met)):
-            raise ValueError('judge did not score every rubric criterion')
-        score = sum(met) / len(met)
-        usage = result['usage']
+        return grading.assess(rule, answer, question=question, execution=execution,
+                              scratch=scratch, judge=judge or agents.invoke, identity=models)
     else:
         score = command_score(rule, answer, timeout=execution['verify_timeout_s'], scratch=scratch)
     return {'score': score, 'judge_usage': usage}
 
 
-def check_scorers(rows, *, execution, scratch):
+def check_scorers(rows, *, execution, scratch, rubric_checks=None, models=None, judge=None):
     checks = []
     for row in rows:
         for index, turn in enumerate(row['turns']):
             rule = turn['scoring']
+            if rule['kind'] == 'rubric':
+                cases = grading.validate_cases((rubric_checks or {}).get(row['id'], {}).get(str(index)),
+                                               rule['criteria'], previous_turns=index)
+                prompts = [prior['prompt'] for prior in row['turns'][:index + 1]]
+                for case in cases:
+                    dialogue = []
+                    for prompt, answer in zip(prompts, case.get('previous_answers', [])):
+                        dialogue.extend([{'role': 'user', 'content': prompt},
+                                         {'role': 'assistant', 'content': answer}])
+                    actual = score_answer(rule, case['answer'], question=public_task(prompts, dialogue),
+                                          execution=execution, scratch=scratch, judge=judge, models=models)
+                    expected = ['met' if value else 'not_met' for value in case['met']]
+                    if actual['judgment']['resolved_verdicts'] != expected:
+                        raise ValueError('rubric judge failed independently reviewed controls')
+                checks.append({'id': row['id'], 'turn': index, 'cases': len(cases), 'kind': 'rubric'})
+                continue
             if rule['kind'] != 'command':
                 continue
             for case in rule['cases']:
@@ -104,7 +114,7 @@ def private_artifact_paths(run_root):
     """Evaluator artifacts, excluding public Harness workspaces under this root."""
     return tuple(Path(run_root) / name for name in
                  ('state.json', 'jobs', 'observations', 'delivery.json',
-                  'imports', 'validation-versions', 'relations'))
+                  'imports', 'validation-versions', 'grading', 'relations'))
 
 
 def measure(payload, *, run_root, progress, actor=None):
@@ -231,7 +241,8 @@ def _measure(payload, *, run_root, progress, actor=None):
                 answer = raw.get('answer')
                 if not isinstance(answer, str):
                     raise RuntimeError('actor response is unavailable')
-                scored = score_answer(turn['scoring'], answer, execution=execution, scratch=attempt_root)
+                scored = score_answer(turn['scoring'], answer, execution=execution, scratch=attempt_root,
+                                      question=task, models=payload['models'])
                 dialogue += [{'role': 'user', 'content': turn['prompt']},
                              {'role': 'assistant', 'content': answer}]
                 turn_results.append({**scored, 'answer': answer, 'trace': raw.get('trace', ''),
