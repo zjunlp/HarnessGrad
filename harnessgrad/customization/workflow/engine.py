@@ -12,12 +12,11 @@ import uuid
 from .acceptance import compare, summary, reachability
 from .artifacts import apply_proposal, basic_check, capture, identity, source_changes, text_sources
 from .contracts import SCHEMA, digest, implementation_identity, model_identity, positive_int, read_json, text
-from .data import append_questions, assert_scoring_protocol, normalize_reviews, partition, public_question, questions, review_result
+from .data import assert_scoring_protocol, normalize_reviews, public_question, questions, review_result
 from .store import Store, atomic
 from . import imports as user_data
 from . import import_mapping
 from . import evidence
-from . import overlap
 from . import stopping, planning, runtime_contract
 
 TERMINAL = {'frozen', 'incomplete'}
@@ -328,9 +327,9 @@ class Workflow:
                 allowed.append('revise_mapping')
             if (operation.get('awaiting') == 'import' or operation.get('stage') in ('import', 'publish_imports')
                     or (state.get('draft_origin') == 'import' and
-                        operation.get('awaiting') in ('solve', 'verify', 'check_scorers'))):
+                        operation.get('awaiting') in ('solve', 'verify', 'check_scorers', 'check_relations'))):
                 allowed.append('review_imports')
-            elif (operation.get('awaiting') in ('build', 'solve', 'verify', 'check_scorers')
+            elif (operation.get('awaiting') in ('build', 'solve', 'verify', 'check_scorers', 'check_relations')
                   or operation.get('stage') == 'publish'):
                 allowed.append('rebuild_data')
             if operation.get('awaiting') in ('sources', 'research_sources'):
@@ -579,9 +578,9 @@ class Workflow:
                                        for row in examples]}, 'review_mapping')
         elif stage == 'publish_imports':
             self._publish_imports(state)
-        elif stage == 'review_import_overlap':
-            self._agent(state, 'review_overlap', {**self._context(state),
-                **overlap.context(state['import_overlap_components'])}, 'review_import_overlap')
+        elif stage == 'check_relations':
+            state['awaiting'] = stage
+            self.store.submit(state, stage, state['relations_request'], env=self.env)
         elif stage == 'build':
             total = state.get('requested_count', config['data']['questions'])
             collected = state.get('data_batches', [])
@@ -631,9 +630,10 @@ class Workflow:
                               'execution': config['execution']}, env=self.env)
         elif stage == 'publish':
             self._publish_data(state)
-            state.pop('data_batches', None)
-            state.pop('data_seen', None)
-            state.pop('data_attempted', None)
+            if state['stage'] != 'check_relations':
+                state.pop('data_batches', None)
+                state.pop('data_seen', None)
+                state.pop('data_attempted', None)
         elif stage == 'train':
             self._measure(state, 'train', state['current'], 'train')
         elif stage == 'validate_current':
@@ -751,14 +751,18 @@ class Workflow:
             state.pop('data_repair', None)
             self.store.event(state, 'import_mapping_approved', source_id=sid, sha256=digest(plan), review_job=jid)
             state['stage'] = 'import'
-        elif awaiting == 'review_import_overlap':
-            groups = overlap.review(state['import_overlap_components'], output['reply'])
-            receipt = {'input_sha256': digest(state['import_accepted']), 'groups': groups, 'review_job': jid}
-            atomic(self.store.root / 'imports' / 'overlap' / (jid + '.json'), receipt)
-            state['import_overlap_review'] = receipt
-            self.store.event(state, 'import_overlap_reviewed', questions=len(groups),
-                             case_groups=len(set(groups.values())), review_job=jid)
-            state['stage'] = 'publish_imports'
+        elif awaiting == 'check_relations':
+            request = state['relations_request']
+            if output['input_sha256'] != digest(request['questions']):
+                raise ValueError('relatedness receipt belongs to different questions')
+            receipt = {**output, 'review_job': jid}
+            atomic(self.store.root / 'relations' / ('receipt-' + jid + '.json'), receipt)
+            origin = state['relations_origin']
+            state['import_overlap_review' if origin == 'imports' else 'generated_overlap_review'] = receipt
+            self.store.event(state, 'data_relations_reviewed', origin=origin,
+                             questions=len(request['questions']), duplicates=len(output['duplicates']),
+                             retrieval=output['retrieval'], review_job=jid)
+            state['stage'] = 'publish_imports' if origin == 'imports' else 'publish'
         elif awaiting == 'build':
             state['draft_origin'] = 'generated'
             state['draft'] = questions(output['reply'].get('questions'),
@@ -867,7 +871,7 @@ class Workflow:
                 state['verified'] = state['data_batches']
                 state['stage'] = 'publish'
                 return
-            self._publish_data(state)
+            state['stage'] = 'publish'
         elif awaiting == 'train':
             state['train_measurements'] = output['measurements']
             # summary checks completeness even when validation already exists.
@@ -967,6 +971,15 @@ class Workflow:
         else:
             raise ValueError('unknown completed operation')
 
+    def _relations(self, state, rows, origin, preferred=()):
+        state['relations_request'] = {'questions': rows,
+            'retrieval': state['config']['data'].get('retrieval', {}),
+            'timeout': state.get('role_timeouts', {}).get('verify', state['config']['execution']['request_timeout_s']),
+            'identity': {'models': state['models'], 'implementation': state['implementation_sha256']},
+            'preferred': list(preferred)}
+        state['relations_origin'] = origin
+        state['stage'] = 'check_relations'
+
     def _publish_imports(self, state):
         if not state['import_accepted']:
             raise ValueError('no imported questions passed independent review; revise or end incomplete')
@@ -979,14 +992,20 @@ class Workflow:
             user_data.assign(state['import_accepted'], dict(state['import_purposes']),
                 fraction=state['config']['data']['validation_fraction'], seed=state['config']['seed'],
                 reviewed_groups={})
-            groups = overlap.components(state['import_accepted'])
-            if groups:
-                state['import_overlap_components'] = groups
-                state['stage'] = 'review_import_overlap'
-                return
-        dataset, excluded = user_data.assign(state['import_accepted'], dict(state['import_purposes']),
+            self._relations(state, state['import_accepted'], 'imports',
+                            preferred=[qid for qid, purpose in state['import_purposes'].items() if purpose != 'pool'])
+            return
+        duplicate_pool = {item['id'] for item in receipt['duplicates']
+                          if state['import_purposes'].get(item['id']) == 'pool'}
+        dataset, excluded = user_data.assign([row for row in state['import_accepted'] if row['id'] not in duplicate_pool],
+            dict(state['import_purposes']),
             fraction=state['config']['data']['validation_fraction'], seed=state['config']['seed'],
             reviewed_groups=receipt['groups'] if receipt else None)
+        excluded.extend({**item, 'reason': 'reviewed duplicate pool question'}
+                        for item in receipt['duplicates'] if item['id'] in duplicate_pool)
+        published = {row['id'] for part in dataset.values() for row in part}
+        excluded.extend({**item, 'status': 'retained_original_with_duplicate_flag'}
+                        for item in receipt['duplicates'] if item['id'] in published)
         original_count = sum(row['purpose'] == 'validation' for row in state['import_records'])
         if original_count and len(dataset['validation']) != original_count:
             raise ValueError('fixed user validation coverage is incomplete or expanded during import')
@@ -1016,6 +1035,18 @@ class Workflow:
         assert_scoring_protocol(rows, state['config']['protocol'])
         purpose = state['data_purpose']
         attempted = state.get('data_attempted', len(state.get('draft', rows)))
+        existing = [*state['dataset']['train'], *state['dataset']['validation']]
+        all_rows = [*existing, *rows]
+        receipt = state.get('generated_overlap_review')
+        if rows and (not receipt or receipt['input_sha256'] != digest(all_rows)):
+            self._relations(state, all_rows, 'generated', preferred=[row['id'] for row in existing])
+            return
+        if rows:
+            incoming = {row['id'] for row in rows}
+            duplicate_ids = {item['id'] for item in receipt['duplicates'] if item['id'] in incoming}
+            state['data_issues'].extend({**item, 'status': 'withheld_duplicate', 'review_job': receipt['review_job']}
+                for item in receipt['duplicates'] if item['id'] in duplicate_ids)
+            rows = [row for row in rows if row['id'] not in duplicate_ids]
         if purpose == 'validation' and state['candidate']:
             raise ValueError('cannot change validation during candidate processing')
         if not rows and purpose != 'initial':
@@ -1029,10 +1060,20 @@ class Workflow:
             state['stage'] = 'analyze' if state['train_measurements'] and state['validation_measurements'] else 'train'
             return
         if purpose == 'initial':
-            state['dataset'] = partition(rows, fraction=state['config']['data']['validation_fraction'],
-                                         seed=state['config']['seed'])
+            if not rows:
+                raise ValueError('no approved questions for a missing development partition')
+            dataset, excluded = user_data.assign(rows, {},
+                fraction=state['config']['data']['validation_fraction'], seed=state['config']['seed'],
+                reviewed_groups=receipt['groups'])
+            if not all(dataset.values()):
+                raise ValueError('reviewed unique questions leave a missing development partition')
+            state['dataset'] = dataset
+            state['data_issues'].extend(excluded)
         else:
-            state['dataset'] = append_questions(state['dataset'], rows, side=purpose)
+            other = 'validation' if purpose == 'train' else 'train'
+            if any(row['family'] == old['family'] for row in rows for old in state['dataset'][other]):
+                raise ValueError('generated question family crosses development partitions')
+            state['dataset'] = {**state['dataset'], purpose: [*state['dataset'][purpose], *rows]}
         self.store.event(state, 'data_published', purpose=purpose,
                          attempted=attempted, approved=len(rows),
                          sha256=digest(state['dataset']), counts={side: len(items)
@@ -1175,6 +1216,9 @@ class Workflow:
                     request['payload']['context']['repair'] = repair
                 if request['kind'] == 'measure':
                     request['payload']['models'] = state['models']
+                if request['kind'] == 'check_relations':
+                    request['payload']['timeout'] = state.get('role_timeouts', {}).get(
+                        'verify', state['config']['execution']['request_timeout_s'])
                 state['error'] = state['failed_operation'] = None
                 self.store.submit(state, request['kind'], request['payload'], env=self.env)
             else:
@@ -1205,12 +1249,13 @@ class Workflow:
             state['analysis_task_ids'] = decision['task_ids']
             state['stage'] = 'analyze'
         elif action == 'rebuild_data':
-            if (state['failed_operation'] or {}).get('stage') == 'publish':
+            failed = state['failed_operation'] or {}
+            if failed.get('stage') in ('publish', 'check_relations') or failed.get('awaiting') == 'check_relations':
                 self.store.event(state, 'unpublished_data_rebuild',
                                  purpose=state['data_purpose'],
                                  attempted=state.get('data_attempted'),
                                  discarded_sha256=digest(state.get('verified', [])))
-                for key in ('data_batches', 'data_seen', 'data_attempted'):
+                for key in ('data_batches', 'data_seen', 'data_attempted', 'generated_overlap_review'):
                     state.pop(key, None)
             state['data_repair'] = {'error': state['error'], 'objective': state['objective']}
             state['data_objective'] = state['objective']

@@ -111,11 +111,10 @@ def test_import_worker_reviews_fuzzy_relations_and_repairs_missing_ids_before_pu
     assert len(state['dataset']['train']) == len(state['dataset']['validation']) == 2
     assert state['import_overlap_review']['input_sha256'] == digest(state['import_accepted'])
     contexts = [json.loads(r['messages'][1]['content']) for r in requests
-                if 'independent data verifier reviewing possible shared cases' in r['messages'][0]['content']]
-    assert len(contexts) == 2 and 'previous_review' in contexts[1]['repair']
+                if 'independent data verifier reviewing candidate pairs' in r['messages'][0]['content']]
+    assert len(contexts) == 2 and 'previous_reply' in contexts[1]['contract_repair']
     assert not any(e['kind'] == 'imports_review_restarted' for e in state['events'])
-    assert any(e['kind'] == 'execution_failed' and e['operation']['awaiting'] == 'review_import_overlap'
-               for e in state['events'])
+    assert not any(e['kind'] == 'execution_failed' for e in state['events'])
     state['import_accepted'][0]['turns'][0]['prompt'] += ' altered after review'
     with pytest.raises(ValueError, match='changed after relatedness review'):
         flow._publish_imports(state)

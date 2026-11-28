@@ -398,6 +398,7 @@ def test_fixed_validation_preserves_duplicates_and_does_not_absorb_pool():
 
 @pytest.mark.parametrize('overlap', ['train_duplicate', 'pool_exact', 'pool_family'])
 def test_import_publication_seals_validation_with_excluded_records(tmp_path, overlap):
+    from test_domain_customization import complete_relations
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
@@ -417,6 +418,8 @@ def test_import_publication_seals_validation_with_excluded_records(tmp_path, ove
                  import_records=[{'purpose': purposes[row['id']]} for row in rows],
                  data_issues=[{'id': 'q1', 'status': 'retained_original_validation_with_flag'}])
 
+    flow._publish_imports(state)
+    complete_relations(flow, state)
     flow._publish_imports(state)
 
     assert state['stage'] == 'train'
@@ -475,11 +478,14 @@ def test_retry_instructions_do_not_replace_construction_objective(tmp_path, monk
 
 
 def test_import_completion_starts_generation_with_a_fresh_task_objective(tmp_path, monkeypatch):
+    from test_domain_customization import complete_relations
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
     state.update(import_accepted=fixture_questions(2), import_purposes={'q0': 'train', 'q1': 'train'},
                  objective='Repair failed import JSON only.', data_repair={'objective': 'Repair old mapping.'})
+    flow._publish_imports(state)
+    complete_relations(flow, state)
     flow._publish_imports(state)
     assert state['stage'] == 'build' and state['data_purpose'] == 'validation'
     assert state['data_objective'].startswith('Construct independent validation questions')

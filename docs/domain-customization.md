@@ -487,20 +487,59 @@ Already initialized originals remain immutable.
 Exact duplicate detection preserves operators, case and turn boundaries: `2+2`
 and `2*2`, or case-sensitive literals, must not silently become one question.
 Similarity grouping still keeps related variants in the same statistical family.
-For imported questions, character similarity only proposes relatedness components.
-This screening can miss paraphrases with substantially different wording; a completed
-review certifies coverage of the proposed components, not exhaustive semantic deduplication.
-Declare known shared-case relationships with `family`. Check proposal recall separately
-from the reviewer's grouping accuracy.
-Before publication, the independent data verifier groups their underlying cases from
-public prompts and opaque question/family IDs; it receives no reference answers,
-categories or declared partition labels. Common templates and follow-up wording do
-not establish a shared case. Complete coverage is required, and exact duplicates or
-declared families cannot be split by the reviewer. An uncertain review blocks
-publication. Confirmed same-case questions still cannot cross fixed train/validation
-uses. The grouping receipt binds the reviewed input version, and its detailed reasons
-remain on the data side. This extra review does not run the candidate Harness.
-Generated-question partitioning retains its existing conservative similarity grouping.
+Both imported and generated questions pass a publication gate. Literal character
+trigram TF-IDF cosine retrieval and optional embedding cosine retrieval independently
+select neighbors; the union of pairs is reviewed. Exact duplicates are always included.
+The verifier sees only complete question dialogues and opaque pair IDs, with no answers,
+categories or split labels. It returns same/different/uncertain with literal excerpts.
+Common templates or topics are insufficient; quantities, operators, negation and all
+turns matter. Uncertain relations block publication. Each semantic duplicate proposed
+for removal also receives a fresh direct review against its retained representative;
+transitive similarity alone cannot delete it. Existing `family` constraints remain.
+
+Generated duplicates are withheld with a representative link. Duplicate pool copies
+are excluded; fixed validation retains its denominator and duplicate flags. Confirmed
+overlap across declared train/validation splits blocks publication. New generation
+never deletes published rows. Retrieval, review and confirmation receipts are private,
+bound to inputs/configuration/models/implementation, and reusable after interruption.
+These checks do not run the candidate Harness. Retrieval can still miss duplicates;
+measure recall separately from pair-review precision, using independently labeled cases.
+
+Optional `data.retrieval` settings (names below are placeholders, not a provider choice):
+
+```json
+{
+  "lexical_top_k": 10,
+  "semantic_top_k": 10,
+  "review_batch_size": 20,
+  "embedding": {
+    "backend": "openai_compatible",
+    "base_url": "https://embedding.example/v1",
+    "model": "your-embedding-model",
+    "revision": "your-provider-or-deployment-revision",
+    "api_key_env": "HG_METHOD_EMBEDDING_API_KEY",
+    "timeout_s": 60,
+    "batch_size": 32,
+    "dimensions": 1024
+  }
+}
+```
+
+The three retrieval counts default to the values shown; embedding itself is opt-in.
+Omit `dimensions` for the provider's default width. Endpoint, model and revision are
+explicit; no model is hardcoded or silently substituted. The adapter requires HTTPS
+(loopback HTTP is available for local tests), does not follow redirects, validates
+indices/counts/dimensions/finite nonzero vectors, and caches only vectors and public
+configuration identities. Credentials come from the named environment variable;
+custom embedding-only credentials are removed while invoking the actor. Each request
+has one wall-clock deadline including response reads, no added retry policy, and an
+8 MiB response limit (reduce batch size if necessary).
+Inputs retain literal case, quantities and turn boundaries; oversized inputs fail
+without truncation. Cache keys include text, preprocessing, endpoint, model/revision
+and settings. Changed models never share vectors, even with the same dimensions.
+Without embedding, receipts explicitly report lexical-only checking; a configured
+embedding failure blocks publication instead of silently falling back. Final tests
+are not sent through this development retrieval path.
 
 Raw imported originals and their declared input files are protected evaluator paths.
 A Harness runtime declaration that would expose them is rejected. This API imports
@@ -675,6 +714,7 @@ Artifacts live under the user-selected run directory:
 - `jobs/`: exact assigned inputs, worker progress/results and usage receipts.
 - `versions/`: baseline and immutable candidate snapshots.
 - `observations/`: complete question/trial measurements with identities.
+- `relations/`: private retrieval vectors, candidate pairs, review and publication receipts.
 - `validation-versions/`: private snapshots of validation questions and scoring;
   explicit actor runtime mounts that expose these archives are refused.
 - `measurements/`: isolated source workspaces and private execution diagnostics.

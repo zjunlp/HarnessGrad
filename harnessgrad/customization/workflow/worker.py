@@ -24,6 +24,11 @@ def execute(request, directory):
     if kind == 'check_scorers':
         from .execution import check_scorers
         return {'checks': check_scorers(payload['questions'], execution=payload['execution'], scratch=directory)}
+    if kind == 'check_relations':
+        from .relations import check
+        return check(payload['questions'], payload['retrieval'], root=directory.parent.parent / 'relations',
+                     timeout=payload['timeout'], identity=payload['identity'], preferred=payload['preferred'],
+                     progress=lambda value: atomic(directory / 'progress.json', value))
     if kind == 'measure':
         from .execution import measure
         return measure(payload, run_root=directory.parent.parent,

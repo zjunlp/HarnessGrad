@@ -146,7 +146,7 @@ def configuration(raw, *, base):
         raise ValueError('closed-book protocol cannot grant internet access')
     data = result.get('data')
     if (not isinstance(data, dict) or not {'questions', 'validation_fraction'} <= set(data)
-            or set(data) - {'questions', 'validation_fraction', 'batch_size', 'imports'}):
+            or set(data) - {'questions', 'validation_fraction', 'batch_size', 'imports', 'retrieval'}):
         raise ValueError('data needs questions and validation_fraction')
     declarations = data.get('imports', [])
     if not isinstance(declarations, list):
@@ -178,6 +178,9 @@ def configuration(raw, *, base):
     number(data['validation_fraction'], 'validation_fraction', minimum=0.01, maximum=0.99)
     if 'batch_size' in data:
         positive_int(data['batch_size'], 'batch_size')
+    if 'retrieval' in data:
+        from .retrieval import configuration as retrieval_configuration
+        data['retrieval'] = retrieval_configuration(data['retrieval'])
     execution = result.get('execution')
     required = {'request_timeout_s', 'actor_timeout_s', 'verify_timeout_s', 'trials'}
     if not isinstance(execution, dict) or set(execution) != required:

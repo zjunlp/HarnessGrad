@@ -8,7 +8,7 @@ from harnessgrad.customization.workflow import evidence
 from harnessgrad.customization.workflow.contracts import configuration, digest, read_json
 from harnessgrad.customization.workflow.engine import Workflow, resource_records
 from harnessgrad.customization.workflow.store import atomic
-from test_domain_customization import drive, endpoint, fixture_config, fixture_questions, measurement
+from test_domain_customization import complete_relations, drive, endpoint, fixture_config, fixture_questions, measurement
 
 
 def analysis_context():
@@ -118,6 +118,8 @@ def test_comparison_keeps_its_validation_version_across_expansion_and_delivery(t
     old_snapshot = flow.store.root / 'validation-versions' / (original_version['sha256'] + '.json')
     original_snapshot = old_snapshot.read_bytes()
     state.update(data_purpose='validation', verified=fixture_questions(13)[12:])
+    flow._publish_data(state)
+    complete_relations(flow, state)
     flow._publish_data(state)
     extended_version = state['validation_version']
     assert extended_version['count'] == original_version['count'] + 1

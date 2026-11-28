@@ -104,13 +104,26 @@ def private_artifact_paths(run_root):
     """Evaluator artifacts, excluding public Harness workspaces under this root."""
     return tuple(Path(run_root) / name for name in
                  ('state.json', 'jobs', 'observations', 'delivery.json',
-                  'imports', 'validation-versions'))
+                  'imports', 'validation-versions', 'relations'))
 
 
 def measure(payload, *, run_root, progress, actor=None):
     from .model_bridge import actor_model_route
+    from eval.run.runner import run_one
+    selected_actor = run_one if actor is None else actor
+    credential = payload['config']['data'].get('retrieval', {}).get('embedding', {}).get('api_key_env')
+
+    def protected_actor(*args, **kwargs):
+        # Custom credential names are not covered by the native prefix filter.
+        private_key = os.environ.pop(credential, None) if credential and credential != 'HG_AGENT_API_KEY' else None
+        try:
+            return selected_actor(*args, **kwargs)
+        finally:
+            if private_key is not None:
+                os.environ[credential] = private_key
+
     with actor_model_route(payload['config']) as route:
-        result = _measure(payload, run_root=run_root, progress=progress, actor=actor)
+        result = _measure(payload, run_root=run_root, progress=progress, actor=protected_actor)
         if route:
             result['model_route'] = route
         return result

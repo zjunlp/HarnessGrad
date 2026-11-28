@@ -67,6 +67,22 @@ def fixture_config(tmp_path):
         'target': 1.0}, base=tmp_path)
 
 
+def complete_relations(flow, state):
+    """Complete the real publication gate with a deterministic synthetic-label reviewer."""
+    from harnessgrad.customization.workflow import relations
+    assert state['stage'] == 'check_relations'
+    request = state['relations_request']
+    def review(role, context, **kwargs):
+        return {'reply': {'pairs': [{'id': pair['id'], 'verdict': 'different',
+                'reason': 'Independent synthetic input values.',
+                'left_quote': pair['left'][0], 'right_quote': pair['right'][0]}
+                for pair in context['pairs']]}, 'usage': {}}
+    output = relations.check(request['questions'], request['retrieval'], root=flow.store.root / 'relations',
+        timeout=request['timeout'], identity=request['identity'], preferred=request['preferred'], invoke=review)
+    state['awaiting'] = 'check_relations'
+    flow._consume(state, output, 'offline-review-' + str(len(state['events'])))
+
+
 @pytest.fixture
 def endpoint():
     requests = []
@@ -99,6 +115,14 @@ def endpoint():
                     reply.update(verdict='reject', reason='A concrete correction remains available.')
                     next(a for a in reply['alternatives'] if a['action'] ==
                          mode.get('reject_finish_action', 'improve'))['disposition'] = 'available'
+            elif 'independent data verifier reviewing candidate pairs' in system:
+                reply = {'pairs': [{'id': pair['id'], 'verdict': 'different',
+                    'reason': 'Distinct synthetic labels or explicit case inputs.',
+                    'left_quote': pair['left'][0], 'right_quote': pair['right'][0]}
+                    for pair in context['pairs']]}
+                if mode.get('bad_overlap_once') and not mode.get('overlap_failed'):
+                    mode['overlap_failed'] = True
+                    reply['pairs'].pop()
             elif 'independent data verifier reviewing possible shared cases' in system:
                 components = []
                 for component in context['components']:
@@ -743,11 +767,15 @@ def test_validation_expansion_changes_phase_but_training_expansion_does_not(tmp_
     state['data_purpose'] = 'train'
     state['verified'] = fixture_questions(13)[12:]
     flow._publish_data(state)
+    complete_relations(flow, state)
+    flow._publish_data(state)
     assert state['phase'] == 1 and state['stage'] == 'train'
     assert state['dataset']['validation'] == original['validation']
     assert flow._main_context(state)['workflow_progress']['completed_train_expansion_attempts'] == 1
     state['data_purpose'] = 'validation'
     state['verified'] = fixture_questions(14)[13:]
+    flow._publish_data(state)
+    complete_relations(flow, state)
     flow._publish_data(state)
     assert state['phase'] == 2 and state['stage'] == 'validate_current'
     assert state['validation_measurements'] == {}
@@ -782,11 +810,14 @@ def test_failed_publication_can_rebuild_unpublished_data_without_zero_size_batch
     original = data.partition(fixture_questions(), fraction=.5, seed='publication-repair')
     overlap = deepcopy(original['validation'][0])
     overlap['id'] = 'new-overlapping-question'
+    overlap['turns'][0]['prompt'] += ' A different question from the same source family.'
     state.update(dataset=original, train_measurements=measurement(original['train'], 1),
                  validation_measurements=measurement(original['validation'], 1),
                  data_purpose='train', verified=[overlap], draft_origin='generated',
                  requested_count=2, data_attempted=2, data_seen=[overlap], data_batches=[overlap])
-    with pytest.raises(ValueError, match='other partition'):
+    flow._publish_data(state)
+    complete_relations(flow, state)
+    with pytest.raises(ValueError, match='crosses development partitions'):
         flow._publish_data(state)
     flow._failure(state, 'new question overlaps the other partition', {'stage': 'publish'})
     assert 'rebuild_data' in flow._main_context(state)['allowed_actions']
