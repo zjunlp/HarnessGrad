@@ -63,6 +63,9 @@ from pathlib import Path
 MAX_CALLS = 4096
 MAX_LINE = 8 * 1024 * 1024
 READY_TIMEOUT_S = 30.0
+# Bound a slow reader without confusing the one-second receive poll (used to
+# notice shutdown) with a deadline for transmitting a whole response.
+REPLY_TIMEOUT_S = 60.0
 
 # Diagnostic limits bound private evidence, not requests or environment execution.
 MAX_DIAGNOSTIC_EVENTS = 64
@@ -264,7 +267,26 @@ class Relay:
                     self.receipt['refused'] += 1
                 self._diagnostic('refusal', message='reply_too_large')
                 raw = b'{"ok": false, "error": "reply_too_large"}\n'
-            conn.sendall(raw)
+            remaining = memoryview(raw)
+            deadline = time.monotonic() + REPLY_TIMEOUT_S
+            if self._deadline is not None:
+                deadline = min(deadline, self._deadline)
+            while remaining:
+                try:
+                    sent = conn.send(remaining)
+                except TimeoutError:
+                    # A handler completing during shutdown can still deliver its
+                    # final result. Only abandon a blocked send after polling.
+                    if self._stop.is_set():
+                        return False
+                    if time.monotonic() >= deadline:
+                        raise
+                    continue
+                if not sent:
+                    raise BrokenPipeError('tool relay peer closed during reply')
+                remaining = remaining[sent:]
+                if remaining and time.monotonic() >= deadline:
+                    raise TimeoutError('tool relay reply exceeded its deadline')
             return True
         except OSError as exc:
             if not self._stop.is_set():
