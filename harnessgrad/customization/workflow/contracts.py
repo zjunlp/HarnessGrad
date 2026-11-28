@@ -234,7 +234,11 @@ def implementation_identity():
                       'eval/run', 'eval/verification', 'eval/service', 'eval/containers'):
         files.update((root / directory).rglob('*.py'))
     for name in ('methods/endpoint_client.py', 'methods/apply.py', 'methods/source_tree.py',
-                 'harnessgrad/core/snapshot.py', 'harnessgrad/improvement/model.py'):
+                 'harnessgrad/core/snapshot.py', 'harnessgrad/improvement/model.py',
+                 'harnessgrad/improvement/contracts.py', 'harnessgrad/improvement/stages.py',
+                 'methods/policy_ports/ace_proposal.py', 'methods/policy_ports/evo_harness_proposal.py',
+                 'methods/policy_ports/gepa_proposal.py', 'methods/policy_ports/skillopt_fast.py',
+                 'methods/policy_ports/skillopt_patch.py', 'methods/policy_ports/vendor/ace/_playbook.py'):
         files.add(root / name)
     return digest({str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
                    for path in sorted(files)})

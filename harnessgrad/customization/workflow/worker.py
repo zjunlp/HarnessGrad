@@ -21,6 +21,9 @@ def execute(request, directory):
     if kind == 'sources':
         from .data import load_source
         return {'sources': [load_source(source, timeout=payload['timeout']) for source in payload['sources']]}
+    if kind == 'improve_proposal':
+        from .candidate_proposals import generate
+        return generate(payload)
     if kind == 'check_scorers':
         from .execution import check_scorers
         scratch = directory.parent.parent / 'grading' / 'calibration'
@@ -70,6 +73,10 @@ def main(argv=None):
                     result['diagnostics'] = exc.diagnostics
                     result['output'] = {'usage': exc.usage, 'role': exc.role,
                                        'decision_repairs' if exc.role == 'main' else 'contract_repairs': exc.repairs}
+                if request['kind'] == 'improve_proposal':
+                    from .candidate_proposals import InvalidProposal
+                    if isinstance(exc, InvalidProposal):
+                        result['output'] = {'usage': exc.usage}
             result.update(input_sha256=digest(request), elapsed_s=time.monotonic() - started)
             atomic(directory / 'result.json', result)
             return 0 if result['status'] == 'completed' else 1

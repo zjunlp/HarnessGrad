@@ -440,6 +440,13 @@ repair.error to correct the failed edit against current sources; do not reapply 
 Return {"hypothesis":"...","files":[{"path":"relative/path","content":"complete new content"}]}.
 An edit may instead use {"path":"...","old":"unique old text","new":"replacement"}
 or {"path":"...","delete":true}. Return {"no_change":"reason"} if no defensible edit.
+Alternatively, choose one available candidate generation component in proposal_options.
+Return only {"proposal":{"method":"listed name","paths":["listed file"],
+"evidence_ids":["training trial evidence_id"],"reason":"why this component fits the observed problem"}}.
+The scheduler applies and checks the component's candidate. Choose direct editing for code,
+for changes needing multiple kinds of file, or if these text components do not fit the problem.
+GEPA and EvoHarness use failed or partially correct trials only. EvoHarness needs the entire
+listed library and at most one trial per question. GEPA and ACE take exactly one instruction path.
 Prefer small exact replacements for existing files. Copy old spans verbatim from the
 supplied source, with no ellipses or invented surrounding code. Edits apply in order;
 each old span must still occur exactly once after the preceding edits.
@@ -686,7 +693,9 @@ def invoke(role, context, *, timeout, env=None, client=None):
             usage[key] += current[key]
         usage['calls'].extend(current['calls'])
         accepted_reply = reply
-        if role in ('main', 'review_finish', 'judge', 'judge_review', 'review_pairs') or (role == 'verify' and context.get('review_contract')):
+        proposal_choice = role == 'improve' and 'proposal' in reply
+        if (role in ('main', 'review_finish', 'judge', 'judge_review', 'review_pairs')
+                or (role == 'verify' and context.get('review_contract')) or proposal_choice):
             try:
                 if role == 'main':
                     planning.validate_plan(reply, context)
@@ -698,6 +707,9 @@ def invoke(role, context, *, timeout, env=None, client=None):
                 elif role == 'review_pairs':
                     from .relations import validate
                     accepted_reply = validate(reply, context)
+                elif proposal_choice:
+                    from .candidate_proposals import validate_selection
+                    validate_selection(reply, context)
                 else:
                     accepted_reply = data.normalize_reviews(reply)
                     if any('issue' not in x for x in accepted_reply.get('reviews', []) if isinstance(x, dict)):

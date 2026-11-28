@@ -23,15 +23,18 @@ class ModelReplyError(ValueError):
 
 
 class JsonModel:
-    """A JSON-object callback with a limit on logical calls, not HTTP attempts."""
+    """A JSON-object callback with a logical-call limit or shared deadline."""
 
     def __init__(self, *, base_url: str, api_key: str, model: str,
-                 max_calls: int, system_prompt: str, timeout: float = 180,
+                 max_calls: int | None, system_prompt: str, timeout: float = 180,
                  client=None, deadline: float | None = None, thinking: str | None = None,
                  response_format: str | None = None):
         if not isinstance(model, str) or not model.strip():
             raise ValueError('model name is required')
-        if type(max_calls) is not int or max_calls < 1:
+        if max_calls is None:
+            if deadline is None:
+                raise ValueError('an unlimited logical call count requires a deadline')
+        elif type(max_calls) is not int or max_calls < 1:
             raise ValueError('max_calls must be a positive integer')
         if not isinstance(system_prompt, str) or not system_prompt.strip():
             raise ValueError('system prompt is required')
@@ -52,7 +55,7 @@ class JsonModel:
         self.observed_usage: list[dict[str, Any]] = []
 
     def __call__(self, prompt: str) -> dict:
-        if self.calls >= self.max_calls:
+        if self.max_calls is not None and self.calls >= self.max_calls:
             raise ValueError('logical model call limit reached')
         self.calls += 1
         options = {'deadline': self.deadline} if self.deadline is not None else {}

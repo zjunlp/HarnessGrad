@@ -186,10 +186,11 @@ access; the compatibility-only Adapt role receives neither set of materials.
 5. Analyst receives training records and aggregate validation feedback. Main chooses
    improvement, research, data expansion, a training-side diagnostic, a scoped helper,
    or an explained ending. It cannot alter scoring or directly adopt a version.
-6. Improve receives the current source and allowed training feedback, and returns file
-   edits. The existing edit application component and authoritative static Harness
-   checks validate them. The next execution is formal validation, with no preflight
-   question sample.
+6. Improve receives the current source and allowed training feedback. It returns file
+   edits or selects an available [candidate generation component](#candidate-generation).
+   The existing edit application component and authoritative static Harness checks
+   validate the resulting candidate. The next execution is formal validation, with
+   no preflight question sample.
    Local replacements accept the role's `old`/`new` fields or the shared editor's
    `find`/`replace` fields. The workflow translates aliases without changing the
    recorded proposal; replacements still require a unique match. Incomplete aliases
@@ -353,6 +354,42 @@ no response or score is fabricated for it.
 An unavailable Main Agent produces a durable `incomplete` state, not a fabricated
 decision. Research and helper roles return advice; requests for more work remain
 Main's responsibility and pass through the scheduler.
+
+## Candidate generation
+
+Improve can submit its usual file edits or choose an existing proposal component.
+The scheduler computes `proposal_options` from the current Harness and assigned,
+scored training trials. Improve selects one listed method, its paths and training
+trial evidence IDs, with a reason:
+
+```json
+{"proposal":{"method":"gepa","paths":["prompt.md"],"evidence_ids":["ref-from-a-training-trial"],"reason":"The failures share a missing instruction."}}
+```
+
+| Method | Eligible files and feedback |
+| --- | --- |
+| `gepa` | One instruction file, with below-full-score trials. Rewrites its instruction text. |
+| `ace` | One instruction file, with scored trials. Curates a playbook in that file. |
+| `skillopt` | Selected existing Markdown files under `skills/`, with scored trials. |
+| `evo_harness` | The visible Skill library must include a `skills/<name>/SKILL.md` file. Uses at most one failed or partially correct trial per question to curate the library. |
+
+Instruction entries are `AGENTS.md`, root `prompt`, `instruction`,
+`instructions` or `system` files with a Markdown or text extension, and
+Markdown or text files under `prompts/`. Runtime use of a file is checked by its
+effect in formal validation. Direct editing is available for other paths, tools
+and orchestration code. EvoHarness may add a new `skills/<name>/SKILL.md` within
+its supported layout. Existing files outside the selected scope are protected.
+
+The separate generation job uses the configured `HG_METHOD_*` model and the
+Improve request deadline setting. It receives selected text files and a
+projection of the selected training trials containing prompts, submitted
+answers, scores and execution traces. Reference answers and evaluation records
+are excluded. The selected method, input evidence IDs and job receipts are bound
+to the candidate's provenance. Returned edits pass the same application,
+basic checks, validation and adoption as direct edits. A no-change result
+creates no measurement. An unsuccessful component job follows normal workflow
+recovery. These components implement candidate generation steps. Complete RSI
+search remains available through the separate experiment workflow.
 
 ## Data and scorer adapter
 

@@ -268,6 +268,17 @@ def endpoint():
                 if mode.get('missing_once') and mode['edits'] == 1:
                     edit = {'path': 'agent.py', 'old': 'nonexistent source span', 'new': body}
                 reply = {'hypothesis': 'Fix reversal.', 'files': [edit]}
+                if mode.get('proposal_component'):
+                    assert 'prompt.md' in context['proposal_options']['gepa']['paths']
+                    trial = context['training'][0]['trials'][0]
+                    evidence_id = trial['evidence_id']
+                    if mode.get('invalid_selection_once') and mode['edits'] == 1:
+                        evidence_id = 'unscoped-training-evidence'
+                    reply = {'proposal': {'method': 'gepa', 'paths': ['prompt.md'],
+                                          'evidence_ids': [evidence_id], 'reason': 'Target the answer instruction.'}}
+            elif 'You generate a candidate proposal' in system:
+                assert context['component_prompt'].startswith('[GEPA: reflect-and-propose]')
+                reply = {'instruction': 'Reverse the label.'}
             elif 'You adapt a user-provided Harness' in system:
                 assert 'never "python entrypoint.py"' in system
                 reply = {'hypothesis': 'Expose the existing CLI without behavior changes.', 'files': [

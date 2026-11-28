@@ -10,13 +10,13 @@ import time
 import uuid
 
 from .acceptance import compare, summary, reachability
-from .artifacts import apply_proposal, basic_check, capture, identity, source_changes, text_sources
+from .artifacts import apply_proposal, basic_check, capture, identity, source_changes, source_files, text_sources
 from .contracts import SCHEMA, digest, implementation_identity, model_identity, positive_int, read_json, text
 from .data import assert_scoring_protocol, normalize_reviews, public_question, questions, review_result
 from .store import Store, atomic
 from . import imports as user_data
 from . import import_mapping
-from . import evidence
+from . import candidate_proposals, evidence
 from . import stopping, planning, runtime_contract
 
 TERMINAL = {'frozen', 'incomplete'}
@@ -197,7 +197,11 @@ class Workflow:
         training = self._training(state)
         if task_ids is not None:
             training = [item for item in training if item['question']['id'] in task_ids]
-        return {**self._context(state), 'sources': text_sources(state['current']['path']),
+        sources = text_sources(state['current']['path'])
+        parent_sha256 = state['current']['sha256']
+        return {**self._context(state), 'sources': sources,
+                'proposal_options': candidate_proposals.options(sources, training, parent_sha256),
+                'proposal_parent_sha256': parent_sha256,
                 'objective': state.get('objective', 'Improve the candidate'), 'training': training,
                 'training_scope': {'selected': [x['question']['id'] for x in training],
                                    'total': len(state['dataset']['train']), 'aggregates_cover_full_partitions': True},
@@ -370,7 +374,8 @@ class Workflow:
                                     'after receiving that exact feedback. Rewording the objective or using a new job ID '
                                     'does not change the evidence. Choose justified different work or end incomplete.'}
         return {**self._context(state), 'allowed_actions': allowed,
-                'retry_role': {'edit': 'improve', 'plan': 'main'}.get(failed.get('awaiting'), failed.get('awaiting')),
+                'retry_role': {'edit': 'improve', 'improve_proposal': 'improve', 'plan': 'main'}.get(
+                    failed.get('awaiting'), failed.get('awaiting')),
                 'reply_repair': reply_repair,
                 'state_facts': self._state_facts(state), 'closure_gate': self._closure_gate(state),
                 'finish_basis_options': ['scope_complete', 'no_supported_plan'] +
@@ -529,6 +534,10 @@ class Workflow:
                 ids = state.pop('improve_task_ids', ((state.get('analysis') or {}).get('training_scope') or {}).get('selected'))
                 context = self._edit_context(state, ids)
             self._agent(state, 'adapt' if stage == 'adapt' else 'improve', context, stage)
+        elif stage == 'improve_proposal':
+            state['awaiting'] = stage
+            timeout = state.get('role_timeouts', {}).get('improve', config['execution']['request_timeout_s'])
+            self.store.submit(state, stage, {**state['proposal_request'], 'timeout': timeout}, env=self.env)
         elif stage in ('sources', 'research_sources'):
             state['awaiting'] = stage
             sources = config['sources'] if stage == 'sources' else state['source_requests']
@@ -914,10 +923,30 @@ class Workflow:
                 state['stage'] = 'plan'
         elif awaiting == 'plan':
             self._decide(state, output['reply'])
-        elif awaiting in ('adapt', 'edit'):
+        elif awaiting == 'edit' and 'proposal' in output['reply']:
+            context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
+            if context.get('proposal_parent_sha256') != state['current']['sha256']:
+                raise ValueError('proposal selection belongs to a different adopted version')
+            request = candidate_proposals.prepare(output['reply'], context,
+                existing_paths=source_files(state['current']['path']))
+            state['proposal_request'] = request
+            state['proposal_selection_job'] = jid
+            self.store.event(state, 'improve_proposal_selected', job=jid, **candidate_proposals.provenance(request))
+            state['stage'] = 'improve_proposal'
+        elif awaiting in ('adapt', 'edit', 'improve_proposal'):
+            generation = None
+            if awaiting == 'improve_proposal':
+                expected = candidate_proposals.provenance(state['proposal_request'])
+                generation = output['provenance']
+                if (expected['parent_sha256'] != state['current']['sha256']
+                        or any(generation.get(key) != value for key, value in expected.items())):
+                    raise ValueError('proposal result belongs to another selection or adopted version')
+                generation = {**generation, 'selection_job': state['proposal_selection_job'], 'generation_job': jid}
             destination = self.store.root / 'versions' / ('proposal-' + jid)
             receipt = self.store.root / 'jobs' / jid / 'candidate.json'
             binding = {'parent': state['current']['sha256'], 'proposal': digest(output['reply'])}
+            if generation is not None:
+                binding['generation'] = digest(generation)
             if receipt.exists():
                 saved = read_json(receipt)
                 if saved['binding'] != binding:
@@ -939,10 +968,14 @@ class Workflow:
             self.store.event(state, 'candidate_checked', proposal=proposal)
             if proposal['problems']:
                 raise ValueError('candidate failed basic checks: ' + json.dumps(proposal['problems']))
+            if generation is not None:
+                state.pop('proposal_request')
+                state.pop('proposal_selection_job')
             if not proposal['changed']:
                 if awaiting == 'adapt':
                     raise ValueError('baseline still needs adaptation')
-                state['history'].append({'kind': 'no_change', 'reason': proposal.get('reason', '')})
+                state['history'].append({'kind': 'no_change', 'reason': proposal.get('reason', ''),
+                                         **({'proposal_generation': generation} if generation else {})})
                 state['stage'] = 'plan'
                 return
             version = {key: proposal[key] for key in ('path', 'sha256')}
@@ -954,6 +987,8 @@ class Workflow:
                     'parent_sha256': state['current']['sha256'], 'candidate_sha256': version['sha256'],
                     'objective': state.get('objective'), 'hypothesis': proposal.get('hypothesis', ''),
                     'changes': source_changes(state['current']['path'], version['path'])}
+                if generation is not None:
+                    state['candidate_change']['proposal_generation'] = generation
                 state['candidate'] = version
                 state['attempt'] += 1
                 state['stage'] = 'validate_candidate'
@@ -1218,6 +1253,10 @@ class Workflow:
                     request['payload']['context']['repair'] = repair
                 if request['kind'] == 'measure':
                     request['payload']['models'] = state['models']
+                if request['kind'] == 'improve_proposal':
+                    request['payload']['timeout'] = state.get('role_timeouts', {}).get(
+                        'improve', state['config']['execution']['request_timeout_s'])
+                    request['payload']['repair'] = {'error': state['error'], 'objective': objective}
                 if request['kind'] == 'check_relations':
                     request['payload']['timeout'] = state.get('role_timeouts', {}).get(
                         'verify', state['config']['execution']['request_timeout_s'])
