@@ -460,16 +460,42 @@ def collect_child_sessions(stream, export_one, profile: str) -> None:
 
 
 def stop_process_tree(process):
-    if process.poll() is not None:
-        return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if process.poll() is None:
+            try:
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
     else:
+        # The leader may already have exited while a child still holds its pipes.
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+
+def drain_after_timeout(process, expired):
+    """Terminate the process group and bound pipe drainage, preserving partial output."""
+    stop_process_tree(process)
+    try:
+        stdout, stderr = process.communicate(timeout=2)
+        return stdout, stderr, "process_group_signalled" if os.name != "nt" else "process_signalled"
+    except subprocess.TimeoutExpired as drain:
+        # Escaped descendants may still own a pipe. The external sandbox remains
+        # responsible for them; do not hang or claim that cleanup is complete.
+        def text(value):
+            return value.decode("utf-8", "replace") if isinstance(value, bytes) else (value or "")
+        stdout = text(drain.output if drain.output is not None else expired.output)
+        stderr = text(drain.stderr if drain.stderr is not None else expired.stderr)
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return stdout, stderr, "process_reap_timed_out"
+        return stdout, stderr, "pipe_drain_timed_out"
 
 
 def run(task: dict, work: Path) -> int:
@@ -505,10 +531,9 @@ def run(task: dict, work: Path) -> int:
             timed_out = False
             try:
                 stdout, stderr = process.communicate(prompt, timeout=max(0.01, expires - time.monotonic()))
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as expired:
                 timed_out = True
-                stop_process_tree(process)
-                stdout, stderr = process.communicate()
+                stdout, stderr, cleanup = drain_after_timeout(process, expired)
             (work / "opencode.events.jsonl").write_text(redact(stdout, parent), encoding="utf-8")
             (work / "opencode.stderr.log").write_text(redact(stderr, parent), encoding="utf-8")
             for line in stdout.splitlines():
@@ -517,6 +542,7 @@ def run(task: dict, work: Path) -> int:
             if failed:
                 record({"error": "OpenCode timeout" if timed_out else "OpenCode execution failed",
                         "exit_code": process.returncode, "elapsed_s": time.monotonic() - started,
+                        **({"cleanup": cleanup} if timed_out else {}),
                         "partial_usage": stream.usage()})
                 if stream.provider_errors and str(stream.provider_errors[-1].get("type", "")).startswith("provider."):
                     last_error = stream.provider_errors[-1]
@@ -538,9 +564,9 @@ def run(task: dict, work: Path) -> int:
                                           start_new_session=os.name != "nt")
                 try:
                     text, error = export.communicate(timeout=remaining)
-                except subprocess.TimeoutExpired:
-                    stop_process_tree(export)
-                    export.communicate()
+                except subprocess.TimeoutExpired as expired:
+                    _, _, cleanup = drain_after_timeout(export, expired)
+                    record({"export_timeout_cleanup": cleanup})
                     raise ValueError("OpenCode session export exceeded the task deadline")
                 if export.returncode or not text.strip():
                     raise ValueError("OpenCode session export failed: " + redact(error[-800:], parent))
