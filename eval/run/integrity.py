@@ -64,7 +64,7 @@ from pathlib import Path
 #: so the tuple names their parents instead. A run recorded before that date carries a sha
 #: computed over the old tuple; the pre-slim tree is in the backup bundle the slim commit
 #: names, and `docs/architecture.md` records the move.
-PLATFORM = ("driver.py", "harnessgrad", "eval", "data", "tools", "methods", "scenarios",
+PLATFORM = ("extras", "driver.py", "harnessgrad", "eval", "data", "tools", "methods", "scenarios",
             "experiments", "tests", "docs", "INTERFACE.md", ".env")
 
 #: Top-level entries that are deliberately **not** hashed, each with its reason.
@@ -81,6 +81,7 @@ PLATFORM = ("driver.py", "harnessgrad", "eval", "data", "tools", "methods", "sce
 #: (`tests/quality/test_integrity.py::test_every_top_level_entry_is_classified`).
 #: Adding a directory then forces a decision instead of silently widening the hole.
 NOT_PLATFORM = {
+    "desktop": "client applications, outside the experiment runtime",
     "base_harness": "a **candidate**, not a referee: each run copies it into a workspace "
                     "and the copy is what a method edits, so hashing it would flag the "
                     "one write the platform exists to make",
