@@ -209,22 +209,14 @@ def admit_split_and_platform(request, metadata, split, run_dir, platform):
     if recorded and current and recorded != current:
         raise ResumeRefused(f"the run was measured on split_sha {recorded[:12]}, this invocation on "
                             f"{current[:12]}; the old points are not the same task set")
-    before = metadata.get("platform_content_sha")
+    before = (metadata.get("platform") or {}).get("content_sha") or metadata.get("platform_content_sha")
     if not before:
         return None
     after = platform.content_sha()
     if before == after:
         return None
-    reason = (request.across_platforms or "").strip()
-    if not reason:
-        raise ResumeRefused(
-            f"the platform content changed since this run started "
-            f"({before[:12]} -> {after[:12]}); continuing would "
-            f"stitch two code versions into one curve. If you reviewed the diff and "
-            f"the change cannot move a measurement, pass "
-            f'`--resume-across-platforms "<what you checked>"` and it will be '
-            f"recorded under {run_dir.name}/platform-seams/")
-    return before, after, reason, metadata.get("platform") or {}
+    note = (request.across_platforms or "").strip() or None
+    return before, after, note, metadata.get("platform") or {}
 
 
 def select_resume_state(request, points, run_dir):
@@ -344,39 +336,24 @@ def restore_train_workspace(request, run_dir, existing, last, view, work, ops):
 
 
 
-def record_platform_seam(run_dir: Path, before: str, after: str, reason: str,
+def record_platform_seam(run_dir: Path, before: str, after: str, reason: str | None,
                           platform_before: dict, *, platform: PlatformEvidence, reporter=console) -> dict:
-    """Write the approval that lets this curve cross a platform change, beside the run.
-
-    The guard's answer is "no" by default; this is the record of a human saying "yes, and
-    here is what I checked". Two properties matter more than the wording:
-
-      * **it is a file next to the curve, not a field inside `run_meta`.** `run_meta` is
-        rewritten as the run continues (and `platform_content_sha` there tracks the tree the
-        run is on *now*), so a seam kept only there would be overwritten by the very resume it
-        authorised. `platform-seams/<utc>-approved.json` is written once and never touched.
-      * **both sides are named.** The sha the curve started on, the sha it continues on, both
-        git shas, and the sentence the operator wrote -- a reader can re-do the review instead
-        of trusting it.
-    """
+    """Record a change of platform after successful workspace restoration."""
     import datetime as _dt
     folder = run_dir / "platform-seams"
     folder.mkdir(parents=True, exist_ok=True)
     stamp = _dt.datetime.now(_dt.timezone.utc)
     record = {
-        "kind": "platform seam approved for a resume",
-        "approved_utc": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "reason_reviewed": reason,
+        "kind": "platform changed on resume",
+        "recorded_utc": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        **({"reason_reviewed": reason} if reason else {}),
         "platform_content_sha": {"before": before, "after": after},
         "git_sha": {"before": platform_before.get("git_sha"), "after": platform.git_sha()},
-        "how_to_recheck": ("`git log <before>..<after>` tells you what changed; the review is "
-                           "the claim that none of it can move a measured round"),
     }
-    path = folder / f"{stamp:%Y%m%dT%H%M%SZ}-approved.json"
-    path.write_text(json.dumps(record, indent=1) + "\n")
-    reporter.note(
-        f"resume across a platform change: {before[:12]} -> {after[:12]}; approved and recorded "
-        f"in {path.relative_to(run_dir)}", level="warn")
+    path = folder / f"{stamp:%Y%m%dT%H%M%S%fZ}-change.json"
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, indent=1) + "\n")
+    reporter.note(f"resume across a platform change: {before[:12]} -> {after[:12]}", level="info")
     return record
 
 
@@ -391,7 +368,7 @@ class ResumeLease:
         self._temporary = temporary
         self.work, self.run_dir, self.seam = work, run_dir, seam
         self.metadata, self.state, self.current_binding = metadata, state, binding
-        self.recorded_platform = metadata.get("platform_content_sha")
+        self.recorded_platform = metadata.get("platform_content_sha") or (metadata.get("platform") or {}).get("content_sha")
         self.platform, self.reporter = platform, reporter
         self._consumed = False
 

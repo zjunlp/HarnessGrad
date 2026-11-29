@@ -5,6 +5,7 @@ This is an equality commitment, not authentication of code, data or runtime.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache, partial
 import hashlib
 import json
@@ -17,6 +18,9 @@ from data.scaffolds.runtime_extensions import relay_asset_mounts
 from harnessgrad.provenance.asset_watch import DirectoryChecks
 
 KEY = 'verification_context'
+ASSET_REFERENCE_KEY = 'asset_reference_context_v1'
+# Scoped to a single admitted run. Each worker captures the mapping at dispatch.
+_historical_tasks = ContextVar('historical_asset_task_digests', default=None)
 ROOT = Path(__file__).resolve().parents[2]
 # Private-input restoration now replaces destination inodes. Measurements made
 # under the previous staging contract cannot prove the same scoring conditions.
@@ -186,15 +190,34 @@ def _source(path, memo, *, portable=False, cache_roots=(), directory_checks=None
     return result
 
 
-def _sources(value, memo, *, relay=False, runtimes=None, cache_roots=(), directory_checks=None):
+def _mount_reference(source, memo):
+    # A read-only sandbox mount is identified by its declaration. Resolve the
+    # physical root without enumerating the files underneath it.
+    key = ('mount', source)
+    if key not in memo:
+        if source.resolve(strict=True) != source or source in {
+                Path('/'), Path('/tmp'), Path('/var/tmp'), Path('/home'), Path.home()}:
+            raise ValueError('asset mount requires a physical, scoped source')
+        mode = source.stat().st_mode
+        if stat.S_ISDIR(mode):
+            kind = 'directory'
+        elif stat.S_ISREG(mode):
+            kind = 'file'
+        else:
+            raise ValueError('asset mount requires a file or directory')
+        memo[key] = {'mount_type': kind}
+    return memo[key]
+
+
+def _sources(value, memo, *, relay=False, runtimes=None, cache_roots=(), directory_checks=None, legacy_assets=False):
     if isinstance(value, list):
         return [_sources(v, memo, runtimes=runtimes, cache_roots=cache_roots,
-                         directory_checks=directory_checks) for v in value]
+                         directory_checks=directory_checks, legacy_assets=legacy_assets) for v in value]
     if not isinstance(value, dict):
         return value
     portable = runtimes is not None
     result = {k: _sources(v, memo, relay=(k == 'tool_relay'), runtimes=runtimes, cache_roots=cache_roots,
-                          directory_checks=directory_checks)
+                          directory_checks=directory_checks, legacy_assets=legacy_assets)
               for k, v in value.items()}
     if portable and 'python_runtime' in value:
         from harnessgrad.datasets.runtime import validate_binding
@@ -234,7 +257,7 @@ def _sources(value, memo, *, relay=False, runtimes=None, cache_roots=(), directo
         for raw in value['read_paths']:
             path = Path(raw)
             if venv is not None and (path == venv or path.is_relative_to(venv)):
-                # Admission inventories the venv; base-prefix contents are not sealed.
+                # The runtime publication identifies the prepared environment.
                 if portable:
                     commitments.append({'runtime_relative': path.relative_to(venv).as_posix()})
                 else:
@@ -242,6 +265,9 @@ def _sources(value, memo, *, relay=False, runtimes=None, cache_roots=(), directo
             else:
                 if any(path == root or path.is_relative_to(root) for root in system):
                     raise ValueError('unbound system read path cannot be committed as source')
+                if relay and not portable and not legacy_assets and _external_relay_path(path):
+                    commitments.append({'external_resource': _mount_reference(path, memo)})
+                    continue
                 commitment = {'source_sha256': _source(
                     raw, memo, portable=portable, cache_roots=cache_roots,
                     directory_checks=directory_checks if relay else None)}
@@ -252,11 +278,14 @@ def _sources(value, memo, *, relay=False, runtimes=None, cache_roots=(), directo
         if portable:
             del result['read_paths']
     if relay and 'asset_mounts' in value:
-        result['asset_mounts'] = {
-            str(target): _source(source, memo, portable=portable, cache_roots=cache_roots,
-                                 directory_checks=directory_checks, relocatable=True)
-            for target, source in relay_asset_mounts(value).items()
-        }
+        mounts = relay_asset_mounts(value)
+        if portable or legacy_assets:
+            result['asset_mounts'] = {
+                str(target): _source(source, memo, portable=portable, cache_roots=cache_roots,
+                                     relocatable=True) for target, source in mounts.items()}
+        else:
+            result['asset_mounts'] = {str(target): _mount_reference(source, memo)
+                                      for target, source in mounts.items()}
     if relay and isinstance(value.get('program'), str):
         program = Path(value['program'])
         result['__program_sha256'] = _source(program, memo, portable=portable, cache_roots=cache_roots)
@@ -265,20 +294,70 @@ def _sources(value, memo, *, relay=False, runtimes=None, cache_roots=(), directo
     return result
 
 
-def capture(tasks, scorable, setups=None, verifiers=None, envs=None, *, sandbox=True, directory_checks=None):
-    return _capture(tasks, scorable, setups, verifiers, envs, sandbox=sandbox, runtimes=None,
-                    directory_checks=directory_checks if sandbox else None)
+def capture(tasks, scorable, setups=None, verifiers=None, envs=None, *, sandbox=True, directory_checks=None, historical_tasks=None):
+    current = _capture(tasks, scorable, setups, verifiers, envs, sandbox=sandbox, runtimes=None,
+                       directory_checks=directory_checks if sandbox else None)
+    aliases = _historical_tasks.get() if historical_tasks is None else historical_tasks
+    if not aliases:
+        return current
+    return create({tid: aliases.get((tid, digest), digest) for tid, digest in current['tasks'].items()})
+
+
+def _external_relay_path(path):
+    return path.is_absolute() and not path.is_relative_to(ROOT)
+
+
+def has_asset_references(setups):
+    for setup in (setups or {}).values():
+        relay = setup.get('tool_relay') if isinstance(setup, dict) else None
+        if isinstance(relay, dict) and (relay.get('asset_mounts') or
+                any(_external_relay_path(Path(p)) for p in relay.get('read_paths', []))):
+            return True
+    return False
+
+
+@contextmanager
+def historical_asset_context(metadata, current, tasks, scorable, setups, verifiers, envs, *, sandbox):
+    """Bridge old opaque task hashes after a successful full comparison.
+
+    Persist current under ASSET_REFERENCE_KEY only with an admitted run. A later
+    invocation must reproduce that lightweight context before using the old IDs.
+    """
+    saved = metadata.get(KEY)
+    if not saved or not has_asset_references(setups):
+        yield current
+        return
+    expected = project(saved, current['tasks'])
+    if expected == current:
+        yield current
+        return
+    reference = metadata.get(ASSET_REFERENCE_KEY)
+    if reference is None:
+        legacy = _capture(tasks, scorable, setups, verifiers, envs, sandbox=sandbox, runtimes=None,
+                          legacy_assets=True)
+        if legacy != expected or current != _capture(
+                tasks, scorable, setups, verifiers, envs, sandbox=sandbox, runtimes=None):
+            raise ValueError('verification_context changed during legacy asset migration')
+    elif project(reference, current['tasks']) != current:
+        raise ValueError('verification_context changed since asset migration')
+    aliases = {(tid, value): expected['tasks'][tid] for tid, value in current['tasks'].items()}
+    token = _historical_tasks.set(aliases)
+    try:
+        yield expected
+    finally:
+        _historical_tasks.reset(token)
 
 
 @contextmanager
 def watch_asset_directories():
     """Share directory verification across the workers of one local evaluation."""
+    scoped_capture = partial(capture, historical_tasks=_historical_tasks.get() or {})
     if not os.environ.get(_CACHE_ROOTS_ENV):
-        yield capture
+        yield scoped_capture
         return
     checks = DirectoryChecks()
     try:
-        yield partial(capture, directory_checks=checks)
+        yield partial(scoped_capture, directory_checks=checks)
     finally:
         checks.close()
 
@@ -289,7 +368,7 @@ def capture_content(tasks, scorable, setups=None, verifiers=None, envs=None, *, 
                     runtimes={} if runtimes is None else runtimes)
 
 
-def _capture(tasks, scorable, setups, verifiers, envs, *, sandbox, runtimes, directory_checks=None):
+def _capture(tasks, scorable, setups, verifiers, envs, *, sandbox, runtimes, directory_checks=None, legacy_assets=False):
     if not isinstance(tasks, list) or not isinstance(scorable, dict):
         raise ValueError('invalid verification context inputs')
     if type(sandbox) is not bool:
@@ -298,7 +377,7 @@ def _capture(tasks, scorable, setups, verifiers, envs, *, sandbox, runtimes, dir
     if any(not isinstance(x, dict) for x in mappings):
         raise ValueError('invalid verification context declarations')
     # Portable attestations read every byte even in a locally optimized experiment.
-    cache_roots = _cache_roots(os.environ.get(_CACHE_ROOTS_ENV, '')) if runtimes is None else ()
+    cache_roots = _cache_roots(os.environ.get(_CACHE_ROOTS_ENV, '')) if runtimes is None and not legacy_assets else ()
     memo, result = {}, {}
     for task in tasks:
         if not isinstance(task, dict) or not isinstance(task.get('task_id'), str) or not task['task_id'] or task['task_id'] in result:
@@ -310,7 +389,7 @@ def _capture(tasks, scorable, setups, verifiers, envs, *, sandbox, runtimes, dir
                 from eval.containers.sandbox import PLAN_VERSION
                 policy['native_sandbox_plan'] = PLAN_VERSION
             setup = _sources(mappings[0].get(tid), memo, runtimes=runtimes, cache_roots=cache_roots,
-                             directory_checks=directory_checks)
+                             directory_checks=directory_checks, legacy_assets=legacy_assets)
             if isinstance(setup, dict) and isinstance(setup.get('action_policy'), dict):
                 # The socket locates the service. Its declared identity defines the policy.
                 setup['action_policy'].pop('socket', None)

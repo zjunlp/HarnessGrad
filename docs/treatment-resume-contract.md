@@ -28,8 +28,8 @@ credentials, argv values or complete configuration objects.
 
 Resume checks declared files/configuration before local resolution, then checks the
 resolved treatment before any optional provider tool-call probe. A changed or missing
-contract refuses before actor or method dispatch. `--resume-across-platforms` waives
-only its existing platform check and never waives treatment mismatch. Continuation
+contract refuses before actor or method dispatch. Platform revisions may differ. A reason supplied with
+`--resume-across-platforms` is recorded with the change. Continuation
 round count and output/report controls are excluded so a run can extend its budget;
 treatment settings, task/trial configuration, model/provider and method argv stay fixed.
 Original treatment metadata and already-written round artifacts remain intact.

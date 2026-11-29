@@ -43,6 +43,26 @@ def _frozen_digest(path, stat_key):
     return value
 
 
+def published_file_digest(path, info):
+    return _frozen_digest(path, _file_stat_key(info))
+
+
+@lru_cache(maxsize=16)
+def _published_manifest(path, expected_id, stamp):
+    raw = path.read_bytes()
+    if _file_stat_key(path.stat()) != stamp:
+        raise ValueError("runtime manifest changed during lookup")
+    manifest = json.loads(raw)
+    if hashlib.sha256(canonical(manifest)).hexdigest() != expected_id:
+        raise ValueError("runtime manifest identity changed")
+    return manifest
+
+
+def published_manifest(path, expected_id):
+    """Reuse the parsed preparation receipt while its file identity is unchanged."""
+    return _published_manifest(path, expected_id, _file_stat_key(path.stat()))
+
+
 def frozen_inventory_device(venv):
     """Enable stat-keyed reuse on supported local Linux filesystems."""
     device = venv.stat().st_dev

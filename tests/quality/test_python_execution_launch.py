@@ -260,7 +260,7 @@ def test_named_service_assets_keep_their_sandbox_paths_after_relocation(
     moved = assets.rename(tmp_path / "relocated")
     assert check(moved) == original
     (moved / "kitchen" / "fixture").write_text("stone")
-    assert verification_context.capture([task], {}, setups) != original[0]
+    assert verification_context.capture([task], {}, setups) == original[0]
     assert verification_context.capture_content([task], {}, setups, runtimes=bindings) != original[1]
 
 

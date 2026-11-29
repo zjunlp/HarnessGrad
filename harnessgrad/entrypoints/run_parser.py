@@ -152,11 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "side continues from its last measured round, the eval side scores "
                          "only the tasks whose progress file is missing")
     ap.add_argument("--resume-across-platforms", default=None, metavar="REASON",
-                    help="--resume: continue a run whose `platform_content_sha` is not this "
-                         "tree's, after a human reviewed what changed. Refused by default; the "
-                         "REASON is recorded with both hashes and both git shas under the run's "
-                         "`platform-seams/`, so the curve says which code measured which rounds "
-                         "instead of hiding it")
+                    help="optional note to record with a platform revision change on resume")
     ap.add_argument("--resume-supplement-run", default=None, metavar="RUN_ID",
                     help="experimental: recover an interrupted train round from an independently "
                          "measured complementary run; requires --resume and the private "

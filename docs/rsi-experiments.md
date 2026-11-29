@@ -31,28 +31,19 @@ new run. When preparing a shared training baseline, pass `--visual-evidence` to
 `tools/prepare_h0.py` as well. The tool reuses a baseline for that request only
 if its run metadata records that capture was enabled.
 
-### Caching large local verification assets
+### Prepared assets during training
 
-Set `HG_VERIFICATION_FILE_CACHE_ROOTS` to a colon-separated list of absolute,
-trusted local asset directories to reuse file SHA-256 digests within each
-HarnessGrad process. For example, point it at the prepared RoboCasa365 assets
-while running a local study.
+Ordinary training, H0 reuse and evaluation bind named relay assets by their
+sandbox destination and source type. External resources declared in a relay’s
+`read_paths` also retain their declared host path. Task startup checks the
+mount root and uses the prepared contents directly. Changes under the same
+mount therefore do not change the task fingerprint. Publish a new asset version
+in the task declaration when changing data for a comparison.
 
-```sh
-export HG_VERIFICATION_FILE_CACHE_ROOTS="$HG_DATA_ROBOCASA365/prepared-v1"
-```
-
-For sandboxed evaluations on supported local Linux filesystems, a relay read
-path or named asset source that exactly matches a configured root is verified
-once as the workers start. Workers then share the tree digest while filesystem
-watches remain valid. A change, dropped watch, or mount change invalidates the digest.
-Verification falls back to walking the tree if watches are unavailable.
-
-Use this option for trusted, prepared assets that stay read-only during the
-evaluation. Filesystem watches cannot track writes through an open writable
-memory map. Outside the configured roots and during portable attestations,
-verification continues to hash source bytes directly. The cache is disabled by
-default and lasts for one process.
+The relay program, repository-owned source directories, verifier inputs and
+inline task configuration retain their content checks. Explicit portable H0
+content attestations hash the asset bytes. Older studies that used full asset
+digests are checked once on migration. See [resume](resume-design.md).
 
 | Route | Why an RSI/Harness researcher might choose it | Preparation beyond the platform | Headline score in this port |
 | --- | --- | --- | --- |

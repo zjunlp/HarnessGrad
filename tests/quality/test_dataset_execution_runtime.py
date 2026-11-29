@@ -1,5 +1,5 @@
 """Exact service/verifier Python artifacts, independent of discovery indices."""
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 import os
@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from threading import Barrier, Event
 
 import pytest
 
@@ -86,120 +85,20 @@ def test_service_and_verifier_share_artifact_with_separate_roles(execution):
     assert "/not-a-shared-list" not in artifact["runtime_paths"]
 
 
-def test_concurrent_role_admissions_share_one_scan(execution, monkeypatch):
+def test_published_execution_roles_do_not_scan_packages_or_start_host_python(execution, monkeypatch):
     _, _, store, _ = execution
     artifact = runtime.prepare_execution("control", root=store)
-    artifact.pop("reused")
-    calls = []
-    joined = Barrier(3)
-
-    class TrackedBatch(Future):
-        def result(self):
-            if not self.done():
-                joined.wait(timeout=5)
-            return super().result(timeout=5)
-
-    original = runtime._verify_manifest_bytes
-
-    def verify(*args):
-        calls.append(args)
-        return original(*args)
-
-    monkeypatch.setattr(runtime, "Future", TrackedBatch)
-    monkeypatch.setattr(runtime, "sleep", lambda _: joined.wait(timeout=5))
-    monkeypatch.setattr(runtime, "_verify_manifest_bytes", verify)
-    roles = ("actor", "service", "verifier")
+    roles = ("actor", "service", "verifier") * 3
+    bindings = [runtime.bind(artifact, role) for role in roles]
+    def forbidden(*args, **kwargs):
+        pytest.fail("task startup inspected package contents or ran a Python probe")
+    monkeypatch.setattr(runtime, "_inventory", forbidden)
+    monkeypatch.setattr(runtime, "_probe", forbidden)
     with ThreadPoolExecutor(3) as workers:
-        requests = [workers.submit(runtime.admit_binding, runtime.bind(artifact, role), role) for role in roles]
-        results = [request.result(timeout=10) for request in requests]
-    assert len(calls) == 1
-    assert results == [artifact] * 3
-    results[0]["runtime_paths"].append("/local-change")
-    assert results[1] == results[2] == artifact
-
-
-def test_late_admission_rechecks_and_can_retry_after_failed_batch(execution, monkeypatch):
-    _, _, store, _ = execution
-    artifact = runtime.prepare_execution("control", root=store)
-    artifact.pop("reused")
-    binding = runtime.bind(artifact, "verifier")
-    marker = next(Path(binding["path"]).rglob("runtime_marker.py"))
-    content, info = marker.read_bytes(), marker.stat()
-    verified, late_arrived, release = Event(), Event(), Event()
-    calls, batches = [], []
-    original = runtime._verify_manifest_bytes
-
-    def batch():
-        future = Future()
-        batches.append(future)
-        if len(batches) == 2:
-            late_arrived.set()
-        return future
-
-    def verify(*args):
-        calls.append(args)
-        result = original(*args)
-        if len(calls) == 1:
-            verified.set()
-            assert release.wait(timeout=5)
-        return result
-
-    monkeypatch.setattr(runtime, "Future", batch)
-    monkeypatch.setattr(runtime, "_verify_manifest_bytes", verify)
-    with ThreadPoolExecutor(2) as workers:
-        first = workers.submit(runtime.admit_binding, binding, "verifier")
-        try:
-            assert verified.wait(timeout=5)
-            marker.chmod(0o644)
-            marker.write_bytes(bytes([content[0] ^ 1]) + content[1:])
-            os.utime(marker, ns=(info.st_atime_ns, info.st_mtime_ns))
-            marker.chmod(0o444)
-            late = workers.submit(runtime.admit_binding, binding, "verifier")
-            assert late_arrived.wait(timeout=5)
-        finally:
-            release.set()
-        assert first.result(timeout=5) == artifact
-        with pytest.raises(runtime.DatasetRuntimeUnavailable, match="inventory changed"):
-            late.result(timeout=5)
-
-    marker.chmod(0o644)
-    marker.write_bytes(content)
-    marker.chmod(0o444)
-    assert runtime.admit_binding(binding, "verifier") == artifact
-    assert len(calls) == 3
-
-
-def test_later_admission_reuses_unchanged_frozen_file_digest(execution, monkeypatch):
-    from harnessgrad.execution.python_runtime import python_artifacts
-
-    _, _, store, _ = execution
-    artifact = runtime.prepare_execution("control", root=store)
-    binding = runtime.bind(artifact, "actor")
-    marker = next(Path(binding["path"]).rglob("runtime_marker.py"))
-    original_digest, clock = python_artifacts.digest, python_artifacts.time.time_ns
-    reads = []
-
-    def count_digest(path):
-        if Path(path) == marker:
-            reads.append(marker)
-        return original_digest(path)
-
-    monkeypatch.setattr(python_artifacts.time, "time_ns", lambda: clock() + 2_000_000_000)
-    monkeypatch.setattr(python_artifacts, "frozen_inventory_device", lambda _: marker.stat().st_dev)
-    monkeypatch.setattr(python_artifacts, "digest", count_digest)
-    python_artifacts._frozen_digest.cache_clear()
-    for _ in range(2):
-        assert runtime.admit_binding(binding, "actor")["runtime_id"] == artifact["runtime_id"]
-    assert reads == [marker]
-
-    content, info = marker.read_bytes(), marker.stat()
-    marker.chmod(0o644)
-    marker.write_bytes(bytes([content[0] ^ 1]) + content[1:])
-    os.utime(marker, ns=(info.st_atime_ns, info.st_mtime_ns))
-    marker.chmod(0o444)
-    with pytest.raises(runtime.DatasetRuntimeUnavailable, match="inventory changed"):
-        runtime.admit_binding(binding, "actor")
-    assert reads == [marker, marker]
+        results = list(workers.map(runtime.admit_binding, bindings, roles))
+    assert all(result["runtime_id"] == artifact["runtime_id"] for result in results)
+    results[0]["runtime_paths"].append("not-shared")
+    assert "not-shared" not in results[1]["runtime_paths"]
 
 
 def _unprepared_binding():
@@ -261,15 +160,16 @@ def test_launch_python_must_preserve_venv_identity(execution):
         runtime.admit_binding(binding, "service", python=Path(artifact["python"]).resolve())
 
 
-def test_artifact_tampering_is_refused_before_any_role_starts(execution):
+def test_legacy_execution_audit_rejects_changed_package_bytes(execution):
     _, _, store, calls = execution
     binding = runtime.bind(runtime.prepare_execution("control", root=store), "verifier")
     marker = next(Path(binding["path"]).rglob("runtime_marker.py"))
     marker.chmod(0o644)
     marker.write_text("VALUE = 'changed-after-binding'\n")
     before = copy.deepcopy(calls)
+    assert runtime.admit_binding(binding, "verifier")["runtime_id"] == binding["runtime_id"]
     with pytest.raises(runtime.DatasetRuntimeUnavailable, match="inventory changed"):
-        runtime.admit_binding(binding, "verifier")
+        runtime.admit_binding(binding, "verifier", audit_execution=True)
     assert calls == before
 
 
@@ -310,7 +210,7 @@ def test_base_execution_prefix_drift_invalidates_exact_binding(execution, monkey
     monkeypatch.setattr(runtime, "_probe", lambda *a, **kw: {
         **original(*a, **kw), "base_exec_prefix": str(another)})
     with pytest.raises(runtime.DatasetRuntimeUnavailable, match="base interpreter changed"):
-        runtime.admit_binding(binding, "verifier")
+        runtime.admit_binding(binding, "verifier", audit_execution=True)
 
 
 @pytest.mark.skipif(shutil.which("uv") is None or shutil.which("bwrap") is None,
@@ -415,3 +315,21 @@ def test_old_artifact_with_unmounted_interpreter_alias_is_rejected(tmp_path):
     (venv / 'bin/python').unlink()
     (venv / 'bin/python').symlink_to(physical)
     runtime._validate_execution_links(venv, [str(venv), str(physical.parent)])
+
+
+def test_old_role_inventory_is_audited_once_per_artifact_and_skipped_after_migration(execution, monkeypatch):
+    from harnessgrad.datasets import runtime_identity
+
+    _, _, store, _ = execution
+    prepared = runtime.prepare_execution('control', root=store)
+    artifact = runtime_identity.create(tasks={str(i): {role: runtime.bind(prepared, role)
+        for role in ('actor', 'verifier')} for i in range(4)})
+    reads = []
+    inventory = runtime._inventory
+    def track(path, **kwargs):
+        reads.append(path)
+        return inventory(path, **kwargs)
+    monkeypatch.setattr(runtime, '_inventory', track)
+    runtime_identity.audit_legacy_execution({}, artifact)
+    runtime_identity.audit_legacy_execution({'execution_asset_lookup': 'published-v1'}, artifact)
+    assert reads == [Path(prepared['path'])]

@@ -90,13 +90,16 @@ def test_bound_runtime_paths_are_references_not_source_scans(tmp_path):
             'python_runtime':binding,'read_paths':[prefix+'/venv/site-packages',str(data)]}}}
     first=context.capture([{'task_id':'x'}],{},setups=setup)
     data.write_text('second')
+    assert context.capture([{'task_id':'x'}],{},setups=setup) == first
+    program.write_text('VERSION=2')
     assert context.capture([{'task_id':'x'}],{},setups=setup) != first
     setup['x']['tool_relay']['read_paths']=['/usr/lib']
     with pytest.raises(ValueError, match='verification context unavailable'):
         context.capture([{'task_id':'x'}],{},setups=setup)
 
 
-def test_relay_code_and_read_paths_changes_are_bound(tmp_path):
+def test_relay_code_and_read_paths_changes_are_bound(tmp_path, monkeypatch):
+    monkeypatch.setattr(context, "ROOT", tmp_path)  # repository-owned relay source
     program=tmp_path/'relay.py';program.write_text('first')
     resources=tmp_path/'resources';resources.mkdir();(resources/'case').write_text('private')
     setup={'x':{'tool_relay':{'program':str(program),'read_paths':[str(resources)]}}}
@@ -109,7 +112,8 @@ def test_relay_code_and_read_paths_changes_are_bound(tmp_path):
     assert context.problems(None,None)
 
 
-def test_local_file_cache_preserves_digest_and_rehashes_changed_assets(tmp_path, monkeypatch):
+def test_local_file_cache_preserves_digest_and_rehashes_changed_relay_sources(tmp_path, monkeypatch):
+    monkeypatch.setattr(context, "ROOT", tmp_path)  # repository-owned relay source
     assets = tmp_path / 'assets'
     nested = assets / 'nested'
     nested.mkdir(parents=True)
@@ -164,7 +168,8 @@ def local_asset_watch(tmp_path):
     watch.close()
 
 
-def test_watched_relay_assets_skip_the_tree_until_a_nested_edit(local_asset_watch, tmp_path, monkeypatch):
+def test_watched_relay_source_skips_the_tree_until_a_nested_edit(local_asset_watch, tmp_path, monkeypatch):
+    monkeypatch.setattr(context, "ROOT", tmp_path)  # repository-owned relay source
     assets = tmp_path / 'assets'
     nested = assets / 'nested'
     nested.mkdir(parents=True)
@@ -200,7 +205,7 @@ def test_watched_relay_assets_skip_the_tree_until_a_nested_edit(local_asset_watc
         assert capture(task, {}, setups, verifiers) == baseline
 
 
-def test_named_asset_watch_cannot_reuse_a_nonrelocatable_read_path(tmp_path, monkeypatch):
+def test_named_asset_root_must_be_physical_even_after_read_path_cache_hit(tmp_path, monkeypatch):
     assets = tmp_path / 'assets'
     assets.mkdir()
     fixture = assets / 'fixture'
@@ -215,13 +220,16 @@ def test_named_asset_watch_cannot_reuse_a_nonrelocatable_read_path(tmp_path, mon
                    'profile': 'execution', 'role': 'service', 'runtime_id': 'a' * 64,
                    'manifest_path': '/control/build/artifact.json', 'path': '/control/build/venv',
                    'python': '/control/build/venv/bin/python', 'runtime_paths': ['/control/build/venv', '/usr']}
+        root_alias = tmp_path / 'alias-to-asset-root'
+        root_alias.symlink_to(assets, target_is_directory=True)
         setup['trial']['tool_relay'].update(python_runtime=binding, python=binding['python'],
-                                          asset_mounts={'prepared': str(assets)})
+                                          asset_mounts={'prepared': str(root_alias)})
         with pytest.raises(ValueError, match='verification context unavailable'):
             capture(tasks, {}, setup)
 
 
 def test_watch_setup_failure_keeps_ordinary_verification(tmp_path, monkeypatch):
+    monkeypatch.setattr(context, "ROOT", tmp_path)  # repository-owned relay source
     from harnessgrad.provenance import asset_watch
 
     assets = tmp_path / 'assets'
@@ -242,7 +250,8 @@ def test_watch_setup_failure_keeps_ordinary_verification(tmp_path, monkeypatch):
         assert capture(tasks, {}, setups) != original
 
 
-def test_parallel_evaluation_shares_relay_asset_checks(local_asset_watch, tmp_path, monkeypatch):
+def test_parallel_evaluation_shares_relay_source_checks(local_asset_watch, tmp_path, monkeypatch):
+    monkeypatch.setattr(context, "ROOT", tmp_path)  # repository-owned relay source
     repo = tmp_path / 'repo'
     repo.mkdir()
     assets = tmp_path / 'assets'
@@ -358,3 +367,71 @@ def test_verification_context_refuses_ambiguous_sandbox_settings():
     for value in (None, 0, 1, 'true'):
         with pytest.raises(ValueError, match='sandbox boolean'):
             context.capture([{'task_id': 'policy-control'}], {}, sandbox=value)
+
+
+def test_legacy_named_assets_are_checked_once_then_use_verified_task_references(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = tmp_path / 'assets'
+    root.mkdir()
+    texture = root / 'texture'
+    texture.write_bytes(b'original')
+    tasks = [{'task_id': 'a'}, {'task_id': 'b'}]
+    setups = {t['task_id']: {'tool_relay': {'python_runtime': {},
+                                            'asset_mounts': {'prepared': str(root)}}} for t in tasks}
+    def legacy():
+        return context._capture(tasks, {}, setups, {}, {}, sandbox=True, runtimes=None, legacy_assets=True)
+    recorded = legacy()
+    metadata = {context.KEY: recorded}
+    def migrate(current):
+        return context.historical_asset_context(metadata, current, tasks, {}, setups, {}, {}, sandbox=True)
+    with patch.object(context, '_file_digest', wraps=context._file_digest) as hashed:
+        current = context.capture(tasks, {}, setups)
+        assert current != recorded and not hashed.called
+        with migrate(current) as restored:
+            assert restored == recorded
+        assert [c.args[0] for c in hashed.call_args_list] == [texture]
+        texture.write_bytes(b'later contents')
+        with pytest.raises(ValueError, match='legacy asset migration'):
+            with migrate(current):
+                pytest.fail("changed legacy asset was accepted")
+        metadata[context.ASSET_REFERENCE_KEY] = current
+        hashed.reset_mock()
+        with migrate(context.capture(tasks, {}, setups)) as restored, context.watch_asset_directories() as capture:
+            assert restored == recorded
+            with ThreadPoolExecutor(2) as pool:
+                for task, result in zip(tasks, pool.map(lambda t: capture([t], {}, setups), tasks)):
+                    assert result == context.project(recorded, [task['task_id']])
+        with pytest.raises(ValueError, match='changed since asset migration'):
+            with migrate(context.capture(tasks, {'a': 'new answer'}, setups)):
+                pytest.fail("changed scorer was accepted")
+        assert not hashed.called
+        assert context.capture(tasks, {}, setups) == current
+
+
+@pytest.mark.parametrize('declaration', ['read_paths', 'asset_mounts'])
+@pytest.mark.parametrize('kind', ['file', 'directory'])
+def test_shared_assets_are_never_read_on_normal_capture(tmp_path, monkeypatch, declaration, kind):
+    assets = tmp_path / 'outside-platform'
+    assets.mkdir()
+    texture = assets / 'texture'
+    texture.write_text('one')
+    source = assets if kind == 'directory' else texture
+    relay = ({'asset_mounts': {'prepared': str(source)}, 'python_runtime': {}}
+             if declaration == 'asset_mounts' else {'read_paths': [str(source)]})
+    tasks = [{'task_id': 'trial'}]
+    def capture():
+        return context.capture(tasks, {}, {'trial': {'tool_relay': relay}})
+    original = Path.iterdir
+    def guarded(self):
+        assert not self.is_relative_to(assets), 'ordinary evaluation walked the asset directory'
+        return original(self)
+    monkeypatch.setattr(Path, 'iterdir', guarded)
+    with patch.object(context, '_file_digest', side_effect=AssertionError('asset bytes were read')):
+        baseline = capture()
+        texture.write_text('modified')
+        assert capture() == baseline
+        texture.unlink()
+        assets.rmdir()
+        with pytest.raises(ValueError, match='verification context unavailable'):
+            capture()

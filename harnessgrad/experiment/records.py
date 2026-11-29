@@ -640,7 +640,8 @@ def _write_run_meta(run_dir: Path, fresh: bool = False, **fields) -> None:
     # **Which platform produced these numbers, on every write.** Not a parameter: see
     # `_platform_record`. A caller that passes its own value overrides this, which is
     # what a test with a synthetic platform wants.
-    fields.setdefault("platform", _platform_record())
+    if "platform" not in fields:
+        fields["platform"] = _platform_record()
     path = run_dir / "run_meta.json"
     existing = {}
     if path.exists() and not fresh:
@@ -648,15 +649,7 @@ def _write_run_meta(run_dir: Path, fresh: bool = False, **fields) -> None:
             existing = json.loads(path.read_text())
         except json.JSONDecodeError:
             existing = {}
-    # **`platform_content_sha` names the tree the curve began on, not the one running now.**
-    # The two differed the moment a run was resumed after a platform change, and this write is
-    # what decided which: it passed the *current* digest on every call, including the call that
-    # happens before `--resume` inspects the record -- so the field was rewritten to "now" and
-    # the resume guard then compared the new value with itself and never fired (measured
-    # 2026-10-20T12:10Z: a run directory whose recorded sha was replaced with `deadbeef` resumed
-    # without a word). Keeping the first value makes the field mean what its reader wants
-    # ("which code measured these points"), and the current tree is already recorded in
-    # `platform.content_sha` below, so nothing is lost.
+    # Preserve the original tree. The platform block describes the current measurement.
     origin = existing.get("platform_content_sha")
     existing.update({k: v for k, v in fields.items() if v is not None})
     if origin:
