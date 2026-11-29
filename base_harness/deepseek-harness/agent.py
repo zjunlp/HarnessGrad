@@ -53,6 +53,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shlex
+import signal
 import shutil
 import subprocess
 import time
@@ -648,7 +649,7 @@ def run(task: dict, workdir: Path) -> int:
         launched_at = time.time()
         proc = subprocess.Popen(command(prompt_path, patch, selected=selected), cwd=workdir, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                errors="replace")
+                                errors="replace", start_new_session=os.name == "posix")
         def translate(out: str, err: str) -> None:
             """The session log when there is one, the two text streams when there is not.
 
@@ -670,11 +671,36 @@ def run(task: dict, workdir: Path) -> int:
 
         try:
             out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out, err = proc.communicate()
+        except subprocess.TimeoutExpired as expired:
+            # DSH can launch tools that inherit stdout/stderr. Killing only the
+            # parent leaves those pipes open and communicate() can hang forever.
+            try:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                out, err = proc.communicate(timeout=2)
+                cleanup = "process_group_signalled" if os.name == "posix" else "process_signalled"
+            except subprocess.TimeoutExpired as drain:
+                # A descendant may have escaped the group while retaining a pipe.
+                # Preserve observed output but bound cleanup and record uncertainty.
+                def text(value):
+                    return value.decode("utf-8", "replace") if isinstance(value, bytes) else (value or "")
+                out = text(drain.output if drain.output is not None else expired.output)
+                err = text(drain.stderr if drain.stderr is not None else expired.stderr)
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        pipe.close()
+                try:
+                    proc.wait(timeout=2)
+                    cleanup = "pipe_drain_timed_out"
+                except subprocess.TimeoutExpired:
+                    cleanup = "process_reap_timed_out"
             translate(out, err)
-            record({"error": "dsh timed out", "timeout_s": timeout,
+            record({"error": "dsh timed out", "timeout_s": timeout, "cleanup": cleanup,
                     "deadline_s": float(os.environ.get("HG_AGENT_DEADLINE_S") or 0) or None})
             return 1
         translate(out, err)
