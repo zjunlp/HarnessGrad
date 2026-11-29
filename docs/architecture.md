@@ -85,8 +85,8 @@ Trusted Python services and scorers can separately opt into
 importing `eval` or `tools`. CostBench static/dynamic share one execution artifact
 for their service and verifier; their loading code stays in platform Python.
 `SETUP.tool_relay.python_runtime` and `VERIFY.python_runtime` bind the exact
-physical artifact manifest, interpreter and role. Launch admission rechecks that
-artifact without selecting a replacement from the current index.
+physical artifact manifest, interpreter and role. Launches resolve the recorded execution artifact and check its interpreter and
+configuration. Package inventories are captured at preparation and during legacy migration.
 [`python_service.py`](../eval/containers/python_service.py) provides the bound
 service's read-only dependencies and private state/environment; the verifier
 reuses `runtime_paths` and the existing sandbox. Actor isolation remains separate.
@@ -96,7 +96,7 @@ existing behavior. Preparation and check commands are documented in
 `harnessgrad/datasets/runtime_identity.py` binds the actual loading artifact and
 selected task/role execution artifacts into metadata, H0 and curve points.
 Cache and progress records use task projections; H0, whole-point reuse and
-resume check identity and exact artifact contents before accepting old results.
+resume check their recorded identities before accepting old results.
 A bounded registry provider session prevents reselecting loading artifacts
 between catalog and declaration requests. Legacy records retain their shape;
 one missing or mismatched managed identity prevents reuse and paired comparison.

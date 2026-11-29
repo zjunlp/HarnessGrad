@@ -335,3 +335,65 @@ def test_h0_requires_matching_context_in_every_donor_record(driver_run, record, 
     assert control.measured.call_count == 1
     assert path.read_bytes() == before
     assert not (control.root / "consumer/curve.jsonl").exists()
+
+
+def test_legacy_asset_migration_survives_driver_restart_without_rehash(driver_run, tmp_path, monkeypatch):
+    from dataclasses import replace
+    import driver
+
+    asset = tmp_path / 'prepared'
+    asset.mkdir()
+    texture = asset / 'texture'
+    texture.write_text('original')
+    planner = driver.build_selected_run_plan
+    old_context = []
+    def plan(options, *args, **kwargs):
+        selected = planner(options, *args, **kwargs)
+        setups = {task['task_id']: {'tool_relay': {'read_paths': [str(asset)]}}
+                  for task in selected.selection.tasks}
+        inputs = (selected.selection.tasks, selected.partition.scorable, setups, selected.verifiers, selected.envs)
+        if not old_context:
+            old_context.append(verification_context._capture(*inputs, sandbox=options.sandbox,
+                                                             runtimes=None, legacy_assets=True))
+        return replace(selected, setups=setups, verification_context=verification_context.capture(
+            *inputs, sandbox=options.sandbox))
+    monkeypatch.setattr(driver, 'build_selected_run_plan', plan)
+    assert driver_run.run('legacy-assets') == 0
+    directory = driver_run.root / 'legacy-assets'
+    metadata = directory / 'run_meta.json'
+    saved = json.loads(metadata.read_text())
+    modern = saved.pop(verification_context.ASSET_REFERENCE_KEY)
+    # Re-create the pre-migration records: only their historical context existed.
+    def historical(value):
+        if value == modern:
+            return old_context[0]
+        if isinstance(value,dict):
+            return {k: historical(v) for k,v in value.items()}
+        if isinstance(value,list):
+            return [historical(v) for v in value]
+        return value
+    assert modern != old_context[0]
+    metadata.write_text(json.dumps(historical(saved)))
+    for name in ('h0.json','curve.jsonl'):
+        path=directory/name
+        path.write_text(json.dumps(historical(json.loads(path.read_text())))+'\n')
+    original_curve=(directory/'curve.jsonl').read_bytes()
+    texture.write_text('different')
+    assert driver_run.run('legacy-assets','--resume') == 2
+    assert verification_context.ASSET_REFERENCE_KEY not in json.loads(metadata.read_text())
+    texture.write_text('original')
+    assert driver_run.run('legacy-assets','--resume') == 0
+    assert json.loads(metadata.read_text())[verification_context.ASSET_REFERENCE_KEY] == modern
+    texture.write_text('different')
+    def forbidden(*args, **kwargs):
+        pytest.fail('resuming an already migrated run read an asset')
+    monkeypatch.setattr(verification_context, '_file_digest', forbidden)
+    assert driver_run.run('legacy-assets','--resume') == 0
+    assert (directory/'curve.jsonl').read_bytes()==original_curve
+    assert driver_run.measured.call_count == 1
+    assert driver_run.run('new-recipient', '--h0-from', 'legacy-assets') == 0
+    recipient = driver_run.root / 'new-recipient'
+    assert json.loads((recipient/'curve.jsonl').read_text())['shared_from']['run_id'] == 'legacy-assets'
+    assert json.loads((recipient/'run_meta.json').read_text())[verification_context.ASSET_REFERENCE_KEY] == modern
+    assert driver_run.run('new-recipient', '--resume') == 0
+    assert driver_run.measured.call_count == 1

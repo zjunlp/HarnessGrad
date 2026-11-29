@@ -966,6 +966,11 @@ Loop 进一步显式声明容器 Python 小版本与 lock 的映射，支持 `fi
 完整声明、准备命令、限制及回执见
 [Harness Python 环境](writing_a_harness.md#21-managed-python-dependencies)。
 
+已准备的数据集执行环境按发布回执绑定。actor、relay 与 verifier 启动时检查
+制品路径、角色、解释器和 `pyvenv.cfg`。包目录的逐文件清单保存在准备记录中；
+普通任务启动不会扫描整个 venv，也不会在宿主上运行该 venv 的包探针。
+旧 run 首次续跑时按原清单核对一次，成功后把迁移标记写入 run metadata。
+
 ### Dataset-owned task Python (`ENV.task_python`)
 
 The binding helpers are owned by `harnessgrad.datasets.task_python`.

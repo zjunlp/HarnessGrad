@@ -217,7 +217,7 @@ def test_runtime_content_survives_a_verified_local_relocation(tmp_path, monkeypa
     def artifact(path, requirements="a" * 64):
         return runtime_identity.create(tasks={"t1": {"service": binding(tmp_path / path, requirements)}})
 
-    monkeypatch.setattr(runtime_identity, "admit", lambda value: value)
+    monkeypatch.setattr(runtime_identity, "admit", lambda value, **kwargs: value)
     source, target = artifact("old"), artifact("new")
     assert source != target
     assert runtime_identity.content_key(source) == runtime_identity.content_key(target)
