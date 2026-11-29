@@ -106,7 +106,7 @@ def incumbent_point(base: Path, round_index: int) -> dict | None:
         return None
 
 
-def all_passed(point: dict | None) -> bool:
+def all_passed(point: dict | None, expected_tasks) -> bool:
     """True when every task the incumbent was scored on passed, and none was unmeasured.
 
     `per_task` is the authority rather than `n_passed`: one point in this project's record
@@ -117,7 +117,7 @@ def all_passed(point: dict | None) -> bool:
     if not point:
         return False
     per_task = point.get("per_task") or {}
-    if not per_task:
+    if not expected_tasks or not set(expected_tasks).issubset(per_task):
         return False
     if point.get("n_invalid") or point.get("n_harness_failed"):
         return False
@@ -193,7 +193,7 @@ def main() -> int:
     # No score can improve on a full score, so the round cannot change any number this run
     # reports. The base method is not called at all: its proposal would be measured on a set
     # where every task already passes, which is the most expensive way to learn nothing.
-    if all_passed(point):
+    if all_passed(point, request.get("train_task_ids") or request.get("task_ids")):
         dest = workspace / f"incumbent_round{offset}"
         if dest.exists():
             shutil.rmtree(dest)

@@ -178,3 +178,13 @@ def test_manifest_declares_base_without_imposing_an_editor():
     manifest = json.loads(RUN.with_name('method.json').read_text(encoding='utf-8'))
     assert manifest['requires']['base_method'] is True
     assert not manifest['requires'].get('editor_model', False)
+
+
+def test_solved_round_subset_does_not_saturate_full_training_pool(tmp_path):
+    harness = _harness(tmp_path / "base")
+    _channel(harness, 1, {"easy": 1.0})
+    method = _base_method(tmp_path, "print('changed')\n")
+    request = {**_request(tmp_path, harness, round_index=2), "task_ids": ["easy", "hard"]}
+    out = _run_wrapper(tmp_path, method, request)
+    assert "decision" not in out["trajectory"]["steps"][0]
+    assert out["reply"]["generation_tokens"] == 7
