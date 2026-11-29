@@ -54,7 +54,7 @@ include-package-data = false
 # imports `scenarios.load` at module import, so an installed CLI that could not find it
 # would fail before printing `run --help`.
 namespaces = true
-include = ["harnessgrad*", "eval*", "data*", "methods*", "tools*", "scenarios*", "base_harness*", "console*", "experiments*"]
+include = ["extras.lightrsi", "extras.lightrsi_selectors", "extras.lightrsi_analysis", "harnessgrad*", "eval*", "data*", "methods*", "tools*", "scenarios*", "base_harness*", "console*", "experiments*"]
 exclude = ["data.authored*", "data.candidates*", "console.uat*"]
 
 # A wheel must carry the same local demo and runtime contracts as a checkout.

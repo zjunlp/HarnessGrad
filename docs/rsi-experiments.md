@@ -45,6 +45,32 @@ inline task configuration retain their content checks. Explicit portable H0
 content attestations hash the asset bytes. Older studies that used full asset
 digests are checked once on migration. See [resume](resume-design.md).
 
+### LightRSI training-task selection
+
+Use `--round-task-selector /path/to/policy.py` with a train-side
+`--sampling all` run. The policy file exports a trusted `select` callable.
+For example, a study can define a fixed group in its policy file:
+
+```python
+from extras.lightrsi_selectors.harnessgrad_hook import make_policy
+
+select = make_policy("A1", seed=23, fixed_n=50)
+```
+
+The platform measures H0 on the training pool and writes each later selection
+to `round_tasks/round-N.json`. To check an existing A1 run, compare the
+`selected` lists in its round receipts, including their order. A resumed fixed
+group needs the same pool, seed and selector implementation. The policy receipt
+fingerprints the entry file; record externally supplied settings, imported
+selector code versions, and the statement bundle alongside the study.
+
+A training score is the mean on the selected tasks for that round. For model
+selection, evaluate the candidate harnesses on the same validation set and
+freeze the chosen checkpoint before testing. For A3–A6, use the selector's
+receipt sink for its calls, input/output tokens, cache use where available, and
+wall time. The platform's actor and method cost report has a separate scope.
+Report unknown coverage explicitly if an external provider call was interrupted.
+
 | Route | Why an RSI/Harness researcher might choose it | Preparation beyond the platform | Headline score in this port |
 | --- | --- | --- | --- |
 | [BBEH](https://github.com/google-deepmind/bbeh) | Hard general reasoning; diagnose context, execution and answer delivery beyond school mathematics | Pinned JSON data; agent/editor model; no Docker, web service or model judge | Native per-answer correctness |
