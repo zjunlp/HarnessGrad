@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -12,6 +13,22 @@ from eval.ckpt.git_state import commit_state, init_repo, reset_hard
 from eval.ckpt.source_tree import copy_harness
 from harnessgrad.loops import mode_a
 from harnessgrad.provenance import verification_context
+
+
+def test_missing_diff_base_cannot_publish_an_empty_edit_receipt(tmp_path):
+    work = tmp_path / 'work'
+    work.mkdir()
+    (work / 'source.txt').write_text('example\n')
+    init_repo(work)
+    tree = commit_state(work, 'fixture')
+    run = tmp_path / 'run'
+    with pytest.raises(ValueError, match='round diff'):
+        mode_a._save_round_diff(run, 1, work, 'f' * 40, tree)
+    assert not (run / 'diffs/round-1.json').exists()
+    assert not (run / 'diffs/round-1.patch').exists()
+    assert mode_a._save_round_diff(run, 1, work, tree, tree)['files'] == []
+    with pytest.raises(subprocess.CalledProcessError):
+        mode_a._touched_paths(work, 'f' * 40, tree)
 
 
 def test_error_only_submission_is_not_reserved_as_a_candidate():
@@ -308,7 +325,8 @@ def test_real_resumed_loop_uses_saved_candidate_without_calling_method(tmp_path,
     assert cumulative.get('generation_tokens_status') == (None if complete else 'reported_lower_bound')
 
 
-@pytest.mark.parametrize('phase', ['measurement', 'write', 'next_round', 'next_round_sandbox'])
+@pytest.mark.parametrize('phase', ['measurement', 'write', 'next_round', 'next_round_sandbox',
+                                   'altered_diff', 'altered_patch'])
 @pytest.mark.parametrize('saved_usage', [None,
     {'generation_tokens_lower_bound': 9, 'complete': False, 'generation_s': 2.0}])
 def test_real_resumed_loop_consumes_recovered_result_without_rewriting_evidence(tmp_path, monkeypatch, phase, saved_usage):
@@ -362,6 +380,21 @@ def test_real_resumed_loop_consumes_recovered_result_without_rewriting_evidence(
         jobs=1, harness='probe', baseline=None,
         _recovered_measurement_loader=lambda path, round_no: result)
     curve = [{'round': 1, 'identity': {'harness_sha': parent_sha}}]
+    if phase in ('altered_diff', 'altered_patch'):
+        if phase == 'altered_diff':
+            record = json.loads(diff_path.read_bytes())
+            record.update(files=[], added=0, removed=0)
+            diff_path.write_text(json.dumps(record))
+        else:
+            (run / 'diffs/round-2.patch').write_text('')
+        monkeypatch.setattr(mode_a, '_require_untampered', lambda *_:
+            pytest.fail('saved diff mismatch reached measurement acceptance'))
+        with pytest.raises(SubmissionJournalError, match='saved candidate evidence mismatch'):
+            mode_a._run_mode_a(args, work, {}, 'run-a', 'A', curve, parent_sha, {'traces': {}},
+                [{'task_id': 'alpha'}], ['alpha'], None, {}, {},
+                {'wall_clock_s': 0, 'generation_tokens': 0}, start_steps=1)
+        assert not (run / 'curve.jsonl').exists()
+        return
     if phase != 'measurement':
         monkeypatch.setattr(mode_a, '_identity', lambda *a, **k: {'harness_sha': candidate_sha})
         monkeypatch.setattr(mode_a, '_env_record', lambda *a, **k: {'kind': 'files'})
@@ -432,3 +465,18 @@ print(json.dumps({"round": req["round_index"], "score": point["score"], "trace":
                 {'wall_clock_s': 0, 'generation_tokens': 0}, start_steps=1)
     assert snapshot_path.read_bytes() == snapshot_before
     assert diff_path.read_bytes() == diff_before
+
+
+def test_diff_receipt_keeps_bytes_and_unquoted_filename(tmp_path):
+    work = tmp_path / "repo"; work.mkdir()
+    init_repo(work)
+    (work / "base.txt").write_text("base\n")
+    before = commit_state(work, "base")
+    name = "测\t试.txt"
+    (work / name).write_bytes(b"one\r\n\xff\r\n")
+    after = commit_state(work, "change")
+    run = tmp_path / "run"
+    summary = mode_a._save_round_diff(run, 1, work, before, after)
+    assert [item["path"] for item in summary["files"]] == [name]
+    assert b"+\xff\r\n" in (run/"diffs/round-1.patch").read_bytes()
+    assert mode_a._save_round_diff(run, 1, work, before, after, verify_existing=True) == summary

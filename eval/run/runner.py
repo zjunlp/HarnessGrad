@@ -46,6 +46,7 @@ from eval.run.integrity import PLATFORM_ROOT, diff, snapshot
 # `verifier` decides what a task's score is, and `container_state` is the long path for
 # a task whose state is the container's own filesystem.
 from eval.containers.container_state import _run_one_container_state
+from eval.observe import trial_dispatch
 from eval.run.task_contract import runtime_task, with_cli_task
 from eval.run.outcomes import (
     _PROVIDER_FAILURES, _provider_failure, _stopped_by_signals, _invalid,
@@ -323,6 +324,7 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
             _worker: dict | None = None,
             _private_paths: tuple[Path, ...] = (), dataset_runtime_identity=None,
             task_budget_context=None, visual_trial=None) -> dict:
+    trial_dispatch.mark("not_dispatched")
     # A direct caller must learn configuration faults before paying for actor work.
     # Construction reuses the broker's frozen declaration/config checks; entering
     # the broker (socket creation and requests) remains verifier-only. Evaluation
@@ -403,6 +405,7 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
     # removed a capability -- one an AppWorld run needs to be admitted at all, the other a
     # multi-peer evaluation that only a dataset declaring `workers` can reach.
     if (setup or {}).get("workers") is not None and refusal is None:
+        trial_dispatch.mark("unknown")  # Peers execute on separate worker paths.
         from eval.run.cooperative import run
         cooperative = run(repo, task, setup=setup, verifier=verifier, env=env,
                           timeout_s=timeout_s, verify_timeout_s=verify_timeout_s,
@@ -928,6 +931,7 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
                     package_overlays=package_overlays, immutable_runtimes=immutable_runtimes,
                     managed=managed_python is not None, private_paths=private_paths + (
                         (Path(setup['action_policy']['socket']),) if session.action_policy is not None else ()))
+            trial_dispatch.mark("dispatched")
             return actor_execution.execute(spec, container_run=container_mod.run,
                                             process_run=run_process, sandbox_run=sandbox_mod.run)
 
@@ -1363,6 +1367,7 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
         repo, sandbox, run_id, run_seed, round_no, harness_sha, trials, len(tasks),
         recordings_root, diagnostic_authorization, private_paths, visual_evidence=visual_evidence)
     task_budget_stops = {}
+    dispatch_rows = {}
     visual_archive = None
     if visual_evidence:
         from eval.service.visual_evidence import ImageArchive
@@ -1382,11 +1387,15 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
             number, trial_id = visual_attempt
             visual = visual_archive.start_trial(args[1]['task_id'], trial_id, trial_number=number)
         result = {}
+        row = {}
+        dispatch_rows[args[1]["task_id"]].append(row)
+        marker = trial_dispatch.enter(row)
         try:
             result = run_one(*args,
                 **({'task_budget_context': task_budget_context} if task_budget_context is not None else {}),
                 **({'visual_trial': visual} if visual is not None else {}), **kwargs)
         finally:
+            trial_dispatch.leave(marker)
             if visual is not None:
                 try:
                     visual.finish(result.get('trace', ''),
@@ -1394,6 +1403,7 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
                                   or bool(visual.calls))
                 except OSError:
                     console.reporter.note('Could not write the trial visual evidence index.', level='warn')
+        row['usage'] = _last_usage(result.get('trace') or '')
         if result.get('task_budget_stop'):
             task_budget_stops[args[1]['task_id']] = result['task_budget_stop']
         return result
@@ -1404,6 +1414,7 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
 
     def _measure(task_index: int, task: dict) -> dict:
         tid = task["task_id"]
+        dispatch_rows[tid] = []
         task_runtime = task_runtimes[tid]
         task_context = verification_context_mod.project(context, [tid]) if context is not None else None
         runtime_fields = {**dataset_runtime_identity_mod.fields(task_runtime),
@@ -1552,6 +1563,7 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
             "runtime_diagnostics": runtime_evidence.diagnostics,
             "env_usage": env_usage,
             "harness_usage_by_task": harness_usage_by_task,
+            "actor_execution": trial_dispatch.receipt(outcomes, dispatch_rows, trials),
             "environment_usage_by_task": environment_usage.by_task,
             "model_gateway": runtime_evidence.model_gateway,
             # The receipts that admitted these tasks, deduplicated. They are the evidence

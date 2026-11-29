@@ -60,8 +60,9 @@ for identity_name in HG_IMPROVER_MODEL HG_IMPROVER_PROVIDER HG_IMPROVER_PROFILE;
   esac
 done
 # Quote YAML scalars so punctuation in a model/provider cannot change the pin.
-provider_yaml="${HG_IMPROVER_PROVIDER//\'/\'\'}"
-model_yaml="${HG_IMPROVER_MODEL//\'/\'\'}"
+quote="'"
+provider_yaml="${HG_IMPROVER_PROVIDER//$quote/$quote$quote}"
+model_yaml="${HG_IMPROVER_MODEL//$quote/$quote$quote}"
 
 # The pin goes in the candidate's *parent* -- the method's workspace -- rather than in
 # /tmp: the method sandbox binds the work root, and a namespace need not have a writable

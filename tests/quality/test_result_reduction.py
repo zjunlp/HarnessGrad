@@ -96,7 +96,8 @@ def test_public_cache_reuse_keeps_score_trials_and_stored_evidence(tmp_path, mon
         index = len(calls)
         calls.append(index)
         return {'task_id': 't', 'trace': trace(index + 1), 'exit_code': 0, 'stderr': '',
-                'verdict': {'score': index, 'passed': bool(index), 'scorer_isolation_class': 'in-process'}}
+                'verdict': {'score': index, 'passed': bool(index), 'scorer_isolation_class': 'in-process',
+                            'tests': {'passed': 1 + 2 * index, 'failed': 1}}}
 
     monkeypatch.setattr(runner, 'run_one', actor)
     monkeypatch.setattr(runner, 'snapshot', lambda *a: {})
@@ -108,9 +109,24 @@ def test_public_cache_reuse_keeps_score_trials_and_stored_evidence(tmp_path, mon
     second = runner._evaluate(repo, tasks, {}, cache=cache, harness_sha='owned', trials=2,
                               persist_trial_report=False)
     assert calls == [0, 1] and second['cached_tasks'] == ['t']
-    for key in ('per_task', 'per_task_std', 'per_task_trials', 'score_std', 'trial_traces', 'trial_verdicts'):
+    assert first['per_task_test_rate_trials'] == {'t': [0.5, 0.75]}
+    assert (first['test_rate'], first['tests_passed'], first['tests_total']) == (0.625, 4, 6)
+    for key in ('per_task', 'per_task_std', 'per_task_trials', 'score_std', 'trial_traces', 'trial_verdicts',
+                'test_rate', 'test_rate_n_tasks', 'per_task_test_rate', 'per_task_test_rate_trials',
+                'tests_passed', 'tests_total'):
         assert first[key] == second[key], key
     assert cache == cache_before
+
+
+def test_cached_final_verdict_supplies_counts_only_for_a_single_trial():
+    from eval.run.aggregation import Scores
+
+    entry = {'score': 0.0, 'verdict': {'tests': {'passed': 1, 'failed': 3}}}
+    single, repeated = Scores(1), Scores(2)
+    single.cached('t', entry)
+    repeated.cached('t', entry)
+    assert (single.tests.per_task, single.tests.passed, single.tests.total) == ({'t': 0.25}, 1, 4)
+    assert (repeated.tests.per_task, repeated.tests.passed, repeated.tests.total) == ({}, 0, 0)
 
 
 def test_post_context_refusal_still_exposes_reported_spend_and_diagnostics(tmp_path, monkeypatch):
@@ -146,3 +162,11 @@ def test_post_context_refusal_still_exposes_reported_spend_and_diagnostics(tmp_p
     progress = json.loads((tmp_path / 'run/progress/round-0/t.json').read_text())
     assert progress['harness_output']['runtime_services'] == services
     assert progress['trial_usage'][0]['input_tokens'] == 7
+
+
+def test_partial_trial_cache_keeps_actual_verdict_tally():
+    from eval.run.aggregation import Scores
+    tally = {"tests": {"passed": 1, "failed": 1}}
+    scores = Scores(trials=2)
+    scores.cached("task", {"score": .5, "trial_verdicts": [tally], "per_task_trials": [.5]})
+    assert (scores.tests.passed, scores.tests.total) == (1, 2)

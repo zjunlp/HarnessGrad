@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 
+from eval.ckpt.git_state import _git
 from eval.run.integrity import diff
 from eval.run.integrity import snapshot
 from harnessgrad import PLATFORM_ROOT
@@ -347,11 +348,8 @@ def _touched_paths(work: Path, before: str, after: str) -> list[str]:
     """
     if before == after:
         return []
-    out = subprocess.run(
-        ["git", "-C", str(work), "diff", "--name-only", before, after],
-        capture_output=True, text=True, errors="replace",
-    ).stdout
-    return sorted(p for p in out.splitlines() if p.strip())
+    paths = _git(work, "diff", "--name-only", "-z", before, after, "--")
+    return sorted(p for p in paths.split("\0") if p)
 
 class PlatformTampered(RuntimeError):
     """Protected-file mismatch; legacy name, unknown writer, run must stop."""

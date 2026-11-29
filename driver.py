@@ -449,9 +449,17 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     # or optional provider probes; no platform waiver can replace this contract.
     from harnessgrad.orchestration.treatment_workflow import capture_start, read_start_metadata
     treatment_record = None
+    from harnessgrad.orchestration import round_tasks
     # Corrupt historical JSON is a record error, not a treatment refusal.
     treatment_metadata = read_start_metadata(args, read_metadata=resume_planning.read_metadata)
     try:
+        selector_path = getattr(args, "round_task_selector", None)
+        if selector_path and (args.side != "train" or args.sampling != "all" or args.resume_supplement_run):
+            raise ValueError("--round-task-selector requires train-side --sampling all; "
+                             "supplement recovery cannot yet bind a selected cohort")
+        args.round_selector_sha, args.round_selector = round_tasks.load_policy(selector_path)
+        if args.resume and treatment_metadata.get("round_task_selector_sha256") != args.round_selector_sha:
+            raise ValueError("round-task selector changed or missing on resume")
         treatment_start, treatment_saved, treatment_declared = capture_start(
             args, environment=os.environ, metadata=treatment_metadata)
     except (OSError, TypeError, ValueError) as exc:
@@ -513,7 +521,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
         exc.report(console)
         return 2
     tasks_all, side_ids = selected.selection.tasks, selected.selection.ids
-    eligible_ids, scorable = selected.selection.eligible_ids, selected.partition.scorable
+    eligible_ids = selected.selection.eligible_ids
+    scorable = {tid: selected.partition.scorable[tid] for tid in side_ids if tid in selected.partition.scorable}
     split, split_source = selected.partition.split, selected.partition.source
     split_protocol = selected.partition.protocol
     oracle_source, oracle_coverage = selected.partition.oracle_source, selected.partition.oracle_coverage
@@ -560,6 +569,13 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
         asset_metadata["execution_asset_lookup"] = "published-v1"
     if args.resume:
         saved_meta = resume_planning.read_metadata(run_dir)
+        if args.round_selector_sha and (run_dir / "curve.jsonl").is_file():
+            try:
+                points = resume_planning.read_resume_evidence(run_dir).points
+                round_tasks.validate_published(run_dir, points, args.round_selector_sha)
+            except (OSError, TypeError, KeyError, ValueError, round_tasks.snapshot.SnapshotError) as exc:
+                print(f"refusing round-task resume: {exc}", file=sys.stderr)
+                return 2
         if resume_planning.frozen_split_changed(saved_meta, split_protocol):
             console.note('refusing --resume: frozen split manifest changed; use the original manifest', level='error')
             return 2
@@ -1007,6 +1023,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
         attribution=run_metadata.AttributionRecord(model["model"], model["backend"], FRAMEWORK_VERSION,
             improver, improver_tool_calls, improver_tool_calls_detail), web_record=web_record)
     metadata_fields.update(asset_metadata)
+    if args.round_selector_sha is not None:
+        metadata_fields["round_task_selector_sha256"] = args.round_selector_sha
     if args.action_policy_socket:
         metadata_fields['action_policy'] = setups[side_ids[0]]['action_policy']['identity']
     if args.task_budget_context is not None:
@@ -1297,10 +1315,11 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     # *previous* run's curve.jsonl on disk, so the console showed a curve belonging
     # to a different method than the one in run_meta -- read as "I picked RRSI and
     # it ran DGM". The record has to be durable at the moment it is produced.
-    _write_curve(curve_path, curve)
-    _save_verdicts(run_dir, 0, base, [t["task_id"] for t in tasks])
-    _save_traces(run_dir, 0, base.get("traces") or {}, train_ids, split,
-                 trial_traces=base.get("trial_traces"))
+    if not (args.round_selector_sha and resume_state is not None):
+        _write_curve(curve_path, curve)
+        _save_verdicts(run_dir, 0, base, [t["task_id"] for t in tasks])
+        _save_traces(run_dir, 0, base.get("traces") or {}, train_ids, split,
+                     trial_traces=base.get("trial_traces"))
     if content_capture is not None and shared_point is None:
         try:
             h0_planning.write_content_attestation(run_dir, run_id, content_capture, base, console)
@@ -1338,6 +1357,16 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
             "staged_sha": resume_state["staged_sha"],
             "platform_content_sha": _platform_content_sha(),
         }])
+    if args.round_selector_sha:
+        try:
+            round_tasks.h0_source(curve[0])
+            if not round_tasks.usable_scores(curve[0]):
+                raise ValueError("H0 has no usable task scores after actor failures")
+            if set(curve[0]["per_task"]) != set(side_ids):
+                raise ValueError("H0 must cover every requested training task")
+        except (KeyError, ValueError) as exc:
+            print(f"refusing round-task selection: {exc}", file=sys.stderr)
+            return 2
     curve = _run_mode_a(args, work, man, run_id, mode, curve, h0_sha,
                         base, tasks, task_ids, scorable, sampling, cache,
                         cumulative, train_ids, split, setups, verifiers,

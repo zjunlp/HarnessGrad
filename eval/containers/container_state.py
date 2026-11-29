@@ -23,6 +23,7 @@ import eval.containers.container as container_mod
 import eval.containers.harness_runtime as harness_runtime
 import eval.service.modelgate as modelgate_mod
 import eval.observe.progress as progress_mod
+from eval.observe import trial_dispatch
 import eval.service.services as services_mod
 import eval.service.web_gateway as web_gateway_mod
 from harnessgrad.execution import candidate_runtime
@@ -210,6 +211,7 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                 if managed is not None and not candidate_runtime.matches_source(repo, managed):
                     raise ValueError('Managed candidate source changed after runtime admission')
                 try:
+                    trial_dispatch.mark("dispatched")
                     proc = container_mod.exec_in(name, argv, cwd=task_mount,
                                                  env=child_env, timeout_s=timeout_s)
                     exit_code, stderr = proc.returncode, proc.stderr[-2000:]

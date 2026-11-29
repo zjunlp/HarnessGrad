@@ -292,6 +292,34 @@ def _shared_h0_current_cost(point):
     return {key: cost[key] for key in required | optional if key in cost}
 
 
+def _actor_execution(point):
+    cost = point.get("cost")
+    receipt = cost.get("actor_execution") if isinstance(cost, dict) else None
+    if (not isinstance(receipt, dict) or type(receipt.get("version")) is not int or receipt["version"] != 1
+            or receipt.get("source") not in ("actor_backend_dispatch", "whole_candidate_reuse")
+            or cost.get("harness_usage_scope") == "partial_interrupted_process"):
+        return None
+    for unit in ("tasks", "trials"):
+        counts = receipt.get(unit)
+        if not isinstance(counts, dict) or set(counts) != {"dispatched", "not_dispatched", "unknown"}:
+            return None
+        if any(type(n) is not int or n < 0 for n in counts.values()):
+            return None
+    usage = receipt.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    for key in ("input", "output", "calls"):
+        lower = usage.get(key + "_reported")
+        if key not in usage or type(lower) is not int or lower < 0:
+            return None
+        value = usage[key]
+        if value is not None and (type(value) is not int or value != lower or receipt["trials"]["unknown"]):
+            return None
+        if not receipt["trials"]["dispatched"] and (lower or (not receipt["trials"]["unknown"] and value != 0)):
+            return None
+    return receipt
+
+
 def cost_totals(points: list[dict], side: str | None, notes: list[str]) -> dict:
     """Model calls and tokens, with the coverage of each total stated.
 
@@ -300,9 +328,32 @@ def cost_totals(points: list[dict], side: str | None, notes: list[str]) -> dict:
     with `cost_scope` instead of being presented as one number with no boundary.
     """
     references, projected, legacy_shared = [], [], False
+    task_cache, unknown_cache = False, False
+    execution_counts = {unit: dict(dispatched=0, not_dispatched=0, unknown=0) for unit in ("tasks", "trials")}
+    covered = 0
     for point in points:
         if "shared_from" not in point and "current_run_cost" not in point:
-            projected.append(point)
+            cost = point.get("cost") if isinstance(point.get("cost"), dict) else {}
+            receipt = _actor_execution(point)
+            if receipt:
+                covered += 1
+                task_cache = True
+                for unit, counts in execution_counts.items():
+                    for status in counts:
+                        counts[status] += receipt[unit][status]
+                usage = receipt["usage"]
+                total = None if usage["input"] is None or usage["output"] is None else usage["input"] + usage["output"]
+                current = {**cost, "harness_tokens": total, "harness_model_calls": usage["calls"],
+                           "harness_tokens_lower_bound": usage["input_reported"] + usage["output_reported"],
+                           "harness_model_calls_lower_bound": usage["calls_reported"]}
+                projected.append({**point, "cost": current})
+            elif ("actor_execution" in cost or
+                  (point.get("reused_from") is None and (point.get("cached_tasks") or point.get("n_cached")))):
+                unknown_cache = True
+                projected.append({**point, "cost": {**cost, "harness_tokens": None, "harness_model_calls": None,
+                    "harness_tokens_lower_bound": None, "harness_model_calls_lower_bound": None, "evaluation_trials": 0}})
+            else:
+                projected.append(point)
             continue
         reference = point.get("shared_from")
         donor = reference.get("run_id") if isinstance(reference, dict) else None
@@ -310,14 +361,32 @@ def cost_totals(points: list[dict], side: str | None, notes: list[str]) -> dict:
             "donor_run_id": donor if isinstance(donor, str) else None,
             "cost": point.get("cost"), "cumulative": point.get("cumulative")})
         current = _shared_h0_current_cost(point)
+        if current is not None:
+            covered += 1  # An admitted shared H0 performs no current evaluation.
         legacy_shared |= current is None
         projected.append({**point, "cost": current or {}})
+    # The attempt ledger attaches a whole submission's token total to each measured child.
+    # Count that observation once when summarizing siblings from the same submission.
+    submissions = set()
+    for index, point in enumerate(projected):
+        cost = point.get("cost") or {}
+        count, step, number = cost.get("method_usage_submission_steps"), point.get("step_index"), point.get("round")
+        if (cost.get("method_spend_source") != "method_attempts_ledger" or type(count) is not int
+                or count <= 1 or type(step) is not int or not 1 <= step <= count or type(number) is not int):
+            continue
+        key = (point.get("run_id"), number - step + 1)
+        if key in submissions:
+            projected[index] = {**point, "cost": {**cost, "method_generation_tokens": 0,
+                                                  "method_generation_tokens_lower_bound": 0}}
+        submissions.add(key)
     points = projected
     if references:
         notes.append("cost: shared H0 historical reference costs are retained in cost_provenance; "
                      "current-run totals exclude that reference spend")
     if legacy_shared:
         notes.append("cost: legacy or invalid shared H0 has no verified incremental cost evidence; current-run spend is unknown")
+    if unknown_cache:
+        notes.append("cost: a task-cache point has no valid execution usage projection; current-run spend is unknown")
     harness_calls, hc_rounds = _sum_field(points, "cost", "harness_model_calls")
     method_calls, mc_rounds = _sum_field(points, "cost", "method_model_calls")
     harness_tokens, ht_rounds = _sum_field(points, "cost", "harness_tokens")
@@ -351,13 +420,20 @@ def cost_totals(points: list[dict], side: str | None, notes: list[str]) -> dict:
     if tokens is not None and ht_rounds and ht_rounds < total_rounds:
         notes.append(f"cost: harness token counts cover {ht_rounds} of {total_rounds} rounds, "
                      "so the tokens total is a lower bound")
-    if tokens is None and not explicit_unknown_tokens and not legacy_shared:
+    if tokens is None and not explicit_unknown_tokens and not legacy_shared and not unknown_cache:
         cumulative = _num(_dig(points[-1], "cumulative", "generation_tokens"))
         if cumulative is not None:
             tokens = cumulative
             notes.append("cost: tokens are the last recorded cumulative.generation_tokens; "
                          "no per-round token breakdown exists")
 
+    partial_method_tokens = any(
+        (point.get("cost") or {}).get("method_generation_tokens") is None and
+        _num((point.get("cost") or {}).get("method_generation_tokens_lower_bound")) is not None
+        for point in projected)
+    if partial_method_tokens:
+        tokens = None
+        notes.append("cost: method token coverage is incomplete; see reported_lower_bounds")
     if explicit_unknown_tokens:
         tokens = None
         notes.append("cost: harness token usage is incomplete; canonical tokens total is unknown; "
@@ -382,14 +458,34 @@ def cost_totals(points: list[dict], side: str | None, notes: list[str]) -> dict:
             notes.append("cost: no harness call/token counts are recorded")
 
     lower_bounds = {"calls": calls, "tokens": tokens}
-    if legacy_shared:
+    if task_cache or unknown_cache or partial_method_tokens:
+        for dimension, harness, method in (("calls", "harness_model_calls", "method_model_calls"),
+                                           ("tokens", "harness_tokens", "method_generation_tokens")):
+            observed = []
+            for point in projected:
+                values = point.get("cost") or {}
+                lower = values.get(harness + "_lower_bound")
+                method_value = values.get(method)
+                if method_value is None:
+                    method_value = values.get(method + "_lower_bound")
+                for value in (values.get(harness) if lower is None else lower, method_value):
+                    if _num(value) is not None:
+                        observed.append(value)
+            lower_bounds[dimension] = sum(observed) if observed else None
+    if legacy_shared or unknown_cache:
         calls = tokens = None
         scope = None
     if calls is None and tokens is None:
         notes.append("cost: curve.jsonl records no complete current-run model-call or token counts")
     return {"calls": calls, "tokens": tokens, "cost_scope": scope,
-            "cost_provenance": {"scope": ("current_run_coverage_unknown" if legacy_shared else
-                "current_run_incremental" if references else "recorded_curve_cost"),
+            "actor_execution": {**execution_counts, "points_with_receipts": covered,
+                               "points_without_receipts": len(points) - covered,
+                               "total_dispatched_tasks": (execution_counts["tasks"]["dispatched"]
+                                   if covered == len(points) and not execution_counts["tasks"]["unknown"] else None),
+                               "total_dispatched_trials": (execution_counts["trials"]["dispatched"]
+                                   if covered == len(points) and not execution_counts["trials"]["unknown"] else None)},
+            "cost_provenance": {"scope": ("current_run_coverage_unknown" if legacy_shared or unknown_cache else
+                "current_run_incremental" if references or task_cache else "recorded_curve_cost"),
                 "historical_references": references, "reported_lower_bounds": lower_bounds}}
 
 
@@ -523,6 +619,9 @@ def summarise(run_dir: Path) -> dict:
         per_round.append(entry)
 
     scored = [(entry["round"], entry["score"]) for entry in per_round if entry["score"] is not None]
+    if any(p.get("round_task_selection") for p in points):
+        notes.append("scores are means on each round's selected training tasks; compare candidates on a "
+                     "common validation set. Selector provider cost is reported separately.")
     best_round, best = (None, None)
     if scored:
         best_round, best = max(scored, key=lambda pair: pair[1])
@@ -636,6 +735,7 @@ def summarise(run_dir: Path) -> dict:
         "calls": cost["calls"],
         "tokens": cost["tokens"],
         "cost_scope": cost["cost_scope"],
+        "actor_execution": cost["actor_execution"],
         "cost_provenance": cost["cost_provenance"],
         "duration_s": None if duration is None else round(duration, 3),
         "duration_source": duration_source,

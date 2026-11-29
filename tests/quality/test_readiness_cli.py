@@ -109,6 +109,38 @@ def _driver(*argv: str, cwd: Path = ROOT, env: dict | None = None):
 
 # ------------------------------------------------------------- the table ---
 
+@pytest.mark.parametrize("low", ["runs", "work", "temp", None])
+def test_check_only_warns_for_each_storage_location(tmp_path, monkeypatch, capsys, low):
+    import driver
+
+    volumes = {name: tmp_path / name for name in ("runs", "work", "temp")}
+    for path in volumes.values():
+        path.mkdir()
+    runs = volumes["runs"] / "new-records"
+    work = volumes["work"] / "new-work"
+    monkeypatch.setenv("TMPDIR", str(volumes["temp"]))
+    monkeypatch.setattr(readiness.tempfile, "tempdir", None)
+    monkeypatch.setenv("HG_AGENT_BACKEND", "mock")
+    monkeypatch.setenv("HG_REVIEWED_ENVIRONMENT_ONLY", "1")
+    available = {path: readiness.FREE_DISK_BYTES for path in volumes.values()}
+    if low:
+        available[volumes[low]] = 0
+    monkeypatch.setattr(readiness.shutil, "disk_usage", lambda path: argparse.Namespace(free=available[path]))
+    monkeypatch.setattr(sys, "argv", ["driver.py", "--check-only", "--dataset", "demo",
+        "--harness", "oracle", "--rounds", "0", "--no-sandbox",
+        "--runs-root", str(runs), "--work-root", str(work)])
+
+    assert driver.main() == 0
+    output = capsys.readouterr().out
+    row = next(line for line in output.splitlines() if line.startswith("disk "))
+    if low:
+        assert "FAIL" in row and f"{low} 0.0 GiB" in row
+        assert "warning: optional check(s) failed: disk" in output
+    else:
+        assert "ok" in row and "warning: optional check(s) failed: disk" not in output
+    assert not runs.exists() and not work.exists()
+
+
 def test_plan_checks_has_one_row_per_check_and_names_a_failing_dataset(tmp_path, monkeypatch):
     """Every check is a row, and a dataset that will not load is *that row's* failure.
 
@@ -242,11 +274,8 @@ def test_check_only_exits_2_and_names_an_unprovisioned_dataset(tmp_path):
 def test_check_only_creates_no_run_directory(tmp_path):
     """Nothing is created: not the run directory, not the runs root, not the work root.
 
-    `demo` is a fixture the driver runs, so this preflight now passes (measured
-    2026-11-02; it used to be refused as "not a published dataset", which was wrong). The
-    property under test is unchanged either way: reaching a verdict, pass or fail, leaves
-    the filesystem exactly as it was found. A preflight that creates the directory it is
-    checking has already answered the wrong question.
+    The dataset is a runnable fixture. Managed Python requires the native sandbox.
+    Rejecting an incompatible launch still leaves the filesystem exactly as found.
     """
     runs = tmp_path / "runs"
     work = tmp_path / "work"
@@ -258,11 +287,11 @@ def test_check_only_creates_no_run_directory(tmp_path):
         env={"HG_AGENT_BACKEND": "mock", "HG_REVIEWED_ENVIRONMENT_ONLY": "1",
              "HG_HARNESS_RUNTIME_ROOT": str(runtime)})
 
-    assert proc.returncode == 0, f"{proc.returncode}\n{proc.stdout[-1200:]}\n{proc.stderr[-800:]}"
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "native actor sandbox" in proc.stdout
     assert "check" in proc.stdout, "the table is what --check-only prints"
     assert "fixture" in proc.stdout, "the fixture is named as one, not as a published dataset"
-    assert "warning: optional check(s) failed: loop-runtime" in proc.stdout
-    assert "python tools/configure_harness.py --harness base_harness/loop --fetch" in proc.stdout
+    assert "tools/configure_harness.py --harness <dir> --list --json" in proc.stdout
     assert not runtime.exists()
     assert not runs.exists(), list(runs.iterdir()) if runs.exists() else runs
     assert not work.exists(), "the work root is a run artifact, not a preflight one"
@@ -299,6 +328,55 @@ def test_check_only_reports_corrupt_loop_runtime(tmp_path, linked, diagnostic):
     else:
         assert publication.read_text() == "{}"
     assert not (tmp_path / "runs").exists() and not (tmp_path / "work").exists()
+
+
+@pytest.mark.parametrize("image_placements", [False, True])
+def test_check_only_probes_the_selected_managed_harness(tmp_path, monkeypatch, image_placements):
+    from harnessgrad.execution.python_runtime import python_harness_runtime as runtime
+
+    selected = tmp_path / "selected harness"
+    selected.mkdir()
+    minor = f"{sys.version_info.major}.{sys.version_info.minor}"
+    declaration = {"kind": "python", "python": minor, "requirements": "requirements.lock"}
+    if image_placements:
+        declaration["exec"] = {"requirements": {minor: "requirements.lock"}}
+    (selected / "harness.json").write_text(json.dumps({
+        "name": "managed-control", "entrypoint": "agent.py", "backend": "cli",
+        "env_kinds": ["files"], "runtime": declaration}))
+    (selected / "requirements.lock").write_text("# Empty fixture lock\n")
+    (selected / "agent.py").write_text("raise AssertionError('preflight executed the actor')\n")
+    store = tmp_path / "runtime"
+    monkeypatch.setenv("HG_HARNESS_RUNTIME_ROOT", str(store))
+    args = _args(tmp_path, harness_path=str(selected), sandbox=True)
+
+    def row():
+        return next(c for c in readiness.plan_checks(args) if c.name == "harness-runtime")
+
+    missing = row()
+    assert not missing.ok and not missing.required
+    assert not store.exists()
+    publication = store / runtime._key(runtime.descriptor(selected)) / "ready.json"
+    publication.parent.mkdir(parents=True)
+    publication.write_text("{}")
+    damaged = row()
+    assert damaged.required and not damaged.ok
+    assert "Invalid managed Harness publication" in damaged.detail
+    assert publication.read_text() == "{}"
+    args.h0_from = "fixture-donor"
+    args.h0_comparability = "content"
+    assert row().required and not row().ok
+    args.h0_comparability = "strict"
+    assert readiness._harness_runtime_check(args) is None
+    args.h0_from = "published:alfworld-loop-study"
+    assert row().required and not row().ok
+    args.h0_from = None
+
+    args.resume = True
+    assert all(c.name != "harness-runtime" for c in readiness.plan_checks(args))
+    args.resume = False
+    args.sandbox = False
+    harness = next(c for c in readiness.plan_checks(args) if c.name == "harness")
+    assert harness.required and not harness.ok and "native actor sandbox" in harness.detail
 
 
 def test_prepare_only_writes_a_redacted_run_meta_and_launches_nothing(tmp_path):

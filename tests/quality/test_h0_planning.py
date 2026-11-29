@@ -161,11 +161,13 @@ def test_measurement_port_is_called_exactly_once_with_current_binding_and_cache(
     expected = {"per_task": {}, "authored_unknown": None}
     def measure(*args, **kwargs):
         calls.append((args, kwargs))
+        assert args[2] == {"t1": "training answer"}
         assert args[3] is cache
         assert kwargs["verification_context"] is ids.verification
         assert kwargs["run_seed"] == "authored-seed"
         return expected
-    assert h0.measure_h0(measure, work, [{"task_id": "t1"}], {}, cache, "owned-sha", opts, ids,
+    assert h0.measure_h0(measure, work, [{"task_id": "t1"}],
+        {"t1": "training answer", "valid": "held-out validation answer", "test": "held-out test answer"}, cache, "owned-sha", opts, ids,
         run_dir=tmp_path, attribution=attribution, run_seed="authored-seed", setups={}, verifiers={}, envs={}) is expected
     assert len(calls) == 1
 
