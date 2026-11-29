@@ -80,6 +80,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "eval/run/outcomes.py": {"__future__", "eval.observe.tracing"},
     "console/record_reader.py": {"__future__", "json", "math", "pathlib", "re", "time"},
     "harnessgrad/execution/method_runner.py": {
+        "eval.ckpt.git_state",
         "__future__", "pathlib", "json", "os", "shutil", "subprocess", "sys",
         "eval.run.integrity", "harnessgrad", "harnessgrad.core.method_transport",
         "eval.containers.sandbox", "eval.containers.bun_runtime", "harnessgrad.training_window", "methods.stop_status"},
@@ -93,6 +94,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/experiment/method_attempts.py": {
         "contextlib", "fcntl", "json", "os", "pathlib", "tempfile", "uuid", "methods.stop_status"},
     "harnessgrad/experiment/records.py": {
+        "eval.ckpt.git_state",
         "__future__", "json", "os", "pathlib", "shutil", "stat", "subprocess", "time",
         "eval.ckpt.source_tree", "eval.observe.console", "eval.observe.tracing",
         "eval.run.metrics", "eval.verification.isolation", "harnessgrad.provenance.scoring_identity",
@@ -109,6 +111,7 @@ EXTRACTED_UNIT_IMPORTS = {
         "eval.containers.container", "eval.containers.harness_runtime", "eval.containers.sandbox",
         "harnessgrad.config", "eval.service.web_gateway"},
     "harnessgrad/orchestration/readiness.py": {
+        "tempfile", "harnessgrad.provenance.published_h0", "eval.ckpt.source_tree", "harnessgrad.execution.candidate_runtime",
         "__future__", "json", "importlib.util", "os", "re", "shlex", "shutil", "subprocess",
         "sys", "time", "urllib.request", "dataclasses", "pathlib", "data.scaffolds.registry",
         "harnessgrad", "harnessgrad.config", "harnessgrad.core.readiness", "harnessgrad.execution.method_runner",

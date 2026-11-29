@@ -100,6 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="mode B only: argv for the method's own runner, e.g. "
                          "'python /path/to/rrsi_wrap.py'. Defaults to "
                          "harness.json's improve_entrypoint.")
+    ap.add_argument("--round-task-selector", type=Path, default=argparse.SUPPRESS,
+                    help="trusted Python file selecting a training subset after each candidate is frozen")
     ap.add_argument("--treatment-manifest", type=Path, default=None,
                     help="opt into versioned exact wrapper/dependency/configuration commitments; "
                          "required unchanged on future resume, independently of platform waivers")

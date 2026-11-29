@@ -21,15 +21,15 @@ class TestRates:
     passed: int = 0
     total: int = 0
 
-    def measured(self, tid, measured, trials):
-        rates = [test_rate_of(result.get('verdict')) for result in measured]
+    def record(self, tid, verdicts, trials):
+        rates = [test_rate_of(verdict) for verdict in verdicts]
         rates = [rate for rate in rates if rate is not None]
         if rates:
             self.per_task[tid] = sum(rates) / len(rates)
             if trials > 1:
                 self.per_task_trials[tid] = rates
-            for result in measured:
-                tally = (result.get('verdict') or {}).get('tests') or {}
+            for verdict in verdicts:
+                tally = (verdict or {}).get('tests') or {}
                 passed, failed = tally.get('passed'), tally.get('failed')
                 if isinstance(passed, int) and isinstance(failed, int):
                     self.passed += passed
@@ -49,6 +49,9 @@ class Scores:
         self.per_task[tid] = entry['score']
         verdicts = entry.get('trial_verdicts') or [entry.get('verdict') or {}]
         self.per_task_isolation[tid] = common_class(observed_class(v) for v in verdicts)
+        # An older repeated-trial entry may retain only its final verdict.
+        if entry.get('trial_verdicts') or self.trials == 1:
+            self.tests.record(tid, verdicts, self.trials)
         if entry.get('per_task_trials'):
             self.per_task_trials[tid] = list(entry['per_task_trials'])
             self.per_task_std[tid] = float(entry.get('per_task_std') or 0.0)
@@ -59,13 +62,14 @@ class Scores:
 
     def measured(self, tid, measured):
         scores = [score_of(result) for result in measured]
-        self.per_task_isolation[tid] = common_class(observed_class(result.get('verdict')) for result in measured)
+        verdicts = [result.get('verdict') for result in measured]
+        self.per_task_isolation[tid] = common_class(observed_class(v) for v in verdicts)
         score = sum(scores) / len(scores)
         if self.trials > 1:
             self.per_task_trials[tid] = scores
             self.per_task_std[tid] = _spread(scores)
         self.per_task[tid] = score
-        self.tests.measured(tid, measured, self.trials)
+        self.tests.record(tid, verdicts, self.trials)
 
     def run_spread(self):
         if self.trials > 1 and self.per_task_trials:

@@ -133,6 +133,9 @@ def inspect_partial(original: Path, round_no: int) -> dict:
     """
     original = Path(original)
     meta = _read_json(original / 'run_meta.json')
+    if meta.get("round_task_selector_sha256") and round_no > 0:
+        raise InterruptedMeasurementRefused(
+            "partial recovery must bind the frozen selected cohort before executing or merging samples")
     try:
         context = verification_context.validate(meta['verification_context'])
         candidate_path = original / 'snapshots' / f'round-{round_no}.json'
@@ -171,6 +174,9 @@ def admit(original: Path, supplement: Path, round_no: int) -> dict:
     """
     original, supplement = Path(original), Path(supplement)
     meta = _read_json(original / "run_meta.json")
+    if meta.get("round_task_selector_sha256") and round_no > 0:
+        raise InterruptedMeasurementRefused(
+            "partial recovery must bind the frozen selected cohort before executing or merging samples")
     other = _read_json(supplement / "run_meta.json")
     context = verification_context.validate(meta["verification_context"])
     tasks = set(context["tasks"])

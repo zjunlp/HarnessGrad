@@ -668,6 +668,14 @@ def _write_progress(progress_dir, round_no: int, tid: str,
         # is what lets a reader tell a crash-driven zero from a completion-driven one.
         last_exit = measured[-1].get("exit_code") if measured else None
         last_stderr = measured[-1].get("stderr") if measured else None
+        # Keep the exception category if the round stops before verdict publication.
+        # Raw actor stderr may include configuration values and filesystem paths.
+        diagnostics = []
+        for number, trial in enumerate(measured, start=1):
+            final_line = (trial.get("stderr") or "").rstrip().rpartition("\n")[2]
+            if trial.get("exit_code") and final_line.startswith("ModuleNotFoundError: No module named "):
+                diagnostics.append({"trial": number, "exit_code": trial["exit_code"],
+                                    "kind": "python_module_not_found"})
         # **A substring is not a key.** The trace is JSONL, and a *step* record can carry the
         # text `wall_clock_s` in its command output or its own stats -- matching on the
         # substring then parses that record and indexes a key it does not have. Measured on
@@ -704,6 +712,7 @@ def _write_progress(progress_dir, round_no: int, tid: str,
             "tests": last.get("tests"),
             "wall_clock_s": wall,
             "exit_code": last_exit,
+            **({"actor_diagnostics": diagnostics} if diagnostics else {}),
             # `wrapper=` is read from the same record the code came from, so the
             # annotation and the scoring rule cannot disagree about what a 137 was.
             "process_outcome": process_outcome(
