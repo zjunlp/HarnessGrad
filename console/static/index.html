@@ -54,7 +54,7 @@
     <!-- 实验 -->
     <section class="view" data-active="true" id="view-runs">
       <div class="topbar">
-        <h1 data-i18n="runs.title">实验</h1>
+        <h1 data-i18n="runWorkflow">运行实验</h1>
         <span class="sub" id="runs-sub"></span>
         <span class="spacer"></span>
         <a class="btn btn--sm" href="/evidence.html" data-i18n="evidence">证据导出</a>
@@ -64,6 +64,10 @@
           <button data-i18n="runs.noCurve" class="chip" data-kind="unknown" aria-pressed="false">无曲线</button>
           <button data-i18n="runs.all" class="chip" data-kind="" aria-pressed="false">全部</button>
         </div>
+      </div>
+      <div class="workflow-strip">
+        <span data-i18n="runsIntro">查看运行、曲线及每轮结果的证据。</span>
+        <a href="https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/dffe13f4e2eb585cb521039fe72d841da77d81e5/Experiments/ScienceWorld" data-i18n="publicScienceWorld">ScienceWorld 公开结果</a>
       </div>
       <div class="filters">
         <select id="f-dataset"><option value="" data-i18n="runs.datasetAll">benchmark: 全部</option></select>

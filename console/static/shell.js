@@ -1,18 +1,12 @@
-/* 两个模式的外壳：模式条 + 每个模式自己的左侧分区。
- *
- * 为什么这样切：领域定制和优化 Harness 是两件独立的事。实验/轨迹/版本 只在优化 Harness
- * 里说得通；造出来的环境是给优化 Harness 用的输入。所以不是"一个更多按钮的导航"，而是
- * 两套导航，共用一个模式开关。
- *
- * 页面只需要引入本文件和 shell.css；导航内容由这里注入，四张页面不再各写一份。
- */
+/* The three Console workflows share navigation, settings and theme. */
 (() => {
   "use strict";
 
   const t = (key) => window.HGI18n.t(key);
   const MODES = {
     harness: {
-      label: t("optimize"),
+      label: t("runWorkflow"),
+      href: "/#/runs",
       sections: [
         [t("observe"), [
           { label: t("runs"), href: "/#/runs" },
@@ -28,45 +22,49 @@
       ],
     },
     build: {
-      label: t("build"),
+      label: t("customizeWorkflow"),
+      href: "/author.html#/draft",
       sections: [
         [t("environment"), [
           { label: t("draft"), href: "/author.html#/draft" },
           { label: t("import"), href: "/author.html#/import" },
+          { label: t("bundles"), href: "/author.html#/artifacts" },
         ]],
-        [t("connect"), [
-          { label: t("goOptimize"), href: "/", mode: "harness" },
+        [t("act"), [
+          { label: t("editHarness"), href: "/harness.html?mode=build" },
+        ]],
+      ],
+    },
+    personal: {
+      label: t("personalWorkflow"),
+      href: "/evolve.html",
+      sections: [
+        [t("guide"), [
+          { label: t("personalOverview"), href: "/evolve.html" },
+          { label: t("personalStart"), href: "/evolve.html#local-quickstart" },
         ]],
       ],
     },
   };
 
-  const KEY = "hg.mode";
-
   function currentMode() {
-    const fromUrl = new URLSearchParams(location.search).get("mode");
-    if (fromUrl && MODES[fromUrl]) return fromUrl;
-    const saved = window.HGStorage.getItem(KEY);
-    if (saved && MODES[saved]) return saved;
-    // 领域定制的页面自己就是证据：作者页默认落在 build 模式。
-    return location.pathname.startsWith("/author") ? "build" : "harness";
-  }
-
-  function setMode(mode) {
-    window.HGStorage.save(KEY, mode);
-    render(mode);
+    if (location.pathname === "/evolve.html") return "personal";
+    if (location.pathname === "/author.html") return "build";
+    if (location.pathname === "/harness.html" &&
+        new URLSearchParams(location.search).get("mode") === "build") return "build";
+    return "harness";
   }
 
   function isActive(item) {
+    const url = new URL(item.href, location.origin || "http://127.0.0.1");
     if (item.href.startsWith("/author")) {
-      const hash = ["", "#/scenarios", "#/artifacts"].includes(location.hash) ? "#/draft" : location.hash;
-      return location.pathname === "/author.html" && hash === `#${item.href.split("#")[1] || ""}`;
+      const hash = ["", "#/scenarios"].includes(location.hash) ? "#/draft" : location.hash;
+      return location.pathname === url.pathname && hash === url.hash;
     }
-    if (item.href === "/") return location.pathname === "/" && !location.hash;
-    if (item.href.startsWith("/#/")) {
-      return location.pathname === "/" && location.hash === item.href.slice(1);
-    }
-    return location.pathname === item.href;
+    if (url.pathname !== location.pathname) return false;
+    if (url.pathname === "/") return (location.hash || "#/runs") === url.hash;
+    if (url.pathname === "/evolve.html") return (location.hash || "") === url.hash;
+    return true;
   }
 
   function navHtml(mode) {
@@ -74,9 +72,7 @@
     return spec.sections.map(([title, items]) =>
       `<div class="sh-section">${title}</div>` +
       items.map((item) => {
-        const active = item.mode ? false : isActive(item);
-        const mode = item.mode ? ` data-mode="${item.mode}"` : "";
-        return `<a class="nav-item" href="${item.href}"${mode}${active ? ' aria-current="page"' : ""}>${item.label}</a>`;
+        return `<a class="nav-item" href="${item.href}"${isActive(item) ? ' aria-current="page"' : ""}>${item.label}</a>`;
       }).join("")).join("");
   }
 
@@ -300,7 +296,7 @@
     const bar = document.createElement("header");
     bar.className = "sh-bar";
     bar.innerHTML =
-      '<div class="sh-logo"><b>HG</b>HarnessGrad</div>' +
+      '<a class="sh-logo" href="/#/runs"><b aria-hidden="true">HG</b>HarnessGrad</a>' +
       `<div class="sh-modes" role="group" aria-label="${t("modes")}">` +
       Object.entries(MODES).map(([key, spec]) =>
         `<button class="sh-mode" type="button" data-mode="${key}" aria-pressed="false">${spec.label}</button>`
@@ -312,18 +308,8 @@
     bar.querySelectorAll(".sh-mode").forEach((btn) => {
       btn.addEventListener("click", () => {
         const mode = btn.dataset.mode;
-        setMode(mode);
-        if (mode === "build" && !location.pathname.startsWith("/author")) {
-          location.href = "/author.html#/draft";
-        } else if (mode === "harness" && location.pathname.startsWith("/author")) {
-          location.href = "/";
-        }
+        if (mode !== currentMode()) location.href = MODES[mode].href;
       });
-    });
-    document.addEventListener("click", (event) => {
-      const link = event.target.closest("[data-mode]");
-      if (!link) return;
-      window.HGStorage.save(KEY, link.dataset.mode);
     });
 
     // **设置是全局的，不属于某一张页面。** 以前它挂在对话页的左下角，别的页面找不到；

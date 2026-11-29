@@ -757,3 +757,37 @@ a { color: var(--accent-ink); }
   .launch-actions .spacer { display: none; }
   .launch-actions #go { margin-left: auto; }
 }
+
+/* Workflow entry surfaces. Keep the data views dense below them. */
+.sh-bar .sh-logo { color: var(--sh-ink); text-decoration:none; }
+.workflow-strip { display:flex; flex-wrap:wrap; align-items:center; gap:12px; justify-content:space-between; padding:12px 22px; color:var(--sh-ink-2); background:var(--sh-accent-soft); }
+.workflow-strip a { font-weight:650; }
+.personal-guide { overflow:auto; min-width:0; }
+.personal-guide__hero, .personal-guide__start {
+  margin:20px; padding:clamp(16px,4vw,42px); border:1px solid var(--sh-line);
+  border-radius:18px; background:var(--sh-card);
+}
+.personal-guide__hero { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:26px; align-items:center; }
+.personal-guide h1 { font-size:clamp(26px,4vw,43px); margin:0 0 12px; line-height:1.14; }
+.personal-guide h2 { margin-top:0; }
+.personal-guide p { color:var(--sh-ink-2); }
+.personal-guide .personal-guide__lead { font-size:clamp(16px,2vw,22px); color:var(--sh-ink); font-weight:600; }
+.personal-guide ol { padding-left:1.3em; color:var(--sh-ink-2); }
+.personal-guide li { margin:.32em 0; padding-left:.3em; }
+.personal-guide li::marker { color:var(--sh-accent); font-weight:700; }
+.personal-guide__preview { display:block; border:1px solid var(--sh-line); border-radius:14px; overflow:hidden; background:var(--sh-accent-soft); }
+.personal-guide__preview img { width:100%; height:auto; display:block; }
+.personal-guide__preview span { display:block; padding:10px 14px; font-weight:600; }
+.personal-guide__start { scroll-margin-top:10px; }
+.personal-guide__start pre { padding:14px; overflow:auto; border:1px solid var(--sh-line); border-radius:10px; background:var(--n-50); }
+.personal-guide__links { display:flex; flex-wrap:wrap; gap:12px 24px; }
+@media(max-width:960px) {
+  .personal-guide__hero { grid-template-columns:minmax(0,1fr); }
+  .personal-guide__preview { max-width:540px; }
+}
+@media(max-width:640px) {
+  .workflow-strip { padding:10px 14px; gap:4px 10px; }
+  .personal-guide__hero, .personal-guide__start { margin:10px; }
+  .sh-modes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%; }
+  .sh-mode { white-space:normal; min-width:0; line-height:1.2; }
+}

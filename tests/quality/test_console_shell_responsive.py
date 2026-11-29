@@ -6,7 +6,7 @@ import pytest
 playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
 PAGES = ("/", "/#/trace", "/#/version", "/trace.html", "/harness.html",
-         "/launch.html", "/submit.html", "/author.html", "/evidence.html")
+         "/launch.html", "/submit.html", "/author.html", "/evidence.html", "/evolve.html")
 
 
 def test_shell_fits_mobile_in_both_languages():
@@ -33,7 +33,8 @@ def test_shell_fits_mobile_in_both_languages():
                             route.fulfill(status=404, body='not found')
                             return
                         content_type = ('text/html' if file.suffix == '.html' else
-                                        'text/css' if file.suffix == '.css' else 'text/javascript')
+                                        'text/css' if file.suffix == '.css' else
+                                        'image/png' if file.suffix == '.png' else 'text/javascript')
                         route.fulfill(status=200, content_type=content_type, body=file.read_bytes())
 
                     context.route('**/*', serve)
@@ -55,6 +56,13 @@ def test_shell_fits_mobile_in_both_languages():
                         }''')
                         assert result['bar'] and result['logo'] and all(result['modes']) and result['nav'] and result['settings'], (width, language, path, result)
                         assert result['scrollWidth'] <= width, (width, language, path, result)
+                    # Every switch must change the actual page and selected workflow,
+                    # including when the previous workflow link is a deep URL.
+                    for mode, url in [('build', '/author.html#/draft'), ('harness', '/#/runs'),
+                                      ('personal', '/evolve.html')]:
+                        page.locator('.sh-mode[data-mode="' + mode + '"]').click()
+                        page.wait_for_url('http://console.test' + url)
+                        assert page.locator('.sh-mode[aria-pressed="true"]').get_attribute('data-mode') == mode
                     context.close()
         finally:
             browser.close()
