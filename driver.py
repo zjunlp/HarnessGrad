@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
+from dataclasses import replace
 import json
 import os
 import secrets
@@ -165,9 +166,7 @@ def load_env(path: Path) -> dict:
 def _platform_content_sha() -> str:
     """One digest for the whole platform tree (see `eval/run/integrity.py`).
 
-    Written into every run's `run_meta` so a later `--resume` can refuse to continue a
-    curve across a platform change: two code versions in one curve is the confound this
-    platform exists to remove, and nothing on disk said which version a run used.
+    Recorded as provenance when a run spans more than one platform revision.
     """
     from eval.run.integrity import content_sha
     return content_sha(PLATFORM_ROOT)
@@ -554,16 +553,25 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     # Resolve the saved seed before any metadata write or workspace restaging.
     # A rejected explicit override must not rewrite the interrupted run's config.
     resumed_seed = None
+    asset_metadata = {}
+    if verification_context.has_asset_references(setups):
+        asset_metadata[verification_context.ASSET_REFERENCE_KEY] = selected.verification_context
+    if args.dataset_runtime_identity and args.dataset_runtime_identity.get("artifacts"):
+        asset_metadata["execution_asset_lookup"] = "published-v1"
     if args.resume:
         saved_meta = resume_planning.read_metadata(run_dir)
         if resume_planning.frozen_split_changed(saved_meta, split_protocol):
             console.note('refusing --resume: frozen split manifest changed; use the original manifest', level='error')
             return 2
         try:
+            args.verification_context = sources.enter_context(verification_context.historical_asset_context(
+                saved_meta, selected.verification_context, tasks_all, scorable, setups, verifiers, envs,
+                sandbox=args.sandbox))
             admission = resume_planning.admit_resume_bindings(resume_planning.AdmissionRequest(
                 args.side, side_ids, resume_planning.ResumeIdentities(
                     args.scoring_identity, args.dataset_runtime_identity, args.verification_context, args.measurement_components),
                 setups, envs, args.sandbox), run_dir, harness_src, metadata=saved_meta, hold=sources.enter_context)
+            dataset_runtime_identity.audit_legacy_execution(saved_meta, args.dataset_runtime_identity)
             saved_meta = admission.metadata
             if admission.restored is not None:
                 args.harness_runtime_identity = admission.restored["initial"]
@@ -689,6 +697,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
             sources.callback(resume_lease.close)
         except ResumeNothingToDo as exc:
             if treatment_start is None:
+                if any(saved_meta.get(key) != val for key, val in asset_metadata.items()):
+                    _write_run_meta(run_dir, platform=saved_meta.get("platform"), **asset_metadata)
                 print(f"--resume: {exc}")
                 return 0
             # A completed budget still cannot waive a declared treatment check.
@@ -745,6 +755,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
         print(f'refusing treatment: {exc}', file=sys.stderr)
         return 2
     except ResumeNothingToDo as exc:
+        if any(saved_meta.get(key) != val for key, val in asset_metadata.items()):
+            _write_run_meta(run_dir, platform=saved_meta.get("platform"), **asset_metadata)
         print(f"--resume: {exc}")
         return 0
     if improver_ready.refused:
@@ -994,6 +1006,7 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
             metadata_platform, oracle_source, oracle_coverage),
         attribution=run_metadata.AttributionRecord(model["model"], model["backend"], FRAMEWORK_VERSION,
             improver, improver_tool_calls, improver_tool_calls_detail), web_record=web_record)
+    metadata_fields.update(asset_metadata)
     if args.action_policy_socket:
         metadata_fields['action_policy'] = setups[side_ids[0]]['action_policy']['identity']
     if args.task_budget_context is not None:
@@ -1114,6 +1127,17 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
                              level="info")
             elif args.h0_from:
                 donor = h0_planning.load_h0_donor(args.h0_from, Path(args.runs_root), h0_sha)
+                if asset_metadata:
+                    donor_meta = resume_planning.read_metadata(donor.directory)
+                    try:
+                        args.verification_context = sources.enter_context(verification_context.historical_asset_context(
+                            {**donor_meta, verification_context.KEY: donor.point.get(verification_context.KEY)},
+                            selected.verification_context, tasks_all, scorable, setups, verifiers, envs,
+                            sandbox=args.sandbox))
+                        dataset_runtime_identity.audit_legacy_execution(donor_meta, args.dataset_runtime_identity)
+                    except (OSError, TypeError, ValueError) as exc:
+                        raise h0_planning.H0Refused(str(exc)) from exc
+                    h0_identities = replace(h0_identities, verification=args.verification_context)
                 visual_donor = donor.directory
                 if args.h0_subset_view:
                     from harnessgrad.orchestration.h0_subset import materialize_subset
@@ -1125,6 +1149,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
                     reused = h0_planning.materialize_shared_h0(
                         donor, run_dir, h0_sha, man, h0_attribution, h0_options, console)
                 base, shared_point = reused.base, reused.point
+                if args.verification_context != selected.verification_context:
+                    _write_run_meta(run_dir, verification_context=args.verification_context)
             else:
                 base = h0_planning.measure_h0(evaluate, work, tasks_all, scorable, cache, h0_sha,
                     h0_options, h0_identities, run_dir=run_dir, attribution=h0_attribution,

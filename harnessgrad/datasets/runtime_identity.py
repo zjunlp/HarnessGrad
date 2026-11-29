@@ -158,8 +158,23 @@ def project_many(value, task_ids):
             for tid in task_ids}
 
 
-def admit(value):
-    """Check the exact recorded artifacts even when no process will be launched."""
+def _admit_execution_artifacts(value, *, audit_execution):
+    # The identity envelope stores each distinct artifact once, independent of
+    # how many tasks and roles use it. Check it with a role actually present.
+    seen = set()
+    for roles in value["tasks"].values():
+        for role, key in roles.items():
+            if key not in seen:
+                binding = {**value["artifacts"][key], "role": role}
+                if audit_execution:
+                    dataset_runtime.admit_binding(binding, role, audit_execution=True)
+                else:
+                    dataset_runtime.admit_binding(binding, role)
+                seen.add(key)
+
+
+def admit(value, *, audit_execution=False):
+    """Resolve the exact artifacts referenced by the recorded task roles."""
     if value is None:
         return
     value = validate(value)
@@ -167,15 +182,18 @@ def admit(value):
         if value["provider"] is not None:
             provider = value["provider"]
             dataset_runtime.admit_provider(provider["dataset"], provider)
-        seen = set()
-        for roles in _expand(value).values():
-            for role, binding in roles.items():
-                key = _canonical({key: item for key, item in binding.items() if key != "role"})
-                if key not in seen:
-                    dataset_runtime.admit_binding(binding, role)
-                    seen.add(key)
+        _admit_execution_artifacts(value, audit_execution=audit_execution)
     except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
         raise ValueError(f"dataset_runtime_identity artifact unavailable: {exc}") from exc
+
+
+def audit_legacy_execution(metadata, current):
+    """Recheck the preparation inventory once for runs that predate receipt lookup."""
+    if current and current.get("artifacts") and metadata.get("execution_asset_lookup") != "published-v1":
+        try:
+            _admit_execution_artifacts(validate(current), audit_execution=True)
+        except dataset_runtime.DatasetRuntimeUnavailable as exc:
+            raise ValueError(f"dataset_runtime_identity artifact unavailable: {exc}") from exc
 
 
 def content_key(value, *, binding_keys=None):
@@ -184,7 +202,7 @@ def content_key(value, *, binding_keys=None):
         return None
     from harnessgrad.provenance.runtime_content import artifact, digest
     value = validate(value)
-    admit(value)
+    admit(value, audit_execution=True)
     bindings = {} if binding_keys is None else binding_keys
 
     def describe(record, profile):

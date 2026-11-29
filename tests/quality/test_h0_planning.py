@@ -149,9 +149,9 @@ def test_robocasa365_strict_h0_reuses_relocated_assets(control, tmp_path, monkey
         contents = path.read_text()
         path.write_text("changed input")
         changed, changed_context = capture()
-        with pytest.raises(h0.H0Refused, match="verification_context changed"):
-            h0.admit_h0_donor_records(loaded, work, replace(ids, verification=changed_context), opts,
-                                     setups={"t1": changed}, envs={})
+        assert changed_context == original
+        h0.admit_h0_donor_records(loaded, work, replace(ids, verification=changed_context), opts,
+                                 setups={"t1": changed}, envs={})
         path.write_text(contents)
 
 

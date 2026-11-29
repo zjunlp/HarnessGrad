@@ -33,7 +33,7 @@ from harnessgrad.paths import configured_path, main_checkout
 from harnessgrad.execution.python_runtime.python_artifacts import (
     atomic_json as _atomic_json, canonical as _canonical, digest as _digest,
     freeze as _freeze, inventory as _inventory, locked as _locked,
-    remove_instance as _remove_instance,
+    remove_instance as _remove_instance, published_file_digest, published_manifest,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -306,22 +306,27 @@ def _admit(name, spec, folder):
     return _verify_manifest(name, spec, manifest_path, ready["runtime_id"])
 
 
-def _admit_base_executable(venv, base):
+def _admit_base_executable(venv, base, *, published=False):
     """Check physical interpreter custody and bytes before executing any probe.
 
     The venv inventory records symlink text, not the external base's contents.
-    Keep the later live probe for version, prefix and exact package admission.
+    Ordinary execution uses the published prefixes and interpreter configuration.
     """
     executable = Path(base["executable"])
+    info = executable.stat()
     if (not executable.is_absolute() or executable.resolve(strict=True) != executable
             or (venv / "bin/python").resolve(strict=True) != executable
-            or not stat.S_ISREG(executable.stat().st_mode)
-            or _digest(executable) != base["sha256"]):
+            or not stat.S_ISREG(info.st_mode)):
+        raise ValueError("runtime base interpreter changed")
+    actual = published_file_digest(executable, info) if published else _digest(executable)
+    if actual != base["sha256"]:
         raise ValueError("runtime base interpreter changed")
 
 
 def _verify_manifest(name, spec, manifest_path, runtime_id):
     """Share a verification only with callers admitted before its scan starts."""
+    if spec.get("profile") == "execution":
+        return _verify_manifest_bytes(name, spec, manifest_path, runtime_id)
     key = (name, _canonical(spec), str(manifest_path), runtime_id)
     with _ADMISSIONS_LOCK:
         entry = _ADMISSIONS.get(key)
@@ -350,15 +355,14 @@ def _verify_manifest(name, spec, manifest_path, runtime_id):
     return deepcopy(batch.result())
 
 
-def _verify_manifest_bytes(name, spec, manifest_path, runtime_id):
+def _verify_manifest_bytes(name, spec, manifest_path, runtime_id, *, audit_execution=False):
     """Validate an exact artifact; the mutable discovery index is not consulted."""
     manifest_path = Path(manifest_path)
     if (not manifest_path.is_absolute() or manifest_path.name != "artifact.json"
-            or manifest_path.is_symlink() or manifest_path.resolve(strict=True) != manifest_path):
+            or not manifest_path.is_file() or manifest_path.is_symlink()
+            or manifest_path.resolve(strict=True) != manifest_path):
         raise ValueError("runtime manifest must have its physical absolute path")
-    manifest = json.loads(manifest_path.read_bytes())
-    if hashlib.sha256(_canonical(manifest)).hexdigest() != runtime_id:
-        raise ValueError("runtime manifest identity changed")
+    manifest = published_manifest(manifest_path, runtime_id)
     if (manifest.get("schema") != ARTIFACT_SCHEMA or manifest.get("key") != _key(spec)
             or manifest.get("dataset") != name or manifest.get("descriptor_sha256") != spec["descriptor_sha256"]
             or manifest.get("requirements_sha256") != spec["requirements_sha256"]):
@@ -370,20 +374,32 @@ def _verify_manifest_bytes(name, spec, manifest_path, runtime_id):
     if venv.is_symlink() or str(venv) != manifest["path"]:
         raise ValueError("runtime physical path changed")
     _store(venv)  # Exact bindings must not bypass the outside-platform rule.
-    if _inventory(venv, reuse_frozen=True) != manifest["files"]:
-        raise ValueError("runtime file inventory changed")
-    _admit_base_executable(venv, manifest["base_python"])
-    probe = _probe(venv / "bin/python")
-    base = _execution_base(probe) if execution else _base(probe)
-    if base != manifest["base_python"]:
-        raise ValueError("runtime base interpreter changed")
-    _validate_probe(probe, spec, venv)
+    base = manifest["base_python"]
+    if not execution or audit_execution:
+        if _inventory(venv, reuse_frozen=not audit_execution) != manifest["files"]:
+            raise ValueError("runtime file inventory changed")
+    _admit_base_executable(venv, base, published=execution and not audit_execution)
+    if execution and not audit_execution:
+        config = venv / "pyvenv.cfg"
+        recorded = manifest["files"]["pyvenv.cfg"]
+        if config.is_symlink():
+            if recorded.get("target") != os.readlink(config):
+                raise ValueError("runtime interpreter configuration changed")
+            config = config.resolve(strict=True)
+            recorded = manifest["files"][config.relative_to(venv).as_posix()]
+        if not config.is_file() or _digest(config) != recorded.get("sha256"):
+            raise ValueError("runtime interpreter configuration changed")
+    else:
+        probe = _probe(venv / "bin/python")
+        if (_execution_base(probe) if execution else _base(probe)) != base:
+            raise ValueError("runtime base interpreter changed")
+        _validate_probe(probe, spec, venv)
     result = {"python": str(venv / "bin/python"), "path": str(venv),
             "runtime_id": runtime_id, "manifest_path": str(manifest_path),
             "descriptor_sha256": spec["descriptor_sha256"],
             "requirements_sha256": spec["requirements_sha256"], "scope": SCOPE}
     if execution:
-        paths = _execution_paths(probe, venv)
+        paths = _execution_paths(base, venv)
         if paths != manifest.get("runtime_paths"):
             raise ValueError("runtime physical prefixes changed")
         _validate_execution_links(venv, paths)
@@ -612,7 +628,7 @@ def validate_binding(binding: dict, expected_role: str, python=None) -> dict:
     """Validate declaration structure without reading or executing its artifact.
 
     Registry/lint uses this cheap check while materializing task declarations.
-    A launch must still call admit_binding to verify the actual selected bytes.
+    A launch calls admit_binding to resolve the recorded publication and interpreter.
     """
     fields = {"schema", "dataset", "profile", "role", "runtime_id", "manifest_path",
               "python", "path", "runtime_paths"}
@@ -647,7 +663,7 @@ def validate_binding(binding: dict, expected_role: str, python=None) -> dict:
     return {**binding, "runtime_paths": list(paths)}
 
 
-def admit_binding(binding: dict, expected_role: str, python=None) -> dict:
+def admit_binding(binding: dict, expected_role: str, python=None, *, audit_execution=False) -> dict:
     """Verify an exact role-bound artifact without reading the latest index."""
     name = binding.get("dataset", "execution") if isinstance(binding, dict) else "execution"
     try:
@@ -655,7 +671,8 @@ def admit_binding(binding: dict, expected_role: str, python=None) -> dict:
         spec = execution_descriptor(name)
         if spec is None:
             raise ValueError("execution runtime declaration is absent")
-        selected = _verify_manifest(name, spec, binding["manifest_path"], binding["runtime_id"])
+        selected = _verify_manifest_bytes(name, spec, binding["manifest_path"], binding["runtime_id"],
+                                          audit_execution=audit_execution)
         for key in ("python", "path", "runtime_paths"):
             if binding[key] != selected[key]:
                 raise ValueError(f"bound runtime {key} differs from the exact artifact")
