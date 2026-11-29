@@ -545,6 +545,7 @@ def prepare(repo, *, binding=None, build=True, allow_downloads=False, python=Non
             receipt["cache_hit"] = True
         else:
             folder = store_root(repo, root) / _key(spec)
+            receipt.update(dependency_key=folder.name, publication_path=str(folder / "ready.json"))
             if folder.is_symlink():
                 raise RuntimeUnavailable("Harness dependency directory must not be a link")
             if not build:

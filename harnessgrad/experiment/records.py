@@ -12,6 +12,7 @@ would otherwise have happened.
 
 from __future__ import annotations
 
+from eval.ckpt.git_state import _git, _git_environment
 from eval.ckpt.source_tree import copy_harness, copy_rejected_harness
 
 from pathlib import Path
@@ -93,6 +94,7 @@ def _cost_of(res: dict | None, n_tasks: int, wall_s: float,
             env_tokens = env_lower_bound
     return {
         "evaluation_trials": n_tasks if res else 0,
+        **({"actor_execution": res["actor_execution"]} if res and "actor_execution" in res else {}),
         # Kept because curves recorded before the runner read usage have it, and a
         # reader should not have to guess which field is authoritative.
         "generation_tokens": method_tokens or 0,
@@ -895,7 +897,7 @@ def _keep_method_logs(method_ws: Path, run_dir: Path | None, round_no: int) -> N
 
 
 def _save_round_diff(run_dir: Path, round_no: int, work: Path,
-                     prev_sha: str, sha: str) -> dict:
+                     prev_sha: str, sha: str, *, verify_existing: bool = False) -> dict:
     """Persist one round's diff as part of the experiment record.
 
     Why not just read it back from git later: mode A ends with `reset_hard`, so the
@@ -907,28 +909,41 @@ def _save_round_diff(run_dir: Path, round_no: int, work: Path,
     Written even when empty, so "this round changed nothing" is a recorded fact rather
     than a missing file that a reader has to interpret.
     """
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(work), *args],
-                              capture_output=True, text=True, errors="replace").stdout
-
-    diff = git("diff", prev_sha, sha)
-    stat = git("diff", "--numstat", prev_sha, sha)
-
-    files = []
-    for line in stat.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3:
-            added, removed, name = parts
-            files.append({"path": name,
-                          "added": int(added) if added.isdigit() else None,
-                          "removed": int(removed) if removed.isdigit() else None})
-
     out_dir = Path(run_dir) / "diffs"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"round-{round_no}.patch").write_text(diff)
-    (out_dir / f"round-{round_no}.json").write_text(json.dumps(
-        {"round": round_no, "from": prev_sha, "to": sha, "files": files,
-         "added": sum(f["added"] or 0 for f in files),
-         "removed": sum(f["removed"] or 0 for f in files)}, indent=1))
-    return {"files": files, "added": sum(f["added"] or 0 for f in files),
-            "removed": sum(f["removed"] or 0 for f in files)}
+    patch = out_dir / f"round-{round_no}.patch"
+    summary = out_dir / f"round-{round_no}.json"
+    saved = json.loads(summary.read_bytes()) if verify_existing else None
+    legacy = saved is not None and "format" not in saved
+    options = ["--no-ext-diff", "--no-textconv"]
+    trees = [prev_sha, sha, "--"]
+    def raw(*flags):
+        return subprocess.run(["git", "-C", str(work), "diff", *options, "--no-renames",
+                               "--no-color", *flags, *trees], check=True, capture_output=True,
+                              env=_git_environment()).stdout
+
+    try:
+        if legacy:
+            # Replay the historical writer for old receipts. New receipts bind raw Git bytes.
+            diff = _git(work, "diff", *options, *trees).encode("utf-8")
+            stat = _git(work, "diff", "--numstat", *options, *trees)
+            rows = [parts for line in stat.splitlines() if len(parts := line.split("\t")) == 3]
+        else:
+            diff = raw("--binary", "--full-index")
+            rows = [os.fsdecode(record).split("\t", 2) for record in raw("--numstat", "-z").split(b"\0") if record]
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("cannot read the Git trees for the round diff") from exc
+    files = [{"path": name, "added": int(added) if added.isdigit() else None,
+              "removed": int(removed) if removed.isdigit() else None} for added, removed, name in rows]
+    counts = {"files": files, "added": sum(f["added"] or 0 for f in files),
+              "removed": sum(f["removed"] or 0 for f in files)}
+    receipt = {"round": round_no, "from": prev_sha, "to": sha, **counts}
+    if not legacy:
+        receipt["format"] = "git-binary-v1"
+    if verify_existing:
+        if saved != receipt or patch.read_bytes() != diff:
+            raise ValueError("saved round diff does not match the committed trees")
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        patch.write_bytes(diff)
+        summary.write_text(json.dumps(receipt, indent=1))
+    return counts

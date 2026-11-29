@@ -235,6 +235,45 @@ def test_read_only_missing_runtime_does_not_create_store_or_cache(candidate, mon
     assert not (candidate.parent / 'store').exists() and not (candidate.parent / 'cache').exists()
 
 
+@pytest.mark.parametrize('override_root', [False, True])
+def test_list_reports_the_exact_native_publication_in_a_fresh_process(candidate, tmp_path, override_root):
+    # A publication for a different declaration must never qualify this candidate.
+    env_store = tmp_path / 'store'
+    selected = tmp_path / 'explicit store' if override_root else env_store
+    sentinel = selected / ('0' * 64) / 'ready.json'
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_text('{}')
+    command = [sys.executable, '-B', str(ROOT / 'tools/configure_harness.py'),
+               '--harness', str(candidate), '--list', '--json']
+    if override_root:
+        command += ['--runtime-root', str(selected)]
+
+    def probe():
+        proc = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=30,
+                              env={**os.environ, 'HG_REVIEWED_ENVIRONMENT_ONLY': '1'})
+        assert proc.returncode == 1, proc.stderr
+        return json.loads(proc.stdout)
+
+    missing = probe()
+    key = runtime._key(runtime.descriptor(candidate))
+    publication = selected / key / 'ready.json'
+    assert missing['error_type'] == 'RuntimeNotPrepared'
+    assert missing['dependency_key'] == key
+    assert missing['publication_path'] == str(publication)
+    assert not publication.parent.exists()
+    assert not (tmp_path / 'cache').exists()
+
+    publication.parent.mkdir()
+    publication.write_text('{}')
+    damaged = probe()
+    assert damaged['error_type'] != 'RuntimeNotPrepared'
+    assert damaged['publication_path'] == missing['publication_path']
+    assert damaged['dependency_key'] == key
+    assert 'Invalid managed Harness publication' in damaged['detail']
+    assert publication.read_text() == '{}' and sentinel.read_text() == '{}'
+    assert not (tmp_path / 'cache').exists()
+
+
 def test_preparation_lock_wait_is_bounded(candidate):
     folder = runtime.store_root(candidate) / runtime._key(runtime.descriptor(candidate))
     with locked(folder):

@@ -558,7 +558,7 @@ def test_launcher_quotes_yaml_identity_without_changing_values(tmp_path):
     root, _, node = installation(tmp_path / 'installation')
     candidate = tmp_path / 'workspace/candidate'
     candidate.mkdir(parents=True)
-    model, provider = "model: # 'quoted'", "provider: # 'quoted'"
+    model, provider = "model: # 'quoted'", "provider: # O''Brien & co."
     env = {'PATH': os.defpath, 'HG_DSH_ROOT': str(root), 'HG_DSH_NODE': str(node),
            'DSH_HOME': str(tmp_path / 'installation/prepared home'),
            'HG_IMPROVER_MODEL': model, 'HG_IMPROVER_PROVIDER': provider,

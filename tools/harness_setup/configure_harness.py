@@ -10,6 +10,8 @@ This branch uses uv with bubblewrap or Docker, installs wheels only, and never
 imports installed packages on the host. The
 interpreter must already be installed. Configuration is offline by default;
 --fetch explicitly allows wheel downloads. --list checks without building.
+For a managed native store lookup, --list --json reports the dependency_key
+and exact publication_path even when the publication is missing or invalid.
 See docs/writing_a_harness.md for the declaration and lifecycle contract.
 
 Legacy overlays

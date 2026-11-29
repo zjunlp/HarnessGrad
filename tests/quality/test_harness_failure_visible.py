@@ -42,6 +42,22 @@ sys.path.insert(0, str(ROOT))
 from eval.run.runner import _harness_failure                         # noqa: E402
 
 
+def test_progress_retains_reported_missing_module_without_copying_stderr(tmp_path):
+    from eval.observe.tracing import _write_progress
+
+    message = "private/path\nModuleNotFoundError: No module named 'private_dependency'"
+    identity_only = '{"harness_identity":{"name":"fixture"}}'
+    rows = [{"trace": identity_only, "exit_code": 1, "stderr": message},
+            {"trace": identity_only, "exit_code": 0, "stderr": message},
+            {"trace": identity_only, "exit_code": 1, "stderr": message + "\nAnotherError: stopped"}]
+    _write_progress(tmp_path, 2, "fixture", rows, None)
+    raw = (tmp_path / "progress/round-2/fixture.json").read_text()
+    report = json.loads(raw)
+    assert report["actor_diagnostics"] == [{"trial": 1, "exit_code": 1, "kind": "python_module_not_found"}]
+    assert report["trial_usage"] == [None, None, None]
+    assert "private/path" not in raw and "private_dependency" not in raw
+
+
 # ------------------------------------------------------------ 判定的边界 ---
 
 def test_an_empty_trace_with_a_crash_is_a_failure():

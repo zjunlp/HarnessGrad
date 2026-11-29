@@ -49,6 +49,7 @@ from harnessgrad.orchestration.environments import _report_invalid
 from harnessgrad.provenance.identity import _identity, _improver_identity, _improver_runtime
 from harnessgrad.execution.method_runner import _call_method
 from harnessgrad.execution.method_runner import _touched_paths
+from harnessgrad.orchestration import round_tasks
 from harnessgrad.orchestration.historical_evidence import reused_measurement
 from harnessgrad.experiment.records import _cost_of
 from harnessgrad.experiment.records import _curve_point
@@ -369,6 +370,15 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
     # candidate anyway.
     api_version = PLATFORM_API_VERSION
     run_dir = Path(args.runs_root) / run_id
+    selector = getattr(args, "round_selector", None)
+    plan_tasks, plan_ids, plan_scorable = tasks, task_ids, scorable
+    plan_train, plan_sampling = train_ids, sampling
+    journal_enabled = selector is not None or os.environ.get("HG_EXPERIMENTAL_ROUND_JOURNAL") == "1"
+    if selector is not None:
+        # Most native runs retain the H0 state directory without a portable snapshot.
+        h0_snapshot = snapshot.path_for(run_dir, 0)
+        if not h0_snapshot.exists():
+            snapshot.write(run_dir, 0, run_dir / "state_after_round0", run_id=run_id, harness_sha=h0_sha)
     if start_steps:
         # Resume's initial base describes H0; the next method invocation needs the
         # latest recorded source's evidence, not H0 traces under a later label.
@@ -502,8 +512,8 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
         visual_root = (run_dir / 'visual-evidence' / 'train'
                        if getattr(args, 'visual_evidence', False) else None)
         _stage_for_method(work, prior, base["traces"], history=curve,
-                          task_ids=train_ids, run_dir=run_dir,
-                          tasks=tasks, setups=setups, verifiers=verifiers,
+                          task_ids=plan_train, run_dir=run_dir,
+                          tasks=plan_tasks, setups=setups, verifiers=verifiers,
                           result=base, **({'visual_root': visual_root} if visual_root is not None else {}))
 
         base_dir = (method_root / f"round{r}_base").resolve()
@@ -545,8 +555,8 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                 # and until now the only number it got was "which round this is".
                 "epochs_total": args.rounds,
                 "epochs_measured": steps_done,
-                "task_ids": task_ids,
-                "train_task_ids": list(train_ids or []),
+                "task_ids": plan_ids,
+                "train_task_ids": list(plan_train or []),
                 "trajectory_out": str(traj_path),
                 # **The improver the platform resolved, by path as well as by name.**
                 # A method cannot look it up for itself: its sandbox hides the platform,
@@ -659,7 +669,8 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
     #: Each round's snapshot chains to the one before it, so the artifact carries the same
     #: lineage the curve does. A fresh run starts the chain; a resumed one picks up the
     #: newest snapshot already on disk.
-    snapshot_parent = snapshot.last_id(run_dir)
+    snapshot_parent = (snapshot.load(snapshot.path_for(run_dir, start_steps))["id"]
+                       if selector is not None else snapshot.last_id(run_dir))
     pending: list[dict] = []      # steps of the current submission, not yet measured
     submission_stop = False       # that submission asked to finish
     steps_in_submission = 0
@@ -669,7 +680,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
     recovered = None
     if (start_steps or getattr(args, 'resume', False) or
             callable(getattr(args, '_recovered_measurement_loader', None))) and \
-            os.environ.get('HG_EXPERIMENTAL_ROUND_JOURNAL') == '1':
+            journal_enabled:
         recovered = submission_journal.pending(run_dir, curve, method_root / 'restored-submission')
         if recovered is None and callable(getattr(args, '_recovered_measurement_loader', None)):
             raise submission_journal.SubmissionJournalError('no pending submission for recovered measurement')
@@ -740,6 +751,12 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
             submission_stop = bool(reply.get(
                 'stop', True if len(traj['steps']) > 1 else not changed))
             console.note(f'round {next_round}: restored saved method submission', level='info')
+    if selector is not None and getattr(args, "resume", False) and recovered is None:
+        next_round = start_steps + 1
+        if (snapshot.path_for(run_dir, next_round).exists()
+                or (run_dir / "round_tasks" / f"round-{next_round}.json").exists()):
+            raise submission_journal.SubmissionJournalError(
+                "cannot regenerate a frozen candidate without its matching submission")
     if getattr(args, 'resume', False) and recovered is None:
         cumulative['generation_tokens'] += unpublished_attempts['generation_tokens_lower_bound']
         if not unpublished_attempts['complete']:
@@ -829,7 +846,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                     f"budget has room for {room}; the rest were not measured (recorded as "
                     f"`steps_truncated`)", level="warn")
                 submitted = submitted[:room]
-            if (os.environ.get('HG_EXPERIMENTAL_ROUND_JOURNAL') == '1'
+            if (journal_enabled
                     and _has_measurable_submission(submitted)):
                 previous_tree = ((curve[-1].get('identity') or {}).get('harness_sha'))
                 # Fail before scoring if an opted-in submission cannot be saved.
@@ -952,10 +969,8 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
             try:
                 old_snapshot = run_dir / 'snapshots' / f'round-{r}.json'
                 snapshot.verify(old_snapshot, work)
-                recovered_diff = json.loads((run_dir / 'diffs' / f'round-{r}.json').read_text())
-                if (recovered_diff.get('round') != r or recovered_diff.get('to') != sha or
-                        recovered_diff.get('from') != curve[-1]['identity']['harness_sha']):
-                    raise ValueError('saved diff identity mismatch')
+                recovered_diff = _save_round_diff(run_dir, r, work, curve[-1]['identity']['harness_sha'],
+                                                  sha, verify_existing=True)
                 recovered_snapshot_id = snapshot.load(old_snapshot)['id']
             except (OSError, ValueError, KeyError, snapshot.SnapshotInvalid) as exc:
                 raise submission_journal.SubmissionJournalError('saved candidate evidence mismatch') from exc
@@ -1018,6 +1033,24 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                            (_snapshot_round(run_dir, r, snapshot_source, run_id=run_id,
                                             harness_sha=sha, parent_id=snapshot_parent)
                             or snapshot_parent))
+        decision = None
+        if selector is not None:
+            tasks, task_ids, train_ids = plan_tasks, plan_ids, plan_train
+            scorable, sampling = plan_scorable, plan_sampling
+            if has_manifest:
+                decision = round_tasks.select_round(
+                    run_dir, run_id=run_id, round_no=r, candidate_sha=sha, curve=curve,
+                    method_base_round=r - step_index, treatment_sha256=args.round_selector_sha,
+                    method_reported=step.get("method_reported"), select=selector)
+                task_ids = decision["selected"]
+                train_ids = task_ids
+                by_id = {task["task_id"]: task for task in plan_tasks}
+                tasks = [by_id[tid] for tid in task_ids]
+                scorable = {tid: plan_scorable[tid] for tid in task_ids if tid in plan_scorable}
+                sampling = {**plan_sampling, "policy": "round_task_selector",
+                            "pool_policy": plan_sampling["policy"], "selection_basis_round": r,
+                            "task_ids": list(task_ids),
+                            "round_task_selection_sha256": decision["sha256"]}
         # **An identical candidate costs nothing to measure.** A method without an early
         # stop that has nothing left to change still has to spend its remaining rounds,
         # and re-running 100 task evaluations to learn a number the record already holds
@@ -1077,9 +1110,19 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                 external_runtime.admit_reuse(work, declared_point)
             except external_runtime.RuntimeUnavailable:
                 declared_point = None
+        reusable_history = curve
+        if decision is not None:
+            reusable_history = [point for point in curve
+                                if args.trials == 1 and point.get("reused_from") is None
+                                and (point.get("round_task_selection") or {}).get("evidence_sha256")
+                                and (point.get("sampling") or {}).get("task_ids") == task_ids
+                                and set(point.get("per_task") or {}) == set(task_ids)]
+            if declared_point is not None and declared_point not in reusable_history:
+                declaration = {"decision": "no_change", "ignored": "different measured task set"}
+                declared_point = None
         prior_point = declared_point
         if prior_point is None:
-            prior_point = (_identical_prior(curve, sha, args.trials, repo=work,
+            prior_point = (_identical_prior(reusable_history, sha, args.trials, repo=work,
                                            dataset_runtime_identity=reuse_identity,
                                            harness_runtime_identity=actor_binding,
                                            components=getattr(args, 'measurement_components', None),
@@ -1087,6 +1130,22 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                            if (has_manifest and not runtime_reuse_error
                                and getattr(args, "reuse_identical", False))
                            else None)
+        admitted_evidence = None
+        if decision is not None and prior_point is not None:
+            # Upstream verification projects a larger cohort onto this one. Whole-point
+            # reuse also carries aggregate statistics, so require exact coverage here.
+            committed = prior_point["round_task_selection"]["evidence_sha256"]
+            if round_tasks.evidence_digest(run_dir, prior_point) == committed:
+                admitted_evidence = reused_measurement(run_dir, prior_point, curve)
+            complete = (admitted_evidence is not None
+                        and set(admitted_evidence["traces"]) == set(task_ids)
+                        and set(admitted_evidence["verdicts"]) == set(task_ids)
+                        and round_tasks.evidence_digest(run_dir, prior_point) == committed)
+            if not complete:
+                if declared_point is not None:
+                    declaration = {"decision": "no_change", "ignored": "incomplete source evidence"}
+                declared_point = prior_point = None
+                admitted_evidence = None
         if batch_loader is not None and recovered_measurement is None:
             recovered_measurement = batch_loader(run_dir, r)
         if recovered_measurement is not None:
@@ -1100,12 +1159,13 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
             recovered_measurement = None
         elif prior_point is not None:
             reused_from = prior_point.get("round")
-            _copy_round_traces(run_dir, reused_from, r)
+            if decision is None:
+                _copy_round_traces(run_dir, reused_from, r)
             console.note(
                 f"round {r}: the candidate is byte-identical to round {reused_from} "
                 f"({sha[:12]}); reusing that measurement instead of spending "
                 f"{len(tasks)} task runs", level="info")
-            res = {**reused_measurement(run_dir, prior_point, curve),
+            res = {**(admitted_evidence or reused_measurement(run_dir, prior_point, curve)),
                    "per_task": dict(prior_point.get("per_task") or {}),
                    **dataset_runtime_identity_mod.fields(reuse_identity),
                    **candidate_runtime.fields(actor_binding),
@@ -1116,7 +1176,10 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                    "cached_tasks": sorted(prior_point.get("per_task") or {})}
         else:
             t0 = time.time()
-            res = (evaluate(work, tasks, scorable, cache, harness_sha=sha, jobs=args.jobs,
+            # An overlapping cohort has no whole-point provenance. Re-execute this
+            # selection rather than charging a partial cache replay as fresh trials.
+            measurement_cache = cache if decision is None else None
+            res = (evaluate(work, tasks, scorable, measurement_cache, harness_sha=sha, jobs=args.jobs,
                             trials=args.trials, progress_dir=run_dir,
                             sandbox=args.sandbox, setups=setups, verifiers=verifiers,
                             **dataset_runtime_identity_mod.fields(getattr(args, 'dataset_runtime_identity', None)),
@@ -1131,6 +1194,9 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                                if getattr(args, 'task_budget_context', None) is not None else {}))
                    if has_manifest else None)
         _require_untampered(res)
+        if res is not None and res.get("reused_from") is not None:
+            from eval.observe.trial_dispatch import whole_reuse
+            res["actor_execution"] = whole_reuse(len(tasks), args.trials)
         _report_invalid(res, args.dataset)
         _report_harness_failed(res, args.dataset)
         # **Say it about the round, not only about each task.** `_report_harness_failed`
@@ -1159,7 +1225,8 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
         measured_trials = _trials_of(res, len(tasks))
         if res is not None:
             cumulative["evaluation_trials"] += measured_trials
-            environment_tokens = _cost_of(res, len(tasks), dt)["env_generation_tokens"]
+            environment_tokens = (0 if decision is not None and res.get("reused_from") is not None
+                                  else _cost_of(res, len(tasks), dt)["env_generation_tokens"])
             previous_environment_tokens = cumulative.get("env_generation_tokens")
             cumulative["env_generation_tokens"] = (
                 previous_environment_tokens + environment_tokens
@@ -1237,6 +1304,23 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
             point['cost']['method_generation_tokens_lower_bound'] = reply.get('generation_tokens')
             point['cost']['method_spend_source'] = 'recovered_reported_lower_bound'
             point['cost']['method_usage_detail_scope'] = 'last_attempt_only'
+        if decision is not None:
+            point["round_task_selection"] = round_tasks.measurement_summary(decision, res, curve[0])
+            if (res or {}).get("reused_from") is not None:
+                # A complete whole-point replay dispatched no task or environment service.
+                for key in ("harness_tokens", "harness_model_calls", "env_generation_tokens",
+                            "env_model_calls", "env_model_attempts", "harness_tokens_lower_bound",
+                            "harness_model_calls_lower_bound", "env_generation_tokens_lower_bound"):
+                    point["cost"][key] = 0
+                point["cost"]["harness_usage_scope"] = point["cost"]["env_usage_scope"] = "no_execution"
+                donor_cost = prior_point.get("cost") or {}
+                point["round_task_selection"]["measurement_cost_source"] = {
+                    "kind": "whole_point_reuse", "run_id": prior_point["run_id"],
+                    "round": prior_point["round"],
+                    "donor_task_cost": {key: donor_cost.get(key) for key in (
+                        "harness_tokens", "harness_model_calls", "env_generation_tokens", "env_model_calls")},
+                    "current_round_task_execution": "none",
+                }
         point["edit_kind"] = step.get("edit_kind")
         # **A reused measurement says so.** The score is the earlier state's score, so a
         # reader -- or a statistic like "best of N rounds" -- must be able to tell a
@@ -1391,6 +1475,12 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
             baseline_kind = "same-run"
         baseline_studied = (policies.studied_per_task(baseline_point)
                             if baseline_point else {})
+        if decision is not None:
+            usable = round_tasks.usable_scores(point)
+            studied = {tid: score for tid, score in studied.items() if tid in usable}
+            if baseline_point:
+                usable_baseline = round_tasks.usable_scores(baseline_point)
+                baseline_studied = {tid: score for tid, score in baseline_studied.items() if tid in usable_baseline}
         if res is not None and studied and baseline_studied:
             # One description of the reference, so the two statistics below name the same
             # thing and a reader does not have to reconcile them.
@@ -1421,6 +1511,9 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                         verification_context_mod.project(left, ids), verification_context_mod.project(right, ids))
             except (KeyError, TypeError, ValueError):
                 context_problems = ["verification context unavailable"]
+            if (decision is not None and baseline_kind == "same-run"
+                    and not decision["h0_source"]["comparable"]):
+                runtime_problems.append("historical H0 is a selection reference under another protocol")
             runtime_problems.extend(context_problems)
             for problem in runtime_problems:
                 if problem not in point['baseline']['problems']:
@@ -1504,6 +1597,14 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
             failed_steps.append({'round': r, 'why': 'task budget stopped evaluation',
                                  'task_budget_stop': dict(task_budget_state)})
             break
+        if decision is not None and res is not None:
+            _save_verdicts(run_dir, r, res, task_ids)
+            _save_traces(run_dir, r, res.get("traces") or {}, train_ids, split,
+                         trial_traces=res.get("trial_traces"))
+            if args.trials == 1 and res.get("reused_from") is None:
+                digest = round_tasks.evidence_digest(run_dir, point)
+                if digest:
+                    point["round_task_selection"]["evidence_sha256"] = digest
         curve.append(point)
         _write_curve(run_dir / "curve.jsonl", curve)
         # The step finished both phases, so it counts -- and the next step starts with a
@@ -1513,9 +1614,10 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
 
         if res is not None:
             base = res
-            _save_verdicts(run_dir, r, res, task_ids)
-            _save_traces(run_dir, r, res.get("traces") or {}, train_ids, split,
-                         trial_traces=res.get("trial_traces"))
+            if decision is None:
+                _save_verdicts(run_dir, r, res, task_ids)
+                _save_traces(run_dir, r, res.get("traces") or {}, train_ids, split,
+                             trial_traces=res.get("trial_traces"))
         # `changed: false` was doing two jobs, and mode A conflated them:
         #
         #   "I have nothing more to say"   a method that is finished

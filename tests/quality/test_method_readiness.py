@@ -133,7 +133,7 @@ def test_env_template_numeric_agent_options_are_usable():
 @pytest.mark.parametrize("sampling", ["diagnostic", "pilot_10pct"])
 def test_check_only_uses_the_staged_rounds_default(tmp_path, monkeypatch, sampling):
     monkeypatch.setattr(sys, "argv", ["driver.py", "--dataset", "demo", "--sampling", sampling,
-                                    "--check-only", "--no-sandbox",
+                                    "--check-only", "--no-sandbox", "--harness", "cli_agent",
                                     "--runs-root", str(tmp_path / "runs"),
                                     "--work-root", str(tmp_path / "work")])
     assert driver.main() == 0

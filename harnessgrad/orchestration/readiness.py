@@ -40,6 +40,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -107,7 +108,7 @@ def plan_checks(args) -> list[Check]:
         ("bwrap", bool(getattr(args, "sandbox", True)), _bwrap_check),
         ("dataset", True, _dataset_check),
         ("harness", True, _harness_check),
-        ("loop-runtime", False, _loop_runtime_check),
+        ("harness-runtime", True, _harness_runtime_check),
         ("writable", True, _writable_check),
         ("disk", False, _disk_check),
     ]
@@ -654,6 +655,14 @@ def _harness_check(args) -> Check:
         return Check("harness", True, False,
                      f"{manifest_path}: entrypoint {manifest['entrypoint']!r} "
                      f"is not a file")
+    runtime = manifest.get("runtime")
+    # Resume chooses its own saved source after this preflight.
+    if not getattr(args, "resume", False) and isinstance(runtime, dict) and runtime.get("kind") == "python":
+        from harnessgrad.execution import candidate_runtime
+        try:
+            candidate_runtime.validate_routes(sandbox=getattr(args, "sandbox", True))
+        except candidate_runtime.RuntimeUnavailable as exc:
+            return Check("harness", True, False, str(exc))
     kinds = manifest["env_kinds"]
     shown = ", ".join(str(kind) for kind in kinds) if isinstance(kinds, list) else str(kinds)
     return Check("harness", True, True,
@@ -661,27 +670,38 @@ def _harness_check(args) -> Check:
                  f"env_kinds {shown})")
 
 
-def _loop_runtime_check(args) -> Check | None:
-    """Check the bundled Loop store for fresh runs without a recorded binding."""
+def _harness_runtime_check(args) -> Check | None:
+    """Check the selected native publication before a fresh managed Python run."""
     path, problem = _harness_dir(args)
-    if problem or path.resolve() != (PLATFORM_ROOT / "base_harness/loop").resolve():
-        return None
-    if any(getattr(args, flag, None) for flag in ("resume", "h0_from", "harness_runtime_binding")):
+    from harnessgrad.provenance import published_h0
+    donor = getattr(args, "h0_from", None)
+    uses_donor = donor and donor != published_h0.SELECTOR and getattr(args, "h0_comparability", None) != "content"
+    if problem or uses_donor or any(getattr(args, flag, None) for flag in (
+            "resume", "from_run", "harness_runtime_binding")):
+        # A pinned run admits its recorded instance without following ready.json.
         return None
 
-    from harnessgrad.execution.python_runtime import python_exec_runtime
-    from harnessgrad.execution.python_runtime.python_harness_runtime import RuntimeNotPrepared, RuntimeUnavailable
+    from eval.ckpt.source_tree import runtime_spec
+    from harnessgrad.execution.python_runtime import python_exec_runtime, python_harness_runtime
 
-    # A normal launch can build from cached wheels, so a missing publication is advisory.
+    bundled_loop = path.resolve() == (PLATFORM_ROOT / "base_harness/loop").resolve()
+    name = "loop-runtime" if bundled_loop else "harness-runtime"
     try:
-        python_exec_runtime.prepare(path, build=False)
-    except RuntimeUnavailable as exc:
+        spec = runtime_spec(path)
+        if spec is None or spec["kind"] != "python":
+            return None
+        runtime = python_exec_runtime if "exec" in spec else python_harness_runtime
+        runtime.prepare(path, build=False)
+    except python_harness_runtime.RuntimeUnavailable as exc:
         receipt = exc.receipt or {}
-        if receipt.get("error_type") == RuntimeNotPrepared.__name__:
-            return Check("loop-runtime", False, False,
-                         "Missing. Run: python tools/configure_harness.py --harness base_harness/loop --fetch")
-        return Check("loop-runtime", True, False, receipt.get("detail", str(exc)))
-    return Check("loop-runtime", False, True, "prepared native Loop runtime is ready")
+        if receipt.get("error_type") == python_harness_runtime.RuntimeNotPrepared.__name__:
+            # The driver can still build the exact artifact from a local wheel cache.
+            return Check(name, False, False,
+                         "Missing. Inspect with tools/configure_harness.py --harness <dir> --list --json")
+        return Check(name, True, False, receipt.get("detail", str(exc)))
+    except (OSError, ValueError) as exc:
+        return Check(name, True, False, str(exc))
+    return Check(name, False, True, "prepared native Python runtime is ready")
 
 
 def _writable_check(args) -> Check:
@@ -718,25 +738,30 @@ def _writable_check(args) -> Check:
 
 
 def _disk_check(args) -> Check:
-    """Free space on the device the run record lands on, as a warning rather than a stop.
-
-    The runs root's own device, not `/`: a run record on an NFS mount or a dedicated
-    volume has a capacity `/` says nothing about. The threshold is a warning because the
-    honest answer depends on the dataset -- an AgentDojo task materialises a 217 MB
-    runtime venv, `gsm8k` materialises nothing -- and refusing a run that would fit is
-    worse than starting one that may not.
-    """
-    target = Path(getattr(args, "runs_root", "runs")).expanduser()
-    probe, problem = _existing_ancestor(target)
-    if problem:
-        return Check("disk", False, False, problem)
-    try:
-        free = shutil.disk_usage(probe).free
-    except OSError as exc:
-        return Check("disk", False, False, f"{probe}: {exc}")
-    return Check("disk", False, free >= FREE_DISK_BYTES,
-                 f"{probe}: {free / 2 ** 30:.1f} GB free "
-                 f"(a run needs about {FREE_DISK_BYTES / 2 ** 30:.0f} GB)")
+    """Warn when records, working trees or Python temporary files have little headroom."""
+    targets = (("runs", getattr(args, "runs_root", "runs")),
+               ("work", getattr(args, "work_root", "../harnessgrad_work")),
+               ("temp", None))
+    readings = []
+    problems = []
+    for role, target in targets:
+        try:
+            path = Path(tempfile.gettempdir() if target is None else target).expanduser()
+            probe, problem = _existing_ancestor(path)
+            if problem:
+                raise OSError(problem)
+            free = shutil.disk_usage(probe).free
+        except OSError as exc:
+            readings.append(f"{role} unavailable")
+            problems.append(str(exc))
+            continue
+        readings.append(f"{role} {free / 2**30:.1f} GiB")
+        if free < FREE_DISK_BYTES:
+            problems.append(f"{role} {probe}")
+    detail = ", ".join(readings) + f" free (warn below {FREE_DISK_BYTES / 2**30:g} GiB)"
+    if problems:
+        detail += ": " + ", ".join(problems)
+    return Check("disk", False, not problems, detail)
 
 
 # ------------------------------------------------------------------ helpers ---

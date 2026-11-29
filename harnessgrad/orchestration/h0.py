@@ -352,7 +352,9 @@ def write_content_attestation(run_dir, run_id, capture, base, reporter):
 def measure_h0(measurement: Callable, work, tasks, scorable, cache, source_sha, options,
                identities, *, run_dir, attribution, run_seed, setups, verifiers, envs,
                diagnostic_authorization=None, task_budget_context=None):
-    return measurement(work, tasks, scorable, cache, harness_sha=source_sha,
+    selected_answers = {task["task_id"]: scorable[task["task_id"]] for task in tasks
+                        if task["task_id"] in scorable}
+    return measurement(work, tasks, selected_answers, cache, harness_sha=source_sha,
         trials=options.trials, jobs=options.jobs, progress_dir=run_dir, sandbox=options.sandbox,
         setups=setups, verifiers=verifiers, **dataset_runtime_identity.fields(identities.dataset),
         **measurement_components.fields(identities.measurement),
