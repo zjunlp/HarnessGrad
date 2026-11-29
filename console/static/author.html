@@ -32,6 +32,10 @@
       <button class="wbtn" type="button" id="refresh" data-i18n="刷新">刷新</button>
     </div>
 
+    <div class="workflow-strip">
+      <span data-i18n="domainIntro">为你的领域构建或导入任务包。</span>
+      <a href="https://github.com/zjunlp/HarnessGrad/blob/main/docs/customization.md" data-i18n="domainGuide">定制指南</a>
+    </div>
     <div class="workshop">
       <!-- ① 任务包 -->
       <section data-panel="artifacts" hidden>
@@ -56,7 +60,8 @@
           <h3><span class="step">1</span><span data-i18n="任务说明">任务说明</span></h3>
           <p class="hint"><span data-i18n="例如：提供 broken.py 和 test_broken.py，让智能体修复代码并通过测试，测试文件不可修改。">例如：提供 broken.py 和 test_broken.py，让智能体修复代码并通过测试，测试文件不可修改。</span></p>
           <textarea id="note" rows="7" style="width:100%;font:inherit;font-size:12.5px;padding:10px;border:1px solid var(--sh-line-2);border-radius:8px;background:var(--n-0);color:var(--n-900)"
-                    placeholder="任务：……&#10;材料：……&#10;判定：……"></textarea>
+                    placeholder="任务：……&#10;材料：……&#10;判定：……"
+                    data-i18n-placeholder="domainTaskPlaceholder"></textarea>
           <div class="wrow">
             <input id="materials" placeholder="材料目录（可选，绝对路径）" data-i18n-placeholder="材料目录（可选，绝对路径）" style="flex:1;min-width:240px;font:inherit;font-size:12.5px;padding:7px 10px;border:1px solid var(--sh-line-2);border-radius:7px">
             <button class="primary" id="draft-go" type="button" data-i18n="构建并验证">构建并验证</button>
