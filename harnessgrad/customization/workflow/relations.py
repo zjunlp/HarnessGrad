@@ -5,7 +5,7 @@ from pathlib import Path
 import uuid
 
 from . import agents, retrieval
-from .contracts import digest, read_json, text
+from .contracts import UnresolvedReview, digest, read_json, text
 from .store import atomic
 
 
@@ -89,7 +89,8 @@ def check(rows, config, *, root, timeout, identity, preferred=(), invoke=None, e
             for offset, pair in enumerate(batch):
                 verdict = mapped[f'pair-{offset}']['verdict']
                 if verdict == 'uncertain':
-                    raise ValueError('relatedness review is unresolved; publication is blocked')
+                    raise UnresolvedReview('question_relatedness',
+                                           'relatedness review is unresolved; publication is blocked')
                 outcomes[pair] = verdict
             progress({'phase': phase, 'completed_pairs': min(start + size, len(pairs)), 'total_pairs': len(pairs)})
         return outcomes
@@ -122,7 +123,8 @@ def check(rows, config, *, root, timeout, identity, preferred=(), invoke=None, e
     # in a fresh call without the candidate review's conclusions.
     confirmed = review(confirmations, 'representative_confirmation')
     if any(verdict != 'same' for verdict in confirmed.values()):
-        raise ValueError('independent representative review disagreed; publication is blocked')
+        raise UnresolvedReview('question_relatedness',
+                               'independent representative review disagreed; publication is blocked')
     result = {'input_sha256': input_sha, 'binding': binding, 'groups': membership,
               'duplicates': duplicates, 'retrieval': retrieved['metadata'],
               'confirmed_pairs': len(confirmations), 'audit_path': str(audit_root)}

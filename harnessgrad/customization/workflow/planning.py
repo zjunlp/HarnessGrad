@@ -141,6 +141,8 @@ def ledger(state):
                              'validation_version': e.get('validation_version', recorded_versions.get(e['attempt'])),
                              'adopted': e['decision']['adopted'], 'reason': e['decision']['reason'],
                              'score': e['decision']['candidate']['score']} for e in comparisons],
+            'abandoned_candidates': [event['failure'] for event in state['events']
+                                     if event['kind'] == 'candidate_abandoned'],
             'completed_jobs': [{'job': e['job'], 'role': e.get('role'), 'status': e['status']}
                                for e in state['events'] if e['kind'] == 'job_completed'],
             'completed_diagnostics': sum(h['kind'] == 'diagnostic' for h in state['history']),

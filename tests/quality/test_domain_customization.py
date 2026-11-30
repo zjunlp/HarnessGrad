@@ -223,7 +223,11 @@ def endpoint():
             elif 'global main agent' in system:
                 assert 'Never direct Improve to edit fixed training/validation question text' in system
                 assert 'does not forbid changing Harness internal prompts' in system
-                if context['error']:
+                if mode.get('candidate_crash_once') and 'abandon_candidate' in context['allowed_actions']:
+                    reply = {'action': 'abandon_candidate', 'reason': 'The candidate failed during validation.',
+                             'objective': 'Preserve the current version and try a different implementation.',
+                             'confidence': 1.0}
+                elif context['error']:
                     reply = {'action': ('revise_mapping' if 'revise_mapping' in context['allowed_actions'] and (mode.get('bad_mapping_once') or mode.get('revise_bad_mapping'))
                                          else 'retry' if mode['broken_once'] or mode.get('retry_errors') else 'incomplete'),
                              'reason': 'Repair the reported operation.', 'objective': 'Return valid Python.',
@@ -262,6 +266,8 @@ def endpoint():
                 mode['edits'] += 1
                 body = ('this is invalid Python !' if mode['broken_once'] and mode['edits'] == 1 else
                         actor_source(not mode['reject']) + '\n# candidate\n')
+                if mode.get('candidate_crash_once') and mode['edits'] == 1:
+                    body = "raise RuntimeError('synthetic candidate crash')\n" + body
                 edit = ({'path': 'agent.py', 'old': actor_source(), 'new': body}
                         if mode.get('edit_style') == 'old_new' else
                         {'path': 'agent.py', 'content': body})

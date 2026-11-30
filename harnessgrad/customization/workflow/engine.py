@@ -351,6 +351,15 @@ class Workflow:
         else:
             allowed = ['research', 'build_train', 'incomplete']
         failed = state.get('failed_operation') or {}
+        unresolved_review = failed.get('diagnostics', {}).get('unresolved_review')
+        if unresolved_review:
+            allowed = [action for action in allowed if action != 'retry']
+        if unresolved_review == 'question_relatedness' and state.get('relations_origin') == 'imports':
+            # Re-importing the same originals cannot settle a saved pair judgment.
+            allowed = [action for action in allowed if action not in ('review_imports', 'rebuild_data')]
+        if (state['error'] and not state['pending'] and state['candidate']
+                and (state.get('candidate_failure') or {}).get('candidate_sha256') == state['candidate']['sha256']):
+            allowed.append('abandon_candidate')
         if state['config'].get('web_research') and (
                 not state['error'] or failed.get('awaiting') in ('sources', 'discover_sources', 'build', 'solve', 'verify')):
             allowed.append('discover_sources')
@@ -491,7 +500,7 @@ class Workflow:
                     self._failure(state, result.get('error', 'execution interrupted'),
                                   {'job': pending['id'], 'awaiting': state['awaiting'],
                                    'progress': result.get('progress') or self.store.progress(pending['id']),
-                                   'diagnostics': result.get('diagnostics', {})})
+                                   'diagnostics': result.get('diagnostics', {})}, status=result['status'])
                 else:
                     try:
                         self._consume(state, result['output'], pending['id'])
@@ -506,14 +515,34 @@ class Workflow:
             self.store.save(state)
             return state['stage']
 
-    def _failure(self, state, error, operation):
+    def _failure(self, state, error, operation, *, status='failed'):
+        stage = operation.get('awaiting') or operation.get('stage')
+        candidate = state.get('candidate')
+        unresolved_review = operation.get('diagnostics', {}).get('unresolved_review')
+        if candidate and stage in ('validate_candidate', 'accept'):
+            # Keep independent evidence of the candidate failure even if a
+            # subsequent helper fails. Do not include private validation output.
+            state['candidate_failure'] = {
+                'attempt': state['attempt'], 'parent_sha256': state['current']['sha256'],
+                'candidate_sha256': candidate['sha256'], 'validation_version': state.get('validation_version'),
+                'failed_stage': stage, 'job': operation.get('job') or state.get('candidate_validation_job'),
+                'execution_status': status,
+                'changed_paths': [change['path']
+                                  for change in (state.get('candidate_change') or {}).get('changes', [])],
+            }
+            if unresolved_review:
+                state['candidate_failure']['unresolved_review'] = unresolved_review
+        self.store.event(state, 'execution_failed', error=error, operation=operation)
+        if stage == 'helper' and (state.get('failed_operation') or {}).get('diagnostics', {}).get('unresolved_review'):
+            # Advice is optional. Its failure cannot clear the required review.
+            state['stage'] = 'plan'
+            return
         if operation.get('awaiting') in ('analyze', 'review_finish'):
             state['advisory_failure'] = operation
         elif operation.get('awaiting') != 'helper':
             state.pop('advisory_failure', None)
         state['error'] = error
         state['failed_operation'] = operation
-        self.store.event(state, 'execution_failed', error=error, operation=operation)
         # The main agent itself is behind the bounded request executor. If it
         # cannot return a decision, persist an explicit incomplete result.
         if operation.get('awaiting') == 'plan':
@@ -923,6 +952,8 @@ class Workflow:
             state['stage'] = 'analyze'
         elif awaiting == 'validate_candidate':
             state['candidate_measurements'] = output['measurements']
+            state['candidate_validation_job'] = jid
+            state.pop('candidate_failure', None)
             # Acceptance is a separate durable boundary, safely replayed after restart.
             state['stage'] = 'accept'
         elif awaiting == 'analyze':
@@ -1172,7 +1203,7 @@ class Workflow:
             report[key] = {name: value for name, value in decision[key].items() if name != 'per_task'}
         report['validation_version'] = validation_version
         state['history'].append({'kind': 'acceptance', 'attempt': state['attempt'], **report})
-        change = state.pop('candidate_change', None)
+        change = state.get('candidate_change')
         state['last_candidate_feedback'] = ({**change, 'attempt': state['attempt'], 'comparison': report}
                                             if change is not None else None)
         if decision['adopted']:
@@ -1182,8 +1213,12 @@ class Workflow:
             state['stage'] = 'train'
         else:
             state['stage'] = 'analyze'
+        self._clear_candidate(state)
+
+    def _clear_candidate(self, state):
         state['candidate'] = None
-        state.pop('candidate_measurements', None)
+        for field in ('candidate_change', 'candidate_measurements', 'candidate_failure', 'candidate_validation_job'):
+            state.pop(field, None)
 
     def _decide(self, state, decision):
         if not isinstance(decision, dict):
@@ -1192,6 +1227,13 @@ class Workflow:
         action = decision['action']
         self.store.event(state, 'main_decision', decision=decision)
         state['decision'] = decision
+        if action == 'abandon_candidate':
+            self.store.event(state, 'candidate_abandoned', failure=state['candidate_failure'])
+            self._clear_candidate(state)
+            state['error'] = state['failed_operation'] = None
+            state.pop('advisory_failure', None)
+            state['stage'] = 'plan'
+            return
         if action in ('finish', 'incomplete'):
             if not isinstance(decision.get('unresolved'), list) or not isinstance(decision.get('attempted'), list):
                 raise ValueError('ending requires attempted work and unresolved issues')

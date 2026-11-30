@@ -316,6 +316,11 @@ real recovery actions; a prose request to shrink context in retry does not chang
 finish may also be allowed after advisory failure: it submits an independent closure
 review with the failure recorded; it does not silently clear the failure or freeze.
 Data, scoring, measurement failures and unmet hard floors still block closure.
+failed_operation.diagnostics.unresolved_review means valid review evidence was saved
+but did not settle a rubric judgment or question relation. The same inputs would
+reuse that evidence. Use an allowed recovery: rebuild an unpublished generated draft
+with materially different questions, abandon the failed candidate, or end incomplete
+with the blocker recorded. Preserve fixed data and the required scoring coverage.
 resource_records.reported_calls counts usage receipts, not server execution. Missing usage
 does not establish zero requests, a dead endpoint, payload limits or the cause of a failure.
 Analysis observations carry program-checked values and their partition/candidate bindings.
@@ -390,6 +395,10 @@ This reads existing receipts, not new experiments; full-partition aggregates sta
 finish: explain goal attainment or why no evidence-supported executable next plan remains;
 include unresolved (list), attempted (list). One rejection alone is not a stopping rule.
 incomplete: explain why a required step cannot be repaired; include unresolved/attempted.
+abandon_candidate: when allowed, set reason and objective to end a failed candidate attempt
+without a valid comparison. The adopted version and its measurements remain usable.
+Use retry for a failure you have evidence can be resolved by continuing the same candidate.
+For an abandoned candidate, plan the next action against the adopted version.
 retry: specify a changed recovery objective and why repeating the failed operation helps.
 For malformed replies, use the recorded diagnostics: object_prefix describes only the
 first character, not whether the JSON was truncated. json_error=extra_data means trailing
@@ -437,6 +446,8 @@ Use last_candidate_feedback to inspect the previous candidate's actual changes a
 aggregate gains/regressions. State how this proposal addresses those effects; avoid merely
 restating the same rules. Previous diffs are evidence, not edits to apply automatically:
 all replacements must match current sources, which remain the adopted Harness.
+state_facts.abandoned_candidates records failed attempts without a valid comparison.
+Consider that history when choosing a different implementation. A failure there is not a measured score.
 repair.previous_proposal, when present, is the exact rejected proposal. Use it with
 repair.error to correct the failed edit against current sources; do not reapply it unchanged.
 Return {"hypothesis":"...","files":[{"path":"relative/path","content":"complete new content"}]}.

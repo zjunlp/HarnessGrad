@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from harnessgrad.customization.workflow import (
-    agents, artifacts, data, execution, final_test, grading, relations, retrieval, runtime_contract,
+    agents, artifacts, data, execution, final_test, grading, relations, retrieval, runtime_contract, worker,
 )
-from harnessgrad.customization.workflow.contracts import digest, read_json
+from harnessgrad.customization.workflow.contracts import UnresolvedReview, digest, read_json
 from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.customization.workflow.store import Store, atomic, lock
 from test_domain_customization import fixture_config, fixture_questions, endpoint, drive
@@ -108,8 +108,9 @@ def test_transitive_semantic_deletion_requires_direct_independent_confirmation(t
         for pair in result['reply']['pairs']:
             pair['verdict'] = 'same' if count == 1 else 'different'
         return result
-    with pytest.raises(ValueError, match='representative review disagreed'):
-        relations.check(rows, {}, root=tmp_path, timeout=5, identity={}, invoke=review)
+    for _ in range(2):
+        with pytest.raises(UnresolvedReview, match='representative review disagreed'):
+            relations.check(rows, {}, root=tmp_path, timeout=5, identity={}, invoke=review)
     assert count == 2
 
 
@@ -162,7 +163,7 @@ def test_unresolved_audit_is_unmeasured_and_retries_do_not_shop_for_scores(tmp_p
         assert set(context) == {'question', 'answer', 'reference', 'criteria', 'judgment_contract'}
         return judgment(context, 'met' if role == 'judge' else 'not_met')
     for _ in range(2):
-        with pytest.raises(ValueError, match='unresolved'):
+        with pytest.raises(UnresolvedReview, match='unresolved'):
             execution.score_answer(RULE, '24 hours', question='How long?',
                 execution={'request_timeout_s': 5, 'judge_audit_fraction': 1}, scratch=tmp_path, judge=judge)
     assert calls == ['judge', 'judge_review']
@@ -272,7 +273,6 @@ def test_judge_structural_repair_uses_original_deadline_and_triggers_audit(tmp_p
 
 
 def test_final_resume_keeps_wrong_scores_and_saved_multiturn_answers(tmp_path, monkeypatch):
-    from harnessgrad.customization.workflow import worker
     monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
     flow = Workflow(tmp_path / 'run'); config = fixture_config(tmp_path)
     config['execution']['judge_audit_fraction'] = 0
@@ -333,6 +333,45 @@ def test_final_resume_keeps_wrong_scores_and_saved_multiturn_answers(tmp_path, m
     assert final_test.launch(flow, dataset, resume=True)['status'] == 'completed'
     rows[0]['turns'][0]['prompt'] += ' changed'; atomic(dataset, {'questions': rows})
     with pytest.raises(ValueError, match='different inputs'): final_test.launch(flow, dataset, resume=True)
+
+
+def test_final_rubric_dispute_reports_incomplete_and_blocks_identical_resume(tmp_path, monkeypatch):
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    monkeypatch.setattr(Store, 'launch', lambda *a, **kw: None)
+    flow = Workflow(tmp_path / 'run')
+    config = fixture_config(tmp_path)
+    config['execution']['judge_audit_fraction'] = 1
+    flow.initialize(config)
+    state = flow.store.read()
+    state['stage'] = 'frozen'
+    flow.store.save(state)
+    before = (flow.store.root / 'state.json').read_bytes()
+    rows = fixture_questions(1)
+    rows[0]['turns'] = [{'prompt': 'How long?', 'scoring': RULE}]
+    dataset = tmp_path / 'final.json'
+    atomic(dataset, {'questions': rows})
+
+    def actor(*args, **kw):
+        return {'answer': '24 hours', 'exit_code': 0, 'trace': '', 'verdict': {}}
+
+    measure = execution.measure
+    monkeypatch.setattr(execution, 'measure', lambda payload, **kw: measure(payload, actor=actor, **kw))
+    monkeypatch.setattr(agents, 'invoke', lambda role, context, **kw:
+                        judgment(context, 'met' if role == 'judge' else 'not_met'))
+    assert final_test.launch(flow, dataset)['status'] == 'running'
+    store = Store(flow.store.root / 'final-test')
+    job = store.root / 'jobs' / store.read()['pending']['id']
+    assert worker.main([str(job)]) == 1
+    report = final_test.poll(flow)
+    assert report['status'] == 'incomplete' and report['unresolved_review'] == 'rubric_judgment'
+    assert 'score' not in report and not list((store.root / 'observations').glob('*.json'))
+    # The inline worker has returned, although the test process is alive.
+    monkeypatch.setattr(final_test, 'alive', lambda *_: False)
+    monkeypatch.setattr(final_test, 'group_active', lambda *_: False)
+    with pytest.raises(ValueError, match='resume would reuse the same judgments'):
+        final_test.launch(flow, dataset, resume=True)
+    assert list((store.root / 'jobs').iterdir()) == [job]
+    assert (flow.store.root / 'state.json').read_bytes() == before
 
 
 def test_thousand_questions_candidate_retrieval_is_bounded_not_all_pairs(tmp_path):
@@ -407,15 +446,47 @@ def test_embedding_slow_body_cannot_extend_request_deadline(tmp_path):
         server.shutdown(); server.server_close(); thread.join()
 
 
-def test_failed_relatedness_gate_allows_rebuilding_unpublished_generated_rows(tmp_path):
+@pytest.mark.parametrize('origin, disputed', [('generated', True), ('imports', True), ('generated', False)])
+def test_relatedness_worker_distinguishes_dispute_from_missing_review(tmp_path, monkeypatch, origin, disputed):
+    monkeypatch.setattr(Store, 'launch', lambda *a, **kw: None)
     flow = Workflow(tmp_path / 'run'); flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
-    state.update(draft_origin='generated', verified=fixture_questions(2), requested_count=2,
-                 data_attempted=2, data_seen=fixture_questions(2), data_batches=fixture_questions(2))
-    flow._failure(state, 'relatedness review is unresolved', {'awaiting': 'check_relations', 'job': 'failed-pairs'})
-    assert 'rebuild_data' in flow._main_context(state)['allowed_actions']
-    flow._decide(state, {'action': 'rebuild_data', 'objective': 'Build distinct questions.', 'reason': 'Unresolved overlap.', 'confidence': 1})
-    assert state['stage'] == 'build' and not {'data_attempted', 'data_seen', 'data_batches'} & state.keys()
+    rows = related_rows()
+    state.update(draft_origin='import' if origin == 'imports' else 'generated', verified=rows,
+                 requested_count=3, data_attempted=3, data_seen=rows, data_batches=rows)
+    flow._relations(state, rows, origin)
+    flow.store.save(state)
+
+    def review(role, context, **kw):
+        if not disputed:
+            raise TimeoutError('fixture transport timeout')
+        output = pair_review(role, context, **kw)
+        for pair in output['reply']['pairs']:
+            pair['verdict'] = 'uncertain'
+        return output
+
+    monkeypatch.setattr(agents, 'invoke', review)
+    flow.step()
+    job = flow.store.root / 'jobs' / flow.store.read()['pending']['id']
+    assert worker.main([str(job)]) == 1
+    assert flow.step() == 'plan'
+    state = flow.store.read()
+    allowed = flow._main_context(state)['allowed_actions']
+    assert ('retry' in allowed) is not disputed
+    diagnostics = state['failed_operation']['diagnostics']
+    assert diagnostics == ({'unresolved_review': 'question_relatedness'} if disputed else {})
+    if disputed:
+        with pytest.raises(ValueError, match='unavailable action'):
+            flow._decide(state, {'action': 'retry', 'reason': 'Try again.', 'objective': 'Review the pairs.', 'confidence': 1})
+    assert 'incomplete' in allowed
+    if origin == 'imports':
+        assert not {'review_imports', 'rebuild_data'} & set(allowed)
+    else:
+        assert 'rebuild_data' in allowed
+        flow._decide(state, {'action': 'rebuild_data', 'objective': 'Build distinct questions.',
+                             'reason': 'Replace the unpublished draft.', 'confidence': 1})
+        assert state['stage'] == 'build'
+        assert not {'data_attempted', 'data_seen', 'data_batches'} & state.keys()
 
 
 @pytest.mark.parametrize('empty', [False, True])

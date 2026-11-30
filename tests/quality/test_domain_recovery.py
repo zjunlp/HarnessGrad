@@ -272,3 +272,101 @@ def test_review_id_error_locates_bad_reply_without_exposing_private_ids():
     assert 'repair this review reply without re-importing' in message
     assert 'invented-private-id' not in message
     assert all(row['id'] not in message for row in rows)
+
+
+def test_formal_candidate_crash_preserves_current_and_allows_next_candidate(tmp_path, endpoint):
+    """Exercise the scheduled worker and Main action, then measure a fresh candidate."""
+    env, requests, mode = endpoint
+    mode['candidate_crash_once'] = True
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(fixture_config(tmp_path))
+    failed = drive(flow, stop=lambda state: bool(state.get('candidate_failure')))
+    incumbent = deepcopy(failed['current'])
+    frozen_validation = deepcopy(failed['validation_version'])
+    training, validation = deepcopy((failed['train_measurements'], failed['validation_measurements']))
+    failed_candidate = failed['candidate']
+    job = failed['candidate_failure']['job']
+    receipt_path = flow.store.root / 'jobs' / job / 'result.json'
+    receipt = receipt_path.read_bytes()
+    assert read_json(receipt_path)['status'] == 'failed'
+    assert 'unmeasured' in read_json(receipt_path)['error']
+    assert 'abandon_candidate' in flow._main_context(failed)['allowed_actions']
+    assert 'finish' not in flow._main_context(failed)['allowed_actions']
+
+    resumed = drive(flow, stop=lambda state: any(event['kind'] == 'candidate_abandoned' for event in state['events']))
+    assert resumed['stage'] == 'plan'
+    assert resumed['current'] == incumbent
+    assert resumed['validation_version'] == frozen_validation
+    assert (resumed['train_measurements'], resumed['validation_measurements']) == (training, validation)
+    assert resumed['candidate'] is None and resumed['error'] is None
+    assert resumed['failed_operation'] is None
+    assert flow._state_facts(resumed)['comparisons'] == []
+    abandonment, = flow._state_facts(resumed)['abandoned_candidates']
+    assert abandonment['attempt'] == 1
+    assert abandonment['candidate_sha256'] == failed_candidate['sha256']
+    assert abandonment['job'] == job and 'score' not in abandonment
+    assert receipt_path.read_bytes() == receipt
+
+    finished = drive(flow)
+    assert finished['stage'] == 'frozen' and finished['attempt'] == 2
+    assert finished['validation_version'] == frozen_validation
+    assert finished['current']['sha256'] not in (incumbent['sha256'], failed_candidate['sha256'])
+    assert (flow.store.root / 'versions' / 'baseline' / 'agent.py').is_file()
+    assert receipt_path.read_bytes() == receipt
+    report = read_json(flow.store.root / 'delivery.json')
+    assert report['attempted']['abandoned_candidates'] == [abandonment]
+    comparison, = report['attempted']['comparisons']
+    assert comparison['attempt'] == 2 and comparison['adopted']
+    next_edit = [json.loads(request['messages'][1]['content']) for request in requests
+                 if 'implement a single candidate' in request['messages'][0]['content']][-1]
+    assert next_edit['state_facts']['abandoned_candidates'] == [abandonment]
+    assert 'synthetic candidate crash' not in json.dumps(next_edit)
+
+
+def test_abandon_requires_stopped_failed_candidate_and_retains_partial_receipt(tmp_path):
+    flow, state = prepared(tmp_path, {})
+    state['candidate'] = {'path': str(flow.store.root / 'versions' / 'candidate'), 'sha256': 'candidate'}
+    state['attempt'] = 1
+    state['candidate_measurements'] = {'partial': []}
+    state['candidate_validation_job'] = 'partial-validation'
+    partial = flow.store.root / 'jobs' / 'partial-validation' / 'result.json'
+    atomic(partial, {'output': {'measurements': state['candidate_measurements']}})
+    assert 'abandon_candidate' not in flow._main_context(state)['allowed_actions']
+
+    flow._failure(state, 'candidate measurement is incomplete', {'stage': 'accept'})
+    state['pending'] = {'id': 'running-worker'}
+    with pytest.raises(ValueError, match='unavailable action'):
+        flow._decide(state, decision('abandon_candidate'))
+    state['pending'] = None
+    flow._failure(state, 'unrelated helper failed', {'awaiting': 'helper', 'job': 'helper'})
+    flow._decide(state, decision('abandon_candidate'))
+    assert state['stage'] == 'plan'
+    assert 'candidate_measurements' not in state and 'candidate_failure' not in state
+    assert state['candidate'] is None
+    abandoned, = flow._state_facts(state)['abandoned_candidates']
+    assert abandoned['job'] == 'partial-validation' and abandoned['failed_stage'] == 'accept'
+    assert read_json(partial) == {'output': {'measurements': {'partial': []}}}
+    with pytest.raises(ValueError, match='unavailable action'):
+        flow._decide(state, decision('abandon_candidate'))
+
+
+def test_candidate_scoring_dispute_survives_helper_failure_and_can_be_abandoned(tmp_path):
+    flow, state = prepared(tmp_path, {})
+    incumbent = deepcopy(state['current'])
+    state['candidate'] = {'path': str(flow.store.root / 'versions' / 'candidate'), 'sha256': 'candidate'}
+    state['attempt'] = 1
+    failure = {'awaiting': 'validate_candidate', 'job': 'disputed-score',
+               'diagnostics': {'unresolved_review': 'rubric_judgment'}}
+    flow._failure(state, 'rubric judgment is unresolved', failure)
+    flow._failure(state, 'helper timed out', {'awaiting': 'helper', 'job': 'helper'})
+    assert state['failed_operation'] == failure and state['stage'] == 'plan'
+    assert state['events'][-1]['operation']['job'] == 'helper'
+    allowed = flow._main_context(state)['allowed_actions']
+    assert 'retry' not in allowed and 'abandon_candidate' in allowed
+    with pytest.raises(ValueError, match='unavailable action'):
+        flow._decide(state, decision('retry'))
+    flow._decide(state, decision('abandon_candidate'))
+    assert state['current'] == incumbent and state['error'] is None and state['candidate'] is None
+    assert 'improve' in flow._main_context(state)['allowed_actions']
+    abandoned, = flow._state_facts(state)['abandoned_candidates']
+    assert abandoned['unresolved_review'] == 'rubric_judgment' and abandoned['job'] == 'disputed-score'

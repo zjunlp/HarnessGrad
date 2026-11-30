@@ -68,6 +68,8 @@ def launch(workflow, dataset, *, resume=False):
                         raise ValueError('previous final-test worker is still active')
                     if result['status'] not in ('failed', 'interrupted'):
                         raise ValueError('only an unsuccessful final-test attempt may resume')
+                    if result.get('diagnostics', {}).get('unresolved_review') == 'rubric_judgment':
+                        raise ValueError('final-test rubric judgment is unresolved; resume would reuse the same judgments')
                     old_report = read_json(store.root / 'report.json')
                     archive = store.root / 'reports' / (pending['id'] + '.json')
                     if archive.exists() and read_json(archive) != old_report:
@@ -115,6 +117,8 @@ def poll(workflow):
             report.update(status='completed', identity=state['identity'])
         else:
             report = {'status': 'incomplete', 'error': result.get('error'), 'identity': state['identity']}
+            if result.get('diagnostics', {}).get('unresolved_review') == 'rubric_judgment':
+                report['unresolved_review'] = 'rubric_judgment'
         state['stage'] = report['status']
         store.event(state, 'attempt_finished', job=state['pending']['id'], status=report['status'])
         atomic(store.root / 'reports' / (state['pending']['id'] + '.json'), report)

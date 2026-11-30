@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import time
 
-from .contracts import digest, implementation_identity, read_json
+from .contracts import UnresolvedReview, digest, implementation_identity, read_json
 from .store import atomic, lock, process_identity
 
 
@@ -66,6 +66,8 @@ def main(argv=None):
                 # Existing EndpointError is credential-safe. Do not include provider
                 # response bodies, arbitrary stdout or Python locals in receipts.
                 result = {'status': 'failed', 'error': f'{type(exc).__name__}: {exc}'}
+                if isinstance(exc, UnresolvedReview):
+                    result['diagnostics'] = {'unresolved_review': exc.review}
                 from harnessgrad.improvement.model import EndpointError, ModelReplyError
                 if isinstance(exc, ModelReplyError):
                     result['diagnostics'] = exc.diagnostics

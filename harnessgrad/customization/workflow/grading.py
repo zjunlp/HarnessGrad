@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 import uuid
 
-from .contracts import digest, read_json, text
+from .contracts import UnresolvedReview, digest, read_json, text
 from .store import atomic
 
 
@@ -106,7 +106,7 @@ def assess(rule, answer, *, question, execution, scratch, judge, identity):
     atomic(root / 'audit.json', audit)
     if audit['status'] == 'unresolved':
         # Retained valid judgments prevent retries from shopping for a favorable score.
-        raise ValueError('rubric judgment is unresolved; no score may enter aggregation')
+        raise UnresolvedReview('rubric_judgment', 'rubric judgment is unresolved; no score may enter aggregation')
     usages = [o.get('usage') or {} for o in (first, review) if o]
     usage = {key: sum(u.get(key, 0) for u in usages) for key in ('logical_calls', 'transport_attempts')}
     usage['calls'] = [call for u in usages for call in u.get('calls', [])]

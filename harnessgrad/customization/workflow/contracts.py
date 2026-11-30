@@ -13,6 +13,14 @@ from harnessgrad.improvement.contracts import reject_json_constant, unique_json_
 SCHEMA = 'harnessgrad.domain.v1'
 
 
+class UnresolvedReview(ValueError):
+    """A valid decision was recorded, but it cannot settle the review."""
+
+    def __init__(self, review, message):
+        super().__init__(message)
+        self.review = review
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 

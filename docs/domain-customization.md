@@ -588,6 +588,11 @@ are excluded; fixed validation retains its denominator and duplicate flags. Conf
 overlap across declared train/validation splits blocks publication. New generation
 never deletes published rows. Retrieval, review and confirmation receipts are private,
 bound to inputs/configuration/models/implementation, and reusable after interruption.
+An inconclusive pair judgment or disagreement with the representative review is
+reported to Main as `unresolved_review: question_relatedness`. A missing review
+can be retried. A recorded dispute blocks retry with the same inputs. Main can
+rebuild an unpublished generated draft. A disputed import stays unpublished and
+requires corrected input or an approved resolution outside the current run.
 These checks do not run the candidate Harness. Retrieval can still miss duplicates;
 measure recall separately from pair-review precision, using independently labeled cases.
 
@@ -754,11 +759,12 @@ uses `HG_JUDGE_*` in a fresh context by default; to use another model, explicitl
 the complete `HG_JUDGE_REVIEW_*` endpoint/model/key configuration. Those settings are
 part of the frozen identity. Disagreement between definite judgments stays unresolved
 and unmeasured; it is neither zero nor removed from the denominator. Valid assessments
-and reviews persist, so retries cannot repeatedly rejudge a disputed answer for a
-better result. Transport failures can retry the missing call. Evidence quotes and
-passing controls do not alone prove semantic correctness; calibration quality and
-review disagreements remain validation targets. Official external scorers retain
-their own protocols and require their own adapters.
+and reviews persist. Main sees `unresolved_review: rubric_judgment` and cannot
+retry that job with identical inputs. When the dispute stops candidate validation,
+Main can abandon the candidate. Transport failures can retry the missing call.
+Evidence quotes and passing controls do not alone prove semantic correctness;
+calibration quality and review disagreements remain validation targets. Official
+external scorers retain their own protocols and require their own adapters.
 
 Multi-turn records are evaluated as dialogues: subsequent prompts include previous
 public questions and actual answers. References never enter this history. Repetitions
@@ -830,6 +836,15 @@ and its decision record share one atomic state update. There is never acceptance
 partial coverage. If a worker dies without a result, Main sees an explicit interrupted
 operation; the workflow does not label it a poor candidate.
 
+When a candidate's formal validation or comparison fails and its job has stopped,
+Main can choose `abandon_candidate`. The workflow records the attempt, validation
+version and job reference in `abandoned_candidates`. It keeps the candidate snapshot,
+private failure and partial trial receipts for inspection. The adopted version and
+its existing measurements stay available. The failed attempt adds no comparison
+or score, and Main can plan another candidate against the adopted version. Use
+`retry` for a recoverable failure of the same candidate. Baseline and final-test
+failures retain their own recovery paths.
+
 Artifacts live under the user-selected run directory:
 
 - `state.json`: scheduler state, phase, decisions and development records.
@@ -882,8 +897,10 @@ Each explicit resume schedules at most one new attempt. Live workers/children pr
 duplicate scheduling; requests during an active attempt attach to its status, and
 completed tests return the existing report. `final-test/reports/<job>.json` preserves
 each attempt's report alongside the current `report.json`. Full score aggregation
-requires all planned trials. Historical runs pinned to another implementation cannot
-be migrated by bypassing the identity checks; use a new run to validate changed code.
+requires all planned trials. A saved rubric dispute leaves the test incomplete and
+blocks `--resume` under the same scoring inputs. Historical runs pinned to another
+implementation cannot be migrated by bypassing the identity checks; use a new run
+to validate changed code.
 
 Final actors retain the development run's private-artifact exclusions, including
 its state, job records, observations, imports and validation archives. Declaring
