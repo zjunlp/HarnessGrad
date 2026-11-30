@@ -138,9 +138,58 @@ They cannot alter an in-flight deadline, Actor/Judge execution, model identity,
 scoring or acceptance. The initial configuration and existing measurement identities
 remain fixed; adjusting a deadline alone does not clear the failed operation.
 
-Sources may contain explicit `text`, a UTF-8 `path`, or a public HTTPS `url`. The
-Builder uses these snapshots and can receive additional research requested by Main.
-Research and question generation do not grant the measured Harness retrieval rights.
+Sources may contain explicit `text`, a UTF-8 local `path`, or a public HTTPS `url`.
+HTTPS downloads use the platform's pinned web fetcher. The Builder uses the saved
+source snapshots. Main can use `research` to ask for a synthesis of those snapshots.
+
+### Discover development sources on the web
+
+Add a top-level `web_research` object to authorize public source discovery:
+
+```json
+"web_research": {
+  "public_topic": "Public technical manuals on building electricity meters",
+  "allowed_domains": ["docs.example.org"],
+  "excluded_terms": ["Name of a benchmark to exclude"],
+  "max_pages": 4
+}
+```
+
+Use a topic which can be sent to the search provider. Query planning receives this
+topic and the approved domains, without the task goal, imported data or development
+history. The planner can propose up to four queries. The provider returns up to ten
+hits for each. A separate call sees only screened hits and selects their IDs. The
+worker checks each selected HTTPS URL and its redirect targets before publishing the
+text. The resulting source records include the final URL, redirect history, retrieval
+provenance and both text and original-body digests. Discovery supplies at most 24,000
+characters from each page, with an explicit flag for excerpts.
+
+`allowed_domains` covers the listed hostnames and their subdomains. Omit it to allow
+public sites generally. `excluded_terms` blocks literal case-insensitive matches in
+queries, URLs, search titles and snippets, and fetched text. Both policies are
+optional. Set them explicitly for a task that needs an approved set of sources or has
+known public benchmark material to exclude. They also apply to explicitly supplied
+HTTPS source URLs when `web_research` is configured. Main's `research` action uses
+existing snapshots. For a known URL, declare it in `sources`. For additional online
+discovery, Main can choose `discover_sources` with the same frozen public topic and
+policies.
+
+Use the existing [WebGateway provider settings](rsi-experiments.md#3-deepsearchqa-web-research-harnesses).
+For example, `HG_WEB_SEARCH=searxng` with `HG_WEB_SEARXNG_URL` points to an existing
+SearXNG service with JSON search enabled. Set `HG_WEB_PROXY=` for direct egress or
+configure the intended proxy. Search provider credentials are host settings. The job records query/fetch progress, search request receipts and page
+outcomes under the run directory. If question generation starts without source
+snapshots, opt-in discovery runs before Builder. An empty initial discovery is an
+explicit failure with recovery available through the Main action loop.
+
+The owner must allow external development material
+(`protocol.external_knowledge: true`). The Actor may still be offline
+(`protocol.network: "none"`). The workflow reads textual web pages and dataset
+landing pages as source material. Binary datasets and archives use a separate
+preparation step. Use [development imports](#user-provided-development-files) for prepared
+CSV, JSON or JSONL. URL and text filtering can exclude known benchmark references.
+Unknown mirrors, paraphrases and the quality of the sources still require independent
+review.
 
 When the task has a uniform turn layout, optional `protocol.turn_scoring` can make
 its declared public scorer settings executable. For example:

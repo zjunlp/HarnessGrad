@@ -6,15 +6,11 @@ independently reviewed by the data roles; evaluator code never enters a candidat
 """
 from __future__ import annotations
 
-import html
 import math
 from collections import Counter
 import re
 import unicodedata
-import time
 from pathlib import Path
-from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 
 from .contracts import digest, identifier, number, positive_int, text, validate_turn_scoring
 
@@ -51,7 +47,7 @@ def assert_scoring_protocol(rows, protocol):
                          '. Use protocol.turn_scoring; examples do not override its settings.')
 
 
-def load_source(source, *, timeout):
+def load_source(source, *, timeout, web_policy=None):
     if 'text' in source:
         content = source['text']
     elif 'path' in source:
@@ -62,31 +58,8 @@ def load_source(source, *, timeout):
             raise ValueError('source exceeds 2 MiB; select a document excerpt explicitly')
         content = path.read_text(encoding='utf-8')
     else:
-        url = source.get('url', '')
-        parts = urlsplit(url)
-        if parts.scheme != 'https' or not parts.hostname or parts.username or parts.password:
-            raise ValueError('source URL must be public HTTPS without credentials')
-        deadline = time.monotonic() + timeout
-        with urlopen(Request(url, headers={'User-Agent': 'HarnessGrad-domain/1'}), timeout=timeout) as response:
-            chunks, size = [], 0
-            while size <= 2 * 1024 * 1024:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError('source request deadline exceeded')
-                sock = getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
-                if sock is not None:
-                    sock.settimeout(remaining)
-                chunk = response.read1(min(65536, 2 * 1024 * 1024 + 1 - size))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                size += len(chunk)
-            raw = b''.join(chunks)
-        if len(raw) > 2 * 1024 * 1024:
-            raise ValueError('source exceeds 2 MiB')
-        content = raw.decode('utf-8')
-        content = re.sub(r'<(script|style)\b[^>]*>.*?</\1>', '', content, flags=re.S | re.I)
-        content = html.unescape(re.sub(r'<[^>]+>', ' ', content))
+        from .web_sources import load
+        return load(source, timeout=timeout, policy=web_policy)
     text(content, 'source content')
     return {'id': identifier(source['id']), 'title': source.get('title', source['id']),
             'text': content, 'sha256': digest(content),

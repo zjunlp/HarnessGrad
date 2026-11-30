@@ -96,6 +96,8 @@ def validate_main_decision(decision, *, allowed_actions, training_ids=()):
         urls = decision.get('urls', [])
         if not isinstance(urls, list) or any(not isinstance(url, str) for url in urls):
             raise ValueError('research urls must be a list')
+        if urls:
+            raise ValueError('declare known source URLs in sources or select discover_sources when allowed')
     if action in ('diagnostic', 'reanalyze') or (action in ('delegate', 'improve', 'retry') and 'task_ids' in decision):
         ids = decision.get('task_ids')
         if (not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids)
@@ -106,7 +108,7 @@ def validate_main_decision(decision, *, allowed_actions, training_ids=()):
 def configuration(raw, *, base):
     """Resolve explicit paths, without opening tests or discovering a local dataset."""
     allowed = {'schema', 'goal', 'harness', 'sources', 'protocol', 'data', 'execution',
-               'acceptance', 'target', 'seed'}
+               'acceptance', 'target', 'seed', 'web_research'}
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError('unknown domain configuration field')
     result = json.loads(encode(raw))
@@ -144,6 +146,11 @@ def configuration(raw, *, base):
         raise ValueError('invalid protocol permissions')
     if not protocol['external_knowledge'] and protocol['network'] != 'none':
         raise ValueError('closed-book protocol cannot grant internet access')
+    if 'web_research' in result:
+        if not protocol['external_knowledge']:
+            raise ValueError('web_research requires a protocol that permits external development material')
+        from .web_sources import configuration as web_configuration
+        result['web_research'] = web_configuration(result['web_research'])
     data = result.get('data')
     if (not isinstance(data, dict) or not {'questions', 'validation_fraction'} <= set(data)
             or set(data) - {'questions', 'validation_fraction', 'batch_size', 'imports', 'retrieval'}):

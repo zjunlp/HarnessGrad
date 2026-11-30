@@ -20,7 +20,14 @@ def execute(request, directory):
         return invoke(payload['role'], payload['context'], timeout=payload['timeout'])
     if kind == 'sources':
         from .data import load_source
-        return {'sources': [load_source(source, timeout=payload['timeout']) for source in payload['sources']]}
+        return {'sources': [load_source(source, timeout=payload['timeout'], web_policy=payload.get('web_policy'))
+                            for source in payload['sources']]}
+    if kind == 'discover_sources':
+        from .agents import invoke
+        from .web_sources import discover
+        return discover(payload['policy'], timeout=payload['timeout'], known_urls=payload['known_urls'],
+                        record_path=directory / 'web-requests.jsonl', invoke=invoke,
+                        progress=lambda value: atomic(directory / 'progress.json', value))
     if kind == 'improve_proposal':
         from .candidate_proposals import generate
         return generate(payload)

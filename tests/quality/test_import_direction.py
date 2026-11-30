@@ -76,7 +76,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/core/methods.py": {"__future__", "dataclasses", "json", "pathlib", "typing"},
     "harnessgrad/core/method_transport.py": {"__future__", "json", "typing"},
     "harnessgrad/entrypoints/method_catalogue.py": {"__future__", "argparse", "json", "pathlib", "re", "sys", "harnessgrad", "harnessgrad.core.methods"},
-    "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "crawl4ai", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "sys", "threading", "time", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
+    "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "crawl4ai", "dataclasses", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "sys", "threading", "time", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
     "eval/run/outcomes.py": {"__future__", "eval.observe.tracing"},
     "console/record_reader.py": {"__future__", "json", "math", "pathlib", "re", "time"},
     "harnessgrad/execution/method_runner.py": {

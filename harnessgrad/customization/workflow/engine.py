@@ -336,7 +336,7 @@ class Workflow:
             elif (operation.get('awaiting') in ('build', 'solve', 'verify', 'check_scorers', 'check_relations')
                   or operation.get('stage') == 'publish'):
                 allowed.append('rebuild_data')
-            if operation.get('awaiting') in ('sources', 'research_sources'):
+            if operation.get('awaiting') == 'sources':
                 allowed.append('research')
             if self._advisory_recovery(state):
                 allowed.extend(['reanalyze', 'improve', 'diagnostic'])
@@ -351,6 +351,11 @@ class Workflow:
         else:
             allowed = ['research', 'build_train', 'incomplete']
         failed = state.get('failed_operation') or {}
+        if state['config'].get('web_research') and (
+                not state['error'] or failed.get('awaiting') in ('sources', 'discover_sources', 'build', 'solve', 'verify')):
+            allowed.append('discover_sources')
+        if failed.get('awaiting') == 'research_sources':
+            allowed = [action for action in allowed if action != 'retry']
         if (failed.get('awaiting') == 'review_finish' and
                 failed.get('diagnostics', {}).get('failure', '').startswith('repeated_invalid')):
             allowed = [a for a in allowed if a != 'retry']
@@ -538,10 +543,16 @@ class Workflow:
             state['awaiting'] = stage
             timeout = state.get('role_timeouts', {}).get('improve', config['execution']['request_timeout_s'])
             self.store.submit(state, stage, {**state['proposal_request'], 'timeout': timeout}, env=self.env)
-        elif stage in ('sources', 'research_sources'):
+        elif stage == 'discover_sources':
             state['awaiting'] = stage
-            sources = config['sources'] if stage == 'sources' else state['source_requests']
-            self.store.submit(state, 'sources', {'sources': sources,
+            self.store.submit(state, stage, {'policy': config['web_research'],
+                'known_urls': sorted({url for source in state['sources'] if source.get('web')
+                                      for url in (source['origin'], source['web']['final_url'])}),
+                'timeout': config['execution']['request_timeout_s']}, env=self.env)
+        elif stage == 'sources':
+            state['awaiting'] = stage
+            sources = config['sources']
+            self.store.submit(state, 'sources', {'sources': sources, 'web_policy': config.get('web_research'),
                 'timeout': config['execution']['request_timeout_s']}, env=self.env)
         elif stage == 'import':
             queue = state['import_records']
@@ -660,6 +671,8 @@ class Workflow:
                        'advisory_issue': state.get('closure_advisory_issue'),
                        'current_sources': text_sources(state['current']['path']),
                        'continuation_actions': ['improve', 'diagnostic', 'research', 'build_train', 'extend_validation']}
+            if state['config'].get('web_research'):
+                context['continuation_actions'].append('discover_sources')
             # Analyst findings can cite training receipts even though closure
             # omits the full training set. Rebuild only those cited facts from
             # current receipts; never trust copied fact bodies in the narrative.
@@ -726,15 +739,28 @@ class Workflow:
 
     def _consume(self, state, output, jid):
         awaiting = state['awaiting']
-        if awaiting in ('sources', 'research_sources'):
+        if awaiting in ('sources', 'discover_sources'):
             existing = {source['id']: source for source in state['sources']}
             for source in output['sources']:
                 if source['id'] in existing and source != existing[source['id']]:
                     raise ValueError('source id changed content')
                 existing[source['id']] = source
             state['sources'] = list(existing.values())
-            state['stage'] = ('research' if awaiting == 'research_sources' else
-                              'import' if state.get('import_records') else 'build' if existing else 'plan')
+            if awaiting == 'discover_sources':
+                report = output['web_research']
+                self.store.event(state, 'web_discovery_completed', job=jid, provider=report['provider'],
+                                 queries=len(report['queries']), hits=report['hit_count'],
+                                 selected=report['selected_count'], added=len(output['sources']),
+                                 rejected=len(report['failures']))
+                if not existing:
+                    raise ValueError('web discovery produced no approved text sources')
+                state['stage'] = state.pop('after_discovery', 'plan')
+            elif state.get('import_records'):
+                state['stage'] = 'import'
+            elif existing or state['config'].get('web_research'):
+                self._prepare_build(state)
+            else:
+                state['stage'] = 'plan'
         elif awaiting == 'map_import':
             source_records = [row for row in state['import_records'] if row['source_id'] == state['mapping_source']]
             # Check every source record before publishing any batch of this source.
@@ -1017,6 +1043,13 @@ class Workflow:
         state['relations_origin'] = origin
         state['stage'] = 'check_relations'
 
+    def _prepare_build(self, state):
+        if state['config'].get('web_research') and not state['sources']:
+            state['after_discovery'] = 'build'
+            state['stage'] = 'discover_sources'
+        else:
+            state['stage'] = 'build'
+
     def _publish_imports(self, state):
         if not state['import_accepted']:
             raise ValueError('no imported questions passed independent review; revise or end incomplete')
@@ -1063,7 +1096,7 @@ class Workflow:
                 'Import is already complete: do not re-import or rewrite the supplied records. '
                 'Return only the current batch count, not the total construction target.')
             state.pop('data_repair', None)
-            state['stage'] = 'build'
+            self._prepare_build(state)
         else:
             state['stage'] = 'train'
 
@@ -1340,14 +1373,13 @@ class Workflow:
             state['data_objective'] = state['objective']
             state['data_purpose'] = ('validation' if action == 'extend_validation' else 'train') \
                 if state['dataset']['train'] else 'initial'
-            state['stage'] = 'build'
-        elif action == 'research':
-            urls = decision.get('urls', [])
-            if not isinstance(urls, list) or any(not isinstance(url, str) for url in urls):
-                raise ValueError('research urls must be a list')
-            state['source_requests'] = [{'id': 'web-' + digest(url)[:16], 'url': url} for url in urls]
+            self._prepare_build(state)
+        elif action == 'discover_sources':
             state['error'] = state['failed_operation'] = None
-            state['stage'] = 'research_sources' if urls else 'research'
+            state['stage'] = 'discover_sources'
+        elif action == 'research':
+            state['error'] = state['failed_operation'] = None
+            state['stage'] = 'research'
         elif action == 'diagnostic':
             ids = decision.get('task_ids')
             train_ids = {row['id'] for row in state['dataset']['train']}
