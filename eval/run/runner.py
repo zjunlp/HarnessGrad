@@ -1136,7 +1136,8 @@ def evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
              dataset_runtime_identity: dict | None = None,
              harness_runtime_identity: dict | None = None,
              verification_context: dict | None = None,
-             task_budget_context=None, measurement_components=None, visual_evidence=False) -> dict:
+             task_budget_context=None, measurement_components=None, visual_evidence=False,
+             trial_executor=None) -> dict:
     """Run a harness over a task set and score it.
 
     `scorable` maps task_id -> expected answer. Scoring lives here, not in the
@@ -1154,6 +1155,7 @@ def evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
                          recordings_root=recordings_root, round_no=round_no,
                          trials=trials, jobs=jobs, progress_dir=progress_dir,
                          persist_trial_report=persist_trial_report,
+                         **({"trial_executor": trial_executor} if trial_executor is not None else {}),
                          dataset_runtime_identity=dataset_runtime_identity,
                          **({'visual_evidence': True} if visual_evidence else {}),
                          **({'verification_context': verification_context}
@@ -1198,7 +1200,8 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
               dataset_runtime_identity: dict | None = None,
               harness_runtime_identity: dict | None = None,
               verification_context: dict | None = None,
-              task_budget_context=None, measurement_components=None, visual_evidence=False) -> dict:
+              task_budget_context=None, measurement_components=None, visual_evidence=False,
+              trial_executor=None) -> dict:
     """Score a harness on a task set.
 
     `trials` is how many times each `(harness, task)` pair is measured. One is the
@@ -1391,7 +1394,8 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
         dispatch_rows[args[1]["task_id"]].append(row)
         marker = trial_dispatch.enter(row)
         try:
-            result = run_one(*args,
+            execute_trial = trial_executor or run_one
+            result = execute_trial(*args,
                 **({'task_budget_context': task_budget_context} if task_budget_context is not None else {}),
                 **({'visual_trial': visual} if visual is not None else {}), **kwargs)
         finally:

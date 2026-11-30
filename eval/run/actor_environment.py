@@ -47,7 +47,9 @@ def harness_env(*, credential_names) -> dict:
     the moment it is added rather than when someone remembers the prefix.
     """
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("HG_METHOD_", "HG_ENV_", "HG_JUDGE_", "HARNESSGRAD_SEED"))
+           if not k.startswith(("HG_METHOD_", "HG_ENV_", "HG_JUDGE_", "HARNESSGRAD_SEED",
+                                "HG_TASK_WORKER", "HG_TASK_JUPYTER", "HG_TASK_DAEMON",
+                                "JUPYTER_", "JUPYTERHUB_"))
            and k not in credential_names()}
     return env
 
