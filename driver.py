@@ -1114,6 +1114,12 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
         baseline_state = run_dir / "state_after_round0"
         if baseline_state.is_dir():
             man = manifest(baseline_state)
+    # Only the training branch reaches here. Bind dispatch to the resolved split.
+    train_measurement = None
+    factory = attempt.get('train_measurement_factory')
+    if factory and args.pool in (None, 'train') and not any(
+            os.environ.get(key, 'train') != 'train' for key in _scenario_pool_env(args.dataset, 'train')):
+        train_measurement = factory(args.side, selected, harness_src, evaluate, dataset=args.dataset)
     h0_options = h0_planning.H0Options(args.dataset, args.sampling, args.side, args.trials,
                                        args.jobs, args.gpu_budget, args.sandbox,
                                        visual_evidence=args.visual_evidence)
@@ -1170,7 +1176,7 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
                 if args.verification_context != selected.verification_context:
                     _write_run_meta(run_dir, verification_context=args.verification_context)
             else:
-                base = h0_planning.measure_h0(evaluate, work, tasks_all, scorable, cache, h0_sha,
+                base = h0_planning.measure_h0(train_measurement or evaluate, work, tasks_all, scorable, cache, h0_sha,
                     h0_options, h0_identities, run_dir=run_dir, attribution=h0_attribution,
                     run_seed=os.environ["HARNESSGRAD_SEED"], setups=setups, verifiers=verifiers, envs=envs,
                     diagnostic_authorization=diagnostic_authorization,
@@ -1371,6 +1377,7 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
                         base, tasks, task_ids, scorable, sampling, cache,
                         cumulative, train_ids, split, setups, verifiers,
                         verifier_kinds, envs, improver=improver,
+                        **({"measurement": train_measurement} if train_measurement else {}),
                         start_steps=(resume_state["last"] if resume_state else 0),
                         resumed_from=(resume_state["last"] if resume_state else None))
 
@@ -1387,8 +1394,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
         args.rounds, args.fail_on_incomplete, _summary_options(args)), run_dir, curve_path, curve, split, work, console)
 
 
-def main() -> int:
-    attempt = {}
+def main(*, train_measurement_factory=None) -> int:
+    attempt = {"train_measurement_factory": train_measurement_factory}
     detail = "driver interrupted before evaluation completed; see command output"
     with ExitStack() as hold:
         attempt['hold'] = hold

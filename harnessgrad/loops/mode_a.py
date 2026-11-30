@@ -340,7 +340,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                 train_ids=None, split=None, setups=None,
                 verifiers=None, verifier_kinds=None, envs=None,
                 improver=None, start_steps: int = 0,
-                resumed_from: int | None = None) -> list[dict]:
+                resumed_from: int | None = None, *, measurement=None) -> list[dict]:
     """Mode A: the platform owns the loop and calls an EXTERNAL method each round.
 
     One round = hand the method the current harness, take back the one candidate
@@ -354,6 +354,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
     budget, DGM with its archive -- runs in mode B, because re-wiring its
     schedule would change the thing being measured.
     """
+    measure = measurement or evaluate
     if args.rounds <= start_steps:
         return curve  # An H0-only harness smoke needs no optimizer process.
     argv = args.method_entrypoint
@@ -1179,7 +1180,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
             # An overlapping cohort has no whole-point provenance. Re-execute this
             # selection rather than charging a partial cache replay as fresh trials.
             measurement_cache = cache if decision is None else None
-            res = (evaluate(work, tasks, scorable, measurement_cache, harness_sha=sha, jobs=args.jobs,
+            res = (measure(work, tasks, scorable, measurement_cache, harness_sha=sha, jobs=args.jobs,
                             trials=args.trials, progress_dir=run_dir,
                             sandbox=args.sandbox, setups=setups, verifiers=verifiers,
                             **dataset_runtime_identity_mod.fields(getattr(args, 'dataset_runtime_identity', None)),

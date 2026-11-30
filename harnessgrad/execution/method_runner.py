@@ -179,7 +179,8 @@ def _method_env(work: Path, improver: dict | None = None) -> dict:
     A CLI may itself use a configured remote provider. Forward the selected
     CLI's connection settings only to that method's environment.
     """
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HG_AGENT_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith((
+        "HG_AGENT_", "HG_TASK_WORKER", "HG_TASK_JUPYTER", "HG_TASK_DAEMON", "JUPYTER_", "JUPYTERHUB_"))}
     endpoint = (improver or {}).get("base_url")
     if endpoint:
         if improver.get("kind") != "cli":
