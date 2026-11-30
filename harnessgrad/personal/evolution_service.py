@@ -1,0 +1,251 @@
+"""Personal-service assembly for frozen artifacts and offline evolution review."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import asdict
+from pathlib import Path
+import sqlite3
+from threading import Event, Lock, Thread
+
+from harnessgrad.personal.adapters.contracts import PreparedExtension, SelectedSnapshot, SurfaceError
+from harnessgrad.personal.contracts import digest
+from harnessgrad.personal.evolution_contracts import (
+    ArtifactRef,
+    ArtifactView,
+    CandidateRequest,
+    EventPage,
+    JobRef,
+    JobView,
+    PortRejected,
+    Scope,
+)
+from harnessgrad.personal.evolution_queue import EvolutionQueue, EvolutionQueueStore
+from harnessgrad.personal.reproduction import (
+    INSTRUCTION_SCENARIO,
+    ScenarioMismatch,
+    compare_runs,
+    instruction_scenario,
+    run_scenario,
+)
+
+
+class EvolutionArtifacts:
+    """Scoped durable artifacts; no caller supplies physical project paths."""
+
+    def __init__(self, store: EvolutionQueueStore):
+        self.store = store
+
+    def read_artifact(self, scope: Scope, ref: str, *, kind: str) -> ArtifactView:
+        return self.store.read_artifact(scope, ref, kind=kind)
+
+    def register(self, scope: Scope, artifact: ArtifactView) -> ArtifactView:
+        return self.store.register_artifact(scope, artifact)
+
+    def register_candidate(
+        self, scope: Scope, snapshot_ref: str, files: Mapping[str, str],
+    ) -> ArtifactRef:
+        self.read_artifact(scope, snapshot_ref, kind='virtual_snapshot')
+        try:
+            payload = {'files': dict(files)}
+        except (TypeError, ValueError):
+            raise PortRejected('invalid_request') from None
+        sha = digest(payload)
+        artifact = ArtifactView('candidate_' + sha, sha, 'text_candidate', payload)
+        self.register(scope, artifact)
+        return ArtifactRef(artifact.ref, artifact.sha256, artifact.kind)
+
+    def register_snapshot(self, scope: Scope, snapshot: SelectedSnapshot) -> ArtifactView:
+        if snapshot.binding.profile_id != scope.profile_id or snapshot.binding.project_id != scope.project_id:
+            raise PortRejected('out_of_scope')
+        by_surface = {(row.surface.root_id, row.surface.path): row.text for row in snapshot.files}
+        files = {row.virtual_path: by_surface[(row.surface.root_id, row.surface.path)]
+                 for row in snapshot.surface_map}
+        payload = {
+            'target_ids': [row.resource_id for row in snapshot.targets],
+            'files': files,
+            'selected_snapshot': snapshot.as_dict(),
+        }
+        artifact = ArtifactView('snapshot_' + snapshot.snapshot_sha256, snapshot.snapshot_sha256,
+                                'virtual_snapshot', payload)
+        return self.register(scope, artifact)
+
+
+class EvolutionWorker:
+    """Run one bounded offline comparison per durable queue job."""
+
+    def __init__(self, root: Path, queue: EvolutionQueue, *, verify_snapshot):
+        self.root = root
+        self.queue = queue
+        self.verify_snapshot = verify_snapshot
+        self._closing = Event()
+        self._lock = Lock()
+        self._threads: dict[JobRef, Thread] = {}
+
+    def close(self) -> None:
+        self._closing.set()
+
+    def start(self, job: JobRef) -> JobView:
+        view = self.queue.read_job(job)
+        if view.status in ('needs_input', 'not_reproduced', 'no_change', 'retest_passed', 'retest_failed',
+                           'not_comparable', 'cancelled', 'interrupted', 'failed'):
+            return view
+        with self._lock:
+            active = self._threads.get(job)
+            if active is not None and active.is_alive():
+                return view
+            thread = Thread(target=self._run, args=(job,), name='personal-evolution', daemon=True)
+            self._threads[job] = thread
+            thread.start()
+        return self.queue.read_job(job)
+
+    def reply(self, job: JobRef, question_id: str, answer: str) -> JobView:
+        view = self.queue.read_job(job)
+        if view.status != 'needs_input' or view.question_id != question_id:
+            if not self.queue.store.answer_question(job, question_id, answer):
+                return view
+            raise PortRejected('out_of_scope')
+        changed = self.queue.store.answer_question(job, question_id, answer)
+        if changed:
+            self.queue.transition(job, 'collecting')
+            return self.start(job)
+        return self.queue.read_job(job)
+
+    def _run(self, job: JobRef) -> None:
+        try:
+            request = self.queue.store.read_request(job)
+            if not request.conditions and not self.queue.store.answered(job):
+                question_id = 'question_' + digest(asdict(job))[:32]
+                self.queue.store.open_question(
+                    job, question_id,
+                    'Which concrete condition should the fixed Python review scenario verify?',
+                )
+                self.queue.transition(job, 'needs_input', reason_code='missing_evidence',
+                                      question_id=question_id)
+                return
+            if self._closing.is_set():
+                self.queue.transition(job, 'interrupted', reason_code='service_stopping')
+                return
+            snapshot = self.queue.artifacts.read_artifact(
+                request.scope, request.snapshot_ref, kind='virtual_snapshot')
+            candidate = self.queue.artifacts.read_artifact(
+                request.scope, request.candidate_ref, kind='text_candidate')
+            if snapshot.sha256 != request.snapshot_sha256 or candidate.sha256 != request.candidate_sha256:
+                raise PortRejected('stale_snapshot')
+            self.verify_snapshot(request.scope, snapshot)
+            if request.scenario_id != INSTRUCTION_SCENARIO:
+                raise ScenarioMismatch('scenario_mismatch')
+            scenario = instruction_scenario(snapshot.payload['files'], candidate.payload['files'])
+            self.queue.transition(job, 'reproducing')
+            baseline = run_scenario(scenario, self.root, phase='baseline')
+            self.queue.transition(job, 'baseline_ready', reason_code=baseline.reason_code)
+            if self._closing.is_set():
+                self.queue.transition(job, 'interrupted', reason_code='service_stopping')
+                return
+            self.queue.transition(job, 'retesting')
+            revised = run_scenario(scenario, self.root, phase='candidate')
+            report = compare_runs(scenario.scenario_id, baseline, revised, self.root)
+            self.queue.store.save_report(job, report.comparison_ref, {
+                **asdict(report), 'job': asdict(job), 'snapshot_sha256': request.snapshot_sha256,
+                'candidate_id': request.candidate_ref, 'candidate_sha256': request.candidate_sha256,
+                'verification': {'status': 'instruction_text_verified', 'label': '已验证指令文本',
+                                 'later_behavior': 'unmeasured'},
+            })
+            self.queue.transition(job, report.status, reason_code=report.reason_code,
+                                  comparison_ref=report.comparison_ref)
+        except ScenarioMismatch:
+            self.queue.transition(job, 'not_comparable', reason_code='scenario_mismatch')
+        except PortRejected as error:
+            self.queue.transition(job, 'failed', reason_code=error.reason_code)
+        except (KeyError, OSError, RuntimeError, sqlite3.Error, ValueError):
+            self.queue.transition(job, 'failed', reason_code='runner_unavailable')
+
+
+class PersonalEvolution:
+    """Public personal-service use cases over the real C queue."""
+
+    def __init__(self, root: Path, feedback, adapter):
+        self.store = EvolutionQueueStore(root / 'evolution.sqlite3')
+        self.artifacts = EvolutionArtifacts(self.store)
+        self.feedback = feedback
+        self.adapter = adapter
+        self.queue = EvolutionQueue(
+            self.store, self.artifacts, read_evidence=self._read_evidence,
+            scenario_available=lambda scope, scenario: scenario == INSTRUCTION_SCENARIO,
+        )
+        self.worker = EvolutionWorker(root, self.queue, verify_snapshot=self._verify_snapshot)
+
+    def close(self) -> None:
+        self.worker.close()
+
+    def _read_evidence(self, scope: Scope, ref: str):
+        if scope.profile_id != 'default':
+            raise PortRejected('out_of_scope')
+        try:
+            return self.feedback.get(scope.project_id, ref)
+        except ValueError:
+            raise PortRejected('out_of_scope') from None
+
+    def _verify_snapshot(self, scope: Scope, artifact: ArtifactView) -> None:
+        try:
+            snapshot = SelectedSnapshot.from_dict(artifact.payload['selected_snapshot'])
+            if (snapshot.binding.profile_id, snapshot.binding.project_id) != scope.key():
+                raise PortRejected('out_of_scope')
+            self.adapter.verify_selected(snapshot.binding, snapshot)
+        except SurfaceError as error:
+            raise PortRejected(error.code) from None
+        except (KeyError, TypeError, ValueError):
+            raise PortRejected('stale_snapshot') from None
+
+    def submit_candidate(self, request: CandidateRequest) -> JobRef:
+        job = self.queue.submit_candidate(request)
+        self.worker.start(job)
+        return job
+
+    def submit_proposal(
+        self, project_id: str, feedback_id: str, snapshot: SelectedSnapshot,
+        prepared: PreparedExtension, candidate_files: Mapping[str, str], *,
+        intent: str, conditions: tuple[str, ...],
+    ) -> JobRef:
+        scope = Scope(snapshot.binding.profile_id, project_id)
+        if (prepared.project_id, prepared.profile_id, prepared.binding_sha256,
+                prepared.snapshot_sha256) != (
+                project_id, scope.profile_id, snapshot.binding_sha256, snapshot.snapshot_sha256):
+            raise PortRejected('stale_snapshot')
+        try:
+            submitted_files = dict(candidate_files)
+        except (TypeError, ValueError):
+            raise PortRejected('invalid_request') from None
+        baseline_by_surface = {
+            (row.surface.root_id, row.surface.path): row.text for row in snapshot.files
+        }
+        changed_by_surface = {
+            (row.surface.root_id, row.surface.path): row.after_text for row in prepared.changes
+        }
+        expected_files = {
+            row.virtual_path: changed_by_surface.get(
+                (row.surface.root_id, row.surface.path),
+                baseline_by_surface[(row.surface.root_id, row.surface.path)],
+            ) for row in snapshot.surface_map
+        }
+        if submitted_files != expected_files:
+            raise PortRejected('invalid_request')
+        frozen = self.artifacts.register_snapshot(scope, snapshot)
+        candidate = self.artifacts.register_candidate(scope, frozen.ref, submitted_files)
+        request = CandidateRequest(
+            *scope.key(), tuple(row.resource_id for row in snapshot.targets), frozen.ref,
+            frozen.sha256, candidate.ref, candidate.sha256, (feedback_id,), intent,
+            conditions, INSTRUCTION_SCENARIO, 'proposal_' + feedback_id,
+        )
+        return self.submit_candidate(request)
+
+    def read_job(self, job: JobRef) -> JobView:
+        return self.queue.read_job(job)
+
+    def read_events(self, job: JobRef, *, after: int) -> EventPage:
+        return self.queue.read_events(job, after=after)
+
+    def read_comparison(self, job: JobRef, ref: str) -> dict:
+        return self.store.read_report(job, ref)
+
+    def reply(self, job: JobRef, question_id: str, answer: str) -> JobView:
+        return self.worker.reply(job, question_id, answer)

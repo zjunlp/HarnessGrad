@@ -52,10 +52,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog='harnessgrad personal', description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('serve', 'status', 'stop', 'project', 'import', 'demo', 'inspect', 'desktop',
-                 'model-config', 'model-demo', 'plan-demo', 'evolution-check'):
+                 'model-config', 'model-demo', 'plan-demo', 'evolution-check', 'evolution-demo'):
         sub = commands.add_parser(name)
         sub.add_argument('--state-root', type=Path, required=name != 'model-config', help='owned directory outside the checkout')
-        if name in ('project', 'demo', 'model-demo', 'plan-demo'):
+        if name in ('project', 'demo', 'model-demo', 'plan-demo', 'evolution-demo'):
             sub.add_argument('--project', type=Path, required=True, help='explicit existing project; no directory scan')
         if name == 'import':
             sub.add_argument('--project-id', required=True)
@@ -167,6 +167,50 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == 'plan-demo':
                 from harnessgrad.personal.fixtures import plan_demo
                 result = plan_demo(service, args.project)
+            elif args.command == 'evolution-demo':
+                from dataclasses import asdict
+                from harnessgrad.personal.adapters.contracts import HostBinding, TargetSelection
+                from harnessgrad.personal.contracts import SurfaceRef
+                from harnessgrad.personal.evolution_contracts import CandidateRequest, Scope
+                from harnessgrad.personal.reproduction import INSTRUCTION_RULE
+                project = service.add_project(args.project)
+                project_id = project['id']
+                feedback = service.submit_feedback({
+                    'project_id': project_id, 'kind': 'explicit_request',
+                    'text': '修改 Python 后，交付前运行相关测试', 'evidence': [],
+                    'idempotency_key': 'offline-evolution-demo', 'draft_revision': None,
+                })
+                binding = HostBinding('default', project_id, 'project', args.project.resolve(),
+                                      None, sys.platform, 'bypass')
+                target = TargetSelection('project-instructions', 'instruction',
+                                         SurfaceRef('project', 'AGENTS.md'))
+                snapshot = service.adapter.collect_selected(binding, (target,))
+                scope = Scope('default', project_id)
+                frozen = service.evolution.artifacts.register_snapshot(scope, snapshot)
+                before = snapshot.files[0].text
+                candidate = service.evolution.artifacts.register_candidate(
+                    scope, frozen.ref, {'instruction.md': before + ('' if before.endswith('\n') else '\n')
+                                        + INSTRUCTION_RULE + '\n'},
+                )
+                job = service.evolution.submit_candidate(CandidateRequest(
+                    *scope.key(), ('project-instructions',), frozen.ref, frozen.sha256,
+                    candidate.ref, candidate.sha256, (feedback['id'],), 'preference',
+                    ('changes Python code',), 'python-related-tests', 'offline-evolution-demo',
+                ))
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    view = service.evolution.read_job(job)
+                    if view.status in ('retest_passed', 'retest_failed', 'not_reproduced',
+                                       'not_comparable', 'failed'):
+                        break
+                    time.sleep(.02)
+                else:
+                    raise RuntimeError('offline evolution demo did not finish')
+                page = service.evolution.read_events(job, after=0)
+                result = {'fixture': True, 'feedback_id': feedback['id'], 'job': asdict(job),
+                          'view': asdict(view), 'events': asdict(page), 'applied': False,
+                          'report': (service.evolution.read_comparison(job, view.comparison_ref)
+                                     if view.comparison_ref else None)}
             elif args.command == 'import':
                 result = service.import_session(args.project_id, read_import(args.input))
             else:

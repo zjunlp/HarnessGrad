@@ -165,3 +165,21 @@ def test_queue_store_refuses_unknown_schema_objects_without_rewriting_them(tmp_p
     with pytest.raises(ValueError, match='unrecognized'):
         EvolutionQueueStore(path)
     assert path.read_bytes() == before
+
+
+def test_v1_queue_migrates_transactionally_without_changing_existing_jobs(tmp_path):
+    value, _, queue = provider(tmp_path)
+    request = CandidateRequest.from_dict(value['request'])
+    job = queue.submit_candidate(request)
+    with sqlite3.connect(queue.store.path) as db:
+        db.execute('DROP TABLE evolution_questions')
+        db.execute('DROP TABLE evolution_reports')
+        db.execute('DROP TABLE evolution_artifacts')
+        db.execute('PRAGMA user_version=1')
+    migrated = EvolutionQueueStore(queue.store.path)
+    reopened = EvolutionQueue(migrated, queue.artifacts, read_evidence=queue.read_evidence,
+                              scenario_available=queue.scenario_available)
+    assert reopened.read_job(job) == queue.read_job(job)
+    with sqlite3.connect(queue.store.path) as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 2
+        assert not db.execute('PRAGMA foreign_key_check').fetchall()

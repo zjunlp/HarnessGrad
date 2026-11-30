@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import asdict
 import os
 import stat
 
 from harnessgrad.personal.adapters.codex import CodexAdapter
 from harnessgrad.personal.contracts import decode, source_events
 from harnessgrad.personal.event_store import EventStore
+from harnessgrad.personal.evolution_service import PersonalEvolution
 from harnessgrad.personal.inputs import PersonalFeedback
 from harnessgrad.personal.profile import ModelSettings
 from harnessgrad.personal.proposal_jobs import INSTRUCTION, ProposalWorker
@@ -29,7 +31,9 @@ def state_directory(path: Path) -> Path:
     if root.is_relative_to(REPOSITORY):
         raise ValueError('personal state must be outside the checkout')
     root.mkdir(parents=True, exist_ok=True)
-    for name in ('personal.sqlite3', 'personal.sqlite3-wal', 'personal.sqlite3-shm', 'connection.json'):
+    for name in ('personal.sqlite3', 'personal.sqlite3-wal', 'personal.sqlite3-shm',
+                 'evolution.sqlite3', 'evolution.sqlite3-wal', 'evolution.sqlite3-shm',
+                 'connection.json'):
         target = root / name
         if target.exists() and (target.is_symlink() or target.stat().st_nlink != 1 or not target.is_file()):
             raise ValueError('personal state files must be ordinary single-link files')
@@ -60,11 +64,16 @@ class PersonalService:
         self.codex = codex
         self.managed_hooks = managed_hooks
         self.adapter = CodexAdapter()
+        self.evolution = PersonalEvolution(self.root, self.store.feedback, self.adapter)
         self.capabilities = self.adapter.probe(None, managed_hooks=managed_hooks).as_dict()
         if proposal_settings is None and proposal_client is not None:
             raise ValueError('proposal fixtures need explicit model settings')
-        self.proposals = (ProposalWorker(self.store, self.adapter, proposal_settings, fixture_client=proposal_client)
+        self.proposals = (ProposalWorker(self.store, self.adapter, proposal_settings, fixture_client=proposal_client,
+                                         evolution_submit=self._submit_proposal_evolution)
                           if proposal_settings is not None else None)
+
+    def _submit_proposal_evolution(self, *args, **kwargs) -> dict:
+        return asdict(self.evolution.submit_proposal(*args, **kwargs))
 
     def probe(self) -> dict:
         self.capabilities = self.adapter.probe(self.codex, managed_hooks=self.managed_hooks).as_dict()
@@ -117,14 +126,18 @@ class PersonalService:
         return self.store.proposal_runs.cancel(project_id, feedback_id, owner)
 
     def close(self) -> None:
+        self.evolution.close()
         if self.proposals is not None:
             self.proposals.close()
 
     def snapshot(self) -> dict:
         usage = self.store.models.totals()
         feedback_count = self.store.feedback.count()
-        return {'schema': 'harnessgrad.personal.stage-a.v1', 'stage': 'B2' if feedback_count else ('B1' if usage['jobs'] else 'A'),
+        evolution_jobs = self.evolution.store.job_count()
+        stage = 'C2' if evolution_jobs else ('B2' if feedback_count else ('B1' if usage['jobs'] else 'A'))
+        return {'schema': 'harnessgrad.personal.stage-a.v1', 'stage': stage,
                 'read_only': True, 'model_calls': usage['logical_calls'], 'model_usage': usage,
                 'feedback_count': feedback_count, 'fts_available': self.store.evidence.fts,
                 'harness_changes': 0, 'projects': self.store.projects(),
-                'capabilities': self.capabilities, 'proposal_generation': self.proposal_capability()}
+                'evolution_jobs': evolution_jobs, 'capabilities': self.capabilities,
+                'proposal_generation': self.proposal_capability()}

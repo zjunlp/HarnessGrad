@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -16,6 +17,7 @@ from harnessgrad import PLATFORM_ROOT
 from harnessgrad.personal.contracts import MAX_BYTES, decode, encode
 from harnessgrad.personal.fixtures import example
 from harnessgrad.personal.event_store import DraftConflict
+from harnessgrad.personal.evolution_contracts import CandidateRequest, JobRef, PortRejected
 from harnessgrad.personal.feedback_store import FeedbackConflict
 from harnessgrad.personal.proposal_run_store import ACTIVE, ProposalUnavailable
 from harnessgrad.personal.service import PersonalService
@@ -131,6 +133,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(409, {'code': 'feedback_conflict', 'error': 'feedback conflicts with its saved request or draft'})
         except ProposalUnavailable as error:
             self.reply(409, {'code': error.code, 'error': 'proposal cannot start'})
+        except PortRejected as error:
+            status = (400 if error.reason_code in ('invalid_request', 'invalid_cursor') else
+                      404 if error.reason_code == 'out_of_scope' else
+                      409 if error.reason_code in ('idempotency_conflict', 'stale_snapshot') else 503)
+            self.reply(status, {'code': error.reason_code, 'message': 'evolution operation rejected'})
         except (ValueError, KeyError, TypeError):
             self.reply(400, {'error': 'invalid personal request; check selection, schema and limits'})
         except (OSError, RuntimeError, sqlite3.Error):
@@ -164,6 +171,20 @@ class Handler(BaseHTTPRequestHandler):
             return service.store.feedback.get(parts[3], parts[5])
         if self.proposal_action(parts) == 'status' and not params:
             return {'proposal': service.proposal(parts[3], parts[5])}
+        evolution = self.evolution_action(parts)
+        if evolution is not None:
+            project_id, job_id, action, ref = evolution
+            job = JobRef('default', project_id, job_id)
+            if action == 'status' and not params:
+                return asdict(service.evolution.read_job(job))
+            if action == 'events' and not set(params) - {'after'}:
+                raw_after = params.get('after', ['0'])[0]
+                if not raw_after.isascii() or not raw_after.isdecimal() or len(raw_after) > 19:
+                    raise PortRejected('invalid_cursor')
+                return asdict(service.evolution.read_events(
+                    job, after=int(raw_after)))
+            if action == 'comparison' and ref is not None and not params:
+                return service.evolution.read_comparison(job, ref)
         if len(parts) == 5 and parts[:3] == ['api', 'personal', 'jobs'] and parts[4] == 'events':
             return {'events': service.store.job_events(parts[3], int(params.get('after', ['0'])[0]))}
         raise ValueError('unknown personal route')
@@ -174,6 +195,19 @@ class Handler(BaseHTTPRequestHandler):
                 or parts[4] != 'feedback' or parts[6] != 'proposal'):
             return None
         return 'status' if len(parts) == 7 else parts[7]
+
+    @staticmethod
+    def evolution_action(parts):
+        if (len(parts) < 6 or parts[:3] != ['api', 'personal', 'projects']
+                or parts[4] != 'evolution'):
+            return None
+        if len(parts) == 6:
+            return parts[3], parts[5], 'status', None
+        if len(parts) == 8 and parts[6] == 'comparisons':
+            return parts[3], parts[5], 'comparison', parts[7]
+        if len(parts) == 7 and parts[6] in ('events', 'reply'):
+            return parts[3], parts[5], parts[6], None
+        return None
 
     def proposal_stream(self, project_id, feedback_id):
         raw = self.headers.get('Last-Event-ID', '0')
@@ -208,6 +242,22 @@ class Handler(BaseHTTPRequestHandler):
             return {'proposal': service.reply_to_proposal(parts[3], parts[5], value['question_id'], value['answer'])}
         if action == 'cancel' and type(value) is dict and not value:
             return {'proposal': service.cancel_proposal(parts[3], parts[5])}
+        evolution = self.evolution_action(parts)
+        if evolution is not None:
+            project_id, job_id, evolution_action, _ = evolution
+            job = JobRef('default', project_id, job_id)
+            if evolution_action == 'reply' and set(value) == {'question_id', 'answer'}:
+                return asdict(service.evolution.reply(job, value['question_id'], value['answer']))
+        if (len(parts) == 5 and parts[:3] == ['api', 'personal', 'projects']
+                and parts[4] == 'evolution'):
+            if 'profile_id' in value or 'project_id' in value:
+                raise PortRejected('invalid_request')
+            try:
+                request = CandidateRequest.from_dict({**value, 'profile_id': 'default',
+                                                      'project_id': parts[3]})
+            except ValueError:
+                raise PortRejected('invalid_request') from None
+            return asdict(service.evolution.submit_candidate(request))
         if route == '/api/personal/feedback':
             return service.submit_feedback(value)
         if route == '/api/personal/draft' and set(value) == {'project_id', 'text', 'revision'}:
