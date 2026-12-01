@@ -3,12 +3,8 @@
 
 Why a tool instead of a form in a document
 ------------------------------------------
-The boards are a record (`registry/leaderboards.json`) rendered into the README, so a
-contribution is always three edits: the row, the render, the pull request. That is exactly the
-kind of small sequence a person gets wrong at 2am -- a typo in the path, a name that does not
-match the directory, a row added in the wrong board -- and each mistake costs a review round
-trip. This tool performs the sequence, and refuses the row *before* it exists rather than after
-a reviewer reads it.
+Each board credits contributions in `registry/leaderboards.json`. The command validates the
+entry, saves the updated record and regenerates the contributor charts and pages for review.
 
 The bar is deliberately low
 ---------------------------
@@ -19,9 +15,7 @@ entrypoint; a method preset points at a readable file; a benchmark adapter decla
 There is no target score, no minimum number of tasks and no comparison with another entry.
 What a human still reviews is the sentence in the pull request that says how it was run.
 
-`--contact` is optional and never rendered into the README. It is stored in the record so the
-website's board can show a way to reach a contributor; the table on GitHub shows the handle,
-because a public repository should not be the place an email address is harvested from.
+An optional `--contact` value is stored in the public contribution record.
 
 Usage
 -----
@@ -32,8 +26,7 @@ Usage
     python3 tools/contribute.py result --benchmark gsm8k --metric exact_match --score 0.6 \
         --method dgm --harness loop --harness-sha <40 hex> --receipt runs/<id>/end-summary.json ...
 
-`--dry-run` prints the row and touches nothing. Nothing is committed: the tool prints the two
-paths to stage, because a contribution is a pull request, not a push.
+`--dry-run` previews the entry. After a write, the command lists the files to stage.
 """
 from __future__ import annotations
 
@@ -157,8 +150,8 @@ def _add(args) -> int:
     subprocess.run([sys.executable, str(ROOT / "tools" / "contributors.py"), "--write"],
                    check=True, cwd=ROOT)
     print("\nnext:\n"
-          "  git add registry/leaderboards.json README.md .github/assets/contributors.svg "
-          "docs/contributors.md\n"
+          "  git add registry/leaderboards.json .github/assets/contributors-*.svg "
+          "docs/contributors.md docs/contributors.html\n"
           "  git commit -m \"board: add <name>\"\n"
           "  open a pull request, and in its description say in one sentence how you ran it\n"
           "  (`--check-only` output pasted is enough; a score is not required)")
@@ -198,8 +191,8 @@ def _result(args) -> int:
     _write(record)
     subprocess.run([sys.executable, str(ROOT / "tools" / "contributors.py"), "--write"],
                    check=True, cwd=ROOT)
-    print("\nnext: git add registry/leaderboards.json README.md .github/assets/contributors.svg "
-          "docs/contributors.md && git commit && open a pull request")
+    print("\nnext: git add registry/leaderboards.json .github/assets/contributors-*.svg "
+          "docs/contributors.md docs/contributors.html && git commit && open a pull request")
     return 0
 
 
@@ -213,8 +206,7 @@ def main() -> int:
     parser.add_argument("--adapter", default="", help="adapter file, for the benchmark board")
     parser.add_argument("--contributor", required=True, help="your GitHub handle")
     parser.add_argument("--contact", default="",
-                        help="optional; stored in the record for the website board, never "
-                             "rendered into the README")
+                        help="optional contact information stored in the public contribution record")
     parser.add_argument("--note", default="", help="one line: what the thing is")
     parser.add_argument("--adoption", default="1", help="independent reproductions you know of")
     parser.add_argument("--since", default="", help="date, default today")

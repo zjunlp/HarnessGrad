@@ -1,21 +1,4 @@
-"""Every credit names a real artefact, and the drawing is the record's own render.
-
-Two claims are guarded, because the README makes both.
-
-**The record.** `registry/leaderboards.json` credits one person with one artefact; the graph,
-the details page and the README block are all derived from it. A credit for a handle that is not
-in `people`, an artefact path that does not exist, a declared adapter with nobody credited, or a
-month that is not a month is refused here rather than drawn. The benchmark check is the strict
-one: `data/datasets/*.py` is the catalogue, so every declared adapter must be credited --
-a catalogue of 59 that credits 6 is a claim nobody can act on.
-
-**The drawings.** The SVG, `docs/contributors.md` and the README block are compared with a fresh
-render, so a record edited without re-rendering fails the build. This is the same discipline as
-`tools/datasets_doc.py --check`: a page derived from data is never typed beside it.
-
-The axis-table guard is separate: the README's benchmarks row lists every declared adapter by
-name, and it is hand-written prose around one generated row of names, so a test reads it back.
-"""
+"""Check the contributor registry, its generated charts and pages, and the README adapter inventory."""
 from __future__ import annotations
 
 import json
@@ -54,14 +37,6 @@ def test_every_listed_contributor_has_a_credit() -> None:
     assert {"Xubqpanda", "crepuscular-drizzle", "trancefornow", "harbor-framework"} <= people
     credited = {entry["contributor"] for entry in contributors.entries(_record())}
     assert credited == people, "a person is listed with no credit or a credit has no person"
-
-
-def test_the_readme_block_is_the_record_rendered() -> None:
-    text = README.read_text(encoding="utf-8")
-    block = contributors._block(text, contributors.BEGIN, contributors.END)
-    assert block is not None, "the README has no contributor block"
-    assert block == contributors.render_block(_record()), (
-        "stale: run python3 tools/contributors.py --write")
 
 
 def test_each_board_has_its_own_growth_curve() -> None:
@@ -166,15 +141,8 @@ def test_invalid_dates_are_refused() -> None:
     assert 'invalid updated date' in found
 
 
-def test_generated_block_is_only_figures() -> None:
-    block = contributors.render_block(_record())
-    assert block.count('![') == 3
-    assert 'Measured results' not in block and '| # |' not in block
-
-
 def test_isolated_write_and_check(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(contributors, 'ROOT', tmp_path)
-    monkeypatch.setattr(contributors, 'README', tmp_path / 'README.md')
     monkeypatch.setattr(contributors, 'DETAILS', tmp_path / 'docs/contributors.md')
     monkeypatch.setattr(contributors, 'PAGE', tmp_path / 'docs/contributors.html')
     monkeypatch.setattr(contributors, 'FIGURES', {b: tmp_path / f'.github/assets/contributors-{b}.svg' for b in contributors.BOARDS})
@@ -182,10 +150,9 @@ def test_isolated_write_and_check(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(contributors, 'problems', lambda record: [])
     monkeypatch.setattr(contributors, 'utc_today', lambda: '2026-11-04')
     (tmp_path / 'docs').mkdir()
-    contributors.README.write_text('before\n' + contributors.BEGIN + '\nstale\n' + contributors.END + '\nafter\n')
     monkeypatch.setattr(sys, 'argv', ['contributors.py', '--write'])
     assert contributors.main() == 0
-    assert contributors.README.read_text().endswith('\nafter\n')
+    assert not (tmp_path / 'README.md').exists()
     assert {contributors.snapshot_date(path) for path in contributors.FIGURES.values()} == {'2026-11-04'}
     monkeypatch.setattr(contributors, 'utc_today', lambda: '2026-11-05')
     monkeypatch.setattr(sys, 'argv', ['contributors.py', '--check'])
@@ -230,7 +197,7 @@ def test_the_interactive_page_carries_the_record_and_the_controls() -> None:
 
 
 def test_avatars_are_cached_and_embedded_rather_than_linked() -> None:
-    """A README shows an SVG through an `<img>`, which may not load a remote resource.
+    """The static SVGs include their avatar images for offline viewing.
 
     Cached avatars are embedded, and contributors without a cached image must
     remain visible via their initial; rendering never fetches remote images.
