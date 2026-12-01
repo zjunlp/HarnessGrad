@@ -11,6 +11,10 @@
   ],
   "runtime_paths": [],
   "notes": "Install a dedicated OpenCode release with harnessgrad harness install opencode. The prepared manifest pins the native CLI and its package metadata.",
+  "plugin_capabilities": {
+    "skill": {"format": "agent-skills", "directory": ".opencode/skills"},
+    "workbench": {"format": "static-html"}
+  },
   "components": {
     "control": [
       "harness.json",

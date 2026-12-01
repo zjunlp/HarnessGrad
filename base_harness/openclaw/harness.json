@@ -10,6 +10,10 @@
   ],
   "runtime_paths": [],
   "notes": "Prepare a Harness copy with tools/configure_openclaw_harness.py before measurement. Runs the pinned external OpenClaw CLI with a private Gateway and isolated per-task config/state. The prepared manifest records Node, package identity and read-only runtime bindings together. This adapter supports files environments only.",
+  "plugin_capabilities": {
+    "skill": {"format": "agent-skills", "directory": "skills"},
+    "workbench": {"format": "static-html"}
+  },
   "components": {
     "context": [
       "prompt.md",

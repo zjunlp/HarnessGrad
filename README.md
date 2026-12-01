@@ -276,6 +276,8 @@ Start from a base or saved candidate, edit its files with an assistant and evalu
 > [!TIP]
 > Already have a harness? Run `harnessgrad customize inspect --root ./my-harness` to see the components declared in its manifest, or see [bring your own harness](docs/bring-your-own-harness.md) for the entrypoint and manifest format.
 
+For the persistent multi-agent development loop, automatic question construction, validation, and resume, see [domain customization](docs/domain-customization.md). The existing proposal commands below remain available.
+
 <a id="customize-quick-start"></a>
 
 ### 🚀 Quick start
@@ -370,9 +372,9 @@ If the platform, the measurement protocol or a curve produced here is useful in 
       </td>
       <td align="center" width="150">
         <a href="https://github.com/Prism-Shadow/penguin-harness">
-          <img src="https://avatars.githubusercontent.com/u/236323912?v=4&s=200" width="80" style="border-radius:50%" alt="PenguinHarness"/>
+          <img src="https://avatars.githubusercontent.com/u/236323912?v=4&s=200" width="80" style="border-radius:50%" alt="Prism-Shadow"/>
           <br />
-          <sub><b>PenguinHarness</b></sub>
+          <sub><b>Prism-Shadow</b></sub>
         </a>
       </td>
       <td align="center" width="150">

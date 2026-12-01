@@ -9,6 +9,7 @@ package.  ``WebGateway`` is embedded by the runner and the CLI is useful for dir
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import asyncio
 import http.client
 import ipaddress
@@ -148,37 +149,82 @@ def _fetch_opener(host: str, port: int, address: str):
                                        _NoRedirect())
 
 
-def _fetch_url(url: str) -> tuple[int, bytes]:
-    """All redirects pass the same resolution/pinning policy before any connection."""
+@dataclass(frozen=True)
+class FetchedPage:
+    status: int
+    url: str
+    redirects: tuple[str, ...]
+    content_type: str
+    body: bytes
+
+
+def fetch_page(url: str, *, admit=None, timeout: float | None = None,
+               max_bytes: int | None = None) -> FetchedPage:
+    """Fetch pinned public HTTP data, optionally applying a task policy at every hop."""
     status, bytes_ = 0, 0
+    redirects = []
+    deadline = None if timeout is None else time.monotonic() + timeout
+    limit = MAX_FETCH_BYTES if max_bytes is None else max_bytes + 1
     for hop in range(MAX_REDIRECTS + 1):
         try:
+            if admit is not None:
+                admit(url)
             host, port, address = _public_target(url)
+            remaining = TIMEOUT_S if deadline is None else deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("source request deadline exceeded")
             req = urllib.request.Request(url, headers={"User-Agent": "HarnessGrad web gateway"})
             try:
-                response = _fetch_opener(host, port, address).open(req, timeout=TIMEOUT_S)
+                response = _fetch_opener(host, port, address).open(req, timeout=remaining)
             except urllib.error.HTTPError as exc:
                 response = exc
         except (ProviderError, OSError, ValueError) as exc:
             prefix = "fetch redirect rejected" if hop else "fetch failed"
             raise ProviderError(f"{prefix}: {exc}", status=status, bytes_=bytes_) from exc
         with response as resp:
-            status, body = int(resp.code), resp.read(MAX_FETCH_BYTES)
-            bytes_ += len(body)
+            status = int(resp.code)
             if status not in {301, 302, 303, 307, 308}:
-                return status, body
+                body = resp.read(limit) if deadline is None else _read_before(resp, limit, deadline)
+                if max_bytes is not None and len(body) > max_bytes:
+                    raise ProviderError("source exceeds the web page size limit", status=status, bytes_=len(body))
+                return FetchedPage(status, url, tuple(redirects), resp.headers.get("Content-Type", ""), body)
+            redirect_bytes = len(resp.read(MAX_FETCH_BYTES)) if deadline is None else 0
+            bytes_ += redirect_bytes
             location = resp.headers.get("Location")
             if not location:
-                raise ProviderError("fetch redirect has no Location", status=status,
-                                    bytes_=len(body))
+                raise ProviderError("fetch redirect has no Location", status=status, bytes_=redirect_bytes)
+            redirects.append(url)
             try:
                 if hop == MAX_REDIRECTS:
                     raise ProviderError("fetch redirect limit exceeded")
                 url = urllib.parse.urljoin(url, location)
-            except (ProviderError, OSError, ValueError) as exc:
+            except (ProviderError, ValueError) as exc:
                 raise ProviderError(f"fetch redirect rejected: {exc}", status=status,
-                                    bytes_=len(body)) from exc
+                                    bytes_=redirect_bytes) from exc
     raise AssertionError("unreachable")
+
+
+def _read_before(response, limit, deadline):
+    chunks = []
+    remaining_bytes = limit
+    while remaining_bytes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("source request deadline exceeded")
+        sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+        if sock is not None:
+            sock.settimeout(remaining)
+        chunk = response.read1(min(65536, remaining_bytes))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining_bytes -= len(chunk)
+    return b"".join(chunks)
+
+
+def _fetch_url(url: str) -> tuple[int, bytes]:
+    page = fetch_page(url)
+    return page.status, page.body
 
 
 def parse_searxng(payload: dict, num: int = 10) -> list[dict]:

@@ -153,7 +153,8 @@ def test_the_manifest_still_conforms(codex):
 # cannot be a unit test's dependency.
 
 FAKE_CODEX = '''\
-import json, os, sys
+import json, os, sys, tomllib
+from pathlib import Path
 argv = sys.argv[1:]
 if argv == ['--version']:
     print('codex-cli answer-fixture')
@@ -163,6 +164,14 @@ if os.environ.get('HG_AGENT_EXPECT_CODEX_ISOLATION'):
                    and key != 'CODEX_HOME' for key in os.environ)
     assert os.environ['HG_AGENT_API_KEY'] == 'task-fixture-key'
     assert os.environ['CODEX_HOME'] != os.environ['HG_AGENT_PERSONAL_HOME_FIXTURE']
+if os.environ.get('HG_AGENT_EXPECT_PLUGIN'):
+    skill = Path(os.environ['CODEX_HOME']) / 'skills' / 'unit-check' / 'SKILL.md'
+    assert 'normalize quantities' in skill.read_text()
+if os.environ.get('HG_AGENT_EXPECT_PLUGIN_MCP'):
+    settings = tomllib.loads((Path(os.environ['CODEX_HOME']) / 'config.toml').read_text())
+    server = settings['mcp_servers']['local_fixture']
+    assert server['required'] and server['command'] == 'python3'
+    assert Path(server['args'][0]).read_text() == '# Local fixture\\n'
 target = argv[argv.index("-o") + 1] if "-o" in argv else None
 sys.stdin.read()
 if os.environ.get("FAKE_WRITES_ANSWER"):
@@ -176,14 +185,35 @@ print(json.dumps({"type": "turn.completed",
 '''
 
 
-def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool):
+def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, plugin=False,
+                   mcp=False):
     if shutil.which("bwrap") is None:
         pytest.skip("preparing Codex requires bubblewrap")
     with tempfile.TemporaryDirectory(prefix="hg-codex-answer-", dir="/var/tmp") as directory:
         fake = Path(directory) / "fake-codex.py"
         fake.write_text(FAKE_CODEX)
         harness = tmp_path / "candidate"
-        shutil.copytree(HARNESS, harness)
+        if plugin or mcp:
+            from harnessgrad.customization import plugins
+            from harnessgrad.customization.workflow.artifacts import assemble
+            refs = ['unit-check@1.0.0'] if plugin else []
+            library = tmp_path / 'library'
+            if plugin:
+                monkeypatch.setenv("HG_AGENT_EXPECT_PLUGIN", "1")
+            if mcp:
+                source = tmp_path / 'package'
+                source.mkdir()
+                (source / 'fixture.py').write_text('# Local fixture\n')
+                (source / 'plugin.json').write_text(json.dumps({
+                    'schema': 'harnessgrad.plugin.v1', 'name': 'mcp-fixture',
+                    'components': [{'kind': 'mcp', 'name': 'local_fixture', 'path': 'fixture.py',
+                                    'config': {'command': 'python3'}}],
+                }))
+                refs.append(plugins.import_package(source, library).receipt()['ref'])
+                monkeypatch.setenv('HG_AGENT_EXPECT_PLUGIN_MCP', '1')
+            assemble(HARNESS, harness, refs, library=library)
+        else:
+            shutil.copytree(HARNESS, harness)
         raw = shlex.join([sys.executable, str(fake)])
         configure(harness, command=raw, env={"PATH": "/usr/bin:/bin"})
         monkeypatch.setattr(codex, "__file__", str(harness / "agent.py"))
@@ -205,6 +235,16 @@ def test_a_task_written_answer_txt_is_kept_and_wins(codex, tmp_path, monkeypatch
     assert submitted["answer_source"] == "artifact"
     assert submitted["answer"] == "42"
     assert on_disk == "42", "the task's own deliverable is not overwritten by the CLI"
+
+
+def test_the_installed_skill_reaches_the_private_codex_home(codex, tmp_path, monkeypatch):
+    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, writes_answer=False, plugin=True)
+    assert submitted['submitted'] is True
+
+
+def test_installed_mcp_is_registered_in_the_private_codex_config(codex, tmp_path, monkeypatch):
+    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, writes_answer=False, mcp=True)
+    assert submitted['submitted'] is True
 
 
 def test_the_final_message_is_the_fallback_when_the_task_wrote_nothing(

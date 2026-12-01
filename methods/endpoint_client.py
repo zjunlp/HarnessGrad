@@ -93,7 +93,11 @@ def _decode(raw, attempts):
         model = value.get('model')
         if model is not None and not isinstance(model, str):
             raise ValueError
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+        finish = choice.get('finish_reason')
+        safe_finish = finish if finish in (None, 'stop', 'length', 'tool_calls',
+                                           'content_filter', 'function_call') else 'other'
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content),
+                                                        finish_reason=safe_finish)],
                                usage=_namespace(usage), model=model, transport_attempts=attempts,
                                unknown_transport_attempts=attempts - 1)
     except (ValueError, TypeError, UnicodeError, RecursionError):
@@ -143,12 +147,21 @@ class Client:
         self.timeout = timeout
         self.opener = build_opener(_NoRedirect())
 
-    def complete(self, *, model, temperature, messages, deadline=None):
+    def complete(self, *, model, temperature, messages, deadline=None, thinking=None,
+                 response_format=None):
         if deadline is not None and (isinstance(deadline, bool)
                 or not isinstance(deadline, (int, float)) or not math.isfinite(deadline)):
             raise EndpointError('method endpoint deadline must be finite')
-        payload = json.dumps({'model': model, 'temperature': temperature, 'messages': messages},
-                             ensure_ascii=False, allow_nan=False).encode('utf-8')
+        if thinking not in (None, 'enabled', 'disabled'):
+            raise EndpointError('thinking must be enabled or disabled when explicitly configured')
+        if response_format not in (None, 'json_object'):
+            raise EndpointError('response_format must be json_object when explicitly configured')
+        body = {'model': model, 'temperature': temperature, 'messages': messages}
+        if thinking is not None:
+            body['thinking'] = {'type': thinking}
+        if response_format is not None:
+            body['response_format'] = {'type': response_format}
+        payload = json.dumps(body, ensure_ascii=False, allow_nan=False).encode('utf-8')
         sent = 0
         for attempt in range(1, MAX_RETRIES + 2):
             timeout = self.timeout

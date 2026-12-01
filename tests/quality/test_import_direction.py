@@ -40,7 +40,11 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/customization/review.py": {"__future__", "dataclasses", "hashlib", "json", "re", "typing", "harnessgrad.customization.inputs", "harnessgrad.improvement.contracts", "harnessgrad.core.harness"},
     "harnessgrad/customization/inputs.py": {"__future__", "contextlib", "json", "os", "pathlib", "stat", "typing", "harnessgrad.improvement.contracts"},
     "harnessgrad/customization/model.py": {"__future__", "harnessgrad.improvement.model"},
-    "harnessgrad/entrypoints/customization.py": {"harnessgrad.core.harness", "__future__", "argparse", "dataclasses", "json", "os", "pathlib", "sys", "harnessgrad.customization.model", "harnessgrad.customization.inputs", "harnessgrad.improvement.contracts", "harnessgrad.customization.proposals", "harnessgrad.customization.review", "harnessgrad.customization.patch"},
+    "harnessgrad/entrypoints/customization.py": {
+        "harnessgrad.core.harness", "__future__", "argparse", "dataclasses", "json", "os", "pathlib", "sys",
+        "harnessgrad.customization.model", "harnessgrad.customization.inputs", "harnessgrad.improvement.contracts",
+        "harnessgrad.customization.proposals", "harnessgrad.customization.review", "harnessgrad.customization.patch",
+        "harnessgrad.entrypoints.domain_customization", "harnessgrad.entrypoints.customization_plugins"},
     "harnessgrad/execution/python_runtime/python_artifacts.py": {"__future__", "contextlib", "fcntl", "functools", "hashlib", "json", "os", "pathlib", "shutil", "stat", "tempfile", "time"},
     "harnessgrad/execution/python_runtime/python_harness_runtime.py": {"__future__", "hashlib", "json", "math", "os", "pathlib", "platform", "re", "shutil", "signal", "stat", "subprocess", "sys", "tempfile", "time", "eval.ckpt.source_tree", "harnessgrad.paths", "harnessgrad.execution.bubblewrap", "harnessgrad.execution.python_runtime.python_artifacts"},
     "harnessgrad/execution/python_runtime/python_exec_runtime.py": {"__future__", "contextlib", "hashlib", "json", "os", "pathlib", "re", "shutil", "stat", "subprocess", "tempfile", "time", "eval.containers.container", "harnessgrad.execution.python_runtime.python_harness_runtime", "harnessgrad.execution.python_runtime.python_artifacts"},
@@ -76,7 +80,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/core/methods.py": {"__future__", "dataclasses", "json", "pathlib", "typing"},
     "harnessgrad/core/method_transport.py": {"__future__", "json", "typing"},
     "harnessgrad/entrypoints/method_catalogue.py": {"__future__", "argparse", "json", "pathlib", "re", "sys", "harnessgrad", "harnessgrad.core.methods"},
-    "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "crawl4ai", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "sys", "threading", "time", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
+    "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "crawl4ai", "dataclasses", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "sys", "threading", "time", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
     "eval/run/outcomes.py": {"__future__", "eval.observe.tracing"},
     "console/record_reader.py": {"__future__", "json", "math", "pathlib", "re", "time"},
     "harnessgrad/execution/method_runner.py": {

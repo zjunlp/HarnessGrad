@@ -4,6 +4,10 @@ The customization command can generate an **unevaluated candidate** with the exp
 
 The command does not run tasks, score a candidate, modify your harness or publish anything. Independent personal text-edit workflows continue to use their own declared policies.
 
+This page covers the standalone `inspect`, `collect`, `propose`, `review` and `patch`
+commands. For data preparation, task execution, validation acceptance and recovery,
+see the separate [`customize workflow` guide](domain-customization.md).
+
 ## Inspect a Harness
 
 If the Harness has a `harness.json` manifest, inspect its declared components before selecting files:
