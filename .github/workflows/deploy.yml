@@ -19,18 +19,21 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/website'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
 
-      - name: Read legacy platform contributors record
+      - name: Read the two shared platform assets
         uses: actions/checkout@v4
         with:
           ref: main
           path: platform-record
-          sparse-checkout: docs/contributors.html
+          sparse-checkout: |
+            docs/contributors.html
+            .github/assets/showcase/experiments-preview.png
           sparse-checkout-cone-mode: false
 
       - uses: pnpm/action-setup@v4
@@ -48,10 +51,11 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Preserve legacy platform contributors record
+      - name: Stage platform assets and check the published links
         run: |
           git -C platform-record rev-parse HEAD
           cp platform-record/docs/contributors.html dist/contributors.html
+          cp platform-record/.github/assets/showcase/experiments-preview.png dist/workflows/experiments-preview.png
           pnpm check:links
 
       # One-time admin setting: Settings -> Pages -> Source: GitHub Actions.

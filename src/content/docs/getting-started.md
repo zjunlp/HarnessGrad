@@ -81,17 +81,18 @@ python tools/prepare_dataset.py --dataset gsm8k --check
 python tools/datasets.py --check --dataset gsm8k
 ```
 
-`prepare_dataset.py` defaults to the provider's loading environment; `--check`
-installs and downloads nothing. Execution dependencies are a separate declared
-profile. For example, native Math grading needs:
+`prepare_dataset.py` defaults to the provider's loading environment. The `--check`
+flag verifies the environment offline. Execution dependencies have their own
+profile. This example uses an installed CPython 3.12 interpreter to prepare
+and check the ALFWorld execution environment.
 
 ```bash
-python tools/prepare_dataset.py --dataset math --runtime execution
-python tools/prepare_dataset.py --dataset math --runtime execution --check
+export HG_DATASET_RUNTIME_ROOT="$HOME/.local/share/harnessgrad/dataset-runtimes"
+python tools/prepare_dataset.py --dataset alfworld --runtime execution --python /absolute/path/to/python3.12
+python tools/prepare_dataset.py --dataset alfworld --runtime execution --check
 ```
 
-This prepares the trusted grader, not data or actor dependencies. Follow the
-[native QA preparation guide](https://github.com/zjunlp/HarnessGrad/blob/main/data/scaffolds/native_qa/README.md)
+See the [local scoring environment guide](https://github.com/zjunlp/HarnessGrad/blob/main/docs/public-native-scoring.md#prepare-a-local-scoring-environment)
 and each adapter's recipe in
 [DOWNLOADS](https://github.com/zjunlp/HarnessGrad/blob/main/DOWNLOADS.md).
 For datasets that declare task Python, follow the

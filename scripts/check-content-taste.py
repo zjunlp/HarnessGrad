@@ -42,7 +42,7 @@ with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, args=['--no-sandbox'])
     for width in [320, 390, 768, 1440]:
         for theme in ['light', 'dark']:
-            context = browser.new_context(viewport={'width': width, 'height': 900}, color_scheme=theme)
+            context = browser.new_context(locale='en-US', viewport={'width': width, 'height': 900}, color_scheme=theme)
             context.add_init_script(f"localStorage.setItem('starlight-theme', '{theme}')")
             if not args.url:
                 context.route('**/*', local_route)

@@ -142,4 +142,8 @@ html.hg-sidebar-off .hg-sidebar-toggle { left:0; }
   .hg-empty { grid-template-columns:1fr; gap:1.5rem; padding-block:1.75rem 2.5rem; }
   .hg-notebook { width:125px; height:auto; }
 }
+/* Keep the home link and its accessible name when the bilingual toolbar needs the space. */
+@media(max-width:26rem) {
+  .hg-wordmark span { display:none; }
+}
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; } }

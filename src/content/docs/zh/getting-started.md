@@ -73,15 +73,17 @@ python tools/prepare_dataset.py --dataset gsm8k --check
 python tools/datasets.py --check --dataset gsm8k
 ```
 
-`prepare_dataset.py` 默认准备 provider 的数据加载环境；`--check` 不安装依赖，
-也不下载文件。执行依赖按单独声明的 profile 准备。例如，原生 Math 评分需要：
+`prepare_dataset.py` 默认准备 provider 的数据加载环境。`--check` 可离线验证该环境。
+执行依赖按单独声明的 profile 准备。以下命令使用已安装的 CPython 3.12 解释器
+准备并检查 ALFWorld 的执行环境。
 
 ```bash
-python tools/prepare_dataset.py --dataset math --runtime execution
-python tools/prepare_dataset.py --dataset math --runtime execution --check
+export HG_DATASET_RUNTIME_ROOT="$HOME/.local/share/harnessgrad/dataset-runtimes"
+python tools/prepare_dataset.py --dataset alfworld --runtime execution --python /absolute/path/to/python3.12
+python tools/prepare_dataset.py --dataset alfworld --runtime execution --check
 ```
 
-这准备的是可信评分器，不包含数据或 actor 依赖。请按[原生 QA 准备指南](https://github.com/zjunlp/HarnessGrad/blob/main/data/scaffolds/native_qa/README.md)
+请参阅[本地评分环境准备指南](https://github.com/zjunlp/HarnessGrad/blob/main/docs/public-native-scoring.md#prepare-a-local-scoring-environment)
 及 [DOWNLOADS](https://github.com/zjunlp/HarnessGrad/blob/main/DOWNLOADS.md) 中各适配器的流程操作。
 声明 task Python 的数据集还需遵循[任务运行时约定](https://github.com/zjunlp/HarnessGrad/blob/main/docs/dataset-runtime-interfaces.md#dataset-owned-task-python-envtask_python)；
 任务解释器与 Harness 运行时承担不同角色。[依赖支持矩阵](https://github.com/zjunlp/HarnessGrad/blob/main/DATASETS.md#dependency-boundaries-and-validation-scope)

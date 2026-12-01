@@ -48,10 +48,12 @@ Content edit links target `https://github.com/zjunlp/HarnessGrad/edit/website/`.
 - An administrator must set **Settings → Pages → Source: GitHub Actions** and authorize
   `website` plus the default-branch manual entry in the `github-pages` environment. The
   workflow does not change authentication, permissions settings or repository settings.
-- Deployment copies the platform `main` branch's `docs/contributors.html` unchanged into
-  `dist/contributors.html`, preserving the old generated record at `/HarnessGrad/contributors.html`.
-  Its platform commit is printed in the build log. Maintain that record on `main`, not here.
-  The former README spelling `/HarnessGrad/contributors/` redirects to the same record.
+- Each deployment copies two files from one commit on the platform's `main` branch.
+  The contributor record at `docs/contributors.html` is served at `/HarnessGrad/contributors.html`,
+  with `/HarnessGrad/contributors/` redirecting there. The chart at
+  `.github/assets/showcase/experiments-preview.png` is served at `/HarnessGrad/workflows/experiments-preview.png`.
+  Standalone builds use the preview checked into `public/workflows/`. The deployment log records
+  the platform commit used for both files.
 - The legacy Hub repository redirect is managed separately; do not deploy this site back there.
 
 See [migration review](docs/website-migration-review.md) for validation and deployment boundaries.
