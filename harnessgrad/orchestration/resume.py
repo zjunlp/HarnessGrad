@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 
 import data.scaffolds.registry as datasets
-from eval.ckpt.git_state import STATE_DIRNAME
+from eval.ckpt.git_state import STATE_DIRNAME, content_sha, restore_index
 from eval.containers import external_runtime
 from eval.observe.console import CONSOLE as console
 from harnessgrad.execution import candidate_runtime
@@ -124,6 +124,7 @@ def _admit_eval_progress(run_dir, request, source, restored):
     prior = read_progress_results(run_dir)
     expected = dataset_runtime_identity.project_many(request.identities.dataset, prior)
     current = None if restored is None else restored["current"]
+    current_external = None
     for tid, record in prior.items():
         measurement_components.require_same(record.get("measurement_components"), request.identities.measurement)
         require_verification_context(record.get("verification_context"), request.identities.verification, [tid])
@@ -131,7 +132,9 @@ def _admit_eval_progress(run_dir, request, source, restored):
             raise ValueError("dataset_runtime_identity progress names an unselected task")
         dataset_runtime_identity.require_same(record.get("dataset_runtime_identity"), expected[tid])
         candidate_runtime.require_same(record.get("harness_runtime_identity"), current)
-        external_runtime.admit_reuse(source, record, services=True)
+        if current_external is None:
+            current_external = external_runtime.identities(source)
+        external_runtime.require_records(current_external, record, services=True)
 
 
 def frozen_split_changed(metadata: dict, current_protocol: dict | None) -> bool:
@@ -232,8 +235,17 @@ def select_resume_state(request, points, run_dir):
     return last, view
 
 
-def _commit_retained_tree(source, work, message, ops):
-    # Keep the object store while replacing all files from the previous round.
+def _commit_retained_tree(source, work, point, ops, h0_sha):
+    message = f"resume: round {point['round']}"
+    expected = (point.get("identity") or {}).get("harness_sha")
+    rejected = point.get("checkpoint_rejected")
+    if "checkpoint_rejected" in point and type(rejected) is not bool:
+        raise ResumeRefused(f"invalid checkpoint policy for round {point['round']}")
+    legacy_unmeasured = rejected is None and bool(point.get("unmeasured") and expected)
+    baseline = h0_sha or (content_sha(work) if legacy_unmeasured else None)
+    # Mode A starts each round with the tracked paths from H0.
+    if h0_sha:
+        restore_index(work, h0_sha)
     for child in list(work.iterdir()):
         if child.name == ".git":
             continue
@@ -244,10 +256,22 @@ def _commit_retained_tree(source, work, message, ops):
     shutil.copytree(source, work, dirs_exist_ok=True, symlinks=True,
                     ignore=shutil.ignore_patterns(".git"))
     (work / STATE_DIRNAME).mkdir(exist_ok=True)
-    return ops.commit(work, message)
+    if rejected:
+        return ops.commit(work, message, rejected_candidate=True)
+    try:
+        actual = ops.commit(work, message)
+    except ValueError:
+        if not legacy_unmeasured:
+            raise
+    else:
+        if not legacy_unmeasured or actual == expected:
+            return actual
+    # Older unmeasured rounds can have either policy. The recorded hash decides.
+    restore_index(work, baseline)
+    return ops.commit(work, message, rejected_candidate=True)
 
 
-def _restore_intermediate_trees(run_dir, points, last, work, ops):
+def _restore_intermediate_trees(run_dir, points, last, work, ops, h0_sha):
     restored = False
     for point in points:
         number = point.get("round")
@@ -264,7 +288,7 @@ def _restore_intermediate_trees(run_dir, points, last, work, ops):
             continue
         try:
             with candidate_runtime.checkpoint_source(run_dir, point) as retained:
-                actual = _commit_retained_tree(retained, work, f"resume: round {number}", ops)
+                actual = _commit_retained_tree(retained, work, point, ops, h0_sha)
         except (OSError, ValueError, candidate_runtime.RuntimeUnavailable) as exc:
             raise ResumeRefused(f"cannot restore retained round {number}: {exc}") from exc
         if actual != sha:
@@ -277,6 +301,7 @@ def _restore_intermediate_trees(run_dir, points, last, work, ops):
 def restore_checkpoint_tree(request, run_dir, existing, last, view, work, ops):
     """Restore recorded parent trees and leave the last state in the worktree."""
     first_point = existing[0]
+    last_point = next(point for point in existing if int(point.get("round") or 0) == last)
     h0_sha = (first_point.get("identity") or {}).get("harness_sha")
     base_state = run_dir / "state_after_round0"
     if not base_state.is_dir() and request.initial_source is not None:
@@ -291,8 +316,7 @@ def restore_checkpoint_tree(request, run_dir, existing, last, view, work, ops):
                 f"run's round-0 point scored {h0_sha[:12]}; the saved base is not the state "
                 f"the curve published, so continuing would attach new rounds to a different "
                 f"harness")
-        _restore_intermediate_trees(run_dir, existing, last, work, ops)
-        staged_sha = _commit_retained_tree(view, work, f"resume: round {last}", ops)
+        staged_sha = restored_base
     else:
         ops.stage(view, work)
         staged_sha = ops.commit(work, f"resume: round {last}")
@@ -301,8 +325,14 @@ def restore_checkpoint_tree(request, run_dir, existing, last, view, work, ops):
                 f"{run_dir.name} keeps no state_after_round0/, and the tree its round-0 point "
                 f"scored ({h0_sha[:12]}) is not in this repository's object store; the run "
                 f"cannot be restored to the state that score belongs to")
-        if _restore_intermediate_trees(run_dir, existing, last, work, ops):
-            staged_sha = _commit_retained_tree(view, work, f"resume: round {last}", ops)
+
+    if last > 0:
+        restored = _restore_intermediate_trees(run_dir, existing, last, work, ops, h0_sha)
+        if h0_sha or restored or last_point.get("checkpoint_rejected"):
+            try:
+                staged_sha = _commit_retained_tree(view, work, last_point, ops, h0_sha)
+            except (OSError, ValueError) as exc:
+                raise ResumeRefused(f"cannot restore retained round {last}: {exc}") from exc
 
     return h0_sha, staged_sha, restored_base
 

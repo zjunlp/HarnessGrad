@@ -138,7 +138,7 @@ The table records the inventory at this README revision; the benchmark row is ch
 
 | axis | what ships | where |
 | --- | --- | --- |
-| **harnesses** | 8: `loop`, `codex`, `opencode`, `deepseek-harness`, `openclaw`, `claude-code`, `miniswe`, `oracle` | `base_harness/<name>/` |
+| **harnesses** | 11: `loop`, `codex`, `opencode`, `deepseek-harness`, `openclaw`, `claude-code`, `pi`, `oh-my-pi`, `hermes-agent`, `miniswe`, `oracle` | `base_harness/<name>/` |
 | **RSI methods** | 9: `dgm`, `rrsi`, `ahe`, `tthe`, `dream_rsi`, `sica_ci`, `hyperagents`, `meta_harness`, `harnessx` | `experiments/method-<name>.json` |
 | **benchmarks** | 43 declared adapters; preparation and runtime prerequisites vary — every one listed: `agentdojo`, `aime`, `alfworld`, `appworld`, `authored_example_fix_bug`, `bfcl_v3`, `bird_minidev`, `chessbench_puzzles`, `cooperbench`, `costbench`, `costbench_dynamic`, `deepswe`, `ds1000`, `fever`, `gaia`, `gsm8k`, `hotpotqa`, `jericho`, `jobbench`, `kumo`, `livecodebench`, `locomo`, `memoryagentbench`, `musique`, `personamem_v2`, `physicsquestions`, `ptc_bench`, `reasoning_gym`, `robocasa365`, `scienceworld`, `sportsunderstanding`, `spreadsheetbench`, `spreadsheetbench2`, `strategyqa`, `strongreject`, `swe_bench_pro`, `tau2_bench`, `tau3_bench`, `tau_bench`, `terminal_bench`, `triviaqa`, `twowikimultihopqa`, `wtm_bench` | `data/datasets/`, detail in [`DATASETS.md`](DATASETS.md) |
 

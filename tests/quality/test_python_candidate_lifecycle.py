@@ -105,8 +105,11 @@ def session(tmp_path, monkeypatch):
                 changed["runtime"] = copy.deepcopy(manifest["runtime"])
                 (target / "requirements.lock").write_text("# repaired empty dependencies\n")
             (target / "harness.json").write_text(json.dumps(changed))
-        elif edit == "ignored-source":
+        elif edit in {"ignored-source", "included-source"}:
             (target / "untracked-helper.py").write_text("VALUE = 'edited owned source'\n")
+            if edit == "included-source":
+                with (target / ".gitignore").open("a") as ignore:
+                    ignore.write("!/untracked-helper.py\n")
         elif edit == "empty-directory":
             (target / "assets").mkdir()
         elif edit is not None:
@@ -295,6 +298,7 @@ def test_candidate_empty_source_directory_is_unmeasured_before_runtime_preparati
     directory = session.root / "study"
     points = curve(directory)
     assert points[1]["unmeasured"] and not points[1]["per_task"]
+    assert points[1]["checkpoint_rejected"] is True
     assert any("empty source directory" in problem for problem in points[1]["candidate_problems"])
     assert len(session.measured) == 1 and session.prepare.call_count == 1
     assert (directory / "state_after_round1/assets").is_dir()
@@ -326,6 +330,7 @@ def test_managed_candidate_cannot_drop_its_runtime_and_can_repair_after_resume(s
     assert session.run("study", 1) == 0
     points = curve(session.root / "study")
     assert points[-1]["unmeasured"] and not points[-1]["measured_by_platform"]
+    assert points[-1]["checkpoint_rejected"] is False
     assert not points[-1]["per_task"] and points[-1]["n_scored"] == 0
     assert points[-1]["cost"]["evaluation_trials"] == 0
     assert points[-1]["verification_context"] == verification_context.project(
@@ -351,16 +356,30 @@ def test_unchanged_candidate_reuses_the_exact_prior_binding(session):
     assert len(session.measured) == 1
 
 
-def test_changed_gitignored_owned_source_gets_a_new_binding_and_measurement(session):
+@pytest.mark.parametrize("include", [False, True])
+def test_candidate_measurement_requires_ignored_source_in_the_checkpoint(session, tmp_path, include):
+    from eval.ckpt.git_state import materialize
+
     (session.source / ".gitignore").write_text("untracked-helper.py\n")
-    (session.source / "untracked-helper.py").write_text("VALUE = 'original owned source'\n")
-    session.edits[0] = "ignored-source"
+    session.edits[0] = "included-source" if include else "ignored-source"
     assert session.run("study", 1, "--reuse-identical") == 0
-    points = curve(session.root / "study")
-    assert points[0]["identity"]["harness_sha"] == points[1]["identity"]["harness_sha"]
-    assert points[0]["harness_runtime_identity"] != points[1]["harness_runtime_identity"]
-    assert points[0]["harness_runtime_identity"]["artifact"] == points[1]["harness_runtime_identity"]["artifact"]
-    assert len(session.measured) == 2 and "reused_from" not in points[1]
+    run = session.root / "study"
+    h0, h1 = curve(run)
+    if include:
+        assert h1["measured_by_platform"]
+        assert h0["identity"]["harness_sha"] != h1["identity"]["harness_sha"]
+        assert h0["harness_runtime_identity"] != h1["harness_runtime_identity"]
+        assert h0["harness_runtime_identity"]["artifact"] == h1["harness_runtime_identity"]["artifact"]
+        assert len(session.measured) == 2 and "reused_from" not in h1
+        workspace = Path(json.loads((run / "run_meta.json").read_text())["workspace"])
+        restored = tmp_path / "restored"
+        materialize(workspace, h1["identity"]["harness_sha"], restored)
+        assert (restored / "untracked-helper.py").read_text() == "VALUE = 'edited owned source'\n"
+    else:
+        assert h1["unmeasured"] and not h1["per_task"]
+        assert any("Git would omit candidate source: 'untracked-helper.py'" in problem
+                   for problem in h1["candidate_problems"])
+        assert len(session.measured) == 1 and session.prepare.call_count == 1
 
 
 def test_eval_uses_the_selected_train_checkpoint_not_the_initial_environment(session):

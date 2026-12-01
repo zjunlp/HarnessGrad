@@ -167,7 +167,8 @@ def test_loop_facts_distinguish_how_the_harness_ended(tmp_path):
     assert f["ended"] == "answered", f
 
     # 2) 步数用满:每次回复都是工具调用,一次都没交卷
-    f = facts([{"step": i, "reply": '{"tool":"bash","command":"ls"}'} for i in range(32)]
+    f = facts([{"harness_identity": {"harness": "loop", "config": {"max_steps": 32}}}]
+              + [{"step": i, "reply": '{"tool":"bash","command":"ls"}'} for i in range(32)]
               + [{"step": i, "command": "ls", "exit": 0, "output": "x"} for i in range(32)]
               + [{"usage": {"calls": 32, "input_tokens": 10, "output_tokens": 2}}])
     assert f["ended"] == "budget_exhausted", f
@@ -206,6 +207,7 @@ def test_a_command_carrying_reply_counts_as_a_command_not_an_answer(tmp_path):
     f = trace_mod.loop_facts(p.read_text())
     assert f["model_calls"] == 1
     assert f["commands"] == 0, "命令在回复里但从未执行 —— 命令数应当仍是 0"
+    assert f["answers"] == 0
 
 
 def test_multi_object_replies_are_counted_so_a_fixed_bug_is_not_diagnosed_twice(tmp_path):

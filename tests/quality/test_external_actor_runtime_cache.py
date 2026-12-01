@@ -48,13 +48,13 @@ def installed(request, tmp_path, monkeypatch):
 def evaluate(repo, monkeypatch, *, action=None, trials=1, progress_dir=None):
     calls = []
     cache = {}
-    def actor(repo, task, **kwargs):
+    def actor(repo, task, *args, **kwargs):
         calls.append(task['task_id'])
         if action:
             action()
         return {'task_id': task['task_id'], 'answer': 'authored', 'trace': '', 'stderr': '',
                 'exit_code': 0, 'verdict': {'score': 1., 'passed': True}}
-    monkeypatch.setattr(runner, 'run_one', actor)
+    monkeypatch.setattr(runner, '_run_one', actor)
     monkeypatch.setattr(runner, 'snapshot', lambda _: {})
     def measure():
         return runner._evaluate(repo, [{'task_id': 't', 'goal': 'synthetic'}], {}, cache=cache,
@@ -62,11 +62,29 @@ def evaluate(repo, monkeypatch, *, action=None, trials=1, progress_dir=None):
     return measure, calls, cache
 
 
+@pytest.mark.parametrize('name', external.INSTALLATION_RECORDS)
+def test_custom_names_do_not_select_platform_runtimes(tmp_path, name):
+    (tmp_path / 'harness.json').write_text(json.dumps({'name': name, 'entrypoint': 'agent.py'}))
+    external.require_prepared(tmp_path, {})
+    assert external.identities(tmp_path, {}) == {}
+
+
 def test_complete_identity_allows_cache_but_same_stat_content_drift_refuses(installed, monkeypatch):
     repo, dependency, _, kind = installed
+    external.require_prepared(repo, {})
     assert external.cacheable(external.identities(repo))
+    scan = external.identities
+    checks = []
+    def count(*args, **kwargs):
+        checks.append(args[0])
+        return scan(*args, **kwargs)
+    monkeypatch.setattr(external, 'identities', count)
     measure, calls, cache = evaluate(repo, monkeypatch)
-    first, second = measure(), measure()
+    first = measure()
+    assert checks == [repo] * 3  # Evaluation admission plus one pre/post pair.
+    checks.clear()
+    second = measure()
+    assert checks == [repo] * 2  # Evaluation admission plus the cache-hit check.
     assert first['cached_tasks'] == [] and second['cached_tasks'] == ['t']
     assert calls == ['t'] and len(cache) == 1
     assert second['harness_runtime'][0][kind]['complete']
@@ -86,6 +104,27 @@ def test_execution_drift_is_unmeasured_and_never_cached(installed, monkeypatch):
     assert result['invalid']['t']['stage'] == 'harness runtime identity'
 
 
+@pytest.mark.parametrize('cached', [False, True])
+def test_drift_after_cache_lookup_blocks_launch_or_reuse(installed, monkeypatch, cached):
+    repo, dependency, _, _ = installed
+    measure, calls, _ = evaluate(repo, monkeypatch)
+    if cached:
+        assert measure()['per_task'] == {'t': 1.0}
+    lookup = runner.measurement_cache.lookup
+
+    def change_after_lookup(*args, **kwargs):
+        result = lookup(*args, **kwargs)
+        assert (result.hit is not None) == cached
+        dependency.write_text('changed after cache lookup')
+        return result
+
+    monkeypatch.setattr(runner.measurement_cache, 'lookup', change_after_lookup)
+    result = measure()
+    assert calls == (['t'] if cached else [])
+    assert not result['cached_tasks'] and not result['per_task']
+    assert result['invalid']['t']['stage'] == 'harness runtime identity'
+
+
 def test_missing_cached_identity_forces_fresh_measurement(installed, monkeypatch):
     repo, _, _, _ = installed
     measure, calls, cache = evaluate(repo, monkeypatch)
@@ -94,8 +133,7 @@ def test_missing_cached_identity_forces_fresh_measurement(installed, monkeypatch
     assert measure()['cached_tasks'] == [] and calls == ['t', 't']
 
 
-@pytest.mark.parametrize('profile,version', [('1', '1.19.5'), ('2', '2.2.6')])
-def test_opencode_wire_is_part_of_measurement_reuse(tmp_path, monkeypatch, profile, version):
+def test_opencode_wire_is_part_of_measurement_reuse(tmp_path, monkeypatch):
     variable = 'HG_AGENT_OPENCODE_WIRE'
     monkeypatch.delenv(variable, raising=False)
     with tempfile.TemporaryDirectory(prefix='hg-opencode-wire-', dir='/var/tmp') as directory:
@@ -105,7 +143,7 @@ def test_opencode_wire_is_part_of_measurement_reuse(tmp_path, monkeypatch, profi
         shutil.copyfile('/bin/true', program)
         program.chmod(0o755)
         (package / 'package.json').write_text(json.dumps({
-            'name': opencode_runtime.PACKAGES[profile], 'version': version,
+            'name': opencode_runtime.NPM_PACKAGE, 'version': '2.2.6',
         }))
         record = opencode_runtime.installation(program)
         repo = tmp_path / 'candidate'
@@ -235,7 +273,7 @@ def test_direct_run_one_rechecks_after_execution(installed, monkeypatch):
     assert result['invalid']['stage'] == 'harness runtime identity'
 
 
-def test_h0_lookup_and_verification_bind_external_evidence(installed, tmp_path):
+def test_h0_lookup_and_verification_bind_external_evidence(installed, tmp_path, monkeypatch):
     from tools import prepare_h0
     from test_prepare_h0 import _write_run
     from harnessgrad.provenance import verification_context
@@ -252,7 +290,14 @@ def test_h0_lookup_and_verification_bind_external_evidence(installed, tmp_path):
     point = json.loads((run / 'curve.jsonl').read_text())
     point['env'] = {'harness_runtime': [current]}
     (run / 'curve.jsonl').write_text(json.dumps(point))
+    checks = []
+    scan = external.identities
+    def count(*args, **kwargs):
+        checks.append(args[0])
+        return scan(*args, **kwargs)
+    monkeypatch.setattr(external, 'identities', count)
     assert prepare_h0.find_existing(config, tmp_path, source=repo)[0] == run
+    assert checks == [repo]
     # Old configuration copies can still reuse complete historical Bun/CLI
     # evidence; the measurement itself, not configuration presence, is decisive.
     metadata = json.loads((run / 'run_meta.json').read_text())

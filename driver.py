@@ -1129,11 +1129,11 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     h0_attribution = h0_planning.RunAttribution(run_id, mode, improver)
     content_capture = None
     if resume_state is None:
-        h0_sha = h0_planning.commit_h0_source(work, commit_state)
-        t0 = time.time()
         shared_point = None
         visual_donor = None
         try:
+            h0_sha = h0_planning.commit_h0_source(work, commit_state)
+            t0 = time.time()
             if args.h0_agent_content:
                 content_capture = h0_planning.capture_content(work, h0_sha, h0_identities, h0_options,
                     agent_path=args.h0_agent_content, tasks=tasks_all, scorable=scorable, setups=setups,

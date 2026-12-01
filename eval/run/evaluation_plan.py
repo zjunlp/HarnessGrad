@@ -136,9 +136,10 @@ def check_policy_and_protocol(task, setups, verifiers, envs, *, sandbox, run_id,
     return None
 
 
-def admit_before_cache(repo, task, scorable, setups, verifiers, envs, *, sandbox, task_context,
-                       task_runtime, errors: AdmissionErrors, native_errors, external_identities,
-                       run_id, authorization, observations, protocol, policy_refusal, capture_context=None):
+def admit_before_cache(task, scorable, setups, verifiers, envs, *, sandbox, task_context,
+                       task_runtime, errors: AdmissionErrors, native_errors,
+                       run_id, authorization, observations, protocol, policy_refusal,
+                       capture_context=None):
     """Return a refusal with exact journal metadata; never write or consume a cache hit."""
     if errors.context is not None:
         return TaskRefusal({'stage': 'verification context', 'detail': errors.context}), None
@@ -162,8 +163,4 @@ def admit_before_cache(repo, task, scorable, setups, verifiers, envs, *, sandbox
     if task['task_id'] in native_errors:
         return TaskRefusal({'stage': 'native runtime preparation', 'detail': native_errors[task['task_id']]},
                            record_runtime=False), observation
-    try:
-        external_runtime.require_current(repo, external_identities)
-    except external_runtime.RuntimeUnavailable as exc:
-        return TaskRefusal({'stage': 'harness runtime identity', 'detail': str(exc)}), observation
     return None, observation

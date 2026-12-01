@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from eval.observe.tracing import _last_usage, process_outcome
+from eval.run.model_failure import service_status
 
 
 #: Markers for failures to reach the model from inside the harness.
@@ -26,15 +27,25 @@ _PROVIDER_FAILURES = (
 def _provider_failure(result: dict) -> dict | None:
     """Identify a harness death caused by an unreachable model endpoint, or return None.
 
-    Deliberately require both a nonzero exit code and client connection/timeout
-    markers at the end of stderr. Earlier markers may describe an error that the
-    harness recovered from successfully.
+    Require a nonzero exit code and a provider or connection diagnostic at the
+    end of stderr. Earlier diagnostics may describe a recovered error.
 
     A zero exit code never qualifies: the harness completed and keeps its score.
     """
     if not result.get("exit_code"):            # Neither None (invalid) nor zero qualifies.
         return None
+    services = result.get('runtime_services') or {}
+    if (services.get('observe_model_retry_failure')
+            and (services.get('agent_model_http') or {}).get('version') == 1):
+        return None  # For observed routes the platform classifies the actual model traffic.
     tail = (result.get("stderr") or "")[-1500:]
+    # CLI adapters report a terminal provider error without the response body.
+    for line in reversed(tail.splitlines()):
+        kind, _, status = line.partition(" HTTP ")
+        if (kind == "Model provider failure:" and len(status) == 3
+                and status.isascii() and status.isdecimal() and service_status(int(status))):
+            return {"marker": kind, "line": line, "http_status": int(status),
+                    "exit_code": result["exit_code"]}
     for marker in _PROVIDER_FAILURES:
         if marker in tail:
             # Preserve the matching line so the record identifies the exact error.

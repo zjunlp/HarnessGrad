@@ -1,0 +1,18 @@
+{
+  "name": "pi",
+  "external_adapter": "pi",
+  "version": "0.1.0",
+  "path": ".",
+  "entrypoint": "agent.py",
+  "backend": "cli",
+  "mock_model": "chat-completions",
+  "install": null,
+  "env_kinds": ["files"],
+  "runtime_paths": [],
+  "components": {
+    "control": ["harness.json"],
+    "delegation": ["agent.py", "task_support.py"],
+    "reliability": ["pi_runtime.py"],
+    "unattributed": ["README.md"]
+  }
+}

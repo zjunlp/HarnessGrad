@@ -226,6 +226,8 @@ def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, plugin=
         work.mkdir()
         assert codex.run({"goal": "write the answer"}, work) == 0
         rows = [json.loads(line) for line in (work / "trace.jsonl").read_text().splitlines()]
+        identity = rows[0]["harness_identity"]
+        assert identity["harness"] == "codex" and identity["agent_backend"] == "openai"
         submitted = next(row for row in rows if row.get("submitted"))
         return submitted, (work / "answer.txt").read_text()
 

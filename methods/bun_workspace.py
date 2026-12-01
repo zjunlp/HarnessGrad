@@ -19,9 +19,9 @@ def source_for(candidate, receipt):
     spec = json.loads(manifest.read_text()).get("runtime")
     if spec is None:
         return None
-    if isinstance(spec, dict) and spec.get("kind") == "python":
+    if isinstance(spec, dict) and spec.get("kind") in ("python", "npm"):
         if receipt and receipt.get("kind") == "bun":
-            raise ValueError("Bun dependency receipt does not match the Python candidate")
+            raise ValueError(f'Bun dependency receipt does not match the {spec["kind"]} candidate')
         return None
     if not receipt or receipt.get("kind") != "bun":
         raise ValueError("Candidate requires a prepared Bun dependency receipt")

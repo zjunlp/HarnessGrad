@@ -7,6 +7,7 @@ from harnessgrad.execution.python_runtime import python_exec_runtime
 from harnessgrad.provenance import verification_context as verification_context_mod
 from harnessgrad.provenance import measurement_components as measurement_components_mod
 
+from contextlib import ExitStack
 import json
 import os
 import shutil
@@ -18,9 +19,10 @@ from pathlib import Path
 import eval.containers.container as container_mod
 import eval.containers.harness_runtime as harness_runtime
 import eval.containers.openclaw_runtime as openclaw_runtime
-from eval.containers import external_runtime
+from eval.containers import external_runtime, npm_runtime
 import eval.service.modelgate as modelgate_mod
-from eval.service import container_observation as container_observation_mod
+from eval.service import container_observation as container_observation_mod, mock_model
+from eval.service.inherited_chat_route import InheritedChatRoute
 from eval.service.native_model_route import NativeModelRoute
 import eval.observe.progress as progress_mod
 import eval.containers.sandbox as sandbox_mod
@@ -33,7 +35,8 @@ from eval.run import evaluation_plan, measurement_cache, trial_worker, aggregati
 from eval.run import actor_environment, actor_spec, actor_execution
 from eval.run.task_workspace import TaskWorkspace
 from eval.run.task_session import TaskSession
-from eval.run.task_output import TaskOutputCapture
+from eval.run.task_output import (PUBLIC_KEY_ENV, TaskOutputCapture, credential_refusal,
+                                  protect_agent_output, redact_diagnostic)
 from eval.run import task_verification
 from eval.run.actor_environment import _files_python
 from eval.run.scheduling import _held, _in_parallel, _all_unstarted
@@ -323,7 +326,7 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
             harness_runtime_identity: dict | None = None,
             _worker: dict | None = None,
             _private_paths: tuple[Path, ...] = (), dataset_runtime_identity=None,
-            task_budget_context=None, visual_trial=None) -> dict:
+            task_budget_context=None, visual_trial=None, _expected_external: dict | None = None) -> dict:
     trial_dispatch.mark("not_dispatched")
     # A direct caller must learn configuration faults before paying for actor work.
     # Construction reuses the broker's frozen declaration/config checks; entering
@@ -393,11 +396,17 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
         task, env, verifier, run_id=run_id,
         diagnostic_authorization=diagnostic_authorization, observation=observation)
     external_identities = {}
+    npm_mounts = ()
     if refusal is None:
         try:
-            external_identities = external_runtime.identities(repo)
+            external_identities, npm_mounts = external_runtime.task_identities(repo)
         except external_runtime.RuntimeUnavailable as exc:
-            refusal = _invalid(task, exc, stage="harness runtime preparation", service=None)
+            stage = 'harness runtime preparation' if _expected_external is None else 'harness runtime identity'
+            refusal = _invalid(task, exc, stage=stage, service=None)
+        else:
+            if _expected_external is not None and external_identities != _expected_external:
+                refusal = _invalid(task, ValueError("External actor runtime changed after admission"),
+                                   stage="harness runtime identity", service=None)
     # **Both branches of this merge are kept, and neither is optional.** Ours is the admission
     # receipt (`appworld-observe`): a container observation that admits only the policy fields
     # it actually measured back. Theirs is the cooperative/worker execution path (`workers` in
@@ -435,47 +444,49 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
     # cannot fill an early refusal or a missing peer receipt for the group reducer.
     runtime_receipt = {kind: {'identity': value} for kind, value in external_identities.items()
                        if kind != 'bun'}
-    try:
-        result = refusal if refusal is not None else _run_one(
-            repo, task, timeout_s, sandbox, setup, verifier, verify_timeout_s,
-            env, run_id, run_seed, recordings_root, trial_id=trial_id,
-            runtime_receipt=runtime_receipt, worker=_worker,
-            dataset_runtime_identity=dataset_runtime_identity,
-            **({'visual_trial': visual_trial} if visual_trial is not None else {}),
-            **({"task_budget_context": task_budget_context} if task_budget_context is not None else {}),
-            **candidate_runtime.fields(selected_harness),
-            **({'private_paths': _private_paths} if _private_paths else {}),
-            **({'evidence_output': evidence_output} if evidence_output is not None else {}))
-    except BaseException as exc:
-        # Expected launch failures retain their original exception behavior. The
-        # collector has already run in finally; carry its private result to the
-        # evaluation owner so it can persist it before propagating the failure.
-        launch_failure = isinstance(exc, (OSError, sandbox_mod.SandboxUnavailable,
-                                         container_mod.ContainerUnavailable)) or (
-            isinstance(exc, SystemExit) and isinstance(exc.__context__, sandbox_mod.SandboxUnavailable))
-        if (capture_evidence and launch_failure and evidence_output.get('launch_attempted')
-                and evidence_output.get('launch_error')):
-            exc.trial_evidence_result = {'task_id': task['task_id'],
-                'exception': {'type': type(exc).__name__, 'detail': str(exc)},
-                'trial_evidence_output': evidence_output, 'runtime_services': runtime_receipt}
-        raise
-    if task_budget_context is not None:
-        stops = (result.get('model_gateway') or {}).get('budget_stops') or []
-        if stops:
-            runtime_receipt['task_budget'] = {'stops': stops, 'observed_verdict': dict(result.get('verdict') or {})}
-            result['task_budget_stop'] = {'scope': 'task', 'split': task_budget_context.split,
-                                          'reason': stops[0]['reason'], 'requests': stops}
-            result['invalid'] = {'stage': 'task budget',
-                                 'detail': 'Task model HTTP budget stopped: ' + stops[0]['reason']}
-            result['verdict'] = {**(result.get('verdict') or {}),
-                                 'unmeasured': 'task model HTTP budget stopped'}
-    if refusal is None:
+    with ExitStack() as bun_lifetime:
         try:
-            external_runtime.require_current(repo, external_identities)
-            external_runtime.stamp(result, {kind: value for kind, value in external_identities.items()
-                                           if not (_worker is not None and kind == 'bun')})
-        except external_runtime.RuntimeUnavailable as exc:
-            result.setdefault('invalid', {'stage': 'harness runtime identity', 'detail': str(exc)})
+            result = refusal if refusal is not None else _run_one(
+                repo, task, timeout_s, sandbox, setup, verifier, verify_timeout_s,
+                env, run_id, run_seed, recordings_root, trial_id=trial_id,
+                runtime_receipt=runtime_receipt, worker=_worker,
+                dataset_runtime_identity=dataset_runtime_identity, bun_lifetime=bun_lifetime,
+                **({'visual_trial': visual_trial} if visual_trial is not None else {}),
+                **({'npm_mounts': npm_mounts} if npm_mounts else {}),
+                **({"task_budget_context": task_budget_context} if task_budget_context is not None else {}),
+                **candidate_runtime.fields(selected_harness),
+                **({'private_paths': _private_paths} if _private_paths else {}),
+                **({'evidence_output': evidence_output} if evidence_output is not None else {}))
+        except BaseException as exc:
+            # Expected launch failures retain their original exception behavior. The
+            # collector has already run in finally; carry its private result to the
+            # evaluation owner so it can persist it before propagating the failure.
+            launch_failure = isinstance(exc, (OSError, sandbox_mod.SandboxUnavailable,
+                                             container_mod.ContainerUnavailable)) or (
+                isinstance(exc, SystemExit) and isinstance(exc.__context__, sandbox_mod.SandboxUnavailable))
+            if (capture_evidence and launch_failure and evidence_output.get('launch_attempted')
+                    and evidence_output.get('launch_error')):
+                exc.trial_evidence_result = {'task_id': task['task_id'],
+                    'exception': {'type': type(exc).__name__, 'detail': str(exc)},
+                    'trial_evidence_output': evidence_output, 'runtime_services': runtime_receipt}
+            raise
+        if task_budget_context is not None:
+            stops = (result.get('model_gateway') or {}).get('budget_stops') or []
+            if stops:
+                runtime_receipt['task_budget'] = {'stops': stops, 'observed_verdict': dict(result.get('verdict') or {})}
+                result['task_budget_stop'] = {'scope': 'task', 'split': task_budget_context.split,
+                                              'reason': stops[0]['reason'], 'requests': stops}
+                result['invalid'] = {'stage': 'task budget',
+                                     'detail': 'Task model HTTP budget stopped: ' + stops[0]['reason']}
+                result['verdict'] = {**(result.get('verdict') or {}),
+                                     'unmeasured': 'task model HTTP budget stopped'}
+        if refusal is None:
+            try:
+                external_runtime.require_current(repo, external_identities)
+                external_runtime.stamp(result, {kind: value for kind, value in external_identities.items()
+                                               if not (_worker is not None and kind == 'bun')})
+            except external_runtime.RuntimeUnavailable as exc:
+                result.setdefault('invalid', {'stage': 'harness runtime identity', 'detail': str(exc)})
     if capture_evidence:
         result['trial_evidence_output'] = evidence_output
     result.update(candidate_runtime.fields(selected_harness))
@@ -501,6 +512,11 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
         failure = model_failure.failure(result, verifier['model_failure_policy'])
         if failure is not None:
             result['invalid'] = failure
+    if (runtime_receipt.get('observe_model_retry_failure')
+            and (result.get('verdict') or {}).get('protocol') != chess_stepwise.STEPWISE):
+        failure = model_failure.terminal_chat_failure(result)
+        if failure is not None:
+            result['invalid'] = failure
     return result
 
 
@@ -515,6 +531,8 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
             evidence_output: dict | None = None,
             harness_runtime_identity: dict | None = None,
             private_paths: tuple[Path, ...] = (), dataset_runtime_identity=None,
+            npm_mounts: tuple[tuple[Path, Path], ...] = (),
+            bun_lifetime: ExitStack | None = None,
             task_budget_context=None, visual_trial=None) -> dict:
     """Run the harness on one task in a throwaway dir, off the platform's disk.
 
@@ -611,7 +629,7 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
     if managed_python is None:
         try:
             bun_environment = bun_runtime.admit(repo, os.environ)
-            bun_preparation = bun_runtime.prepare(repo)
+            bun_preparation = bun_runtime.prepare(repo, lifetime=bun_lifetime)
         except bun_runtime.RuntimeUnavailable as exc:
             return _invalid(task, exc, stage="harness runtime preparation", service=None)
     managed_placement = (python_exec_runtime.placement(managed_python, env_spec)
@@ -649,6 +667,7 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
     phases = progress_mod.phases_for(held)
     stepwise_dir = None
     package_overlays = ()
+    npm_overlays = ()
     workspace = TaskWorkspace()
     workdir = workspace.path
     session = TaskSession(workspace, runtime_receipt,
@@ -663,6 +682,11 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
             return _invalid(task, exc, stage="immutable runtime admission", service=None)
         if agent_runtime:
             package_overlays = (workspace.stage_runtime(agent_runtime, stage=stage_agent_runtime),)
+        if sandbox:
+            try:
+                npm_overlays = npm_runtime.mount_points(npm_mounts)
+            except (OSError, ValueError) as exc:
+                return _invalid(task, exc, stage="Pi npm runtime admission", service=None)
         # The task's initial state, before the harness sees anything. It used to be an
         # empty directory, which is why the old contract could only express "answer a
         # question": a dataset had nowhere to put the thing the task is *about*.
@@ -675,8 +699,8 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
 
             actor_task = ({**task, "goal": chess_stepwise.GOAL}
                           if stepwise_session is not None else task)
-            task_file = workspace.write_public_task(
-                with_cli_task(runtime_task(actor_task, setup, verdict_kind=(verifier or {}).get("kind"))))
+            public_task = with_cli_task(runtime_task(actor_task, setup, verdict_kind=(verifier or {}).get("kind")))
+            task_file = workspace.write_public_task(public_task)
 
         # Services come up before the harness and are health-checked before it starts
         # (INTERFACE.md §2.5.7, steps 1-3). A harness that starts against a service
@@ -801,38 +825,64 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
         # cannot reach a model on the host's loopback -- measured, every obvious route
         # fails -- and the wrong fix is `--network bridge`, which would give the task the
         # internet and silently change what it is (`eval/service/modelgate.py`).
+        agent_backend = os.environ.get("HG_AGENT_BACKEND", "mock")
+        platform_mock = not is_exec and agent_backend == "mock" and manifest.get("mock_model") == mock_model.PROFILE
+        actor_network = "none" if platform_mock and sandbox else env_spec.get("network")
         if task_budget_context is not None:
             base = child_env.get('HG_AGENT_BASE_URL')
-            if (not base or os.environ.get('HG_AGENT_BACKEND', 'mock') == 'mock' or
+            if (not base or agent_backend == 'mock' or
                     (is_exec and (not base.startswith('http://') or not modelgate_mod.is_host_local(base)))):
                 result = _invalid(task, ValueError('unsupported strict task model endpoint'),
                                   stage='task budget admission', service=None)
                 result['task_budget_stop'] = {'reason': 'unsupported_strict_task_endpoint', 'split': task_budget_context.split}
                 return result
+        if platform_mock:
+            try:
+                paths = public_task.get("submission", {}).get("paths", ())
+                child_env.update(session.start_mock_model(manifest["name"], child_env, paths))
+            except OSError as exc:
+                return _invalid(task, exc, stage="mock model start", service=None)
+        adapter = external_runtime.adapter_name(manifest, repo)
+        capture.credential = protect_agent_output(adapter, child_env, platform_mock=platform_mock)
+        base = child_env.get("HG_AGENT_BASE_URL")
+        # These Chat Completions adapters can exit while retrying, before the CLI
+        # reports a terminal error. Keep observation independent of task networking.
+        observe_retry_failure = (adapter in ('pi', 'oh-my-pi', 'hermes-agent')
+                                 and agent_backend != 'mock')
         if is_exec:
-            base = child_env.get("HG_AGENT_BASE_URL")
-            if base and os.environ.get("HG_AGENT_BACKEND", "mock") != "mock" \
+            if base and agent_backend != "mock" \
                     and modelgate_mod.is_host_local(base):
                 child_env['HG_AGENT_BASE_URL'] = session.start_container_model(
                     base, run_id=run_id or 'run', task_id=task['task_id'])
 
-        elif env_spec.get("network") == "none" \
-                and os.environ.get("HG_AGENT_BACKEND", "mock") != "mock":
+        elif actor_network == "none" and (agent_backend != "mock" or platform_mock):
             try:
-                base = child_env.get("HG_AGENT_BASE_URL")
                 if not base:
                     raise modelgate_mod.GatewayUnavailable("live offline agent needs HG_AGENT_BASE_URL")
                 session.start_native_model(base, factory=NativeModelRoute,
-                                           observe_http=model_failure.enabled(verifier),
+                                           observe_http=model_failure.enabled(verifier) or observe_retry_failure,
+                                           credential=child_env.get("HG_AGENT_API_KEY") if observe_retry_failure else None,
                                            **({'visual': visual_trial} if visual_trial is not None else {}))
                 if visual_trial is not None:
                     child_env['HG_ACTOR_VISUAL_EVIDENCE'] = '1'
+                if observe_retry_failure:
+                    runtime_receipt['observe_model_retry_failure'] = True
             except (modelgate_mod.GatewayUnavailable, ValueError) as exc:
                 result = _invalid(task, exc, stage="native model route admission", service=None)
                 if task_budget_context is not None:
                     result['task_budget_stop'] = {'reason': 'strict_native_route_unavailable',
                                                   'split': task_budget_context.split}
                 return result
+        elif (actor_network is None and observe_retry_failure and worker is None
+              and task_budget_context is None):
+            try:
+                session.model = InheritedChatRoute(base or "", child_env.get("HG_AGENT_API_KEY")).start()
+            except (OSError, ValueError, modelgate_mod.GatewayUnavailable) as exc:
+                return _invalid(task, exc, stage="native model route admission", service="agent model")
+            child_env["HG_AGENT_BASE_URL"] = session.model.base_url
+            child_env["HG_AGENT_API_KEY"] = session.model.credential
+            child_env.pop(PUBLIC_KEY_ENV, None)
+            runtime_receipt["observe_model_retry_failure"] = True
 
         # How the harness finds the services, and the whole of what it is told about
         # them. `HG_SVC_*` rather than `HG_ENV_*`: the environment's own model,
@@ -924,11 +974,11 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
                     task_dir=workdir, environment=child_env, timeout_s=timeout_s, repo=repo,
                     state_dir=state_dir, runtime_paths=runtime_paths, limits=subject_limits,
                     stepwise_dir=stepwise_dir, surfaced_runtime=surfaced_runtime,
-                    network=env_spec.get('network'),
+                    network=actor_network,
                     model_socket=(session.model.socket_path if isinstance(session.model, NativeModelRoute) else None),
                     model_path=(session.model.path if isinstance(session.model, NativeModelRoute) else ''),
                     tool_socket=worker['socket'] if worker is not None else session.tool_path,
-                    package_overlays=package_overlays, immutable_runtimes=immutable_runtimes,
+                    package_overlays=(*package_overlays, *npm_overlays), immutable_runtimes=immutable_runtimes,
                     managed=managed_python is not None, private_paths=private_paths + (
                         (Path(setup['action_policy']['socket']),) if session.action_policy is not None else ()))
             trial_dispatch.mark("dispatched")
@@ -963,7 +1013,8 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
                     session.stop_action_policy()
                     if session.tool is not None:
                         session.tool.stop()
-            exit_code, stderr = capture.process.returncode, capture.process.stderr[-2000:]
+            exit_code = capture.process.returncode
+            stderr = redact_diagnostic(capture.process.stderr, capture.credential)[-2000:]
         except subprocess.TimeoutExpired:
             exit_code, stderr = -1, f"timeout after {timeout_s}s"
         except modelgate_mod.GatewayUnavailable as exc:
@@ -1008,6 +1059,8 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
         with phases("collect"):
             output = capture.collect(stepwise=session.stepwise is not None)
             answer_path, answer, trace = output.answer_path, output.answer, output.trace
+            if capture.credential_in_answer:
+                return credential_refusal(task)
 
         # The harness has exited. Grade the controller's completed live exchange,
         # or its frozen artifacts on the existing offline path (§2.2 and §2.4).
@@ -1085,7 +1138,7 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
                 "runtime_boundary": {
                     "agent_timeout_s": timeout_s,
                     "verifier_timeout_s": verify_timeout_s,
-                    "agent_network": env_spec.get("network", "inherited") if not is_exec else network,
+                    "agent_network": (actor_network or "inherited") if not is_exec else network,
                     "agent_package_projected": bool(package_overlays),
                     "verifier_package": "trusted"},
                 # `account()` and not just "published": the connection counts are what
@@ -1097,7 +1150,7 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
     finally:
         session.close(capture,
             responses_enabled=lambda: (bun_preparation or {}).get('responses_overlay'),
-            native_model=lambda model: isinstance(model, NativeModelRoute),
+            model_report=lambda model: model.report() if isinstance(model, (NativeModelRoute, InheritedChatRoute)) else None,
             task_label=lambda: task['task_id'])
 
 
@@ -1432,9 +1485,9 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
         enforcement = (diagnostic_authorization.record()
                        if diagnostic_authorization is not None else None)
         refusal, observation = evaluation_plan.admit_before_cache(
-            repo, task, scorable, setups, verifiers, envs, sandbox=sandbox,
+            task, scorable, setups, verifiers, envs, sandbox=sandbox,
             task_context=task_context, task_runtime=task_runtime, errors=admission_errors,
-            native_errors=native_errors, external_identities=runtime_identities,
+            native_errors=native_errors,
             run_id=run_id, authorization=diagnostic_authorization, observations=observations,
             protocol=evaluation_protocols.get(tid), policy_refusal=_refuse_unobserved_policies,
             capture_context=capture_task_context)
@@ -1449,6 +1502,13 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
         if cached.invalid is not None:
             return {'task_id': tid, 'invalid': cached.invalid}
         if cached.hit is not None:
+            # A hit skips run_one's live installation checks.
+            try:
+                external_runtime.require_current(repo, runtime_identities)
+            except external_runtime.RuntimeUnavailable as exc:
+                reason = {'stage': 'harness runtime identity', 'detail': str(exc)}
+                _write_progress(progress_dir, round_no, tid, [], reason, **runtime_fields)
+                return {'task_id': tid, 'invalid': reason}
             return {'task_id': tid, 'cached': cached.hit}
 
         plan = trial_worker.TaskPlan(

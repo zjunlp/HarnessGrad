@@ -14,14 +14,98 @@ import stat
 from pathlib import Path
 
 from harnessgrad.paths import main_checkout
-from eval.containers import bun_runtime, openclaw_runtime
+from eval.containers import bun_runtime, npm_runtime, openclaw_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
-KINDS = frozenset({'bun', 'openclaw', 'codex', 'opencode', 'dsh', 'claude', 'external'})
+KINDS = frozenset({'bun', 'openclaw', 'codex', 'opencode', 'dsh', 'claude', 'pi', 'oh-my-pi', 'hermes-agent', 'external'})
+HERMES_RECORD = '_hermes_runtime'
+INSTALLATION_RECORDS = {
+    'claude-code': '_claude_runtime',
+    'codex': '_codex_runtime',
+    'deepseek-harness': '_dsh_runtime',
+    'hermes-agent': HERMES_RECORD,
+    'oh-my-pi': '_omp_runtime',
+    'openclaw': '_openclaw_runtime',
+    'opencode': '_opencode_runtime',
+    'pi': '_pi_runtime',
+}
 
 
 class RuntimeUnavailable(ValueError):
     pass
+
+
+def fixed_hermes(manifest):
+    record = manifest.get(HERMES_RECORD) if isinstance(manifest, dict) else None
+    return isinstance(record, dict) and record.get('schema') == 2
+
+
+def adapter_name(manifest, repo):
+    """Identify a platform adapter from its declaration or legacy installation."""
+    if 'external_adapter' in manifest:
+        adapter = manifest['external_adapter']
+        if not isinstance(adapter, str) or adapter not in INSTALLATION_RECORDS:
+            raise RuntimeUnavailable('harness.json field external_adapter must name a platform external adapter')
+        return adapter
+
+    for adapter, key in INSTALLATION_RECORDS.items():
+        if key in manifest:
+            return adapter
+    if '_opencode_source' in manifest:
+        return 'opencode'
+
+    name = manifest.get('name')
+    runtime = manifest.get('runtime')
+    if (name == 'opencode' and isinstance(runtime, dict) and runtime.get('kind') == 'bun'
+            and runtime.get('source') == 'opencode' and runtime.get('package') == 'opencode'
+            and runtime.get('entrypoint') == 'packages/opencode/src/index.ts'):
+        return name  # Obsolete OpenCode v1 candidates still need the v2 installation diagnostic.
+    if (name == 'hermes-agent' and (repo / 'hermes_runtime.py').is_file()
+            and (repo / 'hermes/hermes_cli/main.py').is_file()):
+        return name
+    if (name == 'deepseek-harness' and (repo / 'dsh_runtime.py').is_file()
+            and (repo / 'dsh_farm.tsv').is_file()):
+        return name
+    return None
+
+
+def require_prepared(repo, env=None):
+    """Refuse a shipped external adapter template before scoring any tasks."""
+    repo = Path(repo)
+    manifest_path = repo / 'harness.json'
+    if not manifest_path.is_file():
+        return
+    manifest = json.loads(manifest_path.read_text())
+    if not isinstance(manifest, dict):
+        raise RuntimeUnavailable('Harness manifest must be an object')
+    adapter = adapter_name(manifest, repo)
+    if adapter is None or INSTALLATION_RECORDS[adapter] in manifest:
+        return
+    if adapter == 'opencode' and '_opencode_source' in manifest:
+        return
+    if adapter == 'hermes-agent' and (repo / 'hermes/hermes_cli/main.py').is_file():
+        _provider('hermes-agent/hermes_runtime.py').candidate_launch(repo / 'hermes', '')
+        return
+    if adapter == 'deepseek-harness':
+        environment = os.environ if env is None else env
+        if any(environment.get(key) for key in ('HG_AGENT_DSH_COMMAND', 'HG_AGENT_DSH', 'HG_AGENT_DSH_ROOT')):
+            return  # Explicit diagnostic bindings remain supported.
+    raise RuntimeUnavailable(f'{adapter} is not prepared; run harnessgrad harness install {adapter} '
+                             'and pass the printed directory to --harness-path')
+
+
+def require_sandbox(repo):
+    path = Path(repo) / 'harness.json'
+    if not path.is_file():
+        return
+    manifest = json.loads(path.read_text())
+    if fixed_hermes(manifest):
+        raise RuntimeUnavailable('Fixed Hermes requires sandboxed execution')
+    if npm_runtime.owns_source(manifest):
+        raise RuntimeUnavailable('Pi editable mode requires sandboxed execution')
+    runtime = manifest.get('runtime')
+    if isinstance(runtime, dict) and runtime.get('kind') == 'bun' and 'installation' in runtime:
+        raise RuntimeUnavailable('Managed Bun requires sandboxed execution')
 
 
 def _provider(relative):
@@ -39,7 +123,13 @@ def _summary(kind, record, cacheable):
             'complete': bool(cacheable), 'cacheable': bool(cacheable)}
 
 
-def identities(repo, env=None, *, content=False):
+def task_identities(repo):
+    """Capture identities and any verified npm mount paths in one pass."""
+    paths = []
+    return identities(repo, _npm_mount_paths=paths), tuple(paths)
+
+
+def identities(repo, env=None, *, content=False, _npm_mount_paths=None):
     """Re-admit current installations without running candidate code or building."""
     if repo is None:
         return {}
@@ -56,6 +146,15 @@ def identities(repo, env=None, *, content=False):
         manifest = json.loads(path.read_text())
         if not isinstance(manifest, dict):
             raise ValueError('Harness manifest must be an object')
+        adapter = adapter_name(manifest, repo)
+        runtime = manifest.get('runtime')
+        editable_pi = npm_runtime.owns_source(manifest)
+        if editable_pi and (adapter != 'pi' or '_pi_runtime' not in manifest):
+            raise ValueError('Pi editable mode requires a prepared installation')
+        if (adapter == 'opencode' and isinstance(runtime, dict)
+                and runtime.get('kind') == 'bun'
+                and ('_opencode_source' not in manifest or '_opencode_runtime' in manifest)):
+            raise ValueError('Prepare OpenCode v2 source with harnessgrad harness install opencode')
         values = {}
         bun_runtime.admit(repo, environment)
         bun = bun_runtime.identity(repo)
@@ -68,22 +167,60 @@ def identities(repo, env=None, *, content=False):
                 ('codex', '_codex_runtime', 'codex', 'codex/codex_runtime.py'),
                 ('opencode', '_opencode_runtime', 'opencode', 'opencode/opencode_runtime.py'),
                 ('dsh', '_dsh_runtime', 'deepseek-harness', 'deepseek-harness/dsh_runtime.py'),
-                ('claude', '_claude_runtime', 'claude-code', 'claude-code/claude_runtime.py')):
+                ('claude', '_claude_runtime', 'claude-code', 'claude-code/claude_runtime.py'),
+                ('pi', '_pi_runtime', 'pi', 'pi/pi_runtime.py'),
+                ('oh-my-pi', '_omp_runtime', 'oh-my-pi', 'oh-my-pi/omp_runtime.py'),
+                ('hermes-agent', HERMES_RECORD, 'hermes-agent', 'hermes-agent/hermes_runtime.py')):
             if key in manifest:
                 helper = _provider(relative)
-                record = helper.resolve(repo, environment, forbidden=(ROOT, main_checkout(ROOT), repo))
+                forbidden = (ROOT, main_checkout(ROOT), repo)
+                fixed = kind == 'hermes-agent' and fixed_hermes(manifest)
+                unverified = isinstance(manifest[key], dict) and manifest[key].get('verified') is False
+                if (fixed or unverified) and os.environ.get('HARNESSGRAD_WORK_ROOT'):
+                    forbidden += (Path(os.environ['HARNESSGRAD_WORK_ROOT']),)
+                if kind == 'pi' and editable_pi:
+                    record = npm_runtime.identity(repo, mount_paths=_npm_mount_paths)
+                else:
+                    record = helper.resolve(repo, environment, forbidden=forbidden)
+                    if kind in ('pi', 'oh-my-pi', 'opencode') and unverified:
+                        payload = Path(record['runtime_paths'][0])
+                        receipt = payload.parents[1] / helper.UNVERIFIED_RECEIPT
+                        if not receipt.is_file() or receipt.resolve() != receipt:
+                            raise ValueError(f'Unverified {name} requires an external installation receipt')
+                        publication = json.loads(receipt.read_text())
+                        if publication.get('instance') != payload.parent.name or publication.get('runtime') != record:
+                            raise ValueError(f'Unverified {name} differs from its external installation receipt')
+                if fixed:
+                    from harnessgrad.execution.python_runtime import python_harness_runtime
+                    declaration = (Path(record['runtime_paths'][0]) if unverified
+                                   else ROOT / 'base_harness/hermes-agent')
+                    python_harness_runtime.admit_external_artifact(
+                        repo, declaration, record['artifact'])
                 # Completeness belongs to the canonical provider contract.
                 # Old receipts without the flag remain diagnostic only.
                 complete = record.get('cacheable') is True
                 values[kind] = _summary(kind, record, complete)
+                if unverified:
+                    values[kind]['verified'] = False
                 if kind == 'opencode':
                     values[kind]['wire'] = helper.execution_wire(environment)
                 if content and complete:
                     values[kind]['content_sha256'] = _content_digest(kind, record)
-            elif manifest.get('name') == name and (manifest.get('runtime') or {}).get('kind') != 'python':
+            elif kind == 'opencode' and adapter == name and '_opencode_source' in manifest:
+                if bun is None or 'installation' not in bun['declaration']:
+                    raise ValueError('OpenCode editable mode requires a managed Bun installation')
+                helper = _provider(relative)
+                source = helper.source_identity(repo, manifest)
+                values[kind] = _summary(kind, source, True)
+                values[kind]['wire'] = helper.execution_wire(environment)
+                if source.get('verified') is False:
+                    values[kind]['verified'] = False
+                if content:
+                    values[kind]['content_sha256'] = values[kind]['installation_sha256']
+            elif adapter == name and (runtime or {}).get('kind') != 'python':
                 values[kind] = {'kind': kind, 'complete': False, 'cacheable': False}
-        if (not values and (manifest.get('runtime') or {}).get('kind') != 'python'
-                and (manifest.get('name') in ('openclaw', 'opencode') or manifest.get('runtime_paths'))):
+        if (not values and (runtime or {}).get('kind') != 'python'
+                and (adapter == 'openclaw' or manifest.get('runtime_paths'))):
             values['external'] = {'kind': 'external', 'complete': False, 'cacheable': False}
         return values
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
@@ -93,7 +230,12 @@ def identities(repo, env=None, *, content=False):
 def _content_digest(kind, record):
     """Fingerprint the admitted command, closure and relative layout."""
     from harnessgrad.provenance.runtime_content import digest
-    if kind == 'opencode':
+    if kind == 'hermes-agent' and record.get('schema') == 2:
+        from harnessgrad.execution.python_runtime.python_artifacts import canonical
+        from harnessgrad.provenance.runtime_content import artifact
+        value = {k: v for k, v in record.items() if k not in {'argv', 'runtime_paths', 'artifact'}}
+        return digest({**value, 'artifact': artifact(record['artifact'], artifact_canonical=canonical)})
+    if kind in ('opencode', 'pi', 'oh-my-pi', 'hermes-agent'):
         return digest({k: v for k, v in record.items() if k not in {'argv', 'runtime_paths'}})
 
     roots = list(dict.fromkeys(Path(path) for path in record['runtime_paths']))

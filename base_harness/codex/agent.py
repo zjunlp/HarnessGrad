@@ -276,8 +276,8 @@ def run(task: dict, workdir: Path) -> int:
                 (workdir / "codex.stderr.log").open("w") as errors:
             def record(value):
                 trace.write(json.dumps(value, ensure_ascii=False) + "\n")
-            record({"harness_identity": {"harness": "codex-agent",
-                    "agent_backend": "codex", "agent_model": model,
+            record({"harness_identity": {"harness": "codex",
+                    "agent_backend": "openai", "agent_model": model,
                     "codex_runtime": selected, "candidate_resources": resource_identity},
                     "task_id": task.get("task_id")})
             if plugin_receipts:

@@ -41,8 +41,12 @@ def test_generated_bun_state_is_filtered_before_candidate_validation(tmp_path, m
     generated.write_text("def broken(:\n")
     # Only the external Bun parser process is replaced. Source validation,
     # runtime declarations, copying, commits and the measurement gate stay real.
+    binary = tmp_path / "bun"
+    binary.write_bytes(b"fixture executable")
+    cache = tmp_path / "cache"
+    cache.mkdir()
     monkeypatch.setattr(bun_runtime, "runtime_settings",
-                        lambda: (tmp_path / "bun", tmp_path / "cache"))
+                        lambda: (binary, cache))
     monkeypatch.setattr(bun_runtime, "_run", lambda *a, **kw: '{"ok":true}')
     monkeypatch.setenv("HARNESSGRAD_SEED", "1")
 

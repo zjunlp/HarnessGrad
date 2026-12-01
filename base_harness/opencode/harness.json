@@ -1,16 +1,18 @@
 {
   "name": "opencode",
+  "external_adapter": "opencode",
   "version": "0.6.0",
   "path": ".",
   "entrypoint": "agent.py",
   "backend": "cli",
+  "smoke_mock_model": "chat-completions",
   "install": null,
   "env_kinds": [
     "files",
     "exec"
   ],
   "runtime_paths": [],
-  "notes": "Install a dedicated OpenCode release with harnessgrad harness install opencode. The prepared manifest pins the native CLI and its package metadata.",
+  "notes": "Install OpenCode with harnessgrad harness install opencode. Use editable v2 source or a fixed native release.",
   "plugin_capabilities": {
     "skill": {"format": "agent-skills", "directory": ".opencode/skills"},
     "workbench": {"format": "static-html"}

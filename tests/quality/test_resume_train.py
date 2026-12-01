@@ -244,6 +244,51 @@ def test_resume_rebuilds_intermediate_parents_before_restoring_last(tmp_path, re
     assert index["missing"] == {}
 
 
+@pytest.mark.parametrize("rejected_round", [2, 3])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_resume_replays_source_checkpoint_policy_for_unmeasured_rounds(tmp_path, rejected_round, legacy):
+    from eval.ckpt.git_state import commit_state, materialize, restore_index, stage_workspace
+    from harnessgrad.experiment.records import _save_round_state
+
+    run = _run(tmp_path, rounds=(0, 1, 2, 3), platform=None)
+    curve = run / "curve.jsonl"
+    points = [json.loads(line) for line in curve.read_text().splitlines()]
+    original = tmp_path / "original-work"
+    stage_workspace(run / "state_after_round0", original)
+    h0_sha = points[0]["identity"]["harness_sha"]
+    for point in points[1:]:
+        round_no = point["round"]
+        rejected = round_no == rejected_round
+        restore_index(original, h0_sha)
+        (original / "agent.py").write_text(f"# round {round_no}\n")
+        (original / ".gitignore").write_text("local.json\n")
+        (original / "local.json").write_text(json.dumps({"round": round_no}))
+        (original / "harness.json").write_text(json.dumps({"checkpoint_files": ["local.json"]}))
+        sha = commit_state(original, f"round {round_no}", check_source=not rejected,
+                           rejected_candidate=rejected)
+        point["identity"]["harness_sha"] = sha
+        if round_no > 1:
+            # One source was rejected before runtime preparation. The other
+            # failed after its normal source checkpoint had already been made.
+            point["unmeasured"] = {"reason": "source" if rejected else "runtime"}
+        if not legacy:
+            point["checkpoint_rejected"] = rejected
+        _save_round_state(run, round_no, original, rejected_candidate=round_no > 1)
+    recorded = "\n".join(json.dumps(point) for point in points) + "\n"
+    curve.write_text(recorded)
+
+    work = tmp_path / "work"
+    result = _resume_train_state(_args(rounds=4), run, None, work)
+    assert result["staged_sha"] == points[-1]["identity"]["harness_sha"]
+    for point in points[1:]:
+        round_no = point["round"]
+        destination = tmp_path / f"git-round-{round_no}"
+        materialize(work, point["identity"]["harness_sha"], destination)
+        assert (destination / "local.json").is_file() == (round_no != rejected_round)
+    assert json.loads((work / "local.json").read_text()) == {"round": 3}
+    assert curve.read_text() == recorded
+
+
 def test_resume_refuses_corrupt_middle_parent_without_publishing(tmp_path):
     from shutil import copytree
 

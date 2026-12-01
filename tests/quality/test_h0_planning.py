@@ -56,6 +56,23 @@ def donor(tmp_path, control, *, raw=True):
     return root, point
 
 
+def test_h0_commit_refuses_ignored_source_before_a_sha_can_be_used(control):
+    from eval.ckpt.git_state import commit_state, init_repo
+
+    work, manifest, *_ = control
+    (work / "agent.py").write_text("pass\n")
+    (work / ".gitignore").write_text("local.json\n")
+    (work / "local.json").write_text("{}\n")
+    init_repo(work)
+
+    with pytest.raises(h0.H0Refused, match="refusing H0 checkpoint: .*local.json"):
+        h0.commit_h0_source(work, commit_state)
+
+    manifest["checkpoint_files"] = ["local.json"]
+    (work / "harness.json").write_text(json.dumps(manifest))
+    assert h0.commit_h0_source(work, commit_state)
+
+
 @pytest.mark.parametrize("raw", [True, False])
 def test_raw_and_legacy_donors_reuse_exact_trace_and_measurement_facts(control, tmp_path, raw):
     work, manifest, opts, ids, attribution, reporter = control
@@ -81,6 +98,30 @@ def test_wrong_payload_sha_refuses_before_curve_is_read(control, tmp_path):
     with pytest.raises(h0.H0Refused, match="it measured base") as caught:
         h0.load_h0_donor("donor", tmp_path, "different-sha")
     assert caught.value.channel == "stderr"
+
+
+def test_h0_donor_reads_current_external_identity_once_and_checks_both_records(control, tmp_path, monkeypatch):
+    work, _, opts, ids, _, _ = control
+    donor(tmp_path, control)
+    external = {"codex": {"cacheable": True, "installation_sha256": "expected"}}
+    scans = []
+
+    def current(path, *_):
+        scans.append(path)
+        return external
+
+    monkeypatch.setattr(h0.external_runtime, "identities", current)
+    loaded = h0.load_h0_donor("donor", tmp_path, "owned-sha")
+    loaded.point["env"] = h0.external_runtime.fields(external)
+    loaded.payload["base"].update(h0.external_runtime.fields(external))
+    h0.admit_h0_donor_records(loaded, work, ids, opts, setups={}, envs={})
+    assert scans == [work]
+
+    scans.clear()
+    loaded.payload["base"].pop("harness_runtime")
+    with pytest.raises(h0.H0Refused, match="runtime identity is missing"):
+        h0.admit_h0_donor_records(loaded, work, ids, opts, setups={}, envs={})
+    assert scans == [work]
 
 
 @pytest.mark.parametrize("filename", ["h0.json", "curve.jsonl"])
@@ -246,6 +287,22 @@ def test_driver_h0_failure_never_publishes_a_fabricated_point(driver_control, mo
     assert calls == [1]
     assert not (tmp_path / "runs" / kind / "curve.jsonl").exists()
     assert (tmp_path / "runs" / kind / "h0.json").exists() is (kind == "no-score")
+
+
+def test_driver_stops_before_measuring_an_incomplete_h0(driver_control, monkeypatch, tmp_path):
+    driver, execute = driver_control
+    stage = driver.stage_workspace
+
+    def stage_with_ignored_source(source, work):
+        stage(source, work)
+        with (work / ".gitignore").open("a") as ignore:
+            ignore.write("\nlocal.json\n")
+        (work / "local.json").write_text("{}\n")
+
+    monkeypatch.setattr(driver, "stage_workspace", stage_with_ignored_source)
+    monkeypatch.setattr(driver, "evaluate", lambda *a, **k: pytest.fail("measured incomplete H0"))
+    assert execute("missing-source") == 2
+    assert not (tmp_path / "runs/missing-source/curve.jsonl").exists()
 
 
 def test_driver_resume_bypasses_fresh_h0_and_keeps_recorded_ids(driver_control, monkeypatch):

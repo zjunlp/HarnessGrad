@@ -140,7 +140,7 @@ RUN_META: tuple[Field, ...] = (
           "a curve cannot be compared with another curve, and an invalidated run cannot "
           "be told from a valid one", kinds=(dict,)),
     Field("agent_model", "the model that solved the tasks", kinds=(str,)),
-    Field("agent_backend", "how it was reached (`openai`, `codex`, `mock`)", kinds=(str,)),
+    Field("agent_backend", "how the model was reached (for example, `openai` or `mock`)", kinds=(str,)),
     Field("harness", "the base harness this run started from", kinds=(str,)),
     Field("dataset", "the task set", kinds=(str,)),
     Field("verification_context", "private content commitments, omitted from method/actor inputs "

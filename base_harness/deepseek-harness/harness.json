@@ -1,9 +1,11 @@
 {
   "name": "deepseek-harness",
+  "external_adapter": "deepseek-harness",
   "version": "0.5.0",
   "path": ".",
   "entrypoint": "agent.py",
   "backend": "cli",
+  "smoke_mock_model": "chat-completions",
   "install": null,
   "runtime_paths": [],
   "env_kinds": [

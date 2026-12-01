@@ -158,7 +158,8 @@ def _evaluate_train(evaluate, rows, allowed, dataset, profiles, repo, tasks, sco
     def trial(repo, task, **kwargs):
         row = assigned.get(task["task_id"])
         if (row is None or task != row["task"] or set(kwargs) - {"setup", "verifier", "env", "sandbox", "run_id", "run_seed",
-                            "recordings_root", "trial_id", "harness_runtime_identity"}
+                            "recordings_root", "trial_id", "harness_runtime_identity", "_expected_external"}
+                or kwargs.get("_expected_external") not in (None, {})
                 or not kwargs["sandbox"] or not row["verification_context"]
                 or any(row[k] != kwargs.get(k) for k in ("setup", "verifier", "env"))
                 or not supported(task, row["setup"], row["verifier"], row["env"])):

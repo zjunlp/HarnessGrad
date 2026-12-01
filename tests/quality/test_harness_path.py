@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from eval.run import runner
 from harnessgrad.orchestration import source_lease
 
 from tools import validate_harness as validator
@@ -65,6 +66,42 @@ def test_absolute_harness_path_runs(tmp_path):
     points = [json.loads(line) for line in (tmp_path/'runs/a1-test/curve.jsonl').read_text().splitlines()]
     assert len(points) == 1 and len(points[0]['per_task']) == 4
     assert points[0]['measured_by_platform'] is True
+
+
+def test_self_contained_codex_runs_without_external_installation(tmp_path):
+    source = _harness(tmp_path, name='codex')
+    proc = _run(tmp_path, '--harness-path', str(source), '--tasks', 't01')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    point = json.loads((tmp_path/'runs/a1-test/curve.jsonl').read_text().splitlines()[0])
+    assert point['identity']['harness_name'] == 'codex'
+    assert point['per_task'] == {'t01': 1.0}
+    assert all('codex' not in entry for entry in point['env']['harness_runtime'])
+
+
+@pytest.mark.parametrize('source', [
+    ('--harness', 'codex'),
+    ('--harness-path', str(ROOT / 'base_harness/codex')),
+])
+def test_platform_codex_template_requires_installation(tmp_path, source):
+    _refused(_run(tmp_path, *source), 'harnessgrad harness install codex')
+    assert not (tmp_path/'runs/a1-test/curve.jsonl').exists()
+
+
+def test_self_contained_pi_does_not_start_the_adapter_model_relay(tmp_path, monkeypatch):
+    source = _harness(tmp_path, name='pi')
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'openai')
+    monkeypatch.setenv('HG_AGENT_BASE_URL', 'http://127.0.0.1:1/v1')
+    monkeypatch.setenv('HG_AGENT_API_KEY', 'synthetic-key')
+    monkeypatch.setenv('HARNESSGRAD_WORK_ROOT', str(tmp_path))
+
+    def unexpected_relay(*args, **kwargs):
+        pytest.fail('A self-contained harness does not need the Pi model relay')
+
+    monkeypatch.setattr(runner, 'InheritedChatRoute', unexpected_relay)
+    result = runner.run_one(source, {'task_id': 't01', 'goal': 'Return alpha.'},
+                            env={'kind': 'files'},
+                            verifier={'kind': 'answer', 'expected': 'alpha'})
+    assert result.get('verdict', {}).get('passed') is True, result
 
 
 def test_owned_absolute_symlink_runs_after_staging(tmp_path):
@@ -155,6 +192,7 @@ def test_symlink_escape_is_refused(tmp_path, kind, monkeypatch):
 @pytest.mark.parametrize('fields', [
     {'name': 1}, {'version': []}, {'entrypoint': ['agent.py']}, {'name': ' '},
     {'install': ['x']}, {'path': 7}, {'env_kinds': 'files'}, {'env_kinds': [1]},
+    {'external_adapter': {}}, {'external_adapter': 'unknown'},
 ])
 def test_bad_field_types_are_named_problems(tmp_path, fields):
     source = _harness(tmp_path, **fields)

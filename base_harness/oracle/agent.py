@@ -74,7 +74,7 @@ def main() -> int:
         print(proc.stderr[-2000:], file=sys.stderr)
 
     (work / "trace.jsonl").write_text(json.dumps({
-        "harness_identity": {"agent_model": "oracle", "harness": "oracle 1"},
+        "harness_identity": {"agent_model": "oracle", "harness": "oracle"},
         "usage": {"input_tokens": 0, "output_tokens": 0, "calls": 0},
     }) + "\n")
     return 0

@@ -239,15 +239,21 @@ def render_trace(text: str, max_events: int = 14, width: int = 220) -> str:
             continue                                    # accounting, not behaviour
         elif "command" in event:
             ran = str(event.get("command") or "")
+            observation = event.get("observation")
+            if isinstance(observation, dict) and "returncode" in observation:
+                code = observation["returncode"]
+            else:
+                code = event.get("exit", event.get("returncode"))
+            exit_status = str(code) if type(code) is int else "unknown"
             if not ran.strip():
                 # The harness executed the empty string and the shell exited 0, so the model
                 # was told `exit=0` for a step that did nothing. Measured on
                 # `cancel-async-tasks`: ten of thirteen commands were this, and the task
                 # scored 0.0 with a trace that reads as a working harness.
                 lines.append(f"  ran: (EMPTY COMMAND -- nothing ran)"
-                             f"  (exit {event.get('exit')})")
+                             f"  (exit {exit_status})")
             else:
-                lines.append(f"  ran: {ran[:width]}  (exit {event.get('exit')})")
+                lines.append(f"  ran: {ran[:width]}  (exit {exit_status})")
             # `output` first, because that is what the reference harness writes
             # (`loop/agent.py`: `{"command": ..., "exit": ..., "output": ...}`). This
             # looked only for `stdout`/`stderr`, so **every** command's output was
@@ -854,7 +860,7 @@ def loop_facts_block(base: Path) -> str:
             "  **score is the platform's verdict on the artifact; `ended` is only how the run\n"
             "  stopped. A run that ended `budget_exhausted` or `crashed` can still score 1.0 --\n"
             "  do not trade a passing task's budget for a tidier ending.**\n"
-            "  calls=model calls, cmds=commands executed, ans=replies with a final answer,\n"
+            "  calls=model calls, cmds=commands executed, ans=accepted submissions,\n"
             "  repeats=commands re-issued that this run had already run, nudges=the harness's\n"
             "  own repeat warnings, empty=commands that executed nothing (a repaired reply),\n"
             "  clip=outputs shortened before the model saw them, perr=unparseable replies\n")

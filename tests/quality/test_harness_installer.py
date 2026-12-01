@@ -9,6 +9,7 @@ import tempfile
 import pytest
 
 from harnessgrad.cli import main
+from harnessgrad.execution.harness_validation import check, source_identity
 from tools import install_harness
 
 
@@ -24,10 +25,12 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "codex 0.167.2" in supported
     assert "codex 0.169.0" in supported
     assert "codex 0.172.0" in supported
-    assert "opencode 2.2.6" in supported
-    assert "opencode 2.2.7" in supported
-    assert "opencode 2.3.0" in supported
-    assert "opencode 2.4.1" in supported
+    for version in ("1.19.5", "2.2.6", "2.2.7", "2.3.0"):
+        assert f"opencode {version} (fixed npm release, Linux x86-64)" in supported
+    assert "opencode 2.4.0 (fixed GitHub Release, Linux x86-64)" in supported
+    assert "opencode 2.4.1 (fixed GitHub Release, Linux x86-64)" in supported
+    assert "opencode 2.4.2 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    assert "opencode 2.4.3 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "deepseek-harness 0.2.2-rc.1" in supported
     assert "deepseek-harness 0.2.2-rc.3" in supported
     assert "deepseek-harness 0.2.2-rc.5" in supported
@@ -41,7 +44,7 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
 @pytest.mark.parametrize("name, latest, earlier, label", [
     ("openclaw", "2026.11.3", "2026.11.2", "OpenClaw"),
     ("codex", "0.172.0", "0.169.0", "Codex"),
-    ("opencode", "2.4.1", "1.19.5", "OpenCode"),
+    ("opencode", "2.4.3", "2.4.2", "OpenCode"),
 ])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_install_selects_latest_verified_version_only_when_omitted(tmp_path, capsys, monkeypatch,
@@ -83,6 +86,159 @@ def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeyp
     assert f"Using latest verified DeepSeek Harness version {version}" in capsys.readouterr().err
     assert sorted(["0.2.2-rc.10", "0.2.2", "0.2.1", "0.2.2-rc.2"],
                   key=install_harness._version_key) == ["0.2.1", "0.2.2-rc.2", "0.2.2-rc.10", "0.2.2"]
+
+
+def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
+    def install(version, root, *, mode):
+        assert version == "0.23.4"
+        return root / mode
+
+    monkeypatch.setattr(install_harness.hermes, "install", install)
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
+    argv = ["harness", "install", "hermes-agent", "--install-root", str(tmp_path)]
+    assert main(argv) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
+    assert main([*argv, "--mode", "fixed"]) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
+    assert main(["harness", "install", "oh-my-pi", "--mode", "fixed", "--install-root", str(tmp_path)]) == 1
+    assert "--mode is only supported for pi, opencode and hermes-agent" in capsys.readouterr().err
+
+
+def test_opencode_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
+    def editable(version, root):
+        assert version == "2.4.3"
+        return root / "editable"
+
+    def fixed(version, root, **kwargs):
+        assert version == "2.4.3"
+        assert kwargs["repository"] == "anomalyco/opencode"
+        return root / "fixed"
+
+    monkeypatch.setattr(install_harness.opencode, "_editable", editable)
+    monkeypatch.setattr(install_harness.opencode, "install_native_release", fixed)
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
+    argv = ["harness", "install", "opencode", "--install-root", str(tmp_path)]
+    assert main(argv) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
+    assert main([*argv, "--mode", "fixed"]) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
+
+
+@pytest.mark.parametrize("stale_template", [False, True])
+def test_opencode_editable_seed_is_usable_by_harness_path(monkeypatch, capsys, stale_template):
+    from eval.ckpt.git_state import commit_state, materialize, stage_workspace
+
+    installer = install_harness.opencode
+    monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(installer.platform, "machine", lambda: "x86_64")
+
+    def source_archive(version, instance, source):
+        commit, checksum = installer.SOURCE_RELEASES[version]
+        cli = source / "packages/cli"
+        (cli / "src").mkdir(parents=True)
+        (cli / "src/index.ts").write_text("// source fixture\n")
+        (cli / "tsconfig.json").write_text('{"compilerOptions":{}}')
+        (cli / "package.json").write_text(json.dumps({"name": "@opencode/cli", "version": version}))
+        (source / ".gitignore").write_text(".opencode/\n")
+        (source / ".opencode").mkdir()
+        (source / ".opencode/fixture.md").write_text("Upstream tracked source\n")
+        return {"version": version, "release_commit": commit, "source_archive_sha256": checksum,
+                "verified": True}
+
+    def attach_dependencies(harness):
+        declaration = json.loads((harness / "harness.json").read_text())["runtime"]
+        modules = harness / "opencode/node_modules"
+        modules.mkdir()
+        (modules / ".bun").symlink_to(declaration["installation"], target_is_directory=True)
+        (harness / ".state").mkdir()
+        return {"identity": {"declaration": declaration}, "execution_binary": "/fixture/bun",
+                "runtime_paths": []}
+
+    probes = []
+
+    def probe(argv, *, repo, **kwargs):
+        assert (repo / "opencode/node_modules/.bun").is_symlink()
+        probes.append(repo)
+        return subprocess.CompletedProcess(argv, 0, stdout="2.4.3\n", stderr="")
+
+    monkeypatch.setattr(installer, "_source_archive", source_archive)
+    monkeypatch.setattr(installer, "_provision_bun", lambda installation, source: installation.mkdir())
+    monkeypatch.setattr(installer.bun_runtime, "configure", attach_dependencies)
+    monkeypatch.setattr(installer.bun_runtime, "identity", lambda seed: {"kind": "bun"})
+    monkeypatch.setattr(installer.sandbox, "run", probe)
+
+    with tempfile.TemporaryDirectory(prefix="hg-opencode-seed-", dir=Path.home()) as directory:
+        argv = ["harness", "install", "opencode", "--install-root", directory]
+        assert main(argv) == 0
+        seed = Path(capsys.readouterr().out.strip())
+        assert not check(seed)
+        identity = source_identity(seed)
+        assert not (seed / "opencode/node_modules").exists()
+        assert not (seed / ".state").exists()
+        path = "opencode/.opencode/fixture.md"
+        root = Path(directory)
+        work, restored = root / "work", root / "restored"
+        stage_workspace(seed, work)
+        sha = commit_state(work, "H0", check_source=True)
+        materialize(work, sha, restored)
+        assert (restored / path).read_bytes() == (seed / path).read_bytes()
+
+        legacy = seed.with_name("harness")
+        seed.rename(legacy)
+        manifest_path = legacy / "harness.json"
+        manifest = json.loads(manifest_path.read_text())
+        assert path in manifest.pop("checkpoint_files")
+        installer.atomic_json(manifest_path, manifest)
+        attach_dependencies(legacy)
+        receipt_path = seed.parents[1] / "installation.json"
+        receipt = json.loads(receipt_path.read_text())
+        if stale_template:
+            receipt["template_sha256"] = "0" * 64
+            (legacy / "agent.py").write_text("# superseded adapter\n")
+        receipt["source_sha256"] = installer.source_fingerprint(legacy)
+        installer.atomic_json(receipt_path, receipt)
+        with pytest.raises(ValueError, match="outside the harness"):
+            source_identity(legacy)
+        for _ in range(2):
+            assert main(argv) == 0
+            migrated = Path(capsys.readouterr().out.strip())
+            assert migrated == seed.with_name(f"harness-{installer.source_fingerprint(migrated)}")
+            assert not check(migrated)
+            assert source_identity(migrated) == identity
+            assert not (migrated / "opencode/node_modules").exists()
+        assert "checkpoint_files" not in json.loads(manifest_path.read_text())
+        assert json.loads(receipt_path.read_text())["seed"] == migrated.name
+        assert len(probes) == (2 if stale_template else 1)
+
+
+def test_opencode_rejects_editable_v1_without_creating_installation(tmp_path, capsys):
+    root = tmp_path / "store"
+    assert main(["harness", "install", "opencode", "--version", "1.19.6", "--mode", "editable",
+                 "--install-root", str(root)]) == 1
+    assert "OpenCode requires an exact v2 release" in capsys.readouterr().err
+    assert not root.exists()
+
+
+def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
+    def editable(version, root, provision_node):
+        assert version == "1.7.0"
+        assert provision_node is install_harness._toolchain
+        return root / "editable"
+
+    def fixed(version, root, **kwargs):
+        assert version == "1.6.0"
+        return root / "fixed"
+
+    monkeypatch.setitem(install_harness.pi.pi_runtime.SOURCE_RELEASES, "1.7.0",
+                        install_harness.pi.pi_runtime.SOURCE_RELEASES["1.6.0"])
+    monkeypatch.setattr(install_harness.pi, "_editable", editable)
+    monkeypatch.setattr(install_harness.pi, "install_native_release", fixed)
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
+    argv = ["harness", "install", "pi", "--install-root", str(tmp_path)]
+    assert main(argv) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
+    assert main([*argv, "--mode", "fixed"]) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
 
 
 def test_npm_install_checks_registry_integrity_before_ci(tmp_path, monkeypatch):

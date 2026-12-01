@@ -89,7 +89,10 @@ class H0Refused(Exception):
 
 
 def commit_h0_source(work: Path, commit: Callable) -> str:
-    return commit(work, "H0")
+    try:
+        return commit(work, "H0", check_source=True)
+    except ValueError as exc:
+        raise H0Refused(f"refusing H0 checkpoint: {exc}") from exc
 
 
 def load_h0_donor(run_id: str, runs_root: Path, source_sha: str) -> H0Donor:
@@ -139,11 +142,11 @@ def admit_h0_donor_records(donor: H0Donor, work: Path, identities: H0Identities,
         require_dataset(metadata.get("dataset_runtime_identity"), identities.dataset)
         require_dataset(donor.point.get("dataset_runtime_identity"), identities.dataset)
         candidate_runtime.admit(work, identities.initial_actor, envs=envs, setups=setups, sandbox=options.sandbox)
-        external_runtime.admit_reuse(work, donor.point)
+        current_external = external_runtime.admit_reuse(work, donor.point)
         if donor.payload is not None:
             measurement_components.require_same(donor.payload.get("measurement_components"), identities.measurement)
             measurement_components.require_same((donor.payload.get("base") or {}).get("measurement_components"), identities.measurement)
-            external_runtime.admit_reuse(work, donor.payload.get('base') or {})
+            external_runtime.require_records(current_external, donor.payload.get('base') or {})
         candidate_runtime.require_same(metadata.get("harness_runtime_identity"), identities.initial_actor)
         candidate_runtime.require_same(donor.point.get("harness_runtime_identity"), identities.initial_actor)
         scoring_identity.require_same(donor.point.get("scoring_identity"), identities.scoring)

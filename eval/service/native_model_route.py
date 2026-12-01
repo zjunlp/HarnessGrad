@@ -52,8 +52,8 @@ class _Handler(socketserver.BaseRequestHandler):
             if owner.http is not None:
                 from eval.service.http_observation import ObservedReader
                 observation = owner.http.connection()
-                client_reader = ObservedReader(self.request, observation, 'client')
-                upstream_reader = ObservedReader(upstream, observation, 'upstream')
+                client_reader = ObservedReader(self.request, observation, 'client', active=lambda: not owner.stopped)
+                upstream_reader = ObservedReader(upstream, observation, 'upstream', active=lambda: not owner.stopped)
             send = threading.Thread(target=_pump, args=(
                 client_reader, upstream, "client", owner.stats, conn), daemon=True)
             send.start()
@@ -61,6 +61,8 @@ class _Handler(socketserver.BaseRequestHandler):
             send.join()
         except OSError as exc:
             owner.stats.connect_failed(exc)
+            if owner.http is not None and not owner.stopped:
+                owner.http.connect_failure()
         finally:
             upstream.close()
             with owner.lock:
@@ -72,7 +74,7 @@ class _Server(socketserver.ThreadingUnixStreamServer):
 
 
 class NativeModelRoute:
-    def __init__(self, base_url: str, *, observe_http=False, budget_context=None, visual=None):
+    def __init__(self, base_url: str, *, observe_http=False, budget_context=None, visual=None, credential=None):
         parsed = urlsplit(base_url)
         # TLS/userinfo need a different transport contract. Fail rather than
         # quietly dropping encryption, credentials or URL semantics.
@@ -89,7 +91,7 @@ class NativeModelRoute:
         self.http = None
         if observe_http or visual is not None:
             from eval.service.http_observation import HTTPObservation
-            self.http = HTTPObservation(visual)
+            self.http = HTTPObservation(visual, credential=credential)
         self.directory = None
         self.socket_path = None
         self.server = None
@@ -123,6 +125,9 @@ class NativeModelRoute:
         if self.budget_context is not None:
             self.wait_settled()
         return {"transport": "unix+isolated-loopback", **self.stats.as_dict(), **({"budget_stops": list(self.budget_stops)} if self.budget_context is not None else {})}
+
+    def report(self):
+        return self.http.report() if self.http is not None else None
 
     def stop(self):
         with self.lock:

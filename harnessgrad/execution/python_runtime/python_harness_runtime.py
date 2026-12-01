@@ -78,7 +78,9 @@ def declaration_identity(manifest, requirements):
     if not isinstance(manifest, dict):
         raise ValueError("Harness manifest must be an object")
     spec = python_spec(manifest.get("runtime"), manifest.get("install"))
-    _pins(requirements)
+    pins = _pins(requirements)
+    if set(spec.get("overrides", ())) - pins.keys():
+        raise ValueError("Python runtime overrides must have exact pins in the native lock")
     return hashlib.sha256(canonical({"runtime": spec,
         "requirements_sha256": hashlib.sha256(requirements).hexdigest()})).hexdigest()
 
@@ -364,7 +366,14 @@ def validate_binding(binding):
     for key in ("source_sha256", "declaration_sha256", "sha256"):
         if not isinstance(binding[key], str) or not _HASH.fullmatch(binding[key]):
             raise ValueError("Invalid managed Harness identity digest")
-    artifact = binding["artifact"]
+    _validate_artifact(binding["artifact"])
+    value = {key: item for key, item in binding.items() if key != "sha256"}
+    if hashlib.sha256(canonical(value)).hexdigest() != binding["sha256"]:
+        raise ValueError("Managed Harness binding digest mismatch")
+    return json.loads(canonical(binding))
+
+
+def _validate_artifact(artifact):
     if not isinstance(artifact, dict) or set(artifact) != _ARTIFACT_FIELDS:
         raise ValueError("Invalid managed Harness artifact reference")
     for key in ("runtime_id", "dependency_key"):
@@ -384,10 +393,16 @@ def validate_binding(binding):
     if (artifact["python"] != str(venv / "bin/python") or paths[0] != str(venv)
             or artifact["manifest_path"] != str(venv.parent / "artifact.json")):
         raise ValueError("Managed Harness paths do not name one exact runtime")
-    value = {key: item for key, item in binding.items() if key != "sha256"}
-    if hashlib.sha256(canonical(value)).hexdigest() != binding["sha256"]:
-        raise ValueError("Managed Harness binding digest mismatch")
-    return json.loads(canonical(binding))
+
+
+def admit_external_artifact(repo, declaration_repo, artifact):
+    """Check shared dependencies requested by a fixed runtime against the trusted store."""
+    _validate_artifact(artifact)
+    store = store_root(repo)
+    manifest = Path(artifact["manifest_path"])
+    if not manifest.is_relative_to(store):
+        raise RuntimeUnavailable("Fixed runtime dependency artifact is outside the configured Harness store")
+    return _read_artifact(repo, descriptor(declaration_repo), artifact)
 
 
 def _bind(repo, spec, artifact, source_sha):
@@ -439,6 +454,48 @@ def _published(repo, spec, folder):
     return _read_artifact(repo, spec, reference)
 
 
+_SELECT_REQUIREMENTS = """import ensurepip
+from pathlib import Path
+import sys
+
+# Use the PEP 508 parser bundled with the pinned interpreter. This selects
+# markers without resolving URLs, installing packages or reading a project.
+wheels = list((Path(ensurepip.__file__).parent / "_bundled").glob("pip-*.whl"))
+if len(wheels) != 1:
+    raise ValueError("The pinned interpreter must provide its bundled pip wheel")
+sys.path.insert(0, str(wheels[0]))
+from pip._vendor.packaging.requirements import Requirement
+
+for line in Path(sys.argv[1]).read_text().splitlines():
+    line = line.strip()
+    if not line or line.startswith("#"):
+        continue
+    requirement = Requirement(line)
+    if requirement.marker is not None and not requirement.marker.evaluate():
+        continue
+    if requirement.url or requirement.extras:
+        raise ValueError(f"Unsupported active dependency in lock export: {requirement.name}")
+    print(requirement.name + str(requirement.specifier))
+"""
+
+
+def select_locked_requirements(repo, requirements, *, python, timeout_s=120):
+    """Select exact requirements for the pinned interpreter from an upstream lock export."""
+    uv_path = shutil.which("uv")
+    if not uv_path:
+        raise RuntimeUnavailable("uv is required to select locked Harness requirements")
+    uv = Path(uv_path).resolve(strict=True)
+    base = _physical_python(uv, descriptor(repo), python, timeout_s)
+    _base_runtime_paths(repo, base)
+    with tempfile.TemporaryDirectory(prefix="hg-select-lock-") as directory:
+        instance = Path(directory)
+        exported = instance / "exported.txt"
+        exported.write_bytes(requirements)
+        selected = _run([base["executable"], "-I", "-S", "-B", "-c", _SELECT_REQUIREMENTS, exported],
+                        cwd=instance, env=_environment(instance), timeout_s=timeout_s)
+        return _pins(selected.encode())
+
+
 def _build(repo, spec, folder, *, python, allow_downloads, timeout_s):
     uv_path = shutil.which("uv")
     if not uv_path:
@@ -468,6 +525,11 @@ def _build(repo, spec, folder, *, python, allow_downloads, timeout_s):
         resolve = [uv, "--no-config", "--no-python-downloads", "pip", "compile", lock,
                    "--python", base["executable"], "--only-binary", ":all:", "--no-header",
                    "--no-annotate", "--no-emit-index-url", "--no-emit-find-links", "-o", resolved]
+        overrides = spec.get("overrides", [])
+        if overrides:
+            override_file = instance / "overrides.txt"
+            override_file.write_text("".join(f"{name}=={spec['pins'][name]}\n" for name in sorted(overrides)))
+            resolve += ["--overrides", override_file]
         if not allow_downloads:
             resolve.append("--offline")
         if wheelhouse is not None:
@@ -497,12 +559,15 @@ def _build(repo, spec, folder, *, python, allow_downloads, timeout_s):
         shutil.rmtree(instance / "home")
         lock.unlink()
         resolved.unlink()
+        if overrides:
+            override_file.unlink()
         manifest = {"schema": ARTIFACT_SCHEMA, "dependency_key": _key(spec),
             "declaration_sha256": spec["declaration_sha256"], "requirements_sha256": spec["requirements_sha256"],
             "path": str(venv), "runtime_paths": _runtime_paths(repo, venv, base),
             "target": {"platform": sys.platform, "machine": platform.machine()},
             "recipe": {"version": RECIPE_VERSION, "installer": "uv", "wheel_only": True,
                        "no_deps": True, "complete_lock": True,
+                       **({"dependency_overrides": sorted(overrides)} if overrides else {}),
                        "downloads_allowed": bool(allow_downloads), "binary_sha256": digest(uv)},
             "base_python": base, "packages": packages, "files": inventory(venv), "scope": SCOPE}
         atomic_json(instance / "artifact.json", manifest)

@@ -899,7 +899,7 @@ this happened.
 
 | situation | what the platform does |
 | --- | --- |
-| `files`, network omitted | the native sandbox inherits the host network and reaches the model directly |
+| `files`, network omitted | the native sandbox inherits the host network. Live Pi, Oh My Pi and Hermes Chat Completions calls use a task-local loopback relay to the configured HTTP(S) endpoint |
 | `files`, `network: none`, live backend | keeps `--unshare-net`; binds one read-only AF_UNIX model socket and a trusted loopback forwarder, hands the client an ordinary HTTP URL; native plan 4 |
 | `exec`, model on this host | creates the internal network if the task has none, publishes the endpoint, rewrites `HG_AGENT_BASE_URL` for the container |
 | `exec`, model **not** on this host, `network: bridge` | nothing: the harness reaches it over the internet, which the task asked for |
@@ -913,6 +913,13 @@ closed. The harness client, prompts and budgets are unchanged. The socket and
 forwarder are infrastructure mounts, never setup files or task capability metadata,
 and are not projected into verification. Native `bridge` and `services` remain
 unsupported and refused; omitted native network still means inherited host network.
+For the observed Chat Completions routes, a terminal inference failure with HTTP
+401, 403, 429, a server 5xx, or an observed loss of the upstream transport makes a
+failed attempt invalid. Authentication failures require the configured credential.
+A successful retry or passing artifact keeps its ordinary score. A task timeout
+alone has no model-service attribution. The relay keeps only status and transport
+evidence. The dataset's explicit `model_failure_policy` can apply a stricter
+invalidation rule.
 The backend-observation admission rule is: **refuse a declared policy when, and only
 when, this process is not the thing that applies it.** The gate's ownership table is:
 
@@ -1857,7 +1864,22 @@ It is not a cosmetic defect, because the sha is load-bearing in three places:
 address: equal trees get equal names, `.gitignore` applies by construction (so a harness's
 own `.state/` scratch cannot enter its identity), and the object it names is in the object
 store -- `materialize` can still `git archive` it, which a hash computed outside git could
-not. Two consequences worth stating rather than discovering:
+not.
+
+A checkpoint eligible for measurement stages owned source files in `harness.json.checkpoint_files`
+by their exact paths, including paths matched by Git ignore rules. The final training H0
+commit, standalone evaluation, and improved candidate commits check for ignored source
+that would be missing from Git. An incomplete training H0 stops before measurement or
+score reuse. An incomplete improved candidate is recorded as unmeasured with the omitted
+paths. Rename the files or add exact `.gitignore` exceptions before submitting them again.
+Runtime state, dependency directories, and editor backups are excluded from this check.
+
+Mode A records `checkpoint_rejected` on each improved round. Resume uses it to
+rebuild the Git tree from the H0 index with the original staging rules and
+checks the tree hash against the recorded round. A later runtime preparation
+failure still retains the normal staging rules used for its source checkpoint.
+
+Two consequences worth stating rather than discovering:
 
 * **`reset_hard` had to take trees as well as commits.** `git checkout --force <tree>`
   fails with `pathspec ... did not match any file(s)`, and `git reset --hard <tree>` fails

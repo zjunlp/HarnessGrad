@@ -1,47 +1,61 @@
 # OpenCode Harness
 
-The adapter runs the released OpenCode CLI from a prepared Harness copy.
-On Linux x86-64 with Bubblewrap, install the verified npm releases with:
+Install OpenCode on Linux x86-64 with Bubblewrap.
 
 ```sh
-harnessgrad harness install opencode --version 1.19.5
 HARNESS_DIR=$(harnessgrad harness install opencode)
+harnessgrad harness install opencode --mode fixed
+harnessgrad harness install opencode --mode fixed --version 2.4.1
+harnessgrad harness install opencode --version 1.19.5
 ```
 
 Use the printed directory with `harnessgrad run --harness-path`. Omitting
-`--version` selects the latest verified release, currently `2.4.1`.
+`--version` selects the latest verified release for the selected mode, currently
+`2.4.3`.
 `--install-root` selects the dedicated store, which defaults to
 `harnessgrad/base-harnesses` under the user data directory.
 
-The installer uses Node.js 24.22.2 and npm 11.19.1 to install the exact native
-package. It checks the npm archive digest and retains the lockfile.
-`1.19.5` uses `opencode-linux-x64`. The verified 2.x releases use
-`@opencode/cli-linux-x64`.
-Tasks invoke the native executable directly. The prepared manifest records
-the executable and its package metadata as read-only bindings, together with
-their hashes and modes. Preparation checks the version in a network-isolated
-sandbox. Explicit unverified v1 or v2 releases are attempted with a warning.
+**Editable** is the default for the latest verified v2 release. The installer verifies the source archive, prepares
+Bun 1.4.4 and populates a dependency store using the upstream lockfile. The H0
+candidate contains OpenCode source in `opencode/`, where the improve agent can
+edit it. Evaluation uses the current candidate's TypeScript and mounts Bun and
+the prepared dependencies read-only. TypeScript edits can reuse that store.
+The installer materializes internal source file links for portable snapshots.
+Both source preparation and the CLI run use locked dependencies. Evaluation
+requires a sandbox and uses no package downloads.
 
-To bind an existing npm native installation, copy the Harness and run
+**Fixed** uses a Linux x86-64 executable. Verified GitHub Release versions are `2.4.0`, `2.4.1`, `2.4.2`, and `2.4.3`.
+The installer verifies the archive and executable and probes the CLI version
+with network access disabled. Evaluation mounts the executable read-only, and the
+candidate contains the adapter.
+
+The fixed installer also supports native npm packages. OpenCode 1.x uses
+`opencode-linux-x64`, and npm installations of 2.x use `@opencode/cli-linux-x64`.
+The installer verifies the archive digest of known packages, retains the lockfile,
+and binds the executable and package metadata read-only. Requesting 1.x, a
+verified npm-only version (2.2.6, 2.2.7 or 2.3.0), or 2.4.1 without a mode
+selects a fixed installation.
+
+Verification is tracked per installation mode. An explicit release
+unverified for the selected mode produces a warning and installation proceeds
+without a confirmation prompt.
+
+To bind an existing v1 or v2 native npm installation, run
 `python3 tools/configure_opencode_harness.py "$HARNESS_DIR" --opencode "$OPENCODE_BIN"`.
 `OPENCODE_BIN` points to the Linux x86-64 ELF executable at `bin/opencode` inside
-its native npm package, with `package.json` at the package root. Prepare a fresh
-copy for a different installation to keep the original binding available for
-earlier experiments.
+its native npm package, with `package.json` at the package root.
 
-Both release series use `run --format json` for tool events. The adapter uses
-each series' provider configuration and session export to record the final
-answer and usage. It keeps OpenCode's configuration and state local to the
-task and passes the task's model endpoint and credential. Set
+Both release series use `run --format json` for tool events. The adapter reads
+the final answer and usage from `export` in v1 and `session export` in v2.
+It keeps OpenCode's configuration and state local to the task and passes the task's model endpoint and credential. Set
 `HG_AGENT_OPENCODE_WIRE` to `responses` for a Responses endpoint. The default
 transport is Chat Completions (`chat`). The platform records the effective
 transport in the measurement's runtime identity. Cache reuse, H0 reuse, and
 resume require a matching transport. If the recorded runtime identity omits
 the transport, start a new run and measure again.
 
-To resume an experiment with a schema 2 OpenCode source binding, use the
-original platform revision and source binding. Start a new run when moving
-that experiment to an npm release.
+Start a new run when switching versions or installation modes. Historical schema 2
+source bindings require the original platform revision to resume.
 
 The task prompt does not prohibit native subagents. Parent and child sessions are
 recorded separately; child text cannot replace the parent answer. For 2.x, token

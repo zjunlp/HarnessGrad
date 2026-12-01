@@ -133,6 +133,15 @@ def test_assigned_training_packet_and_real_score(candidate, http, tmp_path):
     assert cached["cached_tasks"] == ["assigned"] and len(http.packets) == 1
 
 
+def test_expected_external_runtime_keeps_trial_local(candidate, http, tmp_path, monkeypatch):
+    identity = {"codex": {"kind": "codex", "schema": 1, "installation_sha256": "a" * 64,
+                          "complete": True, "cacheable": True}}
+    monkeypatch.setattr(runner.external_runtime, "identities", lambda *args, **kwargs: identity)
+    result = measure(candidate, selection(), tmp_path / "run")
+    assert result["per_task"] == {"assigned": 1.0}
+    assert http.packets == []
+
+
 @pytest.mark.parametrize("tid", IDS[2:])
 def test_explicit_holdout_uses_native_score(candidate, http, tmp_path, tid):
     plan = selection("eval", tid)

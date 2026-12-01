@@ -1,5 +1,5 @@
 {
- "name":"claude-code","version":"0.1.0","path":".","entrypoint":"agent.py","backend":"cli","install":null,"runtime_paths":[],"env_kinds":["files","exec"],
+ "name":"claude-code","external_adapter":"claude-code","version":"0.1.0","path":".","entrypoint":"agent.py","backend":"cli","install":null,"runtime_paths":[],"env_kinds":["files","exec"],
  "plugin_capabilities": {
   "skill": {"format": "agent-skills", "directory": "skills"},
   "workbench": {"format": "static-html"}

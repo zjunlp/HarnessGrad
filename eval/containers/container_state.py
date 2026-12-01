@@ -26,12 +26,16 @@ import eval.observe.progress as progress_mod
 from eval.observe import trial_dispatch
 import eval.service.services as services_mod
 import eval.service.web_gateway as web_gateway_mod
+from eval.containers import external_runtime
 from harnessgrad.execution import candidate_runtime
 from harnessgrad.execution.python_runtime import python_exec_runtime
 from eval.service.services import label
 from eval.ckpt.git_state import STATE_DIRNAME
 from eval.run.integrity import PLATFORM_ROOT
 from eval.run.task_contract import runtime_task, with_cli_task
+from eval.run.task_output import (
+    answer_contains_credential, credential_refusal, protect_agent_output, redact_diagnostic, redact_trace,
+)
 from eval.observe.tracing import _last_identity, _materialize
 from eval.verification.verifier import _verify_container_state
 
@@ -172,6 +176,7 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                 if managed is not None:
                     child_env = python_exec_runtime.actor_environment(child_env,
                         python_exec_runtime.placement(managed, env_spec)['artifact'], image=True)
+                credential = protect_agent_output(external_runtime.adapter_name(manifest, repo), child_env)
 
                 if env_spec.get("web"):
                     web_gateway = web_gateway_mod.WebGateway(
@@ -214,7 +219,8 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                     trial_dispatch.mark("dispatched")
                     proc = container_mod.exec_in(name, argv, cwd=task_mount,
                                                  env=child_env, timeout_s=timeout_s)
-                    exit_code, stderr = proc.returncode, proc.stderr[-2000:]
+                    exit_code = proc.returncode
+                    stderr = redact_diagnostic(proc.stderr, credential)[-2000:]
                 except subprocess.TimeoutExpired:
                     exit_code, stderr = -1, f"timeout after {timeout_s}s"
 
@@ -225,6 +231,11 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                 # platform failures, never harness scores.
                 try:
                     container_mod.stop(name)
+                    # Inspect the text submission before keeping a scored image.
+                    if container_mod.cp_out(name, f"{task_mount}/answer.txt", staging / "answer.txt"):
+                        answer = (staging / "answer.txt").read_text()
+                        if answer_contains_credential(answer, credential):
+                            return credential_refusal(task)
                     snapshot = container_mod.commit(name, snapshot_tag)
                 except container_mod.SnapshotUnavailable as exc:
                     return {"task_id": tid,
@@ -235,14 +246,10 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                             "harness_runtime": runtime_record(),
                             "model_gateway": None, "web_gateway": None}
 
-                # What the harness produced, read back out of the snapshot. `cp_out` is a
-                # best-effort read: a harness that wrote no trace is a fact to record.
+                # A stopped container still has its diagnostic files.
                 if container_mod.cp_out(name, f"{task_mount}/trace.jsonl",
                                         staging / "trace.jsonl"):
-                    trace = (staging / "trace.jsonl").read_text()
-                if container_mod.cp_out(name, f"{task_mount}/answer.txt",
-                                        staging / "answer.txt"):
-                    answer = (staging / "answer.txt").read_text()
+                    trace = redact_trace((staging / "trace.jsonl").read_text(), credential)
 
             # Steps 5-9.
             with phases("verify"):

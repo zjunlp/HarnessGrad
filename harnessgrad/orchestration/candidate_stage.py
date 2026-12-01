@@ -30,7 +30,7 @@ from . import source_lease
 class WorkspaceOps:
     """The composition root's two workspace mutation capabilities."""
     stage: Callable[[Path, Path], None]
-    commit: Callable[[Path, str], str]
+    commit: Callable[..., str]
 
 
 @dataclass(frozen=True)
@@ -216,6 +216,7 @@ def prepare_committed_candidate(work: Path, options: PreparationOptions, *, envs
         journal.fixed_snapshot(work, fixed_sha)
     started = time.monotonic()
     try:
+        external_runtime.require_prepared(work)
         donor = donor_actor_binding(options, eval_from)
         preparation = candidate_runtime.prepare(work, binding=donor, envs=envs, setups=setups, sandbox=options.sandbox,
             **({'extend_images': True} if options.side == 'eval' and options.from_run
@@ -234,9 +235,10 @@ def prepare_committed_candidate(work: Path, options: PreparationOptions, *, envs
 
 def bind_external_candidate(work: Path, journal: PreparationJournal):
     try:
+        external_runtime.require_prepared(work)
         identities = external_runtime.identities(work)
         journal.external(identities)
-    except external_runtime.RuntimeUnavailable as exc:
+    except (OSError, ValueError) as exc:
         journal.reporter.note(f'refusing external actor runtime: {exc}', level='error')
         raise CandidateStageRefused() from exc
     return identities

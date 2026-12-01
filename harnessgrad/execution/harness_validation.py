@@ -12,15 +12,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack, nullcontext
 import hashlib
 import json
+import os
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path, PureWindowsPath
+
+from eval.service import mock_model
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -33,7 +36,8 @@ REQUIRED = ("name", "version", "entrypoint")
 #: was refusing runs on the strength of them. A validator that misdescribes the
 #: contract is worse than no validator, because it is believed.
 KNOWN = ("name", "version", "path", "entrypoint", "backend", "install",
-         "env_kinds", "runtime_paths", "runtime", "role", "notes",
+         "env_kinds", "runtime_paths", "runtime", "role", "notes", "mock_model", "checkpoint_files",
+         "external_adapter", "smoke_mock_model",
          # Read by `harnessgrad.core.components.declared_components` and written onto every curve
          # point as `editable_surface_components` (`harnessgrad/loops/mode_a.py`). It landed
          # on 2026-11-02 with the declarations themselves; leaving it out of this tuple would
@@ -318,6 +322,12 @@ def check(root: Path) -> list[dict]:
     for field in REQUIRED:
         if not isinstance(man.get(field), str) or not man[field].strip():
             problem('manifest-invalid', f"harness.json field {field!r} must be a non-empty string", field)
+    if 'external_adapter' in man:
+        from eval.containers import external_runtime
+        try:
+            external_runtime.adapter_name(man, root)
+        except external_runtime.RuntimeUnavailable as exc:
+            problem('manifest-invalid', str(exc), 'external_adapter')
 
     backend = man.get("backend", "cli")
     if backend != "cli":
@@ -359,6 +369,12 @@ def check(root: Path) -> list[dict]:
     kinds = man.get('env_kinds')
     if kinds is not None and (not isinstance(kinds, list) or any(not isinstance(k, str) or not k for k in kinds)):
         problem('manifest-invalid', '`env_kinds` must be a list of non-empty strings', 'env_kinds')
+    if "mock_model" in man and (man["mock_model"] != mock_model.PROFILE or kinds not in (None, ["files"])):
+        problem('manifest-invalid', '`mock_model` must be "chat-completions" and requires a files harness',
+                'mock_model')
+    if "smoke_mock_model" in man and man["smoke_mock_model"] not in mock_model.SMOKE_PROFILES:
+        problem('manifest-invalid', '`smoke_mock_model` must be "chat-completions" or "responses"',
+                'smoke_mock_model')
 
     role = man.get("role", "harness")
     if role not in ROLES:
@@ -390,7 +406,7 @@ def check(root: Path) -> list[dict]:
     return problems
 
 
-def validate(root: Path, smoke: bool) -> list[str]:
+def validate(root: Path, smoke: bool, *, work_root: Path | None = None) -> list[str]:
     """Compatibility adapter for existing CLI and candidate string diagnostics."""
     root = Path(root)
     errs = [p['detail'] for p in check(root)]
@@ -409,13 +425,20 @@ def validate(root: Path, smoke: bool) -> list[str]:
         runtime = man.get('runtime')
         if isinstance(runtime, dict) and runtime.get('kind') == 'python':
             return [_MANAGED_PYTHON_SMOKE_UNSUPPORTED]
-        base = root / man.get('path', '.')
-        errs.extend(_smoke(base, base / man['entrypoint']))
+        return _sandbox_smoke(root, work_root)
 
     return errs
 
 
 _SMOKE_TIMEOUT = 120
+
+
+def _sandbox_smoke(root, work_root):
+    scratch = tempfile.TemporaryDirectory(prefix="hg-cli-smoke-") if work_root is None else nullcontext()
+    with scratch as directory:
+        target = Path(directory) / "work" if work_root is None else work_root
+        return [problem["detail"] for problem in smoke(root, platform=ROOT, work_root=target,
+                                                        trusted_external=True)]
 
 
 def _smoke_tail(stdout, stderr) -> str:
@@ -447,19 +470,22 @@ def _smoke_temporary(parent, prefix, io_budget=None):
             io_budget(-reserved)
 
 
-def _smoke_copy(source, target, charge, *, root, managed=False):
+def _smoke_copy(source, target, charge, *, root, ignored=(), managed=False, allow_links=False):
     mode = source.lstat().st_mode
     if stat.S_ISDIR(mode):
         charge(4096)
         target.mkdir()
         for child in source.iterdir():
+            if child.name in ignored:
+                continue
             if managed:
                 from eval.ckpt.source_tree import PYTHON_GENERATED, PYTHON_BYTECODE
                 if child.name in PYTHON_GENERATED or child.name.endswith(PYTHON_BYTECODE):
                     continue
             if source == root and child.name == '.state':
                 continue  # State is per-task tmpfs, never the uploaded cache contents.
-            _smoke_copy(child,target/child.name,charge,root=root,managed=managed)
+            _smoke_copy(child, target/child.name, charge, root=root, ignored=ignored,
+                        managed=managed, allow_links=allow_links)
     elif stat.S_ISREG(mode):
         charge(4096)
         with source.open('rb') as incoming, target.open('xb') as output:
@@ -467,6 +493,14 @@ def _smoke_copy(source, target, charge, *, root, managed=False):
                 charge(len(chunk))
                 output.write(chunk)
         target.chmod(0o644 | (mode & 0o111))
+    elif allow_links and stat.S_ISLNK(mode):
+        try:
+            owned = _owned(root, source)
+        except ValueError as exc:
+            raise OSError(str(exc)) from exc
+        charge(4096)
+        # The copy has the same relative layout. Rebase even absolute source links.
+        target.symlink_to(os.path.relpath(owned, source.parent))
     else:
         raise OSError(f'smoke source contains a nonordinary entry: {source.name}')
 
@@ -480,7 +514,7 @@ def _smoke_work_root(path, io_budget):
     path.mkdir()
 
 
-def _smoke(base: Path, entry: Path, *, runner=None, temp_root=None, io_budget=None) -> list[str]:
+def _smoke(entry: Path, *, runner, temp_root=None, io_budget=None) -> list[str]:
     """Run the harness on a trivial task and check it writes an answer.
 
     Deliberately trivial: this checks the *contract*, not the harness's quality.
@@ -497,9 +531,7 @@ def _smoke(base: Path, entry: Path, *, runner=None, temp_root=None, io_budget=No
         try:
             argv = [sys.executable, str(entry.resolve()), "--task", str(task),
                     "--workdir", str(tmpd)]
-            proc = (runner(argv, tmpd) if runner is not None else subprocess.run(
-                argv, capture_output=True, text=True, errors="replace",
-                timeout=_SMOKE_TIMEOUT, cwd=tmpd))
+            proc = runner(argv, tmpd)
         except subprocess.TimeoutExpired as exc:
             return [f"smoke run timed out after {_SMOKE_TIMEOUT}s; "
                     + _smoke_tail(exc.stdout, exc.stderr)]
@@ -528,14 +560,18 @@ def prepared_dependency_binding(root: Path) -> dict:
     return python_harness_runtime.identity(root)
 
 
-def smoke(root: Path, *, platform: Path, work_root: Path, io_budget=None) -> list[dict]:
+def smoke(root: Path, *, platform: Path, work_root: Path, io_budget=None, trusted_external=False) -> list[dict]:
     """Shared smoke contract in the existing sandbox, with no host fallback.
 
-    Uploaded paths are never runtime mounts. A charged private copy stays read-only,
-    with the runner's per-task state tmpfs and a separate writable task directory.
+    CLI smoke can mount an admitted external release. Uploaded paths are never
+    runtime mounts. A charged private copy stays read-only, with the runner's
+    per-task state tmpfs and a separate writable task directory.
     This is an interface probe, not a benchmark measurement.
     """
-    from eval.containers import sandbox
+    from eval.ckpt.source_tree import BUN_GENERATED
+    from eval.containers import bun_runtime, external_runtime, npm_runtime, sandbox
+    from eval.service.modelgate import GatewayUnavailable
+    from eval.service.native_model_route import NativeModelRoute
     from harnessgrad.execution import candidate_runtime
     from harnessgrad.execution.python_runtime import python_exec_runtime
 
@@ -548,8 +584,30 @@ def smoke(root: Path, *, platform: Path, work_root: Path, io_budget=None) -> lis
     if problems:
         return problems
     man = json.loads((root/'harness.json').read_text(encoding='utf-8'))
-    runtime = man.get('runtime')
-    managed = isinstance(runtime, dict) and runtime.get('kind') == 'python'
+    kind = (man.get('runtime') or {}).get('kind')
+    managed = kind == 'python'
+    bun = kind == 'bun'
+    npm = npm_runtime.owns_source(man)
+    if npm and not trusted_external:
+        return [{'code': 'service-not-ready', 'detail': 'Pi editable smoke requires a trusted external installation'}]
+    if bun and not trusted_external:
+        return [{'code': 'service-not-ready', 'detail': 'Bun smoke requires a trusted local runtime'}]
+    profile = man.get("smoke_mock_model", man.get("mock_model"))
+    external_paths = ()
+    try:
+        adapter = external_runtime.adapter_name(man, root) if trusted_external else None
+        if profile is None and adapter:
+            # Older installations retain the manifest that was copied at install time.
+            template = json.loads((ROOT / 'base_harness' / adapter / 'harness.json').read_text())
+            profile = template.get("smoke_mock_model")
+        if adapter and not (managed or bun):
+            external_runtime.require_prepared(root, {})
+            values = external_runtime.identities(root, {})
+            if not any(identity.get("installation_sha256") for identity in values.values()):
+                raise ValueError(f'prepare the external release with harnessgrad harness install {adapter}')
+            external_paths = tuple(map(Path, man.get("runtime_paths") or ()))
+    except (OSError, ValueError) as exc:
+        return [{'code': 'service-not-ready', 'detail': str(exc)}]
     binding = None
     if managed:
         try:
@@ -574,8 +632,12 @@ def smoke(root: Path, *, platform: Path, work_root: Path, io_budget=None) -> lis
 
     def run(argv, task_dir):
         try:
-            runtime_paths = ()
+            runtime_paths = external_paths
             visible_paths = ()
+            try:
+                package_overlays = npm_runtime.overlays(copy_root) if npm else ()
+            except ValueError as exc:
+                raise sandbox.SandboxUnavailable(str(exc)) from exc
             if managed:
                 admit_copy()
                 artifact = python_exec_runtime.placement(binding)['artifact']
@@ -598,12 +660,28 @@ def smoke(root: Path, *, platform: Path, work_root: Path, io_budget=None) -> lis
                                                  + _smoke_tail(ready.stdout, ready.stderr))
             if managed:
                 admit_copy()
-            result = sandbox.run(argv, platform=platform, work_root=work_root,
-                               task_dir=task_dir, env=env, repo=copy_root,state_dirs=(state,),
-                               timeout_s=_SMOKE_TIMEOUT, cwd=task_dir, network='none',
-                               limits=limits, runtime_paths=runtime_paths,
-                               visible_paths=visible_paths, platform_interpreter=not managed,
-                               opaque_source_dirs=('.git', '_harnessgrad', '.opencode-state', '.state') if managed else ())
+            with ExitStack() as session:
+                child_env, route_options = env, {}
+                if bun:
+                    bun_env = bun_runtime.admit(copy_root, env)
+                    prepared = bun_runtime.prepare(copy_root, lifetime=session, environment=env)
+                    bun_env['HG_HARNESS_BUN'] = prepared['execution_binary']
+                    runtime_paths = tuple(Path(path) for path in prepared['runtime_paths'])
+                    child_env = {**env, **bun_env}
+                if profile:
+                    model_env = session.enter_context(mock_model.environment(man["name"], child_env, profile=profile))
+                    child_env = {**child_env, **model_env}
+                    route = NativeModelRoute(model_env["HG_AGENT_BASE_URL"]).start()
+                    session.callback(route.stop)
+                    route_options = {"model_socket": route.socket_path, "model_path": route.path}
+                result = sandbox.run(argv, platform=platform, work_root=work_root,
+                                   task_dir=task_dir, env=child_env, repo=copy_root, state_dirs=(state,),
+                                   timeout_s=_SMOKE_TIMEOUT, cwd=task_dir, network='none',
+                                   limits=limits, runtime_paths=runtime_paths,
+                                   visible_paths=visible_paths, platform_interpreter=not managed,
+                                   package_overlays=package_overlays,
+                                   opaque_source_dirs=('.git', '_harnessgrad', '.opencode-state', '.state') if managed else (),
+                                   **route_options)
             if managed:
                 admit_copy()
             return result
@@ -614,7 +692,9 @@ def smoke(root: Path, *, platform: Path, work_root: Path, io_budget=None) -> lis
         _smoke_work_root(work_root,io_budget)
         with _smoke_temporary(work_root,'hg-smoke-source-',io_budget) as (temporary,charge):
             copy_root = temporary/'harness'
-            _smoke_copy(root,copy_root,charge,root=root,managed=managed)
+            ignored = BUN_GENERATED if bun else _NOT_SOURCE
+            _smoke_copy(root, copy_root, charge, root=root, ignored=ignored, managed=managed,
+                        allow_links=trusted_external and not managed)
             state = copy_root/'.state'
             charge(4096)
             state.mkdir()
@@ -623,9 +703,10 @@ def smoke(root: Path, *, platform: Path, work_root: Path, io_budget=None) -> lis
                 artifact = python_exec_runtime.placement(binding)['artifact']
                 env = python_exec_runtime.actor_environment(env, artifact)
             base = copy_root/man.get('path','.')
-            errors = _smoke(base, base/man['entrypoint'],runner=run,
+            errors = _smoke(base/man['entrypoint'],runner=run,
                             temp_root=work_root.parent,io_budget=io_budget)
-    except (sandbox.SandboxUnavailable, OSError, candidate_runtime.RuntimeUnavailable) as exc:
+    except (sandbox.SandboxUnavailable, GatewayUnavailable, OSError, candidate_runtime.RuntimeUnavailable,
+            bun_runtime.RuntimeUnavailable) as exc:
         return [{'code': 'service-not-ready', 'detail': str(exc)}]
     return [{'code': 'smoke-failed', 'detail': error} for error in errors]
 
@@ -633,7 +714,7 @@ def smoke(root: Path, *, platform: Path, work_root: Path, io_budget=None) -> lis
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("harness")
-    ap.add_argument("--work-root", type=Path, help="external writable root required for managed sandbox smoke")
+    ap.add_argument("--work-root", type=Path, help="external writable root for smoke (required for managed Python)")
     ap.add_argument("--check-runtime", action="store_true", help="read-only template source/prepared dependency check; not actor-source admission")
     ap.add_argument("--smoke", action="store_true",
                     help="also run the harness on a trivial task")
@@ -643,7 +724,7 @@ def main() -> int:
     print(f"validating {root}")
     from harnessgrad.execution import candidate_runtime
     managed = candidate_runtime.has_python(root) if not check(root) else False
-    errs = validate(root, args.smoke and not managed)
+    errs = validate(root, args.smoke and not managed, work_root=args.work_root)
     if not errs and args.check_runtime:
         if not managed:
             errs = ['--check-runtime requires a managed Python harness']

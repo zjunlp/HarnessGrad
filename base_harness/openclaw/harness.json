@@ -1,5 +1,6 @@
 {
   "name": "openclaw",
+  "external_adapter": "openclaw",
   "version": "0.8.0",
   "path": ".",
   "entrypoint": "agent.py",

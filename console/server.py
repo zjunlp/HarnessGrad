@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections import OrderedDict
 import hashlib
 import http.client
 import importlib.util
@@ -114,9 +115,70 @@ def _launch_paths():
                              STATE_ROOT / 'methods')
 
 
-def _invocation_port():
-    return launch.InvocationPort(guard_launch, launch_argv, launch_env,
-                                 lambda form: launch._custom_method(form, _launch_paths()))
+def _invocation_port(*, preview=False):
+    effective_env = None
+
+    def environment(form):
+        # A preview or start owns one configuration snapshot, including the wire
+        # used in the installation fingerprint and passed to the driver.
+        nonlocal effective_env
+        if effective_env is None:
+            effective_env = launch_env(form)
+        return effective_env
+
+    def validate(form, **kwargs):
+        if form.get("harness") == "opencode":
+            return guard_launch(form, resolve_environment=environment, **kwargs)
+        return guard_launch(form, **kwargs)
+
+    return launch.InvocationPort(validate, launch_argv, environment,
+                                 lambda form: launch._custom_method(form, _launch_paths()),
+                                 lambda form: _installed_harness(
+                                     form, environment=environment(form), preview=preview))
+
+
+def _harness_install_root():
+    from tools import install_harness
+    custom = os.environ.get("HG_CONSOLE_HARNESS_INSTALL_ROOT")
+    return (pathlib.Path(custom).expanduser().resolve() if custom else install_harness.default_root()), bool(custom)
+
+
+_installation_previews = OrderedDict()
+_installation_previews_lock = threading.Lock()
+
+
+def _installed_harness(form, *, environment=None, preview=False):
+    from tools import install_harness
+    from tools.harness_setup import installation_store
+    name = form["harness"]
+    if name not in installation_store.MODES:
+        return None
+    if environment is None:
+        environment = launch_env(form)
+    root, custom = _harness_install_root()
+    mode, version = form.get("harness_mode") or "", form.get("harness_version") or ""
+    ambient = dict(os.environ)
+    if preview:
+        # The launch form only overrides backend, model connection and OpenCode wire.
+        # The connection is validated separately and does not select an installation.
+        ambient_sha = hashlib.sha256(json.dumps(ambient, sort_keys=True).encode()).digest()
+        key = (root, custom, name, mode, version, ambient_sha,
+               environment.get("HG_AGENT_BACKEND"), environment.get("HG_AGENT_OPENCODE_WIRE"))
+        with _installation_previews_lock:
+            previous = _installation_previews.pop(key, None)
+            if previous is not None and form.get("installation_sha256") == previous["sha256"]:
+                _installation_previews[key] = previous
+                return previous
+
+    selected = installation_store.select(root, name, mode, version,
+        verified_versions=install_harness.verified_versions, version_key=install_harness._version_key,
+        env={**ambient, **environment}, custom_root=custom)
+    if preview:
+        with _installation_previews_lock:
+            _installation_previews[key] = selected
+            if len(_installation_previews) > 32:
+                _installation_previews.popitem(last=False)
+    return selected
 
 if __name__ == "__main__" and not __package__:
     import candidates, candidate_trial
@@ -455,7 +517,12 @@ def method_catalogue() -> list[dict]:
 
 
 def launch_form() -> dict:
+    from tools import install_harness
+    from tools.harness_setup import installation_store
     result = launch.describe(_launch_catalogue(), load_settings=load_settings, pools=POOLS)
+    root, _ = _harness_install_root()
+    result["installations"] = installation_store.catalogue(
+        root, result["harnesses"], install_harness.verified_versions, install_harness._version_key)
     result['candidates'] = [{'name': row['dir']} for row in harness_candidates().get('rows', [])]
     result['methods'] += [{**row, 'name': 'custom:' + row['name']} for row in
                           custom_methods.list_methods(STATE_ROOT / 'methods')]
@@ -493,22 +560,41 @@ def launch_log(run_id: str):
                             settings=load_settings())
 
 
-def launch_argv(form: dict, run_id: str) -> list[str]:
-    return launch.build_argv(form, run_id, paths=_launch_paths(), budget_capacity=budget_capacity)
+def launch_argv(form: dict, run_id: str, *, installation=None) -> list[str]:
+    if installation is None:
+        installation = _installed_harness(form)
+    return launch.build_argv(form, run_id, paths=_launch_paths(), budget_capacity=budget_capacity,
+                             installation=installation)
 
 
 def launch_env(form: dict) -> dict:
-    return launch.build_environment(form, load_settings=load_settings)
+    env = launch.build_environment(form, load_settings=load_settings)
+    if form.get("harness") != "opencode" or env["HG_AGENT_BACKEND"] != "openai":
+        return env
+    from base_harness.opencode import opencode_runtime
+    from harnessgrad.env_file import read_env_file, reviewed_environment_only
+    key = "HG_AGENT_OPENCODE_WIRE"
+    try:
+        source = os.environ
+        if key not in source and not reviewed_environment_only():
+            source = read_env_file(DRIVER.parent / ".env")
+        env[key] = opencode_runtime.execution_wire(source)
+    except (OSError, UnicodeError) as exc:
+        raise launch.LaunchEnvironmentRefused("Cannot read the driver's .env for the OpenCode model protocol.") from exc
+    except ValueError as exc:
+        raise launch.LaunchEnvironmentRefused(str(exc)) from exc
+    return env
 
 
 def new_run_id(form: dict) -> str:
     return launch.new_run_id(form)
 
 
-def guard_launch(form: dict, *, preview_key_pending: bool = False, preview_meta_key_pending: bool = False) -> tuple[int, dict]:
+def guard_launch(form: dict, *, preview_key_pending: bool = False, preview_meta_key_pending: bool = False,
+                 resolve_environment=None) -> tuple[int, dict]:
     return launch.validate_launch_request(form, paths=_launch_paths(), catalogue=_launch_catalogue(),
         python_supported=python_supported, sandbox_supported=sandbox_supported,
-        budget_capacity=budget_capacity, launch_env=launch_env,
+        budget_capacity=budget_capacity, launch_env=resolve_environment or launch_env,
         preview_key_pending=preview_key_pending, preview_meta_key_pending=preview_meta_key_pending)
 
 
@@ -527,7 +613,7 @@ def launch_scope_preview(form: dict, effective_env: dict) -> dict:
 
 
 def launch_preview(form: dict) -> dict:
-    return launch.preview(form, plan=_invocation_port(), catalogue=_launch_catalogue())
+    return launch.preview(form, plan=_invocation_port(preview=True), catalogue=_launch_catalogue())
 
 
 def api_health() -> dict:

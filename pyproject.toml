@@ -92,6 +92,8 @@ exclude = ["data.authored*", "data.candidates*", "console.uat*"]
     "deepseek-harness/surface.json", "deepseek-harness/dsh_farm.tsv", "deepseek-harness/README.md",
     "deepseek-harness/AGENTS.md", "deepseek-harness/cordis.patch.yml",
     "deepseek-harness/profile.json", "deepseek-harness/settings.json",
+    "hermes-agent/harness.json", "hermes-agent/README.md", "hermes-agent/requirements.lock",
+    "oh-my-pi/harness.json", "oh-my-pi/README.md",
     "claude-code/harness.json", "claude-code/README.md", "claude-code/CLAUDE.md", "claude-code/settings.json",
     "claude-code/.mcp.json", "claude-code/.lsp.json", "claude-code/.claude-plugin/plugin.json",
 ]
@@ -105,6 +107,7 @@ exclude = ["data.authored*", "data.candidates*", "console.uat*"]
     "AGENTS.md", "SOUL.md", "TOOLS.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md", "MEMORY.md",
 ]
 "base_harness.opencode" = ["harness.json", "README.md", "AGENTS.md", "opencode.json"]
+"base_harness.pi" = ["harness.json", "README.md"]
 "base_harness.oracle" = ["harness.json"]
 "data" = ["aggregation_policies.json", "dataset.schema.json", "runtime-support.json",
           "authored/example-fix-bug/bundle.json",

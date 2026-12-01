@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from base_harness.opencode import opencode_runtime as runtime
+from base_harness.opencode import agent, opencode_runtime as runtime
 from eval.containers import external_runtime
 from tools import configure_opencode_harness as prepare
 
@@ -61,6 +61,32 @@ def test_preparation_pins_native_release_and_does_not_import_candidate_code(inst
     assert selected["runtime_paths"] == [str(binary), str(binary.parent.parent / "package.json")]
     assert runtime.resolve(harness, {"PATH": "/does-not-exist"}) == selected
     assert external_runtime.identities(harness, {})["opencode"]["cacheable"]
+
+
+@needs_bwrap
+def test_rebinding_editable_manifest_to_npm_clears_source_mode(installed, version_probe, monkeypatch):
+    harness, binary = installed
+    manifest_path = harness / "harness.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["runtime"] = runtime.source_spec("/outside/bun")
+    manifest[runtime.SOURCE_RECORD] = {"version": "2.4.2"}
+    manifest_path.write_text(json.dumps(manifest))
+
+    binding = prepare.configure(harness, binary)
+    rebound = json.loads(manifest_path.read_text())
+    assert "runtime" not in rebound and runtime.SOURCE_RECORD not in rebound
+    assert external_runtime.identities(harness, {})["opencode"]["cacheable"]
+    monkeypatch.setattr(agent, "ROOT", harness)
+    assert agent.prepared_installation({}) == binding
+
+    # Old rebinding left a binary receipt and a source marker in the same manifest.
+    rebound[runtime.SOURCE_RECORD] = manifest[runtime.SOURCE_RECORD]
+    manifest_path.write_text(json.dumps(rebound))
+    error = "both source and binary runtimes.*configure_opencode_harness"
+    with pytest.raises(external_runtime.RuntimeUnavailable, match=error):
+        external_runtime.identities(harness, {})
+    with pytest.raises(ValueError, match=error):
+        agent.prepared_installation({})
 
 
 @needs_bwrap
@@ -127,7 +153,7 @@ def test_changed_runtime_is_refused_before_cache_lookup(installed, version_probe
 
 
 @needs_bwrap
-@pytest.mark.parametrize("requested", ["1.19.5", "2.2.6"])
+@pytest.mark.parametrize("requested", ["2.2.5", "2.2.6"])
 def test_version_mismatch_leaves_manifest_unprepared(installed, version_probe, requested):
     harness, binary = installed
     manifest = harness / "harness.json"
@@ -137,6 +163,52 @@ def test_version_mismatch_leaves_manifest_unprepared(installed, version_probe, r
     with pytest.raises(ValueError, match="version"):
         prepare.configure(harness, binary, expected_version=requested)
     assert manifest.read_bytes() == original
+
+
+def test_existing_v1_npm_binding_is_admitted(installed, monkeypatch):
+    harness, binary = installed
+    metadata = binary.parent.parent / "package.json"
+    metadata.write_text(json.dumps({"name": "opencode-linux-x64", "version": "1.19.5"}))
+    record = runtime.installation(binary)
+    assert (record["schema"], record["profile"]) == (3, "1")
+    path = harness / "harness.json"
+    manifest = json.loads(path.read_text())
+    manifest.update(runtime_paths=record["runtime_paths"], _opencode_runtime=record)
+    path.write_text(json.dumps(manifest))
+    assert external_runtime.identities(harness, {})["opencode"]["cacheable"]
+    monkeypatch.setattr(agent, "ROOT", harness)
+    assert agent.prepared_installation({}) == record
+    metadata.write_text(json.dumps({"name": "@opencode/cli-linux-x64", "version": "1.19.5"}))
+    with pytest.raises(ValueError, match="package name"):
+        runtime.resolve(harness, {})
+
+
+def test_old_opencode_source_declaration_is_refused(tmp_path):
+    (tmp_path / "harness.json").write_text(json.dumps({
+        "name": "opencode", "runtime": {"kind": "bun", "source": "opencode",
+                                        "entrypoint": "packages/opencode/src/index.ts", "package": "opencode"},
+    }))
+    with pytest.raises(external_runtime.RuntimeUnavailable, match="Prepare OpenCode v2 source"):
+        external_runtime.identities(tmp_path, {})
+
+
+def test_matching_unverified_fixed_binding_survives_release_verification(installed, monkeypatch):
+    harness, binary = installed
+    version = "2.99.0"
+    archive_sha256 = "a" * 64
+    record = runtime.installation(binary, version, unverified_sha256=archive_sha256)
+    manifest_path = harness / "harness.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.update(runtime_paths=record["runtime_paths"], _opencode_runtime=record)
+    manifest_path.write_text(json.dumps(manifest))
+
+    monkeypatch.setitem(runtime.RELEASES, version, (archive_sha256, runtime.digest(binary)))
+    assert runtime.resolve(harness, {}) == record
+    assert runtime.installation(binary, version)["verified"]
+
+    monkeypatch.setitem(runtime.RELEASES, version, ("b" * 64, runtime.digest(binary)))
+    with pytest.raises(ValueError, match="digests do not match"):
+        runtime.resolve(harness, {})
 
 
 def test_symlinked_package_metadata_cannot_escape_the_binding(installed, tmp_path):

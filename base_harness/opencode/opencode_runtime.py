@@ -12,8 +12,76 @@ import tempfile
 
 RECORD = "_opencode_runtime"
 SCHEMA = 3
+RELEASE_SCHEMA = 4
+SOURCE_RECORD = "_opencode_source"
 REMEDY = "prepare this Harness with tools/configure_opencode_harness.py"
 PACKAGES = {"1": "opencode-linux-x64", "2": "@opencode/cli-linux-x64"}
+NPM_PACKAGE = PACKAGES["2"]
+RELEASES = {
+    "2.4.0": ("66cf6adeb02fbfe9ccbb1f6497fcf46cecf2d299a1dc3a7a32e01ea30ff20201",
+              "7915c1cf09fac2fa475dc5f2e008486579da1c181a439699e2097ac3866f1da3"),
+    "2.4.1": ("9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47",
+              "ec93043f18f8a6b4d8e71ec9260e292ba6f91b66b142782135d40f0b58b0c152"),
+    "2.4.2": ("452912288f934d1771bd5bd0d8611ba3a6adc3db3ac3333c37facf373770ba66",
+               "523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4"),
+    "2.4.3": ("1bf509e8055b00693bf14d1623fd74712a7c6c107565e2acf38044944e7535d7",
+              "a96b460eb050b92ae49ab6598d6652790870c8e211c325ad907f89ebd54ea184"),
+}
+SOURCE_RELEASES = {
+    "2.4.2": ("fc31a485317970bcf6be7b431a9830aaef875731",
+              "306007d4b26be266f54249723028753647082f081ca6abc28beac68226bc0db4"),
+    "2.4.3": ("4e517ca4987fd57daffef1b47dd16c31c165b114",
+              "d91c6b946249011ba86a93442daf0b4ffff7da2bb88d0260df265acc172e8c14"),
+}
+UNVERIFIED_RECEIPT = "unverified-installation.json"
+
+
+def require_v2(version):
+    if not isinstance(version, str) or not re.fullmatch(r"2\.[0-9]+\.[0-9]+", version):
+        raise ValueError("OpenCode requires an exact v2 release, such as 2.4.2")
+
+
+def unverified_asset(machine):
+    if machine != "x86_64":
+        raise ValueError("OpenCode requires Linux x86-64")
+    return "opencode-linux-x64.tar.gz"
+
+
+def asset(version, machine):
+    return unverified_asset(machine), RELEASES[version][0]
+
+
+def source_spec(installation):
+    return {"kind": "bun", "source": "opencode", "entrypoint": "packages/cli/src/index.ts",
+            "package": "@opencode/cli", "installation": installation}
+
+
+def _check_binding_mode(manifest):
+    if SOURCE_RECORD in manifest and RECORD in manifest:
+        raise ValueError(f"OpenCode manifest declares both source and binary runtimes; {REMEDY}")
+
+
+def source_identity(harness, manifest):
+    _check_binding_mode(manifest)
+    record = manifest[SOURCE_RECORD]
+    version = record["version"]
+    require_v2(version)
+    commit, archive_sha256 = record["release_commit"], record["source_archive_sha256"]
+    pinned = SOURCE_RELEASES.get(version)
+    if (record.get("verified") is not (pinned is not None)
+            or not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"[0-9a-f]{64}", archive_sha256)
+            or (pinned is not None and pinned != (commit, archive_sha256))):
+        raise ValueError("OpenCode source release provenance is invalid")
+    spec = manifest["runtime"]
+    if spec != source_spec(spec["installation"]):
+        raise ValueError("OpenCode source runtime does not match the v2 CLI")
+    entrypoint = harness / spec["source"] / spec["entrypoint"]
+    if not entrypoint.is_file() or entrypoint.resolve() != entrypoint:
+        raise ValueError("OpenCode needs its candidate-owned CLI entrypoint")
+    package = json.loads((entrypoint.parent.parent / "package.json").read_text())
+    if package.get("version") != version or package.get("name") != spec["package"]:
+        raise ValueError("OpenCode source package does not match its bound release")
+    return record
 
 
 def execution_wire(env: dict) -> str:
@@ -71,9 +139,31 @@ def _linux_x64_elf(binary: Path) -> bool:
             and program_offset >= header_size and program_offset + count * entry_size <= file_size)
 
 
-def installation(binary: Path, *, forbidden: tuple[Path, ...] = ()) -> dict:
+def installation(binary: Path, version=None, *, forbidden: tuple[Path, ...] = (),
+                 unverified_sha256=None) -> dict:
     binary = binary.resolve(strict=True)
     validate_binding(binary, forbidden=forbidden)
+    if version is not None:
+        require_v2(version)
+        if binary.name != "opencode" or not os.access(binary, os.X_OK) or not _linux_x64_elf(binary):
+            raise ValueError("OpenCode needs a Linux x86-64 release executable")
+        binary_sha256 = digest(binary)
+        pinned = RELEASES.get(version)
+        verified = unverified_sha256 is None
+        if verified:
+            if pinned is None:
+                raise ValueError("Unverified OpenCode requires its published archive digest")
+            archive_sha256 = pinned[0]
+        else:
+            if not isinstance(unverified_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", unverified_sha256):
+                raise ValueError("Unverified OpenCode requires its published archive digest")
+            archive_sha256 = unverified_sha256
+        if pinned is not None and (archive_sha256, binary_sha256) != pinned:
+            raise ValueError("OpenCode release digests do not match the verified release")
+        return {"schema": RELEASE_SCHEMA, "argv": [str(binary)], "version": version,
+                "runtime_paths": [str(binary)], "sha256": [binary_sha256],
+                "modes": [stat.S_IMODE(binary.stat().st_mode)], "archive_sha256": archive_sha256,
+                "cacheable": True, "verified": verified}
     metadata = binary.parent.parent / "package.json"
     validate_binding(metadata, forbidden=forbidden)
     if (binary.name != "opencode" or binary.parent.name != "bin"
@@ -98,14 +188,24 @@ def installation(binary: Path, *, forbidden: tuple[Path, ...] = ()) -> dict:
 
 def resolve(harness: Path, _env: dict, *, forbidden: tuple[Path, ...] = ()) -> dict:
     manifest = json.loads((harness / "harness.json").read_text(encoding="utf-8"))
+    _check_binding_mode(manifest)
     record = manifest.get(RECORD)
-    if not isinstance(record, dict) or record.get("schema") != SCHEMA:
+    if not isinstance(record, dict) or record.get("schema") not in (SCHEMA, RELEASE_SCHEMA):
         raise ValueError(f"OpenCode release is unprepared; {REMEDY}")
     argv, paths = record.get("argv"), record.get("runtime_paths")
     if (not isinstance(argv, list) or len(argv) != 1 or not isinstance(argv[0], str)
             or not isinstance(paths, list) or manifest.get("runtime_paths") != paths):
         raise ValueError(f"invalid OpenCode runtime binding; {REMEDY}")
     binary = Path(argv[0])
+    if record["schema"] == RELEASE_SCHEMA:
+        require_v2(record.get("version"))
+        if not binary.is_absolute() or binary.resolve() != binary or paths != [str(binary)]:
+            raise ValueError("invalid OpenCode release binding")
+        expected = installation(binary, record.get("version"), forbidden=(*forbidden, harness),
+                                unverified_sha256=record["archive_sha256"] if record.get("verified") is False else None)
+        if expected != record:
+            raise ValueError("OpenCode installation changed")
+        return record
     if (not binary.is_absolute() or binary.resolve() != binary
             or paths != [str(binary), str(binary.parent.parent / "package.json")]):
         raise ValueError(f"invalid OpenCode runtime paths; {REMEDY}")

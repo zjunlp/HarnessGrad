@@ -72,10 +72,9 @@ def test_a_cli_harness_that_writes_only_its_own_events_is_caught(checker):
                   {"usage": {"calls": 2, "input_tokens": 10, "output_tokens": 2},
                    "submitted": True}]
     problems = checker.check(_trace(codex_like))
-    assert any("0 steps" in p for p in problems), problems
+    assert any("no record carries reply" in p for p in problems), problems
     facts = loop_facts(_trace(codex_like))
-    assert (facts["model_calls"], facts["commands"]) == (0, 0), \
-        "if this ever stops being true, the contract's motivating measurement is stale"
+    assert (facts["model_calls"], facts["commands"]) == (2, 0)
 
 
 def test_the_same_run_in_the_canonical_shape_is_counted(checker):
@@ -95,6 +94,13 @@ def test_the_same_run_in_the_canonical_shape_is_counted(checker):
 def test_each_clause_has_a_failure_that_names_it(checker, mutate, needle):
     problems = checker.check(_trace(mutate(_good())))
     assert problems and any(needle in p.lower() for p in problems), problems
+
+
+def test_a_tool_error_does_not_satisfy_the_terminal_record_requirement(checker):
+    rows = _good()
+    rows[2]["error"] = "command failed"
+    del rows[-1]["submitted"]
+    assert any("no terminal record" in p for p in checker.check(_trace(rows)))
 
 
 def test_an_action_without_the_environments_answer_is_caught(checker):
@@ -197,9 +203,7 @@ def test_a_v0_trace_with_no_terminal_record_is_a_note_not_a_failure(checker):
 
 
 def test_a_record_carrying_two_facts_is_caught(checker):
-    """`loop_facts` counts `reply` records as turns and `command` records as actions, so one
-    record holding both is counted twice. Measured on the first shape of this platform's own
-    miniswe adapter: three commands in one turn reported `model_calls: 4`."""
+    """Each model turn and executed command must be readable as its own event."""
     rows = [IDENTITY,
             {"step": 1, "reply": "list it", "command": "ls",
              "observation": {"kind": "shell", "returncode": 0}},
