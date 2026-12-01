@@ -27,6 +27,7 @@ ASSETS = {'/': ('personal.html', 'text/html'), '/personal.js': ('personal.js', '
           '/personal-draft.js': ('personal-draft.js', 'text/javascript'),
           '/personal-feedback.js': ('personal-feedback.js', 'text/javascript'),
           '/personal-proposal.js': ('personal-proposal.js', 'text/javascript'),
+          '/personal-review.js': ('personal-review.js', 'text/javascript'),
           '/personal.css': ('personal.css', 'text/css'), '/tokens.css': ('tokens.css', 'text/css')}
 ASSET_ROOT = PLATFORM_ROOT / 'console' / 'static'
 
@@ -185,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
                     job, after=int(raw_after)))
             if action == 'comparison' and ref is not None and not params:
                 return service.evolution.read_comparison(job, ref)
+            if action == 'question' and ref is not None and not params:
+                return service.evolution.read_question(job, ref)
         if len(parts) == 5 and parts[:3] == ['api', 'personal', 'jobs'] and parts[4] == 'events':
             return {'events': service.store.job_events(parts[3], int(params.get('after', ['0'])[0]))}
         raise ValueError('unknown personal route')
@@ -205,6 +208,8 @@ class Handler(BaseHTTPRequestHandler):
             return parts[3], parts[5], 'status', None
         if len(parts) == 8 and parts[6] == 'comparisons':
             return parts[3], parts[5], 'comparison', parts[7]
+        if len(parts) == 8 and parts[6] == 'questions':
+            return parts[3], parts[5], 'question', parts[7]
         if len(parts) == 7 and parts[6] in ('events', 'reply'):
             return parts[3], parts[5], parts[6], None
         return None

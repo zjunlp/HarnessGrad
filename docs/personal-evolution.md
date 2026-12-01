@@ -361,3 +361,48 @@ $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
 python -B -X utf8 -m pytest -q -rs -p no:cacheprovider --basetemp ./pytest-learning-queue `
     "$repo/tests/quality/test_personal_learning_queue.py"
 ```
+
+## Read a feedback proposal's review in the personal window
+
+Open **反馈历史 → 查看反馈与提案**. The window displays the selected feedback,
+evidence and saved native Diff. For ready proposals it can also show the original
+`AGENTS.md` from the immutable planning record, even if the project file has since
+changed. Records without the original publication can still show their saved Diff.
+
+The local B producer persists the scoped C identity in `proposal.result.evolution_job`.
+The page follows the project-scoped C job and its `comparisons/{comparison_ref}`
+resource, whose report contains both runs. The existing B `proposal.job_id`
+identifies its model budget. Opening a history entry only reads data.
+A missing C reference shows the legacy state.
+
+Receipts from a v1 provider with `result.job_ref` retain their separate report,
+run and artifact reads. The page compares the frozen snapshot and
+candidate digests to B's saved records before displaying the runs. B's SSE cursor
+and C's JSON `next_after` advance independently. After reconnection the page
+reads the job again. A refresh restores the selected project and feedback from
+this tab's session storage. A restarted service on a new origin can reopen the
+same feedback from its own history.
+
+The two run sections display each recorded attempt, command, exit code and log.
+For a v1 `retest_passed` receipt, both the page and the learning service check
+every attempt. Each baseline must miss the criterion and each candidate must
+meet it using the same command. The fixed `python-related-tests` scenario also
+requires a recorded nonzero baseline exit and a zero candidate exit. A
+contradictory pass is rejected when read. Historical receipts stay intact.
+The `python-related-tests` verdict describes instruction text. Adoption requires
+an independent scoped version receipt, discoverable through an optional
+`version_receipt_ref`. A C reply is enabled only for an open question and uses
+the scoped question ID. The local service deduplicates by question and answer.
+
+Run the focused checks from a temporary directory outside the checkout with
+`$repo` set to its absolute path:
+
+```powershell
+$env:PYTHONPATH = $repo
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+$scripts = Get-ChildItem "$repo/console/static/personal-*.test.js" | ForEach-Object FullName
+node --test @scripts
+python -B -X utf8 -m pytest -q -rs -p no:cacheprovider --basetemp ./pytest-review `
+    "$repo/tests/quality/test_personal_proposal_flow.py" "$repo/tests/quality/test_personal_learning_queue.py" `
+    "$repo/tests/quality/test_personal_evolution_queue.py"
+```

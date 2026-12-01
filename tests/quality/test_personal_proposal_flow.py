@@ -123,6 +123,8 @@ def test_http_feedback_to_native_diff_is_idempotent_scoped_and_read_only(tmp_pat
         assert run['status'] == 'ready', run
         result = run['result']
         assert result['paths'] == ['AGENTS.md']
+        assert result['original_text'].splitlines() == ['Run focused tests.']
+        assert len(result['candidate_sha256']) == 64
         assert '+++ b/project/AGENTS.md' in result['diff']
         assert '+Run focused tests and report the results.' in result['diff']
         assert result['fixture'] and not result['applied'] and not result['verified']
@@ -133,6 +135,9 @@ def test_http_feedback_to_native_diff_is_idempotent_scoped_and_read_only(tmp_pat
         assert read_only(route)[1]['proposal'] == run
         assert read_only(route, {})[1]['proposal'] == run
     assert file.read_bytes() == original and len(client.requests) == 2
+    file.write_text('Changed after the proposal.', encoding='utf-8')
+    with running(PersonalService(service.root)) as restarted:
+        assert restarted(route)[1]['proposal'] == run
 
 
 def test_opt_in_and_platform_unavailability_do_not_call_model(tmp_path, monkeypatch):

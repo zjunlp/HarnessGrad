@@ -16,6 +16,20 @@
   let evidenceSelection = [], evidenceQuery = 0, receiptSelection = 0;
   let proposalCapability = {status: 'unconfigured'}, viewedFeedback = '';
   const historyButtons = new Map();
+  const detailKey = 'hg-personal-current-proposal';
+  function rememberDetail(value) {
+    try {
+      if (value) sessionStorage.setItem(detailKey, JSON.stringify(value));
+      else sessionStorage.removeItem(detailKey);
+    } catch (_) { /* Opening a history entry also works with storage disabled. */ }
+  }
+  function savedDetail() {
+    try {
+      const value = JSON.parse(sessionStorage.getItem(detailKey));
+      const valid = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id);
+      return valid(value?.project) && valid(value.feedback) ? value : null;
+    } catch (_) { return null; }
+  }
   const sourceRoles = {user: '用户原话', tool: '工具观测', assistant: '助手输出 · 未核实'};
   const feedbackKinds = {explicit_request: '明确请求', correction: '纠正', success_observation: '成功观测', failure_observation: '失败观测'};
   $('feedback').disabled = true; $('save-draft').disabled = true; $('submit-feedback').disabled = true;
@@ -38,6 +52,7 @@
   const showMode = (next, focus = false) => windowController.show(next, focus);
   function selectWorkspace(view) {
     receiptSelection++;
+    if (view === 'records') { proposals.stop(); rememberDetail(null); }
     document.body.dataset.view = view;
     $('records-page').hidden = view !== 'records';
     $('proposal-page').hidden = view !== 'proposal';
@@ -52,6 +67,7 @@
   }
   function collapseWindow() {
     receiptSelection++;
+    proposals.stop(); rememberDetail(null);
     $('bubble').hidden = true;
     return showMode('bar');
   }
@@ -96,7 +112,14 @@
       signal,
       ...(value === undefined ? {} : {body: JSON.stringify(value)})
     });
+    if (signal?.aborted) throw signal.reason;
     if (response.status === 401) { $('pair').hidden = false; openWorkspace('records'); throw Error('请连接自己的本地服务。'); }
+    if (!response.ok && (path.startsWith('evolution/') || path.includes('/evolution/'))) {
+      const detail = await response.json();
+      const reasons = {out_of_scope: '找不到当前项目的审核回执。', question_closed: '问题已关闭，请重新查看任务。',
+        unavailable: '审核服务暂不可用。'};
+      throw Error(reasons[detail.code] || '审核回执暂时无法读取，请重新查看。');
+    }
     if (response.status === 409) {
       const detail = await response.json();
       if (detail.code?.startsWith('proposal_')) throw Object.assign(Error('提案暂时无法生成。'), {code: detail.code});
@@ -119,11 +142,12 @@
   });
   const proposalRoute = (id, feedback) => `projects/${id}/feedback/${feedback}/proposal`;
   const proposals = window.HGPersonalProposal.create({
-    read: (id, feedback) => api(proposalRoute(id, feedback)),
-    start: (id, feedback) => api(proposalRoute(id, feedback), {}),
-    reply: (id, feedback, question, answer) => api(proposalRoute(id, feedback) + '/reply', {question_id: question, answer}),
-    cancel: (id, feedback) => api(proposalRoute(id, feedback) + '/cancel', {}),
+    read: (id, feedback, signal) => api(proposalRoute(id, feedback), undefined, {signal}),
+    start: (id, feedback, signal) => api(proposalRoute(id, feedback), {}, {signal}),
+    reply: (id, feedback, question, answer, signal) => api(proposalRoute(id, feedback) + '/reply', {question_id: question, answer}, {signal}),
+    cancel: (id, feedback, signal) => api(proposalRoute(id, feedback) + '/cancel', {}, {signal}),
     updates: (id, feedback, after, signal) => api(proposalRoute(id, feedback) + '/events', undefined, {after, signal}),
+    reviewApi: api,
     render: state => {
       $('proposal-card').hidden = !state;
       $('return-proposal').hidden = !state;
@@ -132,9 +156,17 @@
         viewedFeedback = feedback;
         updateHistorySelection();
       }
+      const review = state?.review;
+      const linked = Boolean(window.HGPersonalProposal.linkedJob(state?.proposal?.result));
+      const reviewDisplay = review || (linked ? {title: '正在读取审核任务…'} :
+        state?.proposal?.status === 'ready' ? {title: '这份历史提案尚无关联审核任务'} : null);
+      window.HGPersonalProposal.renderReview(document, reviewDisplay &&
+        {original: state.proposal.result?.original_text, ...reviewDisplay});
+      $('review-identifiers').hidden = !review?.job;
       if (!state) return;
       const {message, detail = '', path = '', diff = '', fixture, question, cancellable} = window.HGPersonalProposal.describe(state.proposal);
-      $('proposal-status').textContent = state.loading ? '正在查看提案状态…' : (state.error || message);
+      $('proposal-status').textContent = state.loading ? '正在查看提案状态…' :
+        (state.error || (linked && state.proposal.status === 'ready' ? '提案已生成' : message));
       const badge = $('proposal-badge');
       badge.hidden = !fixture && !diff;
       badge.textContent = fixture ? '合成验收 · 只读' : '只读';
@@ -144,7 +176,7 @@
       $('proposal-target').hidden = !path;
       $('proposal-diff').textContent = diff;
       $('proposal-changes').hidden = !diff;
-      $('proposal-approval').hidden = state.proposal?.status !== 'ready' || !diff;
+      $('proposal-approval').hidden = state.proposal?.status !== 'ready' || !diff || review?.adoption === '已采用';
       const additions = window.HGPersonalProposal.summarizeDiff(diff);
       $('proposal-summary').replaceChildren(...additions.map(text => {
         const item = document.createElement('li');
@@ -154,18 +186,22 @@
       $('proposal-summary').hidden = !additions.length;
       $('proposal-start').hidden = state.loading || Boolean(state.proposal) || proposalCapability.status !== 'ready';
       $('proposal-start').onclick = () => proposals.show(state.project, state.feedback, true);
-      $('proposal-refresh').hidden = !state.error;
+      $('proposal-refresh').hidden = !state.error && !reviewDisplay;
       $('proposal-refresh').onclick = () => proposals.show(state.project, state.feedback);
-      const canReply = Boolean(question) && proposalCapability.status === 'ready';
+      const reviewQuestion = review?.question?.open === true && review.question.prompt && review.question.question_id;
+      const currentQuestion = reviewQuestion || question;
+      const canReply = Boolean(reviewQuestion || (question && proposalCapability.status === 'ready'));
       const form = $('proposal-reply'), answer = $('proposal-answer');
-      if (canReply && form.dataset.question !== question) answer.value = '';
-      form.dataset.question = question || '';
+      if (canReply && form.dataset.question !== currentQuestion) answer.value = '';
+      form.dataset.question = currentQuestion || '';
       form.hidden = !canReply;
       answer.disabled = Boolean(state.loading);
       form.onsubmit = event => {
         event.preventDefault();
-        if (!state.loading && answer.value.trim())
-          void proposals.reply(state.project, state.feedback, question, answer.value.trim(), state.proposal);
+        if (!state.loading && answer.value.trim()) {
+          if (reviewQuestion) void proposals.answerReview(state.project, state.feedback, state.proposal, reviewQuestion, answer.value.trim(), review);
+          else void proposals.reply(state.project, state.feedback, question, answer.value.trim(), state.proposal);
+        }
       };
       $('proposal-cancel').hidden = state.loading || !cancellable;
       $('proposal-cancel').onclick = () => proposals.cancel(state.project, state.feedback, state.proposal);
@@ -209,12 +245,22 @@
       : (proposalCapability.status === 'unavailable' ? '当前平台无法安全读取项目指令，仍可保存反馈和查看已有提案。'
         : '已连接本地服务 · 可保存反馈和查看已有提案。');
     capabilities(health.capabilities);
-    const previous = project;
+    const saved = savedDetail();
+    const previous = project || saved?.project;
     $('projects').replaceChildren(new Option('请选择项目', ''));
     for (const row of health.projects) $('projects').add(new Option(row.root, row.id));
     project = health.projects.some(row => row.id === previous) ? previous : (health.projects[0]?.id || '');
     $('projects').value = project;
-    await selectProject();
+    const selecting = selectProject();
+    const generation = selection, current = receiptSelection;
+    await selecting;
+    if (saved?.project === project && generation === selection && current === receiptSelection) {
+      try {
+        const receipt = await api(`projects/${project}/feedback/${encodeURIComponent(saved.feedback)}`);
+        if (generation === selection && current === receiptSelection && receipt.id === saved.feedback)
+          await showFeedbackProposal(project, receipt);
+      } catch (_) { if (generation === selection && current === receiptSelection) rememberDetail(null); }
+    }
   }
   async function selectProject() {
     project = $('projects').value; cursor = 0; evidenceQuery++;
@@ -311,6 +357,9 @@
   }
   function showFeedbackProposal(projectId, receipt, generate = false) {
     $('bubble').hidden = true;
+    rememberDetail({project: projectId, feedback: receipt.id});
+    $('review-identifiers').open = false;
+    $('review-original').open = false;
     $('proposal-changes').open = false;
     renderProposalFeedback(receipt);
     void proposals.show(projectId, receipt.id, generate);
@@ -353,7 +402,13 @@
   $('expand').onclick = () => { selectWorkspace('records'); return windowController.open(); };
   $('details').onclick = () => openWorkspace('records');
   $('proposal-records').onclick = () => openWorkspace('records');
-  $('return-proposal').onclick = () => openWorkspace('proposal');
+  $('return-proposal').onclick = () => {
+    if (viewedFeedback) {
+      rememberDetail({project, feedback: viewedFeedback});
+      void proposals.show(project, viewedFeedback);
+      return openWorkspace('proposal');
+    }
+  };
   $('collapse').onclick = collapseWindow;
   $('minimize').onclick = () => native('minimize');
   $('drag').onmousedown = () => native('drag');
@@ -361,6 +416,7 @@
   $('ordinary').onclick = async () => { if (await native('ordinary')) showMode('details'); };
   $('close-window').onclick = guarded(async () => {
     receiptSelection++;
+    proposals.stop(); rememberDetail(null);
     await drafts.flushAll();
     if (desktop) await native('close'); else await collapseWindow();
   });
@@ -411,7 +467,7 @@
       collapseWindow();
     }
   });
-  $('projects').onchange = guarded(selectProject);
+  $('projects').onchange = guarded(() => { rememberDetail(null); return selectProject(); });
   $('pair').onsubmit = guarded(async event => { event.preventDefault(); token = $('token').value.trim(); await connect(); sessionStorage.setItem('hg-personal-token', token); $('token').value = ''; });
   $('connection-file').onchange = guarded(async event => {
     const file = event.target.files[0]; if (!file) return;

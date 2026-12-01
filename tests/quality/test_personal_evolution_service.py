@@ -75,7 +75,7 @@ def terminal(request, path, *, statuses=('retest_passed', 'retest_failed', 'not_
 def fixture(tmp_path, *, text='Keep changelogs concise.\n', client=None):
     tmp_path.mkdir(parents=True, exist_ok=True)
     project = tmp_path / 'project'; project.mkdir()
-    instruction = project / 'AGENTS.md'; instruction.write_text(text, encoding='utf-8')
+    instruction = project / 'AGENTS.md'; instruction.write_bytes(text.encode('utf-8'))
     service = PersonalService(
         tmp_path / 'state', proposal_client=client,
         proposal_settings=load_model_settings(SETTINGS) if client is not None else None,
@@ -178,10 +178,14 @@ def test_missing_condition_questions_then_resumes_the_same_job(tmp_path):
         assert waiting['status'] == 'needs_input' and waiting['reason_code'] == 'missing_evidence'
         answer = {'question_id': waiting['question_id'],
                   'answer': 'Verify the related-tests rule for Python changes.'}
+        question_path = path + '/questions/' + waiting['question_id']
+        code, question = request(question_path)
+        assert code == 200 and question['open'] and question['prompt'] and question['job'] == waiting['job']
         assert request(path + '/reply', answer)[0] == 200
         done = terminal(request, path, statuses=('retest_passed', 'failed', 'not_comparable'))
         assert done['job']['job_id'] == job_id and done['status'] == 'retest_passed'
         assert request(path + '/reply', answer) == (200, done)
+        assert request(question_path)[1]['open'] is False
         assert request(path + '/reply', {**answer, 'answer': 'Different answer'})[0] == 409
         statuses = [row['status'] for row in request(path + '/events?after=0')[1]['events']]
         assert statuses[:4] == ['created', 'collecting', 'needs_input', 'collecting']
