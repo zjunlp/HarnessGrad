@@ -1,22 +1,22 @@
 # Shared foundation for harness workflows
 
-HarnessGrad separates experiment runs, standalone customization proposals, the domain customization workflow and personal integration foundations. They reuse mechanisms while retaining separate evidence access, execution policies and selection rules. The experiment protocol governs experiment runs; it does not define every workflow's data lifecycle or acceptance policy.
+HarnessGrad supports experiment runs and harness customization. Customization includes standalone text proposals, domain development and test-time evolving. Each uses the shared mechanisms below with its own sources of evidence and rules for reviewing a candidate.
 
 ## Workflow responsibilities
 
 The shared layer provides reusable mechanisms; each workflow remains responsible for its own inputs, execution and decision to adopt a candidate.
 
-| Concern | Experiments | Standalone proposals | Domain customization | Personal integration foundations |
+| Concern | Experiments | Standalone proposals | Domain customization | Test-time evolving |
 | --- | --- | --- | --- | --- |
-| Input and feedback | Study channel and measured history | Selected text and caller-labeled feedback | Imported or constructed development data; training records and validation summaries | Explicit synthetic session imports and selected native surfaces; no automatic history scan |
-| Proposal mechanisms | Method entry points and experiment-specific selection | Shared stages composed for supplied text surfaces | Main plans; Improve edits one candidate using allowed feedback | Shared model sessions and selected-surface candidate rendering; no connected feedback planner |
-| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | No task execution or effectiveness measurement | Authored-QA training, independent validation and a separate frozen-version test | Model-call and storage foundations; no connected automatic evaluation loop |
-| Candidate adoption | Experiment measurement and selection | Candidate JSON and diff; no automatic application | Scheduler applies the configured validation acceptance policy | Project application, adoption and rollback remain unconnected |
+| Input and feedback | Study channel and measured history | Selected text and caller-labeled feedback | Imported or constructed development data, training records and validation summaries | Selected project instructions, session excerpts and explicit corrections |
+| Proposal mechanisms | Method entry points and experiment-specific selection | Shared stages composed for supplied text surfaces | Main plans and Improve edits one candidate using allowed feedback | A model plans a change and proposes edits to the frozen instruction text |
+| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | Candidate text and diff | Authored-QA training, independent validation and a separate frozen-version test | A supported offline check compares the original and candidate instructions |
+| Candidate adoption | Experiment measurement and selection | Caller reviews the diff | Scheduler applies the configured validation acceptance policy | User reviews the proposal and any comparison receipt |
 
 The [proposal guide](customization.md) covers `customize inspect/collect/propose/review/patch`.
 The [domain workflow guide](domain-customization.md) covers `customize workflow` and its
-persistent execution and acceptance. The [personal foundation guide](personal-evolution.md)
-describes the implemented service, records, model interface and selected-surface adapter.
+persistent execution and acceptance. The [test-time evolving guide](personal-evolution.md)
+describes how to select feedback, inspect a diff and resume a local review.
 
 The [repository map](architecture.md#area-map) identifies the current module owners. Remaining module aliases support existing callers during migration; removed imports are listed in the [migration guide](import-migration.md). Experiment provenance remains bound to the platform content that produced it.
 

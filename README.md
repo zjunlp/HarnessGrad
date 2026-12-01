@@ -4,9 +4,9 @@
 
 <h1 align="center">HarnessGrad: Harness as A Continual Learner</h1>
 
-<p align="center"><strong>Build agent harnesses that improve with feedback.</strong><br>Run reproducible experiments, build for a new domain, or turn corrections into changes to your own harness.</p>
+<p align="center"><strong>Run experiments and customize agent harnesses.</strong><br>Compare harness changes on benchmarks. Build a harness for your domain and refine it from feedback during use.</p>
 
-<p align="center">🧭 <a href="#table-of-contents">Contents</a> · 🧪 <a href="#run-experiments">Experiments</a> · 🛠️ <a href="#customize-harness">Customize</a> · 🌱 <a href="#evolve-personal-harness">Evolve</a> · 📚 <a href="docs/README.md">Docs</a> · 💬 <a href="https://github.com/Xubqpanda/HarnessGrad-Community">Community</a> · 📖 <a href="#citation">Citation</a></p>
+<p align="center">🧭 <a href="#table-of-contents">Contents</a> · 🧪 <a href="#run-experiments">Experiments</a> · 🛠️ <a href="#customize-harness">Customize</a> · 📚 <a href="docs/README.md">Docs</a> · 💬 <a href="https://github.com/Xubqpanda/HarnessGrad-Community">Community</a> · 📖 <a href="#citation">Citation</a></p>
 
 <p align="center">
   <a href="https://github.com/zjunlp/HarnessGrad/actions/workflows/quality.yml"><img src="https://github.com/zjunlp/HarnessGrad/actions/workflows/quality.yml/badge.svg" alt="Quality checks"></a>
@@ -28,23 +28,17 @@
 
 <table>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" width="50%">
       <a href="#run-experiments"><img src=".github/assets/showcase/experiments-preview.png" alt="ScienceWorld experiment curve" width="245"></a>
       <br><strong>🧪 Run experiments</strong>
       <br>Follow how a harness changes across rounds.
       <br><a href="#run-experiments">Open experiments →</a>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="50%">
       <a href="#customize-harness"><img src=".github/assets/showcase/ocean-preview.png" alt="Ocean Harness showing research evidence" width="245"></a>
       <br><strong>🛠️ Customize a harness</strong>
-      <br>See a domain harness collect evidence and answer.
-      <br><a href="#customize-harness">Open customization →</a>
-    </td>
-    <td align="center" width="33%">
-      <a href="#evolve-personal-harness"><img src=".github/assets/showcase/xiaolv-preview.png" alt="Xiao Lü desktop assistant alongside a chat" width="245"></a>
-      <br><strong>🌱 Evolve your harness</strong>
-      <br>Turn a correction into a proposed change.
-      <br><a href="#evolve-personal-harness">Open personal evolution →</a>
+      <br>Build for a domain or refine a harness from session feedback.
+      <br><a href="#domain-customization">Domain customization</a> · <a href="#test-time-evolving">Test-time evolving</a>
     </td>
   </tr>
 </table>
@@ -60,10 +54,9 @@
   - [Dataset storage](#dataset-storage)
   - [Experiment workbench](#the-workbench) · [Contributors](#contributors)
 - [🛠️ Customize a harness](#customize-harness)
-  - [Installation](#customize-installation) · [Quick start](#customize-quick-start)
-  - [Customization workbench](#customize-workbench)
-- [🌱 Evolve your personal harness](#evolve-personal-harness)
-  - [Installation](#personal-installation) · [Quick start](#personal-quick-start)
+  - [Domain customization](#domain-customization) · [Installation](#customize-installation) · [Quick start](#customize-quick-start)
+  - [From a benchmark harness to an interactive agent](#interactive-agent) · [Customization workbench](#customize-workbench)
+  - [Test-time evolving](#test-time-evolving) · [Start the local workspace](#personal-quick-start)
 - [💬 Community](https://github.com/Xubqpanda/HarnessGrad-Community)
 - [📚 Documentation](docs/README.md)
 - [📖 Citation](#citation)
@@ -247,13 +240,19 @@ Want to join? [Bring a harness](docs/bring-your-own-harness.md), [add a method](
 </details>
 
 <details>
-<summary><strong>🛠️ Customize a harness</strong> — build for a model, environment or task</summary>
+<summary><strong>🛠️ Customize a harness</strong> — build for a domain and refine the harness during use</summary>
 
 <a id="customize-harness"></a>
 
+The workflow starts with a domain task. Develop a harness on examples you can train on, give people an interface to its useful capabilities, then use their feedback to refine it.
+
+<a id="domain-customization"></a>
+
+### Domain customization
+
 <p align="center"><a href=".github/assets/showcase/ocean.gif"><img src=".github/assets/showcase/ocean.gif" alt="Ocean Harness assembles research evidence and returns a sourced answer" width="800"></a></p>
 
-Ocean Harness is one example built with HarnessGrad. It combines domain sources, research tools, and an answer workflow to answer ocean questions with citations. Build a harness for your own domain using the workflow below.
+If a domain benchmark supplies only a test set, reserve it for the final evaluation. Use separate domain sources to construct training and validation questions. The domain workflow evaluates a baseline, edits candidate source and checks candidate changes against validation tasks. Compatible harnesses can also install versioned plugins from the library. [Domain workflow](docs/domain-customization.md) · [Plugin library and supported formats](docs/harness-plugins.md)
 
 <a id="customize-installation"></a>
 
@@ -267,16 +266,7 @@ python -m pip install .
 
 <a id="customize-current"></a>
 
-### Current capabilities
-
-**Choose a starting harness → Edit a candidate → Inspect the diff → Try it on tasks.**
-
-Start from a base or saved candidate, edit its files with an assistant and evaluate the result. See [bring your own harness](docs/bring-your-own-harness.md). The [customization proposal command](docs/customization.md) can also generate an unevaluated candidate from explicitly supplied feedback and text, using the explicit `text-edit-v1` stage and export a source-checked patch for review.
-
-> [!TIP]
-> Already have a harness? Run `harnessgrad customize inspect --root ./my-harness` to see the components declared in its manifest, or see [bring your own harness](docs/bring-your-own-harness.md) for the entrypoint and manifest format.
-
-For the persistent multi-agent development loop, automatic question construction, validation, and resume, see [domain customization](docs/domain-customization.md). The existing proposal commands below remain available.
+If you already have a harness, `harnessgrad customize inspect --root ./my-harness` lists its declared components. You can also propose a single change to selected text files with the example below. [Harness manifest and entrypoint](docs/bring-your-own-harness.md)
 
 <a id="customize-quick-start"></a>
 
@@ -297,46 +287,40 @@ harnessgrad customize review --request request.json --proposal proposal.json --r
 Replace `./my-harness` and `skills/main.md` with your own selected paths. The proposal includes candidate text and a diff for review; use the [guide](docs/customization.md#export-a-patch) to export a patch and test it on a copy.
 
 <a id="customize-workbench"></a>
+<a id="interactive-agent"></a>
 
-### Customization workbench
+### From a benchmark harness to an interactive agent
 
-The same Console used to inspect experiments also provides a workspace for editing harness candidates. See the [workbench guide](console/WORKBENCH.md) for setup and sessions.
+Choose a task that shows what the harness does well, then expose the inputs, evidence and result a user needs. In the Ocean Harness demo above, a user asks an ocean-science question and can inspect the sources behind the answer. A browser workbench can present a domain-specific interaction like this. The Console also provides an editor for the harness itself. [Browser workbench plugins](docs/harness-plugins.md) · [Console editor](console/WORKBENCH.md)
 
 <p align="center"><a href=".github/assets/console-gallery/editor.png"><img src=".github/assets/console-gallery/editor.png" alt="Harness editor view" width="720"></a><br><strong>Harness editor</strong></p>
 
-</details>
-
-<details>
-<summary><strong>🌱 Evolve your harness</strong> — turn feedback into improvements to your own harness</summary>
-
 <a id="evolve-personal-harness"></a>
+<a id="test-time-evolving"></a>
+
+### 🌱 Test-time evolving
+
+Use feedback from a session to adapt a harness you already use. Select a correction and the project instructions it concerns. The local workspace freezes those inputs, generates a proposed edit and shows its diff. For a supported instruction check, it can also compare the baseline and candidate and retain both run records for review. [Offline review guide](docs/personal-evolution-review.md)
+
+Today this path uses an adapter for the selected project instructions. Extending it to a newly evolved harness requires discovering which parts can be edited and how to check the resulting behavior.
 
 <p align="center"><a href=".github/assets/showcase/xiaolv.gif"><img src=".github/assets/showcase/xiaolv.gif" alt="Xiao Lü demonstrates turning personal feedback into a proposed change" width="760"></a></p>
 
-Xiao Lü is one example of personal Harness evolution built with HarnessGrad. The desktop assistant shows how a correction from a session can become a scoped change proposal for review.
-
 <a id="personal-installation"></a>
-
-### 📦 Installation
-
-Use Python 3.12+ and install from the HarnessGrad checkout. To build the native desktop shell, follow the [desktop setup guide](desktop/personal/README.md).
-
-```bash
-python -m pip install .
-```
+Xiao Lü demonstrates the workflow in a desktop assistant. The local service uses the same [HarnessGrad installation](#customize-installation). To build the native shell, follow the [desktop setup guide](desktop/personal/README.md).
 
 <a id="personal-quick-start"></a>
 
-### 🚀 Quick start
+#### Start the local workspace
 
 Open the local personal workspace with a synthetic session. Choose an existing project directory and a separate state directory outside the checkout and project.
 
 ```bash
-harnessgrad personal demo --state-root /path/to/state --project /path/to/project
-harnessgrad personal serve --state-root /path/to/state
+harnessgrad customize test-time demo --state-root /path/to/state --project /path/to/project
+harnessgrad customize test-time serve --state-root /path/to/state
 ```
 
-Open the printed local URL and select the service's `connection.json` in the browser. This example previews the workspace without model calls. For the desktop workflow shown above, see the [personal evolution guide](docs/personal-evolution.md) and the [proposal preview in PR #64](https://github.com/zjunlp/HarnessGrad/pull/64).
+Open the printed local URL and select the service's `connection.json` in the browser. The demo uses a synthetic session and makes no model calls. Existing `harnessgrad personal` commands use the same local service. [Test-time evolving guide](docs/personal-evolution.md)
 
 </details>
 
@@ -374,7 +358,7 @@ If the platform, the measurement protocol or a curve produced here is useful in 
         <a href="https://github.com/Prism-Shadow/penguin-harness">
           <img src="https://avatars.githubusercontent.com/u/236323912?v=4&s=200" width="80" style="border-radius:50%" alt="Prism-Shadow"/>
           <br />
-          <sub><b>Prism-Shadow</b></sub>
+          <sub><b>PenguinHarness</b></sub>
         </a>
       </td>
       <td align="center" width="150">

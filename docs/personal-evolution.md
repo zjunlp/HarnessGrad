@@ -1,11 +1,10 @@
-# Personal evolution foundation
+<a id="personal-evolution-foundation"></a>
 
-The personal foundation provides an independent desktop entry point, local records
-and shared model access for later harness evolution. The UI saves drafts, submits
-explicit feedback and selects excerpts from imported sessions. With explicit
-model configuration and safe host reads, the same page generates a read-only
-proposal and shows the native Diff. Applying changes, rollback and automatic
-daily learning remain later work.
+# Test-time evolving
+
+Use this [customization workflow](customization.md) when a session reveals a change you want in your own harness. Select a project, a correction and the session excerpts that explain it. With a configured model, the local workspace can propose an edit and show its diff. Supported instruction checks compare the original and candidate and save a review receipt. Applying the change is a separate decision. [Review scope and receipts](personal-evolution-review.md)
+
+Run the workspace with `harnessgrad customize test-time`. The `harnessgrad personal` commands in this guide reach the same service and state directory.
 
 Use the [desktop guide](../desktop/personal/README.md) to run it and the
 [validation summary](validation/personal-foundation.md) to assess the tested scope.

@@ -177,7 +177,7 @@ existing snapshots. For a known URL, declare it in `sources`. For additional onl
 discovery, Main can choose `discover_sources` with the same frozen public topic and
 policies.
 
-Use the existing [WebGateway provider settings](rsi-experiments.md#3-deepsearchqa-web-research-harnesses).
+Configure the search provider through [WebGateway](../eval/service/web_gateway.py).
 For example, `HG_WEB_SEARCH=searxng` with `HG_WEB_SEARXNG_URL` points to an existing
 SearXNG service with JSON search enabled. Set `HG_WEB_PROXY=` for direct egress or
 configure the intended proxy. Search provider credentials are host settings. The job records query/fetch progress, search request receipts and page

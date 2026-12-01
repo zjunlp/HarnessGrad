@@ -1,4 +1,12 @@
-# Customization proposals
+# Customize a harness
+
+1. **Develop for a domain.** When a benchmark has only a test set, construct separate development questions from domain sources. Use them to edit the harness, select compatible plugins and compare candidates on validation questions. The library ships two example packages and supports importing additional skills and MCP declarations for compatible runtimes. Domain references can accompany a skill. [Domain workflow](domain-customization.md) · [Plugin formats and examples](harness-plugins.md)
+2. **Build the user interaction.** Pick a capability that a person can try and inspect. The Ocean Harness example shows the question, supporting sources and answer. A browser workbench can expose the inputs and outputs appropriate to another domain. [Ocean demo](../README.md#domain-customization) · [Workbench packaging](harness-plugins.md#package-a-plugin) · [PenguinHarness](https://github.com/Prism-Shadow/penguin-harness)
+3. **Refine the harness during use.** Select feedback from a real session, inspect a proposed edit and compare the original and candidate where an appropriate check exists. The current local workspace supports selected project instructions. A new harness needs an adapter for its editable resources and a suitable check. [Test-time evolving](personal-evolution.md)
+
+The standalone commands below let you work directly with the text files you select.
+
+## Customization proposals
 
 The customization command can generate an **unevaluated candidate** with the explicitly selected generic `text-edit-v1` stage. This stage requests a bounded set of exact replacements or additions to the existing text files you select. The former automatic method composition, memory-to-skill pass and instruction-refinement pass have been retired. Existing commands do not silently switch to a different algorithm: `propose` requires `--stage text-edit-v1`.
 
