@@ -272,7 +272,14 @@ If you already have a harness, `harnessgrad customize inspect --root ./my-harnes
 
 ### 🚀 Quick start
 
-[Install HarnessGrad](docs/getting-started.md) and configure an OpenAI-compatible editor endpoint as described in the [customization guide](docs/customization.md). Choose the files and feedback you want to share with that endpoint; for example, put the following in `feedback.json`:
+Prepare a task configuration with your domain sources and validation criteria using the [domain workflow guide](docs/domain-customization.md#start-a-run). Keep the run directory outside the checkout. List the available plugins and start development with:
+
+```bash
+harnessgrad customize plugins list
+harnessgrad customize workflow run --config /path/to/task.json --run-dir /path/to/domain-run --env-file /path/to/.env
+```
+
+For a single text edit, configure an editor endpoint using the [customization guide](docs/customization.md) and choose the feedback and files you want it to see. For example, put the following in `feedback.json`.
 
 ```json
 [{"id": "review-1", "kind": "failure", "text": "The task ended without running the project tests."}]
