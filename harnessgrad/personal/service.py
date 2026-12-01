@@ -1,16 +1,27 @@
 """Owned local use cases for feedback and read-only proposals."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from dataclasses import asdict
 import os
 import stat
+import sys
 
 from harnessgrad.personal.adapters.codex import CodexAdapter
+from harnessgrad.personal.adapters.contracts import HostBinding
 from harnessgrad.personal.contracts import decode, source_events
 from harnessgrad.personal.event_store import EventStore
+from harnessgrad.personal.evolution_contracts import Scope, SnapshotRef
 from harnessgrad.personal.evolution_service import PersonalEvolution
 from harnessgrad.personal.inputs import PersonalFeedback
+from harnessgrad.personal.learning.contracts import LearningPolicyUpdate, LearningSource
+from harnessgrad.personal.learning.reflection import ReflectionService
+from harnessgrad.personal.learning.reflection_contracts import ExistingExperience
+from harnessgrad.personal.learning.service import LearningService
+from harnessgrad.personal.learning.store import LearningStore
+from harnessgrad.personal.learning.submissions import LearningSubmissions, ReviewReader, SCENARIO_ID
+from harnessgrad.personal.learning_artifacts import ProjectLearningArtifacts, LearningEvolutionQueue
 from harnessgrad.personal.profile import ModelSettings
 from harnessgrad.personal.proposal_jobs import INSTRUCTION, ProposalWorker
 from harnessgrad.personal.proposal_run_store import ProposalUnavailable
@@ -26,14 +37,13 @@ def plain_directory(path: Path) -> Path:
     return absolute.resolve()
 
 
-def state_directory(path: Path) -> Path:
+def state_directory(path: Path, *, databases: tuple[str, ...] = ('personal.sqlite3', 'evolution.sqlite3')) -> Path:
     root = plain_directory(path)
     if root.is_relative_to(REPOSITORY):
         raise ValueError('personal state must be outside the checkout')
     root.mkdir(parents=True, exist_ok=True)
-    for name in ('personal.sqlite3', 'personal.sqlite3-wal', 'personal.sqlite3-shm',
-                 'evolution.sqlite3', 'evolution.sqlite3-wal', 'evolution.sqlite3-shm',
-                 'connection.json'):
+    sidecars = ('', '-wal', '-shm', '-journal')
+    for name in ('connection.json', *(db + suffix for db in databases for suffix in sidecars)):
         target = root / name
         if target.exists() and (target.is_symlink() or target.stat().st_nlink != 1 or not target.is_file()):
             raise ValueError('personal state files must be ordinary single-link files')
@@ -89,6 +99,27 @@ class PersonalService:
 
     def import_session(self, project_id: str, value: dict) -> dict:
         return self.store.import_events(project_id, source_events(value))
+
+    def open_learning(
+        self, project_id: str, source: LearningSource, *, ask: Callable[[str], dict],
+        read_existing: Callable[[Scope, SnapshotRef], tuple[ExistingExperience, ...]],
+        confirm_policy: Callable[[LearningPolicyUpdate], bool] | None = None,
+        reports: ReviewReader | None = None,
+    ) -> LearningSubmissions:
+        """Wire the explicitly selected source and registered project to the local C queue."""
+        project_root = self.store.project_root(project_id)
+        scope = Scope('default', project_id)
+        root = state_directory(self.root, databases=('learning.sqlite3', 'evolution.sqlite3'))
+        binding = HostBinding(scope.profile_id, project_id, 'project', project_root, None, sys.platform, 'bypass')
+        artifacts = ProjectLearningArtifacts(root / 'evolution-artifacts', binding, self.adapter)
+        store = LearningStore(root / 'learning.sqlite3')
+        intake = LearningService(store, source, confirm_policy=confirm_policy)
+        queue = LearningEvolutionQueue(self.evolution, artifacts,
+            read_evidence=lambda owner, ref: store.read_reflection_evidence(owner, (ref,)),
+            scenario_available=lambda owner, scenario: owner == scope and scenario == SCENARIO_ID)
+        reflection = ReflectionService(store, artifacts, queue, ask=ask, read_existing=read_existing)
+        return LearningSubmissions(scope, intake, reflection, artifacts, queue, reports,
+                                   local_comparison=self.evolution.read_comparison)
 
     def submit_feedback(self, value: dict) -> dict:
         return self.store.feedback.submit(PersonalFeedback.from_dict(value))

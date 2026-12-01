@@ -313,3 +313,51 @@ call already admitted for dispatch may finish within its existing timeout;
 cancellation prevents publishing a Diff.
 Unconfigured services and platforms without safe reads can still record feedback
 and reopen saved results. This flow leaves proposals unapplied and unverified.
+
+## Submit a selected learning decision to the local queue
+
+The trusted Python entry point is `PersonalService.open_learning(project_id, source,
+ask=..., read_existing=..., confirm_policy=..., reports=...)`. Register the project
+with the service first. This release selects the default profile, the project's
+root `AGENTS.md` and the `python-related-tests` scenario. The source adapter and
+reflection callback are supplied by the caller. Tests use a selected synthetic
+import and a scripted reply. Expanding the learning policy requires an explicit
+confirmation through the existing D1 verifier.
+
+```python
+learning = service.open_learning(project_id, source, ask=scripted_reply,
+                                 read_existing=read_existing, confirm_policy=confirm_policy)
+learning.intake.update_learning_policy(authorized_update)
+page = learning.intake.poll_source(learning.scope, source_id)
+for decision in page.receipts:
+    if decision.decision.status == 'triggered':
+        result = learning.submit_decision(decision.seq)
+        if result.job is not None:
+            view = learning.read_job(result.job.job_id)
+            events = learning.read_events(result.job.job_id, after=0)
+```
+
+On restart, obtain the original decision sequence from
+`learning.intake.store.read_receipts(learning.scope, after=...)` and call
+`submit_decision(seq)` again. Recovery reuses the saved candidate and queue key
+even after the source cursor advances. The state root holds the D1/D2 database
+(`learning.sqlite3`), C queue (`evolution.sqlite3`) and scoped immutable
+`evolution-artifacts/` records. D publishes the frozen inputs under their original
+references in C's artifact registry before submitting. C's worker checks the
+selected project bytes before executing the review. Read subsequent event pages
+using the previous `next_after`.
+
+`read_review(job_id)` returns `None` while the comparison is pending. The local
+service returns C's persisted comparison dictionary, including the baseline and
+candidate runs and captured output, after checking the job identity and D's frozen
+request. An explicitly supplied v1 report reader still returns a `LearningReview`.
+
+From a scratch directory outside the checkout, using PowerShell and Python 3.12+
+with pytest, set `$repo` to the checkout and run:
+
+```powershell
+$env:PYTHONPATH = $repo
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+python -B -X utf8 -m pytest -q -rs -p no:cacheprovider --basetemp ./pytest-learning-queue `
+    "$repo/tests/quality/test_personal_learning_queue.py"
+```

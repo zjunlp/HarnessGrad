@@ -144,10 +144,16 @@ class EvolutionWorker:
             self.queue.transition(job, 'retesting')
             revised = run_scenario(scenario, self.root, phase='candidate')
             report = compare_runs(scenario.scenario_id, baseline, revised, self.root)
+            verification_status, label = {
+                'retest_passed': ('instruction_text_verified', '已验证指令文本'),
+                'retest_failed': ('instruction_text_failed', '候选指令文本未满足要求'),
+                'not_reproduced': ('baseline_passed', '原版本已满足文本要求'),
+                'not_comparable': ('inconclusive', '指令文本复测无可比结论'),
+            }[report.status]
             self.queue.store.save_report(job, report.comparison_ref, {
                 **asdict(report), 'job': asdict(job), 'snapshot_sha256': request.snapshot_sha256,
                 'candidate_id': request.candidate_ref, 'candidate_sha256': request.candidate_sha256,
-                'verification': {'status': 'instruction_text_verified', 'label': '已验证指令文本',
+                'verification': {'status': verification_status, 'label': label,
                                  'later_behavior': 'unmeasured'},
             })
             self.queue.transition(job, report.status, reason_code=report.reason_code,
@@ -246,6 +252,9 @@ class PersonalEvolution:
 
     def read_comparison(self, job: JobRef, ref: str) -> dict:
         return self.store.read_report(job, ref)
+
+    def read_question(self, job: JobRef, ref: str) -> dict:
+        return self.store.read_question(job, ref)
 
     def reply(self, job: JobRef, question_id: str, answer: str) -> JobView:
         return self.worker.reply(job, question_id, answer)
