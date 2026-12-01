@@ -1,4 +1,4 @@
-"""Personal setup, read-only service controls and explicit B1 model fixtures."""
+"""Review harness changes from personal session feedback in a local workspace."""
 from __future__ import annotations
 
 import argparse
@@ -48,12 +48,25 @@ def contact(value: dict, *, stop=False) -> dict:
         client.close()
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog='harnessgrad personal', description=__doc__)
+def main(argv: list[str] | None = None, *, prog: str = 'harnessgrad personal') -> int:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('serve', 'status', 'stop', 'project', 'import', 'demo', 'inspect', 'desktop',
-                 'model-config', 'model-demo', 'plan-demo', 'evolution-check', 'evolution-demo'):
-        sub = commands.add_parser(name)
+    for name, description in (
+        ('serve', 'start the local personal workspace service'),
+        ('status', 'check the local service'),
+        ('stop', 'stop the local service'),
+        ('project', 'register an existing project directory'),
+        ('import', 'import a synthetic session for a registered project'),
+        ('demo', 'load a synthetic session to explore the workspace'),
+        ('inspect', 'inspect host capabilities'),
+        ('desktop', 'open the desktop shell for the running service'),
+        ('model-config', 'show the model configuration'),
+        ('model-demo', 'run the offline model budget demo'),
+        ('plan-demo', 'turn example feedback into a plan offline'),
+        ('evolution-check', 'record an offline baseline or comparison'),
+        ('evolution-demo', 'review a candidate change from example feedback offline'),
+    ):
+        sub = commands.add_parser(name, help=description)
         sub.add_argument('--state-root', type=Path, required=name != 'model-config', help='owned directory outside the checkout')
         if name in ('project', 'demo', 'model-demo', 'plan-demo', 'evolution-demo'):
             sub.add_argument('--project', type=Path, required=True, help='explicit existing project; no directory scan')

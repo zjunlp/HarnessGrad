@@ -33,23 +33,26 @@ PROGRAM = "harnessgrad"
 DISTRIBUTION = "harnessgrad"
 
 _HELP = """\
-{program}: measure agent-harness self-improvement, round by round.
+{program} runs experiments and customizes agent harnesses.
 
-usage:
+usage: {program} COMMAND [arguments ...]
+
+Run experiments
   {program} run [driver arguments ...]   run driver.py with those arguments
   {program} run --preset quickstart ...  use a bundled experiment recipe
   {program} preset path NAME             print a bundled recipe path
   {program} split create|check ...      create or validate an experiment partition
   {program} harness install|list ...    install or list base harness versions
   {program} method list|show ...        inspect method declarations
+
+Customize a harness
+  {program} customize workflow ...     build and validate a harness for a domain
+  {program} customize test-time ...    review harness changes from personal session feedback
+  {program} customize plugins ...      manage versioned Harness plugins
   {program} customize inspect|collect|propose|review|patch  inspect and prepare a candidate
-  {program} customize plugins ...                           manage versioned Harness plugins
-  {program} customize workflow run|resume|status|test ...  domain customization loop
-  {program} personal serve|status|stop|project|import|demo|inspect|desktop  personal read-only setup
-  {program} personal model-config|model-demo  explicit model config and offline budget demo
-  {program} personal plan-demo              offline feedback-to-plan demo
-  {program} personal evolution-check        offline C1 baseline or C2 comparison receipt
-  {program} personal evolution-demo         feedback-to-job offline review demo
+  {program} personal ...               alias for `{program} customize test-time`
+
+Version
   {program} version                     print the installed version
   {program} --version                   the same, as a flag
 
