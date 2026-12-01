@@ -20,6 +20,7 @@ one minute. The mapping is therefore mechanical rather than clever:
     methods shared modules    -> full suite (shared method/runtime boundaries)
     tools/<x>.py              -> test_<x>_*; unknown tools defer to full suite
     tests/quality/<name>.py   -> itself, plus the guards
+    website/**, Pages inputs  -> test_website_deploy plus the guards
     docs/**, *.md             -> the guards only
     .github/**                -> the guards only
     driver.py, eval/**, harnessgrad/**  -> full suite (core paths)
@@ -172,6 +173,9 @@ def select(paths: list[str]) -> tuple[list[str], list[str]]:
                 return [], [f"{path} has no audited fixture consumers: running everything"]
             picked.update(consumers)
             reasons.append(f"{path}: fixture consumers")
+        elif path.startswith("website/") or path in (".github/workflows/deploy.yml", "docs/contributors.html"):
+            picked.add("test_website_deploy.py")
+            reasons.append(f"{path}: website deployment")
         elif path.startswith(("docs/", ".github/")) or path.endswith(".md"):
             reasons.append(f"{path}: documentation only")
         elif path.startswith("data/datasets/"):

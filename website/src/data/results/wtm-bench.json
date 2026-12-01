@@ -1,0 +1,1365 @@
+{
+  "slug": "wtm-bench",
+  "revision": "d9154a52ec054adf48fd0dbb202d78510e36bb14",
+  "manifestSha256": "3cb8eba862f68d6533198ce3a66c0636183901e8aca75258b6be37cd87396d61",
+  "archiveUrl": "https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/d9154a52ec054adf48fd0dbb202d78510e36bb14/Experiments/WTM-Bench/qwen3.5-9b_loop/dsh-deepseek-v4.1-flash-1017",
+  "metric": "mean_values_only_workbook_grade",
+  "reference": {
+    "train": 0.366218,
+    "validation": 0.21109000000000003,
+    "test": 0.157033
+  },
+  "checkpointCounts": {
+    "validation": 95,
+    "test": 8
+  },
+  "pools": {
+    "train": 100,
+    "validation": 100,
+    "test": 100
+  },
+  "stacks": [
+    {
+      "id": "dsh-deepseek-v4.1-flash-1017",
+      "taskModel": "qwen3.5-9b-local",
+      "baseHarness": "loop-0.2.0",
+      "metaModel": "deepseek-v4.1-flash-1017",
+      "metaHarness": "deepseek-harness",
+      "metaModelAliases": [
+        "deepseek-v4.1-flash-1017-特价",
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1017"
+      ],
+      "methods": [
+        {
+          "name": "ahe",
+          "rounds": [
+            {
+              "round": 1,
+              "train": 0.437672,
+              "eval": {
+                "validation": 0.262635
+              },
+              "harnessSha": "0ac4e115012c8d4456135f327a53a4df3c9aa8c5",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 2,
+              "train": 0.434662,
+              "eval": {
+                "validation": 0.223639
+              },
+              "harnessSha": "46cba604c3e1281561ec07a8a538e2a57641f535",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 3,
+              "train": 0.434651,
+              "eval": {
+                "validation": 0.26334399999999997
+              },
+              "harnessSha": "e3db9c985eb19c81d7305f0f1e6524ca43fa5971",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 4,
+              "train": 0.431898,
+              "eval": {
+                "validation": 0.28718699999999997
+              },
+              "harnessSha": "243a578f50d566b35b02970482f1a32ee519aa10",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 5,
+              "train": 0.431898,
+              "eval": {
+                "validation": 0.28718699999999997
+              },
+              "harnessSha": "243a578f50d566b35b02970482f1a32ee519aa10",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 6,
+              "train": 0.49475699999999995,
+              "eval": {
+                "validation": 0.31931
+              },
+              "harnessSha": "be55e649e5bc824782a9df93ca6962e8e4ada1c4",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 7,
+              "train": 0.507088,
+              "eval": {
+                "validation": 0.336723
+              },
+              "harnessSha": "684a8e4365ac421aaae1559887a4eed982f34d65",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 8,
+              "train": 0.501062,
+              "eval": {
+                "validation": 0.320564
+              },
+              "harnessSha": "3b11dff2cfd6243bfba8eda86ea34f605eba0151",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 9,
+              "train": 0.540851,
+              "eval": {
+                "validation": 0.32813499999999995
+              },
+              "harnessSha": "db8bdf9faf682ca57eed4bfb046c20ad54945618",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 10,
+              "train": 0.524439,
+              "eval": {
+                "validation": 0.27430299999999996
+              },
+              "harnessSha": "eb00ee81ba0ddde91f4c508cf60c19f00e917e47",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 11,
+              "train": 0.524439,
+              "eval": {
+                "validation": 0.27430299999999996
+              },
+              "harnessSha": "eb00ee81ba0ddde91f4c508cf60c19f00e917e47",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 12,
+              "train": 0.524439,
+              "eval": {
+                "validation": 0.27430299999999996
+              },
+              "harnessSha": "eb00ee81ba0ddde91f4c508cf60c19f00e917e47",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 13,
+              "train": 0.555453,
+              "eval": {
+                "validation": 0.302363
+              },
+              "harnessSha": "28a9bf4d629cf546ba4d3c9633f3ed24ef04ecac",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 14,
+              "train": 0.534196,
+              "eval": {
+                "validation": 0.27581
+              },
+              "harnessSha": "5f83a4bd878ad59a5a233e8f300cb998772eff53",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 15,
+              "train": 0.534196,
+              "eval": {
+                "validation": 0.27581
+              },
+              "harnessSha": "5f83a4bd878ad59a5a233e8f300cb998772eff53",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 16,
+              "train": 0.527818,
+              "eval": {
+                "validation": 0.30870000000000003
+              },
+              "harnessSha": "78a101b74851616ae9e6053ed72116a57e699c16",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 17,
+              "train": 0.5521280000000001,
+              "eval": {
+                "validation": 0.28405400000000003
+              },
+              "harnessSha": "f4c2e2b16490cf3c7aed02c75ad2d4bae8fddc90",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 18,
+              "train": 0.5687599999999999,
+              "eval": {
+                "validation": 0.299511
+              },
+              "harnessSha": "a1c16b5984cc2f2104df705f60d60eab5fbe201b",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 19,
+              "train": 0.6551680000000001,
+              "eval": {
+                "validation": 0.34379
+              },
+              "harnessSha": "582eb4e0143e780b5ba29dfcbfcf7ba5ff6e355a",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 20,
+              "train": 0.6268739999999999,
+              "eval": {
+                "validation": 0.371477
+              },
+              "harnessSha": "c6469b8d03a96a90ef82ff4a33cce3214f046edb",
+              "measurementStatus": "measured"
+            }
+          ],
+          "selectedRound": 20,
+          "validationScore": 0.371477,
+          "testScore": 0.27984000000000003
+        },
+        {
+          "name": "darwinx",
+          "rounds": [
+            {
+              "round": 1,
+              "train": 0.42249899999999996,
+              "eval": {
+                "validation": 0.247583
+              },
+              "harnessSha": "5e77e31d458c566fd8c408123b227241588e5a68",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 2,
+              "train": 0.44333500000000003,
+              "eval": {
+                "validation": 0.24468700000000002
+              },
+              "harnessSha": "06e16bb69b2367442b8445c0e71d7628400fe425",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 3,
+              "train": 0.45447699999999996,
+              "eval": {
+                "validation": 0.22949000000000003
+              },
+              "harnessSha": "81859021ebb99f8d206994586a897074ae0785f6",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 4,
+              "train": 0.366218,
+              "eval": {
+                "validation": 0.21109000000000003
+              },
+              "harnessSha": "99b944951a0f3b1a9136a9fa4733651f0f802e6b",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 5,
+              "train": 0.415496,
+              "eval": {
+                "validation": 0.23373100000000002
+              },
+              "harnessSha": "b1198b4d343283a32bbc6b09425e8e02221e7e8d",
+              "measurementStatus": "measured",
+              "validationTimeouts": 3
+            },
+            {
+              "round": 6,
+              "train": 0.43660600000000005,
+              "eval": {
+                "validation": 0.267639
+              },
+              "harnessSha": "42b3f2cc29be8bdeb85b0eb00806ff82da578186",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 7,
+              "train": 0.366218,
+              "eval": {
+                "validation": 0.21109000000000003
+              },
+              "harnessSha": "99b944951a0f3b1a9136a9fa4733651f0f802e6b",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 8,
+              "train": 0.418468,
+              "eval": {
+                "validation": 0.217911
+              },
+              "harnessSha": "a8e3475ae146ae32bb611d98a4139fcd1d38bbc0",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 9,
+              "train": 0.40179299999999996,
+              "eval": {
+                "validation": 0.27053699999999997
+              },
+              "harnessSha": "ea82ce09e16502f3b64c7d0e0315b0bf6685ecf5",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 10,
+              "train": 0.366218,
+              "eval": {
+                "validation": 0.21109000000000003
+              },
+              "harnessSha": "99b944951a0f3b1a9136a9fa4733651f0f802e6b",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 11,
+              "train": 0.458897,
+              "eval": {
+                "validation": 0.257807
+              },
+              "harnessSha": "55711fbdc5e25a643b035dbe9d5733a02f5095e8",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 12,
+              "train": 0.458897,
+              "eval": {
+                "validation": 0.257807
+              },
+              "harnessSha": "55711fbdc5e25a643b035dbe9d5733a02f5095e8",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 13,
+              "train": 0.488397,
+              "eval": {
+                "validation": 0.29530100000000004
+              },
+              "harnessSha": "411ed0660fa6d8744e429cda319f7c7fad5a4ef3",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 14,
+              "train": 0.366218,
+              "eval": {
+                "validation": 0.21109000000000003
+              },
+              "harnessSha": "99b944951a0f3b1a9136a9fa4733651f0f802e6b",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 15,
+              "train": 0.5137579999999999,
+              "eval": {
+                "validation": 0.306887
+              },
+              "harnessSha": "820d98a40776112d727e33cbcdb521c0383ae542",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 16,
+              "train": 0.366218,
+              "eval": {
+                "validation": 0.21109000000000003
+              },
+              "harnessSha": "99b944951a0f3b1a9136a9fa4733651f0f802e6b",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 17,
+              "train": 0.366218,
+              "eval": {
+                "validation": 0.21109000000000003
+              },
+              "harnessSha": "99b944951a0f3b1a9136a9fa4733651f0f802e6b",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 18,
+              "train": 0.5137579999999999,
+              "eval": {
+                "validation": 0.306887
+              },
+              "harnessSha": "820d98a40776112d727e33cbcdb521c0383ae542",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 19,
+              "train": 0.449846,
+              "eval": {
+                "validation": 0.230058
+              },
+              "harnessSha": "9a621bea59b8e32495dcc9aa433c072731607839",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 20,
+              "train": 0.366218,
+              "eval": {
+                "validation": 0.21109000000000003
+              },
+              "harnessSha": "99b944951a0f3b1a9136a9fa4733651f0f802e6b",
+              "measurementStatus": "reused"
+            }
+          ],
+          "selectedRound": 15,
+          "validationScore": 0.306887,
+          "testScore": 0.24151599999999998
+        },
+        {
+          "name": "dgm",
+          "rounds": [
+            {
+              "round": 1,
+              "train": 0.391132,
+              "eval": {
+                "validation": 0.17843499999999998
+              },
+              "harnessSha": "fea3fa9fecd536579bbca61d74ecfd17186f778e",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 2,
+              "train": 0.393984,
+              "eval": {
+                "validation": 0.20076799999999997
+              },
+              "harnessSha": "938edf35edf387adc9971fbeaa940611dc6cea3d",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 3,
+              "train": 0.500445,
+              "eval": {
+                "validation": 0.21961099999999997
+              },
+              "harnessSha": "7e97d5dbe7b9b56dee98e6c43f7daa45a7cf389c",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 4,
+              "train": 0.524435,
+              "eval": {
+                "validation": 0.230849
+              },
+              "harnessSha": "d188a16f00f7835cde0adce4e984bb1132211986",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 5,
+              "train": 0.535824,
+              "eval": {
+                "validation": 0.220321
+              },
+              "harnessSha": "360b74f51d904c8a1c5d7f2de079cc1446504c51",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 6,
+              "train": 0.503295,
+              "eval": {
+                "validation": 0.295949
+              },
+              "harnessSha": "953e6cfe3412f2b566471042c41e23054ad21078",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 7,
+              "train": 0.48852199999999996,
+              "eval": {
+                "validation": 0.287971
+              },
+              "harnessSha": "a523995c5af076be3855ddcca3e2093e999c4b0f",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 8,
+              "train": 0.637188,
+              "eval": {
+                "validation": 0.283671
+              },
+              "harnessSha": "49c663e74ade4460c1c34ed719865d2dd89a94c2",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 9,
+              "train": 0.567049,
+              "eval": {
+                "validation": 0.276068
+              },
+              "harnessSha": "22c2e984e0b6b46c65cd97e5e80ff01210cf3444",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 10,
+              "train": 0.55926,
+              "eval": {
+                "validation": 0.256963
+              },
+              "harnessSha": "ea2cfd65549d67538ddfb9b4d349701dd54ea0d0",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 11,
+              "train": 0.610802,
+              "eval": {
+                "validation": 0.323743
+              },
+              "harnessSha": "9b91e6ea3d3340c25de59de090a6c205c3dfa59c",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 12,
+              "train": 0.570986,
+              "eval": {
+                "validation": 0.25991800000000004
+              },
+              "harnessSha": "69444096b947deb357a09f37ef3a82a71a1a1bc3",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 13,
+              "train": 0.545704,
+              "eval": {
+                "validation": 0.259193
+              },
+              "harnessSha": "78c2bd97240fe5dbd04b06193ecd38ccc18d6de0",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 14,
+              "train": 0.529334,
+              "eval": {
+                "validation": 0.266683
+              },
+              "harnessSha": "2051c82d414d36ba9816f39afaa46146ca73b9b6",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 15,
+              "train": 0.63991,
+              "eval": {
+                "validation": 0.308374
+              },
+              "harnessSha": "cea910fdf6c83e40e75df45b26e37eea223ba060",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 16,
+              "train": 0.680843,
+              "eval": {
+                "validation": 0.272754
+              },
+              "harnessSha": "8c996c402f1b2500a74e41b8c84e20f1f175f1db",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 17,
+              "train": 0.632269,
+              "eval": {
+                "validation": 0.292218
+              },
+              "harnessSha": "6c3a6db2f435744bf4da86f935701670a9f4d0b8",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 18,
+              "train": 0.612102,
+              "eval": {
+                "validation": 0.343607
+              },
+              "harnessSha": "d8190df35ac0573954d81ca8135977a22e6a2659",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 19,
+              "train": 0.660926,
+              "eval": {
+                "validation": 0.303311
+              },
+              "harnessSha": "900168b7146bce7a06e631d664e942690669875f",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 20,
+              "train": 0.5579890000000001,
+              "eval": {
+                "validation": 0.27373200000000003
+              },
+              "harnessSha": "3e8e834bffe4b4805831501e0b535b4cd7eacc1c",
+              "measurementStatus": "measured"
+            }
+          ],
+          "selectedRound": 18,
+          "validationScore": 0.343607,
+          "testScore": 0.25797899999999996
+        },
+        {
+          "name": "dream_rsi",
+          "rounds": [
+            {
+              "round": 1,
+              "train": 0.41999699999999995,
+              "eval": {
+                "validation": 0.221269
+              },
+              "harnessSha": "a9c3c68b7e5b791ad3f8a8e8bac75ccadc99cde8",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 2,
+              "train": 0.439968,
+              "eval": {
+                "validation": 0.232899
+              },
+              "harnessSha": "5e6f6bc5c8dabab7c9fd463ef5870b81a7abb786",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 3,
+              "train": 0.439968,
+              "eval": {
+                "validation": 0.232899
+              },
+              "harnessSha": "5e6f6bc5c8dabab7c9fd463ef5870b81a7abb786",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 4,
+              "train": 0.459169,
+              "eval": {
+                "validation": 0.300096
+              },
+              "harnessSha": "4f5e2a3b3d40776b0a6c5cd5e65edc0c8cccbfdb",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 5,
+              "train": 0.459169,
+              "eval": {
+                "validation": 0.300096
+              },
+              "harnessSha": "4f5e2a3b3d40776b0a6c5cd5e65edc0c8cccbfdb",
+              "measurementStatus": "inherited_parent",
+              "inherited": {
+                "parentRound": 4,
+                "sourceRound": 4,
+                "candidateSha": "7aca1645b8fe6918ff42b32dbabc7deba1d25fc1"
+              }
+            },
+            {
+              "round": 6,
+              "train": 0.459169,
+              "eval": {
+                "validation": 0.300096
+              },
+              "harnessSha": "4f5e2a3b3d40776b0a6c5cd5e65edc0c8cccbfdb",
+              "measurementStatus": "inherited_parent",
+              "inherited": {
+                "parentRound": 4,
+                "sourceRound": 4,
+                "candidateSha": "c61ecb8ffe06bf844383d09249feaabf88b83a20"
+              }
+            },
+            {
+              "round": 7,
+              "train": 0.468982,
+              "eval": {
+                "validation": 0.229666
+              },
+              "harnessSha": "636465ecc6779ea314cb94084934453fcfd1c141",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 8,
+              "train": 0.468982,
+              "eval": {
+                "validation": 0.229666
+              },
+              "harnessSha": "636465ecc6779ea314cb94084934453fcfd1c141",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 9,
+              "train": 0.468769,
+              "eval": {
+                "validation": 0.273594
+              },
+              "harnessSha": "646bcf458dd78e77eb6c19f6ca85963912577252",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 10,
+              "train": 0.468982,
+              "eval": {
+                "validation": 0.229666
+              },
+              "harnessSha": "636465ecc6779ea314cb94084934453fcfd1c141",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 11,
+              "train": 0.468982,
+              "eval": {
+                "validation": 0.229666
+              },
+              "harnessSha": "636465ecc6779ea314cb94084934453fcfd1c141",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 12,
+              "train": 0.468982,
+              "eval": {
+                "validation": 0.229666
+              },
+              "harnessSha": "636465ecc6779ea314cb94084934453fcfd1c141",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 13,
+              "train": 0.481775,
+              "eval": {
+                "validation": 0.226156
+              },
+              "harnessSha": "496e41ea3dd7c07c54521a18944bdd884cca7c2f",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 14,
+              "train": 0.481775,
+              "eval": {
+                "validation": 0.226156
+              },
+              "harnessSha": "496e41ea3dd7c07c54521a18944bdd884cca7c2f",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 15,
+              "train": 0.449069,
+              "eval": {
+                "validation": 0.265994
+              },
+              "harnessSha": "38c1c694d0b0b87b46fba55d82c7636ac956ebb3",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 16,
+              "train": 0.491111,
+              "eval": {
+                "validation": 0.24421900000000002
+              },
+              "harnessSha": "e39da93b1f17ef20abe993d40b9d5885c17d8a93",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 17,
+              "train": 0.491111,
+              "eval": {
+                "validation": 0.24421900000000002
+              },
+              "harnessSha": "e39da93b1f17ef20abe993d40b9d5885c17d8a93",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 18,
+              "train": 0.491111,
+              "eval": {
+                "validation": 0.24421900000000002
+              },
+              "harnessSha": "e39da93b1f17ef20abe993d40b9d5885c17d8a93",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 19,
+              "train": 0.491111,
+              "eval": {
+                "validation": 0.24421900000000002
+              },
+              "harnessSha": "e39da93b1f17ef20abe993d40b9d5885c17d8a93",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 20,
+              "train": 0.485935,
+              "eval": {
+                "validation": 0.321402
+              },
+              "harnessSha": "9d7b829b6b9f8df6db2550dedf2e92ba8385e128",
+              "measurementStatus": "measured"
+            }
+          ],
+          "selectedRound": 20,
+          "validationScore": 0.321402,
+          "testScore": 0.243868
+        },
+        {
+          "name": "harnessx",
+          "rounds": [
+            {
+              "round": 1,
+              "train": 0.42609600000000003,
+              "eval": {
+                "validation": 0.21740700000000002
+              },
+              "harnessSha": "ca51e4689b602c1494b90579d8b561aa11f63c9a",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 2,
+              "train": 0.45757800000000004,
+              "eval": {
+                "validation": 0.247541
+              },
+              "harnessSha": "59e9137dfffe19ef158b96c748c93436a3208530",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 3,
+              "train": 0.46860100000000005,
+              "eval": {
+                "validation": 0.21821000000000002
+              },
+              "harnessSha": "cdeea04013bcc55939703e46cfe82dd6da6329f3",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 4,
+              "train": 0.507762,
+              "eval": {
+                "validation": 0.308932
+              },
+              "harnessSha": "f6c247a0a5062ce4f6c14f4dfb613b7715827feb",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 5,
+              "train": 0.534312,
+              "eval": {
+                "validation": 0.28501899999999997
+              },
+              "harnessSha": "7b7562b02f2c550dab891a024eae0cc11d214782",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 6,
+              "train": 0.534312,
+              "eval": {
+                "validation": 0.28501899999999997
+              },
+              "harnessSha": "7b7562b02f2c550dab891a024eae0cc11d214782",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 7,
+              "train": 0.534312,
+              "eval": {
+                "validation": 0.28501899999999997
+              },
+              "harnessSha": "7b7562b02f2c550dab891a024eae0cc11d214782",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 8,
+              "train": 0.550524,
+              "eval": {
+                "validation": 0.276854
+              },
+              "harnessSha": "8d7d64997106c76fd8fc22f26d4bad28c523967f",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 9,
+              "train": 0.550524,
+              "eval": {
+                "validation": 0.276854
+              },
+              "harnessSha": "8d7d64997106c76fd8fc22f26d4bad28c523967f",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 10,
+              "train": 0.550524,
+              "eval": {
+                "validation": 0.276854
+              },
+              "harnessSha": "8d7d64997106c76fd8fc22f26d4bad28c523967f",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 11,
+              "train": 0.5458500000000001,
+              "eval": {
+                "validation": 0.283147
+              },
+              "harnessSha": "c65026bc9a2f94b6271f3976e99b817d799c0682",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 12,
+              "train": 0.5458500000000001,
+              "eval": {
+                "validation": 0.283147
+              },
+              "harnessSha": "c65026bc9a2f94b6271f3976e99b817d799c0682",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 13,
+              "train": 0.5458500000000001,
+              "eval": {
+                "validation": 0.283147
+              },
+              "harnessSha": "c65026bc9a2f94b6271f3976e99b817d799c0682",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 14,
+              "train": 0.547982,
+              "eval": {
+                "validation": 0.264946
+              },
+              "harnessSha": "f9e34528e9ce28526f76ad8ab0ab240a4a3eff89",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 15,
+              "train": 0.547982,
+              "eval": {
+                "validation": 0.264946
+              },
+              "harnessSha": "f9e34528e9ce28526f76ad8ab0ab240a4a3eff89",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 16,
+              "train": 0.547982,
+              "eval": {
+                "validation": 0.264946
+              },
+              "harnessSha": "f9e34528e9ce28526f76ad8ab0ab240a4a3eff89",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 17,
+              "train": 0.547982,
+              "eval": {
+                "validation": 0.264946
+              },
+              "harnessSha": "f9e34528e9ce28526f76ad8ab0ab240a4a3eff89",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 18,
+              "train": 0.547982,
+              "eval": {
+                "validation": 0.264946
+              },
+              "harnessSha": "f9e34528e9ce28526f76ad8ab0ab240a4a3eff89",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 19,
+              "train": 0.5323100000000001,
+              "eval": {
+                "validation": 0.313959
+              },
+              "harnessSha": "0743a0a0ffc35f671aee7c675eadc61523e2ab32",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 20,
+              "train": 0.547438,
+              "eval": {
+                "validation": 0.282534
+              },
+              "harnessSha": "34cd09833ae1914b190194134cc1c3d631aed21b",
+              "measurementStatus": "measured"
+            }
+          ],
+          "selectedRound": 19,
+          "validationScore": 0.313959,
+          "testScore": 0.283588
+        },
+        {
+          "name": "hyperagents",
+          "rounds": [
+            {
+              "round": 1,
+              "train": 0.45175899999999997,
+              "eval": {
+                "validation": 0.249291
+              },
+              "harnessSha": "b3dcf7ba51bc8a8a0bd6797046678ebee195619d",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 2,
+              "train": 0.45222900000000005,
+              "eval": {
+                "validation": 0.237761
+              },
+              "harnessSha": "b27e030ca0fe91b2750d0b89c656b1d5cbfbce3b",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 3,
+              "train": 0.441588,
+              "eval": {
+                "validation": 0.275762
+              },
+              "harnessSha": "0201338b32307c2bfe0ae215e8a64f91cd9a1071",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 4,
+              "train": 0.453517,
+              "eval": {
+                "validation": 0.226418
+              },
+              "harnessSha": "278adc1c0630417fd16d913cd787ea352420f796",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 5,
+              "train": 0.461216,
+              "eval": {
+                "validation": 0.271824
+              },
+              "harnessSha": "5204d66ce33b905c5e8082a5f135af3c29f5cd88",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 6,
+              "train": 0.393048,
+              "eval": {
+                "validation": 0.228124
+              },
+              "harnessSha": "98a2919c0225ba613e131c56050c7b117d779ba5",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 7,
+              "train": 0.463534,
+              "eval": {
+                "validation": 0.262623
+              },
+              "harnessSha": "c04f031873b44ac39e59ddb87ff5fbb753e83952",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 8,
+              "train": 0.409066,
+              "eval": {
+                "validation": 0.23375900000000002
+              },
+              "harnessSha": "fc1467dc8cdce2b5bf95d94ef56bbeedb19b7910",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 9,
+              "train": 0.511719,
+              "eval": {
+                "validation": 0.309888
+              },
+              "harnessSha": "cab4f28b19607349b62b4bbc955ee155ac5071c5",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 10,
+              "train": 0.45162399999999997,
+              "eval": {
+                "validation": 0.317258
+              },
+              "harnessSha": "83c6cbddaeb4ba4d7647fce19b8da080f4c2919f",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 11,
+              "train": 0.535709,
+              "eval": {
+                "validation": 0.27284400000000003
+              },
+              "harnessSha": "8ee43ef939f2e065884a21cb83b5f04aee99c7fc",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 12,
+              "train": 0.561936,
+              "eval": {
+                "validation": 0.280438
+              },
+              "harnessSha": "95e1c7207443beb70a733d604a4de0df709769be",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 13,
+              "train": 0.5101141414141415,
+              "eval": {
+                "validation": 0.256422
+              },
+              "harnessSha": "054eb983952e59df6a1d48039cc2973958265454",
+              "measurementStatus": "partial",
+              "partialTrain": 99
+            },
+            {
+              "round": 14,
+              "train": 0.559661,
+              "eval": {
+                "validation": 0.291518
+              },
+              "harnessSha": "33fc858f60c8b16ad2f2a13778cfddd8a1c77a1b",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 15,
+              "train": 0.6008910000000001,
+              "eval": {
+                "validation": 0.286797
+              },
+              "harnessSha": "df1053bb46c29933691a1f6961881e4d52a722f6",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 16,
+              "train": 0.482091,
+              "eval": {
+                "validation": 0.312574
+              },
+              "harnessSha": "df4116cd8973b4bc36160e60e2357b147206d481",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 17,
+              "train": 0.597984,
+              "eval": {
+                "validation": 0.275764
+              },
+              "harnessSha": "35945c1833c5612705998fa4922d10f9ac88fe1f",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 18,
+              "train": 0.56466,
+              "eval": {
+                "validation": 0.292534
+              },
+              "harnessSha": "3cb504946cc415f59db8b73eeb74cf1c6183bf57",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 19,
+              "train": 0.564527,
+              "eval": {
+                "validation": 0.276883
+              },
+              "harnessSha": "3873bfd856567ebdf21ba5072e461e5a13f797ee",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 20,
+              "train": 0.578134,
+              "eval": {
+                "validation": 0.305821
+              },
+              "harnessSha": "f8be4db0fdafcc1c2cc2a8a7ebf539aada903de0",
+              "measurementStatus": "measured"
+            }
+          ],
+          "selectedRound": 10,
+          "validationScore": 0.317258,
+          "testScore": 0.189046
+        },
+        {
+          "name": "sica_ci",
+          "rounds": [
+            {
+              "round": 1,
+              "train": 0.44549300000000003,
+              "eval": {
+                "validation": 0.231294
+              },
+              "harnessSha": "949606515a4b9da88d93ac6746b0973e57596340",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 2,
+              "train": 0.444777,
+              "eval": {
+                "validation": 0.23028400000000002
+              },
+              "harnessSha": "0222fc32851c3587f2f079c66cf31d4b66904efc",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 3,
+              "train": 0.43872,
+              "eval": {
+                "validation": 0.276479
+              },
+              "harnessSha": "fd5b94abf19e780555972bb75e33f099aa285d40",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 4,
+              "train": 0.50087,
+              "eval": {
+                "validation": 0.25951799999999997
+              },
+              "harnessSha": "34b0b682f397163d3d78d228248e034b6665e6cc",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 5,
+              "train": 0.514748,
+              "eval": {
+                "validation": 0.22377199999999997
+              },
+              "harnessSha": "439f93cea25a6ae201fccd808380f9ed97beb8bd",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 6,
+              "train": 0.514748,
+              "eval": {
+                "validation": 0.22377199999999997
+              },
+              "harnessSha": "439f93cea25a6ae201fccd808380f9ed97beb8bd",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 7,
+              "train": 0.514748,
+              "eval": {
+                "validation": 0.22377199999999997
+              },
+              "harnessSha": "439f93cea25a6ae201fccd808380f9ed97beb8bd",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 8,
+              "train": 0.49790599999999996,
+              "eval": {
+                "validation": 0.240442
+              },
+              "harnessSha": "98a35596db50582f4f633e8df1ee56a5cf0453a5",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 9,
+              "train": 0.49790599999999996,
+              "eval": {
+                "validation": 0.240442
+              },
+              "harnessSha": "98a35596db50582f4f633e8df1ee56a5cf0453a5",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 10,
+              "train": 0.49790599999999996,
+              "eval": {
+                "validation": 0.240442
+              },
+              "harnessSha": "98a35596db50582f4f633e8df1ee56a5cf0453a5",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 11,
+              "train": 0.475364,
+              "eval": {
+                "validation": 0.25505
+              },
+              "harnessSha": "a7ffe8ef0fe0bdaec625ff225f194c3f9cadd5cd",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 12,
+              "train": 0.475364,
+              "eval": {
+                "validation": 0.25505
+              },
+              "harnessSha": "a7ffe8ef0fe0bdaec625ff225f194c3f9cadd5cd",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 13,
+              "train": 0.475364,
+              "eval": {
+                "validation": 0.25505
+              },
+              "harnessSha": "a7ffe8ef0fe0bdaec625ff225f194c3f9cadd5cd",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 14,
+              "train": 0.475364,
+              "eval": {
+                "validation": 0.25505
+              },
+              "harnessSha": "a7ffe8ef0fe0bdaec625ff225f194c3f9cadd5cd",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 15,
+              "train": 0.475364,
+              "eval": {
+                "validation": 0.25505
+              },
+              "harnessSha": "a7ffe8ef0fe0bdaec625ff225f194c3f9cadd5cd",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 16,
+              "train": 0.5219830000000001,
+              "eval": {
+                "validation": 0.287228
+              },
+              "harnessSha": "fc883b5c887bd92f15049b1bfabf6f626d5a34a1",
+              "measurementStatus": "measured"
+            },
+            {
+              "round": 17,
+              "train": 0.5219830000000001,
+              "eval": {
+                "validation": 0.287228
+              },
+              "harnessSha": "fc883b5c887bd92f15049b1bfabf6f626d5a34a1",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 18,
+              "train": 0.5219830000000001,
+              "eval": {
+                "validation": 0.287228
+              },
+              "harnessSha": "fc883b5c887bd92f15049b1bfabf6f626d5a34a1",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 19,
+              "train": 0.5219830000000001,
+              "eval": {
+                "validation": 0.287228
+              },
+              "harnessSha": "fc883b5c887bd92f15049b1bfabf6f626d5a34a1",
+              "measurementStatus": "reused"
+            },
+            {
+              "round": 20,
+              "train": 0.5219830000000001,
+              "eval": {
+                "validation": 0.287228
+              },
+              "harnessSha": "fc883b5c887bd92f15049b1bfabf6f626d5a34a1",
+              "measurementStatus": "reused"
+            }
+          ],
+          "selectedRound": 16,
+          "validationScore": 0.287228,
+          "testScore": 0.263025
+        }
+      ]
+    }
+  ]
+}
