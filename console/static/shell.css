@@ -788,6 +788,6 @@ a { color: var(--accent-ink); }
 @media(max-width:640px) {
   .workflow-strip { padding:10px 14px; gap:4px 10px; }
   .personal-guide__hero, .personal-guide__start { margin:10px; }
-  .sh-modes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%; }
+  .sh-modes { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); width:100%; }
   .sh-mode { white-space:normal; min-width:0; line-height:1.2; }
 }

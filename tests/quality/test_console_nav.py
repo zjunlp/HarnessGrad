@@ -18,12 +18,14 @@ HARNESS = [("实验", "/#/runs"), ("证据导出", "/evidence.html"), ("轨迹",
            ("编辑", "/harness.html"), ("启动", "/launch.html"), ("评测", "/submit.html")]
 BUILD = [("经验构建", "/author.html#/draft"),
          ("导入", "/author.html#/import"), ("任务包", "/author.html#/artifacts"),
-         ("编辑 Harness", "/harness.html?mode=build")]
+         ("编辑 Harness", "/harness.html?mode=build"),
+         ("个人工作台", "/evolve.html"), ("本机快速入门", "/evolve.html#local-quickstart")]
 HARNESS_EN = [("Runs", "/#/runs"), ("Evidence export", "/evidence.html"), ("Trace", "/#/trace"), ("Version", "/#/version"),
               ("Edit", "/harness.html"), ("Launch", "/launch.html"), ("Evaluate", "/submit.html")]
 BUILD_EN = [("Experience Building", "/author.html#/draft"),
             ("Import", "/author.html#/import"), ("Task bundles", "/author.html#/artifacts"),
-            ("Edit a harness", "/harness.html?mode=build")]
+            ("Edit a harness", "/harness.html?mode=build"),
+            ("Personal workspace", "/evolve.html"), ("Local quick start", "/evolve.html#local-quickstart")]
 
 
 def shell() -> str:
@@ -80,7 +82,7 @@ def test_the_harness_mode_lists_only_the_harness_sections():
     assert "起草" not in labels and "场景" not in labels, labels
 
 
-def test_the_build_mode_lists_only_the_authoring_sections():
+def test_the_build_mode_lists_customization_and_personal_guide_links():
     items = mode_items("build")
     assert items == BUILD, items
     assert mode_items("build", "en") == BUILD_EN
@@ -90,15 +92,8 @@ def test_the_build_mode_lists_only_the_authoring_sections():
 
 
 def test_every_mode_entry_points_at_a_real_page():
-    for _label, href in mode_items("harness") + mode_items("build") + mode_items("personal"):
+    for _label, href in mode_items("harness") + mode_items("build"):
         path = href.split("#")[0].split("?")[0] or "/"
         if path in ("/", ""):
             continue
         assert (STATIC / path.lstrip("/")).is_file(), href
-
-
-def test_personal_mode_is_a_separate_local_guide():
-    assert mode_items("personal") == [
-        ("个人工作台", "/evolve.html"), ("本机快速入门", "/evolve.html#local-quickstart")]
-    assert mode_items("personal", "en") == [
-        ("Personal workspace", "/evolve.html"), ("Local quick start", "/evolve.html#local-quickstart")]

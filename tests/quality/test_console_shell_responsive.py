@@ -1,4 +1,4 @@
-"""Browser-only shell geometry control; no server, writes, or model calls."""
+"""Browser checks for mobile geometry, workflow navigation and bookmarked routes."""
 from pathlib import Path
 
 import pytest
@@ -56,13 +56,51 @@ def test_shell_fits_mobile_in_both_languages():
                         }''')
                         assert result['bar'] and result['logo'] and all(result['modes']) and result['nav'] and result['settings'], (width, language, path, result)
                         assert result['scrollWidth'] <= width, (width, language, path, result)
-                    # Every switch must change the actual page and selected workflow,
-                    # including when the previous workflow link is a deep URL.
-                    for mode, url in [('build', '/author.html#/draft'), ('harness', '/#/runs'),
-                                      ('personal', '/evolve.html')]:
-                        page.locator('.sh-mode[data-mode="' + mode + '"]').click()
+                    labels = (['Run experiments', 'Customize a harness'] if language == 'en'
+                              else ['运行实验', '定制 Harness'])
+                    heading = 'Test-time evolving' if language == 'en' else '测试时演化'
+                    modes = page.locator('.sh-mode')
+                    selected_mode = page.locator('.sh-mode[aria-pressed="true"]')
+                    selected_link = page.locator('.side .nav-item[aria-current="page"]')
+
+                    def expect_route(mode_label, href):
+                        playwright.expect(selected_mode).to_have_text(mode_label)
+                        playwright.expect(selected_link).to_have_attribute('href', href)
+
+                    playwright.expect(modes).to_have_text(labels)
+
+                    # The old personal page opens inside Customize and both workflows
+                    # remain accessible from it. Follow the nested links as a user would.
+                    page.goto('http://console.test/evolve.html')
+                    expect_route(labels[1], '/evolve.html')
+                    playwright.expect(page.locator('h1')).to_have_text(heading)
+                    for index, url in [(0, '/#/runs'), (1, '/author.html#/draft')]:
+                        page.get_by_role('button', name=labels[index], exact=True).click()
                         page.wait_for_url('http://console.test' + url)
-                        assert page.locator('.sh-mode[aria-pressed="true"]').get_attribute('data-mode') == mode
+                        expect_route(labels[index], url)
+
+                    assert heading in page.locator('.side .sh-section').all_text_contents()
+                    for url in ['/author.html#/artifacts', '/evolve.html', '/evolve.html#local-quickstart']:
+                        page.locator(f'.side .nav-item[href="{url}"]').click()
+                        page.wait_for_url('http://console.test' + url)
+                        expect_route(labels[1], url)
+                    page.reload()
+                    assert page.locator('#local-quickstart').is_visible()
+                    assert page.title() == 'HarnessGrad · ' + heading
+                    expect_route(labels[1], '/evolve.html#local-quickstart')
+                    page.go_back()
+                    expect_route(labels[1], '/evolve.html')
+
+                    for old_url, active, mode in [
+                        ('/author.html#/scenarios', '/author.html#/draft', 1),
+                        ('/harness.html?mode=build', '/harness.html?mode=build', 1),
+                        ('/#/runs/example', '/#/runs', 0),
+                        ('/#/harness/example/1', '/#/version', 0),
+                        ('/#/trace?run=example&round=1', '/#/trace', 0),
+                        ('/trace.html?run=example&round=1', '/#/trace', 0),
+                    ]:
+                        page.goto('http://console.test' + old_url)
+                        expect_route(labels[mode], active)
                     context.close()
         finally:
             browser.close()
