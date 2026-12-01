@@ -24,6 +24,7 @@ Scope, and why it stops here:
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -60,7 +61,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # Reviewed against original main, the LightRSI fix and the refactor tree; see
 # docs/validation/decoding-inventory.md for the complete comparison.
 # The pinned Loop study actor adds one tools call with explicit errors="replace".
-EXPECTED_CALLS = {"base_harness": 12, "eval": 15, "data": 56, "harnessgrad": 14, "tools": 43}
+# 2026-12-01: native CLI resource loaders and qualification probes add authored
+# calls; retired integrations remove calls. MiniSWE's unchanged, source-pinned
+# native package is scanned too, with only two exact verified exemptions below.
+EXPECTED_CALLS = {"base_harness": 20, "eval": 16, "data": 49, "harnessgrad": 12, "tools": 46}
 EMBEDDED_SOURCES = {"tools/diagnose_appworld.py": ("ACTOR",)}
 
 #: Sites that ask for text without `errors=`, each with the reason it is left strict.
@@ -91,6 +95,45 @@ EXCEPTIONS = {
 }
 
 
+# These upstream bytes must remain unmodified. Exempt only the exact original
+# call, after verifying both its source provenance entry and retained license.
+# An added source file, moved call, changed byte, missing notice or edited pin
+# does not inherit an exemption from sharing a directory with these two files.
+UPSTREAM_DECODING_SITES = {
+    'base_harness/miniswe/runtime/minisweagent/environments/docker.py:91': {
+        'source': 'environments/docker.py',
+        'sha256': '21d389122b008e7b743d1e640207fda0b08d9010cf6323ddd02f0742b33b96a6',
+        'reason': 'Unmodified upstream MiniSWE Docker environment code, verified against the retained 2.4.6 wheel provenance.'},
+    'base_harness/miniswe/runtime/minisweagent/run/benchmarks/programbench.py:55': {
+        'source': 'run/benchmarks/programbench.py',
+        'sha256': '25c67a662a665781d60193a2cb441f13ec5a25d6530a4fd087b4e6f68b9be374',
+        'reason': 'Unmodified upstream MiniSWE benchmark helper, verified against the retained 2.4.6 wheel provenance.'},
+}
+UPSTREAM_LICENSE_SHA256 = '0f796e58f91d1c07bb2c1b1d0f8bf3a83017c3a5dec1bdc6fae733b2cd2e875b'
+
+
+def _verified_upstream_site(site):
+    spec = UPSTREAM_DECODING_SITES.get(site)
+    if spec is None:
+        return False
+    base = ROOT / 'base_harness/miniswe'
+    source = base / 'runtime/minisweagent' / spec['source']
+    provenance = base / 'SOURCE_PROVENANCE.json'
+    license_path = base / 'LICENSE.miniswe.md'
+    try:
+        for path in (source, provenance, license_path):
+            if not path.is_file() or path.is_symlink() or path.resolve() != path.absolute():
+                return False
+        record = json.loads(provenance.read_text(encoding='utf-8'))
+        return (record['project'] == 'mini-SWE-agent' and record['version'] == '2.4.6'
+                and record['files'][spec['source']] == spec['sha256']
+                and hashlib.sha256(source.read_bytes()).hexdigest() == spec['sha256']
+                and record['license_sha256'] == UPSTREAM_LICENSE_SHA256
+                and hashlib.sha256(license_path.read_bytes()).hexdigest() == UPSTREAM_LICENSE_SHA256)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 # Strict decoding is appropriate only for reviewed identity/configuration outputs:
 # replacement could turn corrupt metadata into a different accepted identity.
 STRICT_IDENTITY_SITES = {
@@ -105,14 +148,14 @@ STRICT_IDENTITY_SITES = {
     'data/datasets/reasoning_gym/prepare.py:126': 'Reasoning Gym generation returns pool digest and count as JSON.',
     'data/datasets/reasoning_gym/prepare.py:271': 'Reasoning Gym download worker returns a bounded JSON error.',
     'data/scaffolds/native_harbor_runtime/prepare_python.py:43': 'Harbor probe returns runtime admission and module identity JSON.',
-    'data/scaffolds/native_qa/prepare.py:66': 'Native QA preparation fails closed on malformed worker output.',
-    'data/scaffolds/native_research/preparation.py:21': 'Native research preparation fails closed on malformed worker output.',
     'tools/diagnostics/probe_personal_codex.py:186': 'Personal Codex probe compares the explicitly selected executable version.',
-    'harnessgrad/datasets/runtime_identity.py:266': 'H0 worker returns a validated runtime identity JSON envelope.',
+    'harnessgrad/datasets/runtime_identity.py:322': 'H0 worker returns a validated runtime identity JSON envelope.',
     'tools/prepare_h0.py:149': 'Candidate runtime admission returns a validated identity JSON envelope.',
-    'tools/prepare_h0.py:182': 'Verification preflight returns a validated context JSON envelope.',
+    'tools/prepare_h0.py:188': 'Verification preflight returns a validated context JSON envelope.',
     'tools/prepare_ds1000_runtime.py:161': 'Interpreter target probe returns a structured platform identity.',
-    'tools/install_harness.py:115': 'Node and npm version strings must match exact pinned versions.',
+    'tools/install_harness.py:131': 'Node and npm version strings must match exact pinned versions.',
+    'base_harness/claude-code/claude_runtime.py:40': 'Native Claude version output must exactly identify the bound release.',
+    'tools/harness_setup/configure_claude_harness.py:30': 'Sandboxed Claude version output must exactly match the bound native executable.',
     'tools/harness_setup/configure_opencode_harness.py:59': 'OpenCode version output must match the selected installation.',
     'tools/harness_setup/configure_openclaw_harness.py:128': 'OpenClaw and Node version output must match the selected installation.',
     'tools/harness_setup/configure_openclaw_harness.py:147': 'OpenClaw runtime projection must fail on malformed subprocess output.',
@@ -163,7 +206,7 @@ def _subprocess_text_calls(path: Path):
 
 def _decoding_problem(site, mode):
     if mode is None:
-        return None if site in EXCEPTIONS else site
+        return None if site in EXCEPTIONS or _verified_upstream_site(site) else site
     if mode in ('replace', 'surrogateescape'):
         return None
     if mode == 'strict' and site in STRICT_IDENTITY_SITES:
@@ -236,6 +279,15 @@ def test_the_strict_exceptions_are_still_real_sites():
             f"{site} is exempted from the decoding rule but no longer matches a strict call; "
             "review or remove the exemption")
         assert len(reason.strip()) >= 30, f"{relative}: the exemption needs a written reason"
+
+
+def test_source_pinned_upstream_exemptions_are_exact_and_licensed():
+    for site, spec in UPSTREAM_DECODING_SITES.items():
+        relative, lineno = site.rsplit(':', 1)
+        assert _verified_upstream_site(site), f'{site}: source provenance or upstream license changed'
+        modes = dict(_subprocess_text_modes(ROOT / relative))
+        assert int(lineno) in modes and modes[int(lineno)] is None, f'{site}: original call moved or changed'
+        assert len(spec['reason']) >= 30
 
 
 def test_ci_git_output_preserves_undecodable_path_bytes():

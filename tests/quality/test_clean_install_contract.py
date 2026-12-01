@@ -33,8 +33,6 @@ RESOURCES = (
     "base_harness/miniswe/requirements-py310.lock",
     "base_harness/miniswe/requirements-py311.lock",
     "base_harness/miniswe/README.md",
-    "base_harness/miniagent/requirements.lock",
-    "base_harness/miniagent/PROVENANCE.json",
     "base_harness/openclaw/openclaw_runtime.py",
     "eval/containers/openclaw_runtime.py",
     "tools/configure_openclaw_harness.py",
@@ -98,12 +96,6 @@ def installed(tmp_path_factory):
             name = f"{package}/local-secret.{suffix}"
             (source / name).write_text("DO NOT DISTRIBUTE: synthetic secret\n")
             sentinels.append(name)
-    # The policy-port source bundle is public provenance, not a wildcard for
-    # local private material placed alongside it.
-    for suffix in ("json", "md", "reference"):
-        name = f"methods/policy_ports/vendor/ace/local-secret.{suffix}"
-        (source / name).write_text("DO NOT DISTRIBUTE: synthetic secret\n")
-        sentinels.append(name)
     # Discovery is still namespace-based: the data allowlist is NOT a
     # tracked-source security boundary. Document this known Python-module risk
     # without importing the sentinel or claiming arbitrary dirty builds safe.
@@ -124,15 +116,7 @@ def installed(tmp_path_factory):
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
         assert not names.intersection(sentinels)
-        policy_root = "methods/policy_ports/"
-        for relative in ("README.md", "PROVENANCE.json", "vendor/LICENSE.Apache-2.0"):
-            assert archive.read(policy_root + relative) == (source / policy_root / relative).read_bytes()
-        provenance = json.loads(archive.read(policy_root + "PROVENANCE.json"))
-        assert provenance["license"] == "Apache-2.0"
-        for relative, digest in provenance["files"].items():
-            packaged = archive.read(policy_root + "vendor/" + relative)
-            assert hashlib.sha256(packaged).hexdigest() == digest, relative
-            assert packaged == (source / policy_root / "vendor" / relative).read_bytes()
+        assert not any(name.startswith('methods/policy_ports/') for name in names)
         assert "data/local_ignored_module/__init__.py" in names
         launcher = archive.getinfo("methods/dsh-improver")
         assert (launcher.external_attr >> 16) & 0o111, "launcher lost executable mode"
@@ -203,24 +187,6 @@ root = Path(harnessgrad.__file__).resolve().parent.parent
     run([str(runtime / "bin/python"), "-c", code], root, env)
 
 
-def test_installed_miniagent_declares_its_own_complete_lock(installed):
-    root, env, runtime = installed
-    code = '''
-import importlib.util,json
-from pathlib import Path
-import harnessgrad
-from harnessgrad.execution.python_runtime.python_harness_runtime import descriptor
-source = Path(harnessgrad.__file__).resolve().parent.parent / 'base_harness/miniagent'
-manifest = json.loads((source / 'harness.json').read_text())
-assert manifest['install'] == 'requirements.lock'
-assert manifest['runtime'] == {'kind':'python','python':'3.12','requirements':'requirements.lock'}
-assert manifest['env_kinds'] == ['files'] and manifest['runtime_paths'] == []
-pins = descriptor(source)['pins']
-assert len(pins) == 20
-assert pins['openai'] == '2.21.0' and pins['pyyaml'] == '6.0.3' and pins['requests'] == '2.33.0'
-assert all(importlib.util.find_spec(name) is None for name in ('openai','httpx','yaml','requests'))
-'''
-    run([str(runtime / 'bin/python'), '-I', '-B', '-c', code], root, env)
 
 
 def test_installed_openclaw_template_and_preparation_tool(installed):

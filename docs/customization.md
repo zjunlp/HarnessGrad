@@ -1,6 +1,8 @@
 # Customization proposals
 
-The customization command generates an **unevaluated candidate** from text and feedback that you explicitly supply. It combines existing proposal stages according to the provided surfaces: skill text uses the SkillOpt fast stage, and a separate instruction uses ACE reflection and curation. It does not run tasks, score a candidate, modify your harness or publish anything.
+The customization command can generate an **unevaluated candidate** with the explicitly selected generic `text-edit-v1` stage. This stage requests a bounded set of exact replacements or additions to the existing text files you select. The former automatic method composition, memory-to-skill pass and instruction-refinement pass have been retired. Existing commands do not silently switch to a different algorithm: `propose` requires `--stage text-edit-v1`.
+
+The command does not run tasks, score a candidate, modify your harness or publish anything. Independent personal text-edit workflows continue to use their own declared policies.
 
 ## Inspect a Harness
 
@@ -46,26 +48,16 @@ Configure an OpenAI-compatible Chat Completions endpoint and run the command. Th
 export HG_METHOD_BASE_URL='YOUR_EDITOR_ENDPOINT_URL'
 export HG_METHOD_MODEL='YOUR_EDITOR_MODEL_NAME'
 export HG_METHOD_API_KEY='YOUR_EDITOR_API_KEY'
-harnessgrad customize propose --request /path/to/request.json --max-calls 8
+harnessgrad customize propose --request /path/to/request.json --stage text-edit-v1 --max-calls 1
 ```
 
 The command prints JSON containing the candidate files, a unified diff, feedback IDs, stage provenance, an input digest and observed model usage. `status: unevaluated` means no task or correctness test has been run. Redirect stdout to a file if you want to retain the proposal; review the diff before manually applying it. The proposal command reads the explicitly selected request file and does not overwrite it or the source harness.
 
-To also turn failure feedback into reviewable memory records and topic skills, add `--with-memory` and save the output:
+The generic stage makes one logical model call and accepts at most four edits to selected existing files. Each edit has `path`, `old` and `new` strings: nonempty `old` must occur exactly once; an empty `old` appends text. The request keeps the selected feedback IDs in caller-owned provenance. It does not derive persistent memory or run a named RSI search method.
 
-```bash
-harnessgrad customize propose --request /path/to/request.json --with-memory --max-calls 8 > /path/to/proposal.json
-```
+The retired `--with-memory` and `--refine-instruction` options return an error before a model is contacted. Saved proposals naming retired stages are not promoted or relabeled as generic text edits.
 
-This option requires selected skill text and at least one caller-labeled failure. It adds reflection and skill compilation after the existing proposal stages; it does not ask you to select an RSI method. Multiple failures or compilation steps can require more logical calls. `memories` contains model-generated, unverified records tied to the supplied feedback IDs; these records are printed with the candidate, not saved into a personal memory store. The same endpoint receives the selected feedback and skill text. Review and test the result before applying it.
-
-To add a failure-focused rewrite of the curated instruction, pass `--refine-instruction`. It requires an instruction and at least one failure item, and adds one logical model call. It can be combined with `--with-memory` and is included in the same `--max-calls` limit. The rewrite receives the selected failures and curated instruction and may replace the entire instruction, so inspect the diff for lost guidance before testing or applying it. The default proposal is unchanged when the flag is absent.
-
-```bash
-harnessgrad customize propose --request /path/to/request.json --refine-instruction --max-calls 8 > /path/to/proposal.json
-```
-
-`--max-calls` limits logical model calls, not HTTP attempts: the shared transport can retry a call. The usage report records observed attempts and per-response token usage, keeping unavailable token counts as `null`. A limit, malformed input, oversized proposal, model error or invalid response ends the command without returning a partial candidate; stderr includes the observed usage so far. The model must return a JSON object for each stage.
+`--max-calls` limits logical model calls, not HTTP attempts: the shared transport can retry a call. The usage report records observed attempts and per-response token usage, keeping unavailable token counts as `null`. A limit, malformed input, oversized proposal, model error or invalid response ends the command without returning a partial candidate; stderr includes the observed usage so far. The model must return one JSON object with an `edits` array.
 
 This interface does not automatically collect documents, create an environment, run validation or deploy a harness. It exposes the first reusable proposal path; the experiment workflow and its scoring protocol remain separate.
 
@@ -78,7 +70,7 @@ harnessgrad customize review --request /path/to/request.json \
   --proposal /path/to/proposal.json --root /path/to/harness
 ```
 
-The command checks the input digest, selected surfaces, feedback IDs, stages and diff. When memory records are present, it also checks their structure and selected failure IDs; it does not establish that their content is true. With `--root`, it also compares the selected original files to the request under the same file-count and byte limits as `collect`; without it, `source_check` is `not_checked`. It does not check the rest of the harness or whether new candidate paths already exist. The digest is not a signature: anyone able to change the request and proposal can recompute it. A consistent proposal is still unevaluated and requires human review and appropriate testing. No files are applied or modified.
+The command checks the input digest, selected surfaces, feedback IDs, stages and diff. Documents carrying retired method-stage or memory records are rejected. With `--root`, it also compares the selected original files to the request under the same file-count and byte limits as `collect`; without it, `source_check` is `not_checked`. It does not check the rest of the harness or whether new candidate paths already exist. The digest is not a signature: anyone able to change the request and proposal can recompute it. A consistent proposal is still unevaluated and requires human review and appropriate testing. No files are applied or modified.
 
 To inspect which declared Harness components the changed paths touch, add `--components` together with `--root`:
 
@@ -87,7 +79,7 @@ harnessgrad customize review --request /path/to/request.json \
   --proposal /path/to/proposal.json --root /path/to/harness --components
 ```
 
-This reads the root's bounded, non-linked `harness.json` and returns aggregate and per-path attribution from its component declarations. Paths without an exact declaration remain `unattributed`. This describes files touched, not observed component behavior, permissions or improvement. The manifest and selected files are read separately, not as an atomic snapshot.
+This reads the root's bounded, non-linked `harness.json` and returns aggregate and per-path attribution from its component declarations. Paths without a matching declaration remain `unattributed`. This describes files touched, not observed component behavior, permissions or improvement. The manifest and selected files are read separately, not as an atomic snapshot.
 
 ## Export a patch
 

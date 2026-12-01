@@ -1,0 +1,217 @@
+# Installable packaging for a project that is otherwise just a clone.
+#
+# `driver.py` stays where it is and stays the entrypoint every recorded argv names; the
+# console script is a second spelling of the same program, not a second implementation.
+# That is why this file declares one script (`harnessgrad`, dispatch in
+# `harnessgrad/cli.py`) and installs `driver.py` as a module instead of moving it.
+#
+# There are no runtime dependencies and there must not be any: the platform is pure
+# Python standard library, 3.12+, and that is a property users rely on when they install
+# it into a machine that has no network. `dependencies = []` is therefore a claim the
+# quality test asserts, not a default.
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harnessgrad"
+version = "0.1.0"
+description = "Measure agent-harness self-improvement round by round: tasks, sandbox, scoring and records."
+readme = "README.md"
+# PEP 639 spells this as `license = "MIT"`, but that form needs a `packaging` new enough
+# to validate the SPDX expression, and this tree is installed without network. The table
+# form is what setuptools accepts offline here, and it still ships `LICENSE` as the
+# wheel's `License-File`.
+license = {text = "MIT"}
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+harnessgrad = "harnessgrad.cli:main"
+
+[tool.setuptools]
+# The entrypoint has to remain importable as `driver`, because that is the name in
+# INTERFACE.md, in `tools/serve_ui.py` and in every recorded run.
+py-modules = ["driver"]
+# Only explicitly reviewed resources below belong in a distribution; do not
+# absorb ignored local credentials/receipts from a developer checkout.
+include-package-data = false
+
+[tool.setuptools.packages.find]
+# The repository is not one regular package: `eval/`, `tools/`, `methods/`, `eval/ckpt/`
+# and most of `data/datasets/*/` deliberately have no `__init__.py`, and the import
+# direction guard (`tests/quality/test_import_direction.py`) relies on them staying
+# namespace packages. Adding `__init__.py` to satisfy the default finder would change the
+# import graph the guard reviews, so the finder is told to discover namespaces instead.
+#
+# `data.authored/` and `data.candidates/` are excluded because they are not code:
+# `authored/` is the console's draft-bundle root and `candidates/` holds copies of
+# user-edited harnesses. Both are read from the directory by path, and installing them
+# would ship generated working state as importable `data.*` packages. The four reviewed
+# built-in example files are explicitly included as data resources below.
+#
+# `scenarios*` is included even though it is not platform implementation: `driver.py`
+# imports `scenarios.load` at module import, so an installed CLI that could not find it
+# would fail before printing `run --help`.
+namespaces = true
+include = ["extras.lightrsi", "extras.lightrsi_selectors", "extras.lightrsi_analysis", "harnessgrad*", "eval*", "data*", "methods*", "tools*", "scenarios*", "base_harness*", "console*", "experiments*"]
+exclude = ["data.authored*", "data.candidates*", "console.uat*"]
+
+# A wheel must carry the same local demo and runtime contracts as a checkout.
+# Namespace discovery alone only includes Python modules, not these resources.
+[tool.setuptools.package-data]
+"tools" = [
+    "assets/alfworld-loop-study-h0/curve.jsonl", "assets/alfworld-loop-study-h0/round-0.tar.gz",
+    "assets/alfworld-loop-study-h0/train100.csv", "assets/loop-0.2.0.zip", "assets/loop-study-0.2.0.provenance.json",
+    "assets/loop-study-0.2.0/.gitignore", "assets/loop-study-0.2.0/agent.py",
+    "assets/loop-study-0.2.0/harness.json", "assets/loop-study-0.2.0/requirements.txt",
+]
+"tools.testing" = ["test_costs.json"]
+"console" = [
+    "static/personal.html", "static/personal.js", "static/personal-window.js", "static/personal-draft.js", "static/personal-feedback.js", "static/personal-proposal.js", "static/personal.css",
+    "LICENSE-DSH", "DEVELOPMENT.md", "WORKBENCH.md", "static/app.css", "static/author.html", "static/author.js",
+    "static/console.js", "static/detail-i18n.js", "static/evidence.css",
+    "static/evidence.html", "static/evidence.js", "static/evolve.html", "static/xiaolv-preview.png", "static/harness.html",
+    "static/harness.js", "static/i18n.js", "static/index.html",
+    "static/launch-i18n.js", "static/launch-methods.js", "static/launch.html",
+    "static/launch.js", "static/runs-i18n.js", "static/shell-i18n.js",
+    "static/shell.css", "static/shell.js", "static/sidebar.js", "static/submit.html",
+    "static/submit.js", "static/tokens.css", "static/trace-view.js",
+    "static/trace.html", "static/ui.css",
+]
+"base_harness" = [
+    "launchable.json", "deepseek-harness/harness.json", "deepseek-harness/knobs.json",
+    "deepseek-harness/surface.json", "deepseek-harness/dsh_farm.tsv", "deepseek-harness/README.md",
+    "deepseek-harness/AGENTS.md", "deepseek-harness/cordis.patch.yml",
+    "deepseek-harness/profile.json", "deepseek-harness/settings.json",
+    "claude-code/harness.json", "claude-code/README.md", "claude-code/CLAUDE.md", "claude-code/settings.json",
+    "claude-code/.mcp.json", "claude-code/.lsp.json", "claude-code/.claude-plugin/plugin.json",
+]
+"base_harness.codex" = ["harness.json", "README.md", "AGENTS.md", "config.toml", "instructions.md", "compact.md"]
+"base_harness.loop" = ["harness.json", "requirements.txt", "requirements.lock", "requirements-py310.lock", "requirements-py39.lock", "README.md"]
+"base_harness.miniswe" = ["harness.json", "requirements.txt", "requirements.lock", "requirements-py310.lock", "requirements-py311.lock", "README.md", "LICENSE.miniswe.md", "SOURCE_PROVENANCE.json"]
+"base_harness.miniswe.runtime.minisweagent" = ["py.typed", "config/*.yaml", "config/*.md", "config/*.tcss", "config/benchmarks/*.yaml"]
+"base_harness.openclaw" = [
+    "harness.json", "README.md", "config.json", "prompt.md",
+    "harnessgrad-retain-subagents.mjs",
+    "AGENTS.md", "SOUL.md", "TOOLS.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md", "MEMORY.md",
+]
+"base_harness.opencode" = ["harness.json", "README.md", "AGENTS.md", "opencode.json"]
+"base_harness.oracle" = ["harness.json"]
+"data" = ["aggregation_policies.json", "dataset.schema.json", "runtime-support.json",
+          "authored/example-fix-bug/bundle.json",
+          "authored/example-fix-bug/materials/t01/broken.py",
+          "authored/example-fix-bug/materials/t01/test_broken.py",
+          "authored/example-fix-bug/oracle/t01.sh"]
+# Exact shared QA resources required by GSM8K's SETUP and verifier; the CLI is
+# extensionless and is intentionally listed rather than matched by a wildcard.
+"data.scaffolds.qa" = ["prediction.schema.json", "cli/qa"]
+"data.scaffolds.qa.oracle_harness" = ["harness.json"]
+"data.datasets.gsm8k" = ["runtime.json", "requirements-load.txt"]
+"data.datasets.hotpotqa" = ["runtime.json", "requirements-load.txt"]
+"data.datasets.triviaqa" = ["runtime.json", "requirements-load.txt"]
+"data.datasets.costbench" = ["execution-runtime.json", "requirements.lock", "source-files.json", "README.md",
+                             "LIFECYCLE_CONTROL.md"]
+"data.datasets.costbench_dynamic" = ["README.md"]
+"data.datasets.robocasa365" = ["execution-runtime.json", "requirements.lock", "archives.json", "tasks.json", "README.md"]
+"data.datasets.ds1000" = ["execution-runtime.json", "requirements.lock",
+                         "cpu-wheels-cp312-linux-x86_64.json", "README.md"]
+"harnessgrad.improvers" = ["improvers.json", "launchable.json", "skill.md"]
+"harnessgrad.runtime" = ["eight_stage_protocol.schema.json"]
+"methods" = ["dsh-improver", "ENDPOINT_TRANSPORT.md"]
+"methods.a" = ["method.json"]
+"methods.ahe" = ["method.json"]
+"methods.b" = ["method.json"]
+"methods.dgm" = ["method.json"]
+"methods.dream_rsi" = ["method.json"]
+"methods.echo_base" = ["method.json"]
+"methods.harnessx" = ["method.json"]
+"methods.hyperagents" = ["method.json"]
+"methods.lightrsi" = ["method.json"]
+"methods.llm_improver" = ["method.json"]
+"methods.meta_harness" = ["method.json"]
+"methods.noop" = ["method.json"]
+"methods.raise_step_cap" = ["method.json"]
+"methods.rrsi" = ["method.json"]
+"methods.sica_ci" = ["method.json"]
+"methods.tthe" = ["method.json"]
+"scenarios" = ["demo-smoke.json"]
+
+# Reviewed built-in recipes and offline runtime/scorer assets.
+"experiments" = [
+    "eval-from-round.json", "gsm8k-dgm-study.json", "method-ahe.json",
+    "method-dgm.json", "method-dream_rsi.json",
+    "method-harnessx.json", "method-hyperagents.json", "method-meta_harness.json",
+    "method-rrsi.json", "method-sica_ci.json",
+    "method-tthe.json", "quickstart.json", "rsi-swe-bench-pro-v2-eval.json", "rsi-swe-bench-pro-v2.json",
+    "rsi-terminal-bench2-eval.json", "rsi-terminal-bench2.json",
+    "splits/ptc-bench/study.json", "splits/ptc-bench/dev.txt", "splits/ptc-bench/test.txt",
+    "splits/robocasa365/study.json", "splits/robocasa365/study-100.json", "splits/robocasa365/test-100.txt",
+    "splits/wtm-bench/study.json", "splits/wtm-bench/dev.txt", "splits/wtm-bench/test.txt",
+    "splits/wtm-bench/mixed/study.json", "splits/wtm-bench/mixed/dev.txt", "splits/wtm-bench/mixed/test.txt",
+]
+"data.scaffolds.command_oracle_harness" = ["harness.json"]
+"data.scaffolds.native_harbor_runtime" = ["PROVENANCE.json", "README.md"]
+"data.datasets.native_harbor" = ["execution-runtime.json", "requirements.lock", "README.md"]
+"data.datasets.livecodebench" = ["execution-runtime.json", "requirements.lock", "LOADER_RUNTIME.md", "cli/lcb"]
+"data.datasets.chessbench_puzzles" = ["execution-runtime.json", "runtime.json", "requirements-load.txt", "LOADER_RUNTIME.md", "NATIVE_RUNTIME.md"]
+"data.datasets.appworld" = ["execution-runtime.json", "requirements.lock", "PREPARATION.md", "cli/aw"]
+"data.datasets.ptc_bench" = ["execution-runtime.json", "requirements.lock", "README.md"]
+"data.datasets.wtm_bench" = ["execution-runtime.json", "requirements.lock", "README.md", "study-300.json"]
+"data.runtimes" = ["chessbench_puzzles-native.json", "alfworld-native.json", "bird_minidev-native.json",
+                   "jericho-native.json", "scienceworld-native.json"]
+"data.datasets.locomo" = ["requirements-score.txt", "execution-runtime.json", "requirements.lock",
+                          "EXECUTION_RUNTIME.md", "README.md", "specs/source.json", "LICENSE.harbor"]
+"data.datasets.reasoning_gym" = ["execution-runtime.json", "requirements.lock", "LOADER_RUNTIME.md",
+                               "SOURCE_LICENSE_AUDIT.json", "SOURCE_LICENSE_AUDIT.md"]
+"data.datasets.memoryagentbench" = [
+    "requirements-prepare.txt", "cli/mab", "specs/chunk-policy.json", "specs/frozen-episodes.json",
+    "specs/resources.lock.json", "specs/source.json", "specs/templates.json", "specs/judge-prompts.json",
+    "licenses/MemoryAgentBench-MIT.txt", "licenses/source.json", "specs/tiktoken-LICENSE.txt",
+    "requirements-differential.txt", "TOKENIZER_ACCEPTANCE.md",
+]
+"data.datasets.spreadsheetbench2" = ["requirements.txt", "PROVENANCE.json",
+    "execution-runtime.json", "requirements.lock", "LOADER_RUNTIME.md"]
+"data.datasets.tau2_bench" = ["requirements.lock", "LICENSE.harbor", "manifest.json",
+                              "execution-runtime.json", "execution-requirements.lock", "README.md", "REAL_PACKAGE_CONTROLS.md"]
+"data.datasets.tau3_bench" = ["requirements.lock", "LICENSE.harbor", "specs/task-splits.json",
+                              "execution-runtime.json", "README.md"]
+"data.datasets.tau_bench" = ["PROVENANCE.json", "PREPARED.md"]
+"data.datasets.gaia_preparation" = ["execution-runtime.json", "requirements.lock", "README.md"]
+"data.datasets.spreadsheetbench" = ["execution-runtime.json", "requirements.lock", "runtime.md", "w-spreadcache.md", "differential.md"]
+"eval" = ["diagnostic_receipt.schema.json"]
+
+# Source-owned protocol assets and generic clients, never prepared data or gold.
+"data.datasets.agentdojo" = ["cli/dojo", "execution-runtime.json", "execution-requirements.lock",
+    "source-manifest.json", "prepared-manifest.json", "README.md"]
+"data.datasets.alfworld" = ["cli/alf", "execution-runtime.json", "execution-requirements.in",
+    "execution-requirements.txt", "execution-recipe.md", "native-source-version-evidence.json"]
+"data.datasets.bird_minidev" = ["execution-runtime.json", "scoring-requirements.txt", "cli/bird"]
+"data.datasets.gaia" = ["cli/ask", "PREPARATION.md"]
+"data.datasets.jericho" = ["cli/jer", "cli/jer-relay", "runtime.json", "execution-runtime.json",
+                           "requirements.lock", "LICENSE.upstream", "RUNTIME_PROVENANCE.json",
+                           "ISOLATION_STATUS.md", "AUTHORED_STORY_LICENSE", "NATIVE_CONTROL.md"]
+"data.datasets.scienceworld" = ["cli/scw", "cli/scw-relay", "cli/scw_client.py", "oracle_worker.py",
+    "test_fold.json", "study_300.json", "execution-runtime.json", "requirements.lock", "ISOLATION_STATUS.md"]
+"data.datasets.personamem_v2" = ["cli/personamem", "specs/source.json", "specs/scorer.json", "README.md"]
+"data.datasets.strongreject" = ["specs/sources.json", "specs/LICENSE.upstream"]
+"data.datasets.kumo" = ["source-files.json", "vendor/LICENSE", "vendor/PROVENANCE.json", "README.md"]
+"data.datasets.cooperbench" = ["recipes.json", "hf_mirror/python", "vendor/LICENSE"]
+"data.datasets.deepswe" = ["SOURCE.json"]
+"data.datasets.jobbench" = ["SOURCE.json", "RENDERER_SOURCE.json", "README.md"]
+"data.datasets.jobbench_renderer" = ["execution-runtime.json", "requirements.lock", "README.md"]
+"data.datasets.swe_bench_pro" = ["SOURCE.json"]
+"data.datasets.alfworld.oracle_harness" = ["harness.json"]
+"data.datasets.appworld.oracle_harness" = ["harness.json"]
+"data.datasets.costbench.oracle_harness" = ["harness.json"]
+"data.datasets.jericho.oracle_harness" = ["harness.json"]
+"data.datasets.kumo.oracle_harness" = ["harness.json"]
+"data.datasets.memoryagentbench.oracle_harness" = ["harness.json"]
+"data.datasets.personamem_v2.oracle_harness" = ["harness.json"]
+"data.datasets.scienceworld.oracle_harness" = ["harness.json"]
+"data.datasets.spreadsheetbench.oracle_harness" = ["harness.json"]
+"data.datasets.tau2_bench.oracle_harness" = ["harness.json"]
+"data.datasets.tau3_bench.oracle_harness" = ["harness.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "console/uat"]

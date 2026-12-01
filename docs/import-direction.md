@@ -83,7 +83,7 @@ checks that canonical production modules never import the compatibility paths.
 - `data/` cannot import `eval/`, except for reviewed, named edges in `EXCEPTIONS`.
   Support/control scripts are scanned too.
 - Adapter asset directories require a matching adapter module. The explicitly
-  classified `native_qa` directory holds only a preparation recipe; it has no
+  classified `gaia_preparation` directory holds only a preparation recipe; it has no
   adapter module and does not add a published dataset.
 
 The permitted config edges are:

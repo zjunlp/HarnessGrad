@@ -329,8 +329,9 @@ unwired preflight; `production_authorized: false`. **Any future official-scorer 
 original technical gate** and must bound or bypass the retained prompting decoder's
 `eval(ast.unparse(value))`
 (`tests/fixtures/bfcl_ast_source/candidate-codex195/files/berkeley-function-call-leaderboard/bfcl_eval/model_handler/utils.py:302`),
-must use `guarded_decode` from `tests/fixtures/hg_bfclguard/gate.py` or record why it does not,
-and must not read the scoped `ABSENT` as general unreachability. No official AST/full-call score
+must establish a currently reviewed bounded decoder before execution, and must not read the
+scoped historical `ABSENT` as general unreachability. The former historical decoder fixture
+has been retired and is not an available execution gate. No official AST/full-call score
 and no official comparability is claimed.
 
 ### `triviaqa / hub-export-scorer-linkage`

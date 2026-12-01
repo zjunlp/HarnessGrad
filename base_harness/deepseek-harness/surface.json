@@ -1,55 +1,78 @@
 {
- "surface": "deepseek-harness-profile",
- "about": [
-  "The DSH runtime profile a patch is applied to: the files a launcher *would* allow, so a",
-  "reader can see where an edit to the profile lands (docs/adapter-spec.md section 3).",
-  "Declared, not enforced -- nothing in this repository reads this file, and no edit is",
-  "refused on the strength of it. The platform records which declared component an edit",
-  "touched instead (harnessgrad/components.py). Profile root, and the DSH_HOME-versus-HOME",
-  "trap, measured 2026-10-21 (findings.md section 185-186)."
- ],
- "allow": [
-  "cordis.patch.yml",
-  "knobs.json",
-  "plugins/*.mjs",
-  "plugins/*.js",
-  "skills/**"
- ],
- "deny": [
-  "**/settings.yaml",
-  "**/credentials*",
-  "**/.env*",
-  "**/node_modules/**",
-  "**/profiles/**/package.json"
- ],
- "caps": {
-  "files": 40,
-  "bytes": 200000,
-  "per_file_bytes": 64000
- },
- "apply": {
-  "where": "profile",
-  "profile": "headless",
-  "path_root": "$DSH_HOME/profiles/headless",
-  "note": "DSH resolves the profile root from DSH_HOME, not HOME (measured §186.2): a launcher that sets only HOME makes the patch silently inert while the task still succeeds."
- },
- "smoke": {
-  "compose": {
-   "argv": [
-    "--profile",
-    "headless",
-    "--dump-config"
-   ],
-   "must_contain": "cordis.patch.yml"
+  "schema": "harnessgrad.dsh-candidate-surfaces.v1",
+  "surface": "native-dsh-headless-profile",
+  "about": "Capability inventory for the candidate resources staged by dsh_surfaces.py. It is not a sandbox allowlist. Files become behavior only through the native DSH discovery or registration described below.",
+  "surfaces": {
+    "instructions": {
+      "paths": [
+        "AGENTS.md"
+      ],
+      "load": "$DSH_HOME/AGENTS.md via native agent-instructions"
+    },
+    "skills": {
+      "paths": [
+        "skills/**"
+      ],
+      "load": "$DSH_HOME/skills via native skill-filesystem and skill tool"
+    },
+    "profile": {
+      "paths": [
+        "cordis.patch.yml",
+        "profile.json"
+      ],
+      "load": "$DSH_HOME/profiles/headless; native startup-only composition"
+    },
+    "plugins": {
+      "paths": [
+        "plugins/**"
+      ],
+      "load": "register relative plugin modules in cordis.patch.yml"
+    },
+    "settings": {
+      "paths": [
+        "settings.json"
+      ],
+      "load": "native DSH settings.yaml, encoded as JSON; experiment model/provider/credential namespaces are refused"
+    },
+    "hooks": {
+      "paths": [
+        "hooks/**"
+      ],
+      "load": "explicit native hooks-claude-code/hooks-codex or a custom plugin"
+    },
+    "tools_and_services": {
+      "paths": [
+        "servers/**"
+      ],
+      "load": "explicit native mcp-client, lsp-stdio or a custom Cordis plugin"
+    },
+    "subagents": {
+      "paths": [
+        "agents/**"
+      ],
+      "load": "explicit native agent/subagent/preset plugin configuration"
+    },
+    "commands": {
+      "paths": [
+        "commands/**"
+      ],
+      "load": "explicit native command plugin registration; headless does not turn arbitrary Markdown into commands"
+    },
+    "output_styles": {
+      "paths": [
+        "output-styles/**",
+        "prompts/**"
+      ],
+      "load": "explicit system-prompt section or configured native persona plugin"
+    }
   },
-  "boot": {
-   "argv": [
-    "--profile",
-    "headless",
-    "<trivial task>"
-   ],
-   "expect": "non-empty answer"
-  },
-  "note": "-h prints usage without loading the plugin tree, and --dump-config does not resolve modules, so neither alone is a smoke (§186.1)."
- }
+  "runtime": "The external DSH installation remains immutable. Candidate plugins may extend native services without rebuilding that installation. Dependency declarations may refer to already prepared modules. Installation is preparation, never an implicit task action.",
+  "effect_evidence": "trace.jsonl records a content-hashed candidate_surfaces receipt. Native model-wire/tool/hook tests are still required; this inventory or a configuration dump alone does not prove execution.",
+  "limits": [
+    "Only owned regular files; candidate resource symlinks are refused.",
+    "A destination already populated by another candidate is refused; each task needs a private DSH_HOME.",
+    "No automatic CLAUDE.md or .mcp.json compatibility mapping is invented.",
+    "External modules and executables must already be prepared and visible to the task sandbox.",
+    "The final model overlay pins ordinary global model selection, not arbitrary JavaScript or independent subagent provider HTTP clients; external route enforcement is required for a strict single-model experiment."
+  ]
 }

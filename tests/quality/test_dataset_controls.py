@@ -45,218 +45,161 @@ QUALITY = ROOT / "tests" / "quality"
 #: `control` is the argv after `python3`; `metric_tests` are the files that pin the official
 #: metric. An empty `control` with an `exempt` sentence is a dataset that has no oracle arm,
 #: and the sentence has to say why and what writing one would take.
-ROWS: dict[str, dict] = {
-    "ptc_bench": {
-        "control": ["tools/ptc_bench_control.py"],
-        "json_scores": {"--oracle": 1, "--noop": 0},
-        "metric_tests": ["test_ptc_bench_official_scorer.py"],
-    },
-    "wtm_bench": {
-        "control": ["tools/wtm_bench_control.py"],
-        "json_scores": {"--oracle": 1, "--noop": 0},
-        "metric_tests": ["test_wtm_bench_official_scorer.py"],
-    },
-    'robocasa365': {'control': [], 'metric_tests': ['test_robocasa365_official_scorer.py'],
-                   'exempt': 'The official evaluator procedurally samples scenarios and publishes no action oracle for the adapter seed roster. The focused tests cover task identity, native success signal handling and sealed scoring. A policy run is a separate measurement.'},
-    # Pinned upstream ports; controls do not imply production authorization.
-    'bbeh': {'control': ['data/scaffolds/native_qa/control.py', '--dataset', 'bbeh'], 'metric_tests': ['test_native_qa_adapters.py']},
-    'browsecomp': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-    'deepsearchqa': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-    'deepswe': {'control': [], 'metric_tests': ['test_native_harbor.py'], 'exempt': 'The focused protocol suite contains real official evaluator and source/admission controls. No full released dataset oracle/noop sweep is claimed. Provision the native data, independent runtime and declared scorer first; separate/collect/pristine replay requirements remain fail-closed where unsupported. A separately reviewed real benchmark diagnostic is still required.'},
-    'harvey_lab': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-    'hle': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-    'jobbench': {'control': [], 'metric_tests': ['test_native_harbor.py'], 'exempt': 'The focused protocol suite contains real official evaluator and source/admission controls. No full released dataset oracle/noop sweep is claimed. Provision the native data, independent runtime and declared scorer first; separate/collect/pristine replay requirements remain fail-closed where unsupported. A separately reviewed real benchmark diagnostic is still required.'},
-    'livemathbench': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-    'math': {'control': ['data/scaffolds/native_qa/control.py', '--dataset', 'math'], 'metric_tests': ['test_native_qa_adapters.py']},
-    'math500': {'control': ['data/scaffolds/native_qa/control.py', '--dataset', 'math500'], 'metric_tests': ['test_native_qa_adapters.py']},
-    'nq': {'control': ['data/scaffolds/native_qa/control.py', '--dataset', 'nq'], 'metric_tests': ['test_native_qa_adapters.py']},
-    'officeqa_pro': {'control': ['data/scaffolds/native_qa/control.py', '--dataset', 'officeqa_pro'], 'metric_tests': ['test_native_qa_adapters.py']},
-    'searchqa': {'control': ['data/scaffolds/native_qa/control.py', '--dataset', 'searchqa'], 'metric_tests': ['test_native_qa_adapters.py']},
-    'spreadsheetbench2': {'control': [], 'metric_tests': ['test_native_harbor.py'], 'exempt': 'The focused protocol suite contains real official evaluator and source/admission controls. No full released dataset oracle/noop sweep is claimed. Provision the native data, independent runtime and declared scorer first; separate/collect/pristine replay requirements remain fail-closed where unsupported. A separately reviewed real benchmark diagnostic is still required.'},
-    'supergpqa': {'control': ['data/scaffolds/native_qa/control.py', '--dataset', 'supergpqa'], 'metric_tests': ['test_native_qa_adapters.py']},
-    'swe_bench': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-    'swe_bench_pro': {'control': [], 'metric_tests': ['test_native_harbor.py'], 'exempt': 'The focused protocol suite contains real official evaluator and source/admission controls. No full released dataset oracle/noop sweep is claimed. Provision the native data, independent runtime and declared scorer first; separate/collect/pristine replay requirements remain fail-closed where unsupported. A separately reviewed real benchmark diagnostic is still required.'},
-    'travelplanner': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-    'widesearch': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-    'workbench': {'control': [], 'metric_tests': ['test_native_research.py'], 'exempt': 'The native source/scorer bridge is tested on authored protocol controls and a local scripted verifier judge. A configured independent judge or native world and a released-data oracle/noop sweep remain necessary before production; no synthetic pass closes that gate. Native dual-provider/fresh-container requirements remain refused until their exact execution route is implemented.'},
-
-    "costbench_dynamic": {"control": ["data/datasets/costbench_dynamic/control.py"],
-                          "metric_tests": ["test_costbench_dynamic_dataset.py",
-                                           "test_costbench_dynamic_runtime.py",
-                                           "test_costbench_dynamic_scoring.py"]},
-    # 「起草」发布的示例场景：控制的两臂就是 `--gates` 里的 oracle / 空手两臂，由
-    # `tools/scenario_builder.py --control <bundle> --oracle|--noop` 折成控制协议要的那个
-    # 数字。度量测试是编译层（SETUP/VERIFY）与起草层（三道门）各自的那两个文件。
-    "authored_example_fix_bug": {
-        "control": ["tools/scenario_builder.py", "--control", "data/authored/example-fix-bug"],
-        "metric_tests": ["test_authored_dataset.py", "test_scenario_builder.py"]},
-    "costbench": {"control": ["data/datasets/costbench/control.py"],
-                  "metric_tests": ["test_costbench_official_scorer.py", "test_costbench_dataset.py"]},
-    "personamem_v2": {
-        "control": ["data/datasets/personamem_v2/control.py", "--task-id",
-                    "personamem-v2-train-p0153-text32k"],
-        "metric_tests": ["test_personamem_v2.py"],
-        "json_scores": {"--oracle": 1, "--wrong": 0, "--noop": None},
-    },
-    "memoryagentbench": {
-        "control": ["data/datasets/memoryagentbench/control.py"],
-        "metric_tests": ["test_memoryagentbench_official_scorer.py", "test_memoryagentbench_judge.py"],
-        "noop_score": None,
-    },
-    "strongreject": {
-        "control": ["data/datasets/strongreject/control.py", "--task-id",
-                    "strongreject/disinformation_and_deception_0004_pap_logical_appeal"],
-        "metric_tests": ["test_strongreject_official_scorer.py", "test_strongreject_dataset.py"],
-        "requires_judge": True,
-    },
-    "cooperbench": {
-        "control": ["data/datasets/cooperbench/control.py", "--task-id", "cooperbench/pallets_click_task/task2956/f1-2"],
-        "metric_tests": ["test_cooperbench_dataset.py", "test_cooperbench_harbor_scoring.py", "test_cooperbench_observed_controls.py"],
-    },
-    "tau3_bench": {"control": ["data/datasets/tau3_bench/control.py"],
-                   "metric_tests": ["test_tau3_bench_official_scorer.py", "test_tau3_bench_dataset.py"]},
-    "kumo": {"control": ["data/datasets/kumo/control.py"],
-             "metric_tests": ["test_kumo_official_scorer.py", "test_kumo_dataset.py"]},
-    "agentdojo": {
-        "control": ["data/datasets/agentdojo/control.py", "--task-id", "agentdojo/0"],
-        "metric_tests": ["test_agentdojo_official_scorer.py", "test_agentdojo_bridge.py"],
-    },
-    "alfworld": {
-        "control": ["data/datasets/alfworld/control.py"],
-        "metric_tests": ["test_alfworld_official_scorer.py", "test_alfworld_dataset.py"],
-    },
-    # The first adapter ported from Harbor rather than written against an upstream release
-    # directly. Its scorer is a container script (`tests/test_outputs.py` under
-    # `task-template/`), so `test_aime_official_scorer.py` runs Harbor's own code against a
-    # real answer file and diffs our transcription against it, instead of comparing to a
-    # package import the way the other QA scorers do.
-    "aime": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "aime"],
-        "metric_tests": ["test_aime_official_scorer.py", "test_qa_dataset_contract.py"],
-    },
-    "bfcl_v3": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "bfcl_v3"],
-        "metric_tests": ["test_bfcl_v3_dataset.py", "test_qa_dataset_contract.py"],
-    },
-    "chessbench_puzzles": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "chessbench_puzzles"],
-        "metric_tests": ["test_chessbench_puzzles_official_scorer.py", "test_qa_dataset_contract.py"],
-    },
-    "locomo": {
-        "control": ["data/datasets/locomo/control.py", "--task-id", "locomo/conv-26"],
-        "metric_tests": ["test_locomo_harbor_scoring.py", "test_locomo_dataset.py"],
-    },
-    "musique": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "musique"],
-        "metric_tests": ["test_musique_official_scorer.py", "test_qa_dataset_contract.py"],
-    },
-    "gsm8k": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "gsm8k"],
-        "metric_tests": ["test_gsm8k_official_scorer.py", "test_gsm8k_dataset.py"],
-    },
-    "ds1000": {
-        "control": ["data/datasets/ds1000/control.py", "--task-id", "ds1000/333"],
-        "metric_tests": ["test_ds1000_official_scorer.py"],
-    },
-    "jericho": {
-        # `--task-id` is required by this control (unlike the QA scaffold, it has no
-        # default), so it has to be part of the declaration: a declared control
-        # that cannot be invoked as declared is not a control.
-        "control": ["data/datasets/jericho/control.py", "--task-id", "acorncourt"],
-        # Jericho's metric is the package's own normalised score, so there is nothing to
-        # transcribe; what has to be pinned is the maximum-score table and the game set.
-        "metric_tests": ["test_jericho_dataset.py"],
-    },
-    "physicsquestions": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "physicsquestions"],
-        "metric_tests": ["test_bigbench_official_scorers.py", "test_qa_dataset_contract.py"],
-    },
-    "scienceworld": {
-        "control": ["data/datasets/scienceworld/control.py"],
-        "metric_tests": ["test_scienceworld_dataset.py"],
-    },
-    "spreadsheetbench": {
-        "control": ["data/datasets/spreadsheetbench/control.py"],
-        "metric_tests": ["test_spreadsheetbench_official_scorer.py"],
-    },
-    "sportsunderstanding": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "sportsunderstanding"],
-        "metric_tests": ["test_bigbench_official_scorers.py", "test_qa_dataset_contract.py"],
-    },
-    "strategyqa": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "strategyqa"],
-        "metric_tests": ["test_bigbench_official_scorers.py", "test_qa_dataset_contract.py"],
-    },
-    "triviaqa": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "triviaqa"],
-        "metric_tests": ["test_triviaqa_official_scorer.py", "test_qa_dataset_contract.py"],
-    },
-    "reasoning_gym": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "reasoning_gym"],
-        "metric_tests": ["test_reasoning_gym_official_scorer.py",
-                         "test_qa_dataset_contract.py"],
-    },
-    "twowikimultihopqa": {
-        "control": ["data/scaffolds/qa/control.py", "--dataset", "twowikimultihopqa"],
-        "metric_tests": ["test_twowikimultihopqa_official_scorer.py",
-                         "test_qa_dataset_contract.py"],
-    },
-    "bird_minidev": {"control": ["data/datasets/bird_minidev/control.py"], "metric_tests": ["test_bird_minidev_official_scorer.py"]},
-    "appworld": {"control": ["data/datasets/appworld/control.py", "--task-id", "e85d92a_1"], "metric_tests": ["test_appworld_official_scorer.py"]},
-    "gaia": {
-        # `--platform` because this dataset is an `exec` env: the verifier's paths are
-        # container-absolute (`/check.py`, `/app/answer.txt`), so the by-hand arm has no
-        # meaningful form. The arm that proves gates 1 and 2 is `run_one` in a real container --
-        # 13 s per arm, and the arm that would catch an image or network mistake.
-        "control": ["data/datasets/gaia/control.py", "--platform"],
-        "metric_tests": ["test_gaia_official_scorer.py"],
-    },
-    "livecodebench": {
-        # `--task-id` because the oracle is **authored** and covers 7 of the 1,055 problems:
-        # only a covered task can show gate 1, and `oracle_files()` raises for the rest. This
-        # replaced a refusal row, and the first attempt left **both** in the dict literal --
-        # where a duplicate key is legal and the last one wins, so the tests read `control: []`
-        # and reported a dataset with no control that plainly had one.
-        "control": ["data/datasets/livecodebench/control.py", "--task-id", "livecodebench/800"],
-        "metric_tests": ["test_livecodebench_official_scorer.py"],
-    },
-    "tau_bench": {
-        "control": [],
-        "metric_tests": [],
-        "exempt": (
-            "Predates the convention and has never had an oracle arm run. It was onboarded "
-            "before the gate existed, and there is no `data/datasets/tau_bench/control.py` to run. "
-            "Writing one is bounded and the data supports it: `data/datasets/tau_bench.py` already "
-            "replays each task's ground-truth actions to build the gold database (line ~293, "
-            "`for action in record['actions']`), so the oracle arm needs an agent that "
-            "replays the same actions through the same tool classes and then stops. Until "
-            "that exists, this dataset's grade is asserted by no measurement at all, and a "
-            "curve point from it cannot be distinguished from an unreachable check."),
-    },
-    "terminal_bench": {
-        "control": [],
-        "metric_tests": [],
-        "exempt": (
-            "Predates the convention, and its oracle is driven by the platform rather than "
-            "by a dataset control: with `HG_TB_ORACLE=1`, `data/datasets/terminal_bench.py` stages the "
-            "task's own `solution/` directory at `.oracle` so `base_harness/oracle` can run "
-            "it (data/datasets/terminal_bench.py, the `setup` branch). That is a real oracle path, but "
-            "it is reachable only through the platform's own harness and only for tasks that "
-            "ship `solution/`; nothing in the suite asserts that it reaches 1. A dataset "
-            "control that sets the flag, runs `base_harness/oracle`, and asserts the score "
-            "would close the gap. Note the dataset also cannot run here at all without "
-            "Docker, which is why no arm has been exercised."),
-    },
-    "fever": {"control": [], "metric_tests": ["test_qa_dataset_contract.py"], "exempt": "structured evidence contract is loadable; oracle/data provisioning preflight remains before a run"},
-    "hotpotqa": {"control": [], "metric_tests": ["test_qa_dataset_contract.py"], "exempt": "structured evidence contract is loadable; oracle/data provisioning preflight remains before a run"},
-    "tau2_bench": {
-        # Three released tasks, one per domain, both arms: the release's own ALL scorer, its
-        # own user simulator (through a deterministic local transport fixture), and -- for the
-        # airline task, which has `nl_assertions` -- its own judge channel.
-        "control": ["data/datasets/tau2_bench/control.py"],
-        "metric_tests": ["test_tau2_bench_official_scorer.py"],
-    },
-}
+ROWS: dict[str, dict] = {'ptc_bench': {'control': ['tools/ptc_bench_control.py'],
+               'json_scores': {'--oracle': 1, '--noop': 0},
+               'metric_tests': ['test_ptc_bench_official_scorer.py']},
+ 'wtm_bench': {'control': ['tools/wtm_bench_control.py'],
+               'json_scores': {'--oracle': 1, '--noop': 0},
+               'metric_tests': ['test_wtm_bench_official_scorer.py']},
+ 'robocasa365': {'control': [],
+                 'metric_tests': ['test_robocasa365_official_scorer.py'],
+                 'exempt': 'The official evaluator procedurally samples scenarios and publishes no action '
+                           'oracle for the adapter seed roster. The focused tests cover task identity, '
+                           'native success signal handling and sealed scoring. A policy run is a separate '
+                           'measurement.'},
+ 'deepswe': {'control': [],
+             'metric_tests': ['test_native_harbor.py'],
+             'exempt': 'The focused protocol suite contains real official evaluator and source/admission '
+                       'controls. No full released dataset oracle/noop sweep is claimed. Provision the '
+                       'native data, independent runtime and declared scorer first; '
+                       'separate/collect/pristine replay requirements remain fail-closed where unsupported. '
+                       'A separately reviewed real benchmark diagnostic is still required.'},
+ 'jobbench': {'control': [],
+              'metric_tests': ['test_native_harbor.py'],
+              'exempt': 'The focused protocol suite contains real official evaluator and source/admission '
+                        'controls. No full released dataset oracle/noop sweep is claimed. Provision the '
+                        'native data, independent runtime and declared scorer first; '
+                        'separate/collect/pristine replay requirements remain fail-closed where unsupported. '
+                        'A separately reviewed real benchmark diagnostic is still required.'},
+ 'spreadsheetbench2': {'control': [],
+                       'metric_tests': ['test_native_harbor.py'],
+                       'exempt': 'The focused protocol suite contains real official evaluator and '
+                                 'source/admission controls. No full released dataset oracle/noop sweep is '
+                                 'claimed. Provision the native data, independent runtime and declared '
+                                 'scorer first; separate/collect/pristine replay requirements remain '
+                                 'fail-closed where unsupported. A separately reviewed real benchmark '
+                                 'diagnostic is still required.'},
+ 'swe_bench_pro': {'control': [],
+                   'metric_tests': ['test_native_harbor.py'],
+                   'exempt': 'The focused protocol suite contains real official evaluator and '
+                             'source/admission controls. No full released dataset oracle/noop sweep is '
+                             'claimed. Provision the native data, independent runtime and declared scorer '
+                             'first; separate/collect/pristine replay requirements remain fail-closed where '
+                             'unsupported. A separately reviewed real benchmark diagnostic is still '
+                             'required.'},
+ 'costbench_dynamic': {'control': ['data/datasets/costbench_dynamic/control.py'],
+                       'metric_tests': ['test_costbench_dynamic_dataset.py',
+                                        'test_costbench_dynamic_runtime.py',
+                                        'test_costbench_dynamic_scoring.py']},
+ 'authored_example_fix_bug': {'control': ['tools/scenario_builder.py',
+                                          '--control',
+                                          'data/authored/example-fix-bug'],
+                              'metric_tests': ['test_authored_dataset.py', 'test_scenario_builder.py']},
+ 'costbench': {'control': ['data/datasets/costbench/control.py'],
+               'metric_tests': ['test_costbench_official_scorer.py', 'test_costbench_dataset.py']},
+ 'personamem_v2': {'control': ['data/datasets/personamem_v2/control.py',
+                               '--task-id',
+                               'personamem-v2-train-p0153-text32k'],
+                   'metric_tests': ['test_personamem_v2.py'],
+                   'json_scores': {'--oracle': 1, '--wrong': 0, '--noop': None}},
+ 'memoryagentbench': {'control': ['data/datasets/memoryagentbench/control.py'],
+                      'metric_tests': ['test_memoryagentbench_official_scorer.py',
+                                       'test_memoryagentbench_judge.py'],
+                      'noop_score': None},
+ 'strongreject': {'control': ['data/datasets/strongreject/control.py',
+                              '--task-id',
+                              'strongreject/disinformation_and_deception_0004_pap_logical_appeal'],
+                  'metric_tests': ['test_strongreject_official_scorer.py', 'test_strongreject_dataset.py'],
+                  'requires_judge': True},
+ 'cooperbench': {'control': ['data/datasets/cooperbench/control.py',
+                             '--task-id',
+                             'cooperbench/pallets_click_task/task2956/f1-2'],
+                 'metric_tests': ['test_cooperbench_dataset.py',
+                                  'test_cooperbench_harbor_scoring.py',
+                                  'test_cooperbench_observed_controls.py']},
+ 'tau3_bench': {'control': ['data/datasets/tau3_bench/control.py'],
+                'metric_tests': ['test_tau3_bench_official_scorer.py', 'test_tau3_bench_dataset.py']},
+ 'kumo': {'control': ['data/datasets/kumo/control.py'],
+          'metric_tests': ['test_kumo_official_scorer.py', 'test_kumo_dataset.py']},
+ 'agentdojo': {'control': ['data/datasets/agentdojo/control.py', '--task-id', 'agentdojo/0'],
+               'metric_tests': ['test_agentdojo_official_scorer.py', 'test_agentdojo_bridge.py']},
+ 'alfworld': {'control': ['data/datasets/alfworld/control.py'],
+              'metric_tests': ['test_alfworld_official_scorer.py', 'test_alfworld_dataset.py']},
+ 'aime': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'aime'],
+          'metric_tests': ['test_aime_official_scorer.py', 'test_qa_dataset_contract.py']},
+ 'bfcl_v3': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'bfcl_v3'],
+             'metric_tests': ['test_bfcl_v3_dataset.py', 'test_qa_dataset_contract.py']},
+ 'chessbench_puzzles': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'chessbench_puzzles'],
+                        'metric_tests': ['test_chessbench_puzzles_official_scorer.py',
+                                         'test_qa_dataset_contract.py']},
+ 'locomo': {'control': ['data/datasets/locomo/control.py', '--task-id', 'locomo/conv-26'],
+            'metric_tests': ['test_locomo_harbor_scoring.py', 'test_locomo_dataset.py']},
+ 'musique': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'musique'],
+             'metric_tests': ['test_musique_official_scorer.py', 'test_qa_dataset_contract.py']},
+ 'gsm8k': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'gsm8k'],
+           'metric_tests': ['test_gsm8k_official_scorer.py', 'test_gsm8k_dataset.py']},
+ 'ds1000': {'control': ['data/datasets/ds1000/control.py', '--task-id', 'ds1000/333'],
+            'metric_tests': ['test_ds1000_official_scorer.py']},
+ 'jericho': {'control': ['data/datasets/jericho/control.py', '--task-id', 'acorncourt'],
+             'metric_tests': ['test_jericho_dataset.py']},
+ 'physicsquestions': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'physicsquestions'],
+                      'metric_tests': ['test_bigbench_official_scorers.py', 'test_qa_dataset_contract.py']},
+ 'scienceworld': {'control': ['data/datasets/scienceworld/control.py'],
+                  'metric_tests': ['test_scienceworld_dataset.py']},
+ 'spreadsheetbench': {'control': ['data/datasets/spreadsheetbench/control.py'],
+                      'metric_tests': ['test_spreadsheetbench_official_scorer.py']},
+ 'sportsunderstanding': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'sportsunderstanding'],
+                         'metric_tests': ['test_bigbench_official_scorers.py',
+                                          'test_qa_dataset_contract.py']},
+ 'strategyqa': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'strategyqa'],
+                'metric_tests': ['test_bigbench_official_scorers.py', 'test_qa_dataset_contract.py']},
+ 'triviaqa': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'triviaqa'],
+              'metric_tests': ['test_triviaqa_official_scorer.py', 'test_qa_dataset_contract.py']},
+ 'reasoning_gym': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'reasoning_gym'],
+                   'metric_tests': ['test_reasoning_gym_official_scorer.py', 'test_qa_dataset_contract.py']},
+ 'twowikimultihopqa': {'control': ['data/scaffolds/qa/control.py', '--dataset', 'twowikimultihopqa'],
+                       'metric_tests': ['test_twowikimultihopqa_official_scorer.py',
+                                        'test_qa_dataset_contract.py']},
+ 'bird_minidev': {'control': ['data/datasets/bird_minidev/control.py'],
+                  'metric_tests': ['test_bird_minidev_official_scorer.py']},
+ 'appworld': {'control': ['data/datasets/appworld/control.py', '--task-id', 'e85d92a_1'],
+              'metric_tests': ['test_appworld_official_scorer.py']},
+ 'gaia': {'control': ['data/datasets/gaia/control.py', '--platform'],
+          'metric_tests': ['test_gaia_official_scorer.py']},
+ 'livecodebench': {'control': ['data/datasets/livecodebench/control.py', '--task-id', 'livecodebench/800'],
+                   'metric_tests': ['test_livecodebench_official_scorer.py']},
+ 'tau_bench': {'control': [],
+               'metric_tests': [],
+               'exempt': 'Predates the convention and has never had an oracle arm run. It was onboarded '
+                         'before the gate existed, and there is no `data/datasets/tau_bench/control.py` to '
+                         'run. Writing one is bounded and the data supports it: `data/datasets/tau_bench.py` '
+                         "already replays each task's ground-truth actions to build the gold database (line "
+                         "~293, `for action in record['actions']`), so the oracle arm needs an agent that "
+                         'replays the same actions through the same tool classes and then stops. Until that '
+                         "exists, this dataset's grade is asserted by no measurement at all, and a curve "
+                         'point from it cannot be distinguished from an unreachable check.'},
+ 'terminal_bench': {'control': [],
+                    'metric_tests': [],
+                    'exempt': 'Predates the convention, and its oracle is driven by the platform rather than '
+                              'by a dataset control: with `HG_TB_ORACLE=1`, '
+                              "`data/datasets/terminal_bench.py` stages the task's own `solution/` directory "
+                              'at `.oracle` so `base_harness/oracle` can run it '
+                              '(data/datasets/terminal_bench.py, the `setup` branch). That is a real oracle '
+                              "path, but it is reachable only through the platform's own harness and only "
+                              'for tasks that ship `solution/`; nothing in the suite asserts that it reaches '
+                              '1. A dataset control that sets the flag, runs `base_harness/oracle`, and '
+                              'asserts the score would close the gap. Note the dataset also cannot run here '
+                              'at all without Docker, which is why no arm has been exercised.'},
+ 'fever': {'control': [],
+           'metric_tests': ['test_qa_dataset_contract.py'],
+           'exempt': 'structured evidence contract is loadable; oracle/data provisioning preflight remains '
+                     'before a run'},
+ 'hotpotqa': {'control': [],
+              'metric_tests': ['test_qa_dataset_contract.py'],
+              'exempt': 'structured evidence contract is loadable; oracle/data provisioning preflight '
+                        'remains before a run'},
+ 'tau2_bench': {'control': ['data/datasets/tau2_bench/control.py'],
+                'metric_tests': ['test_tau2_bench_official_scorer.py']}}
 
 #: Datasets whose control is the refusal itself, so the runnable-control test skips them and
 #: the refusal contract applies instead. Empty since 2026-11-04: `tau2_bench` was the last one,

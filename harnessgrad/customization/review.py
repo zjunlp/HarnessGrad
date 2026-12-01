@@ -59,30 +59,11 @@ def review_proposal(request: dict[str, Any], document: Any, *, root=None, includ
     extra = set(files) - set(original)
     if extra and (request.get('skills') is None or not all(p.startswith('skills/') and p.endswith('.md') for p in extra)):
         raise ValueError('proposal contains paths outside the selected surfaces')
-    expected_stages = (['skillopt-fast'] if request.get('skills') is not None else []) + (
-        ['ace-reflect-curate'] if request.get('instruction') is not None else [])
-    proposed_stages = proposal['stages']
-    if isinstance(proposed_stages, list) and 'gepa-reflect-propose' in proposed_stages:
-        if request.get('instruction') is None or not any(item.kind == 'failure' for item in request['feedback']):
-            raise ValueError('instruction refinement requires an instruction and failure feedback')
-        expected_stages.append('gepa-reflect-propose')
+    expected_stages = ['text-edit-v1']
     if 'memories' in document:
-        memories = document['memories']
-        failure_ids = {item.id for item in request['feedback'] if item.kind == 'failure'}
-        if request.get('skills') is None or not failure_ids or not isinstance(memories, list):
-            raise ValueError('memory proposal requires selected skills and failure feedback')
-        seen = set()
-        for memory in memories:
-            if (not isinstance(memory, dict) or not isinstance(memory.get('task_id'), str)
-                    or memory['task_id'] not in failure_ids):
-                raise ValueError('memory references unknown failure feedback')
-            if memory['task_id'] in seen or any(not isinstance(memory.get(key), str) or not memory[key].strip()
-                                                for key in ('lesson', 'trigger', 'evidence', 'scope_hint')):
-                raise ValueError('memory records are invalid')
-            seen.add(memory['task_id'])
-        expected_stages.append('evo-harness-skill-curation')
+        raise ValueError('method-composed memory proposals were retired')
     if proposal['stages'] != expected_stages:
-        raise ValueError('proposal stages do not match selected surfaces')
+        raise ValueError('proposal stages do not match supported text-edit-v1; prior method stages were retired')
     if proposal['feedback_ids'] != [item.id for item in request['feedback']]:
         raise ValueError('proposal feedback does not match the request')
     if not isinstance(proposal['diff'], str) or proposal['diff'] != text_diff(original, files):

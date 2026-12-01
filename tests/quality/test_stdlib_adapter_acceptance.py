@@ -13,9 +13,9 @@ import venv
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-NAMES = ('aime', 'bbeh', 'fever', 'musique', 'physicsquestions',
+NAMES = ('aime', 'fever', 'musique', 'physicsquestions',
          'sportsunderstanding', 'strategyqa', 'twowikimultihopqa',
-         'bfcl_v3', 'bfcl_v3_irrelevance', 'fever_evidence', 'nq', 'searchqa', 'supergpqa', 'authored_example_fix_bug')
+         'bfcl_v3', 'bfcl_v3_irrelevance', 'fever_evidence', 'authored_example_fix_bug')
 
 
 @pytest.fixture(scope='module')
@@ -61,20 +61,7 @@ def write(path, value, lines=False):
 
 module = importlib.import_module(registry.module_name(name))
 root = Path(module.DATASET_ROOT) if name != 'authored_example_fix_bug' else None
-if name in ('bbeh','nq','searchqa','supergpqa'):
-    from data.scaffolds.native_qa import CATALOG
-    from data.scaffolds.native_qa.prepare import prepare
-    rows = {
-      'bbeh': {'task':'boolean_expressions','input':'Authored boolean request.','target':'True'},
-      'searchqa': {'id':'authored','question':'Authored color request.','context':'Public context.','answer':'VIOLET_PRIVATE'},
-      'nq': {'id':'authored','question':{'text':'Authored yes/no request.'},'document':{'tokens':{'token':['Public'],'is_html':[False]}},'annotations':{'short_answers':[{'start_token':[],'end_token':[]}],'yes_no_answer':[1]}},
-      'supergpqa': {'uuid':'authored','question':'Authored choice request.','options':['Public first','Public second'],'answer_letter':'A','answer':'Public first'}}
-    local=[]
-    for split in CATALOG[name]['splits']:
-        path=directory/(split+'.jsonl');write(path,[rows[name]],True);local.append(split+'='+str(path))
-    prepare(name, root, local)
-    answer={'bbeh':'True','searchqa':'VIOLET_PRIVATE','nq':'yes','supergpqa':'A'}[name]
-elif name == 'aime':
+if name == 'aime':
     module.N_TOTAL=3;module.N_BY_MEMBER={Path(p).name:1 for p in module.JSONL_MEMBERS}
     for p in module.JSONL_MEMBERS: write(root/module.EXTRACT_PREFIX/p,[{'problem':'Authored integer request.','answer':'683'}],True)
     answer='683'

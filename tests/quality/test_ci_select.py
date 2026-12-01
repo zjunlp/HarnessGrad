@@ -35,8 +35,8 @@ def test_a_documentation_change_selects_only_the_guards() -> None:
 
 
 def test_an_adapter_change_pulls_in_that_dataset_and_the_contract_tests() -> None:
-    picked, _ = ci_select.select(["data/datasets/bbeh.py"])
-    assert "test_bbeh_duplicate_policy.py" in picked
+    picked, _ = ci_select.select(["data/datasets/gsm8k.py"])
+    assert "test_gsm8k_official_scorer.py" in picked
     assert "test_datasets_doc.py" in picked
     assert set(ci_select.GUARDS) <= set(picked)
 
@@ -60,37 +60,19 @@ def test_a_harness_or_method_change_pulls_in_its_own_tests() -> None:
     assert any(name.startswith("test_harness_") for name in harness), harness
     method, _ = ci_select.select(["methods/dgm/run.py"])
     assert any(name.startswith("test_dgm_") for name in method), method
-    for name in ('ace', 'skillopt'):
-        picked, _ = ci_select.select([f'methods/{name}/run.py'])
-        assert f'test_{name}_rule.py' in picked
-        assert 'test_policy_port_pre_refactor_compat.py' in picked
-
-
-def test_prompt_policy_changes_select_platform_integration():
-    for name in ('gepa', 'opro'):
-        selected, _ = ci_select.select([f'methods/{name}/run.py'])
-        assert 'test_native_method_integration.py' in selected
 
 
 def test_shared_method_implementation_uses_full_suite():
-    for path in ('methods/policy_ports/runtime.py', 'methods/policy_ports/skillopt_fast.py',
-                 'methods/policy_ports/vendor/ace/_playbook.py', 'methods/endpoint_client.py',
-                 'methods/editor.py', 'methods/protocol.py', 'methods/_siblings.py'):
+    for path in ('methods/endpoint_client.py', 'methods/editor.py',
+                 'methods/protocol.py', 'methods/_siblings.py'):
         selected, reasons = ci_select.select([path])
         assert selected == [] and 'core path' in reasons[0]
 
 
 def test_unmapped_method_and_test_helper_do_not_get_narrow_selections():
-    for path in ('methods/echo_base/run.py', 'tests/quality/native_helpers.py'):
+    for path in ('methods/echo_base/run.py', 'tests/quality/unmapped_helpers.py'):
         selected, _ = ci_select.select([path])
         assert selected == []
-
-
-def test_policy_reference_fixture_selects_its_consumer():
-    selected, _ = ci_select.select(['tests/fixtures/policy_ports/pre_refactor_ace_skillopt.json'])
-    assert 'test_policy_port_pre_refactor_compat.py' in selected
-    assert 'test_evo_harness_pre_refactor_compat.py' in selected
-    assert 'test_gepa_pre_refactor_compat.py' in selected
 
 
 def test_a_tool_change_pulls_in_its_own_test() -> None:
@@ -233,8 +215,8 @@ def test_a_change_to_a_test_runs_that_test() -> None:
 
 def test_a_change_to_a_fixture_runs_its_consumer() -> None:
     """`tests/fixtures/` once fell through a `startswith("test")` guard and selected nothing."""
-    picked, _ = ci_select.select(["tests/fixtures/hg_bfclguard/edges.jsonl"])
-    assert "test_bfclguard_reachability.py" in picked, picked
+    picked, _ = ci_select.select(["tests/fixtures/snapshot_migration/before.json"])
+    assert "test_run_snapshots.py" in picked, picked
 
 
 def test_a_change_to_any_test_file_selects_it() -> None:
@@ -386,14 +368,14 @@ def test_plan_producer_names_execution_state(tmp_path, monkeypatch, paths, flags
     ("tools/dataset_classes.py", "test_dataset_classes.py"),
     ("tests/fixtures/aggregation_s9_before.json", "test_aggregation_policies.py"),
     ("tests/fixtures/tau2_scorer_probe.py", "test_tau2_bench_official_scorer.py"),
-    ("tests/fixtures/hg_bfclguard/edges.jsonl", "test_bfclguard_reachability.py"),
+    ("tests/fixtures/snapshot_migration/before.json", "test_run_snapshots.py"),
 ])
 def test_generated_plan_reaches_every_file_in_real_lane_runner(
         tmp_path, monkeypatch, changed, required):
     """Exercise selection and real lane dispatch; replace only costly pytest execution.
 
     In particular this fails if --fast strips controls/classes, or the aggregation
-    fixture is misrouted to bfclguard. No dataset, model or server is launched.
+    fixture is misrouted to an unrelated consumer. No dataset, model or server is launched.
     """
     from tools.testing import run_selected, run_tests
 
@@ -429,7 +411,7 @@ def test_generated_plan_reaches_every_file_in_real_lane_runner(
     "tests/fixtures/unmapped/data.json",
     "tests/fixtures/unmapped/README.md",
     "tests/fixtures/tau2_unknown.py",
-    "tests/fixtures/hg_bfclguard_other/edges.jsonl",
+    "tests/fixtures/unmapped_snapshot_other/edges.jsonl",
     "tests/fixtures/aggregation_s9_before.json.extra",
 ])
 def test_unknown_fixture_plan_defers_without_launching(tmp_path, monkeypatch, fixture):
@@ -497,11 +479,6 @@ def test_dataset_runtime_identity_fixture_selects_migration_control():
     assert 'test_dataset_runtime_identity.py' in selected
 
 
-def test_math_scoring_identity_fixture_selects_migration_control():
-    selected, _ = ci_select.select(['tests/fixtures/math_scoring_identity/before.json'])
-    assert 'test_math_managed_execution.py' in selected
-
-
 def test_locomo_scoring_identity_fixture_selects_migration_control():
     selected, _ = ci_select.select(['tests/fixtures/locomo_scoring_identity/before.json'])
     assert 'test_locomo_provenance.py' in selected
@@ -543,7 +520,7 @@ def test_study_tools_select_named_consumers_and_unknowns_defer():
 
 
 def test_dataset_measurement_profile_selects_installed_wheel():
-    for dataset in ('locomo', 'math', 'math500', 'reasoning_gym'):
+    for dataset in ('locomo', 'reasoning_gym'):
         selected, _ = ci_select.select([f'data/datasets/{dataset}/measurement_profile.py'])
         assert 'test_wheel_recipe_assets.py' in selected
 
@@ -560,7 +537,7 @@ def test_strongreject_scoring_fixture_selects_migration_control():
 
 def test_validation_tools_select_audited_consumers_and_unknowns_defer():
     trace, _ = ci_select.select(['tools/validation/check_trace_contract.py'])
-    assert {'test_validation_entrypoints.py', 'test_trace_contract.py', 'test_miniagent_harness.py',
+    assert {'test_validation_entrypoints.py', 'test_trace_contract.py',
             'test_new_harness_platform.py', 'test_miniswe_exec_platform.py',
             'test_openclaw_harness.py', 'test_wheel_adapter_resources.py'} <= set(trace)
     runs, _ = ci_select.select(['tools/validation/validate_run.py'])
@@ -601,19 +578,9 @@ def test_visualization_initializer_selects_renderer_and_wheel_checks():
     assert {'test_visualization_entrypoints.py', 'test_wheel_adapter_resources.py'} <= set(selected)
 
 
-def test_native_web_relay_migration_fixture_selects_its_identity_control():
-    selected, _ = ci_select.select(['tests/fixtures/native_web_relay_migration/before.json'])
-    assert 'test_web_gateway_ownership.py' in selected
-
-
 def test_platform_dataset_runtime_fixture_selects_identity_control():
     selected, _ = ci_select.select(['tests/fixtures/platform_dataset_runtime_import/before.json'])
     assert 'test_platform_dataset_runtime_import.py' in selected
-
-
-def test_native_research_runtime_fixture_selects_identity_control():
-    selected, _ = ci_select.select(['tests/fixtures/native_research_runtime_import/before.json'])
-    assert 'test_native_research_runtime_import.py' in selected
 
 
 def test_command_control_source_fixture_selects_gaia_compatibility_control():

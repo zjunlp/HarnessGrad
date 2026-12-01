@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORTED = ('codex', 'dsh')
-UNAVAILABLE = ('opencode', 'miniswe', 'miniagent', 'openclaw')
+UNAVAILABLE = ('opencode', 'miniswe', 'openclaw')
 
 
 class AssistantUnavailable(ValueError):

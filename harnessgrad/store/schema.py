@@ -119,8 +119,9 @@ ADDED_LATER: dict[str, str] = {
     "per_task_test_rate": "2026-10-05 (stage 0)",
     "tests_passed": "2026-10-05 (stage 0)",
     "tests_total": "2026-10-05 (stage 0)",
-    "no_loadable_change": "2026-10-05: every changed file is outside the entrypoint's "
-                          "import closure, so the score is not evidence about the edit",
+    "no_loadable_change": "2026-10-05: legacy field for changes outside the entrypoint's "
+                          "static Python import closure; runtime loading is unknown "
+                          "without execution evidence, including for native hooks and plugins",
     "startup_failure": "2026-10-05: the harness never started on any task",
     "per_task_trials": "2026-10-04 (`--trials > 1`)",
     "score_std": "2026-10-04 (`--trials > 1`)",

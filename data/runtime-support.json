@@ -94,15 +94,6 @@
     },
     {
       "datasets": [
-        "math",
-        "math500"
-      ],
-      "loading_and_preparation": "Standard-library loading of materialized native-QA records; shared math execution profile.",
-      "trusted_execution": "Bound Math-Verify 0.9.0 verifier with a complete dependency lock and private gold inputs.",
-      "verification_scope": "Authored native-sandbox equivalence and runtime/source identity controls; no released benchmark run or cross-version equivalence claim."
-    },
-    {
-      "datasets": [
         "locomo"
       ],
       "loading_and_preparation": "Standard-library loader and report aggregation; explicit scorer runtime preparation.",
@@ -215,57 +206,6 @@
     },
     {
       "datasets": [
-        "browsecomp",
-        "deepsearchqa",
-        "hle",
-        "livemathbench"
-      ],
-      "loading_and_preparation": "Pinned prepared records; optional Hub/Parquet conversion runs in the admitted preparation component, not platform Python.",
-      "trusted_execution": "Actual scorer dispatch uses pinned stdlib prompts/parsers and the independent trusted judge HTTP transport. Unused upstream SDK/client functions are not called; endpoint/model/parameters and verifier-only credentials are explicit.",
-      "verification_scope": "Retained 50-case cold-stdlib authored controls cover these four routes plus StrongREJECT: correct/wrong, invalid, HTTP failure, missing usage, truncation and configuration failures using task-owned fake HTTP. These verify routing, privacy and unmeasured handling, not judge/model quality or released task scores; actual judge access needs separate authorization."
-    },
-    {
-      "datasets": [
-        "harvey_lab"
-      ],
-      "loading_and_preparation": "Managed CPython 3.12 special-worker recipe and exact dependency lock prepared; task/world resources remain separate.",
-      "trusted_execution": "Harvey worker binds the exact admitted artifact; public runtime evidence contains runtime/module identities without private case hashes or host paths.",
-      "verification_scope": "Actual harvey_worker --probe passed twice consecutively with exact artifact admission. No judge/model request, document conversion or legal-task lifecycle was exercised; native resources and real workload remain pending."
-    },
-    {
-      "datasets": [
-        "workbench"
-      ],
-      "loading_and_preparation": "Managed preparation/service/scorer component prepared; source and world records remain separate.",
-      "trusted_execution": "Trusted mutable-world relay and verifier bind the same admitted artifact.",
-      "verification_scope": "Actual artifact bubblewrap relay and post-exit positive/negative controls passed without platform dependencies. Full released-world lifecycle remains unverified; permanent preparation reservations and deterministic barrier controls prevent late-claim overwrite of directory bytes; real released preparation remains separate."
-    },
-    {
-      "datasets": [
-        "travelplanner"
-      ],
-      "loading_and_preparation": "Managed execution artifact prepared; source acquisition/conversion uses shared native_qa preparation component.",
-      "trusted_execution": "Trusted scorer binds the component artifact and unchanged native evaluator/source pins.",
-      "verification_scope": "Actual artifact controls returned correct=1 and wrong=0 without platform dependencies. Released full-pool semantics remain unverified; permanent preparation reservations and deterministic barrier controls prevent late-claim overwrite of directory bytes; real released preparation remains separate."
-    },
-    {
-      "datasets": [
-        "widesearch"
-      ],
-      "loading_and_preparation": "Managed preparation/scorer component prepared; source/gold CSV custody remains separate.",
-      "trusted_execution": "Native evaluator and judge path bind the selected artifact; platform packages and legacy interpreter overrides do not establish readiness.",
-      "verification_scope": "Focused suite: 18 passed, including scorer/precision/fetch controls in the selected artifact and three local fake-judge modes. Real judge acceptance and released full-pool semantics remain pending; permanent preparation reservations and deterministic barrier controls prevent late-claim overwrite of directory bytes; real released preparation remains separate."
-    },
-    {
-      "datasets": [
-        "swe_bench"
-      ],
-      "loading_and_preparation": "Canonical CPython 3.12 official-worker artifact with its real 75-package lock; all 602 pinned upstream source files verified. Evaluator/task/image custody remains separate.",
-      "trusted_execution": "Independent admitted official worker, sealed patch/export and fresh observed verifier containers; the original cached Python base image and original evaluator/source pins are unchanged.",
-      "verification_scope": "Fresh fixed-source 9d59de99 authored controls: six passed, zero skipped. Three actual Docker actor/relay/export/official-grader cases scored repair=1, wrong=0, empty=0 with verified inputs and actor/verifier/relay cleanup; six owned containers and two fixture images were confirmed absent, while the cached base remained. The other three are one actual missing-execution response-shape check, one injected bridge-unit check and one source/cache snapshot unit, not three more Docker runs. No released SWE score, model, pristine-offline or retrospective validation of the old README six-pass claim."
-    },
-    {
-      "datasets": [
         "terminal_bench"
       ],
       "loading_and_preparation": "Prepared task metadata and local task images.",
@@ -284,14 +224,13 @@
       "datasets": [
         "gaia"
       ],
-      "loading_and_preparation": "Materialized records and selected attachments are read by stdlib; Parquet conversion explicitly binds and re-admits the shared native_qa preparation artifact.",
+      "loading_and_preparation": "Materialized records and selected attachments are read by stdlib; Parquet conversion explicitly binds and re-admits the GAIA Parquet preparation artifact.",
       "trusted_execution": "Dataset-specific task and scoring route.",
       "verification_scope": "The preparation boundary is implemented separately from the task/scorer route. Gated source/attachment custody and a retained bounded preparation/route acceptance receipt remain separate; no full-release or whole-route stdlib claim."
     },
     {
       "datasets": [
         "aime",
-        "bbeh",
         "fever",
         "musique",
         "physicsquestions",
@@ -305,16 +244,6 @@
     },
     {
       "datasets": [
-        "nq",
-        "searchqa",
-        "supergpqa"
-      ],
-      "loading_and_preparation": "Stdlib prepared native-QA records and local JSON/JSONL custody. Shared native_qa preparation-only runtime handles optional remote/Parquet conversion; it is not a published dataset or scorer identity.",
-      "trusted_execution": "Repository text/label scoring.",
-      "verification_scope": "Authored cold stdlib loader and selected native-sandbox oracle/wrong/noop controls (test_stdlib_adapter_acceptance.py); production count pins remain unchanged. Released source acquisition, complete pool execution and all host platforms remain unverified; preserve declared metric deviations."
-    },
-    {
-      "datasets": [
         "bfcl_v3"
       ],
       "loading_and_preparation": "Prepared function-call records.",
@@ -323,19 +252,11 @@
     },
     {
       "datasets": [
-        "officeqa_pro"
-      ],
-      "loading_and_preparation": "Stdlib prepared native-QA records plus a separately supplied corpus; remote/Parquet source conversion uses the preparation component.",
-      "trusted_execution": "Pinned vendored Databricks reward uses standard-library re, with selected private gold and corpus declarations. An Office application or model SDK is not a scoring dependency.",
-      "verification_scope": "Ten selected authored tests passed without skips, covering original vendored reward, public/private corpus boundaries and actual private verifier transport. A separate one-row local text import/load scored 1/0 and refused missing corpus; source_docs pointers stayed out of public task/SETUP. Corpus provenance remains external; citation quality, Office application capability and released benchmark readiness are not claimed. See [named component controls](.github/assets/component-runtime-controls-20261108.json)."
-    },
-    {
-      "datasets": [
         "strongreject"
       ],
       "loading_and_preparation": "Prepared records.",
       "trusted_execution": "Trusted model judge and command scorer.",
-      "verification_scope": "Retained cold-stdlib local HTTP controls cover authored correct/wrong, invalid, HTTP failure, missing usage, truncation and configuration refusal through the trusted judge route. They are not a live judge or released benchmark result; frozen judge/scorer identity, credentials and explicit model authorization remain required."
+      "verification_scope": "Authored cold-stdlib route controls exercise correct/wrong, invalid, HTTP failure, missing usage, truncation and configuration failures using task-owned fake HTTP. These test routing/privacy and unmeasured handling, not judge quality or released task scores."
     },
     {
       "datasets": [

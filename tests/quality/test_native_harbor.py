@@ -137,7 +137,26 @@ def workbook_dataset(tmp_path, monkeypatch):
     return root
 
 
-def test_spreadsheet2_source_roles_and_private_verifier_binding(workbook_dataset):
+@pytest.fixture(scope='module')
+def prepared_spreadsheet2_runtime():
+    """The native workbook controls need the exact managed verifier artifact.
+
+    LibreOffice on PATH is necessary but does not publish this locked Python
+    environment. A missing publication is a prerequisite gap; a corrupt or
+    changed published artifact remains a failing admission.
+    """
+    from harnessgrad.datasets import runtime
+    state = runtime.check_execution('spreadsheetbench2')
+    if not state['present']:
+        detail = state.get('detail', '')
+        if (state.get('status') == 'unavailable' and 'ready.json' in detail
+                and ('No such file' in detail or '[Errno 2]' in detail)):
+            pytest.skip('prepare the locked SpreadsheetBench2 execution runtime: ' + detail)
+        pytest.fail('SpreadsheetBench2 execution runtime admission failed: ' + detail)
+    return state['runtime']
+
+
+def test_spreadsheet2_source_roles_and_private_verifier_binding(workbook_dataset, prepared_spreadsheet2_runtime):
     tasks, scores = spreadsheets.load()
     assert len(tasks) == 3
     assert len(set(t['task_id'] for t in tasks)) == 3
@@ -175,7 +194,7 @@ def test_spreadsheet2_official_source_bytes_match_pinned_provenance():
 
 @pytest.mark.skipif(shutil.which('soffice') is None, reason='native LibreOffice required')
 @pytest.mark.parametrize('output,expected', [('oracle', 1.0), ('wrong', 0.0), ('missing', 0.0)])
-def test_official_workbook_oracle_mismatch_and_noop(workbook_dataset, tmp_path, output, expected):
+def test_official_workbook_oracle_mismatch_and_noop(workbook_dataset, prepared_spreadsheet2_runtime, tmp_path, output, expected):
     row = spreadsheets.records()[0]
     spec = spreadsheets._verify(row)
     work = tmp_path / 'verify'
@@ -198,7 +217,7 @@ def test_official_workbook_oracle_mismatch_and_noop(workbook_dataset, tmp_path, 
     assert (artifact.read_bytes() if artifact.exists() else None) == before
 
 
-def test_source_runtime_failure_has_no_reward(workbook_dataset, tmp_path):
+def test_source_runtime_failure_has_no_reward(workbook_dataset, prepared_spreadsheet2_runtime, tmp_path):
     row = spreadsheets.records()[0]
     spec = spreadsheets._verify(row)
     work = tmp_path / 'verify'
@@ -258,7 +277,7 @@ def test_native_source_preparation_preserves_executable_tests_and_refuses_mutati
 @pytest.mark.skipif(shutil.which('soffice') is None or shutil.which('bwrap') is None,
                     reason='native LibreOffice and bubblewrap required')
 def test_spreadsheet2_runs_through_platform_sandbox_and_private_native_verifier(
-        workbook_dataset, tmp_path, monkeypatch):
+        workbook_dataset, prepared_spreadsheet2_runtime, tmp_path, monkeypatch):
     from eval.ckpt.git_state import stage_workspace
     from eval.run.runner import run_one
     source = tmp_path / 'submitted-harness'

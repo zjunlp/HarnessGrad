@@ -34,7 +34,7 @@ def mock_reviewed_inputs(identity):
 
 @pytest.fixture
 def identity():
-    return {'schema': state.IDENTITY_SCHEMA, 'dataset': 'appworld', 'harness': 'miniagent',
+    return {'schema': state.IDENTITY_SCHEMA, 'dataset': 'appworld', 'harness': 'fixture-harness',
             'pool': 'train', 'side': 'train', 'source_sha256': 'a'*64,
             'pool_ids_sha256': 'b'*64, 'scorer_sha256': 'c'*64, 'platform_commit': 'd'*40,
             'harness_sha256': 'e'*64, 'manifest_sha256': 'f'*64, 'runtime_sha256': state.digest(state.runtime_commitment(SYNTHETIC_RUNTIME)),
@@ -62,7 +62,7 @@ def test_endpoint_credentials_never_enter_identity(identity):
 def selection(identity):
     return {'schema': state.SELECTION_SCHEMA,
             'pools': {p: {'eligible': 30, 'selected': ['a', 'b', 'c']} for p in state.POOLS},
-            'identities': {'miniagent:train': identity}}
+            'identities': {'fixture-harness:train': identity}}
 
 
 def metadata(identity, run_id, receipt=None):
@@ -106,14 +106,14 @@ def fixture_command(identity, selected, receipt):
 def attempt(tmp_path, identity, name, tids, *, selected=None):
     receipt = tmp_path/name
     run = receipt/'runs'/name
-    frozen = {'schema': state.SELECTION_SCHEMA, 'pools': {p: {'eligible':30,'selected':['a','b','c']} for p in state.POOLS}, 'identities':{'miniagent:train':identity}}
+    frozen = {'schema': state.SELECTION_SCHEMA, 'pools': {p: {'eligible':30,'selected':['a','b','c']} for p in state.POOLS}, 'identities':{'fixture-harness:train':identity}}
     write(receipt/'launch.json', {'schema':'harnessgrad.appworld-launch.v2', 'selection_sha256':state.digest(frozen), 'run_id': name, 'selected': selected or ['a','b','c'],
                                  'measurement_identity': identity, 'measurement_identity_sha256': state.digest(identity),
                                  'runtime_commitment':state.runtime_commitment(SYNTHETIC_RUNTIME),
                                  'command':fixture_command(identity,selected or ['a','b','c'],receipt)})
     write(run/'run_meta.json', metadata(identity, name, receipt))
     for tid, score in tids.items(): task_files(run, tid, score)
-    return {'harness': 'miniagent', 'pool': 'train', 'receipt': str(receipt)}, run
+    return {'harness': 'fixture-harness', 'pool': 'train', 'receipt': str(receipt)}, run
 
 
 def old_state(selection, attempts):
@@ -122,15 +122,15 @@ def old_state(selection, attempts):
 
 def test_progress_only_discovery_does_not_require_exit_profile_or_curve(tmp_path, identity, selection):
     pointer, run = attempt(tmp_path/'actions', identity, 'appworld-one', {'a': 0})
-    old = {'current': {'harness': 'miniagent', 'pool': 'train',
+    old = {'current': {'harness': 'fixture-harness', 'pool': 'train',
                       'command': ['python', 'launch.py', '--receipts-root', str(tmp_path/'actions')]}}
     assert not (Path(pointer['receipt'])/'exit.json').exists()
     assert not (Path(pointer['receipt'])/'research-profile.json').exists()
     assert not (run/'curve.jsonl').exists()
     assert state.discover_attempts(old) == [pointer]
     recovered = state.recover(selection, old_state(selection, [pointer]))
-    assert recovered['coverage']['miniagent:train']['remaining_task_ids'] == ['b','c']
-    assert recovered['coverage']['miniagent:train']['per_task'] == {'a':0}
+    assert recovered['coverage']['fixture-harness:train']['remaining_task_ids'] == ['b','c']
+    assert recovered['coverage']['fixture-harness:train']['per_task'] == {'a':0}
     assert recovered['completed_pools'] == []
 
 
@@ -138,7 +138,7 @@ def test_progress_score_without_official_verdict_is_not_measured(tmp_path, ident
     pointer, run = attempt(tmp_path, identity, 'appworld-one', {})
     task_files(run, 'a', 1, official=False)
     recovered = state.recover(selection, old_state(selection, [pointer]))
-    c = recovered['coverage']['miniagent:train']
+    c = recovered['coverage']['fixture-harness:train']
     assert c['measured'] == 0 and c['unmeasured'] == 1 and c['not_recorded'] == 2
     assert c['official_verdict_mean'] is None
     assert not recovered['execution_allowed']
@@ -148,7 +148,7 @@ def test_attempt_rows_are_deduplicated_and_disjoint_task_receipts_union(tmp_path
     a, _ = attempt(tmp_path, identity, 'appworld-one', {'a':0}, selected=['a'])
     b, _ = attempt(tmp_path, identity, 'appworld-two', {'b':1}, selected=['b'])
     recovered = state.recover(selection, old_state(selection, [a,a,b,b]))
-    c = recovered['coverage']['miniagent:train']
+    c = recovered['coverage']['fixture-harness:train']
     assert len(recovered['attempts']) == 2
     assert c['per_task'] == {'a':0,'b':1}
     assert c['remaining_task_ids'] == ['c'] and c['official_verdict_mean'] == .5
@@ -159,7 +159,7 @@ def test_duplicate_task_attempts_do_not_last_write_or_choose_best(tmp_path, iden
     a, _ = attempt(tmp_path, identity, 'appworld-one', {'a':0})
     b, _ = attempt(tmp_path, identity, 'appworld-two', {'a':1,'b':0})
     recovered = state.recover(selection, old_state(selection, [a,b]))
-    c = recovered['coverage']['miniagent:train']
+    c = recovered['coverage']['fixture-harness:train']
     assert c['per_task'] == {'b':0} and c['unmeasured'] == 1
     assert c['tasks']['a']['reason'] == 'multiple_attempts_require_review'
     assert not recovered['execution_allowed']
@@ -170,7 +170,7 @@ def test_timeout_is_a_separate_class_even_when_curve_has_zero(tmp_path, identity
     task_files(run, 'a', 0, official=False, invalid={'outcome':'timeout'})
     (run/'verdicts/round-0/a.json').unlink()
     write(run/'curve.jsonl', {'round':0, 'per_task':{'a':0}})
-    c = state.recover(selection, old_state(selection, [pointer]))['coverage']['miniagent:train']
+    c = state.recover(selection, old_state(selection, [pointer]))['coverage']['fixture-harness:train']
     assert (c['measured'],c['invalid'],c['timeout'],c['unmeasured'],c['not_recorded']) == (0,0,1,0,2)
     assert c['official_verdict_mean'] is None
     assert c['driver_timeout_inclusive_mean'] == 0
@@ -180,7 +180,7 @@ def test_timeout_is_a_separate_class_even_when_curve_has_zero(tmp_path, identity
 def test_nonzero_harness_exit_does_not_discard_official_verdict(tmp_path, identity, selection):
     pointer, run = attempt(tmp_path, identity, 'appworld-one', {})
     task_files(run, 'a', 1, exit_code=1)
-    c = state.recover(selection, old_state(selection, [pointer]))['coverage']['miniagent:train']
+    c = state.recover(selection, old_state(selection, [pointer]))['coverage']['fixture-harness:train']
     assert c['measured'] == 1 and c['per_task'] == {'a':1}
     assert c['tasks']['a']['harness_failed'] is True
 
@@ -189,7 +189,7 @@ def test_invalid_and_curve_score_do_not_double_count(tmp_path, identity, selecti
     pointer, run = attempt(tmp_path, identity, 'appworld-one', {})
     task_files(run, 'a', 1, invalid={'stage':'check','detail':'invalid input'})
     write(run/'curve.jsonl', {'round':0,'per_task':{'a':1}})
-    c = state.recover(selection, old_state(selection,[pointer]))['coverage']['miniagent:train']
+    c = state.recover(selection, old_state(selection,[pointer]))['coverage']['fixture-harness:train']
     assert (c['measured'],c['invalid'],c['not_recorded']) == (0,1,2)
     assert c['tasks']['a']['raw_official_score'] == 1
     assert c['selected'] == sum(c[k] for k in ('measured','invalid','timeout','unmeasured','not_recorded'))
@@ -202,7 +202,7 @@ def test_changed_code_and_data_identity_refuses_recovery(tmp_path, identity, sel
     pointer, _ = attempt(tmp_path, changed, 'appworld-one', {'a':1})
     recovered = state.recover(selection, old_state(selection,[pointer]))
     assert not recovered['execution_allowed']
-    assert recovered['coverage']['miniagent:train']['per_task'] == {}
+    assert recovered['coverage']['fixture-harness:train']['per_task'] == {}
     assert any('identity_mismatch' in issue for issue in recovered['issues'])
 
 
@@ -230,10 +230,10 @@ def test_runtime_meta_mismatch_not_hidden_by_matching_launch(tmp_path,identity,s
 
 
 def test_legacy_completed_flag_cannot_skip_nonexistent_pool(tmp_path,identity,selection):
-    old={'selection_sha256':state.digest(selection),'completed':[{'harness':'miniagent','pool':'train','receipt':str(tmp_path/'absent'),'exit_code':0}]}
+    old={'selection_sha256':state.digest(selection),'completed':[{'harness':'fixture-harness','pool':'train','receipt':str(tmp_path/'absent'),'exit_code':0}]}
     recovered=state.recover(selection,old)
     assert not recovered['execution_allowed'] and recovered['completed_pools']==[]
-    assert recovered['coverage']['miniagent:train']['remaining_task_ids']==['a','b','c']
+    assert recovered['coverage']['fixture-harness:train']['remaining_task_ids']==['a','b','c']
 
 
 def test_legacy_missing_identity_remains_readonly_review(tmp_path,identity,selection):
@@ -241,7 +241,7 @@ def test_legacy_missing_identity_remains_readonly_review(tmp_path,identity,selec
     write(Path(pointer['receipt'])/'launch.json',{'run_id':'appworld-one','selected':['a','b','c']})
     recovered=state.recover(selection,{'completed':[pointer,pointer], 'inherited_completed':[pointer]})
     assert len(recovered['attempts'])==1 and not recovered['execution_allowed']
-    assert recovered['coverage']['miniagent:train']['per_task']=={}
+    assert recovered['coverage']['fixture-harness:train']['per_task']=={}
 
 
 def test_receipt_changes_after_recovery_are_detected(tmp_path,identity,selection):
@@ -266,7 +266,7 @@ def test_outside_cohort_evidence_never_expands_coverage(tmp_path,identity,select
     pointer,run=attempt(tmp_path,identity,'appworld-one',{'a':1,'outside':1})
     recovered=state.recover(selection,old_state(selection,[pointer]))
     assert not recovered['execution_allowed']
-    assert 'outside' not in recovered['coverage']['miniagent:train']['tasks']
+    assert 'outside' not in recovered['coverage']['fixture-harness:train']['tasks']
 
 
 def mock_current(monkeypatch, identity):
@@ -317,7 +317,7 @@ def test_two_interruptions_then_complete_through_campaign_launcher(tmp_path,monk
         return SimpleNamespace(returncode=launcher.main(cmd[2:]))
     monkeypatch.setattr(campaign,'run_launcher',invoke_launcher)
     def args(output,previous=None):
-        argv=['--selection',str(sp),'--bindings',str(bp),'--output',str(output),'--harness','miniagent',
+        argv=['--selection',str(sp),'--bindings',str(bp),'--output',str(output),'--harness','fixture-harness',
               '--pools','train','--review-note','synthetic fixture','--operator-authorization','synthetic fixture','--execute']
         if previous: argv+=['--resume-status',str(previous/'status.json')]
         return argv
@@ -329,9 +329,9 @@ def test_two_interruptions_then_complete_through_campaign_launcher(tmp_path,monk
     two=state.read(b/'status.json');assert len(two['attempts'])==2
     assert two['completed_pools']==[]
     assert campaign.main(args(c,b))==0
-    final=state.read(c/'status.json');cov=final['coverage']['miniagent:train']
+    final=state.read(c/'status.json');cov=final['coverage']['fixture-harness:train']
     assert starts==[['a','b','c'],['b','c'],['c']]
-    assert len(final['attempts'])==3 and final['completed_pools']==['miniagent:train']
+    assert len(final['attempts'])==3 and final['completed_pools']==['fixture-harness:train']
     assert cov['per_task']=={'a':0,'b':1,'c':0} and cov['measured']==3
     assert cov['official_verdict_mean']==pytest.approx(1/3)
     assert 'inherited_completed' not in final and 'completed' not in final
@@ -342,7 +342,7 @@ def test_dry_run_creates_nothing_and_launch_is_not_called(tmp_path,monkeypatch,i
     sp,bp=tmp_path/'selection.json',tmp_path/'bindings.json';write(sp,selection);write(bp,{})
     monkeypatch.setattr(campaign,'run_launcher',lambda cmd:pytest.fail('must not launch'))
     output=tmp_path/'output'
-    assert campaign.main(['--selection',str(sp),'--bindings',str(bp),'--output',str(output),'--harness','miniagent',
+    assert campaign.main(['--selection',str(sp),'--bindings',str(bp),'--output',str(output),'--harness','fixture-harness',
         '--pools','train','--review-note','synthetic','--operator-authorization','synthetic'])==0
     assert not output.exists()
     assert json.loads(capsys.readouterr().out)['actions'][0]['task_ids']==['a','b','c']
@@ -353,7 +353,9 @@ def test_bound_native_settings_replace_stale_inherited_settings(monkeypatch,iden
     monkeypatch.setenv('HG_MINISWE_STEP_LIMIT','10')
     monkeypatch.setenv('HG_AGENT_BASE_URL','http://wrong')
     monkeypatch.setattr(launcher,'dataset_environment',lambda: {'HG_DATA_APPWORLD':'/synthetic/data'})
-    source=launcher.ROOT/'base_harness'/identity['harness']
+    # Real owned files provide a filesystem commitment for this synthetic
+    # environment test; the fixture identity is not a registered Harness.
+    source=launcher.ROOT/'base_harness'/'loop'
     runtime={'environment':{}, 'harness_filesystem':launcher.filesystem_identity(source),
              'harness_source':{'path':str(source.resolve()),
                                'submission_sha256':launcher.source_identity(source)['submission_sha256'],
@@ -361,13 +363,15 @@ def test_bound_native_settings_replace_stale_inherited_settings(monkeypatch,iden
              'launch_entry':{'python':str(Path(sys.executable).resolve()),'python_sha256':state.file_hash(Path(sys.executable)),
                              'driver':str((launcher.ROOT/'driver.py').resolve()),'driver_sha256':state.file_hash(launcher.ROOT/'driver.py')}}
     identity['runtime_sha256']=state.digest(state.runtime_commitment(runtime))
+    monkeypatch.setattr(launcher,'harness_inputs',lambda *a:(source,{},
+        launcher.source_identity(source),state.file_hash(source/'harness.json'),runtime))
     monkeypatch.setattr(launcher,'runtime_binding',lambda *a:runtime)
     monkeypatch.setattr(launcher,'validate_appworld_overlay',lambda *a:None)
     monkeypatch.setenv('HG_APPWORLD_STUDY_IDS','/host/study.csv')
     monkeypatch.setenv('DSH_PERMISSION_MODE','danger-full-access')
     monkeypatch.setenv('OPENCLAW_CONFIG_PATH','/host/config')
     monkeypatch.setenv('PYTHONPATH','/host/unknown-code')
-    env=launcher.execution_environment(identity,{'harness_runtimes':{'miniagent':{}}})
+    env=launcher.execution_environment(identity,{'harness_runtimes':{'fixture-harness':{}}})
     assert all(key not in env for key in ('HG_APPWORLD_STUDY_IDS','DSH_PERMISSION_MODE','OPENCLAW_CONFIG_PATH','PYTHONPATH'))
     assert 'HG_AGENT_CONTEXT_WINDOW' not in env and 'HG_MINISWE_STEP_LIMIT' not in env
     assert env['HG_AGENT_BASE_URL']==identity['model']['endpoint']
@@ -386,7 +390,7 @@ def test_started_task_without_terminal_receipt_requires_review(tmp_path,identity
     pointer,run=attempt(tmp_path,identity,'appworld-one',{'a':0})
     write(run/'events.jsonl', {'kind':'task','round':0,'task':'b','status':'start'})
     recovered=state.recover(selection,old_state(selection,[pointer]))
-    c=recovered['coverage']['miniagent:train']
+    c=recovered['coverage']['fixture-harness:train']
     assert c['tasks']['b']['status']=='unmeasured'
     assert c['remaining_task_ids']==['c'] and not recovered['execution_allowed']
 
@@ -394,9 +398,9 @@ def test_started_task_without_terminal_receipt_requires_review(tmp_path,identity
 def test_legacy_selection_default_is_audit_only(tmp_path,capsys):
     sp,old=tmp_path/'selection.json',tmp_path/'old.json'
     write(sp,{'context_policy':'native-defaults'})
-    write(old,{'completed':[{'harness':'miniagent','pool':'train','receipt':str(tmp_path/'missing')}]})
+    write(old,{'completed':[{'harness':'fixture-harness','pool':'train','receipt':str(tmp_path/'missing')}]})
     args=['--selection',str(sp),'--bindings',str(tmp_path/'absent-bindings.json'),
-          '--output',str(tmp_path/'out'),'--harness','miniagent','--resume-status',str(old),
+          '--output',str(tmp_path/'out'),'--harness','fixture-harness','--resume-status',str(old),
           '--review-note','synthetic','--operator-authorization','synthetic']
     assert campaign.main(args)==0
     audit=json.loads(capsys.readouterr().out)
@@ -417,9 +421,9 @@ def test_driver_inherits_attempt_lock(monkeypatch,identity,tmp_path):
 
 
 def test_current_identity_reads_actual_code_data_and_scorer_files(tmp_path,monkeypatch,identity):
-    code=tmp_path/'code'; h=code/'base_harness/miniagent';h.mkdir(parents=True)
+    code=tmp_path/'code'; h=code/'base_harness/fixture-harness';h.mkdir(parents=True)
     (code/'driver.py').write_text('# synthetic driver')
-    write(h/'harness.json', {'name':'miniagent','version':'1','entrypoint':'agent.py','backend':'cli','env_kinds':['exec']})
+    write(h/'harness.json', {'name':'fixture-harness','version':'1','entrypoint':'agent.py','backend':'cli','env_kinds':['exec']})
     (h/'agent.py').write_text('print("synthetic")\n')
     verify=code/'data/datasets/appworld/verify';verify.mkdir(parents=True)
     (verify/'check.py').write_text('# synthetic scorer\n')
@@ -430,7 +434,7 @@ def test_current_identity_reads_actual_code_data_and_scorer_files(tmp_path,monke
     monkeypatch.setitem(sys.modules,'data.datasets.appworld',dataset)
     monkeypatch.setattr(launcher,'preflight_appworld_data',lambda:None)
     monkeypatch.setattr(launcher.subprocess,'check_output',lambda *a,**k:'d'*40+'\n')
-    bindings={'model':identity['model'],'harness_runtimes':{'miniagent':{'files':[],'environment':{}}}}
+    bindings={'model':identity['model'],'harness_runtimes':{'fixture-harness':{'files':[],'environment':{}}}}
     baseline=launcher.current_identity(identity,bindings)
     launcher.check_identity(baseline,launcher.current_identity(baseline,bindings))
     for path in (h/'agent.py',verify/'check.py',bundle):
@@ -450,7 +454,7 @@ def test_launch_producer_checks_identity_before_creating_attempt(tmp_path,monkey
     monkeypatch.setattr(launcher,'run_driver',lambda *a:pytest.fail('model must not run'))
     receipt=tmp_path/'appworld-forbidden'
     with pytest.raises(SystemExit) as exc:
-        launcher.main(['--selection',str(sp),'--bindings',str(bp),'--harness','miniagent',
+        launcher.main(['--selection',str(sp),'--bindings',str(bp),'--harness','fixture-harness',
                        '--pool','train','--task-ids','a','--receipt-dir',str(receipt),'--execute'])
     assert exc.value.code==2 and not receipt.exists()
 
@@ -461,7 +465,7 @@ def test_launcher_dry_run_never_probes_or_writes(tmp_path,monkeypatch,identity,s
     monkeypatch.setattr(launcher,'current_identity',lambda *a:copy.deepcopy(identity))
     monkeypatch.setattr(launcher,'observe_service',lambda *a:pytest.fail('no network in plan'))
     receipt=tmp_path/'appworld-plan'
-    assert launcher.main(['--selection',str(sp),'--bindings',str(bp),'--harness','miniagent',
+    assert launcher.main(['--selection',str(sp),'--bindings',str(bp),'--harness','fixture-harness',
                           '--pool','train','--task-ids','b,a','--receipt-dir',str(receipt)])==0
     plan=json.loads(capsys.readouterr().out)
     assert plan['selected']==['a','b'] and not receipt.exists()
@@ -482,7 +486,7 @@ def test_failed_attempt_partial_cannot_enter_completed_pools(tmp_path,identity,s
     write(Path(pointer['receipt'])/'exit.json',{'exit_code':2})
     recovered=state.recover(selection,old_state(selection,[pointer]))
     again=state.recover(selection,recovered)
-    c=again['coverage']['miniagent:train']
+    c=again['coverage']['fixture-harness:train']
     assert c['per_task']=={'a':1} and c['invalid']==1 and c['remaining_task_ids']==['c']
     assert again['completed_pools']==[] and not again['execution_allowed']
 
@@ -516,7 +520,7 @@ def test_journal_without_progress_survives_publication_interruption(tmp_path, id
         'metric':'appworld.task_goal_completion', 'num_tests':2}}
     task_verdicts.save(run, 0, 'a', [{'verdict':verdict, 'exit_code':1, 'stderr':''}])
     recovered = state.recover(selection, old_state(selection, [pointer]))
-    cov = recovered['coverage']['miniagent:train']
+    cov = recovered['coverage']['fixture-harness:train']
     assert cov['per_task'] == {'a':1} and cov['harness_nonzero_exit'] == 1
     assert cov['remaining_task_ids'] == ['b','c']
     assert recovered['execution_allowed']
@@ -543,14 +547,14 @@ def test_journal_cannot_be_replaced_or_conflict_with_final(tmp_path, identity, s
         task_files(run,'a',0)
     recovered=state.recover(selection,old_state(selection,[pointer]))
     assert not recovered['execution_allowed']
-    assert recovered['coverage']['miniagent:train']['per_task'] == {}
+    assert recovered['coverage']['fixture-harness:train']['per_task'] == {}
 
 
 def test_platform_timeout_with_raw_verdict_stays_disjoint(tmp_path,identity,selection):
     pointer,run=attempt(tmp_path,identity,'appworld-timeout',{'a':0})
     row=state.read(run/'progress/round-0/a.json');row['process_outcome']='platform_timeout'
     write(run/'progress/round-0/a.json',row)
-    c=state.recover(selection,old_state(selection,[pointer]))['coverage']['miniagent:train']
+    c=state.recover(selection,old_state(selection,[pointer]))['coverage']['fixture-harness:train']
     assert (c['measured'],c['timeout'],c['invalid'])==(0,1,0)
     assert c['tasks']['a']['raw_official_score']==0
     assert c['official_verdict_mean'] is None
@@ -561,7 +565,7 @@ def test_started_journal_without_events_or_terminal_cannot_be_retried(tmp_path,i
     pointer,run=attempt(tmp_path,identity,'appworld-started',{})
     task_verdicts.start(run,0,'a')
     recovered=state.recover(selection,old_state(selection,[pointer]))
-    cov=recovered['coverage']['miniagent:train']
+    cov=recovered['coverage']['fixture-harness:train']
     assert cov['tasks']['a']['status']=='unmeasured'
     assert cov['remaining_task_ids']==['b','c']
     assert not recovered['execution_allowed']
@@ -602,7 +606,7 @@ def test_interrupted_atomic_progress_keeps_only_complete_verdict(tmp_path,identi
         _write_progress(run,0,'a',[{'verdict':verdict,'exit_code':0,'stderr':''}],None)
     assert not (run/'progress/round-0/a.json').exists()
     recovered=state.recover(selection,old_state(selection,[pointer]))
-    assert recovered['coverage']['miniagent:train']['per_task']=={'a':1}
+    assert recovered['coverage']['fixture-harness:train']['per_task']=={'a':1}
     assert recovered['execution_allowed']
 
 
@@ -677,7 +681,7 @@ def test_recovery_requires_reviewed_filesystem_contract(tmp_path,identity,select
     result=state.recover(selection,old_state(selection,[pointer]))
     assert not result['execution_allowed']
     assert result['attempt_evidence'][0]['identity_status']=='unverified'
-    coverage=result['coverage']['miniagent:train']
+    coverage=result['coverage']['fixture-harness:train']
     assert coverage['measured']==0 and coverage['per_task']=={}
 
 
@@ -730,7 +734,7 @@ def test_strict_recovery_rejects_effective_command_or_metadata_drift(tmp_path,id
     result=state.recover(selection,old_state(selection,[pointer]))
     assert not result['execution_allowed']
     assert result['attempt_evidence'][0]['identity_status']=='unverified'
-    assert result['coverage']['miniagent:train']['measured']==0
+    assert result['coverage']['fixture-harness:train']['measured']==0
 
 
 def test_negative_reviewed_seed_roundtrips_strict_command_and_recovery(tmp_path,identity,selection):
@@ -740,4 +744,4 @@ def test_negative_reviewed_seed_roundtrips_strict_command_and_recovery(tmp_path,
     result=state.recover(selection,old_state(selection,[pointer]))
     assert result['execution_allowed']
     assert result['attempt_evidence'][0]['identity_status']=='matched'
-    assert result['coverage']['miniagent:train']['per_task']=={'a':1}
+    assert result['coverage']['fixture-harness:train']['per_task']=={'a':1}

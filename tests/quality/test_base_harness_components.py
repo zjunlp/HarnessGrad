@@ -38,17 +38,12 @@ someone who disagrees:
   parameters (`env_kinds`, `runtime_paths`, `install`), so its dominant answer to "what did this
   edit change" is what starts and how it starts. It is a genuinely mixed file: `env_kinds` and
   `runtime_paths` are also a safety boundary and a capability gate (`tools/validate_harness.py`).
-* *The five CLI adapters -> `delegation`.* `deepseek-harness`, `miniswe`, `miniagent`,
+* *The five CLI adapters -> `delegation`.* `deepseek-harness`, `miniswe`,
   `openclaw`, `codex` and `opencode` all hand the task to another agent process (DSH, mini,
-  the vendored MiniAgent runtime, OpenClaw, Codex, OpenCode) and translate what it did back
+  OpenClaw, Codex, OpenCode) and translate what it did back
   into `answer.txt` + `trace.jsonl`. Their `agent.py` also builds the task prompt (context),
   enforces a deadline (reliability), counts calls/tokens (cost) and decides artifact-vs-text
   precedence (verification); delegation is dominant because that is what the file *is*.
-* *`miniagent` is the one harness whose loop ships as editable source*, so it is the only one
-  where `control`, `memory`, `tools` and `context` each get their own files. Its
-  `runtime/trace.py` is `memory` (durable per-step state on disk) rather than `verification` or
-  `reliability`; `bridge.py` is `cost` (it refuses an over-budget call before the wire and
-  counts the calls) rather than `reliability`, even though it also reaps descendants.
 * *`openclaw/config.json` -> `tools`*, because what it really decides is which tools exist and
   how `exec` runs; it also carries the provider/model block (cost, context) and an exec timeout
   (reliability).
@@ -59,9 +54,7 @@ someone who disagrees:
   `reliability`, because it validates the pinned installation before execution.
 * *Mocks, licences, provenance and pure data are `unattributed`.* `mock_model.py` (miniswe,
   openclaw), `README.md`, `requirements.txt`, `LICENSE.upstream`, `PROVENANCE.json`,
-  `dsh_farm.tsv`, `runtime/__init__.py` (empty package marker) and miniagent's
-  `components.yaml` -- a vendored **upstream** taxonomy (`code/skill/prompt/tool/config`) that
-  matches neither this platform's ten names nor its files, and that no code here reads.
+  `dsh_farm.tsv` and empty package markers do not define runtime behavior.
 * *`verification` and `recovery` are claimed by no shipped file, and that is the honest count.*
   Answer/artifact checking exists, but inside adapters whose dominant job is delegation; no
   shipped harness rolls back, snapshots or resumes, so `recovery` has nothing to point at.
@@ -73,6 +66,7 @@ someone who disagrees:
 from __future__ import annotations
 
 import json
+from glob import has_magic
 import shutil
 import sys
 from pathlib import Path
@@ -93,7 +87,7 @@ LAUNCHABLE = tuple(
 #: over `LAUNCHABLE`), while a harness *leaving* this list is a decision somebody has to see
 #: here, because that is what silently removes the coverage this file exists to guarantee.
 DECLARED_IN_THIS_PASS = (
-    "loop", "deepseek-harness", "miniswe", "miniagent", "openclaw", "codex", "opencode")
+    "loop", "deepseek-harness", "miniswe", "openclaw", "codex", "opencode")
 
 #: Not part of the harness that gets staged into a task workspace: build output and the
 #: repository's own VCS bookkeeping. `shutil.copytree` (the platform's staging call) would not
@@ -167,17 +161,21 @@ def test_every_shipped_file_is_declared_or_explicitly_unattributed(name):
     claimed = _declared_paths(declared)
     shipped = set(_shipped(root))
 
-    missing_on_disk = sorted(path for path in claimed if not (root / path).is_file())
+    # Extension patterns can describe files a future candidate creates. Literal
+    # shipped paths must still exist, and every shipped byte must match a rule.
+    missing_on_disk = sorted(path for path in claimed
+                             if not has_magic(path) and not (root / path).is_file())
     assert not missing_on_disk, (
         f"{name} declares {missing_on_disk}, which are not files in the harness -- a moved or "
         f"deleted file leaves an attribution that claims an edit to something that is not there")
 
-    unaccounted = sorted(shipped - claimed)
+    unaccounted = sorted(path for path in shipped
+                         if not any(components.matches_path(path, rule) for rule in claimed))
     assert not unaccounted, (
         f"{name} ships {unaccounted} without declaring them. Add each to the component it "
         f"implements, or to `{components.UNATTRIBUTED}` if no component owns it")
 
-    stale = sorted(claimed - shipped)
+    stale = sorted(path for path in claimed - shipped if not has_magic(path))
     assert not stale, (
         f"{name} declares {stale}, which the shipped-file rule does not see -- either the file "
         f"is not there or it is one of the excluded plumbing files")
@@ -188,9 +186,6 @@ def test_every_shipped_file_is_declared_or_explicitly_unattributed(name):
     # `requirements.txt` is a dependency list no component owns.
     ("loop", ["agent.py"], ["control"]),
     ("loop", ["agent.py", "new_helper.py"], ["control"]),
-    # `miniagent` is the vendored runtime: four components really do live in four files.
-    ("miniagent", ["agent.py", "runtime/agent.py", "prompts/system.md", "bridge.py"],
-     ["context", "control", "cost", "delegation"]),
     # `deepseek-harness` separates the prompt payload from the launcher, which is the point of
     # `knobs.json` existing at all.
     ("deepseek-harness", ["agent.py", "knobs.json"], ["context", "delegation"]),
@@ -203,7 +198,9 @@ def test_attribution_reads_a_rounds_touched_files(name, touched, expected):
     assert got["components"] == expected, got
     claimed_touched = got["unattributed"]
     assert claimed_touched == sorted(
-        [path for path in touched if path not in _declared_paths(declared)]), got
+        [path for path in touched if not any(components.matches_path(path, rule)
+         for name, rules in declared.items() if name in components.COMPONENTS
+         for rule in rules)]), got
 
 
 @pytest.mark.parametrize("name, touched", [

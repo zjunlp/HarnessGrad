@@ -77,8 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     patch.add_argument('--root', type=Path, required=True, help='trusted harness root to check')
     propose = sub.add_parser('propose', help='generate an in-memory, unevaluated candidate')
     propose.add_argument('--request', type=Path, required=True, help='JSON input containing selected feedback and text')
-    propose.add_argument('--with-memory', action='store_true', help='also propose memories and skills from failures')
-    propose.add_argument('--refine-instruction', action='store_true', help='add a failure-focused instruction refinement pass')
+    propose.add_argument('--stage', choices=['text-edit-v1'], help='required explicit generic proposal stage')
+    propose.add_argument('--with-memory', action='store_true', help=argparse.SUPPRESS)
+    propose.add_argument('--refine-instruction', action='store_true', help=argparse.SUPPRESS)
     propose.add_argument('--max-calls', type=int, default=8, help='maximum logical model calls (HTTP retries are separate)')
     propose.add_argument('--timeout', type=float, default=180, help='per-request transport timeout in seconds')
     args = parser.parse_args(argv)
@@ -110,27 +111,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(export_patch(request, document, root=args.root), end='')
             return 0
         digest = input_digest(request)
-        if args.with_memory and request['skills'] is None:
-            raise ValueError('memory proposals require selected skills')
-        if args.with_memory and not any(item.kind == 'failure' for item in request['feedback']):
-            raise ValueError('memory proposals require failure feedback')
-        if args.refine_instruction and (request['instruction'] is None or not any(item.kind == 'failure' for item in request['feedback'])):
-            raise ValueError('instruction refinement requires an instruction and failure feedback')
+        if args.with_memory or args.refine_instruction:
+            raise ValueError('method-composed memory and instruction-refinement proposals were retired')
+        if args.stage != 'text-edit-v1':
+            raise ValueError('automatic method-composed customization was retired; explicitly select --stage text-edit-v1')
         from harnessgrad.customization.model import ProposalModel
         model = ProposalModel(base_url=os.environ.get('HG_METHOD_BASE_URL', ''),
                               api_key=os.environ.get('HG_METHOD_API_KEY', ''),
                               model=os.environ.get('HG_METHOD_MODEL', ''),
                               max_calls=args.max_calls, timeout=args.timeout)
-        from harnessgrad.customization.proposals import propose_customization, propose_with_memory
-        if args.with_memory:
-            result, memories = propose_with_memory(**request, ask=model, refine_instruction=args.refine_instruction)
-        else:
-            result = propose_customization(**request, ask=model, refine_instruction=args.refine_instruction)
-            memories = None
+        from harnessgrad.customization.proposals import propose_customization
+        result = propose_customization(**request, ask=model, stage=args.stage)
         document = {'status': 'unevaluated', 'input_sha256': digest, 'proposal': asdict(result),
                     'model_usage': model.usage()}
-        if memories is not None:
-            document['memories'] = memories
         output = json.dumps(document, ensure_ascii=False, indent=2)
         # The emitted document must fit the same limit used by review and patch.
         # Check before writing to avoid returning an unusable partial candidate.

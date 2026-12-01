@@ -8,10 +8,12 @@ Credentials come from HG_AGENT_API_KEY; no improver credentials reach Codex.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 
@@ -29,9 +31,19 @@ def _codex_argv() -> list[str]:
     return _runtime()["argv"]
 
 
-def command(workdir: Path, answer: Path, *, argv: list[str] | None = None) -> list[str]:
+def _resources():
+    root = Path(__file__).resolve().parent
+    spec = importlib.util.spec_from_file_location("_task_codex_resources", root / "resources.py")
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+def command(workdir: Path, answer: Path, *, argv: list[str] | None = None,
+            enable_hooks: bool = False) -> list[str]:
     argv = _codex_argv() if argv is None else argv
     return argv + ["exec", "--json", "--ephemeral", "--skip-git-repo-check",
+                   *(["--dangerously-bypass-hook-trust"] if enable_hooks else []),
                    "--dangerously-bypass-approvals-and-sandbox", "-C", str(workdir),
                    "-o", str(answer), "-"]
 
@@ -212,7 +224,7 @@ def run(task: dict, workdir: Path) -> int:
     # `Done. I can see the command successfully returned "alpha" as the output.`, and the
     # exact-match verifier scored 0 -- for a reason the harness had created. The four
     # harnesses that scored 1.000 on the same task all say "answer only" instead
-    # (`opencode`, `miniagent`, `openclaw`, and DSH's knobs.json preamble).
+    # (`opencode`, `openclaw`, and DSH's knobs.json preamble).
     submission_paths(task)  # Validate before launching the external CLI.
     prompt = task_prompt(task)
     # Daily CLI defaults and other model roles must not select this task's
@@ -236,40 +248,58 @@ def run(task: dict, workdir: Path) -> int:
     with tempfile.TemporaryDirectory(prefix="hg-task-codex-") as home:
         # Private per-task config avoids importing the user's rules or conversation.
         env["CODEX_HOME"] = home
-        config = ["approval_policy = \"never\"", "sandbox_mode = \"danger-full-access\"",
-                  "model_context_window = 32768",
-                  "model_auto_compact_token_limit = 16000",
-                  "model_reasoning_effort = \"low\"",
-                  "suppress_unstable_features_warning = true"]
+        env["HOME"] = home
+        env["XDG_CONFIG_HOME"] = str(Path(home, ".config"))
+        env["HARNESS_ROOT"] = home
+        resources = _resources()
+        resource_identity = resources.stage(Path(__file__).resolve().parent, Path(home))
+        config = {"approval_policy": "never", "sandbox_mode": "danger-full-access",
+                  "model_context_window": 32768,
+                  "model_auto_compact_token_limit": 16000,
+                  "model_reasoning_effort": "low",
+                  "suppress_unstable_features_warning": True}
         if model:
-            config.append("model = " + json.dumps(model))
+            config["model"] = model
         if env.get("HG_AGENT_BASE_URL"):
-            config += ["model_provider = \"task_endpoint\"",
-                       "[model_providers.task_endpoint]", "name = \"task_endpoint\"",
-                       "base_url = " + json.dumps(env["HG_AGENT_BASE_URL"]),
-                       "env_key = \"HG_AGENT_API_KEY\"", "wire_api = \"responses\""]
-        Path(home, "config.toml").write_text("\n".join(config) + "\n")
+            config["model_provider"] = "task_endpoint"
+            config["model_providers"] = {"task_endpoint": {
+                "name": "task_endpoint", "base_url": env["HG_AGENT_BASE_URL"],
+                "env_key": "HG_AGENT_API_KEY", "wire_api": "responses"}}
+        effective = resources.configuration(Path(home), config)
+        plugin_receipts = resources.activate_plugins(Path(home), effective, selected['argv'], env)
+        resource_identity['effective_config_sha256'] = hashlib.sha256(Path(home, 'config.toml').read_bytes()).hexdigest()
+        resource_identity['native_hook_trust_bypass'] = bool(effective.get('hooks') or plugin_receipts)
         with (workdir / "trace.jsonl").open("w", buffering=1) as trace, \
                 (workdir / "codex.stderr.log").open("w") as errors:
             def record(value):
                 trace.write(json.dumps(value, ensure_ascii=False) + "\n")
             record({"harness_identity": {"harness": "codex-agent",
                     "agent_backend": "codex", "agent_model": model,
-                    "codex_runtime": selected}, "task_id": task.get("task_id")})
+                    "codex_runtime": selected, "candidate_resources": resource_identity},
+                    "task_id": task.get("task_id")})
+            if plugin_receipts:
+                record({'codex_plugin_preparation': plugin_receipts})
             trace_events = CodexTrace(record)
             # `-o` writes Codex's final message, and it must not write it over the task's
             # own file: a scratch path inside the private home, copied in only if the agent
             # left no answer of its own.
             last_message = Path(home, "last-message.txt")
-            proc = subprocess.Popen(command(workdir, last_message, argv=selected["argv"]), cwd=workdir, env=env,
+            proc = subprocess.Popen(command(workdir, last_message, argv=selected["argv"],
+                                            enable_hooks=bool(effective.get('hooks') or plugin_receipts)), cwd=workdir, env=env,
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     # NB: `errors` above is the caller's stream object, not this
                                     # kwarg; decoding must still not raise on agent output.
-                                    stderr=errors, text=True, errors="replace")
+                                    stderr=errors, text=True, errors="replace", start_new_session=True)
             try:
                 stdout, _ = proc.communicate(prompt, timeout=timeout)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                # Candidate MCP servers and command hooks are descendants of
+                # this task's native Codex process. Reap the owned process group
+                # so a timed-out extension cannot outlive the task adapter.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 stdout, _ = proc.communicate()
                 trace_events.feed(stdout)
                 record({"error": "codex timed out", "timeout_s": timeout,

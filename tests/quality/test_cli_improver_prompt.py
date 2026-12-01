@@ -68,9 +68,12 @@ def test_the_hard_rules_state_the_consequence_and_push_for_a_structural_change()
     assert "Do not answer a structural defect with a constant" in ci.HARD_RULES
     assert "FINISH_NUDGE_STEPS" in ci.HARD_RULES and "OUTPUT_LIMIT" in ci.HARD_RULES, (
         "没有把三次常量改动失败写进去,它没有理由相信这句话")
-    # 新失败模式(v9):写进一个没人 import 的新文件 = 什么都没改
+    # 新模块要被真实加载；原生动态加载不能被静态 import 图误判为无效。
     assert "A file nothing loads changes nothing" in ci.HARD_RULES
-    assert "import closure" in ci.HARD_RULES
+    assert "static Python import closure" in ci.HARD_RULES
+    assert "require runtime loading evidence" in ci.HARD_RULES
+    assert "register it through the harness's native" in ci.HARD_RULES
+    assert "can execute without Python imports" in ci.HARD_RULES
     # 激进要用验证兜住:改动大就自己跑一遍入口
     assert "must exit 0" in ci.HARD_RULES
     assert "A candidate that cannot start is rejected" in ci.HARD_RULES

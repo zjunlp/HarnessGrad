@@ -141,8 +141,7 @@ platform venv is not projected into this actor. Provider, service and scorer
 dependencies keep their separate role bindings. This isolates Python packages;
 it does not seal the operating system or hash every system library.
 
-The base declaration supports **sandboxed native `files` tasks**. MiniAgent uses
-that route and continues to refuse `exec`. A Harness can additionally declare
+The base declaration supports **sandboxed native `files` tasks**. A Harness can additionally declare
 image-owned Python environments with an explicit map of minor versions to complete
 locks, for example `"exec": {"requirements": {"3.12": "requirements.lock"}}`
 inside `runtime`. Every named lock must be an owned regular source file.

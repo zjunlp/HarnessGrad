@@ -66,9 +66,7 @@ generate tokens or prove a model can execute an entire experiment.
 `experiments/method-<name>.json` exists for every **published** method (`"kind":
 "published"` in `methods/<name>/method.json`). Each one is `gsm8k`, train side, `random_5`,
 `rounds: 1`, `jobs: 1`, seed 0, run id `<name>-quickstart`, `loop` as the harness and one
-trial -- except where the method's own `method.json:requires` says otherwise (the ten
-upstream ports below: six need a prompt-carrying harness, one needs two trials). These are
-legacy small QA smoke configurations of the method's propose/measure loop, not a benchmark protocol: five
+trial. These are small QA smoke configurations of the method's propose/measure loop, not a benchmark protocol: five
 tasks and one trial cannot resolve a difference between two methods.
 
 The default Meta-Harness is the DSH CLI, running the `headless` profile with `deepseek-flash`. Set up the solver and the DSH checkout, home and provider credential before starting a model-driven study. Use `--improver codex` to choose the Codex CLI instead. The selected Meta-Harness also answers structured requests from method roles such as RRSI’s leakage critic. [First-use instructions](../docs/getting-started.md#run-the-readme-experiment)
@@ -85,22 +83,7 @@ The default Meta-Harness is the DSH CLI, running the `headless` profile with `de
 | `sica_ci` | `method-sica_ci.json` | an improver |
 | `tthe` | `method-tthe.json` | an improver |
 
-The ten upstream policy ports (`methods/policy_ports/`) declare what they need in
-`method.json:requires`, and the file shape follows that declaration rather than one universal
-value:
-
-| method | file | harness | what it needs |
-| --- | --- | --- | --- |
-| `arbor`, `darwinx`, `evo_harness` | `method-<name>.json` | `loop` | an improver |
-| `ace`, `adas`, `evoprompt`, `gepa`, `opro`, `skillopt` | `method-<name>.json` | `miniagent` | an improver **and** an instruction file: these six rewrite the harness's prompt/skill text, and `loop` ships no prompt, so the method refuses before any model call with "declare instruction_path in `HG_POLICY_CONFIG`". `miniagent` has exactly one of the four files the port looks for (`prompts/system.md`); any harness with one of `prompts/system.md`, `prompt.md`, `CLAUDE.md`, `AGENTS.md` works. |
-| `modular_rsi` | `method-modular_rsi.json` | `loop` | an improver **and** a module map: `HG_POLICY_CONFIG='{"modules": {"core": ["agent.py"]}}'` (plus `--trials >= 2`). The map is a judgement about the harness being improved, so no preset can carry it; the method refuses with a named error instead of guessing one. |
-
-The six MiniAgent recipes use its [managed CPython 3.12 environment](../base_harness/miniagent/README.md).
-Prepare its complete lock with `python tools/configure_harness.py --harness base_harness/miniagent --fetch`
-before the first run when wheels are not cached. Candidate preparation is offline;
-MiniAgent requires sandboxed native `files` tasks and refuses `--no-sandbox`.
-
-### No preset
+## No preset
 
 The other entrypoints under `methods/` are runnable but are not published ports, so they
 get no `method-*.json`:

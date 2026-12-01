@@ -1,6 +1,6 @@
 {
   "name": "codex",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "path": ".",
   "entrypoint": "agent.py",
   "backend": "cli",
@@ -13,13 +13,37 @@
   "components": {
     "control": [
       "harness.json",
-      "codex_runtime.py"
+      "codex_runtime.py",
+      "config.toml",
+      "plugins/**"
     ],
     "delegation": [
-      "agent.py"
+      "agent.py",
+      "agents/**"
+    ],
+    "context": [
+      "AGENTS.md",
+      "instructions.md",
+      "compact.md",
+      "output-styles/**",
+      "prompts/**"
+    ],
+    "tools": [
+      "skills/**",
+      "tools/**",
+      "servers/**"
+    ],
+    "reliability": [
+      "resources.py"
+    ],
+    "safety": [
+      "rules/**"
     ],
     "unattributed": [
       "README.md"
+    ],
+    "recovery": [
+      "hooks/**"
     ]
   }
 }

@@ -62,21 +62,13 @@ def test_r1_platform_does_not_import_a_method():
     """A method that lives in the platform is frozen at import time, and a
     method frozen at import time cannot be measured while it rewrites itself."""
     bad: list[str] = []
-    # Shared proposal ports and model transport are deliberately exposed only to
+    # Shared JSON model transport is deliberately exposed only to
     # the customization and personal workflows. The experiment still reaches
     # full method implementations through declared subprocess entrypoints.
     shared_imports = {
         'harnessgrad/improvement/model.py': {'methods.endpoint_client'},
         'harnessgrad/personal/model.py': {'methods.endpoint_client'},
         'harnessgrad/personal/profile.py': {'methods.endpoint_client'},
-        'harnessgrad/improvement/stages.py': {
-            'methods.policy_ports.ace_proposal',
-            'methods.policy_ports.evo_harness_proposal',
-            'methods.policy_ports.gepa_proposal',
-            'methods.policy_ports.skillopt_fast',
-            'methods.policy_ports.skillopt_patch',
-            'methods.policy_ports.vendor.ace',
-        },
     }
     for path in _platform_sources():
         src = path.read_text()
@@ -454,21 +446,21 @@ def test_a_method_declares_its_model_through_the_protocol():
     import protocol
 
     def emitted(payload, model=None):
-        old_out, old_model = sys.stdout, os.environ.get("HG_METHOD_MODEL")
+        old_out, old_model = sys.stdout, os.environ.get("HG_IMPROVER_MODEL")
         buf = io.StringIO()
         try:
             sys.stdout = buf
             if model is None:
-                os.environ.pop("HG_METHOD_MODEL", None)
+                os.environ.pop("HG_IMPROVER_MODEL", None)
             else:
-                os.environ["HG_METHOD_MODEL"] = model
+                os.environ["HG_IMPROVER_MODEL"] = model
             protocol.emit(dict(payload))
         finally:
             sys.stdout = old_out
             if old_model is None:
-                os.environ.pop("HG_METHOD_MODEL", None)
+                os.environ.pop("HG_IMPROVER_MODEL", None)
             else:
-                os.environ["HG_METHOD_MODEL"] = old_model
+                os.environ["HG_IMPROVER_MODEL"] = old_model
         return json.loads(buf.getvalue())
 
     import json  # noqa: E402  (kept next to its only use)

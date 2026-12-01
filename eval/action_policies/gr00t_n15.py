@@ -47,7 +47,7 @@ def source_revision(source):
         raise ValueError('source must be a local Isaac-GR00T checkout')
 
     def git(*args):
-        return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
+        return subprocess.check_output(['git', '-C', str(source), *args], text=True, encoding='utf-8', errors='surrogateescape').strip()
 
     if git('status', '--porcelain', '--untracked-files=all'):
         raise ValueError('Isaac-GR00T checkout must be clean')

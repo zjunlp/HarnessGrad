@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,8 @@ import sqlite3
 import stat
 import subprocess
 import time
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
 from typing import Literal, NamedTuple
 from urllib.parse import quote
 
@@ -67,7 +70,7 @@ def configure(config: dict, *, profile: str = 'list') -> int:
 
 
 @contextmanager
-def running(argv, *, state: Path, work: Path, env: dict, port: int, deadline: float, stop):
+def running(argv, *, state: Path, work: Path, env: dict, port: int, deadline: float, stop, profile='list'):
     """Start only our foreground gateway; never discover, reuse or stop a shared one."""
     child = dict(env)
     with (state / 'gateway.log').open('wb') as log:
@@ -75,7 +78,11 @@ def running(argv, *, state: Path, work: Path, env: dict, port: int, deadline: fl
                                 cwd=work, env=child, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            until = min(deadline, time.monotonic() + 45)
+            startup = float(env.get('HG_AGENT_OPENCLAW_GATEWAY_STARTUP_S', '45'))
+            if not math.isfinite(startup) or startup <= 0:
+                raise ValueError('OpenClaw Gateway startup timeout must be finite and positive')
+            until = min(deadline, time.monotonic() + startup)
+            http = build_opener(ProxyHandler({}))
             while time.monotonic() < until:
                 if proc.poll() is not None:
                     log.flush()
@@ -84,14 +91,28 @@ def running(argv, *, state: Path, work: Path, env: dict, port: int, deadline: fl
                     except (OSError, ValueError):
                         detail = ''
                     raise ValueError('task-local OpenClaw gateway exited during startup: ' + detail)
-                # A successful connection only indicates readiness, not model availability.
                 try:
-                    with socket.create_connection(('127.0.0.1', port), timeout=.2):
-                        break
-                except OSError:
-                    time.sleep(.1)
+                    if profile == 'entries':
+                        # Current Gateway listens before native plugins and agent
+                        # databases finish admission. TCP liveness would launch
+                        # an agent call into that startup queue and can time out.
+                        with http.open(f'http://127.0.0.1:{port}/readyz', timeout=1) as response:
+                            health = json.loads(response.read(65536))
+                            if response.status == 200 and isinstance(health, dict) and (health.get('ready') is True or health.get('ok') is True):
+                                break
+                    else:
+                        with socket.create_connection(('127.0.0.1', port), timeout=.2):
+                            break
+                except (OSError, URLError, ValueError):
+                    pass
+                time.sleep(.1)
             else:
-                raise ValueError('task-local OpenClaw gateway startup timed out')
+                log.flush()
+                try:
+                    detail = (_read_owned(state, ('gateway.log',)) or b'').decode('utf-8', 'replace')[-1200:]
+                except (OSError, ValueError):
+                    detail = ''
+                raise ValueError('task-local OpenClaw gateway startup timed out: ' + detail)
             yield
         finally:
             if proc.poll() is None:

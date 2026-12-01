@@ -12,18 +12,18 @@ from harnessgrad.core.methods import describe_method, discover_methods
 def test_catalog_retains_declared_requirements_and_does_not_import(tmp_path):
     root = tmp_path / "methods"
     root.mkdir()
-    method = root / "skillopt"
+    method = root / "authored"
     method.mkdir()
     (method / "method.json").write_text(json.dumps({
         "kind": "published", "requires": {"editor_model": True, "instruction_file": True},
-        "note": "adapted port",
+        "note": "authored declaration",
     }), encoding="utf-8")
     (method / "run.py").write_text("raise RuntimeError('must not run')", encoding="utf-8")
     result, = discover_methods(root)
-    assert result.name == "skillopt"
+    assert result.name == "authored"
     assert result.entrypoint == method / "run.py"
     assert result.declared_requirements == {"editor_model": True, "instruction_file": True}
-    assert result.metadata["note"] == "adapted port"
+    assert result.metadata["note"] == "authored declaration"
     assert result.error is None
     assert not (method / "__pycache__").exists()
 
@@ -63,14 +63,17 @@ def test_missing_root_is_not_an_empty_catalog(tmp_path):
         describe_method(tmp_path / "missing")
 
 
-def test_checked_in_skillopt_declarations_are_not_workflow_readiness():
+def test_checked_in_method_inventory_and_declared_requirements():
     root = Path(__file__).resolve().parents[2] / "methods"
     entries = {m.name: m for m in discover_methods(root)}
-    method = entries["skillopt"]
+    published = {name for name, row in entries.items()
+                 if row.metadata and row.metadata.get('kind') == 'published'}
+    assert published == {'ahe', 'dgm', 'dream_rsi', 'harnessx', 'hyperagents',
+                         'meta_harness', 'rrsi', 'sica_ci', 'tthe'}
+    method = entries['ahe']
     assert method.entrypoint.is_file()
-    assert method.declared_requirements == {"editor_model": True, "instruction_file": True}
-    assert "not native reproduction" in method.metadata["note"]
-    assert "modular_rsi" in entries and entries["modular_rsi"].declared_requirements["min_trials"] == 2
+    assert method.declared_requirements == {'editor_model': True}
+    assert method.metadata['kind'] == 'published' and method.error is None
 
 
 def test_cli_lists_and_shows_methods_without_starting_them(tmp_path, capsys):
@@ -100,9 +103,9 @@ def test_top_level_cli_exposes_current_method_catalog():
     root = Path(__file__).resolve().parents[2]
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     env.pop("PYTHONPATH", None)
-    proc = subprocess.run([sys.executable, "-m", "harnessgrad.cli", "method", "show", "skillopt"],
+    proc = subprocess.run([sys.executable, "-m", "harnessgrad.cli", "method", "show", "ahe"],
                           cwd=root, env=env, capture_output=True, text=True, timeout=15)
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout)
-    assert data["name"] == "skillopt"
-    assert data["metadata"]["requires"]["instruction_file"] is True
+    assert data["name"] == "ahe"
+    assert data["metadata"]["requires"]["editor_model"] is True

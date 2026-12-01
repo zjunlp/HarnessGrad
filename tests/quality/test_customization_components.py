@@ -26,7 +26,7 @@ def candidate(tmp_path):
     files = {'skills/main.md': 'Updated\n', 'skills/new.md': 'New\n'}
     document = {'status': 'unevaluated', 'input_sha256': input_digest(request),
                 'proposal': {'files': files, 'diff': text_diff(request['skills'], files),
-                             'feedback_ids': ['f'], 'stages': ['skillopt-fast']}}
+                             'feedback_ids': ['f'], 'stages': ['text-edit-v1']}}
     return root, request, document
 
 

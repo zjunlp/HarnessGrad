@@ -1,8 +1,37 @@
 # MiniSWE
 
-The adapter runs the actual mini-SWE-agent 2.4.6 CLI with LiteLLM 1.75.9. Its
-native prompt, planning loop, trajectory and submission sentinel stay upstream's.
+The adapter runs the actual mini-SWE-agent 2.4.6 CLI with LiteLLM 1.75.9. The
+initial native prompt, planning loop, trajectory and submission sentinel are upstream's.
 Complete locks provide immutable dependencies separately from platform Python.
+
+## Candidate-owned native source
+
+Version 0.4.0 includes the unchanged upstream Python package and configuration
+under `runtime/minisweagent/`. `SOURCE_PROVENANCE.json` records its initial file
+hashes, checked against the installed 2.4.6 wheel's distribution RECORD before
+copying; `LICENSE.miniswe.md` retains the upstream MIT license. These hashes
+describe the starting point. An evolved candidate may change these files.
+
+The CLI bootstrap inserts this candidate's `runtime` directory inside its
+isolated `-I -B` interpreter and executes the original
+`minisweagent.run.mini` entrypoint. The candidate's own `config/mini.yaml` is
+selected explicitly. Changes to the Python loop, model parsing, local tools,
+prompt templates, configuration and added modules reached by those entrypoints
+therefore affect the next execution. No Python build is required per candidate.
+Third-party packages still come from the existing locked dependency environment;
+this change does not install dependencies during a task or edit the lockfiles.
+
+The trace's `native_source` observation names the loaded package and imported
+MiniSWE modules. Effect controls also compare the actual request prompts and
+shell-created artifacts; file presence alone is not proof of activation. MiniSWE
+does not acquire unrelated Claude-style skills, hooks or MCP support from a file
+name: extensions must be implemented and called through its native Python and
+configuration interfaces.
+
+Previously measured candidate trees are not rewritten. Copies without the
+`runtime/minisweagent` package keep the legacy external-distribution route.
+Moving an experiment to this template changes its Harness identity and requires
+a new baseline; it must not be presented as the same historical Harness.
 
 ```bash
 # Native files tasks; CPython 3.12, uv and bubblewrap must already exist.
@@ -30,9 +59,10 @@ the exact bound native artifact after compatibility checks inside that image.
 Broken discovery never triggers a fallback. This fallback supplies the actor;
 it does not add Python to task shell commands.
 
-The adapter and the mini CLI use the same bound interpreter with `-I -B`. The
-CLI loads the distribution's own `mini.yaml` from that read-only artifact, so a
-task's cwd or Python configuration cannot replace its package or configuration.
+The adapter and the mini CLI use the same bound interpreter with `-I -B`. New
+candidates load their source and `mini.yaml` from the candidate tree. Historical
+copies without native source load the distribution's own read-only configuration.
+Neither route discovers a task-owned `mini.yaml` from the task working directory.
 An inherited directory descriptor addresses this file without exposing runtime
 directory names (including `=`) to mini's configuration-override parser.
 Container task commands retain the image's PATH, Python import configuration and

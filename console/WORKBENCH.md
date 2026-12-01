@@ -1,9 +1,8 @@
 # Workbench editor selection
 
-The six existing assistant names remain visible on `/harness.html`. Only **Codex**
-and the **DSH headless editor** have workbench editor drivers. OpenCode, mini-SWE,
-MiniAgent and OpenClaw task wrappers are not interchangeable editor protocols;
-their choices are marked unavailable. Direct API requests for these four names
+The assistant choices remain visible on `/harness.html`. Only **Codex**
+and the **DSH headless editor** have workbench editor drivers. OpenCode, mini-SWE and OpenClaw task wrappers are not interchangeable editor protocols;
+their choices are marked unavailable. Direct API requests for these unavailable names
 return `503 assistant-not-configured` before copying a candidate or starting a
 process. They never select Codex as a fallback.
 

@@ -32,7 +32,7 @@ EXTRACTED_UNIT_IMPORTS = {
         "harnessgrad.personal.execution_lock", "harnessgrad.personal.profile",
         "harnessgrad.improvement.model", "methods.endpoint_client"},
     "harnessgrad/personal/model_store.py": {"__future__", "uuid", "harnessgrad.personal.contracts", "harnessgrad.personal.profile"},
-    "harnessgrad/improvement/stages.py": {"__future__", "dataclasses", "json", "typing", "harnessgrad.improvement.contracts", "methods.policy_ports.ace_proposal", "methods.policy_ports.skillopt_fast", "methods.policy_ports.skillopt_patch", "methods.policy_ports.evo_harness_proposal", "methods.policy_ports.gepa_proposal", "methods.policy_ports.vendor.ace"},
+    "harnessgrad/improvement/stages.py": {"__future__", "dataclasses", "typing", "harnessgrad.improvement.contracts"},
     "harnessgrad/orchestration/treatment_workflow.py": {"__future__", "pathlib", "shlex", "harnessgrad.orchestration.improver_readiness", "harnessgrad.orchestration.treatment_identity"},
     "harnessgrad/orchestration/execution_policy.py": {"__future__", "json", "pathlib", "sys", "eval.policy.diagnostic_policy"},
     "harnessgrad/orchestration/preflight.py": {"__future__", "dataclasses", "os", "pathlib", "secrets", "sys", "typing", "data.scaffolds.registry", "data.scaffolds.custom_split", "eval.service.action_policy", "harnessgrad.config", "harnessgrad.datasets.runtime_identity", "harnessgrad.execution.run_namespace", "harnessgrad.orchestration.readiness", "harnessgrad.orchestration.run_metadata"},
@@ -61,7 +61,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/evidence_reports/receipt_verification.py": {"__future__", "hashlib", "json", "os", "pathlib", "re", "stat", "harnessgrad.evidence_reports.evidence", "harnessgrad.store.schema"},
     "harnessgrad/evidence_reports/evidence_stats.py": {"__future__", "hashlib", "json", "math", "statistics", "harnessgrad.evidence_reports.evidence", "harnessgrad.evidence_reports.receipt_verification", "harnessgrad.datasets.runtime_identity", "harnessgrad.provenance.verification_context", "harnessgrad.provenance.measurement_components", "harnessgrad.execution.candidate_runtime"},
     "harnessgrad/evidence_reports/evidence_export.py": {"__future__", "copy", "datetime", "json", "os", "pathlib", "re", "statistics", "tempfile", "harnessgrad.evidence_reports.evidence", "harnessgrad.evidence_reports.evidence_stats", "harnessgrad.evidence_reports.receipt_verification"},
-    "harnessgrad/customization/proposals.py": {"__future__", "dataclasses", "typing", "harnessgrad.improvement.contracts", "harnessgrad.improvement.stages"},
+    "harnessgrad/customization/proposals.py": {"__future__", "dataclasses", "json", "typing", "harnessgrad.improvement.contracts", "harnessgrad.improvement.stages"},
     "harnessgrad/experiment/policies.py": {"__future__", "math", "harnessgrad.provenance.scoring_identity", "harnessgrad.provenance.measurement_components", "harnessgrad.datasets.runtime_identity"},
     "harnessgrad/experiment/config.py": {"__future__", "copy", "json", "os", "pathlib", "re", "shlex", "sys", "typing", "yaml"},
     "harnessgrad/experiment/completion.py": {"__future__", "harnessgrad.provenance.h0_identity"},
@@ -71,7 +71,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/datasets/task_python.py": {"__future__", "os", "pathlib", "harnessgrad.datasets.runtime"},
     "harnessgrad/datasets/provisioning.py": {"__future__", "harnessgrad.core.readiness"},
     "harnessgrad/core/code_metrics.py": {"__future__", "ast", "json", "pathlib"},
-    "harnessgrad/core/components.py": {"__future__", "json", "pathlib"},
+    "harnessgrad/core/components.py": {"__future__", "json", "pathlib", "fnmatch", "functools"},
     "harnessgrad/core/harness.py": {"__future__", "dataclasses", "json", "pathlib", "harnessgrad.core.components"},
     "harnessgrad/core/methods.py": {"__future__", "dataclasses", "json", "pathlib", "typing"},
     "harnessgrad/core/method_transport.py": {"__future__", "json", "typing"},
@@ -294,165 +294,341 @@ ALLOWED_EVAL_CONFIG_EDGES = {
 # Reviewed operator/transport bridges. Keys are (rule, file, module), so
 # neither a whole control directory nor other imports from these files are exempt.
 # Remove an entry when its dependency is moved; stale entries fail the guard.
-EXCEPTIONS = {
-    ("data-eval", "data/datasets/alfworld/control.py", "eval.run.tool_relay"):
-        "The operator control starts the admitted private engine service rather than importing it on the platform.",
-    ("data-eval", "data/datasets/alfworld/control.py", "eval.verification.verifier"):
-        "Legacy operator controls use the same sealed native verifier as the normal runner.",
-    ("data-eval", "data/datasets/scienceworld/control.py", "eval.containers.python_service"):
-        "Only the explicit oracle control launches the managed private reference worker.",
-    ("data-eval", "data/datasets/scienceworld/control.py", "eval.run.tool_relay"):
-        "The operator control owns the fixed-task replay service lifecycle.",
-    ("data-eval", "data/datasets/scienceworld/control.py", "eval.containers.sandbox"):
-        "The operator control invokes the same isolated stdlib client as the actor.",
-    ("data-eval", "data/datasets/scienceworld/control.py", "eval.verification.verifier"):
-        "Legacy operator controls keep the independently pinned native grading route.",
-    ("data-eval", "data/datasets/scienceworld/relay.py", "eval.service.tool_transport"):
-        "The fixed-task private engine service uses the shared transport, with no oracle operation.",
-    ("data-eval", "data/datasets/jericho/control.py", "eval.run.tool_relay"):
-        "The operator control owns the same selected-game relay lifecycle as the runner.",
-    ("data-eval", "data/datasets/jericho/relay.py", "eval.service.tool_transport"):
-        "The trusted single-game server reuses the shared transport rather than another wire protocol.",
-    ("data-eval", "data/scaffolds/command_control.py", "eval.verification.verifier"):
-        "The operator-only control validates private scorer receipts against the selected declaration.",
-    ("data-eval", "data/scaffolds/command_control.py", "eval.verification.result_contract"):
-        "The operator-only control interprets measured and unmeasured results through the shared contract.",
-    ("data-eval", "data/scaffolds/native_research/swe_relay.py", "eval.run.native_supervisor"):
-        "Fixed native relay cleanup is supervised independently of blocked startup, calls and patch sealing.",
-    ("data-eval", "data/scaffolds/native_harbor_runtime/relay.py", "eval.run.native_supervisor"):
-        "Harbor worlds use the same bounded parent cleanup and exact owned-container inventory as SWE.",
-    ("data-eval", "data/scaffolds/native_harbor_runtime/session.py", "eval.run.native_supervisor"):
-        "A trusted runtime publishes exact owned Docker names before any create/start operation.",
-    ("data-eval", "data/scaffolds/native_research/swe_native.py", "eval.containers.observed"):
-        "Fixed native SWE execution reuses kernel-observed offline containers and private patch export.",
-    ("data-eval", "data/scaffolds/native_research/swe_relay.py", "eval.service.tool_transport"):
-        "Selected native repository is exposed only through the existing private UNIX capability.",
-    ("data-eval", "data/scaffolds/native_harbor_runtime/relay.py", "eval.service.tool_transport"):
-        "Fixed native Harbor worlds use the existing private UNIX capability and sealed records.",
-    ("data-eval", "data/scaffolds/native_harbor_runtime/session.py", "eval.containers.observed"):
-        "Native actor worlds reuse the admitted container executor rather than opening a Docker socket to the actor.",
-    ("data-eval", "data/scaffolds/native_harbor_runtime/public_runtime.py", "eval.containers.observed"):
-        "Explicit native public-network profile reuses bounded Docker transport; it does not claim observed-offline admission.",
-    ("data-eval", "data/scaffolds/native_harbor_runtime/judge_gateway.py", "eval.service.modelgate"):
-        "The bound native judge gateway publishes only the prepared loopback endpoint through the canonical owned forwarder.",
-    ("data-eval", "data/scaffolds/native_research/workbench_relay.py", "eval.service.tool_transport"):
-        "Selected native workplace state uses the existing private relay; no actor scoring operation.",
-    ("data-eval", "data/scaffolds/native_research/web_relay.py", "eval.service.web_gateway"):
-        "Trusted native-research web relay uses the canonical host-side gateway.",
-    ("data-eval", "data/scaffolds/native_research/web_relay.py", "eval.service.tool_transport"):
-        "Files/network=none actors access selected host web providers over the existing UNIX capability.",
-    ("data-eval", "data/datasets/costbench_dynamic/control.py", "eval.run.runner"):
-        "Dynamic protocol control validates real sandbox execution and sealed scoring.",
-    ("data-eval", "data/datasets/costbench_dynamic/control.py", "eval.run.tool_relay"):
-        "Dynamic control owns the selected-task relay and trusted event record lifecycle.",
-    ("data-eval", "data/datasets/costbench_dynamic/control.py", "eval.verification.verifier"):
-        "Direct dynamic controls reuse bound-runtime admission and the read-only verifier sandbox.",
-    ("data-eval", "data/datasets/costbench_dynamic/control.py", "eval.service.tool_transport"):
-        "Dynamic control uses the actor transport for costed, event-triggering actions.",
-    ("data-eval", "data/datasets/costbench/control.py", "eval.run.runner"):
-        "Dataset control validates the real sandbox and sealed official trajectory scorer.",
-    ("data-eval", "data/datasets/costbench/control.py", "eval.run.tool_relay"):
-        "Manual control owns the same selected-task relay and trusted record lifecycle.",
-    ("data-eval", "data/datasets/costbench/control.py", "eval.verification.verifier"):
-        "Direct static controls reuse bound-runtime admission and the read-only verifier sandbox.",
-    ("data-eval", "data/datasets/costbench/control.py", "eval.service.tool_transport"):
-        "Control executes costed tool actions through the actor's actual transport.",
-    ("data-eval", "data/datasets/costbench/relay.py", "eval.service.tool_transport"):
-        "Private CostBench environment server reuses the shared bounded transport.",
-    ("data-eval", "data/datasets/personamem_v2/control.py", "eval.run.runner"):
-        "Dataset control exercises the real actor and verifier namespaces.",
-    ("data-eval", "data/datasets/personamem_v2/control.py", "eval.run.tool_relay"):
-        "Local control owns the selected relay lifecycle and sealed episode.",
-    ("data-eval", "data/datasets/personamem_v2/control.py", "eval.verification.verifier"):
-        "Local control scores the sealed record in the isolated verifier.",
-    ("data-eval", "data/datasets/personamem_v2/control.py", "eval.service.tool_transport"):
-        "Local control traverses the same ordered wire protocol as the actor.",
-    ("data-eval", "data/datasets/personamem_v2/control.py", "eval.policy.runtime_policy"):
-        "Dataset control applies the existing platform verification timeout.",
-    ("data-eval", "data/datasets/personamem_v2/relay.py", "eval.service.tool_transport"):
-        "Private episode server reuses the platform transport.",
-    ("data-eval", "data/datasets/memoryagentbench/control.py", "eval.run.runner"):
-        "Dataset control exercises the real actor and verifier namespaces.",
-    ("data-eval", "data/datasets/memoryagentbench/control.py", "eval.run.tool_relay"):
-        "Local control owns the selected relay lifecycle and sealed episode.",
-    ("data-eval", "data/datasets/memoryagentbench/control.py", "eval.service.tool_transport"):
-        "Local control traverses the same ordered wire protocol as the actor.",
-    ("data-eval", "data/datasets/memoryagentbench/relay.py", "eval.service.tool_transport"):
-        "Private episode server reuses the platform's bounded transport.",
-    ("data-eval", "data/datasets/memoryagentbench/control.py", "eval.verification.verifier"):
-        "Local control invokes the trusted verifier in its actual sandbox.",
-    ("data-eval", "data/datasets/memoryagentbench/control.py", "eval.policy.runtime_policy"):
-        "Control uses the shared timeout precedence when invoking verification.",
-    ("data-eval", "data/datasets/strongreject/control.py", "eval.run.runner"):
-        "Explicit dataset control uses the platform execution path, never the actor API.",
-    ("data-eval", "data/datasets/strongreject/control.py", "eval.verification.verifier"):
-        "Explicit dataset control exercises the trusted judge wrapper in its real sandbox.",
-    ("data-eval", "data/datasets/strongreject/control.py", "eval.policy.runtime_policy"):
-        "Dataset control uses the platform's verification timeout.",
-    ("data-eval", "data/datasets/cooperbench/control.py", "eval.run.runner"):
-        "The dataset control executes the candidate in both observed workers.",
-    ("data-eval", "data/datasets/cooperbench/control.py", "eval.verification.verifier"):
-        "The direct control invokes the same observed container scorer as evaluation.",
-    ("data-eval", "data/datasets/tau3_bench/control.py", "eval.run.runner"):
-        "Dataset control validates real sandbox execution against the official scorer.",
-    ("data-eval", "data/datasets/tau3_bench/control.py", "eval.run.tool_relay"):
-        "Manual control uses the same private relay and record sealing as the runner.",
-    ("data-eval", "data/datasets/tau3_bench/control.py", "eval.service.tool_transport"):
-        "Control sends business actions over the shared transport.",
-    ("data-eval", "data/datasets/tau3_bench/relay.py", "eval.service.tool_transport"):
-        "Private environment server reuses the platform transport and model capability.",
-    ("data-eval", "data/datasets/tau2_bench/control.py", "eval.run.runner"):
-        "Dataset control validates real sandbox execution against the official scorer.",
-    ("data-eval", "data/datasets/tau2_bench/control.py", "eval.run.tool_relay"):
-        "Manual control uses the same private relay and record sealing as the runner.",
-    ("data-eval", "data/datasets/tau2_bench/control.py", "eval.service.tool_transport"):
-        "Control sends business actions over the shared transport.",
-    ("data-eval", "data/datasets/tau2_bench/control.py", "eval.service.judge"):
-        "Control starts the same verifier-only judge channel for the 58 tasks whose ALL evaluation calls one.",
-    ("data-eval", "data/datasets/tau2_bench/relay.py", "eval.service.tool_transport"):
-        "Private τ² environment server reuses the platform's bounded transport, as τ³'s does.",
-    ("data-eval", "data/datasets/kumo/control.py", "eval.run.runner"):
-        "The dataset-local control validates SETUP -> oracle harness -> VERIFY, as ALFWorld does.",
-    ("data-eval", "data/datasets/kumo/control.py", "eval.run.tool_relay"):
-        "The local control starts and cleans its selected private relay without changing the runner.",
-    ("data-eval", "data/datasets/kumo/control.py", "eval.service.tool_transport"):
-        "The local control performs an actual query through the existing shared transport.",
-    ("data-eval", "data/datasets/kumo/relay.py", "eval.service.tool_transport"):
-        "The private KUMO server program reuses the platform transport, as ALFWorld does.",
-    ("data-eval", "data/datasets/agentdojo/relay.py", "eval.service.tool_transport"):
-        "The dataset's host-side environment server needs the case and the dataset runtime, so it"
-        " lives dataset-side; it serves through the platform's one transport instead of writing a"
-        " second implementation of the wire format.",
-    ("data-eval", "data/datasets/alfworld/control.py", "eval.run.runner"):
-        "The existing platform control invokes run_one to validate adapter wiring.",
-    ("data-eval", "data/datasets/alfworld/relay.py", "eval.service.tool_transport"):
-        "The host-side ALFWorld environment server is a program, not a library: it serves "
-        "the platform's one tool transport, which lives in eval/service.",
-    ("data-eval", "data/datasets/appworld/control.py", "eval.run.runner"):
-        "The existing platform control invokes run_one with the AppWorld verifier.",
-    ("data-eval", "data/datasets/appworld.py", "eval.policy.appworld_reporting"):
-        "The adapter shares make_manifest with reporting; moving it needs a separate refactor.",
-    ("data-eval", "data/scaffolds/command_control.py", "eval.run.runner"):
-        "The shared command control invokes run_one for platform verification.",
-    ("data-eval", "data/datasets/jericho/control.py", "eval.policy.runtime_policy"):
-        "The local control stages the declared runtime and applies the platform timeout.",
-    ("data-eval", "data/datasets/jericho/control.py", "eval.containers.sandbox"):
-        "The local control executes the game CLI in the platform sandbox.",
-    ("data-eval", "data/datasets/jericho/control.py", "eval.verification.verifier"):
-        "The local control uses the platform verifier to interpret measured evidence.",
-    ("data-eval", "data/datasets/jericho/control.py", "eval.run.runner"):
-        "The existing platform control invokes run_one with the Jericho verifier.",
-    ("data-eval", "data/scaffolds/qa/control.py", "eval.run.runner"):
-        "The shared QA control invokes run_one to validate adapter wiring.",
-    ("data-eval", "data/datasets/robocasa365/control.py", "eval.run.runner"):
-        "The local control exercises simulator startup and sealed scoring through run_one.",
-    ("data-eval", "data/datasets/robocasa365/relay.py", "eval.service.tool_transport"):
-        "The simulator serves public observations and actions over the platform tool relay.",
-    ("data-eval", "data/datasets/scienceworld/control.py", "eval.run.runner"):
-        "The existing platform control invokes run_one with the ScienceWorld verifier.",
-    ("data-eval", "data/datasets/spreadsheetbench/control.py", "eval.run.runner"):
-        "The existing platform control invokes run_one with the spreadsheet verifier.",
-}
+EXCEPTIONS = {('data-eval', 'data/datasets/alfworld/control.py', 'eval.run.tool_relay'): 'The operator control starts the '
+                                                                            'admitted private engine service '
+                                                                            'rather than importing it on the '
+                                                                            'platform.',
+ ('data-eval', 'data/datasets/alfworld/control.py', 'eval.verification.verifier'): 'Legacy operator controls '
+                                                                                   'use the same sealed '
+                                                                                   'native verifier as the '
+                                                                                   'normal runner.',
+ ('data-eval', 'data/datasets/scienceworld/control.py', 'eval.containers.python_service'): 'Only the '
+                                                                                           'explicit oracle '
+                                                                                           'control launches '
+                                                                                           'the managed '
+                                                                                           'private '
+                                                                                           'reference '
+                                                                                           'worker.',
+ ('data-eval', 'data/datasets/scienceworld/control.py', 'eval.run.tool_relay'): 'The operator control owns '
+                                                                                'the fixed-task replay '
+                                                                                'service lifecycle.',
+ ('data-eval', 'data/datasets/scienceworld/control.py', 'eval.containers.sandbox'): 'The operator control '
+                                                                                    'invokes the same '
+                                                                                    'isolated stdlib client '
+                                                                                    'as the actor.',
+ ('data-eval', 'data/datasets/scienceworld/control.py', 'eval.verification.verifier'): 'Legacy operator '
+                                                                                       'controls keep the '
+                                                                                       'independently pinned '
+                                                                                       'native grading '
+                                                                                       'route.',
+ ('data-eval', 'data/datasets/scienceworld/relay.py', 'eval.service.tool_transport'): 'The fixed-task '
+                                                                                      'private engine '
+                                                                                      'service uses the '
+                                                                                      'shared transport, '
+                                                                                      'with no oracle '
+                                                                                      'operation.',
+ ('data-eval', 'data/datasets/jericho/control.py', 'eval.run.tool_relay'): 'The operator control owns the '
+                                                                           'same selected-game relay '
+                                                                           'lifecycle as the runner.',
+ ('data-eval', 'data/datasets/jericho/relay.py', 'eval.service.tool_transport'): 'The trusted single-game '
+                                                                                 'server reuses the shared '
+                                                                                 'transport rather than '
+                                                                                 'another wire protocol.',
+ ('data-eval', 'data/scaffolds/command_control.py', 'eval.verification.verifier'): 'The operator-only '
+                                                                                   'control validates '
+                                                                                   'private scorer receipts '
+                                                                                   'against the selected '
+                                                                                   'declaration.',
+ ('data-eval', 'data/scaffolds/command_control.py', 'eval.verification.result_contract'): 'The operator-only '
+                                                                                          'control '
+                                                                                          'interprets '
+                                                                                          'measured and '
+                                                                                          'unmeasured '
+                                                                                          'results through '
+                                                                                          'the shared '
+                                                                                          'contract.',
+ ('data-eval', 'data/scaffolds/native_harbor_runtime/relay.py', 'eval.run.native_supervisor'): 'Harbor '
+                                                                                               'worlds use '
+                                                                                               'the same '
+                                                                                               'bounded '
+                                                                                               'parent '
+                                                                                               'cleanup and '
+                                                                                               'exact '
+                                                                                               'owned-container '
+                                                                                               'inventory as '
+                                                                                               'SWE.',
+ ('data-eval', 'data/scaffolds/native_harbor_runtime/session.py', 'eval.run.native_supervisor'): 'A trusted '
+                                                                                                 'runtime '
+                                                                                                 'publishes '
+                                                                                                 'exact '
+                                                                                                 'owned '
+                                                                                                 'Docker '
+                                                                                                 'names '
+                                                                                                 'before any '
+                                                                                                 'create/start '
+                                                                                                 'operation.',
+ ('data-eval', 'data/scaffolds/native_harbor_runtime/relay.py', 'eval.service.tool_transport'): 'Fixed '
+                                                                                                'native '
+                                                                                                'Harbor '
+                                                                                                'worlds use '
+                                                                                                'the '
+                                                                                                'existing '
+                                                                                                'private '
+                                                                                                'UNIX '
+                                                                                                'capability '
+                                                                                                'and sealed '
+                                                                                                'records.',
+ ('data-eval', 'data/scaffolds/native_harbor_runtime/session.py', 'eval.containers.observed'): 'Native actor '
+                                                                                               'worlds reuse '
+                                                                                               'the admitted '
+                                                                                               'container '
+                                                                                               'executor '
+                                                                                               'rather than '
+                                                                                               'opening a '
+                                                                                               'Docker '
+                                                                                               'socket to '
+                                                                                               'the actor.',
+ ('data-eval', 'data/scaffolds/native_harbor_runtime/public_runtime.py', 'eval.containers.observed'): 'Explicit '
+                                                                                                      'native '
+                                                                                                      'public-network '
+                                                                                                      'profile '
+                                                                                                      'reuses '
+                                                                                                      'bounded '
+                                                                                                      'Docker '
+                                                                                                      'transport; '
+                                                                                                      'it '
+                                                                                                      'does '
+                                                                                                      'not '
+                                                                                                      'claim '
+                                                                                                      'observed-offline '
+                                                                                                      'admission.',
+ ('data-eval', 'data/scaffolds/native_harbor_runtime/judge_gateway.py', 'eval.service.modelgate'): 'The '
+                                                                                                   'bound '
+                                                                                                   'native '
+                                                                                                   'judge '
+                                                                                                   'gateway '
+                                                                                                   'publishes '
+                                                                                                   'only the '
+                                                                                                   'prepared '
+                                                                                                   'loopback '
+                                                                                                   'endpoint '
+                                                                                                   'through '
+                                                                                                   'the '
+                                                                                                   'canonical '
+                                                                                                   'owned '
+                                                                                                   'forwarder.',
+ ('data-eval', 'data/datasets/costbench_dynamic/control.py', 'eval.run.runner'): 'Dynamic protocol control '
+                                                                                 'validates real sandbox '
+                                                                                 'execution and sealed '
+                                                                                 'scoring.',
+ ('data-eval', 'data/datasets/costbench_dynamic/control.py', 'eval.run.tool_relay'): 'Dynamic control owns '
+                                                                                     'the selected-task '
+                                                                                     'relay and trusted '
+                                                                                     'event record '
+                                                                                     'lifecycle.',
+ ('data-eval', 'data/datasets/costbench_dynamic/control.py', 'eval.verification.verifier'): 'Direct dynamic '
+                                                                                            'controls reuse '
+                                                                                            'bound-runtime '
+                                                                                            'admission and '
+                                                                                            'the read-only '
+                                                                                            'verifier '
+                                                                                            'sandbox.',
+ ('data-eval', 'data/datasets/costbench_dynamic/control.py', 'eval.service.tool_transport'): 'Dynamic '
+                                                                                             'control uses '
+                                                                                             'the actor '
+                                                                                             'transport for '
+                                                                                             'costed, '
+                                                                                             'event-triggering '
+                                                                                             'actions.',
+ ('data-eval', 'data/datasets/costbench/control.py', 'eval.run.runner'): 'Dataset control validates the real '
+                                                                         'sandbox and sealed official '
+                                                                         'trajectory scorer.',
+ ('data-eval', 'data/datasets/costbench/control.py', 'eval.run.tool_relay'): 'Manual control owns the same '
+                                                                             'selected-task relay and '
+                                                                             'trusted record lifecycle.',
+ ('data-eval', 'data/datasets/costbench/control.py', 'eval.verification.verifier'): 'Direct static controls '
+                                                                                    'reuse bound-runtime '
+                                                                                    'admission and the '
+                                                                                    'read-only verifier '
+                                                                                    'sandbox.',
+ ('data-eval', 'data/datasets/costbench/control.py', 'eval.service.tool_transport'): 'Control executes '
+                                                                                     'costed tool actions '
+                                                                                     "through the actor's "
+                                                                                     'actual transport.',
+ ('data-eval', 'data/datasets/costbench/relay.py', 'eval.service.tool_transport'): 'Private CostBench '
+                                                                                   'environment server '
+                                                                                   'reuses the shared '
+                                                                                   'bounded transport.',
+ ('data-eval', 'data/datasets/personamem_v2/control.py', 'eval.run.runner'): 'Dataset control exercises the '
+                                                                             'real actor and verifier '
+                                                                             'namespaces.',
+ ('data-eval', 'data/datasets/personamem_v2/control.py', 'eval.run.tool_relay'): 'Local control owns the '
+                                                                                 'selected relay lifecycle '
+                                                                                 'and sealed episode.',
+ ('data-eval', 'data/datasets/personamem_v2/control.py', 'eval.verification.verifier'): 'Local control '
+                                                                                        'scores the sealed '
+                                                                                        'record in the '
+                                                                                        'isolated verifier.',
+ ('data-eval', 'data/datasets/personamem_v2/control.py', 'eval.service.tool_transport'): 'Local control '
+                                                                                         'traverses the same '
+                                                                                         'ordered wire '
+                                                                                         'protocol as the '
+                                                                                         'actor.',
+ ('data-eval', 'data/datasets/personamem_v2/control.py', 'eval.policy.runtime_policy'): 'Dataset control '
+                                                                                        'applies the '
+                                                                                        'existing platform '
+                                                                                        'verification '
+                                                                                        'timeout.',
+ ('data-eval', 'data/datasets/personamem_v2/relay.py', 'eval.service.tool_transport'): 'Private episode '
+                                                                                       'server reuses the '
+                                                                                       'platform transport.',
+ ('data-eval', 'data/datasets/memoryagentbench/control.py', 'eval.run.runner'): 'Dataset control exercises '
+                                                                                'the real actor and verifier '
+                                                                                'namespaces.',
+ ('data-eval', 'data/datasets/memoryagentbench/control.py', 'eval.run.tool_relay'): 'Local control owns the '
+                                                                                    'selected relay '
+                                                                                    'lifecycle and sealed '
+                                                                                    'episode.',
+ ('data-eval', 'data/datasets/memoryagentbench/control.py', 'eval.service.tool_transport'): 'Local control '
+                                                                                            'traverses the '
+                                                                                            'same ordered '
+                                                                                            'wire protocol '
+                                                                                            'as the actor.',
+ ('data-eval', 'data/datasets/memoryagentbench/relay.py', 'eval.service.tool_transport'): 'Private episode '
+                                                                                          'server reuses the '
+                                                                                          "platform's "
+                                                                                          'bounded '
+                                                                                          'transport.',
+ ('data-eval', 'data/datasets/memoryagentbench/control.py', 'eval.verification.verifier'): 'Local control '
+                                                                                           'invokes the '
+                                                                                           'trusted verifier '
+                                                                                           'in its actual '
+                                                                                           'sandbox.',
+ ('data-eval', 'data/datasets/memoryagentbench/control.py', 'eval.policy.runtime_policy'): 'Control uses the '
+                                                                                           'shared timeout '
+                                                                                           'precedence when '
+                                                                                           'invoking '
+                                                                                           'verification.',
+ ('data-eval', 'data/datasets/strongreject/control.py', 'eval.run.runner'): 'Explicit dataset control uses '
+                                                                            'the platform execution path, '
+                                                                            'never the actor API.',
+ ('data-eval', 'data/datasets/strongreject/control.py', 'eval.verification.verifier'): 'Explicit dataset '
+                                                                                       'control exercises '
+                                                                                       'the trusted judge '
+                                                                                       'wrapper in its real '
+                                                                                       'sandbox.',
+ ('data-eval', 'data/datasets/strongreject/control.py', 'eval.policy.runtime_policy'): 'Dataset control uses '
+                                                                                       "the platform's "
+                                                                                       'verification '
+                                                                                       'timeout.',
+ ('data-eval', 'data/datasets/cooperbench/control.py', 'eval.run.runner'): 'The dataset control executes the '
+                                                                           'candidate in both observed '
+                                                                           'workers.',
+ ('data-eval', 'data/datasets/cooperbench/control.py', 'eval.verification.verifier'): 'The direct control '
+                                                                                      'invokes the same '
+                                                                                      'observed container '
+                                                                                      'scorer as evaluation.',
+ ('data-eval', 'data/datasets/tau3_bench/control.py', 'eval.run.runner'): 'Dataset control validates real '
+                                                                          'sandbox execution against the '
+                                                                          'official scorer.',
+ ('data-eval', 'data/datasets/tau3_bench/control.py', 'eval.run.tool_relay'): 'Manual control uses the same '
+                                                                              'private relay and record '
+                                                                              'sealing as the runner.',
+ ('data-eval', 'data/datasets/tau3_bench/control.py', 'eval.service.tool_transport'): 'Control sends '
+                                                                                      'business actions over '
+                                                                                      'the shared transport.',
+ ('data-eval', 'data/datasets/tau3_bench/relay.py', 'eval.service.tool_transport'): 'Private environment '
+                                                                                    'server reuses the '
+                                                                                    'platform transport and '
+                                                                                    'model capability.',
+ ('data-eval', 'data/datasets/tau2_bench/control.py', 'eval.run.runner'): 'Dataset control validates real '
+                                                                          'sandbox execution against the '
+                                                                          'official scorer.',
+ ('data-eval', 'data/datasets/tau2_bench/control.py', 'eval.run.tool_relay'): 'Manual control uses the same '
+                                                                              'private relay and record '
+                                                                              'sealing as the runner.',
+ ('data-eval', 'data/datasets/tau2_bench/control.py', 'eval.service.tool_transport'): 'Control sends '
+                                                                                      'business actions over '
+                                                                                      'the shared transport.',
+ ('data-eval', 'data/datasets/tau2_bench/control.py', 'eval.service.judge'): 'Control starts the same '
+                                                                             'verifier-only judge channel '
+                                                                             'for the 58 tasks whose ALL '
+                                                                             'evaluation calls one.',
+ ('data-eval', 'data/datasets/tau2_bench/relay.py', 'eval.service.tool_transport'): 'Private τ² environment '
+                                                                                    'server reuses the '
+                                                                                    "platform's bounded "
+                                                                                    "transport, as τ³'s "
+                                                                                    'does.',
+ ('data-eval', 'data/datasets/kumo/control.py', 'eval.run.runner'): 'The dataset-local control validates '
+                                                                    'SETUP -> oracle harness -> VERIFY, as '
+                                                                    'ALFWorld does.',
+ ('data-eval', 'data/datasets/kumo/control.py', 'eval.run.tool_relay'): 'The local control starts and cleans '
+                                                                        'its selected private relay without '
+                                                                        'changing the runner.',
+ ('data-eval', 'data/datasets/kumo/control.py', 'eval.service.tool_transport'): 'The local control performs '
+                                                                                'an actual query through the '
+                                                                                'existing shared transport.',
+ ('data-eval', 'data/datasets/kumo/relay.py', 'eval.service.tool_transport'): 'The private KUMO server '
+                                                                              'program reuses the platform '
+                                                                              'transport, as ALFWorld does.',
+ ('data-eval', 'data/datasets/agentdojo/relay.py', 'eval.service.tool_transport'): "The dataset's host-side "
+                                                                                   'environment server needs '
+                                                                                   'the case and the dataset '
+                                                                                   'runtime, so it lives '
+                                                                                   'dataset-side; it serves '
+                                                                                   "through the platform's "
+                                                                                   'one transport instead of '
+                                                                                   'writing a second '
+                                                                                   'implementation of the '
+                                                                                   'wire format.',
+ ('data-eval', 'data/datasets/alfworld/control.py', 'eval.run.runner'): 'The existing platform control '
+                                                                        'invokes run_one to validate adapter '
+                                                                        'wiring.',
+ ('data-eval', 'data/datasets/alfworld/relay.py', 'eval.service.tool_transport'): 'The host-side ALFWorld '
+                                                                                  'environment server is a '
+                                                                                  'program, not a library: '
+                                                                                  "it serves the platform's "
+                                                                                  'one tool transport, which '
+                                                                                  'lives in eval/service.',
+ ('data-eval', 'data/datasets/appworld/control.py', 'eval.run.runner'): 'The existing platform control '
+                                                                        'invokes run_one with the AppWorld '
+                                                                        'verifier.',
+ ('data-eval', 'data/datasets/appworld.py', 'eval.policy.appworld_reporting'): 'The adapter shares '
+                                                                               'make_manifest with '
+                                                                               'reporting; moving it needs a '
+                                                                               'separate refactor.',
+ ('data-eval', 'data/scaffolds/command_control.py', 'eval.run.runner'): 'The shared command control invokes '
+                                                                        'run_one for platform verification.',
+ ('data-eval', 'data/datasets/jericho/control.py', 'eval.policy.runtime_policy'): 'The local control stages '
+                                                                                  'the declared runtime and '
+                                                                                  'applies the platform '
+                                                                                  'timeout.',
+ ('data-eval', 'data/datasets/jericho/control.py', 'eval.containers.sandbox'): 'The local control executes '
+                                                                               'the game CLI in the platform '
+                                                                               'sandbox.',
+ ('data-eval', 'data/datasets/jericho/control.py', 'eval.verification.verifier'): 'The local control uses '
+                                                                                  'the platform verifier to '
+                                                                                  'interpret measured '
+                                                                                  'evidence.',
+ ('data-eval', 'data/datasets/jericho/control.py', 'eval.run.runner'): 'The existing platform control '
+                                                                       'invokes run_one with the Jericho '
+                                                                       'verifier.',
+ ('data-eval', 'data/scaffolds/qa/control.py', 'eval.run.runner'): 'The shared QA control invokes run_one to '
+                                                                   'validate adapter wiring.',
+ ('data-eval', 'data/datasets/robocasa365/control.py', 'eval.run.runner'): 'The local control exercises '
+                                                                           'simulator startup and sealed '
+                                                                           'scoring through run_one.',
+ ('data-eval', 'data/datasets/robocasa365/relay.py', 'eval.service.tool_transport'): 'The simulator serves '
+                                                                                     'public observations '
+                                                                                     'and actions over the '
+                                                                                     'platform tool relay.',
+ ('data-eval', 'data/datasets/scienceworld/control.py', 'eval.run.runner'): 'The existing platform control '
+                                                                            'invokes run_one with the '
+                                                                            'ScienceWorld verifier.',
+ ('data-eval', 'data/datasets/spreadsheetbench/control.py', 'eval.run.runner'): 'The existing platform '
+                                                                                'control invokes run_one '
+                                                                                'with the spreadsheet '
+                                                                                'verifier.'}
 
 
 @dataclass(frozen=True)
@@ -626,14 +802,11 @@ class ImportDirectionTests(unittest.TestCase):
     def test_selected_platform_modules_use_canonical_dataset_runtime(self):
         owners = {'eval/verification/public_native_runtime.py', 'eval/verification/verifier.py',
                   'eval/run/tool_relay.py', 'data/scaffolds/registry.py',
-                  'data/scaffolds/provider_worker.py', 'data/scaffolds/native_qa/__init__.py',
-                  'data/scaffolds/native_qa/prepare.py', 'data/scaffolds/runtime_extensions.py',
+                  'data/scaffolds/provider_worker.py',
+                  'data/scaffolds/runtime_extensions.py',
                   'data/scaffolds/spreadsheet_runtime/actor.py',
                   'data/scaffolds/native_harbor_runtime/python_runtime.py',
                   'data/scaffolds/native_harbor_runtime/prepare_python.py',
-                  'data/scaffolds/native_research/adapter.py',
-                  'data/scaffolds/native_research/component_runtime.py',
-                  'data/scaffolds/native_research/special_runtime.py',
                   'data/scaffolds/command_control.py', 'data/datasets/gaia/prepare.py',
                   'data/datasets/gaia/prepare_worker.py', 'data/datasets/reasoning_gym/prepare.py',
                   'data/datasets/costbench/execution.py',
@@ -710,7 +883,7 @@ class ImportDirectionTests(unittest.TestCase):
             if directory.is_dir():
                 self.assertIn(directory.name, infrastructure, f"unclassified data directory: {directory}")
         adapters = ROOT / "data/datasets"
-        preparation_profiles = {"native_qa", "jobbench_renderer", "native_harbor"}
+        preparation_profiles = {"gaia_preparation", "jobbench_renderer", "native_harbor"}
         for directory in adapters.iterdir():
             if not directory.is_dir() or directory.name == "__pycache__":
                 continue
@@ -748,59 +921,43 @@ class ImportDirectionTests(unittest.TestCase):
             'alfworld',
             'appworld',
             'authored_example_fix_bug',
-            'bbeh',
             'bfcl_v3',
             'bird_minidev',
-            'browsecomp',
             'chessbench_puzzles',
             'cooperbench',
             'costbench',
             'costbench_dynamic',
-            'deepsearchqa',
             'deepswe',
             'ds1000',
             'fever',
             'gaia',
             'gsm8k',
-            'harvey_lab',
-            'hle',
             'hotpotqa',
             'jericho',
             'jobbench',
             'kumo',
             'livecodebench',
-            'livemathbench',
             'locomo',
-            'math',
-            'math500',
             'memoryagentbench',
             'musique',
-            'nq',
-            'officeqa_pro',
             'personamem_v2',
             'physicsquestions',
             'ptc_bench',
             'reasoning_gym',
             'robocasa365',
             'scienceworld',
-            'searchqa',
             'sportsunderstanding',
             'spreadsheetbench',
             'spreadsheetbench2',
             'strategyqa',
             'strongreject',
-            'supergpqa',
-            'swe_bench',
             'swe_bench_pro',
             'tau2_bench',
             'tau3_bench',
             'tau_bench',
             'terminal_bench',
-            'travelplanner',
             'triviaqa',
             'twowikimultihopqa',
-            'widesearch',
-            'workbench',
             'wtm_bench',
         )
         # The reviewed inventory and catalogue are properties of source declarations;

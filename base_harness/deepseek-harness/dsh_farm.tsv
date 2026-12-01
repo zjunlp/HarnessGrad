@@ -126,6 +126,8 @@
 @deepseek-ai/dsh-llm-deepseek	apps/cli/node_modules/@deepseek-ai/dsh-base/node_modules/@deepseek-ai/dsh-llm-deepseek
 @deepseek-ai/dsh-llm-pi-ai	apps/cli/node_modules/@deepseek-ai/dsh-base/node_modules/@deepseek-ai/dsh-llm-pi-ai
 @deepseek-ai/dsh-llm-retry	apps/cli/node_modules/@deepseek-ai/dsh-base/node_modules/@deepseek-ai/dsh-llm-retry
+@deepseek-ai/dsh-lsp	packages/lsp/lsp
+@deepseek-ai/dsh-lsp-stdio	packages/lsp/lsp-stdio
 @deepseek-ai/dsh-mcp-client	apps/cli/node_modules/@deepseek-ai/dsh-mcp-client
 @deepseek-ai/dsh-message-feedback	apps/cli/node_modules/@deepseek-ai/dsh-web-app/node_modules/@deepseek-ai/dsh-message-feedback
 @deepseek-ai/dsh-native-command	apps/cli/node_modules/@deepseek-ai/dsh-web-app/node_modules/@deepseek-ai/dsh-api-session-controller/node_modules/@deepseek-ai/dsh-native-command
@@ -206,6 +208,7 @@
 @deepseek-ai/dsh-tool-fs-search	apps/cli/node_modules/@deepseek-ai/dsh-tool-fs-search
 @deepseek-ai/dsh-tool-goal	apps/cli/node_modules/@deepseek-ai/dsh-tool-goal
 @deepseek-ai/dsh-tool-jobs	apps/cli/node_modules/@deepseek-ai/dsh-tool-jobs
+@deepseek-ai/dsh-tool-lsp	packages/lsp/tool-lsp
 @deepseek-ai/dsh-tool-present	apps/cli/node_modules/@deepseek-ai/dsh-tool-present
 @deepseek-ai/dsh-tool-pwsh	apps/cli/node_modules/@deepseek-ai/dsh-tool-pwsh
 @deepseek-ai/dsh-tool-pwsh-persistent	apps/cli/node_modules/@deepseek-ai/dsh-tool-pwsh-persistent

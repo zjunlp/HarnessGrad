@@ -22,7 +22,7 @@ patch identity. `--profile headless` selects the one-task profile in both cases.
 **Profile loading.** The npm release resolves plugins from its bound package tree.
 The legacy source layout uses the profile farm described below.
 Measured 2026-10-06, the source build resolves its plugin tree out of
-`$HOME/.dsh/profiles/node_modules`: **277 absolute symlinks** into the DSH checkout, 90 KB, no
+`$HOME/.dsh/profiles/node_modules`: **277 absolute symlinks** into the DSH checkout in the original measurement, 90 KB, no
 files of its own. An empty `HOME` means DSH composes no tree, and the headless runner then
 returns *early and silently* -- exit 0, no output, no files
 (`packages/bundle/headless/src/index.ts` returns when any of its `agents` /
@@ -347,6 +347,14 @@ def _model_patch(env: dict, home: Path) -> "Path | None":
     return path
 
 
+def _stage_surfaces(home: Path) -> dict:
+    source = Path(__file__).with_name('dsh_surfaces.py')
+    spec = importlib.util.spec_from_file_location('_task_dsh_surfaces', source)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper.stage(Path(__file__).resolve().parent, home / '.dsh')
+
+
 def command(prompt_path: Path, patch: "Path | None" = None, *,
             selected: dict | None = None) -> list[str]:
     """The argv that answers one task.
@@ -422,12 +430,16 @@ def facts(env: dict, home: Path, prompt: str, patch: "Path | None",
     """
     global _FACTS, _FACTS_KEY
     selected = selected or runtime(env)
-    key = (tuple(selected["argv"]), selected["root"], selected["node"])
+    key = (tuple(selected["argv"]), selected["root"], selected["node"], str(home),
+           patch.read_bytes() if patch and patch.is_file() else None)
     if _FACTS is not None and _FACTS_KEY == key:
         out = dict(_FACTS)
     else:
         dump = None
-        argv = selected["argv"] + ["--profile", "headless", "--dump-config"]
+        argv = list(selected["argv"])
+        if patch is not None:
+            argv += ["--patch", str(patch)]
+        argv += ["--profile", "headless", "--dump-config"]
         try:
             proc = subprocess.run(argv, capture_output=True, text=True, errors="replace", env=env,
                                   timeout=int(knobs().get("limits", {}).get("dump_config_timeout_s", 20)))
@@ -611,6 +623,7 @@ def run(task: dict, workdir: Path) -> int:
     # script: `node` is named by absolute path in `command`, so nothing here needs `PATH`.
 
     timeout = _deadline()
+    surfaces = _stage_surfaces(home)
     patch = _model_patch(env, home)
     # `HG_AGENT_DSH_MODEL` used to be the whole story, and it was only ever a *label*: the
     # record named a model (or the shipped default) while DSH answered with its own. Now the
@@ -633,6 +646,7 @@ def run(task: dict, workdir: Path) -> int:
                                      "knobs_sha": measured["knobs_sha"]},
                 "task_id": task.get("task_id")})
         record({"harness_facts": measured})
+        record({"candidate_surfaces": surfaces})
         # A custom wrapper with no installation declaration owns its profile;
         # normal launches report the validated farm and selected runtime root.
         probe = (home / ".dsh" / "profiles" / "node_modules" / "@deepseek-ai"

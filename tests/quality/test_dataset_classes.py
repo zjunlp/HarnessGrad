@@ -384,7 +384,14 @@ def test_the_cross_check_actually_fires(monkeypatch):
 def test_a_container_environment_is_always_a_closed_loop():
     for row in _rows():
         if "exec" in row["env_kinds"]:
-            assert row["interaction"] == "closed_loop", row
+            assert dataset_classes.EXPECTED_INTERACTION[row['dataset']] == 'closed_loop', row
+            if row.get('loaded', True):
+                assert row["interaction"] == "closed_loop", row
+            else:
+                # The adapter's declared shell interface is known even when its
+                # task payload is absent. Do not invent a measured interaction.
+                assert row["interaction"] == "n/a (not loadable)", row
+                assert row.get('load_error'), row
 
 
 def test_every_closed_loop_dataset_ships_a_program_or_is_a_container():

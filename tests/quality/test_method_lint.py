@@ -161,6 +161,17 @@ def test_a_rule_test_is_named_after_the_method_not_after_a_later_token(
     assert any("does not cite the rule" in error for error in named.errors), named.errors
 
 
+def test_ancillary_controls_do_not_hide_an_explicit_rule_test(tmp_path, monkeypatch):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    monkeypatch.setattr(method_lint, "TESTS", tests)
+    (tests / f"test_{PROBE}_analysis.py").write_text("# generic arithmetic control\n")
+    (tests / f"test_{PROBE}_wrapper.py").write_text("# Original rule: run.py:1\n")
+    result = method_lint.lint_one(_probe(tmp_path, meta=_minimal("reference")))
+    assert result.rule_test == f"test_{PROBE}_wrapper.py"
+    assert not result.errors
+
+
 @pytest.mark.parametrize("run", [
     "import anthropic\nclient = anthropic.Anthropic()\n",
     "from anthropic import Anthropic as Client\nclient = Client()\n",

@@ -1805,22 +1805,10 @@ def _ask_cli(prompt: str, base: Path, parent: Path, improver: dict, *,
             if not isinstance(value, dict):
                 raise UnparseableReply("structured role must return a JSON object")
             return value
-        edits: list[dict] = []
-        for rel in result["files"]:
-            path = Path(result["candidate"]) / rel
-            if not path.is_file():
-                # **A file the improver removed is an edit, not a read failure.** `_changed_files`
-                # walks the pristine side and names what the candidate no longer has, so a
-                # deletion arrives here -- and this loop used to swallow it in `except OSError:
-                # continue`. Two consequences, both silent: a round that deleted one file and
-                # edited another measured a tree that still contained the deleted file, and a
-                # round that *only* deleted files produced an empty `edits`, fell into the
-                # `no_change` return below, and recorded "the improver decided to change nothing"
-                # for a change it had actually made. That is the same collapse `UnparseableReply`
-                # exists to prevent, one layer down.
-                edits.append({"path": rel, "delete": True})
-                continue
-            edits.append({"path": rel, "content": path.read_text(errors="replace")})
+        # A CLI edits real bytes and executable flags. Preserve both, including
+        # deleted files, rather than decode binary assets with replacement text.
+        edits = cli_improver.candidate_edits(Path(result["candidate"]), parent,
+                                             result["files"])
         if not edits:
             # **A crashed CLI improver is not a decision.** `cli_improver.run` already draws this
             # line (`if code != 0 and not changed:` -> `reported["error"]`), and this path did

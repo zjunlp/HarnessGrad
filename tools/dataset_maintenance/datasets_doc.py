@@ -71,75 +71,30 @@ CONTROLS = ROOT / "tests" / "quality" / "test_dataset_controls.py"
 #: (review)` instead. Adding an entry is a claim about a benchmark, so it belongs beside
 #: the reading that supports it, which is why it is a literal dict and not a grep at
 #: render time.
-DEVIATIONS: dict[str, str] = {
-    "wtm_bench": "reports the released workbook cell grade, while the upstream overall score also includes a tool-execution bonus",
-    'locomo': 'per-conversation Harbor rewards are preserved; the platform curve is conversation-macro mean, while report.py computes the question-weighted Harbor aggregate',
-    'nq': 'upstream short-answer-text EM/F1 on the any-short-answer-or-yes-no subset; not the full official NQ long/short-answer leaderboard metric',
-    'supergpqa': 'upstream final_letter_v1 sample-mean accuracy; not official discipline-macro/freeform evaluation',
-    'browsecomp': 'upstream corrects simple-evals regex group(0) to group(1); judge model profile is explicit and not universally comparable',
-    'deepsearchqa': 'native set-answer F1 prompt/counts; configured OpenAI-compatible judge differs from the official Gemini route unless explicitly reproduced',
-    'livemathbench': 'curve is single-sample-label accuracy; native hypergeometric G-Pass/mG-Pass is a separate complete-trial report',
-    # `data/scaffolds/native_qa/scoring.py` normalizes with NFKC + casefold before
-    # EM/F1, which is upstream's normalizer rather than the SearchQA release's own exact
-    # match. The review record calls this out ("text_em_f1 with upstream NFKC/casefold
-    # normalization") and the cell said `no`; the reading is a deviation from the
-    # benchmark's string comparison, not a proxy metric under its name.
-    'searchqa': 'EM/F1 after upstream NFKC + casefold normalization, not the SearchQA release exact string match; tokenization is the platform scorer, not the paper implementation',
-
-    # `score()` returns function-name set equality while the docstring says, in the
-    # adapter's own words, "This is not the official BFCL score": BFCL compares the full
-    # call (arguments included), and the answer file expresses each argument as a
-    # free-form list of acceptable values that no scorer can enumerate.
-    "bfcl_v3": ("reward is function-name set equality; the official BFCL score compares "
-                "the full call, arguments included, which the released answer file does "
-                "not make decidable"),
-    # The adapter's title is "FEVER exported-row conjunctive strict@5, not classification
-    # Macro-F1"; the paper metric is computed from the per-label counts as a diagnostic.
-    "fever": ("reward is exported-row conjunctive strict@5 (label plus one evidence group "
-              "in the first five pairs); FEVER's paper metric, classification Macro-F1 "
-              "over LABELS, is reported as diagnostic counts only"),
-    # Docstring: "This is an adapter metric, distinct from upstream exact match."
-    "gsm8k": ("decimal-aware extraction with a 1e-6 absolute tolerance, an adapter metric "
-              "distinct from upstream exact match"),
-    # `score_prediction()` rewards answer F1 and records joint F1 as diagnostic only; the
-    # docstring opens "reporting answer F1, not official joint F1".
-    "hotpotqa": ("reward is answer F1/EM; the official HotpotQA metric is joint F1 over "
-                 "the answer and its supporting facts, which this question-only "
-                 "configuration records as diagnostics"),
-    # `_score()`'s default reward is `answer_f1 * support_f1` and marks the policy "not an
-    # official metric"; MuSiQue's own `evaluate_v1.0.py` reports answer and support
-    # separately and defines no product.
-    "musique": ("default reward is the platform policy answer_f1 * support_f1; MuSiQue's "
-                "own evaluator reports answer and support separately and defines no "
-                "product, so the adapter marks the policy 'not an official metric'"),
-    # `score()` rewards alias-max EM for **one row** (`data/datasets/triviaqa.py:164`, over
-    # that row's aliases, `:271`), and a run's mean is over rows. TriviaQA does not score
-    # rows: the pinned upstream evaluator
-    # (`tests/fixtures/triviaqa_upstream/evaluation/triviaqa_evaluation.py:102-133`, sha256
-    # `51785a3b...`) divides by the keys of `get_key_to_ground_truth`
-    # (`utils/dataset_utils.py:8-13`) -- `QuestionId` for the Wikipedia domain,
-    # `QuestionId--Filename` for the Web domain -- and the paper states the same rule (Table
-    # 6: "The Wikipedia domain is evaluated over questions while the web domain is evaluated
-    # over documents"). Measured on the pinned `rc.nocontext` parquet: the config is the
-    # union of the two domain files, row for row with the paper's per-domain counts
-    # (train 138,384 = 61,888 + 76,496; validation 17,944 = 7,993 + 9,951; test
-    # 17,210 = 7,701 + 9,509), so the 17,944 validation rows are 9,960 question ids and
-    # 7,982 of the rows are byte-identical duplicates. Upstream also reports token F1.
-    "triviaqa": ("reward is per-row alias-max exact match over the config's 17,944 rows; "
-                 "TriviaQA scores its Wikipedia domain over 7,993 dev questions and its "
-                 "Web domain over 68,621 question-document pairs, and this config unions "
-                 "both (9,960 question ids, 7,982 duplicate rows); upstream also reports F1"),
-    # `verify/check.py:259` is upstream `calculate_reward` (`tau_bench/envs/base.py:124-164`:
-    # database-hash equality, every `outputs` string, gated on `done`), but `load()` drops 32
-    # tasks that cannot discriminate (`data/datasets/tau_bench.py:210-220`), 26 of them from
-    # the official test files, so the exam is 139 of the 165 official test tasks. There is
-    # no user simulator: the user id is in the goal and the request is the instruction.
-    "tau_bench": ("reward is upstream `calculate_reward` (database-hash equality, the "
-                  "task's `outputs`, gated on `done`) on 139 of the 165 official test "
-                  "tasks; 26 tasks whose ground truth leaves the database unchanged and "
-                  "which require no output are excluded as non-discriminating, and the "
-                  "user side is the task instruction, not an LLM user simulator"),
-}
+DEVIATIONS: dict[str, str] = {'wtm_bench': 'reports the released workbook cell grade, while the upstream overall score also includes a '
+              'tool-execution bonus',
+ 'locomo': 'per-conversation Harbor rewards are preserved; the platform curve is conversation-macro mean, '
+           'while report.py computes the question-weighted Harbor aggregate',
+ 'bfcl_v3': 'reward is function-name set equality; the official BFCL score compares the full call, arguments '
+            'included, which the released answer file does not make decidable',
+ 'fever': 'reward is exported-row conjunctive strict@5 (label plus one evidence group in the first five '
+          "pairs); FEVER's paper metric, classification Macro-F1 over LABELS, is reported as diagnostic "
+          'counts only',
+ 'gsm8k': 'decimal-aware extraction with a 1e-6 absolute tolerance, an adapter metric distinct from upstream '
+          'exact match',
+ 'hotpotqa': 'reward is answer F1/EM; the official HotpotQA metric is joint F1 over the answer and its '
+             'supporting facts, which this question-only configuration records as diagnostics',
+ 'musique': "default reward is the platform policy answer_f1 * support_f1; MuSiQue's own evaluator reports "
+            "answer and support separately and defines no product, so the adapter marks the policy 'not an "
+            "official metric'",
+ 'triviaqa': "reward is per-row alias-max exact match over the config's 17,944 rows; TriviaQA scores its "
+             'Wikipedia domain over 7,993 dev questions and its Web domain over 68,621 question-document '
+             'pairs, and this config unions both (9,960 question ids, 7,982 duplicate rows); upstream also '
+             'reports F1',
+ 'tau_bench': "reward is upstream `calculate_reward` (database-hash equality, the task's `outputs`, gated on "
+              '`done`) on 139 of the 165 official test tasks; 26 tasks whose ground truth leaves the '
+              'database unchanged and which require no output are excluded as non-discriminating, and the '
+              'user side is the task instruction, not an LLM user simulator'}
 
 #: Every dataset whose adapter prose warns that a number is not official and whose **reward
 #: a person read and found to be the official metric**, on the rows the row claims. An entry

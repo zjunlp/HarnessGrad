@@ -279,18 +279,14 @@ def test_jobs_reaches_the_run_through_the_driver(tmp_path, isolated_platform):
 
 # ---------------------------------------------------- 候选是否可能改变行为 ---
 
-def test_a_candidate_the_entrypoint_cannot_load_is_flagged():
-    """`v9-dgm` 那次 +0.100 必须被记成"入口加载不到这次改动"。
-
-    实测:round 1 测出 0.200(H0 是 0.100),而候选是 **`agent.py` 与 H0 逐字节相同**,
-    另加两个没人 import 的新文件(`agent_backup.py` 635 行拷贝、`agent_new.py` 88 行片段)。
-    分数不可能因为这个改动而变 —— 不写下来,这个点读起来就是一次真实提升。
-    """
+def test_changes_outside_static_imports_require_runtime_evidence():
+    """Static import analysis flags a review need without asserting runtime absence."""
     from harnessgrad.loops.mode_a import _no_loadable_change
 
     got = _no_loadable_change(["agent_backup.py", "agent_new.py"],
                               ["agent_backup.py", "agent_new.py"])
-    assert got is not None and "not evidence" in got["why"], got
+    assert got is not None and got["runtime_loading"] == "unknown", got
+    assert got["basis"] == "static_python_import_graph"
     # 改了入口本身:入口不在 unreachable 里,所以不算死改动
     assert _no_loadable_change(["agent.py"], ["agent_backup.py"]) is None
     # 改了被入口 import 的模块:同理
@@ -299,3 +295,31 @@ def test_a_candidate_the_entrypoint_cannot_load_is_flagged():
     assert _no_loadable_change([], ["agent_new.py"]) is None
     # 非 Python 改动(依赖、配置)不进 unreachable,所以不算死改动
     assert _no_loadable_change(["requirements.txt"], ["agent_new.py"]) is None
+
+
+def test_dynamic_native_hook_can_execute_outside_static_import_closure(tmp_path):
+    """A real subprocess loads a candidate hook unseen by the static import graph."""
+    import json
+    import subprocess
+
+    from harnessgrad.core import code_metrics
+    from harnessgrad.loops.mode_a import _no_loadable_change
+
+    root = tmp_path / "dynamic-harness"
+    root.mkdir()
+    (root / "harness.json").write_text(json.dumps({"entrypoint": "agent.py"}))
+    (root / "agent.py").write_text(
+        "import runpy\nfrom pathlib import Path\n"
+        "runpy.run_path(str(Path(__file__).parent / 'hooks' / 'loaded.py'))\n"
+    )
+    (root / "hooks").mkdir()
+    hook = root / "hooks/loaded.py"
+    hook.write_text("print('loaded-hook-v2')\n")
+    result = subprocess.run([sys.executable, str(root / "agent.py")],
+                            capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "loaded-hook-v2"
+    measured = code_metrics.measure(root)
+    assert "hooks/loaded.py" in measured["unreachable_modules"]
+    diagnosis = _no_loadable_change(["hooks/loaded.py"], measured["unreachable_modules"])
+    assert diagnosis["runtime_loading"] == "unknown"
+    assert "require execution evidence" in diagnosis["why"]

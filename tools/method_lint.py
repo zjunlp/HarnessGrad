@@ -223,6 +223,12 @@ def lint_one(path: Path) -> Result:
     # and drops that one.
     token = re.compile(rf"^test_{re.escape(path.name)}(_|\.)")
     found = sorted(f for f in TESTS.rglob("test_*.py") if token.search(f.name))
+    # Ancillary accounting/analysis controls can sort before the actual rule
+    # test. Prefer the explicit rule/fidelity/wrapper convention so adding an
+    # unrelated helper test cannot erase a method's existing provenance check.
+    explicit = {f"test_{path.name}_{suffix}.py": rank
+                for rank, suffix in enumerate(("rule", "fidelity", "wrapper"))}
+    found.sort(key=lambda f: (explicit.get(f.name, len(explicit)), f.as_posix()))
     if found:
         result.rule_test = found[0].name
         if not CITE_RE.search(found[0].read_text(encoding="utf-8", errors="replace")):

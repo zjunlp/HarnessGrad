@@ -46,6 +46,8 @@ contradiction rather than a nuance, so `declared_components` refuses it.
 from __future__ import annotations
 
 import json
+from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 
 #: The ten harness components. Closed, and the single source -- see the module docstring for
@@ -159,12 +161,41 @@ def attribute(paths: list[str], declared: dict[str, list[str]]) -> dict:
     touched = sorted({p for p in paths if p})
     if not declared:
         return {"components": [], "unattributed": touched}
-    moved = set(touched)
     by_component = {name: files for name, files in declared.items() if name in COMPONENTS}
-    hit = sorted(name for name, files in by_component.items() if moved & set(files))
-    claimed = {p for files in by_component.values() for p in files}
-    return {"components": hit, "unattributed": sorted(moved - claimed)}
+    matches = {name: {p for p in touched if any(matches_path(p, pattern) for pattern in files)}
+               for name, files in by_component.items()}
+    claimed = set().union(*matches.values()) if matches else set()
+    contradictory = [p for p in claimed if any(matches_path(p, pattern)
+                      for pattern in declared.get(UNATTRIBUTED, []))]
+    if contradictory:
+        raise ComponentDeclarationError(
+            f"{', '.join(sorted(contradictory))} is declared both as a component's file "
+            f"and as {UNATTRIBUTED!r}")
+    return {"components": sorted(name for name, moved in matches.items() if moved),
+            "unattributed": sorted(set(touched) - claimed)}
+
+
+def matches_path(path: str, pattern: str) -> bool:
+    """Match a candidate-relative POSIX path, including new or deleted files.
+
+    Literal declarations retain their old meaning. ``*``, ``?`` and character
+    classes match within one segment; a whole ``**`` segment matches zero or
+    more directories. This is attribution only and never grants edit access.
+    No filesystem scan is needed to classify a newly created extension.
+    """
+    parts, rule = path.split('/'), pattern.split('/')
+
+    @lru_cache(maxsize=None)
+    def match(i, j):
+        if j == len(rule):
+            return i == len(parts)
+        if rule[j] == '**':
+            return match(i, j + 1) or (i < len(parts) and match(i + 1, j))
+        return (i < len(parts) and fnmatchcase(parts[i], rule[j])
+                and match(i + 1, j + 1))
+
+    return match(0, 0)
 
 
 __all__ = ["COMPONENTS", "DECLARATION_KEY", "UNATTRIBUTED", "ComponentDeclarationError",
-           "declared_components", "attribute"]
+           "declared_components", "attribute", "matches_path"]

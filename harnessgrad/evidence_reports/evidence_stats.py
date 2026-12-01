@@ -194,7 +194,7 @@ def actor_runtime(point):
     for entry in entries:
         if not isinstance(entry, dict):
             return {'status': 'invalid'}
-        for kind in ('bun', 'openclaw', 'codex', 'dsh', 'external'):
+        for kind in ('bun', 'openclaw', 'codex', 'opencode', 'dsh', 'claude', 'external'):
             if kind not in entry:
                 continue
             value = entry[kind]
@@ -216,7 +216,7 @@ def actor_runtime(point):
         if managed['status'] != 'unrecorded':
             return managed
         name = (point.get('identity') or {}).get('harness_name')
-        if name in ('codex', 'deepseek-harness', 'openclaw', 'opencode'):
+        if name in ('codex', 'deepseek-harness', 'openclaw', 'opencode', 'claude-code'):
             return {'status': 'incomplete', 'external': [{'kind': name, 'complete': False, 'cacheable': False}]}
         return managed
     external.sort(key=lambda item: (item['kind'], item['sha256']))

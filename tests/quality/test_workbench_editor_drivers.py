@@ -172,7 +172,7 @@ def test_session_writers_preserve_distinct_binding_scopes(installed, tmp_path):
 
 def test_capabilities_match_resolver_and_keep_six_visible_names(installed):
     result = drivers.capabilities(installed.env, {}, binding_resolver=installed.resolve)
-    assert len(result['assistants']) == 6
+    assert len(result['assistants']) == len(drivers.SUPPORTED) + len(drivers.UNAVAILABLE)
     assert [row['kind'] for row in result['assistants'] if row['supported']] == ['codex', 'dsh']
     assert all(row['configured'] == row['supported'] for row in result['assistants'])
     source = (Path(__file__).resolve().parents[2] / 'console/static/harness.html').read_text()

@@ -20,7 +20,7 @@ def inputs():
     files = {'skills/main.md': 'Original\nCheck tests\n'}
     document = {'status': 'unevaluated', 'input_sha256': input_digest(request),
                 'proposal': {'files': files, 'diff': text_diff(request['skills'], files),
-                             'feedback_ids': ['one'], 'stages': ['skillopt-fast']}}
+                             'feedback_ids': ['one'], 'stages': ['text-edit-v1']}}
     return request, document
 
 
@@ -115,54 +115,14 @@ def test_review_rejects_ambiguous_candidate_path_even_with_matching_diff(inputs)
         review_proposal(request, document)
 
 
-@pytest.mark.parametrize('memory', [
-    {'task_id': 'unknown', 'lesson': 'x', 'trigger': 'x', 'evidence': 'x', 'scope_hint': 'x'},
-    {'task_id': [], 'lesson': 'x', 'trigger': 'x', 'evidence': 'x', 'scope_hint': 'x'},
-    {'task_id': 'one', 'lesson': '', 'trigger': 'x', 'evidence': 'x', 'scope_hint': 'x'},
-])
-def test_review_rejects_invalid_memory_provenance(inputs, memory):
+
+
+def test_review_rejects_retired_composition_and_memory(inputs):
     request, document = copy.deepcopy(inputs)
-    document['proposal']['stages'].append('evo-harness-skill-curation')
-    document['memories'] = [memory]
-    with pytest.raises(ValueError, match='memory'):
-        review_proposal(request, document)
-
-
-def test_review_rejects_duplicate_memory_for_one_feedback(inputs):
-    request, document = copy.deepcopy(inputs)
-    document['proposal']['stages'].append('evo-harness-skill-curation')
-    memory = {'task_id': 'one', 'lesson': 'x', 'trigger': 'x', 'evidence': 'x', 'scope_hint': 'x'}
-    document['memories'] = [memory, copy.deepcopy(memory)]
-    with pytest.raises(ValueError, match='memory'):
-        review_proposal(request, document)
-
-
-def test_review_refuses_refinement_without_required_inputs(inputs):
-    request, document = copy.deepcopy(inputs)
-    document['proposal']['stages'].append('gepa-reflect-propose')
-    with pytest.raises(ValueError, match='requires an instruction and failure feedback'):
-        review_proposal(request, document)
-    request = {'feedback': [Feedback('one', 'success', 'Passed')], 'skills': None,
-               'instruction': ('prompt.md', 'Original\n')}
-    files = {'prompt.md': 'Candidate\n'}
-    document = {'status': 'unevaluated', 'input_sha256': input_digest(request),
-                'proposal': {'files': files, 'diff': text_diff({'prompt.md': 'Original\n'}, files),
-                             'feedback_ids': ['one'],
-                             'stages': ['ace-reflect-curate', 'gepa-reflect-propose']}}
-    with pytest.raises(ValueError, match='requires an instruction and failure feedback'):
-        review_proposal(request, document)
-
-
-@pytest.mark.parametrize('stages', [
-    ['gepa-reflect-propose', 'ace-reflect-curate'],
-    ['ace-reflect-curate', 'gepa-reflect-propose', 'gepa-reflect-propose'],
-])
-def test_review_refuses_duplicate_or_out_of_order_refinement(stages):
-    request = {'feedback': [Feedback('one', 'failure', 'Skipped tests')], 'skills': None,
-               'instruction': ('prompt.md', 'Original\n')}
-    files = {'prompt.md': 'Candidate\n'}
-    document = {'status': 'unevaluated', 'input_sha256': input_digest(request),
-                'proposal': {'files': files, 'diff': text_diff({'prompt.md': 'Original\n'}, files),
-                             'feedback_ids': ['one'], 'stages': stages}}
-    with pytest.raises(ValueError, match='stages do not match'):
-        review_proposal(request, document)
+    document['proposal']['stages'] = ['retired-method-stage']
+    with pytest.raises(ValueError,match='retired'):
+        review_proposal(request,document)
+    document['proposal']['stages'] = ['text-edit-v1']
+    document['memories'] = []
+    with pytest.raises(ValueError,match='retired'):
+        review_proposal(request,document)

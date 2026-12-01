@@ -85,23 +85,23 @@ def test_launcher_marker_precedes_real_driver_import_and_all_file_loads(checkout
     runtime={'environment':{'HG_OVERLAY_ROOT':str(tmp_path/'reviewed-overlay')},
              'harness_filesystem':{'schema':'harnessgrad-owned-source-filesystem-v1',
                                    'sha256':'1'*64,'entries':1},
-             'harness_source':{'path':str((ROOT/'base_harness/miniagent').resolve()),
+             'harness_source':{'path':str((ROOT/'base_harness/loop').resolve()),
                                'submission_sha256':'2'*64,'manifest_sha256':'3'*64},
              'launch_entry':{'python':str(Path(sys.executable).resolve()),'python_sha256':'4'*64,
                              'driver':str((ROOT/'driver.py').resolve()),'driver_sha256':'5'*64}}
     # This test isolates dotenv handling; source/runtime identity has its own
     # integration regressions and is represented by a valid layered commitment.
-    monkeypatch.setattr(launcher,'harness_inputs',lambda *a:(ROOT/'base_harness/miniagent',{},
+    monkeypatch.setattr(launcher,'harness_inputs',lambda *a:(ROOT/'base_harness/loop',{},
                                                             {'submission_sha256':'2'*64},'3'*64,runtime))
     monkeypatch.setattr(launcher,'validate_appworld_overlay',lambda *a:None)
     monkeypatch.setattr(launcher,'dataset_environment',lambda:{'HG_DATA_APPWORLD':str(tmp_path/'reviewed-data')})
     model={'backend':'openai','name':'synthetic-no-call','endpoint':'http://127.0.0.1:1/v1'}
-    identity={'harness':'miniagent','pool':'train',
+    identity={'harness':'loop','pool':'train',
               'runtime_sha256':launcher.digest(launcher.runtime_commitment(runtime)),'model':model,
               'budget':{'output_tokens':10,'deadline_s':60,'request_timeout_s':10,'native_settings':{}}}
     for key,value in INJECTED.items():monkeypatch.setenv(key,value)
     monkeypatch.setenv(MARKER,'0')
-    env=launcher.execution_environment(identity,{'harness_runtimes':{'miniagent':{}}})
+    env=launcher.execution_environment(identity,{'harness_runtimes':{'loop':{}}})
     assert env[MARKER]=='1'
     assert not set(INJECTED)&set(env)
     # Only the subprocess module search path is test-provided, never production.

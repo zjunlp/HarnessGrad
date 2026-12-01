@@ -68,14 +68,15 @@ import eval.run.candidate as candidate
 
 
 def _no_loadable_change(changed: list[str], unreachable: list[str]) -> dict | None:
-    """A candidate whose every changed file is outside the entrypoint's import closure.
+    """Flag changes not found in the entrypoint's static Python import closure.
 
     `unreachable` is `code_metrics.measure()`'s `unreachable_modules`: the `.py` files that
     are not in the entrypoint's transitive import closure. The entrypoint itself is never in
     that list (it is the root of the closure), so a candidate that edited the entrypoint --
     or any module it imports -- comes back clean without needing to be named here, and a
     non-Python change (a dependency, a config file) is not in the list either and therefore
-    also comes back clean. Only the fully dead case is reported.
+    also comes back clean. The historical field name is retained for compatibility;
+    its presence is not proof that the changed files cannot execute.
 
     Measured (`v9-dgm`, 2026-10-05): round 1 scored **0.200 against H0's 0.100** and the
     candidate was `agent.py` byte-identical to H0 plus `agent_backup.py` (a 635-line copy of
@@ -84,10 +85,9 @@ def _no_loadable_change(changed: list[str], unreachable: list[str]) -> dict | No
     gain, and this platform has already published one false `+0.200` from an unedited tree
     (`docs/experiment_noise.md`).
 
-    Recorded rather than enforced: a harness may load a module by scanning a directory, which
-    no import graph can see, so this is a strong claim and not a proof. What it is for is the
-    reading -- nothing the entrypoint can load is different, so the score is not evidence
-    about the edit.
+    Recorded rather than enforced: native hooks, tools, runpy and plugin loaders may
+    execute these files without static imports. Runtime loading is therefore unknown
+    from this analysis alone; task traces or native loading receipts supply that evidence.
     """
     if not changed or not unreachable:
         return None
@@ -96,9 +96,11 @@ def _no_loadable_change(changed: list[str], unreachable: list[str]) -> dict | No
         return None
     return {
         "changed": sorted(changed),
-        "why": ("every file this candidate changed is outside the entrypoint's import "
-                "closure, so nothing the entrypoint can load is different: the score is "
-                "not evidence about this edit"),
+        "basis": "static_python_import_graph",
+        "runtime_loading": "unknown",
+        "why": ("every changed file is outside the entrypoint's static Python import "
+                "closure; dynamic hooks, tools or plugins may still load these files. "
+                "Runtime loading and the effect of this edit require execution evidence"),
     }
 
 
@@ -1557,19 +1559,18 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
         # `harnessgrad/core/code_metrics.py` states the three ways static analysis is wrong.
         if src:
             point["candidate_code"] = code_metrics.measure(Path(src))
-            # **A candidate the entrypoint cannot load.** Measured (`v9-dgm`, 2026-10-05):
+            # **Changes outside static Python imports.** Measured (`v9-dgm`, 2026-10-05):
             # round 1 scored 0.200 against H0's 0.100 -- a `+0.100` improvement -- and the
             # candidate was `agent.py` **byte-identical to H0** plus two new files nothing
             # imports (`agent_backup.py`, a 635-line copy of the original, and
-            # `agent_new.py`, an 88-line fragment). The score could not have moved because
-            # of the edit, and a reader without this field has no way to tell that from a
-            # real gain. The same class of dead work HarnessDev counted, at file
+            # `agent_new.py`, an 88-line fragment). This warrants checking whether the
+            # edit executes before attributing the score movement. HarnessDev counted
+            # this class of potentially dead work at file
             # granularity, from an analysis the platform already runs.
             #
             # Recorded, not enforced: a harness may load a module by scanning a directory,
-            # which no import graph sees, so this is a strong claim and not a proof. What it
-            # is *for* is the reading -- a curve point that says "nothing the entrypoint can
-            # load changed" cannot be evidence of an improvement, whatever its score.
+            # which no static import graph sees. The legacy field name is retained,
+            # but this diagnostic makes no claim about actual runtime loading.
             unloadable = _no_loadable_change(
                 changed_files, (point["candidate_code"] or {}).get("unreachable_modules") or [])
             if unloadable:

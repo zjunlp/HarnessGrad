@@ -16,13 +16,6 @@
   ],
   "files": [
     {
-      "path": "methods/policy_ports/VALIDATION.md",
-      "sha256": "baa2e3e0be6c84a01fa55bea5596903229899f63a2b0d33f47dc64b60f0bccf7",
-      "bytes": 3966,
-      "scope": "inactive for current admission; retained original historical record or reconstruction helper",
-      "limits": "Not a fresh runtime/benchmark validation; no implied execution authorization."
-    },
-    {
       "path": "reports/candidate-trial-boundary-review.md",
       "sha256": "d8a3b6bbf8c2afe2cd34cfb42577ba9873620d2c5c55dd90c0d73cf43eacfdc5",
       "bytes": 2134,

@@ -15,7 +15,7 @@ file pins the rule for every harness that decides the answer itself:
     otherwise the final message is the answer   -> answer_source: final_message
     and the source is on the trace either way
 
-Harnesses that delegate the choice (opencode, miniswe, miniagent, openclaw) already pass
+Harnesses that delegate the choice (opencode, miniswe, openclaw) already pass
 the same rule through their own `save_answer`; their implementations are covered beside
 them, and `test_opaque_adapters` pins what each can see.
 """

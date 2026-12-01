@@ -1,0 +1,8 @@
+{
+  "source": "https://huggingface.co/datasets/JobBench/job-bench",
+  "revision": "d43a66575635da0d3f6cb9a20976dc1a60f3ffc9",
+  "native_split": "unassigned",
+  "metric": "reward",
+  "runtime_status": "Conditional native execution requires explicit prepared source, runtime, task images, and independent verifier admission.",
+  "integration": "HarnessGrad native Harbor task reader and sealed artifact replay"
+}

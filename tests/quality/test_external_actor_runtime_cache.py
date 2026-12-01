@@ -291,7 +291,7 @@ def test_fresh_h0_validation_does_not_promote_noncacheable_to_reuse(tmp_path, mo
     assert prepare_h0.find_existing(config, tmp_path, source=repo) is None
 
 
-@pytest.mark.parametrize('name', ['codex', 'deepseek-harness', 'openclaw', 'opencode'])
+@pytest.mark.parametrize('name', ['codex', 'deepseek-harness', 'openclaw', 'opencode', 'claude-code'])
 def test_managed_python_name_does_not_invent_external_provenance(tmp_path, name):
     import sys
     repo = tmp_path / 'repo'; repo.mkdir()

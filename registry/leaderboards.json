@@ -1,6 +1,6 @@
 {
   "schema": "harnessgrad.leaderboards.v2",
-  "updated": "2026-11-27",
+  "updated": "2026-12-01",
   "comment": "One entry per contributed harness, method, benchmark or result. `adoption` counts independent reproductions reported to us (a run id or a link in the pull request that adds the entry); it is a declared number, not a scraped metric. The results board admits an entry only with a comparable (benchmark, metric) group and a receipt in this repository -- see docs/leaderboards.md for the admission rule.",
   "boards": {
     "harness": [
@@ -11,14 +11,6 @@
         "since": "2026-10-01",
         "adoption": 1,
         "note": "reference CLI harness: one agent loop, no framework"
-      },
-      {
-        "name": "loop-vision",
-        "path": "base_harness/loop-vision",
-        "contributor": "crepuscular-drizzle",
-        "since": "2026-11-27",
-        "adoption": 0,
-        "note": "Loop with image attachments for vision-capable models"
       },
       {
         "name": "codex",
@@ -53,12 +45,12 @@
         "note": "OpenClaw agent runtime"
       },
       {
-        "name": "miniagent",
-        "path": "base_harness/miniagent",
+        "name": "claude-code",
+        "path": "base_harness/claude-code",
         "contributor": "Xubqpanda",
-        "since": "2026-10-22",
+        "since": "2026-12-01",
         "adoption": 1,
-        "note": "small teaching harness, easy to edit"
+        "note": "official native Claude Code CLI with candidate-owned extension resources"
       },
       {
         "name": "miniswe",
@@ -95,60 +87,12 @@
         "note": "reflective RSI loop"
       },
       {
-        "name": "adas",
-        "preset": "experiments/method-adas.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-25",
-        "adoption": 1,
-        "note": "meta-agent search over harness designs"
-      },
-      {
         "name": "ahe",
         "preset": "experiments/method-ahe.json",
         "contributor": "Xubqpanda",
         "since": "2026-10-25",
         "adoption": 1,
         "note": "agentic harness engineering"
-      },
-      {
-        "name": "ace",
-        "preset": "experiments/method-ace.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-26",
-        "adoption": 1,
-        "note": "playbook grows from the run's own traces"
-      },
-      {
-        "name": "skillopt",
-        "preset": "experiments/method-skillopt.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-26",
-        "adoption": 1,
-        "note": "skills as the editable surface"
-      },
-      {
-        "name": "evoprompt",
-        "preset": "experiments/method-evoprompt.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-27",
-        "adoption": 1,
-        "note": "evolutionary prompt search"
-      },
-      {
-        "name": "evo_harness",
-        "preset": "experiments/method-evo_harness.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-27",
-        "adoption": 1,
-        "note": "evolutionary search over the harness itself"
-      },
-      {
-        "name": "opro",
-        "preset": "experiments/method-opro.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-28",
-        "adoption": 1,
-        "note": "optimization by prompting"
       },
       {
         "name": "tthe",
@@ -175,30 +119,6 @@
         "note": "self-improving coding agent"
       },
       {
-        "name": "gepa",
-        "preset": "experiments/method-gepa.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-30",
-        "adoption": 1,
-        "note": "reflective prompt evolution"
-      },
-      {
-        "name": "darwinx",
-        "preset": "experiments/method-darwinx.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-30",
-        "adoption": 1,
-        "note": "Darwinian tree search over harness variants"
-      },
-      {
-        "name": "arbor",
-        "preset": "experiments/method-arbor.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-31",
-        "adoption": 1,
-        "note": "tree-structured research agent"
-      },
-      {
         "name": "hyperagents",
         "preset": "experiments/method-hyperagents.json",
         "contributor": "Xubqpanda",
@@ -221,14 +141,6 @@
         "since": "2026-11-01",
         "adoption": 1,
         "note": "harness crossover from the search frontier"
-      },
-      {
-        "name": "modular_rsi",
-        "preset": "experiments/method-modular_rsi.json",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-02",
-        "adoption": 1,
-        "note": "modular blocks are edited one at a time"
       }
     ],
     "benchmark": [
@@ -269,14 +181,6 @@
         "note": "declared adapter"
       },
       {
-        "name": "bbeh",
-        "adapter": "data/datasets/bbeh.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-24",
-        "adoption": 1,
-        "note": "hard reasoning; the light first real experiment"
-      },
-      {
         "name": "bfcl_v3",
         "adapter": "data/datasets/bfcl_v3.py",
         "contributor": "trancefornow",
@@ -286,13 +190,6 @@
       {
         "name": "bird_minidev",
         "adapter": "data/datasets/bird_minidev.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
-        "name": "browsecomp",
-        "adapter": "data/datasets/browsecomp.py",
         "contributor": "Xubqpanda",
         "since": "2026-11-03",
         "note": "declared adapter"
@@ -324,14 +221,6 @@
         "contributor": "crepuscular-drizzle",
         "since": "2026-11-03",
         "note": "declared adapter"
-      },
-      {
-        "name": "deepsearchqa",
-        "adapter": "data/datasets/deepsearchqa.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-10-28",
-        "adoption": 1,
-        "note": "search and judge services must be provisioned"
       },
       {
         "name": "deepswe",
@@ -370,20 +259,6 @@
         "note": "gold answers, cheap to score"
       },
       {
-        "name": "harvey_lab",
-        "adapter": "data/datasets/harvey_lab.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
-        "name": "hle",
-        "adapter": "data/datasets/hle.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
         "name": "hotpotqa",
         "adapter": "data/datasets/hotpotqa.py",
         "contributor": "Xubqpanda",
@@ -419,32 +294,11 @@
         "note": "declared adapter"
       },
       {
-        "name": "livemathbench",
-        "adapter": "data/datasets/livemathbench.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
         "name": "locomo",
         "adapter": "data/datasets/locomo.py",
         "contributor": "harbor-framework",
         "since": "2026-11-03",
         "note": "declared adapter; HarnessGrad integration: crepuscular-drizzle"
-      },
-      {
-        "name": "math",
-        "adapter": "data/datasets/math.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
-        "name": "math500",
-        "adapter": "data/datasets/math500.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
       },
       {
         "name": "memoryagentbench",
@@ -456,20 +310,6 @@
       {
         "name": "musique",
         "adapter": "data/datasets/musique.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
-        "name": "nq",
-        "adapter": "data/datasets/nq.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
-        "name": "officeqa_pro",
-        "adapter": "data/datasets/officeqa_pro.py",
         "contributor": "Xubqpanda",
         "since": "2026-11-03",
         "note": "declared adapter"
@@ -517,13 +357,6 @@
         "note": "declared adapter"
       },
       {
-        "name": "searchqa",
-        "adapter": "data/datasets/searchqa.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
         "name": "sportsunderstanding",
         "adapter": "data/datasets/sportsunderstanding.py",
         "contributor": "trancefornow",
@@ -557,20 +390,6 @@
         "contributor": "harbor-framework",
         "since": "2026-11-03",
         "note": "declared adapter; HarnessGrad integration: crepuscular-drizzle"
-      },
-      {
-        "name": "supergpqa",
-        "adapter": "data/datasets/supergpqa.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
-        "name": "swe_bench",
-        "adapter": "data/datasets/swe_bench.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
       },
       {
         "name": "swe_bench_pro",
@@ -610,13 +429,6 @@
         "note": "container tasks; official scorer in the image; HarnessGrad integration: Xubqpanda"
       },
       {
-        "name": "travelplanner",
-        "adapter": "data/datasets/travelplanner.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
         "name": "triviaqa",
         "adapter": "data/datasets/triviaqa.py",
         "contributor": "trancefornow",
@@ -626,20 +438,6 @@
       {
         "name": "twowikimultihopqa",
         "adapter": "data/datasets/twowikimultihopqa.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
-        "name": "widesearch",
-        "adapter": "data/datasets/widesearch.py",
-        "contributor": "Xubqpanda",
-        "since": "2026-11-03",
-        "note": "declared adapter"
-      },
-      {
-        "name": "workbench",
-        "adapter": "data/datasets/workbench.py",
         "contributor": "Xubqpanda",
         "since": "2026-11-03",
         "note": "declared adapter"

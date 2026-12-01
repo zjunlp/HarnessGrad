@@ -86,7 +86,7 @@ def _use_copy(agent, monkeypatch, harness):
 def test_preparation_records_paths_used_by_the_sandbox_and_all_farm_links(agent, monkeypatch, tmp_path, installation):
     harness, root, cli, node = installation(tmp_path, full_farm=True)
     receipt = configure(harness, root, str(node))
-    assert receipt["farm_targets"] == 277
+    assert receipt["farm_targets"] == 280
     manifest = json.loads((harness / "harness.json").read_text())
     assert manifest["runtime_paths"] == [str(root), str(node), str(node.parent.parent)]
     _use_copy(agent, monkeypatch, harness)
@@ -94,7 +94,7 @@ def test_preparation_records_paths_used_by_the_sandbox_and_all_farm_links(agent,
     selected = agent.runtime({"PATH": ""})
     assert selected["argv"] == [str(node), str(cli)]
     home = tmp_path / "scratch-home"
-    assert agent._install_profile(home, selected["root"]) == 277
+    assert agent._install_profile(home, selected["root"]) == 280
     farm = home / ".dsh/profiles/node_modules"
     for name, target in agent.farm_targets(root):
         assert (farm / name).is_symlink()

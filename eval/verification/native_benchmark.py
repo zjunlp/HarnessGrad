@@ -24,8 +24,6 @@ from eval.verification.isolation import record_class
 #: dynamic import, and a rule that has to distinguish "dataset scorer" from "method" by
 #: reading a string cannot, so the dispatch is spelled out instead of built from a name.
 ROUTES = {
-    'swe_bench': ('swe_native', 'swe_episode'),
-    'harvey_lab': ('harvey_native', None),
     'deepswe': ('harbor_verify', 'native_episode'),
     'jobbench': ('harbor_verify', 'native_episode'),
     'swe_bench_pro': ('harbor_verify', 'native_episode'),
@@ -37,11 +35,8 @@ def _native_module(key: str):
 
     Imported here rather than at module load because a native scorer pulls its own
     dependencies (pandas, a pinned evaluator), and the verification path is only taken by
-    the five datasets above.
+    the declared datasets above.
     """
-    if key in ('swe_native', 'harvey_native'):
-        from data.scaffolds.native_research import harvey_native, swe_native
-        return {'swe_native': swe_native, 'harvey_native': harvey_native}[key]
     from data.scaffolds.native_harbor_runtime import verify as harbor_verify
     return harbor_verify
 MAX_BYTES, MAX_FILES = 64 << 20, 10000

@@ -13,55 +13,97 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RESOURCES = {
-    'costbench': ['source-files.json', 'README.md', 'LIFECYCLE_CONTROL.md'],
-    'costbench_dynamic': ['README.md'],
-    'ds1000': ['execution-runtime.json', 'requirements.lock',
-                'cpu-wheels-cp312-linux-x86_64.json', 'README.md'],
-    'strongreject': ['specs/sources.json', 'specs/LICENSE.upstream'],
-    'personamem_v2': ['cli/personamem', 'specs/source.json', 'specs/scorer.json', 'README.md'],
-    'memoryagentbench': ['cli/mab', 'specs/chunk-policy.json', 'specs/frozen-episodes.json',
-                        'specs/resources.lock.json', 'specs/source.json', 'specs/templates.json',
-                        'specs/judge-prompts.json', 'licenses/MemoryAgentBench-MIT.txt',
-                        'specs/tiktoken-LICENSE.txt', 'licenses/source.json',
-                        'requirements-prepare.txt', 'requirements-differential.txt',
-                        'TOKENIZER_ACCEPTANCE.md'],
-    'kumo': ['source-files.json', 'vendor/LICENSE', 'vendor/PROVENANCE.json', 'README.md'],
-    'cooperbench': ['recipes.json', 'hf_mirror/python', 'vendor/LICENSE'],
-    'deepswe': ['SOURCE.json'], 'jobbench': ['SOURCE.json'], 'swe_bench_pro': ['SOURCE.json'],
-    'agentdojo': ['cli/dojo', 'execution-runtime.json', 'execution-requirements.lock',
-                  'source-manifest.json', 'prepared-manifest.json', 'README.md'], 'appworld': ['cli/aw'], 'bird_minidev': ['cli/bird', 'execution-runtime.json', 'scoring-requirements.txt'],
-    'gaia': ['cli/ask', 'PREPARATION.md'], 'alfworld': ['cli/alf', 'execution-runtime.json', 'execution-requirements.in',
-                 'execution-requirements.txt', 'execution-recipe.md',
-                 'native-source-version-evidence.json'],
-    'jericho': ['cli/jer', 'cli/jer-relay', 'runtime.json', 'execution-runtime.json',
-                'requirements.lock', 'LICENSE.upstream', 'RUNTIME_PROVENANCE.json',
-                'ISOLATION_STATUS.md', 'AUTHORED_STORY_LICENSE', 'NATIVE_CONTROL.md'],
-    'chessbench_puzzles': ['runtime.json', 'execution-runtime.json', 'requirements-load.txt', 'LOADER_RUNTIME.md',
-                           'NATIVE_RUNTIME.md'],
-    'reasoning_gym': ['execution-runtime.json', 'requirements.lock', 'LOADER_RUNTIME.md',
-                      'SOURCE_LICENSE_AUDIT.json', 'SOURCE_LICENSE_AUDIT.md'],
-    'tau_bench': ['PROVENANCE.json', 'PREPARED.md'],
-    'native_qa': ['execution-runtime.json', 'requirements.lock', 'README.md'],
-    'spreadsheetbench': ['execution-runtime.json', 'requirements.lock', 'runtime.md',
-                         'w-spreadcache.md', 'differential.md'],
-    'spreadsheetbench2': ['execution-runtime.json', 'requirements.lock', 'LOADER_RUNTIME.md',
-                          'requirements.txt', 'PROVENANCE.json'],
-    'tau2_bench': ['execution-runtime.json', 'execution-requirements.lock',
-                   'requirements.lock', 'LICENSE.harbor', 'manifest.json', 'README.md', 'REAL_PACKAGE_CONTROLS.md'],
-    'tau3_bench': ['execution-runtime.json', 'requirements.lock', 'LICENSE.harbor',
-                   'specs/task-splits.json', 'README.md'],
-    'scienceworld': ['cli/scw', 'cli/scw-relay', 'cli/scw_client.py', 'oracle_worker.py', 'test_fold.json',
-                     'study_300.json', 'execution-runtime.json', 'requirements.lock',
-                     'ISOLATION_STATUS.md'],
-    'harvey_lab': ['LICENSE.upstream', 'README.md', 'execution-runtime.json',
-                   'execution-requirements.in', 'execution-requirements.lock', 'execution-recipe.md'],
-    'swe_bench': ['execution-runtime.json', 'execution-requirements.in',
-                  'execution-requirements.lock', 'execution-recipe.md'],
-    'travelplanner': ['execution-runtime.json', 'requirements.in', 'requirements.lock', 'runtime.md'],
-    'workbench': ['execution-runtime.json', 'requirements.in', 'requirements.lock', 'runtime.md'],
-    'widesearch': ['execution-runtime.json', 'requirements.in', 'requirements.lock', 'runtime.md'],
-}
+RESOURCES = {'costbench': ['source-files.json', 'README.md', 'LIFECYCLE_CONTROL.md'],
+ 'costbench_dynamic': ['README.md'],
+ 'ds1000': ['execution-runtime.json', 'requirements.lock', 'cpu-wheels-cp312-linux-x86_64.json', 'README.md'],
+ 'strongreject': ['specs/sources.json', 'specs/LICENSE.upstream'],
+ 'personamem_v2': ['cli/personamem', 'specs/source.json', 'specs/scorer.json', 'README.md'],
+ 'memoryagentbench': ['cli/mab',
+                      'specs/chunk-policy.json',
+                      'specs/frozen-episodes.json',
+                      'specs/resources.lock.json',
+                      'specs/source.json',
+                      'specs/templates.json',
+                      'specs/judge-prompts.json',
+                      'licenses/MemoryAgentBench-MIT.txt',
+                      'specs/tiktoken-LICENSE.txt',
+                      'licenses/source.json',
+                      'requirements-prepare.txt',
+                      'requirements-differential.txt',
+                      'TOKENIZER_ACCEPTANCE.md'],
+ 'kumo': ['source-files.json', 'vendor/LICENSE', 'vendor/PROVENANCE.json', 'README.md'],
+ 'cooperbench': ['recipes.json', 'hf_mirror/python', 'vendor/LICENSE'],
+ 'deepswe': ['SOURCE.json'],
+ 'jobbench': ['SOURCE.json'],
+ 'swe_bench_pro': ['SOURCE.json'],
+ 'agentdojo': ['cli/dojo',
+               'execution-runtime.json',
+               'execution-requirements.lock',
+               'source-manifest.json',
+               'prepared-manifest.json',
+               'README.md'],
+ 'appworld': ['cli/aw'],
+ 'bird_minidev': ['cli/bird', 'execution-runtime.json', 'scoring-requirements.txt'],
+ 'gaia': ['cli/ask', 'PREPARATION.md'],
+ 'alfworld': ['cli/alf',
+              'execution-runtime.json',
+              'execution-requirements.in',
+              'execution-requirements.txt',
+              'execution-recipe.md',
+              'native-source-version-evidence.json'],
+ 'jericho': ['cli/jer',
+             'cli/jer-relay',
+             'runtime.json',
+             'execution-runtime.json',
+             'requirements.lock',
+             'LICENSE.upstream',
+             'RUNTIME_PROVENANCE.json',
+             'ISOLATION_STATUS.md',
+             'AUTHORED_STORY_LICENSE',
+             'NATIVE_CONTROL.md'],
+ 'chessbench_puzzles': ['runtime.json',
+                        'execution-runtime.json',
+                        'requirements-load.txt',
+                        'LOADER_RUNTIME.md',
+                        'NATIVE_RUNTIME.md'],
+ 'reasoning_gym': ['execution-runtime.json',
+                   'requirements.lock',
+                   'LOADER_RUNTIME.md',
+                   'SOURCE_LICENSE_AUDIT.json',
+                   'SOURCE_LICENSE_AUDIT.md'],
+ 'tau_bench': ['PROVENANCE.json', 'PREPARED.md'],
+ 'gaia_preparation': ['execution-runtime.json', 'requirements.lock', 'README.md'],
+ 'spreadsheetbench': ['execution-runtime.json',
+                      'requirements.lock',
+                      'runtime.md',
+                      'w-spreadcache.md',
+                      'differential.md'],
+ 'spreadsheetbench2': ['execution-runtime.json',
+                       'requirements.lock',
+                       'LOADER_RUNTIME.md',
+                       'requirements.txt',
+                       'PROVENANCE.json'],
+ 'tau2_bench': ['execution-runtime.json',
+                'execution-requirements.lock',
+                'requirements.lock',
+                'LICENSE.harbor',
+                'manifest.json',
+                'README.md',
+                'REAL_PACKAGE_CONTROLS.md'],
+ 'tau3_bench': ['execution-runtime.json',
+                'requirements.lock',
+                'LICENSE.harbor',
+                'specs/task-splits.json',
+                'README.md'],
+ 'scienceworld': ['cli/scw',
+                  'cli/scw-relay',
+                  'cli/scw_client.py',
+                  'oracle_worker.py',
+                  'test_fold.json',
+                  'study_300.json',
+                  'execution-runtime.json',
+                  'requirements.lock',
+                  'ISOLATION_STATUS.md']}
 ORACLES = ('alfworld', 'appworld', 'costbench', 'jericho', 'kumo', 'memoryagentbench',
            'personamem_v2', 'scienceworld', 'spreadsheetbench', 'tau2_bench', 'tau3_bench')
 NATIVE = ('alfworld', 'bird_minidev', 'jericho', 'scienceworld', 'chessbench_puzzles')
@@ -195,11 +237,11 @@ result = subprocess.run([sys.executable, '-c', probe], cwd=Path.cwd(),
                         env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'},
                         capture_output=True, text=True, timeout=20)
 assert result.returncode == 0, result.stderr
-from harnessgrad.improvement import Feedback, gepa_proposal
-proposal = gepa_proposal('prompt.md', 'before', [Feedback('one', 'failure', 'try tests')],
-                         ask=lambda prompt: {'instruction': 'after'})
-assert proposal.files == {'prompt.md': 'after'} and proposal.feedback_ids == ('one',)
-assert Path(sys.modules['methods.policy_ports.gepa_proposal'].__file__).resolve().is_relative_to(installed)
+from harnessgrad.improvement import Feedback, text_edit_proposal
+proposal = text_edit_proposal({'prompt.md':'before'}, ('prompt.md',), 'one', prompt='synthetic',
+    ask=lambda _: {'edits':[{'path':'prompt.md','old':'before','new':'after'}]})
+assert proposal.files == {'prompt.md':'after'} and proposal.feedback_ids == ('one',)
+assert not any(n.startswith('methods.policy_ports') for n in sys.modules)
 preflight = subprocess.run([sys.executable, '-B', '-m', 'harnessgrad.datasets.runtime_identity'],
     input='{}', cwd=Path.cwd(), env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'},
     capture_output=True, text=True, timeout=20)
@@ -318,71 +360,28 @@ assert Path(core_components.__file__).resolve().is_relative_to(installed)
 assert describe_harness(root / 'base_harness' / 'codex').name == 'codex'
 from harnessgrad.core.methods import discover_methods
 methods = {entry.name: entry for entry in discover_methods(root / 'methods')}
-assert methods['skillopt'].declared_requirements['instruction_file'] is True
-assert Path(methods['skillopt'].entrypoint).resolve().is_relative_to(installed)
+assert methods['dgm'].declared_requirements['editor_model'] is True
+assert Path(methods['dgm'].entrypoint).resolve().is_relative_to(installed)
 from harnessgrad.core.method_transport import encode_request, decode_response
 from subprocess import CompletedProcess
 assert encode_request({'task': 'example'}) == '{"task": "example"}'
 assert decode_response(CompletedProcess([], 0, '{"changed": false}', '')) == {'changed': False}
-from methods.policy_ports.skillopt_fast import propose_fast
-assert Path(sys.modules[propose_fast.__module__].__file__).resolve().is_relative_to(installed)
-from methods.policy_ports.skillopt_patch import apply_skill_patch
-assert apply_skill_patch({'skills/main.md': 'original'}, [], 1) == {'skills/main.md': 'original'}
-from methods.policy_ports.ace_proposal import propose_playbook
-assert Path(sys.modules[propose_playbook.__module__].__file__).resolve().is_relative_to(installed)
 from harnessgrad.improvement.contracts import Feedback as SharedFeedback
-from harnessgrad.improvement.stages import skillopt_proposal, evo_harness_proposal
-from harnessgrad.improvement import Feedback as PublicFeedback, skillopt_proposal as public_skillopt
+from harnessgrad.improvement import Feedback as PublicFeedback
 from harnessgrad.customization.proposals import Feedback, propose_customization
-assert SharedFeedback is PublicFeedback is Feedback and public_skillopt is skillopt_proposal
+assert SharedFeedback is PublicFeedback is Feedback
 try:
     importlib.import_module('harnessgrad.customization.contracts')
 except ImportError as exc:
     assert 'harnessgrad.improvement.contracts' in str(exc)
 else:
     raise AssertionError('removed customization contract import unexpectedly succeeded')
-shared_skill = evo_harness_proposal({}, [Feedback('one', 'success', 'already works')],
-                                   ask=lambda _: (_ for _ in ()).throw(AssertionError('unexpected model call')))
-assert shared_skill.files == {} and shared_skill.feedback_ids == ()
-candidate = propose_customization([Feedback('one', 'failure', 'missing check')],
-    skills={'skills/main.md': 'Existing'},
-    ask=lambda prompt: {'edits': [{'path': 'skills/main.md', 'op': 'append', 'content': 'Verify.'}]})
-assert 'Verify.' in candidate.files['skills/main.md']
-assert candidate.stages == ('skillopt-fast',)
+candidate = propose_customization([Feedback('one','failure','missing check')],
+    skills={'skills/main.md':'Existing'}, stage='text-edit-v1',
+    ask=lambda _: {'edits':[{'path':'skills/main.md','old':'','new':'Verify.'}]})
+assert 'Verify.' in candidate.files['skills/main.md'] and candidate.stages == ('text-edit-v1',)
 from dataclasses import asdict
-from harnessgrad.customization.proposals import propose_with_memory
 from harnessgrad.customization.review import input_digest, review_proposal
-memory_feedback = [Feedback('one', 'failure', 'missing check')]
-def scripted_memory(prompt):
-    if prompt.startswith('[SkillOpt: failure]'):
-        return {'edits': []}
-    if prompt.startswith('[EvoHarness: reflect]'):
-        return {'lesson': 'check', 'trigger': 'change', 'evidence': 'missing check', 'scope_hint': 'task'}
-    if prompt.startswith('[EvoHarness: compile topic]'):
-        return {'skills': [{'path': 'skills/verify/SKILL.md', 'name': 'verify', 'description': 'verify',
-                            'source_task_ids': ['one'], 'content': 'Check.'}]}
-    raise AssertionError('unexpected scripted prompt')
-with_memory, memory_rows = propose_with_memory(memory_feedback, skills={'skills/main.md': 'Existing'}, ask=scripted_memory)
-request = {'feedback': memory_feedback, 'skills': {'skills/main.md': 'Existing'}, 'instruction': None}
-document = json.loads(json.dumps({'status': 'unevaluated', 'input_sha256': input_digest(request),
-                                  'proposal': asdict(with_memory), 'memories': memory_rows}))
-assert 'skills/verify/SKILL.md' in with_memory.files
-assert review_proposal(request, document)['source_check'] == 'not_checked'
-def scripted_refinement(prompt):
-    if prompt.startswith('[ACE: reflect]'):
-        return {'key_insight': 'check', 'bullet_tags': []}
-    if prompt.startswith('[ACE: curate]'):
-        return {'operations': [{'type': 'ADD', 'section': 'general', 'content': 'Check.'}]}
-    if prompt.startswith('[GEPA: reflect-and-propose]'):
-        return {'instruction': 'Check before finishing.\n'}
-    raise AssertionError('unexpected scripted prompt')
-refined = propose_customization(memory_feedback, instruction=('prompt.md', 'Original\n'),
-                                 ask=scripted_refinement, refine_instruction=True)
-refine_request = {'feedback': memory_feedback, 'skills': None, 'instruction': ('prompt.md', 'Original\n')}
-refine_doc = json.loads(json.dumps({'status': 'unevaluated', 'input_sha256': input_digest(refine_request),
-                                    'proposal': asdict(refined)}))
-assert refined.stages == ('ace-reflect-curate', 'gepa-reflect-propose')
-assert review_proposal(refine_request, refine_doc)['changed_paths'] == ['prompt.md']
 from harnessgrad.entrypoints.customization import main as customization_main
 assert callable(customization_main)
 from harnessgrad.customization.review import review_proposal
@@ -402,7 +401,7 @@ assert is_relative_path('skills/main.md') and selected_surfaces(patch_request['s
 patch_files = {'skills/main.md': 'updated\n'}
 patch_doc = {'status': 'unevaluated', 'input_sha256': input_digest(patch_request),
              'proposal': {'files': patch_files, 'diff': text_diff(patch_request['skills'], patch_files),
-                          'feedback_ids': ['a'], 'stages': ['skillopt-fast']}}
+                          'feedback_ids': ['a'], 'stages': ['text-edit-v1']}}
 assert 'updated' in export_patch(patch_request, patch_doc, root=selected)
 assert (selected / 'skills/main.md').read_text() == 'fixture'
 (selected / 'harness.json').write_text(json.dumps({'name': 'fixture', 'components': {'context': ['skills/main.md']}}))
@@ -418,23 +417,10 @@ from harnessgrad.improvers import resolver as improver_resolver
 assert Path(improver_resolver.__file__).resolve().is_relative_to(installed)
 assert importlib.import_module('tools.improver') is improver_resolver
 assert callable(improver_resolver.resolve) and callable(improver_resolver.declared_editor_binding)
-from data.scaffolds.native_research import conversion as native_conversion
-assert Path(native_conversion.__file__).resolve().is_relative_to(installed)
-assert importlib.import_module('tools.prepare_native_research') is native_conversion
-worker = root / 'data/scaffolds/native_research/prepare_worker.py'
-worker_probe = subprocess.run([sys.executable, '-I', '-B', str(worker)], input='{}',
-    cwd=Path.cwd(), env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'},
-    capture_output=True, text=True, timeout=20)
-assert worker_probe.returncode != 0 and 'KeyError' in worker_probe.stderr and "'runtime'" in worker_probe.stderr
 from eval.service import web_gateway
 assert Path(web_gateway.__file__).resolve().is_relative_to(installed)
 assert importlib.import_module('tools.web_gateway') is web_gateway
 assert callable(web_gateway.WebGateway)
-relay_help = subprocess.run([sys.executable, '-I', '-B',
-    str(root / 'data/scaffolds/native_research/web_relay.py'), '--help'],
-    cwd=Path.cwd(), env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'},
-    capture_output=True, text=True, timeout=20)
-assert relay_help.returncode == 0 and 'usage:' in relay_help.stdout.lower(), relay_help.stderr
 from harnessgrad.execution import harness_validation
 assert Path(harness_validation.__file__).resolve().is_relative_to(installed)
 assert importlib.import_module('tools.validate_harness') is harness_validation
@@ -779,17 +765,6 @@ try:
     assert actor_env['task_python']['runtime_id'] == 'a' * 64
 finally:
     canonical_dataset_runtime.resolve_execution = old_resolve
-from data.scaffolds.native_research import component_runtime, special_runtime
-native_runtime = {**actor_runtime, 'dataset': 'swe_bench'}
-old_resolve = canonical_dataset_runtime.resolve_execution
-canonical_dataset_runtime.resolve_execution = lambda name: native_runtime
-try:
-    native_binding = special_runtime.binding('swe_bench')
-    assert native_binding['role'] == 'verifier' and native_binding['dataset'] == 'swe_bench'
-finally:
-    canonical_dataset_runtime.resolve_execution = old_resolve
-assert callable(component_runtime.apply)
-
 provider_bootstrap = ("import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
                       "runpy.run_module('data.scaffolds.provider_worker',run_name='__main__')")
 provider_probe = subprocess.run([sys.executable, '-I', '-B', '-c', provider_bootstrap, str(root)],
@@ -811,23 +786,8 @@ gaia_probe = subprocess.run([sys.executable, '-I', '-B', '-c', gaia_probe_code, 
     env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'},
     capture_output=True, text=True, timeout=20)
 assert gaia_probe.returncode == 0, gaia_probe.stderr
-native_qa_source = Path.cwd() / 'authored-native-qa.jsonl'
-native_qa_source.write_text('{"id":"authored"}\n')
-native_qa_output = Path.cwd() / 'authored-native-qa-output'
-native_qa_output.mkdir()
-native_qa_request = {'root': str(native_qa_output), 'local': ['test=' + str(native_qa_source)], 'dataset': 'math500'}
-native_qa_worker = root / 'data/scaffolds/native_qa/prepare_worker.py'
-native_qa_probe = subprocess.run([sys.executable, '-I', '-B', str(native_qa_worker)],
-    input=json.dumps(native_qa_request), cwd=Path.cwd(),
-    env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'},
-    capture_output=True, text=True, timeout=20)
-assert native_qa_probe.returncode == 0, native_qa_probe.stderr
-assert json.loads((native_qa_output / 'converted/00.jsonl').read_text()) == {'id': 'authored'}
-
-
-for dataset in ('jericho', 'reasoning_gym', 'native_qa', 'ds1000', 'spreadsheetbench',
+for dataset in ('jericho', 'reasoning_gym', 'gaia_preparation', 'ds1000', 'spreadsheetbench',
                 'tau2_bench', 'tau3_bench', 'spreadsheetbench2', 'agentdojo',
-                'travelplanner', 'workbench', 'widesearch', 'harvey_lab', 'swe_bench',
                 'alfworld', 'scienceworld'):
     descriptor = dataset_runtime.execution_descriptor(dataset)
     assert descriptor and descriptor['requirements_sha256']

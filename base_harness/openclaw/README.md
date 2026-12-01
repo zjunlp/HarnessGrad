@@ -149,7 +149,7 @@ unconfigured; prepare a separate candidate and validate its installation and san
 on the target deployment before execution. The installed package is not copied into
 checkpoints. This
 adapter therefore does not expose the upstream agent loop as editable candidate
-source, unlike the vendored MiniAgent harness.
+source.
 
 `config.json` supplies tool policy and native behavior settings. The adapter
 replaces the model/provider/credential/workspace/deadline fields with the
@@ -264,3 +264,71 @@ reports that uncertainty separately. SIGTERM and SIGINT end the task with an
 error, including during session export. Delegation may increase model calls,
 time and cost.
 These adapter changes require a fresh baseline measurement.
+
+## Native candidate resources
+
+The adapter stages candidate-owned resources into each task's private OpenClaw
+state and lets the installed native Gateway load them. These resources are
+versioned with the candidate; the external OpenClaw package remains fixed.
+
+| Candidate resource | Native execution path |
+| --- | --- |
+| `AGENTS.md`, `SOUL.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`, `MEMORY.md` | Native workspace bootstrap files. The keyed-agent adapter separates the staged bootstrap workspace from the task/tool `cwd`. |
+| `workspace/**` | Additional native workspace files; bootstrap files can be placed here instead of at candidate root. Duplicate bootstrap declarations fail. |
+| `skills/**` | Native `skills.load.extraDirs` discovery; `SKILL.md` frontmatter supports native skill and user-invocable command behavior. |
+| `hooks/**` | Native managed-hook directory; `config.json` selects hooks through `hooks.internal.entries`. Hook code and `HOOK.md` use the installed release's native contract. |
+| `plugins/**` | Native `plugins.load.paths`; plugin manifests, code, plugin tools, commands, hooks and compatible bundles are handled by OpenClaw. Enable named entries in `config.json` as required by that release. |
+| `servers/**` | Candidate-owned scripts referenced from native `mcp.servers` definitions in `config.json`. Relative script arguments and extension working directories are resolved to the staged candidate copy. |
+| `config.json` | Native tools, skills, hooks, plugins, MCP and agent settings. Keyed `agents.entries` subagent definitions are retained. The adapter fixes provider, model, task workspace/cwd and deadline fields used for execution. |
+
+The native current release also documents compatible Claude/Codex/Agent plugin
+bundles, including command roots and some LSP configuration. This adapter does
+not implement a second LSP engine or promise that every bundle format works in
+every OpenClaw version. Use an actual-effect control for the selected release
+and feature. An unrecognized setting is not considered a working extension.
+
+All copied extension files must be owned regular files; candidate symlinks are
+refused. Explicit plugin/skill/hook search paths must name resources inside the
+candidate. Task-scoped state, credentials and native session data remain outside
+candidate resources. The trace's `openclaw_surfaces` record identifies staged
+files by SHA-256. A trace inventory proves which resources were staged; the
+native model request, executed hook/tool side effects and native session trace
+are needed to prove that a resource affected execution.
+
+For the older list-agent compatibility profile, bootstrap files are placed in
+the task workspace only when no task file would be overwritten. The current
+keyed-agent profile has a separate `cwd` and does not require that projection.
+Changing adapter/resource loading requires a fresh baseline rather than reusing
+scores from earlier adapter versions.
+
+Enabled Claude-compatible bundle directory-form skills are also published as
+owned copies in the task-local native skill collection. Their original candidate
+paths remain in `openclaw_surfaces.bundle_skill_projection`; the copies avoid a
+process-global generated plugin-skill symlink cache and survive candidate
+relocation. Native OpenClaw still parses and invokes each `SKILL.md`. In the
+installed 2026.11.3 control, flat command/agent/output-style Markdown alone was
+not discovered despite its presence in plugin metadata; the passing control uses
+`commands/<name>/SKILL.md`, `agents/<name>/SKILL.md`, and
+`output-styles/<name>/SKILL.md`. These are native skill content mappings, not
+Claude Code's separate system-prompt or subagent implementations. Native actual
+subagents are configured independently through `agents.entries` and their
+candidate-owned `workspace` paths.
+
+`tests/quality/test_openclaw_surfaces.py --candidate <prepared-copy> --output
+<new-evidence-directory> --seed --bundle` installs synthetic resource controls
+and executes the official native CLI against local provider/MCP/LSP stubs.
+Omit `--seed` when verifying a Meta-edited or promoted candidate, and set
+`--prefix` to the payload marker expected from that candidate. The receipt
+checks actual provider context, native skill-file reads, managed and typed hook
+execution, plugin and MCP results, per-agent child instructions, native plugin
+configuration consumption, tool policy, and LSP hover results. The optional
+`--direct-runtime` scope is a separate native-loader control and does not claim
+prepared platform runtime admission. Neither control is a benchmark score or a
+real Task Model evaluation. Real Meta edits and their costs are separate records.
+
+For slow native boot, `HG_AGENT_OPENCLAW_GATEWAY_STARTUP_S` explicitly selects the
+Gateway startup allowance (default 45 seconds), bounded by the task deadline.
+The current keyed-agent profile waits for native `/readyz`, including plugin and
+agent-database admission. A listening TCP port alone is insufficient. Diagnostic
+Gateway log tails and failed native stdout/stderr are retained in `trace.jsonl`
+with the adapter's credential redaction.

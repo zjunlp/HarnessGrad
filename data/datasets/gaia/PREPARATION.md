@@ -1,4 +1,4 @@
-GAIA preparation uses the preparation-only `native_qa` execution profile for PyArrow.
+GAIA preparation uses the preparation-only `gaia_preparation` execution profile for PyArrow.
 It is a shared dependency component, not another dataset. The platform controller
 uses the standard library, and launches an admitted artifact with `-I -B`, without
 model/API or Hugging Face credentials. Only the explicit fetch controller reads

@@ -1,6 +1,6 @@
 {
   "name": "opencode",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "path": ".",
   "entrypoint": "agent.py",
   "backend": "cli",
@@ -13,16 +13,37 @@
   "notes": "Install a dedicated OpenCode release with harnessgrad harness install opencode. The prepared manifest pins the native CLI and its package metadata.",
   "components": {
     "control": [
-      "harness.json"
+      "harness.json",
+      "opencode.json",
+      ".opencode/package*.json"
     ],
     "delegation": [
-      "agent.py"
+      "agent.py",
+      ".opencode/agent/**",
+      ".opencode/agents/**"
     ],
     "reliability": [
-      "opencode_runtime.py"
+      "opencode_runtime.py",
+      "surface_runtime.py"
     ],
     "unattributed": [
       "README.md"
+    ],
+    "context": [
+      "AGENTS.md",
+      ".opencode/skill/**",
+      ".opencode/skills/**",
+      ".opencode/command/**",
+      ".opencode/commands/**",
+      ".opencode/instructions/**",
+      ".opencode/prompts/**"
+    ],
+    "tools": [
+      ".opencode/tool/**",
+      ".opencode/tools/**",
+      ".opencode/plugin/**",
+      ".opencode/plugins/**",
+      ".opencode/servers/**"
     ]
   }
 }

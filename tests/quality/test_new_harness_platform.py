@@ -1,4 +1,4 @@
-"""Measure both new adapters through the real platform boundary, without a model.
+"""Measure the OpenClaw adapter through the real platform boundary, without a model.
 
 The scripted provider still drives each native loop and its shell tool. The
 candidate edit writes a probe before that loop starts; only the platform's
@@ -22,21 +22,16 @@ from eval.run.runner import run_one
 from tools.validation.check_trace_contract import inspect as inspect_trace
 from tools.validate_harness import source_identity
 from harnessgrad.execution import candidate_runtime
-from test_miniagent_harness import managed_miniagent, miniagent_store  # noqa: F401
 from test_openclaw_harness import prepared_harness as prepared_openclaw  # noqa: F401
 
 
 @pytest.mark.parametrize('name,answer', [
-    ('miniagent', 'MINIAGENT_MOCK'), ('openclaw', 'OPENCLAW_MOCK'),
+    ('openclaw', 'OPENCLAW_MOCK'),
 ])
 def test_edited_candidate_runs_readonly_and_is_scored_after_private_inputs_arrive(
         name, answer, tmp_path, monkeypatch, request):
     """A score must describe the edited tree that actually executed in the sandbox."""
-    if name == 'miniagent':
-        request.getfixturevalue('managed_miniagent')
-        template = ROOT / 'base_harness' / name
-    else:
-        template = request.getfixturevalue('prepared_openclaw')
+    template = request.getfixturevalue('prepared_openclaw')
     source = tmp_path / 'submitted'
     shutil.copytree(template, source, ignore=shutil.ignore_patterns('__pycache__'))
     submitted_before = source_identity(source)
@@ -78,7 +73,7 @@ except OSError:
     stage_workspace(source, repo)
     edited_tree = content_sha(repo)
     assert edited_tree != base_tree
-    binding = candidate_runtime.prepare(repo)['identity'] if name == 'miniagent' else None
+    binding = None
 
     monkeypatch.setenv('HARNESSGRAD_WORK_ROOT', str(work_root))
     monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')

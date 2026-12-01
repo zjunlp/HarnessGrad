@@ -114,6 +114,14 @@ def child_environment(parent: dict, state: Path, profile: str = "1") -> dict:
     return env
 
 
+def prepare_surfaces(state: Path, env: dict, profile: str, *, version: str | None = None) -> dict:
+    spec = importlib.util.spec_from_file_location("_opencode_surfaces", ROOT / "surface_runtime.py")
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper.prepare(ROOT, Path(env["OPENCODE_CONFIG_DIR"]),
+                          json.loads(env["OPENCODE_CONFIG_CONTENT"]), profile, version=version)
+
+
 def timeout_seconds(env: dict) -> float:
     configured = float(env.get("HG_AGENT_OPENCODE_TIMEOUT_S", "300"))
     if configured <= 0:
@@ -514,7 +522,10 @@ def run(task: dict, work: Path) -> int:
             profile = installed["profile"]
             startup, export_command = RELEASE_COMMANDS[profile]
             env = child_environment(parent, work / ".opencode-state", profile)
+            surfaces = prepare_surfaces(work / ".opencode-state", env, profile, version=installed.get("version"))
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(surfaces["config"])
             env["PWD"] = str(work)
+            record({"opencode_resources": surfaces})
             record({"harness_identity": {"harness": "opencode-agent", "agent_backend": "opencode",
                         "agent_model": parent.get("HG_AGENT_MODEL"),
                         "agent_base_url": parent.get("HG_AGENT_BASE_URL"),
@@ -522,7 +533,7 @@ def run(task: dict, work: Path) -> int:
                         "runtime": installed}, "task_id": task.get("task_id")})
             prefix = [*installed["argv"], *startup]
             argv = [*prefix, "run", "--format", "json", "--auto",
-                    "--model", "harnessgrad/" + parent["HG_AGENT_MODEL"], "--agent", "build"]
+                    "--model", "harnessgrad/" + parent["HG_AGENT_MODEL"], "--agent", surfaces["selected_agent"]]
             before = answer_stamp(work)
             process = subprocess.Popen(
                 argv, cwd=work, env=env, stdin=subprocess.PIPE,

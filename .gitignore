@@ -311,6 +311,8 @@ harnessgrad_work/
 !/docs/dataset-splits.md
 !/docs/custom-dataset-splits.md
 !/docs/harness-submission-api.md
+!/docs/harness-editable-surfaces.md
+!/docs/method-retirement-20261201.md
 # The split design is a decided methodology the report cites, not a note: it carries the
 # measured reuse graph (MuSiQue 2417 -> 544 components) and the sizing rule the study set
 # depends on. Tracked by this exception rather than by `git add -f`.
@@ -488,7 +490,6 @@ console/.local/
 data/candidates/
 
 # Harness integration decision and acceptance record.
-!/docs/openclaw-miniagent-integration.md
 
 # The on-ramp page: the one sequence that takes an outside researcher from a directory with an
 # `agent.py` to a point on a measured curve, with every command and its real output. It is the

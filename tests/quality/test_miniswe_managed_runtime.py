@@ -248,7 +248,11 @@ def launch(source,env,*,task_id='controlled',setup=None):
          and r.get('error')=='action was not executed')
         for r in observations)
     identity=rows[0]['harness_identity']
-    assert Path(identity['config']['config']).is_relative_to(artifact['path'])
+    candidate_source=Path(identity['config']['candidate_source'])
+    assert Path(identity['config']['config'])==candidate_source/'minisweagent/config/mini.yaml'
+    loaded=next(r['native_source'] for r in rows if 'native_source' in r)
+    assert loaded['package']==str(candidate_source/'minisweagent/__init__.py')
+    assert loaded['modules']['minisweagent.agents.default']==str(candidate_source/'minisweagent/agents/default.py')
     assert 'PRIVATE_CONTROL' not in result['trace']
     return result,row,binding
 
@@ -290,7 +294,10 @@ def test_native_cli_loads_bound_config_from_runtime_path_with_equals(
     (tmp_path/'artifact.json').write_text(Path(artifact['manifest_path']).read_text())
     assert '=equals with spaces' in artifact['path']
     identity=json.loads(result['trace'].splitlines()[0])['harness_identity']
-    assert Path(identity['config']['config']).is_relative_to(artifact['path'])
+    candidate_source=Path(identity['config']['candidate_source'])
+    assert Path(identity['config']['config'])==candidate_source/'minisweagent/config/mini.yaml'
+    loaded=next(row['native_source'] for row in map(json.loads,result['trace'].splitlines()) if 'native_source' in row)
+    assert loaded['package']==str(candidate_source/'minisweagent/__init__.py')
 
 
 def test_empty_platform_can_check_prepared_miniswe_without_pip_or_sdks(managed_miniswe,tmp_path):

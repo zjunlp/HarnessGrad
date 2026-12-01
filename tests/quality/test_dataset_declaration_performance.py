@@ -54,7 +54,10 @@ def test_lazy_map_lookup_is_fresh_and_keys_never_build():
 def test_execution_snapshot_checks_once_but_launch_admission_stays_fresh(execution,monkeypatch):
     _,_,store,_=execution
     artifact=runtime.prepare_execution('control',root=store);binding=runtime.bind(artifact,'service')
-    verify=Mock(wraps=runtime._verify_manifest);monkeypatch.setattr(runtime,'_verify_manifest',verify)
+    # Exact execution bindings admit the selected manifest directly; the
+    # provider/discovery wrapper is not on this startup path.
+    verify=Mock(wraps=runtime._verify_manifest_bytes)
+    monkeypatch.setattr(runtime,'_verify_manifest_bytes',verify)
     with runtime.execution_snapshot({'control':binding}):
         for _ in range(134):
             selected=runtime.resolve_execution('control')
@@ -63,12 +66,19 @@ def test_execution_snapshot_checks_once_but_launch_admission_stays_fresh(executi
             selected['runtime_paths'].append('/caller-only')
         assert verify.call_count==1
         assert '/caller-only' not in runtime.resolve_execution('control')['runtime_paths']
-        marker=next(Path(artifact['path']).rglob('runtime_marker.py'))
-        marker.chmod(0o644);marker.write_text('changed after metadata admission')
-        with pytest.raises(runtime.DatasetRuntimeUnavailable,match='inventory changed'):
+        # Published execution packages are read-only inputs. A task launcher
+        # re-admits the exact trusted manifest without scanning those packages;
+        # a changed manifest must not be accepted through the metadata cache.
+        manifest=Path(artifact['manifest_path'])
+        changed=json.loads(manifest.read_text());changed['dataset']='changed-control'
+        manifest.chmod(0o644);manifest.write_text(json.dumps(changed))
+        with pytest.raises(runtime.DatasetRuntimeUnavailable) as caught:
             runtime.admit_binding(binding,'service')
+        assert caught.value.status=='invalid'
+        assert verify.call_count==2
     with pytest.raises(runtime.DatasetRuntimeUnavailable):
         with runtime.execution_snapshot({'control':binding}): pass
+    assert verify.call_count==3
 
 
 def test_runtime_cache_is_scoped_and_not_a_process_wide_permission(execution,monkeypatch):
@@ -83,21 +93,6 @@ def test_runtime_cache_is_scoped_and_not_a_process_wide_permission(execution,mon
     assert verify.call_count==3
 
 
-def test_native_manifest_and_record_index_reuse_is_metadata_scoped(tmp_path,monkeypatch):
-    from data.scaffolds.native_research.adapter import Adapter,COMMIT
-    folder=tmp_path/'native';folder.mkdir()
-    path=folder/'manifest.json'
-    path.write_text(json.dumps({'schema':'harnessgrad.native-research.v1','dataset':'browsecomp',
-        'upstream_commit':COMMIT,'source':{},'records':[{'task_id':f'browsecomp/{i}'} for i in range(134)],'files':{}}))
-    adapter=Adapter('browsecomp',root=folder)
-    read=Mock(wraps=adapter._read_manifest);monkeypatch.setattr(adapter,'_read_manifest',read)
-    with declarations.scope():
-        for _ in range(134): assert len(adapter.records())==134
-    assert read.call_count==1
-    path.write_text('{}')
-    with declarations.scope():
-        with pytest.raises(ValueError,match='manifest'):adapter.records()
-    assert read.call_count==2
 
 
 def test_native_sheet_inventory_is_reused_only_for_metadata(monkeypatch):
@@ -177,25 +172,3 @@ def test_repeated_source_reads_are_bounded_by_declaration_scope(tmp_path,monkeyp
     assert read.call_count==1
     with declarations.scope():scorer_input.source_digest(source)
     assert read.call_count==2
-
-
-def test_travelplanner_checks_world_once_per_task_and_detects_mid_batch_change(tmp_path,monkeypatch):
-    from data.scaffolds.native_research.adapter import Adapter,COMMIT
-    from data.scaffolds.native_research import component_runtime
-    folder=tmp_path/'native';(folder/'database').mkdir(parents=True)
-    world=folder/'database/authored.txt';world.write_text('authored world')
-    case=folder/'case.json';case.write_text(json.dumps({'task_id':'travelplanner/one','question':'authored'}))
-    manifest={'schema':'harnessgrad.native-research.v1','dataset':'travelplanner','upstream_commit':COMMIT,
-              'source':{},'judge_model':'authored-no-calls','records':[{'task_id':'travelplanner/one','case':'case.json'}],
-              'files':{'case.json':hashlib.sha256(case.read_bytes()).hexdigest(),
-                       'database/authored.txt':hashlib.sha256(world.read_bytes()).hexdigest()}}
-    (folder/'manifest.json').write_text(json.dumps(manifest))
-    monkeypatch.setattr(component_runtime,'binding',lambda *a:{'python':'/authored/python','runtime_paths':[]})
-    adapter=Adapter('travelplanner',root=folder)
-    check=Mock(wraps=adapter.checked_world);monkeypatch.setattr(adapter,'checked_world',check)
-    with declarations.scope():
-        spec=adapter.verifier('travelplanner/one')
-        assert spec['kind']=='command' and check.call_count==1
-        world.write_text('changed after metadata selection')
-        with pytest.raises(ValueError,match='world/database'):
-            adapter.verifier('travelplanner/one')

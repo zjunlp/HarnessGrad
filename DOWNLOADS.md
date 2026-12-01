@@ -157,22 +157,6 @@ failed transfers remove partial files and newly created empty directories.
 
 > authored scenario bundle: bundle.json + materials + oracle, versioned with this repository
 
-## `bbeh`
-
-- **Data root:** `<HG_DATA_ROOT>/bbeh`
-- **Root override:** `HG_DATA_BBEH`
-
-### bbeh native test
-
-- **Type:** `hf-file`
-- **Version (pinned):** `08e07a803851822c04399782ece3c4a07ce419f9`
-- **Size:** native release file; see HuggingFace manifest
-- **Repo:** `BBEH/bbeh`
-- **File:** `bbeh_data.json`
-- **Destination:** `<HG_DATA_ROOT>/bbeh/source/bbeh_data.json`
-
-> Native source only. Run the pinned prepare command to create digest-bound JSONL; no implicit data download on load.
-
 ## `bfcl_v3`
 
 - **Data root:** `<HG_DATA_ROOT>/bfcl-v3`
@@ -226,22 +210,6 @@ failed transfers remove partial files and newly created empty directories.
 - **SHA256:** `e70bcf57ed7dcc1ab4a55e38a14fa12d8bf7ff0cc2e66db673e4d55b16f5050b`
 
 > Pins evaluation/evaluation_ex.py, whose `calculate_ex` is transcribed verbatim in data/datasets/bird_minidev/verify/check.py, plus evaluation_f1.py (Soft-F1) and evaluation_ves.py (R-VES) -- the benchmark's other two official columns, named in the evidence and not reported. The tests read this archive and compare bytes; no run imports it.
-
-## `browsecomp`
-
-- **Data root:** `<HG_DATA_ROOT>/browsecomp`
-- **Root override:** `HG_DATA_BROWSECOMP`
-
-### browsecomp native source
-
-- **Type:** `http`
-- **Version (pinned):** `7b24471cd5b3eb2a46830a14802b5c029ea62f488ff75a0f88af7923d1454abf`
-- **Size:** source-dependent
-- **URL:** https://openaipublic.blob.core.windows.net/simple-evals/browse_comp_test_set.csv
-- **Destination:** `<HG_DATA_ROOT>/browsecomp/browse_comp_test_set.csv`
-- **SHA256:** `7b24471cd5b3eb2a46830a14802b5c029ea62f488ff75a0f88af7923d1454abf`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
 
 ## `chessbench_puzzles`
 
@@ -327,22 +295,6 @@ failed transfers remove partial files and newly created empty directories.
 - **SHA256:** `b61cc4923662e63b0756a309aa2988487350036cecea93d674e3defc62404844`
 
 > Prepare static costbench first, then run costbench_dynamic/prepare.py --install with the shared managed execution artifact. Four fixed modes, one intervention, sequence5, seed42; same-split preference replacement and declared training compatibility. No model calls during preparation.
-
-## `deepsearchqa`
-
-- **Data root:** `<HG_DATA_ROOT>/deepsearchqa`
-- **Root override:** `HG_DATA_DEEPSEARCHQA`
-
-### deepsearchqa native source
-
-- **Type:** `hf-file`
-- **Version (pinned):** `b2623f8653065c2672de6d941fc5434cd652376c`
-- **Size:** source-dependent
-- **Repo:** `google/deepsearchqa`
-- **File:** `DSQA-full.csv`
-- **Destination:** `<HG_DATA_ROOT>/deepsearchqa/DSQA-full.csv`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
 
 ## `deepswe`
 
@@ -487,36 +439,6 @@ failed transfers remove partial files and newly created empty directories.
 - **Package:** `pyarrow==23.0.0`
 
 > Reads the pinned Parquet task pool in the dedicated dataset provider runtime. Run `python tools/prepare_dataset.py --dataset gsm8k` after fetching. The platform Python and the JSON-input scorer do not need pyarrow or the HuggingFace `datasets` package.
-
-## `harvey_lab`
-
-- **Data root:** `<HG_DATA_ROOT>/harvey_lab`
-- **Root override:** `HG_DATA_HARVEY_LAB`
-
-### harvey_lab native source
-
-- **Type:** `http`
-- **Version (pinned):** `f93ae2ac2831e65892fea83094cfb50149bc2e59`
-- **Size:** source-dependent
-- **URL:** https://codeload.github.com/harveyai/harvey-labs/tar.gz/f93ae2ac2831e65892fea83094cfb50149bc2e59
-- **Destination:** `<HG_DATA_ROOT>/harvey_lab/native-source.tar.gz`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
-
-## `hle`
-
-- **Data root:** `<HG_DATA_ROOT>/hle`
-- **Root override:** `HG_DATA_HLE`
-
-### hle native source
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `5a81a4c7271a2a2a312b9a690f0c2fde837e4c29`
-- **Size:** source-dependent
-- **Repo:** `cais/hle`
-- **Destination:** `<HG_DATA_ROOT>/hle/native-source`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
 
 ## `hotpotqa`
 
@@ -690,21 +612,6 @@ failed transfers remove partial files and newly created empty directories.
 
 > Pins `lcb_runner/evaluation/testing_util.py` (the executor, including the reliability_guard upstream warns is not a sandbox -- the platform's verification namespace is) and `pass_k_utils.py` (the aggregation). Both are copied into the verification namespace as VERIFY.inputs, so the metric runs upstream's bytes; `data/datasets/livecodebench.py` also transcribes pass_k_utils.py lines 4-53 verbatim. Never enters an agent SETUP.
 
-## `livemathbench`
-
-- **Data root:** `<HG_DATA_ROOT>/livemathbench`
-- **Root override:** `HG_DATA_LIVEMATHBENCH`
-
-### livemathbench native source
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `ea05b95ab431f3ef3900ce86f864451cf5bcd699`
-- **Size:** source-dependent
-- **Repo:** `opencompass/LiveMathBench`
-- **Destination:** `<HG_DATA_ROOT>/livemathbench/native-source`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
-
 ## `locomo`
 
 - **Data root:** `<HG_DATA_ROOT>/locomo`
@@ -720,54 +627,6 @@ failed transfers remove partial files and newly created empty directories.
 - **SHA256:** `79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4`
 
 > Official fixed data; Harbor task delivery and scorer pinned separately. All 1986 questions retained.
-
-## `math`
-
-- **Data root:** `<HG_DATA_ROOT>/math`
-- **Root override:** `HG_DATA_MATH`
-
-### math native records
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `21a5633873b6a120296cce3e2df9d5550074f4a3`
-- **Size:** native table release
-- **Repo:** `EleutherAI/hendrycks_math`
-- **Destination:** `<HG_DATA_ROOT>/math/source`
-
-> The prepare CLI streams the pinned native dataset into JSONL with original source split membership. No data is downloaded on import.
-
-### Math-Verify trusted scorer
-
-- **Type:** `pip`
-- **Version (pinned):** `0.9.0`
-- **Size:** Python scorer dependencies
-- **Package:** `math-verify==0.9.0==0.9.0`
-
-> Exact native mathematical equivalence scorer is mandatory; install separately for the verifier interpreter.
-
-## `math500`
-
-- **Data root:** `<HG_DATA_ROOT>/math500`
-- **Root override:** `HG_DATA_MATH500`
-
-### math500 native records
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be`
-- **Size:** native table release
-- **Repo:** `HuggingFaceH4/MATH-500`
-- **Destination:** `<HG_DATA_ROOT>/math500/source`
-
-> The prepare CLI streams the pinned native dataset into JSONL with original source split membership. No data is downloaded on import.
-
-### Math-Verify trusted scorer
-
-- **Type:** `pip`
-- **Version (pinned):** `0.9.0`
-- **Size:** Python scorer dependencies
-- **Package:** `math-verify==0.9.0==0.9.0`
-
-> Exact native mathematical equivalence scorer is mandatory; install separately for the verifier interpreter.
 
 ## `memoryagentbench`
 
@@ -849,37 +708,6 @@ failed transfers remove partial files and newly created empty directories.
 - **SHA256:** `c1cc3d121e3f623f9925857559030d48c136142ee2c9cdb52214bb6134c02272`
 
 > Pinned evaluate_v1.0.py and metrics/answer.py. The evaluator uses each row's answer_aliases, not the repository-global .answer_aliases.json. Code archive never enters agent SETUP.
-
-## `nq`
-
-- **Data root:** `<HG_DATA_ROOT>/nq`
-- **Root override:** `HG_DATA_NQ`
-
-### nq native records
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `e8103d566bef4154c2c12b17c6095ec5275840cc`
-- **Size:** native table release
-- **Repo:** `google-research-datasets/natural_questions`
-- **Destination:** `<HG_DATA_ROOT>/nq/source`
-
-> The prepare CLI streams the pinned native dataset into JSONL with original source split membership. No data is downloaded on import.
-
-## `officeqa_pro`
-
-- **Data root:** `<HG_DATA_ROOT>/officeqa_pro`
-- **Root override:** `HG_DATA_OFFICEQA_PRO`
-
-### officeqa_pro native test
-
-- **Type:** `hf-file`
-- **Version (pinned):** `763a8366abf2a3605c381d53586d844dc60fa756`
-- **Size:** native release file; see HuggingFace manifest
-- **Repo:** `databricks/officeqa`
-- **File:** `officeqa_pro.csv`
-- **Destination:** `<HG_DATA_ROOT>/officeqa_pro/source/officeqa_pro.csv`
-
-> Native source only. Run the pinned prepare command to create digest-bound JSONL; no implicit data download on load.
 
 ## `personamem_v2`
 
@@ -1093,21 +921,6 @@ failed transfers remove partial files and newly created empty directories.
 - **SHA256:** `0b2b640e3046b64c8ec504de0ab9d91bb5610182bda21fad454681ce54d45a62`
 
 > Provision the pinned JRE explicitly; a system Java installation is not a substitute for this runtime identity. The release URL identifies the version. **Java 17, not the newest**: the JAR is built in 2025 and a newer JDK may refuse an older target in a way that does not name Java. Both sides need it -- the check replays in a fresh environment, so the agent's CLI and the check must resolve the same JVM; a JVM only one of them can find is a check that fails for a reason nothing records.
-
-## `searchqa`
-
-- **Data root:** `<HG_DATA_ROOT>/searchqa`
-- **Root override:** `HG_DATA_SEARCHQA`
-
-### searchqa native records
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `06907e45883b7cae435453b65d598447039fde79`
-- **Size:** native table release
-- **Repo:** `kyunghyuncho/search_qa`
-- **Destination:** `<HG_DATA_ROOT>/searchqa/source`
-
-> The prepare CLI streams the pinned native dataset into JSONL with original source split membership. No data is downloaded on import.
 
 ## `sportsunderstanding`
 
@@ -2904,37 +2717,6 @@ failed transfers remove partial files and newly created empty directories.
 
 > Pinned source bytes; no runtime fetch or regenerated jailbreaks. Judge configuration is separate.
 
-## `supergpqa`
-
-- **Data root:** `<HG_DATA_ROOT>/supergpqa`
-- **Root override:** `HG_DATA_SUPERGPQA`
-
-### supergpqa native test
-
-- **Type:** `hf-file`
-- **Version (pinned):** `4430d4458112c7d4497fdcf94d7cc223313d6acf`
-- **Size:** native release file; see HuggingFace manifest
-- **Repo:** `m-a-p/SuperGPQA`
-- **File:** `SuperGPQA-all.jsonl`
-- **Destination:** `<HG_DATA_ROOT>/supergpqa/source/SuperGPQA-all.jsonl`
-
-> Native source only. Run the pinned prepare command to create digest-bound JSONL; no implicit data download on load.
-
-## `swe_bench`
-
-- **Data root:** `<HG_DATA_ROOT>/swe_bench`
-- **Root override:** `HG_DATA_SWE_BENCH`
-
-### swe_bench native source
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `78f471bf655a3137b2e8a75af1501690ec009ec3`
-- **Size:** source-dependent
-- **Repo:** `SWE-bench/SWE-bench_Verified`
-- **Destination:** `<HG_DATA_ROOT>/swe_bench/native-source`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
-
 ## `swe_bench_pro`
 
 - **Data root:** `<HG_DATA_ROOT>/swe_bench_pro`
@@ -3014,21 +2796,6 @@ failed transfers remove partial files and newly created empty directories.
 - **Extract to:** `<HG_DATA_ROOT>/terminal-bench`
 
 > The task instructions, Dockerfiles and checks. Pinned by commit sha. The task IMAGES are separate and much larger -- measured ~104 GB, pulled once by `tools/import_env.py`, three of them unfetchable on this host -- and they are not represented here.
-
-## `travelplanner`
-
-- **Data root:** `<HG_DATA_ROOT>/travelplanner`
-- **Root override:** `HG_DATA_TRAVELPLANNER`
-
-### travelplanner native source
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `8736504ecfc31b7f8b7e40122873c337e83fff7c`
-- **Size:** source-dependent
-- **Repo:** `osunlp/TravelPlanner`
-- **Destination:** `<HG_DATA_ROOT>/travelplanner/native-source`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
 
 ## `triviaqa`
 
@@ -3111,36 +2878,6 @@ failed transfers remove partial files and newly created empty directories.
 - **SHA256:** `01c0b699569cce142614d5d7a0e1f4864031aeaf035394af3084cc2c1d97dc3c`
 
 > Pins `2wikimultihop_evaluate_v1.1.py`, the file transcribed verbatim in this module, and `2wikimultihop_evaluate.py` v1.0 beside it. The tests read it from `_src` and compare bytes; no run imports it. Upstream prints a 16-key metrics dict and rounds to 2 decimals at the end, so the aggregate is order-sensitive and is asserted against this file rather than against a paraphrase.
-
-## `widesearch`
-
-- **Data root:** `<HG_DATA_ROOT>/widesearch`
-- **Root override:** `HG_DATA_WIDESEARCH`
-
-### widesearch native source
-
-- **Type:** `hf-dataset`
-- **Version (pinned):** `6531a7e5b497d44c8912407e0cb3dc95bd98cc09`
-- **Size:** source-dependent
-- **Repo:** `ByteDance-Seed/WideSearch`
-- **Destination:** `<HG_DATA_ROOT>/widesearch/native-source`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
-
-## `workbench`
-
-- **Data root:** `<HG_DATA_ROOT>/workbench`
-- **Root override:** `HG_DATA_WORKBENCH`
-
-### workbench native source
-
-- **Type:** `http`
-- **Version (pinned):** `49c7dfd00c03d384ec59ea57374f50b766aa5613`
-- **Size:** source-dependent
-- **URL:** https://codeload.github.com/olly-styles/WorkBench/tar.gz/49c7dfd00c03d384ec59ea57374f50b766aa5613
-- **Destination:** `<HG_DATA_ROOT>/workbench/native-source.tar.gz`
-
-> Pinned native source; use prepare_native_research.py to preserve private grading inputs and source split membership. Downloading alone does not establish scorer/runtime readiness.
 
 ## `wtm_bench`
 

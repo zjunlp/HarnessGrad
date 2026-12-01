@@ -27,7 +27,7 @@ sandbox, the receipts — and never needs to know what your three do.
 ## Stage 1 — a harness
 
 **1.1 Copy the closest working example.** `base_harness/loop` is a complete harness in one
-file. `base_harness/miniagent` includes a native runtime and a managed CPython 3.12
+file. `base_harness/miniswe` includes candidate-owned upstream Python source and a managed CPython 3.12
 dependency lock. Copy the selected source to `base_harness/my-harness`.
 For a managed Harness, follow its guide to prepare dependencies for the copy.
 
@@ -36,8 +36,8 @@ choose a version for your copy. Keep the source's `entrypoint` and `backend`
 unless your implementation changes them. Preserve `runtime`, `install` and
 their referenced lockfiles for a managed Harness.
 
-Keep the source's `env_kinds` for an unchanged copy. MiniAgent declares
-`["files"]`. Update the declaration when you change and test the supported
+Keep the source's `env_kinds` for an unchanged copy. Loop and MiniSWE declare
+`["files", "exec"]`. Update the declaration when you change and test the supported
 environments. `files` uses a task filesystem under Bubblewrap, and `exec`
 uses the task's Docker container.
 

@@ -41,10 +41,12 @@ where the tool can read it, the prompt, the timeout, and the report. That is thi
 from __future__ import annotations
 
 import os
+import base64
 import re
 import signal
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -93,10 +95,10 @@ Hard rules (the platform rejects a candidate that breaks any of them):
     invokes it as `<entrypoint> --task <task.json> --workdir <dir>`: it must keep both
     flags, exit 0, and write `answer.txt` and `trace.jsonl` into the workdir.
   * **A file nothing loads changes nothing.** If you add a module, the entrypoint must reach
-    it: import it, or write your new logic *into* the entrypoint. The platform computes the
-    entrypoint's import closure and records whether your change is inside it; a candidate
-    whose every changed file is outside it cannot have changed the harness's behaviour,
-    whatever score it happens to get. Measured (`v9`, 2026-10-05): one candidate added a
+    it: import it, load it dynamically, or register it through the harness's native
+    extension configuration. The platform records the entrypoint's static Python import closure;
+    files outside it require runtime loading evidence, because native hooks,
+    tools and plugins can execute without Python imports. Measured (`v9`, 2026-10-05): one candidate added a
     635-line backup and an 88-line rewrite that nothing imported, left `agent.py` byte
     identical, and scored 0.200 against the 0.100 it started from -- a number about noise,
     not about the edit.
@@ -492,21 +494,30 @@ def _is_harness_file(rel: Path) -> bool:
 
 
 def _changed_files(candidate: Path, pristine: Path) -> list[str]:
-    """Which files differ from the pristine harness, **by content**.
+    """Which files differ by bytes or executable flag, as in a Snapshot.
 
     Not `git status`: measured, a one-line edit to `agent.py` came back as
     `22 file(s) changed`, nineteen of them files this platform wrote, and the wrong one was
     quoted back to a reader as the method's change.
     """
+    if candidate.is_symlink():
+        raise ValueError("CLI candidate root cannot be a symlink")
     changed = []
     for path in sorted(candidate.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
         rel = path.relative_to(candidate)
         if not _is_harness_file(rel):
             continue
+        if path.is_symlink():
+            other = pristine / rel
+            if other.is_symlink() and os.readlink(path) == os.readlink(other):
+                continue  # An unchanged dependency/source link is not an edit.
+            raise ValueError(f"candidate source cannot be a symlink: {rel}")
+        if not path.is_file():
+            continue
         other = pristine / rel
-        if not other.is_file() or other.read_bytes() != path.read_bytes():
+        if (not other.is_file() or other.is_symlink()
+                or other.read_bytes() != path.read_bytes()
+                or bool(other.stat().st_mode & 0o111) != bool(path.stat().st_mode & 0o111)):
             changed.append(str(rel))
     for path in sorted(pristine.rglob("*")):
         if path.is_file() and _is_harness_file(path.relative_to(pristine)):
@@ -514,6 +525,50 @@ def _changed_files(candidate: Path, pristine: Path) -> list[str]:
             if not (candidate / rel).is_file():
                 changed.append(str(rel))
     return sorted(set(changed))
+
+
+def candidate_edits(candidate: Path, pristine: Path, files=None) -> list[dict]:
+    """Transport a CLI's file-tree result without corrupting native extensions.
+
+    UTF-8 edits retain the existing ``content`` form. Other bytes use the same
+    ``content_b64`` and ``executable`` vocabulary as platform Snapshots. The flag
+    describes execution capability, not arbitrary POSIX permissions. A mode-only
+    executable change is an edit even when the file's bytes are unchanged.
+    """
+    candidate, pristine = Path(candidate), Path(pristine)
+    if candidate.is_symlink():
+        raise ValueError("CLI candidate root cannot be a symlink")
+    edits = []
+    for rel in (_changed_files(candidate, pristine) if files is None else files):
+        if not isinstance(rel, str) or not rel:
+            raise ValueError("CLI candidate edit must name a relative source path")
+        if not _is_harness_file(Path(rel)):
+            raise ValueError(f"CLI edit names generated state rather than candidate source: {rel}")
+        path, why = editor.candidate._target(candidate, rel)
+        if path is None:
+            raise ValueError(f"CLI candidate edit {rel!r} {why}")
+        if not path.exists():
+            edits.append({"path": rel, "delete": True})
+            continue
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError(f"CLI candidate edit is not a regular file: {rel}")
+        if path.stat().st_size > editor.candidate.MAX_EDIT_BYTES:
+            raise ValueError(f"CLI candidate edit exceeds {editor.candidate.MAX_EDIT_BYTES} bytes: {rel}")
+        data = path.read_bytes()
+        edit = {"path": rel}
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            edit["content_b64"] = base64.b64encode(data).decode("ascii")
+        else:
+            edit["content"] = text
+        original = pristine / rel
+        executable = bool(path.stat().st_mode & 0o111)
+        if ((original.is_file() and bool(original.stat().st_mode & 0o111) != executable)
+                or (not original.is_file() and executable)):
+            edit["executable"] = executable
+        edits.append(edit)
+    return edits
 
 
 def _summary_of(transcript: str) -> str:

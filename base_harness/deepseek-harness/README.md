@@ -98,3 +98,95 @@ modify a file. Native delegation depends on the installed CLI and its configurat
 When a child session is detected but complete child usage is unavailable, the trace
 retains observed parent usage and marks the total unknown. Use a fresh baseline
 after this adapter change.
+
+## Candidate extension resources
+
+The adapter stages the selected candidate's extensions into the task's private
+`DSH_HOME`, then starts the original native `headless` profile. The installation
+remains a separate read-only runtime. `AGENTS.md` is loaded by the native global
+instruction provider; `skills/<name>/SKILL.md` (or native flat Markdown skills)
+are discovered from `DSH_HOME/skills`. The candidate's `cordis.patch.yml` is the
+native profile patch. Native bundle configuration and the final platform model
+patch follow DSH's own composition order.
+
+Candidate `plugins/`, `hooks/`, `servers/`, `agents/`, `commands/`, `prompts/` and
+`output-styles/` are copied under `DSH_HOME/profiles/headless/`. These are resource
+locations, not automatic compatibility emulation. Register a JS/MJS plugin from
+`cordis.patch.yml` with `name: ./plugins/example.mjs`; it can register a tool,
+system-prompt section, command or native service. A style Markdown file or a
+subagent description must be consumed by that registration to have an effect.
+
+For hooks, insert the installed `@deepseek-ai/dsh-hooks-claude-code` or
+`@deepseek-ai/dsh-hooks-codex` plugin and configure its native fields. For example,
+Claude-format command hooks use `configPath: !!js
+dshHomePath('profiles/headless/hooks/hooks.json')` and may use `pluginRoot: !!js
+dshHomePath('profiles/headless')`. Unsupported hook types remain unsupported.
+MCP services use native `@deepseek-ai/dsh-mcp-client` entries, one per server;
+LSP services use native `@deepseek-ai/dsh-lsp-stdio` and the installed LSP seam.
+Their executables and dependencies must be prepared and visible in the task
+sandbox. The adapter does not install arbitrary dependencies or infer a service
+from an unregistered file.
+
+`settings.json` supplies native namespace settings as JSON (also valid YAML),
+staged as `DSH_HOME/settings.yaml`. Connection/model and credential namespaces
+are reserved by the experiment. Other supported native settings remain available.
+Optional `profile.json` is the native profile package manifest staged as
+`profiles/headless/package.json`; it may declare already prepared bundles and dependencies. Task execution does
+not invoke a package manager; unavailable modules fail native loading. Native startup failures are failures, not successful
+surface verification. Headless reads the profile at startup; the next invocation
+loads the next candidate, while an in-flight call keeps its original composition.
+
+`trace.jsonl` records a `candidate_surfaces` receipt containing relative source
+paths, destination paths, executable flags, and hashes. It is evidence of the
+selected resource bytes, not proof that each registration was exercised. The
+native effect control below observes the actual provider request, calls a
+candidate tool and skill, runs a native hook, and checks its resulting files:
+
+```sh
+HG_TEST_DSH_ROOT=/path/to/prepared/source-checkout \
+HG_TEST_DSH_NODE=/path/to/compatible/node \
+python -m pytest -q tests/quality/test_dsh_surfaces.py -k native_candidate
+```
+
+This control uses a local OpenAI-compatible stub and no real model API. Set
+`HG_TEST_DSH_CANDIDATE=/path/to/candidate` to test an existing candidate that
+implements the fixture's documented proof protocol, rather than generate the
+fixture in the test. The concrete protocol is in that test: instruction and style
+request markers, the `surface_proof` tool, the `surface-proof` skill, and a
+SessionStart hook with independently checked side effects. Additional services
+must have their own native effect controls; merely copying files or dumping the
+profile does not qualify them.
+
+The final model patch pins the ordinary global agent model and its provider.
+This does not constrain arbitrary JavaScript plugins, independent subagent
+provider connections, or tool code that creates a separate HTTP client. A formal
+experiment requiring one model route must enforce that boundary outside the
+candidate and account for child calls. The surface fixture asserts the model on
+every request received by its local provider; it does not establish a security
+boundary for all plugin-created routes or qualify native delegation.
+
+The current source-layout farm contains 280 package registrations: the historical
+277 plus the native LSP seam, stdio provider and model-facing LSP tool. A source
+runtime prepared for this template must include those installed packages. Npm
+releases use their own installed dependency closure; a missing extension package
+is a capability/version failure and must not be reported as a successful load.
+
+For the combined native qualification, generate a baseline candidate with
+`python tests/quality/test_dsh_surfaces.py --seed CANDIDATE --marker HG_INITIAL`.
+After a real Meta edit changes the marker to `HG_EDITED` throughout the candidate
+resources, verify with `--candidate CANDIDATE --marker HG_EDITED --receipt RECEIPT`
+and explicit `--runtime-root` / `--node` paths. This checks nine effects, including
+actual native command execution, a child with the candidate persona, profile
+configuration, and settings. The command records whether it used a prepared
+runtime or only an explicit diagnostic adapter binding. Native MCP/LSP controls
+live in `tests/quality/test_dsh_native_services.py` and exercise stdio servers.
+A passing local fixture is distinct from a paid Meta-edit receipt and from
+formal benchmark admission.
+
+To qualify the actual prepared source binding through HarnessGrad's production
+native sandbox, first prepare the candidate with `tools/configure_dsh_harness.py`,
+then add `--sandbox` to the basic candidate control. This mode requires a genuine
+`_dsh_runtime` inventory receipt, binds the selected source/runtime read-only,
+hides the platform checkout, and writes effects only through the task workspace.
+A source runtime may require a substantial first inventory scan; every bound
+file and link is checked rather than synthesizing a preparation receipt.

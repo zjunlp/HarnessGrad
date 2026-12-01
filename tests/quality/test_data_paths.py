@@ -209,7 +209,7 @@ def test_all_external_adapter_defaults_use_global_config_and_keep_layout(checkou
                     override.setenv(variable, str(tmp_path / "individual"))
                     assert paths.dataset_root(directory) == tmp_path / "individual"
                 checked.add(source.stem)
-    assert len(checked) == 55
+    assert len(checked) == 42
 
 
 def test_storage_diagnostics_do_not_discover_configuration_during_scoring(checkout, monkeypatch):
@@ -288,12 +288,14 @@ from harnessgrad import paths
 paths.CHECKOUT = Path(sys.argv[1])
 from data.scaffolds import registry
 from tools import datasets
-assert len(registry.published()) == 56
-assert len(datasets.datasets_with_downloads(source_fallback=True)) == 56
+assert len(registry.published()) == 43
+assert len(datasets.datasets_with_downloads(source_fallback=True)) == 43
 try:
     registry.load("appworld")
-except paths.DataRootNotConfigured as exc:
+except (paths.DataRootNotConfigured, ValueError) as exc:
     assert "Set HG_DATA_ROOT" in str(exc)
+    if not isinstance(exc, paths.DataRootNotConfigured):
+        assert isinstance(exc.__cause__, paths.DataRootNotConfigured)
 else:
     raise AssertionError("unconfigured AppWorld load must refuse data access")
 with patch.object(datasets, "_download", side_effect=AssertionError("network attempted")), \
@@ -338,29 +340,8 @@ def test_registry_does_not_mask_unrelated_import_errors_as_missing_storage(check
         registry.load("tau_bench")
 
 
-@pytest.mark.parametrize("family,name", [("qa", "bbeh"), ("research", "browsecomp")])
-def test_native_family_declarations_do_not_resolve_unconfigured_storage(
-        checkout, tmp_path, family, name):
-    if family == "qa":
-        from data.scaffolds.native_qa import Dataset
-        adapter = Dataset(name)
-        root = adapter.root
-        access = adapter.records
-    else:
-        from data.scaffolds.native_research.adapter import Adapter
-        adapter = Adapter(name)
-        root = adapter.root
-        access = adapter.manifest
-    assert isinstance(root, paths.DatasetPath)
-    with pytest.raises(paths.DataRootNotConfigured, match="Set HG_DATA_ROOT"):
-        access()
 
 
-def test_native_qa_refuses_data_inside_the_checkout(tmp_path):
-    from data.scaffolds.native_qa import Dataset
-    adapter = Dataset("bbeh", ROOT / "data")
-    with pytest.raises(ValueError, match="outside the platform tree"):
-        adapter.records()
 
 
 def test_lint_rejects_machine_specific_root_defaults(checkout):

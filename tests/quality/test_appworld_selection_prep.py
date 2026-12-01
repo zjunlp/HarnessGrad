@@ -26,8 +26,8 @@ def inputs(monkeypatch):
     monkeypatch.setattr(campaign, 'preflight_appworld_data', lambda: None)
     model = {'backend':'openai', 'name':'synthetic', 'endpoint':'http://127.0.0.1:8002/v1',
              'weights_sha256':'1'*64, 'tokenizer_sha256':'2'*64, 'deployment_sha256':'3'*64}
-    bindings = {'model':model, 'harness_runtimes':{'miniagent':{'files':[], 'environment':{}}}}
-    budgets = {'miniagent': {'deadline_s':900, 'request_timeout_s':120, 'output_tokens':2048,
+    bindings = {'model':model, 'harness_runtimes':{'fixture-harness':{'files':[], 'environment':{}}}}
+    budgets = {'fixture-harness': {'deadline_s':900, 'request_timeout_s':120, 'output_tokens':2048,
                              'trials':1, 'seed':42, 'jobs':1, 'native_settings':{},
                              'context_policy':'native-defaults'}}
     calls = []
@@ -42,35 +42,35 @@ def inputs(monkeypatch):
 
 def test_selection_uses_explicit_budget_and_current_frozen_pilot_contract(inputs):
     bindings, budgets, calls = inputs
-    result = prep.prepare(bindings, budgets, ['miniagent'])
+    result = prep.prepare(bindings, budgets, ['fixture-harness'])
     assert result['schema'] == state.SELECTION_SCHEMA
     assert [len(result['pools'][pool]['selected']) for pool in state.POOLS] == [9,6,17,30]
     assert [result['pools'][pool]['eligible'] for pool in state.POOLS] == [100,70,180,400]
-    assert calls == [('miniagent', pool) for pool in state.POOLS]
-    assert all(item['model'] == bindings['model'] and item['budget'] == budgets['miniagent']
+    assert calls == [('fixture-harness', pool) for pool in state.POOLS]
+    assert all(item['model'] == bindings['model'] and item['budget'] == budgets['fixture-harness']
                for item in result['identities'].values())
     assert result['prepared_for_review'] is True
-    campaign.validate_selection(result, ['miniagent'], list(state.POOLS))
+    campaign.validate_selection(result, ['fixture-harness'], list(state.POOLS))
 
 
 def test_incomplete_or_invalid_budget_never_becomes_an_identity(inputs):
     bindings, budgets, _ = inputs
-    budgets['miniagent']['jobs'] = 0
+    budgets['fixture-harness']['jobs'] = 0
     with pytest.raises(state.RecoveryError, match='invalid budget'):
-        prep.prepare(bindings, budgets, ['miniagent'])
-    budgets['miniagent']['jobs'] = 1
-    del budgets['miniagent']['request_timeout_s']
+        prep.prepare(bindings, budgets, ['fixture-harness'])
+    budgets['fixture-harness']['jobs'] = 1
+    del budgets['fixture-harness']['request_timeout_s']
     with pytest.raises(state.RecoveryError, match='incomplete execution budget'):
-        prep.prepare(bindings, budgets, ['miniagent'])
+        prep.prepare(bindings, budgets, ['fixture-harness'])
 
 
 def test_missing_runtime_and_duplicate_harness_are_rejected(inputs):
     bindings, budgets, _ = inputs
     with pytest.raises(state.RecoveryError, match='unique'):
-        prep.prepare(bindings, budgets, ['miniagent', 'miniagent'])
+        prep.prepare(bindings, budgets, ['fixture-harness', 'fixture-harness'])
     bindings['harness_runtimes'] = {}
     with pytest.raises(state.RecoveryError, match='runtime inventory'):
-        prep.prepare(bindings, budgets, ['miniagent'])
+        prep.prepare(bindings, budgets, ['fixture-harness'])
 
 
 def test_changing_data_while_preparing_blocks_selection(inputs, monkeypatch):
@@ -83,7 +83,7 @@ def test_changing_data_while_preparing_blocks_selection(inputs, monkeypatch):
         return result
     monkeypatch.setattr(prep, 'current_identity', drift)
     with pytest.raises(state.RecoveryError, match='changed while'):
-        prep.prepare(bindings, budgets, ['miniagent'])
+        prep.prepare(bindings, budgets, ['fixture-harness'])
 
 
 def test_cli_creates_one_fresh_file_and_never_overwrites(tmp_path, inputs, monkeypatch, capsys):
@@ -91,7 +91,7 @@ def test_cli_creates_one_fresh_file_and_never_overwrites(tmp_path, inputs, monke
     bp, up, out = (tmp_path / name for name in ('bindings.json', 'budgets.json', 'selection.json'))
     bp.write_text(json.dumps(bindings)); up.write_text(json.dumps(budgets))
     monkeypatch.setattr(prep, 'ensure_frozen', lambda: None)
-    args = ['--bindings', str(bp), '--budgets', str(up), '--harness', 'miniagent', '--output', str(out)]
+    args = ['--bindings', str(bp), '--budgets', str(up), '--harness', 'fixture-harness', '--output', str(out)]
     assert prep.main(args) == 0
     original = out.read_bytes()
     result = json.loads(capsys.readouterr().out)
@@ -110,7 +110,7 @@ def test_dirty_platform_refuses_before_any_output(tmp_path, inputs, monkeypatch)
         raise state.RecoveryError('execution requires a clean frozen worktree')
     monkeypatch.setattr(prep, 'ensure_frozen', dirty)
     with pytest.raises(SystemExit):
-        prep.main(['--bindings', str(bp), '--budgets', str(up), '--harness', 'miniagent', '--output', str(out)])
+        prep.main(['--bindings', str(bp), '--budgets', str(up), '--harness', 'fixture-harness', '--output', str(out)])
     assert not out.exists()
 
 
@@ -177,11 +177,13 @@ def test_overlay_is_checked_during_launch_environment_creation(tmp_path, inputs,
     from tools import launch_appworld_harness_baselines as launcher
     bindings,budgets,_=inputs
     identity=prep.current_identity({'schema':state.IDENTITY_SCHEMA,'dataset':'appworld',
-        'harness':'miniagent','pool':'train','side':'train','model':bindings['model'],
-        'budget':budgets['miniagent'],'policy':state.POLICY},bindings)
+        'harness':'fixture-harness','pool':'train','side':'train','model':bindings['model'],
+        'budget':budgets['fixture-harness'],'policy':state.POLICY},bindings)
     runtime={'environment':{},'files':[]};identity['runtime_sha256']=state.digest(runtime)
     monkeypatch.setattr(launcher,'dataset_environment',lambda:{'HG_APPWORLD_IMAGE':'sha256:'+'a'*64})
     monkeypatch.setattr(launcher,'runtime_binding',lambda *args:runtime)
+    monkeypatch.setattr(launcher,'harness_inputs',lambda *args:(tmp_path,{},
+        {'submission_sha256':'e'*64},'f'*64,runtime))
     def refuse(*args):
         raise state.RecoveryError('synthetic overlay mismatch')
     monkeypatch.setattr(launcher,'validate_appworld_overlay',refuse)

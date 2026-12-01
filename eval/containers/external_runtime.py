@@ -17,7 +17,7 @@ from harnessgrad.paths import main_checkout
 from eval.containers import bun_runtime, openclaw_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
-KINDS = frozenset({'bun', 'openclaw', 'codex', 'opencode', 'dsh', 'external'})
+KINDS = frozenset({'bun', 'openclaw', 'codex', 'opencode', 'dsh', 'claude', 'external'})
 
 
 class RuntimeUnavailable(ValueError):
@@ -67,7 +67,8 @@ def identities(repo, env=None, *, content=False):
         for kind, key, name, relative in (
                 ('codex', '_codex_runtime', 'codex', 'codex/codex_runtime.py'),
                 ('opencode', '_opencode_runtime', 'opencode', 'opencode/opencode_runtime.py'),
-                ('dsh', '_dsh_runtime', 'deepseek-harness', 'deepseek-harness/dsh_runtime.py')):
+                ('dsh', '_dsh_runtime', 'deepseek-harness', 'deepseek-harness/dsh_runtime.py'),
+                ('claude', '_claude_runtime', 'claude-code', 'claude-code/claude_runtime.py')):
             if key in manifest:
                 helper = _provider(relative)
                 record = helper.resolve(repo, environment, forbidden=(ROOT, main_checkout(ROOT), repo))

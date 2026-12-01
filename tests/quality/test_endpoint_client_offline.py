@@ -276,11 +276,25 @@ def test_retry_after_and_explicit_no_retry(endpoint, monkeypatch):
 
 def test_experiment_with_only_method_credentials_cannot_post_an_edit(endpoint, tmp_path, monkeypatch):
     from harnessgrad.execution import method_runner
-    from native_helpers import fixture as policy_fixture
 
     url, requests, _ = endpoint
     setup_editor(monkeypatch, url)
-    base, req = policy_fixture(tmp_path)
+    base = tmp_path / 'harness'
+    base.mkdir()
+    (base / 'harness.json').write_text(json.dumps({
+        'name': 'endpoint-control', 'version': '1', 'entrypoint': 'agent.py',
+        'backend': 'cli', 'env_kinds': ['files']}))
+    (base / 'agent.py').write_text('print("fixture")\n')
+    evidence = base / '_harnessgrad'
+    evidence.mkdir()
+    (evidence / 'round.json').write_text(json.dumps({
+        'round': 0, 'score': 0.0, 'per_task': {}, 'identity': {}}))
+    work = tmp_path / 'method-work'
+    work.mkdir()
+    req = {'platform_api_version': '0.1.0', 'base_harness': str(base),
+           'workspace': str(work), 'trajectory_out': str(tmp_path / 'trajectory.json'),
+           'round_index': 1, 'epochs_remaining': 1, 'epochs_total': 1,
+           'epochs_measured': 0, 'task_ids': []}
     private = tmp_path / 'private'
     private.mkdir()
     monkeypatch.setenv('HARNESSGRAD_WORK_ROOT', str(private))
@@ -345,63 +359,3 @@ def test_retried_failure_before_success_marks_partial_usage_unknown(endpoint):
     assert caller.usage() == {'logical_calls': 1, 'transport_attempts': 2, 'calls': [
         {'prompt_tokens': 5, 'completion_tokens': 2, 'transport_attempts': 2,
          'unknown_transport_attempts': 1}]}
-
-
-@pytest.mark.parametrize('method, replies, changed_file, expected', [
-    ('skillopt', [{'edits': [{'path': 'skills/main.md', 'op': 'append',
-                              'content': 'Check the result.'}]}] * 3,
-     'skills/main.md', 'Check the result.'),
-    ('ace', [{'key_insight': 'Run checks', 'bullet_tags': []},
-             {'operations': [{'type': 'ADD', 'section': 'general', 'content': 'Run tests.'}]}],
-     'prompt.md', 'Run tests.'),
-    ('evo_harness', [
-        {'lesson': 'check status', 'trigger': 'shell', 'evidence': 'failure', 'scope_hint': 'shell'},
-        {'skills': [{'path': 'skills/shell/SKILL.md', 'name': 'shell', 'description': 'Shell checks',
-                     'source_task_ids': ['t2'], 'content': 'Check exit status.'}]}],
-     'skills/shell/SKILL.md', 'Check exit status.'),
-])
-def test_policy_stages_use_the_selected_cli_in_the_method_sandbox(
-        method, replies, changed_file, expected, endpoint, tmp_path, monkeypatch):
-    from harnessgrad.execution import method_runner
-    from native_helpers import fixture as policy_fixture
-
-    url, requests, _ = endpoint
-    setup_editor(monkeypatch, url)
-    base, req = policy_fixture(tmp_path)
-    work = Path(req['workspace'])
-    private = tmp_path / 'private'
-    private.mkdir()
-    monkeypatch.setenv('HARNESSGRAD_WORK_ROOT', str(private))
-    monkeypatch.setenv('HG_POLICY_CONFIG', '{"instruction_path":"prompt.md"}')
-    for variable in ('HG_IMPROVER', 'HG_IMPROVER_ARGS', 'HG_CODEX_HOME_SOURCE'):
-        monkeypatch.delenv(variable, raising=False)
-
-    program = work / 'meta-harness'
-    program.write_text(f'#!{sys.executable}\n' + '''import json
-from pathlib import Path
-root = Path(__file__).parent
-count = root / 'count'
-index = int(count.read_text()) if count.exists() else 0
-replies = json.loads((root / 'replies.json').read_text())
-(Path.cwd().parent / 'artifacts' / 'role-result.json').write_text(json.dumps(replies[index]))
-count.write_text(str(index + 1))
-''')
-    program.chmod(0o755)
-    (work / 'replies.json').write_text(json.dumps(replies))
-    identity = {'name': 'fixture', 'kind': 'cli', 'path': str(program)}
-    round_file = base / '_harnessgrad' / 'round.json'
-    point = json.loads(round_file.read_text())
-    point['identity']['improver'] = identity
-    round_file.write_text(json.dumps(point))
-    req['improver'] = identity
-    argv = [sys.executable, str(ROOT / 'methods' / method / 'run.py')]
-    result = method_runner._call_entrypoint(work, argv, req, timeout_s=30, sandboxed=True,
-                                           scratch=tmp_path, cwd=work, readonly=(base,),
-                                           improver=identity)
-    assert '_error' not in result, result
-    assert result['changed'], result
-    trajectory = json.loads(Path(req['trajectory_out']).read_text())
-    candidate = Path(trajectory['steps'][0]['harness_dir'])
-    assert expected in (candidate / changed_file).read_text()
-    assert int((work / 'count').read_text()) == len(replies)
-    assert not requests

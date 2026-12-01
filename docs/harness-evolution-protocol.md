@@ -375,9 +375,8 @@ the noise band.
 * **Component coverage in the historical study.** The reviewed Loop was one
   `agent.py` and a manifest, and its declaration therefore claims both as `control` and
   nothing else — `context`, `tools`, `verification`, `memory`, `cost` and `safety` are
-  deliberately unclaimed rather than split by guess. The widest declarations among the seven
-  are `miniagent` (seven components) and `openclaw` (five); the rest name two or three. The
-  reading works and is tested; a claim like "context handling improved" needs a harness whose
+  deliberately unclaimed rather than split by guess. Component attribution depends on the selected Harness and its declared paths.
+  The attribution is tested; a claim like "context handling improved" needs a harness whose
   files separate along the components first.
   Historical runs may predate component declarations; missing attribution is not evidence
   that no component changed.

@@ -6,7 +6,7 @@ Ordered by number of credited entries. `since` is the month an entry was adopted
 
 <a id="xubqpanda"></a>
 
-## [@Xubqpanda](https://github.com/Xubqpanda) — 61 entries
+## [@Xubqpanda](https://github.com/Xubqpanda) — 35 entries
 
 Buqiang Xu. platform core; every harness and method in this catalogue
 
@@ -17,66 +17,40 @@ Buqiang Xu. platform core; every harness and method in this catalogue
 - `opencode` — 2026-10-12 — opencode CLI, measured through the recording relay
 - `deepseek-harness` — 2026-10-20 — DeepSeek open harness
 - `openclaw` — 2026-10-20 — OpenClaw agent runtime
-- `miniagent` — 2026-10-22 — small teaching harness, easy to edit
 - `miniswe` — 2026-10-24 — minimal SWE-style harness
 - `oracle` — 2026-10-24 — control harness that always answers correctly
+- `claude-code` — 2026-12-01 — official native Claude Code CLI with candidate-owned extension resources
 
 **method**
 
 - `dgm` — 2026-10-24 — Darwin Godel Machine: edit the harness, keep what scores
 - `rrsi` — 2026-10-24 — reflective RSI loop
-- `adas` — 2026-10-25 — meta-agent search over harness designs
 - `ahe` — 2026-10-25 — agentic harness engineering
-- `ace` — 2026-10-26 — playbook grows from the run's own traces
-- `skillopt` — 2026-10-26 — skills as the editable surface
-- `evo_harness` — 2026-10-27 — evolutionary search over the harness itself
-- `evoprompt` — 2026-10-27 — evolutionary prompt search
-- `opro` — 2026-10-28 — optimization by prompting
 - `tthe` — 2026-10-28 — test-time harness evolution
 - `dream_rsi` — 2026-10-29 — dream-then-refine RSI
 - `sica_ci` — 2026-10-29 — self-improving coding agent
-- `darwinx` — 2026-10-30 — Darwinian tree search over harness variants
-- `gepa` — 2026-10-30 — reflective prompt evolution
-- `arbor` — 2026-10-31 — tree-structured research agent
 - `hyperagents` — 2026-10-31 — hyperagent edit proposals
 - `harnessx` — 2026-11-01 — harness crossover from the search frontier
 - `meta_harness` — 2026-11-01 — a harness that edits harnesses
-- `modular_rsi` — 2026-11-02 — modular blocks are edited one at a time
 
 **benchmark**
 
-- `bbeh` — 2026-10-24 — hard reasoning; the light first real experiment
-- `deepsearchqa` — 2026-10-28 — search and judge services must be provisioned
 - `appworld` — 2026-10-29 — stateful API tasks; TGC verified
 - `agentdojo` — 2026-11-03 — declared adapter
 - `alfworld` — 2026-11-03 — declared adapter
 - `authored_example_fix_bug` — 2026-11-03 — declared adapter
 - `bird_minidev` — 2026-11-03 — declared adapter
-- `browsecomp` — 2026-11-03 — declared adapter
 - `chessbench_puzzles` — 2026-11-03 — declared adapter
 - `ds1000` — 2026-11-03 — declared adapter
 - `fever` — 2026-11-03 — declared adapter
-- `harvey_lab` — 2026-11-03 — declared adapter
-- `hle` — 2026-11-03 — declared adapter
 - `hotpotqa` — 2026-11-03 — declared adapter
 - `jericho` — 2026-11-03 — declared adapter
-- `livemathbench` — 2026-11-03 — declared adapter
-- `math` — 2026-11-03 — declared adapter
-- `math500` — 2026-11-03 — declared adapter
 - `musique` — 2026-11-03 — declared adapter
-- `nq` — 2026-11-03 — declared adapter
-- `officeqa_pro` — 2026-11-03 — declared adapter
 - `reasoning_gym` — 2026-11-03 — declared adapter
 - `scienceworld` — 2026-11-03 — declared adapter
-- `searchqa` — 2026-11-03 — declared adapter
 - `spreadsheetbench` — 2026-11-03 — declared adapter
-- `supergpqa` — 2026-11-03 — declared adapter
-- `swe_bench` — 2026-11-03 — declared adapter
 - `tau_bench` — 2026-11-03 — declared adapter
-- `travelplanner` — 2026-11-03 — declared adapter
 - `twowikimultihopqa` — 2026-11-03 — declared adapter
-- `widesearch` — 2026-11-03 — declared adapter
-- `workbench` — 2026-11-03 — declared adapter
 - `ptc_bench` — 2026-11-25 — declared adapter
 - `wtm_bench` — 2026-11-25 — Declared adapter for Microsoft's curated Level 5 workbook tasks.
 
@@ -101,32 +75,6 @@ Harbor. Harbor framework and benchmark adapter contributions; original benchmark
 - `tau2_bench` — 2026-11-03 — dual-control adapter: v0.1.0 pin, private user simulator, official ALL scorer; HarnessGrad integration: Xubqpanda
 - `tau3_bench` — 2026-11-03 — declared adapter; HarnessGrad integration: crepuscular-drizzle
 
-<a id="crepuscular-drizzle"></a>
-
-## [@crepuscular-drizzle](https://github.com/crepuscular-drizzle) — 11 entries
-
-Wen Yu. dataset storage contract: explicit, portable roots instead of machine literals
-
-**harness**
-
-- `loop-vision` — 2026-11-27 — Loop with image attachments for vision-capable models
-
-**benchmark**
-
-- `costbench` — 2026-11-03 — declared adapter
-- `costbench_dynamic` — 2026-11-03 — declared adapter
-- `memoryagentbench` — 2026-11-03 — declared adapter
-- `personamem_v2` — 2026-11-03 — declared adapter
-- `robocasa365` — 2026-11-27 — RoboCasa365 kitchen simulator and held-out leaderboard episodes
-
-**platform**
-
-- `platform core` — 2026-10-01 — driver, rounds, sandbox, records, scoring
-- `dataset root resolver` — 2026-11-03 — one place that answers where a dataset's bytes live; no machine literal in an adapter
-- `dataset storage migration` — 2026-11-03 — 58 adapters moved from an operator's absolute path to one resolver: HG_DATA_<NAME> > HG_DATA_ROOT, no implicit directory, portable catalogues
-- `env-file precedence` — 2026-11-03 — shell > worktree .env > primary .env, read without importing an adapter
-- `provisioning CLI` — 2026-11-03 — per-dataset fetch/check from the adapter's own declaration
-
 <a id="trancefornow"></a>
 
 ## [@trancefornow](https://github.com/trancefornow) — 11 entries
@@ -149,3 +97,25 @@ Trance. method launch validation and measurement identity
 - `measurement identity in the matrix` — 2026-11-03 — a row carries the harness, split and scorer identity its score was measured with
 - `method launch validation` — 2026-11-03 — refuses a method that cannot start before a round spends a model call
 - `readiness rows` — 2026-11-03 — editor and method are separate pre-H0 rows
+
+<a id="crepuscular-drizzle"></a>
+
+## [@crepuscular-drizzle](https://github.com/crepuscular-drizzle) — 10 entries
+
+Wen Yu. dataset storage contract: explicit, portable roots instead of machine literals
+
+**benchmark**
+
+- `costbench` — 2026-11-03 — declared adapter
+- `costbench_dynamic` — 2026-11-03 — declared adapter
+- `memoryagentbench` — 2026-11-03 — declared adapter
+- `personamem_v2` — 2026-11-03 — declared adapter
+- `robocasa365` — 2026-11-27 — RoboCasa365 kitchen simulator and held-out leaderboard episodes
+
+**platform**
+
+- `platform core` — 2026-10-01 — driver, rounds, sandbox, records, scoring
+- `dataset root resolver` — 2026-11-03 — one place that answers where a dataset's bytes live; no machine literal in an adapter
+- `dataset storage migration` — 2026-11-03 — 58 adapters moved from an operator's absolute path to one resolver: HG_DATA_<NAME> > HG_DATA_ROOT, no implicit directory, portable catalogues
+- `env-file precedence` — 2026-11-03 — shell > worktree .env > primary .env, read without importing an adapter
+- `provisioning CLI` — 2026-11-03 — per-dataset fetch/check from the adapter's own declaration

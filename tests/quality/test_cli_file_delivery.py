@@ -32,7 +32,7 @@ def test_platform_renders_public_content_once_without_private_metadata(tmp_path)
     try:
         saved = json.loads(workspace.write_public_task(with_cli_task({**rendered, 'cli_task': 'forged'})).read_text())
         assert saved['cli_task'] == public
-        for name in ('codex', 'deepseek-harness', 'openclaw', 'opencode'):
+        for name in ('codex', 'deepseek-harness', 'openclaw', 'opencode', 'claude-code'):
             mod = adapter(name)
             prompt = mod.task_prompt(saved, {'prompt': {'preamble': 'Editable'}}) if name == 'deepseek-harness' else mod.task_prompt(saved)
             assert public in prompt

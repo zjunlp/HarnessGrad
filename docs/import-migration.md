@@ -98,13 +98,9 @@ Improver configuration and resolver functions are owned by `harnessgrad.improver
 
 Run-summary implementation is owned by `harnessgrad.evidence_reports.run_summary`; the existing `tools/analysis/run_summary.py` command and Python import delegate to the same module used by the driver.
 
-Native research data conversion is owned by `data.scaffolds.native_research.conversion`; the existing `tools/prepare_native_research.py` command and ordinary Python import delegate to the same implementation. The isolated preparation worker imports the dataset-layer owner directly.
-
 Registry, command-verifier, public native verifier and tool-relay platform code now use `harnessgrad.datasets.runtime` directly. The former `harnessgrad.dataset_runtime` import now refuses with migration guidance. This import-only change does not change the recorded data or scorer identities, although the platform content identity changes.
 
 The private dataset provider worker now imports the canonical runtime. Its source participates in ChessBench loading, so ChessBench’s loader fingerprint changes; its declared data source and scorer fingerprints do not. Existing reuse checks treat the changed loader conservatively.
-
-Native QA loading and preparation now use the canonical dataset runtime. Their source contributes to the MATH and MATH-500 loader fingerprints, so those fingerprints change; their declared data and scorer fingerprints remain separate and unchanged.
 
 Spreadsheet actor binding and native benchmark declaration validation use the canonical dataset runtime. Their import-only migrations leave the currently opted-in dataset source and scorer identities unchanged; the platform content identity still changes.
 

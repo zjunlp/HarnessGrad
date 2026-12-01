@@ -107,7 +107,7 @@ In the actor sandbox, run `python3 robocasa365_client.py observe --image-dir vie
 On the pinned Gym path, `step_many` runs physics and checks success at every step,
 and renders RGB views on the last executed step of the batch.
 
-Select `--harness loop-vision` with a vision-capable model endpoint to attach the saved camera PNGs to model requests. [Loop Vision setup](../../../base_harness/loop-vision/README.md)
+Saved camera PNGs remain task observations. A candidate Harness can decide how to read them and whether to include them in requests to its configured vision-capable model endpoint.
 
 Run `python3 data/datasets/robocasa365/control.py` to check kitchen startup, the three views, a zero action, and the sealed zero score through HarnessGrad without a model.
 

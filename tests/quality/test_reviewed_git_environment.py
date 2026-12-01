@@ -29,19 +29,19 @@ def reviewed_env(home,system,monkeypatch):
     monkeypatch.setenv('GIT_CONFIG_VALUE_0','/unreviewed/hooks')
     runtime={'environment':{}, 'harness_filesystem':{
         'schema':'harnessgrad-owned-source-filesystem-v1','sha256':'1'*64,'entries':1},
-        'harness_source':{'path':str((ROOT/'base_harness/miniagent').resolve()),
+        'harness_source':{'path':str((ROOT/'base_harness/loop').resolve()),
                           'submission_sha256':'2'*64,'manifest_sha256':'3'*64},
         'launch_entry':{'python':str(Path(sys.executable).resolve()),'python_sha256':'4'*64,
                         'driver':str((ROOT/'driver.py').resolve()),'driver_sha256':'5'*64}}
-    monkeypatch.setattr(launcher,'harness_inputs',lambda *a:(ROOT/'base_harness/miniagent',{},
+    monkeypatch.setattr(launcher,'harness_inputs',lambda *a:(ROOT/'base_harness/loop',{},
                                                             {'submission_sha256':'2'*64},'3'*64,runtime))
     monkeypatch.setattr(launcher,'validate_appworld_overlay',lambda *a:None)
     monkeypatch.setattr(launcher,'dataset_environment',lambda:{'HG_DATA_APPWORLD':'/synthetic/unused'})
-    identity={'harness':'miniagent','pool':'train',
+    identity={'harness':'loop','pool':'train',
               'runtime_sha256':launcher.digest(launcher.runtime_commitment(runtime)),
               'model':{'backend':'openai','name':'synthetic','endpoint':'http://127.0.0.1:1/v1'},
               'budget':{'output_tokens':10,'deadline_s':60,'request_timeout_s':10,'native_settings':{}}}
-    env=launcher.execution_environment(identity,{'harness_runtimes':{'miniagent':{}}})
+    env=launcher.execution_environment(identity,{'harness_runtimes':{'loop':{}}})
     assert not any(key.startswith('GIT_') for key in env)
     return env
 

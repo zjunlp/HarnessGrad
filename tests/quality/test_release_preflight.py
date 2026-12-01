@@ -93,18 +93,29 @@ def test_model_free_and_external_methods_are_not_assumed_to_need_editor(name,tmp
     assert readiness.configuration_checks(args('dgm',rounds=0))==[]
 
 
-def test_instruction_module_and_trial_requirements_are_local(monkeypatch, declared_cli):
-    rows=readiness.configuration_checks(args('opro'))
+def test_instruction_module_and_trial_requirements_are_local(monkeypatch, declared_cli, tmp_path):
+    # Exercise requirement declarations with an authored method, independently of
+    # any published method implementation or third-party search strategy.
+    requirements = {'instruction_file': True}
+    monkeypatch.setattr(readiness, '_method_plan', lambda _args: {
+        'name': 'authored-requirements-control', 'requires': requirements,
+        'needs_editor': False})
+    tree = tmp_path / 'harness'
+    tree.mkdir()
+    (tree / 'harness.json').write_text(json.dumps({
+        'name': 'requirements-control', 'version': '1', 'entrypoint': 'agent.py'}))
+    (tree / 'agent.py').write_text('pass\n')
+    rows = readiness.configuration_checks(args(harness_dir=str(tree)))
     assert not rows[-1].ok and 'instruction_path' in rows[-1].detail
-    assert readiness.configuration_checks(args('opro',harness='miniagent',
-        harness_dir=str(ROOT/'base_harness/miniagent')))[-1].ok
-    rows=readiness.configuration_checks(args('modular_rsi'))
+    (tree / 'AGENTS.md').write_text('Authored instruction resource.\n')
+    assert readiness.configuration_checks(args(harness_dir=str(tree)))[-1].ok
+    requirements.clear(); requirements.update(modules=True, min_trials=2)
+    rows = readiness.configuration_checks(args(harness_dir=str(tree)))
     assert not rows[-1].ok
-    monkeypatch.setenv('HG_POLICY_CONFIG',json.dumps({'modules':{'core':['agent.py']}}))
-    rows=readiness.configuration_checks(args('modular_rsi',trials=2))
-    assert rows[-1].ok
-    monkeypatch.setenv('HG_POLICY_CONFIG',json.dumps({'modules':{'core':['../private']}}))
-    assert not readiness.configuration_checks(args('modular_rsi',trials=2))[-1].ok
+    monkeypatch.setenv('HG_POLICY_CONFIG', json.dumps({'modules': {'core': ['agent.py']}}))
+    assert readiness.configuration_checks(args(harness_dir=str(tree), trials=2))[-1].ok
+    monkeypatch.setenv('HG_POLICY_CONFIG', json.dumps({'modules': {'core': ['../private']}}))
+    assert not readiness.configuration_checks(args(harness_dir=str(tree), trials=2))[-1].ok
 
 
 @contextmanager
@@ -228,7 +239,20 @@ def test_whole_pool_status_failure_does_not_override_selected_source_ready(selec
         'detail':'other instance runtime not provisioned'}
     monkeypatch.setattr(readiness.datasets,'published',lambda:('demo',))
     monkeypatch.setenv('HG_JUDGE_BASE_URL','http://127.0.0.1:1/v1');config.reset()
+    # This control isolates selected dataset readiness, without the separate
+    # managed-Python actor sandbox requirement of the shipped Loop template.
+    harness=tmp_path/'source-ready-fixture';harness.mkdir()
+    (harness/'harness.json').write_text(json.dumps({'name':'source-ready-fixture',
+        'version':'test','entrypoint':'agent.py','backend':'cli','env_kinds':['files','exec']}))
+    (harness/'agent.py').write_text('''import argparse
+from pathlib import Path
+p=argparse.ArgumentParser();p.add_argument('--task');p.add_argument('--workdir')
+a=p.parse_args();w=Path(a.workdir);w.mkdir(parents=True,exist_ok=True)
+(w/'answer.txt').write_text('fixture')
+(w/'trace.jsonl').write_text('{}\\n')
+''')
     plan=args(dataset='demo',tasks='chosen',split='declared',rounds=0,sandbox=False,
+        harness='source-ready-fixture',harness_dir=str(harness),
         runs_root=str(tmp_path/'runs'),work_root=str(tmp_path/'work'),check_net=False)
     rows=readiness.plan_checks(plan)
     dataset=next(row for row in rows if row.name=='dataset')

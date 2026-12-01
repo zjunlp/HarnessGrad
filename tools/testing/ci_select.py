@@ -67,23 +67,16 @@ FIXTURE_CONSUMERS = {
     "tests/fixtures/costbench_runtime_import/": ("test_costbench_runtime_import.py",),
     "tests/fixtures/gaia_preparation_runtime_import/": ("test_gaia_preparation_runtime.py", "test_gaia_snapshot_attestation.py"),
     "tests/fixtures/command_control_runtime_import/": ("test_gaia_snapshot_attestation.py",),
-    "tests/fixtures/native_research_runtime_import/": ("test_native_research_runtime_import.py",),
-    "tests/fixtures/native_web_relay_migration/": ("test_web_gateway_ownership.py",),
     "tests/fixtures/snapshot_migration/": ("test_run_snapshots.py",),
     "tests/fixtures/dataset_runtime_identity/": ("test_dataset_runtime_identity.py",),
     "tests/fixtures/platform_dataset_runtime_import/": ("test_platform_dataset_runtime_import.py",),
     "tests/fixtures/dataset_runtime_import_migration/": ("test_dataset_runtime_import_migration.py",),
     "tests/fixtures/runtime_consumer_import_migration/": ("test_runtime_consumer_import_migration.py",),
     "tests/fixtures/chessbench_native_sources/": ("test_chess_native_preparation.py", "test_chessbench_stepwise_runner.py"),
-    "tests/fixtures/math_scoring_identity/": ("test_math_managed_execution.py",),
     "tests/fixtures/locomo_scoring_identity/": ("test_locomo_provenance.py",),
     "tests/fixtures/strongreject_scoring_identity/": ("test_strongreject_provenance.py",),
     "tests/fixtures/reasoning_gym_scoring_identity/": ("test_reasoning_gym_provenance.py",),
     "tests/fixtures/spreadsheet_scoring_identity/": ("test_spreadsheet_provenance.py",),
-    "tests/fixtures/policy_ports/": ("test_policy_port_pre_refactor_compat.py",
-                                     "test_evo_harness_pre_refactor_compat.py",
-                                     "test_gepa_pre_refactor_compat.py"),
-    "tests/fixtures/hg_bfclguard/": ("test_bfclguard_reachability.py",),
     "tests/fixtures/aggregation_s9_before.json": ("test_aggregation_policies.py",),
 }
 
@@ -163,12 +156,10 @@ def select(paths: list[str]) -> tuple[list[str], list[str]]:
 
     for path in paths:
         stem = _stem(Path(path).name)
-        # Top-level method modules and policy_ports are shared by several methods,
-        # and now by customization. A basename-selected test family cannot capture
-        # that dependency graph, so defer to the full suite.
-        shared_method = path.startswith('methods/policy_ports/') or (
-            path.startswith('methods/') and '/' not in path[len('methods/'):]
-            and path.endswith('.py'))
+        # Top-level method modules are shared by several implementations.
+        # A basename-selected test family cannot capture that dependency graph.
+        shared_method = (path.startswith('methods/')
+                         and '/' not in path[len('methods/'):] and path.endswith('.py'))
         if shared_method or any(path == core or path.startswith(core) for core in CORE):
             return [], [f"{path} is a core path: running everything"]
         if path.startswith("tests/fixtures/"):
@@ -216,10 +207,6 @@ def select(paths: list[str]) -> tuple[list[str], list[str]]:
                 return [], [f"{path} has no method-specific tests mapped: running everything"]
             wanted = specific + _matching(("test_method_",))
             picked.update(wanted)
-            if method in ('ace', 'skillopt'):
-                picked.add('test_policy_port_pre_refactor_compat.py')
-            if method in ('gepa', 'opro'):
-                picked.add('test_native_method_integration.py')
             reasons.append(f"{path}: {len(wanted)} method tests")
         elif path.startswith("tools/diagnostics/"):
             diagnostic_tests = {
@@ -238,11 +225,11 @@ def select(paths: list[str]) -> tuple[list[str], list[str]]:
         elif path.startswith("tools/validation/"):
             validation_tests = {
                 'tools/validation/check_trace_contract.py': ('test_trace_contract.py',
-                    'test_miniagent_harness.py', 'test_new_harness_platform.py',
+                    'test_new_harness_platform.py',
                     'test_miniswe_exec_platform.py', 'test_openclaw_harness.py'),
                 'tools/validation/validate_run.py': ('test_run_schema.py',),
                 'tools/validation/__init__.py': ('test_trace_contract.py', 'test_run_schema.py',
-                    'test_miniagent_harness.py', 'test_new_harness_platform.py',
+                    'test_new_harness_platform.py',
                     'test_miniswe_exec_platform.py', 'test_openclaw_harness.py'),
             }
             consumers = validation_tests.get(path)

@@ -294,18 +294,18 @@ def configuration_checks(args):
             instruction = options.get('instruction_path')
             choices = [p for p in ('prompts/system.md','prompt.md','CLAUDE.md','AGENTS.md') if _resource(root,p)]
             if not (instruction and _resource(root,instruction)) and not (instruction is None and len(choices)==1):
-                error = 'declare a loaded instruction_path in HG_POLICY_CONFIG or use a prompt-carrying harness (e.g. miniagent)'
+                error = 'declare a loaded instruction_path in HG_POLICY_CONFIG or use a prompt-carrying harness (e.g. claude-code)'
         if requires.get('modules'):
             minimum = max(minimum, options.get('num_rollouts', 2))
             if getattr(args, 'trials', 1) < minimum:
-                error = f"ModularRSI needs --trials >= num_rollouts ({minimum})"
+                error = f"method needs --trials >= num_rollouts ({minimum})"
             modules = options.get('modules')
             if (not isinstance(modules,dict) or not modules or any(not isinstance(v,list) or not v for v in modules.values())):
-                error = 'ModularRSI needs explicit HG_POLICY_CONFIG modules {name:[relative files]}'
+                error = 'method needs explicit HG_POLICY_CONFIG modules {name:[relative files]}'
             else:
                 paths = [p for values in modules.values() for p in values]
                 if len(paths)!=len(set(paths)) or any(not _resource(root,p) for p in paths):
-                    error = 'ModularRSI modules need disjoint existing harness files'
+                    error = 'method modules need disjoint existing harness files'
         checks.append(Check('method', True, not error, error or
             (f"LightRSI base {method['name']}: potential requirements checked; saturated rounds may skip it"
              if method.get('wrapper') else f"{method['name']}: local requirements configured; editor checked separately")))

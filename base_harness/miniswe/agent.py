@@ -55,6 +55,47 @@ CONFIG = "mini.yaml"
 #: Comparable to `base_harness/loop`'s 32.
 DEFAULT_STEP_LIMIT = 30
 
+# Native behavior belongs to the candidate. Third-party dependencies still come
+# from its locked interpreter; the upstream package itself is source-versioned.
+SOURCE_ROOT = Path(__file__).resolve().parent / "runtime"
+
+
+def _candidate_source() -> Path | None:
+    package = SOURCE_ROOT / "minisweagent"
+    if not os.path.lexists(package):
+        # Older prepared candidates retain their external-distribution behavior.
+        return None
+    entry = package / "__init__.py"
+    if package.is_symlink() or entry.is_symlink() or not entry.is_file():
+        raise ValueError("MiniSWE candidate source must be an owned Python package")
+    if entry.resolve() != entry.absolute():
+        raise ValueError("MiniSWE candidate source must not use directory aliases")
+    if any(path.is_symlink() for path in package.rglob("*")):
+        raise ValueError("MiniSWE candidate source resources must be owned files, not symlinks")
+    return SOURCE_ROOT
+
+
+def _native_command(*, managed: bool, source: Path | None, receipt: Path) -> list[str]:
+    isolated = ["-I", "-B"] if managed else ["-B"]
+    if source is None:
+        return [sys.executable, *isolated, "-m", "minisweagent.run.mini"]
+    # -I deliberately ignores PYTHONPATH. Insert only this candidate's source
+    # inside the isolated interpreter rather than weakening runtime isolation.
+    code = ("import json,pathlib,runpy,sys;"
+            f"sys.path.insert(0,{str(source)!r});"
+            "import minisweagent;"
+            "sys.argv=['minisweagent.run.mini',*sys.argv[1:]];"
+            "\ntry: runpy.run_module('minisweagent.run.mini',run_name='__main__')"
+            "\nfinally:\n "
+            f"pathlib.Path({str(receipt)!r}).write_text(json.dumps({{"
+            "'package':str(pathlib.Path(minisweagent.__file__).resolve()),"
+            "'version':getattr(minisweagent,'__version__',None),"
+            "'modules':{name:str(pathlib.Path(module.__file__).resolve()) "
+            "for name,module in list(sys.modules.items()) "
+            "if name.startswith('minisweagent') and getattr(module,'__file__',None)}"
+            "}))")
+    return [sys.executable, *isolated, "-c", code]
+
 
 def _manifest() -> dict:
     try:
@@ -317,13 +358,18 @@ def run(task: dict, workdir: Path) -> int:
         timeout = float(env.get("HG_MINISWE_TIMEOUT_S", "780"))
     site = _site_for_child()
     managed = _managed_python()
+    source = _candidate_source()
     declared_model = model
     if managed:
         declared_model = (env.get("HG_AGENT_MINISWE_MODEL") or env.get("HG_AGENT_MODEL") or "").strip() or model
     # Select the distribution's config without importing mini's global startup.
     # A task-owned mini.yaml in cwd must not replace the Harness's configuration.
-    config = (str(Path(importlib.util.find_spec("minisweagent").origin).parent / "config" / CONFIG)
-              if managed else CONFIG)
+    if source is not None:
+        config = str(source / "minisweagent" / "config" / CONFIG)
+    elif managed:
+        config = str(Path(importlib.util.find_spec("minisweagent").origin).parent / "config" / CONFIG)
+    else:
+        config = CONFIG
     if backend == "mock":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import mock_model
@@ -348,15 +394,16 @@ def run(task: dict, workdir: Path) -> int:
                            # the platform bound. That is the difference between "the
                            # dependency was there" and "the harness found it", and only
                            # one of them survives a sandbox.
-                           "pythonpath": site},
+                           "pythonpath": site,
+                           "candidate_source": str(source) if source is not None else None},
                 "harness_version": _manifest().get("version")},
                 "task_id": task.get("task_id")})
             with (tempfile.TemporaryDirectory(prefix="hg-miniswe-") as scratch,
                   _cli_config(config, managed=managed) as (cli_config, config_fds)):
                 scratch_dir = Path(scratch)
                 trajectory = scratch_dir / "trajectory.json"
-                argv = [sys.executable, *(["-I", "-B"] if managed else []),
-                        "-m", "minisweagent.run.mini",
+                source_receipt = scratch_dir / "native-source.json"
+                argv = [*_native_command(managed=managed, source=source, receipt=source_receipt),
                         "--task", task_text(task),
                         "--model", model,
                         "--yolo", "--exit-immediately",
@@ -381,7 +428,7 @@ def run(task: dict, workdir: Path) -> int:
                 log_path = scratch_dir / "mini.log"
                 with log_path.open("w") as log:
                     proc = subprocess.Popen(argv, cwd=workdir, env=child, stdout=log,
-                                            stderr=subprocess.STDOUT, text=True, errors="replace",
+                                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                             pass_fds=config_fds)
                     timed_out = False
                     try:
@@ -391,6 +438,14 @@ def run(task: dict, workdir: Path) -> int:
                         proc.kill()
                         proc.wait()
                 summary = write_trace(trajectory, record)
+                if source is not None:
+                    native = json.loads(source_receipt.read_text()) if source_receipt.is_file() else None
+                    record({"native_source": native})
+                    if not timed_out and proc.returncode == 0 and (
+                            native is None or native.get("package") != str(source / "minisweagent/__init__.py")):
+                        record({"error": "MiniSWE candidate source did not report its loaded package"})
+                        print("miniswe: candidate source did not report its loaded package", file=sys.stderr)
+                        return 1
                 tail = " ".join(log_path.read_text(errors="replace").splitlines()[-3:])[-400:]
             if timed_out:
                 record({"error": "miniswe timed out", "timeout_s": timeout,

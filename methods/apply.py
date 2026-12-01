@@ -21,17 +21,25 @@ So the two files are two roles, not two drafts of one:
 The platform's is the one that decides. A method that skips this module and hands over a
 tree anyway is caught there, and the round is recorded as a failed step rather than as a
 weak harness.
+
+Whole-file edits accept UTF-8 ``content`` or canonical ``content_b64`` bytes.
+An optional boolean ``executable`` carries the same execution capability as a
+Snapshot, and can be used alone for an existing file. These additive forms keep
+native plugin assets and shell hooks intact; they cannot change the manifest or
+target source aliases. The decoded per-file limit applies to both forms.
 """
 from __future__ import annotations
 
 import json
+import base64
+import binascii
 try:
     from .source_tree import copy_harness
 except ImportError:
     from source_tree import copy_harness
 import os
 import shutil
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 #: A file a method may not rewrite: it *names* the harness, and a method that could edit
 #: it could rename the thing it is measured as.
@@ -41,7 +49,7 @@ PROTECTED = {"harness.json"}
 #: because it must never reach a measured tree: the harness runs inside that tree.
 CHANNEL = "_harnessgrad"
 
-#: Manifests and sources are text. A megabyte is a payload, not an edit.
+#: Applies to decoded content, including binary native extension assets.
 MAX_EDIT_BYTES = 2 * 1024 * 1024
 
 #: Directories that are never the harness's own source, so their syntax is not its
@@ -99,15 +107,27 @@ def _target(dest: Path, rel: str) -> tuple[Path | None, str | None]:
     harness and never meet the rule -- the guard was on the shape, not on the path, and
     the shape was the newer code.
     """
+    if (not isinstance(rel, str) or not rel or '\x00' in rel or '\\' in rel
+            or Path(rel).is_absolute() or PureWindowsPath(rel).drive
+            or '..' in Path(rel).parts):
+        return None, f"names a path outside the harness: {rel!r}"
     root = dest.resolve()
-    target = (dest / rel).resolve()
+    lexical = dest
+    for part in Path(rel).parts:
+        lexical = lexical / part
+        if lexical.is_symlink():
+            return None, f"names a symlink rather than an owned source file: {rel!r}"
+    try:
+        target = lexical.resolve()
+    except (OSError, RuntimeError) as exc:
+        return None, f"names an invalid source path: {rel!r}: {exc}"
     try:
         inside = os.path.commonpath([str(target), str(root)]) == str(root)
     except ValueError:                       # different drives, on Windows
         inside = False
     if not inside or target == root:
         return None, f"names a path outside the harness: {rel!r}"
-    if Path(rel).name in PROTECTED and Path(rel).parent == Path("."):
+    if target.relative_to(root).as_posix() in PROTECTED:
         return None, f"rewrites the protected file {rel!r}"
     return target, None
 
@@ -140,11 +160,17 @@ def apply(base: Path, dest: Path, edits) -> tuple[list[str], list[str]]:
         if not isinstance(edit, dict):
             problems.append(f"edit {index} is {type(edit).__name__}, not an object")
             continue
-        rel = str(edit.get("path") or "").lstrip("/")
-        if not rel:
+        rel = edit.get("path")
+        if not isinstance(rel, str) or not rel:
             problems.append(f"edit {index} names no path")
             continue
         target, why = _target(dest, rel)
+        # A legacy source copy can dereference links. Refuse an edited base
+        # alias as well, so neither copy policy authorizes editing through it.
+        _, base_why = _target(base, rel)
+        if why is None and base_why is not None:
+            why = base_why
+            target = None
         if target is None:
             problems.append(f"edit {index} ({rel!r}) {why}")
             continue
@@ -156,6 +182,9 @@ def apply(base: Path, dest: Path, edits) -> tuple[list[str], list[str]]:
         # put it, and `methods/editor.py:_ask_cli` dropped it silently in a `continue` on
         # `OSError`. Reported here rather than ignored, like every other rejection.
         if edit.get("delete") is True:
+            if 'content_b64' in edit or 'executable' in edit:
+                problems.append(f"edit {index} ({rel!r}) mixes deletion with file data or mode")
+                continue
             if not target.is_file():
                 problems.append(f"edit {index} ({rel!r}) is a deletion, but no such file "
                                 f"exists in the tree")
@@ -168,8 +197,41 @@ def apply(base: Path, dest: Path, edits) -> tuple[list[str], list[str]]:
             applied.append(rel)
             continue
 
+        executable = edit.get('executable')
+        if 'executable' in edit and type(executable) is not bool:
+            problems.append(f"edit {index} ({rel!r}) needs a boolean `executable` flag")
+            continue
         find, replace = edit.get("find"), edit.get("replace")
         content = edit.get("content")
+        encoded = edit.get('content_b64')
+        if 'content_b64' in edit:
+            if (not isinstance(encoded, str) or any(key in edit for key in ('content', 'find', 'replace'))):
+                problems.append(f"edit {index} ({rel!r}) needs only a `content_b64` string and optional executable flag")
+                continue
+            # Bound before allocating the decoded body and verify canonical
+            # encoding, not a permissive decoder that drops invalid characters.
+            if len(encoded) > 4 * ((MAX_EDIT_BYTES + 2) // 3):
+                problems.append(f"edit {index} ({rel!r}) is larger than {MAX_EDIT_BYTES} bytes")
+                continue
+            try:
+                data = base64.b64decode(encoded, validate=True)
+                if base64.b64encode(data).decode('ascii') != encoded:
+                    raise ValueError('non-canonical base64')
+            except (ValueError, binascii.Error) as exc:
+                problems.append(f"edit {index} ({rel!r}) has invalid `content_b64`: {exc}")
+                continue
+            if len(data) > MAX_EDIT_BYTES:
+                problems.append(f"edit {index} ({rel!r}) is larger than {MAX_EDIT_BYTES} bytes")
+                continue
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                _set_executable(target, executable)
+            except OSError as exc:
+                problems.append(f"edit {index} ({rel!r}) could not be written: {exc}")
+                continue
+            applied.append(rel)
+            continue
         if find is not None or replace is not None:
             # **A whole-file rewrite is a lossy regeneration.** Measured with a model
             # asked for `content`: `"content" must be the COMPLETE new file` (the old
@@ -190,7 +252,11 @@ def apply(base: Path, dest: Path, edits) -> tuple[list[str], list[str]]:
                 problems.append(f"edit {index} ({rel!r}) is larger than "
                                 f"{MAX_EDIT_BYTES} bytes")
                 continue
-            text = target.read_text(encoding="utf-8", errors="replace")
+            try:
+                text = target.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as exc:
+                problems.append(f"edit {index} ({rel!r}) cannot replace text in a non-UTF-8 file: {exc}")
+                continue
             hits = text.count(find)
             if hits == 0:
                 problems.append(f"edit {index} ({rel!r}): `find` does not appear in the "
@@ -206,28 +272,53 @@ def apply(base: Path, dest: Path, edits) -> tuple[list[str], list[str]]:
                 continue
             try:
                 target.write_text(text.replace(find, replace, 1), encoding="utf-8")
-            except OSError as exc:
+                _set_executable(target, executable)
+            except (OSError, UnicodeError) as exc:
                 problems.append(f"edit {index} ({rel!r}) could not be written: {exc}")
                 continue
             applied.append(rel)
             continue
 
+        if content is None and 'executable' in edit:
+            if not target.is_file():
+                problems.append(f"edit {index} ({rel!r}) changes executable flag on a missing file")
+                continue
+            try:
+                _set_executable(target, executable)
+            except OSError as exc:
+                problems.append(f"edit {index} ({rel!r}) could not change executable flag: {exc}")
+                continue
+            applied.append(rel)
+            continue
         if not isinstance(content, str):
             problems.append(f"edit {index} ({rel!r}) carries neither a `content` string "
                             f"nor a `find`/`replace` pair nor `delete: true`")
             continue
-        if len(content.encode("utf-8", "replace")) > MAX_EDIT_BYTES:
+        try:
+            data = content.encode('utf-8')
+        except UnicodeError as exc:
+            problems.append(f"edit {index} ({rel!r}) has invalid UTF-8 content: {exc}")
+            continue
+        if len(data) > MAX_EDIT_BYTES:
             problems.append(f"edit {index} ({rel!r}) is larger than {MAX_EDIT_BYTES} "
                             f"bytes")
             continue
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            target.write_bytes(data)
+            _set_executable(target, executable)
         except OSError as exc:
             problems.append(f"edit {index} ({rel!r}) could not be written: {exc}")
             continue
         applied.append(rel)
     return applied, problems
+
+
+def _set_executable(path: Path, value) -> None:
+    """Use the same executable capability represented in a platform Snapshot."""
+    if value is not None:
+        mode = path.stat().st_mode & 0o777
+        path.chmod(mode | 0o111 if value else mode & ~0o111)
 
 
 def validate(repo: Path) -> list[str]:

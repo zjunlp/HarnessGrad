@@ -12,16 +12,27 @@
   ],
   "components": {
     "context": [
-      "knobs.json"
+      "knobs.json",
+      "AGENTS.md",
+      "skills/**",
+      "prompts/**",
+      "output-styles/**"
     ],
     "control": [
-      "harness.json"
+      "harness.json",
+      "cordis.patch.yml",
+      "settings.json",
+      "profile.json",
+      "hooks/**",
+      "commands/**"
     ],
     "delegation": [
-      "agent.py"
+      "agent.py",
+      "agents/**"
     ],
     "reliability": [
-      "dsh_runtime.py"
+      "dsh_runtime.py",
+      "dsh_surfaces.py"
     ],
     "safety": [
       "surface.json"
@@ -29,6 +40,10 @@
     "unattributed": [
       "dsh_farm.tsv",
       "README.md"
+    ],
+    "tools": [
+      "plugins/**",
+      "servers/**"
     ]
   }
 }

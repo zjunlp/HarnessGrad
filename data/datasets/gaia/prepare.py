@@ -102,7 +102,7 @@ def _sha256(body: bytes) -> str:
 def _tables(src: pathlib.Path, hashes=None) -> tuple[list, list]:
     """Decode exactly the downloaded bytes in the admitted preparation artifact."""
     from harnessgrad.datasets import runtime as dataset_runtime
-    runtime = dataset_runtime.resolve_execution("native_qa")
+    runtime = dataset_runtime.resolve_execution("gaia_preparation")
     binding = dataset_runtime.bind(runtime, "service")
     worker = pathlib.Path(__file__).with_name("prepare_worker.py")
     inputs = []
@@ -201,8 +201,8 @@ def main(argv=None) -> int:
     if args.prepare_runtime or args.check_runtime:
         from harnessgrad.datasets import runtime as dataset_runtime
         if args.prepare_runtime:
-            dataset_runtime.prepare_execution("native_qa", root=args.runtime_root, python=args.python)
-        result = dataset_runtime.check_execution("native_qa", root=args.runtime_root)
+            dataset_runtime.prepare_execution("gaia_preparation", root=args.runtime_root, python=args.python)
+        result = dataset_runtime.check_execution("gaia_preparation", root=args.runtime_root)
         print(json.dumps(result, indent=2))
         return 0 if result["present"] else 1
     if args.runtime_root is not None:
@@ -217,7 +217,7 @@ def main(argv=None) -> int:
         return 0
     from harnessgrad.datasets import runtime as dataset_runtime
     # Fail before any authenticated fetch when the preparation component is absent.
-    dataset_runtime.resolve_execution("native_qa")
+    dataset_runtime.resolve_execution("gaia_preparation")
     root = adapter.DATASET_ROOT
     attachments = root / adapter.ATTACHMENTS
     if os.path.lexists(path) or os.path.lexists(attachments):

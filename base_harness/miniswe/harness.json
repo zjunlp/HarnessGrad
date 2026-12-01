@@ -1,6 +1,6 @@
 {
   "name": "miniswe",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "path": ".",
   "entrypoint": "agent.py",
   "backend": "cli",
@@ -24,10 +24,11 @@
   ],
   "runtime_paths": [],
   "role": "harness",
-  "notes": "mini-SWE-agent 2.4.6 with LiteLLM 1.75.9. Native files uses managed CPython 3.12; exec uses an image-owned locked venv or the bound native fallback when Python is absent. The native mini CLI uses the bound interpreter with isolated startup, while task shell commands retain the image's Python and tool configuration. Each task uses private HOME, mini configuration and XDG state. Observed/cooperative workers and unsandboxed execution remain unsupported.",
+  "notes": "mini-SWE-agent 2.4.6 with LiteLLM 1.75.9. Native files uses managed CPython 3.12; exec uses an image-owned locked venv or the bound native fallback when Python is absent. The native mini CLI uses the bound interpreter with isolated startup, while task shell commands retain the image's Python and tool configuration. Each task uses private HOME, mini configuration and XDG state. Observed/cooperative workers and unsandboxed execution remain unsupported. Version 0.4.0 executes the candidate-owned upstream Python package and config under runtime/minisweagent; locked external dependencies remain immutable. Previously measured candidate trees are unchanged.",
   "components": {
     "control": [
-      "harness.json"
+      "harness.json",
+      "runtime/**"
     ],
     "delegation": [
       "agent.py"
@@ -38,7 +39,9 @@
       "requirements.lock",
       "requirements-py310.lock",
       "requirements-py311.lock",
-      "README.md"
+      "README.md",
+      "SOURCE_PROVENANCE.json",
+      "LICENSE.miniswe.md"
     ]
   }
 }

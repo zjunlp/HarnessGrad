@@ -1,0 +1,8 @@
+{
+  "source": "https://github.com/scaleapi/SWE-bench_Pro-os",
+  "revision": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "native_split": "test",
+  "metric": "resolved",
+  "runtime_status": "Conditional native execution requires explicit prepared source, runtime, task images, and independent verifier admission.",
+  "integration": "HarnessGrad native Harbor task reader and sealed artifact replay"
+}

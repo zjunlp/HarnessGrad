@@ -1,0 +1,4 @@
+{
+ "name":"claude-code","version":"0.1.0","path":".","entrypoint":"agent.py","backend":"cli","install":null,"runtime_paths":[],"env_kinds":["files","exec"],
+ "components":{"control":["harness.json","settings.json",".claude-plugin/**"],"context":["CLAUDE.md","output-styles/**"],"tools":["skills/**","commands/**",".mcp.json",".lsp.json","servers/**"],"delegation":["agent.py","agents/**"],"recovery":["hooks/**"],"reliability":["claude_runtime.py","resources.py"],"unattributed":["README.md"]}
+}

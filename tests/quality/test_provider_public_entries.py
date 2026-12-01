@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from test_qa_provider_migration import qa_platform, run  # noqa: F401
+from qa_provider_fixtures import qa_platform, run  # noqa: F401
 from test_clean_install_contract import installed  # noqa: F401
 
 NAMES = ('gsm8k', 'triviaqa', 'hotpotqa')

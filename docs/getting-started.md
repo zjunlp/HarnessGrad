@@ -92,8 +92,7 @@ and admission processes receive neither these network settings nor model credent
 Exact version pins and installed-file inventories identify the prepared artifact;
 they do not by themselves authenticate every upstream source archive.
 
-Loop and MiniSWE declare managed `files` and `exec` routes; MiniAgent currently
-declares managed `files`. Container routes need their local task images and
+Loop and MiniSWE declare managed `files` and `exec` routes. Container routes need their local task images and
 image-specific preparation. See the selected Harness's README before using an
 `exec` dataset. No model quality or benchmark result follows from preparation.
 

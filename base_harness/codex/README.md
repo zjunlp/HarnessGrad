@@ -116,3 +116,64 @@ modify a file. Native delegation depends on the installed CLI and its configurat
 When a child session is detected but complete child usage is unavailable, the trace
 retains observed parent usage and marks the total unknown. Use a fresh baseline
 after this adapter change.
+
+## Candidate-owned native extension resources
+
+The adapter stages the following owned resources into its fresh task-local
+`CODEX_HOME`: `AGENTS.md`, `config.toml`, `instructions.md`, `compact.md`, and the
+`skills/`, `agents/`, `rules/`, `hooks/`, `plugins/`, `prompts/`, `servers/`, `tools/`
+and `output-styles/` directories. Native Codex remains the executing runtime.
+Links escaping the candidate and credential files are refused. Per-task `HOME`
+and `XDG_CONFIG_HOME` are also isolated so native discovery cannot import the
+operator's skills or instructions.
+
+Use native Codex TOML in candidate `config.toml`, for example
+`developer_instructions`, native `hooks`, `mcp_servers`, `agents.<role>.config_file`,
+`skills` and native plugin/marketplace declarations supported by the pinned CLI.
+Relative role files resolve within the task-local resource home. The explicit
+`${HARNESS_ROOT}` token expands to that home before TOML parsing, so MCP argument
+paths can refer to copied server scripts. Shell hooks can use `$CODEX_HOME`.
+Task credentials, selected model/provider, sandbox policy and experiment resource
+settings are supplied by the platform and cannot be changed through this file
+or an agent role file. Candidate hooks are executed only within this explicitly
+selected experiment, using native Codex's hook-trust bypass for that invocation.
+The trace records source hashes for every staged resource; this identity is not
+proof of loading or behavior by itself.
+
+Codex versions differ in their native extension vocabulary. In particular,
+non-interactive `exec` does not provide Claude Code's LSP declaration or a
+universal slash-command/output-style extension API. Files in `prompts/` and
+`output-styles/` must be referenced through native instructions/configuration
+supported by the selected CLI; simply adding a file does not establish effect.
+
+Native local plugins require a candidate-local marketplace. Put its standard
+`.agents/plugins/marketplace.json` under a copied resource directory (for example
+`plugins/`), declare a `[marketplaces.<name>]` row with `source_type = "local"`
+and `source = "${HARNESS_ROOT}/plugins"`, and enable the exact native
+`[plugins."name@marketplace"]` ID. The adapter runs native
+`codex plugin marketplace add` and `codex plugin add` into the private home.
+Marketplace entries must select owned local plugin directories; remote package
+acquisition is a separate trusted dependency-preparation operation. Native
+plugin installation receipts are retained in the trace. Hooks contributed by
+these explicitly selected plugins receive the same per-invocation trust
+handling as configured hooks. On timeout, the adapter kills its owned native
+process group, including command hooks and stdio MCP descendants.
+
+The native effect qualification is executable as:
+
+```sh
+python3 tests/quality/test_codex_surfaces.py --seed /var/tmp/codex-candidate --marker HG_INITIAL
+python3 tests/quality/test_codex_surfaces.py --candidate /var/tmp/codex-candidate --marker HG_INITIAL --receipt /var/tmp/codex-effects.json
+```
+
+This binds the installed native Codex (tested with `0.166.0`), checks its version
+on the host and in the native sandbox, then invokes the complete candidate
+adapter against local Responses and stdio MCP controls. It checks instruction
+and config messages, skill discovery and a real read, configured and plugin
+hooks, native plugin skill discovery, an actual MCP call, custom subagent
+execution, and a denied command from a native rule. The provider responses and
+usage in this control are authored test fixtures, not paid-model evidence.
+A real Meta-agent edit must additionally produce the new resource bytes, which
+are qualified with the same probe and a different expected marker. This version
+changes native resource loading and user-home isolation; historical experiments
+retain their recorded adapter, and new comparisons require a fresh baseline.

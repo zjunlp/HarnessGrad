@@ -30,7 +30,7 @@ def candidate(tmp_path):
              'skills/verify/SKILL.md': 'Run tests.\n'}
     document = {'status': 'unevaluated', 'input_sha256': input_digest(request),
                 'proposal': {'files': files, 'diff': text_diff(original, files),
-                             'feedback_ids': ['one'], 'stages': ['skillopt-fast', 'ace-reflect-curate']}}
+                             'feedback_ids': ['one'], 'stages': ['text-edit-v1']}}
     return root, request, document
 
 
@@ -118,11 +118,11 @@ def test_export_refuses_text_formats_git_diff_cannot_reliably_reproduce(candidat
         export_patch(request, document, root=root)
 
 
-def test_memory_proposal_can_export_patch(candidate):
-    root, request, document = candidate
-    document['proposal']['stages'].append('evo-harness-skill-curation')
-    document['memories'] = [{'task_id': 'one', 'lesson': 'x', 'trigger': 'x', 'evidence': 'x', 'scope_hint': 'x'}]
-    assert export_patch(request, document, root=root) == document['proposal']['diff']
+def test_retired_memory_proposal_cannot_export_patch(candidate):
+    root,request,document=candidate
+    document['memories']=[]
+    with pytest.raises(ValueError,match='retired'):
+        export_patch(request,document,root=root)
 
 
 def test_exported_patch_reproduces_common_text_variants(tmp_path):
@@ -140,7 +140,7 @@ def test_exported_patch_reproduces_common_text_variants(tmp_path):
         files = {'skills/with space.md': after}
         document = {'status': 'unevaluated', 'input_sha256': input_digest(request),
                     'proposal': {'files': files, 'diff': text_diff(request['skills'], files),
-                                 'feedback_ids': ['one'], 'stages': ['skillopt-fast']}}
+                                 'feedback_ids': ['one'], 'stages': ['text-edit-v1']}}
         patch = export_patch(request, document, root=root)
         env = {key: value for key, value in os.environ.items()
                if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}

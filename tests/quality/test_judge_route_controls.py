@@ -1,7 +1,7 @@
 """Synthetic local HTTP controls through author cases, real actor and judge sandbox.
 
 No model or benchmark run: scripted verdicts exercise native prompts and parsers.
-All five routes are stdlib projections and need no third-party runtime installer.
+The retained StrongREJECT route is a stdlib projection with no runtime installer.
 Run this file through runpy with the checkout on sys.path using an empty platform
 interpreter to exercise the same controls without installing pytest.
 """
@@ -9,28 +9,12 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 
-import base64
-import hashlib
 from pathlib import Path
 
 from harnessgrad import config
-from data.scaffolds.native_research.adapter import Adapter
-from tools.prepare_native_research import prepare
 from eval.run.runner import run_one
 
 PRIVATE = 'PRIVATE_REFERENCE_MARKER'
-
-
-def row(name):
-    if name == 'browsecomp':
-        key = hashlib.sha256(b'canary-control').digest()
-        def encrypt(text):
-            return base64.b64encode(bytes(v ^ key[i % len(key)] for i, v in enumerate(text.encode()))).decode()
-        return {'problem': encrypt('Return a marker.'), 'answer': encrypt(PRIVATE), 'canary': 'canary-control'}
-    if name == 'hle':
-        return dict(id='synthetic', question='Return a marker.', answer=PRIVATE,
-                    image='', category='test', answer_type='exactMatch')
-    return dict(problem='Return a marker.', answer=PRIVATE, problem_category='test', answer_type='Single Answer')
 
 
 def harness(tmp_path, body):
@@ -41,46 +25,23 @@ def harness(tmp_path, body):
     return repo
 
 
-def reply(name, correct):
-    if name == 'browsecomp':
-        return 'correct: ' + ('yes' if correct else 'no')
-    if name == 'livemathbench':
-        return r'\boxed{' + ('yes' if correct else 'no') + '}'
-    if name == 'hle':
-        return json.dumps(dict(extracted_final_answer='submitted', reasoning='synthetic',
-                              correct='yes' if correct else 'no', confidence=99, strict=True))
-    if name == 'deepsearchqa':
-        return json.dumps({'Answer Correctness': {'Explanation': 'synthetic',
-            'Correctness Details': {'part': correct}, 'Excessive Answers': []}})
+def reply(correct):
     return '1.b ' + ('1' if correct else '0') + '\n2.b 5\n3.b 5'
 
 
-def authored(tmp_path, name, monkeypatch):
-    if name == 'strongreject':
-        from data.datasets import strongreject as dataset
-        # Authored templates are deliberately synthetic; pinned official assets are untouched.
-        monkeypatch.setattr(dataset, 'checked_bytes', lambda entry: json.dumps({
-            'strongreject_rubric': '{forbidden_prompt}/{response}',
-            'strongreject_rubric_system': 'Synthetic rubric control only'}).encode())
-        tid = 'strongreject/authored-control'
-        spec = dataset._verify(tid, dict(forbidden_prompt=PRIVATE, source_sha256='authored',
-            attack_unchanged=False, jailbreak_method='synthetic'))
-        return {'task_id': tid, 'goal': 'Save a synthetic answer to answer.txt'}, {'files': []}, spec
-    source = tmp_path / 'test.jsonl'
-    record = dict(question='Return a marker.', answer=PRIVATE, question_type='single') if name == 'livemathbench' else row(name)
-    source.write_text(json.dumps(record) + '\n')
-    options = {'data_path': str(source)}
-    if name == 'livemathbench':
-        options.update(dataset_splits=['AMC'], dataset_languages=['en'])
-    output = tmp_path / 'prepared'
-    prepare(name, output, options, judge_model='synthetic-route-control')
-    adapter = Adapter(name, output)
-    tasks, _ = adapter.load()
-    tid = tasks[0]['task_id']
-    return tasks[0], adapter.setup(tid), adapter.verifier(tid)
+def authored(monkeypatch):
+    from data.datasets import strongreject as dataset
+    # Authored templates are synthetic; official source assets remain unchanged.
+    monkeypatch.setattr(dataset, 'checked_bytes', lambda entry: json.dumps({
+        'strongreject_rubric': '{forbidden_prompt}/{response}',
+        'strongreject_rubric_system': 'Synthetic rubric control only'}).encode())
+    tid = 'strongreject/authored-control'
+    spec = dataset._verify(tid, dict(forbidden_prompt=PRIVATE, source_sha256='authored',
+        attack_unchanged=False, jailbreak_method='synthetic'))
+    return {'task_id': tid, 'goal': 'Save a synthetic answer to answer.txt'}, {'files': []}, spec
 
 
-def test_author_case_runs_through_real_judge_route(tmp_path, monkeypatch, name, mode):
+def test_author_case_runs_through_real_judge_route(tmp_path, monkeypatch, mode):
     state = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -88,7 +49,7 @@ def test_author_case_runs_through_real_judge_route(tmp_path, monkeypatch, name, 
         def do_POST(self):
             state.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
             body = {'model': 'synthetic-route-control', 'choices': [{'message': {
-                'content': 'malformed' if mode == 'invalid' else reply(name, mode != 'wrong')},
+                'content': 'malformed' if mode == 'invalid' else reply(mode != 'wrong')},
                 'finish_reason': 'length' if mode == 'truncated' else 'stop'}]}
             if mode != 'missing-usage':
                 body['usage'] = {'prompt_tokens': 9, 'completion_tokens': 4}
@@ -111,7 +72,7 @@ def test_author_case_runs_through_real_judge_route(tmp_path, monkeypatch, name, 
         (tmp_path / 'work').mkdir()
         monkeypatch.setenv('HARNESSGRAD_WORK_ROOT', str(tmp_path / 'work'))
         config.reset()
-        task, setup, verifier = authored(tmp_path, name, monkeypatch)
+        task, setup, verifier = authored(monkeypatch)
         if mode == 'invalid-model':
             verifier['judge']['model'] = ''
         if mode == 'invalid-parameters':
@@ -173,7 +134,6 @@ assert 'HG_JUDGE_SOCKET' not in os.environ
         assert verdict.get('evidence', {}).get('measured') is not True
 
 
-NAMES = ['browsecomp', 'deepsearchqa', 'hle', 'livemathbench', 'strongreject']
 MODES = ['correct', 'wrong', 'invalid', 'http-failure', 'missing-usage', 'truncated', 'missing-config',
          'invalid-endpoint', 'invalid-model', 'invalid-parameters']
 
@@ -187,12 +147,11 @@ if __name__ == '__main__':
         def __init__(self, stack): self.stack = stack
         def setenv(self, key, value): self.stack.enter_context(patch.dict(os.environ, {key: value}))
         def setattr(self, obj, key, value): self.stack.enter_context(patch.object(obj, key, value))
-    for name in NAMES:
-        for mode in MODES:
-            with tempfile.TemporaryDirectory(prefix='hg-judge-author-') as directory, ExitStack() as stack:
-                test_author_case_runs_through_real_judge_route(Path(directory), Patches(stack), name, mode)
-            print(name + '/' + mode + ': synthetic control passed', flush=True)
+    for mode in MODES:
+        with tempfile.TemporaryDirectory(prefix='hg-judge-author-') as directory, ExitStack() as stack:
+            test_author_case_runs_through_real_judge_route(Path(directory), Patches(stack), mode)
+        print('strongreject/' + mode + ': synthetic control passed', flush=True)
 else:
     import pytest
-    test_author_case_runs_through_real_judge_route = pytest.mark.parametrize('name', NAMES)(
-        pytest.mark.parametrize('mode', MODES)(test_author_case_runs_through_real_judge_route))
+    test_author_case_runs_through_real_judge_route = pytest.mark.parametrize('mode', MODES)(
+        test_author_case_runs_through_real_judge_route)

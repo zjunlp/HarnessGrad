@@ -32,6 +32,13 @@ def gateway_helper():
     return module
 
 
+def surface_helper():
+    spec = importlib.util.spec_from_file_location('_task_openclaw_surfaces', ROOT / 'native_surfaces.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class AdapterError(ValueError):
     pass
 
@@ -119,7 +126,20 @@ def _list_configuration(config: dict, model: str, workspace: str, context: int, 
     config["models"]["providers"]["harnessgrad"]["models"][0]["contextWindow"] = context
     agents = config["agents"]
     agents["defaults"].update({"models": {model: {}}, "contextTokens": context})
-    agents["list"] = [{"id": "main", "default": True, "workspace": workspace}]
+    if isinstance(agents['defaults'].get('subagents'), dict):
+        agents['defaults']['subagents']['model'] = model
+    declared = agents.get('list', [])
+    if not isinstance(declared, list) or not all(isinstance(item, dict) for item in declared):
+        raise AdapterError('agents.list must be a list of agent definitions')
+    agents['list'] = [{**item, 'model': model, 'workspace': workspace}
+                      for item in declared if item.get('id') != 'main']
+    main = dict(next((item for item in declared if item.get('id') == 'main'), {}))
+    if 'model' in main:
+        main['model'] = model
+    if 'timeoutSeconds' in main:
+        main['timeoutSeconds'] = timeout
+    main.pop('agentDir', None)
+    agents['list'].insert(0, {**main, 'id': 'main', 'default': True, 'workspace': workspace})
     execution = config["tools"]["exec"]
     execution.setdefault("security", "full")
     execution.setdefault("ask", "off")
@@ -130,8 +150,36 @@ def _entries_configuration(config: dict, model: str, workspace: str, context: in
     config["models"]["providers"]["harnessgrad"]["models"][0]["contextTokens"] = context
     agents = config["agents"]
     agents["defaults"].setdefault("modelPolicy", {})["allow"] = [model]
-    agents["entries"] = {"main": {**agents.get("entries", {}).get("main", {}),
-                                  "workspace": workspace}}
+    if isinstance(agents['defaults'].get('subagents'), dict):
+        agents['defaults']['subagents']['model'] = model
+    declared = agents.get('entries', {})
+    if not isinstance(declared, dict) or not all(isinstance(item, dict) for item in declared.values()):
+        raise AdapterError('agents.entries must be an object of agent definitions')
+    agents['entries'] = {key: {**item, 'model': {'primary': model, 'fallbacks': []},
+                              'workspace': workspace}
+                          for key, item in declared.items() if key != 'main'}
+    main = dict(declared.get('main', {}))
+    if 'model' in main:
+        main['model'] = {'primary': model, 'fallbacks': []}
+    if 'timeoutSeconds' in main:
+        main['timeoutSeconds'] = timeout
+    main.pop('agentDir', None)
+    agents['entries']['main'] = {**main, 'workspace': workspace}
+    for entry in agents['entries'].values():
+        if 'cwd' in entry:
+            entry['cwd'] = workspace
+        if 'timeoutSeconds' in entry:
+            entry['timeoutSeconds'] = timeout
+        entry.pop('agentDir', None)
+        if isinstance(entry.get('subagents'), dict):
+            entry['subagents']['model'] = model
+        if isinstance(entry.get('modelPolicy'), dict):
+            entry['modelPolicy']['allow'] = [model]
+    if len(agents['entries']) > 1:
+        # Current native keyed-agent releases require an explicit owner when a
+        # candidate declares a roster; the adapter's task agent remains main.
+        agents['ownership'] = 'explicit'
+        agents['defaults'].setdefault('systemAgent', {})['agentId'] = 'main'
     execution = config["tools"]["exec"]
     execution.setdefault("mode", "full")
     execution["timeoutSeconds"] = timeout
@@ -467,12 +515,26 @@ def run(task: dict, work: Path) -> int:
                 "mode": "task-local-gateway"}}, "task_id": task_id})
         with tempfile.TemporaryDirectory(prefix="hg-openclaw-state-") as temporary, ExitStack() as resources:
             state = Path(temporary)
+            def keep_gateway_diagnostic():
+                path = state / 'gateway.log'
+                if path.is_file() and not path.is_symlink():
+                    with path.open('rb') as log:
+                        log.seek(0, 2)
+                        log.seek(max(0, log.tell() - 64000))
+                        diagnostic = redact({'openclaw_gateway_diagnostic': log.read().decode('utf-8', 'replace')}, env)
+                        # Preserve the public usage/submission tail contract;
+                        # Gateway diagnostics are auxiliary process evidence.
+                        index = next((i for i, row in enumerate(rows) if 'usage' in row), len(rows))
+                        rows.insert(index, diagnostic)
+            resources.callback(keep_gateway_diagnostic)
             config = state / "openclaw.json"
             profile_name = runtime["source_identity"]["adapter_profile"]
             profile = _PROFILES.get(profile_name)
             if profile is None:
                 raise AdapterError(f"unknown OpenClaw adapter profile {profile_name!r}")
             cfg = configuration(env, base, model, work, timeout, profile=profile)
+            surfaces = surface_helper().stage(ROOT, state, work, cfg, profile=profile_name)
+            record({'openclaw_surfaces': surfaces})
             gateway = gateway_helper()
             gateway_port = gateway.configure(cfg, profile=profile_name)
             # Keep the task-local gateway token out of every translated trace.
@@ -483,7 +545,8 @@ def run(task: dict, work: Path) -> int:
             child = child_environment(env, state, config, work)
             child["PATH"] = os.pathsep.join((str(Path(runtime["node"]).parent), child.get("PATH", os.defpath)))
             resources.enter_context(gateway.running(runtime['argv'], state=state, work=work, env=child,
-                                                    port=gateway_port, deadline=deadline, stop=stop_process))
+                                                    port=gateway_port, deadline=deadline, stop=stop_process,
+                                                    profile=profile_name))
             session_id = "hg-" + hashlib.sha256((task_id + str(time.time_ns())).encode()).hexdigest()[:20]
             session = profile.session_prefix + session_id
             remaining = deadline - time.monotonic()
@@ -545,6 +608,8 @@ def run(task: dict, work: Path) -> int:
             if timed_out:
                 raise AdapterError(f"OpenClaw timed out after {timeout:g}s")
             if proc.returncode:
+                record({'openclaw_process_failure': {'exit_code': proc.returncode,
+                        'stdout': stdout[-16000:], 'stderr': stderr[-16000:]}})
                 raise AdapterError(f"OpenClaw exited {proc.returncode}: " + stderr[-2000:])
             if not native:
                 raise AdapterError("OpenClaw left no session trace: " + stderr[-2000:])

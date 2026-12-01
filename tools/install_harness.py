@@ -23,6 +23,7 @@ from tools.harness_setup import configure_codex_harness as codex
 from tools.harness_setup import configure_dsh_harness as dsh
 from tools.harness_setup import configure_opencode_harness as opencode
 from tools.harness_setup import configure_openclaw_harness as openclaw
+from tools.harness_setup import configure_claude_harness as claude
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE_VERSION = "24.22.2"
@@ -70,9 +71,14 @@ DSH_RELEASES = {
     "0.2.2-rc.3": "sha512-S+4oUYVKWuc1SCMMp1mpUa2llxVy0o9gIgp7TDg/Ea7PuvXVkAfnykqSH1/oDXVB+y5VzEm0QIJulo1LIB3qRg==",
     "0.2.2-rc.5": "sha512-cNbp12tLYLUTXaVli7zwwMjzmmEVCD1PRldg4oKtXM4+lFYckcaliMS2PU/FoThB4iAN/fKOSID0nrtRZU4Gjw==",
 }
+# Official Linux/glibc payload. Installing this package directly avoids the
+# wrapper's postinstall download while retaining the registry's exact integrity.
+CLAUDE_RELEASES = {
+    "2.1.201": "sha512-pJaih99BHjY2WvBoPYvDMFhs90DwTXUaC8LIqQe/W+2g4jJr7VYMTVv0C60vIoxg17nxaMUTtlBhY87U3qP5kA==",
+}
 EXACT_SEMVER = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 LABELS = {"loop": "Loop", "openclaw": "OpenClaw", "codex": "Codex", "opencode": "OpenCode",
-          "deepseek-harness": "DeepSeek Harness"}
+          "deepseek-harness": "DeepSeek Harness", "claude-code": "Claude Code"}
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,10 @@ def _recipe(name: str, version: str) -> NpmRelease:
         if not re.fullmatch(EXACT_SEMVER + r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
             raise ValueError("DeepSeek Harness version must be an exact X.Y.Z release or prerelease")
         return NpmRelease("@deepseek-ai/dsh", version, DSH_RELEASES.get(version))
+    if name == "claude-code":
+        if not re.fullmatch(EXACT_SEMVER, version):
+            raise ValueError("Claude Code version must be an exact X.Y.Z release")
+        return NpmRelease("@anthropic-ai/claude-code-linux-x64", version, CLAUDE_RELEASES.get(version))
     release = openclaw.RELEASES.get(version)
     return NpmRelease("openclaw", version, release.integrity if release else None,
                       rebuild=release is None or release.rebuild)
@@ -281,6 +291,10 @@ def install_harness(name: str, version: str, root: Path) -> Path:
         template = dsh.TEMPLATE
         helper, source = dsh._helper, None
         entrypoint, expected_version = "lib/bin.js", version
+    elif name == "claude-code":
+        template = ROOT / "base_harness/claude-code"
+        helper, source = claude._helper, None
+        entrypoint, expected_version = "claude", version
     else:
         template = openclaw.TEMPLATE
         helper, source = openclaw._helper, openclaw.source_identity(version)
@@ -305,7 +319,7 @@ def install_harness(name: str, version: str, root: Path) -> Path:
         node_root = _toolchain(root)
         node = node_root / "bin/node"
         launcher_path = Path("package/node_modules") / recipe.package / entrypoint
-        prefix = [] if name == "opencode" else [str(node)]
+        prefix = [] if name in ("opencode", "claude-code") else [str(node)]
         if source is None and recipe.integrity is None:
             print(f"Warning: {LABELS[name]} {version} is unverified. Trying its adapter.", file=sys.stderr)
         archived_receipt = None
@@ -337,6 +351,8 @@ def install_harness(name: str, version: str, root: Path) -> Path:
                 record = opencode.configure(harness, launcher, expected_version=version)
             elif name == "deepseek-harness":
                 record = dsh.configure(harness, lockfile.parent, str(node), npm_version=version)["identity"]
+            elif name == "claude-code":
+                record = claude.configure(harness, launcher, expected_version=version)
             elif source is None:
                 record = codex.configure(harness, str(launcher), node=str(node), env=env,
                                          sandbox_only=recipe.integrity is None)
@@ -369,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     actions.add_parser("list", help="list verified harness versions")
     install = actions.add_parser("install", help="install and bind a harness version")
     catalogs = {"loop": loop.RELEASES, "openclaw": openclaw.RELEASES, "codex": CODEX_RELEASES, "opencode": OPENCODE_RELEASES,
-                "deepseek-harness": DSH_RELEASES}
+                "deepseek-harness": DSH_RELEASES, "claude-code": CLAUDE_RELEASES}
     install.add_argument("harness", choices=catalogs)
     install.add_argument("--version", help="exact release version (default: latest verified version)")
     install.add_argument("--install-root", type=Path, default=default_root())
