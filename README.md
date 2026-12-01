@@ -375,6 +375,13 @@ If the platform, the measurement protocol or a curve produced here is useful in 
           <sub><b>PenguinHarness</b></sub>
         </a>
       </td>
+      <td align="center" width="150">
+        <a href="https://github.com/RUC-NLPIR/FlashRSI" title="Compare recursive self-improvement methods across agent harnesses and benchmarks">
+          <img src="https://avatars.githubusercontent.com/u/139615285?v=4&amp;s=200" width="80" style="border-radius:50%" alt="RUC-NLPIR"/>
+          <br />
+          <sub><b>FlashRSI</b></sub>
+        </a>
+      </td>
     </tr>
   </table>
 </div>
