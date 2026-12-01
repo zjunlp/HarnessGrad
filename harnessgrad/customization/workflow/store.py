@@ -123,19 +123,19 @@ class Store:
         # The worker writes its own authoritative identity under its lock.
         atomic(directory / 'launch.json', {'pid': process.pid, 'at': time.time()})
 
-    def poll(self, state, *, env):
+    def poll(self, state, *, env, launch_missing=True):
         pending = state['pending']
         directory = self.root / 'jobs' / pending['id']
         request = read_json(directory / 'request.json')
         if digest(request) != pending['input_sha256']:
             raise ValueError('job input changed after scheduling')
-        if (directory / 'result.json').exists():
-            result = read_json(directory / 'result.json')
-            if result.get('input_sha256') != pending['input_sha256']:
-                raise ValueError('job result belongs to different inputs')
-            return result
         try:
             with lock(directory / '.execution.lock', blocking=False):
+                if (directory / 'result.json').exists():
+                    result = read_json(directory / 'result.json')
+                    if result.get('input_sha256') != pending['input_sha256']:
+                        raise ValueError('job result belongs to different inputs')
+                    return result
                 if (directory / 'started.json').exists():
                     started = read_json(directory / 'started.json')
                     if alive(started.get('process')) or group_active(started.get('pgid')):
@@ -145,7 +145,8 @@ class Store:
                     # Lost worker: never silently repeat an unknown side effect.
                     return {'status': 'interrupted', 'error': 'worker ended without a result',
                             'progress': self.progress(pending['id']), 'worker': started}
-                self.launch(pending['id'], env=env)
+                if launch_missing:
+                    self.launch(pending['id'], env=env)
         except BlockingIOError:
             pass
         return None

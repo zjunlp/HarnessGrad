@@ -898,8 +898,9 @@ these files or directories as Harness runtime mounts does not grant access. The
 separate final dataset and final job records are also private; public Harness
 execution workspaces remain available to their own actor.
 
-The user-facing `status` command reads the separate test state and reports
-`running`, `completed` or `incomplete` after testing starts. The earlier frozen
+After `test --detach`, use `status` to collect the finished worker's report.
+It reports `running`, `completed` or `incomplete` using only the saved final-test
+records. Repeated status checks reuse the same report. The earlier frozen
 `delivery.json` remains a snapshot of the handoff and is not rewritten with test feedback.
 
 ## Verification and current boundaries

@@ -292,6 +292,11 @@ def test_final_resume_keeps_wrong_scores_and_saved_multiturn_answers(tmp_path, m
         return judgment(context)
     monkeypatch.setattr(agents, 'invoke', judge)
     assert final_test.launch(flow, dataset)['status'] == 'running'
+    with monkeypatch.context() as inspection:
+        def unexpected_launch(*args, **kwargs):
+            pytest.fail('status launched a missing final-test worker')
+        inspection.setattr(Store, 'launch', unexpected_launch)
+        assert flow.status()['final_test'] == 'running'
     store = Store(flow.store.root / 'final-test')
     def complete_attempt():
         pending = store.read()['pending']; directory = store.root / 'jobs' / pending['id']

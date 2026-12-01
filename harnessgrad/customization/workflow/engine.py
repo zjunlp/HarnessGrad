@@ -20,7 +20,7 @@ from .store import Store, atomic
 from . import imports as user_data
 from . import import_mapping
 from . import candidate_proposals, evidence
-from . import stopping, planning, runtime_contract
+from . import final_test, stopping, planning, runtime_contract
 
 TERMINAL = {'frozen', 'incomplete'}
 
@@ -145,12 +145,12 @@ class Workflow:
         result['last_event'] = state['events'][-1] if state['events'] else None
         result['error'] = state.get('error')
         result['final_test'] = 'not_run'
-        # This user-facing view may read the separate test status. Never copy
-        # test results into scheduler state or the development-agent context.
+        # Settle a detached result in its own test store. Inspecting status must
+        # never launch a worker or expose final-test results to development.
         test_report = self.store.root / 'final-test' / 'report.json'
         test_state = self.store.root / 'final-test' / 'state.json'
         if test_state.exists():
-            result['final_test'] = read_json(test_state)['stage']
+            result['final_test'] = final_test.poll(self, launch_missing=False)['status']
         elif test_report.exists():
             result['final_test'] = read_json(test_report)['status']
         if state['pending']:

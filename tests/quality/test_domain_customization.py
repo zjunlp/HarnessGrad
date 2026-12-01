@@ -1,6 +1,7 @@
 """Domain workflow: real local workers/sandbox, synthetic data, no external models."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -681,17 +682,31 @@ def test_final_test_has_separate_state_and_no_feedback_path(tmp_path, endpoint):
     calls = len(requests)
     fixture = tmp_path / 'explicit-final.json'
     atomic(fixture, {'questions': fixture_questions(2)})
-    assert final_test.launch(flow, fixture)['status'] == 'running'
-    assert flow.status()['final_test'] == 'running'
+    def cli(*args):
+        result = subprocess.run([sys.executable, '-m', 'harnessgrad.cli', 'customize', 'workflow',
+                                 *args, '--run-dir', str(flow.store.root)],
+                                cwd=ROOT, env=env, capture_output=True, text=True, check=True, timeout=30)
+        return json.loads(result.stdout)
+
+    assert cli('test', '--dataset', str(fixture), '--detach')['status'] == 'running'
+    test_root = flow.store.root / 'final-test'
+    job, = (test_root / 'jobs').iterdir()
     deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        report = final_test.poll(flow)
-        if report['status'] != 'running':
-            break
+    while not (job / 'result.json').exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert report['status'] == 'completed', report
-    assert report['score'] == 1
-    assert flow.status()['final_test'] == 'completed'
+    assert read_json(job / 'result.json')['status'] == 'completed'
+    fixture.rename(tmp_path / 'archived-final.json')
+    with ThreadPoolExecutor(3) as pool:
+        statuses = list(pool.map(cli, ['status'] * 3))
+    assert [s['final_test'] for s in statuses] == ['completed'] * 3
+    assert cli('status')['final_test'] == 'completed'
+    report = read_json(test_root / 'report.json')
+    assert report['status'] == 'completed' and report['score'] == 1
+    assert list((test_root / 'jobs').iterdir()) == [job]
+    archive, = (test_root / 'reports').iterdir()
+    assert archive.stem == job.name and read_json(archive) == report
+    finished = [e for e in read_json(test_root / 'state.json')['events'] if e['kind'] == 'attempt_finished']
+    assert [event['job'] for event in finished] == [job.name]
     assert len(requests) == calls
     assert (flow.store.root / 'state.json').read_bytes() == before
 

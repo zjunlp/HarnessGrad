@@ -102,13 +102,13 @@ def launch(workflow, dataset, *, resume=False):
         return {'status': 'running', 'count': len(rows)}
 
 
-def poll(workflow):
+def poll(workflow, *, launch_missing=True):
     store = Store(workflow.store.root / 'final-test')
     with store.transaction():
         state = store.read()
         if state['stage'] != 'running':
             return read_json(store.root / 'report.json')
-        result = store.poll(state, env=workflow.env)
+        result = store.poll(state, env=workflow.env, launch_missing=launch_missing)
         if result is None:
             return {'status': 'running', 'progress': store.progress(state['pending']['id'])}
         if result['status'] == 'completed':
