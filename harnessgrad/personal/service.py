@@ -149,6 +149,9 @@ class PersonalService:
     def request_proposal(self, project_id: str, feedback_id: str) -> dict:
         prior = self.proposal(project_id, feedback_id)
         if prior is not None:
+            result = prior['result']
+            if prior['status'] == 'ready' and result and result.get('evolution_job'):
+                self.evolution.resume_proposal(project_id, feedback_id, result)
             return prior
         status = self.proposal_capability()['status']
         if status != 'ready':

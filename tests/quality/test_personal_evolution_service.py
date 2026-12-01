@@ -170,6 +170,42 @@ def test_feedback_proposal_runs_real_c_job_and_report_survives_restart(tmp_path)
 
 
 @pytest.mark.skipif(not codex._secure_access_available(), reason='safe selected read unavailable')
+def test_ready_proposal_retry_after_restart_resumes_only_its_acknowledged_review(tmp_path, monkeypatch):
+    original = 'Keep changelogs concise.\n'
+    edit = {'path': 'instruction.md', 'old': original, 'new': original + INSTRUCTION_RULE + '\n'}
+    client = ScriptedModelClient([PLAN, {'edits': [edit]}])
+    first, project_id, instruction = fixture(tmp_path, text=original, client=client)
+    receipt = feedback(first, project_id, 'original')
+    proposal_path = f'projects/{project_id}/feedback/{receipt["id"]}/proposal'
+    # Stop at the admission boundary: B can acknowledge its diff and C has no live worker.
+    monkeypatch.setattr(first.evolution.worker, 'start', first.evolution.read_job)
+    with running(first) as request:
+        proposal = finish_proposal(request, proposal_path)
+        job = proposal['result']['evolution_job']
+        review_path = f'projects/{project_id}/evolution/{job["job_id"]}'
+        assert request(review_path)[1]['status'] == 'collecting'
+    reopened = PersonalService(first.root)
+    with running(reopened) as request:
+        assert reopened.proposal_capability()['status'] == 'unconfigured'
+        assert request(proposal_path) == (200, {'proposal': proposal})
+        assert request(review_path)[1]['status'] == 'collecting'
+        assert not (first.root / 'evolution-runs').exists()
+        other = feedback(reopened, project_id, 'other')
+        with pytest.raises(PortRejected, match='out_of_scope'):
+            reopened.evolution.resume_proposal(project_id, other['id'], proposal['result'])
+        assert request(review_path)[1]['status'] == 'collecting'
+        assert request(proposal_path, {}) == (200, {'proposal': proposal})
+        done = terminal(request, review_path)
+        assert done['job'] == job and done['status'] == 'retest_passed'
+        assert request(proposal_path, {}) == (200, {'proposal': proposal})
+        assert request(review_path) == (200, done)
+        assert reopened.evolution.store.job_count() == 1
+        assert reopened.store.models.usage(proposal['job_id'])['logical_calls'] == len(client.requests) == 2
+        assert len(list((first.root / 'evolution-runs').iterdir())) == 2
+    assert instruction.read_bytes() == original.encode()
+
+
+@pytest.mark.skipif(not codex._secure_access_available(), reason='safe selected read unavailable')
 @pytest.mark.parametrize(('reproduction_changes', 'criterion', 'reason'), [
     ({'scenario': 'Review release notes'}, 'Keep release notes concise', 'scenario_unavailable'),
     ({'input': 'Run the agent on a Python change'}, 'Observe the agent', 'scenario_unavailable'),

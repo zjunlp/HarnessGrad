@@ -41,7 +41,7 @@ test('a different project stays independent; edits cannot replace a running requ
   assert.deepEqual(calls.map(call => call.project_id), ['one', 'two']);
 });
 
-async function page({failedHistory = false, readReceipt, history = [], saved = new Map(), proposal = null} = {}) {
+async function page({failedHistory = false, readReceipt, history = [], saved = new Map(), proposal = null, readReview} = {}) {
   const nodes = new Map(), submitted = [], proposals = []; let generated = 0;
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -77,6 +77,7 @@ async function page({failedHistory = false, readReceipt, history = [], saved = n
       proposals.push(options.method);
       return response({proposal});
     }
+    if (readReview && url.endsWith('/evolution/evo-one')) return response(readReview(proposals));
     return response({revision:1});
   };
   const storage = {getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value),
@@ -153,6 +154,25 @@ test('an unmeasured proposal shows its reason without opening a review job', asy
     assert.equal(ui.node('review-detail').textContent, label);
     assert.equal(ui.node('review-refs').hidden, true);
   }
+});
+
+test('a pending local review can be resumed from history without configuring the proposal model', async () => {
+  const history = [{id: 'recorded-id', kind: 'explicit_request', text: 'Saved feedback', evidence: []}];
+  const job = {profile_id: 'default', project_id: 'one', job_id: 'evo-one'};
+  const proposal = {status: 'ready', result: {evolution_job: job}};
+  const ui = await page({history, proposal, readReview: requests => ({
+    job, status: requests.includes('POST') ? 'no_change' : 'collecting'
+  })});
+  await ui.node('feedback-history').children[0].children[1].onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  const action = ui.node('proposal-refresh');
+  assert.deepEqual(ui.proposals, ['GET']);
+  assert.equal(action.hidden, false);
+  assert.equal(action.textContent, '继续复测');
+  await action.onclick();
+  assert.deepEqual(ui.proposals, ['GET', 'POST']);
+  assert.equal(action.textContent, '重新查看状态');
+  assert.equal(ui.node('review-title').textContent, '无需修改');
 });
 
 for (const failed of [false, true]) {

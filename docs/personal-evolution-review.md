@@ -35,6 +35,10 @@ that the baseline fails and the fixed candidate passes without involving the per
   `scenario_unavailable`. A matching plan with a criterion over the queue's 1,024 UTF-8 byte
   limit uses reason `invalid_conditions`. The original criteria stay in the saved plan.
 - `GET /api/personal/projects/{project_id}/evolution/{job_id}` returns the current `JobView`.
+- If the service stops during a review, open the saved feedback in Desktop and select
+  **继续复测**. Replaying `POST /api/personal/projects/{project_id}/feedback/{feedback_id}/proposal`
+  with `{}` wakes the linked review under its original job ID and reuses completed phases.
+  Opening history reads the saved state. Resuming the offline check requires no model configuration.
 - `GET .../{job_id}/events?after=N` returns at most 50 strictly newer state events.
 - A terminal reviewed job includes `comparison_ref`; `GET
   .../{job_id}/comparisons/{comparison_ref}` returns the report.

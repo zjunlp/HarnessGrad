@@ -185,8 +185,10 @@
       $('proposal-summary').hidden = !additions.length;
       $('proposal-start').hidden = state.loading || Boolean(state.proposal) || proposalCapability.status !== 'ready';
       $('proposal-start').onclick = () => proposals.show(state.project, state.feedback, true);
+      const canResume = review?.canResume === true;
       $('proposal-refresh').hidden = !state.error && !reviewDisplay;
-      $('proposal-refresh').onclick = () => proposals.show(state.project, state.feedback);
+      $('proposal-refresh').textContent = canResume ? '继续复测' : '重新查看状态';
+      $('proposal-refresh').onclick = () => proposals.show(state.project, state.feedback, canResume);
       const reviewQuestion = review?.question?.open === true && review.question.prompt && review.question.question_id;
       const currentQuestion = reviewQuestion || question;
       const canReply = Boolean(reviewQuestion || (question && proposalCapability.status === 'ready'));

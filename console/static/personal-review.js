@@ -56,7 +56,7 @@
 
   async function localDetails(api, job, view, result, signal) {
     const {task} = paths(job, true);
-    const review = {job, title: verdict(view, null, []), reason: reason(view.reason_code),
+    const review = {job, canResume: pending.has(view.status), title: verdict(view, null, []), reason: reason(view.reason_code),
       original: result.original_text, adoption: '尚无采用回执'};
     if (view.status === 'needs_input' && view.question_id) {
       const question = await api(task + '/questions/' + id(view.question_id), undefined, {signal});

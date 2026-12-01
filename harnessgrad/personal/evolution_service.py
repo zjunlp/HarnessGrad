@@ -287,6 +287,20 @@ class PersonalEvolution:
         )
         return self.submit_candidate(request)
 
+    def resume_proposal(self, project_id: str, feedback_id: str, result: Mapping) -> None:
+        ref = result['evolution_job']
+        job = JobRef('default', project_id, ref['job_id'])
+        if ref != asdict(job):
+            raise PortRejected('out_of_scope')
+        request = self.store.read_request(job)
+        if (request.scope != job.scope or request.evidence_refs != (feedback_id,)
+                or request.idempotency_key != 'proposal_' + feedback_id
+                or request.snapshot_sha256 != result['snapshot_sha256']
+                or ('candidate_sha256' in result and request.candidate_sha256 != result['candidate_sha256'])
+                or self.queue.accepted_candidate(request) != job):
+            raise PortRejected('out_of_scope')
+        self.worker.start(job)
+
     def read_job(self, job: JobRef) -> JobView:
         return self.queue.read_job(job)
 
