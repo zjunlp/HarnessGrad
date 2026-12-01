@@ -99,6 +99,12 @@ class MaintenanceDecision:
 
 
 @dataclass(frozen=True)
+class MaintenanceEntry:
+    request: MaintenanceRequest
+    decision: MaintenanceDecision
+
+
+@dataclass(frozen=True)
 class CurrentVersion:
     target_id: str
     version_id: str | None

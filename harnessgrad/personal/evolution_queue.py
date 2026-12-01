@@ -317,19 +317,22 @@ class EvolutionQueue:
         if not self.scenario_available(scope, request.scenario_id):
             raise PortRejected('invalid_request')
 
-    def submit_candidate(self, request: CandidateRequest) -> JobRef:
+    def accepted_candidate(self, request: CandidateRequest) -> JobRef | None:
+        """Look up an exact prior acceptance without admitting new work."""
         if not isinstance(request, CandidateRequest):
             raise PortRejected('invalid_request')
-        fingerprint = digest(asdict(request))
-        # Check an accepted request before resolving mutable references.  This
-        # lets a caller recover the original receipt after a lost acknowledgement.
         with closing(self.store.connection()) as db:
             prior = self._prior(db, request)
         if prior is not None:
-            if prior['request_sha256'] != fingerprint:
+            if prior['request_sha256'] != digest(asdict(request)):
                 raise PortRejected('idempotency_conflict')
             return self._job(prior)
+        return None
 
+    def submit_candidate(self, request: CandidateRequest) -> JobRef:
+        if accepted := self.accepted_candidate(request):
+            return accepted
+        fingerprint = digest(asdict(request))
         self._validate_new(request)
         job = JobRef(*request.scope.key(), 'evo_' + uuid.uuid4().hex)
         try:

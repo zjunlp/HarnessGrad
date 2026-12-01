@@ -6,10 +6,14 @@ from dataclasses import asdict, dataclass
 from typing import Protocol
 
 from harnessgrad.personal.evolution_contracts import (
-    EventPage, EvolutionQueuePort, JobRef, JobView, PortRejected, Scope, event_cursor,
+    CandidateRequest, EventPage, EvolutionQueuePort, JobRef, JobView, PortRejected, Scope, event_cursor,
 )
 from harnessgrad.personal.learning.extension_contracts import ComparisonReport, RunRecord
-from harnessgrad.personal.learning.maintenance_contracts import MaintenanceArtifacts
+from harnessgrad.personal.learning.maintenance import MaintenanceService
+from harnessgrad.personal.learning.maintenance_contracts import (
+    LearningItem, MaintenanceArtifacts, MaintenanceDecision, MaintenanceEntry, MaintenanceRequest, OperationRef,
+    TaskContext,
+)
 from harnessgrad.personal.learning.reflection import ReflectionService
 from harnessgrad.personal.learning.reflection_contracts import (
     LearningDecision, ReflectionInput, ReflectionReceipt, SnapshotRef,
@@ -44,7 +48,8 @@ class LearningReview:
 class LearningSubmissions:
     def __init__(self, scope: Scope, intake: LearningService, reflection: ReflectionService,
                  artifacts: MaintenanceArtifacts, queue: EvolutionQueuePort, reports: ReviewReader | None,
-                 *, local_comparison: Callable[[JobRef, str], dict] | None = None):
+                 *, local_comparison: Callable[[JobRef, str], dict] | None = None,
+                 maintenance: MaintenanceService | None = None):
         self.scope = scope
         self.intake = intake
         self.reflection = reflection
@@ -52,6 +57,7 @@ class LearningSubmissions:
         self.queue = queue
         self.reports = reports
         self.local_comparison = local_comparison
+        self._maintenance = maintenance or MaintenanceService(intake.store, artifacts, queue)
 
     def submit_decision(self, seq: int) -> ReflectionReceipt:
         """A durable decision sequence remains usable after the source cursor advances."""
@@ -77,6 +83,40 @@ class LearningSubmissions:
         except PortRejected as error:
             return ReflectionReceipt(LearningDecision('deferred', reason_code=error.reason_code))
 
+    def track_job(self, job_id: str, *, legacy_text: str | None = None) -> LearningItem:
+        """Open an acknowledged D2 submission for maintenance without repeating reflection."""
+        return self._maintenance.track_job(JobRef(*self.scope.key(), job_id), legacy_text=legacy_text)
+
+    def request_maintenance(self, request: MaintenanceRequest) -> MaintenanceDecision:
+        if request.scope != self.scope:
+            raise PortRejected('out_of_scope')
+        return self._maintenance.request_maintenance(request)
+
+    def submit_maintenance_candidate(self, decision_id: str) -> MaintenanceDecision:
+        return self._maintenance.submit_candidate(self.scope, decision_id)
+
+    def read_item_history(self, item_id: str) -> tuple[LearningItem, ...]:
+        return self._maintenance.read_history(self.scope, item_id)
+
+    def read_item_actions(self, item_id: str) -> tuple[MaintenanceEntry, ...]:
+        return self._maintenance.items.item_actions(self.scope, item_id)
+
+    def select_context(self, context: TaskContext) -> tuple[LearningItem, ...]:
+        return self._maintenance.select_context(self.scope, context)
+
+    def request_rollback(self, decision_id: str, authorization_ref: str) -> OperationRef:
+        return self._maintenance.request_rollback(self.scope, decision_id, authorization_ref)
+
+    def reconcile_learning_item(self, item_id: str, operation: OperationRef) -> LearningItem:
+        return self._maintenance.reconcile_learning_item(self.scope, item_id, operation)
+
+    def _candidate_for_job(self, job: JobRef) -> CandidateRequest | None:
+        candidate = self.reflection.reflections.candidate_for_job(job)
+        if candidate is not None:
+            return candidate
+        record = self._maintenance.items.action(self.scope, 'job_id', job.job_id)
+        return record.decision.candidate if record and record.decision.job == job else None
+
     def read_job(self, job_id: str) -> JobView:
         job = JobRef(*self.scope.key(), job_id)
         view = self.queue.read_job(job)
@@ -99,8 +139,9 @@ class LearningSubmissions:
         report = self.local_comparison(view.job, view.comparison_ref)
         if report.get('job') != asdict(view.job) or report.get('comparison_ref') != view.comparison_ref:
             raise PortRejected('out_of_scope')
-        frozen = self.reflection.reflections.candidate_for_job(view.job)
-        if (not frozen or report.get('candidate_id') != view.candidate_id or view.candidate_id != frozen.candidate_ref
+        frozen = self._candidate_for_job(view.job)
+        if (not frozen or frozen.scope != view.job.scope or report.get('candidate_id') != view.candidate_id
+                or view.candidate_id != frozen.candidate_ref
                 or report.get('candidate_sha256') != frozen.candidate_sha256
                 or report.get('snapshot_sha256') != frozen.snapshot_sha256
                 or report.get('scenario_id') != frozen.scenario_id or report.get('status') != view.status):
@@ -138,7 +179,7 @@ class LearningSubmissions:
         refs = report.baseline_run_refs + report.candidate_run_refs
         if len(set(refs)) != len(refs):
             raise PortRejected('invalid_comparison_report')
-        frozen = self.reflection.reflections.candidate_for_job(job)
+        frozen = self._candidate_for_job(job)
         if (frozen and report.candidate_sha256 is not None
                 and report.candidate_sha256 != frozen.candidate_sha256):
             raise PortRejected('invalid_comparison_report')

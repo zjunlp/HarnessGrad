@@ -46,6 +46,15 @@ class ReflectionRecord:
     job: JobRef | None = None
     call_started: bool = False
 
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> ReflectionRecord:
+        return cls(
+            ReflectionDraft.from_json(row['draft']) if row['draft'] is not None else None,
+            CandidateRequest.from_dict(decode(row['candidate'])) if row['candidate'] is not None else None,
+            JobRef(row['profile_id'], row['project_id'], row['job_id']) if row['job_id'] is not None else None,
+            call_started=row['call_started'] is not None,
+        )
+
 
 class ReflectionStore:
     def __init__(self, store: LearningStore):
@@ -72,6 +81,12 @@ class ReflectionStore:
                              (*job.scope.key(), job.job_id)).fetchone()
         return CandidateRequest.from_dict(decode(row['candidate'])) if row and row['candidate'] else None
 
+    def submitted_for_job(self, job: JobRef) -> ReflectionRecord | None:
+        with closing(self.store.connection()) as db:
+            row = db.execute(f'SELECT * FROM reflections WHERE {SCOPE} AND job_id=?',
+                             (*job.scope.key(), job.job_id)).fetchone()
+        return ReflectionRecord.from_row(row) if row else None
+
     def lock(self, request: ReflectionInput):
         database = self.store.path.resolve()
         lock_id = digest([database.name, self.key(request)])
@@ -88,14 +103,7 @@ class ReflectionStore:
     def read(self, request: ReflectionInput) -> ReflectionRecord | None:
         with closing(self.store.connection()) as db:
             row = self._row(db, request)
-        if row is None:
-            return None
-        return ReflectionRecord(
-            ReflectionDraft.from_json(row['draft']) if row['draft'] is not None else None,
-            CandidateRequest.from_dict(decode(row['candidate'])) if row['candidate'] is not None else None,
-            JobRef(*request.scope.key(), row['job_id']) if row['job_id'] is not None else None,
-            call_started=row['call_started'] is not None,
-        )
+        return ReflectionRecord.from_row(row) if row else None
 
     def claim(self, request: ReflectionInput) -> tuple[dict, ...]:
         scope = request.scope.key()

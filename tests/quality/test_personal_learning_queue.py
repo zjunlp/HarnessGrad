@@ -16,6 +16,7 @@ import pytest
 from harnessgrad.personal.evolution_contracts import PortRejected, Scope
 from harnessgrad.personal.learning.contracts import LearningPolicyUpdate
 from harnessgrad.personal.learning.extension_contracts import ComparisonReport, RunRecord
+from harnessgrad.personal.learning.maintenance_contracts import ItemRevision, MaintenanceRequest, OperationRef, TaskContext
 from harnessgrad.personal.learning.source import SelectedImportSource
 from harnessgrad.personal.reproduction import INSTRUCTION_RULE
 from harnessgrad.personal.service import PersonalService
@@ -192,6 +193,123 @@ def test_candidate_without_required_text_keeps_the_real_failure_report(tmp_path)
                                       'label': '候选指令文本未满足要求', 'later_behavior': 'unmeasured'}
     assert report['baseline']['exit_code'] == report['candidate']['exit_code'] == 1
     assert (tmp_path / 'project-a/AGENTS.md').read_bytes() == ORIGINAL
+
+
+def test_correct_a_saved_proposal_and_read_both_real_reviews_after_restart(tmp_path):
+    weak = '- Keep notes brief.'
+    app, decision, cursor = setup_trigger(tmp_path, ask=lambda _: {**REPLY, 'text': weak})
+    original = app.submit_decision(decision.seq)
+    assert final_view(app, original.job).status == 'retest_failed'
+    original_report = app.read_review(original.job.job_id)
+
+    # Start from the persisted D2 job as a caller upgrading an existing project would.
+    app, _ = open_submission(tmp_path, ask=lambda _: pytest.fail('unexpected reflection'))
+    item = app.track_job(original.job.job_id)
+    assert item.summary == weak and item.state == 'proposed'
+    request = MaintenanceRequest(app.scope, 'correct', (ItemRevision(item.item_id, item.revision),),
+                                 'User clarified the delivery rule', 'fix-rule', RULE)
+    prepared = app.request_maintenance(request)
+    submitted = app.submit_maintenance_candidate(prepared.decision_id)
+    assert submitted.job != original.job and final_view(app, submitted.job).status == 'retest_passed'
+    reopened, _ = open_submission(tmp_path)
+    entry, = reopened.read_item_actions(item.item_id)
+    assert entry.request == request and entry.decision == submitted
+    assert reopened.request_maintenance(request) == submitted
+    assert reopened.submit_maintenance_candidate(prepared.decision_id) == submitted
+    revised = reopened.read_review(entry.decision.job.job_id)
+    frozen = submitted.candidate
+    assert revised['comparison_ref'] != original_report['comparison_ref']
+    assert revised['snapshot_sha256'] == original_report['snapshot_sha256'] == frozen.snapshot_sha256
+    assert revised['candidate_sha256'] == frozen.candidate_sha256 != original_report['candidate_sha256']
+    assert (revised['baseline']['exit_code'], revised['candidate']['exit_code']) == (1, 0)
+    assert revised['baseline']['command'] == revised['candidate']['command']
+    contents = reopened.artifacts.read_artifact(app.scope, frozen.candidate_ref, kind='text_candidate')
+    text = contents.payload['files']['instruction.md']
+    assert weak not in text and RULE in text and text.startswith(ORIGINAL.decode())
+    assert reopened.read_item_history(item.item_id) == (item,)
+    assert reopened.select_context(TaskContext(item.target_ids, item.conditions)) == ()
+    with pytest.raises(PortRejected, match='version_service_unavailable'):
+        reopened.reconcile_learning_item(item.item_id, OperationRef(submitted.job, 'missing-apply'))
+    assert reopened.read_item_history(item.item_id) == (item,)
+    assert reopened.read_review(item.job.job_id) == original_report
+    assert frozen.evidence_refs == item.evidence_refs == decision.decision.evidence_refs
+    assert reopened.intake.poll_source(app.scope, SOURCE).cursor == cursor
+    assert (tmp_path / 'project-a/AGENTS.md').read_bytes() == ORIGINAL
+    (tmp_path / 'project-b').mkdir()
+    other, _ = open_submission(tmp_path, project='project-b')
+    assert other.read_item_actions(item.item_id) == () and other.read_item_history(item.item_id) == ()
+    for operation in (lambda: other.track_job(item.job.job_id), lambda: other.request_maintenance(request),
+                      lambda: other.submit_maintenance_candidate(prepared.decision_id),
+                      lambda: other.read_review(submitted.job.job_id)):
+        with pytest.raises(PortRejected, match='out_of_scope'):
+            operation()
+
+
+@pytest.mark.parametrize('accepted', [False, True], ids=['before-acceptance', 'after-acceptance'])
+def test_retired_proposal_recovers_only_an_already_accepted_correction(tmp_path, monkeypatch, accepted):
+    app, decision, _ = setup_trigger(tmp_path)
+    original = app.submit_decision(decision.seq)
+    assert final_view(app, original.job).status == 'retest_passed'
+    item = app.track_job(original.job.job_id)
+    ref = ItemRevision(item.item_id, item.revision)
+    correct = app.request_maintenance(MaintenanceRequest(
+        app.scope, 'correct', (ref,), 'Narrow the rule', 'fix', 'Keep notes brief.'))
+    submit = app.queue.submit_candidate
+    jobs = []
+
+    def disconnect(candidate):
+        if accepted:
+            jobs.append(submit(candidate))
+        raise ConnectionError('disconnected')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.queue, 'submit_candidate', disconnect)
+        with pytest.raises(ConnectionError):
+            app.submit_maintenance_candidate(correct.decision_id)
+    app.request_maintenance(MaintenanceRequest(app.scope, 'disable', (ref,), 'Retire this rule', 'stop'))
+    reopened, _ = open_submission(tmp_path)
+    if accepted:
+        retry = reopened.submit_maintenance_candidate(correct.decision_id)
+        assert retry.job == jobs[0] and final_view(reopened, retry.job).status == 'retest_failed'
+        report = reopened.read_review(retry.job.job_id)
+        assert report['verification']['status'] == 'instruction_text_failed'
+        assert report['baseline']['exit_code'] == report['candidate']['exit_code'] == 1
+    else:
+        with pytest.raises(PortRejected, match='revision_conflict'):
+            reopened.submit_maintenance_candidate(correct.decision_id)
+    with sqlite3.connect(tmp_path / 'state/evolution.sqlite3') as db:
+        assert db.execute('SELECT count(*) FROM evolution_jobs').fetchone()[0] == 1 + int(accepted)
+    old, disabled = reopened.read_item_history(item.item_id)
+    assert old == item and disabled.state == 'disabled' and disabled.evidence_refs == item.evidence_refs
+    archived = reopened.request_maintenance(MaintenanceRequest(
+        app.scope, 'archive', (ItemRevision(item.item_id, disabled.revision),), 'Withdraw proposal', 'withdraw'))
+    assert archived.status == 'recorded' and archived.restore_version_ref is None
+    with pytest.raises(PortRejected, match='invalid_maintenance_decision'):
+        reopened.request_rollback(archived.decision_id, 'no-file-was-installed')
+    assert reopened.track_job(original.job.job_id).state == 'archived'
+    assert (tmp_path / 'project-a/AGENTS.md').read_bytes() == ORIGINAL
+
+
+def test_proposal_correction_refuses_changed_baseline_and_revoked_source(tmp_path):
+    app, decision, _ = setup_trigger(tmp_path)
+    job = app.submit_decision(decision.seq).job
+    assert final_view(app, job).status == 'retest_passed'
+    item = app.track_job(job.job_id)
+    request = MaintenanceRequest(app.scope, 'correct', (ItemRevision(item.item_id, item.revision),),
+                                 'Refine rule', 'prepare-correction', 'Keep notes brief.')
+    pending = app.request_maintenance(request)
+    instruction = tmp_path / 'project-a/AGENTS.md'
+    instruction.write_bytes(b'# User edited the file\n')
+    outcome = app.request_maintenance(replace(request, idempotency_key='after-edit'))
+    assert outcome.status == 'conflict' and outcome.reason_code == 'stale_snapshot'
+    with pytest.raises(PortRejected, match='stale_snapshot'):
+        app.submit_maintenance_candidate(pending.decision_id)
+    assert instruction.read_bytes() == b'# User edited the file\n'
+    instruction.write_bytes(ORIGINAL)
+    app.intake.update_learning_policy(LearningPolicyUpdate(app.scope, 1, True, (), 0, 10, 'revoke'))
+    with pytest.raises(PortRejected, match='out_of_scope'):
+        app.submit_maintenance_candidate(pending.decision_id)
+    assert app.queue.store.job_count() == 1
 
 
 @pytest.fixture

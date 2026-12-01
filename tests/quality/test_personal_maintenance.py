@@ -234,6 +234,35 @@ def test_archiving_a_disabled_but_still_installed_item_keeps_rollback_available(
     assert service.reconcile_learning_item(SCOPE, active.item_id, operation).state == 'archived'
 
 
+def test_proposal_correction_activates_only_the_candidate_in_the_apply_receipt(lane):
+    store, c, reflection, (first, _) = lane
+    first = replace(first, constraints=('Preserve historical reports',))
+    original = reflection.submit(first)
+    service = MaintenanceService(store, c, c, c)
+    proposed = service.track_job(original.job)
+    assert proposed == service.track_reflection(first)
+    draft = service.request_maintenance(maintenance('correct', proposed, text=CORRECTED))
+    submitted = service.submit_candidate(SCOPE, draft.decision_id)
+    assert not service.select_context(SCOPE, TASK)
+    assert service.read_history(SCOPE, proposed.item_id) == (proposed,)
+
+    operation = c.apply(submitted.job)
+    ref = c.read_operation(operation).version_receipt_ref
+    key = (submitted.job, ref)
+    receipt = c.receipts[key]
+    c.receipts[key] = replace(receipt, candidate_id=original.decision.candidate.candidate_ref)
+    with pytest.raises(PortRejected, match='candidate_mismatch'):
+        service.reconcile_learning_item(SCOPE, proposed.item_id, operation)
+    assert service.read_history(SCOPE, proposed.item_id) == (proposed,)
+
+    c.receipts[key] = receipt
+    active = service.reconcile_learning_item(SCOPE, proposed.item_id, operation)
+    assert active.job == submitted.job and active.version_receipt_ref
+    assert active.summary == CORRECTED and active.state == 'active'
+    assert service.select_context(SCOPE, TASK) == (active,)
+    assert service.read_history(SCOPE, proposed.item_id) == (proposed, active)
+
+
 def test_correction_replaces_only_after_verified_application(lane):
     _, c, _, _ = lane
     service, (active,) = start(lane)
