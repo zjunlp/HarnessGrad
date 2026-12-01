@@ -33,7 +33,7 @@ apply an `area:` label.
 
 ## 🌐 Website deployments
 
-The existing [Deploy site workflow](workflows/deploy.yml) builds the `website`
-branch and publishes GitHub Pages when its configured triggers run or a maintainer
-dispatches it. Review the workflow and site changes before any manual deployment;
-deployment history is not a substitute for a tested release.
+The [Deploy site workflow](workflows/deploy.yml) publishes [website/](../website/)
+from the triggering `main` commit. Changes to the website, the workflow or
+`docs/contributors.html` trigger deployment. Maintainers can also select `main`
+for a manual deployment. See the [site build instructions](../website/README.md).
