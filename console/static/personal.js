@@ -158,8 +158,7 @@
       }
       const review = state?.review;
       const linked = Boolean(window.HGPersonalProposal.linkedJob(state?.proposal?.result));
-      const reviewDisplay = review || (linked ? {title: '正在读取审核任务…'} :
-        state?.proposal?.status === 'ready' ? {title: '这份历史提案尚无关联审核任务'} : null);
+      const reviewDisplay = review || window.HGPersonalProposal.initialReview(state?.proposal);
       window.HGPersonalProposal.renderReview(document, reviewDisplay &&
         {original: state.proposal.result?.original_text, ...reviewDisplay});
       $('review-identifiers').hidden = !review?.job;

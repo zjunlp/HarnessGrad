@@ -56,6 +56,28 @@ def test_wheel_console_without_checkout(tmp_path):
     python = str(runtime / "bin/python")
     run([python, "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)])
     shutil.rmtree(source)
+    run([python, "-I", "-B", "-c", """
+import re, tempfile, threading, urllib.request
+from pathlib import Path
+from harnessgrad.personal.api import PersonalServer
+from harnessgrad.personal.service import PersonalService
+with tempfile.TemporaryDirectory() as scratch:
+    service = PersonalService(Path(scratch))
+    with PersonalServer(service) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(server.url, timeout=5) as response:
+                scripts = re.findall(r'<script defer src="/([^"]+)"', response.read().decode())
+            assert 'personal-review.js' in scripts, scripts
+            for asset in scripts:
+                with urllib.request.urlopen(server.url + asset, timeout=5) as response:
+                    assert 'javascript' in response.headers['Content-Type'] and response.read(), asset
+        finally:
+            server.shutdown()
+            thread.join()
+            service.close()
+"""])
     assert "usage:" in run([str(runtime / "bin/harnessgrad"), "--help"])
     assert "--port" in run([python, "-m", "console.server", "--help"])
     installed_server = run([python, "-I", "-B", "-c",
@@ -165,7 +187,7 @@ try:
     with patch.object(server.subprocess, 'run', side_effect=AssertionError('editor preflight must not execute a process')):
         with urllib.request.urlopen(base + '/api/workbench/capabilities') as response:
             editors = json.load(response)['assistants']
-        assert len(editors) == 6
+        assert [row['kind'] for row in editors] == ['codex', 'dsh', 'opencode', 'miniswe', 'openclaw']
         assert [row['kind'] for row in editors if row['supported']] == ['codex', 'dsh']
         rejected = urllib.request.Request(base + '/api/workbench/edit',
             data=json.dumps({'name':'synthetic','kind':'opencode','instruction':'authored'}).encode(),

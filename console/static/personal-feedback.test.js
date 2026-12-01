@@ -41,7 +41,7 @@ test('a different project stays independent; edits cannot replace a running requ
   assert.deepEqual(calls.map(call => call.project_id), ['one', 'two']);
 });
 
-async function page({failedHistory = false, readReceipt, history = [], saved = new Map()} = {}) {
+async function page({failedHistory = false, readReceipt, history = [], saved = new Map(), proposal = null} = {}) {
   const nodes = new Map(), submitted = [], proposals = []; let generated = 0;
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -75,7 +75,7 @@ async function page({failedHistory = false, readReceipt, history = [], saved = n
     }
     if (url.endsWith('/feedback/recorded-id/proposal')) {
       proposals.push(options.method);
-      return response({proposal: null});
+      return response({proposal});
     }
     return response({revision:1});
   };
@@ -140,6 +140,19 @@ test('refresh reopens the selected feedback read-only and leaving the detail cle
   await restored.node('proposal-records').onclick();
   const records = await page({saved, history});
   assert.deepEqual(records.proposals, []);
+});
+
+test('an unmeasured proposal shows its reason without opening a review job', async () => {
+  for (const [reason, label] of [['scenario_unavailable', '场景不可用'], ['invalid_conditions', '验收条件超出复测支持的范围']]) {
+    const history = [{id: 'recorded-id', kind: 'explicit_request', text: 'Saved feedback', evidence: []}];
+    const proposal = {status: 'ready', result: {evolution_job: null,
+      evolution_review: {status: 'unmeasured', reason_code: reason}}};
+    const ui = await page({history, proposal});
+    await ui.node('feedback-history').children[0].children[1].onclick();
+    assert.equal(ui.node('review-title').textContent, '本次提案未复测');
+    assert.equal(ui.node('review-detail').textContent, label);
+    assert.equal(ui.node('review-refs').hidden, true);
+  }
 });
 
 for (const failed of [false, true]) {

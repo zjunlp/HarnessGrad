@@ -34,7 +34,7 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 def plain_directory(path: Path) -> Path:
     absolute = path.expanduser().absolute()
     for candidate in (absolute, *absolute.parents):
-        if candidate.exists() and (candidate.is_symlink() or candidate.is_junction()):
+        if candidate.is_symlink() or candidate.is_junction():
             raise ValueError('selected directory must not traverse links or junctions')
     return absolute.resolve()
 
@@ -47,7 +47,11 @@ def state_directory(path: Path, *, databases: tuple[str, ...] = ('personal.sqlit
     sidecars = ('', '-wal', '-shm', '-journal')
     for name in ('connection.json', *(db + suffix for db in databases for suffix in sidecars)):
         target = root / name
-        if target.exists() and (target.is_symlink() or target.stat().st_nlink != 1 or not target.is_file()):
+        try:
+            metadata = target.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
             raise ValueError('personal state files must be ordinary single-link files')
     return root
 
@@ -119,8 +123,10 @@ class PersonalService:
         queue = LearningEvolutionQueue(self.evolution, artifacts,
             read_evidence=lambda owner, ref: store.read_reflection_evidence(owner, (ref,)),
             scenario_available=lambda owner, scenario: owner == scope and scenario == SCENARIO_ID)
-        reflection = ReflectionService(store, artifacts, queue, ask=ask, read_existing=read_existing)
-        maintenance = MaintenanceService(store, artifacts, queue, versions, accepted_candidate=queue.accepted_candidate)
+        reflection = ReflectionService(store, artifacts, queue, ask=ask, read_existing=read_existing,
+                                       resume_candidate=queue.resume_candidate)
+        maintenance = MaintenanceService(store, artifacts, queue, versions, accepted_candidate=queue.accepted_candidate,
+                                         resume_candidate=queue.resume_candidate)
         return LearningSubmissions(scope, intake, reflection, artifacts, queue, reports,
                                    local_comparison=self.evolution.read_comparison, maintenance=maintenance)
 

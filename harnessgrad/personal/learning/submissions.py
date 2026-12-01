@@ -173,15 +173,14 @@ class LearningSubmissions:
         if (report.report_ref, report.job) != (view.comparison_ref, job):
             raise PortRejected('out_of_scope')
         if (report.candidate_id is not None and report.candidate_id != view.candidate_id
-                or view.status in ('not_reproduced', 'retest_passed', 'retest_failed', 'not_comparable')
-                and report.verdict != view.status):
+                or report.verdict != view.status):
             raise PortRejected('invalid_comparison_report')
         refs = report.baseline_run_refs + report.candidate_run_refs
         if len(set(refs)) != len(refs):
             raise PortRejected('invalid_comparison_report')
         frozen = self._candidate_for_job(job)
-        if (frozen and report.candidate_sha256 is not None
-                and report.candidate_sha256 != frozen.candidate_sha256):
+        if (frozen is None or frozen.scope != job.scope or view.candidate_id != frozen.candidate_ref
+                or report.candidate_sha256 is not None and report.candidate_sha256 != frozen.candidate_sha256):
             raise PortRejected('invalid_comparison_report')
 
         def runs(refs: tuple[str, ...], phase: str) -> tuple[RunRecord, ...]:
@@ -192,7 +191,7 @@ class LearningSubmissions:
                     raise PortRejected('out_of_scope')
                 if run.phase != phase or run.fixture != report.fixture:
                     raise PortRejected('invalid_run_receipt')
-                if frozen and (run.scenario_id, run.snapshot_sha256) != (frozen.scenario_id, frozen.snapshot_sha256):
+                if (run.scenario_id, run.snapshot_sha256) != (frozen.scenario_id, frozen.snapshot_sha256):
                     raise PortRejected('invalid_run_receipt')
                 result.append(run)
             return tuple(result)
@@ -203,7 +202,7 @@ class LearningSubmissions:
             raise PortRejected('invalid_comparison_report')
         if report.verdict == 'retest_passed' and (
                 not report.comparable or not report.candidate_id or not report.candidate_sha256
-                or not baseline or not candidate or report.reason_code == 'execution_timeout'
+                or not baseline or not candidate or 'execution_timeout' in (view.reason_code, report.reason_code)
                 or any(run.status != 'executed' or run.reason_code == 'execution_timeout'
                        or not _supports_retest_pass(run) or not run.command or run.command != baseline[0].command
                        for run in (*baseline, *candidate))

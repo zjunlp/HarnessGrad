@@ -105,6 +105,9 @@ test('requires matching job, snapshot, candidate, run and artifact identities', 
     f => { f.data.get(task + '/runs/r1').snapshot_sha256 = 'wrong'; },
     f => { f.data.get(scope + '/artifacts/log0?kind=run_log').ref = 'other'; },
     f => { f.report.candidate_run_refs = []; },
+    f => { f.view.status = 'failed'; },
+    f => { f.view.reason_code = 'execution_timeout'; },
+    f => { f.data.get(task + '/runs/r2').reason_code = 'execution_timeout'; },
     f => { f.data.get(task + '/runs/r2').command = ['another']; },
   ]) {
     const f = fixture(); change(f);

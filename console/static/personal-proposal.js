@@ -133,7 +133,8 @@
     return summary;
   }
 
-  const exported = {create, describe, lastEventId, summarizeDiff, renderReview: review.render, linkedJob: review.linkedJob};
+  const exported = {create, describe, lastEventId, summarizeDiff, renderReview: review.render,
+    linkedJob: review.linkedJob, initialReview: review.initialReview};
   if (typeof module !== 'undefined' && module.exports) module.exports = exported;
   else root.HGPersonalProposal = exported;
 })(typeof window === 'undefined' ? globalThis : window);

@@ -12,7 +12,7 @@ from harnessgrad.personal.evolution_contracts import (
     ArtifactRef, ArtifactView, CandidateRequest, JobRef, PortRejected, Scope, SnapshotRef,
 )
 from harnessgrad.personal.evolution_queue import EvolutionQueue
-from harnessgrad.personal.evolution_service import EvolutionArtifacts, PersonalEvolution
+from harnessgrad.personal.evolution_service import RUNNABLE_STATUSES, EvolutionArtifacts, PersonalEvolution
 
 INSTRUCTION_TARGET = 'project-instructions'
 
@@ -105,6 +105,15 @@ class LearningEvolutionQueue(EvolutionQueue):
         super().__init__(evolution.store, artifacts, read_evidence=read_evidence,
                          scenario_available=scenario_available, validate_selection=artifacts.validate_selection)
         self.evolution = evolution
+
+    def resume_candidate(self, request: CandidateRequest, job: JobRef) -> None:
+        """Recover an existing acknowledgement without authorizing a new admission."""
+        if job.scope != request.scope or self.accepted_candidate(request) != job:
+            raise PortRejected('out_of_scope')
+        if self.read_job(job).status in RUNNABLE_STATUSES:
+            # Jobs accepted by the v1 queue may only have D's original frozen records.
+            self.artifacts.publish(request, self.evolution.artifacts)
+            self.evolution.worker.start(job)
 
     def submit_candidate(self, request: CandidateRequest) -> JobRef:
         if not isinstance(request, CandidateRequest):

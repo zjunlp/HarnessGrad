@@ -66,13 +66,15 @@ class MaintenanceService:
 
     def __init__(self, store: LearningStore, artifacts: MaintenanceArtifacts,
                  queue: CandidateQueue, versions: VersionPort | None = None, *,
-                 accepted_candidate: Callable[[CandidateRequest], JobRef | None] | None = None):
+                 accepted_candidate: Callable[[CandidateRequest], JobRef | None] | None = None,
+                 resume_candidate: Callable[[CandidateRequest, JobRef], None] | None = None):
         self.items = MaintenanceStore(store)
         self.reflections = ReflectionStore(store)
         self.artifacts = artifacts
         self.queue = queue
         self._versions = versions
         self.accepted_candidate = accepted_candidate
+        self.resume_candidate = resume_candidate
 
     @property
     def versions(self) -> VersionPort:
@@ -360,6 +362,10 @@ class MaintenanceService:
         with self.items.lock(scope):
             record = self._action(scope, decision_id, 'needs_candidate')
             if record.decision.job is not None:
+                if self.resume_candidate is not None:
+                    if record.decision.candidate is None:
+                        raise PortRejected('invalid_maintenance_decision')
+                    self.resume_candidate(record.decision.candidate, record.decision.job)
                 return record.decision
             decision = self._prepare_candidate(record)
             assert decision.candidate is not None

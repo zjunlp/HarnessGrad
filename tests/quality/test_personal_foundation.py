@@ -18,7 +18,7 @@ from harnessgrad.personal.api import PersonalServer
 from harnessgrad.personal.contracts import SourceEvent, decode, source_events
 from harnessgrad.personal.event_store import EventStore
 from harnessgrad.personal.fixtures import example
-from harnessgrad.personal.service import PersonalService
+from harnessgrad.personal.service import PersonalService, state_directory
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -149,6 +149,18 @@ def test_state_must_be_outside_checkout_and_selected_project(selected):
     assert (project/'keep.txt').read_text() == 'original user data'
 
 
+@pytest.mark.parametrize('name', ['learning.sqlite3', 'learning.sqlite3-journal'])
+def test_state_directory_requires_ordinary_learning_database_paths(tmp_path, name):
+    root = tmp_path / 'state'
+    root.mkdir()
+    try:
+        (root / name).symlink_to(tmp_path / 'absent')
+    except OSError as error:
+        pytest.skip(f'symlinks unavailable: {error}')
+    with pytest.raises(ValueError, match='ordinary single-link'):
+        state_directory(root, databases=('learning.sqlite3',))
+
+
 @pytest.fixture
 def server(selected):
     service, project, _ = selected
@@ -238,7 +250,8 @@ def test_owned_service_lifecycle_survives_restart_and_refuses_other_identity(tmp
 
 def test_public_static_assets_are_served_without_authentication(server):
     host, _ = server
-    for path in ('/', '/personal.css', '/personal.js', '/personal-window.js', '/personal-draft.js', '/tokens.css'):
+    for path in ('/', '/personal.css', '/personal.js', '/personal-window.js', '/personal-draft.js',
+                 '/personal-feedback.js', '/personal-review.js', '/personal-proposal.js', '/tokens.css'):
         status, text = request(host, path, authenticated=False)
         assert status == 200 and text
 

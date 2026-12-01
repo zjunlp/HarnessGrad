@@ -10,7 +10,7 @@
     missing_evidence: '缺少判定所需的证据', execution_timeout: '运行超时', scenario_mismatch: '两次运行的场景或输入不一致',
     stale_snapshot: '文件快照已变化', unstable_result: '多次尝试的结果不一致', budget_exhausted: '任务预算已用完',
     runner_unavailable: '运行器不可用', scenario_unavailable: '场景不可用', candidate_failed: '候选未达到场景要求',
-    baseline_passed: '原版本已满足要求'
+    baseline_passed: '原版本已满足要求', invalid_conditions: '验收条件超出复测支持的范围'
   };
   class ReviewMismatch extends Error {}
   function check(valid) {
@@ -31,6 +31,13 @@
   }
   function linkedJob(result) { return result?.evolution_job ?? result?.job_ref; }
   function reason(code) { return reasons[code] || (typeof code === 'string' ? code : ''); }
+  function initialReview(proposal) {
+    if (linkedJob(proposal?.result)) return {title: '正在读取审核任务…'};
+    if (proposal?.status !== 'ready') return null;
+    const saved = proposal.result?.evolution_review;
+    if (saved?.status === 'unmeasured') return {title: '本次提案未复测', reason: reason(saved.reason_code)};
+    return {title: '这份历史提案尚无关联审核任务'};
+  }
   function supportsRetestPass(run) {
     const candidate = run.phase === 'candidate';
     if (run.judge_result !== (candidate ? 'met' : 'not_met')) return false;
@@ -120,8 +127,7 @@
       check(sameJob(report?.job, job) && report.report_ref === view.comparison_ref &&
         (!report.candidate_id || report.candidate_id === view.candidate_id) &&
         (!report.candidate_sha256 || report.candidate_sha256 === candidate?.candidate_sha256) &&
-        (!['not_reproduced', 'not_comparable', 'retest_failed', 'retest_passed'].includes(view.status) ||
-          view.status === report.verdict));
+        view.status === report.verdict);
       const seen = new Set();
       for (const phase of ['baseline', 'candidate']) {
         const refs = report[phase + '_run_refs'];
@@ -143,8 +149,9 @@
       if (report.verdict === 'retest_passed') {
         const first = runs[0];
         check(candidate && report.candidate_id === candidate.candidate_id && report.comparable === true &&
+          ![view.reason_code, report.reason_code].includes('execution_timeout') &&
           report.baseline_run_refs.length && report.candidate_run_refs.length &&
-          runs.every(row => row.status === 'executed' && supportsRetestPass(row) &&
+          runs.every(row => row.status === 'executed' && row.reason_code !== 'execution_timeout' && supportsRetestPass(row) &&
             row.scenario_id && row.scenario_sha256 &&
             row.scenario_id === first.scenario_id && row.scenario_sha256 === first.scenario_sha256 &&
             Array.isArray(row.command) && row.command.length &&
@@ -258,7 +265,7 @@
       el('runs').append(section);
     }
   }
-  const exported = {watch, render, paths, sameJob, linkedJob};
+  const exported = {watch, render, paths, sameJob, linkedJob, initialReview};
   if (typeof module !== 'undefined' && module.exports) module.exports = exported;
   else root.HGPersonalReview = exported;
 })(typeof window === 'undefined' ? globalThis : window);

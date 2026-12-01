@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import time
 import pytest
 
 from harnessgrad.personal.evolution_contracts import PortRejected, Scope
+from harnessgrad.personal.evolution_queue import EvolutionQueue
 from harnessgrad.personal.learning.contracts import LearningPolicyUpdate
 from harnessgrad.personal.learning.extension_contracts import ComparisonReport, RunRecord
 from harnessgrad.personal.learning.maintenance_contracts import ItemRevision, MaintenanceRequest, OperationRef, TaskContext
@@ -142,6 +144,45 @@ def test_lost_ack_replays_frozen_candidate_once_after_process_exit(tmp_path, com
         path.write_bytes(changed)
     with pytest.raises(PortRejected, match='stale_snapshot'):
         restarted.queue.submit_candidate(replace(candidate, idempotency_key='new-request'))
+
+
+@pytest.mark.parametrize('stage', ['reflection', 'correction'])
+@pytest.mark.parametrize('legacy', [False, True], ids=['published', 'v1-queue'])
+def test_replay_acknowledged_job_after_restart(tmp_path, monkeypatch, stage, legacy):
+    app, decision, _ = setup_trigger(tmp_path)
+    if stage == 'correction':
+        original = app.submit_decision(decision.seq)
+        assert final_view(app, original.job).status == 'retest_passed'
+        item = app.track_job(original.job.job_id)
+        correction = app.request_maintenance(MaintenanceRequest(
+            app.scope, 'correct', (ItemRevision(item.item_id, item.revision),),
+            'Refine the condition', 'correction', 'Keep review notes brief.'))
+
+    def submit(service):
+        if stage == 'reflection':
+            return service.submit_decision(decision.seq)
+        return service.submit_maintenance_candidate(correction.decision_id)
+
+    with monkeypatch.context() as patch:
+        if legacy:
+            # The v1 queue accepted the request before C had an artifact registry or worker.
+            patch.setattr(app.queue, 'submit_candidate', partial(EvolutionQueue.submit_candidate, app.queue))
+        else:
+            # The service exited between durable acknowledgement and worker dispatch.
+            patch.setattr(app.queue.evolution.worker, 'start', lambda job: None)
+        saved = submit(app)
+    assert saved.job and app.read_job(saved.job.job_id).status == 'collecting'
+    count = app.queue.store.job_count()
+    reopened, _ = open_submission(tmp_path, ask=lambda _: pytest.fail('repeated reflection'))
+    assert submit(reopened) == saved
+    outcome = 'retest_passed' if stage == 'reflection' else 'retest_failed'
+    assert final_view(reopened, saved.job).status == outcome
+    report = reopened.read_review(saved.job.job_id)
+    request = reopened.queue.store.read_request(saved.job)
+    assert (report['candidate_id'], report['candidate_sha256'], report['snapshot_sha256']) == (
+        request.candidate_ref, request.candidate_sha256, request.snapshot_sha256)
+    assert reopened.queue.store.job_count() == count
+    assert (tmp_path / 'project-a/AGENTS.md').read_bytes() == ORIGINAL
 
 
 def test_cross_project_and_revoked_source_keep_original_decision(tmp_path):
@@ -384,5 +425,13 @@ def test_two_successful_v1_runs_support_only_the_baseline_passed_verdict(complet
 def test_v1_pass_rejects_a_different_candidate_command(completed_v1_review):
     app, job, reports = completed_v1_review
     reports.runs['after'] = replace(reports.runs['after'], command=('another-check',))
+    with pytest.raises(PortRejected, match='invalid_comparison_report'):
+        app.read_review(job.job_id)
+
+
+@pytest.mark.parametrize('status,reason', [('failed', None), ('retest_passed', 'execution_timeout')])
+def test_v1_pass_requires_a_matching_terminal_job(completed_v1_review, status, reason):
+    app, job, reports = completed_v1_review
+    app.queue.transition(job, status, reason_code=reason, comparison_ref=reports.report.report_ref)
     with pytest.raises(PortRejected, match='invalid_comparison_report'):
         app.read_review(job.job_id)

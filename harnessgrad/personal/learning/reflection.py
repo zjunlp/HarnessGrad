@@ -13,6 +13,7 @@ from harnessgrad.personal.learning.reflection_contracts import (
     CandidateRequest,
     ExistingExperience,
     Experience,
+    JobRef,
     LearningDecision,
     PortRejected,
     ReflectionInput,
@@ -118,29 +119,32 @@ def _deferred(reason: str) -> ReflectionReceipt:
     return ReflectionReceipt(LearningDecision('deferred', reason_code=reason))
 
 
-def _saved_receipt(record: ReflectionRecord | None, *, enqueue: bool) -> ReflectionReceipt | None:
-    if record is None or record.draft is None:
-        return None
-    draft = record.draft
-    if draft.status != 'candidate_ready':
-        return ReflectionReceipt(LearningDecision(draft.status, reason_code=draft.reason_code))
-    if record.candidate is not None and (record.job is not None or not enqueue):
-        return ReflectionReceipt(LearningDecision('candidate_ready', record.candidate), draft.experience, record.job)
-    return None
-
-
 class ReflectionService:
     """D2 orchestration. ModelSession-compatible JSON callbacks are injected by the caller."""
 
     def __init__(self, store: LearningStore, artifacts: ArtifactPort, queue: CandidateQueue, *,
                  ask: Callable[[str], dict],
-                 read_existing: Callable[[LearningScope, SnapshotRef], tuple[ExistingExperience, ...]]):
+                 read_existing: Callable[[LearningScope, SnapshotRef], tuple[ExistingExperience, ...]],
+                 resume_candidate: Callable[[CandidateRequest, JobRef], None] | None = None):
         self.store = store
         self.reflections = ReflectionStore(store)
         self.artifacts = artifacts
         self.queue = queue
         self.ask = ask
         self.read_existing = read_existing
+        self.resume_candidate = resume_candidate
+
+    def _saved_receipt(self, record: ReflectionRecord | None, *, enqueue: bool) -> ReflectionReceipt | None:
+        if record is None or record.draft is None:
+            return None
+        draft = record.draft
+        if draft.status != 'candidate_ready':
+            return ReflectionReceipt(LearningDecision(draft.status, reason_code=draft.reason_code))
+        if record.candidate is not None and (record.job is not None or not enqueue):
+            if enqueue and record.job is not None and self.resume_candidate is not None:
+                self.resume_candidate(record.candidate, record.job)
+            return ReflectionReceipt(LearningDecision('candidate_ready', record.candidate), draft.experience, record.job)
+        return None
 
     def reflect(self, request: ReflectionInput) -> LearningDecision:
         return self._run(request, enqueue=False).decision
@@ -165,7 +169,7 @@ class ReflectionService:
     def _run(self, request: ReflectionInput, *, enqueue: bool) -> ReflectionReceipt:
         try:
             self.store.read_reflection_evidence(request.scope, request.evidence_refs)
-            if receipt := _saved_receipt(self.reflections.read(request), enqueue=enqueue):
+            if receipt := self._saved_receipt(self.reflections.read(request), enqueue=enqueue):
                 return receipt
             with self.reflections.lock(request):
                 record = self.reflections.read(request)
@@ -175,7 +179,7 @@ class ReflectionService:
                              if record is not None and record.call_started else self._generate(request))
                     self.reflections.save_draft(request, draft)
                     record = ReflectionRecord(draft=draft)
-                if receipt := _saved_receipt(record, enqueue=enqueue):
+                if receipt := self._saved_receipt(record, enqueue=enqueue):
                     return receipt
                 assert record.draft is not None
                 candidate = record.candidate or self._register(request, record.draft)
