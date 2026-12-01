@@ -76,3 +76,18 @@ Keep the relative paths and run:
 
 The exporter checks training, validation, and test checkpoint identities,
 verifies checkpoint selection, and records the source file hashes.
+
+## WTM-Bench and RoboCasa365
+
+Regenerate the training and validation curves and the selected-checkpoint test
+bars from the corresponding release directory. Preserve its relative file paths.
+
+    python scripts/export/export-wtm-site.py --source /path/to/downloaded/wtm-release
+    python scripts/export/export-robocasa-site.py --source /path/to/downloaded/robocasa-release
+
+WTM-Bench reports mean workbook scores. RoboCasa365 reports binary episode
+success rates on the frozen study split. Each exporter checks its pinned
+release and the validation selection before writing the site's data and SVGs.
+The [WTM-Bench release](https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/d9154a52ec054adf48fd0dbb202d78510e36bb14/Experiments/WTM-Bench/qwen3.5-9b_loop/dsh-deepseek-v4.1-flash-1017)
+and [RoboCasa365 release](https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/66150a0cc31e3ba46bf19e3405f67ce2643d7d69/Experiments/RoboCasa365/qwen3.5-9b_loop/dsh-deepseek-v4.1-flash-1017)
+contain the evaluation records and study protocols.

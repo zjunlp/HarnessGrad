@@ -2,7 +2,8 @@
 title: PersonaMem-v2
 description: Training, validation, and held-out test results on the PersonaMem-v2 text-32k study cohort.
 ---
-import PersonaMemReport from '../../../components/PersonaMemReport.astro';
+import CheckpointReport from '../../../components/CheckpointReport.astro';
+import data from '../../../data/results/personamem-v2.json';
 
 ## What it measures
 
@@ -12,4 +13,7 @@ Train, validation, and test each contain **100 questions**, spread over **4**, *
 
 ## Results
 
-<PersonaMemReport />
+<CheckpointReport data={data} unit="questions" metric="Question accuracy">
+  <span slot="archive-links"> · <a href={data.archiveUrl.replace('/tree/', '/blob/') + '/cost-reconciliation-8c08cebe.json'}>Training cost reconciliation</a></span>
+  <p slot="train-note">† DGM round 10 shows the remeasurement of the same checkpoint. The archive retains both results.</p>
+</CheckpointReport>

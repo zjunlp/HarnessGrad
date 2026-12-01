@@ -2,7 +2,8 @@
 title: PersonaMem-v2
 description: PersonaMem-v2 text-32k 研究子集的训练、验证与留出测试结果。
 ---
-import PersonaMemReport from '../../../../components/PersonaMemReport.astro';
+import CheckpointReport from '../../../../components/CheckpointReport.astro';
+import data from '../../../../data/results/personamem-v2.json';
 
 ## 评测内容
 
@@ -12,4 +13,7 @@ PersonaMem-v2 衡量智能体能否用对话历史回答与用户过去交互有
 
 ## 结果
 
-<PersonaMemReport lang="zh" />
+<CheckpointReport data={data} lang="zh" unit="题" metric="问答准确率">
+  <span slot="archive-links"> · <a href={data.archiveUrl.replace('/tree/', '/blob/') + '/cost-reconciliation-8c08cebe.json'}>训练用量对账</a></span>
+  <p slot="train-note">† DGM 第 10 轮展示同一 checkpoint 的补测结果。原始运行和补测都记录在公开归档中。</p>
+</CheckpointReport>

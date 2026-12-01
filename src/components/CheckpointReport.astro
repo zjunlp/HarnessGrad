@@ -1,9 +1,42 @@
 ---
 import BenchmarkChart from './BenchmarkChart.astro';
 import BenchmarkFilter from './BenchmarkFilter.astro';
-import data from '../data/results/personamem-v2.json';
 
-const { lang = 'en' } = Astro.props;
+interface StudyRound {
+  round: number;
+  train: number;
+  eval: { validation: number };
+  inherited?: { parentRound: number; sourceRound: number };
+  partialTrain?: number;
+  validationTimeouts?: number;
+  remeasured?: boolean;
+}
+
+interface Method {
+  name: string;
+  rounds: StudyRound[];
+  selectedRound: number;
+  validationScore: number;
+  testScore: number;
+}
+
+type Split = 'train' | 'validation' | 'test';
+interface Props {
+  data: {
+    slug: string;
+    pools: Record<Split, number>;
+    reference: Record<Split, number>;
+    checkpointCounts: { validation: number };
+    archiveUrl: string;
+    stacks: { taskModel: string; baseHarness: string; metaModel: string; metaHarness: string; methods: Method[] }[];
+  };
+  lang?: 'en' | 'zh';
+  unit: string;
+  metric: string;
+  decimals?: number;
+}
+
+const { data, lang = 'en', unit, metric, decimals } = Astro.props;
 const zh = lang === 'zh';
 const { slug, pools, reference, archiveUrl, checkpointCounts } = data;
 const [stack] = data.stacks;
@@ -18,15 +51,15 @@ const localePrefix = zh ? '/zh' : '';
 const methodLink = (name: string) =>
   ('../content/docs' + localePrefix + '/methods/' + name + '.mdx') in methodPages
     ? base + localePrefix + '/methods/' + name + '/' : archiveUrl + '/' + name;
-const percent = (value: number) => Math.round(value * 100) + '%';
+const score = (value: number) => decimals === undefined ? Math.round(value * 100) + '%' : value.toFixed(decimals);
 const label = {
   train: zh ? '训练集' : 'Train', validation: zh ? '验证集' : 'Validation',
   test: zh ? '测试集' : 'Test',
 };
 const splitKeys = ['train', 'validation', 'test'] as const;
 const splitTabs = splitKeys.map((pool) => ({
-  value: pool, label: label[pool], count: pools[pool], countUnit: zh ? '题' : 'questions',
-  h0: percent(reference[pool]),
+  value: pool, label: label[pool], count: pools[pool], countUnit: unit,
+  h0: score(reference[pool]),
 }));
 const options = (value: string) => [{ value, label: value }];
 const scope = {
@@ -43,14 +76,13 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
 
 <p>
   <a href={archiveUrl}>{zh ? 'Hugging Face 评测归档' : 'Evaluation archive on Hugging Face'}</a>
-  {' · '}
-  <a href={archiveUrl + '/cost-reconciliation-8c08cebe.json'}>{zh ? '训练用量对账' : 'Training cost reconciliation'}</a>
+  <slot name="archive-links" />
 </p>
 
 {(['train', 'validation'] as const).map((pool) => (
   <section data-split={pool} {...scope}>
-    <h3 id={pool}>{label[pool]} · {pools[pool]} {zh ? '题' : 'questions'} · H0 {percent(reference[pool])}</h3>
-    <BenchmarkChart slug={slug} pool={pool} alt={label[pool] + (zh ? '逐轮问答准确率' : ' question accuracy by round')} />
+    <h3 id={pool}>{label[pool]} · {pools[pool]} {unit} · H0 {score(reference[pool])}</h3>
+    <BenchmarkChart slug={slug} pool={pool} alt={label[pool] + ' · ' + metric} />
     <div class="hg-table">
       <table>
         <thead><tr>
@@ -61,32 +93,35 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
         <tbody>{methods.map((method) => (
           <tr data-method-row={method.name}>
             <th scope="row"><a href={methodLink(method.name)}>{methodLabel[method.name]}</a></th>
-            <td>{percent(reference[pool])}</td>
+            <td>{score(reference[pool])}</td>
             {method.rounds.map((record) => {
               const chosen = pool === 'validation' && record.round === method.selectedRound;
-              const repeat = pool === 'train' && 'remeasured' in record && record.remeasured;
+              const remeasured = pool === 'train' && record.remeasured;
+              const incomplete = pool === 'train' ? record.partialTrain !== undefined : Boolean(record.validationTimeouts);
               const measured = pool === 'train' ? record.train : record.eval.validation;
               return <td>
-                {chosen ? <strong>{percent(measured)}</strong> : percent(measured)}
-                {repeat && <sup aria-label={zh ? '同一 checkpoint 补测' : 'Same-checkpoint remeasurement'}>†</sup>}
+                {chosen ? <strong>{score(measured)}</strong> : score(measured)}
+                {remeasured && <sup aria-label={zh ? '同一 checkpoint 补测' : 'Same-checkpoint remeasurement'}>†</sup>}
+                {record.inherited && <sup aria-label={zh ? '沿用父代分数' : 'Inherited parent score'}>†</sup>}
+                {incomplete && <sup aria-label={zh ? '部分任务超时' : 'Task timeout'}>‡</sup>}
               </td>;
             })}
           </tr>
         ))}</tbody>
       </table>
     </div>
-    <p>{pool === 'train'
-      ? (zh ? '† DGM 第 10 轮展示同一 checkpoint 的补测结果。原始运行和补测都记录在公开归档中。'
-            : '† DGM round 10 shows the remeasurement of the same checkpoint. The archive retains both results.')
-      : (zh ? '粗体标出用于测试的 checkpoint。验证集共评估 ' + checkpointCounts.validation + ' 个不同的 checkpoint（含 H0），相同 checkpoint 的轮次共享同一次测量。'
-            : 'Bold marks the checkpoint selected for test. Validation covers ' + checkpointCounts.validation + ' distinct checkpoints, including H0. Rounds sharing a checkpoint use the same measurement.')}
-    </p>
+    {pool === 'train' ? <slot name="train-note" /> : <>
+      <p>{zh
+        ? '粗体标出用于测试的 checkpoint。验证集共评估 ' + checkpointCounts.validation + ' 个不同的 checkpoint（含 H0），相同 checkpoint 的轮次共享同一次测量。'
+        : 'Bold marks the checkpoint selected for test. Validation covers ' + checkpointCounts.validation + ' distinct checkpoints, including H0. Rounds sharing a checkpoint use the same measurement.'}</p>
+      <slot name="validation-note" />
+    </>}
   </section>
 ))}
 
 <section data-split="test" {...scope}>
-  <h3 id="test">{label.test} · {pools.test} {zh ? '题' : 'questions'} · H0 {percent(reference.test)}</h3>
-  <BenchmarkChart slug={slug} pool="test" alt={zh ? '验证集选定 checkpoint 的测试准确率' : 'Test accuracy of validation-selected checkpoints'} />
+  <h3 id="test">{label.test} · {pools.test} {unit} · H0 {score(reference.test)}</h3>
+  <BenchmarkChart slug={slug} pool="test" alt={label.test + ' · ' + metric} />
   <div class="hg-table">
     <table>
       <thead><tr>
@@ -97,14 +132,15 @@ const testRows = [...methods].sort((a, b) => b.testScore - a.testScore);
       </tr></thead>
       <tbody>
         <tr><th scope="row">{zh ? '共享 H0' : 'Shared H0'}</th><td>r0</td>
-            <td>{percent(reference.validation)}</td><td>{percent(reference.test)}</td></tr>
+            <td>{score(reference.validation)}</td><td>{score(reference.test)}</td></tr>
         {testRows.map((method) => (
           <tr data-method-row={method.name}>
             <th scope="row"><a href={methodLink(method.name)}>{methodLabel[method.name]}</a></th>
-            <td>{'r' + method.selectedRound}</td><td>{percent(method.validationScore)}</td><td><strong>{percent(method.testScore)}</strong></td>
+            <td>{'r' + method.selectedRound}</td><td>{score(method.validationScore)}</td><td><strong>{score(method.testScore)}</strong></td>
           </tr>
         ))}
       </tbody>
     </table>
   </div>
+  <slot name="test-note" />
 </section>
