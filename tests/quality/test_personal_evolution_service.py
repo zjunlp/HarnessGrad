@@ -12,10 +12,11 @@ import time
 
 import pytest
 
+from harnessgrad.personal import records
 from harnessgrad.personal.adapters import codex
 from harnessgrad.personal.adapters.contracts import HostBinding, TargetSelection
 from harnessgrad.personal.api import PersonalServer
-from harnessgrad.personal.contracts import SurfaceRef
+from harnessgrad.personal.contracts import SurfaceRef, digest
 from harnessgrad.personal.evolution_contracts import CandidateRequest, Scope
 from harnessgrad.entrypoints.personal import main as personal_main
 from harnessgrad.personal.fixtures import ScriptedModelClient
@@ -72,6 +73,18 @@ def terminal(request, path, *, statuses=('retest_passed', 'retest_failed', 'not_
     pytest.fail('evolution job did not reach a review state')
 
 
+def ready_proposal(request, path):
+    assert request(path, {})[0] == 200
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        proposal = request(path)[1]['proposal']
+        if proposal['status'] in ('ready', 'failed'):
+            assert proposal['status'] == 'ready', proposal
+            return proposal
+        time.sleep(.02)
+    pytest.fail('proposal did not become ready')
+
+
 def fixture(tmp_path, *, text='Keep changelogs concise.\n', client=None):
     tmp_path.mkdir(parents=True, exist_ok=True)
     project = tmp_path / 'project'; project.mkdir()
@@ -122,15 +135,7 @@ def test_feedback_proposal_runs_real_c_job_and_report_survives_restart(tmp_path)
     receipt = feedback(service, project_id)
     proposal_path = f'projects/{project_id}/feedback/{receipt["id"]}/proposal'
     with running(service) as request:
-        assert request(proposal_path, {})[0] == 200
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            proposal = request(proposal_path)[1]['proposal']
-            if proposal['status'] == 'ready':
-                break
-            time.sleep(.02)
-        else:
-            pytest.fail('proposal did not become ready')
+        proposal = ready_proposal(request, proposal_path)
         job = proposal['result']['evolution_job']
         path = f'projects/{project_id}/evolution/{job["job_id"]}'
         view = terminal(request, path)
@@ -161,6 +166,37 @@ def test_feedback_proposal_runs_real_c_job_and_report_survives_restart(tmp_path)
         assert request(path)[1] == view
         assert request(path + '/comparisons/' + view['comparison_ref'])[1] == report
         assert request(proposal_path)[1]['proposal'] == proposal
+
+
+@pytest.mark.skipif(not codex._secure_access_available(), reason='safe selected read unavailable')
+@pytest.mark.parametrize(('reproduction_changes', 'criterion', 'reason'), [
+    ({'scenario': 'Review release notes'}, 'Keep release notes concise', 'scenario_unavailable'),
+    ({'input': 'Run the agent on a Python change'}, 'Observe the agent', 'scenario_unavailable'),
+    ({'expected': 'Publish the test report'}, 'Inspect the report', 'scenario_unavailable'),
+    ({}, '条' * 342, 'invalid_conditions'),
+])
+def test_ineligible_review_preserves_ready_proposal(tmp_path, reproduction_changes, criterion, reason):
+    original = 'Keep changelogs concise.\n'
+    edited = original + INSTRUCTION_RULE + '\n'
+    plan = {**PLAN, 'criteria': [criterion], 'reproduction': {**PLAN['reproduction'], **reproduction_changes}}
+    client = ScriptedModelClient([plan, {'edits': [{'path': 'instruction.md', 'old': original, 'new': edited}]}])
+    service, project_id, instruction = fixture(tmp_path, text=original, client=client)
+    item = feedback(service, project_id)
+    path = f'projects/{project_id}/feedback/{item["id"]}/proposal'
+    with running(service) as request:
+        proposal = ready_proposal(request, path)
+        result = proposal['result']
+        assert INSTRUCTION_RULE in result['diff'] and not result['verified']
+        assert result['evolution_job'] is None
+        assert result['evolution_review'] == {'status': 'unmeasured', 'reason_code': reason}
+        saved = records.read(service.root / 'plans' / digest(proposal['job_id']), result['plan_id'])
+        assert saved['plan']['reproduction'] == plan['reproduction']
+        assert saved['plan']['criteria'] == [criterion]
+        assert service.evolution.store.job_count() == 0
+        assert not (service.root / 'evolution-runs').exists()
+    with running(PersonalService(service.root)) as request:
+        assert request(path)[1]['proposal'] == proposal
+    assert instruction.read_bytes() == original.encode()
 
 
 @pytest.mark.skipif(not codex._secure_access_available(), reason='safe selected read unavailable')

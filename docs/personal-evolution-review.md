@@ -25,8 +25,14 @@ that the baseline fails and the fixed candidate passes without involving the per
 
 ## Receipt linkage
 
-- The B proposal result contains `evolution_job`, whose `(profile_id, project_id, job_id)` is the
-  stable C task identity.
+- The offline checker supports a B reproduction plan with scenario `python-related-tests`,
+  input `Review instruction text`, and expected text `Run related tests before delivery after
+  changing Python code.`. For a matching plan, `evolution_job` gives the stable C task identity
+  `(profile_id, project_id, job_id)`.
+- Other reproduction plans keep their ready proposal and diff. The result has
+  `evolution_job: null` and `evolution_review.status: unmeasured` with reason
+  `scenario_unavailable`. A matching plan with a criterion over the queue's 1,024 UTF-8 byte
+  limit uses reason `invalid_conditions`. The original criteria stay in the saved plan.
 - `GET /api/personal/projects/{project_id}/evolution/{job_id}` returns the current `JobView`.
 - `GET .../{job_id}/events?after=N` returns at most 50 strictly newer state events.
 - A terminal reviewed job includes `comparison_ref`; `GET

@@ -18,9 +18,11 @@ from harnessgrad.personal.evolution_contracts import (
     JobView,
     PortRejected,
     Scope,
+    validate_conditions,
 )
 from harnessgrad.personal.evolution_queue import EvolutionQueue, EvolutionQueueStore
 from harnessgrad.personal.reproduction import (
+    INSTRUCTION_RULE,
     INSTRUCTION_SCENARIO,
     ScenarioMismatch,
     compare_runs,
@@ -210,8 +212,15 @@ class PersonalEvolution:
     def submit_proposal(
         self, project_id: str, feedback_id: str, snapshot: SelectedSnapshot,
         prepared: PreparedExtension, candidate_files: Mapping[str, str], *,
-        intent: str, conditions: tuple[str, ...],
+        intent: str, conditions: tuple[str, ...], reproduction: Mapping[str, str],
     ) -> JobRef:
+        if reproduction != {'scenario': INSTRUCTION_SCENARIO, 'input': 'Review instruction text',
+                            'expected': INSTRUCTION_RULE}:
+            raise PortRejected('scenario_unavailable')
+        try:
+            validate_conditions(conditions)
+        except ValueError:
+            raise PortRejected('invalid_conditions') from None
         scope = Scope(snapshot.binding.profile_id, project_id)
         if (prepared.project_id, prepared.profile_id, prepared.binding_sha256,
                 prepared.snapshot_sha256) != (
@@ -240,7 +249,7 @@ class PersonalEvolution:
         request = CandidateRequest(
             *scope.key(), tuple(row.resource_id for row in snapshot.targets), frozen.ref,
             frozen.sha256, candidate.ref, candidate.sha256, (feedback_id,), intent,
-            conditions, INSTRUCTION_SCENARIO, 'proposal_' + feedback_id,
+            conditions, reproduction['scenario'], 'proposal_' + feedback_id,
         )
         return self.submit_candidate(request)
 

@@ -55,7 +55,7 @@ def _optional_id(value: str | None) -> None:
         identifier(value)
 
 
-def _bounded_texts(values: tuple[str, ...]) -> None:
+def validate_conditions(values: tuple[str, ...]) -> None:
     if (not isinstance(values, tuple) or len(values) > 32
             or any(not isinstance(value, str) or not value.strip()
                    or len(value.encode('utf-8')) > 1024 for value in values)):
@@ -138,7 +138,7 @@ class CandidateRequest:
         unique_ids(self.evidence_refs)
         if self.intent not in ('preference', 'behavior_fix', 'new_capability'):
             raise ValueError('invalid candidate intent')
-        _bounded_texts(self.conditions)
+        validate_conditions(self.conditions)
         identifier(self.scenario_id)
         identifier(self.idempotency_key)
 

@@ -9,6 +9,7 @@ import uuid
 
 from harnessgrad.personal.adapters.contracts import HostBinding, SurfaceError, TargetSelection
 from harnessgrad.personal.contracts import SurfaceRef
+from harnessgrad.personal.evolution_contracts import PortRejected
 from harnessgrad.personal.model import ModelSession
 from harnessgrad.personal.profile import ModelLimits, ModelSettings
 from harnessgrad.personal.proposal_run_store import ProposalStopped, ProposalUnavailable
@@ -137,19 +138,23 @@ class ProposalWorker:
             prepared = self.adapter.prepare_extension(snapshot, candidate['files'])
             self.adapter.verify_selected(binding, snapshot)
             check_open()
-            evolution_job = None
+            review = {'evolution_job': None}
             if self.evolution_submit is not None:
-                evolution_job = self.evolution_submit(
-                    project_id, feedback_id, snapshot, prepared, candidate['files'],
-                    intent=plan['intent'], conditions=tuple(plan['criteria']),
-                )
+                try:
+                    review['evolution_job'] = self.evolution_submit(
+                        project_id, feedback_id, snapshot, prepared, candidate['files'],
+                        intent=plan['intent'], conditions=tuple(plan['criteria']),
+                        reproduction=plan['reproduction'],
+                    )
+                except PortRejected as error:
+                    review['evolution_review'] = {'status': 'unmeasured', 'reason_code': error.reason_code}
             self.store.models.complete(model.job_id)
             advance('ready', result={
                 'paths': [change.surface.path for change in prepared.changes], 'diff': prepared.diff,
                 'snapshot_sha256': prepared.snapshot_sha256, 'prepared_sha256': prepared.prepared_sha256,
                 'plan_id': record['record_id'], 'candidate_id': candidate['record_id'],
                 'fixture': candidate['fixture'], 'applied': False, 'verified': False,
-                'evolution_job': evolution_job,
+                **review,
             })
         except ProposalStopped:
             return
