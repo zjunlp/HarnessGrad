@@ -78,7 +78,7 @@
 
 <a id="run-experiments"></a>
 
-Track how a harness performs as an improvement method edits it over successive rounds. The charts below show runs on three benchmarks.
+Track how a harness performs as an improvement method edits it over successive rounds. Click a chart to enlarge it.
 
 <table>
   <tr>
@@ -91,9 +91,21 @@ Track how a harness performs as an improvement method edits it over successive r
     <td><a href=".github/assets/showcase/appworld-panel-1.png"><img src=".github/assets/showcase/appworld-panel-1.png" width="266" alt="appworld panel-1 curve"></a><br><a href=".github/assets/showcase/appworld-panel-2.png"><img src=".github/assets/showcase/appworld-panel-2.png" width="266" alt="appworld panel-2 curve"></a></td>
     <td><a href=".github/assets/showcase/scienceworld-training.png"><img src=".github/assets/showcase/scienceworld-training.png" width="266" alt="scienceworld training curve"></a><br><a href=".github/assets/showcase/scienceworld-validation.png"><img src=".github/assets/showcase/scienceworld-validation.png" width="266" alt="scienceworld validation curve"></a></td>
   </tr>
+  <tr>
+    <th><a href="https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/4e9389a984d2b562040cc3742ca1983d89c9fdb1/Experiments/PersonaMem-v2/qwen3.5-9b_loop/dsh-deepseek-v4.1-flash-1017">PersonaMem-v2</a></th>
+    <th><a href="https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/d9154a52ec054adf48fd0dbb202d78510e36bb14/Experiments/WTM-Bench/qwen3.5-9b_loop/dsh-deepseek-v4.1-flash-1017">WTM-Bench</a></th>
+    <th><a href="https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/66150a0cc31e3ba46bf19e3405f67ce2643d7d69/Experiments/RoboCasa365/qwen3.5-9b_loop/dsh-deepseek-v4.1-flash-1017">RoboCasa365</a></th>
+  </tr>
+  <tr>
+    <td><a href=".github/assets/showcase/personamem-v2-training.png"><img src=".github/assets/showcase/personamem-v2-training.png" width="266" alt="PersonaMem-v2 training question accuracy by round"></a><br><a href=".github/assets/showcase/personamem-v2-validation.png"><img src=".github/assets/showcase/personamem-v2-validation.png" width="266" alt="PersonaMem-v2 validation question accuracy by round"></a></td>
+    <td><a href=".github/assets/showcase/wtm-bench-training.png"><img src=".github/assets/showcase/wtm-bench-training.png" width="266" alt="WTM-Bench training mean workbook score by round"></a><br><a href=".github/assets/showcase/wtm-bench-validation.png"><img src=".github/assets/showcase/wtm-bench-validation.png" width="266" alt="WTM-Bench validation mean workbook score by round"></a></td>
+    <td><a href=".github/assets/showcase/robocasa365-training.png"><img src=".github/assets/showcase/robocasa365-training.png" width="266" alt="RoboCasa365 training task success rate by round"></a><br><a href=".github/assets/showcase/robocasa365-validation.png"><img src=".github/assets/showcase/robocasa365-validation.png" width="266" alt="RoboCasa365 validation task success rate by round"></a></td>
+  </tr>
 </table>
 
-[PersonaMem-v2 training results](https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/main/Experiments/PersonaMem-v2/qwen3.5-9b_loop/dsh-deepseek-v4.1-flash-1017) include H0–R20 curves and text-free task traces for seven methods.
+The bottom row shows training (top) and validation (bottom) for seven methods from the shared baseline (H0) through round 20. On WTM-Bench, DREAM-RSI rounds 5 and 6 inherit the round 4 score after both candidates failed to start. The open triangle marks the HyperAgents round 13 training score across 99 graded workbooks.
+
+On the **RoboCasa365** research split, the shared baseline solved 9/100 training, 13/100 validation and 16/100 test episodes. For each method, we tested the checkpoint with the most validation successes, choosing the earliest round on ties. SICA-CI's round 9 checkpoint solved 34/100 held-out episodes. [Benchmark report](https://zjunlp.github.io/HarnessGrad/benchmarks/robocasa365/) · [All seven test results](https://huggingface.co/datasets/Xubqpanda/HarnessGrad/blob/66150a0cc31e3ba46bf19e3405f67ce2643d7d69/Experiments/RoboCasa365/qwen3.5-9b_loop/dsh-deepseek-v4.1-flash-1017/verified-results.json)
 
 <a id="quick-start"></a>
 
