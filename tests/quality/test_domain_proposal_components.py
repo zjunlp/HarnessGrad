@@ -38,7 +38,7 @@ def test_improve_selects_shared_proposal_then_reconnects_and_validates(tmp_path,
     assert (Path(state['current']['path']) / 'prompt.md').read_text() == 'Reverse the label.'
     assert state['attempt'] == 1
     provenance = state['last_candidate_feedback']['proposal_generation']
-    assert provenance['method'] == 'gepa'
+    assert provenance['method'] == 'text-edit-v1'
     assert provenance['used_evidence_ids'] == [evidence[0]['id']]
     assert state['last_candidate_feedback']['comparison']['adopted'] is True
     proposals = [request for request in requests if 'You generate a candidate proposal' in
@@ -58,69 +58,51 @@ def test_improve_selects_shared_proposal_then_reconnects_and_validates(tmp_path,
     assert candidate_measure['candidate'] == state['current']['sha256']
 
 
-@pytest.mark.parametrize('method', ['ace', 'skillopt', 'evo_harness'])
-def test_component_adapter_calls_existing_stage_and_preserves_file_scope(monkeypatch, method):
-    skill = 'skills/weather/SKILL.md'
-    files = {'prompt.md': 'Original.'} if method == 'ace' else {skill: 'Original.'}
-    seen = []
-
+@pytest.mark.parametrize('path', ['prompt.md', 'skills/weather/SKILL.md', '.opencode/skills/weather/SKILL.md'])
+def test_shared_text_edit_preserves_selected_file_scope(monkeypatch, path):
     class Model:
         def __init__(self, **kwargs):
-            assert kwargs['max_calls'] is None and kwargs['deadline'] > 0
+            assert kwargs['max_calls'] == 1 and kwargs['deadline'] > 0
 
         def __call__(self, raw):
             prompt = json.loads(raw)['component_prompt']
-            seen.append(prompt)
-            if prompt.startswith('[ACE: reflect]'):
-                return {'key_insight': 'Check units.', 'bullet_tags': []}
-            if prompt.startswith('[ACE: curate]'):
-                return {'operations': [{'type': 'ADD', 'section': 'general', 'content': 'Check units.'}]}
-            if prompt.startswith('[SkillOpt: failure]'):
-                return {'edits': [{'path': skill, 'op': 'append', 'content': 'Check units.'}]}
-            if prompt.startswith('[EvoHarness: reflect]'):
-                return {'lesson': 'Check units.', 'trigger': 'Conversion', 'evidence': 'Wrong units.',
-                        'scope_hint': 'Units'}
-            if prompt.startswith('[EvoHarness: compile topic]'):
-                return {'skills': [{'path': 'skills/units/SKILL.md', 'name': 'units',
-                                    'description': 'For conversions.', 'source_task_ids': ['trial-1'],
-                                    'content': 'Check units.'}]}
-            pytest.fail('Unexpected shared component operation.')
-
-        def usage(self):
-            return {'logical_calls': len(seen)}
-
-    monkeypatch.setattr(candidate_proposals, 'JsonModel', Model)
-    request = {'method': method, 'files': files, 'parent_sha256': 'parent', 'goal': 'Improve conversions.',
-               'objective': 'Check units.', 'protocol': {'network': 'none'}, 'timeout': 5,
-               'feedback': [{'id': 'trial-1', 'kind': 'failure', 'text': 'Wrong units.'}],
-               'existing_skill_paths': list(files)}
-    output = candidate_proposals.generate(request, env={})
-    expected = 'skills/units/SKILL.md' if method == 'evo_harness' else next(iter(files))
-    assert [edit['path'] for edit in output['reply']['files']] == [expected]
-    assert 'Check units.' in output['reply']['files'][0]['content']
-    assert output['provenance']['used_evidence_ids'] == ['trial-1']
-    assert output['usage']['logical_calls'] == len(seen)
-    if method == 'evo_harness':
-        request['existing_skill_paths'].append(expected)  # Existing binary or otherwise excluded file.
-        with pytest.raises(candidate_proposals.InvalidProposal):
-            candidate_proposals.generate(request, env={})
-
-
-def test_skillopt_cannot_edit_an_unselected_skill(monkeypatch):
-    class Model:
-        def __init__(self, **kwargs):
-            pass
-
-        def __call__(self, raw):
-            return {'edits': [{'path': 'skills/outside.md', 'op': 'append', 'content': 'Check units.'}]}
+            assert 'trial-1' in prompt and 'trial-2' in prompt
+            return {'edits': [{'path': path, 'old': 'Original.', 'new': 'Check units.'}]}
 
         def usage(self):
             return {'logical_calls': 1}
 
     monkeypatch.setattr(candidate_proposals, 'JsonModel', Model)
-    request = {'method': 'skillopt', 'files': {'skills/inside.md': 'Original.'},
+    request = {'method': 'text-edit-v1', 'files': {path: 'Original.'},
+               'parent_sha256': 'parent', 'goal': 'Improve conversions.',
+               'objective': 'Check units.', 'protocol': {'network': 'none'}, 'timeout': 5,
+               'feedback': [{'id': 'trial-1', 'kind': 'failure', 'text': 'Wrong units.'},
+                            {'id': 'trial-2', 'kind': 'success', 'text': 'Compatible units.'}]}
+    output = candidate_proposals.generate(request, env={})
+    assert output['reply']['files'] == [{'path': path, 'content': 'Check units.'}]
+    assert output['provenance']['used_evidence_ids'] == ['trial-1', 'trial-2']
+    assert output['usage']['logical_calls'] == 1
+
+
+def test_text_stage_cannot_edit_an_unselected_skill(monkeypatch):
+    class Model:
+        def __init__(self, **kwargs):
+            pass
+
+        def __call__(self, raw):
+            return {'edits': [{'path': 'skills/outside.md', 'old': '', 'new': 'Check units.'}]}
+
+        def usage(self):
+            return {'logical_calls': 1}
+
+    monkeypatch.setattr(candidate_proposals, 'JsonModel', Model)
+    request = {'method': 'text-edit-v1', 'files': {'skills/inside.md': 'Original.'},
                'parent_sha256': 'parent', 'goal': 'Improve conversions.', 'objective': 'Check units.',
-               'protocol': {}, 'timeout': 5,
-               'feedback': [{'id': 'trial-1', 'kind': 'failure', 'text': 'Wrong units.'}]}
+               'protocol': {}, 'timeout': 5, 'feedback': [{'id': 'trial-1', 'kind': 'failure', 'text': 'Wrong units.'}]}
     with pytest.raises(candidate_proposals.InvalidProposal, match='out-of-scope'):
         candidate_proposals.generate(request, env={})
+
+
+def test_retired_stage_is_refused_before_a_model_is_created():
+    with pytest.raises(ValueError, match='stage is unavailable'):
+        candidate_proposals.generate({'method': 'gepa'}, env={})

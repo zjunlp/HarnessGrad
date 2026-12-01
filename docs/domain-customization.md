@@ -409,39 +409,26 @@ Main's responsibility and pass through the scheduler.
 
 ## Candidate generation
 
-Improve can submit its usual file edits or choose an existing proposal component.
-The scheduler computes `proposal_options` from the current Harness and assigned,
-scored training trials. Improve selects one listed method, its paths and training
-trial evidence IDs, with a reason:
+Improve can submit file edits, propose an authorized plugin change, or choose
+the shared `text-edit-v1` proposal stage. The scheduler lists eligible existing
+instructions and Skill files together with the assigned scored training trials.
+Improve selects the stage, paths and evidence IDs, with a reason.
 
 ```json
-{"proposal":{"method":"gepa","paths":["prompt.md"],"evidence_ids":["ref-from-a-training-trial"],"reason":"The failures share a missing instruction."}}
+{"proposal":{"method":"text-edit-v1","paths":["prompt.md"],"evidence_ids":["ref-from-a-training-trial"],"reason":"The failures share a missing instruction."}}
 ```
 
-| Method | Eligible files and feedback |
-| --- | --- |
-| `gepa` | One instruction file, with below-full-score trials. Rewrites its instruction text. |
-| `ace` | One instruction file, with scored trials. Curates a playbook in that file. |
-| `skillopt` | Selected existing Markdown files under `skills/`, with scored trials. |
-| `evo_harness` | The visible Skill library must include a `skills/<name>/SKILL.md` file. Uses at most one failed or partially correct trial per question to curate the library. |
+The separate generation job uses the configured `HG_METHOD_*` model and Improve
+deadline. It can make one to four bounded replacements or additions to selected
+files. The job receives the selected text and scored training observations
+including prompts, submitted answers, scores and traces. Reference answers and
+validation or final-test records stay outside the request. The scheduler records
+the stage, evidence IDs and job receipts, then applies the ordinary candidate
+checks and validation acceptance. Direct file edits remain available for code,
+new files and larger changes.
 
-Instruction entries are `AGENTS.md`, root `prompt`, `instruction`,
-`instructions` or `system` files with a Markdown or text extension, and
-Markdown or text files under `prompts/`. Runtime use of a file is checked by its
-effect in formal validation. Direct editing is available for other paths, tools
-and orchestration code. EvoHarness may add a new `skills/<name>/SKILL.md` within
-its supported layout. Existing files outside the selected scope are protected.
-
-The separate generation job uses the configured `HG_METHOD_*` model and the
-Improve request deadline setting. It receives selected text files and a
-projection of the selected training trials containing prompts, submitted
-answers, scores and execution traces. Reference answers and evaluation records
-are excluded. The selected method, input evidence IDs and job receipts are bound
-to the candidate's provenance. Returned edits pass the same application,
-basic checks, validation and adoption as direct edits. A no-change result
-creates no measurement. An unsuccessful component job follows normal workflow
-recovery. These components implement candidate generation steps. Complete RSI
-search remains available through the separate experiment workflow.
+The retired ACE, EvoHarness, GEPA and SkillOpt proposal stages are unavailable on
+this platform revision. Historical jobs keep their original stage and evidence.
 
 ## Data and scorer adapter
 

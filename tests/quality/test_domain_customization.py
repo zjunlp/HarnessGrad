@@ -71,7 +71,7 @@ def test_preinstalled_plugins_are_pinned_and_checked_against_protocol(tmp_path):
     from harnessgrad.customization import plugins
 
     config = fixture_config(tmp_path)
-    config['harness'] = str(ROOT / 'base_harness' / 'miniagent')
+    config['harness'] = str(ROOT / 'base_harness' / 'codex')
     skill = tmp_path / 'skill'
     skill.mkdir()
     (skill / 'SKILL.md').write_text('---\nname: online-check\ndescription: Needs a service.\n---\n')
@@ -96,27 +96,27 @@ def test_preinstalled_plugins_are_pinned_and_checked_against_protocol(tmp_path):
 
 def test_improve_can_stage_only_authorized_plugins(tmp_path):
     config = fixture_config(tmp_path)
-    config['harness'] = str(ROOT / 'base_harness' / 'miniagent')
-    config['plugins'] = {'available': ['delivery-check@1.0.0']}
+    config['harness'] = str(ROOT / 'base_harness' / 'codex')
+    config['plugins'] = {'available': ['unit-check@1.0.0']}
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(configuration(config, base=tmp_path))
     state = flow.store.read()
     state['awaiting'] = 'edit'
     context = flow._edit_context(state)
     refs = [row['ref'] for row in context['plugin_options']['install']]
-    assert refs == ['delivery-check@1.0.0']
+    assert refs == ['unit-check@1.0.0']
     jobs = flow.store.root / 'jobs'
     atomic(jobs / 'unapproved' / 'request.json', {'payload': {'context': context}})
     with pytest.raises(ValueError, match='outside the authorized catalog'):
-        flow._consume(state, {'reply': {'plugin_changes': {'install': ['unit-check@1.0.0'], 'remove': []}}},
+        flow._consume(state, {'reply': {'plugin_changes': {'install': ['delivery-check@1.0.0'], 'remove': []}}},
                       'unapproved')
     assert state['candidate'] is None
     atomic(jobs / 'approved' / 'request.json', {'payload': {'context': context}})
-    flow._consume(state, {'reply': {'hypothesis': 'Expose a delivery checker.',
+    flow._consume(state, {'reply': {'hypothesis': 'Add a unit check.',
         'plugin_changes': {'install': refs, 'remove': []}}}, 'approved')
     assert state['stage'] == 'validate_candidate'
-    assert (Path(state['candidate']['path']) / 'plugins/delivery-check/runtime/check.py').is_file()
-    assert not (Path(state['current']['path']) / 'plugins').exists()
+    assert (Path(state['candidate']['path']) / 'skills/unit-check/SKILL.md').is_file()
+    assert not (Path(state['current']['path']) / 'skills/unit-check/SKILL.md').exists()
 
 
 def complete_relations(flow, state):
@@ -327,16 +327,17 @@ def endpoint():
                     edit = {'path': 'agent.py', 'old': 'nonexistent source span', 'new': body}
                 reply = {'hypothesis': 'Fix reversal.', 'files': [edit]}
                 if mode.get('proposal_component'):
-                    assert 'prompt.md' in context['proposal_options']['gepa']['paths']
+                    assert 'prompt.md' in context['proposal_options']['text-edit-v1']['paths']
                     trial = context['training'][0]['trials'][0]
                     evidence_id = trial['evidence_id']
                     if mode.get('invalid_selection_once') and mode['edits'] == 1:
                         evidence_id = 'unscoped-training-evidence'
-                    reply = {'proposal': {'method': 'gepa', 'paths': ['prompt.md'],
+                    reply = {'proposal': {'method': 'text-edit-v1', 'paths': ['prompt.md'],
                                           'evidence_ids': [evidence_id], 'reason': 'Target the answer instruction.'}}
             elif 'You generate a candidate proposal' in system:
-                assert context['component_prompt'].startswith('[GEPA: reflect-and-propose]')
-                reply = {'instruction': 'Reverse the label.'}
+                assert context['component_prompt'].startswith('Return only')
+                reply = {'edits': [{'path': 'prompt.md', 'old': 'Copy the label.',
+                                    'new': 'Reverse the label.'}]}
             elif 'You adapt a user-provided Harness' in system:
                 assert 'never "python entrypoint.py"' in system
                 reply = {'hypothesis': 'Expose the existing CLI without behavior changes.', 'files': [

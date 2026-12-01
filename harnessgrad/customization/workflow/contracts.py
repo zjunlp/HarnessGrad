@@ -261,10 +261,7 @@ def implementation_identity():
                  'harnessgrad/core/snapshot.py', 'harnessgrad/customization/plugins.py',
                  'harnessgrad/customization/plugin_manifest.py', 'harnessgrad/customization/plugin_install.py',
                  'harnessgrad/improvement/model.py',
-                 'harnessgrad/improvement/contracts.py', 'harnessgrad/improvement/stages.py',
-                 'methods/policy_ports/ace_proposal.py', 'methods/policy_ports/evo_harness_proposal.py',
-                 'methods/policy_ports/gepa_proposal.py', 'methods/policy_ports/skillopt_fast.py',
-                 'methods/policy_ports/skillopt_patch.py', 'methods/policy_ports/vendor/ace/_playbook.py'):
+                 'harnessgrad/improvement/contracts.py', 'harnessgrad/improvement/stages.py'):
         files.add(root / name)
     return digest({str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
                    for path in sorted(files)})

@@ -1001,8 +1001,7 @@ class Workflow:
             context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
             if context.get('proposal_parent_sha256') != state['current']['sha256']:
                 raise ValueError('proposal selection belongs to a different adopted version')
-            request = candidate_proposals.prepare(output['reply'], context,
-                existing_paths=source_files(state['current']['path']))
+            request = candidate_proposals.prepare(output['reply'], context)
             state['proposal_request'] = request
             state['proposal_selection_job'] = jid
             self.store.event(state, 'improve_proposal_selected', job=jid, **candidate_proposals.provenance(request))

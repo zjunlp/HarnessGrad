@@ -123,8 +123,8 @@ Relative library paths resolve from the task configuration file.
 
 ```json
 "plugins": {
-  "install": ["unit-check@1.0.0"],
-  "available": ["delivery-check@1.0.0"],
+  "install": [],
+  "available": ["unit-check@1.0.0"],
   "library": "plugin-library"
 }
 ```

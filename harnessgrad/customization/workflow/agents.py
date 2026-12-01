@@ -462,8 +462,7 @@ Use empty lists for unused operations. To upgrade a package, remove the listed o
 and install the listed new reference in the same proposal. The scheduler stages the change for validation.
 The scheduler applies and checks the component's candidate. Choose direct editing for code,
 for changes needing multiple kinds of file, or if these text components do not fit the problem.
-GEPA and EvoHarness use failed or partially correct trials only. EvoHarness needs the entire
-listed library and at most one trial per question. GEPA and ACE take exactly one instruction path.
+The shared text-edit-v1 stage accepts scored training evidence and edits only the selected text files.
 Prefer small exact replacements for existing files. Copy old spans verbatim from the
 supplied source, with no ellipses or invented surrounding code. Edits apply in order;
 each old span must still occur exactly once after the preceding edits.

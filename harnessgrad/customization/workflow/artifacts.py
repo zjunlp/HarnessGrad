@@ -106,10 +106,18 @@ def source_changes(parent, candidate):
             return hashlib.file_digest(stream, 'sha256').hexdigest()
     changes = []
     for name in sorted(before_files.keys() | after_files.keys()):
-        before, after = sha(before_files.get(name)), sha(after_files.get(name))
-        if before == after:
+        before_path, after_path = before_files.get(name), after_files.get(name)
+        before, after = sha(before_path), sha(after_path)
+        before_executable = bool(before_path.stat().st_mode & 0o111) if before_path else None
+        after_executable = bool(after_path.stat().st_mode & 0o111) if after_path else None
+        if before == after and before_executable == after_executable:
             continue
         change = {'path': name, 'before_sha256': before, 'after_sha256': after}
+        if before_executable != after_executable:
+            change.update(before_executable=before_executable, after_executable=after_executable)
+        if before == after:
+            changes.append(change)
+            continue
         if ((name not in before_files or name in before_text)
                 and (name not in after_files or name in after_text)):
             lines = difflib.unified_diff(
@@ -141,7 +149,7 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
             raise ValueError('candidate edit names a forbidden path')
         if 'old' in edit or 'new' in edit:
             if (not isinstance(edit.get('old'), str) or not isinstance(edit.get('new'), str)
-                    or {'find', 'replace', 'content', 'delete'} & edit.keys()):
+                    or {'find', 'replace', 'content', 'content_b64', 'delete'} & edit.keys()):
                 raise ValueError('old/new replacement needs both strings and no competing edit mode')
             # The role contract uses old/new; the shared editor uses find/replace.
             # Keep the original proposal intact for its receipt and retain the
@@ -174,9 +182,10 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
         before, after = source_files(parent), source_files(destination)
         changed = [name for name, path in before.items()
                    if name != 'harness.json' and (name not in after
-                       or after[name].read_bytes() != path.read_bytes())]
+                       or after[name].read_bytes() != path.read_bytes()
+                       or stat.S_IMODE(after[name].stat().st_mode) != stat.S_IMODE(path.stat().st_mode))]
         if changed:
-            problems.append('adaptation changed existing behavior files; preserve their bytes '
+            problems.append('adaptation changed existing behavior files; preserve their bytes and modes '
                             'and add a compatibility wrapper instead: ' + ', '.join(sorted(changed)))
     # Apply problems and syntax/interface problems are never treated as a score.
     problems += validate(destination)

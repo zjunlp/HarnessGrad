@@ -14,6 +14,7 @@ from test_domain_customization import endpoint, fixture_config, actor_source, dr
     {'path': 'system.txt', 'delete': True},
     {'path': 'agent.py', 'content': actor_source(True)},
     {'path': 'system.txt', 'old': 'Original behavior', 'new': 'Changed behavior'},
+    {'path': 'agent.py', 'executable': True},
 ])
 def test_adaptation_rejects_existing_prompt_or_code_changes(tmp_path, edit):
     config = fixture_config(tmp_path); parent = Path(config['harness'])
@@ -42,6 +43,19 @@ def test_improvement_after_baseline_can_still_edit_behavior(tmp_path):
     result = artifacts.apply_proposal(parent, tmp_path / 'candidate', {'files': [
         {'path': 'agent.py', 'content': actor_source(True)}]}, adaptation=False)
     assert result['changed'] and not result['problems']
+
+
+def test_improvement_records_a_mode_only_edit(tmp_path):
+    config = fixture_config(tmp_path)
+    parent = Path(config['harness'])
+    candidate = tmp_path / 'candidate'
+    result = artifacts.apply_proposal(parent, candidate, {'files': [
+        {'path': 'agent.py', 'executable': True}]})
+    assert result['changed'] and not result['problems']
+    change, = artifacts.source_changes(parent, candidate)
+    assert change['path'] == 'agent.py'
+    assert change['before_sha256'] == change['after_sha256']
+    assert change['before_executable'] is False and change['after_executable'] is True
 
 
 def test_real_workers_reject_rewritten_baseline_then_repair_without_preflight(tmp_path, endpoint):
