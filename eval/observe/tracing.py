@@ -65,7 +65,7 @@ def loop_facts(trace_text: str) -> dict:
 
         model_calls           the model was asked N times
         commands              N shell commands actually executed (a `command` record)
-        answers               N replies carried a final answer
+        answers               N accepted submissions (older Loop traces infer the answer)
         submit_rejected       the submit gate refused N times (needs `base_harness/loop`)
         missing_at_submit     which paths the task named and the harness had not written
         multi_object_replies  N replies carried more than one JSON object
@@ -92,7 +92,9 @@ def loop_facts(trace_text: str) -> dict:
     measured: three consecutive rounds of one method diagnosed a parser bug that had been
     fixed a round earlier.
     """
-    steps = commands = answers = rejected = parse_errors = multi_object = 0
+    steps = commands = submissions = rejected = parse_errors = multi_object = 0
+    terminal = None
+    legacy_answer = has_observations = False
     #: **The interface events, counted as their own facts.** Every one of these is a case
     #: where the harness changed what the model did or what it saw, and the summary a method
     #: reads first did not mention any of them. Measured on `local-floor-9`
@@ -114,6 +116,7 @@ def loop_facts(trace_text: str) -> dict:
     return_codes: dict[str, int] = {}
     seen_commands: set[str] = set()
     missing: list[str] = []
+    identity: dict = {}
     usage: dict = {}
     for line in str(trace_text or "").splitlines():
         if not line.strip():
@@ -122,19 +125,28 @@ def loop_facts(trace_text: str) -> dict:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(record, dict):
+            continue
+        if isinstance(record.get("harness_identity"), dict):
+            identity = record["harness_identity"]
         if isinstance(record.get("usage"), dict):
             usage = record["usage"]
+        if record.get("submitted") is True:
+            submissions += 1
+            terminal = ENDED_ANSWERED
+        elif record.get("error") and "command" not in record and "observation" not in record:
+            terminal = ENDED_CRASHED
         if "reply" in record:
             steps += 1
             reply = str(record["reply"])
             action = first_object(reply)
+            legacy_answer = action is not None and "answer" in action and not action.get("command")
             if action is not None:
-                if "answer" in action:
-                    answers += 1
                 close = reply.find("}")
                 if close != -1 and "{" in reply[close:]:
                     multi_object += 1
         if isinstance(record.get("observation"), dict):
+            has_observations = True
             observed += 1
             code = record["observation"].get("returncode")
             if code not in (0, None):
@@ -187,12 +199,22 @@ def loop_facts(trace_text: str) -> dict:
             parse_errors += 1
         if "submit_rejected" in record:
             rejected += 1
+            legacy_answer = False
             missing.extend(record.get("submit_rejected") or [])
 
+    harness = identity.get("harness")
+    legacy_loop = harness == "loop" or (not harness and not has_observations)
+    inferred_answer = terminal is None and legacy_loop and legacy_answer
+    config = identity.get("config")
+    max_steps = config.get("max_steps") if harness == "loop" and isinstance(config, dict) else None
+    # API retries can increase usage.calls without consuming another Loop step.
+    exhausted = type(max_steps) is int and 0 < max_steps <= steps
+    reported_calls = usage.get("calls")
+
     return {
-        "model_calls": steps,
+        "model_calls": reported_calls if type(reported_calls) is int and reported_calls >= 0 else steps,
         "commands": commands,
-        "answers": answers,
+        "answers": submissions + int(inferred_answer),
         "submit_rejected": rejected,
         "missing_at_submit": sorted(set(missing)),
         "multi_object_replies": multi_object,
@@ -222,26 +244,22 @@ def loop_facts(trace_text: str) -> dict:
                             and usage["reported_steps"] < usage["completed_steps"]) else None),
         "tokens_reported": sum(usage.get(key, 0) for key in ("input_tokens", "output_tokens")
                                if type(usage.get(key)) is int),
-        "ended": _ended(usage, answers, parse_errors, commands, steps),
+        "ended": _ended(terminal, usage, inferred_answer, parse_errors, commands, exhausted),
     }
 
 
-def _ended(usage: dict, answers: int, parse_errors: int, commands: int,
-           steps: int) -> str:
-    """How the run ended, by evidence strength. The order is the whole content here.
-
-    `crashed` first: the harness writes `usage` as its **last** record, so a missing one
-    means it never reached its own end (killed, or an exception out of a model call).
-    Measured: a task with 10 calls reported as `budget_exhausted` was in fact an
-    `APIConnectionError` -- and "ran out of steps" sends a reader to the wrong place.
-    """
+def _ended(terminal: str | None, usage: dict, inferred_answer: bool,
+           parse_errors: int, commands: int, exhausted: bool) -> str:
+    """Use the recorded outcome first, then the evidence available on older traces."""
+    if terminal is not None:
+        return terminal
     if not usage:
         return ENDED_CRASHED
-    if answers:
+    if inferred_answer:
         return ENDED_ANSWERED
     if parse_errors and not commands:
         return ENDED_PARSE_ERROR
-    if steps and commands:
+    if exhausted:
         return ENDED_BUDGET
     return ENDED_UNKNOWN
 

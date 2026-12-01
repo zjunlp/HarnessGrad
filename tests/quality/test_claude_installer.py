@@ -34,7 +34,8 @@ def test_claude_cli_selects_explicit_verified_default(tmp_path, monkeypatch, cap
 
 
 def test_unprepared_claude_template_cannot_claim_external_identity(tmp_path):
-    (tmp_path / 'harness.json').write_text(json.dumps({'name': 'claude-code', 'entrypoint': 'agent.py'}))
+    template = install_harness.ROOT / 'base_harness/claude-code/harness.json'
+    (tmp_path / 'harness.json').write_bytes(template.read_bytes())
     assert external_runtime.identities(tmp_path, {}) == {
         'claude': {'kind': 'claude', 'complete': False, 'cacheable': False}}
 

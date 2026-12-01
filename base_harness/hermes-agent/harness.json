@@ -1,0 +1,24 @@
+{
+  "name": "hermes-agent",
+  "external_adapter": "hermes-agent",
+  "version": "0.1.0",
+  "path": ".",
+  "entrypoint": "agent.py",
+  "backend": "cli",
+  "mock_model": "chat-completions",
+  "install": null,
+  "env_kinds": ["files"],
+  "runtime_paths": [],
+  "runtime": {
+    "kind": "python",
+    "python": "3.14",
+    "requirements": "requirements.lock",
+    "overrides": ["pillow"]
+  },
+  "components": {
+    "control": ["harness.json"],
+    "delegation": ["agent.py"],
+    "reliability": ["hermes_runtime.py", "requirements.lock"],
+    "unattributed": ["README.md"]
+  }
+}

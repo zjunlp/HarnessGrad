@@ -1,0 +1,10 @@
+{
+  "name": "check_delivery",
+  "description": "Check which requested relative file paths exist as files within the task workspace.",
+  "parameters": {
+    "type": "object",
+    "properties": {"paths": {"type": "array", "items": {"type": "string"}}},
+    "required": ["paths"],
+    "additionalProperties": false
+  }
+}

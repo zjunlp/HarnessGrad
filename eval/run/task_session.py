@@ -1,9 +1,10 @@
 """Track acquired task services/routes/relays; no actor or scoring configuration context."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import sys
 
-from eval.service import services, modelgate
+from eval.service import services, modelgate, mock_model
 from eval.run import tool_relay
 
 
@@ -16,6 +17,7 @@ class TaskSession:
         self.network_name = None
         self.owns_network = False
         self.model = None
+        self._mock_model = ExitStack()
         self.web = None
         self.stepwise = None
         self.tool = None
@@ -44,10 +46,14 @@ class TaskSession:
                                               if self.task_budget_context is not None else {})).start()
         return self.model.base_url
 
-    def start_native_model(self, base, *, factory, observe_http, visual=None):
+    def start_native_model(self, base, *, factory, observe_http, visual=None, credential=None):
         self.model = factory(base, **({'observe_http': True} if observe_http else {}),
             **({'visual': visual} if visual is not None else {}),
+            **({'credential': credential} if credential else {}),
             **({'budget_context': self.task_budget_context} if self.task_budget_context is not None else {})).start()
+
+    def start_mock_model(self, harness_name, env, paths):
+        return self._mock_model.enter_context(mock_model.environment(harness_name, env, paths))
 
     def prepare_stepwise(self, session, *, factory, contract, public_fields, timeout_s):
         directory = self.workspace.allocate_stepwise()
@@ -89,14 +95,14 @@ class TaskSession:
                 if self.web is not None else None)
 
 
-    def close(self, output, *, responses_enabled, native_model, task_label):
+    def close(self, output, *, responses_enabled, model_report, task_label):
         """One explicit close pass; receipt mutations remain visible to the caller."""
         output.capture_pending()
         self.collect_responses(responses_enabled)
         self.stop_action_policy()
         self.close_tool(output.evidence)
         self.close_stepwise()
-        self.close_model(native_model)
+        self.close_model(model_report)
         self.close_web()
         self.close_network(task_label)
         self.close_services(task_label)
@@ -120,11 +126,15 @@ class TaskSession:
             self.stepwise.stop()
         self.workspace.remove_stepwise()
 
-    def close_model(self, native_model):
-        if self.model is not None:
-            self.model.stop()
-            if native_model(self.model) and self.model.http is not None:
-                self.receipt['agent_model_http'] = self.model.http.report()
+    def close_model(self, model_report):
+        try:
+            if self.model is not None:
+                self.model.stop()
+                report = model_report(self.model)
+                if report is not None:
+                    self.receipt['agent_model_http'] = report
+        finally:
+            self._mock_model.close()
 
     def close_web(self):
         if self.web is not None:

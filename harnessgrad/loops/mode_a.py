@@ -954,8 +954,16 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
         for problem in candidate.validate(work, base_manifest=man):
             if problem not in candidate_problems:
                 candidate_problems.append(problem)
-        has_manifest = not candidate_problems
-        sha = commit_state(work, f"round {r}: {step.get('label', 'method step')}")
+        message = f"round {r}: {step.get('label', 'method step')}"
+        if not candidate_problems:
+            try:
+                sha = commit_state(work, message, check_source=True)
+            except ValueError as exc:
+                candidate_problems.append(str(exc))
+        checkpoint_rejected = bool(candidate_problems)
+        if checkpoint_rejected:
+            sha = commit_state(work, message, rejected_candidate=True)
+        has_manifest = not checkpoint_rejected
         batch_loader = (getattr(args, '_batch_recovery_loaders', {}) or {}).get(r)
         if batch_loader is not None and recovered_measurement is None:
             existing = (run_dir / 'snapshots' / f'round-{r}.json',
@@ -1400,6 +1408,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                 if res.get(field) is None:
                     point[field] = None
         point["measured_by_platform"] = res is not None
+        point["checkpoint_rejected"] = checkpoint_rejected
         if res is None:
             # Named problems, not "no harness.json": a candidate can be rejected for a
             # manifest that no longer parses, an entrypoint that is gone, Python that does

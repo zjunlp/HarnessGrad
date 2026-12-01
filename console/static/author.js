@@ -30,14 +30,9 @@
       node.hidden = node.dataset.panel !== panel;
     });
     const [title, sub] = PANELS[panel];
-    document.title = `HarnessGrad · ${tr("领域定制")}`;
+    document.title = `HarnessGrad · ${tr("customizeWorkflow")}`;
     $("page-title").textContent = title;
     $("page-sub").textContent = sub;
-    document.querySelectorAll(".side .nav-item").forEach((item) => {
-      const target = (item.getAttribute("href") || "").split("#/")[1] || "";
-      item.setAttribute("aria-current", target === (panel === "artifacts" ? "draft" : panel) ? "page" : "false");
-      if (target !== (panel === "artifacts" ? "draft" : panel)) item.removeAttribute("aria-current");
-    });
     if (panel === "artifacts") loadBundles();
   }
 

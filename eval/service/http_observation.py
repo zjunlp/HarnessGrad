@@ -5,6 +5,7 @@ mistaken for a later status line on a keep-alive connection. Unsupported/malform
 traffic makes observation incomplete; it does not interrupt the model transport.
 """
 from collections import deque
+import hmac
 import http.client
 import io
 import threading
@@ -14,8 +15,9 @@ from eval.service.visual_evidence import MAX_REQUEST_BYTES
 
 
 class HTTPObservation:
-    def __init__(self, visual=None):
+    def __init__(self, visual=None, *, credential=None):
         self.lock = threading.RLock()
+        self.authorization = f"Bearer {credential}".encode() if credential else None
         self.calls = []
         self.errors = []
         self.connections = []
@@ -27,10 +29,16 @@ class HTTPObservation:
             self.connections.append(pair)
             return pair
 
+    def connect_failure(self):
+        with self.lock:
+            self.calls.append({'operation': 'connect', 'status': None, 'complete': False,
+                               'transport_error': 'connect'})
+
     def report(self):
         with self.lock:
             return {'version': 1, 'calls': [dict(c) for c in self.calls],
-                    'complete': not self.errors and all(c.complete for c in self.connections),
+                    'complete': (not self.errors and all(c.complete for c in self.connections)
+                                 and all(call['complete'] for call in self.calls)),
                     'errors': list(self.errors)}
 
 
@@ -40,6 +48,7 @@ class _Connection:
         self.pending = deque()
         self.request = _Messages(self, False)
         self.response = _Messages(self, True)
+        self.client_closed = False
 
     @property
     def complete(self):
@@ -47,6 +56,8 @@ class _Connection:
 
     def feed(self, side, data):
         with self.owner.lock:
+            if side == 'client' and not data:
+                self.client_closed = True
             parser = self.request if side == 'client' else self.response
             try:
                 parser.feed(data)
@@ -57,6 +68,17 @@ class _Connection:
                 parser.state = 'broken'
                 parser.buffer.clear()
                 parser.image_body = None
+
+    def upstream_lost(self):
+        with self.owner.lock:
+            if self.client_closed or self.response.state == 'broken':
+                return
+            if self.response.call is not None:
+                self.response.call['transport_error'] = 'disconnect'
+            elif self.pending:
+                _, operation, _, _ = self.pending[0]
+                self.owner.calls.append({'operation': operation, 'status': None, 'complete': False,
+                                         'transport_error': 'disconnect'})
 
 
 class _Messages:
@@ -163,8 +185,10 @@ class _Messages:
                 raise ValueError('unsupported HTTP response')
             if status < 200:
                 return  # Interim responses do not consume a request.
-            method, operation, self.image_call = self.pair.pending.popleft()
+            method, operation, self.image_call, matching_credential = self.pair.pending.popleft()
             self.call = {'operation': operation, 'status': status, 'complete': False}
+            if status in (401, 403) and matching_credential is False:
+                self.call['configured_credential'] = False
             self.pair.owner.calls.append(self.call)
             if self.image_call is not None:
                 self.image_call['http_status'] = status
@@ -185,7 +209,10 @@ class _Messages:
                     self.image_call['capture_status'] = 'unsupported_content_encoding'
                 else:
                     self.image_body = bytearray()
-            self.pair.pending.append((method, operation, self.image_call))
+            authorization = self.pair.owner.authorization
+            matching_credential = (authorization is None or
+                                   hmac.compare_digest(headers.get("Authorization", "").encode(), authorization))
+            self.pair.pending.append((method, operation, self.image_call, matching_credential))
         transfer = headers.get('Transfer-Encoding', '').lower().strip()
         if transfer:
             if transfer != 'chunked':
@@ -207,10 +234,20 @@ class _Messages:
 
 class ObservedReader:
     """The existing socket pump still forwards exactly what recv returned."""
-    def __init__(self, socket, observation, side):
+    def __init__(self, socket, observation, side, *, active):
         self.socket, self.observation, self.side = socket, observation, side
+        self.active = active
 
     def recv(self, size):
-        data = self.socket.recv(size)
+        try:
+            data = self.socket.recv(size)
+        except OSError:
+            if self.side == 'upstream' and self.active():
+                self.observation.upstream_lost()
+            elif self.side == 'client':
+                self.observation.feed('client', b'')
+            raise
         self.observation.feed(self.side, data)
+        if not data and self.side == 'upstream' and self.active():
+            self.observation.upstream_lost()
         return data

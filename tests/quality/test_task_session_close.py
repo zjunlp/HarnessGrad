@@ -73,7 +73,7 @@ def test_close_order_and_shared_late_receipt_are_visible_after_original_exceptio
             try:
                 raise failure
             finally:
-                session.close(output, responses_enabled=lambda: True, native_model=lambda _: True,
+                session.close(output, responses_enabled=lambda: True, model_report=lambda model: model.http.report(),
                               task_label=lambda: 'authored')
         assert raised.value is failure
         assert events == ['evidence', 'bun', 'tool-cleanup', 'tool-report', 'stepwise-stop',
@@ -127,7 +127,7 @@ def test_failure_after_each_acquired_prefix_closes_only_owned_resources(tmp_path
             try:
                 raise failure
             finally:
-                session.close(output, responses_enabled=lambda: False, native_model=lambda _: False,
+                session.close(output, responses_enabled=lambda: False, model_report=lambda _: None,
                               task_label=lambda: 'authored')
         assert raised.value is failure
         assert all(handle.process.poll() is not None for handle in handles)
@@ -154,7 +154,7 @@ def test_borrowed_network_and_no_warning_do_not_touch_operator_label(monkeypatch
                         lambda _: pytest.fail('borrowed network was removed'))
     try:
         session.close(SimpleNamespace(evidence=None, capture_pending=lambda: None),
-            responses_enabled=lambda: False, native_model=lambda _: False,
+            responses_enabled=lambda: False, model_report=lambda _: None,
             task_label=lambda: (_ for _ in ()).throw(AssertionError('unused label read')))
     finally:
         workspace.remove_task()

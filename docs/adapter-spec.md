@@ -40,14 +40,25 @@ Three rules, each with a measured reason:
 2. **`HG_AGENT_BACKEND=mock` must work** with no network and no cost. It is how
    `tools/validate_harness.py --smoke` and every model-free smoke run work. A harness that
    cannot answer a trivial task on the mock cannot be tested before it is paid for.
-   `base_harness/miniswe/mock_model.py` is the worked example for a CLI that speaks HTTP
-   rather than these variables.
+   The platform's Chat Completions fixture returns SSE for `stream: true` and complete
+   JSON when `stream` is false or omitted.
+   For smoke only, set `"smoke_mock_model": "chat-completions"` or
+   `"smoke_mock_model": "responses"` in `harness.json`. The CLI and
+   submission gate run smoke in Bubblewrap with isolated networking and a
+   clean environment. The Responses fixture returns a single text answer.
+   A native `files` harness that declares `"mock_model": "chat-completions"` in
+   `harness.json` gets a task-local fixture via `HG_AGENT_BASE_URL`,
+   `HG_AGENT_MODEL` and `HG_AGENT_API_KEY`. Bubblewrap tasks reach it through the
+   platform's Unix socket model route. Pi and Oh My Pi use this setup.
+   `base_harness/miniswe/mock_model.py` demonstrates an adapter-owned fixture.
+   Installations retain their prepared manifests. To prepare a copy with the
+   platform fixture alongside an earlier Pi or Oh My Pi installation, use a
+   separate `--install-root`.
 3. **Report the model that actually ran.** If the CLI's model did not come from
    `HG_AGENT_MODEL`, write a `harness_identity` record that says so (section 4). A curve
    point whose `agent_model` is wrong is a number about a different experiment.
 
-How the four current adapters translate it — the point is that they all do the *same* job,
-not that they look alike:
+Examples of how adapters receive this configuration:
 
 | harness | the contract arrives as |
 | --- | --- |
@@ -56,6 +67,7 @@ not that they look alike:
 | `codex` | a generated `config.toml`: `model`, `model_provider.base_url` |
 | `opencode` | `OPENCODE_CONFIG_CONTENT` (JSON): `provider.harnessgrad.options.baseURL` |
 | `deepseek-harness` | its own profile / `DSH_*` variables |
+| `pi` | a per-task `models.json` provider with `api: "openai-completions"` and `--provider harnessgrad --model <model>` |
 
 ## 2. The environment contract — in and out, and never the score
 
@@ -133,10 +145,22 @@ makes a method work across adapters:
 | # | clause | what the platform does with it |
 | --- | --- | --- |
 | 1 | one `harness_identity` record: `{"harness": …, "agent_model": …, "agent_backend": …}` | the curve point's identity (last one wins) |
-| 2 | a final `usage` record: `{"calls": N, "input_tokens": …, "output_tokens": …}` | cost accounting, and `ended` (absent `usage` reads as a crash) |
-| 3 | one record per model turn, carrying `reply` (the model's text, possibly `""`) | `model_calls` |
+| 2 | a final `usage` record: `{"calls": N, "input_tokens": …, "output_tokens": …}` | cost accounting and the reported `model_calls` |
+| 3 | one record per model turn, carrying `reply` (the model's text, possibly `""`) | the model's behavior and a fallback call count if `usage.calls` is unavailable |
 | 4 | one record per executed action, carrying `command` **and** `observation` | `commands`, and the environment's answer |
 | 5 | a terminal record: `{"submitted": true, "answer": …}` or `{"error": …}` | how the run ended, and why |
+
+`submitted: true` records an accepted submission, including file submissions with an empty
+answer. An `error` on an action record describes that action. If the trace has no terminal
+record, the reader uses the available evidence, including Loop's recorded step limit. A
+trace with neither a terminal outcome nor usage is treated as a crash.
+
+In `harness_identity`, use the `name` from `harness.json` as `harness` and record how the
+adapter actually reaches the model as `agent_backend`. Use `openai` for an OpenAI-compatible endpoint,
+`mock` for a mock backend, or `unknown` if the adapter cannot establish the route.
+Record CLI versions in the adapter's runtime evidence. OpenCode records its interface
+as `wire` (`chat` or `responses`). Strict H0 reuse recognizes known historical CLI
+labels when it reads older records.
 
 Clause 4's `observation` is the training-time feedback interface — the thing the method
 learns from, made the same shape for every environment:
@@ -156,15 +180,15 @@ stop looking identical to a method.
 
 ### Measured: what the contract is for
 
-The failure it prevents is silent. On the two shapes, `loop_facts` reports:
+The failure it prevents is silent. On the two shapes, both with `usage.calls: 2`, the method can see:
 
-| trace shape | steps | commands |
+| trace shape | model replies | commands |
 | --- | --- | --- |
 | `harness_identity` + `codex_event` + `usage` (a working CLI harness) | **0** | **0** |
 | `harness_identity` + `step/reply/command` + `usage` (the same work) | 2 | 2 |
 
-An adapter that works, is measured, and tells the method it did nothing. That is why
-clause 3 and clause 4 exist and why they are checked rather than suggested.
+Both traces report two calls. The reply and action records in the second show how the
+model used those calls.
 
 ### Where the six base harnesses stand
 

@@ -465,8 +465,12 @@ def _run_eval_side(*, work: Path, man: dict, run_id: str, run_dir: Path, tasks: 
     preparation_seconds = float((preparation or {}).get("seconds") or 0.0)
     if preparation is not None:
         cumulative["harness_preparation_wall_clock_s"] = preparation_seconds
-    sha = commit_state(work, f"eval of {args.from_run} round "
-                             f"{(eval_from or {}).get('round')}")
+    try:
+        sha = commit_state(work, f"eval of {args.from_run} round "
+                                 f"{(eval_from or {}).get('round')}", check_source=True)
+    except ValueError as exc:
+        console.note(f'refusing evaluation checkpoint: {exc}', level='error')
+        return 2
     t0 = time.time()
     # **--resume: finish what was interrupted, do not re-measure what was not.** The
     # per-task progress files are the evidence of which tasks are done; a task that was

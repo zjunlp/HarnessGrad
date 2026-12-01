@@ -1,20 +1,29 @@
 # Documentation map
 
-Start with the path that matches your task. The large reference files at the repository root retain their established paths so existing links, generators and experiment tooling continue to work.
+<a id="get-started"></a>
 
-## Get started
+Start with the [installation and offline checks](getting-started.md), then choose a workflow.
 
-- [First use](getting-started.md) — installation, offline control and Console setup.
+## Run experiments
+
 - [RSI experiments](rsi-experiments.md) — prepare and run a research recipe.
 - [PTC-Bench](../data/datasets/ptc_bench/README.md) and its [train, validation, and test partition](../experiments/splits/ptc-bench/README.md).
 - [WTM-Bench](../data/datasets/wtm_bench/README.md) and its [workbook-grouped train, validation, and test partition](../experiments/splits/wtm-bench/README.md).
+- [Bring your own method](bring-your-own-method.md) and [dataset onboarding](dataset-onboarding.md).
+
+## Customize a harness
+
 - [Harness authoring](writing_a_harness.md) and [bring your own harness](bring-your-own-harness.md).
 - [Customization proposals](customization.md) — generate a reviewable candidate from selected feedback.
-- [Bring your own method](bring-your-own-method.md) and [dataset onboarding](dataset-onboarding.md).
+- [Harness plugin library](harness-plugins.md) — package and install reusable Skills, tools, hooks and workbenches.
+- [Domain customization workflow](domain-customization.md) — construct development data, improve and validate a Harness, and resume durable tasks.
+- [Interactive workbenches](harness-plugins.md#package-a-plugin) — expose a harness capability through a browser interface.
+- [Test-time evolving](personal-evolution.md) — select session feedback, inspect the proposed change and review the [baseline and candidate checks](personal-evolution-review.md).
 
 ## Architecture and interfaces
 
 - [Architecture map](architecture.md) — current source ownership and compatibility imports.
+- [Domain customization design](domain-customization-design.md) — cross-domain roles, feedback loops, data boundaries, acceptance and recovery.
 - [Shared foundation](shared-foundation.md) — common harness and method primitives, workflow boundaries and an offline composition example.
 - [Import direction](import-direction.md) — enforced and historical dependency edges.
 - [Import migration](import-migration.md) — removed import paths and their replacements.

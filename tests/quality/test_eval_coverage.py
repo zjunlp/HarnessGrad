@@ -15,7 +15,7 @@ def test_eval_sampling_keeps_planned_ids_and_scores_only_measured_ids(tmp_path, 
                            jobs=1, sandbox=False, dataset="demo", resume=resume)
     args.verification_context = verification_context.capture(tasks, {}, {}, {}, {}, sandbox=args.sandbox)
     monkeypatch.setenv("HARNESSGRAD_SEED", "coverage-seed")
-    monkeypatch.setattr(eval_side, "commit_state", lambda *a: "sha")
+    monkeypatch.setattr(eval_side, "commit_state", lambda *a, **kw: "sha")
     monkeypatch.setattr(eval_side, "_identity", lambda *a, **kw: {})
     monkeypatch.setattr(eval_side, "_env_record", lambda *a: {})
     monkeypatch.setattr(eval_side, "_save_verdicts", lambda *a: None)

@@ -13,6 +13,7 @@ from pathlib import Path
 import tempfile
 
 from eval.ckpt.source_tree import runtime_spec
+from eval.containers import external_runtime, npm_runtime
 from harnessgrad.execution.python_runtime import python_harness_runtime as python_runtime
 from harnessgrad.execution.python_runtime import python_exec_runtime as exec_runtime
 
@@ -139,6 +140,8 @@ def _source_only(repo):
 
 def admit(repo, binding=None, *, envs=None, setups=None, sandbox=True):
     """Recheck a selected candidate before either launch or measurement reuse."""
+    if not sandbox:
+        external_runtime.require_sandbox(repo)
     if not has_python(repo):
         if binding is not None:
             raise RuntimeUnavailable("harness_runtime_identity requires the original managed Python declaration")
@@ -153,9 +156,12 @@ def admit(repo, binding=None, *, envs=None, setups=None, sandbox=True):
 
 def prepare(repo, *, binding=None, envs=None, setups=None, sandbox=True, extend_images=False):
     """Prepare once after source staging, using only the trusted offline cache."""
+    if not sandbox:
+        external_runtime.require_sandbox(repo)
     if not has_python(repo):
         if binding is not None:
             raise RuntimeUnavailable("Managed Python candidate cannot drop its runtime declaration")
+        npm_runtime.prepare(repo)
         return None
     execution = exec_runtime.descriptor(repo)
     _routes(envs, setups, sandbox, allow_exec=execution is not None)

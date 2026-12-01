@@ -577,7 +577,8 @@ def run(task: dict, workdir: Path) -> int:
     # Refuse them by default to avoid recording a different model from the one used.
     # HG_AGENT_DSH_KEEP_HOME=1 explicitly opts into that inherited configuration.
     inherited_settings = home / ".dsh" / "settings.yaml"
-    if inherited_settings.is_file() and env.get("HG_AGENT_DSH_KEEP_HOME") != "1":
+    has_inherited_settings = inherited_settings.is_file()
+    if has_inherited_settings and env.get("HG_AGENT_DSH_KEEP_HOME") != "1":
         raise ValueError(
             f"refusing to run DSH against an operator home: {inherited_settings} holds a "
             "saved model selection that overrides the model this adapter declares; point "
@@ -629,6 +630,7 @@ def run(task: dict, workdir: Path) -> int:
     # record named a model (or the shipped default) while DSH answered with its own. Now the
     # patch decides, so the record is taken from the patch.
     model_ran = env.get("HG_AGENT_MODEL") or env.get("HG_AGENT_DSH_MODEL") or DEFAULT_MODEL
+    model_backend = "openai" if patch and not has_inherited_settings else "unknown"
     with (workdir / "trace.jsonl").open("w", buffering=1) as trace:
         def record(value: dict) -> None:
             trace.write(json.dumps(value, ensure_ascii=False) + "\n")
@@ -636,7 +638,7 @@ def run(task: dict, workdir: Path) -> int:
         measured = facts(env, home, prompt, patch, selected)
         record({"harness_identity": {"harness": "deepseek-harness",
                                      "harness_version": "0.5.0",
-                                     "agent_backend": "dsh-headless",
+                                     "agent_backend": model_backend,
                                      "agent_model": model_ran,
                                      "agent_base_url": env.get("HG_AGENT_BASE_URL"),
                                      "model_patch": str(patch) if patch else None,

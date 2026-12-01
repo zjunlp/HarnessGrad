@@ -276,9 +276,10 @@ def component_copy_problems(payload, metadata, curve, configuration):
 def find_existing(config: dict, runs_root: pathlib.Path, *, source=None, env=None) -> tuple[pathlib.Path, dict] | None:
     """A valid H0 already recorded for this configuration, or None."""
     dataset_runtime_identity.admit(config.get("dataset_runtime_identity"))
+    admitted_external = None
     if source is not None:
         try:
-            external_runtime.admit_reuse(source, config, env=env)
+            admitted_external = external_runtime.admit_reuse(source, config, env=env)
         except external_runtime.RuntimeUnavailable:
             return None
     for run in sorted(runs_root.glob("h0-" + config["dataset"] + "-*")):
@@ -315,7 +316,8 @@ def find_existing(config: dict, runs_root: pathlib.Path, *, source=None, env=Non
             continue
         try:
             summary = verify(run, None, config.get("n_study_ids", 0),
-                             scoring=identity, configuration=config, source=source, env=env, reusable=True)
+                             scoring=identity, configuration=config, source=source, env=env, reusable=True,
+                             _admitted_external=admitted_external)
         except SystemExit:
             continue
         return run, {"score": summary["score"], "n_tasks": summary["n_tasks"]}
@@ -323,7 +325,8 @@ def find_existing(config: dict, runs_root: pathlib.Path, *, source=None, env=Non
 
 
 def verify(run: pathlib.Path, args, expected_ids: int, *, scoring=None, study_ids=None,
-           configuration=None, runtime=None, source=None, env=None, reusable=False) -> dict:
+           configuration=None, runtime=None, source=None, env=None, reusable=False,
+           _admitted_external=None) -> dict:
     """Refuse to call something an H0 unless it is a complete, valid measurement."""
     h0 = run / "h0.json"
     if not h0.is_file():
@@ -363,9 +366,11 @@ def verify(run: pathlib.Path, args, expected_ids: int, *, scoring=None, study_id
                 problems.append("verification context task set mismatch")
     try:
         if source is not None:
-            external_runtime.admit_reuse(source, base, env=env, reusable=reusable)
+            current_external = (_admitted_external if _admitted_external is not None
+                                else external_runtime.identities(source, env))
+            external_runtime.require_records(current_external, base, reusable=reusable)
             if curve:
-                external_runtime.admit_reuse(source, curve[0], env=env, reusable=reusable)
+                external_runtime.require_records(current_external, curve[0], reusable=reusable)
         else:
             expected_external = {}
             for entry in external_runtime.records(configuration or {}):

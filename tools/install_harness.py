@@ -21,9 +21,14 @@ from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, d
 from tools import loop_releases as loop
 from tools.harness_setup import configure_codex_harness as codex
 from tools.harness_setup import configure_dsh_harness as dsh
-from tools.harness_setup import configure_opencode_harness as opencode
+from tools.harness_setup import configure_opencode_harness as opencode_npm
 from tools.harness_setup import configure_openclaw_harness as openclaw
 from tools.harness_setup import configure_claude_harness as claude
+from tools.harness_setup import install_hermes_harness as hermes
+from tools.harness_setup import install_omp_harness as omp
+from tools.harness_setup import install_opencode_harness as opencode
+from tools.harness_setup import install_pi_harness as pi
+from tools.harness_setup import installation_store
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE_VERSION = "24.22.2"
@@ -59,7 +64,7 @@ CODEX_RELEASES = {
     ),
 }
 OPENCODE_PACKAGES = {"1": "opencode-linux-x64", "2": "@opencode/cli-linux-x64"}
-OPENCODE_RELEASES = {
+OPENCODE_NPM_RELEASES = {
     "1.19.5": "sha512-i1qh7VooLGML9xX6ud93y0JA8j/1aPeDYRKjsmYXrJX1TjIWHgBBMkEbEJPZthpWbsJg//XfBgR6Kb7+NPaJiQ==",
     "2.2.6": "sha512-g1NShGt+20y/7nzQvqAnO7bQshC8nZGaz8WC7J8vjgXIOZ1uzoxz5OiLnCbUWertf2CM3Dlh9tzrmZJf0ic9Aw==",
     "2.2.7": "sha512-wk/DPHxr4maiW+FmQp8ztoXlo/vC5qsmEIHsLNaNLZL2iaIYfhyqFRe6CRsCVxy+ib0sfK07X2IepFw7ZSKqNQ==",
@@ -78,7 +83,8 @@ CLAUDE_RELEASES = {
 }
 EXACT_SEMVER = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 LABELS = {"loop": "Loop", "openclaw": "OpenClaw", "codex": "Codex", "opencode": "OpenCode",
-          "deepseek-harness": "DeepSeek Harness", "claude-code": "Claude Code"}
+          "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness", "pi": "Pi", "oh-my-pi": "Oh My Pi",
+          "hermes-agent": "Hermes Agent"}
 
 
 @dataclass(frozen=True)
@@ -100,7 +106,7 @@ def _recipe(name: str, version: str) -> NpmRelease:
         if not re.fullmatch(r"[12]\.[0-9]+\.[0-9]+", version):
             raise ValueError("OpenCode version must be an exact v1 or v2 release")
         package = OPENCODE_PACKAGES[version.split(".", 1)[0]]
-        return NpmRelease(package, version, OPENCODE_RELEASES.get(version))
+        return NpmRelease(package, version, OPENCODE_NPM_RELEASES.get(version))
     if name == "deepseek-harness":
         if not re.fullmatch(EXACT_SEMVER + r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
             raise ValueError("DeepSeek Harness version must be an exact X.Y.Z release or prerelease")
@@ -273,11 +279,43 @@ def _version_key(version: str) -> tuple:
     return tuple(map(int, base.split("."))), not prerelease, identifiers
 
 
-def install_harness(name: str, version: str, root: Path) -> Path:
+def verified_versions(name, mode=None):
+    if name == "pi":
+        return pi.RELEASES if mode == "fixed" else pi.pi_runtime.SOURCE_RELEASES
+    if name == "opencode":
+        return (OPENCODE_NPM_RELEASES | opencode.RELEASES) if mode == "fixed" else opencode.SOURCE_RELEASES
+    return {"loop": loop.RELEASES, "openclaw": openclaw.RELEASES, "codex": CODEX_RELEASES,
+            "claude-code": CLAUDE_RELEASES, "deepseek-harness": DSH_RELEASES, "oh-my-pi": omp.RELEASES,
+            "hermes-agent": hermes.RELEASES}[name]
+
+
+def install_harness(name: str, version: str, root: Path, *, mode: str | None = None) -> Path:
+    if (name == "opencode" and mode is None
+            and (version.startswith("1.") or version in OPENCODE_NPM_RELEASES and version not in opencode.SOURCE_RELEASES)):
+        mode = "fixed"
+    harness = _install_harness(name, version, root, mode=mode)
+    if name in installation_store.MODES:
+        installation_store.publish(root, name, version.removeprefix("v"),
+                                   mode or installation_store.MODES[name][0], harness)
+    return harness
+
+
+def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -> Path:
     if name not in LABELS:
         raise ValueError(f"unknown base harness {name!r}")
+    if mode is not None and len(installation_store.MODES.get(name, ())) != 2:
+        raise ValueError("--mode is only supported for pi, opencode and hermes-agent")
     if name == "loop":
         return loop.install(version, root)
+    if name == "pi":
+        return pi.install(version, root, mode=mode, provision_node=_toolchain)
+    if name == "opencode" and not (mode == "fixed" and (version.startswith("1.")
+            or version in OPENCODE_NPM_RELEASES and version not in opencode.RELEASES)):
+        return opencode.install(version, root, mode=mode)
+    if name == "oh-my-pi":
+        return omp.install(version, root)
+    if name == "hermes-agent":
+        return hermes.install(version, root, mode=mode or "editable")
     recipe = _recipe(name, version)
     if name == "codex":
         template = ROOT / "base_harness/codex"
@@ -285,7 +323,7 @@ def install_harness(name: str, version: str, root: Path) -> Path:
         entrypoint, expected_version = "bin/codex.js", f"codex-cli {version}"
     elif name == "opencode":
         template = ROOT / "base_harness/opencode"
-        helper, source = opencode._helper, None
+        helper, source = opencode_npm._helper, None
         entrypoint, expected_version = "bin/opencode", version
     elif name == "deepseek-harness":
         template = dsh.TEMPLATE
@@ -319,7 +357,7 @@ def install_harness(name: str, version: str, root: Path) -> Path:
         node_root = _toolchain(root)
         node = node_root / "bin/node"
         launcher_path = Path("package/node_modules") / recipe.package / entrypoint
-        prefix = [] if name in ("opencode", "claude-code") else [str(node)]
+        prefix = [] if name in ("claude-code", "opencode") else [str(node)]
         if source is None and recipe.integrity is None:
             print(f"Warning: {LABELS[name]} {version} is unverified. Trying its adapter.", file=sys.stderr)
         archived_receipt = None
@@ -348,7 +386,7 @@ def install_harness(name: str, version: str, root: Path) -> Path:
                 ".git", ".env", ".state", "__pycache__", "*.pyc"))
             env = {"PATH": os.defpath}
             if name == "opencode":
-                record = opencode.configure(harness, launcher, expected_version=version)
+                record = opencode_npm.configure(harness, launcher, expected_version=version)
             elif name == "deepseek-harness":
                 record = dsh.configure(harness, lockfile.parent, str(node), npm_version=version)["identity"]
             elif name == "claude-code":
@@ -384,10 +422,14 @@ def main(argv: list[str] | None = None) -> int:
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list", help="list verified harness versions")
     install = actions.add_parser("install", help="install and bind a harness version")
-    catalogs = {"loop": loop.RELEASES, "openclaw": openclaw.RELEASES, "codex": CODEX_RELEASES, "opencode": OPENCODE_RELEASES,
-                "deepseek-harness": DSH_RELEASES, "claude-code": CLAUDE_RELEASES}
+    catalogs = {"loop": loop.RELEASES, "openclaw": openclaw.RELEASES, "codex": CODEX_RELEASES,
+                "opencode": dict.fromkeys((*OPENCODE_NPM_RELEASES, *opencode.RELEASES, *opencode.SOURCE_RELEASES)),
+                "claude-code": CLAUDE_RELEASES, "deepseek-harness": DSH_RELEASES, "pi": dict.fromkeys((*pi.RELEASES, *pi.pi_runtime.SOURCE_RELEASES)),
+                "oh-my-pi": omp.RELEASES, "hermes-agent": hermes.RELEASES}
     install.add_argument("harness", choices=catalogs)
     install.add_argument("--version", help="exact release version (default: latest verified version)")
+    install.add_argument("--mode", choices=("editable", "fixed"),
+                         help="installation mode for Pi, OpenCode and Hermes Agent (default: editable)")
     install.add_argument("--install-root", type=Path, default=default_root())
     args = parser.parse_args(argv)
     if args.action == "list":
@@ -395,17 +437,39 @@ def main(argv: list[str] | None = None) -> int:
             for version in releases:
                 if name == "loop":
                     print(f"loop {version} (bundled Python source; prepare dependencies separately)")
+                elif name == "pi":
+                    modes = []
+                    if version in pi.pi_runtime.SOURCE_RELEASES:
+                        modes.append(f"editable Node.js {NODE_VERSION} on Linux x86-64")
+                    if version in pi.RELEASES:
+                        modes.append("fixed standalone release on Linux x86-64 and ARM64")
+                    print(f"{name} {version} ({'; '.join(modes)})")
+                elif name == "oh-my-pi":
+                    print(f"{name} {version} (standalone Linux x86-64 release)")
+                elif name == "opencode":
+                    modes = []
+                    if version in opencode.SOURCE_RELEASES:
+                        modes.append(f"editable Bun {opencode.BUN_VERSION}")
+                    if version in opencode.RELEASES:
+                        modes.append("fixed GitHub Release")
+                    elif version in OPENCODE_NPM_RELEASES:
+                        modes.append("fixed npm release")
+                    print(f"{name} {version} ({'; '.join(modes)}, Linux x86-64)")
+                elif name == "hermes-agent":
+                    print(f"{name} {version} (editable or fixed, CPython {hermes.hermes_runtime.PYTHON}, Linux x86-64)")
                 else:
                     print(f"{name} {version} (Node.js {NODE_VERSION}, npm {NPM_VERSION}, Linux x86-64)")
         return 0
     try:
         version = args.version
         if version is None:
-            version = max(catalogs[args.harness], key=_version_key)
+            versions = verified_versions(args.harness, args.mode)
+            version = max(versions, key=_version_key)
             name = LABELS[args.harness]
             print(f"Using latest verified {name} version {version} (--version omitted).", file=sys.stderr)
-        harness = install_harness(args.harness, version, args.install_root)
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        mode = {"mode": args.mode} if args.mode is not None else {}
+        harness = install_harness(args.harness, version, args.install_root, **mode)
+    except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError, subprocess.SubprocessError) as exc:
         print(f"{parser.prog}: {exc}", file=sys.stderr)
         return 1
     print(harness)

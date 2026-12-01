@@ -1,11 +1,14 @@
 """Safe output bytes and private verifier forwarding stay distinct from actor payloads."""
 from copy import deepcopy
+import json
+import shutil
 import subprocess
 from types import SimpleNamespace
 
 import pytest
 
-from eval.run.task_output import TaskOutputCapture
+from eval.run import runner
+from eval.run.task_output import TaskOutputCapture, protect_agent_output
 from eval.run.task_session import TaskSession
 from eval.run.task_verification import VerifySpec, verify_output, with_tool_recording
 from eval.run.task_workspace import TaskWorkspace
@@ -41,6 +44,64 @@ def test_pending_capture_keeps_launch_exception_without_following_actor_alias(tm
     assert evidence['launch_error'] == {'type': 'OSError', 'detail': 'authored launch failure'}
     assert evidence['answer_status'] != 'captured'
     assert 'must not read' not in str(evidence)
+
+
+@pytest.mark.parametrize(("url", "credential", "mock", "public"), [
+    ("http://127.0.0.1:1/v1", "local", False, True),
+    ("https://127.0.0.1:1/v1", "local", False, False),
+    ("http://example.invalid/v1", "local", False, False),
+    ("http://127.0.0.1:1/v1", "fixture-secret", False, False),
+    ("", "harnessgrad-mock-key", True, True),
+])
+def test_public_key_marker_comes_from_model_route(url, credential, mock, public):
+    env = {"HG_AGENT_API_KEY": credential, "HG_AGENT_BASE_URL": url, "HG_AGENT_PUBLIC_CREDENTIAL": "1"}
+    assert protect_agent_output("pi", env, platform_mock=mock) == (None if public else credential)
+    assert env.get("HG_AGENT_PUBLIC_CREDENTIAL") == ("1" if public else None)
+    assert env["HG_AGENT_API_KEY"] == credential
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is unavailable")
+@pytest.mark.parametrize("key", ["local", 'fixture-"credential"'])
+def test_task_answer_uses_public_text_and_withholds_credentials(tmp_path, monkeypatch, key):
+    monkeypatch.setenv("HG_AGENT_BACKEND", "openai")
+    monkeypatch.setenv("HG_AGENT_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("HG_AGENT_API_KEY", key)
+    monkeypatch.setenv("HARNESSGRAD_WORK_ROOT", str(tmp_path))
+    repo = tmp_path / "harness"
+    repo.mkdir()
+    (repo / "harness.json").write_text(json.dumps({
+        "name": "opencode", "external_adapter": "opencode", "version": "fixture", "path": ".",
+        "entrypoint": "agent.py", "backend": "cli",
+    }))
+    (repo / "agent.py").write_text('''import argparse, json, os, sys
+from pathlib import Path
+parser = argparse.ArgumentParser()
+parser.add_argument("--task")
+parser.add_argument("--workdir", type=Path)
+work = parser.parse_args().workdir
+key = os.environ["HG_AGENT_API_KEY"]
+(work / "answer.txt").write_text(key)
+row = {"harness_identity": {"agent_model": "qwen3-30b-local"}, "reply": key}
+(work / "trace.jsonl").write_text(json.dumps(row) + "\\n")
+print(key)
+print(key, file=sys.stderr)
+''')
+    result = runner.run_one(repo, {"task_id": "t", "goal": "Answer the fixture."},
+                            env={"kind": "files"},
+                            verifier={"kind": "answer", "expected": "local",
+                                      "trial_evidence": {"version": 1}})
+    evidence = result["trial_evidence_output"]
+    if key == "local":
+        assert result["verdict"]["passed"]
+        assert result["answer"] == evidence["answer"] == "local"
+        assert result["identity"]["agent_model"] == "qwen3-30b-local"
+    else:
+        assert result["invalid"]["stage"] == "harness output"
+        assert result["answer"] == "" and "verdict" not in result
+        assert evidence["answer_status"] == "withheld" and evidence["answer"] is None
+        assert evidence["stdout"].strip() == evidence["stderr"].strip() == "<redacted>"
+        assert json.loads(evidence["trace"])["reply"] == "<redacted>"
+        assert key not in str(result)
 
 
 def test_private_verify_spec_forwards_only_to_canonical_verifier_and_returns_same_value(tmp_path):

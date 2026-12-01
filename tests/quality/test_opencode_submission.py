@@ -106,11 +106,11 @@ def test_prompt_renders_public_file_contract_without_text_requirement(adapter):
 
 
 def run_replay(adapter, tmp_path, monkeypatch, *, task, final="", artifact=True,
-               finish="stop", outcome="succeeded", provider_error=False):
+               finish="stop", outcome="succeeded", provider_error=False, key="fixture-only", public=False):
     """Replace only the external CLI; run the actual wrapper and filesystem writes."""
     work = tmp_path / "task"
     work.mkdir()
-    monkeypatch.setattr(adapter, "prepared_installation", lambda env: {"argv": ["/fixture/opencode"], "profile": "2"})
+    monkeypatch.setattr(adapter, "prepared_installation", lambda env: {"argv": ["/fixture/opencode"], "version": "2.4.1"})
     tokens = {"input": 80, "output": 10, "reasoning": 2, "cache": {"read": 5, "write": 0}}
     snapshot = {"info": {"id": "s1", "outcome": outcome, "tokens": tokens}, "messages": [
         {"id": "m1", "type": "assistant", "finish": finish, "tokens": tokens,
@@ -133,11 +133,28 @@ def run_replay(adapter, tmp_path, monkeypatch, *, task, final="", artifact=True,
             return (json.dumps(snapshot) if self.export else stdout), ""
 
     monkeypatch.setattr(adapter.subprocess, "Popen", CLI)
-    with patch.dict(os.environ, {"HG_AGENT_MODEL": "fixture", "HG_AGENT_API_KEY": "fixture-only",
-                                "HG_AGENT_BASE_URL": "https://example.invalid/v1"}, clear=True):
+    with patch.dict(os.environ, {"HG_AGENT_MODEL": "fixture-local", "HG_AGENT_API_KEY": key,
+                                "HG_AGENT_BASE_URL": "https://example.invalid/v1",
+                                "HG_AGENT_PUBLIC_CREDENTIAL": "1" if public else ""}, clear=True):
         code = adapter.run(task, work)
     rows = [json.loads(line) for line in (work / "trace.jsonl").read_text().splitlines()]
     return code, rows, work
+
+
+@pytest.mark.parametrize(("key", "public"), [("local", True), ('fixture-"credential"', False)])
+def test_session_export_stays_raw_for_submission_and_protects_diagnostics(
+    adapter, tmp_path, monkeypatch, key, public,
+):
+    code, rows, work = run_replay(adapter, tmp_path, monkeypatch, task={"goal": "Reply"}, final=key,
+                                  artifact=False, key=key, public=public)
+    assert code == 0 and (work / "answer.txt").read_text() == key
+    identity = rows[0]["harness_identity"]
+    assert identity["harness"] == "opencode" and identity["agent_backend"] == "openai"
+    assert identity["agent_model"] == "fixture-local" and identity["wire"] == "chat"
+    expected = key if public else "<redacted>"
+    assert next(row["answer"] for row in rows if row.get("submitted")) == expected
+    diagnostic = json.loads((work / "opencode.session.json").read_text())
+    assert diagnostic["messages"][0]["content"][0]["text"] == expected
 
 
 @pytest.mark.parametrize("final", ["", " "])

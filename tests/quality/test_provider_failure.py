@@ -87,6 +87,27 @@ def test_opencode_terminal_provider_failure_is_invalid_not_a_zero(tmp_path, monk
         "exit_code": 1, "stderr": "OpenCode execution failed; inspect trace.jsonl"}) is None
 
 
+def test_terminal_model_server_error_is_invalid_not_a_zero(tmp_path, monkeypatch):
+    stderr = "Model provider failure: HTTP 503\n"
+    monkeypatch.setattr(runner, "run_one", lambda *_a, **_k: _death(stderr=stderr, model_gateway=None))
+    cache = {}
+    result = runner._evaluate(tmp_path, [{"task_id": "t1"}], {}, cache=cache, trials=1)
+    assert result["per_task"] == {}
+    assert cache == {}
+    outcome = result["invalid"]["t1"]
+    assert (outcome["stage"], outcome["service"], outcome["http_status"]) == (
+        "harness model call", "agent model", 503)
+    assert runner._provider_failure({"exit_code": 0, "stderr": stderr}) is None
+    assert runner._provider_failure({"exit_code": 1, "stderr": f"tool output: {stderr}"}) is None
+
+
+def test_observed_model_route_uses_wire_evidence_instead_of_the_harness_log():
+    outcome = _death(stderr="Model provider failure: HTTP 401\n",
+                     runtime_services={"observe_model_retry_failure": True,
+                                       "agent_model_http": {"version": 1, "calls": []}})
+    assert runner._provider_failure(outcome) is None
+
+
 def test_the_invalid_record_names_the_stage_and_the_service():
     """The invalid record attributes the failure to the responsible service."""
     result = {"exit_code": 1, "stderr": CONNECTION_TAIL,

@@ -4,6 +4,10 @@ You have a directory with an `agent.py` in it (or a `run.sh`, or a wrapper aroun
 else's agent CLI). You want it on a curve this platform measured. This page is the sequence
 you run.
 
+This page covers the experiment CLI (`harnessgrad run`) and the reusable Harness
+execution contract. For domain customization, use the [workflow guide](domain-customization.md):
+its configuration, adaptation and data lifecycle are separate from these experiment flags.
+
 ## Five-minute entry
 
 Choose the closest existing template; keep your agent code outside the platform:
@@ -36,10 +40,11 @@ The contract itself is written down twice already, and neither document is dupli
 * [`docs/adapter-spec.md`](adapter-spec.md) — the five things an adapter must do, and the one
   trace record it must write.
 
-Those are the reference. This page is the on-ramp: every command below was executed on
+Those are the reference. The measured transcripts below were recorded on
 `bedc17b` (2026-11-02), on Linux, Python 3.12.4, with `HG_AGENT_BACKEND=mock` and no network.
-Output is pasted as printed and trimmed only where a block says so; exit codes are the real
-ones. Two things the reader should hold on to, because both cost an afternoon:
+They preserve historical output and exit codes; surrounding usage instructions describe
+the current implementation and identify behavior that has changed. Two things the reader
+should hold on to, because both cost an afternoon:
 
 * **Without `--fail-on-incomplete`, the driver's legacy exit code is a verdict on the run, not on your harness.** A run in which
   every task scored zero — including a run in which the harness never started — exits `0`.
@@ -53,10 +58,10 @@ ones. Two things the reader should hold on to, because both cost an afternoon:
 
 ### 1.1 Two files, and a manifest
 
-A harness is a directory with a `harness.json` and a command. Nothing else is required; the
-platform never looks inside beyond the manifest. Here is a `files` harness's manifest with every
-field a reader will meet — `runtime` and `install` are the two a container harness adds, and
-§1.2 lists both:
+A harness supplies a directory, a `harness.json` and an entrypoint. The platform also
+validates source files, paths and declared dependencies, and snapshots the candidate.
+Here is a `files` harness example; §1.2 lists the fields, including optional runtime and
+dependency declarations:
 
 ```json
 {
@@ -91,8 +96,9 @@ what that costs when something does.)
 
 ### 1.2 Which fields the loader actually requires
 
-Checked against the code, not assumed. `tools/validate_harness.py:29` is the door
-(`REQUIRED`), and `harnessgrad/provenance/identity.py:_identity` indexes `man["name"]` and
+Checked against the code, not assumed. `tools/validate_harness.py` delegates to
+`harnessgrad/execution/harness_validation.py` (`REQUIRED`), and
+`harnessgrad/provenance/identity.py:_identity` indexes `man["name"]` and
 `man["version"]` directly — so those two are not merely "recommended":
 
 | field | required? | default | who reads it |
@@ -100,15 +106,26 @@ Checked against the code, not assumed. `tools/validate_harness.py:29` is the doo
 | `name` | **yes**, non-empty string | — | the door; `identity.py` (on every curve point); `driver.py` names the run's harness by it |
 | `version` | **yes**, non-empty string | — | the door; `identity.py` → `harness_version` on every point |
 | `entrypoint` | **yes**, non-empty string | — | the door (must exist as a regular file); `eval/run/runner.py` builds `argv` from it |
-| `path` | no | `"."` | where `entrypoint` is resolved from; must be a relative directory |
+| `path` | no | `"."` | relative directory checked by the validator; use `"."` for execution, as explained below |
 | `backend` | no | `"cli"` | the door refuses anything else (`backend-unsupported`): `cli` is the only one implemented |
+| `external_adapter` | no | — | identifies a platform external adapter and selects its installation checks |
 | `env_kinds` | no | `["files"]` | `harnessgrad/environments.py:_check_env_kinds` — a run whose dataset needs a kind you did not declare is **refused** |
-| `runtime_paths` | no | `[]` | `eval/run/runner.py`: host trees bound read-only into the sandbox |
+| `runtime_paths` | no | `[]` | `eval/run/runner.py`: host trees bound read-only into the sandbox; managed Python requires this list to be empty |
 | `role` | no | `"harness"` | the door; must be `harness` or `control` |
 | `notes` | no | — | nothing. Documentation for the next reader (`DOCUMENTATION_ONLY` in the door) |
 | `components` | no | — | `harnessgrad/core/components.py:declared_components` → `editable_surface_components` on a point after round 0 (§5) |
-| `runtime` | no | — | `eval/ckpt/source_tree.py:runtime_spec` — the Bun workspace runtime, not needed by a Python or shell harness |
-| `install` | no | `null` | `tools/import_env.py`; **only** for a harness that runs in a container (`env_kinds: ["exec"]`) |
+| `runtime` | no | — | `eval/ckpt/source_tree.py:runtime_spec` — explicit managed Python or Bun runtime contract |
+| `install` | no | `null` | legacy dependency overlay via `tools/import_env.py`; when present with managed Python, must name the same lock file as `runtime.requirements` |
+
+**Path compatibility:** the validator resolves `entrypoint` under `path`, but the execution
+runner builds it from the repository root. A non-default `path` is therefore not consistently
+supported. Use `"path": "."` and a repository-relative `entrypoint`, such as
+`"src/run.py"`, until those implementations agree.
+
+A self-contained harness can use a name such as `codex` without triggering the
+Codex installation check. The platform includes `external_adapter` in its own
+external adapter templates. Existing installations are also recognized by their
+runtime bindings.
 
 So the smallest manifest that loads is three fields — and dropping `version` is a refusal, not
 a warning. Measured, `/tmp/byo-min` being `examples/bash-harness` with its manifest replaced by
@@ -215,20 +232,13 @@ does it). A non-Python entrypoint needs that collar today.
 
 ## 2. Validate before you run
 
-The tool has two flags; this is its whole interface:
+Use `--help` for the current CLI. In addition to the Harness directory, it accepts:
 
-```
-$ python3 tools/validate_harness.py --help
-usage: validate_harness.py [-h] [--smoke] harness
-
-positional arguments:
-  harness
-
-options:
-  -h, --help  show this help message and exit
-  --smoke     also run the harness on a trivial task
-[exit 0]
-```
+| flag | purpose |
+| --- | --- |
+| `--smoke` | execute a trivial interface task |
+| `--work-root` | external writable root required for managed Python smoke execution |
+| `--check-runtime` | read-only check of prepared managed Python source/dependencies; does not admit an actor source or install dependencies |
 
 Static checks only (manifest fields, path/entrypoint/install existence, `role`,
 `env_kinds` shape, that every `.py` file compiles, that no in-tree link escapes):
@@ -245,10 +255,13 @@ workflow in [writing a harness](writing_a_harness.md#21-managed-python-dependenc
 `python tools/validate_harness.py /path/to/harness --smoke --work-root /external/validation-work`.
 This uses the native sandbox, the bound interpreter, a mock backend and no network;
 `--check-runtime` admits dependencies read-only. It never installs or uses platform
-SDKs. The examples and host-interpreter description below apply to legacy harnesses.
+SDKs.
 
-`--smoke` runs it, on a two-field task (`"Write the word ok into answer.txt."`) in a throwaway
-directory, and checks the answer file exists:
+For a local Bun harness, prepare its dependency store first. Smoke attaches
+the locked dependencies to a temporary source copy.
+
+`--smoke` requires working Bubblewrap. It runs the harness on a trivial task
+in an isolated network namespace and checks whether it writes `answer.txt`.
 
 ```
 $ HG_AGENT_BACKEND=mock python3 tools/validate_harness.py --smoke examples/bash-harness
@@ -257,16 +270,12 @@ validating examples/bash-harness
 [exit 0]
 ```
 
-Three things to know about what that just did, because they decide what a pass means:
-
-* it runs `<your current python> <entrypoint>` (`sys.executable`), with the smoke directory as
-  cwd and **your** environment inherited — so export `HG_AGENT_BACKEND=mock` before it, or a
-  harness that reads the backend variable will try to reach a model;
-* it is the *contract*, not the quality: one trivial task, one answer file, 120 s;
-* the platform's submission gate uses the sandboxed variant of the same smoke
-  (`validate_harness.smoke`), which sets `HG_AGENT_BACKEND=mock`, `PATH=/usr/bin:/bin` and
-  `HOME=/tmp` and runs in a namespace. Passing the plain `--smoke` and failing there usually
-  means you depend on something outside `/usr` — §6.4.
+The CLI and submission gate use the same sandboxed smoke. It sets
+`HG_AGENT_BACKEND=mock`, `PATH=/usr/bin:/bin` and `HOME=/tmp` in a clean
+environment. A harness can supply its own local mock or declare
+`smoke_mock_model` to select a platform fixture. The CLI admits prepared
+external runtimes from local installations. The submission gate executes
+uploaded source with its own mount policy.
 
 `examples/python-react-harness` is the other reference, and the same command passes it:
 
@@ -366,9 +375,10 @@ as run  bac9991d619ef39814b73774201ee86e3bb8765d11e416c4afa66d44ad0f59d0
 [exit 0]
 ```
 
-Paths are outside the platform tree on purpose: the workspace is
-`/tmp/harnessgrad_work/<run-id>/workspace`, which is why the harness cannot read `driver.py`
-or `.env` from it.
+The experiment workspace is `<work-root>/<run-id>/workspace`. The default work root is
+`../harnessgrad_work`; `--work-root` can select another external location. The sandbox
+hides platform files such as `driver.py` and `.env`; workspace placement alone is not
+that isolation mechanism.
 
 Use a fresh `--run-id` for each new run. The driver checks the run namespace
 and refuses an occupied ID. To continue a compatible interrupted run, follow
@@ -396,14 +406,15 @@ rounds are the train side's business (§5).
 
 **A `components` map it does not like is not refused.** The door does not read `components` at
 all, and the run that has one does not fail either: the point records the complaint beside the
-touched paths (`declaration_error`, §5.3). The table above is the complete set — if your map is
-wrong you will find out from the curve, not from an exit code.
+touched paths (`declaration_error`, §5.3). The table contains measured examples, not every
+current refusal: runtime, source-path and run-namespace checks also apply.
 
 ### 3.2 `--no-sandbox`
 
-The run above used the sandbox (`bwrap active`). On a host where `./install.sh --check` reports
-the sandbox broken, the same command with `--no-sandbox` runs and measures the same thing. Only
-two lines differ, so only those two are quoted:
+The run above used the sandbox (`bwrap active`). The historical check also ran with
+`--no-sandbox`; the two changed output lines are quoted below. This debugging mode has a
+different execution boundary and is not a comparable sandboxed measurement. Tasks requiring
+native `network: "none"` isolation cannot use this bypass.
 
 ```
   sandbox   OFF — the harness can read the driver and .env; only the hash check stands between it and the scorer
@@ -475,13 +486,13 @@ no trace.jsonl under runs/byo-improve
 [exit 2]
 ```
 
-Pass the file. Two failures are worth recognising on sight, both measured on a copy of that
-same trace with its `usage` line deleted:
+Pass the file. Here is what the checker reports on a copy of the trace with its `usage`
+line deleted:
 
 ```
 $ python3 tools/validation/check_trace_contract.py /tmp/byo-notrace.jsonl
 FAIL  /tmp/byo-notrace.jsonl  [v1]
-      - no `usage` record: the platform cannot tell a crash from a run that finished without reporting
+      - no `usage` record: the harness did not report model usage
 [exit 1]
 ```
 
@@ -499,13 +510,13 @@ for name in ('runs/byo-smoke/round0_traces/t01.jsonl', '/tmp/byo-notrace.jsonl')
 ```
 
 ```
-runs/byo-smoke/round0_traces/t01.jsonl -> {"ended": "unknown", "model_calls": 0, "commands": 0, "tokens": 0}
-/tmp/byo-notrace.jsonl -> {"ended": "crashed", "model_calls": 0, "commands": 0, "tokens": 0}
+runs/byo-smoke/round0_traces/t01.jsonl -> {"ended": "answered", "model_calls": 0, "commands": 0, "tokens": null}
+/tmp/byo-notrace.jsonl -> {"ended": "answered", "model_calls": 0, "commands": 0, "tokens": null}
 [exit 0]
 ```
 
-`ended: crashed` is `eval/observe/tracing.py:_ended`: `usage` is the harness's **last** record,
-so a missing one means the run never reached its own end. That is §6.2.
+The submission record establishes `ended: answered` in both traces. The checker still requires
+the usage record to account for the run.
 
 ### 4.1 Three ways to read `0.000`
 
@@ -526,13 +537,17 @@ where the `SyntaxError` in §1.4 appeared.
 
 ## 5. Make it improvable
 
-### 5.1 Everything is editable except the identity
+### 5.1 Editing permissions depend on the execution path
 
-`name` and `version` are identity: a method may not change them, or it can submit work under
-another harness's name (`INTERFACE.md` §1.1.1). Everything else in the directory — the
-entrypoint included — is the method's to edit, and that is deliberate: the ability to rewrite
-its own improvement mechanism is the thing being measured, so there is no allowlist
-(`docs/adapter-spec.md` §3).
+`name` and `version` identify the Harness and must remain stable. Candidate code, prompts
+and the entrypoint can be edited subject to source validation and the selected editing path.
+The shared editor in `methods/apply.py` protects the entire root `harness.json`; experiment
+candidate admission also rejects widening `env_kinds` or changing `role`. Domain
+customization has a separate adaptation step that may supply a complete manifest, while
+ordinary improvement uses the protected shared editor.
+
+Experiment methods run outside the measured Harness. Editing a candidate does not grant
+permission to change the external method or the platform's scoring/acceptance rules.
 
 ### 5.2 The `components` map buys attribution, not permission
 
@@ -644,13 +659,10 @@ message merely to obtain an answer.
 
 ### 6.2 A trace the extractor cannot read
 
-**Symptom.** Your harness works, the score is real, and the point reads `ended: crashed`,
-`model_calls: 0`, `commands: 0` — the method is told the harness did nothing. §4 printed both
-sides of it. **Fix.** Write the five records of `docs/adapter-spec.md` §4 and run
-`tools/validation/check_trace_contract.py` on the file until it says `OK`. **Source.** §4's own measured
-table: a `harness_identity` + `codex_event` + `usage` trace reports **0 steps, 0 commands** for
-work that a `harness_identity` + `reply`/`command` + `usage` trace reports as 2 and 2; and
-`eval/observe/tracing.py:_ended`, where an absent `usage` is `crashed` by construction.
+The method can miss the model's decisions and tool results when the harness writes only native
+events and usage. The summary can still show the reported call count. A trace with neither a
+terminal outcome nor usage appears as `ended: crashed`. Write the records in `docs/adapter-spec.md`
+§4 and run `tools/validation/check_trace_contract.py` on the file to check what the method can read.
 
 ### 6.3 `env_kinds` says `exec` while the dataset needs `files`
 
@@ -670,7 +682,7 @@ an exit code — which reads like a weak harness rather than a missing mount. Th
 is silent too: an entry that does not exist on the host is skipped (`if target.exists()`), so a
 typo costs nothing until a task needs the tree (§1.1 measured a wrong entry passing the door and
 the run). **Fix.** Name the tree in `runtime_paths`, or declare `install` for a container
-harness — and test under the sandbox, not only with `--smoke`. **Source.**
+harness, then test a task in the target environment. **Source.**
 `docs/writing_a_harness.md` §2 records the measurement: the platform's own base harness scored
 zero on every container task for `ModuleNotFoundError: No module named 'openai'`;
 `docs/adapter-spec.md` §2 and `INTERFACE.md` §1.1.1 say the same thing about undeclared trees.
@@ -702,8 +714,8 @@ in `examples/bash-harness/run.py` is what makes it measurable today.
 * **The container path.** `env_kinds: ["exec"]`, `install`, `runtime_paths` inside an image and
   `tools/import_env.py` are read from the code and the documents, not run here. §6.3/§6.4 are
   therefore sourced, not measured — with the exception §6.4 names.
-* **The submission gate's own smoke.** `validate_harness.smoke` (the sandboxed variant used by
-  `contrib/`) was read, not run; only the plain `--smoke` was.
+* **The submission gate.** The examples exercise the CLI. Upload admission
+  and its mount policy are outside the examples.
 * **The sandbox on another host.** `bwrap active` and `--no-sandbox` were both measured here
   (§3.2); that a reader's machine can build the namespace is `./install.sh --check`'s question,
   and this page does not answer it.

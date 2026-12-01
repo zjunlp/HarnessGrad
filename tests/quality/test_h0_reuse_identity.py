@@ -26,20 +26,80 @@ def test_matching_recorded_and_measured_agent_identity_can_be_reused(tmp_path):
     assert _problems(tmp_path, agent) == []
 
 
-@pytest.mark.parametrize("wire,env", [("chat", {}), ("responses", {"HG_AGENT_OPENCODE_WIRE": "responses"})])
-def test_opencode_npm_backend_alias_requires_matching_wire_and_trace_evidence(tmp_path, wire, env):
+@pytest.mark.parametrize("name,trace_name,legacy_backend,details", [
+    ("codex", "codex-agent", "codex", {}),
+    ("deepseek-harness", "deepseek-harness", "dsh-headless",
+     {"model_patch": "/task/model.patch.yml", "agent_base_url": "http://local-a/v1"}),
+    ("hermes-agent", "hermes-agent", "hermes-agent", {"cli_version": "0.23.4"}),
+    ("oh-my-pi", "oh-my-pi", "oh-my-pi", {"cli_version": "19.2.0"}),
+    ("pi", "pi", "pi", {"cli_version": "1.6.0"}),
+])
+def test_known_legacy_cli_labels_match_only_their_own_trace(tmp_path, name, trace_name, legacy_backend, details):
     agent, _, point = _donor(tmp_path)
-    point["identity"].update(harness_name="opencode", agent_backend="opencode", harness_identity={
-        "harness": "opencode-agent", "agent_backend": "opencode", "runtime": {"schema": 3}, "wire": wire,
-    })
+    trace = {"harness": trace_name, "agent_backend": legacy_backend, **details}
+    point["identity"].update(harness_name=name, agent_backend=legacy_backend, harness_identity=trace)
     curve = tmp_path / "curve.jsonl"
     curve.write_text(json.dumps(point) + "\n")
+    assert _problems(tmp_path, agent) == []
+    assert _problems(tmp_path, {**agent, "base_url": "http://other/v1"})
+    trace["harness"] = "unrecognized-adapter"
+    curve.write_text(json.dumps(point) + "\n")
+    assert _problems(tmp_path, agent)
+
+
+def test_legacy_deepseek_without_the_model_patch_has_unknown_backend(tmp_path):
+    agent, _, point = _donor(tmp_path)
+    point["identity"].update(harness_name="deepseek-harness", agent_backend="dsh-headless", harness_identity={
+        "harness": "deepseek-harness", "agent_backend": "dsh-headless", "model_patch": None,
+        "agent_base_url": agent["base_url"],
+    })
+    (tmp_path / "curve.jsonl").write_text(json.dumps(point) + "\n")
+    assert _problems(tmp_path, agent)
+
+
+@pytest.mark.parametrize("harness,backend,runtime", [
+    ("opencode", "openai", {"runtime": {"schema": 4}}),
+    ("opencode-agent", "opencode", {"runtime": {"schema": 3}}),
+    ("opencode-agent", "opencode", {"runtime": {"schema": 4}}),
+    ("opencode-agent", "opencode", {"runtime": {"editable": True, "version": "2.4.2"}}),
+    ("opencode-agent", "opencode",
+     {"source": "opencode/packages/cli/src/index.ts", "source_in_candidate": True, "source_sha256": "a" * 64}),
+])
+@pytest.mark.parametrize("wire", ["chat", "responses"])
+def test_opencode_requires_matching_wire_for_both_trace_spellings(tmp_path, harness, backend, runtime, wire):
+    agent, _, point = _donor(tmp_path)
+    trace = {"harness": harness, "agent_backend": backend, "wire": wire, **runtime}
+    point["identity"].update(harness_name="opencode", agent_backend=backend, harness_identity=trace)
+    curve = tmp_path / "curve.jsonl"
+    curve.write_text(json.dumps(point) + "\n")
+    env = {"HG_AGENT_OPENCODE_WIRE": wire} if wire == "responses" else {}
     assert _problems(tmp_path, agent, env=env) == []
     other_wire = "responses" if wire == "chat" else "chat"
     assert _problems(tmp_path, agent, env={"HG_AGENT_OPENCODE_WIRE": other_wire})
-    point["identity"]["harness_identity"]["runtime"]["schema"] = 2
+    del trace["wire"]
     curve.write_text(json.dumps(point) + "\n")
     assert _problems(tmp_path, agent, env=env)
+
+
+def test_unrecognized_opencode_legacy_runtime_is_refused(tmp_path):
+    agent, _, point = _donor(tmp_path)
+    point["identity"].update(harness_name="opencode", agent_backend="opencode", harness_identity={
+        "harness": "opencode-agent", "agent_backend": "opencode", "runtime": {"schema": 2}, "wire": "chat",
+    })
+    (tmp_path / "curve.jsonl").write_text(json.dumps(point) + "\n")
+    assert _problems(tmp_path, agent, env={})
+
+
+def test_same_named_custom_harness_has_no_opencode_wire_requirement(tmp_path):
+    agent, _, point = _donor(tmp_path)
+    point["identity"].update(harness_name="opencode", harness_identity={"harness": "opencode"})
+    curve = tmp_path / "curve.jsonl"
+    curve.write_text(json.dumps(point) + "\n")
+    assert _problems(tmp_path, agent, env={}) == []
+
+    point["env"] = {"harness_runtime": [{"opencode": {"wire": "chat"}}]}
+    curve.write_text(json.dumps(point) + "\n")
+    assert _problems(tmp_path, agent, env={})
 
 
 @pytest.mark.parametrize("field,value", [("model", "agent-b"), ("backend", "mock"),

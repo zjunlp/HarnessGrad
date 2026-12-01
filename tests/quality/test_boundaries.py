@@ -66,6 +66,10 @@ def test_r1_platform_does_not_import_a_method():
     # the customization and personal workflows. The experiment still reaches
     # full method implementations through declared subprocess entrypoints.
     shared_imports = {
+        # Domain customization reuses only file-edit application. It does not
+        # import a method's search/selection logic, and authoritative validation
+        # remains in eval.run.candidate after these mechanics return.
+        'harnessgrad/customization/workflow/artifacts.py': {'methods.apply'},
         'harnessgrad/improvement/model.py': {'methods.endpoint_client'},
         'harnessgrad/personal/model.py': {'methods.endpoint_client'},
         'harnessgrad/personal/profile.py': {'methods.endpoint_client'},
@@ -430,7 +434,7 @@ def test_r12_the_two_models_are_recorded_separately():
         "both models belong on the curve point, under distinct names"
     )
 
-def test_a_method_declares_its_model_through_the_protocol():
+def test_a_method_declares_its_model_through_the_protocol(monkeypatch):
     """`identity.method_model` is only readable if methods answer the question.
 
     The platform records the harness's model itself and can only be *told* the
@@ -444,6 +448,10 @@ def test_a_method_declares_its_model_through_the_protocol():
 
     sys.path.insert(0, str(ROOT / "methods"))
     import protocol
+
+    # The recorded model is the selected CLI Meta-Harness model. An unrelated
+    # legacy endpoint configuration must not fill in that identity.
+    monkeypatch.setenv("HG_METHOD_MODEL", "legacy-endpoint-model")
 
     def emitted(payload, model=None):
         old_out, old_model = sys.stdout, os.environ.get("HG_IMPROVER_MODEL")

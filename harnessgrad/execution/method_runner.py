@@ -13,6 +13,7 @@ is not a measurement", made loudly instead of silently.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 import json  # retained for compatibility with callers patching this module
 import os
@@ -244,34 +245,36 @@ def _call_entrypoint(work: Path, argv: list[str], request: dict,
             raise ValueError('invalid trusted method invocation allowance')
         env['HG_META_INVOCATION_TOKEN_LIMIT'] = str(allowance)
     where = cwd or scratch or work
+    from eval.containers.bun_runtime import prepare, RuntimeUnavailable
+
     try:
-        # A method copies source without installations. Supply the prepared,
-        # read-only dependency store so its candidate can self-test before editing.
-        # This is task-harness setup, independent of the improver's configuration.
-        from eval.containers.bun_runtime import prepare, RuntimeUnavailable
-        base = request.get("base_harness")
-        # A rejected tree is input for repair, not an admitted runtime. Let the
-        # external method inspect it without preparing or executing that harness.
-        prepared = prepare(Path(base)) if base and not rejected_candidate else None
-        if prepared:
-            request = {**request, "harness_runtime": prepared}
-            runtime = tuple(dict.fromkeys((*runtime, *prepared["runtime_paths"], sys.prefix)))
-        payload = encode_request(request)
-        if sandboxed:
-            plan = _method_sandbox_plan(work, argv, scratch or where, readonly,
-                                        runtime)
-            proc = sandbox.run(
-                argv, input_text=payload, timeout_s=timeout_s, cwd=where, env=env,
-                # The method is code the platform did not write either, and it runs once
-                # per round with a whole CLI behind it: the same envelope as the harness,
-                # for the same reason (`eval/containers/sandbox.py`).
-                limits=sandbox.configured_limits(),
-                **plan)
-        else:
-            proc = subprocess.run(
-                argv, cwd=where, input=payload, capture_output=True,
-                text=True, errors="replace", timeout=timeout_s, env=env,
-            )
+        with ExitStack() as bun_lifetime:
+            # A method copies source without installations. Supply the prepared,
+            # read-only dependency store so its candidate can self-test before editing.
+            # This is task-harness setup, independent of the improver's configuration.
+            base = request.get("base_harness")
+            # A rejected tree is input for repair, not an admitted runtime. Let the
+            # external method inspect it without preparing or executing that harness.
+            prepared = prepare(Path(base), lifetime=bun_lifetime) if base and not rejected_candidate else None
+            if prepared:
+                request = {**request, "harness_runtime": prepared}
+                runtime = tuple(dict.fromkeys((*runtime, *prepared["runtime_paths"], sys.prefix)))
+            payload = encode_request(request)
+            if sandboxed:
+                plan = _method_sandbox_plan(work, argv, scratch or where, readonly,
+                                            runtime)
+                proc = sandbox.run(
+                    argv, input_text=payload, timeout_s=timeout_s, cwd=where, env=env,
+                    # The method is code the platform did not write either, and it runs once
+                    # per round with a whole CLI behind it: the same envelope as the harness,
+                    # for the same reason (`eval/containers/sandbox.py`).
+                    limits=sandbox.configured_limits(),
+                    **plan)
+            else:
+                proc = subprocess.run(
+                    argv, cwd=where, input=payload, capture_output=True,
+                    text=True, errors="replace", timeout=timeout_s, env=env,
+                )
     except subprocess.TimeoutExpired:
         return {"_error": f"entrypoint timed out after {timeout_s}s"}
     except RuntimeUnavailable as exc:

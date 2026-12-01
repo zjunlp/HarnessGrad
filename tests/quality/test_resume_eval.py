@@ -49,6 +49,41 @@ def test_progress_results_reads_only_complete_records(tmp_path: Path) -> None:
     assert set(got) == {"a", "b"}, "an incomplete task must not count as a result"
 
 
+def test_resume_reads_current_external_identity_once_and_checks_each_receipt(tmp_path, monkeypatch):
+    from harnessgrad.orchestration import resume
+
+    run, source = tmp_path / "run", tmp_path / "source"
+    request = resume.AdmissionRequest("eval", ["a", "b"],
+        resume.ResumeIdentities(None, None, CONTEXT), {}, {}, True)
+    identity = {"cacheable": True, "installation_sha256": "expected"}
+    scans = []
+
+    def current(path):
+        scans.append(path)
+        return {"codex": identity}
+
+    monkeypatch.setattr(resume.external_runtime, "identities", current)
+    resume._admit_eval_progress(run, request, source, restored=None)
+    assert not scans
+
+    for tid in request.selected_ids:
+        _progress(run, tid, score=1.0)
+        path = run / "progress" / "round-0" / f"{tid}.json"
+        record = json.loads(path.read_text())
+        record.update(verification_context=vc.project(CONTEXT, [tid]), n_trials=1,
+                      runtime_services=[{"codex": {"identity": identity}}])
+        path.write_text(json.dumps(record))
+    resume._admit_eval_progress(run, request, source, restored=None)
+    assert scans == [source]
+
+    scans.clear()
+    record["runtime_services"] = []
+    path.write_text(json.dumps(record))
+    with pytest.raises(resume.external_runtime.RuntimeUnavailable, match="trial identity coverage"):
+        resume._admit_eval_progress(run, request, source, restored=None)
+    assert scans == [source]
+
+
 def test_progress_results_reads_namespaced_tasks_in_round_zero_only(tmp_path: Path) -> None:
     run_dir = tmp_path / "run"
     ids = {"flat", "costbench/test/Query00001",

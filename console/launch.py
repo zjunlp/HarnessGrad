@@ -46,6 +46,30 @@ class InvocationPort:
     argv: Callable
     environment: Callable
     method_identity: Callable | None = None
+    installation: Callable | None = None
+
+
+class InstallationRefused(ValueError):
+    pass
+
+
+class LaunchEnvironmentRefused(ValueError):
+    pass
+
+
+def _invocation(form, run_id, plan, *, launch=False):
+    if plan.installation is None:
+        return plan.argv(form, run_id), None
+    try:
+        selected = plan.installation(form)
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise InstallationRefused(str(exc)) from exc
+    if selected is None:
+        return plan.argv(form, run_id), None
+    if launch and form.get("installation_sha256") != selected["sha256"]:
+        raise InstallationRefused("The installed harness changed or has not been confirmed. Preview it again.")
+    return plan.argv(form, run_id, installation=selected), selected
+
 
 def parse_capacity(value) -> int:
     if not re.fullmatch(r'[1-9][0-9]{0,3}', str(value)):
@@ -186,18 +210,23 @@ def _custom_method(form, paths):
     return data, digest
 
 
-def build_argv(form: dict, run_id: str, *, paths, budget_capacity) -> list[str]:
+def build_argv(form: dict, run_id: str, *, paths, budget_capacity, installation=None) -> list[str]:
     """预览与真正起跑**共用这一个函数** —— 否则"预览的命令"和"实际跑的命令"迟早分叉。"""
     jobs = int(form["jobs"])
     single = _single_measurement(form)
     improver = "none" if single else str(form["improver"])
     improver_model = str(form.get("improver_model") or "")
     candidate = _candidate_spec(form, paths)
+    if installation:
+        source = installation["argv"]
+    elif candidate:
+        source = ["--harness-path", str(candidate[0]),
+                  "--expected-harness-sha256", str(form.get('candidate_sha256') or candidate[1]),
+                  "--expected-harness-filesystem-sha256", str(form.get('candidate_filesystem_sha256') or candidate[2])]
+    else:
+        source = ["--harness", str(form["harness"])]
     return [sys.executable, str(paths.driver),
-            *(["--harness-path", str(candidate[0]),
-               "--expected-harness-sha256", str(form.get('candidate_sha256') or candidate[1]),
-               "--expected-harness-filesystem-sha256", str(form.get('candidate_filesystem_sha256') or candidate[2])]
-              if candidate else ["--harness", str(form["harness"])]),
+            *source,
             "--dataset", str(form["dataset"]),
             "--split", "declared",
             "--side", "train",
@@ -245,6 +274,7 @@ def new_run_id(form: dict) -> str:
 
 def _field_types(form):
     for field in ('dataset', 'harness', 'candidate_sha256', 'candidate_filesystem_sha256', 'custom_method_sha256', 'sampling', 'improver', 'improver_model', 'method',
+                  'harness_mode', 'harness_version', 'installation_sha256',
                   'task_backend', 'task_model', 'task_base_url', 'meta_base_url',
                   'task_api_key', 'meta_api_key'):
         if field in form and not isinstance(form[field], str):
@@ -413,12 +443,19 @@ def validate_launch_request(form: dict, *, paths, catalogue, python_supported, s
     backend = str(form.get("task_backend") or ("mock" if form.get("task_model") == "mock" else "openai"))
     if backend not in ("mock", "openai"):
         return 400, {"error": "bad-task-backend", "detail": "task backend 只能是 mock 或 openai"}
+    if form.get("harness") == "opencode" and backend == "mock":
+        return 400, {"error": "unsupported-task-backend", "detail":
+                     "OpenCode 需要实际模型。请选择 openai 并填写模型、端点和密钥。 "
+                     "OpenCode needs a live model. Select openai and provide a model, endpoint and API key."}
     model = str(form.get("task_model") or "").strip()
     if backend == "openai" and (not model or model == "mock"):
         return 400, {"error": "no-task-model", "detail": "实时 task 模型需要填写实际模型名（不能是 mock）"}
     if backend == "mock" and model not in ("", "mock"):
         return 400, {"error": "task-backend-mismatch", "detail": "mock backend 只能使用 mock 模型"}
-    env = launch_env(form)
+    try:
+        env = launch_env(form)
+    except LaunchEnvironmentRefused as exc:
+        return 400, {"error": "bad-task-wire", "detail": str(exc)}
     problem = _solver_credentials(form, env, backend, model, preview_key_pending)
     if problem:
         return problem
@@ -443,7 +480,9 @@ def start(form: dict, *, paths, catalogue, plan, make_run_id, spawn, base_enviro
         return code, err
     run_id = make_run_id(form)
     try:
-        argv = plan.argv(form, run_id)
+        argv, _ = _invocation(form, run_id, plan, launch=True)
+    except InstallationRefused as exc:
+        return 400, {'error': 'installation-unavailable', 'detail': str(exc)}
     except (OSError, ValueError, RuntimeError):
         return 400, {'error': 'source-changed', 'detail': '候选或方法不可用；请重新预览。'}
     environment = {**base_environment, **plan.environment(form)}
@@ -505,13 +544,15 @@ def scope_preview(form: dict, effective_env: dict, *, catalogue) -> dict:
                      if row.get("name") == editor_name and row.get("kind") == "cli"), {})
     kind = selected.get("kind")
     model = (form.get("improver_model") or selected.get("model") or None) if selected else None
+    wire = effective_env.get("HG_AGENT_OPENCODE_WIRE")
     return {
         "dataset": form.get("dataset"), "side": "train", "split": "declared",
         "sampling": form.get("sampling") or "all", "task_count": None,
         "rounds": 0 if single else form.get("rounds"), "trials_per_task": form.get("trials"),
         "jobs": form.get("jobs"),
         "solver": {"backend": effective_env.get("HG_AGENT_BACKEND"),
-                   "model": effective_env.get("HG_AGENT_MODEL") or None},
+                   "model": effective_env.get("HG_AGENT_MODEL") or None,
+                   **({"wire": wire} if wire else {})},
         "editor": {"method": form.get("method") or "none", "improver": editor_name,
                    "model": model, "kind": kind,
                    "active": False if editor_name == "none" else None},
@@ -526,14 +567,20 @@ def preview(form: dict, *, plan, catalogue) -> dict:
     code, err = plan.validate(form,
         preview_key_pending=form.get("task_key_present") in (True, "true", "1"),
         preview_meta_key_pending=form.get("meta_key_present") in (True, "true", "1"))
-    try:
-        argv = plan.argv(form, "rsi10-<UTC>-<dataset>-<improver>-train")
-    except (KeyError, TypeError, ValueError, OverflowError, OSError, RuntimeError):
-        argv = []
-        if code == 200:
-            code = 400
-            err = {"error": "bad-value", "detail": "运行参数不完整或格式不正确"}
-    effective_env = plan.environment(form)
+    argv, installation, effective_env = [], None, {}
+    if err.get("error") not in ("unsupported-task-backend", "bad-task-wire"):
+        try:
+            effective_env = plan.environment(form)
+            argv, installation = _invocation(form, "rsi10-<UTC>-<dataset>-<improver>-train", plan)
+        except LaunchEnvironmentRefused as exc:
+            if code == 200:
+                code, err = 400, {"error": "bad-task-wire", "detail": str(exc)}
+        except InstallationRefused as exc:
+            if code == 200:
+                code, err = 400, {"error": "installation-unavailable", "detail": str(exc)}
+        except (KeyError, TypeError, ValueError, OverflowError, OSError, RuntimeError):
+            if code == 200:
+                code, err = 400, {"error": "bad-value", "detail": "运行参数不完整或格式不正确"}
     shown_env = {key: ("***" if "KEY" in key else display_base_url(value) if key.endswith("BASE_URL") else value)
                  for key, value in effective_env.items()}
     form = dict(form)
@@ -550,6 +597,8 @@ def preview(form: dict, *, plan, catalogue) -> dict:
         "preflight": {"ok": code == 200, "status": code, **err},
         "scope": scope_preview(form, effective_env, catalogue=catalogue),
     }
+    if installation:
+        result["installation"] = {key: installation[key] for key in ("version", "mode", "verified", "sha256")}
     if code == 200 and str(form.get('method') or '').startswith('custom:') and plan.method_identity:
         try:
             custom = plan.method_identity(form)

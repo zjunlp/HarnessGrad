@@ -2,11 +2,16 @@
 import json
 from dataclasses import replace
 from pathlib import Path
+import shutil
+import tempfile
 from types import SimpleNamespace
 
 import pytest
 
+from base_harness.opencode import opencode_runtime
 from console import catalogue, custom_methods, launch, server, settings
+from tools import install_harness
+from tools.harness_setup import installation_store
 
 
 def form(**overrides):
@@ -39,6 +44,326 @@ def ready(tmp_path):
         lambda data, run_id: launch.build_argv(data, run_id, paths=paths, budget_capacity=lambda: 3),
         environment)
     return SimpleNamespace(paths=paths, catalogue=catalog, store=store, plan=plan)
+
+
+def test_external_installation_selection_and_preview_binding(ready, tmp_path, monkeypatch):
+    root = tmp_path / "store"
+    monkeypatch.setattr(installation_store.external_runtime, "identities", lambda *_: {})
+
+    def install(version, instance, *, verified=True, legacy=False):
+        release = root / "opencode" / version
+        harness = release / installation_store.platform.machine() / instance / "harness"
+        harness.mkdir(parents=True)
+        (harness / "agent.py").write_text("# authored\n")
+        (harness / "harness.json").write_text(json.dumps({
+            "name": "opencode", "version": "1", "entrypoint": "agent.py",
+            "_opencode_runtime": {"schema": 4, "version": version, "verified": verified},
+        }))
+        if legacy:
+            (harness.parents[1] / "installation.json").write_text(json.dumps({
+                "instance": instance,
+                "manifest_sha256": installation_store.digest(harness / "harness.json"),
+            }))
+        else:
+            installation_store.publish(root, "opencode", version, "fixed", harness)
+        return harness
+
+    older = install("2.4.0", "install-older", legacy=True)
+    latest = install("2.4.2", "install-latest")
+    experimental = install("2.99.0", "install-experimental", verified=False)
+    options = installation_store.catalogue(root, ["opencode"], install_harness.verified_versions,
+                                           install_harness._version_key)["opencode"]
+    assert options == {"default_mode": "editable", "modes": {"editable": [], "fixed": [
+        {"version": "2.99.0", "verified": False}, {"version": "2.4.2", "verified": True},
+        {"version": "2.4.0", "verified": True}]}}
+
+    def resolve(data):
+        return installation_store.select(root, data["harness"], data.get("harness_mode"),
+            data.get("harness_version"), verified_versions=install_harness.verified_versions,
+            version_key=install_harness._version_key, env={}, custom_root=True)
+
+    plan = replace(ready.plan, validate=lambda *_args, **_kw: (200, {}),
+                   installation=resolve,
+                   argv=lambda data, run_id, **kw: launch.build_argv(
+                       data, run_id, paths=ready.paths, budget_capacity=lambda: 3, **kw))
+    request = form(harness="opencode", rounds=0)
+    missing = launch.preview(request, plan=plan, catalogue=ready.catalogue)
+    assert not missing["preflight"]["ok"] and missing["argv"] == []
+    assert f"harnessgrad harness install opencode --mode editable --install-root {root}" in missing["preflight"]["detail"]
+    request["harness_mode"] = "fixed"
+    preview = launch.preview(request, plan=plan, catalogue=ready.catalogue)
+    assert preview["preflight"]["ok"] and preview["installation"]["version"] == "2.4.2"
+    assert preview["argv"][2:4] == ["--harness-path", str(latest)]
+    explicit = launch.preview({**request, "harness_version": "2.99.0"}, plan=plan, catalogue=ready.catalogue)
+    assert explicit["argv"][2:4] == ["--harness-path", str(experimental)]
+    assert explicit["installation"]["verified"] is False
+
+    spawned = []
+    def start(data):
+        return launch.start(data, paths=ready.paths, catalogue=ready.catalogue, plan=plan,
+                            make_run_id=lambda _: "external-run", spawn=lambda *args, **_: spawned.append(args),
+                            base_environment={})
+
+    assert start(request)[0] == 400 and not spawned
+    (latest / "agent.py").write_text("# changed after preview\n")
+    request["installation_sha256"] = preview["installation"]["sha256"]
+    assert start(request)[0] == 400 and not spawned
+    broken = launch.preview({**request, "harness_version": "2.4.2"}, plan=plan, catalogue=ready.catalogue)
+    assert "differs from its receipt" in broken["preflight"]["detail"]
+    fallback = launch.preview(request, plan=plan, catalogue=ready.catalogue)
+    assert fallback["argv"][2:4] == ["--harness-path", str(older)]
+    code, body = start({**request, "installation_sha256": fallback["installation"]["sha256"]})
+    assert code == 202 and body["argv"][2:4] == ["--harness-path", str(older)] and len(spawned) == 1
+
+
+@pytest.fixture
+def old_opencode_npm():
+    with tempfile.TemporaryDirectory(prefix="hg-console-opencode-", dir="/var/tmp") as directory:
+        root = Path(directory)
+        release = root / "opencode/2.4.2"
+        instance = release / "install-npm"
+        package = instance / "package"
+        binary = package / "node_modules" / opencode_runtime.NPM_PACKAGE / "bin/opencode"
+        binary.parent.mkdir(parents=True)
+        shutil.copyfile("/bin/true", binary)
+        binary.chmod(0o755)
+        (binary.parent.parent / "package.json").write_text(json.dumps({
+            "name": opencode_runtime.NPM_PACKAGE, "version": "2.4.2",
+        }))
+        lock = package / "package-lock.json"
+        lock.write_text("{}\n")
+        harness = instance / "harness"
+        harness.mkdir()
+        (harness / "agent.py").write_text("# authored\n")
+        runtime = opencode_runtime.installation(binary)
+        manifest = harness / "harness.json"
+        manifest.write_text(json.dumps({
+            "name": "opencode", "version": "1", "entrypoint": "agent.py",
+            "runtime_paths": runtime["runtime_paths"], opencode_runtime.RECORD: runtime,
+        }))
+        (release / "installation.json").write_text(json.dumps({
+            "schema": 1, "version": "2.4.2", "instance": instance.name,
+            "manifest_sha256": installation_store.digest(manifest),
+            "lock_sha256": installation_store.digest(lock),
+        }))
+        yield root, harness
+
+
+def test_console_selects_legacy_opencode_npm_only_as_fixed(old_opencode_npm):
+    root, harness = old_opencode_npm
+    release = harness.parents[1]
+    old_v1 = release.with_name("1.19.5")
+    shutil.copytree(release, old_v1)
+    old_manifest = old_v1 / harness.relative_to(release) / "harness.json"
+    modules = old_manifest.parent.parent / "package/node_modules"
+    package = modules / opencode_runtime.PACKAGES["1"]
+    (modules / opencode_runtime.NPM_PACKAGE).rename(package)
+    (package / "package.json").write_text(json.dumps({"name": package.name, "version": "1.19.5"}))
+    legacy = opencode_runtime.installation(package / "bin/opencode")
+    fields = json.loads(old_manifest.read_text())
+    fields.update(runtime_paths=legacy["runtime_paths"])
+    fields[opencode_runtime.RECORD] = legacy
+    old_manifest.write_text(json.dumps(fields))
+    old_receipt = old_v1 / "installation.json"
+    receipt = json.loads(old_receipt.read_text())
+    receipt.update(version="1.19.5", manifest_sha256=installation_store.digest(old_manifest))
+    old_receipt.write_text(json.dumps(receipt))
+    options = installation_store.catalogue(root, ["opencode"], install_harness.verified_versions,
+                                           install_harness._version_key)["opencode"]
+    assert options == {"default_mode": "editable", "modes": {
+        "editable": [], "fixed": [{"version": "2.4.2", "verified": True}, {"version": "1.19.5", "verified": True}],
+    }}
+
+    def select(mode, version):
+        return installation_store.select(root, "opencode", mode, version, env={},
+            verified_versions=install_harness.verified_versions, version_key=install_harness._version_key)
+
+    for version in (None, "2.4.2"):
+        selected = select("fixed", version)
+        assert selected["argv"][:2] == ["--harness-path", str(harness)]
+        assert selected["verified"]
+    with pytest.raises(ValueError, match="No usable installation of opencode editable"):
+        select(None, None)
+    assert select("fixed", "1.19.5")["argv"][:2] == ["--harness-path", str(old_manifest.parent)]
+
+    lock = harness.parent / "package/package-lock.json"
+    lock.write_text("changed lock\n")
+    with pytest.raises(ValueError, match="package lock differs from its receipt"):
+        select("fixed", "2.4.2")
+    lock.write_text("{}\n")
+    manifest = harness / "harness.json"
+    manifest.write_text(manifest.read_text() + "\n")
+    with pytest.raises(ValueError, match="manifest differs from its receipt"):
+        select("fixed", "2.4.2")
+    (release / "installation.json").write_text("broken receipt")
+    with pytest.raises(ValueError, match="Expecting value"):
+        select("fixed", "2.4.2")
+
+
+def test_console_prefers_recorded_and_native_opencode_over_old_npm(old_opencode_npm):
+    root, old = old_opencode_npm
+    native = old.parents[1] / installation_store.platform.machine()
+    current = native / "install-current/harness"
+    registered = native / "install-registered/harness"
+    for harness in (current, registered):
+        shutil.copytree(old, harness)
+        manifest = harness / "harness.json"
+        fields = json.loads(manifest.read_text())
+        fields[opencode_runtime.RECORD] = {"schema": opencode_runtime.RELEASE_SCHEMA, "version": "2.4.2"}
+        manifest.write_text(json.dumps(fields))
+    receipt = native / "installation.json"
+    receipt.write_text(json.dumps({
+        "instance": current.parent.name,
+        "manifest_sha256": installation_store.digest(current / "harness.json"),
+    }))
+
+    def read():
+        return installation_store.read(root, "opencode", "fixed", "2.4.2", approved=True)
+
+    assert read().path == current
+    receipt.write_text("broken receipt")
+    with pytest.raises(ValueError, match="Expecting value"):
+        read()
+    installation_store.publish(root, "opencode", "2.4.2", "fixed", registered)
+    assert read().path == registered
+
+
+@pytest.fixture
+def opencode_console(ready, old_opencode_npm, monkeypatch):
+    root, _ = old_opencode_npm
+    monkeypatch.setattr(server, "_launch_paths", lambda: ready.paths)
+    monkeypatch.setattr(server, "_launch_catalogue", lambda: replace(ready.catalogue, base_harnesses=lambda: ["opencode"]))
+    monkeypatch.setattr(server, "_harness_install_root", lambda: (root, True))
+    monkeypatch.setattr(server, "DRIVER", ready.paths.driver)
+    monkeypatch.setattr(server, "load_settings", ready.store.read)
+    monkeypatch.setattr(server, "python_supported", lambda: True)
+    monkeypatch.setattr(server, "sandbox_supported", lambda: SimpleNamespace(ok=True))
+    monkeypatch.setattr(server, "budget_capacity", lambda: 3)
+    monkeypatch.setattr(server, "new_run_id", lambda _: "opencode-launch")
+    monkeypatch.delenv("HG_AGENT_OPENCODE_WIRE", raising=False)
+    monkeypatch.delenv("HG_REVIEWED_ENVIRONMENT_ONLY", raising=False)
+    return ready.paths
+
+
+@pytest.mark.parametrize("mode", ["fixed", "editable"])
+def test_console_rejects_opencode_mock_before_installation_lookup(opencode_console, monkeypatch, mode):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unsupported solver configuration reached installation lookup or spawn")
+
+    monkeypatch.setattr(server, "_installed_harness", unexpected)
+    monkeypatch.setattr(server.subprocess, "Popen", unexpected)
+    request = form(harness="opencode", harness_mode=mode, task_backend="mock", rounds=0)
+    preview = server.launch_preview(request)
+    assert preview["preflight"]["error"] == "unsupported-task-backend"
+    assert preview["argv"] == []
+    status, response = server.api_launch(request)
+    assert status == 400 and response["error"] == "unsupported-task-backend"
+    assert not opencode_console.launch_dir.exists()
+
+
+def test_console_uses_one_opencode_wire_for_preflight_and_spawn(opencode_console, monkeypatch):
+    key = "HG_AGENT_OPENCODE_WIRE"
+    dotenv = opencode_console.driver.with_name(".env")
+    request = form(harness="opencode", harness_mode="fixed", harness_version="2.4.2", rounds=0,
+                   task_backend="openai", task_model="synthetic", task_base_url="http://127.0.0.1:1/v1",
+                   task_api_key="fixture-key", task_key_present=True)
+    chat = server.launch_preview(request)
+    assert chat["preflight"]["ok"] and chat["scope"]["solver"]["wire"] == "chat"
+
+    spawned = []
+    monkeypatch.setattr(server.subprocess, "Popen", lambda argv, **kwargs: spawned.append(kwargs["env"]))
+    dotenv.write_text(f"{key}=responses\n")
+    code, rejection = server.api_launch({**request, "installation_sha256": chat["installation"]["sha256"]})
+    assert code == 400 and "Preview it again" in rejection["detail"]
+    assert not spawned
+
+    responses = server.launch_preview(request)
+    assert responses["preflight"]["ok"] and responses["scope"]["solver"]["wire"] == "responses"
+    assert responses["env"][key] == "responses"
+    assert "fixture-key" not in json.dumps(responses)
+    select = server._installed_harness
+
+    def select_and_change_dotenv(data, *, environment, preview):
+        assert not preview
+        assert environment[key] == "responses"
+        result = select(data, environment=environment)
+        dotenv.write_text(f"{key}=chat\n")
+        return result
+
+    monkeypatch.setattr(server, "_installed_harness", select_and_change_dotenv)
+    code, _ = server.api_launch({**request, "installation_sha256": responses["installation"]["sha256"]})
+    assert code == 202 and len(spawned) == 1 and spawned[0][key] == "responses"
+
+
+def test_console_reuses_confirmed_preview_but_rechecks_installation_on_start(opencode_console, monkeypatch):
+    key = "HG_AGENT_OPENCODE_WIRE"
+    scans = []
+    select = installation_store.select
+
+    def check(*args, **kwargs):
+        scans.append((args[2:4], kwargs["env"][key]))
+        return select(*args, **kwargs)
+
+    monkeypatch.setattr(installation_store, "select", check)
+    monkeypatch.setattr(server.subprocess, "Popen", lambda *a, **kw: pytest.fail("unconfirmed launch"))
+    form_data = form(harness="opencode", harness_mode="fixed", task_backend="openai", rounds=0,
+                     task_model="synthetic", task_base_url="http://127.0.0.1:1/v1",
+                     task_api_key="fixture-key", task_key_present=True)
+    first = server.launch_preview(form_data)
+    assert first["preflight"]["ok"]
+    request = {**form_data, "installation_sha256": first["installation"]["sha256"]}
+    edited = server.launch_preview({**request, "jobs": 2, "trials": 3})
+    assert edited["preflight"]["ok"] and edited["installation"] == first["installation"]
+    for flag, number in (("--jobs", "2"), ("--trials", "3")):
+        assert edited["argv"][edited["argv"].index(flag) + 1] == number
+    assert scans == [(('fixed', ''), 'chat')]
+
+    explicit = server.launch_preview({**request, "harness_version": "2.4.2"})
+    assert explicit["installation"] == first["installation"]
+    assert scans[-1] == (('fixed', '2.4.2'), 'chat') and len(scans) == 2
+    opencode_console.driver.with_name(".env").write_text(f"{key}=responses\n")
+    rewired = server.launch_preview(request)
+    assert rewired["preflight"]["ok"] and rewired["installation"] != first["installation"]
+    assert scans[-1] == (('fixed', ''), 'responses') and len(scans) == 3
+    code, error = server.api_launch(request)
+    assert code == 400 and error["error"] == "installation-unavailable"
+    assert scans[-1] == (('fixed', ''), 'responses') and len(scans) == 4
+
+    repo = Path(rewired["argv"][rewired["argv"].index("--harness-path") + 1])
+    (repo / "agent.py").write_text("# changed after preview\n")
+    latest_request = {**request, "installation_sha256": rewired["installation"]["sha256"]}
+    code, error = server.api_launch(latest_request)
+    assert code == 400 and error["error"] == "installation-unavailable"
+    assert "Preview it again" in error["detail"]
+    assert len(scans) == 5
+    refreshed = server.launch_preview(form_data)
+    assert refreshed["preflight"]["ok"] and refreshed["installation"] != rewired["installation"]
+    assert len(scans) == 6
+
+
+def test_console_opencode_wire_precedence_and_invalid_value_redaction(opencode_console, monkeypatch):
+    key = "HG_AGENT_OPENCODE_WIRE"
+    dotenv = opencode_console.driver.with_name(".env")
+    request = form(harness="opencode", harness_mode="fixed", task_backend="openai", task_model="synthetic",
+                   task_base_url="http://127.0.0.1:1/v1", task_key_present=True, rounds=0)
+    dotenv.write_text(f"{key}=responses\n")
+    monkeypatch.setenv(key, "chat")
+    assert server.launch_env(request)[key] == "chat"
+    monkeypatch.delenv(key)
+    monkeypatch.setenv("HG_REVIEWED_ENVIRONMENT_ONLY", "1")
+    assert server.launch_env(request)[key] == "chat"
+    monkeypatch.delenv("HG_REVIEWED_ENVIRONMENT_ONLY")
+    dotenv.write_text(f"{key}=synthetic-sensitive-value\n")
+    preview = server.launch_preview(request)
+    assert preview["preflight"]["error"] == "bad-task-wire"
+    assert "synthetic-sensitive-value" not in json.dumps(preview)
+
+
+@pytest.mark.parametrize("name", installation_store.MODES)
+def test_unprepared_external_templates_are_refused_before_scoring(name):
+    root = Path(__file__).resolve().parents[2] / "base_harness"
+    with pytest.raises(installation_store.external_runtime.RuntimeUnavailable, match="--harness-path"):
+        installation_store.external_runtime.require_prepared(root / name, {})
 
 
 def test_settings_owner_preserves_alias_binding_format_and_permissions(tmp_path):

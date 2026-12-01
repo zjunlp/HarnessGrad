@@ -7,6 +7,9 @@
   "openclaw",
   "codex",
   "opencode",
-  "claude-code"
+  "claude-code",
+  "pi",
+  "oh-my-pi",
+  "hermes-agent"
  ]
 }

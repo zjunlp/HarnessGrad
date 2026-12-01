@@ -6,18 +6,19 @@ rollback, and identical prefixes are deduplicated for free.
 """
 from __future__ import annotations
 
-from eval.ckpt.source_tree import copy_harness, has_bun_runtime, has_python_runtime
+from eval.ckpt.source_tree import PYTHON_BYTECODE, PYTHON_GENERATED, copy_harness, has_python_runtime, runtime_spec
 
 import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 #: The harness's own writable scratch space inside its tree during a task. Named
 #: here because three modules need to agree on it: `init_repo` creates it,
 #: `eval/containers/sandbox.py` makes it writable, and `run_one` exports its path.
 STATE_DIRNAME = ".state"
+CHECKPOINT_FILES = "checkpoint_files"
 
 
 def _git_environment():
@@ -34,10 +35,10 @@ def _git_environment():
     return env
 
 
-def _git(repo: Path, *args: str) -> str:
+def _git(repo: Path, *args: str, input: str | None = None) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
-        check=True, capture_output=True, text=True, errors="replace", env=_git_environment(),
+        input=input, check=True, capture_output=True, text=True, errors="replace", env=_git_environment(),
     ).stdout
 
 
@@ -69,6 +70,63 @@ IGNORED_HARNESS_STATE = ("_harnessgrad/", "__pycache__/", "*.pyc", ".state/",
                          "*.bak", "*.orig", "*.rej", "*~")
 
 
+def _generated_checkpoint_path(path: PurePosixPath) -> bool:
+    return (any(part in PYTHON_GENERATED for part in path.parts)
+            or path.name.endswith((*PYTHON_BYTECODE, ".bak", ".orig", ".rej", "~")))
+
+
+def checkpoint_file(relative: str) -> bool:
+    """Can a release file enter a portable candidate's tracked source?"""
+    if not isinstance(relative, str) or any(char in relative for char in ("\\", "\0", "\r", "\n")):
+        return False
+    try:
+        relative.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    path = PurePosixPath(relative)
+    return (bool(path.parts) and not path.is_absolute() and path.as_posix() == relative
+            and ".." not in path.parts and not _generated_checkpoint_path(path))
+
+
+def _checkpoint_files(root: Path) -> set[str]:
+    path = root / "harness.json"
+    if not path.is_file():
+        return set()
+    declaration = manifest(root)
+    if not isinstance(declaration, dict):
+        raise ValueError("harness.json must be an object")
+    files = declaration.get(CHECKPOINT_FILES, [])
+    if not isinstance(files, list) or any(not checkpoint_file(name) for name in files):
+        raise ValueError("checkpoint_files must list owned source paths outside generated state")
+    return set(files)
+
+
+def _stage_checkpoint_files(root: Path, files: set[str], *, check_source=False) -> None:
+    """Stage declared ignored source and, for measurement, check for omissions."""
+    if not files and not check_source:
+        return
+    names = _git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+    ignored = set(names.split("\0")) - {""}
+    if check_source:
+        omitted = sorted(name for name in ignored - files
+                         if not _generated_checkpoint_path(PurePosixPath(name)))
+        if omitted:
+            paths = ", ".join(repr(name) for name in omitted[:10])
+            if len(omitted) > 10:
+                paths += f" and {len(omitted) - 10} more"
+            raise ValueError(f"Git would omit candidate source: {paths}. "
+                             "Rename these files or add exact exceptions to .gitignore.")
+    selected = sorted(files & ignored)
+    canonical = root.resolve()
+    for name in selected:
+        path = canonical / name
+        if path.is_symlink() or path.resolve() != path or not path.is_file():
+            raise ValueError(f"Checkpoint source must be an owned regular file: {name}")
+    if selected:
+        _git(root, "--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul",
+             input="\0".join(selected) + "\0")
+
+
 def _check_managed_source(root: Path) -> None:
     # Git initialisation writes .gitignore before runtime preparation. Reject
     # aliases now, while generated local environments remain outside source.
@@ -82,6 +140,7 @@ def init_repo(root: Path) -> None:
     _check_managed_source(root)
     if (root / ".git").exists():
         return
+    checkpoint_files = _checkpoint_files(root)
     _git(root, "init", "-q")
     # `_harnessgrad/` is the framework<->Trainer channel, not part of the
     # harness. If it were committed, a no-op Trainer would still mint a new
@@ -89,7 +148,9 @@ def init_repo(root: Path) -> None:
     gi = root / ".gitignore"
     existing = gi.read_text() if gi.exists() else ""
     # `IGNORED_HARNESS_STATE` states the principle and the measured instances behind it.
-    rules = IGNORED_HARNESS_STATE + (("node_modules/", ".opencode-state/") if has_bun_runtime(root) else ())
+    spec = runtime_spec(root)
+    rules = IGNORED_HARNESS_STATE + (("node_modules/", ".opencode-state/")
+                                     if spec and spec["kind"] in ("bun", "npm") else ())
     if has_python_runtime(root):
         rules += (".venv/", "venv/", "node_modules/", "*.pyo")
     for rule in rules:
@@ -104,13 +165,14 @@ def init_repo(root: Path) -> None:
     _git(root, "config", "user.email", "harnessgrad@local")
     _git(root, "config", "user.name", "HarnessGrad")
     _git(root, "add", "-A")
+    _stage_checkpoint_files(root, checkpoint_files)
     _git(root, "commit", "-q", "-m", "H0: base harness")
     # If the repo already had the ignore rule before this commit, git would have
     # tracked the staged files; drop them from the index so the rule takes hold.
     _git(root, "rm", "-r", "--cached", "-q", "--ignore-unmatch", "_harnessgrad")
 
 
-def commit_state(repo: Path, message: str) -> str:
+def commit_state(repo: Path, message: str, *, check_source=False, rejected_candidate=False) -> str:
     """Commit whatever moved, and return the harness's **content address**.
 
     A harness is code, so its identity has to be the identity of code: equal content is
@@ -133,12 +195,18 @@ def commit_state(repo: Path, message: str) -> str:
     object it names is in the object store -- `materialize` can `git archive` it, which
     it cannot do with a hash we computed ourselves. Two rounds whose trees match now
     genuinely report the same identity, and the cache starts working.
+
+    Measurement callers enable `check_source` to reject ignored source that would
+    be absent on restore. A rejected candidate can still be committed for evidence
+    without applying the exceptions in its manifest.
     """
+    files = set() if rejected_candidate else _checkpoint_files(repo)
     # Saved states retain mtimes. Equal-size replacements can therefore look
     # unchanged to Git's stat cache (for example with core.trustctime=false).
     # Stage additions/deletions first, then re-read all remaining tracked bytes.
     # Keep Git's clean filters, tracked/ignored distinction and tree addresses.
     _git(repo, "add", "-A")
+    _stage_checkpoint_files(repo, files, check_source=check_source)
     _git(repo, "add", "--renormalize", "--update")
     dirty = _git(repo, "status", "--porcelain").strip()
     if dirty:
@@ -180,6 +248,11 @@ def stage_workspace(harness_src: Path, work: Path) -> None:
     init_repo(work)
 
 
+def restore_index(repo: Path, sha: str) -> None:
+    """Use the recorded tree as the index without overwriting working files."""
+    _git(repo, "read-tree", sha)
+
+
 def reset_hard(repo: Path, sha: str) -> None:
     """Put the working tree **and the index** back to the content named by `sha`.
 
@@ -216,7 +289,7 @@ def reset_hard(repo: Path, sha: str) -> None:
         _git(repo, "reset", "-q", "--hard", sha)
         _git(repo, "clean", "-qfd")
         return
-    _git(repo, "read-tree", sha)
+    restore_index(repo, sha)
     _git(repo, "checkout-index", "-af")
     _git(repo, "clean", "-qfd")
 
@@ -224,6 +297,24 @@ def reset_hard(repo: Path, sha: str) -> None:
 def base_commit(repo: Path) -> str:
     """The first commit, i.e. the state every trajectory starts from."""
     return _git(repo, "rev-list", "--max-parents=0", "HEAD").strip().splitlines()[-1]
+
+
+def check_checkpoint_runtime(root: Path) -> None:
+    """Detect old Hermes exports that Git restored without the installed version stamp."""
+    from eval.containers.external_runtime import adapter_name
+
+    if not (root / "harness.json").is_file():
+        return
+    try:
+        data = manifest(root)
+    except (UnicodeError, json.JSONDecodeError):
+        return
+    runtime = data.get("runtime") if isinstance(data, dict) else None
+    if (isinstance(runtime, dict) and runtime.get("kind") == "python"
+            and adapter_name(data, root) == "hermes-agent"):
+        stamp = root.resolve() / "hermes/install-stamp.json"
+        if stamp.resolve() != stamp or not stamp.is_file():
+            raise ValueError("Hermes checkpoint is missing its installed version stamp")
 
 
 def materialize(repo: Path, sha: str, dest: Path) -> int:
@@ -261,4 +352,5 @@ def materialize(repo: Path, sha: str, dest: Path) -> int:
             tar.extractall(dest, filter="data")
         except TypeError:                                       # Python < 3.12
             tar.extractall(dest)
+    check_checkpoint_runtime(dest)
     return sum(1 for p in dest.rglob("*") if p.is_file())

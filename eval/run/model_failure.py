@@ -1,7 +1,11 @@
-"""Opt-in trial invalidation from platform-observed model HTTP statuses."""
+"""Trial invalidation from platform-observed model failures."""
 import os
 
 from data.scaffolds.runtime_extensions import validate_model_failure_policy
+
+
+def service_status(status):
+    return type(status) is int and (status in (401, 403, 429) or 500 <= status <= 599)
 
 
 def enabled(verifier):
@@ -37,4 +41,38 @@ def failure(result, policy):
                         'detail': f'Platform observed inference HTTP {status}; configured trial validity policy excludes this trial regardless of recovery or task score',
                         'http_status': status, 'operation': call['operation'], 'call_index': index,
                         'reason': 'configured_http_status', 'policy': 'model_failure_policy.v1'}
+    return None
+
+
+def terminal_chat_failure(result):
+    """Use the model relay when the actor exits during a provider retry."""
+    verdict = result.get('verdict') or {}
+    if result.get('invalid') or not result.get('exit_code') or verdict.get('passed'):
+        return None
+    report = (result.get('runtime_services') or {}).get('agent_model_http') or {}
+    if report.get('version') != 1:
+        return None
+    calls = report['calls']
+    for index in reversed(range(len(calls))):
+        call = calls[index]
+        status = call.get('status')
+        error = call.get('transport_error')
+        if (call['operation'] in ('completions', 'responses') and type(status) is int
+                and 200 <= status < 300 and not error):
+            break  # A successful alternate inference route can recover an earlier Chat error.
+        if call['operation'] not in ('chat.completions', 'connect'):
+            continue
+        if status is None and not error:
+            continue  # A retry may not have received a response at task shutdown.
+        evidence = {'stage': 'harness model call', 'service': 'agent model',
+                    'operation': call['operation'], 'call_index': index}
+        if status in (401, 403) and call.get('configured_credential') is False:
+            break
+        if service_status(status):
+            return {**evidence, 'http_status': status, 'reason': 'terminal_http_status',
+                    'detail': f'The harness exited after the model relay observed inference HTTP {status}'}
+        if error:
+            return {**evidence, 'transport_error': error, 'reason': 'terminal_transport_error',
+                    'detail': f'The harness exited after the model relay observed an upstream {error} failure'}
+        break
     return None

@@ -323,6 +323,7 @@ def test_one_runtime_drives_launch_configuration_dump_and_loader_probe(agent, mo
     assert agent.run({"task_id": "synthetic", "goal": "Return a fixture answer."}, work) == 0
     assert (work / "answer.txt").read_text().strip() == "RELOCATED_DSH_ANSWER"
     trace = [json.loads(line) for line in (work / "trace.jsonl").read_text().splitlines()]
+    assert trace[0]["harness_identity"]["agent_backend"] == "openai"
     facts = next(row["harness_facts"] for row in trace if "harness_facts" in row)
     assert facts["dump_ok"] is True
     assert facts["runtime_node"] == str(node)
@@ -343,11 +344,13 @@ def test_opaque_command_wrapper_owns_its_runtime_and_is_used_for_dump(agent, mon
     monkeypatch.setenv("HG_AGENT_NODE", str(tmp_path / "unused-missing-node"))
     monkeypatch.setenv("HOME", str(tmp_path / "wrapper-home"))
     monkeypatch.setenv("TMPDIR", str(tmp_path / "wrapper-temp"))
+    monkeypatch.delenv("HG_AGENT_BASE_URL", raising=False)
     work = tmp_path / "wrapper-task"
     work.mkdir()
     assert agent.run({"goal": "Use the fixture wrapper."}, work) == 0
     assert (work / "answer.txt").read_text().strip() == "WRAPPER_ANSWER"
     trace = [json.loads(line) for line in (work / "trace.jsonl").read_text().splitlines()]
+    assert trace[0]["harness_identity"]["agent_backend"] == "unknown"
     facts = next(row["harness_facts"] for row in trace if "harness_facts" in row)
     assert facts["dump_ok"] is True
     assert facts["runtime_cli"] is None

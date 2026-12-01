@@ -188,6 +188,18 @@ def test_installed_adapter_resource_readers_without_checkout(tmp_path):
     expected.update(f'data/runtimes/{dataset}-native.json' for dataset in NATIVE)
     expected.update(f'data/{path}' for path in AUTHORED_EXAMPLE)
     expected.update({'base_harness/deepseek-harness/dsh_runtime.py',
+                     'base_harness/pi/agent.py', 'base_harness/pi/harness.json',
+                     'eval/service/mock_model.py', 'base_harness/pi/pi_runtime.py',
+                     'base_harness/pi/task_support.py', 'base_harness/oh-my-pi/omp_runtime.py',
+                     'base_harness/oh-my-pi/agent.py', 'base_harness/oh-my-pi/harness.json',
+                     'base_harness/oh-my-pi/README.md',
+                     'base_harness/pi/README.md', 'tools/harness_setup/install_pi_harness.py',
+                     'tools/harness_setup/install_omp_harness.py',
+                     'tools/harness_setup/install_hermes_harness.py',
+                     'base_harness/hermes-agent/agent.py', 'base_harness/hermes-agent/harness.json',
+                     'base_harness/hermes-agent/hermes_runtime.py', 'base_harness/hermes-agent/README.md',
+                     'base_harness/hermes-agent/requirements.lock',
+                     'tools/harness_setup/native_release.py',
                      'data/datasets/jericho/authored_story.py',
                      'tools/check_costbench_lifecycle.py', 'tools/assets/loop-0.2.0.zip',
                      'tools/prepare_chessbench_native.py'})
@@ -196,6 +208,7 @@ def test_installed_adapter_resource_readers_without_checkout(tmp_path):
         metadata, = (name for name in names if name.endswith('.dist-info/METADATA'))
         assert (ROOT / 'README.md').read_text().strip() in archive.read(metadata).decode()
         assert expected <= names, sorted(expected - names)
+        assert 'base_harness/pi/mock_model.py' not in names
         for name in expected:
             assert archive.read(name) == (ROOT / name).read_bytes(), name
             if '/cli/' in name or name.endswith(('/hf_mirror/python', '/oracle/t01.sh')):
@@ -448,7 +461,7 @@ assert Path(trend_impl.__file__).resolve().is_relative_to(installed)
 assert Path(demo_impl.__file__).resolve().is_relative_to(installed)
 import importlib
 for name in ('plot_curve', 'results_matrix', 'run_summary', 'evidence_export', 'component_attribution',
-             'report_appworld', 'report_livemathbench', 'tau3_report'):
+             'report_appworld', 'tau3_report'):
     module = importlib.import_module('tools.analysis.' + name)
     assert Path(module.__file__).resolve().is_relative_to(installed)
     assert callable(runpy.run_path(str(root / 'tools/analysis' / (name + '.py')))['main'])
@@ -472,12 +485,7 @@ for name in ('check_dataset_blockers', 'apply_blocker_proposal', 'merge_blocker_
     new = importlib.import_module('tools.registry_ops.' + name)
     assert old is new and Path(new.__file__).resolve().is_relative_to(installed)
     assert callable(new.main)
-from tools.analysis.report_livemathbench import aggregate as gpass
-assert gpass({'per_task': {'synthetic': .5}, 'per_task_trials': {'synthetic': [1, 0]},
-              'n_invalid': 0}, n=2, ks=(1,))['complete']
-loaded_gpass = runpy.run_path(str(root / 'tools/analysis/report_livemathbench.py'))['aggregate']
-assert loaded_gpass({'per_task': {'synthetic': .5}, 'per_task_trials': {'synthetic': [1, 0]},
-                     'n_invalid': 0}, n=2, ks=(1,))['complete']
+assert not (root / 'tools/analysis/report_livemathbench.py').exists()
 for name in ('configure_harness', 'configure_codex_harness', 'configure_dsh_harness', 'configure_opencode_harness',
              'configure_openclaw_harness', 'configure_bun_harness', 'configure_responses_overlay'):
     old = importlib.import_module('tools.' + name)
@@ -701,7 +709,7 @@ with contextlib.redirect_stdout(catalog_output):
     catalog_code = provisioning.main(['--check', '--json'])
 catalog = json.loads(catalog_output.getvalue())['datasets']
 assert catalog_code == 1  # External data and component artifacts were not provisioned.
-assert len(catalog) == len({row['dataset'] for row in catalog}) == 56
+assert len(catalog) == len({row['dataset'] for row in catalog}) == 43
 example = next(row for row in catalog if row['dataset'] == 'authored_example_fix_bug')
 assert example['present'] and example['data_present']
 assert not Path(os.environ['HG_DATA_ROOT']).exists()

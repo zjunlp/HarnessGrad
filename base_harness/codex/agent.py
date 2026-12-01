@@ -252,7 +252,9 @@ def run(task: dict, workdir: Path) -> int:
         env["XDG_CONFIG_HOME"] = str(Path(home, ".config"))
         env["HARNESS_ROOT"] = home
         resources = _resources()
-        resource_identity = resources.stage(Path(__file__).resolve().parent, Path(home))
+        candidate = Path(__file__).resolve().parent
+        native_home = Path(home)
+        resource_identity = resources.stage(candidate, native_home)
         config = {"approval_policy": "never", "sandbox_mode": "danger-full-access",
                   "model_context_window": 32768,
                   "model_auto_compact_token_limit": 16000,
@@ -265,7 +267,8 @@ def run(task: dict, workdir: Path) -> int:
             config["model_providers"] = {"task_endpoint": {
                 "name": "task_endpoint", "base_url": env["HG_AGENT_BASE_URL"],
                 "env_key": "HG_AGENT_API_KEY", "wire_api": "responses"}}
-        effective = resources.configuration(Path(home), config)
+        effective = resources.configuration(native_home, config,
+                                            plugin_servers=resources.installed_mcp_servers(candidate, native_home))
         plugin_receipts = resources.activate_plugins(Path(home), effective, selected['argv'], env)
         resource_identity['effective_config_sha256'] = hashlib.sha256(Path(home, 'config.toml').read_bytes()).hexdigest()
         resource_identity['native_hook_trust_bypass'] = bool(effective.get('hooks') or plugin_receipts)
@@ -273,8 +276,8 @@ def run(task: dict, workdir: Path) -> int:
                 (workdir / "codex.stderr.log").open("w") as errors:
             def record(value):
                 trace.write(json.dumps(value, ensure_ascii=False) + "\n")
-            record({"harness_identity": {"harness": "codex-agent",
-                    "agent_backend": "codex", "agent_model": model,
+            record({"harness_identity": {"harness": "codex",
+                    "agent_backend": "openai", "agent_model": model,
                     "codex_runtime": selected, "candidate_resources": resource_identity},
                     "task_id": task.get("task_id")})
             if plugin_receipts:

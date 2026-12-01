@@ -8,6 +8,14 @@ playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
 
 
+def serve_static(route, path):
+    file = STATIC / path.lstrip("/")
+    if not file.is_file() or file.parent != STATIC:
+        return route.fulfill(status=404, body="not found")
+    mime = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}.get(file.suffix, "text/plain")
+    return route.fulfill(status=200, content_type=mime, body=file.read_bytes())
+
+
 @pytest.mark.parametrize("language,labels", [
     ("zh", ("查看运行", "查看启动日志")),
     ("en", ("View run", "View launch log")),
@@ -47,11 +55,7 @@ def test_successful_launch_links_run_and_bounded_log_without_server_path(languag
                 return route.fulfill(json={"text": "synthetic launch failed\n", "truncated": False})
             if path.startswith("/api/"):
                 return route.fulfill(status=404, json={"error": "not-found"})
-            file = STATIC / path.lstrip("/")
-            if not file.is_file() or file.parent != STATIC:
-                return route.fulfill(status=404, body="not found")
-            mime = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}.get(file.suffix, "text/plain")
-            return route.fulfill(status=200, content_type=mime, body=file.read_bytes())
+            return serve_static(route, path)
 
         context.route("**/*", serve)
         page = context.new_page()
@@ -75,4 +79,54 @@ def test_successful_launch_links_run_and_bounded_log_without_server_path(languag
         page.locator("#launched-log").wait_for(state="visible")
         assert "synthetic launch failed" in page.locator("#launched-log").inner_text()
         context.close()
+        browser.close()
+
+
+def test_edit_during_installation_preview_reuses_check_and_refusal_refreshes_it():
+    sha = "a" * 64
+    fixture = {
+        "datasets": [{"name": "fixture"}], "harnesses": ["pi"],
+        "installations": {"pi": {"default_mode": "editable", "modes": {
+            "editable": [{"version": "1.6.0", "verified": True}], "fixed": []}}},
+        "defaults": {"dataset": "fixture", "harness": "pi", "task_model": "mock"},
+    }
+    installation = {"version": "1.6.0", "mode": "editable", "verified": True, "sha256": sha}
+    preview = {"argv": ["python3", "driver.py"], "preflight": {"ok": True}, "installation": installation}
+    requests, first = [], []
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        page = browser.new_page()
+
+        def serve(route):
+            path = urlparse(route.request.url).path
+            if path == "/api/launch/form":
+                return route.fulfill(json=fixture)
+            if path == "/api/launch/preview":
+                requests.append(route.request.post_data_json)
+                if len(requests) == 1:
+                    first.append(route)
+                    return
+                return route.fulfill(json=preview)
+            if path == "/api/runs" and route.request.method == "POST":
+                assert route.request.post_data_json["installation_sha256"] == sha
+                return route.fulfill(status=400, json={"error": "installation-unavailable"})
+            return serve_static(route, path)
+
+        page.route("**/*", serve)
+        with page.expect_request("**/api/launch/preview"):
+            page.goto("http://console.test/launch.html")
+        page.locator("#f-jobs").fill("2")
+        page.wait_for_timeout(350)  # Let the debounce finish while the first check remains pending.
+        assert len(requests) == 1 and not requests[0]["installation_sha256"]
+        with page.expect_request("**/api/launch/preview") as updated:
+            first[0].fulfill(json=preview)
+        assert updated.value.post_data_json["jobs"] == 2
+        assert updated.value.post_data_json["installation_sha256"] == sha
+
+        with page.expect_request("**/api/launch/preview") as refreshed:
+            page.locator("#go").click()
+        assert not refreshed.value.post_data_json["installation_sha256"]
         browser.close()

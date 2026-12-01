@@ -55,7 +55,7 @@ def _toml(value):
     raise ValueError('Codex configuration uses an unsupported value type')
 
 
-def configuration(home: Path, fixed: dict) -> dict:
+def configuration(home: Path, fixed: dict, *, plugin_servers=None) -> dict:
     path = home / 'config.toml'
     if path.exists():
         # Explicit runtime-local expansion, not shell evaluation. Native path
@@ -67,6 +67,11 @@ def configuration(home: Path, fixed: dict) -> dict:
     blocked = sorted(PLATFORM_KEYS & candidate.keys())
     if blocked:
         raise ValueError('Codex candidate config cannot replace platform settings: ' + ', '.join(blocked))
+    if plugin_servers:
+        servers = candidate.get('mcp_servers', {})
+        if not isinstance(servers, dict) or servers.keys() & plugin_servers.keys():
+            raise ValueError('Installed plugin MCP server conflicts with native Codex configuration')
+        candidate['mcp_servers'] = {**servers, **plugin_servers}
     agents = candidate.get('agents') or {}
     if not isinstance(agents, dict):
         raise ValueError('Codex agents configuration must be a table')
@@ -86,6 +91,28 @@ def configuration(home: Path, fixed: dict) -> dict:
     result = {**candidate, **fixed}
     path.write_text('\n'.join(_toml(k) + ' = ' + _toml(v) for k, v in result.items()) + '\n')
     return result
+
+
+def installed_mcp_servers(candidate: Path, home: Path) -> dict:
+    receipt = candidate / 'harnessgrad-plugins.json'
+    if not receipt.is_file():
+        return {}
+    if receipt.is_symlink():
+        raise ValueError('Installed plugin receipt must be a candidate-owned file')
+    rows = json.loads(receipt.read_text(encoding='utf-8'))
+    servers = {}
+    for item in (item for row in rows for item in row.get('components', []) if item['kind'] == 'mcp'):
+        name = item['name']
+        if name in servers:
+            raise ValueError(f'Installed plugin MCP server is declared twice: {name}')
+        settings = {**item['config'], 'required': True}
+        if 'path' in item:
+            entry = (home / item['path']).resolve(strict=True)
+            if not entry.is_relative_to((home / 'plugins').resolve()) or not entry.is_file():
+                raise ValueError('MCP entry must be a staged plugin resource')
+            settings['args'] = [str(entry), *settings.get('args', [])]
+        servers[name] = settings
+    return servers
 
 
 def stage(candidate: Path, home: Path) -> dict:

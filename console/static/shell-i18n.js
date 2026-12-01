@@ -4,8 +4,9 @@ window.HG_SHELL_I18N = {
 };
 
 Object.assign(window.HG_SHELL_I18N.en, {
-  runWorkflow:'Run experiments', customizeWorkflow:'Customize a harness', personalWorkflow:'Evolve your harness',
-  bundles:'Task bundles', editHarness:'Edit a harness', guide:'Guide', personalOverview:'Personal workspace',
+  runWorkflow:'Run experiments', customizeWorkflow:'Customize a harness', testTimeEvolving:'Test-time evolving',
+  personalPageTitle:'HarnessGrad · Test-time evolving',
+  bundles:'Task bundles', editHarness:'Edit a harness', personalOverview:'Personal workspace',
   personalStart:'Local quick start', personalLead:'Turn session feedback into a change you can review.',
   personalIntro:'The personal workspace runs as a separate service on your computer.',
   personalEvidence:'Review session evidence', personalProposal:'Prepare a scoped proposal',
@@ -17,8 +18,9 @@ Object.assign(window.HG_SHELL_I18N.en, {
   domainTaskPlaceholder:'Task: …\nMaterials: …\nAcceptance criteria: …', domainGuide:'Customization guide', publicScienceWorld:'Published ScienceWorld results'
 });
 Object.assign(window.HG_SHELL_I18N.zh, {
-  runWorkflow:'运行实验', customizeWorkflow:'领域定制', personalWorkflow:'个人进化',
-  bundles:'任务包', editHarness:'编辑 Harness', guide:'指南', personalOverview:'个人工作台',
+  runWorkflow:'运行实验', customizeWorkflow:'定制 Harness', testTimeEvolving:'测试时演化',
+  personalPageTitle:'HarnessGrad · 测试时演化',
+  bundles:'任务包', editHarness:'编辑 Harness', personalOverview:'个人工作台',
   personalStart:'本机快速入门', personalLead:'把会话反馈变成可审阅的改动。',
   personalIntro:'个人工作台在你的电脑上作为独立服务运行。',
   personalEvidence:'查看会话证据', personalProposal:'生成限定作用域的提案',

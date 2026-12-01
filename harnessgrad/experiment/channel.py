@@ -22,7 +22,7 @@ import re
 import shutil
 import subprocess
 
-from eval.ckpt.git_state import materialize
+from eval.ckpt.git_state import check_checkpoint_runtime, materialize
 from eval.observe.tracing import loop_facts as _loop_facts
 from eval.observe.tracing import task_file
 
@@ -623,8 +623,8 @@ def _stage_for_method(work: Path, point: dict, traces: dict,
         try:
             count = materialize(work, sha, dest)
         except (subprocess.CalledProcessError, OSError, ValueError):
-            # A resumed workspace may not contain historical git objects. Its
-            # original run snapshot can still supply the exact selected parent.
+            # A resumed workspace may lack the Git object, and an old Hermes
+            # tree may lack required source. Try the verified run snapshot.
             round_no = past.get('round')
             if run_dir is None or type(round_no) is not int or round_no < 0:
                 if dest.exists():
@@ -643,6 +643,7 @@ def _stage_for_method(work: Path, point: dict, traces: dict,
                     shutil.rmtree(dest)
                 snapshots.check_out(artifact, dest)
                 snapshots.verify(artifact, dest)
+                check_checkpoint_runtime(dest)
                 count = len(record['files'])
             except (OSError, ValueError, KeyError, snapshots.SnapshotError):
                 if dest.exists():

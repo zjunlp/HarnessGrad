@@ -35,16 +35,22 @@ def _file_stat_key(info):
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-@lru_cache(maxsize=32768)
-def _frozen_digest(path, stat_key):
-    value = digest(path)
-    if _file_stat_key(os.lstat(path)) != stat_key:
-        raise ValueError(f"runtime file inventory changed during hashing: {path}")
-    return value
+def file_digest_cache(*, maxsize):
+    """Give a runtime its own bounded, stat-keyed cache for file contents."""
+    @lru_cache(maxsize=maxsize)
+    def cached(path, stat_key):
+        value = digest(path)
+        if _file_stat_key(os.lstat(path)) != stat_key:
+            raise ValueError(f"runtime file inventory changed during hashing: {path}")
+        return value
+
+    def read(path, info):
+        return cached(path, _file_stat_key(info))
+
+    return read
 
 
-def published_file_digest(path, info):
-    return _frozen_digest(path, _file_stat_key(info))
+published_file_digest = file_digest_cache(maxsize=32768)
 
 
 @lru_cache(maxsize=16)
@@ -80,12 +86,12 @@ def frozen_inventory_device(venv):
     return None
 
 
-def inventory_digest(path, info, *, frozen_device):
+def inventory_digest(path, info, *, frozen_device, cached_digest=published_file_digest):
     """Reuse byte digests for frozen artifact files with the same inode generation."""
     # A fresh ctime can still share the filesystem's timestamp tick with a write.
     if (info.st_dev == frozen_device and info.st_ino and info.st_nlink == 1 and not info.st_mode & 0o222
             and 1_000_000_000 <= time.time_ns() - info.st_ctime_ns):
-        return _frozen_digest(path, _file_stat_key(info))
+        return cached_digest(path, info)
     return digest(path)
 
 

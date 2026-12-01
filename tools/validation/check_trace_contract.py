@@ -8,16 +8,9 @@
 Why a checker and not a paragraph
 ---------------------------------
 The contract that matters is the one the **method** reads, and the method reads
-`eval/observe/tracing.py:loop_facts` over every harness's trace. That function counts
-`reply` records as model turns and `command` records as executed actions -- so a harness
-that writes neither is reported to the method as `0 steps, 0 commands`, whatever it
-actually did. Measured on the two shapes:
-
-    codex-style  (harness_identity + codex_event + usage)  -> steps 0, commands 0
-    miniswe-style (harness_identity + step/command + usage) -> steps 0, commands 2
-
-The first line is the defect this file exists to make visible: an adapter that works, is
-measured, and reports to the method that it did nothing.
+`eval/observe/tracing.py:loop_facts` over every harness's trace. The summary uses the
+reported `usage.calls`, with `reply` records as a fallback. The method needs the replies
+and observations as well to see what the model did and how the environment responded.
 
 What it does not check
 ----------------------
@@ -99,26 +92,21 @@ def inspect(text: str) -> dict:
     elif not identity[-1].get("harness"):
         problems.append("`harness_identity` has no `harness` field")
 
-    # 2. Usage, last one wins. Absent means the platform records no call count, and
-    #    `ended` reads it as a crash -- which is why a missing `usage` is a violation
-    #    rather than a zero.
+    # 2. Usage, last one wins. This is the harness's accounting record.
     usage = [r["usage"] for r in rows if isinstance(r.get("usage"), dict)]
     calls = None
     if not usage:
-        problems.append("no `usage` record: the platform cannot tell a crash from a run "
-                        "that finished without reporting")
+        problems.append("no `usage` record: the harness did not report model usage")
     else:
         calls = usage[-1].get("calls")
-        if not isinstance(calls, int):
-            problems.append(f"`usage.calls` is {calls!r}, not an integer")
+        if type(calls) is not int or calls < 0:
+            problems.append(f"`usage.calls` is {calls!r}, expected a nonnegative integer")
 
-    # 3. Turns. `loop_facts.model_calls` counts `reply` records, not the API's own count,
-    #    so a non-zero `calls` with no turn records is reported to the method as 0 steps.
+    # 3. Turns. Usage can report the total even when the method cannot see the replies.
     turns = sum(1 for r in rows if any(key in r for key in TURN_KEYS))
-    if isinstance(calls, int) and calls > 0 and turns == 0:
+    if type(calls) is int and calls > 0 and turns == 0:
         problems.append(f"`usage.calls` is {calls} but no record carries "
-                        f"{'/'.join(TURN_KEYS)}: the method is told the harness took 0 "
-                        f"steps")
+                        f"{'/'.join(TURN_KEYS)}: the method cannot see the model turns")
 
     # 4. Feedback. Every executed action must carry the environment's answer in a shape
     #    that reads the same for every environment kind -- or a method cannot read
@@ -146,19 +134,17 @@ def inspect(text: str) -> dict:
             notes.append("v0 dialect: the environment's answer is inline (`exit`/`output`), "
                          "which the platform reads but a non-shell environment cannot use")
 
-    # 4b. One record, one fact. `loop_facts` counts every record carrying `reply` as a model
-    #     turn, so a record that carries both `reply` and `command` is counted twice: once as
-    #     a turn and once as an action. Measured on the first shape of this platform's own
-    #     miniswe adapter: three commands in one turn reported `model_calls: 4`.
+    # 4b. Separate turns and actions so several commands from one turn need only one reply.
     combined = [r for r in rows if "reply" in r and "command" in r]
     if combined:
-        problems.append(f"{len(combined)} record(s) carry both `reply` and `command`: the "
-                        f"platform counts each as a model turn *and* as an action, so "
-                        f"`model_calls` is inflated")
+        problems.append(f"{len(combined)} record(s) carry both `reply` and `command`: "
+                        "write separate records for turns and actions")
 
     # 5. A terminal record. Without one, `loop_facts` has to infer how the run ended, and
     #    a harness that answered and one that was killed look the same.
-    terminal = any(r.get("submitted") or r.get("error") for r in rows)
+    terminal = any(r.get("submitted") is True or
+                   (r.get("error") and "command" not in r and "observation" not in r)
+                   for r in rows)
     if not terminal:
         if dialect == "v1":
             problems.append("no terminal record (`submitted` or `error`): how the run ended "

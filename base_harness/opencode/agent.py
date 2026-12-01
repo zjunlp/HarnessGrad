@@ -29,14 +29,68 @@ def prepared_installation(env):
     spec = importlib.util.spec_from_file_location("_task_opencode_runtime", ROOT / "opencode_runtime.py")
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
+    manifest = json.loads((ROOT / "harness.json").read_text())
+    if helper.SOURCE_RECORD in manifest:
+        source = helper.source_identity(ROOT, manifest)
+        entry = ROOT / manifest["runtime"]["source"] / manifest["runtime"]["entrypoint"]
+        if env.get("HG_HARNESS_ENTRYPOINT") != str(entry) or not env.get("HG_HARNESS_BUN"):
+            raise ValueError("OpenCode editable mode requires the prepared candidate Bun runtime")
+        return {"argv": [env["HG_HARNESS_BUN"], str(entry)],
+                "version": source["version"], "editable": True}
     return helper.resolve(ROOT, env)
 
 
-def redact(text: str, env: dict) -> str:
-    for key, value in env.items():
-        if value and any(word in key.upper() for word in ("API_KEY", "SECRET", "PASSWORD", "ACCESS_TOKEN")):
-            text = text.replace(value, "<redacted>")
-    return text
+def source_environment(env, version, entrypoint, state):
+    package = Path(entrypoint).parent.parent
+    preload = f'globalThis.OPENCODE_VERSION = {json.dumps(version)};\n'
+    preload += 'globalThis.OPENCODE_CHANNEL = "latest";\n'
+    # Bun has consumed the startup options when the standalone server runs this
+    # preload. Drop them before the server starts any task shell commands.
+    preload += (
+        'if (process.argv[2] === "serve" && process.argv.includes("--stdio")) {\n'
+        '  delete process.env.BUN_OPTIONS;\n'
+        '}\n'
+    )
+    (state / "preload.ts").write_text(preload)
+    options = json.loads((package / "tsconfig.json").read_text())["compilerOptions"]
+    if "paths" in options:
+        options["paths"] = {name: [str(package / value) for value in values]
+                            for name, values in options["paths"].items()}
+    (state / "tsconfig.json").write_text(json.dumps({"compilerOptions": options}))
+    # The server re-execs Bun from the task directory and inherits these flags.
+    env["BUN_OPTIONS"] = ("--config=/dev/null --no-env-file --no-install "
+                          "--preload=./.opencode-state/preload.ts "
+                          "--tsconfig-override=./.opencode-state/tsconfig.json")
+
+
+def diagnostic_secrets(env: dict) -> tuple[str, ...]:
+    public_key = env.get("HG_AGENT_API_KEY") if env.get("HG_AGENT_PUBLIC_CREDENTIAL") == "1" else None
+    return tuple({value for key, value in env.items() if value and value != public_key and any(
+        word in key.upper() for word in ("API_KEY", "SECRET", "PASSWORD", "ACCESS_TOKEN")
+    )})
+
+
+def redact(value, secrets):
+    if isinstance(value, dict):
+        return {redact(name, secrets): redact(item, secrets) for name, item in value.items()}
+    if isinstance(value, list):
+        return [redact(item, secrets) for item in value]
+    if isinstance(value, str):
+        for secret in secrets:
+            escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
+            value = value.replace(escaped, "<redacted>").replace(secret, "<redacted>")
+    return value
+
+
+def diagnostic_line(line, secrets):
+    if not secrets:
+        return line
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return redact(line, secrets)
+    masked = redact(value, secrets)
+    return line if masked == value else json.dumps(masked, ensure_ascii=False)
 
 
 def task_prompt(task: dict) -> str:
@@ -89,7 +143,7 @@ def configuration(env: dict, profile: str) -> dict:
 
 def child_environment(parent: dict, state: Path, profile: str = "1") -> dict:
     # Retain task service endpoints/PATH; the platform has already selected task credentials.
-    excluded = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY",
+    excluded = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "BUN_OPTIONS",
                 "CODEX_HOME", "OPENCODE_SERVER", "OPENCODE_CONFIG", "NODE_OPTIONS", "NODE_PATH"}
     env = {k: v for k, v in parent.items()
            if not k.startswith(("HG_METHOD_", "HG_ENV_", "HG_JUDGE_", "OPENCODE_", "OPENAI_", "CODEX_")) and k not in excluded}
@@ -510,27 +564,32 @@ def run(task: dict, work: Path) -> int:
     work = work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     parent = dict(os.environ)
+    secrets = diagnostic_secrets(parent)
     with (work / "trace.jsonl").open("w", encoding="utf-8", buffering=1) as trace:
         def record(value):
-            trace.write(redact(json.dumps(value, ensure_ascii=False), parent) + "\n")
+            trace.write(json.dumps(redact(value, secrets), ensure_ascii=False) + "\n")
         started = time.monotonic()
         stream = EventCollector(record)
         try:
             expires = started + timeout_seconds(parent)
             prompt = task_prompt(task)
             installed = prepared_installation(parent)
-            profile = installed["profile"]
+            profile = installed["version"].split(".", 1)[0]
+            stream.profile = profile
             startup, export_command = RELEASE_COMMANDS[profile]
-            env = child_environment(parent, work / ".opencode-state", profile)
-            surfaces = prepare_surfaces(work / ".opencode-state", env, profile, version=installed.get("version"))
+            state = work / ".opencode-state"
+            env = child_environment(parent, state, profile)
+            if installed.get("editable"):
+                source_environment(env, installed["version"], installed["argv"][-1], state)
+            surfaces = prepare_surfaces(state, env, profile, version=installed["version"])
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps(surfaces["config"])
             env["PWD"] = str(work)
-            record({"opencode_resources": surfaces})
-            record({"harness_identity": {"harness": "opencode-agent", "agent_backend": "opencode",
+            record({"harness_identity": {"harness": "opencode", "agent_backend": "openai",
                         "agent_model": parent.get("HG_AGENT_MODEL"),
                         "agent_base_url": parent.get("HG_AGENT_BASE_URL"),
                         "wire": parent.get("HG_AGENT_OPENCODE_WIRE", "chat"),
                         "runtime": installed}, "task_id": task.get("task_id")})
+            record({"opencode_resources": surfaces})
             prefix = [*installed["argv"], *startup]
             argv = [*prefix, "run", "--format", "json", "--auto",
                     "--model", "harnessgrad/" + parent["HG_AGENT_MODEL"], "--agent", surfaces["selected_agent"]]
@@ -545,10 +604,13 @@ def run(task: dict, work: Path) -> int:
             except subprocess.TimeoutExpired as expired:
                 timed_out = True
                 stdout, stderr, cleanup = drain_after_timeout(process, expired)
-            (work / "opencode.events.jsonl").write_text(redact(stdout, parent), encoding="utf-8")
-            (work / "opencode.stderr.log").write_text(redact(stderr, parent), encoding="utf-8")
-            for line in stdout.splitlines():
-                stream.feed(redact(line, parent))
+            with (work / "opencode.events.jsonl").open("w", encoding="utf-8") as events:
+                for line in stdout.split("\n"):
+                    if not line:
+                        continue
+                    events.write(diagnostic_line(line, secrets) + "\n")
+                    stream.feed(line)
+            (work / "opencode.stderr.log").write_text(redact(stderr, secrets), encoding="utf-8")
             failed = timed_out or process.returncode != 0 or stream.provider_errors or stream.invalid_lines
             if failed:
                 record({"error": "OpenCode timeout" if timed_out else "OpenCode execution failed",
@@ -558,7 +620,7 @@ def run(task: dict, work: Path) -> int:
                 if stream.provider_errors and str(stream.provider_errors[-1].get("type", "")).startswith("provider."):
                     last_error = stream.provider_errors[-1]
                     summary = {k: last_error[k] for k in ("type", "status", "message") if k in last_error}
-                    print("OpenCode provider failure: " + redact(json.dumps(summary), parent), file=sys.stderr)
+                    print("OpenCode provider failure: " + json.dumps(redact(summary, secrets)), file=sys.stderr)
                 else:
                     print("OpenCode execution failed; inspect trace.jsonl", file=sys.stderr)
                 return 1
@@ -580,17 +642,18 @@ def run(task: dict, work: Path) -> int:
                     record({"export_timeout_cleanup": cleanup})
                     raise ValueError("OpenCode session export exceeded the task deadline")
                 if export.returncode or not text.strip():
-                    raise ValueError("OpenCode session export failed: " + redact(error[-800:], parent))
-                return json.loads(redact(text, parent))
+                    raise ValueError("OpenCode session export failed: " + redact(error[-800:], secrets))
+                return json.loads(text)
 
             try:
                 snapshot = export_one(stream.primary_session)
             except (OSError, ValueError, TypeError) as exc:
-                record({"export": {"ok": False, "detail": redact(str(exc), parent)}})
+                record({"export": {"ok": False, "detail": str(exc)}})
                 if stream.child_sessions:
                     stream.child_usage_incomplete = True
             else:
-                (work / "opencode.session.json").write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+                rendered = json.dumps(redact(snapshot, secrets), ensure_ascii=False)
+                (work / "opencode.session.json").write_text(rendered, encoding="utf-8")
                 stream.reconcile(snapshot, profile)
                 collect_child_sessions(stream, export_one, profile)
             answer, origin = save_answer(work, before, stream.final_text(), task=task)
@@ -598,8 +661,8 @@ def run(task: dict, work: Path) -> int:
                     **({"submitted_files": submission_paths(task)} if origin == "files" else {})})
             return 0
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-            record({"error": redact(str(exc), parent)})
-            print(redact(str(exc), parent), file=sys.stderr)
+            record({"error": str(exc)})
+            print(redact(str(exc), secrets), file=sys.stderr)
             return 1
         finally:
             # A submission/export failure still consumed model tokens. Report what

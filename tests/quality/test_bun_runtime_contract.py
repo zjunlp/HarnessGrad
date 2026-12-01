@@ -1,6 +1,9 @@
 """Declared runtime/lifecycle controls. No model or network access."""
+import errno
 import json
+import os
 from pathlib import Path
+from subprocess import CompletedProcess
 
 import pytest
 
@@ -34,7 +37,7 @@ def fake_runtime(tmp_path, monkeypatch):
     def run(argv, *, cwd, **kwargs):
         calls.append(argv)
         if "--version" in argv:
-            return "fixture-1"
+            return "1.4.4"
         if "install" in argv:
             modules = Path(cwd) / "node_modules"
             package = modules / ".bun/sample/node_modules/sample"
@@ -70,6 +73,8 @@ def test_explicit_setup_then_source_rewrite_reuses_store(tmp_path, monkeypatch):
     first = runtime.configure(repo)
     assert first["installed"]
     assert any("@sample/app..." in c for c in calls)
+    install = next(call for call in calls if "install" in call)
+    assert install[install.index("--backend") + 1] == "copyfile"
     (repo / "engine/app/main.ts").write_text("export const n = 2")
     calls.clear()
     second = runtime.prepare(repo)
@@ -77,6 +82,75 @@ def test_explicit_setup_then_source_rewrite_reuses_store(tmp_path, monkeypatch):
     assert first["identity"] == second["identity"]
     assert not any("install" in call for call in calls)
     assert (repo / "engine/node_modules/sample/index.js").read_text() == "third party"
+
+
+def test_bun_smoke_attaches_prepared_dependencies_to_its_own_copy(tmp_path, monkeypatch):
+    from eval.containers import sandbox
+    from harnessgrad.execution import harness_validation
+
+    repo = harness(tmp_path)
+    work = tmp_path / "smoke"
+    (repo / "alias.ts").symlink_to(repo / "engine/app/main.ts")
+    bun, _, calls = fake_runtime(tmp_path, monkeypatch)
+    prepared = runtime.configure(repo)
+    calls.clear()
+    monkeypatch.setenv("HG_AGENT_BACKEND", "openai")
+    monkeypatch.setenv("HG_AGENT_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("HG_AGENT_API_KEY", "synthetic-host-key")
+    monkeypatch.setenv("HG_AGENT_OPENCODE_WIRE", "responses")
+    monkeypatch.setenv("HG_RESPONSES_OVERLAY", str(tmp_path / "missing-overlay"))
+    launches = []
+
+    def run(argv, *, repo, task_dir, env, network, runtime_paths=(), **kwargs):
+        if argv != ["/bin/true"]:
+            assert repo.is_relative_to(work)
+            assert Path(env["HG_HARNESS_ENTRYPOINT"]) == repo / "engine/app/main.ts"
+            assert (repo / "alias.ts").resolve(strict=True) == Path(env["HG_HARNESS_ENTRYPOINT"])
+            assert Path(env["HG_HARNESS_BUN"]) == bun
+            assert (repo / "engine/node_modules/sample/index.js").read_text() == "third party"
+            assert Path(prepared["dependency_store"]) in runtime_paths
+            assert env["HG_AGENT_BACKEND"] == "mock"
+            assert not ({"HG_AGENT_BASE_URL", "HG_AGENT_API_KEY", "HG_AGENT_OPENCODE_WIRE",
+                         "HG_RESPONSES_OVERLAY"} & env.keys())
+            assert network == "none"
+            (task_dir / "answer.txt").write_text("ok")
+            launches.append(repo)
+        return CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(sandbox, "run", run)
+    assert harness_validation.validate(repo, smoke=True, work_root=work) == []
+    assert len(launches) == 1 and not launches[0].exists()
+    assert not any("install" in argv for argv in calls)
+    assert harness_validation.smoke(repo, platform=harness_validation.ROOT, work_root=work)[0]["code"] == "service-not-ready"
+    assert len(launches) == 1  # The upload entry point never attaches a host Bun runtime.
+
+
+def test_offline_configuration_reports_old_bun_before_installing(tmp_path, monkeypatch):
+    repo = harness(tmp_path)
+    fake_runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(runtime, "_run", lambda argv, **kw: (
+        "1.4.3" if "--version" in argv else pytest.fail("only the version may be probed")))
+    with pytest.raises(runtime.RuntimeUnavailable, match="requires Bun 1.4.4 or newer"):
+        runtime.configure(repo)
+
+
+def test_preparation_reuses_digests_and_parser_and_invalidates_source_edits(tmp_path, monkeypatch):
+    repo = harness(tmp_path)
+    _, _, calls = fake_runtime(tmp_path, monkeypatch)
+    configured = runtime.configure(repo)
+    runtime.prepare(repo)  # Verify the store at its published path.
+    calls.clear()
+    monkeypatch.setattr(runtime, "file_digest", lambda _: pytest.fail("unexpected content read"))
+    assert runtime.identity(repo) == configured["identity"]
+    assert runtime.prepare(repo)["identity"] == configured["identity"]
+    assert not any("-e" in call for call in calls)
+
+    entry = repo / "engine/app/main.ts"
+    before = entry.stat()
+    entry.write_text("export const n = 2")
+    os.utime(entry, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert runtime.prepare(repo)["identity"] == configured["identity"]
+    assert sum("-e" in call for call in calls) == 1
 
 
 @pytest.mark.parametrize("field,value", [("source", "../other"), ("entrypoint", "/tmp/entry.ts"),
@@ -246,11 +320,144 @@ def test_mutated_store_is_rejected_before_attachment(tmp_path, monkeypatch):
     repo = harness(tmp_path)
     fake_runtime(tmp_path, monkeypatch)
     configured = runtime.configure(repo)
+    runtime.prepare(repo)  # Populate the process-local verification cache.
     package = Path(configured["dependency_store"]) / "packages/sample/node_modules/sample/index.js"
-    package.write_text("tampered dependency")
+    before = package.stat()
+    package.write_text("other party")
+    os.utime(package, ns=(before.st_atime_ns, before.st_mtime_ns))
     monkeypatch.setattr(runtime, "attach_layout", lambda *a: pytest.fail("must reject before attaching"))
     with pytest.raises(runtime.RuntimeUnavailable, match="identity mismatch"):
         runtime.prepare(repo)
+
+
+def test_prepare_adds_missing_lock_to_a_writable_store(tmp_path, monkeypatch):
+    repo = harness(tmp_path)
+    _, _, calls = fake_runtime(tmp_path, monkeypatch)
+    configured = runtime.configure(repo)
+    lock = Path(configured["dependency_store"]).with_suffix(".lock")
+    lock.unlink()
+    calls.clear()
+    assert runtime.prepare(repo)["identity"] == configured["identity"]
+    assert lock.read_bytes() == b""
+    assert not any("install" in argv for argv in calls)
+
+
+@pytest.mark.parametrize("write_error", [errno.EACCES, errno.EROFS])
+def test_read_only_store_requires_its_published_lock(tmp_path, monkeypatch, write_error):
+    repo = harness(tmp_path)
+    _, _, calls = fake_runtime(tmp_path, monkeypatch)
+    configured = runtime.configure(repo)
+    store = Path(configured["dependency_store"])
+    lock = store.with_suffix(".lock")
+    lock.unlink()
+    calls.clear()
+    open_path = Path.open
+    writes = []
+
+    def read_only(path, mode="r", *args, **kwargs):
+        if path == lock and mode != "rb":
+            writes.append(path)
+            raise OSError(write_error, os.strerror(write_error), path)
+        return open_path(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read_only)
+    with pytest.raises(runtime.RuntimeUnavailable, match="Missing Bun dependency store lock") as failure:
+        runtime.identity(repo)
+    assert str(lock) in str(failure.value) and f"alongside {store.name}/" in str(failure.value)
+    assert writes == [lock] and not lock.exists()
+
+    lock.touch()
+    lock.chmod(0o444)
+    writes.clear()
+    assert runtime.identity(repo) == configured["identity"]
+    assert runtime.prepare(repo)["identity"] == configured["identity"]
+    assert not writes and not any("install" in argv for argv in calls)
+
+
+def test_explicit_configuration_rebuilds_bad_store_after_failed_attempt(tmp_path, monkeypatch):
+    repo = harness(tmp_path)
+    _, _, calls = fake_runtime(tmp_path, monkeypatch)
+    configured = runtime.configure(repo)
+    store = Path(configured["dependency_store"])
+    package = store / "packages/sample/node_modules/sample/index.js"
+    package.write_text("broken")
+    run = runtime._run
+
+    def fail_install(argv, **kwargs):
+        if "install" in argv:
+            raise runtime.RuntimeUnavailable("offline fixture dependency unavailable")
+        return run(argv, **kwargs)
+
+    with monkeypatch.context() as failed:
+        failed.setattr(runtime, "_run", fail_install)
+        with pytest.raises(runtime.RuntimeUnavailable, match="dependency unavailable"):
+            runtime.configure(repo)
+    assert package.read_text() == "broken"
+
+    calls.clear()
+    rebuilt = runtime.configure(repo)
+    assert rebuilt["installed"]
+    assert rebuilt["identity"] == configured["identity"]
+    assert package.read_text() == "third party"
+    assert sum("install" in call for call in calls) == 1
+
+
+def test_bun_task_holds_store_until_post_run_verification(tmp_path, monkeypatch):
+    from eval.run import runner
+
+    repo = harness(tmp_path)
+    _, _, calls = fake_runtime(tmp_path, monkeypatch)
+    configured = runtime.configure(repo)
+    store = Path(configured["dependency_store"])
+    marker = store / "provenance.json"
+    check_current = runner.external_runtime.require_current
+
+    def assert_busy():
+        with pytest.raises(runtime.RuntimeUnavailable, match="store is in use"):
+            runtime.configure(repo)
+        assert not any("install" in call for call in calls)
+
+    def execute(repo, task, *args, bun_lifetime, runtime_receipt, **kwargs):
+        runtime_receipt["bun"] = runtime.prepare(repo, lifetime=bun_lifetime)
+        assert runtime.configure(repo)["cache_hit"]  # A healthy store can be reused concurrently.
+        calls.clear()
+        marker.write_text("invalid receipt")
+        assert_busy()
+        return {"task_id": task["task_id"], "exit_code": 0, "verdict": {"passed": True}}
+
+    def verify(repo, expected):
+        assert_busy()
+        return check_current(repo, expected)
+
+    monkeypatch.setattr(runner, "_run_one", execute)
+    monkeypatch.setattr(runner.external_runtime, "require_current", verify)
+    result = runner.run_one(repo, {"task_id": "active", "goal": "offline"})
+    assert result["invalid"]["stage"] == "harness runtime identity"
+    assert runtime.configure(repo)["identity"] == configured["identity"]
+
+
+def test_method_releases_bun_store_after_subprocess_timeout(tmp_path, monkeypatch):
+    import subprocess
+    from harnessgrad.execution import method_runner
+
+    repo = harness(tmp_path)
+    fake_runtime(tmp_path, monkeypatch)
+    configured = runtime.configure(repo)
+    store = Path(configured["dependency_store"])
+
+    def run(argv, **kwargs):
+        request = json.loads(kwargs["input"])
+        assert request["harness_runtime"]["dependency_store"] == str(store)
+        (store / "provenance.json").write_text("invalid receipt")
+        with pytest.raises(runtime.RuntimeUnavailable, match="store is in use"):
+            runtime.configure(repo)
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    monkeypatch.setattr(method_runner.subprocess, "run", run)
+    outcome = method_runner._call_entrypoint(repo, ["method"], {"base_harness": str(repo)},
+                                             timeout_s=1, sandboxed=False)
+    assert outcome == {"_error": "entrypoint timed out after 1s"}
+    assert runtime.configure(repo)["identity"] == configured["identity"]
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])

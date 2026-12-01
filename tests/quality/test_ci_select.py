@@ -113,6 +113,13 @@ def test_a_core_path_falls_back_to_the_full_suite() -> None:
         assert any("core path" in reason for reason in reasons), (path, reasons)
 
 
+def test_website_and_its_deployment_inputs_select_the_pages_guard() -> None:
+    for path in ("website/src/pages/index.astro", "website/README.md",
+                 ".github/workflows/deploy.yml", "docs/contributors.html"):
+        picked, _ = ci_select.select([path])
+        assert "test_website_deploy.py" in picked, path
+
+
 def test_an_unmapped_path_falls_back_to_the_full_suite() -> None:
     picked, reasons = ci_select.select(["site-redirect/index.html"])
     assert picked == [], picked

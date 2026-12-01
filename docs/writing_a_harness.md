@@ -58,15 +58,32 @@ The [Codex preparation procedure](../base_harness/codex/README.md) fixes one CLI
 its runtime bindings in a Harness copy; [DSH preparation](../base_harness/deepseek-harness/README.md)
 also validates its plugin link targets. [OpenClaw preparation](../base_harness/openclaw/README.md)
 fixes its supported package, Node executable and bindings together.
-[OpenCode preparation](../base_harness/opencode/README.md) binds an installed
-native npm release and records its executable and package metadata.
+[OpenCode v2 preparation](../base_harness/opencode/README.md) defaults to
+candidate-owned Bun source and also supports a fixed GitHub Release executable.
+[Pi preparation](../base_harness/pi/README.md) binds the standalone Linux release
+and records its complete extracted contents.
+[Oh My Pi preparation](../base_harness/oh-my-pi/README.md) binds the standalone
+Linux executable by its release checksum.
+[Hermes Agent preparation](../base_harness/hermes-agent/README.md) exports a pinned
+release into a managed Python candidate so the improver can edit the Hermes source.
+Its fixed mode keeps that release outside the candidate and mounts it read-only
+for evaluation, with the adapter available to edit.
 [miniSWE preparation](../base_harness/miniswe/README.md) provisions its declared
 dependencies for each executing Python version, including task images. Run preparation
 before recording the candidate identity, and repeat it when selecting another installation.
 
 A Harness that declares `runtime.kind = "bun"` can prepare its owned workspace
 with `python3 tools/configure_bun_harness.py "$HARNESS_DIR"`. Use `HG_BUN_BINARY`
-to select Bun and `HG_BUN_CACHE` to point to a populated offline dependency cache.
+to select Bun 1.4.4 or later and `HG_BUN_CACHE` to point to a populated offline
+dependency cache. Run the same command to rebuild a damaged dependency store
+from the lockfile and cache. If active tasks are using that store, wait for them
+to finish and then rerun the command.
+
+When distributing a prepared store for read-only use, publish
+`bun-dependencies/<key>/` together with its sibling `bun-dependencies/<key>.lock`.
+The configuration command creates this lock file in writable storage. Keep the
+file readable for consumers and in place while tasks are using the store.
+
 At task launch the platform supplies the admitted `HG_HARNESS_BUN`,
 `HG_HARNESS_SOURCE` and `HG_HARNESS_ENTRYPOINT` paths.
 
@@ -96,6 +113,10 @@ closure as unique `package==version` lines, plus optional comments. A Harness
 using only the standard library can use an empty lock. Ranges, extras, markers,
 URLs, local/editable dependencies, installer options and source distributions
 are not supported. Incomplete transitive dependencies are refused before install.
+An optional `runtime.overrides` list names packages whose exact pins in the
+native lock override their upstream version constraints. It applies only to
+native dependency resolution. The resolved dependency set must still match
+the complete lock.
 The entrypoint and lock must be owned, normalized relative files. Other source
 files must also be regular owned files, without symbolic links.
 
@@ -389,8 +410,8 @@ python tools/validate_harness.py path/to/your/harness
 ```
 
 This checks the manifest and source, including the entrypoint and any managed
-runtime declaration. For a legacy harness, add `--smoke` to run a trivial local
-task. For a managed Python harness, follow the [managed preparation and sandbox
+runtime declaration. Add `--smoke` to run a trivial offline task in Bubblewrap.
+For a managed Python harness, follow the [managed preparation and sandbox
 smoke steps](#21-managed-python-dependencies).
 
 The whole path, from a directory that already has an entrypoint to a point on a

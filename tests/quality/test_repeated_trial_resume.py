@@ -36,7 +36,7 @@ def session(tmp_path, monkeypatch):
     state.preflight = preflight
     preflight()
     monkeypatch.setenv('HARNESSGRAD_SEED', '0')
-    monkeypatch.setattr(eval_side, 'commit_state', lambda *a: state.sha)
+    monkeypatch.setattr(eval_side, 'commit_state', lambda *a, **kw: state.sha)
     monkeypatch.setattr(eval_side, '_identity', lambda *a, **kw: {})
     monkeypatch.setattr(eval_side, '_env_record', lambda *a: {})
     monkeypatch.setattr(eval_side, '_curve_point', lambda **kw: {

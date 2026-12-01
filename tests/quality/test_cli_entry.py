@@ -2,13 +2,14 @@
 
 `python3 driver.py` and `harnessgrad run` have to be the same program. These tests pin the
 packaging contract (stdlib-only, versioned, one console script) and the delegation (`run`
-forwards its arguments to the real driver). Every invocation ends in help, a version or a
-refusal: no test starts a study, binds a model endpoint or touches the network.
+forwards its arguments to the real driver). The customization check uses a local
+synthetic session. No test starts a study, binds a model endpoint or touches the network.
 """
 from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import subprocess
@@ -110,3 +111,38 @@ def test_unknown_command_exits_non_zero_and_is_named():
     result = _cli("frobnicate")
     assert result.returncode != 0
     assert "frobnicate" in result.stderr
+
+
+def test_customization_help_exposes_domain_and_test_time_commands():
+    top = _cli("--help")
+    customize = _cli("customize", "--help")
+    assert top.returncode == customize.returncode == 0
+    for command in ("workflow", "test-time"):
+        assert f"harnessgrad customize {command}" in top.stdout
+        assert command in customize.stdout
+
+    for prefix in (("customize", "test-time"), ("personal",)):
+        help_result = _cli(*prefix, "evolution-check", "--help")
+        assert help_result.returncode == 0
+        assert f"usage: harnessgrad {' '.join(prefix)} evolution-check" in help_result.stdout
+        assert "--fixture" in help_result.stdout
+        invalid = _cli(*prefix, "model-config", "--invalid-flag")
+        assert invalid.returncode == 2
+        assert "--invalid-flag" in invalid.stderr
+
+
+def test_test_time_and_personal_share_session_state_and_exit_status(tmp_path):
+    project = tmp_path / "selected project"
+    project.mkdir()
+    options = ("--project", str(project), f"--state-root={tmp_path / 'personal state'}")
+    imported = _cli("customize", "test-time", "demo", *options)
+    replayed = _cli("personal", "demo", *options)
+    assert imported.returncode == 0, imported.stderr
+    assert replayed.returncode == 0, replayed.stderr
+    added = json.loads(imported.stdout)["added"]
+    assert added > 0
+    assert json.loads(replayed.stdout)["duplicates"] == added
+
+    for prefix in (("customize", "test-time"), ("personal",)):
+        unavailable = _cli(*prefix, "status", "--state-root", str(tmp_path / "unused state"))
+        assert unavailable.returncode == 1

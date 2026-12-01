@@ -165,6 +165,19 @@ def test_configuration_protects_task_identity(tmp_path):
     with pytest.raises(ValueError,match='platform settings'):resources.configuration(tmp_path,{'model':'frozen'})
 
 
+def test_installed_plugin_mcp_merges_with_native_configuration(tmp_path):
+    import pytest
+
+    resources = load(ROOT / 'base_harness/codex/resources.py')
+    config = tmp_path / 'config.toml'
+    config.write_text('[mcp_servers.native]\ncommand = "first"\n')
+    installed = {'packaged': {'command': 'second', 'required': True}}
+    result = resources.configuration(tmp_path, {}, plugin_servers=installed)
+    assert result['mcp_servers'] == {'native': {'command': 'first'}, **installed}
+    with pytest.raises(ValueError, match='conflicts with native Codex configuration'):
+        resources.configuration(tmp_path, {}, plugin_servers=installed)
+
+
 def test_staged_resource_rejects_external_alias(tmp_path):
     import pytest
     resources=load(ROOT/'base_harness/codex/resources.py');candidate=tmp_path/'candidate';candidate.mkdir();outside=tmp_path/'outside';outside.write_text('secret');(candidate/'AGENTS.md').symlink_to(outside);home=tmp_path/'home';home.mkdir()
@@ -188,7 +201,12 @@ def test_timeout_reaps_owned_extension_processes(tmp_path, monkeypatch):
     assert agent.run({'task_id':'timeout-control','goal':'Synthetic timeout control'},tmp_path/'work')==1
     pid=int(pidfile.read_text());stat=Path('/proc',str(pid),'stat')
     for _ in range(50):
-        if not stat.exists() or stat.read_text().split(')',1)[1].split()[0]=='Z':break
+        try:
+            process_state = stat.read_text().rsplit(')', 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            break
+        if process_state == 'Z':
+            break
         time.sleep(.02)
     else:raise AssertionError('owned extension child survived the adapter timeout')
 

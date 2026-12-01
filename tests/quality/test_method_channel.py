@@ -71,6 +71,18 @@ def test_usage_blocks_stay_out_of_the_prompt():
     assert "input_tokens" not in editor.render_trace(TRACE)
 
 
+@pytest.mark.parametrize("fields,expected", [
+    ({"observation": {"returncode": 7}}, "7"),
+    ({"observation": {"returncode": 0}, "exit": 7}, "0"),
+    ({"returncode": 7}, "7"),
+    ({"exit": 0}, "0"),
+    ({"observation": {"returncode": None}}, "unknown"),
+])
+def test_command_exit_status_reaches_the_prompt(fields, expected):
+    trace = json.dumps({"command": "run", **fields})
+    assert editor.render_trace(trace) == f"  ran: run  (exit {expected})"
+
+
 def test_a_dropped_tool_call_is_explained_not_dumped():
     """`parse_error` 曾经渲染成一行裸 JSON —— 读起来像噪音,其实是 harness 的行为。"""
     rendered = editor.render_trace(TRACE)

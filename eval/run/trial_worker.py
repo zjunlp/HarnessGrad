@@ -11,11 +11,10 @@ from harnessgrad.execution import candidate_runtime
 from harnessgrad.datasets import task_python
 from harnessgrad.datasets import runtime_identity as dataset_runtime_identity
 from harnessgrad.provenance import verification_context
-from eval.containers import external_runtime
 from eval.observe import progress
 from eval.observe.tracing import _last_usage
 from eval.run import chess_stepwise, repeated_trials, trial_evidence
-from eval.run.outcomes import _invalid, _provider_failure, _stopped_by_signals
+from eval.run.outcomes import _provider_failure, _stopped_by_signals
 from eval.service import modelgate
 from eval.verification.isolation import declared_class
 from eval.verification.pristine import enforce_verdict_binding
@@ -174,11 +173,10 @@ def trial_usage(result, inputs):
 
 
 def validate_trial_result(result, plan, bindings, options, inputs, trial):
-    try:
-        external_runtime.require_current(options.repo, bindings.external)
-        external_runtime.stamp(result, bindings.external)
-    except external_runtime.RuntimeUnavailable as exc:
-        result.setdefault('invalid', {'stage': 'harness runtime identity', 'detail': str(exc)})
+    if any((result.get('harness_runtime') or {}).get(kind) != expected
+           for kind, expected in bindings.external.items()):
+        result.setdefault('invalid', {'stage': 'harness runtime identity',
+            'detail': 'Runtime changed after evaluation admission; refusing mixed measurements'})
     result.update(dataset_runtime_identity.fields(plan.runtime))
     if not result.get('invalid') and declared_class(inputs.read('verifier')) == 'pristine-offline':
         result['verdict'] = enforce_verdict_binding(
@@ -190,10 +188,6 @@ def validate_trial_result(result, plan, bindings, options, inputs, trial):
             and verdict.get('native_runtime') != native):
         result['invalid'] = {'stage': 'native runtime identity',
             'detail': 'Native runtime changed after evaluation admission; refusing mixed measurements'}
-    if any((result.get('harness_runtime') or {}).get(kind) != expected
-           for kind, expected in bindings.external.items()):
-        result.setdefault('invalid', {'stage': 'harness runtime identity',
-            'detail': 'Runtime changed after evaluation admission; refusing mixed measurements'})
     actual = result.get('harness_runtime')
     if bindings.harness is not None and (candidate_runtime.problems(
             result.get('harness_runtime_identity'), bindings.harness) or not isinstance(actual, dict)
@@ -210,7 +204,10 @@ class TrialDecision:
 
 def classify_trial(result, measured, *, task_id, trial, repeated):
     if result.get('invalid'):
-        return TrialDecision('continue' if repeated else 'break', result['invalid'])
+        reason = result['invalid']
+        if measured and not repeated and reason.get('reason') in ('terminal_http_status', 'terminal_transport_error'):
+            return TrialDecision('continue')
+        return TrialDecision('continue' if repeated else 'break', reason)
     provider = _provider_failure(result)
     if (provider is not None and not (result.get('verdict') or {}).get('passed')
             and (result.get('verdict') or {}).get('protocol') != chess_stepwise.STEPWISE):
@@ -219,10 +216,14 @@ def classify_trial(result, measured, *, task_id, trial, repeated):
                   f"endpoint ({provider['line']}); keeping the "
                   f"{len(measured)} measured trial(s)", file=sys.stderr)
             return TrialDecision('continue')
-        reason = {'stage': 'harness model call',
-                  'detail': (f"the harness could not reach the model endpoint and "
-                             f"exited {provider['exit_code']}: {provider['line']}")
-                            + modelgate.describe(result.get('model_gateway'))}
+        reason = {'stage': 'harness model call'}
+        if 'http_status' in provider:
+            reason.update(service='agent model', http_status=provider['http_status'])
+            detail = f"the harness exited {provider['exit_code']}: {provider['line']}"
+        else:
+            detail = (f"the harness could not reach the model endpoint and "
+                      f"exited {provider['exit_code']}: {provider['line']}")
+        reason['detail'] = detail + modelgate.describe(result.get('model_gateway'))
         return TrialDecision('continue' if repeated else 'break', reason)
     if (result.get('verdict') or {}).get('unmeasured'):
         verdict = result['verdict']
@@ -244,24 +245,14 @@ class TaskTrialWorker:
         state = TrialState()
         journal.start(plan.task)
         for trial in range(self.options.trials):
-            if not self.admit_trial(plan, state):
-                break
             if self.run_one_trial(plan, inputs, journal, state, trial) == 'break':
                 break
         return self.finish_task(plan, inputs, journal, state)
 
-    def admit_trial(self, plan, state):
-        try:
-            external_runtime.require_current(self.options.repo, self.bindings.external)
-        except external_runtime.RuntimeUnavailable as exc:
-            state.diagnostic = _invalid(plan.task, exc, stage='harness runtime identity', service=None)
-            state.unmeasured = state.diagnostic['invalid']
-            return False
-        return True
-
     def execute_actor(self, plan, inputs, journal, trial, held):
         try:
             return self.measure(self.options.repo, plan.task, sandbox=self.options.sandbox,
+                _expected_external=self.bindings.external,
                 **({'dataset_runtime_identity': plan.runtime} if plan.protocol == chess_stepwise.STEPWISE else {}),
                 **candidate_runtime.fields(self.bindings.harness),
                 **({'_private_paths': self.options.private_paths} if self.options.private_paths else {}),

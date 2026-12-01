@@ -74,6 +74,23 @@ def validate(repo: Path, *, base_manifest: dict | None = None) -> list[str]:
     if not isinstance(man, dict):
         return problems + ["harness.json is not an object"]
     if base_manifest:
+        from eval.containers.external_runtime import HERMES_RECORD, fixed_hermes
+        from eval.containers.npm_runtime import owns_source
+        if fixed_hermes(base_manifest) and any(
+            man.get(key) != base_manifest.get(key) for key in (HERMES_RECORD, "runtime_paths", "runtime")
+        ):
+            problems.append("The candidate changes the fixed Hermes runtime binding")
+        if (owns_source(base_manifest) or owns_source(man)) and any(
+            man.get(key) != base_manifest.get(key) for key in ("_pi_runtime", "runtime_paths", "runtime")
+        ):
+            problems.append("The candidate changes the Pi editable runtime binding")
+        opencode_runtime = base_manifest.get("_opencode_runtime")
+        fixed_opencode = isinstance(opencode_runtime, dict) and opencode_runtime.get("schema") == 4
+        if (base_manifest.get("name") == "opencode"
+                and ("_opencode_source" in base_manifest or fixed_opencode)
+                and any(man.get(key) != base_manifest.get(key) for key in
+                        ("_opencode_source", "_opencode_runtime", "runtime_paths", "runtime"))):
+            problems.append("The candidate changes the OpenCode installation binding")
         base_kinds = set(base_manifest.get("env_kinds") or ["files"])
         new_kinds = set(man.get("env_kinds") or ["files"])
         widened = sorted(new_kinds - base_kinds)

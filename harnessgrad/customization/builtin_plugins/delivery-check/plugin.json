@@ -1,0 +1,10 @@
+{
+  "schema": "harnessgrad.plugin.v1",
+  "name": "delivery-check",
+  "description": "Check expected deliverables and record the final delivery state.",
+  "components": [
+    {"kind": "tool", "name": "check_delivery", "path": "runtime/check.py", "schema": "runtime/check.json"},
+    {"kind": "hook", "name": "trace_delivery", "path": "runtime/trace.py", "events": ["before_final"]},
+    {"kind": "workbench", "name": "delivery-check", "path": "workbench"}
+  ]
+}

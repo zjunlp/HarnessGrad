@@ -16,13 +16,20 @@ PYTHON_BYTECODE = (".pyc", ".pyo")
 
 def python_spec(spec, install=None):
     """Validate the data-only managed Python declaration, without imports/builds."""
-    if (not isinstance(spec, dict) or set(spec) not in (
-            {"kind", "python", "requirements"}, {"kind", "python", "requirements", "exec"})
+    required = {"kind", "python", "requirements"}
+    if (not isinstance(spec, dict) or not required <= spec.keys() <= required | {"exec", "overrides"}
             or spec.get("kind") != "python"
             or not isinstance(spec.get("python"), str)
             or not re.fullmatch(r"3\.[0-9]+", spec["python"])
             or int(spec["python"].split(".")[1]) < 8):
         raise ValueError("Python runtime requires kind, Python 3.8+ minor and requirements")
+    if "overrides" in spec:
+        overrides = spec["overrides"]
+        if (not isinstance(overrides, list) or not overrides
+                or any(not isinstance(name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)
+                       for name in overrides)
+                or len(set(overrides)) != len(overrides)):
+            raise ValueError("Python runtime overrides must name unique normalized native lock packages")
     if "exec" in spec:
         execution = spec["exec"]
         if (not isinstance(execution, dict) or set(execution) != {"requirements"}
@@ -78,10 +85,23 @@ def runtime_spec(root: Path) -> dict | None:
                 or executable.resolve() != Path(root).resolve() / entry):
             raise ValueError("Python entrypoint must be an owned regular source file without aliases")
         return spec
+    if isinstance(spec, dict) and spec.get("kind") == "npm":
+        if spec != {"kind": "npm", "source": "pi"} or manifest.get("name") != "pi":
+            raise ValueError("The npm runtime requires the Pi candidate source")
+        return spec
     if not isinstance(spec, dict) or spec.get("kind") != "bun":
-        raise ValueError("runtime must declare supported kind 'bun' or 'python'")
-    if set(spec) != {"kind", "source", "entrypoint", "package"}:
+        raise ValueError("runtime must declare supported kind 'bun', 'npm' or 'python'")
+    fields = {"kind", "source", "entrypoint", "package"}
+    if not fields <= spec.keys() or spec.keys() - fields - {"installation"}:
         raise ValueError("Bun runtime requires kind, source, entrypoint and package")
+    if "installation" in spec:
+        value = spec["installation"]
+        if (not isinstance(value, str) or not Path(value).is_absolute()
+                or str(Path(value)) != value or ".." in Path(value).parts
+                or any(char in value for char in ("\x00", "\r", "\n", ","))):
+            raise ValueError("Bun installation must be a normalized absolute path")
+        if manifest.get("runtime_paths") not in (None, []):
+            raise ValueError("Managed Bun requires candidate-owned source and empty runtime_paths")
     for name in ("source", "entrypoint"):
         value = spec[name]
         if (not isinstance(value, str) or not value or "\\" in value or ":" in value

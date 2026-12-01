@@ -54,8 +54,51 @@ def test_legacy_loop_facts_uses_the_canonical_reply_parser(monkeypatch):
     assert facts["answers"] == facts["parse_errors"] == 0
     assert facts["multi_object_replies"] == 1
     assert facts["tokens"] == 5
-    assert facts["ended"] == tracing.ENDED_BUDGET
+    assert facts["ended"] == tracing.ENDED_UNKNOWN
     assert tracing.loop_facts(body) == facts
+
+
+@pytest.mark.parametrize("reported,expected", [(2, 2), (0, 0), (None, 1), (-1, 1), (True, 1)])
+def test_summary_prefers_reported_calls_and_recognizes_file_submission(reported, expected):
+    body = "\n".join(json.dumps(row) for row in [
+        {"harness_identity": {"harness": "hermes-agent"}},
+        {"reply": "Wrote result.txt"},
+        {"command": "write_file", "observation": {"returncode": None}},
+        {"submitted": True, "answer": "", "answer_source": "files"},
+        {"usage": {"calls": reported}},
+    ])
+    facts = tracing.loop_facts(body)
+    assert facts["model_calls"] == expected
+    assert (facts["answers"], facts["ended"]) == (1, tracing.ENDED_ANSWERED)
+
+
+@pytest.mark.parametrize("terminal,answers,ended", [
+    ({"submitted": True, "answer": "alpha"}, 1, tracing.ENDED_ANSWERED),
+    ({"error": "provider request failed"}, 0, tracing.ENDED_CRASHED),
+    ({}, 0, tracing.ENDED_UNKNOWN),
+])
+def test_summary_uses_terminal_records_even_with_a_failed_command(terminal, answers, ended):
+    body = "\n".join(json.dumps(row) for row in [
+        {"harness_identity": {"harness": "pi"}},
+        {"reply": '{"answer": "an example"}'},
+        {"command": "exit 7", "observation": {"returncode": 7}, "error": "command failed"},
+        terminal,
+        {"usage": {"calls": 1}},
+    ])
+    facts = tracing.loop_facts(body)
+    assert (facts["answers"], facts["ended"]) == (answers, ended)
+    assert facts["return_codes"] == {"7": 1}
+
+
+def test_legacy_rejected_answer_and_reported_calls_do_not_prove_loop_exhaustion():
+    rows = [
+        {"harness_identity": {"harness": "loop", "config": {"max_steps": 2}}},
+        {"step": 0, "reply": '{"answer": "done"}'},
+        {"step": 0, "submit_rejected": ["result.txt"]},
+        {"usage": {"calls": 2}},
+    ]
+    facts = tracing.loop_facts("\n".join(map(json.dumps, rows)))
+    assert (facts["answers"], facts["ended"]) == (0, tracing.ENDED_UNKNOWN)
 
 
 @pytest.mark.parametrize("reply,expected", [

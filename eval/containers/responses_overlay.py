@@ -117,8 +117,8 @@ def lookup(directory: Path, bun: Path) -> dict:
         raise ValueError("Responses overlay unavailable or changed; explicitly prepare a fresh overlay") from exc
 
 
-def selected(bun: Path, repo: Path) -> dict | None:
-    value = os.environ.get("HG_RESPONSES_OVERLAY")
+def selected(bun: Path, repo: Path, *, environment=None) -> dict | None:
+    value = (os.environ if environment is None else environment).get("HG_RESPONSES_OVERLAY")
     if not value:
         return None
     path = Path(value).absolute()

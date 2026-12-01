@@ -1,4 +1,4 @@
-/* The three Console workflows share navigation, settings and theme. */
+/* The Console workflows share navigation, settings and theme. */
 (() => {
   "use strict";
 
@@ -33,13 +33,7 @@
         [t("act"), [
           { label: t("editHarness"), href: "/harness.html?mode=build" },
         ]],
-      ],
-    },
-    personal: {
-      label: t("personalWorkflow"),
-      href: "/evolve.html",
-      sections: [
-        [t("guide"), [
+        [t("testTimeEvolving"), [
           { label: t("personalOverview"), href: "/evolve.html" },
           { label: t("personalStart"), href: "/evolve.html#local-quickstart" },
         ]],
@@ -48,31 +42,38 @@
   };
 
   function currentMode() {
-    if (location.pathname === "/evolve.html") return "personal";
-    if (location.pathname === "/author.html") return "build";
+    if (["/author.html", "/evolve.html"].includes(location.pathname)) return "build";
     if (location.pathname === "/harness.html" &&
         new URLSearchParams(location.search).get("mode") === "build") return "build";
     return "harness";
   }
 
-  function isActive(item) {
-    const url = new URL(item.href, location.origin || "http://127.0.0.1");
-    if (item.href.startsWith("/author")) {
-      const hash = ["", "#/scenarios"].includes(location.hash) ? "#/draft" : location.hash;
-      return location.pathname === url.pathname && hash === url.hash;
+  function activeHref() {
+    const { pathname, hash } = location;
+    const route = hash.replace(/^#\/?/, "");
+    if (pathname === "/" || pathname === "/index.html") {
+      const [view] = route.split("?");
+      if (view === "trace") return "/#/trace";
+      if (/^(version|harness)(\/|$)/.test(view)) return "/#/version";
+      return "/#/runs";
     }
-    if (url.pathname !== location.pathname) return false;
-    if (url.pathname === "/") return (location.hash || "#/runs") === url.hash;
-    if (url.pathname === "/evolve.html") return (location.hash || "") === url.hash;
-    return true;
+    if (pathname === "/trace.html") return "/#/trace";
+    if (pathname === "/author.html") {
+      const panel = ["import", "artifacts"].includes(route) ? route : "draft";
+      return `/author.html#/${panel}`;
+    }
+    if (pathname === "/evolve.html" && hash === "#local-quickstart") return pathname + hash;
+    if (pathname === "/harness.html" && currentMode() === "build") return pathname + "?mode=build";
+    return pathname;
   }
 
   function navHtml(mode) {
     const spec = MODES[mode];
+    const active = activeHref();
     return spec.sections.map(([title, items]) =>
       `<div class="sh-section">${title}</div>` +
       items.map((item) => {
-        return `<a class="nav-item" href="${item.href}"${isActive(item) ? ' aria-current="page"' : ""}>${item.label}</a>`;
+        return `<a class="nav-item" href="${item.href}"${item.href === active ? ' aria-current="page"' : ""}>${item.label}</a>`;
       }).join("")).join("");
   }
 

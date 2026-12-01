@@ -64,6 +64,7 @@ def configure(harness: Path, binary: Path, *, expected_version: str | None = Non
     if path.read_bytes() != original or helper.installation(binary, forbidden=forbidden) != record:
         raise ValueError("OpenCode manifest or installation changed during preparation")
     manifest.pop("runtime", None)
+    manifest.pop(helper.SOURCE_RECORD, None)
     manifest["runtime_paths"] = record["runtime_paths"]
     manifest[helper.RECORD] = record
     temporary = None
