@@ -21,9 +21,8 @@ export default defineConfig({
 				PageTitle: './src/components/ContentTitle.astro',
 			},
 			routeMiddleware: './src/contentRoute.ts',
-			// Describe the three workflows available from the site.
 			description:
-				'Run harness experiments, build a domain harness, and improve your personal harness with feedback.',
+				'Run experiments to compare harnesses, or customize a harness for domain tasks and improve it from session feedback.',
 			favicon: '/favicon.svg',
 			logo: { src: './src/assets/mark.svg', alt: '' },
 			customCss: ['./src/styles/custom.css'],
@@ -93,10 +92,15 @@ export default defineConfig({
 				{
 					label: 'Start here', translations: { 'zh-CN': '开始使用' },
 					items: [
-                    { label: 'Run experiments', translations: { 'zh-CN': '运行实验' }, slug: 'getting-started' },
-                    { label: 'Customize a harness', translations: { 'zh-CN': '领域定制' }, slug: 'customize' },
-                    { label: 'Evolve your harness', translations: { 'zh-CN': '个人进化' }, slug: 'personal-evolution' },
-                ],
+						{ label: 'Run experiments', translations: { 'zh-CN': '运行实验' }, slug: 'getting-started' },
+						{
+							label: 'Customize a harness', translations: { 'zh-CN': '定制 Harness' },
+							items: [
+								{ label: 'Customization guide', translations: { 'zh-CN': '定制指南' }, slug: 'customize' },
+								{ label: 'Test-time evolving', translations: { 'zh-CN': '测试时演化' }, slug: 'customize/test-time-evolving' },
+							],
+						},
+					],
 				},
 				{
 					label: 'Benchmarks', translations: { 'zh-CN': '基准测试' },

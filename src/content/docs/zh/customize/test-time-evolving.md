@@ -1,9 +1,11 @@
 ---
-title: 个人进化
+title: 测试时演化
 description: 在本机启动个人工作台，并查看一次反馈会话的证据。
 ---
 
-[小绿](https://github.com/zjunlp/HarnessGrad#evolve-personal-harness) 展示了如何把会话纠正变成有明确作用域的改动提案。
+定制的 Harness 交给用户使用后，会话中的纠正可以作为下一次改动的依据。在[小绿](https://github.com/zjunlp/HarnessGrad#evolve-personal-harness)中，你可以选取会话片段并提交反馈。配置编辑模型后，可以审阅针对项目指令或技能的改动提案。支持任意新演化出的 Harness 接入这套流程是后续计划。
+
+![小绿展示会话中的反馈](/HarnessGrad/workflows/xiaolv-preview.png)
 
 ## 启动本机工作台
 

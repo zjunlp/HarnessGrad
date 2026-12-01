@@ -1,9 +1,11 @@
 ---
-title: Evolve your harness
+title: Test-time evolving
 description: Start the local personal workspace and inspect evidence from a feedback session.
 ---
 
-[Xiao Lü](https://github.com/zjunlp/HarnessGrad#evolve-personal-harness) demonstrates how a correction can turn into a scoped change proposal.
+Once people can use a customized harness, their corrections can reveal what to change next. In [Xiao Lü](https://github.com/zjunlp/HarnessGrad#evolve-personal-harness), select a session excerpt and submit feedback. With a configured editor, you can review a proposed change to a project instruction or skill. Support for connecting arbitrary newly evolved harnesses is planned.
+
+![Xiao Lü showing feedback from a session](/HarnessGrad/workflows/xiaolv-preview.png)
 
 ## Start the local workspace
 
