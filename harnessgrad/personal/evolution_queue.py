@@ -191,6 +191,18 @@ class EvolutionQueueStore:
             db.execute('INSERT OR IGNORE INTO evolution_questions VALUES (?,?,?,?,?,?,NULL)',
                        (*job.scope.key(), job.job_id, question_id, prompt, 'open'))
 
+    def read_question(self, job: JobRef, question_id: str) -> dict:
+        identifier(question_id)
+        self.scoped_job(job)
+        with closing(self.connection()) as db:
+            row = db.execute(
+                'SELECT prompt,status FROM evolution_questions WHERE profile_id=? AND project_id=? AND job_id=? AND id=?',
+                (*job.scope.key(), job.job_id, question_id),
+            ).fetchone()
+        if row is None:
+            raise PortRejected('out_of_scope')
+        return {'job': asdict(job), 'question_id': question_id, 'prompt': row['prompt'], 'open': row['status'] == 'open'}
+
     def answer_question(self, job: JobRef, question_id: str, answer: str) -> bool:
         identifier(question_id)
         if not isinstance(answer, str) or not answer.strip() or len(answer.encode('utf-8')) > 16384:
@@ -250,11 +262,13 @@ class EvolutionQueue:
         *,
         read_evidence: Callable[[Scope, str], object],
         scenario_available: Callable[[Scope, str], bool],
+        validate_selection: Callable[[CandidateRequest], None] | None = None,
     ):
         self.store = store
         self.artifacts = artifacts
         self.read_evidence = read_evidence
         self.scenario_available = scenario_available
+        self.validate_selection = validate_selection
 
     @staticmethod
     def _job(row: sqlite3.Row) -> JobRef:
@@ -285,9 +299,13 @@ class EvolutionQueue:
             raise PortRejected('out_of_scope') from None
         if snapshot.sha256 != request.snapshot_sha256:
             raise PortRejected('stale_snapshot')
-        selected = snapshot.payload.get('target_ids')
-        if not isinstance(selected, (list, tuple)) or tuple(selected) != request.target_ids:
-            raise PortRejected('stale_snapshot')
+        if self.validate_selection is None:
+            # Original v1 providers publish the selection in the snapshot payload.
+            selected = snapshot.payload.get('target_ids')
+            if not isinstance(selected, (list, tuple)) or tuple(selected) != request.target_ids:
+                raise PortRejected('stale_snapshot')
+        else:
+            self.validate_selection(request)
         if candidate.sha256 != request.candidate_sha256:
             raise PortRejected('stale_snapshot')
         files = candidate.payload.get('files')
