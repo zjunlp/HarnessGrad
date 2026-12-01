@@ -1,7 +1,7 @@
 # Contributing a result
 
-This directory is the in-repo half of the contribution process. The public, prose version is
-[`website/src/content/docs/contributing.md`](../website/src/content/docs/contributing.md); this
+This directory is the in-repo half of the contribution process. The public instructions are on
+the [website branch](https://github.com/zjunlp/HarnessGrad/blob/website/src/content/docs/contributing.md). This
 file is the **runbook** — what a submission is, the exact command at each step, and what a
 maintainer checks before a number reaches a benchmark page. The two must not disagree: the page
 is for contributors who have never seen this repository, this file is for the person merging.
@@ -47,7 +47,7 @@ against the *files in the PR*, not against what the contributor says in the desc
 1. **Shape.** `python3 contrib/validate.py <file>` → `valid · …`. A file that fails is not
    reviewed; say which field failed and let the contributor fix it.
 2. **The row is where the site will look.** `dataset` names a benchmark that already has a page
-   (`website/src/content/docs/benchmarks/<slug>.mdx`), and `method.name` matches the merged
+   on the website branch (`src/content/docs/benchmarks/<slug>.mdx`), and `method.name` matches the merged
    value. A dataset with no page is a *new benchmark* contribution, which is a different PR
    (page + results export + reader), not a row.
 3. **Task set.** The ids in `per_task.json` are exactly the pool's declared set:

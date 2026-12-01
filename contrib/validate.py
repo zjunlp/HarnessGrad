@@ -9,7 +9,7 @@ pull request, and the command a reviewer runs on the file in it:
 
 It checks schema shape only. Whether the *numbers* are real is a separate gate -- the task set must
 match the frozen reference, `n_invalid` must be zero, the score must recompute from `per_task`, and
-the harness sha must resolve; that gate is described in `website/src/content/docs/contributing.md`
+the harness sha must resolve; that gate is described in `src/content/docs/contributing.md` on the website branch
 and run by a maintainer, not by this script.
 """
 from __future__ import annotations

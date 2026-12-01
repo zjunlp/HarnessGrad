@@ -33,7 +33,4 @@ apply an `area:` label.
 
 ## 🌐 Website deployments
 
-The [Deploy site workflow](workflows/deploy.yml) publishes [website/](../website/)
-from the triggering `main` commit. Changes to the website, the workflow or
-`docs/contributors.html` trigger deployment. Maintainers can also select `main`
-for a manual deployment. See the [site build instructions](../website/README.md).
+Edit and publish the site on the independent [website branch](https://github.com/zjunlp/HarnessGrad/tree/website). A push to that branch builds its Astro source. On `main`, changes to the contributor record, the experiment preview image or the [deployment workflow](workflows/deploy.yml) rebuild the same website with the updated platform artifacts.

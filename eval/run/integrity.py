@@ -104,8 +104,9 @@ NOT_PLATFORM = {
     "contrib": "the contribution door (`contrib/`): a submission schema, one example "
                "submission and the validator that checks handed-in harnesses. It decides "
                "what a *contributor* may submit, never what a number means; no run reads it",
-    "site-redirect": "historical static redirects, outside the experiment runtime",
-    "website": "publishes documentation and previously recorded results; experiments never read it",
+    "site-redirect": "historical static redirect pages, retained but no longer deployed; "
+                     "a run never reads them. The website source is on the separate `website` "
+                     "branch, and `website/` was never in `PLATFORM` either, for the same reason",
     "examples": "two reference harnesses (`examples/bash-harness`, "
                 "`examples/python-react-harness`) that show the contract in the two "
                 "languages people submit in. Like `base_harness`, they are **candidates**: "

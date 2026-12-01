@@ -1,11 +1,12 @@
+# Rebuild the standalone website when a shared platform artifact changes.
 name: Deploy site
 
 on:
   push:
     branches: [main]
     paths:
-      - 'website/**'
       - 'docs/contributors.html'
+      - '.github/assets/showcase/experiments-preview.png'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
@@ -23,10 +24,21 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out the triggering commit
+      - name: Check out website source
+        uses: actions/checkout@v4
+        with:
+          ref: website
+          path: site
+
+      - name: Check out triggering platform commit
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+          path: platform-record
+          sparse-checkout: |
+            docs/contributors.html
+            .github/assets/showcase/experiments-preview.png
+          sparse-checkout-cone-mode: false
 
       - uses: pnpm/action-setup@v4
         with:
@@ -36,18 +48,26 @@ jobs:
         with:
           node-version: 22.22.1
           cache: pnpm
-          cache-dependency-path: website/pnpm-lock.yaml
+          cache-dependency-path: site/pnpm-lock.yaml
 
-      - name: Build the site and check its links
-        working-directory: website
+      - name: Install and build website
+        working-directory: site
         run: |
           pnpm install --frozen-lockfile
-          pnpm build
+          pnpm exec astro build
+
+      - name: Stage platform artifacts
+        run: |
+          cp platform-record/docs/contributors.html site/dist/contributors.html
+          cp platform-record/.github/assets/showcase/experiments-preview.png site/dist/workflows/experiments-preview.png
+
+      - name: Check built links
+        run: pnpm --dir site check:links
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: website/dist
+          path: site/dist
 
   deploy:
     needs: build

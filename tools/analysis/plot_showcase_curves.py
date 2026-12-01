@@ -15,7 +15,6 @@ import csv
 import json
 import math
 from pathlib import Path
-import shutil
 
 import matplotlib
 
@@ -184,8 +183,6 @@ def render(dataset, curves, output):
             with Image.open(path) as source:
                 ImageOps.pad(source.convert("RGB"), (540, 350),
                              method=Image.Resampling.BICUBIC, color="white").save(preview, optimize=True)
-            if output.resolve() == SHOWCASE:
-                shutil.copyfile(preview, ROOT / "website/public/workflows" / preview.name)
 
 
 if __name__ == "__main__":

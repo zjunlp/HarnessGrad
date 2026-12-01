@@ -113,9 +113,9 @@ def test_a_core_path_falls_back_to_the_full_suite() -> None:
         assert any("core path" in reason for reason in reasons), (path, reasons)
 
 
-def test_website_and_its_deployment_inputs_select_the_pages_guard() -> None:
-    for path in ("website/src/pages/index.astro", "website/README.md",
-                 ".github/workflows/deploy.yml", "docs/contributors.html"):
+def test_platform_pages_inputs_select_the_pages_guard() -> None:
+    for path in (".github/workflows/deploy.yml", "docs/contributors.html",
+                 ".github/assets/showcase/experiments-preview.png"):
         picked, _ = ci_select.select([path])
         assert "test_website_deploy.py" in picked, path
 
