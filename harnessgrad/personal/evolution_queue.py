@@ -147,28 +147,30 @@ class EvolutionQueueStore:
         return CandidateRequest.from_dict(decode(row['request']))
 
     def scoped_job(self, job: JobRef) -> sqlite3.Row:
+        with closing(self.connection()) as db:
+            return self._scoped_job(db, job)
+
+    @staticmethod
+    def _scoped_job(db: sqlite3.Connection, job: JobRef) -> sqlite3.Row:
         if not isinstance(job, JobRef):
             raise PortRejected('out_of_scope')
-        with closing(self.connection()) as db:
-            row = db.execute('SELECT * FROM evolution_jobs WHERE id=?', (job.job_id,)).fetchone()
-        if row is None or (row['profile_id'], row['project_id']) != job.scope.key():
+        row = db.execute(
+            'SELECT * FROM evolution_jobs WHERE profile_id=? AND project_id=? AND id=?',
+            (*job.scope.key(), job.job_id),
+        ).fetchone()
+        if row is None:
             raise PortRejected('out_of_scope')
         return row
 
-    def save_report(self, job: JobRef, ref: str, value: dict) -> None:
-        identifier(ref)
+    def published_report(self, job: JobRef) -> dict | None:
+        """Find a v2 report committed before its terminal event by an older worker."""
         self.scoped_job(job)
-        body = encode(value)
-        with self.transaction() as db:
-            prior = db.execute(
-                'SELECT body FROM evolution_reports WHERE profile_id=? AND project_id=? AND job_id=? AND ref=?',
-                (*job.scope.key(), job.job_id, ref),
+        with closing(self.connection()) as db:
+            row = db.execute(
+                'SELECT body FROM evolution_reports WHERE profile_id=? AND project_id=? AND job_id=? '
+                'ORDER BY rowid LIMIT 1', (*job.scope.key(), job.job_id),
             ).fetchone()
-            if prior and prior['body'] != body:
-                raise PortRejected('idempotency_conflict')
-            if prior is None:
-                db.execute('INSERT INTO evolution_reports VALUES (?,?,?,?,?)',
-                           (*job.scope.key(), job.job_id, ref, body))
+        return decode(row['body']) if row else None
 
     def read_report(self, job: JobRef, ref: str) -> dict:
         identifier(ref)
@@ -182,14 +184,31 @@ class EvolutionQueueStore:
             raise PortRejected('out_of_scope')
         return decode(row['body'])
 
-    def open_question(self, job: JobRef, question_id: str, prompt: str) -> None:
+    def require_answer(self, job: JobRef, question_id: str, prompt: str) -> None:
         identifier(question_id)
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode('utf-8')) > 4096:
             raise PortRejected('invalid_request')
-        self.scoped_job(job)
         with self.transaction() as db:
-            db.execute('INSERT OR IGNORE INTO evolution_questions VALUES (?,?,?,?,?,?,NULL)',
-                       (*job.scope.key(), job.job_id, question_id, prompt, 'open'))
+            current = self._scoped_job(db, job)
+            key = (*job.scope.key(), job.job_id, question_id)
+            if current['status'] not in ('created', 'collecting', 'needs_input'):
+                return
+            if current['status'] == 'needs_input' and current['question_id'] != question_id:
+                return
+            question = db.execute(
+                'SELECT status FROM evolution_questions WHERE profile_id=? AND project_id=? AND job_id=? AND id=?',
+                key,
+            ).fetchone()
+            if question and question['status'] == 'answered':
+                # Repair a reply committed by an older worker before its collecting event.
+                if current['status'] == 'needs_input':
+                    self._record_transition(db, JobView(job, 'collecting', candidate_id=current['candidate_id']))
+                return
+            if question is None:
+                db.execute('INSERT INTO evolution_questions VALUES (?,?,?,?,?,?,NULL)', (*key, prompt, 'open'))
+            if current['status'] != 'needs_input':
+                self._record_transition(db, JobView(job, 'needs_input', 'missing_evidence',
+                                                    current['candidate_id'], question_id))
 
     def read_question(self, job: JobRef, question_id: str) -> dict:
         identifier(question_id)
@@ -203,37 +222,47 @@ class EvolutionQueueStore:
             raise PortRejected('out_of_scope')
         return {'job': asdict(job), 'question_id': question_id, 'prompt': row['prompt'], 'open': row['status'] == 'open'}
 
-    def answer_question(self, job: JobRef, question_id: str, answer: str) -> bool:
+    def answer_question(self, job: JobRef, question_id: str, answer: str) -> None:
         identifier(question_id)
         if not isinstance(answer, str) or not answer.strip() or len(answer.encode('utf-8')) > 16384:
             raise PortRejected('invalid_request')
-        self.scoped_job(job)
         with self.transaction() as db:
+            current = self._scoped_job(db, job)
+            key = (*job.scope.key(), job.job_id, question_id)
             row = db.execute(
                 'SELECT status,response FROM evolution_questions '
-                'WHERE profile_id=? AND project_id=? AND job_id=? AND id=?',
-                (*job.scope.key(), job.job_id, question_id),
+                'WHERE profile_id=? AND project_id=? AND job_id=? AND id=?', key,
             ).fetchone()
             if row is None:
                 raise PortRejected('out_of_scope')
+            waiting = current['status'] == 'needs_input' and current['question_id'] == question_id
             if row['status'] == 'answered':
                 if row['response'] != answer:
                     raise PortRejected('idempotency_conflict')
-                return False
-            db.execute(
-                "UPDATE evolution_questions SET status='answered',response=? "
-                'WHERE profile_id=? AND project_id=? AND job_id=? AND id=?',
-                (answer, *job.scope.key(), job.job_id, question_id),
-            )
-        return True
+            elif waiting:
+                db.execute(
+                    "UPDATE evolution_questions SET status='answered',response=? "
+                    'WHERE profile_id=? AND project_id=? AND job_id=? AND id=?', (answer, *key),
+                )
+            else:
+                raise PortRejected('out_of_scope')
+            if waiting:
+                self._record_transition(db, JobView(job, 'collecting', candidate_id=current['candidate_id']))
 
-    def answered(self, job: JobRef) -> bool:
-        self.scoped_job(job)
-        with closing(self.connection()) as db:
-            return bool(db.execute(
-                "SELECT 1 FROM evolution_questions WHERE profile_id=? AND project_id=? "
-                "AND job_id=? AND status='answered' LIMIT 1", (*job.scope.key(), job.job_id),
-            ).fetchone())
+    @staticmethod
+    def _record_transition(db: sqlite3.Connection, view: JobView) -> None:
+        key = (*view.job.scope.key(), view.job.job_id)
+        seq = db.execute(
+            'SELECT coalesce(max(seq),0)+1 FROM evolution_job_events '
+            'WHERE profile_id=? AND project_id=? AND job_id=?', key,
+        ).fetchone()[0]
+        db.execute(
+            'UPDATE evolution_jobs SET status=?,reason_code=?,question_id=?,comparison_ref=? '
+            'WHERE profile_id=? AND project_id=? AND id=?',
+            (view.status, view.reason_code, view.question_id, view.comparison_ref, *key),
+        )
+        db.execute('INSERT INTO evolution_job_events VALUES (?,?,?,?,?,?)',
+                   (*key, seq, view.status, view.reason_code))
 
     def job_count(self) -> int:
         with closing(self.connection()) as db:
@@ -388,21 +417,16 @@ class EvolutionQueue:
         reason_code: str | None = None,
         question_id: str | None = None,
         comparison_ref: str | None = None,
+        report: dict | None = None,
     ) -> JobView:
-        """Internal C orchestration hook used by later reproduction stages."""
-        current = self._scoped_row(job)
-        view = JobView(job, status, reason_code, current['candidate_id'], question_id, comparison_ref)
+        """Publish a state event and its optional comparison in one transaction."""
         with self.store.transaction() as db:
-            seq = db.execute(
-                'SELECT coalesce(max(seq),0)+1 FROM evolution_job_events '
-                'WHERE profile_id=? AND project_id=? AND job_id=?',
-                (*job.scope.key(), job.job_id),
-            ).fetchone()[0]
-            db.execute(
-                'UPDATE evolution_jobs SET status=?,reason_code=?,question_id=?,comparison_ref=? '
-                'WHERE profile_id=? AND project_id=? AND id=?',
-                (status, reason_code, question_id, comparison_ref, *job.scope.key(), job.job_id),
-            )
-            db.execute('INSERT INTO evolution_job_events VALUES (?,?,?,?,?,?)',
-                       (*job.scope.key(), job.job_id, seq, status, reason_code))
+            current = self.store._scoped_job(db, job)
+            view = JobView(job, status, reason_code, current['candidate_id'], question_id, comparison_ref)
+            if report is not None:
+                if comparison_ref is None or report['comparison_ref'] != comparison_ref:
+                    raise ValueError('comparison reference does not match report')
+                db.execute('INSERT INTO evolution_reports VALUES (?,?,?,?,?)',
+                           (*job.scope.key(), job.job_id, comparison_ref, encode(report)))
+            self.store._record_transition(db, view)
         return view

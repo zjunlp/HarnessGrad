@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 import sqlite3
-from threading import Event, Lock, Thread
+from threading import Event, Thread
 
 from harnessgrad.personal.adapters.contracts import PreparedExtension, SelectedSnapshot, SurfaceError
 from harnessgrad.personal.contracts import digest
@@ -21,14 +22,22 @@ from harnessgrad.personal.evolution_contracts import (
     validate_conditions,
 )
 from harnessgrad.personal.evolution_queue import EvolutionQueue, EvolutionQueueStore
+from harnessgrad.personal.execution_lock import ExecutionLockUnavailable, execution_lock
 from harnessgrad.personal.reproduction import (
     INSTRUCTION_REPRODUCTION,
     INSTRUCTION_SCENARIO,
+    ReproductionScenario,
+    RunRecord,
     ScenarioMismatch,
     compare_runs,
     instruction_scenario,
     run_scenario,
 )
+
+
+RUNNABLE_STATUSES = frozenset({
+    'created', 'collecting', 'reproducing', 'baseline_ready', 'proposing', 'validating', 'retesting',
+})
 
 
 class EvolutionArtifacts:
@@ -80,50 +89,73 @@ class EvolutionWorker:
         self.queue = queue
         self.verify_snapshot = verify_snapshot
         self._closing = Event()
-        self._lock = Lock()
-        self._threads: dict[JobRef, Thread] = {}
 
     def close(self) -> None:
         self._closing.set()
 
     def start(self, job: JobRef) -> JobView:
         view = self.queue.read_job(job)
-        if view.status in ('needs_input', 'not_reproduced', 'no_change', 'retest_passed', 'retest_failed',
-                           'not_comparable', 'cancelled', 'interrupted', 'failed'):
+        if view.status in ('created', 'collecting', 'needs_input'):
+            request = self.queue.store.read_request(job)
+            if not request.conditions:
+                self.queue.store.require_answer(
+                    job, 'question_' + digest(asdict(job))[:32],
+                    'Which concrete condition should the fixed Python review scenario verify?',
+                )
+                view = self.queue.read_job(job)
+        if view.status not in RUNNABLE_STATUSES:
             return view
-        with self._lock:
-            active = self._threads.get(job)
-            if active is not None and active.is_alive():
+        path = self.queue.store.path.with_name('evolution-' + digest(asdict(job)) + '.lock')
+        with ExitStack() as claim:
+            try:
+                claim.enter_context(execution_lock(path, kind='evolution'))
+            except ExecutionLockUnavailable:
+                return self.queue.read_job(job)
+            # Another instance may have finished since the initial read.
+            view = self.queue.read_job(job)
+            if view.status not in RUNNABLE_STATUSES:
                 return view
-            thread = Thread(target=self._run, args=(job,), name='personal-evolution', daemon=True)
-            self._threads[job] = thread
-            thread.start()
+            owner = claim.pop_all()
+            try:
+                Thread(target=self._run, args=(owner, view), name='personal-evolution', daemon=True).start()
+            except RuntimeError:
+                owner.close()
+                raise
         return self.queue.read_job(job)
 
     def reply(self, job: JobRef, question_id: str, answer: str) -> JobView:
-        view = self.queue.read_job(job)
-        if view.status != 'needs_input' or view.question_id != question_id:
-            if not self.queue.store.answer_question(job, question_id, answer):
-                return view
-            raise PortRejected('out_of_scope')
-        changed = self.queue.store.answer_question(job, question_id, answer)
-        if changed:
-            self.queue.transition(job, 'collecting')
-            return self.start(job)
-        return self.queue.read_job(job)
+        self.queue.store.answer_question(job, question_id, answer)
+        return self.start(job)
 
-    def _run(self, job: JobRef) -> None:
+    def _run(self, owner: ExitStack, view: JobView) -> None:
+        with owner:
+            self._review(view)
+
+    def _run_phase(self, job: JobRef, scenario: ReproductionScenario, phase: str) -> RunRecord:
+        # The immutable receipt lets a replacement worker reuse a completed phase.
+        ref = phase + '_' + digest(asdict(job))
+        try:
+            artifact = self.queue.store.read_artifact(job.scope, ref, kind='evolution_run')
+        except PortRejected as error:
+            if error.reason_code != 'out_of_scope':
+                raise
+        else:
+            return RunRecord(**{**artifact.payload, 'command': tuple(artifact.payload['command'])})
+        run = run_scenario(scenario, self.root, phase=phase)
+        payload = asdict(run)
+        self.queue.store.register_artifact(job.scope, ArtifactView(ref, digest(payload), 'evolution_run', payload))
+        return run
+
+    def _review(self, view: JobView) -> None:
+        job = view.job
         try:
             request = self.queue.store.read_request(job)
-            if not request.conditions and not self.queue.store.answered(job):
-                question_id = 'question_' + digest(asdict(job))[:32]
-                self.queue.store.open_question(
-                    job, question_id,
-                    'Which concrete condition should the fixed Python review scenario verify?',
-                )
-                self.queue.transition(job, 'needs_input', reason_code='missing_evidence',
-                                      question_id=question_id)
-                return
+            if view.status == 'retesting':
+                saved = self.queue.store.published_report(job)
+                if saved:
+                    self.queue.transition(job, saved['status'], reason_code=saved['reason_code'],
+                                          comparison_ref=saved['comparison_ref'])
+                    return
             if self._closing.is_set():
                 self.queue.transition(job, 'interrupted', reason_code='service_stopping')
                 return
@@ -137,14 +169,17 @@ class EvolutionWorker:
             if request.scenario_id != INSTRUCTION_SCENARIO:
                 raise ScenarioMismatch('scenario_mismatch')
             scenario = instruction_scenario(snapshot.payload['files'], candidate.payload['files'])
-            self.queue.transition(job, 'reproducing')
-            baseline = run_scenario(scenario, self.root, phase='baseline')
-            self.queue.transition(job, 'baseline_ready', reason_code=baseline.reason_code)
+            if view.status not in ('reproducing', 'baseline_ready', 'retesting'):
+                view = self.queue.transition(job, 'reproducing')
+            baseline = self._run_phase(job, scenario, 'baseline')
+            if view.status == 'reproducing':
+                view = self.queue.transition(job, 'baseline_ready', reason_code=baseline.reason_code)
             if self._closing.is_set():
                 self.queue.transition(job, 'interrupted', reason_code='service_stopping')
                 return
-            self.queue.transition(job, 'retesting')
-            revised = run_scenario(scenario, self.root, phase='candidate')
+            if view.status != 'retesting':
+                self.queue.transition(job, 'retesting')
+            revised = self._run_phase(job, scenario, 'candidate')
             report = compare_runs(scenario.scenario_id, baseline, revised, self.root)
             verification_status, label = {
                 'retest_passed': ('instruction_text_verified', '已验证指令文本'),
@@ -152,14 +187,14 @@ class EvolutionWorker:
                 'not_reproduced': ('baseline_passed', '原版本已满足文本要求'),
                 'not_comparable': ('inconclusive', '指令文本复测无可比结论'),
             }[report.status]
-            self.queue.store.save_report(job, report.comparison_ref, {
+            body = {
                 **asdict(report), 'job': asdict(job), 'snapshot_sha256': request.snapshot_sha256,
                 'candidate_id': request.candidate_ref, 'candidate_sha256': request.candidate_sha256,
                 'verification': {'status': verification_status, 'label': label,
                                  'later_behavior': 'unmeasured'},
-            })
+            }
             self.queue.transition(job, report.status, reason_code=report.reason_code,
-                                  comparison_ref=report.comparison_ref)
+                                  comparison_ref=report.comparison_ref, report=body)
         except ScenarioMismatch:
             self.queue.transition(job, 'not_comparable', reason_code='scenario_mismatch')
         except PortRejected as error:
