@@ -6,6 +6,11 @@
   "backend": "cli",
   "install": null,
   "runtime_paths": [],
+  "plugin_capabilities": {
+    "skill": {"format": "agent-skills", "directory": "skills"},
+    "mcp": {"format": "mcp"},
+    "workbench": {"format": "static-html"}
+  },
   "env_kinds": [
     "files",
     "exec"

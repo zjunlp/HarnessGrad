@@ -299,6 +299,7 @@ harnessgrad_work/
 !/docs/architecture.md
 !/docs/domain-customization.md
 !/docs/domain-customization-design.md
+!/docs/harness-plugins.md
 !/docs/import-direction.md
 !/docs/import-migration.md
 !/docs/provenance-separation-design.md

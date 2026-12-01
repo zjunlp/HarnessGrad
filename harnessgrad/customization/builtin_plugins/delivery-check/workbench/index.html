@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delivery check</title>
+  <style>
+    body { margin: 4rem auto; padding: 0 1.5rem; max-width: 42rem; background: #f4f7f5; color: #193932; font: 1rem/1.5 system-ui, sans-serif; }
+    main { background: white; border: 1px solid #d5e0dc; border-radius: 1rem; padding: 2rem; }
+    label { display: block; margin-top: 1.25rem; font-weight: 600; }
+    textarea, input { display: block; box-sizing: border-box; width: 100%; margin: .4rem 0 1rem; font: inherit; }
+    textarea { padding: .6rem; border: 1px solid #9eb8b1; border-radius: .4rem; }
+    pre { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Delivery check</h1>
+    <label for="expected">Expected file names, one per line</label>
+    <textarea id="expected" rows="4" placeholder="report.md"></textarea>
+    <label for="files">Select delivered files</label>
+    <input id="files" type="file" multiple>
+    <pre id="result" role="status" aria-live="polite"></pre>
+  </main>
+  <script>
+    const expected = document.querySelector('#expected');
+    const files = document.querySelector('#files');
+    const result = document.querySelector('#result');
+    function compare() {
+      const delivered = new Set([...files.files].map(file => file.name));
+      const names = [...new Set(expected.value.split('\n').map(name => name.trim()).filter(Boolean))];
+      result.textContent = names.map(name => (delivered.has(name) ? 'Present  ' : 'Missing  ') + name).join('\n');
+    }
+    expected.addEventListener('input', compare);
+    files.addEventListener('change', compare);
+  </script>
+</body>
+</html>

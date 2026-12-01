@@ -43,6 +43,7 @@ usage:
   {program} harness install|list ...    install or list base harness versions
   {program} method list|show ...        inspect method declarations
   {program} customize inspect|collect|propose|review|patch  inspect and prepare a candidate
+  {program} customize plugins ...                           manage versioned Harness plugins
   {program} customize workflow run|resume|status|test ...  domain customization loop
   {program} personal serve|status|stop|project|import|demo|inspect|desktop  personal read-only setup
   {program} personal model-config|model-demo  explicit model config and offline budget demo

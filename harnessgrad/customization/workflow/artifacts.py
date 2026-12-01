@@ -7,8 +7,10 @@ import hashlib
 from pathlib import Path
 import shutil
 import stat
+import tempfile
 
 from harnessgrad.core.snapshot import collect
+from harnessgrad.customization import plugin_install, plugins
 from harnessgrad.execution.harness_validation import check
 from harnessgrad.improvement.contracts import is_relative_path
 from .contracts import digest
@@ -52,6 +54,30 @@ def capture(source, destination):
 
 def identity(root):
     return digest(collect(root))
+
+
+def assemble(source, destination, refs, *, library=None, protocol=None, remove=None, expected=None):
+    """Publish a fresh Harness copy after the plugin changes have succeeded."""
+    source, destination = Path(source), Path(destination)
+    if destination.resolve().is_relative_to(source.resolve()):
+        raise ValueError('the new Harness must be outside the source directory')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.assemble-', dir=destination.parent) as staging:
+        staged = Path(staging) / 'harness'
+        sha = capture(source, staged)
+        installed = plugin_install.install(staged, refs, library=library, remove=remove, expected=expected)
+        plugin_install.check_loading(staged)
+        if protocol is not None:
+            plugin_install.check_protocol(staged, protocol)
+        if refs or remove:
+            sha = identity(staged)
+        destination.mkdir(exist_ok=False)
+        try:
+            staged.replace(destination)
+        except OSError:
+            destination.rmdir()
+            raise
+    return sha, installed
 
 
 def text_sources(root):
@@ -110,7 +136,8 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
     ordinary = []
     for edit in edits:
         if (not isinstance(edit, dict) or not is_relative_path(edit.get('path', ''))
-                or any(part in EXCLUDED for part in Path(edit['path']).parts)):
+                or any(part in EXCLUDED for part in Path(edit['path']).parts)
+                or edit['path'] == plugins.RECEIPT):
             raise ValueError('candidate edit names a forbidden path')
         if 'old' in edit or 'new' in edit:
             if (not isinstance(edit.get('old'), str) or not isinstance(edit.get('new'), str)
@@ -153,10 +180,21 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
                             'and add a compatibility wrapper instead: ' + ', '.join(sorted(changed)))
     # Apply problems and syntax/interface problems are never treated as a score.
     problems += validate(destination)
+    if not problems:
+        problems.extend(_plugin_problems(destination))
     return {'changed': identity(parent) != identity(destination), 'problems': problems,
             'path': str(destination), 'sha256': identity(destination),
             'hypothesis': proposal.get('hypothesis', '')}
 
 
 def basic_check(path):
-    return check(Path(path))
+    root = Path(path)
+    return check(root) or [{'code': 'plugin-invalid', 'detail': detail} for detail in _plugin_problems(root)]
+
+
+def _plugin_problems(root):
+    try:
+        plugin_install.check_loading(root)
+    except (OSError, TypeError, ValueError) as exc:
+        return [str(exc)]
+    return []
