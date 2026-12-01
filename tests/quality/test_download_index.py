@@ -183,8 +183,8 @@ def test_dataset_with_no_downloads_has_an_explicit_empty_section():
     ("costbench_dynamic", "costbench", "HG_DATA_COSTBENCH", "dynamic-prepared-v1"),
     ("strongreject", "strongreject/native-v1", "HG_DATA_STRONGREJECT_NATIVE_V1", "tasks/example.json"),
     ("terminal_bench", "terminal-bench", "HG_DATA_TERMINAL_BENCH", "."),
-    ("bbeh", "bbeh", "HG_DATA_BBEH", "source/bbeh_data.json"),
-    ("browsecomp", "browsecomp", "HG_DATA_BROWSECOMP", "source"),
+    ("locomo", "locomo", "HG_DATA_LOCOMO", "raw/locomo10.json"),
+    ("memoryagentbench", "memoryagentbench", "HG_DATA_MEMORYAGENTBENCH", "raw"),
     ("swe_bench_pro", "swe_bench_pro", "HG_DATA_SWE_BENCH_PRO", "_src/native-source.tar.gz"),
 ])
 def test_logical_destinations_follow_adapter_layout_and_each_download(name, directory, override, destination):

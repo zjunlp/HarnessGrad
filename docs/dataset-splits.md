@@ -20,7 +20,7 @@ written into this file.
 | `declared` | `SPLIT_SOURCE` is `"declared"`: the benchmark publishes both sides and the adapter says which is which. A run's `--split declared` and `--split official` are then the same division, and `OFFICIAL_EVAL` is the scored side's ids. |
 | `official-eval` | The declared and official splits assign only `OFFICIAL_EVAL` to the evaluation side. Other catalog tasks are unassigned until an explicit split selects them. |
 | `none` | the adapter declares no division: `SPLIT_SOURCE` is `"none"`, or a prose source (the authored bundle), or absent with no `SPLIT` at all (`locomo`). A run covers every task, and `--split default` (the platform's hash rule) or `--split <file.json>` is how a division is supplied. |
-| `undeclared` | the adapter answers no `SPLIT_SOURCE` and builds `SPLIT` from its payload, so whether it divides its pool is not a fact this file can state and it says so instead of guessing (`--host` prints what the payload resolves to). The nine upstream research adapters are here (`browsecomp`, `deepsearchqa`, `harvey_lab`, `hle`, `livemathbench`, `swe_bench`, `travelplanner`, `workbench`, `widesearch`): their split membership is read from a prepared manifest, so declaring `SPLIT_SOURCE` would be a claim about a payload. The marker is not evidence that the dataset is undivided. |
+| `undeclared` | The adapter leaves its split source unspecified and may derive membership from the payload. Run `--host` on a provisioned machine to inspect the resolved split. |
 | `refused` | `REFUSED` is set: this benchmark cannot be measured as released, so its adapter refuses it and `load()` raises. There is no division to report -- `docs/refusal-policy.md` says why for each one. |
 
 ## What is not in this file
@@ -130,88 +130,60 @@ uses all 150 tasks.
 | `alfworld` | none | none | - | - | None (the pool is the scored split) |
 | `appworld` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
 | `authored_example_fix_bug` | none | authored bundle: every task in the bundle is scored | - | - | None (the pool is the scored split) |
-| `bbeh` | none | none | - | - | None (the pool is the scored split) |
 | `bfcl_v3` | none | none | - | - | None (the pool is the scored split) |
 | `bird_minidev` | none | none | - | - | None (the pool is the scored split) |
-| `browsecomp` | undeclared | absent | - | - | absent |
 | `chessbench_puzzles` | none | none | - | - | None (the pool is the scored split) |
 | `cooperbench` | none | none | - | - | None (the pool is the scored split) |
 | `costbench` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
 | `costbench_dynamic` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
-| `deepsearchqa` | undeclared | absent | - | - | absent |
 | `deepswe` | none | none | - | - | None (the pool is the scored split) |
 | `ds1000` | none | none | - | - | None (the pool is the scored split) |
 | `fever` | none | none | - | - | None (the pool is the scored split) |
 | `gaia` | none | none | - | - | None (the pool is the scored split) |
 | `gsm8k` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
-| `harvey_lab` | undeclared | absent | - | - | absent |
-| `hle` | undeclared | absent | - | - | absent |
 | `hotpotqa` | none | none | - | - | None (the pool is the scored split) |
 | `jericho` | none | none | - | - | None (the pool is the scored split) |
 | `jobbench` | none | none | - | - | None (the pool is the scored split) |
 | `kumo` | none | none | - | - | None (the pool is the scored split) |
 | `livecodebench` | none | none | - | - | None (the pool is the scored split) |
-| `livemathbench` | undeclared | absent | - | - | absent |
 | `locomo` | none | absent | - | - | None (the pool is the scored split) |
-| `math` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
-| `math500` | none | none | - | - | None (the pool is the scored split) |
 | `memoryagentbench` | none | none | - | - | None (the pool is the scored split) |
 | `musique` | none | none | - | - | None (the pool is the scored split) |
-| `nq` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
-| `officeqa_pro` | none | none | - | - | None (the pool is the scored split) |
 | `personamem_v2` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
 | `physicsquestions` | none | none | - | - | None (the pool is the scored split) |
 | `ptc_bench` | none | none | - | - | None (the pool is the scored split) |
 | `reasoning_gym` | none | none | - | - | [] (not an evaluation set) |
 | `robocasa365` | official-eval | official-eval | - | unknown (computed) | unknown (computed) |
 | `scienceworld` | none | none | - | - | None (the pool is the scored split) |
-| `searchqa` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
 | `sportsunderstanding` | none | none | - | - | None (the pool is the scored split) |
 | `spreadsheetbench` | none | none | - | - | None (the pool is the scored split) |
 | `spreadsheetbench2` | none | none | - | - | None (the pool is the scored split) |
 | `strategyqa` | none | none | - | - | None (the pool is the scored split) |
 | `strongreject` | none | none | - | - | None (the pool is the scored split) |
-| `supergpqa` | none | none | - | - | None (the pool is the scored split) |
-| `swe_bench` | undeclared | absent | - | - | absent |
 | `swe_bench_pro` | none | none | - | - | None (the pool is the scored split) |
 | `tau2_bench` | none | none | - | - | None (the pool is the scored split) |
 | `tau3_bench` | declared | declared | unknown (computed) | unknown (computed) | None |
 | `tau_bench` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
 | `terminal_bench` | none | none | - | - | None (the pool is the scored split) |
-| `travelplanner` | undeclared | absent | - | - | absent |
 | `triviaqa` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
 | `twowikimultihopqa` | none | none | - | - | None (the pool is the scored split) |
-| `widesearch` | undeclared | absent | - | - | absent |
-| `workbench` | undeclared | absent | - | - | absent |
 | `wtm_bench` | none | none | - | - | None (the pool is the scored split) |
 
 <!-- split-inventory:end -->
 
-## What is left
+## Reading the default splits
 
-Nothing: every published dataset either declares the benchmark's division or declares none.
-Counted from the table above (56 rows): **11 declared, 36 none, 9 undeclared, 0 refused** -- the
-numbers in this paragraph are a reading of the table, and the table is the authority. The
-`refused` state is still described above and still appears for a future refusal; it became empty
-on 2026-11-04, when `tau2_bench` -- the last one -- became a `none` row, and `api_bank`,
-`nestful` and `sotuqa` had been removed from the repository on 2026-11-03. The `none` group is the majority because most of these adapters load one side of
-their benchmark (a test, dev or validation file), and a table that *is* the evaluation set has
-no division to declare -- saying otherwise would call a third of an exam "study material",
-which is what the hash rule did until 2026-10-24.
+Most adapters load a single test, dev or validation pool. They declare `none`
+because the entire pool is the scored side. RoboCasa365 declares `official-eval`
+and identifies the official evaluation tasks within a larger catalog.
 
-The 11 that declare a real division do so because their benchmark publishes both sides:
-`gsm8k`/`triviaqa`/`math`/`nq`/`searchqa` (the official train/test files of a QA release, with a
-sample of it for TriviaQA), `appworld` (train studies, dev selects, test is the exam -- via
-`HG_APPWORLD_POOL`), `tau_bench` and `tau3_bench` (the official retail/telecom train files
-against the test files), `costbench`/`costbench_dynamic` and `personamem_v2` (a `train`/`test`
-label in the prepared manifest). They compute their sides from the adapter's pool instead of
-declaring them literally, which is why their sizes are `unknown (computed)` in the table and
-printed by `--host`; `tau_bench`'s pool is committed to the repository (see above).
+Adapters with a declared division compute their sides from different sources.
+GSM8K and TriviaQA read the release's train and test files. AppWorld selects a
+pool via `HG_APPWORLD_POOL`. The `tau_bench` and `tau3_bench` adapters read
+their rosters. CostBench and PersonaMem read split labels from prepared manifests. Run
+`--host` to see the sizes for a particular configuration.
 
-No adapter is refused today; the three that were removed and the one that was lifted are recorded in
-[`docs/refusal-policy.md`](refusal-policy.md). The 9 `undeclared`
-are the upstream research adapters, whose split membership is read from a prepared manifest --
-`strongreject` used to be one of them and now declares no division at all plus `SPLIT_GROUPS`
-(see the section above). `alfworld` and `scienceworld` declare a division **only when** a study
-file or pool is supplied (`HG_ALFWORLD_STUDY_IDS`, `HG_SCIENCEWORLD_POOL`); without it they are
-the same as the rest.
+ALFWorld and ScienceWorld declare a division when a study file or pool is
+supplied via `HG_ALFWORLD_STUDY_IDS` or `HG_SCIENCEWORLD_POOL`.
+The project removed `api_bank`, `nestful` and `sotuqa` on 2026-11-03 and
+lifted the `tau2_bench` refusal on 2026-11-04. See [the refusal policy](refusal-policy.md).

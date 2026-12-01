@@ -1,7 +1,7 @@
 """Fail-closed, source-only inventory and synthetic aggregation regression gates.
 
-Never call registry.published(): it imports adapters and can silently hide a broken
-one. The explicitly out-of-scope adapter is required by name without opening it.
+Check source declarations directly so unreadable adapters fail this gate. The
+explicitly out-of-scope adapter is required by name without opening it.
 """
 from __future__ import annotations
 
@@ -22,6 +22,12 @@ BASELINE = ROOT / "tests/fixtures/aggregation_s9_before.json"
 SOURCE_EXCLUDED = {"agentdojo"}
 FIXTURES = {"demo", "probe_set", "broken_service",
             "verify_demo", "verify_exec", "verify_service"}
+# Prior runs can still name these policies. Their adapters are outside the live catalogue.
+HISTORICAL_RUN_POLICIES = {
+    "bbeh", "browsecomp", "deepsearchqa", "harvey_lab", "hle", "livemathbench",
+    "math", "math500", "nq", "officeqa_pro", "searchqa", "supergpqa", "swe_bench",
+    "travelplanner", "widesearch", "workbench",
+}
 
 
 def _published_sources(directory):
@@ -54,7 +60,8 @@ def _guard(directory, declarations):
     sources = _published_sources(directory)
     missing = set(sources) - set(declarations)
     assert not missing, f"missing aggregation policies: {sorted(missing)}"
-    assert not (set(declarations) - set(sources) - FIXTURES), "stale aggregation policies"
+    stale = set(declarations) - set(sources) - FIXTURES - HISTORICAL_RUN_POLICIES
+    assert not stale, f"stale aggregation policies: {sorted(stale)}"
     for name, tree in sources.items():
         scopes = {"run_reward"}
         if tree is not None and any(isinstance(n, ast.FunctionDef)
@@ -120,14 +127,7 @@ def adapters():
 
 
 def test_before_after_all_numbers_and_verdicts_are_identical(adapters):
-    """The receipt keeps its numbers; three of its *dataset names* were removed from it.
-
-    `run_means` is keyed by dataset, and `api_bank`, `nestful` and `sotuqa` were removed from the
-    repository on 2026-11-03, so their aggregation policy no longer exists and `mean(dataset=...)`
-    raises `KeyError`. Delisting them changes no number -- every remaining dataset's five means are
-    the same values, and the count check at the end of this test still accounts for all 56
-    published adapters.
-    """
+    """Reproduce every verdict and mean in the pinned pre-migration receipt."""
     musique, twowiki = adapters
     baseline = json.loads(BASELINE.read_text())
     inputs, expected = baseline["inputs"], baseline["outputs"]
@@ -149,24 +149,12 @@ def test_before_after_all_numbers_and_verdicts_are_identical(adapters):
                       for name in expected["run_means"]},
     }
     assert actual == expected
-    # Keep the original migration receipt immutable. Later registrations have no
-    # pre-migration result, but still participate in the same declared run mean.
-    added_since_baseline = {
-        # New upstream registrations have no pre-migration numeric receipt.
-        'bbeh', 'browsecomp', 'deepsearchqa', 'deepswe', 'harvey_lab', 'hle', 'jobbench', 'livemathbench', 'math', 'math500', 'nq', 'officeqa_pro', 'searchqa', 'spreadsheetbench2', 'supergpqa', 'swe_bench', 'swe_bench_pro', 'travelplanner', 'widesearch', 'workbench',
-        "aime", "cooperbench", "costbench", "costbench_dynamic",
-                            "kumo", "locomo", "tau3_bench",
-                            # 控制台「起草」产出的示例场景：和 gsm8k 一样是逐题算术平均，
-                            # 没有 corpus 级指标，所以走同一个声明的 run mean。
-                            "authored_example_fix_bug",
-                            # Registered after this receipt was taken, and each had been
-                            # missing its policy entry (the inventory guard above was red
-                            # on main for exactly these three).
-                            "memoryagentbench", "personamem_v2", "strongreject"}
-    assert set(actual["run_means"]) | added_since_baseline == set(
-        _published_sources(ROOT / "data" / "datasets"))
-    for name in added_since_baseline:
-        assert [mean(xs, dataset=name) for xs in inputs["run_scores"]] == expected["run_means"]["gsm8k"]
+    # Later registrations have no pre-migration receipt. Check the five synthetic
+    # means for every such live dataset and for the retained historical policies.
+    live = set(_published_sources(ROOT / "data" / "datasets"))
+    for name in sorted((live - set(expected["run_means"])) | HISTORICAL_RUN_POLICIES):
+        means = [mean(xs, dataset=name) for xs in inputs["run_scores"]]
+        assert means == expected["run_means"]["gsm8k"], name
 
 
 def _replace_policy(monkeypatch, tmp_path, dataset, scope, **changes):
@@ -178,7 +166,7 @@ def _replace_policy(monkeypatch, tmp_path, dataset, scope, **changes):
 
 
 @pytest.mark.parametrize("dataset", sorted(json.loads(aggregation.POLICIES.read_text())))
-def test_every_published_run_policy_is_live(dataset, monkeypatch, tmp_path):
+def test_every_declared_run_policy_is_live(dataset, monkeypatch, tmp_path):
     # A valid alternate rule needs a count the run does not supply. If reward code
     # ignores the declaration this will return a number and the test will fail.
     _replace_policy(monkeypatch, tmp_path, dataset, "run_reward", denominator="gold_rows")
@@ -310,9 +298,13 @@ def test_scienceworld_report_cli_exports_both_means_without_environment(
     assert json.loads(result.stdout) == scienceworld.aggregate(measured, step_budget=100)
 
 
-@pytest.mark.parametrize("dataset", ["musique", "personamem_v2"])
+@pytest.mark.parametrize("dataset", ["musique", "personamem_v2", "ptc_bench", "wtm_bench"])
 def test_recorded_reward_uses_the_policy_and_keeps_unmeasured_tasks_out(monkeypatch, tmp_path, dataset):
     from harnessgrad.experiment.records import _curve_point
+
+    assert aggregation.aggregation_policy(dataset, "run_reward") == {
+        "aggregation": "arithmetic_mean", "denominator": "measured_tasks",
+    }
 
     arguments = dict(run_id="synthetic", round_index=0, identity={},
                      sampling={"dataset": dataset}, scores=[1.0], task_ids=["measured"],

@@ -173,6 +173,12 @@
    "denominator": "measured_tasks"
   }
  },
+ "ptc_bench": {
+  "run_reward": {
+   "aggregation": "arithmetic_mean",
+   "denominator": "measured_tasks"
+  }
+ },
  "reasoning_gym": {
   "run_reward": {
    "aggregation": "arithmetic_mean",
@@ -276,6 +282,12 @@
   }
  },
  "verify_service": {
+  "run_reward": {
+   "aggregation": "arithmetic_mean",
+   "denominator": "measured_tasks"
+  }
+ },
+ "wtm_bench": {
   "run_reward": {
    "aggregation": "arithmetic_mean",
    "denominator": "measured_tasks"
