@@ -115,3 +115,28 @@ directory are served.
 ```sh
 harnessgrad customize plugins workbench --harness /path/to/custom-harness-with-delivery-check --name delivery-check
 ```
+
+## Preinstall in domain customization
+
+Add optional `plugins` settings to the [workflow configuration](domain-customization.md).
+Relative library paths resolve from the task configuration file.
+
+```json
+"plugins": {
+  "install": ["unit-check@1.0.0"],
+  "available": ["delivery-check@1.0.0"],
+  "library": "plugin-library"
+}
+```
+
+`install` selects packages for the baseline. `available` gives Improve the pinned
+packages it can propose adding or upgrading, and authorizes removal of installed
+packages with matching names and file receipts. Each proposal is checked against
+the current Harness capabilities and the evaluation protocol. It produces a
+candidate for normal validation and acceptance. Packages declaring network use
+require `protocol.network` to be `internet` and external knowledge to be allowed.
+
+The files and installation records enter the Harness snapshot. Evaluation
+loads from the snapshot. The library is consulted when resolving a new package,
+so keep available packages in the selected library until they are installed or
+excluded from the run.

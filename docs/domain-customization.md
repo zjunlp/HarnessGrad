@@ -15,6 +15,9 @@ mean turn score aggregation. Official benchmark protocols require a correspondin
 adapter and independent checks. No dataset registry is searched, and there is no
 default final-test dataset or location.
 
+Use the optional `plugins` configuration to [preinstall versioned plugins and
+authorize later candidate changes](harness-plugins.md#preinstall-in-domain-customization).
+
 ## Start a run
 
 Use Python 3.12+, Git and working Bubblewrap. Keep the platform interpreter and

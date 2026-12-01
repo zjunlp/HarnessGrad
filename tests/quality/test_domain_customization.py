@@ -67,6 +67,58 @@ def fixture_config(tmp_path):
         'target': 1.0}, base=tmp_path)
 
 
+def test_preinstalled_plugins_are_pinned_and_checked_against_protocol(tmp_path):
+    from harnessgrad.customization import plugins
+
+    config = fixture_config(tmp_path)
+    config['harness'] = str(ROOT / 'base_harness' / 'miniagent')
+    skill = tmp_path / 'skill'
+    skill.mkdir()
+    (skill / 'SKILL.md').write_text('---\nname: online-check\ndescription: Needs a service.\n---\n')
+    library = tmp_path / 'library'
+    package = plugins.import_package(skill, library, external_knowledge=True, network=True)
+    config['plugins'] = {'install': [package.receipt()['ref']], 'library': 'library'}
+    flow = Workflow(tmp_path / 'run', env={})
+    with pytest.raises(ValueError, match='forbidden by the evaluation protocol'):
+        flow.initialize(configuration(config, base=tmp_path))
+    assert not (flow.store.root / 'versions' / 'baseline').exists()
+
+    config['plugins']['install'] = ['unit-check@1.0.0']
+    status = flow.initialize(configuration(config, base=tmp_path))
+    baseline = Path(status['current']['path'])
+    assert status['last_event']['kind'] == 'plugins_installed'
+    assert status['current']['sha256'] == artifacts.identity(baseline)
+    assert (baseline / 'skills/unit-check/SKILL.md').is_file()
+    with pytest.raises(ValueError, match='forbidden path'):
+        artifacts.apply_proposal(baseline, tmp_path / 'candidate',
+                                 {'files': [{'path': plugins.RECEIPT, 'delete': True}]})
+
+
+def test_improve_can_stage_only_authorized_plugins(tmp_path):
+    config = fixture_config(tmp_path)
+    config['harness'] = str(ROOT / 'base_harness' / 'miniagent')
+    config['plugins'] = {'available': ['delivery-check@1.0.0']}
+    flow = Workflow(tmp_path / 'run', env={})
+    flow.initialize(configuration(config, base=tmp_path))
+    state = flow.store.read()
+    state['awaiting'] = 'edit'
+    context = flow._edit_context(state)
+    refs = [row['ref'] for row in context['plugin_options']['install']]
+    assert refs == ['delivery-check@1.0.0']
+    jobs = flow.store.root / 'jobs'
+    atomic(jobs / 'unapproved' / 'request.json', {'payload': {'context': context}})
+    with pytest.raises(ValueError, match='outside the authorized catalog'):
+        flow._consume(state, {'reply': {'plugin_changes': {'install': ['unit-check@1.0.0'], 'remove': []}}},
+                      'unapproved')
+    assert state['candidate'] is None
+    atomic(jobs / 'approved' / 'request.json', {'payload': {'context': context}})
+    flow._consume(state, {'reply': {'hypothesis': 'Expose a delivery checker.',
+        'plugin_changes': {'install': refs, 'remove': []}}}, 'approved')
+    assert state['stage'] == 'validate_candidate'
+    assert (Path(state['candidate']['path']) / 'plugins/delivery-check/runtime/check.py').is_file()
+    assert not (Path(state['current']['path']) / 'plugins').exists()
+
+
 def complete_relations(flow, state):
     """Complete the real publication gate with a deterministic synthetic-label reviewer."""
     from harnessgrad.customization.workflow import relations

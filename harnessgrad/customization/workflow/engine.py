@@ -10,7 +10,10 @@ import time
 import uuid
 
 from .acceptance import compare, summary, reachability
-from .artifacts import apply_proposal, basic_check, capture, identity, source_changes, source_files, text_sources
+from harnessgrad.customization import plugin_install, plugins
+
+from .artifacts import (apply_plugin_proposal, apply_proposal, assemble, basic_check, capture,
+                        identity, source_changes, source_files, text_sources)
 from .contracts import SCHEMA, digest, implementation_identity, model_identity, positive_int, read_json, text
 from .data import assert_scoring_protocol, normalize_reviews, public_question, questions, review_result
 from .store import Store, atomic
@@ -101,7 +104,14 @@ class Workflow:
             models = model_identity(self.env)
             import_receipts, import_records = user_data.snapshot(config['data'].get('imports', []), self.store.root)
             baseline = self.store.root / 'versions' / 'baseline'
-            sha = capture(source, baseline)
+            plugin_config = config.get('plugins', {})
+            catalog = []
+            for ref in plugin_config.get('available', []):
+                package = plugins.load(ref, plugin_config.get('library'))
+                catalog.append({**package.receipt(), 'components': [
+                    {key: item[key] for key in ('name', 'kind', 'format')} for item in package.components]})
+            sha, installed = assemble(source, baseline, plugin_config.get('install', []),
+                                      library=plugin_config.get('library'), protocol=config['protocol'])
             candidate = {'path': str(baseline), 'sha256': sha}
             state = {'schema': SCHEMA, 'run_id': uuid.uuid4().hex, 'config': config,
                      'config_sha256': digest(config), 'models': models,
@@ -119,7 +129,11 @@ class Workflow:
                      'import_index': 0, 'import_accepted': [], 'import_purposes': {}, 'data_issues': [],
                      'import_policy': 'reviewed_mapping_preserved_imports_v2', 'import_plans': {},
                      'validation_version': None}
+            if catalog:
+                state['plugin_catalog'] = catalog
             self.store.event(state, 'initialized', source_sha256=sha)
+            if installed:
+                self.store.event(state, 'plugins_installed', packages=installed, candidate_sha256=sha)
             self.store.save(state)
         return self.status()
 
@@ -199,8 +213,11 @@ class Workflow:
             training = [item for item in training if item['question']['id'] in task_ids]
         sources = text_sources(state['current']['path'])
         parent_sha256 = state['current']['sha256']
+        plugin_options = plugin_install.options(state['current']['path'], state.get('plugin_catalog'),
+                                                state['config']['protocol'])
         return {**self._context(state), 'sources': sources,
                 'proposal_options': candidate_proposals.options(sources, training, parent_sha256),
+                **({'plugin_options': plugin_options} if plugin_options else {}),
                 'proposal_parent_sha256': parent_sha256,
                 'objective': state.get('objective', 'Improve the candidate'), 'training': training,
                 'training_scope': {'selected': [x['question']['id'] for x in training],
@@ -1019,8 +1036,18 @@ class Workflow:
                     if any(version and version['path'] == str(destination) for version in protected):
                         raise ValueError('cannot overwrite a published candidate')
                     shutil.rmtree(destination)
-                proposal = apply_proposal(state['current']['path'], destination, output['reply'],
-                                          adaptation=awaiting == 'adapt')
+                if 'plugin_changes' in output['reply']:
+                    if awaiting != 'edit':
+                        raise ValueError('only Improve can propose a plugin change')
+                    context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
+                    if context['proposal_parent_sha256'] != state['current']['sha256']:
+                        raise ValueError('plugin selection belongs to a different adopted version')
+                    proposal = apply_plugin_proposal(state['current']['path'], destination, output['reply'],
+                        options=context.get('plugin_options', {}), protocol=state['config']['protocol'],
+                        library=state['config'].get('plugins', {}).get('library'))
+                else:
+                    proposal = apply_proposal(state['current']['path'], destination, output['reply'],
+                                              adaptation=awaiting == 'adapt')
                 atomic(receipt, {'binding': binding, 'result': proposal})
             self.store.event(state, 'candidate_checked', proposal=proposal)
             if proposal['problems']:

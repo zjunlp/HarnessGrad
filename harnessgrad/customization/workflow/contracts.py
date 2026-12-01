@@ -116,7 +116,7 @@ def validate_main_decision(decision, *, allowed_actions, training_ids=()):
 def configuration(raw, *, base):
     """Resolve explicit paths, without opening tests or discovering a local dataset."""
     allowed = {'schema', 'goal', 'harness', 'sources', 'protocol', 'data', 'execution',
-               'acceptance', 'target', 'seed', 'web_research'}
+               'acceptance', 'target', 'seed', 'web_research', 'plugins'}
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError('unknown domain configuration field')
     result = json.loads(encode(raw))
@@ -124,6 +124,15 @@ def configuration(raw, *, base):
         raise ValueError(f'schema must be {SCHEMA}')
     text(result.get('goal'), 'goal')
     result['harness'] = str((Path(base) / text(result.get('harness'), 'harness')).resolve())
+    if 'plugins' in result:
+        from harnessgrad.customization.plugins import references
+        plugins = result['plugins']
+        if not isinstance(plugins, dict) or set(plugins) - {'install', 'library', 'available'}:
+            raise ValueError('plugins accepts install, available and library')
+        references(plugins.get('install', []))
+        references(plugins.get('available', []), allow_versions=True)
+        if 'library' in plugins:
+            plugins['library'] = str((Path(base) / text(plugins['library'], 'plugin library')).resolve())
     sources = result.setdefault('sources', [])
     if not isinstance(sources, list):
         raise ValueError('sources must be a list')
@@ -249,7 +258,9 @@ def implementation_identity():
                       'eval/run', 'eval/verification', 'eval/service', 'eval/containers'):
         files.update((root / directory).rglob('*.py'))
     for name in ('methods/endpoint_client.py', 'methods/apply.py', 'methods/source_tree.py',
-                 'harnessgrad/core/snapshot.py', 'harnessgrad/improvement/model.py',
+                 'harnessgrad/core/snapshot.py', 'harnessgrad/customization/plugins.py',
+                 'harnessgrad/customization/plugin_manifest.py', 'harnessgrad/customization/plugin_install.py',
+                 'harnessgrad/improvement/model.py',
                  'harnessgrad/improvement/contracts.py', 'harnessgrad/improvement/stages.py',
                  'methods/policy_ports/ace_proposal.py', 'methods/policy_ports/evo_harness_proposal.py',
                  'methods/policy_ports/gepa_proposal.py', 'methods/policy_ports/skillopt_fast.py',

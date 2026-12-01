@@ -198,3 +198,21 @@ def _plugin_problems(root):
     except (OSError, TypeError, ValueError) as exc:
         return [str(exc)]
     return []
+
+
+def apply_plugin_proposal(parent, destination, reply, *, options, library, protocol):
+    change = reply['plugin_changes']
+    if (set(reply) - {'plugin_changes', 'hypothesis'} or not isinstance(change, dict)
+            or set(change) != {'install', 'remove'} or not isinstance(change['remove'], list)
+            or not all(isinstance(name, str) for name in change['remove'])):
+        raise ValueError('plugin_changes needs install and remove lists')
+    refs, remove = plugins.references(change['install']), change['remove']
+    allowed = {row['ref']: row['sha256'] for row in options.get('install', [])}
+    if (not (refs or remove) or not set(refs) <= allowed.keys()
+            or not set(remove) <= set(options.get('remove', []))):
+        raise ValueError('plugin change is outside the authorized catalog')
+    sha, installed = assemble(parent, destination, refs, library=library, protocol=protocol,
+                              remove=remove, expected=allowed)
+    return {'changed': sha != identity(parent), 'problems': basic_check(destination),
+            'path': str(destination), 'sha256': sha, 'hypothesis': reply.get('hypothesis', ''),
+            'plugins': installed}
