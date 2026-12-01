@@ -22,7 +22,7 @@ from harnessgrad.personal.evolution_contracts import (
 )
 from harnessgrad.personal.evolution_queue import EvolutionQueue, EvolutionQueueStore
 from harnessgrad.personal.reproduction import (
-    INSTRUCTION_RULE,
+    INSTRUCTION_REPRODUCTION,
     INSTRUCTION_SCENARIO,
     ScenarioMismatch,
     compare_runs,
@@ -214,8 +214,7 @@ class PersonalEvolution:
         prepared: PreparedExtension, candidate_files: Mapping[str, str], *,
         intent: str, conditions: tuple[str, ...], reproduction: Mapping[str, str],
     ) -> JobRef:
-        if reproduction != {'scenario': INSTRUCTION_SCENARIO, 'input': 'Review instruction text',
-                            'expected': INSTRUCTION_RULE}:
+        if reproduction != INSTRUCTION_REPRODUCTION:
             raise PortRejected('scenario_unavailable')
         try:
             validate_conditions(conditions)

@@ -28,7 +28,8 @@ that the baseline fails and the fixed candidate passes without involving the per
 - The offline checker supports a B reproduction plan with scenario `python-related-tests`,
   input `Review instruction text`, and expected text `Run related tests before delivery after
   changing Python code.`. For a matching plan, `evolution_job` gives the stable C task identity
-  `(profile_id, project_id, job_id)`.
+  `(profile_id, project_id, job_id)`. The planner receives this reproduction object when
+  `instruction.md` is the sole selected surface. A retry reuses its original frozen prompt.
 - Other reproduction plans keep their ready proposal and diff. The result has
   `evolution_job: null` and `evolution_review.status: unmeasured` with reason
   `scenario_unavailable`. A matching plan with a criterion over the queue's 1,024 UTF-8 byte

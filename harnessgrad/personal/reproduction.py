@@ -16,6 +16,9 @@ from harnessgrad.personal.contracts import digest, encode, identifier
 SCHEMA = 'harnessgrad.personal.evolution-check.v1'
 INSTRUCTION_SCENARIO = 'python-related-tests'
 INSTRUCTION_RULE = 'Run related tests before delivery after changing Python code.'
+INSTRUCTION_REPRODUCTION = {
+    'scenario': INSTRUCTION_SCENARIO, 'input': 'Review instruction text', 'expected': INSTRUCTION_RULE,
+}
 MAX_LOG_BYTES = 64 * 1024
 MAX_FILES = 50
 MAX_FILE_BYTES = 64 * 1024
@@ -91,9 +94,8 @@ class ScenarioMismatch(ValueError):
 
 
 def instruction_scenario(baseline: dict[str, str], candidate: dict[str, str]) -> ReproductionScenario:
-    if (set(baseline) != set(candidate) or 'instruction.md' not in baseline
-            or any(not isinstance(path, str) or not isinstance(text, str)
-                   for files in (baseline, candidate) for path, text in files.items())):
+    if any(set(files) != {'instruction.md'} or not isinstance(files['instruction.md'], str)
+           for files in (baseline, candidate)):
         raise ScenarioMismatch('scenario_mismatch')
     test = (
         'import pathlib\nimport unittest\n\n'

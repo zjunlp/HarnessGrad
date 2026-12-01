@@ -16,8 +16,8 @@ from harnessgrad.personal import records
 from harnessgrad.personal.adapters import codex
 from harnessgrad.personal.adapters.contracts import HostBinding, TargetSelection
 from harnessgrad.personal.api import PersonalServer
-from harnessgrad.personal.contracts import SurfaceRef, digest
-from harnessgrad.personal.evolution_contracts import CandidateRequest, Scope
+from harnessgrad.personal.contracts import SurfaceRef, digest, encode
+from harnessgrad.personal.evolution_contracts import CandidateRequest, PortRejected, Scope
 from harnessgrad.entrypoints.personal import main as personal_main
 from harnessgrad.personal.fixtures import ScriptedModelClient
 from harnessgrad.personal.profile import load_model_settings
@@ -73,16 +73,16 @@ def terminal(request, path, *, statuses=('retest_passed', 'retest_failed', 'not_
     pytest.fail('evolution job did not reach a review state')
 
 
-def ready_proposal(request, path):
+def finish_proposal(request, path, *, expected='ready'):
     assert request(path, {})[0] == 200
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         proposal = request(path)[1]['proposal']
         if proposal['status'] in ('ready', 'failed'):
-            assert proposal['status'] == 'ready', proposal
+            assert proposal['status'] == expected, proposal
             return proposal
         time.sleep(.02)
-    pytest.fail('proposal did not become ready')
+    pytest.fail(f'proposal did not reach {expected}')
 
 
 def fixture(tmp_path, *, text='Keep changelogs concise.\n', client=None):
@@ -135,7 +135,8 @@ def test_feedback_proposal_runs_real_c_job_and_report_survives_restart(tmp_path)
     receipt = feedback(service, project_id)
     proposal_path = f'projects/{project_id}/feedback/{receipt["id"]}/proposal'
     with running(service) as request:
-        proposal = ready_proposal(request, proposal_path)
+        proposal = finish_proposal(request, proposal_path)
+        assert encode(PLAN['reproduction']) in client.requests[0]['messages'][0]['content']
         job = proposal['result']['evolution_job']
         path = f'projects/{project_id}/evolution/{job["job_id"]}'
         view = terminal(request, path)
@@ -184,7 +185,7 @@ def test_ineligible_review_preserves_ready_proposal(tmp_path, reproduction_chang
     item = feedback(service, project_id)
     path = f'projects/{project_id}/feedback/{item["id"]}/proposal'
     with running(service) as request:
-        proposal = ready_proposal(request, path)
+        proposal = finish_proposal(request, path)
         result = proposal['result']
         assert INSTRUCTION_RULE in result['diff'] and not result['verified']
         assert result['evolution_job'] is None
@@ -197,6 +198,25 @@ def test_ineligible_review_preserves_ready_proposal(tmp_path, reproduction_chang
     with running(PersonalService(service.root)) as request:
         assert request(path)[1]['proposal'] == proposal
     assert instruction.read_bytes() == original.encode()
+
+
+@pytest.mark.skipif(not codex._secure_access_available(), reason='safe selected read unavailable')
+def test_rejected_snapshot_fails_the_proposal_with_its_original_reason(tmp_path, monkeypatch):
+    original = 'Keep changelogs concise.\n'
+    edit = {'path': 'instruction.md', 'old': original, 'new': original + INSTRUCTION_RULE + '\n'}
+    client = ScriptedModelClient([PLAN, {'edits': [edit]}])
+    service, project_id, _ = fixture(tmp_path, text=original, client=client)
+    item = feedback(service, project_id)
+    path = f'projects/{project_id}/feedback/{item["id"]}/proposal'
+
+    def stale(_scope, _snapshot):
+        raise PortRejected('stale_snapshot')
+
+    monkeypatch.setattr(service.evolution.artifacts, 'register_snapshot', stale)
+    with running(service) as request:
+        proposal = finish_proposal(request, path, expected='failed')
+        assert proposal['result'] == {'code': 'stale_snapshot'}
+        assert service.evolution.store.job_count() == 0
 
 
 @pytest.mark.skipif(not codex._secure_access_available(), reason='safe selected read unavailable')

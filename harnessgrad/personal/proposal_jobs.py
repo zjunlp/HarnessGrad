@@ -147,6 +147,8 @@ class ProposalWorker:
                         reproduction=plan['reproduction'],
                     )
                 except PortRejected as error:
+                    if error.reason_code not in ('scenario_unavailable', 'invalid_conditions'):
+                        raise
                     review['evolution_review'] = {'status': 'unmeasured', 'reason_code': error.reason_code}
             self.store.models.complete(model.job_id)
             advance('ready', result={
@@ -161,6 +163,8 @@ class ProposalWorker:
         except (SurfaceError, ProposalUnavailable, ValueError, OSError, RuntimeError, sqlite3.Error) as error:
             unavailable = isinstance(error, ProposalUnavailable)
             code = error.code if isinstance(error, (SurfaceError, ProposalUnavailable)) else 'proposal_failed'
+            if isinstance(error, PortRejected):
+                code = error.reason_code
             try:
                 advance('interrupted' if unavailable else 'failed', result={'code': code})
             except ProposalStopped:
