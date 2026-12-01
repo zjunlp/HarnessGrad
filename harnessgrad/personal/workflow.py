@@ -48,13 +48,16 @@ def _validate_record(record, model, selected):
     _reject_credential(record, model.settings.method.api_key)
 
 
-def _planner(clarified):
-    return (planning.SYSTEM + ' The clarification is the user’s answer to your saved question.'
-            if clarified else planning.SYSTEM)
+def _planners(selected, clarified):
+    original = (planning.SYSTEM + ' The clarification is the user’s answer to your saved question.'
+                if clarified else planning.SYSTEM)
+    if set(selected['surfaces']) == {'instruction.md'}:
+        return (original + planning.INSTRUCTION_REVIEW_GUIDANCE, original)
+    return (original,)
 
 
-def _binding(selected, clarified):
-    return {'request_sha256': digest(selected), 'planner_sha256': digest(_planner(clarified))}
+def _binding(selected, planner):
+    return {'request_sha256': digest(selected), 'planner_sha256': digest(planner)}
 
 
 def _plan_kind(kind, clarified):
@@ -83,20 +86,20 @@ def _reference(record_id, record, *, clarified=False):
 
 def _freeze_request(model, selected, clarified):
     store = model.store
-    binding = _binding(selected, clarified)
     kind, stage = _plan_kind('requested', clarified), _plan_stage(clarified)
     with store.connection() as db, store.transaction(db):
         prior = _event(db, model.job_id, kind)
-        if prior is not None and prior != binding:
-            raise ValueError('planning inputs differ from the frozen job')
         # Older interrupted attempts have a model ledger but no request event.
-        expected = digest({'stage': stage, 'system': _planner(clarified), 'prompt': encode(selected)})
-        calls = db.execute('SELECT input_sha256 FROM model_calls WHERE job_id=? AND stage=?',
-                           (model.job_id, stage)).fetchall()
-        if any(row['input_sha256'] != expected for row in calls):
-            raise ValueError('planning inputs differ from the frozen job')
-        if prior is None:
-            store.add_event(db, model.job_id, kind, binding)
+        calls = {row['input_sha256'] for row in db.execute(
+            'SELECT input_sha256 FROM model_calls WHERE job_id=? AND stage=?', (model.job_id, stage))}
+        for planner in _planners(selected, clarified):
+            binding = _binding(selected, planner)
+            expected = digest({'stage': stage, 'system': planner, 'prompt': encode(selected)})
+            if (prior is None or prior == binding) and (not calls or calls == {expected}):
+                if prior is None:
+                    store.add_event(db, model.job_id, kind, binding)
+                return planner
+        raise ValueError('planning inputs differ from the frozen job')
 
 
 def _finalize(model, selected, record_id, record, clarified):
@@ -104,7 +107,8 @@ def _finalize(model, selected, record_id, record, clarified):
     question = record['plan']['question']
     reference = {**_reference(record_id, record, clarified=clarified), 'storage': 'job'}
     with store.connection() as db, store.transaction(db):
-        if _event(db, model.job_id, _plan_kind('requested', clarified)) != _binding(selected, clarified):
+        frozen = _event(db, model.job_id, _plan_kind('requested', clarified))
+        if all(frozen != _binding(selected, planner) for planner in _planners(selected, clarified)):
             raise ValueError('published plan has no matching frozen request')
         kind = _plan_kind('recorded', clarified)
         prior = _event(db, model.job_id, kind)
@@ -199,8 +203,8 @@ def plan_feedback(model, project_id: str, feedback_id: str, *, skills=None, inst
         prior = _existing(model, selected, clarified)
         if prior is not None:
             return prior
-        _freeze_request(model, selected, clarified)
-        reply = model.for_stage(_plan_stage(clarified), system_prompt=_planner(clarified))(encode(selected))
+        planner = _freeze_request(model, selected, clarified)
+        reply = model.for_stage(_plan_stage(clarified), system_prompt=planner)(encode(selected))
         _reject_credential(reply, model.settings.method.api_key)
         plan = planning.parse_reply(reply, selected)
         record = decode(encode({'schema': 'harnessgrad.personal.plan.v1', 'job_id': model.job_id,

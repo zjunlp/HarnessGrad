@@ -1,7 +1,8 @@
 """Project-scoped proposal receipts and replayable state transitions."""
 from __future__ import annotations
 
-from harnessgrad.personal.contracts import decode, encode, identifier
+from harnessgrad.personal import records
+from harnessgrad.personal.contracts import decode, digest, encode, identifier
 
 ACTIVE = ('collecting', 'planning', 'proposing', 'checking')
 TERMINAL = ('ready', 'needs_input', 'no_change', 'failed', 'interrupted', 'cancelled')
@@ -51,8 +52,31 @@ class ProposalRunStore:
         status = row['status']
         if row['owner'] != owner and status in ACTIVE:
             status = 'interrupted'
-        return {'feedback_id': feedback_id, 'status': status, 'job_id': row['job_id'],
-                'result': decode(row['result']) if row['result'] is not None else None}
+        result = decode(row['result']) if row['result'] is not None else None
+        if status == 'ready' and result and row['job_id'] and result.get('plan_id') and result.get('candidate_id'):
+            self._add_frozen_text(project_id, feedback_id, row['job_id'], result)
+        return {'feedback_id': feedback_id, 'status': status, 'job_id': row['job_id'], 'result': result}
+
+    def _add_frozen_text(self, project_id, feedback_id, job, result):
+        # Both immutable B publications predate C. Never reopen the live project on a history read.
+        try:
+            job_dir = digest(job)
+            plan_dir = self.events.path.parent / 'plans' / job_dir
+            candidate = records.read(self.events.path.parent / 'candidates' / job_dir, result['candidate_id'])
+            if candidate['plan_id'] != result['plan_id']:
+                return
+            for folder in (plan_dir, plan_dir / 'clarification', plan_dir.parent):
+                try:
+                    plan = records.read(folder, result['plan_id'])
+                except (OSError, ValueError):
+                    continue
+                if all((item['job_id'], item['project_id'], item['feedback_id']) == (job, project_id, feedback_id)
+                       for item in (candidate, plan)):
+                    original = plan['selected_input']['surfaces']['instruction.md']
+                    result.update(original_text=original, candidate_sha256=digest({'files': candidate['files']}))
+                break
+        except (KeyError, OSError, ValueError):
+            pass  # Older or unavailable publications still have their saved Diff.
 
     def after(self, project_id: str, feedback_id: str, after: int) -> list[dict]:
         if type(after) is not int or not 0 <= after < 2**63:

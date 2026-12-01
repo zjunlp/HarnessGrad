@@ -47,6 +47,7 @@ usage:
   {program} personal model-config|model-demo  explicit model config and offline budget demo
   {program} personal plan-demo              offline feedback-to-plan demo
   {program} personal evolution-check        offline C1 baseline or C2 comparison receipt
+  {program} personal evolution-demo         feedback-to-job offline review demo
   {program} version                     print the installed version
   {program} --version                   the same, as a flag
 

@@ -5,11 +5,11 @@ from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 import sqlite3
 
-from harnessgrad.personal.contracts import MAX_BYTES, decode, digest, encode
+from harnessgrad.personal.contracts import MAX_BYTES, decode, digest, encode, identifier
 from harnessgrad.personal.execution_lock import execution_lock
 from harnessgrad.personal.learning.contracts import LearningScope
 from harnessgrad.personal.learning.maintenance_contracts import (
-    CurrentVersion, ItemRevision, LearningItem, MaintenanceDecision, MaintenanceRequest,
+    CurrentVersion, ItemRevision, LearningItem, MaintenanceDecision, MaintenanceEntry, MaintenanceRequest,
     OperationRef, VersionEntry, VersionReceipt,
 )
 from harnessgrad.personal.learning.reflection_contracts import CandidateRequest, JobRef, SnapshotRef
@@ -172,6 +172,13 @@ class MaintenanceStore:
                               'AND dispatch_sha256 IS NOT NULL AND job_id IS NULL', (*scope.key(), item_id))
             actions = tuple(MaintenanceRecord.from_row(row) for row in rows)
         return tuple(record for record in actions if record.decision.status == 'needs_rollback')
+
+    def item_actions(self, scope: LearningScope, item_id: str) -> tuple[MaintenanceEntry, ...]:
+        with closing(self.store.connection()) as db:
+            rows = db.execute(f'SELECT * FROM maintenance_decisions WHERE {SCOPE} AND item_id=? ORDER BY rowid',
+                              (*scope.key(), identifier(item_id)))
+            records = (MaintenanceRecord.from_row(row) for row in rows)
+            return tuple(MaintenanceEntry(record.request, record.decision) for record in records)
 
     def save_action(self, record: MaintenanceRecord, updates: tuple[Revision, ...] = ()) -> None:
         request = record.request

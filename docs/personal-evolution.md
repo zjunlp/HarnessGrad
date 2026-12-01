@@ -313,3 +313,134 @@ call already admitted for dispatch may finish within its existing timeout;
 cancellation prevents publishing a Diff.
 Unconfigured services and platforms without safe reads can still record feedback
 and reopen saved results. This flow leaves proposals unapplied and unverified.
+
+## Submit a selected learning decision to the local queue
+
+The trusted Python entry point is `PersonalService.open_learning(project_id, source,
+ask=..., read_existing=..., confirm_policy=..., reports=...)`. Register the project
+with the service first. This release selects the default profile, the project's
+root `AGENTS.md` and the `python-related-tests` scenario. The source adapter and
+reflection callback are supplied by the caller. Tests use a selected synthetic
+import and a scripted reply. Expanding the learning policy requires an explicit
+confirmation through the existing D1 verifier.
+
+```python
+learning = service.open_learning(project_id, source, ask=scripted_reply,
+                                 read_existing=read_existing, confirm_policy=confirm_policy)
+learning.intake.update_learning_policy(authorized_update)
+page = learning.intake.poll_source(learning.scope, source_id)
+for decision in page.receipts:
+    if decision.decision.status == 'triggered':
+        result = learning.submit_decision(decision.seq)
+        if result.job is not None:
+            view = learning.read_job(result.job.job_id)
+            events = learning.read_events(result.job.job_id, after=0)
+```
+
+On restart, obtain the original decision sequence from
+`learning.intake.store.read_receipts(learning.scope, after=...)` and call
+`submit_decision(seq)` again. Recovery reuses the saved candidate and queue key
+even after the source cursor advances. The state root holds the D1/D2 database
+(`learning.sqlite3`), C queue (`evolution.sqlite3`) and scoped immutable
+`evolution-artifacts/` records. D publishes the frozen inputs under their original
+references in C's artifact registry before submitting. C's worker checks the
+selected project bytes before executing the review. Read subsequent event pages
+using the previous `next_after`.
+
+`read_review(job_id)` returns `None` while the comparison is pending. The local
+service returns C's persisted comparison dictionary, including the baseline and
+candidate runs and captured output, after checking the job identity and D's frozen
+request. An explicitly supplied v1 report reader still returns a `LearningReview`.
+
+From a scratch directory outside the checkout, using PowerShell and Python 3.12+
+with pytest, set `$repo` to the checkout and run:
+
+```powershell
+$env:PYTHONPATH = $repo
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+python -B -X utf8 -m pytest -q -rs -p no:cacheprovider --basetemp ./pytest-learning-queue `
+    "$repo/tests/quality/test_personal_learning_queue.py"
+```
+
+## Correct or retire a learning proposal
+
+Use the project-bound Python handle returned by `open_learning`. An existing
+D2 job can enter maintenance after a service restart. Open the item with its
+original job ID and submit a correction against the revision the user reviewed.
+
+```python
+from harnessgrad.personal.learning.maintenance_contracts import ItemRevision, MaintenanceRequest
+
+item = learning.track_job(original_job_id)
+request = MaintenanceRequest(
+    learning.scope, 'correct', (ItemRevision(item.item_id, item.revision),),
+    reason='Clarify when to run tests', idempotency_key='clarify-delivery-rule',
+    correction='- Run related tests before delivery after changing Python code.',
+)
+decision = learning.request_maintenance(request)
+if decision.status == 'needs_candidate':
+    submitted = learning.submit_maintenance_candidate(decision.decision_id)
+    report = learning.read_review(submitted.job.job_id)
+```
+
+For a proposed rule, the replacement edits the saved candidate against its
+original selected snapshot. A change to the live baseline requires a new review.
+The correction keeps its own queue job, evidence references and report. Read
+`learning.read_item_actions(item.item_id)` after reopening the service to find
+the request and its submitted job. Use `read_item_history(item.item_id)` for the
+item revisions and original job. While the worker is running, `read_review`
+returns `None` and `read_job` exposes the current status. Replaying the same
+maintenance request and decision reuses the original job.
+
+Use the same request shape with `disable` or `archive` and omit `correction` to
+retire an item. For a proposed item this records a D-side revision and preserves
+both reports. A successful text retest leaves the item proposed. Applied items
+use the existing versioned correction and rollback path. A deployment can pass
+its C3 `VersionPort` as `versions=` when opening learning. Only a matching
+application receipt can activate a correction. An installed-file rollback uses
+the C3 authorization reference and operation receipt.
+
+## Read a feedback proposal's review in the personal window
+
+Open **反馈历史 → 查看反馈与提案**. The window displays the selected feedback,
+evidence and saved native Diff. For ready proposals it can also show the original
+`AGENTS.md` from the immutable planning record, even if the project file has since
+changed. Records without the original publication can still show their saved Diff.
+
+The local B producer persists the scoped C identity in `proposal.result.evolution_job`.
+The page follows the project-scoped C job and its `comparisons/{comparison_ref}`
+resource, whose report contains both runs. The existing B `proposal.job_id`
+identifies its model budget. Opening a history entry only reads data.
+A missing C reference shows the legacy state.
+
+Receipts from a v1 provider with `result.job_ref` retain their separate report,
+run and artifact reads. The page compares the frozen snapshot and
+candidate digests to B's saved records before displaying the runs. B's SSE cursor
+and C's JSON `next_after` advance independently. After reconnection the page
+reads the job again. A refresh restores the selected project and feedback from
+this tab's session storage. A restarted service on a new origin can reopen the
+same feedback from its own history.
+
+The two run sections display each recorded attempt, command, exit code and log.
+For a v1 `retest_passed` receipt, both the page and the learning service check
+every attempt. Each baseline must miss the criterion and each candidate must
+meet it using the same command. The fixed `python-related-tests` scenario also
+requires a recorded nonzero baseline exit and a zero candidate exit. A
+contradictory pass is rejected when read. Historical receipts stay intact.
+The `python-related-tests` verdict describes instruction text. Adoption requires
+an independent scoped version receipt, discoverable through an optional
+`version_receipt_ref`. A C reply is enabled only for an open question and uses
+the scoped question ID. The local service deduplicates by question and answer.
+
+Run the focused checks from a temporary directory outside the checkout with
+`$repo` set to its absolute path:
+
+```powershell
+$env:PYTHONPATH = $repo
+$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+$scripts = Get-ChildItem "$repo/console/static/personal-*.test.js" | ForEach-Object FullName
+node --test @scripts
+python -B -X utf8 -m pytest -q -rs -p no:cacheprovider --basetemp ./pytest-review `
+    "$repo/tests/quality/test_personal_proposal_flow.py" "$repo/tests/quality/test_personal_learning_queue.py" `
+    "$repo/tests/quality/test_personal_evolution_queue.py"
+```

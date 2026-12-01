@@ -1,5 +1,6 @@
 (function(root) {
   'use strict';
+  const review = typeof module !== 'undefined' && module.exports ? require('./personal-review') : root.HGPersonalReview;
   const active = new Set(['collecting', 'planning', 'proposing', 'checking']);
   const messages = {
     collecting: '正在读取项目指令', planning: '正在根据反馈制定计划',
@@ -34,20 +35,27 @@
     return current;
   }
 
-  function create({read, start, reply, cancel, updates, render,
+  function create({read, start, reply, cancel, updates, render, reviewApi,
+    reviewWait = () => new Promise(resolve => setTimeout(resolve, 1500)),
     wait = () => new Promise(resolve => setTimeout(resolve, 350))}) {
     let version = 0, controller;
-    function reset() { version++; controller?.abort(); render(null); }
-    async function open(project, feedback, action, initial = null) {
+    let pendingReply;
+    function stop() { version++; controller?.abort(); }
+    function reset() { stop(); pendingReply = undefined; render(null); }
+    async function open(project, feedback, action, initial = null, initialReview = null) {
       const current = ++version;
       controller?.abort();
       const abort = controller = new AbortController();
       let proposal = initial, after = 0, readFailures = 0;
       const display = (extra = {}) => render({project, feedback, proposal, ...extra});
-      display({loading: true});
+      display({loading: true, review: initialReview});
       try {
-        ({proposal} = await action(project, feedback));
+        ({proposal} = await action(project, feedback, abort.signal));
         while (current === version) {
+          if (proposal?.feedback_id && proposal.feedback_id !== feedback) {
+            proposal = null;
+            throw Error('提案回执与当前反馈不匹配。');
+          }
           display();
           if (!active.has(proposal?.status)) break;
           if (updates) {
@@ -57,20 +65,39 @@
           } else await wait();
           if (current !== version) break;
           try {
-            ({proposal} = await read(project, feedback));
+            ({proposal} = await read(project, feedback, abort.signal));
             readFailures = 0;
           } catch (error) {
             if (++readFailures >= 3) throw error;
             await wait();
           }
         }
+        if (current === version && review.linkedJob(proposal?.result) && reviewApi) {
+          await review.watch({api: reviewApi, project, result: proposal.result, signal: abort.signal,
+            wait: reviewWait, display: value => { if (current === version) display({review: value}); }});
+        }
       } catch (error) {
-        if (current === version) display({error: errors[error.code] || error.message});
+        if (current === version) display({error: errors[error.code] || error.message, review: initialReview});
       }
     }
-    return {reset, show: (project, feedback, generate = false) => open(project, feedback, generate ? start : read),
+    async function answerReview(project, feedback, proposal, question, answer, currentReview) {
+      const job = review.linkedJob(proposal.result);
+      const local = Boolean(proposal.result.evolution_job);
+      const key = JSON.stringify([job, question, answer]);
+      if (!pendingReply || pendingReply.key !== key) pendingReply = {key, id: 'reply_' + root.crypto.randomUUID()};
+      await open(project, feedback, async (_id, _feedback, signal) => {
+        if (job.project_id !== project || job.profile_id !== 'default') throw Error('任务归属不匹配。');
+        const payload = {question_id: question, answer};
+        if (!local) payload.idempotency_key = pendingReply.id;
+        const view = await reviewApi(review.paths(job, local).task + '/reply', payload, {signal});
+        if (!review.sameJob(view?.job, job)) throw Error('回复回执的任务归属不匹配。');
+        if (!signal.aborted) pendingReply = undefined;
+        return {proposal};
+      }, proposal, currentReview);
+    }
+    return {reset, stop, answerReview, show: (project, feedback, generate = false) => open(project, feedback, generate ? start : read),
       reply: (project, feedback, question, answer, current) => open(project, feedback,
-        (id, receipt) => reply(id, receipt, question, answer), current),
+        (id, receipt, signal) => reply(id, receipt, question, answer, signal), current),
       cancel: (project, feedback, current) => open(project, feedback, cancel, current)};
   }
 
@@ -106,6 +133,8 @@
     return summary;
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = {create, describe, lastEventId, summarizeDiff};
-  else root.HGPersonalProposal = {create, describe, summarizeDiff};
+  const exported = {create, describe, lastEventId, summarizeDiff, renderReview: review.render,
+    linkedJob: review.linkedJob, initialReview: review.initialReview};
+  if (typeof module !== 'undefined' && module.exports) module.exports = exported;
+  else root.HGPersonalProposal = exported;
 })(typeof window === 'undefined' ? globalThis : window);

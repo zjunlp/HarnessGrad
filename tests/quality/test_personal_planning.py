@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harnessgrad.personal import records
+from harnessgrad.personal import planning, records
 from harnessgrad.personal.contracts import decode, digest, encode
 from harnessgrad.personal.event_store import EventStore
 from harnessgrad.personal.fixtures import ScriptedModelClient
@@ -146,6 +146,24 @@ def test_failed_attempt_can_retry_the_same_input_with_the_same_budget(selected):
         plan_feedback(model, project, feedback, instruction=SURFACE)
     assert plan_feedback(model, project, feedback, instruction=SURFACE)['plan']['decision'] == 'plan_ready'
     assert len(client.requests) == model.usage()['logical_calls'] == 2
+
+
+@pytest.mark.parametrize('keep_request_event', [True, False])
+def test_instruction_plan_retry_uses_the_original_frozen_prompt(selected, monkeypatch, keep_request_event):
+    service, project, feedback, _ = selected
+    surface = ('instruction.md', 'Run the selected task.')
+    model, client = session(selected, [reply(targets=['unknown.md']), reply(targets=['instruction.md'])])
+    with monkeypatch.context() as old:
+        old.setattr(planning, 'INSTRUCTION_REVIEW_GUIDANCE', '')
+        with pytest.raises(ValueError, match='undiscovered'):
+            plan_feedback(model, project, feedback, instruction=surface)
+    if not keep_request_event:
+        with service.store.connection() as db:
+            db.execute("DELETE FROM evolution_events WHERE job_id=? AND type='plan.requested'", (model.job_id,))
+    plan = plan_feedback(model, project, feedback, instruction=surface)
+    assert plan['plan']['decision'] == 'plan_ready'
+    assert len(client.requests) == 2
+    assert all(request['messages'][0]['content'] == planning.SYSTEM for request in client.requests)
 
 
 @pytest.mark.parametrize('finished', [False, True])

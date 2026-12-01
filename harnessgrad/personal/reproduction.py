@@ -14,6 +14,11 @@ from harnessgrad.improvement.contracts import is_relative_path
 from harnessgrad.personal.contracts import digest, encode, identifier
 
 SCHEMA = 'harnessgrad.personal.evolution-check.v1'
+INSTRUCTION_SCENARIO = 'python-related-tests'
+INSTRUCTION_RULE = 'Run related tests before delivery after changing Python code.'
+INSTRUCTION_REPRODUCTION = {
+    'scenario': INSTRUCTION_SCENARIO, 'input': 'Review instruction text', 'expected': INSTRUCTION_RULE,
+}
 MAX_LOG_BYTES = 64 * 1024
 MAX_FILES = 50
 MAX_FILE_BYTES = 64 * 1024
@@ -84,6 +89,31 @@ class ComparisonReport:
     apply_eligible: bool
 
 
+class ScenarioMismatch(ValueError):
+    """Frozen artifacts cannot be compared by the selected registered scenario."""
+
+
+def instruction_scenario(baseline: dict[str, str], candidate: dict[str, str]) -> ReproductionScenario:
+    if any(set(files) != {'instruction.md'} or not isinstance(files['instruction.md'], str)
+           for files in (baseline, candidate)):
+        raise ScenarioMismatch('scenario_mismatch')
+    test = (
+        'import pathlib\nimport unittest\n\n'
+        f'RULE = {INSTRUCTION_RULE!r}\n\n'
+        'class InstructionPolicyTest(unittest.TestCase):\n'
+        '    def test_related_tests_rule(self):\n'
+        "        text = pathlib.Path('instruction.md').read_text(encoding='utf-8')\n"
+        '        self.assertIn(RULE, text)\n\n'
+        "if __name__ == '__main__':\n    unittest.main()\n"
+    )
+    baseline_files = {**baseline, 'test_instruction_policy.py': test}
+    candidate_files = {**candidate, 'test_instruction_policy.py': test}
+    return ReproductionScenario(
+        INSTRUCTION_SCENARIO, baseline_files, candidate_files,
+        ('{python}', '-m', 'unittest', '-v', 'test_instruction_policy.py'), 5.0,
+    )
+
+
 def _render_command(command: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(sys.executable if part == '{python}' else part for part in command)
 
@@ -152,6 +182,14 @@ def run_scenario(scenario: ReproductionScenario, state_root: Path, *, phase: str
 def compare_scenario(scenario: ReproductionScenario, state_root: Path) -> ComparisonReport:
     baseline = run_scenario(scenario, state_root, phase='baseline')
     candidate = run_scenario(scenario, state_root, phase='candidate')
+    return compare_runs(scenario.scenario_id, baseline, candidate, state_root)
+
+
+def compare_runs(
+    scenario_id: str, baseline: RunRecord, candidate: RunRecord, state_root: Path,
+) -> ComparisonReport:
+    if baseline.scenario_id != scenario_id or candidate.scenario_id != scenario_id:
+        raise ScenarioMismatch('scenario_mismatch')
     comparable = (baseline.command == candidate.command and baseline.reason_code is None
                   and candidate.reason_code is None and baseline.source_unchanged and candidate.source_unchanged)
     if not comparable:
@@ -163,7 +201,7 @@ def compare_scenario(scenario: ReproductionScenario, state_root: Path) -> Compar
         status, reason = 'retest_passed', None
     else:
         status, reason = 'retest_failed', 'candidate_failed'
-    report = ComparisonReport('comparison_' + uuid.uuid4().hex, scenario.scenario_id, baseline, candidate,
+    report = ComparisonReport('comparison_' + uuid.uuid4().hex, scenario_id, baseline, candidate,
                               comparable, status, reason, status == 'retest_passed')
     report_root = state_root / 'evolution-reports'
     report_root.mkdir(parents=True, exist_ok=True)

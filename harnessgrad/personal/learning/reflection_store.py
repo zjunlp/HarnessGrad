@@ -7,6 +7,7 @@ import sqlite3
 
 from harnessgrad.personal.contracts import decode, digest, encode
 from harnessgrad.personal.execution_lock import execution_lock
+from harnessgrad.personal.evolution_contracts import Scope
 from harnessgrad.personal.learning.reflection_contracts import (
     CandidateRequest,
     Experience,
@@ -45,6 +46,15 @@ class ReflectionRecord:
     job: JobRef | None = None
     call_started: bool = False
 
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> ReflectionRecord:
+        return cls(
+            ReflectionDraft.from_json(row['draft']) if row['draft'] is not None else None,
+            CandidateRequest.from_dict(decode(row['candidate'])) if row['candidate'] is not None else None,
+            JobRef(row['profile_id'], row['project_id'], row['job_id']) if row['job_id'] is not None else None,
+            call_started=row['call_started'] is not None,
+        )
+
 
 class ReflectionStore:
     def __init__(self, store: LearningStore):
@@ -52,7 +62,30 @@ class ReflectionStore:
 
     @staticmethod
     def key(request: ReflectionInput) -> str:
-        return 'd2_' + digest([*request.scope.key(), request.evidence_refs])
+        return ReflectionStore._evidence_key(request.scope, request.evidence_refs)
+
+    @staticmethod
+    def _evidence_key(scope: Scope, evidence_refs: tuple[str, ...]) -> str:
+        return 'd2_' + digest([*scope.key(), evidence_refs])
+
+    def frozen_candidate(self, scope: Scope, evidence_refs: tuple[str, ...]) -> CandidateRequest | None:
+        """Find the exact published request even if the live project has since changed."""
+        with closing(self.store.connection()) as db:
+            row = db.execute(f'SELECT candidate FROM reflections WHERE {SCOPE} AND id=?',
+                             (*scope.key(), self._evidence_key(scope, evidence_refs))).fetchone()
+        return CandidateRequest.from_dict(decode(row['candidate'])) if row and row['candidate'] else None
+
+    def candidate_for_job(self, job: JobRef) -> CandidateRequest | None:
+        with closing(self.store.connection()) as db:
+            row = db.execute(f'SELECT candidate FROM reflections WHERE {SCOPE} AND job_id=?',
+                             (*job.scope.key(), job.job_id)).fetchone()
+        return CandidateRequest.from_dict(decode(row['candidate'])) if row and row['candidate'] else None
+
+    def submitted_for_job(self, job: JobRef) -> ReflectionRecord | None:
+        with closing(self.store.connection()) as db:
+            row = db.execute(f'SELECT * FROM reflections WHERE {SCOPE} AND job_id=?',
+                             (*job.scope.key(), job.job_id)).fetchone()
+        return ReflectionRecord.from_row(row) if row else None
 
     def lock(self, request: ReflectionInput):
         database = self.store.path.resolve()
@@ -70,14 +103,7 @@ class ReflectionStore:
     def read(self, request: ReflectionInput) -> ReflectionRecord | None:
         with closing(self.store.connection()) as db:
             row = self._row(db, request)
-        if row is None:
-            return None
-        return ReflectionRecord(
-            ReflectionDraft.from_json(row['draft']) if row['draft'] is not None else None,
-            CandidateRequest.from_dict(decode(row['candidate'])) if row['candidate'] is not None else None,
-            JobRef(*request.scope.key(), row['job_id']) if row['job_id'] is not None else None,
-            call_started=row['call_started'] is not None,
-        )
+        return ReflectionRecord.from_row(row) if row else None
 
     def claim(self, request: ReflectionInput) -> tuple[dict, ...]:
         scope = request.scope.key()

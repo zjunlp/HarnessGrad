@@ -41,7 +41,7 @@ test('a different project stays independent; edits cannot replace a running requ
   assert.deepEqual(calls.map(call => call.project_id), ['one', 'two']);
 });
 
-async function page({failedHistory = false, readReceipt} = {}) {
+async function page({failedHistory = false, readReceipt, history = [], saved = new Map(), proposal = null, readReview} = {}) {
   const nodes = new Map(), submitted = [], proposals = []; let generated = 0;
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -67,19 +67,21 @@ async function page({failedHistory = false, readReceipt} = {}) {
     }
     if (url.endsWith('/feedback')) {
       if (submitted.length && failedHistory) throw Error('list unavailable');
-      return response({feedback: submitted.map(row => ({...row, id: 'recorded-id'}))});
+      return response({feedback: [...history, ...submitted.map(row => ({...row, id: 'recorded-id'}))]});
     }
     if (url.endsWith('/feedback/recorded-id')) {
-      const receipt = {...submitted[0], id: 'recorded-id'};
+      const receipt = {...(history[0] || submitted[0]), id: 'recorded-id'};
       return response(readReceipt ? await readReceipt(receipt) : receipt);
     }
     if (url.endsWith('/feedback/recorded-id/proposal')) {
       proposals.push(options.method);
-      return response({proposal: null});
+      return response({proposal});
     }
+    if (readReview && url.endsWith('/evolution/evo-one')) return response(readReview(proposals));
     return response({revision:1});
   };
-  const storage = {getItem: () => null, removeItem() {}};
+  const storage = {getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value),
+    removeItem: key => saved.delete(key)};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'personal.js'),'utf8'), {
     document, fetch, window: {HGPersonalDraft: require('./personal-draft.js'), HGPersonalWindow: require('./personal-window.js'),
       HGPersonalFeedback:{create}, HGPersonalProposal: require('./personal-proposal.js'),
@@ -125,6 +127,52 @@ test('submission and history open the same proposal without creating a second ta
   assert.match(ui.node('proposal-feedback').textContent, /A saved request/);
   assert.deepEqual(ui.proposals, ['GET', 'GET']);
   assert.equal(ui.submitted.length, 1);
+});
+
+test('refresh reopens the selected feedback read-only and leaving the detail clears that selection', async () => {
+  const saved = new Map(), history = [{id: 'recorded-id', kind: 'explicit_request', text: 'Saved feedback', evidence: []}];
+  const first = await page({saved, history});
+  await first.node('feedback-history').children[0].children[1].onclick();
+  const restored = await page({saved, history});
+  assert.equal(restored.node('proposal-page').hidden, false);
+  assert.match(restored.node('proposal-feedback').textContent, /Saved feedback/);
+  assert.deepEqual(restored.proposals, ['GET']);
+  assert.deepEqual(restored.submitted, []);
+  await restored.node('proposal-records').onclick();
+  const records = await page({saved, history});
+  assert.deepEqual(records.proposals, []);
+});
+
+test('an unmeasured proposal shows its reason without opening a review job', async () => {
+  for (const [reason, label] of [['scenario_unavailable', '场景不可用'], ['invalid_conditions', '验收条件超出复测支持的范围']]) {
+    const history = [{id: 'recorded-id', kind: 'explicit_request', text: 'Saved feedback', evidence: []}];
+    const proposal = {status: 'ready', result: {evolution_job: null,
+      evolution_review: {status: 'unmeasured', reason_code: reason}}};
+    const ui = await page({history, proposal});
+    await ui.node('feedback-history').children[0].children[1].onclick();
+    assert.equal(ui.node('review-title').textContent, '本次提案未复测');
+    assert.equal(ui.node('review-detail').textContent, label);
+    assert.equal(ui.node('review-refs').hidden, true);
+  }
+});
+
+test('a pending local review can be resumed from history without configuring the proposal model', async () => {
+  const history = [{id: 'recorded-id', kind: 'explicit_request', text: 'Saved feedback', evidence: []}];
+  const job = {profile_id: 'default', project_id: 'one', job_id: 'evo-one'};
+  const proposal = {status: 'ready', result: {evolution_job: job}};
+  const ui = await page({history, proposal, readReview: requests => ({
+    job, status: requests.includes('POST') ? 'no_change' : 'collecting'
+  })});
+  await ui.node('feedback-history').children[0].children[1].onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  const action = ui.node('proposal-refresh');
+  assert.deepEqual(ui.proposals, ['GET']);
+  assert.equal(action.hidden, false);
+  assert.equal(action.textContent, '继续复测');
+  await action.onclick();
+  assert.deepEqual(ui.proposals, ['GET', 'POST']);
+  assert.equal(action.textContent, '重新查看状态');
+  assert.equal(ui.node('review-title').textContent, '无需修改');
 });
 
 for (const failed of [false, true]) {

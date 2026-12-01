@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 
 from harnessgrad.improvement.contracts import selected_surfaces
 from harnessgrad.personal.contracts import encode
+from harnessgrad.personal.reproduction import INSTRUCTION_REPRODUCTION
 
 SYSTEM = (
     'Plan a personal Harness change using only the supplied user feedback, selected evidence, '
@@ -19,6 +20,11 @@ SYSTEM = (
     'Explicit requests and success observations cannot establish a historical failure. '
     'For a behavior fix with missing/incomplete evidence, ask for context first. '
     'Checks and plans grant no execution or write permission.'
+)
+INSTRUCTION_REVIEW_GUIDANCE = (
+    ' If the requested comparison checks whether instruction.md contains the exact rule below, '
+    'use this registered reproduction object verbatim: ' + encode(INSTRUCTION_REPRODUCTION) + '. '
+    'For other objectives or observed behavior, describe the appropriate comparison in your own words.'
 )
 
 

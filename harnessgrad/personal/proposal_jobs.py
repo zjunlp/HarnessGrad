@@ -9,6 +9,7 @@ import uuid
 
 from harnessgrad.personal.adapters.contracts import HostBinding, SurfaceError, TargetSelection
 from harnessgrad.personal.contracts import SurfaceRef
+from harnessgrad.personal.evolution_contracts import PortRejected
 from harnessgrad.personal.model import ModelSession
 from harnessgrad.personal.profile import ModelLimits, ModelSettings
 from harnessgrad.personal.proposal_run_store import ProposalStopped, ProposalUnavailable
@@ -21,9 +22,11 @@ LIMITS = ModelLimits(max_calls=3, execution_seconds=90, max_revisions=1)
 class ProposalWorker:
     """One owned task at a time; an interrupted task never dispatches again automatically."""
 
-    def __init__(self, store, adapter, settings: ModelSettings, *, fixture_client=None):
+    def __init__(self, store, adapter, settings: ModelSettings, *, fixture_client=None,
+                 evolution_submit=None):
         self.store, self.adapter, self.settings = store, adapter, settings
         self.fixture_client = fixture_client
+        self.evolution_submit = evolution_submit
         self.owner = uuid.uuid4().hex
         self._lock = Lock()
         self._closing = Event()
@@ -135,18 +138,33 @@ class ProposalWorker:
             prepared = self.adapter.prepare_extension(snapshot, candidate['files'])
             self.adapter.verify_selected(binding, snapshot)
             check_open()
+            review = {'evolution_job': None}
+            if self.evolution_submit is not None:
+                try:
+                    review['evolution_job'] = self.evolution_submit(
+                        project_id, feedback_id, snapshot, prepared, candidate['files'],
+                        intent=plan['intent'], conditions=tuple(plan['criteria']),
+                        reproduction=plan['reproduction'],
+                    )
+                except PortRejected as error:
+                    if error.reason_code not in ('scenario_unavailable', 'invalid_conditions'):
+                        raise
+                    review['evolution_review'] = {'status': 'unmeasured', 'reason_code': error.reason_code}
             self.store.models.complete(model.job_id)
             advance('ready', result={
                 'paths': [change.surface.path for change in prepared.changes], 'diff': prepared.diff,
                 'snapshot_sha256': prepared.snapshot_sha256, 'prepared_sha256': prepared.prepared_sha256,
                 'plan_id': record['record_id'], 'candidate_id': candidate['record_id'],
                 'fixture': candidate['fixture'], 'applied': False, 'verified': False,
+                **review,
             })
         except ProposalStopped:
             return
         except (SurfaceError, ProposalUnavailable, ValueError, OSError, RuntimeError, sqlite3.Error) as error:
             unavailable = isinstance(error, ProposalUnavailable)
             code = error.code if isinstance(error, (SurfaceError, ProposalUnavailable)) else 'proposal_failed'
+            if isinstance(error, PortRejected):
+                code = error.reason_code
             try:
                 advance('interrupted' if unavailable else 'failed', result={'code': code})
             except ProposalStopped:

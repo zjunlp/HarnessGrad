@@ -8,13 +8,22 @@ from pathlib import Path
 import pytest
 
 from harnessgrad.entrypoints.personal import main
-from harnessgrad.personal.reproduction import ReproductionScenario, compare_scenario, run_scenario
+from harnessgrad.personal.reproduction import (
+    ReproductionScenario, ScenarioMismatch, compare_scenario, instruction_scenario, run_scenario,
+)
 
 FIXTURE = Path(__file__).parents[1] / 'fixtures' / 'personal_evolution_python.json'
 
 
 def scenario() -> ReproductionScenario:
     return ReproductionScenario.from_dict(json.loads(FIXTURE.read_text(encoding='utf-8')))
+
+
+def test_instruction_check_rejects_an_additional_virtual_surface():
+    baseline = {'instruction.md': 'Original rule', 'notes.md': 'Other selected surface'}
+    candidate = {**baseline, 'instruction.md': 'New rule'}
+    with pytest.raises(ScenarioMismatch):
+        instruction_scenario(baseline, candidate)
 
 
 def test_c1_records_real_baseline_exit_logs_and_preserves_selected_sources(tmp_path):
