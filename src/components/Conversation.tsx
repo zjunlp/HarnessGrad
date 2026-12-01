@@ -349,12 +349,19 @@ const MarkdownBody = memo(function MarkdownBody({
               </span>
             );
           const local = conversationFile(href, workspace, sessionDirectory, inheritedDirectories);
-          if (!local)
+          if (!local) {
+            const opensInNewTab = /^(https?:|\/\/)/i.test(href);
             return (
-              <a href={href} {...props}>
+              <a
+                href={href}
+                {...props}
+                target={opensInNewTab ? "_blank" : undefined}
+                rel={opensInNewTab ? "noopener noreferrer" : undefined}
+              >
                 {children}
               </a>
             );
+          }
           if (local.unavailable)
             return (
               <span
