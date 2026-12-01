@@ -1,6 +1,7 @@
 """Maintain scoped learning items while C owns version writes and authorization."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, replace
 
 from harnessgrad.personal.contracts import digest, encode, identifier
@@ -17,7 +18,7 @@ from harnessgrad.personal.learning.maintenance_store import (
 from harnessgrad.personal.learning.reflection_contracts import (
     CandidateQueue, CandidateRequest, JobRef, PortRejected, ReflectionInput, SnapshotRef,
 )
-from harnessgrad.personal.learning.reflection_store import ReflectionStore
+from harnessgrad.personal.learning.reflection_store import ReflectionRecord, ReflectionStore
 from harnessgrad.personal.learning.selected_text import (
     has_exact_anchor, read_snapshot_files, register_text_candidate, render_edit, whole_lines,
 )
@@ -64,18 +65,37 @@ class MaintenanceService:
     """D3 entry points for item maintenance, context selection and C reconciliation."""
 
     def __init__(self, store: LearningStore, artifacts: MaintenanceArtifacts,
-                 queue: CandidateQueue, versions: VersionPort):
+                 queue: CandidateQueue, versions: VersionPort | None = None, *,
+                 accepted_candidate: Callable[[CandidateRequest], JobRef | None] | None = None):
         self.items = MaintenanceStore(store)
         self.reflections = ReflectionStore(store)
         self.artifacts = artifacts
         self.queue = queue
-        self.versions = versions
+        self._versions = versions
+        self.accepted_candidate = accepted_candidate
+
+    @property
+    def versions(self) -> VersionPort:
+        if self._versions is None:
+            raise PortRejected('version_service_unavailable')
+        return self._versions
 
     def track_reflection(self, request: ReflectionInput, *, legacy_text: str | None = None) -> LearningItem:
         """Import a durable D2 submission. Older proposals need an explicit, exact text anchor."""
+        return self._track(request, self.reflections.read(request), legacy_text)
+
+    def track_job(self, job: JobRef, *, legacy_text: str | None = None) -> LearningItem:
+        record = self.reflections.submitted_for_job(job)
+        if record is None or record.candidate is None or record.candidate.scope != job.scope:
+            raise PortRejected('out_of_scope')
+        candidate = record.candidate
+        snapshot = SnapshotRef(candidate.snapshot_ref, candidate.snapshot_sha256, candidate.target_ids)
+        request = ReflectionInput(job.scope, candidate.evidence_refs, snapshot, candidate.scenario_id)
+        return self._track(request, record, legacy_text)
+
+    def _track(self, request: ReflectionInput, record: ReflectionRecord | None, legacy_text: str | None) -> LearningItem:
         scope = request.scope
         key = 'item_' + digest([*scope.key(), self.reflections.key(request)])
-        record = self.reflections.read(request)
         if (record is None or record.draft is None or record.draft.experience is None
                 or record.draft.files is None or record.candidate is None or not _scoped(scope, record.job)):
             raise PortRejected('reflection_not_submitted')
@@ -264,12 +284,18 @@ class MaintenanceService:
     def _correction(self, request: MaintenanceRequest, value: Revision) -> CandidateDraft | None:
         text = request.correction
         assert text is not None
-        if value.item.state != 'active':
+        if value.item.state not in ('proposed', 'active'):
             raise PortRejected('item_not_active')
         self._check_current(request.scope, value)
         if whole_lines(value.item.summary) == whole_lines(text):
             return None
-        snapshot, files = self._freeze(request.scope, value)
+        if value.item.state == 'proposed':
+            candidate = value.candidate
+            snapshot = SnapshotRef(candidate.snapshot_ref, candidate.snapshot_sha256, candidate.target_ids)
+            baseline = read_snapshot_files(self.artifacts, request.scope, snapshot)
+            files = self._candidate_files(request.scope, candidate, baseline)
+        else:
+            snapshot, files = self._freeze(request.scope, value)
         if value.path not in files:
             raise PortRejected('stale_snapshot')
         old = _anchor(files[value.path], value.item.summary)
@@ -283,19 +309,26 @@ class MaintenanceService:
             raise PortRejected('invalid_correction') from exc
         return CandidateDraft(snapshot, updated)
 
-    def _restore_candidate(self, scope: LearningScope, value: Revision) -> CandidateDraft:
-        if value.merged_into is not None:
-            raise PortRejected('merged_item')
-        snapshot, files = self._freeze(scope, value)
-        candidate = value.candidate
+    def _candidate_files(
+        self, scope: LearningScope, candidate: CandidateRequest, baseline: dict[str, str],
+    ) -> dict[str, str]:
         artifact = self.artifacts.read_artifact(scope, candidate.candidate_ref, kind='text_candidate')
         if (artifact.ref != candidate.candidate_ref or artifact.kind != 'text_candidate' or artifact.truncated
                 or artifact.sha256 != candidate.candidate_sha256 or set(artifact.payload) != {'files'}
                 or digest(artifact.payload) != candidate.candidate_sha256):
             raise PortRejected('invalid_candidate_artifact')
-        restored = artifact.payload['files']
-        if (not isinstance(restored, dict) or restored.keys() != files.keys()
-                or {path for path in files if restored[path] != files[path]} != {value.path}):
+        files = artifact.payload['files']
+        if (not isinstance(files, dict) or files.keys() != baseline.keys()
+                or any(not isinstance(text, str) for text in files.values())):
+            raise PortRejected('invalid_candidate_artifact')
+        return files
+
+    def _restore_candidate(self, scope: LearningScope, value: Revision) -> CandidateDraft:
+        if value.merged_into is not None:
+            raise PortRejected('merged_item')
+        snapshot, files = self._freeze(scope, value)
+        restored = self._candidate_files(scope, value.candidate, files)
+        if {path for path in files if restored[path] != files[path]} != {value.path}:
             raise PortRejected('restore_requires_review')
         _anchor(restored[value.path], value.item.summary)
         return CandidateDraft(snapshot, dict(restored))
@@ -329,11 +362,15 @@ class MaintenanceService:
             if record.decision.job is not None:
                 return record.decision
             decision = self._prepare_candidate(record)
-            saved = self._subject(record)
             assert decision.candidate is not None
-            self._begin_dispatch(record, saved, decision.candidate)
+            # A retirement may have advanced the item after C accepted the job but
+            # before D saved its acknowledgement. Only replay that exact admission.
+            accepted = (self.accepted_candidate(decision.candidate)
+                        if record.dispatch_sha256 is not None and self.accepted_candidate else None)
+            if accepted is None:
+                self._begin_dispatch(record, self._subject(record), decision.candidate)
             job = self.queue.submit_candidate(decision.candidate)
-            if not _scoped(scope, job):
+            if not _scoped(scope, job) or (accepted is not None and accepted != job):
                 raise PortRejected('out_of_scope')
             self.items.record_result(record, 'job_id', identifier(job.job_id))
             return replace(decision, job=job)
@@ -442,16 +479,18 @@ class MaintenanceService:
             if (record is None or record.request.items[0].item_id != value.item.item_id
                     or record.revision != value.item.revision or record.decision.candidate is None):
                 raise PortRejected('stale_operation')
-            if record.request.action == 'correct' and value.item.state == 'active':
+            if record.request.action == 'correct' and value.item.state in ('active', 'proposed'):
                 assert record.request.correction is not None
                 text = record.request.correction
             elif not (record.request.action == 'restore' and value.rolled_back):
                 raise PortRejected('stale_operation')
-            self._check_binding(scope, value)
+            if value.item.state != 'proposed':
+                self._check_binding(scope, value)
             candidate = record.decision.candidate
         receipt, versions = self._receipt(scope, value, op, ref, 'applied',
-                                          expected_before=None if existing_submission else value.versions)
-        if receipt.candidate_sha256 != candidate.candidate_sha256:
+                                          expected_before=None if value.item.state == 'proposed' else value.versions)
+        if (receipt.candidate_sha256 != candidate.candidate_sha256
+                or receipt.candidate_id is not None and receipt.candidate_id != candidate.candidate_ref):
             raise PortRejected('candidate_mismatch')
         return replace(value.next(state='active', summary=text, job=op.job, version_receipt_ref=receipt.receipt_ref),
                        candidate=candidate, versions=versions, receipt=receipt,
@@ -510,6 +549,12 @@ class MaintenanceService:
         return view
 
     def _check_current(self, scope: LearningScope, value: Revision) -> None:
+        if value.item.state == 'proposed' and value.receipt is None and not value.versions:
+            selected = self.artifacts.freeze_snapshot(scope, value.item.target_ids)
+            if (selected.target_ids != value.candidate.target_ids
+                    or selected.snapshot_sha256 != value.candidate.snapshot_sha256):
+                raise PortRejected('stale_snapshot')
+            return
         self._check_binding(scope, value)
         if self._current(scope, value.item.target_ids) != value.versions:
             raise PortRejected('version_conflict')

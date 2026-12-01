@@ -16,6 +16,8 @@ from harnessgrad.personal.evolution_contracts import Scope, SnapshotRef
 from harnessgrad.personal.evolution_service import PersonalEvolution
 from harnessgrad.personal.inputs import PersonalFeedback
 from harnessgrad.personal.learning.contracts import LearningPolicyUpdate, LearningSource
+from harnessgrad.personal.learning.maintenance import MaintenanceService
+from harnessgrad.personal.learning.maintenance_contracts import VersionPort
 from harnessgrad.personal.learning.reflection import ReflectionService
 from harnessgrad.personal.learning.reflection_contracts import ExistingExperience
 from harnessgrad.personal.learning.service import LearningService
@@ -104,7 +106,7 @@ class PersonalService:
         self, project_id: str, source: LearningSource, *, ask: Callable[[str], dict],
         read_existing: Callable[[Scope, SnapshotRef], tuple[ExistingExperience, ...]],
         confirm_policy: Callable[[LearningPolicyUpdate], bool] | None = None,
-        reports: ReviewReader | None = None,
+        reports: ReviewReader | None = None, versions: VersionPort | None = None,
     ) -> LearningSubmissions:
         """Wire the explicitly selected source and registered project to the local C queue."""
         project_root = self.store.project_root(project_id)
@@ -118,8 +120,9 @@ class PersonalService:
             read_evidence=lambda owner, ref: store.read_reflection_evidence(owner, (ref,)),
             scenario_available=lambda owner, scenario: owner == scope and scenario == SCENARIO_ID)
         reflection = ReflectionService(store, artifacts, queue, ask=ask, read_existing=read_existing)
+        maintenance = MaintenanceService(store, artifacts, queue, versions, accepted_candidate=queue.accepted_candidate)
         return LearningSubmissions(scope, intake, reflection, artifacts, queue, reports,
-                                   local_comparison=self.evolution.read_comparison)
+                                   local_comparison=self.evolution.read_comparison, maintenance=maintenance)
 
     def submit_feedback(self, value: dict) -> dict:
         return self.store.feedback.submit(PersonalFeedback.from_dict(value))

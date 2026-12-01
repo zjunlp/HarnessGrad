@@ -362,6 +362,44 @@ python -B -X utf8 -m pytest -q -rs -p no:cacheprovider --basetemp ./pytest-learn
     "$repo/tests/quality/test_personal_learning_queue.py"
 ```
 
+## Correct or retire a learning proposal
+
+Use the project-bound Python handle returned by `open_learning`. An existing
+D2 job can enter maintenance after a service restart. Open the item with its
+original job ID and submit a correction against the revision the user reviewed.
+
+```python
+from harnessgrad.personal.learning.maintenance_contracts import ItemRevision, MaintenanceRequest
+
+item = learning.track_job(original_job_id)
+request = MaintenanceRequest(
+    learning.scope, 'correct', (ItemRevision(item.item_id, item.revision),),
+    reason='Clarify when to run tests', idempotency_key='clarify-delivery-rule',
+    correction='- Run related tests before delivery after changing Python code.',
+)
+decision = learning.request_maintenance(request)
+if decision.status == 'needs_candidate':
+    submitted = learning.submit_maintenance_candidate(decision.decision_id)
+    report = learning.read_review(submitted.job.job_id)
+```
+
+For a proposed rule, the replacement edits the saved candidate against its
+original selected snapshot. A change to the live baseline requires a new review.
+The correction keeps its own queue job, evidence references and report. Read
+`learning.read_item_actions(item.item_id)` after reopening the service to find
+the request and its submitted job. Use `read_item_history(item.item_id)` for the
+item revisions and original job. While the worker is running, `read_review`
+returns `None` and `read_job` exposes the current status. Replaying the same
+maintenance request and decision reuses the original job.
+
+Use the same request shape with `disable` or `archive` and omit `correction` to
+retire an item. For a proposed item this records a D-side revision and preserves
+both reports. A successful text retest leaves the item proposed. Applied items
+use the existing versioned correction and rollback path. A deployment can pass
+its C3 `VersionPort` as `versions=` when opening learning. Only a matching
+application receipt can activate a correction. An installed-file rollback uses
+the C3 authorization reference and operation receipt.
+
 ## Read a feedback proposal's review in the personal window
 
 Open **反馈历史 → 查看反馈与提案**. The window displays the selected feedback,
