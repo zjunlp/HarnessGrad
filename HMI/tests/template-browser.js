@@ -19,17 +19,6 @@ window.addEventListener("load", () => {
       check(by("witness-count").textContent==="0" && !by("undo").disabled,"catalog premise restored with undo");
     }
     check(document.documentElement.scrollWidth===innerWidth,"page overflows horizontally");
-    key(document,"k",{ctrlKey:true});
-    const palette=one(".ws-palette");
-    check(palette.open && document.activeElement.type==="search","palette focus");
-    const search=document.activeElement;
-    search.value="stellar";search.dispatchEvent(new Event("input"));
-    const found=palette.querySelectorAll("a:not([hidden])");
-    check(found.length===1 && found[0].pathname.endsWith("/science/index.html"),"search domain names");
-    key(search,"ArrowDown");check(document.activeElement===found[0],"keyboard selection");
-    search.value="xx-missing";search.dispatchEvent(new Event("input"));
-    check(!palette.querySelector(".ws-dialog-body > p").hidden,"empty search state");
-    palette.querySelector(".ws-icon-btn").click();
     if(domain==="library"){
       check([...document.querySelectorAll(".case img")].every(i=>i.complete && i.naturalWidth>0),"case previews load");
       check(by("scope-value").textContent.includes("31.0472"),"published sample");
@@ -41,7 +30,7 @@ window.addEventListener("load", () => {
       by("tab-reason").click();check(by("scope-value").textContent.includes("1 个反例"),"matrix baseline");
       by("stage-action").click();check(by("scope-value").textContent.includes("0 个反例"),"updated matrix");
       check(by("stage-open").pathname.endsWith("/logic/index.html") && by("stage-open").search.includes("premise=H3"),"opens relevant workbench with its premise");
-      one(".ws-accent").click();check(one(".ws-connect").open,"local connection guide");one(".ws-connect .ws-icon-btn").click();
+      check(one(".studio-doc-header a").pathname.endsWith("/index.html"),"open workspace from catalog");
     }else if(domain==="guide"){
       const recipes=document.querySelectorAll(".recipe details");
       check(recipes.length===3,"each template has an integration example");
@@ -50,26 +39,36 @@ window.addEventListener("load", () => {
         check(recipe.open && recipe.querySelector("pre").textContent.length>0,"recipe expands");
       }
     }else{
-      const open=one(".ws-accent"), review=domain==="ocean"?one(".ask"):by("agent-review");
-      const original=review.parentElement, box=review.querySelector("textarea");
-      box.value="保留尚未提交的问题";
-      open.click();const drawer=one(".ws-drawer");
-      check(drawer.open && drawer.contains(box),"actual review in drawer");
-      check(drawer.querySelector("details pre").textContent.includes("schema"),"inspect current snapshot");
-      check(drawer.scrollWidth<=drawer.clientWidth+1,"drawer layout");
-      drawer.querySelector(".ws-icon-btn").click();
-      // The browser queues the native dialog close event. Restore focus/state is also
-      // checked across immediate reopen, which can happen during keyboard navigation.
-      open.click();check(drawer.open && drawer.contains(box) && box.value==="保留尚未提交的问题","reopen preserves draft");
-      if(domain!=="ocean"){
-        const entry=drawer.querySelector(".cr-manifest button:not([aria-current])");
-        const id=entry.dataset.locateEvidence;entry.click();
-        check(!drawer.open && review.parentElement===original,"reveal restores workbench");
-        check(JSON.parse(review.querySelector("details pre").textContent).selection===id,"domain object focused");
+      const rail=one(".studio-rail");
+      check(rail.querySelectorAll(".studio-domain").length===4 && rail.querySelector('[aria-current="page"]'),"four navigable domains");
+      const chat=one(".studio-chat"), input=chat.querySelector("textarea");
+      check(chat.getClientRects().length && input.getClientRects().length,"conversation input visible on entry");
+      input.value="编辑中的消息";
+      key(document,"k",{ctrlKey:true});
+      const history=one("dialog[open]");
+      check(history?.querySelector('input[type="search"]')===document.activeElement,"Ctrl K focuses session search");
+      history.querySelector('[aria-label="关闭"]').click();
+      check(input.value==="编辑中的消息","history preserves conversation input");
+      if(innerWidth<=790){
+        one(".studio-mobile-tabs button:last-child").click();
+        check(!chat.getClientRects().length && one(".studio-bench").getClientRects().length,"mobile domain tab");
       }else{
-        const pressure=params.get("pressure") || "250";
-        check(drawer.querySelector(".ws-object").textContent.includes(pressure+" dbar"),"ocean sample preview");
+        const divider=one(".studio-divider");
+        const initial=Number(divider.getAttribute("aria-valuenow"));
+        key(divider,"ArrowRight");
+        check(Number(divider.getAttribute("aria-valuenow"))>initial,"keyboard resizes conversation");
       }
+      const tabs=one(".studio-bench-tabs");
+      key(tabs.querySelector('[aria-selected="true"]'),"End");
+      check(by("studio-tab-terminal").getAttribute("aria-selected")==="true","keyboard opens terminal panel");
+      key(by("studio-tab-terminal"),"ArrowLeft");
+      check(by("studio-tab-changes").getAttribute("aria-selected")==="true","keyboard opens Git panel");
+      key(by("studio-tab-changes"),"Home");
+      check(by("studio-tab-domain").getAttribute("aria-selected")==="true","keyboard returns to domain");
+      const surface=window.DomainSurface;
+      check(surface?.domain===domain,"domain workspace connected");
+      check(surface.getSelection(surface.getContext())?.label,"selected domain object available");
+      check(!one("#handoff, #agent-review"),"obsolete single-turn form removed");
     }
     if (domain === "embodied") {
       const previewHost = document.createElement("section");

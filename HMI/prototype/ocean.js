@@ -1,6 +1,7 @@
 const el = id => document.getElementById(id);
 const drafts = new Map();
-let availability = null, busy = false, lastReply = null;
+let historicalSelection = null;
+let surfaceEvents;
 
 function draftId() { return [view.cast, view.pressure, view.variable].join("/"); }
 
@@ -61,79 +62,54 @@ function workspaceEvidence() {
     return ctx;
 }
 
-function inspectReference(ctx, sample, v) {
-    const key = Object.keys(CASTS).find(k => CASTS[k].id === ctx.profile.id);
-    if (!key)
-        return;
-    const historical = ctx.decisions.find(d => d.pressureDbar === sample.pressureDbar && d.variable === v);
+function oceanEvidence(snapshot) {
+    return snapshot.samples.flatMap(sample => ["CT", "SA"].map(variable => {
+        const decision = snapshot.decisions.find(d => d.pressureDbar === sample.pressureDbar && d.variable === variable);
+        return {
+            id: sample.evidenceIds[variable],
+            label: sample.pressureDbar + " dbar · " + VARIABLES[variable].name,
+            pressureDbar: sample.pressureDbar, variable,
+            value: sample[variable], unit: snapshot.units[variable],
+            adopted: decision?.adopted !== false, note: decision?.note || ""
+        };
+    }));
+}
+
+function selectedOceanId(snapshot) {
+    return snapshot.samples.find(row => row.pressureDbar === snapshot.selectedPressureDbar)?.evidenceIds[snapshot.variable];
+}
+
+function focusOceanEvidence(id, snapshot) {
+    const key = Object.keys(CASTS).find(k => CASTS[k].id === snapshot.profile.id);
+    const source = oceanEvidence(snapshot).find(item => item.id === id);
+    if (!key || !source || !CASTS[key].pressures.includes(source.pressureDbar)) return false;
     view.cast = key;
-    view.variable = v;
-    view.pressure = sample.pressureDbar;
-    if (view.pressure > view.window)
-        view.window = 1000;
-    lastReply.referenceKey = draftId();
-    lastReply.reference = "发送时的证据 · " + ctx.profile.id + " · 修订 " + ctx.revision + " · " + sample.pressureDbar + " dbar · " + v + " " +
-        sample[v].toFixed(4) + " " + VARIABLES[v].unit + " · " + (historical?.adopted === false ? "暂不采用" : "采用") + (historical?.note ? " · " + historical.note : "");
+    view.variable = source.variable;
+    view.pressure = source.pressureDbar;
+    if (view.pressure > view.window) view.window = 1000;
+    historicalSelection = {
+        key: draftId(),
+        text: "引用时的证据 · " + snapshot.profile.id + " · 修订 " + snapshot.revision + " · " +
+            source.label + " " + source.value.toFixed(4) + " " + source.unit + " · " +
+            (source.adopted ? "采用" : "暂不采用") + (source.note ? " · " + source.note : "")
+    };
     render();
     depthRail.focus(view.pressure);
+    return true;
 }
 
-function renderCitations(response) {
-    const pre = el("reply-text"), original = el("original-selection");
-    pre.replaceChildren();
-    original.hidden = true;
-    el("citation-detail").textContent = response.reference || "";
-    if (!response.events || !response.snapshot) {
-        pre.textContent = response.text;
-        return;
-    }
-    const ctx = JSON.parse(response.snapshot), ids = new Map();
-    for (const sample of ctx.samples)
-        for (const v of ["CT", "SA"]) {
-            ids.set(sample.evidenceIds[v], { sample, v });
-        }
-    const parts = response.text.split(/(\[[^\]\n]{1,64}\])/g);
-    for (const part of parts) {
-        const id = part.startsWith("[") && part.endsWith("]") ? part.slice(1, -1) : "";
-        if (!ids.has(id)) {
-            pre.append(document.createTextNode(part));
-            continue;
-        }
-        const { sample, v } = ids.get(id), link = textNode("button", part);
-        link.className = "citation";
-        link.type = "button";
-        link.addEventListener("click", () => inspectReference(ctx, sample, v));
-        pre.append(link);
-    }
-    const selected = ctx.samples.find(s => s.pressureDbar === ctx.selectedPressureDbar);
-    if (selected) {
-        original.hidden = false;
-        original.onclick = () => inspectReference(ctx, selected, ctx.variable);
-    }
-}
-
-function renderAgent() {
-    const provider = el("provider").value, name = provider === "codex" ? "Codex" : "Claude Code";
-    const ready = availability && (provider === "codex" ? availability.codex_available : availability.claude_available);
-    el("send").textContent = busy ? "等待 agent 返回…" : "发送给 " + name;
-    el("send").disabled = busy;
-    el("provider").disabled = busy;
-    el("bridge-status").textContent = busy ? "请求已发送，正在等待所选引擎。" : ready ? "本地 CLI 可用，发送后调用。" :
-        availability ? "本机未检测到所选 CLI。" : "离线可导出；在线调用需启动本地服务。";
-    el("session-mode").textContent = availability ? "本地桥接模式" : "本地审阅模式";
-    if (!lastReply) {
-        el("reply").hidden = true;
-        return;
-    }
-    el("reply").hidden = false;
-    el("reply-title").textContent = lastReply.title;
-    const now = JSON.stringify(workspaceEvidence());
-    const stale = lastReply.snapshot && lastReply.snapshot !== now;
-    el("reply-meta").textContent = [lastReply.meta, stale ? "当前选择或复核状态已改变，以下回复对应发送时的快照。" : ""].filter(Boolean).join(" · ");
-    renderCitations(lastReply);
-    const events = lastReply.events || [];
-    el("event-detail").hidden = !events.length;
-    el("events").replaceChildren(...events.map(e => textNode("li", e.type + " · " + e.label)));
+function selectPressure(input) {
+    const match = /^(\d+)(?:\s+(CT|SA))?$/i.exec(input);
+    const pressure = match && Number(match[1]);
+    if (!match || !cast().pressures.includes(pressure))
+        return "用法 /layer <压力> [CT|SA]。当前可选 " + cast().pressures.join("、") + " dbar。";
+    view.pressure = pressure;
+    if (match[2]) view.variable = match[2].toUpperCase();
+    if (pressure > view.window) view.window = 1000;
+    historicalSelection = null;
+    render();
+    depthRail.focus(pressure);
+    return "已定位 " + pressure + " dbar 的" + VARIABLES[view.variable].name + "。";
 }
 
 function renderRows() {
@@ -187,9 +163,9 @@ function render() {
     el("impact").textContent = "有效梯度　" + count + " / " + (levels.length - 1);
     el("decision-state").textContent = (state.adopted ? "排除此值后" : "恢复此值后") + "，" + v + " 将有 " + projected + " 个有效相邻区间。";
     el("gradient-count").textContent = v + " · " + count + " / " + (levels.length - 1) + " 个区间可用";
-    const showHistory = lastReply?.referenceKey === draftId();
+    const showHistory = historicalSelection?.key === draftId();
     el("historical-note").hidden = !showHistory;
-    el("historical-note").textContent = showHistory ? lastReply.reference : "";
+    el("historical-note").textContent = showHistory ? historicalSelection.text : "";
     el("toggle-qc").textContent = (state.adopted ? "排除" : "恢复") + " " + view.pressure + " dbar 的" + info.name;
     el("toggle-qc").classList.toggle("restore", !state.adopted);
     el("note").value = drafts.has(draftId()) ? drafts.get(draftId()) : state.note;
@@ -209,11 +185,9 @@ function render() {
         el("calc").textContent = interval ? interval.join("–") + " dbar　端点已暂不采用" : "没有可用的相邻区间";
         el("calc-detail").textContent = info.name + "的区间端点需在当前窗内，且两端均采用。";
     }
-    el("snapshot-caption").textContent = src.id + " · " + view.pressure + " dbar · " + v + " · 修订 " + ctx.revision + "。证据中包含 " + src.pressures.length + " 层原始观测及各变量的采用状态。";
     el("plot-tip").hidden = true;
-    el("context").textContent = JSON.stringify(ctx, null, 2);
     renderRows();
-    renderAgent();
+    surfaceEvents?.refresh();
     paintPlot();
 }
 const choiceActions = {
@@ -259,75 +233,26 @@ el("save-note").addEventListener("click", () => {
     render();
     el("save-state").textContent = saved ? "意见已保存" : "已保存在本页，可导出备份。";
 });
-el("toggle-qc").addEventListener("click", () => {
-    const adopted = !decision(view.pressure, view.variable).adopted;
+function setAdoption(adopted) {
+    const current = decision(view.pressure, view.variable);
+    const source = view.pressure + " dbar 的" + VARIABLES[view.variable].name;
+    if (current.adopted === adopted) return source + (adopted ? "已在采用范围内。" : "已被排除。");
     const before = gradients(view.variable).length;
     const saved = decide({ adopted }, adopted ? "恢复采用" : "暂不采用");
     render();
-    el("decision-state").textContent += " 当前窗有效区间 " + before + " → " + gradients(view.variable).length + "。";
-    if (!saved)
-        el("save-state").textContent = "仅在本页保存，可导出备份。";
-});
-el("export").addEventListener("click", () => {
-    const data = workspaceEvidence(), content = JSON.stringify(data, null, 2) + "\n";
-    const url = URL.createObjectURL(new Blob([content], { type: "application/json" })), a = document.createElement("a");
-    a.href = url;
-    a.download = data.profile.id + "-r" + data.revision + "-review.json";
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-});
-el("provider").addEventListener("change", renderAgent);
-el("send").addEventListener("click", async () => {
-    if (busy)
-        return;
-    const provider = el("provider").value, name = provider === "codex" ? "Codex" : "Claude Code", request = el("request").value.trim();
-    const ctx = workspaceEvidence(), snapshot = JSON.stringify(ctx);
-    if (!request) {
-        el("request").focus();
-        el("bridge-status").textContent = "请填写交接请求。";
-        return;
-    }
-    if (!availability || !(provider === "codex" ? availability.codex_available : availability.claude_available)) {
-        lastReply = { title: "连接本地 " + name, text: availability ? "请安装所选 CLI 并在本机完成登录，随后刷新页面。" : "从工作区根目录运行 python3 HMI/prototype/server.py，再打开 http://127.0.0.1:8765/。也可以直接导出本次证据 JSON。", meta: "尚未发送模型请求" };
-        renderAgent();
-        return;
-    }
-    busy = true;
-    lastReply = null;
-    renderAgent();
-    const meta = ctx.profile.id + " · " + ctx.selectedPressureDbar + " dbar · " + ctx.variable + " · 修订 " + ctx.revision;
-    try {
-        const resp = await fetch("/api/" + provider, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ request, context: ctx }) });
-        const data = await resp.json();
-        if (!resp.ok)
-            throw new Error(data.error || "桥接请求失败。");
-        if (data.provider !== provider || typeof data.text !== "string" || !data.text.trim())
-            throw new Error("桥接未返回有效的模型正文。");
-        lastReply = { title: name + " 的复核意见", text: data.text, meta, snapshot, events: Array.isArray(data.events) ? data.events : [] };
-    }
-    catch (err) {
-        lastReply = { title: "调用未完成", text: err.message, meta, snapshot };
-    }
-    finally {
-        busy = false;
-        renderAgent();
-    }
-});
-async function loadStatus() {
-    if (!["http:", "https:"].includes(location.protocol))
-        return;
-    try {
-        const response = await fetch("/api/status");
-        if (response.ok) {
-            const s = await response.json();
-            if (typeof s.codex_available === "boolean")
-                availability = s;
-        }
-    }
-    catch (_) { }
-    renderAgent();
+    const result = "当前窗有效区间 " + before + " → " + gradients(view.variable).length + "。";
+    el("decision-state").textContent += " " + result;
+    if (!saved) el("save-state").textContent = "复核决定已保存在本页。";
+    return (adopted ? "已恢复 " : "已排除 ") + source + "。" + result;
+}
+el("toggle-qc").addEventListener("click", () => setAdoption(!decision(view.pressure, view.variable).adopted));
+
+function compareProfile(input) {
+    if (!["on","off"].includes(input)) return "用法 /compare on 或 /compare off。";
+    if (view.cast === "reference") return "当前已打开参考剖面。";
+    el("ref-overlay").checked = input === "on";
+    render();
+    return input === "on" ? "已叠加参考剖面。" : "已隐藏参考剖面。";
 }
 const previewParams = new URLSearchParams(location.search);
 const previewPressure = Number(previewParams.get("pressure"));
@@ -340,4 +265,13 @@ if (typeof ResizeObserver !== "undefined") {
 else {
     window.addEventListener("resize", paintPlot);
 }
-loadStatus();
+surfaceEvents = DomainSurfaces.register({
+    domain: "ocean", getContext: workspaceEvidence, focusEvidence: focusOceanEvidence,
+    evidence: oceanEvidence, selection: selectedOceanId,
+    commands: [
+        {name:"layer", description:"定位采样层，例如 /layer 125 SA", run:selectPressure},
+        {name:"compare", description:"显示或隐藏参考剖面，参数 on 或 off", run:compareProfile},
+        {name:"exclude", description:"排除当前采样变量并重算梯度", run:() => setAdoption(false)},
+        {name:"restore", description:"恢复当前采样变量并重算梯度", run:() => setAdoption(true)}
+    ]
+});

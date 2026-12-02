@@ -32,7 +32,7 @@
     function projectedReview() {
         return Photometry.projectSelection(frames, [...excluded], selectedFrames);
     }
-    let handoff, numberDrawnAt = 0;
+    let surfaceEvents, numberDrawnAt = 0;
     function state() {
         return Photometry.context(frames, [...excluded], revision, selection, selectedFrames);
     }
@@ -136,7 +136,7 @@
         for (const row of $("frame-rows").children)
             row.classList.toggle("sel", selectedFrames.includes(row.dataset.frame));
         drawGraph();
-        handoff?.refresh();
+        surfaceEvents?.refresh();
     }
     function focusEvidence(id) {
         if (!state().evidence.some(e => e.id === id))
@@ -180,8 +180,9 @@
         }
         $("frame-rows").append(tr);
     }
-    $("toggle").addEventListener("click", () => {
-        const before = model(), edit = projectedReview();
+    function applyReview(restore) {
+        const before = model(), edit = Photometry.projectSelection(frames, [...excluded], selectedFrames, restore);
+        if (!edit.count) return edit.restore ? "选中曝光已全部采用。" : "选中曝光已全部排除。";
         undo.push({ excluded: [...excluded], frames: [...selectedFrames], current: currentFrame, anchor });
         excluded.clear();
         for (const id of edit.next) excluded.add(id);
@@ -189,7 +190,9 @@
         selection = "FRAME-" + currentFrame;
         draw();
         $("action-note").textContent = (edit.restore ? "已恢复 " : "已排除 ") + edit.count + " 帧。深度 " + percent(before.depth) + " → " + percent(edit.result.depth);
-    });
+        return $("action-note").textContent;
+    }
+    $("toggle").addEventListener("click", () => applyReview());
     $("undo-change").addEventListener("click", () => {
         const last = undo.pop();
         if (!last) return;
@@ -314,8 +317,17 @@
             target.focus();
         return true;
     }
-    handoff = CaseReview.mount({ domain: "science", getContext: state, focusEvidence: revealCitation,
-        defaultRequest: "复核当前恒星测光交付，比较初版和这次修订，引用具体曝光与汇总文件说明深度变化。" });
+    surfaceEvents = DomainSurfaces.register({
+        domain:"science", getContext:state, focusEvidence:revealCitation,
+        commands:[
+            {name:"exposure", description:"定位曝光帧，例如 /exposure F06", run(input) {
+                const frame = input.toUpperCase();
+                return revealCitation("FRAME-" + frame) ? "已定位曝光 " + frame + "。" : "请输入 F01 至 F12 的曝光编号。";
+            }},
+            {name:"exclude", description:"排除选中曝光并重新归算", run:() => applyReview(false)},
+            {name:"restore", description:"重新采用选中曝光并归算", run:() => applyReview(true)}
+        ]
+    });
     if (typeof ResizeObserver !== "undefined") {
         new ResizeObserver(() => { if (tab === "curve" && $("curve").clientWidth !== numberDrawnAt)
             drawGraph(); }).observe($("curve"));

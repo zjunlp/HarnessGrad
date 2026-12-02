@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>差分测光产物审阅 · HarnessGrad</title>
-  <link rel="stylesheet" href="../case-review.css"><link rel="stylesheet" href="science.css"><link rel="stylesheet" href="../data-evidence.css">
+  <link rel="stylesheet" href="science.css"><link rel="stylesheet" href="../data-evidence.css">
   <script defer src="../data-evidence.js"></script><script defer src="input.js"></script><script defer src="analysis.js"></script><script defer src="../case-review.js"></script><script defer src="desk.js"></script>
-<link rel="stylesheet" href="../workspace.css"><script defer src="../workspace.js"></script>
+<link rel="stylesheet" href="../workspace.css"><link rel="stylesheet" href="../session.css"><link rel="stylesheet" href="../instruments.css">
+<script defer src="../session-client.js"></script><script defer src="../project-panel.js"></script><script defer src="../terminal-panel.js"></script><script defer src="../workspace.js"></script>
+<link rel="stylesheet" href="../terminal-panel.css">
 </head>
 <body data-workspace="science">
 <header><div class="wrap top"><a href="../cases.html" class="brand">HarnessGrad</a><span>科学桌面 / 产物审阅</span><a class="back" href="../cases.html">全部案例</a></div></header>
@@ -34,6 +36,6 @@
 </div>
 <section class="comparison"><div class="sectionhead"><h2>初版与当前结果</h2><span id="compare-meta"></span></div><div class="compare"><div class="compare-col"><h3>全部曝光 · 初版</h3><strong id="depth0"></strong><span id="count0"></span></div><div class="compare-col current"><h3>当前采用范围</h3><strong id="depth1"></strong><span id="count1"></span></div><div class="formula"><h3>估算口径</h3><p>深度 = 100 × (1 − 窗内均值 / 窗外均值)。窗口为中心时刻前后 25 min。</p></div></div></section>
 <section class="workflow"><div class="sectionhead"><h2>产物溯源</h2><a href="analysis.js">查看归算脚本</a></div><div class="steps" id="steps"><button type="button" data-id="STEP-READ">读取曝光表</button><button type="button" data-id="STEP-RATIO">计算相对通量</button><button type="button" data-id="ART-CURVE">生成曲线</button><button type="button" data-id="ART-SUMMARY">生成汇总 CSV</button></div><p id="evidence-detail" aria-live="polite"></p></section>
-<section id="agent-review"></section>
+
 <p class="footnote">OSWorld-Science 风格教学案例。浏览器从 12 帧合成输入执行归算，生成可下载的 SVG 和 CSV。步骤来自本地确定性流程，这一运行没有虚拟机录像或官方评测成绩。</p>
 </main></body></html>

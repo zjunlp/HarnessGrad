@@ -3,12 +3,14 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>搬运任务编排 · HarnessGrad</title>
-  <link rel="stylesheet" href="../case-review.css"><link rel="stylesheet" href="embodied.css"><link rel="stylesheet" href="timeline.css">
+  <link rel="stylesheet" href="embodied.css"><link rel="stylesheet" href="timeline.css">
   <script defer src="simulation.js"></script><script defer src="../case-review.js"></script><script defer src="timeline.js"></script><script defer src="desk.js"></script>
-  <link rel="stylesheet" href="../workspace.css"><script defer src="../workspace.js"></script>
+  <link rel="stylesheet" href="../workspace.css"><link rel="stylesheet" href="../session.css"><link rel="stylesheet" href="../instruments.css">
+<script defer src="../session-client.js"></script><script defer src="../project-panel.js"></script><script defer src="../terminal-panel.js"></script><script defer src="../workspace.js"></script>
+<link rel="stylesheet" href="../terminal-panel.css">
 </head>
 <body data-workspace="embodied">
-  <header class="nav"><div class="wrap"><a href="../cases.html">HarnessGrad <span>/ 领域案例</span></a><nav aria-label="页内导航"><a href="#work">桌面仿真</a><a href="#log">执行回执</a><a href="#agent-review">Agent 复核</a></nav></div></header>
+  <header class="nav"><div class="wrap"><a href="../cases.html">HarnessGrad <span>/ 领域案例</span></a><nav aria-label="页内导航"><a href="#work">桌面仿真</a><a href="#log">执行回执</a></nav></div></header>
   <main class="wrap">
     <div class="intro"><div><p>具身智能 · 空间执行</p><h1>搬运任务编排</h1></div><button id="reset" class="plain" type="button">重置场景</button></div>
     <div class="workspace" id="work">
@@ -41,7 +43,7 @@
       <div class="panel-title"><h2>执行回执</h2><span id="receipt-summary"></span></div>
       <div class="receipt-list" id="receipt-list" role="group" aria-label="已执行动作"></div><div id="receipt-line"></div>
     </section>
-    <section id="agent-review"></section>
+
   </main>
 </body>
 </html>

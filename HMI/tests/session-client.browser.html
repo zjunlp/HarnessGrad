@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>会话客户端回归</title>
+<script src="../prototype/session-client.js"></script></head>
+<body><main><h1>会话客户端回归</h1><pre id="result" role="status">运行中</pre></main>
+<script>
+(async()=>{
+  const output=document.querySelector("#result");
+  let checks=0;
+  function check(ok,message){if(!ok)throw Error(message);checks++;}
+  async function until(fn,label){for(let i=0;i<150;i++){if(fn())return;await Promise.resolve();}throw Error(label);}
+  async function untilIO(fn,label){for(let i=0;i<160;i++){if(fn())return;await new Promise(resolve=>setTimeout(resolve,10));}throw Error(label);}
+  const png="iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOM0OJnYGBgYmBgYGBgAAAHPwCVj5pbJgAAAABJRU5ErkJggg==";
+  const webp="UklGRjQAAABXRUJQVlA4ICgAAACQAQCdASoCAAIAAUAmJZACdLoAA5gA/vi1F+6L7UVQf+rsT4UFgAAA";
+  const raw=base64=>Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+  const picture=(data,name,type)=>new File([raw(data)],name,{type});
+  function paste(client,file,text=""){
+    const event=new Event("paste",{bubbles:true,cancelable:true});
+    Object.defineProperty(event,"clipboardData",{value:{items:[{kind:"file",getAsFile:()=>file}],getData:()=>text}});
+    client.input.dispatchEvent(event);return event;
+  }
+  function pick(client,file){
+    const picker=client.q('input[type=file]');
+    Object.defineProperty(picker,"files",{configurable:true,value:[file]});picker.dispatchEvent(new Event("change"));
+  }
+  const clone=value=>JSON.parse(JSON.stringify(value));
+  const fake={
+    sessions:[], turns:[], waiting:new Map(), submissions:[], approvals:[], answers:[], loseResponse:false,
+    runtime:{provider:"codex",available:true,version:"test",workspace:"/example",permission:"workspace-write"},
+    summary(s){return {id:s.id,domain:s.domain,title:s.title,updated_at:s.updated_at,turn_count:s.turns.length,active_turn:s.active_turn};},
+    async request(path,method,body,signal){
+      if(path==="/api/runtime")return this.runtime;
+      if(path.startsWith("/api/sessions?"))return {sessions:this.sessions.map(s=>this.summary(s))};
+      if(path==="/api/sessions"&&method==="POST"){
+        const session={id:"s"+(this.sessions.length+1),domain:body.domain,title:"新会话",turns:[],active_turn:null,updated_at:new Date().toISOString()};
+        this.sessions.push(session);return this.summary(session);
+      }
+      const [, , , sid, route, tid, action]=path.split("/");
+      const s=this.sessions.find(row=>row.id===sid);
+      if(!s)throw Error("missing session "+path);
+      if(!route)return clone({...this.summary(s),turns:s.turns});
+      if(!tid){
+        const duplicate=s.turns.find(t=>t.client_id===body.client_id);
+        this.submissions.push(clone(body));
+        if(duplicate)return {id:duplicate.id,status:duplicate.status};
+        const t={id:"t"+(this.turns.length+1),...clone(body),status:"running",text:"",events:[],created_at:new Date().toISOString(),pending_approval:null};
+        this.turns.push(t);s.turns.push(t);s.active_turn=t.id;s.title=s.turns[0].request;
+        if(this.loseResponse){this.loseResponse=false;throw Error("response lost");}
+        return {id:t.id,status:t.status};
+      }
+      const t=s.turns.find(row=>row.id===tid);
+      if(action.startsWith("events?")){
+        const after=Number(new URLSearchParams(action.split("?")[1]).get("after"));
+        if(t.events.length>after||t.status!=="running")return this.events(t,after);
+        return new Promise((resolve,reject)=>{
+          const wait={resolve,after};
+          this.waiting.set(t.id,wait);
+          signal?.addEventListener("abort",()=>{
+            if(this.waiting.get(t.id)===wait)this.waiting.delete(t.id);
+            reject(Error("aborted"));
+          },{once:true});
+        });
+      }
+      if(action==="approve"){
+        this.approvals.push(body);this.emit(t,{type:"status",label:"已处理授权"},null,null);
+        return {id:tid,status:"running"};
+      }
+      if(action==="answer"){
+        this.answers.push(body);t.pending_question=null;
+        this.emit(t,{type:"status",label:"已回答"});return {id:tid,status:"running"};
+      }
+      if(action==="cancel"){
+        s.active_turn=null;this.emit(t,{type:"status",label:"用户中断"},"cancelled");return {id:tid,status:"cancelled"};
+      }
+      throw Error(path);
+    },
+    events(t,after){return clone({events:t.events.slice(after),cursor:t.events.length,status:t.status,text:t.text,error:t.error,pending_approval:t.pending_approval,pending_question:t.pending_question});},
+    emit(t,event,status,pending=null){
+      t.events.push({...event,seq:t.events.length+1});
+      if(event.type==="text")t.text+=event.text;
+      t.pending_approval=pending;
+      if(status){t.status=status;for(const s of this.sessions)if(s.active_turn===t.id)s.active_turn=null;}
+      const waiter=this.waiting.get(t.id);
+      if(waiter){this.waiting.delete(t.id);waiter.resolve(this.events(t,waiter.after));}
+    }
+  };
+  let snapshot={schema:"example",revision:2,selection:"EV-2",evidence:[{id:"EV-2",label:"第二帧",ratio:2.2},{id:"EV-3",label:"第三帧",ratio:2.3}]};
+  let revealed=null,openedFile=null;
+  const ctx=()=>clone(snapshot);
+  function newClient(online,transport){
+    const panel=document.createElement("section"),history=document.createElement("section");
+    document.body.append(history,panel);
+    const changes=[];
+    const commands=[{name:"layer",description:"选择层",execute:arg=>{snapshot.revision++;return "已选择 "+arg;}}];
+    const api=SessionClient.mount({panel,history,domain:online?"test-online":"test-offline",getContext:ctx,focusEvidence:(id,old)=>{revealed=[id,old.revision];return true;},
+      renderWorkspace:(container,snapshot)=>{container.textContent="rev "+snapshot.revision;},onSessionChange:id=>changes.push(id),
+      onOpenFile:(path,line)=>{openedFile=[path,line];return true;},commands, ...(online?{transport:transport||fake.request.bind(fake)}:{})});
+    const input=panel.querySelector("textarea");
+    const q=selector=>panel.querySelector(selector);
+    const set=value=>{input.value=value;input.dispatchEvent(new Event("input",{bubbles:true}));};
+    const press=(key,additional={})=>input.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...additional}));
+    return {api,panel,history,input,q,set,press,changes};
+  }
+  try{
+    for(let i=localStorage.length-1;i>=0;i--){
+      const key=localStorage.key(i);if(key?.startsWith("harnessgrad.studio.v1.test-"))localStorage.removeItem(key);
+    }
+    const a=newClient(true);await a.api.ready;
+    check(a.q(".sc-status").textContent==="Codex"&&!a.q("select"),"host binds runtime");
+    const initial=await Promise.all([a.api.ensureSessionId(),a.api.ensureSessionId()]);
+    await until(()=>a.changes.includes("s1"),"announce established session");
+    check(initial.every(id=>id==="s1")&&fake.sessions.length===1&&a.changes.join("/") === "/s1","opening terminal concurrently establishes one session");
+    check(a.q(".sc-empty-workspace").textContent==="rev 2","empty conversation supports current domain surface");
+    a.q(".sc-prompt").click();check(a.input.value.length>0,"prompt opens editable task");
+    a.set("/la");a.press("Tab");check(a.input.value==="/layer ","autocomplete");
+    a.set("/layer 125");a.press("Enter");await until(()=>a.q(".sc-local-result")?.textContent.includes("125"),"domain command");
+    check(fake.turns.length===0&&snapshot.revision===3,"local command changes actual state without model");
+    a.set("检查 @");a.press("ArrowDown");a.press("Tab");check(a.input.value.includes("[EV-3]"),"keyboard evidence reference");
+    check(a.api.addAttachment({name:"note.txt",text:"field notes"}),"attach");a.press("Enter",{isComposing:true});
+    check(fake.turns.length===0,"IME ignored");
+    const pasted=paste(a,picture(png,"截图.png","image/png"),"图中所示");
+    await untilIO(()=>a.q(".sc-image-thumb"),"pasted image");
+    check(pasted.defaultPrevented&&a.input.value.includes("图中所示")&&a.q(".sc-image-thumb").src.endsWith(png),"paste preserves image bytes, preview and accompanying text");
+    const storageDump=()=>Array.from({length:localStorage.length},(_,i)=>localStorage.getItem(localStorage.key(i))).join("");
+    check(!storageDump().includes(png)&&storageDump().includes("截图.png"),"image draft stores only a reference in localStorage");
+    pick(a,picture(webp,"标定.webp","image/webp"));await untilIO(()=>a.panel.querySelectorAll(".sc-image-thumb").length===2,"select second image");
+    paste(a,picture(png,"再一张.png","image/png"));await untilIO(()=>a.q(".sc-notice").textContent.includes("最多附 2 张"),"third image blocked");
+    check(a.panel.querySelectorAll(".sc-image-thumb").length===2,"two previews retained after extra image");
+    a.press("Enter");await until(()=>fake.waiting.has("t1"),"start polling");
+    const first=fake.turns[0];
+    check(first.context.revision===3&&first.attachments[0].text==="field notes","frozen context and real attachment");
+    check(first.attachments[1].data===png&&first.attachments[2].data===webp&&!first.attachments[1].imageKey,"image bytes and declared types reach turn without local draft keys");
+    check(a.q(".sc-turn-attachments img").getAttribute("src").endsWith("/t1/attachments/1"),"history uses session-scoped image route");
+    snapshot.revision=4;
+    fake.emit(first,{type:"tool",label:"读取当前观测"});
+    await until(()=>a.q(".sc-tools li")?.textContent.includes("观测"),"tool progress");
+    fake.emit(first,{type:"approval",label:"写入结果" },null,{approval_id:"ap1",label:"写入结果",detail:"报告文件"});
+    await until(()=>a.q(".sc-allow"),"approval opens");a.q(".sc-allow").click();await until(()=>fake.approvals.length>0,"approval route");
+    check(fake.approvals[0].allow===true&&fake.approvals[0].approval_id==="ap1","approval posted");
+    await until(()=>fake.waiting.has("t1"),"approval continued");
+    first.pending_question={question_id:"q1",questions:[{id:"cal",prompt:"采用哪一组标定？",options:[{label:"原始",description:"保留原值"}],allow_other:true},
+      {id:"bands",prompt:"采用哪些波段？",multiple:true,options:[{label:"U"},{label:"B"}]}]};
+    fake.emit(first,{type:"question",label:"标定设置"});
+    await until(()=>a.q(".sc-question form"),"question rendered");
+    const other=a.q(".sc-other");other.value="人工复核";other.dispatchEvent(new Event("input",{bubbles:true}));
+    a.q('.sc-question input[value="U"]').click();a.q('.sc-question input[value="B"]').click();
+    check(!a.q(".sc-answer").disabled,"all required native answers set");
+    a.q("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));
+    await until(()=>fake.answers.length===1,"native answers posted");
+    check(fake.answers[0].answers.cal[0]==="人工复核"&&fake.answers[0].answers.bands.length===2,"custom and multiple answers preserved");
+    fake.emit(first,{type:"plan",label:"执行计划",steps:[{step:"读取数据",status:"completed"}]});
+    fake.emit(first,{type:"output",item_id:"cmd1",label:"计算输出",text:"first line\n"});
+    fake.emit(first,{type:"output",item_id:"cmd1",label:"计算输出",text:"second line"});
+    fake.emit(first,{type:"diff",label:"代码变更",text:"+actual change"});
+    fake.emit(first,{type:"text",text:"## 核对\n- **结果** [EV-2]\n- <img src=x onerror=alert(1)> [javascript](javascript:alert)\n- [有效文件](</example/data/report one.csv:7>) [越界](/elsewhere/file.txt) [上级](../secret.md)"},"completed");
+    await until(()=>!a.api.getState().activeTurn,"turn completed");
+    check(a.q(".sc-markdown strong").textContent==="结果"&&!a.q(".sc-markdown img")&&!a.q(".sc-markdown a"),"safe Markdown");
+    check(a.q(".sc-plan li").dataset.state==="completed"&&a.q(".sc-tool-output pre").textContent==="first line\nsecond line"&&a.q(".sc-tool-diff pre").textContent==="+actual change","native plan, grouped command output and diff");
+    a.q(".sc-project-link").click();check(a.panel.querySelectorAll(".sc-project-link").length===1&&openedFile[0]==="data/report one.csv"&&openedFile[1]===7,"workspace-only Markdown file links");
+    a.q(".sc-cite").click();check(revealed[0]==="EV-2"&&revealed[1]===3,"citation uses historical snapshot");
+    paste(a,picture(png,"历史截图.png","image/png"));
+    await untilIO(()=>a.q(".sc-attachments img"),"image on second turn");
+    a.set("继续核对");a.press("Enter");await until(()=>fake.waiting.has("t2"),"second turn polling");
+    check(fake.sessions.length===1&&fake.sessions[0].turns.length===2,"one durable multi-turn session");
+    a.set("我的未发送草稿");await a.api.newSession();
+    check(a.api.getState().id==="s2"&&a.changes.at(-1)==="s2","new session and listeners updated");
+    a.history.querySelector('[data-session="s1"]').click();
+    await until(()=>a.api.getState().id==="s1"&&fake.waiting.has("t2"),"resume running session");
+    check(a.input.value==="我的未发送草稿"&&a.q(".sc-cite")&&a.changes.at(-1)==="s1","history and draft restored");
+    a.q(".sc-stop").click();await until(()=>!a.api.getState().activeTurn,"cancel completes");
+    check(a.q('[data-status="cancelled"]')&&a.q(".sc-turn-action"),"cancelled turn retained");
+    let readImage=null;const originalFetch=window.fetch;
+    window.fetch=async path=>{readImage=path;return {ok:true,arrayBuffer:async()=>raw(png).buffer};};
+    a.q('[data-status="cancelled"] .sc-turn-action').click();await until(()=>fake.waiting.has("t3"),"retry turn");
+    window.fetch=originalFetch;
+    check(fake.turns[2].context.revision===4,"retry uses original snapshot");
+    check(readImage==="/api/sessions/s1/turns/t2/attachments/0"&&fake.turns[2].attachments[0].data===png&&a.input.value==="我的未发送草稿","historical retry reuses original screenshot and preserves new draft");
+    fake.emit(fake.turns[2],{type:"text",text:"已复核"},"completed");await until(()=>!a.api.getState().activeTurn,"retry settles");
+    fake.loseResponse=true;a.set("网络中断重试");a.press("Enter");
+    await until(()=>a.q(".sc-notice-action"),"lost response retry action");
+    a.q(".sc-notice-action").click();await until(()=>fake.waiting.has("t4"),"idempotent retry accepted");
+    check(fake.turns.length===4&&fake.submissions.at(-1).client_id===fake.submissions.at(-2).client_id,"idempotent uncertain submission");
+    fake.emit(fake.turns[3],{type:"text",text:"已恢复"},"completed");await until(()=>!a.api.getState().activeTurn,"recovery settles");
+    const b=newClient(false);await b.api.ready;
+    check((await b.api.ensureSessionId())===null&&b.changes.length===1&&b.changes[0]===null,"file preview has no server terminal session");
+    b.set("/context");b.press("Enter");await until(()=>b.q(".sc-local-result"),"offline local command");
+    check(b.q(".sc-local-result").textContent.includes("第二帧"),"offline facts");
+    b.set("离线草稿");b.press("Enter");await until(()=>b.q(".sc-notice").textContent.includes("草稿"),"offline send explains");
+    check(!b.q(".sc-message[data-role=assistant]")&&b.input.value==="离线草稿","no synthetic reply");
+    const c=newClient(false);await c.api.ready;
+    check(c.input.value==="离线草稿"&&c.q(".sc-local-result"),"offline history and drafts survive remount");
+    c.set("");
+    paste(c,new File([raw(png),new Uint8Array(2*1024*1024)],"过大.png",{type:"image/png"}));
+    await untilIO(()=>c.q(".sc-notice").textContent.includes("单张 2 MiB"),"oversize screenshot explains limit");
+    check(!c.q(".sc-image-thumb"),"oversized image rejected without disturbing draft");
+    paste(c,picture(png,"还没发送.png","image/png"));
+    await untilIO(()=>c.q(".sc-image-thumb"),"unsent image stored");
+    check(!c.q(".sc-send").disabled,"screenshot can be sent by itself");
+    const resumed=newClient(false);await resumed.api.ready;
+    await untilIO(()=>resumed.q(".sc-image-thumb")?.src.endsWith(png),"recover image draft without base64 in localStorage");
+    resumed.q(".sc-remove").click();
+    check(!resumed.q(".sc-image-thumb")&&resumed.q(".sc-send").disabled,"removing a recovered image updates composer");
+    const old=newClient(true,async()=>{const err=Error("404");err.status=404;throw err;});await old.api.ready;
+    check(old.q(".sc-status").textContent==="服务需更新"&&old.q(".sc-notice").textContent.includes("Ctrl+C"),"old server offers restart instructions");
+    const disconnected=newClient(true,async()=>{throw new TypeError("network unreachable");});await disconnected.api.ready;
+    check(disconnected.q(".sc-status").textContent==="未连接"&&!disconnected.q(".sc-notice").textContent.includes("Ctrl+C"),"network failure distinguished from old protocol");
+    output.textContent="通过 "+checks+" 项会话交互检查";output.dataset.ok="true";
+  }catch(e){output.dataset.ok="false";output.textContent=e.stack||String(e);}
+  if(typeof dump==="function")dump("SESSION-CLIENT "+JSON.stringify({ok:output.dataset.ok==="true",checks,message:output.textContent})+"\n");
+})();
+</script></body></html>

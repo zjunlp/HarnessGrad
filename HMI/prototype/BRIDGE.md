@@ -1,54 +1,42 @@
-# 四个领域工作台如何与 Codex、Claude Code 交互
+# 浏览器会话与本机基座
 
-直接打开[领域案例总览](cases.html)，选择海洋、具身、科学桌面或形式逻辑。选取样本、预演计划、调整曝光帧或更换逻辑前提都可以在浏览器里执行。需要模型解释当前选择时，在工作区根目录启动随附的 Python 3.10+ 本地服务，打开终端打印的地址，选 Codex 或 Claude Code，检查要发送的证据，再点发送。
+在工作目录运行服务并打开打印的地址。启动服务读取项目与 CLI 状态，首次提交自然语言任务时才开始模型轮次。
 
 ```bash
 python3 HMI/prototype/server.py
 ```
 
-演示总览地址为 `http://127.0.0.1:8765/cases.html`。原有海洋入口仍为 `http://127.0.0.1:8765/`。已占用时可以加 `--port 8766`。实际调用沿用本机对应 CLI 可用的服务认证。页面可以打开而 CLI 未安装；状态栏会显示这一点。启动服务会查询两条 CLI 的版本。连接模型发生在主动提交后。
+| 启动选项 | 用途 |
+|---|---|
+| `--workspace PATH` | 指定 agent 和文件栏使用的项目目录。默认是当前工作目录 |
+| `--domain ocean\|science\|embodied\|logic` | 设置访问根地址时打开的领域，默认是海洋 |
+| `--port 8766` | 改用另一回环端口 |
+| `--resume-thread UUID` | 明确指定要继续的已有原生线程。一般使用右上角的「会话历史」即可 |
+| `--permission read-only` | 要求模型以只读模式工作；默认的 `workspace-write` 允许在工作区内操作 |
+| `--state-dir PATH` | 指定会话存储位置。默认在用户状态目录下的 `harnessgrad/hmi`，按项目和基座隔离 |
+| `--base-agent codex` 或 `--base-agent claude` | 启动器可明确声明宿主，用于无法从项目或父进程推断的场合 |
+| `--terminal` | 开启供人直接输入的项目终端；使用启动器打印的含密钥地址 |
 
-## 一次提交的边界
+项目 `harness.json` 的 `external_adapter`、启动环境及可选的启动参数用来确定基座，没有任何浏览器端的基座选择操作。普通终端无其他配置时使用 Codex。同一个项目在两个基座下有各自的历史。需要从笔记本打开远端上的本机服务时，在笔记本执行 `ssh -N -L 8765:127.0.0.1:8765 用户@服务器`。
 
-1. 用户发起复核时，前端把当前选择、领域证据、修订号和问题作为同一快照提交。HTTP 路由指定本次领域，后端同时校验快照的 schema 与该领域的规则。URL、schema 与注册的适配器共同约束当前证据类型。
-2. 服务把该领域的固定规程作为 Codex 的 `developer_instructions` 或 Claude Code 的 `--system-prompt`。用户问题和证据以 JSON 从标准输入传给 CLI。MCP 在同一短生命周期的临时目录读取一份只读快照，运行结束后删除。
-3. Codex 使用 `exec --json --ephemeral --sandbox read-only --ignore-user-config`。临时配置仅登记当前领域的 stdio MCP，并按其工具清单放行，命令执行、其他应用和联网搜索等保持关闭。Claude Code 以空内置工具集、`--strict-mcp-config` 和精确到领域的 `--allowedTools` 运行。工具映射来自服务端固定注册表。[Codex 非交互模式](https://developers.openai.com/codex/noninteractive/) · [Claude Code 的 MCP 配置](https://code.claude.com/docs/en/mcp)
-4. CLI 正常完成后，服务一次性返回最终文字及已识别的本领域工具事件。Codex 提取最后一个 `agent_message` 并检查 `turn.completed`；Claude Code 读取成功的 `result`。回执会显示实际工具名，原始入参、运行环境和 stderr 留在服务端。用户仍可根据证据编号回到发送时的快照。
+## 一轮工作如何执行
 
-| 领域 / 快照 schema | 读取的领域规程 | 可用工具以及复核对象 |
-|---|---|---|
-| 海洋 `ocean-profile-review/v1` | [海洋规程](ocean-brief.md) | `ocean_sample` 读原始温盐值和复核决定；`ocean_gradient` 重算采用的窗内相邻端点。 |
-| 具身 `embodied-review/v1` | [具身规程](embodied/brief.md) | `embodied_scene` 查二维场景与箱子，`embodied_plan` 区分预演、已执行动作与当前障碍。 |
-| 科学桌面 `science-review/v1` | [科学桌面规程](science/brief.md) | `science_evidence` 查曝光帧、产物或检查项，`science_recompute` 从教学 CSV 复算差分测光。 |
-| 逻辑 `logic-review/v1` | [逻辑规程](logic/brief.md) | `logic_check` 枚举前提可满足的赋值并检查结论，`logic_assignment` 定位一行反例或支持证据。 |
+- 浏览器将用户消息、可选文本或图像附件及当时的领域快照提交给当前会话。同一轮的重试标识可防止重复发起模型请求。
+- Codex 使用 `codex app-server` 的原生线程和 turn 接口，Claude Code 使用流式 CLI 协议和原生会话恢复。服务将线程标识持久化；刷新浏览器、翻阅历史或从同一会话继续提问可以接回已有记录。[原生协议实现](agent_protocol.py) · [会话存储与恢复](session_runtime.py)
+- 文字增量、计划、工具输出、差异、审批与问题按所属轮次显示。审批和答复回到等待中的工具调用。用户可停止正在运行的一轮。服务进程意外退出时会将中断轮次记入历史。
+- 浏览器中的 `/` 提供会话和领域命令；`@` 提供当前领域的对象。文件引用可定位到项目文件和行，领域引用可定位到记录并读取发送时的证据。本地领域指令回执、输入草稿及人工交互状态保存在当前浏览器。原生会话消息、提交的快照及文本、图片附件保存在本机 SQLite。[会话客户端](session-client.js) · [领域操作接口](case-review.js)
+- 模型调用的领域 MCP 从该轮经校验的快照读取数据。海洋提供 `ocean_sample` 与 `ocean_gradient`；测光提供 `science_evidence` 与 `science_recompute`；搬运提供 `embodied_scene` 与 `embodied_plan`；逻辑提供 `logic_check` 与 `logic_assignment`。[领域工具注册与校验](case_mcp.py)
+- 支持直接粘贴截图或选择 PNG、JPEG、WebP，提交前可预览、删除。每轮最多四个附件，其中最多两张图片，单张 2 MiB、合计 3 MiB。两种基座均接收原生视觉消息，历史缩略图按需读取。
+- 右侧的「项目文件」和「Git 变更」从实际工作目录读取数据，区分暂存与未暂存差异，可将文件路径带回输入框。人手动输入的终端与模型请求的执行权限分别管理。[项目视图实现](project_views.py)
 
-各领域的 Python 工具实现从 [同一个 stdio 协议入口](case_mcp.py) 启动，旧的 `ocean_mcp.py <快照>` 命令仍可使用。若扩展一个领域，需把固定名称及快照 schema 加入 `SCHEMAS`，并在对应目录实现 `brief.md`、带 MCP 描述的 `TOOLS`、`validate(context)` 与 `call(context, name, args)`。浏览器无法指定要导入的模块、工作目录或可执行程序。
+## 对照 DeepSeek Harness
 
-HarnessGrad 已有的 Codex 基座同样读取 `item.completed`，Claude Code 基座面向 benchmark 的任务目录与轨迹记录。这里使用独立的本机交互入口，结果直接返回当前审阅页面。[Codex benchmark 入口](https://github.com/zjunlp/HarnessGrad/blob/4f30759b71d6e9a083f64f528e29555ac077d9f1/base_harness/codex/agent.py) · [Claude Code benchmark 入口](https://github.com/zjunlp/HarnessGrad/blob/4f30759b71d6e9a083f64f528e29555ac077d9f1/base_harness/claude-code/agent.py) · [本机桥接实现](server.py)
+核对版本为 `5badb150`。下表是本次实际阅读的上游源码、测试和界面材料。
 
-## HTTP 约定
+| 上游可以观察到的行为 | 本版对应的交互 |
+|---|---|
+| 输入、连续追问、助手回复、工具调用在同一会话流中；端到端测试连续发起十二轮，其中两轮检查实际工具调用的归属。[上游会话测试](https://github.com/deepseek-ai/deepseek-harness/blob/5badb15009ae1756c3afe0ae0cef1faafc290ccc/apps/web/tests/chat-continuous-conversation.e2e.ts) | 常驻会话和输入框、原生线程恢复、每轮工具过程、历史、停止与重试 |
+| 客户端将聊天、命令、会话、附件、审批、用户问题、轨迹、文件栏等功能组合进同一个应用。[Web 入口](https://github.com/deepseek-ai/deepseek-harness/blob/5badb15009ae1756c3afe0ae0cef1faafc290ccc/apps/web/src/main.ts) · [客户端包](https://github.com/deepseek-ai/deepseek-harness/tree/5badb15009ae1756c3afe0ae0cef1faafc290ccc/packages/client) | 同一轮里回答问题或处理授权；右侧查看文件、差异、剖面或场景；当前领域对象可以回到对话 |
+| 用户可以在工作区侧栏操作会话级 PTY；DeepSeek 使用 xterm.js 处理终端呈现与键盘输入。[上游终端设计](https://github.com/deepseek-ai/deepseek-harness/blob/5badb15009ae1756c3afe0ae0cef1faafc290ccc/.agents/notes/implemented/feature/2026-09-09-web-sidebar-terminal.md) | 可选的本机人用终端按会话工作，本版的浏览器呈现为行模式。全屏终端程序尚无屏幕仿真 |
 
-| 接口 | 输入 | 输出 |
-|---|---|---|
-| `GET /api/status` | 无请求体 | `codex_available`、`version`、`claude_available`、`claude_version`。版本在启动时读取，表示本机命令可执行。 |
-| `POST /api/codex` | `{"request":"请核对所选压力层","context":{…}}` | `{"provider":"codex","text":"…","events":[{"type":"turn.completed","label":"本轮完成"}]}` |
-| `POST /api/claude` | 同上 | 兼容海洋旧页面，`provider` 为 `claude`，事件类型来自 Claude Code。 |
-| `POST /api/<domain>/<provider>` | domain 为 `ocean`、`embodied`、`science` 或 `logic`，provider 为 `codex` 或 `claude`。请求体结构同上。 | 新增案例额外返回 `domain`；旧海洋响应字段兼容。领域和快照不匹配返回 400，未知路由返回 404。 |
-
-POST 使用 `Content-Type: application/json` 和与页面一致的 `Origin`。一次最多 96 KiB、同时一个模型请求，150 秒超时后会终止该次进程组。返回 `{"error":"原因"}` 时保留相应 HTTP 状态，包括并发 409、CLI 缺失 503、超时 504。原始 stderr、环境变量和工具日志不会回传。服务绑定 IPv4 回环地址，静态文件读取范围为本目录。
-
-## 验证记录
-
-海洋初版验收使用 Codex CLI 0.172.0 和 Claude Code 2.1.111。用 Codex 的 `mcp get ocean --json` 核对了生效的 stdio 命令、快照路径和两个工具名。用 Claude Code 自身的 stdio 控制协议发送初始化与 `mcp_status`，收到 `ocean-profile@1.0.0` 的连接成功回执和两个工具名。这些检查均未发送模型推理请求。另外尝试了 Codex app-server 的原生 stdio 握手，当前沙箱的宿主状态目录只读，进程在初始化前退出，因此尚未在该客户端取得工具连接回执。
-
-三个新增领域在本机 Codex CLI 0.173.0 上逐项验收。将生产桥接生成的 `mcp_servers=…` 原样传给 `codex -c '<注册配置>' mcp get <domain> --json`，三次均返回已启用的 stdio 注册。核对了解释器 `/usr/bin/python3`、参数 `-I -B <case_mcp.py 绝对路径> <domain> <本次快照路径>` 和上表每域的两个 `enabled_tools`。同机 Claude Code 2.1.111 直接读取三个前端生成的快照，初始化后查询 `mcp_status`。三个 MCP 均返回 `connected`，每个连接各列出上表对应的两个工具。以上均为 CLI 注册或握手检查，没有提交模型问题。
-
-在包含 `HMI/` 的目录运行以下命令即可重复 HTTP 回归和工具协议检查。Python 桥接与协议测试依赖标准库和 POSIX 本机进程；三项新案例的前端快照集成测试同时需要 Node.js。测试从自身路径定位桥接与工具，不需要模型账号或可监听的 TCP 端口。
-
-```bash
-python3 -I -B -m unittest discover -s HMI/tests -p 'test_*.py' -v
-```
-
-[桥接测试](../tests/test_bridge.py) 把原始 HTTP 报文送进实际请求处理器，再启动两个供应商各自的临时 CLI 替身。替身核验领域指令、当前快照与所登记命令，启动真正的海洋 MCP 子进程，握手、列出工具并查询采样和梯度。输出检查覆盖证据 ID、中文备注、梯度数值、工具事件及运行后删除快照。还验证了缺失 CLI、认证失败、无最终回复、超时、并发、来源与格式错误。[独立工具测试](../tests/test_ocean_mcp.py) 检查协议和数据边界。实际执行 `python3 -I -B HMI/prototype/server.py --port 0` 时，当前沙箱拒绝在 `127.0.0.1` 开设监听端口，返回 `Operation not permitted`。HTTP 自动化检查使用内存连接，带真实端口和模型回复的整轮交互仍待本机联测。
-
-[多领域集成测试](../tests/test_case_mcp.py) 直接用三个新增前端的 JavaScript 模型生成快照，分别提交给 Codex 与 Claude Code 的本机命令行替身。两种替身都用桥接实际配置的参数启动 MCP，列出该域的工具，核验跨域工具调用被拒绝，再读取真实领域工具的值。HTTP 响应中的领域、事件回执以及结果一起核对。此测试可离线复跑。
+商业领域产品的材料来自厂商公开指南及官方界面示例。领域交互分别借鉴 NotebookLM 的引用回源、Elicit 的逐项证据核对，以及可直接操作的图表与对象。[产品案例与一手链接](../research/product-cases.md) · [组件如何实现](templates.html)

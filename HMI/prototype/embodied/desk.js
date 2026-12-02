@@ -7,7 +7,7 @@ let frame = 0, timer = null, previewTimer = null, focus = sim.id("BOX-B");
 let selectedReceipt = 0, previousPlan = null, showPrevious = false;
 let placing = false, cursor = sim.blocker, gesture = null;
 let notice = "可以先预演，再确认当前计划。";
-let agent = null;
+let surfaceEvents;
 const cells = new Map();
 
 function getContext() {
@@ -131,8 +131,17 @@ function selectReceipt(stepNumber) {
     render();
     return true;
 }
-function focusEvidence(id) {
-    if (!getContext().evidence.some(entry => entry.id === id)) return false;
+function focusEvidence(id, snapshot) {
+    const current = getContext();
+    if (!current.evidence.some(entry => entry.id === id)) return false;
+    if (snapshot && snapshot.episode !== current.episode) return false;
+    if (snapshot?.plan?.id === id && (!current.plan || snapshot.plan.target !== current.plan.target ||
+        JSON.stringify(snapshot.plan.actions) !== JSON.stringify(current.plan.actions))) return false;
+    if (snapshot && id.includes(":STEP-")) {
+        const then = snapshot.receipts.find(row => row.id === id);
+        const now = current.receipts.find(row => row.id === id);
+        if (!then || !now || ["kind","from","to","planId","sceneVersion","target","carrying"].some(key => then[key] !== now[key])) return false;
+    }
     const receipt = sim.receipts.find(r => r.id === id);
     if (receipt) {
         selectReceipt(receipt.step);
@@ -301,7 +310,7 @@ function render() {
     $("run").textContent = timer === null ? "连续执行" : "暂停执行";
     $("message").textContent = notice;
     renderTimeline(p); renderMap(); renderReceipts();
-    if (agent) agent.refresh();
+    surfaceEvents?.refresh();
 }
 
 const map = $("map-cells");
@@ -381,11 +390,13 @@ function replan() {
     render();
 }
 $("plan").addEventListener("click", replan);
-$("confirm").addEventListener("click", () => {
-    if (!sim.confirm()) return;
+function confirmPlan() {
+    if (!sim.confirm()) return "当前计划尚不能确认。请先检查场景并重新规划。";
     stopPreview(); placing = false; focus = sim.plan.id;
     notice = "计划已确认，可以单步或连续执行。"; render();
-});
+    return notice;
+}
+$("confirm").addEventListener("click", confirmPlan);
 $("step").addEventListener("click", step);
 $("run").addEventListener("click", () => {
     if (timer !== null) { stopRun(); sim.pause(); notice = "执行已暂停，可以核对回执。"; }
@@ -422,9 +433,29 @@ if (new URLSearchParams(location.search).get("blocker") === "D5") {
     placeBlock("D5");
     replan();
 }
-if (window.CaseReview)
-    agent = CaseReview.mount({domain:"embodied",getContext,focusEvidence,
-        defaultRequest:"请核对搬运目标、挡块与路线，区分预演和已执行步骤，并引用对应计划与回执。"});
+surfaceEvents = DomainSurfaces.register({
+    domain:"embodied", getContext, focusEvidence,
+    commands:[
+        {name:"block", description:"挪动活动挡块，例如 /block D5", run(cell) {
+            if (!/^[A-F][1-9]$/i.test(cell)) return "用法 /block D5。";
+            placeBlock(cell.toUpperCase()); return notice;
+        }},
+        {name:"replan", description:"根据当前场景重新规划路线", run() { replan(); return notice; }},
+        {name:"frame", description:"预演指定步骤，例如 /frame 3", run(input) {
+            if (!sim.plan) return "当前没有可预演的计划。";
+            if (timer !== null) return "连续执行中，请先暂停再预演。";
+            const next = Number(input);
+            if (!/^\d+$/.test(input) || next > sim.plan.actions.length) return "请输入 0 至 " + sim.plan.actions.length + " 的预演帧。";
+            selectFrame(next);
+            return "预演第 " + next + " 步，位置 " + getContext().preview.projectedCell + "。已执行 " + sim.receipts.length + " 步。";
+        }},
+        {name:"confirm", description:"确认当前仿真路线，允许执行", run:confirmPlan},
+        {name:"step", description:"执行已确认仿真计划的下一步", run() {
+            if (timer !== null) return "正在连续执行，请先暂停再单步执行。";
+            step(); return notice;
+        }}
+    ]
+});
 render();
 if (typeof ResizeObserver !== "undefined") new ResizeObserver(paintRoute).observe($("board").parentElement);
 else window.addEventListener("resize",paintRoute);

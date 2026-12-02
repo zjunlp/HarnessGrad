@@ -1,0 +1,54 @@
+/* Instrument panels adapt to their dock width, independently of the browser. */
+.studio {--rail-fill:#5348a8;--rail-selected:#fff;--rail-border:#d4d9e4;--rail-paper:#f7f8fc;--rail-ink:#333d52}
+.studio .sources{min-height:0;padding:0 0 11px;border:0;background:transparent;margin:0;box-shadow:none;flex-wrap:wrap;gap:9px}
+.studio .sources>a{margin-left:auto}
+.studio .cast-nav,.studio .window-choice,.studio .logic-card #filters{border-radius:6px}
+.studio .sources .cast-nav button[aria-pressed=true],.studio .gradient-strip button[aria-pressed=true]{background:#e6e3f6;color:#413780;border-color:#bfb7de}
+.studio .layout,.studio .desk,.studio .workspace{gap:12px}
+.studio .instrument{border:1px solid #263e50;box-shadow:none}
+.studio[data-workspace=ocean] .instrument{background:#102e3b;color:#eef5f7}
+.studio .instrument-head{padding:12px 15px 4px}
+.studio .instrument-head h2{font:630 18px/1.35 var(--ws-sans)}
+.studio .instrument-scope{font:11px/1.5 var(--ws-mono);color:#adccd6}
+.studio .instrument .plot-options{padding:5px 15px;margin:0;font-size:13px}
+.studio #canvasbox{height:clamp(235px,31vh,355px);min-height:230px;aspect-ratio:auto}
+.studio .instrument .plot-foot{padding:7px 12px;background:#102c39;border-top:1px solid #32505b}
+.studio .inspect,.studio .gradient-strip{background:white;border:1px solid #d9dee7;box-shadow:none}
+.studio .inspect{padding:13px 14px}.studio .inspect h2,.studio .gradient-strip h2{font:640 16px/1.45 var(--ws-sans)}
+.studio .readouts strong{font-family:var(--ws-mono);font-size:clamp(18px,1.4vw,24px);letter-spacing:-.055em}
+.studio .readouts button[aria-pressed=true]{color:#352d66;background:#f1effb;border-color:#b1a7d8}
+.studio .decision-preview{background:#f3f4f9;border-color:#dfe1ec}
+.studio .decision-preview .action,.studio .controls .primary,.studio .inspect .action{background:#4c4393;border-color:#4c4393;color:#fff}
+.studio .gradient-strip{margin:13px 0 0;padding:12px 15px}
+.studio .logic-intro,.studio .argument-board,.studio .premise-card,.studio .logic-columns{margin:0 0 12px}
+.studio .logic-columns{gap:12px}.studio .comparison,.studio .workflow,.studio .receipts{margin-bottom:12px}
+.studio .desk,.studio .workspace,.studio .layout{grid-template-columns:minmax(0,1.75fr) minmax(225px,.85fr)}
+.studio .logic-columns{grid-template-columns:minmax(0,1.65fr) minmax(205px,.8fr)}
+.studio .field{min-height:205px}.studio .stages,.studio .stl-stages{min-width:0}
+@container(max-width:900px){
+  .studio .layout,.studio .desk,.studio .workspace{grid-template-columns:minmax(0,1fr)}
+  .studio .workspace .instrument{order:0}.studio .workspace .transport{order:1}.studio .workspace .controls{order:2}
+  .studio .logic-columns{grid-template-columns:minmax(0,1.35fr) minmax(190px,.8fr)}
+  .studio .layout .inspect{display:grid;grid-template-columns:minmax(0,1fr) minmax(215px,.88fr);gap:5px 16px;align-content:start;align-items:start}
+  .studio .inspect .card-head{grid-column:1/-1;margin:0}
+  .studio .inspect .layer-head,.studio .inspect #layer,.studio .inspect .readouts,.studio .inspect .ref-detail{grid-column:1;margin:0}
+  .studio .inspect .decision-preview{grid-column:2;grid-row:2/5;margin:0;align-self:stretch}
+  .studio .inspect .notebook{grid-column:2;grid-row:5;margin:0}
+  .studio .inspect #historical-note{grid-column:1/-1}
+  .studio .inspect .readouts button{padding:6px}
+  .studio .instrument-head{padding-top:10px}
+}
+@container(max-width:565px){
+  .studio .logic-columns,.studio .layout .inspect{display:grid;grid-template-columns:minmax(0,1fr)}
+  .studio .layout .inspect > *{grid-column:1;grid-row:auto}
+  .studio .inspect .decision-preview{margin-top:3px}
+  .studio .sources{gap:5px}.studio .sources .subtle{display:none}
+  .studio #canvasbox{height:250px;min-height:235px}
+  .studio .instrument-head{padding-inline:9px}.studio .instrument .plot-options{padding-inline:9px}
+  .studio .data-instrument-link,.studio .return-plot,.studio .mobile-nav{display:inline-block}
+  .studio .logic-intro,.studio .premise-card,.studio .logic-columns{margin-bottom:8px}
+  .studio .transport,.studio .figure-card{min-width:0}.studio .logic-workbench .argument-board{grid-template-columns:1fr}
+}
+.studio .sources .cast-nav{background:#e5e8f0;border-color:#d4dae5}
+.studio .window-choice button[aria-pressed=true],.studio .instrument .seg button[aria-pressed=true]{color:#152b3c;background:#cfe6ed;border-color:#bad4df}
+.studio .ref-overlay input,.studio .legend input{accent-color:#7367b5}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve domain review desks on loopback and connect explicit review requests to local CLIs."""
+"""Serve a local agent workspace and resume native CLI conversations over loopback."""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+from uuid import UUID
 import re
 import shutil
 import signal
@@ -15,11 +16,14 @@ import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from case_mcp import ROOT, SCHEMAS, load_adapter, validate_snapshot
+from project_views import handle_project_get
+from session_runtime import SessionError, SessionManager, resolve_provider
+from terminal_runtime import HumanTerminals, handle_terminal_post
 
 MAX_BODY = 96 * 1024
 MAX_OUTPUT = 4 * 1024 * 1024
@@ -53,6 +57,16 @@ class ReviewError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status = status
+
+
+def static_snapshot(root):
+    # A terminal-capable tab keeps its launch key. Serve it the same trusted scripts
+    # throughout this process even when an agent is editing the frontend's checkout.
+    return {
+        "/" + path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.suffix.lower() in PUBLIC_TYPES and path.is_file() and path.resolve().is_relative_to(root)
+    }
 
 
 def cli_env() -> dict[str, str]:
@@ -301,18 +315,76 @@ class OceanHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             self.check_origin()
-            path = unquote(urlsplit(self.path).path)
+            parsed = urlsplit(self.path)
+            path = unquote(parsed.path)
+            if path.startswith("/api/project/") and hasattr(self.server, "sessions"):
+                if handle_project_get(self, path, parsed.query, self.server.sessions.workspace):
+                    return
+                raise ReviewError(404, "未知项目接口。")
+            if path in ("/api/runtime", "/api/sessions") or path.startswith("/api/sessions/"):
+                manager = self.server.sessions
+                query = parse_qs(parsed.query)
+                if path == "/api/runtime":
+                    terminals = getattr(self.server, "terminals", None)
+                    result = {
+                        **manager.info(),
+                        "domain": self.server.default_domain,
+                        "terminal": bool(terminals and terminals.enabled),
+                    }
+                elif path == "/api/sessions":
+                    result = manager.sessions(query.get("domain", [None])[0])
+                elif found := re.fullmatch(r"/api/sessions/([0-9a-f-]{36})", path):
+                    result = manager.detail(found[1])
+                elif found := re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/turns/([0-9a-f-]{36})/events", path):
+                    result = manager.poll(
+                        found[1], found[2], int(query.get("after", [0])[0]), float(query.get("wait", [15])[0])
+                    )
+                elif found := re.fullmatch(
+                    r"/api/sessions/([0-9a-f-]{36})/turns/([0-9a-f-]{36})/attachments/([0-3])", path
+                ):
+                    media, content = manager.attachment(found[1], found[2], int(found[3]))
+                    self.send_content(200, media, content)
+                    return
+                else:
+                    raise ReviewError(404, "未知会话接口。")
+                self.send_json(200, result)
+                return
+            if path == "/" and getattr(self.server, "default_domain", "ocean") != "ocean":
+                self.send_response(302)
+                location = "/" + self.server.default_domain + "/index.html"
+                sid = parse_qs(parsed.query).get("session", [""])[0]
+                if re.fullmatch(r"[0-9a-f-]{36}", sid):
+                    location += "?session=" + sid
+                self.send_header("Location", location)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             if path == "/api/status":
                 versions = self.server.cli_versions
-                self.send_json(200, {"codex_available": bool(versions["codex"]), "version": versions["codex"],
-                                     "claude_available": bool(versions["claude"]), "claude_version": versions["claude"]})
+                self.send_json(
+                    200,
+                    {
+                        "codex_available": bool(versions["codex"]),
+                        "version": versions["codex"],
+                        "claude_available": bool(versions["claude"]),
+                        "claude_version": versions["claude"],
+                    },
+                )
                 return
-            file = (ROOT / (path.lstrip("/") or "index.html")).resolve()
-            if not file.is_relative_to(ROOT) or file.suffix.lower() not in PUBLIC_TYPES or not file.is_file():
-                raise ReviewError(404, "文件不存在。")
-            media = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
-            self.send_content(200, media, file.read_bytes())
-        except ReviewError as error:
+            name = path if path != "/" else "/index.html"
+            frozen = getattr(self.server, "static_assets", None)
+            if frozen is not None:
+                if name not in frozen:
+                    raise ReviewError(404, "文件不存在。")
+                content = frozen[name]
+            else:
+                file = (ROOT / name.lstrip("/")).resolve()
+                if not file.is_relative_to(ROOT) or file.suffix.lower() not in PUBLIC_TYPES or not file.is_file():
+                    raise ReviewError(404, "文件不存在。")
+                content = file.read_bytes()
+            media = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            self.send_content(200, media, content)
+        except (ReviewError, SessionError) as error:
             self.send_json(error.status, {"error": str(error)})
         except (OSError, ValueError) as error:
             if isinstance(error, (BrokenPipeError, ConnectionResetError)):
@@ -322,10 +394,12 @@ class OceanHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             self.check_origin(require_origin=True)
-            route = REVIEW_ROUTES.get(self.path)
-            if route is None:
+            path = urlsplit(self.path).path
+            route = REVIEW_ROUTES.get(path)
+            session_route = path == "/api/sessions" or path.startswith("/api/sessions/")
+            terminal_route = path.startswith("/api/terminal/")
+            if route is None and not (session_route or terminal_route):
                 raise ReviewError(404, "未知接口。")
-            domain, provider = route
             if self.headers.get_content_type() != "application/json":
                 raise ReviewError(415, "请使用 application/json。")
             lengths = self.headers.get_all("Content-Length", [])
@@ -334,11 +408,46 @@ class OceanHandler(BaseHTTPRequestHandler):
             if self.headers.get("Transfer-Encoding"):
                 raise ReviewError(400, "请用固定长度提交 JSON。")
             size = int(lengths[0])
-            if not 0 < size <= MAX_BODY:
-                raise ReviewError(413, "本次请求上限为 96 KiB。")
+            has_attachments = re.fullmatch(r"/api/sessions/[0-9a-f-]{36}/turns", path)
+            limit = 4 * 1024 * 1024 + 384 * 1024 if has_attachments else MAX_BODY
+            if not 0 < size <= limit:
+                raise ReviewError(413, f"本次请求上限为 {limit // 1024} KiB。")
             body = self.rfile.read(size)
             if len(body) != size:
                 raise ReviewError(400, "请求内容不完整。")
+            if session_route or terminal_route:
+                try:
+                    data = json.loads(body)
+                    json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+                except (ValueError, UnicodeError, RecursionError) as exc:
+                    raise ReviewError(400, "请求须为有效的 JSON。") from exc
+                if terminal_route:
+                    handle_terminal_post(self, path, data)
+                    return
+                manager = self.server.sessions
+                if path == "/api/sessions":
+                    if not isinstance(data, dict) or set(data) != {"domain"}:
+                        raise ReviewError(400, "创建会话时需要领域名。")
+                    self.send_json(201, manager.create(data["domain"]))
+                elif found := re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/turns", path):
+                    self.send_json(202, manager.submit(found[1], data))
+                elif found := re.fullmatch(
+                    r"/api/sessions/([0-9a-f-]{36})/turns/([0-9a-f-]{36})/(cancel|approve|answer)", path
+                ):
+                    if found[3] == "approve":
+                        self.send_json(200, manager.approve(found[1], found[2], data))
+                    elif found[3] == "answer":
+                        self.send_json(200, manager.answer(found[1], found[2], data))
+                    elif data == {}:
+                        self.send_json(200, manager.cancel(found[1], found[2]))
+                    else:
+                        raise ReviewError(400, "停止请求应为空对象。")
+                else:
+                    raise ReviewError(404, "未知会话接口。")
+                return
+            domain, provider = route
+            if hasattr(self.server, "sessions") and provider != self.server.sessions.provider:
+                raise ReviewError(409, "本服务已绑定到另一基座，请在其启动端使用兼容接口。")
             payload = decode_request(body, domain)
             if not ONE_REVIEW.acquire(blocking=False):
                 raise ReviewError(409, "已有一次模型复核正在运行，请稍后重试。")
@@ -347,7 +456,7 @@ class OceanHandler(BaseHTTPRequestHandler):
             finally:
                 ONE_REVIEW.release()
             self.send_json(200, result)
-        except ReviewError as error:
+        except (ReviewError, SessionError) as error:
             self.send_json(error.status, {"error": str(error)})
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -365,20 +474,80 @@ class OceanServer(ThreadingHTTPServer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="agent 工作目录")
+    parser.add_argument("--base-agent", choices=("codex", "claude", "claude-code"), help="启动端绑定的 CLI")
+    parser.add_argument("--domain", choices=tuple(SCHEMAS), default="ocean", help="启动领域")
+    parser.add_argument("--permission", choices=("workspace-write", "read-only"), default="workspace-write")
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "harnessgrad" / "hmi",
+        help="按项目和基座隔离的会话目录",
+    )
+    parser.add_argument("--resume-thread", type=UUID, help="明确指定本机原生会话 UUID，不自动接管终端线程")
+    parser.add_argument("--terminal", action="store_true", help="允许用户在本机工作目录打开交互式终端")
     options = parser.parse_args()
+    workspace = options.workspace.expanduser().resolve()
+    if not workspace.is_dir():
+        parser.error("工作目录不存在。")
+    if options.state_dir.expanduser().resolve().is_relative_to(ROOT):
+        parser.error("会话数据库目录必须位于静态页面目录之外。")
+    try:
+        provider = resolve_provider(options.base_agent, workspace, os.environ, launch_dir=Path.cwd())
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     if not 0 <= options.port <= 65535:
         parser.error("port must be between 0 and 65535")
     try:
         server = OceanServer(("127.0.0.1", options.port), OceanHandler)
     except OSError as exc:
-        parser.exit(1, f"无法监听本机端口：{exc.strerror}；可直接打开 cases.html 使用离线案例。\n")
+        parser.exit(1, f"无法监听本机端口：{exc.strerror}；请在运行基座的主机上启动会话服务。\n")
     with server:
         server.cli_versions = {name: cli_version(name) for name in ("codex", "claude")}
-        print(f"领域案例工作台  http://127.0.0.1:{server.server_port}/cases.html", flush=True)
+        server.default_domain = options.domain
+        env = cli_env()
+        for key in (
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_MODEL",
+            "OPENAI_BASE_URL",
+            "CODEX_SQLITE_HOME",
+            "XDG_STATE_HOME",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        ):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        try:
+            server.sessions = SessionManager(
+                workspace, options.state_dir, provider, server.cli_versions[provider], options.permission, env
+            )
+            suffix = ""
+            if options.resume_thread:
+                linked = server.sessions.attach(options.domain, str(options.resume_thread))
+                suffix = "?session=" + linked["id"]
+            server.terminals = HumanTerminals(server.sessions, enabled=options.terminal)
+            if server.terminals.enabled:
+                server.static_assets = static_snapshot(ROOT)
+                for domain in SCHEMAS:
+                    load_adapter(domain)
+                suffix += "#terminal=" + server.terminals.launch_key
+        except (OSError, ValueError, SessionError) as exc:
+            parser.exit(1, f"无法启动会话存储：{exc}\n")
+        print(
+            f"{provider} 领域工作区  http://127.0.0.1:{server.server_port}/{suffix}  [{workspace} · {options.permission}]",
+            flush=True,
+        )
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            server.terminals.close()
+            server.sessions.stop()
+            # Drain in-flight HTTP readers while their backing store remains open.
+            server.server_close()
+            server.sessions.close()
 
 
 if __name__ == "__main__":

@@ -39,9 +39,9 @@
             flags: accepted.filter(p => p.quality !== "OK").map(p => p.id) };
     }
     // Project the same edit that Apply will make, so null depth and mixed selections are handled identically.
-    function projectSelection(frames, excluded, ids) {
+    function projectSelection(frames, excluded, ids, requestedRestore) {
         const next = new Set(excluded);
-        const restore = ids.length > 0 && ids.every(id => next.has(id));
+        const restore = requestedRestore ?? (ids.length > 0 && ids.every(id => next.has(id)));
         for (const id of ids) {
             if (restore) next.delete(id);
             else next.add(id);

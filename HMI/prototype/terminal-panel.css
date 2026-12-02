@@ -1,0 +1,10 @@
+.ht-panel{display:grid;gap:10px;min-width:0;font:14px/1.55 var(--ws-sans,system-ui,sans-serif)}
+.ht-panel [hidden]{display:none!important}
+.ht-head,.ht-actions,.ht-form,.ht-unlock{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ht-head{justify-content:space-between}.ht-title{margin:0;font-size:21px;letter-spacing:-.035em}
+.ht-state,.ht-help{color:#616879}.ht-help{margin:0}.ht-state{font-size:12px}
+.ht-notice{color:#4e5263;padding:8px 10px;border-left:3px solid #a6a3d0;background:#f1f0f7}
+.ht-panel :is(.ht-button,.ht-send){cursor:pointer;width:auto;border:1px solid #cbd0db;border-radius:6px;padding:5px 9px;color:#383b4a;background:white;font:inherit}
+.ht-panel .ht-send{background:#50459b;border-color:#50459b;color:white}
+.ht-panel :is(.ht-input,.ht-secret){flex:1;min-width:130px;padding:7px 9px;color:#232433;background:white;border:1px solid #c0c5d0;border-radius:6px;font:inherit}
+.ht-output{box-sizing:border-box;width:100%;min-height:160px;height:clamp(180px,47vh,560px);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;background:#202331;color:#e8eaf2;padding:12px 14px;border-radius:8px;font:13px/1.55 var(--ws-mono,monospace)}

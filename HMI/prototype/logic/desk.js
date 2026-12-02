@@ -3,7 +3,7 @@ const verdictNames = {invalid:"推论不成立", valid:"推论成立", inconsist
 const rowNames = {witness:"反例", support:"支持", outside:"不满足前提"};
 let key = "reverse";
 let revision = 0;
-let handoff;
+let surfaceEvents;
 const sessions = new Map();
 
 function session() {
@@ -67,13 +67,21 @@ function selectCell(bits, column, {focus = false, reveal = false} = {}) {
   if (focus) focusCell();
 }
 
-function openEvidence(id) {
-  const row = LogicModel.analyze(key, session().enabled).rows.find(item => item.id === id);
-  if (!row) return;
+function openEvidence(id, snapshot) {
+  const exercise = snapshot?.exercise || key;
+  const definition = Object.hasOwn(LogicModel.cases, exercise) && LogicModel.cases[exercise];
+  if (!definition) return false;
+  const row = LogicModel.analyze(exercise, definition.defaults).rows.find(item => item.id === id);
+  if (!row) return false;
+  if (exercise !== key) {
+    key = exercise;
+    revision++;
+  }
   selectCell(row.bits, "assignment", {reveal:true});
   const target = el("rows").querySelector('button[tabindex="0"]');
   target.focus({preventScroll:true});
   target.scrollIntoView({block:"center", inline:"nearest"});
+  return true;
 }
 
 function setEnabled(next, save = true) {
@@ -225,7 +233,7 @@ function render() {
   renderPremises(view);
   renderMatrix(view);
   renderInspector(view);
-  handoff?.refresh();
+  surfaceEvents?.refresh();
 }
 
 document.querySelectorAll("[data-exercise]").forEach(b => b.addEventListener("click", () => {
@@ -271,5 +279,28 @@ if (new URLSearchParams(location.search).get("premise") === "H3") {
 } else {
   render();
 }
-handoff = CaseReview.mount({domain:"logic", getContext:context, focusEvidence:openEvidence,
-  defaultRequest:"请检查当前推论，用所选真值行解释是否存在反例，并引用行 ID。"});
+surfaceEvents = DomainSurfaces.register({
+  domain:"logic", getContext:context, focusEvidence:openEvidence,
+  commands:[
+    {
+      name:"row", description:"定位真值行，例如 /row 01",
+      run(bits) {
+        return openEvidence(LogicModel.rowId(key, bits))
+          ? "已定位赋值 " + bits + "。" : "请输入本题的 " + LogicModel.cases[key].atoms.length + " 位二进制赋值。";
+      }
+    },
+    {
+      name:"premise", description:"增删前提，例如 /premise +H3 或 /premise -H2",
+      run(input) {
+        const match = /^([+-])(H\d+)$/i.exec(input);
+        const candidate = match && LogicModel.cases[key].premises.find(item => item.id === match[2].toUpperCase());
+        if (!candidate) return "用法 /premise +H3 或 /premise -H2。可选前提为 " + LogicModel.cases[key].premises.map(p => p.id).join("、") + "。";
+        const enabled = session().enabled, add = match[1] === "+";
+        if (enabled.includes(candidate.id) !== add)
+          setEnabled(add ? [...enabled, candidate.id] : enabled.filter(id => id !== candidate.id));
+        const verdict = context().result;
+        return candidate.id + " " + LogicModel.show(candidate.expr) + (add ? " 已采用。" : " 已移除。") + verdictNames[verdict.verdict] + "，共 " + verdict.counterexamples + " 组反例。";
+      }
+    }
+  ]
+});

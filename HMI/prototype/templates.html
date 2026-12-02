@@ -13,16 +13,16 @@
 .guide pre{padding:11px 14px;white-space:pre-wrap;font:13px/1.65 var(--ws-mono);background:#edf2ed;overflow-wrap:anywhere}
 .guide details{margin-top:10px}.guide summary{cursor:pointer;color:#245942}
 @media(max-width:670px){.guide table,.guide tbody,.guide tr,.guide td{display:block}.guide thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}.guide tr{margin:8px 0;border:1px solid #d8e0d6;border-radius:8px;overflow:hidden}.guide td{border:0;padding:4px 12px}.guide td:first-child{padding-top:9px;font-weight:700}.guide td:last-child{padding-bottom:9px}}
-</style></head><body data-workspace="guide"><header><a href="cases.html">HarnessGrad</a></header>
-<main class="library guide"><a href="cases.html">返回交互模板库</a><h1>模板设计与接入</h1>
-<p class="lead">选择模板时，先看用户要检查什么。观测值需要同源数据联动，路线需要试演，推论需要逐项核验。三者共用导航、证据快照和 Agent 审阅入口。</p>
+</style></head><body data-workspace="guide"><header><a href="index.html">HarnessGrad</a></header>
+<main class="library guide"><a href="library.html">返回交互模板库</a><h1>模板设计与接入</h1>
+<p class="lead">选择模板时，先看用户要检查什么。观测值需要同源数据联动，路线需要试演，推论需要逐项核验。三者都能在当前 Codex 对话中调用领域命令、交换工具结果并追溯所引证据。</p>
 <h2>从商业产品借鉴的交互</h2>
 <table><thead><tr><th>产品</th><th>官方界面中的操作</th><th>本项目的取舍与落点</th></tr></thead><tbody>
 <tr><td>Mindtrip</td><td>在指南编辑器里对地点拖放调序，也能用按钮上下移动。地点可以配合地图查看。<a href="https://resources.mindtrip.ai/creators/creator-academy/how-to-create-and-edit-a-guide">带图操作指南</a></td><td>具身工作台把场景放在首屏。挡块支持拖放、点起终格和方向键三种输入。路线始终由规划器重新计算。<a href="embodied/index.html">桌面搬运</a></td></tr>
 <tr><td>Hex</td><td>在图表中选中的点可以输出成过滤后的数据表，供下游单元继续分析。<a href="https://learn.hex.tech/docs/explore-data/cells/visualization-cells/chart-cells">图表交互文档</a></td><td>测光的刷选先生成一组帧 ID 和影响预览。用户点「排除并重算」后，曲线、CSV 和快照共同更新。<a href="science/index.html">恒星测光</a></td></tr>
 <tr><td>Elicit</td><td>在提取表中点击单元格可看到支持答案的引文。筛选阶段可以逐篇查看未通过的标准和原文，再更改决定。<a href="https://support.elicit.com/en/articles/14759154-systematic-reviews-in-elicit">系统综述工作流</a></td><td>真值矩阵的每一格都能打开当前赋值与该表达式的求值依据。海洋与测光也把原始值、人工决定和下游影响分开展示。<a href="logic/index.html">真值矩阵</a></td></tr>
-<tr><td>Harvey Vault</td><td>审阅表可标记需关注的单元格、按核验情况过滤，在滑出面板查看进度。<a href="https://www.harvey.ai/blog/the-brief-aug-2025">官方界面演示</a></td><td>在逻辑矩阵中提供「仅反例」和「判定有变」视图。被过滤的证据可通过引用重新定位。四个领域都能在原页面打开 Agent 审阅抽屉。<a href="logic/index.html">反例审阅</a></td></tr>
-<tr><td>NotebookLM</td><td>在思维导图点选节点可围绕这个主题提问。在对话里点击引用，可以回到其来源。<a href="https://support.google.com/gemininotebook/answer/16212283?hl=en">节点追问</a> · <a href="https://support.google.com/gemininotebook/answer/16179559?hl=en">来源与引用</a></td><td>把用户当前点选的行、帧、采样或计划放进待发送的证据；提交时冻结修订号。回复可回到当前对象，同时保留送出时的证据。<a href="index.html">海洋剖面审阅</a></td></tr>
+<tr><td>Harvey Vault</td><td>审阅表可标记需关注的单元格、按核验情况过滤，在滑出面板查看进度。<a href="https://www.harvey.ai/blog/the-brief-aug-2025">官方界面演示</a></td><td>在逻辑矩阵中提供「仅反例」和「判定有变」视图。被过滤的证据可通过引用重新定位。四个领域的引用能定位到正在交互的工作台。<a href="logic/index.html">反例审阅</a></td></tr>
+<tr><td>NotebookLM</td><td>在思维导图点选节点可围绕这个主题提问。在对话里点击引用，可以回到其来源。<a href="https://support.google.com/gemininotebook/answer/16212283?hl=en">节点追问</a> · <a href="https://support.google.com/gemininotebook/answer/16179559?hl=en">来源与引用</a></td><td>把用户当前点选的行、帧、采样或计划放进待发送的证据；每个会话轮记录自己的修订号。回复可回到当前对象，同时保留送出时的证据。<a href="index.html">海洋剖面审阅</a></td></tr>
 </tbody></table>
 <p class="lead">产品行为依据厂商公开的操作指南和界面演示，核对日期为 2026-12-03。右列是本项目的实现，未登录商业账户实测。</p>
 <h2>给新领域接一套组件</h2>
@@ -38,10 +38,12 @@ timeline.update({ total, frame, stages, description, playing, locked })</pre><p>
 <section class="recipe"><h3>推理矩阵 · 单元格与证据检查器</h3>
 <p>适用于有逐行依据的逻辑、规则或条款审阅。用每列的条件和每行的对象组织证据，行键与列键能唯一定位单元格。宿主定义过滤、证据解释和修订规则，组件处理焦点、点击和二维键盘导航。</p>
 <details><summary>组件用法</summary><pre>EvidenceMatrix.render({ head, body, columns, rows, selection, onSelect })</pre><p>columns 提供 key、label 和可选 caption。行提供 key、label 与按列键索引的 cells。selection 使用 row 和 column。onSelect(rowKey, columnKey) 接回领域检查器。<a href="logic/evidence-matrix.js">矩阵组件</a> · <a href="logic/evidence-matrix.css">组件样式</a></p></details></section>
-<h2>接回 Codex 与 Claude Code</h2>
-<p class="lead">先让案例在浏览器中独立完成选择、预览和应用。新页面在 body 声明 data-workspace，向共享导航登记名称与路径。标准审阅面板用下面的接口绑定当前快照和证据定位方法。服务端按同一领域名登记快照 schema、规程和 MCP 工具，才能在线提交。海洋保留既有的专用快照格式。</p>
-<pre>const review = CaseReview.mount({ domain, getContext, focusEvidence, defaultRequest })
-// 选择或修订变化后更新面板
-review.refresh()</pre>
-<p>getContext() 返回当前修订、选择及带稳定 id 和 label 的证据清单。focusEvidence(id) 负责还原领域对象及焦点。<a href="workspace.js">导航与审阅抽屉</a> · <a href="case-review.js">标准审阅面板</a></p>
+<h2>接入领域 Codex 会话</h2>
+<p class="lead">工作台负责领域计算、选区和可见对象。会话客户端逐轮读取工作台快照，把回复引用定位到相应的采样、赋值、计划和文件。领域可以登记 slash 命令，复用工作台原有的动作及计算。</p>
+<pre>const surfaceEvents = DomainSurfaces.register({
+  domain, getContext, focusEvidence, commands
+})
+// 领域选择或修订变化后通知客户端
+surfaceEvents.refresh()</pre>
+<p>getContext() 返回可复制的领域状态。focusEvidence(id, snapshot) 接收证据和引用当时的状态，定位成功后返回 true。每条命令提供 name、description、run(args)。会话壳通过 window.DomainSurface 读取当前选择和证据清单。<a href="workspace.js">工作区界面</a> · <a href="case-review.js">领域工作台接口</a></p>
 </main></body></html>
