@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>桌面搬运仿真台 · HarnessGrad</title>
+<link rel="stylesheet" href="../case-review.css"><link rel="stylesheet" href="embodied.css">
+<script defer src="simulation.js"></script><script defer src="../case-review.js"></script><script defer src="desk.js"></script>
+</head><body>
+<header class="nav"><div class="wrap"><a href="../cases.html">HarnessGrad <span>/ 领域案例</span></a><nav><a href="#work">搬运仿真</a><a href="#log">执行回执</a><a href="#agent-review">Agent 复核</a></nav></div></header>
+<main class="wrap">
+<div class="intro"><p>具身智能 · 二维栅格仿真</p><h1>桌面搬运仿真台</h1><div>选定样品箱，预演避障路线，再让搬运车逐步送入托盘。</div></div>
+<div class="workspace" id="work">
+<section class="instrument"><div class="panel-title"><div><div class="eyebrow" id="scene-code"></div><h2>桌面俯视图</h2></div><span class="mode" id="phase"></span></div>
+<div class="canvaswrap"><canvas id="board" role="img" aria-label="九列六行桌面仿真。可通过侧边对象按钮作同等选择。"></canvas></div>
+<div class="legend"><span><i class="line planned"></i>规划路径</span><span><i class="line actual"></i>执行轨迹</span><span><i class="obstacle"></i>可移动挡块</span><span><i class="tray"></i>交付托盘</span></div>
+<div class="preview"><div class="split"><label for="frame">方案预演</label><output id="frame-label"></output></div><input id="frame" type="range" min="0" max="10" value="0"><div id="frame-desc" class="subtle"></div></div>
+</section>
+<aside class="controls"><div class="panel-title"><h2>场景控制</h2><button id="reset" class="plain">重置场景</button></div>
+<h3>搬运目标</h3><div class="choices"><button id="box-A" type="button"></button><button id="box-B" type="button"></button></div>
+<div class="control-row"><strong>活动挡块</strong><span id="block-cell"></span></div><button id="move-block" class="wide outlined"></button>
+<h3>路径规划</h3><div class="numbers"><div><small>计划动作</small><b id="plan-count"></b></div><div><small>已执行步数</small><b id="actual-count"></b></div></div>
+<div class="twos"><button id="plan" class="outlined">生成新计划</button><button id="confirm" class="primary">确认此计划</button></div>
+<h3>仿真执行</h3><div class="twos"><button id="step" class="outlined">单步执行</button><button id="run" class="primary">连续执行</button></div><p class="notice" id="message" role="status"></p>
+</aside></div>
+<section class="receipts" id="log"><div class="panel-title"><div><h2>执行回执</h2><p class="subtle" id="receipt-summary"></p></div><label>查看步骤 <select id="receipt-step" aria-label="查看已执行的步骤"></select></label></div><div id="receipt-line" aria-live="polite"></div></section>
+<section id="agent-review"></section>
+</main></body></html>

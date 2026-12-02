@@ -1,8 +1,23 @@
 # 领域 agent 的人机交互
 
-[打开调研索引](index.html) · [试用海洋剖面审阅台](prototype/index.html) · [桌面截图](preview.png) · [手机截图](mobile.png)
+[打开四域演示](prototype/cases.html) · [投屏预览](cases-preview.png) · [调研索引](index.html) · [海洋案例](prototype/index.html)
 
-本轮核对了 Mindtrip、NotebookLM（现名 Gemini Notebook）、Elicit、Data Formulator、Zoo Zookeeper、Descript Underlord 六例。产品报告按“显示的对象、可执行的动作、反馈到哪里、公开可知的实现”展开。领域报告给出海洋、具身与 OSWorld-Science 各四个组件及验收办法。当前有运行原型的领域是海洋。[产品案例](research/product-cases.html) · [一手来源清单](research/product-sources.json) · [三个领域的设计](research/domain-designs.html)
+本轮核对了 Mindtrip、NotebookLM（现名 Gemini Notebook）、Elicit、Data Formulator、Zoo Zookeeper、Descript Underlord 六例。产品报告按“显示的对象、可执行的动作、反馈到哪里、公开可知的实现”展开。领域报告给出海洋、具身与 OSWorld-Science 各四个组件及验收办法。当前可操作的案例覆盖海洋观测、具身搬运、科学桌面测光和命题逻辑。[产品案例](research/product-cases.html) · [一手来源清单](research/product-sources.json) · [三个领域的设计](research/domain-designs.html)
+
+## 现场演示顺序
+
+打开总览后，四个案例都可以离线操作。需要真实模型时，在已登录 Codex 的本机运行 `python3 HMI/prototype/server.py`，浏览器打开 `http://127.0.0.1:8765/cases.html`。每个案例都会列出发送的证据；手动发送后才产生模型请求。
+
+| 案例 | 请观众做的操作 | 当场应看到的变化 |
+|---|---|---|
+| [海洋剖面](prototype/index.html) | 选 125–250 dbar 区间，暂不采用 250 dbar 的盐度 | 盐度有效梯度从 5 段变为 3 段，温度仍有 5 段，原始读数保留 |
+| [具身搬运](prototype/embodied/index.html) | 默认选 B 箱。挪挡块至 D5，点击“生成新计划”，确认后单步或连续执行 | 旧的 10 步计划失效，新路线绕开障碍，需要 14 步。预演不改变箱子位置，执行产生逐步回执 |
+| [恒星测光](prototype/science/index.html) | 点“质量标志”定位 F06，排除这帧，再切换汇总 CSV | 合成输入的教学凌星深度从 −1.000% 变成 +2.000%。曲线、汇总文件和复核清单同步重算，可直接下载 |
+| [命题逻辑](prototype/logic/index.html) | 在“从观测反推条件”中定位反例，再勾选“补充观测到条件的逆向保证” | `P=0, Q=1` 原先使所有前提为真而结论为假。补上 `Q→P` 后该赋值违反新前提，反例从 1 个变成 0 个。额外采用 `¬Q` 可观察前提不相容 |
+
+这组演示验证同一个引擎如何接入不同领域、以及人改变领域状态后证据如何随之改变。具身为确定性二维仿真，科学桌面是本地生成 CSV / SVG 的教学计算，逻辑结果覆盖题中有限的全部布尔赋值。四个领域的视图和工具均按任务编写，模型能力、benchmark 分数和新领域界面的自动生成需要另行评估。
+
+三个新增页面共用 [审阅交接组件](prototype/case-review.js)。[本地服务](prototype/server.py) 按已注册的领域提供隔离的工具集。每个请求使用用户发送时的冻结快照，模型回复中的有效证据 ID 可以返回当前对象，并显示当时的证据内容。桌面文件、仿真回执和逻辑赋值使用各自的证据 ID。[四域验收](CASES-VALIDATION.md)
 
 ## 先试一个可以改变结果的动作
 
@@ -32,5 +47,5 @@ python3 HMI/prototype/server.py
 
 ```bash
 python3 -B -m unittest discover -s HMI/tests -p 'test_*.py' -v
-node HMI/tests/review.test.cjs
+node --test HMI/tests/*.test.cjs
 ```

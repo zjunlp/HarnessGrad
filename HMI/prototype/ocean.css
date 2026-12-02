@@ -709,3 +709,5 @@ td button {
 .interval-choice {display:flex;align-items:center;gap:8px;margin:7px 0;font-size:14px}
 .interval-choice select {font-size:14px;min-height:33px}
 .history-focus {padding:8px 10px;margin:5px 0;color:#174c48;background:#e8f2f0;border-left:3px solid #649d89;font-size:14px}
+.brand a.brandspace{color:#d0e7e5;text-decoration:none}.brand a.brandspace:hover{text-decoration:underline}
+@media(max-width:910px){.brand a.brandspace{display:inline;font-size:13px}.topline{flex-wrap:wrap;gap:4px 10px;padding-block:6px}}

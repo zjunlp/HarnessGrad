@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="group" aria-label="差分测光序列，逐帧可选择" viewBox="0 0 640 285" font-family="sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="#fbfbff"/>
+<rect x="211.72413793103448" y="22" width="246.55172413793105" height="223" fill="#eeeafe"/>
+<text x="216.72413793103448" y="35" fill="#665897">凌星窗口</text>
+<line x1="49" y1="235.30434782608694" x2="621" y2="235.30434782608694" stroke="#dedeea" stroke-dasharray="3 4"/>
+<text x="43" y="239.30434782608694" fill="#52566c" text-anchor="end">0.96</text>
+<line x1="49" y1="196.52173913043475" x2="621" y2="196.52173913043475" stroke="#a4a1b8" stroke-dasharray="3 4"/>
+<text x="43" y="200.52173913043475" fill="#52566c" text-anchor="end">1.00</text>
+<line x1="49" y1="148.0434782608695" x2="621" y2="148.0434782608695" stroke="#dedeea" stroke-dasharray="3 4"/>
+<text x="43" y="152.0434782608695" fill="#52566c" text-anchor="end">1.05</text>
+<line x1="49" y1="99.56521739130423" x2="621" y2="99.56521739130423" stroke="#dedeea" stroke-dasharray="3 4"/>
+<text x="43" y="103.56521739130423" fill="#52566c" text-anchor="end">1.10</text>
+<line x1="49" y1="51.08695652173918" x2="621" y2="51.08695652173918" stroke="#dedeea" stroke-dasharray="3 4"/>
+<text x="43" y="55.08695652173918" fill="#52566c" text-anchor="end">1.15</text>
+<text x="63.79310344827586" y="259" fill="#52566c" text-anchor="middle">-55</text>
+<text x="211.72413793103448" y="259" fill="#52566c" text-anchor="middle">-25</text>
+<text x="335" y="259" fill="#52566c" text-anchor="middle">0</text>
+<text x="458.2758620689655" y="259" fill="#52566c" text-anchor="middle">25</text>
+<text x="606.2068965517242" y="259" fill="#52566c" text-anchor="middle">55</text>
+<text x="49" y="13" fill="#424557">相对通量</text>
+<text x="335" y="281" fill="#424557" text-anchor="middle">距凌星中心的时间 / min</text>
+<line x1="63.79310344827586" y1="195.55217391304353" x2="113.10344827586206" y2="197.49130434782603" stroke="#5654a1" stroke-width="2"/>
+<line x1="113.10344827586206" y1="197.49130434782603" x2="162.41379310344826" y2="196.52173913043475" stroke="#5654a1" stroke-width="2"/>
+<line x1="162.41379310344826" y1="196.52173913043475" x2="211.72413793103448" y2="213.97391304347823" stroke="#5654a1" stroke-width="2"/>
+<line x1="211.72413793103448" y1="213.97391304347823" x2="261.0344827586207" y2="216.88260869565215" stroke="#5654a1" stroke-width="2"/>
+<line x1="261.0344827586207" y1="216.88260869565215" x2="310.3448275862069" y2="41.39130434782612" stroke="#5654a1" stroke-width="2"/>
+<line x1="310.3448275862069" y1="41.39130434782612" x2="359.6551724137931" y2="215.91304347826085" stroke="#5654a1" stroke-width="2"/>
+<line x1="359.6551724137931" y1="215.91304347826085" x2="408.9655172413793" y2="217.85217391304346" stroke="#5654a1" stroke-width="2"/>
+<line x1="408.9655172413793" y1="217.85217391304346" x2="458.2758620689655" y2="214.94347826086954" stroke="#5654a1" stroke-width="2"/>
+<line x1="458.2758620689655" y1="214.94347826086954" x2="507.58620689655174" y2="196.52173913043475" stroke="#5654a1" stroke-width="2"/>
+<line x1="507.58620689655174" y1="196.52173913043475" x2="556.8965517241379" y2="195.55217391304353" stroke="#5654a1" stroke-width="2"/>
+<line x1="556.8965517241379" y1="195.55217391304353" x2="606.2068965517242" y2="197.49130434782603" stroke="#5654a1" stroke-width="2"/>
+<g data-frame="F01" role="button" tabindex="0" aria-label="F01 相对通量 1.001" style="cursor:pointer"><title>F01 · -55 min · 1.001</title>
+<circle cx="63.79310344827586" cy="195.55217391304353" r="12" fill="transparent"/>
+<circle cx="63.79310344827586" cy="195.55217391304353" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F02" role="button" tabindex="0" aria-label="F02 相对通量 0.999" style="cursor:pointer"><title>F02 · -45 min · 0.999</title>
+<circle cx="113.10344827586206" cy="197.49130434782603" r="12" fill="transparent"/>
+<circle cx="113.10344827586206" cy="197.49130434782603" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F03" role="button" tabindex="0" aria-label="F03 相对通量 1.000" style="cursor:pointer"><title>F03 · -35 min · 1.000</title>
+<circle cx="162.41379310344826" cy="196.52173913043475" r="12" fill="transparent"/>
+<circle cx="162.41379310344826" cy="196.52173913043475" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F04" role="button" tabindex="0" aria-label="F04 相对通量 0.982" style="cursor:pointer"><title>F04 · -25 min · 0.982</title>
+<circle cx="211.72413793103448" cy="213.97391304347823" r="12" fill="transparent"/>
+<circle cx="211.72413793103448" cy="213.97391304347823" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F05" role="button" tabindex="0" aria-label="F05 相对通量 0.979" style="cursor:pointer"><title>F05 · -15 min · 0.979</title>
+<circle cx="261.0344827586207" cy="216.88260869565215" r="12" fill="transparent"/>
+<circle cx="261.0344827586207" cy="216.88260869565215" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F06" role="button" tabindex="0" aria-label="F06 相对通量 1.160" style="cursor:pointer"><title>F06 · -5 min · 1.160</title>
+<circle cx="310.3448275862069" cy="41.39130434782612" r="12" fill="transparent"/>
+<path d="M310.34,36.39 L315.34,45.39 L305.34,45.39 Z" fill="#b75317"/>
+<text x="320.3448275862069" y="45.39130434782612" fill="#8a3e15">F06</text>
+</g>
+<g data-frame="F07" role="button" tabindex="0" aria-label="F07 相对通量 0.980" style="cursor:pointer"><title>F07 · 5 min · 0.980</title>
+<circle cx="359.6551724137931" cy="215.91304347826085" r="12" fill="transparent"/>
+<circle cx="359.6551724137931" cy="215.91304347826085" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F08" role="button" tabindex="0" aria-label="F08 相对通量 0.978" style="cursor:pointer"><title>F08 · 15 min · 0.978</title>
+<circle cx="408.9655172413793" cy="217.85217391304346" r="12" fill="transparent"/>
+<circle cx="408.9655172413793" cy="217.85217391304346" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F09" role="button" tabindex="0" aria-label="F09 相对通量 0.981" style="cursor:pointer"><title>F09 · 25 min · 0.981</title>
+<circle cx="458.2758620689655" cy="214.94347826086954" r="12" fill="transparent"/>
+<circle cx="458.2758620689655" cy="214.94347826086954" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F10" role="button" tabindex="0" aria-label="F10 相对通量 1.000" style="cursor:pointer"><title>F10 · 35 min · 1.000</title>
+<circle cx="507.58620689655174" cy="196.52173913043475" r="12" fill="transparent"/>
+<circle cx="507.58620689655174" cy="196.52173913043475" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F11" role="button" tabindex="0" aria-label="F11 相对通量 1.001" style="cursor:pointer"><title>F11 · 45 min · 1.001</title>
+<circle cx="556.8965517241379" cy="195.55217391304353" r="12" fill="transparent"/>
+<circle cx="556.8965517241379" cy="195.55217391304353" r="4" fill="#5654a1"/>
+</g>
+<g data-frame="F12" role="button" tabindex="0" aria-label="F12 相对通量 0.999" style="cursor:pointer"><title>F12 · 55 min · 0.999</title>
+<circle cx="606.2068965517242" cy="197.49130434782603" r="12" fill="transparent"/>
+<circle cx="606.2068965517242" cy="197.49130434782603" r="4" fill="#5654a1"/>
+</g>
+</svg>

@@ -1,12 +1,10 @@
 """Read-only MCP tools for one frozen ocean-profile-review/v1 snapshot."""
 
-import json
 import math
 from pathlib import Path
 import sys
 
 
-VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 UNITS = {"CT": "°C", "SA": "g/kg"}
 GRADIENT_UNITS = {"CT": "°C/dbar", "SA": "(g/kg)/dbar"}
 
@@ -96,99 +94,35 @@ def tool_spec(name, description, pressures):
             "required": list(properties), "additionalProperties": False}}
 
 
-TOOLS = {
-    "ocean_sample": tool_spec("ocean_sample", "Look up an original observation, evidence ID, review decision and human note. "
+TOOLS = [
+    tool_spec("ocean_sample", "Look up an original observation, evidence ID, review decision and human note. "
                               "Can inspect samples outside the selected window.", ["pressure_dbar"]),
-    "ocean_gradient": tool_spec("ocean_gradient", "Recompute a signed pressure gradient from adjacent original samples "
+    tool_spec("ocean_gradient", "Recompute a signed pressure gradient from adjacent original samples "
                                 "within the review window. Both endpoints must be adopted for the variable.", ["from_dbar", "to_dbar"]),
-}
+]
 
 
-class RpcError(Exception):
-    def __init__(self, code, message):
-        self.code = code
-        super().__init__(message)
+def validate(context):
+    OceanProfile(context)
 
 
-class Session:
-    def __init__(self, profile):
-        self.profile = profile
-        self.version = None
-        self.ready = False
-
-    def result(self, method, params):
-        if method == "initialize":
-            version = params.get("protocolVersion")
-            if not isinstance(version, str):
-                raise RpcError(-32602, "Expected a protocolVersion")
-            self.version = version if version in VERSIONS else VERSIONS[0]
-            self.ready = False
-            return {"protocolVersion": self.version, "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "ocean-profile", "version": "1.0.0"}}
-        if method == "ping":
-            return {}
-        if not self.ready:
-            raise RpcError(-32002, "MCP initialization has not completed")
-        if method == "tools/list":
-            return {"tools": list(TOOLS.values())}
-        if method != "tools/call":
-            raise RpcError(-32601, "Unknown method")
-        name, args = params.get("name"), params.get("arguments", {})
-        if not isinstance(name, str) or name not in TOOLS:
-            raise RpcError(-32602, "Unknown ocean tool")
-        if not isinstance(args, dict):
-            raise RpcError(-32602, "Tool arguments must be an object")
-        try:
-            required = TOOLS[name]["inputSchema"]["required"]
-            if set(args) != set(required):
-                raise ValueError("Expected exactly these arguments: " + ", ".join(required))
-            v = args["variable"]
-            if v not in ("CT", "SA"):
-                raise ValueError("Use CT (°C) or SA (g/kg)")
-            if name == "ocean_sample":
-                output = self.profile.sample(args["pressure_dbar"], v)
-            else:
-                output = self.profile.gradient(args["from_dbar"], args["to_dbar"], v)
-            return {"content": [{"type": "text", "text": json.dumps(output, ensure_ascii=False, allow_nan=False)}],
-                    "isError": False}
-        except (ValueError, OverflowError) as exc:
-            return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
-
-    def handle(self, line):
-        req_id = None
-        try:
-            request = json.loads(line)
-            if not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str):
-                raise RpcError(-32600, "Invalid Request")
-            if "id" not in request:
-                if request["method"] == "notifications/initialized" and self.version:
-                    self.ready = True
-                return None
-            if type(request["id"]) not in (int, str):
-                raise RpcError(-32600, "Invalid request ID")
-            req_id = request["id"]
-            params = request.get("params", {})
-            if not isinstance(params, dict):
-                raise RpcError(-32602, "Expected an object for params")
-            return {"jsonrpc": "2.0", "id": req_id, "result": self.result(request["method"], params)}
-        except (ValueError, UnicodeError, RecursionError):
-            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
-        except RpcError as exc:
-            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": exc.code, "message": str(exc)}}
-
-
-def main():
-    if len(sys.argv) != 2:
-        sys.exit("Usage: ocean_mcp.py <review-snapshot.json>")
-    try:
-        session = Session(OceanProfile(json.loads(Path(sys.argv[1]).read_bytes())))
-    except (OSError, KeyError, TypeError, ValueError, RecursionError) as exc:
-        sys.exit(f"Invalid ocean review snapshot: {exc}")
-    for line in sys.stdin.buffer:
-        reply = session.handle(line)
-        if reply is not None:
-            print(json.dumps(reply, ensure_ascii=True, allow_nan=False), flush=True)
+def call(context, name, arguments):
+    profile = OceanProfile(context)
+    v = arguments["variable"]
+    if v not in ("CT", "SA"):
+        raise ValueError("Use CT (°C) or SA (g/kg)")
+    if name == "ocean_sample":
+        return profile.sample(arguments["pressure_dbar"], v)
+    if name == "ocean_gradient":
+        return profile.gradient(arguments["from_dbar"], arguments["to_dbar"], v)
+    raise ValueError("Unknown ocean tool")
 
 
 if __name__ == "__main__":
-    main()
+    # The historical ocean-only command also works under Python -I.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from case_mcp import serve
+
+    if len(sys.argv) != 2:
+        sys.exit("Usage: ocean_mcp.py <review-snapshot.json>")
+    serve("ocean", sys.argv[1])

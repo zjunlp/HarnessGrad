@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>命题逻辑反例实验台 · HarnessGrad</title>
+<link rel="stylesheet" href="logic.css"><link rel="stylesheet" href="../case-review.css">
+<script defer src="model.js"></script><script defer src="../case-review.js"></script><script defer src="desk.js"></script>
+</head><body>
+<header><div class="container bar"><a href="../cases.html">HarnessGrad　/　案例总览</a><span>形式逻辑</span></div></header>
+<main class="container">
+<div class="intro"><div><h1>命题逻辑反例实验台</h1><p>增删前提，检查一个推论在哪组赋值下失效。</p></div><label for="exercise">选择论证 <select id="exercise"><option value="reverse">从观测反推条件</option><option value="chain">两段蕴涵能否连起来</option></select></label></div>
+<div class="grid">
+<section class="argument"><div class="board"><h2>当前推论</h2><div id="sequent" aria-live="polite"></div><p id="meaning"></p><div id="verdict" role="status"></div></div>
+<div class="premisebox"><h2>采用的前提</h2><div id="premises"></div></div></section>
+<section class="checker"><div class="head"><h2>真值表</h2><span id="total"></span></div><p>点选一行，检查该赋值是否构成反例。</p><div class="tablebox"><table><thead id="table-head"></thead><tbody id="rows"></tbody></table></div><button id="find-witness" type="button">定位首个反例</button>
+<div class="inspection" aria-live="polite"><h3 id="inspect-title"></h3><p id="inspect-reason"></p><code id="current-id"></code></div></section></div>
+<section id="agent-review"></section>
+<footer>验证方式为枚举此命题式的全部布尔赋值。修改前提只影响当前论证，原有赋值可继续检查。</footer>
+</main></body></html>

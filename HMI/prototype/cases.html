@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>领域 Agent 案例总览 · HarnessGrad</title><link rel="stylesheet" href="cases.css"></head>
+<body><header><div class="wrap bar"><span class="brand">HarnessGrad</span><span>交互案例集</span></div></header>
+<main class="wrap"><div class="intro"><h1>领域 Agent 工作台</h1><p>在四个领域用同一个 Codex 后端检查证据。选一个案例，改变条件，观察结果。</p></div>
+<div class="cases">
+<a class="case ocean" href="index.html"><div class="still"><img src="previews/ocean.webp" alt="温盐图中选中 250 dbar 采样层"></div><div class="body"><small>海洋观测</small><h2>海洋剖面审阅</h2><p>暂不采用一层的盐度，检查哪些相邻梯度随之失效。</p></div></a>
+<a class="case embodied" href="embodied/index.html"><div class="still"><img src="previews/embodied.webp" alt="桌面仿真中的两个物块、障碍与目标托盘"></div><div class="body"><small>具身智能</small><h2>桌面搬运与避障</h2><p>挪动障碍，重算路线，再逐步执行到托盘。</p></div></a>
+<a class="case science" href="science/index.html"><div class="still"><img src="previews/science.webp" alt="合成测光曲线、异常曝光与文件审阅面板"></div><div class="body"><small>科学桌面 · 天文</small><h2>恒星测光产物复核</h2><p>从质量检查定位一帧异常曝光，重算凌星深度并导出文件。</p></div></a>
+<a class="case logic" href="logic/index.html"><div class="still"><img src="previews/logic.webp" alt="逻辑推论、可切换的前提与高亮反例真值行"></div><div class="body"><small>形式逻辑</small><h2>命题逻辑反例实验</h2><p>找出一个反例，再补充前提，看原来的反例为何失效。</p></div></a></div>
+<aside><h2>现场演示</h2><p>每个案例都可以在浏览器内完成领域操作和证据导出。需要模型解释时，通过本地服务打开本页，在案例底部点「发送给 Codex」。</p><details><summary>启动本地服务</summary><pre>python3 HMI/prototype/server.py</pre><p>从工作区根目录运行，然后打开 <a href="http://127.0.0.1:8765/cases.html">本地演示入口</a>。模型调用使用已登录的本机 CLI。</p></details></aside></main></body></html>

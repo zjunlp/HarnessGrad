@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>差分测光产物审阅 · HarnessGrad</title>
+  <link rel="stylesheet" href="../case-review.css"><link rel="stylesheet" href="science.css">
+  <script defer src="input.js"></script><script defer src="analysis.js"></script><script defer src="../case-review.js"></script><script defer src="desk.js"></script>
+</head>
+<body>
+<header><div class="wrap top"><a href="../cases.html" class="brand">HarnessGrad</a><span>科学桌面 / 产物审阅</span><a class="back" href="../cases.html">全部案例</a></div></header>
+<main class="wrap">
+<div class="heading"><div><h1>恒星测光产物审阅台</h1><p>从异常的凌星深度追到具体曝光，调整采用范围，重新生成交付文件。</p></div><span class="run">LC-DEMO-01 · 教学数据</span></div>
+<div class="desk">
+<section class="figure-card">
+ <div class="filebar"><div><span class="file-kind">当前产物</span><h2 id="artifact-title">lightcurve.svg</h2></div><span id="version">审阅 r0</span></div>
+ <div class="tabs" role="group" aria-label="产物预览"><button id="tab-curve" type="button" aria-pressed="true">测光曲线</button><button id="tab-summary" type="button" aria-pressed="false">汇总 CSV</button><button id="tab-input" type="button" aria-pressed="false">原始曝光</button></div>
+ <div id="curve-panel"><div id="curve"></div><div class="legend"><span>● 采用</span><span class="warn">▲ 质量标志</span><span>× 排除</span><span>点选图上曝光可查源值</span></div></div>
+ <div id="summary-panel" hidden><p>当前可导出的 CSV 正文</p><pre id="csv-content"></pre><p class="muted">电子计数的比值为无量纲相对通量。深度单位为 %。</p></div>
+ <div id="input-panel" hidden><div class="scroll"><table><caption>合成曝光 · 点击帧号定位样本</caption><thead><tr><th>帧</th><th>时间 / min</th><th>目标 / e⁻</th><th>参照 / e⁻</th><th>标志</th></tr></thead><tbody id="frame-rows"></tbody></table></div></div>
+ <div class="artifact-footer"><button type="button" id="download">下载当前曲线</button><a id="baseline-file" href="examples/lightcurve.svg">打开初版产物</a></div>
+</section>
+<aside aria-labelledby="inspector-title"><h2 id="inspector-title">曝光复核</h2>
+ <label for="frame-choice">选中曝光</label><select id="frame-choice"></select>
+ <div class="flag" id="frame-status"></div>
+ <dl class="values"><div><dt>目标计数</dt><dd id="target"></dd></div><div><dt>参照计数</dt><dd id="reference"></dd></div><div><dt>相对通量</dt><dd id="ratio"></dd></div><div><dt>距中心时间</dt><dd id="minute"></dd></div></dl>
+ <button id="toggle" type="button" class="action">排除此曝光并重算</button><p class="notice" id="action-note" role="status"></p>
+ <div class="checkhead"><h3>交付检查</h3><span>本地规则</span></div>
+ <button type="button" id="check-flags" class="check"><b>质量标志</b><span></span></button><button type="button" id="check-cover" class="check"><b>内外窗覆盖</b><span></span></button>
+</aside>
+</div>
+<section class="comparison"><div class="sectionhead"><h2>初版与当前结果</h2><span id="compare-meta"></span></div><div class="compare"><div class="compare-col"><h3>全部曝光 · 初版</h3><strong id="depth0"></strong><span id="count0"></span></div><div class="compare-col current"><h3>当前采用范围</h3><strong id="depth1"></strong><span id="count1"></span></div><div class="formula"><h3>估算口径</h3><p>深度 = 100 × (1 − 窗内均值 / 窗外均值)。窗口为中心时刻前后 25 min。</p></div></div></section>
+<section class="workflow"><div class="sectionhead"><h2>产物溯源</h2><a href="analysis.js">查看归算脚本</a></div><div class="steps" id="steps"><button type="button" data-id="STEP-READ">读取曝光表</button><button type="button" data-id="STEP-RATIO">计算相对通量</button><button type="button" data-id="ART-CURVE">生成曲线</button><button type="button" data-id="ART-SUMMARY">生成汇总 CSV</button></div><p id="evidence-detail" aria-live="polite"></p></section>
+<section id="agent-review"></section>
+<p class="footnote">OSWorld-Science 风格教学案例。浏览器从 12 帧合成输入执行归算，生成可下载的 SVG 和 CSV。步骤来自本地确定性流程，这一运行没有虚拟机录像或官方评测成绩。</p>
+</main></body></html>

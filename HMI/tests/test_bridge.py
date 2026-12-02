@@ -1,4 +1,4 @@
-"""Offline, socket-free HTTP-to-CLI integration tests for the ocean review desk."""
+"""Offline, socket-free HTTP-to-CLI integration tests for the domain review desks."""
 import importlib.util
 import io
 import json
@@ -68,13 +68,16 @@ def emulate_cli(provider, args):
         print(provider, VERSIONS[provider])
         return 0
     message = json.load(sys.stdin)
-    assert message["context"] == CONTEXT
+    domain = next(key for key, schema in bridge.SCHEMAS.items() if message["context"]["schema"] == schema)
+    if domain == "ocean":
+        assert message["context"] == CONTEXT
+    tools = list(bridge.tool_names(domain))
     assert "TEST_UNRELATED_VAR" not in os.environ
     snapshot = Path.cwd() / "snapshot.json"
     assert list(Path.cwd().iterdir()) == [snapshot] and json.loads(snapshot.read_text()) == message["context"]
     assert snapshot.stat().st_mode & 0o777 == 0o400
     (Path(os.environ["PATH"]) / "snapshot-path").write_text(str(snapshot))
-    rules = (SERVER_PATH.parent / "ocean-brief.md").read_text()
+    rules = (SERVER_PATH.parent / ("ocean-brief.md" if domain == "ocean" else f"{domain}/brief.md")).read_text()
     if provider == "codex":
         prefix = "developer_instructions="
         injected = next(arg for arg in args if arg.startswith(prefix))
@@ -82,35 +85,56 @@ def emulate_cli(provider, args):
         assert args[args.index("--sandbox") + 1] == "read-only"
         assert "--ignore-user-config" in args
         assert any(args[i:i + 2] == ["--disable", "shell_tool"] for i in range(len(args) - 1))
-        entry = next(s for s in args if s.startswith("mcp_servers={ocean={command="))
+        entry = next(s for s in args if s.startswith("mcp_servers={" + domain + "={command="))
         decoder = json.JSONDecoder()
         interpreter = decoder.raw_decode(entry.split("command=", 1)[1])[0]
         cli_args = decoder.raw_decode(entry.split(",args=", 1)[1])[0]
-        assert decoder.raw_decode(entry.split(",enabled_tools=", 1)[1])[0] == ["ocean_sample", "ocean_gradient"]
+        assert decoder.raw_decode(entry.split(",enabled_tools=", 1)[1])[0] == tools
         assert 'required=true,default_tools_approval_mode="approve"' in entry
     else:
         assert args[args.index("--system-prompt") + 1].startswith(rules)
         assert args[args.index("--tools") + 1] == "" and "--strict-mcp-config" in args
         servers = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]
-        assert set(servers) == {"ocean"} and servers["ocean"]["type"] == "stdio"
-        interpreter, cli_args = servers["ocean"]["command"], servers["ocean"]["args"]
+        assert set(servers) == {domain} and servers[domain]["type"] == "stdio"
+        interpreter, cli_args = servers[domain]["command"], servers[domain]["args"]
         index = args.index("--allowedTools") + 1
-        assert args[index:index + 2] == ["mcp__ocean__ocean_sample", "mcp__ocean__ocean_gradient"]
+        assert args[index:index + len(tools)] == [f"mcp__{domain}__{name}" for name in tools]
     if message["request"] == "认证失败":
         print("unauthorized test_private_diagnostic", file=sys.stderr)
         return 1
     if message["request"] == "超时":
         time.sleep(30)
     assert cli_args[-1] == str(snapshot)
-    gradient = call_domain_server([interpreter, *cli_args])
-    reply = f'按 {gradient["from"]["evidence_id"]} 与 {gradient["to"]["evidence_id"]} 算得 {gradient["value"]} {gradient["unit"]}'
+    if domain == "ocean":
+        gradient = call_domain_server([interpreter, *cli_args])
+        reply = f'按 {gradient["from"]["evidence_id"]} 与 {gradient["to"]["evidence_id"]} 算得 {gradient["value"]} {gradient["unit"]}'
+        tool = "ocean_gradient"
+    else:
+        operation = json.loads(message["request"])
+        tool = operation["name"]
+        assert tool in tools
+        messages = [
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"},
+            {"id": 3, "method": "tools/call", "params": operation},
+            {"id": 4, "method": "tools/call", "params": {"name": "ocean_sample", "arguments": {}}},
+        ]
+        stream = "".join(json.dumps({"jsonrpc": "2.0", **msg}) + "\n" for msg in messages)
+        proc = subprocess.run([interpreter, *cli_args], input=stream, text=True,
+                              capture_output=True, timeout=5, check=True)
+        frames = {frame["id"]: frame for frame in map(json.loads, proc.stdout.splitlines())}
+        assert [row["name"] for row in frames[2]["result"]["tools"]] == tools
+        assert frames[4]["error"]["code"] == -32602
+        result = frames[3]["result"]
+        assert not result["isError"], result
+        reply = result["content"][0]["text"]
     if provider == "codex":
-        call = {"type": "mcp_tool_call", "server": "ocean", "tool": "ocean_gradient", "arguments": {"private": "internal_only"}}
+        call = {"type": "mcp_tool_call", "server": domain, "tool": tool, "arguments": {"private": "internal_only"}}
         events = [{"type": "thread.started"}, {"type": "turn.started"}, {"type": "item.started", "item": call},
                   {"type": "item.completed", "item": call},
                   {"type": "item.completed", "item": {"type": "agent_message", "text": reply}}, {"type": "turn.completed"}]
     else:
-        call = {"type": "tool_use", "id": "call1", "name": "mcp__ocean__ocean_gradient", "input": {"private": "internal_only"}}
+        call = {"type": "tool_use", "id": "call1", "name": f"mcp__{domain}__{tool}", "input": {"private": "internal_only"}}
         result = {"type": "tool_result", "tool_use_id": "call1", "content": "internal_only"}
         events = [{"type": "system", "subtype": "init"}, {"type": "assistant", "message": {"content": [call]}},
                   {"type": "user", "message": {"content": [result]}},
@@ -147,7 +171,7 @@ def exchange(method, path, body=b"", origin=ORIGIN, host="127.0.0.1:8765", media
     return int(head.split()[1]), result
 
 
-class BridgeTests(unittest.TestCase):
+class CliFixtureTestCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="ocean-bridge-test-")
         self.addCleanup(directory.cleanup)
@@ -162,6 +186,8 @@ class BridgeTests(unittest.TestCase):
         clean_env.start()
         self.addCleanup(clean_env.stop)
 
+
+class BridgeTests(CliFixtureTestCase):
     def test_public_routes_and_status(self):
         for path, status in [("/", 200), ("/index.html", 200), ("/profiles.js", 200), ("/server.py", 404),
                              ("/../outside.json", 404), ("/%2E%2E/other.json", 404)]:
@@ -222,6 +248,17 @@ class BridgeTests(unittest.TestCase):
                     self.assertEqual(exchange("POST", "/api/" + provider, request_body("超时"))[0], 504)
                 # After the timed-out process exits, the next request can use the same bridge.
                 self.assertEqual(exchange("POST", "/api/" + provider, request_body())[0], 200)
+
+    def test_domain_routes_reject_foreign_snapshots(self):
+        for domain in ("embodied", "science", "logic"):
+            for provider in VERSIONS:
+                with self.subTest(domain=domain, provider=provider):
+                    status, result = exchange("POST", f"/api/{domain}/{provider}", request_body())
+                    self.assertEqual(status, 400)
+                    self.assertIn("领域", json.loads(result)["error"])
+        for url in ("/api/other/codex", "/api/science/other"):
+            self.assertEqual(exchange("POST", url, request_body())[0], 404)
+        self.assertEqual(exchange("POST", "/api/ocean/codex", request_body())[0], 200)
 
     def test_conflicting_request(self):
         with bridge.ONE_REVIEW:
