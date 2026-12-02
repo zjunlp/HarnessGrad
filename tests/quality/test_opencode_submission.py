@@ -149,6 +149,7 @@ def test_session_export_stays_raw_for_submission_and_protects_diagnostics(
                                   artifact=False, key=key, public=public)
     assert code == 0 and (work / "answer.txt").read_text() == key
     identity = rows[0]["harness_identity"]
+    assert any("opencode_resources" in row for row in rows)
     assert identity["harness"] == "opencode" and identity["agent_backend"] == "openai"
     assert identity["agent_model"] == "fixture-local" and identity["wire"] == "chat"
     expected = key if public else "<redacted>"

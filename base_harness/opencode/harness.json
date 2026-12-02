@@ -12,7 +12,7 @@
     "exec"
   ],
   "runtime_paths": [],
-  "notes": "Install OpenCode with harnessgrad harness install opencode. Use editable v2 source or a fixed native release.",
+  "notes": "Install OpenCode v2 with harnessgrad harness install opencode. Use editable source or a fixed native release.",
   "plugin_capabilities": {
     "skill": {"format": "agent-skills", "directory": ".opencode/skills"},
     "workbench": {"format": "static-html"}
@@ -45,8 +45,6 @@
       ".opencode/prompts/**"
     ],
     "tools": [
-      ".opencode/tool/**",
-      ".opencode/tools/**",
       ".opencode/plugin/**",
       ".opencode/plugins/**",
       ".opencode/servers/**"

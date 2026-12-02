@@ -25,10 +25,9 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "codex 0.167.2" in supported
     assert "codex 0.169.0" in supported
     assert "codex 0.172.0" in supported
-    for version in ("1.19.5", "2.2.6", "2.2.7", "2.3.0"):
-        assert f"opencode {version} (fixed npm release, Linux x86-64)" in supported
-    assert "opencode 2.4.0 (fixed GitHub Release, Linux x86-64)" in supported
-    assert "opencode 2.4.1 (fixed GitHub Release, Linux x86-64)" in supported
+    assert "opencode 1." not in supported
+    for version in ("2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"):
+        assert f"opencode {version} (fixed GitHub Release, Linux x86-64)" in supported
     assert "opencode 2.4.2 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "opencode 2.4.3 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "deepseek-harness 0.2.2-rc.1" in supported
@@ -211,12 +210,33 @@ def test_opencode_editable_seed_is_usable_by_harness_path(monkeypatch, capsys, s
         assert len(probes) == (2 if stale_template else 1)
 
 
-def test_opencode_rejects_editable_v1_without_creating_installation(tmp_path, capsys):
+@pytest.mark.parametrize("mode", [None, "editable", "fixed"])
+def test_opencode_rejects_v1_without_creating_installation(tmp_path, capsys, mode):
     root = tmp_path / "store"
-    assert main(["harness", "install", "opencode", "--version", "1.19.6", "--mode", "editable",
-                 "--install-root", str(root)]) == 1
+    argv = ["harness", "install", "opencode", "--version", "v1.19.6", "--install-root", str(root)]
+    if mode is not None:
+        argv.extend(["--mode", mode])
+    assert main(argv) == 1
     assert "OpenCode requires an exact v2 release" in capsys.readouterr().err
     assert not root.exists()
+
+
+@pytest.mark.parametrize("version", ["v2.2.6", "2.2.7", "2.3.0", "2.4.1"])
+def test_opencode_fixed_installs_and_publishes_the_native_release(tmp_path, monkeypatch, version):
+    chosen = version.removeprefix("v")
+    seed = tmp_path / "candidate"
+    published = []
+
+    def fixed(release, root, **kwargs):
+        assert (release, root) == (chosen, tmp_path)
+        assert kwargs["repository"] == "anomalyco/opencode"
+        assert kwargs["runtime"].asset(release, "x86_64")[0] == "opencode-linux-x64.tar.gz"
+        return seed
+
+    monkeypatch.setattr(install_harness.opencode, "install_native_release", fixed)
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *args: published.append(args))
+    assert install_harness.install_harness("opencode", version, tmp_path, mode="fixed") == seed
+    assert published == [(tmp_path, "opencode", chosen, "fixed", seed)]
 
 
 def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
