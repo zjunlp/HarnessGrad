@@ -4,21 +4,55 @@
     const frames = Photometry.readCsv(INPUT_CSV);
     const original = Photometry.reduce(frames, []);
     let currentFrame = "F06", selection = "FRAME-F06", tab = "curve", revision = 0;
-    const excluded = new Set();
+    const excluded = new Set(), undo = [];
+    const frameIds = frames.map(frame => frame.id);
+    let anchor = currentFrame, selectedFrames = [currentFrame], rangeMode = false, waitingForEnd = false;
+    const rail = DataEvidence.rail($("frame-choice"), frames.map(frame => ({
+        id: frame.id, label: frame.id, description: frame.id + " · " + frame.minute + " min · " + frame.quality,
+        flagged: frame.quality !== "OK"
+    })), (id, extend) => selectFrame(id, extend));
+    function between(first, last) {
+        const endpoints = [frameIds.indexOf(first), frameIds.indexOf(last)].sort((a, b) => a - b);
+        return frameIds.slice(endpoints[0], endpoints[1] + 1);
+    }
+    function selectFrame(id, extend = false) {
+        if (extend || (rangeMode && waitingForEnd)) {
+            selectedFrames = between(anchor, id);
+            waitingForEnd = false;
+        } else {
+            selectedFrames = [id];
+            anchor = id;
+            waitingForEnd = rangeMode;
+        }
+        currentFrame = id;
+        selection = "FRAME-" + id;
+        $("action-note").textContent = "";
+        draw();
+    }
+    function projectedReview() {
+        return Photometry.projectSelection(frames, [...excluded], selectedFrames);
+    }
     let handoff, numberDrawnAt = 0;
     function state() {
-        return Photometry.context(frames, [...excluded], revision, selection);
+        return Photometry.context(frames, [...excluded], revision, selection, selectedFrames);
     }
     function model() { return Photometry.reduce(frames, [...excluded]); }
-    function percent(value) { return value === null ? "无法计算" : value.toFixed(3) + " %"; }
+    function percent(value) { return value === null ? "无法计算" : (value > 0 ? "+" : "") + value.toFixed(3) + "%"; }
     function exposureCount(r) { return "窗内 " + r.nIn + " 帧 / 窗外 " + r.nOut + " 帧"; }
     function drawGraph() {
         if (tab !== "curve")
             return;
         const width = $("curve").clientWidth || 600;
-        const svg = Photometry.chart(model(), { width, height: width < 470 ? 245 : 275, selected: currentFrame });
+        const svg = Photometry.chart(model(), { width, height: width < 470 ? 245 : 295, selected: currentFrame,
+            showMeans: $("show-means").checked, initialMean: original.meanIn });
         const parsed = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
         $("curve").replaceChildren(document.importNode(parsed, true));
+        for (const mark of $("curve").querySelectorAll("g[data-frame]")) {
+            const selected = selectedFrames.includes(mark.dataset.frame);
+            mark.setAttribute("aria-pressed", String(selected));
+            mark.setAttribute("tabindex", mark.dataset.frame === currentFrame ? "0" : "-1");
+            mark.classList.toggle("in-range", selectedFrames.length > 1 && selected);
+        }
         numberDrawnAt = width;
     }
     function describe(ctx, result) {
@@ -46,14 +80,37 @@
         const point = r.points.find(p => p.id === currentFrame);
         $("version").textContent = "审阅 r" + revision;
         $("compare-meta").textContent = "当前保留 " + (r.nIn + r.nOut) + " / " + frames.length + " 帧";
-        $("frame-choice").value = currentFrame;
-        $("frame-status").textContent = (point.quality === "OK" ? "OK · 常规曝光" : "COSMIC · 教学注入的污染帧") + " · " + (point.used ? "已采用" : "已排除");
-        $("frame-status").classList.toggle("warn", point.quality !== "OK" && point.used);
-        $("target").textContent = point.target + " e⁻";
-        $("reference").textContent = point.reference + " e⁻";
-        $("ratio").textContent = point.ratio.toFixed(3);
-        $("minute").textContent = point.minute + " min";
-        $("toggle").textContent = point.used ? "排除此曝光并重算" : "恢复此曝光并重算";
+        const batch = selectedFrames.length > 1;
+        const points = r.points.filter(p => selectedFrames.includes(p.id));
+        const edit = projectedReview();
+        rail.update(currentFrame, { range: selectedFrames, excluded: [...excluded] });
+        $("clear-range").hidden = !batch;
+        $("current-mean").hidden = !$("show-means").checked || r.meanIn === null;
+        $("initial-mean").hidden = $("current-mean").hidden || Math.abs(r.meanIn - original.meanIn) < 1e-9;
+        $("undo-change").hidden = !undo.length;
+        $("point-mode").setAttribute("aria-pressed", String(!rangeMode));
+        $("range-mode").setAttribute("aria-pressed", String(rangeMode));
+        $("brush-hint").textContent = rangeMode ? (waitingForEnd ? "再点一个终点，或在图上横拖" : "点选起点和终点，或在图上横拖") : "横拖曲线或按 Shift 选择多帧";
+        $("sample-title").textContent = batch ? selectedFrames[0] + " – " + selectedFrames.at(-1) : currentFrame;
+        $("to-sample").textContent = batch ? "复核 " + selectedFrames.length + " 帧选区" : "复核 " + currentFrame;
+        const flagged = points.filter(p => p.quality !== "OK");
+        $("frame-status").textContent = batch
+            ? selectedFrames.length + " 帧选区 · " + flagged.length + " 帧带质量标志"
+            : (point.quality === "OK" ? "OK · 常规曝光" : "COSMIC · 注入的污染帧") + " · " + (point.used ? "已采用" : "已排除");
+        $("frame-status").classList.toggle("warn", flagged.some(p => p.used));
+        $("target-label").textContent = batch ? "目标总计数" : "目标计数";
+        $("reference-label").textContent = batch ? "参照总计数" : "参照计数";
+        $("ratio-label").textContent = batch ? "平均相对通量" : "相对通量";
+        $("time-label").textContent = batch ? "时间范围" : "距中心时间";
+        $("target").textContent = points.reduce((sum, p) => sum + p.target, 0).toLocaleString("en-US") + " e⁻";
+        $("reference").textContent = points.reduce((sum, p) => sum + p.reference, 0).toLocaleString("en-US") + " e⁻";
+        $("ratio").textContent = (points.reduce((sum, p) => sum + p.ratio, 0) / points.length).toFixed(3);
+        $("minute").textContent = (batch ? points[0].minute + "…" + points.at(-1).minute : point.minute) + " min";
+        $("now-depth").textContent = percent(r.depth);
+        $("next-depth").textContent = percent(edit.result.depth);
+        const verb = edit.restore ? "恢复" : "排除";
+        $("forecast-detail").textContent = verb + (batch ? "选区内 " + edit.count + " 帧" : " " + currentFrame) + " 后，" + exposureCount(edit.result) + "。";
+        $("toggle").textContent = verb + (batch ? " " + edit.count + " 帧" : " " + currentFrame) + "并重算";
         $("check-flags").classList.toggle("warn", !!r.flags.length);
         $("check-flags").setAttribute("aria-pressed", String(selection === "CHECK-FLAGS"));
         $("check-cover").setAttribute("aria-pressed", String(selection === "CHECK-COVER"));
@@ -77,7 +134,7 @@
             button.setAttribute("aria-pressed", String(button.dataset.id === selection));
         $("evidence-detail").textContent = describe(ctx, r);
         for (const row of $("frame-rows").children)
-            row.classList.toggle("sel", row.dataset.frame === currentFrame);
+            row.classList.toggle("sel", selectedFrames.includes(row.dataset.frame));
         drawGraph();
         handoff?.refresh();
     }
@@ -98,6 +155,9 @@
             if (remaining.length)
                 currentFrame = remaining[0];
         }
+        selectedFrames = [currentFrame];
+        anchor = currentFrame;
+        waitingForEnd = false;
         $("action-note").textContent = id === "CHECK-FLAGS"
             ? (model().flags.length ? "已定位到仍参与归算的带标志曝光。" : "当前采用集合已通过标志检查。")
             : "";
@@ -105,16 +165,12 @@
         return true;
     }
     for (const frame of frames) {
-        const option = document.createElement("option");
-        option.value = frame.id;
-        option.textContent = frame.id + " · " + frame.minute + " min";
-        $("frame-choice").append(option);
         const tr = document.createElement("tr");
         tr.dataset.frame = frame.id;
         const td = document.createElement("td"), button = document.createElement("button");
         button.type = "button";
         button.textContent = frame.id;
-        button.addEventListener("click", () => focusEvidence("FRAME-" + frame.id));
+        button.addEventListener("click", event => selectFrame(frame.id, event.shiftKey));
         td.append(button);
         tr.append(td);
         for (const value of [frame.minute, frame.target, frame.reference, frame.quality]) {
@@ -125,26 +181,107 @@
         $("frame-rows").append(tr);
     }
     $("toggle").addEventListener("click", () => {
-        const before = model(), wasExcluded = excluded.has(currentFrame);
-        if (wasExcluded)
-            excluded.delete(currentFrame);
-        else
-            excluded.add(currentFrame);
+        const before = model(), edit = projectedReview();
+        undo.push({ excluded: [...excluded], frames: [...selectedFrames], current: currentFrame, anchor });
+        excluded.clear();
+        for (const id of edit.next) excluded.add(id);
         revision++;
         selection = "FRAME-" + currentFrame;
         draw();
-        $("action-note").textContent = currentFrame + " " + (wasExcluded ? "已恢复" : "已排除") + "，深度 " + percent(before.depth) + " → " + percent(model().depth) + "。";
+        $("action-note").textContent = (edit.restore ? "已恢复 " : "已排除 ") + edit.count + " 帧。深度 " + percent(before.depth) + " → " + percent(edit.result.depth);
     });
-    $("frame-choice").addEventListener("change", e => focusEvidence("FRAME-" + e.target.value));
-    $("curve").addEventListener("click", e => { const mark = e.target.closest("[data-frame]"); if (mark)
-        focusEvidence("FRAME-" + mark.dataset.frame); });
-    $("curve").addEventListener("keydown", e => {
-        const mark = e.target.closest("[data-frame]");
-        if (mark && ["Enter", " "].includes(e.key)) {
-            e.preventDefault();
-            focusEvidence("FRAME-" + mark.dataset.frame);
-            $("frame-choice").focus();
+    $("undo-change").addEventListener("click", () => {
+        const last = undo.pop();
+        if (!last) return;
+        excluded.clear();
+        for (const id of last.excluded) excluded.add(id);
+        selectedFrames = last.frames;
+        currentFrame = last.current;
+        anchor = last.anchor;
+        selection = "FRAME-" + currentFrame;
+        waitingForEnd = false;
+        revision++;
+        draw();
+        $("action-note").textContent = "已撤销上次操作，当前深度 " + percent(model().depth);
+        if (!undo.length) $("toggle").focus();
+    });
+    $("clear-range").addEventListener("click", () => {
+        waitingForEnd = false;
+        selectFrame(currentFrame);
+        rail.focus(currentFrame);
+    });
+    for (const [id, range] of [["point-mode", false], ["range-mode", true]]) {
+        $(id).addEventListener("click", () => {
+            rangeMode = range;
+            waitingForEnd = false;
+            if (!range) selectedFrames = [currentFrame];
+            anchor = currentFrame;
+            draw();
+        });
+    }
+    $("show-means").addEventListener("change", draw);
+    const curve = $("curve"), brush = $("brush-box");
+    let start = null, dragging = false, suppressClick = false;
+    curve.addEventListener("pointerdown", event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        start = { x: event.clientX, y: event.clientY, id: event.pointerId };
+        dragging = false;
+        suppressClick = false;
+    });
+    curve.addEventListener("pointermove", event => {
+        if (!start || event.pointerId !== start.id) return;
+        const dx = event.clientX - start.x, dy = event.clientY - start.y;
+        if (!dragging && Math.abs(dx) < 6) return;
+        if (!dragging && Math.abs(dx) < Math.abs(dy)) return;
+        dragging = true;
+        if (event.isTrusted && !curve.hasPointerCapture(event.pointerId)) curve.setPointerCapture(event.pointerId);
+        const rect = curve.getBoundingClientRect();
+        const x = Math.max(rect.left, Math.min(rect.right, event.clientX));
+        brush.hidden = false;
+        brush.style.left = Math.min(start.x, x) - rect.left + "px";
+        brush.style.width = Math.abs(start.x - x) + "px";
+    });
+    curve.addEventListener("pointerup", event => {
+        if (!start || event.pointerId !== start.id) return;
+        if (dragging) {
+            const lo = Math.min(start.x, event.clientX), hi = Math.max(start.x, event.clientX);
+            const marks = [...curve.querySelectorAll("g[data-frame]")].filter(mark => {
+                const rect = mark.querySelector("circle").getBoundingClientRect();
+                return rect.left + rect.width / 2 >= lo && rect.left + rect.width / 2 <= hi;
+            });
+            if (marks.length) {
+                selectedFrames = marks.map(mark => mark.dataset.frame);
+                anchor = event.clientX < start.x ? selectedFrames.at(-1) : selectedFrames[0];
+                currentFrame = event.clientX < start.x ? selectedFrames[0] : selectedFrames.at(-1);
+                selection = "FRAME-" + currentFrame;
+                waitingForEnd = false;
+                $("action-note").textContent = "";
+                draw();
+            }
+            suppressClick = true;
         }
+        brush.hidden = true;
+        start = null;
+        dragging = false;
+    });
+    curve.addEventListener("pointercancel", () => { start = null; dragging = false; brush.hidden = true; });
+    curve.addEventListener("pointerleave", () => { if (!dragging) start = null; });
+    curve.addEventListener("click", event => {
+        if (suppressClick) { suppressClick = false; return; }
+        const mark = event.target.closest("[data-frame]");
+        if (mark) selectFrame(mark.dataset.frame, event.shiftKey);
+    });
+    curve.addEventListener("keydown", event => {
+        const mark = event.target.closest("[data-frame]");
+        if (!mark) return;
+        const index = frameIds.indexOf(mark.dataset.frame);
+        const movement = { ArrowLeft: Math.max(0, index - 1), ArrowRight: Math.min(frameIds.length - 1, index + 1), Home: 0, End: frameIds.length - 1 };
+        const id = Object.hasOwn(movement, event.key) ? frameIds[movement[event.key]]
+            : ["Enter", " "].includes(event.key) ? mark.dataset.frame : null;
+        if (!id) return;
+        event.preventDefault();
+        selectFrame(id, event.shiftKey);
+        curve.querySelector('[data-frame="' + currentFrame + '"]').focus();
     });
     for (const [button, id] of [["tab-curve", "ART-CURVE"], ["tab-summary", "ART-SUMMARY"], ["tab-input", "STEP-READ"],
         ["check-flags", "CHECK-FLAGS"], ["check-cover", "CHECK-COVER"]]) {
@@ -169,7 +306,7 @@
     function revealCitation(id) {
         if (!focusEvidence(id))
             return false;
-        const target = id.startsWith("FRAME-") ? $("frame-choice")
+        const target = id.startsWith("FRAME-") ? $("frame-choice").querySelector('[data-observation="' + currentFrame + '"]')
             : id === "CHECK-FLAGS" ? $("check-flags")
                 : id === "CHECK-COVER" ? $("check-cover")
                     : document.querySelector('#steps [data-id="' + id + '"]');

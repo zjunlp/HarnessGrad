@@ -50,6 +50,17 @@ class OceanProfile:
             self.order[p] = index
         if not self.samples:
             raise ValueError("The snapshot contains no original samples")
+        self.comparison = snapshot.get("referenceComparison")
+        if self.comparison is not None:
+            ref = self.comparison
+            p, v = ref["pressureDbar"], ref["variable"]
+            if (not number(p) or p not in self.samples or v not in UNITS or ref["unit"] != UNITS[v]
+                    or p != snapshot["selectedPressureDbar"] or v != snapshot["variable"]
+                    or not all(number(ref[key]) for key in ("observedValue", "referenceValue", "observedMinusReference"))
+                    or ref["observedValue"] != self.samples[p][v]
+                    or not math.isclose(ref["observedMinusReference"], self.samples[p][v] - ref["referenceValue"],
+                                        rel_tol=1e-12, abs_tol=1e-12)):
+                raise ValueError("The reference comparison does not match the selected original observation")
         self.decisions = {}
         for entry in snapshot["decisions"]:
             p, v = entry["pressureDbar"], entry["variable"]
@@ -65,10 +76,13 @@ class OceanProfile:
             raise ValueError(f"No original sample at {pressure} dbar")
         row = self.samples[pressure]
         decision = self.decisions.get((pressure, variable), {"adopted": True, "note": ""})
-        return {"profile_id": self.profile_id, "revision": self.revision, "variable": variable,
+        result = {"profile_id": self.profile_id, "revision": self.revision, "variable": variable,
                 "pressure_dbar": pressure, "raw_value": row[variable], "unit": UNITS[variable],
                 "adopted": decision["adopted"], "note": decision["note"],
                 "evidence_id": row["evidenceIds"][variable], "in_pressure_window": self.low <= pressure <= self.high}
+        if self.comparison and (pressure, variable) == (self.comparison["pressureDbar"], self.comparison["variable"]):
+            result["reference_comparison"] = self.comparison
+        return result
 
     def gradient(self, start, end, variable):
         a, b = self.sample(start, variable), self.sample(end, variable)

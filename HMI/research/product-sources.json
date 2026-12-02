@@ -1,5 +1,5 @@
 {
-  "checked_on": "2026-12-02",
+  "checked_on": "2026-12-03",
   "evidence_method": "读取公开的一手页面、作者论文和开源仓库说明；本次未登录商业账号。面向 HarnessGrad 的数据结构与组件建议是研究者设计。",
   "sources": [
     {
@@ -169,6 +169,30 @@
       "url": "https://descript.canny.io/changelog/release-roundupfebruary-10th-2026",
       "evidence": "在 Underlord 响应下方对该轮编辑执行 Revert。",
       "checked_on": "2026-12-02"
+    },
+    {
+      "id": "hex-chart-interactions",
+      "product": "Hex",
+      "source_type": "官方图表交互文档",
+      "url": "https://learn.hex.tech/docs/explore-data/cells/visualization-cells/chart-cells",
+      "evidence": "图上选择产生过滤后的 dataframe，下游分析可以引用。",
+      "checked_on": "2026-12-03"
+    },
+    {
+      "id": "harvey-review-tables",
+      "product": "Harvey Vault",
+      "source_type": "官方产品更新与界面动图",
+      "url": "https://www.harvey.ai/blog/the-brief-aug-2025",
+      "evidence": "审阅表可标记待核验单元、按核验或标记状态过滤，并从滑出面板检查进度。",
+      "checked_on": "2026-12-03"
+    },
+    {
+      "id": "mindtrip-costarica",
+      "product": "Mindtrip",
+      "source_type": "官方案例 PDF",
+      "url": "https://go.mindtrip.ai/hubfs/CaseStudy_VisitCostaRica.pdf",
+      "evidence": "面向目的地的实际嵌入场景，配合官方 Creator 指南核对不同使用场景。",
+      "checked_on": "2026-12-03"
     }
   ]
 }

@@ -15,6 +15,8 @@ function paintPlot() {
     const small = w < 485, left = small ? 36 : 50, right = w - 14, top = 45, bottom = h - 29;
     const mint = "#78e1c3", gold = "#ffc87e", neutral = "#90afb8", grid = "#35515e", light = "#ecfaf6";
     const samples = cast(), levels = visiblePressures(), selected = view.pressure;
+    const overlay = view.cast !== "reference" && document.getElementById("ref-overlay").checked;
+    const ref = CASTS.reference;
     const P = p => top + (bottom - top) * p / view.window;
     positions = [];
     function line(x, y, X, Y, c, width = 1, dash = []) {
@@ -83,6 +85,10 @@ function paintPlot() {
                 line(x, top, x, bottom, grid, .8);
                 label(String(t), x, 32);
             }
+            if (overlay) {
+                for (let i = 1; i < levels.length; i++)
+                    line(X(ref[panel.v][i - 1]), P(levels[i - 1]), X(ref[panel.v][i]), P(levels[i]), "#bfd4da", 1.4, [4, 5]);
+            }
             for (let i = 0; i < levels.length; i++) {
                 const p = levels[i], x = X(samples[panel.v][i]), py = P(p), valid = decision(p, panel.v).adopted;
                 if (i) {
@@ -93,7 +99,7 @@ function paintPlot() {
             }
             for (let i = 0; i < levels.length; i++) {
                 const p = levels[i];
-                dot(X(samples[panel.v][i]), P(p), panel.c, decision(p, panel.v).adopted, p === selected, panel.shape);
+                dot(X(samples[panel.v][i]), P(p), panel.c, decision(p, panel.v).adopted, p === selected && panel.v === view.variable, panel.shape);
             }
         }
         label("海水压力向下增加", left, bottom + 22, neutral, "left");
@@ -110,6 +116,10 @@ function paintPlot() {
             label(s, x(s), bottom + 17);
         }
         label("Sₐ  (g/kg)", right, 20, mint, "right", 13);
+        if (overlay) {
+            for (let i = 1; i < levels.length; i++)
+                line(x(ref.SA[i - 1]), y(ref.CT[i - 1]), x(ref.SA[i]), y(ref.CT[i]), "#bfd4da", 1.4, [4, 5]);
+        }
         for (let i = 0; i < levels.length; i++) {
             const p = levels[i], good = decision(p, "CT").adopted && decision(p, "SA").adopted;
             const point = { p, x: x(samples.SA[i]), y: y(samples.CT[i]), good };
@@ -128,15 +138,44 @@ function paintPlot() {
             label(sel.p + " dbar", sel.x + (end ? -11 : 11), Math.max(top + 12, sel.y - 9), light, end ? "right" : "left", 13);
         }
     }
-    canvas.setAttribute("aria-label", (view.chart === "profile" ? "温盐压力剖面" : "绝对盐度与保守温度图") + "，选中 " + selected + " dbar，共 " + levels.length + " 个采样层。可使用当前压力层下拉框作相同选择。");
+    canvas.setAttribute("aria-label", (view.chart === "profile" ? "温盐压力剖面" : "绝对盐度与保守温度图") + "，选中 " + selected + " dbar，共 " + levels.length + " 个采样层。上下方向键选择压力层，左右键选择复核变量。");
+}
+function pickPoint(event) {
+    if (!positions.length) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const distance = point => Math.hypot(point.x - x, point.y - y);
+    const closest = positions.reduce((a, b) => distance(a) <= distance(b) ? a : b);
+    return distance(closest) <= 24 ? closest : null;
 }
 canvas.addEventListener("click", event => {
-    if (!positions.length)
-        return;
-    const rect = canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top;
-    const closest = positions.reduce((a, b) => Math.hypot(a.x - x, a.y - y) < Math.hypot(b.x - x, b.y - y) ? a : b);
-    view.pressure = closest.p;
-    if (closest.v)
-        view.variable = closest.v;
+    const point = pickPoint(event);
+    if (!point) return;
+    view.pressure = point.p;
+    if (point.v) view.variable = point.v;
+    render();
+});
+const plotTip = document.getElementById("plot-tip");
+canvas.addEventListener("pointermove", event => {
+    const point = pickPoint(event);
+    plotTip.hidden = !point;
+    if (!point) return;
+    const variable = point.v || view.variable;
+    const index = cast().pressures.indexOf(point.p);
+    plotTip.textContent = point.p + " dbar · " + variable + " " + cast()[variable][index].toFixed(4) + " " + VARIABLES[variable].unit;
+    plotTip.style.left = Math.max(3, Math.min(point.x + 12, canvas.clientWidth - plotTip.offsetWidth - 3)) + "px";
+    plotTip.style.top = Math.max(0, point.y - plotTip.offsetHeight - 8) + "px";
+});
+canvas.addEventListener("pointerleave", () => { plotTip.hidden = true; });
+canvas.addEventListener("keydown", event => {
+    const levels = visiblePressures(), index = levels.indexOf(view.pressure);
+    const choices = { ArrowDown: Math.min(index + 1, levels.length - 1), ArrowUp: Math.max(index - 1, 0),
+        Home: 0, End: levels.length - 1 };
+    if (Object.hasOwn(choices, event.key))
+        view.pressure = levels[choices[event.key]];
+    else if (["ArrowLeft", "ArrowRight"].includes(event.key))
+        view.variable = event.key === "ArrowLeft" ? "CT" : "SA";
+    else return;
+    event.preventDefault();
     render();
 });

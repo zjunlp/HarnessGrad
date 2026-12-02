@@ -6,7 +6,60 @@ function draftId() { return [view.cast, view.pressure, view.variable].join("/");
 
 function textNode(tag, value) { const node = document.createElement(tag); node.textContent = value; return node; }
 
-function option(value, title) { const node = textNode("option", title); node.value = value; return node; }
+const depthRail = DataEvidence.rail(el("layer"), cast().pressures.map(p => ({
+    id: p, label: String(p), description: "选中 " + p + " dbar 的采样"
+})), pressure => { view.pressure = pressure; render(); });
+
+function updateChoice(group, value) {
+    for (const button of el(group).querySelectorAll("button[data-value]"))
+        button.setAttribute("aria-pressed", String(button.dataset.value === String(value)));
+}
+
+// A layer can change only the two intervals that touch it, and only if the other endpoint is used.
+function toggleImpact(levels, variable) {
+    const index = levels.indexOf(view.pressure);
+    return [index - 1, index + 1].filter(i => i >= 0 && i < levels.length && decision(levels[i], variable).adopted).length;
+}
+
+function drawIntervals(levels, valid) {
+    const intervals = levels.slice(1).map((end, i) => ({
+        value: String(end), title: levels[i] + "–" + end, valid: valid.some(g => g.toDbar === end)
+    }));
+    const container = el("interval");
+    // The same button keeps keyboard focus as long as the visible pressure window stays fixed.
+    const key = levels.join("/");
+    if (container.dataset.window !== key) {
+        const choices = [{ value: "", title: "最大梯度" }, ...intervals];
+        container.replaceChildren(...choices.map(choice => {
+            const button = textNode("button", choice.title);
+            button.type = "button";
+            button.dataset.value = choice.value;
+            return button;
+        }));
+        container.dataset.window = key;
+    }
+    for (const interval of intervals) {
+        const button = container.querySelector('[data-value="' + interval.value + '"]');
+        button.classList.toggle("excluded", !interval.valid);
+        button.setAttribute("aria-label", interval.title + (interval.valid ? " dbar，梯度可用" : " dbar，缺少采用端点"));
+        button.title = button.getAttribute("aria-label");
+    }
+    updateChoice("interval", view.intervalEnd ?? "");
+}
+
+function workspaceEvidence() {
+    const ctx = evidence();
+    if (view.cast !== "reference" && el("ref-overlay").checked) {
+        const i = CASTS.reference.pressures.indexOf(view.pressure), v = view.variable;
+        const baseline = CASTS.reference[v][i];
+        ctx.referenceComparison = {
+            referenceProfileId: CASTS.reference.id, source: CASTS.reference.source,
+            pressureDbar: view.pressure, variable: v, unit: VARIABLES[v].unit,
+            observedValue: cast()[v][i], referenceValue: baseline, observedMinusReference: cast()[v][i] - baseline
+        };
+    }
+    return ctx;
+}
 
 function inspectReference(ctx, sample, v) {
     const key = Object.keys(CASTS).find(k => CASTS[k].id === ctx.profile.id);
@@ -22,7 +75,7 @@ function inspectReference(ctx, sample, v) {
     lastReply.reference = "发送时的证据 · " + ctx.profile.id + " · 修订 " + ctx.revision + " · " + sample.pressureDbar + " dbar · " + v + " " +
         sample[v].toFixed(4) + " " + VARIABLES[v].unit + " · " + (historical?.adopted === false ? "暂不采用" : "采用") + (historical?.note ? " · " + historical.note : "");
     render();
-    el("layer").focus();
+    depthRail.focus(view.pressure);
 }
 
 function renderCitations(response) {
@@ -74,7 +127,7 @@ function renderAgent() {
     }
     el("reply").hidden = false;
     el("reply-title").textContent = lastReply.title;
-    const now = JSON.stringify(evidence());
+    const now = JSON.stringify(workspaceEvidence());
     const stale = lastReply.snapshot && lastReply.snapshot !== now;
     el("reply-meta").textContent = [lastReply.meta, stale ? "当前选择或复核状态已改变，以下回复对应发送时的快照。" : ""].filter(Boolean).join(" · ");
     renderCitations(lastReply);
@@ -91,7 +144,7 @@ function renderRows() {
         button.type = "button";
         button.setAttribute("aria-label", "选中 " + p + " dbar");
         button.addEventListener("click", () => { if (p > view.window)
-            view.window = 1000; view.pressure = p; render(); el("layer").focus(); });
+            view.window = 1000; view.pressure = p; render(); depthRail.focus(view.pressure); });
         cell.append(button);
         const flags = ["CT", "SA"].filter(v => !decision(p, v).adopted);
         row.append(cell, textNode("td", data.CT[i].toFixed(4)), textNode("td", data.SA[i].toFixed(4)), textNode("td", flags.length ? flags.join("、") + " 暂不采用" : "均采用"));
@@ -107,33 +160,44 @@ function render() {
     const state = decision(view.pressure, v), levels = visiblePressures(), graph = view.chart === "profile";
     el("source").href = src.source;
     el("cast-id").textContent = src.id + "  /  TEOS-10";
-    el("profile").value = view.cast;
-    el("window").value = String(view.window);
-    el("variable").value = v;
-    el("layer").replaceChildren(...levels.map(p => option(p, p + " dbar")));
-    el("layer").value = view.pressure;
+    updateChoice("profile", view.cast);
+    updateChoice("window", view.window);
+    updateChoice("variable", v);
+    depthRail.update(view.pressure, { hidden: src.pressures.filter(p => p > view.window),
+        excluded: levels.filter(p => !decision(p, v).adopted) });
+    el("layer-title").textContent = view.pressure + " dbar";
+    el("to-sample").textContent = "审阅 " + view.pressure + " dbar";
+    el("ref-overlay").disabled = view.cast === "reference";
+    el("ref-overlay").parentElement.hidden = view.cast === "reference";
+    el("ref-detail").hidden = view.cast === "reference" || !el("ref-overlay").checked;
+    const reference = CASTS.reference[v][i];
+    const delta = src[v][i] - reference;
+    el("ref-detail").textContent = "参考 " + reference.toFixed(4) + " " + info.unit + "　·　差值 " + (delta > 0 ? "+" : "") + delta.toFixed(4);
     el("chart-title").textContent = graph ? "温盐压力剖面" : "温度–盐度关系";
     el("profile-view").setAttribute("aria-pressed", graph);
     el("ts-view").setAttribute("aria-pressed", !graph);
     el("chart-legend").textContent = graph ? "● 保守温度 CT　　 ■ 绝对盐度 Sₐ" : "横轴为绝对盐度，纵轴为保守温度";
-    el("plot-hint").textContent = graph ? "点选采样点，联动压力层与复核变量。" : "点选温盐样本，定位对应压力层。";
-    el("point-count").textContent = levels.length + " 个采样层";
+    el("plot-hint").textContent = "点选采样点 · ↑ ↓ 切换压力层";
+    el("point-count").textContent = levels.length + " 个可见层";
     el("rev").textContent = "修订 " + review().revision;
     el("ct-read").textContent = src.CT[i].toFixed(4);
     el("sa-read").textContent = src.SA[i].toFixed(4);
-    el("decision-state").textContent = state.adopted ? "此值参与相邻区间计算。" : "此值已暂不采用，原始数值仍可追溯。";
+    const count = gradients(v).length, affected = toggleImpact(levels, v);
+    const projected = count + (state.adopted ? -affected : affected);
+    el("impact").textContent = "有效梯度　" + count + " / " + (levels.length - 1);
+    el("decision-state").textContent = (state.adopted ? "排除此值后" : "恢复此值后") + "，" + v + " 将有 " + projected + " 个有效相邻区间。";
+    el("gradient-count").textContent = v + " · " + count + " / " + (levels.length - 1) + " 个区间可用";
     const showHistory = lastReply?.referenceKey === draftId();
     el("historical-note").hidden = !showHistory;
     el("historical-note").textContent = showHistory ? lastReply.reference : "";
-    el("toggle-qc").textContent = state.adopted ? "暂不采用此值" : "恢复采用此值";
+    el("toggle-qc").textContent = (state.adopted ? "排除" : "恢复") + " " + view.pressure + " dbar 的" + info.name;
     el("toggle-qc").classList.toggle("restore", !state.adopted);
     el("note").value = drafts.has(draftId()) ? drafts.get(draftId()) : state.note;
     el("save-state").textContent = drafts.has(draftId()) ? "草稿尚未保存" : "";
-    const ctx = evidence(), gs = ctx.computedGradients[v];
+    const ctx = workspaceEvidence(), gs = ctx.computedGradients[v];
     const best = gs.reduce((best, g) => !best || Math.abs(g.value) > Math.abs(best.value) ? g : best, null);
-    const choices = levels.slice(1).map((end, j) => option(end, levels[j] + "–" + end + " dbar"));
-    el("interval").replaceChildren(option("", "绝对梯度最大"), ...choices);
-    el("interval").value = ctx.selectedIntervalDbar ? String(ctx.selectedIntervalDbar[1]) : "";
+    el("note-mark").textContent = state.note ? "已记录" : "";
+    drawIntervals(levels, gs);
     const interval = ctx.selectedIntervalDbar;
     const selected = interval ? gs.find(g => g.toDbar === interval[1]) : best;
     if (selected) {
@@ -145,21 +209,36 @@ function render() {
         el("calc").textContent = interval ? interval.join("–") + " dbar　端点已暂不采用" : "没有可用的相邻区间";
         el("calc-detail").textContent = info.name + "的区间端点需在当前窗内，且两端均采用。";
     }
+    el("snapshot-caption").textContent = src.id + " · " + view.pressure + " dbar · " + v + " · 修订 " + ctx.revision + "。证据中包含 " + src.pressures.length + " 层原始观测及各变量的采用状态。";
+    el("plot-tip").hidden = true;
     el("context").textContent = JSON.stringify(ctx, null, 2);
     renderRows();
     renderAgent();
     paintPlot();
 }
-el("interval").addEventListener("change", event => {
-    view.intervalEnd = event.target.value ? Number(event.target.value) : null;
-    if (view.intervalEnd !== null) view.pressure = view.intervalEnd;
-    render();
-});
-el("profile").addEventListener("change", e => { view.cast = e.target.value; render(); });
-el("variable").addEventListener("change", e => { view.variable = e.target.value; render(); });
-el("window").addEventListener("change", e => { view.window = Number(e.target.value); if (view.intervalEnd > view.window) view.intervalEnd = null; const ps = visiblePressures(); if (!ps.includes(view.pressure))
-    view.pressure = ps[ps.length - 1]; render(); });
-el("layer").addEventListener("change", e => { view.pressure = Number(e.target.value); render(); });
+const choiceActions = {
+    interval(value) {
+        view.intervalEnd = value ? Number(value) : null;
+        if (view.intervalEnd !== null) view.pressure = view.intervalEnd;
+    },
+    profile(value) { view.cast = value; },
+    variable(value) { view.variable = value; },
+    window(value) {
+        view.window = Number(value);
+        if (view.intervalEnd > view.window) view.intervalEnd = null;
+        const levels = visiblePressures();
+        if (!levels.includes(view.pressure)) view.pressure = levels[levels.length - 1];
+    }
+};
+for (const [id, change] of Object.entries(choiceActions)) {
+    el(id).addEventListener("click", event => {
+        const button = event.target.closest("button[data-value]");
+        if (!button) return;
+        change(button.dataset.value);
+        render();
+    });
+}
+el("ref-overlay").addEventListener("change", render);
 for (const [id, value] of [["profile-view", "profile"], ["ts-view", "ts"]]) {
     el(id).addEventListener("click", () => { view.chart = value; render(); });
 }
@@ -190,7 +269,7 @@ el("toggle-qc").addEventListener("click", () => {
         el("save-state").textContent = "仅在本页保存，可导出备份。";
 });
 el("export").addEventListener("click", () => {
-    const data = evidence(), content = JSON.stringify(data, null, 2) + "\n";
+    const data = workspaceEvidence(), content = JSON.stringify(data, null, 2) + "\n";
     const url = URL.createObjectURL(new Blob([content], { type: "application/json" })), a = document.createElement("a");
     a.href = url;
     a.download = data.profile.id + "-r" + data.revision + "-review.json";
@@ -204,7 +283,7 @@ el("send").addEventListener("click", async () => {
     if (busy)
         return;
     const provider = el("provider").value, name = provider === "codex" ? "Codex" : "Claude Code", request = el("request").value.trim();
-    const ctx = evidence(), snapshot = JSON.stringify(ctx);
+    const ctx = workspaceEvidence(), snapshot = JSON.stringify(ctx);
     if (!request) {
         el("request").focus();
         el("bridge-status").textContent = "请填写交接请求。";
@@ -250,6 +329,10 @@ async function loadStatus() {
     catch (_) { }
     renderAgent();
 }
+const previewParams = new URLSearchParams(location.search);
+const previewPressure = Number(previewParams.get("pressure"));
+if (cast().pressures.includes(previewPressure)) view.pressure = previewPressure;
+if (previewParams.get("reference") === "off") el("ref-overlay").checked = false;
 render();
 if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(paintPlot).observe(el("canvasbox"));

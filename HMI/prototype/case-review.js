@@ -24,6 +24,10 @@ window.CaseReview = (() => {
     const summary = node("p");
     const brief = node("details");
     const preview = node("pre");
+    const manifest = node("div", undefined, "cr-manifest");
+    const sourceTitle = node("summary");
+    const raw = node("details", undefined, "cr-raw");
+    raw.append(node("summary","原始快照 JSON"),preview);
     const running = node("span", "", "cr-status");
     running.setAttribute("role", "status");
     const engine = node("select");
@@ -55,7 +59,12 @@ window.CaseReview = (() => {
     });
     send.className = "cr-send";
     header.append(node("h2","交给领域 Agent"),download);
-    brief.append(node("summary","查看将要发送的证据"),preview);
+    brief.append(sourceTitle,manifest,raw);
+    let manifestKey = "";
+    manifest.addEventListener("click", event => {
+      const target = event.target.closest("button[data-locate-evidence]");
+      if (target) focusEvidence(target.dataset.locateEvidence);
+    });
     const controls = node("div", undefined, "cr-fields");
     attachConfig(controls,"本地引擎",engine);
     attachConfig(controls,"问题",request);
@@ -65,7 +74,10 @@ window.CaseReview = (() => {
     engine.addEventListener("change",refresh);
     function presentCitation(snapshot, item) {
       const current = getContext().evidence.find(row => row.id === item.id);
-      if (current) focusEvidence(item.id);
+      if (current) {
+        host.dispatchEvent(new Event("workspace-locate", {bubbles:true}));
+        focusEvidence(item.id);
+      }
       cited.hidden = false;
       cited.textContent = "发送时的证据 · 修订 "+snapshot.revision+"\n"+JSON.stringify(item,null,2)+
         (current ? "" : "\n当前状态中已没有此对象。");
@@ -89,7 +101,22 @@ window.CaseReview = (() => {
     }
     function refresh() {
       const ctx = getContext();
-      summary.textContent = "当前选择　"+ctx.selection+"　·　修订 "+ctx.revision+"　·　"+ctx.evidence.length+" 条证据";
+      const selected = ctx.evidence.find(item => item.id === ctx.selection);
+      summary.textContent = "当前对象　"+(selected?.label || ctx.selection)+"　·　修订 "+ctx.revision;
+      sourceTitle.textContent = "查看将要发送的 "+ctx.evidence.length+" 条证据";
+      const signature = JSON.stringify(ctx.evidence.map(item => [item.id,item.label]));
+      if (signature !== manifestKey) {
+        manifestKey = signature;
+        manifest.replaceChildren(...ctx.evidence.map(item => {
+          const locate = node("button"); locate.type="button"; locate.dataset.locateEvidence=item.id;
+          locate.append(node("span",item.label),node("code",item.id));
+          return locate;
+        }));
+      }
+      for (const item of manifest.children) {
+        if (item.dataset.locateEvidence === ctx.selection) item.setAttribute("aria-current","true");
+        else item.removeAttribute("aria-current");
+      }
       preview.textContent = JSON.stringify(ctx,null,2);
       const name = engine.selectedOptions[0].textContent;
       send.textContent = pending ? "等待回复…" : "发送给 "+name;

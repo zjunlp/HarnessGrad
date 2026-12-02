@@ -1,18 +1,86 @@
 <!doctype html>
-<html lang="zh-CN"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>命题逻辑反例实验台 · HarnessGrad</title>
-<link rel="stylesheet" href="logic.css"><link rel="stylesheet" href="../case-review.css">
-<script defer src="model.js"></script><script defer src="../case-review.js"></script><script defer src="desk.js"></script>
-</head><body>
-<header><div class="container bar"><a href="../cases.html">HarnessGrad　/　案例总览</a><span>形式逻辑</span></div></header>
-<main class="container">
-<div class="intro"><div><h1>命题逻辑反例实验台</h1><p>增删前提，检查一个推论在哪组赋值下失效。</p></div><label for="exercise">选择论证 <select id="exercise"><option value="reverse">从观测反推条件</option><option value="chain">两段蕴涵能否连起来</option></select></label></div>
-<div class="grid">
-<section class="argument"><div class="board"><h2>当前推论</h2><div id="sequent" aria-live="polite"></div><p id="meaning"></p><div id="verdict" role="status"></div></div>
-<div class="premisebox"><h2>采用的前提</h2><div id="premises"></div></div></section>
-<section class="checker"><div class="head"><h2>真值表</h2><span id="total"></span></div><p>点选一行，检查该赋值是否构成反例。</p><div class="tablebox"><table><thead id="table-head"></thead><tbody id="rows"></tbody></table></div><button id="find-witness" type="button">定位首个反例</button>
-<div class="inspection" aria-live="polite"><h3 id="inspect-title"></h3><p id="inspect-reason"></p><code id="current-id"></code></div></section></div>
-<section id="agent-review"></section>
-<footer>验证方式为枚举此命题式的全部布尔赋值。修改前提只影响当前论证，原有赋值可继续检查。</footer>
-</main></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>反例审阅台 · 形式逻辑 · HarnessGrad</title>
+  <link rel="stylesheet" href="evidence-matrix.css">
+  <link rel="stylesheet" href="logic.css">
+  <link rel="stylesheet" href="../case-review.css">
+  <link rel="stylesheet" href="../workspace.css">
+  <script defer src="model.js"></script>
+  <script defer src="evidence-matrix.js"></script>
+  <script defer src="../case-review.js"></script>
+  <script defer src="desk.js"></script>
+  <script defer src="../workspace.js"></script>
+</head>
+<body data-workspace="logic">
+  <header><div class="container bar"><a href="../cases.html">HarnessGrad　/　案例总览</a><span>形式逻辑</span></div></header>
+  <main class="container logic-workbench">
+    <div class="logic-intro">
+      <div><h1>反例审阅台</h1><p>修改一条前提，再回到同一组赋值，检查推论为何改变。</p></div>
+      <div class="exercise-strip" role="group" aria-label="选择论证">
+        <button type="button" data-exercise="reverse" aria-pressed="true">观测反推</button>
+        <button type="button" data-exercise="chain" aria-pressed="false">链式蕴涵</button>
+      </div>
+    </div>
+
+    <section class="argument-board" aria-label="论证及判定">
+      <div class="formula-pane">
+        <div class="board-label"><span class="logic-sigil" aria-hidden="true">⊢</span><h2 id="argument-name"></h2></div>
+        <div id="sequent"></div>
+        <p id="meaning"></p>
+      </div>
+      <div class="verdict-pane" role="status">
+        <h2 id="verdict"></h2>
+        <div class="metrics">
+          <div><strong id="admitted-count"></strong><span>组满足前提</span></div>
+          <div><strong id="witness-count"></strong><span>组反例</span></div>
+        </div>
+        <p id="comparison"></p>
+      </div>
+    </section>
+
+    <section class="logic-card premise-card" aria-labelledby="premise-title">
+      <div class="section-head">
+        <div><h2 id="premise-title">论证前提</h2><span id="premise-summary" class="muted"></span></div>
+        <div class="history-actions">
+          <button type="button" id="undo" disabled>撤销</button>
+          <button type="button" id="reset" disabled>还原原题</button>
+        </div>
+      </div>
+      <div id="premises"></div>
+    </section>
+
+    <div class="logic-columns">
+      <section class="logic-card matrix-card" aria-labelledby="matrix-title">
+        <div class="matrix-heading"><h2 id="matrix-title">真值矩阵</h2><span id="total"></span></div>
+        <p class="matrix-tip" id="matrix-tip">点选单元格查看推演依据。聚焦矩阵后，可用方向键逐格移动。</p>
+        <div id="filters" role="group" aria-label="筛选赋值">
+          <button type="button" data-filter="all">全部 <span></span></button>
+          <button type="button" data-filter="witness">仅反例 <span></span></button>
+          <button type="button" data-filter="changed">判定有变 <span></span></button>
+        </div>
+        <div class="evidence-matrix"><table aria-labelledby="matrix-title" aria-describedby="matrix-tip"><thead id="table-head"></thead><tbody id="rows"></tbody></table></div>
+        <p id="empty-state" hidden></p>
+        <div class="matrix-footer"><span id="visible-count"></span><button type="button" id="show-selected" hidden>显示所选赋值</button><button class="mobile-nav" type="button" id="inspect-row">查看所选行推演</button></div>
+      </section>
+
+      <section class="logic-card inspection" aria-labelledby="inspect-title">
+        <div class="matrix-heading"><h2 id="inspect-title" tabindex="-1">赋值检查器</h2><button type="button" id="find-witness">定位反例</button></div>
+        <p class="matrix-tip">点按变量切换真假，矩阵会定位到对应的行。</p>
+        <div class="atom-switches" id="atom-switches"></div>
+        <div id="inspection-outcome" role="status">
+          <h3 id="inspect-outcome"></h3>
+          <p id="inspect-reason"></p>
+          <p id="row-change" hidden></p>
+        </div>
+        <dl id="steps"></dl>
+        <div class="evidence-foot"><span>行证据</span><code id="current-id"></code><button class="mobile-nav" type="button" id="back-to-matrix">返回矩阵</button></div>
+      </section>
+    </div>
+
+    <section id="agent-review"></section>
+  </main>
+</body>
+</html>

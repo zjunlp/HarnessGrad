@@ -43,3 +43,19 @@ test("the command-line writes both revised files and a decision manifest from th
   assert.equal(fs.readFileSync(path.join(tmp,"lightcurve.svg"),"utf8"),analysis.chart(r)+"\n");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp,"review.json"),"utf8")).excluded,["F06"]);
 });
+
+test("the range preview uses the exact adopted set and handles mixed groups and empty windows", () => {
+  const pair = analysis.projectSelection(frames, ["F06"], ["F05", "F06"]);
+  assert.equal(pair.count, 1);
+  assert.equal(pair.restore, false);
+  assert.deepEqual([...pair.next].sort(), ["F05", "F06"]);
+  assert.equal(pair.result.depth, analysis.reduce(frames, ["F05", "F06"]).depth);
+  const restored = analysis.projectSelection(frames, [...pair.next], ["F05", "F06"]);
+  assert.equal(restored.restore, true);
+  assert.equal(restored.count, 2);
+  assert.equal(restored.result.depth, analysis.reduce(frames, []).depth);
+  const window = frames.filter(frame => Math.abs(frame.minute) <= 25).map(frame => frame.id);
+  const empty = analysis.projectSelection(frames, [], window);
+  assert.equal(empty.result.nIn, 0);
+  assert.equal(empty.result.depth, null);
+});

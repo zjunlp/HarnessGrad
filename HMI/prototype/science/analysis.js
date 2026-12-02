@@ -38,18 +38,29 @@
         return { points, depth, meanIn, meanOut, nIn: inside.length, nOut: outside.length,
             flags: accepted.filter(p => p.quality !== "OK").map(p => p.id) };
     }
+    // Project the same edit that Apply will make, so null depth and mixed selections are handled identically.
+    function projectSelection(frames, excluded, ids) {
+        const next = new Set(excluded);
+        const restore = ids.length > 0 && ids.every(id => next.has(id));
+        for (const id of ids) {
+            if (restore) next.delete(id);
+            else next.add(id);
+        }
+        return { next, restore, count: Math.abs(next.size - excluded.length), result: reduce(frames, [...next]) };
+    }
     function summary(result) {
         const fmt = n => n === null ? "" : n.toFixed(6);
         return "used_in,used_out,mean_relative_flux_in,mean_relative_flux_out,depth_percent\n"
             + [result.nIn, result.nOut, fmt(result.meanIn), fmt(result.meanOut), fmt(result.depth)].join(",") + "\n";
     }
-    function context(frames, excluded = [], revision = 0, selection = "FRAME-F06") {
+    function context(frames, excluded = [], revision = 0, selection = "FRAME-F06", selectedRange = []) {
         const r = reduce(frames, excluded);
         const evidence = r.points.map(p => ({ id: "FRAME-" + p.id, label: "曝光 " + p.id, minute: p.minute,
             target_e: p.target, reference_e: p.reference, quality: p.quality, adopted: p.used }));
         evidence.push({ id: "STEP-READ", label: "读取原始测光表", file: "frames.csv", rows: frames.length }, { id: "STEP-RATIO", label: "计算相对通量", expression: "target_e / reference_e" }, { id: "ART-CURVE", label: "lightcurve.svg", points: frames.length, excluded: [...excluded].sort() }, { id: "ART-SUMMARY", label: "summary.csv", csv: summary(r) }, { id: "CHECK-FLAGS", label: "标志曝光复核", passing: r.flags.length === 0, remaining: r.flags }, { id: "CHECK-COVER", label: "内外窗覆盖", passing: r.depth !== null, usedIn: r.nIn, usedOut: r.nOut });
         return { schema: "science-review/v1", runId: "LC-DEMO-01", source: "本地教学合成的差分测光序列",
-            revision, selection, excluded: [...excluded].sort(), evidence };
+            revision, selection, ...(selectedRange.length > 1 ? { selectedRange: [...selectedRange] } : {}),
+            excluded: [...excluded].sort(), evidence };
     }
     function chart(result, options = {}) {
         const width = Math.max(285, Math.round(options.width || 640));
@@ -77,6 +88,13 @@
             const style = a.used && b.used ? 'stroke="#5654a1"' : 'stroke="#a9a8bb" stroke-dasharray="3 4"';
             lines.push('<line x1="' + X(a.minute) + '" y1="' + Y(a.ratio) + '" x2="' + X(b.minute) + '" y2="' + Y(b.ratio) + '" ' + style + ' stroke-width="2"/>');
         }
+        if (options.showMeans && result.meanIn !== null) {
+            const means = [{ value: result.meanIn, color: "#377968", dash: "7 3" }];
+            if (Number.isFinite(options.initialMean) && Math.abs(result.meanIn - options.initialMean) > 1e-9)
+                means.unshift({ value: options.initialMean, color: "#a76c33", dash: "2 4" });
+            for (const m of means)
+                lines.push('<line x1="' + X(-25) + '" x2="' + X(25) + '" y1="' + Y(m.value) + '" y2="' + Y(m.value) + '" stroke="' + m.color + '" stroke-width="2.3" stroke-dasharray="' + m.dash + '"/>');
+        }
         for (const p of result.points) {
             const x = X(p.minute), y = Y(p.ratio), flagged = p.quality !== "OK", focus = p.id === options.selected;
             lines.push('<g data-frame="' + p.id + '" role="button" tabindex="0" aria-label="' + p.id + ' 相对通量 ' + p.ratio.toFixed(3) + '" style="cursor:pointer"><title>' + p.id + ' · ' + p.minute + ' min · ' + p.ratio.toFixed(3) + '</title>');
@@ -96,7 +114,7 @@
         lines.push('</svg>');
         return lines.join('\n');
     }
-    const api = { readCsv, reduce, summary, context, chart };
+    const api = { readCsv, reduce, projectSelection, summary, context, chart };
     if (typeof module !== "undefined" && module.exports)
         module.exports = api;
     else

@@ -1,26 +1,47 @@
 <!doctype html>
-<html lang="zh-CN"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>桌面搬运仿真台 · HarnessGrad</title>
-<link rel="stylesheet" href="../case-review.css"><link rel="stylesheet" href="embodied.css">
-<script defer src="simulation.js"></script><script defer src="../case-review.js"></script><script defer src="desk.js"></script>
-</head><body>
-<header class="nav"><div class="wrap"><a href="../cases.html">HarnessGrad <span>/ 领域案例</span></a><nav><a href="#work">搬运仿真</a><a href="#log">执行回执</a><a href="#agent-review">Agent 复核</a></nav></div></header>
-<main class="wrap">
-<div class="intro"><p>具身智能 · 二维栅格仿真</p><h1>桌面搬运仿真台</h1><div>选定样品箱，预演避障路线，再让搬运车逐步送入托盘。</div></div>
-<div class="workspace" id="work">
-<section class="instrument"><div class="panel-title"><div><div class="eyebrow" id="scene-code"></div><h2>桌面俯视图</h2></div><span class="mode" id="phase"></span></div>
-<div class="canvaswrap"><canvas id="board" role="img" aria-label="九列六行桌面仿真。可通过侧边对象按钮作同等选择。"></canvas></div>
-<div class="legend"><span><i class="line planned"></i>规划路径</span><span><i class="line actual"></i>执行轨迹</span><span><i class="obstacle"></i>可移动挡块</span><span><i class="tray"></i>交付托盘</span></div>
-<div class="preview"><div class="split"><label for="frame">方案预演</label><output id="frame-label"></output></div><input id="frame" type="range" min="0" max="10" value="0"><div id="frame-desc" class="subtle"></div></div>
-</section>
-<aside class="controls"><div class="panel-title"><h2>场景控制</h2><button id="reset" class="plain">重置场景</button></div>
-<h3>搬运目标</h3><div class="choices"><button id="box-A" type="button"></button><button id="box-B" type="button"></button></div>
-<div class="control-row"><strong>活动挡块</strong><span id="block-cell"></span></div><button id="move-block" class="wide outlined"></button>
-<h3>路径规划</h3><div class="numbers"><div><small>计划动作</small><b id="plan-count"></b></div><div><small>已执行步数</small><b id="actual-count"></b></div></div>
-<div class="twos"><button id="plan" class="outlined">生成新计划</button><button id="confirm" class="primary">确认此计划</button></div>
-<h3>仿真执行</h3><div class="twos"><button id="step" class="outlined">单步执行</button><button id="run" class="primary">连续执行</button></div><p class="notice" id="message" role="status"></p>
-</aside></div>
-<section class="receipts" id="log"><div class="panel-title"><div><h2>执行回执</h2><p class="subtle" id="receipt-summary"></p></div><label>查看步骤 <select id="receipt-step" aria-label="查看已执行的步骤"></select></label></div><div id="receipt-line" aria-live="polite"></div></section>
-<section id="agent-review"></section>
-</main></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>搬运任务编排 · HarnessGrad</title>
+  <link rel="stylesheet" href="../case-review.css"><link rel="stylesheet" href="embodied.css"><link rel="stylesheet" href="timeline.css">
+  <script defer src="simulation.js"></script><script defer src="../case-review.js"></script><script defer src="timeline.js"></script><script defer src="desk.js"></script>
+  <link rel="stylesheet" href="../workspace.css"><script defer src="../workspace.js"></script>
+</head>
+<body data-workspace="embodied">
+  <header class="nav"><div class="wrap"><a href="../cases.html">HarnessGrad <span>/ 领域案例</span></a><nav aria-label="页内导航"><a href="#work">桌面仿真</a><a href="#log">执行回执</a><a href="#agent-review">Agent 复核</a></nav></div></header>
+  <main class="wrap">
+    <div class="intro"><div><p>具身智能 · 空间执行</p><h1>搬运任务编排</h1></div><button id="reset" class="plain" type="button">重置场景</button></div>
+    <div class="workspace" id="work">
+      <section class="instrument" aria-labelledby="scene-title">
+        <div class="panel-title"><div><div class="eyebrow" id="scene-code"></div><h2 id="scene-title">桌面俯视图</h2></div><span class="mode" id="phase"></span></div>
+        <div class="field-shell">
+          <div class="col-axis" aria-hidden="true"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span></div>
+          <div class="row-axis" aria-hidden="true"><span>A</span><span>B</span><span>C</span><span>D</span><span>E</span><span>F</span></div>
+          <div class="field"><canvas id="board" aria-hidden="true"></canvas><div id="map-cells" role="group" aria-label="桌面栅格，方向键定位，回车选择，Esc 取消放置" aria-describedby="map-hint"></div></div>
+        </div>
+        <div class="map-tools"><div class="legend"><span><i class="line planned"></i>规划</span><span><i class="line actual"></i>执行</span><span id="route-key" hidden><i class="line previous"></i>上次</span></div><button id="previous-route" class="map-toggle" type="button" hidden aria-pressed="false">对照上一条路线</button></div>
+        <div class="map-instruction"><span aria-hidden="true">⌖</span><span id="map-hint">点选样品箱切换目标，拖动斜纹挡块调整路线。</span></div>
+      </section>
+      <aside class="controls" aria-labelledby="controls-title">
+        <div class="panel-title"><h2 id="controls-title">任务编排</h2><span class="subtle" id="scene-version"></span></div>
+        <h3>搬运目标</h3>
+        <div class="choices">
+          <button id="box-A" type="button"><span class="box-icon" aria-hidden="true">A</span><span>样品箱 A<small></small></span></button>
+          <button id="box-B" type="button"><span class="box-icon" aria-hidden="true">B</span><span>样品箱 B<small></small></span></button>
+        </div>
+        <div class="obstacle-row"><span class="block-symbol" aria-hidden="true"></span><div><b>活动挡块</b><small id="block-cell"></small></div><button type="button" id="move-block" class="plain"></button></div>
+        <div class="numbers"><div><small>计划动作</small><b id="plan-count"></b><small id="delta"></small></div><div><small>已执行</small><b id="actual-count"></b><small id="load"></small></div></div>
+        <div class="plan-actions"><button id="plan" type="button">重新规划</button><button id="confirm" class="primary" type="button">确认计划</button></div>
+        <div class="run-actions"><button id="run" class="primary" type="button">连续执行</button><button id="step" type="button">单步执行</button></div>
+        <p class="notice" id="message" role="status"></p>
+      </aside>
+      <section id="timeline" class="transport"></section>
+    </div>
+    <section class="receipts" id="log">
+      <div class="panel-title"><h2>执行回执</h2><span id="receipt-summary"></span></div>
+      <div class="receipt-list" id="receipt-list" role="group" aria-label="已执行动作"></div><div id="receipt-line"></div>
+    </section>
+    <section id="agent-review"></section>
+  </main>
+</body>
+</html>

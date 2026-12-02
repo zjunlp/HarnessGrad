@@ -1,0 +1,127 @@
+.evidence-rail {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0,1fr);
+  isolation: isolate;
+  gap: 3px;
+}
+
+.evidence-rail button {
+  appearance: none;
+  position: relative;
+  min-width: 0;
+  min-height: 42px;
+  line-height: 1.25;
+  padding: 8px 2px;
+  border: 1px solid var(--rail-border,#d4dedc);
+  border-radius: 6px;
+  background: var(--rail-bg,#f5f8f7);
+  color: var(--rail-ink,#36564e);
+  font: 600 .84rem/1.3 var(--mono,"IBM Plex Mono",monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-rail button[aria-pressed=true] {
+  background: var(--rail-fill,#126a56);
+  color: var(--rail-selected,#fff);
+  border-color: var(--rail-fill,#126a56);
+}
+
+.evidence-rail button.excluded {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+.evidence-rail button.flagged::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  left: calc(50% - 3px);
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  background: #dd7825;
+}
+
+.evidence-rail button.current:focus-visible,.evidence-rail button:focus-visible {
+  outline: 3px solid #c98129;
+  outline-offset: 2px;
+  z-index: 1;
+}
+
+.evidence-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: .88rem;
+  margin-bottom: 7px;
+}
+
+.evidence-meta small {
+  font-size: .8rem;
+  font-weight: 400;
+  opacity: .85;
+}
+
+.decision-preview {
+  border: 1px solid var(--preview-edge,#d9e4df);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--preview-bg,#f4f8f5);
+}
+
+.decision-preview p {
+  font-size: .87rem;
+  color: var(--preview-ink,#425a51);
+  margin: 4px 0 9px;
+}
+
+.decision-preview strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.data-instrument-link,.return-plot {
+  display: none;
+}
+
+#file-review,#sample-review,#exposure-review,#workspace {
+  scroll-margin-top: 72px;
+}
+
+@media (max-width:740px) {
+  .data-instrument-link,.return-plot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: .84rem;
+    font-weight: 600;
+    text-underline-offset: 3px;
+  }
+  .data-instrument-link {
+    border: 1px solid currentColor;
+    border-radius: 6px;
+    padding: 4px 8px;
+    min-height: 36px;
+    text-decoration: none;
+  }
+  .plot-foot .data-instrument-link {
+    color: #b8f1de;
+    margin-left: auto;
+  }
+  .return-plot {
+    min-height: 36px;
+  }
+  .inspect .return-plot {
+    margin-left: auto;
+  }
+  .plot-foot {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+  }
+  .plot-foot .window-choice {
+    justify-self: start;
+  }
+}

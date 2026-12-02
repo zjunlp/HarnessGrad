@@ -35,6 +35,19 @@ process.stdout.write(JSON.stringify(a.context(f,JSON.parse(process.argv[1]),1)))
             self.assertEqual(row["relativeFlux"],1.16)
             self.assertEqual(row["adopted"],not excluded)
 
+    def test_range_preview_preserves_the_applied_summary(self):
+        context = self.snapshot([])
+        context["selectedRange"] = ["F05", "F06"]
+        response = domain.call(context, "science_recompute", {})
+        self.assertAlmostEqual(response["summary"]["depth_percent"], -1.0)
+        self.assertEqual(response["rangePreview"]["operation"], "exclude")
+        expected, _ = domain.reduce_frames(context["selectedRange"])
+        self.assertEqual(response["rangePreview"]["summaryIfApplied"], expected)
+        for invalid in (["F03", "F06"], ["F03", "F04"], ["F06", "F05"]):
+            context["selectedRange"] = invalid
+            with self.assertRaises(ValueError):
+                domain.validate(context)
+
     def test_partial_data_and_corrupt_inputs(self):
         outside = ["F01","F02","F03","F10","F11","F12"]
         context = self.snapshot(outside)

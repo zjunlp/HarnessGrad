@@ -61,3 +61,24 @@ test("an occupied barrier destination cannot change the live scene or invalidate
   assert.equal(sim.revision,rev);
   assert(sim.fresh());
 });
+
+test("placing a blocker on an arbitrary free tile preserves occupancy and plan history", () => {
+  const sim = new Simulation();
+  const previous = sim.plan;
+  const version = sim.sceneVersion;
+  for (const tile of ["A0", "A10", "X9", null, "D1", "B3", "D3", "D9", "C5", "E5", "B7"]) {
+    assert.equal(sim.moveBlocker(tile), false);
+    assert.equal(sim.sceneVersion, version);
+  }
+  assert.ok(sim.moveBlocker("D2"));
+  assert.equal(previous.blocker, "B7");
+  assert.equal(sim.phase, "计划已失效");
+  assert.ok(sim.planRoute());
+  assert.equal(sim.plan.blocker, "D2");
+  assert(!sim.plan.actions.some(action => action.to === "D2"));
+  sim.confirm();
+  while (sim.step()) {}
+  assert.equal(sim.boxes.B, "D9");
+  assert.equal(sim.moveBlocker("F8"), false);
+  assert.equal(sim.selectTarget("A"), false);
+});

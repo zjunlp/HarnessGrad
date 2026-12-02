@@ -80,6 +80,20 @@ class OceanStdioTests(unittest.TestCase):
                 self.assertEqual(set(tools), {"ocean_sample", "ocean_gradient"})
                 self.assertEqual(tools["ocean_gradient"]["required"], ["from_dbar", "to_dbar", "variable"])
 
+    def test_reference_overlay_belongs_to_the_selected_sample(self):
+        data = snapshot()
+        data.update(selectedPressureDbar=125, variable="SA")
+        data["referenceComparison"] = {"pressureDbar": 125, "variable": "SA", "unit": "g/kg",
+                                       "observedValue": 35.0, "referenceValue": 34.75, "observedMinusReference": .25}
+        requests = [call(2, "ocean_sample", pressure_dbar=125, variable="SA"),
+                    call(3, "ocean_sample", pressure_dbar=125, variable="CT")]
+        _, rows = self.run_stdio(requests, data)
+        self.assertEqual(self.value(rows[1])["reference_comparison"], data["referenceComparison"])
+        self.assertNotIn("reference_comparison", self.value(rows[2]))
+        data["referenceComparison"]["observedMinusReference"] = 2.5
+        proc, _ = self.run_stdio([], data, check=False)
+        self.assertNotEqual(proc.returncode, 0)
+
     def test_evidence_and_gradient_recomputed_from_raw(self):
         rows = self.by_id([call(2, "ocean_sample", pressure_dbar=50, variable="SA"),
                            call(3, "ocean_sample", pressure_dbar=250, variable="CT"),

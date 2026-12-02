@@ -61,15 +61,18 @@
             this.phase = this.plan ? "计划已失效" : "待规划";
         }
         selectTarget(id) {
-            if (!["A", "B"].includes(id) || id === this.target || this.carrying || this.boxes[id] === TRAY)
+            if (!["A", "B"].includes(id) || id === this.target || this.carrying || this.phase === "已送达" || this.boxes[id] === TRAY)
                 return false;
             this.target = id;
             this.invalidate();
             return true;
         }
-        moveBlocker() {
-            const next = this.blocker === "D5" ? "B7" : "D5";
-            if (next === this.position)
+        canPlaceBlocker(cell) {
+            return typeof cell === "string" && /^[A-F][1-9]$/.test(cell) &&
+                this.phase !== "已送达" && ![this.position, this.blocker, TRAY, ...FIXED, ...Object.values(this.boxes)].includes(cell);
+        }
+        moveBlocker(next = this.blocker === "D5" ? "B7" : "D5") {
+            if (!this.canPlaceBlocker(next))
                 return false;
             this.blocker = next;
             this.invalidate();

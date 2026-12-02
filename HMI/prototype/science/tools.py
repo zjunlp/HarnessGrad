@@ -44,6 +44,14 @@ def validate(context):
     if (type(context.get("revision")) is not int or context["revision"] < 0
             or not isinstance(context.get("selection"), str) or context["selection"] not in ALL_IDS):
         raise ValueError("无效的修订号或证据选择")
+    if "selectedRange" in context:
+        group = context["selectedRange"]
+        frames = list(FRAMES)
+        if (not isinstance(group, list) or len(group) < 2 or len(group) > len(frames)
+                or any(not isinstance(frame, str) or frame not in FRAMES for frame in group)
+                or group != frames[frames.index(group[0]):frames.index(group[-1]) + 1]
+                or context["selection"] not in {"FRAME-" + frame for frame in group}):
+            raise ValueError("无效的连续曝光选区")
     items = context.get("evidence")
     if not isinstance(items, list) or len(items) != len(ALL_IDS):
         raise ValueError("缺少工作流证据")
@@ -110,9 +118,17 @@ def call(context, name, args):
     excluded = context["excluded"]
     if name == "science_recompute" and not args:
         result, flags = reduce_frames(excluded)
-        return {"runId": context["runId"], "revision": context["revision"], "summary": result,
+        output = {"runId": context["runId"], "revision": context["revision"], "summary": result,
                 "remainingFlags": flags, "excluded": excluded,
                 "sources": ["ART-SUMMARY", "CHECK-FLAGS"] + ["FRAME-" + f for f in flags + excluded]}
+        group = context.get("selectedRange")
+        if group:
+            restore = all(frame in excluded for frame in group)
+            proposed = set(excluded).difference(group) if restore else set(excluded).union(group)
+            preview, _ = reduce_frames(proposed)
+            output["rangePreview"] = {"operation": "restore" if restore else "exclude",
+                                      "sources": ["FRAME-" + frame for frame in group], "summaryIfApplied": preview}
+        return output
     if name == "science_evidence" and set(args) == {"evidence_id"}:
         identifier = args["evidence_id"]
         if not isinstance(identifier, str) or identifier not in ALL_IDS:

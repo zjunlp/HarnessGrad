@@ -3,27 +3,31 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>差分测光产物审阅 · HarnessGrad</title>
-  <link rel="stylesheet" href="../case-review.css"><link rel="stylesheet" href="science.css">
-  <script defer src="input.js"></script><script defer src="analysis.js"></script><script defer src="../case-review.js"></script><script defer src="desk.js"></script>
+  <link rel="stylesheet" href="../case-review.css"><link rel="stylesheet" href="science.css"><link rel="stylesheet" href="../data-evidence.css">
+  <script defer src="../data-evidence.js"></script><script defer src="input.js"></script><script defer src="analysis.js"></script><script defer src="../case-review.js"></script><script defer src="desk.js"></script>
+<link rel="stylesheet" href="../workspace.css"><script defer src="../workspace.js"></script>
 </head>
-<body>
+<body data-workspace="science">
 <header><div class="wrap top"><a href="../cases.html" class="brand">HarnessGrad</a><span>科学桌面 / 产物审阅</span><a class="back" href="../cases.html">全部案例</a></div></header>
 <main class="wrap">
-<div class="heading"><div><h1>恒星测光产物审阅台</h1><p>从异常的凌星深度追到具体曝光，调整采用范围，重新生成交付文件。</p></div><span class="run">LC-DEMO-01 · 教学数据</span></div>
+<div class="heading"><div><h1>恒星测光产物审阅台</h1><p>沿光变曲线筛查曝光，预览剔除后的凌星深度，再生成交付文件。</p></div><span class="run">LC-DEMO-01 · 合成曝光</span></div>
 <div class="desk">
-<section class="figure-card">
+<section class="figure-card" id="file-review" tabindex="-1">
  <div class="filebar"><div><span class="file-kind">当前产物</span><h2 id="artifact-title">lightcurve.svg</h2></div><span id="version">审阅 r0</span></div>
  <div class="tabs" role="group" aria-label="产物预览"><button id="tab-curve" type="button" aria-pressed="true">测光曲线</button><button id="tab-summary" type="button" aria-pressed="false">汇总 CSV</button><button id="tab-input" type="button" aria-pressed="false">原始曝光</button></div>
- <div id="curve-panel"><div id="curve"></div><div class="legend"><span>● 采用</span><span class="warn">▲ 质量标志</span><span>× 排除</span><span>点选图上曝光可查源值</span></div></div>
+ <div id="curve-panel"><div class="plot-toolbar"><div><strong>差分光变曲线</strong><span>目标星 / 参照星</span></div><div class="scope-modes" role="group" aria-label="选择方式"><button type="button" id="point-mode" aria-pressed="true">点选</button><button type="button" id="range-mode" aria-pressed="false">选区间</button></div></div>
+ <div class="curve-stage"><div id="curve" aria-describedby="brush-hint"></div><div id="brush-box" hidden></div></div>
+ <div class="legend"><span><i></i>采用</span><span class="warn">▲ 质量标志</span><span>× 排除</span><span id="current-mean" class="mean-key">当前窗内均值</span><span id="initial-mean" class="mean-key initial" hidden>初版窗内均值</span><label><input type="checkbox" id="show-means" checked>对比均值</label></div></div>
  <div id="summary-panel" hidden><p>当前可导出的 CSV 正文</p><pre id="csv-content"></pre><p class="muted">电子计数的比值为无量纲相对通量。深度单位为 %。</p></div>
  <div id="input-panel" hidden><div class="scroll"><table><caption>合成曝光 · 点击帧号定位样本</caption><thead><tr><th>帧</th><th>时间 / min</th><th>目标 / e⁻</th><th>参照 / e⁻</th><th>标志</th></tr></thead><tbody id="frame-rows"></tbody></table></div></div>
- <div class="artifact-footer"><button type="button" id="download">下载当前曲线</button><a id="baseline-file" href="examples/lightcurve.svg">打开初版产物</a></div>
+ <div class="sequence"><div class="evidence-meta"><strong>曝光序列</strong><small id="brush-hint">拖过曲线，或按 Shift 选择一段曝光</small></div><div class="evidence-rail" id="frame-choice" role="group" aria-label="选择曝光，Shift 可扩展区间"></div></div>
+ <div class="artifact-footer"><a class="data-instrument-link" id="to-sample" href="#exposure-review">复核曝光</a><button type="button" id="download">下载当前曲线</button><a id="baseline-file" href="examples/lightcurve.svg">打开初版产物</a></div>
 </section>
-<aside aria-labelledby="inspector-title"><h2 id="inspector-title">曝光复核</h2>
- <label for="frame-choice">选中曝光</label><select id="frame-choice"></select>
+<aside id="exposure-review" tabindex="-1" aria-labelledby="inspector-title"><div class="sectionhead"><h2 id="inspector-title">曝光复核</h2><a class="return-plot" href="#file-review">返回产物</a></div>
+ <div class="frame-heading"><strong id="sample-title"></strong><button type="button" id="clear-range" hidden>收起选区</button></div>
  <div class="flag" id="frame-status"></div>
- <dl class="values"><div><dt>目标计数</dt><dd id="target"></dd></div><div><dt>参照计数</dt><dd id="reference"></dd></div><div><dt>相对通量</dt><dd id="ratio"></dd></div><div><dt>距中心时间</dt><dd id="minute"></dd></div></dl>
- <button id="toggle" type="button" class="action">排除此曝光并重算</button><p class="notice" id="action-note" role="status"></p>
+ <dl class="values"><div><dt id="target-label">目标计数</dt><dd id="target"></dd></div><div><dt id="reference-label">参照计数</dt><dd id="reference"></dd></div><div><dt id="ratio-label">相对通量</dt><dd id="ratio"></dd></div><div><dt id="time-label">距中心时间</dt><dd id="minute"></dd></div></dl>
+ <div class="decision-preview"><strong>凌星深度预览</strong><div class="forecast"><span id="now-depth"></span><span aria-hidden="true">→</span><b id="next-depth"></b></div><p id="forecast-detail"></p><button id="toggle" type="button" class="action">排除此曝光并重算</button></div><div class="undo-row"><p class="notice" id="action-note" role="status"></p><button type="button" id="undo-change" hidden>撤销上次操作</button></div>
  <div class="checkhead"><h3>交付检查</h3><span>本地规则</span></div>
  <button type="button" id="check-flags" class="check"><b>质量标志</b><span></span></button><button type="button" id="check-cover" class="check"><b>内外窗覆盖</b><span></span></button>
 </aside>

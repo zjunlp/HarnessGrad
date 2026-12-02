@@ -1,11 +1,34 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>领域 Agent 案例总览 · HarnessGrad</title><link rel="stylesheet" href="cases.css"></head>
-<body><header><div class="wrap bar"><span class="brand">HarnessGrad</span><span>交互案例集</span></div></header>
-<main class="wrap"><div class="intro"><h1>领域 Agent 工作台</h1><p>在四个领域用同一个 Codex 后端检查证据。选一个案例，改变条件，观察结果。</p></div>
-<div class="cases">
-<a class="case ocean" href="index.html"><div class="still"><img src="previews/ocean.webp" alt="温盐图中选中 250 dbar 采样层"></div><div class="body"><small>海洋观测</small><h2>海洋剖面审阅</h2><p>暂不采用一层的盐度，检查哪些相邻梯度随之失效。</p></div></a>
-<a class="case embodied" href="embodied/index.html"><div class="still"><img src="previews/embodied.webp" alt="桌面仿真中的两个物块、障碍与目标托盘"></div><div class="body"><small>具身智能</small><h2>桌面搬运与避障</h2><p>挪动障碍，重算路线，再逐步执行到托盘。</p></div></a>
-<a class="case science" href="science/index.html"><div class="still"><img src="previews/science.webp" alt="合成测光曲线、异常曝光与文件审阅面板"></div><div class="body"><small>科学桌面 · 天文</small><h2>恒星测光产物复核</h2><p>从质量检查定位一帧异常曝光，重算凌星深度并导出文件。</p></div></a>
-<a class="case logic" href="logic/index.html"><div class="still"><img src="previews/logic.webp" alt="逻辑推论、可切换的前提与高亮反例真值行"></div><div class="body"><small>形式逻辑</small><h2>命题逻辑反例实验</h2><p>找出一个反例，再补充前提，看原来的反例为何失效。</p></div></a></div>
-<aside><h2>现场演示</h2><p>每个案例都可以在浏览器内完成领域操作和证据导出。需要模型解释时，通过本地服务打开本页，在案例底部点「发送给 Codex」。</p><details><summary>启动本地服务</summary><pre>python3 HMI/prototype/server.py</pre><p>从工作区根目录运行，然后打开 <a href="http://127.0.0.1:8765/cases.html">本地演示入口</a>。模型调用使用已登录的本机 CLI。</p></details></aside></main></body></html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>交互模板库 · HarnessGrad</title>
+<link rel="stylesheet" href="cases.css"><link rel="stylesheet" href="workspace.css">
+<script defer src="workspace.js"></script><script defer src="profiles.js"></script>
+<script defer src="embodied/simulation.js"></script><script defer src="logic/model.js"></script><script defer src="cases.js"></script>
+</head><body data-workspace="library">
+<header><a href="cases.html">HarnessGrad</a></header>
+<main class="library">
+  <div class="library-heading"><div><h1>领域 Agent 交互模板库</h1><p>选一种工作方式，在观测、路线和推论上直接试用。</p></div><a class="design-note" href="templates.html">模板设计与接入</a></div>
+  <div class="family-tabs" role="tablist" aria-label="选择交互模板">
+    <button id="tab-observe" role="tab" aria-selected="true" aria-controls="template-stage" data-family="observe">数据审阅</button>
+    <button id="tab-plan" role="tab" aria-selected="false" aria-controls="template-stage" tabindex="-1" data-family="plan">空间规划</button>
+    <button id="tab-reason" role="tab" aria-selected="false" aria-controls="template-stage" tabindex="-1" data-family="reason">推理矩阵</button>
+  </div>
+  <section class="stage" id="template-stage" role="tabpanel" aria-labelledby="tab-observe" data-family="observe">
+    <div class="stage-intro"><div class="stage-type" id="stage-type">数据审阅模板</div><h2 id="stage-title">从曲线回到观测</h2>
+    <p id="stage-purpose">把曲线、原始记录和计算结果联动起来。在图上点选采样层，对照同一深度的两份读数。</p>
+    <a id="stage-open" class="open-case" href="index.html">进入海洋工作台</a></div>
+    <div class="scope"><div class="scope-head"><span id="scope-source">GSW-QC / GSW-REF</span><span id="scope-mode">绝对盐度 · g/kg</span></div>
+    <div class="plot-frame" id="plot-frame"></div>
+    <div class="scope-foot"><output id="scope-value" aria-live="polite"></output><button id="stage-action" type="button">隐藏参考线</button></div></div>
+  </section>
+  <section class="examples" aria-labelledby="case-title">
+    <div class="example-head"><h2 id="case-title">案例工作台</h2><span>4 个案例 · 3 类模板</span></div>
+    <div class="case-grid">
+      <a class="case" href="index.html"><div class="still ocean"><img src="previews/ocean.webp" alt="海洋温盐剖面与选中的压力层"></div><div class="case-body"><small>海洋观测 · 数据审阅</small><h3>海洋剖面审阅</h3><p>选择压力层，对照参考剖面，检查盐度质控对梯度的影响。</p></div></a>
+      <a class="case" href="science/index.html"><div class="still science"><img src="previews/science.webp" alt="恒星光变曲线和源曝光记录"></div><div class="case-body"><small>恒星测光 · 数据审阅</small><h3>恒星测光复核</h3><p>刷选曝光区间，预览排除后的凌星深度，再重算产物。</p></div></a>
+      <a class="case" href="embodied/index.html"><div class="still embodied"><img src="previews/embodied.webp" alt="搬运场景中的样品箱、路线与可移动障碍"></div><div class="case-body"><small>具身仿真 · 空间规划</small><h3>桌面搬运规划</h3><p>在场景里移动障碍，预演新路线，逐步核对执行回执。</p></div></a>
+      <a class="case" href="logic/index.html"><div class="still logic"><img src="previews/logic.webp" alt="标有反例的真值矩阵"></div><div class="case-body"><small>命题逻辑 · 推理矩阵</small><h3>命题反例核验</h3><p>改变前提，比较受影响的赋值，追查每个反例的依据。</p></div></a>
+    </div>
+  </section>
+</main></body></html>

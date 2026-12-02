@@ -3,32 +3,35 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light">
 <title>海洋剖面审阅台 · HarnessGrad</title>
-<link rel="stylesheet" href="ocean.css">
-<script src="profiles.js" defer></script><script src="review.js" defer></script><script src="plot.js" defer></script><script src="ocean.js" defer></script>
+<link rel="stylesheet" href="ocean.css"><link rel="stylesheet" href="data-evidence.css">
+<script src="data-evidence.js" defer></script><script src="profiles.js" defer></script><script src="review.js" defer></script><script src="plot.js" defer></script><script src="ocean.js" defer></script>
+<link rel="stylesheet" href="workspace.css"><script defer src="workspace.js"></script>
 </head>
-<body>
+<body data-workspace="ocean">
 <header class="mast"><div class="wrap topline"><div class="brand"><span class="mark" aria-hidden="true">≋</span>HarnessGrad <a class="brandspace" href="cases.html">/ 案例总览</a></div><nav aria-label="工作区"><a href="#workspace">剖面审阅</a><a href="#handoff">Agent 交接</a><a href="#records">数据与记录</a></nav></div></header>
 <main class="wrap">
-<div class="heading"><div><h1>海洋剖面审阅台</h1><p>查看同一水层的温度和盐度，标记可疑记录，再把有依据的判断交给 agent。</p></div><div class="provider-tag" id="session-mode">本地审阅</div></div>
-<div class="sources"><label for="profile">输入剖面</label><select id="profile"><option value="perturbed">低盐扰动示例</option><option value="reference">参考剖面</option></select><span class="divider"></span><span class="subtle">TEOS-10 / GSW 教学数据</span><a id="source" target="_blank" rel="noreferrer">查看原始数表</a></div>
+<div class="heading"><div><h1>海洋剖面审阅台</h1><p>沿压力剖面定位温盐异常，核对参考观测，审阅每条受影响的梯度。</p></div><div class="provider-tag" id="session-mode">本地审阅</div></div>
+<div class="sources"><div class="cast-nav" role="group" aria-label="输入剖面" id="profile"><button type="button" data-value="perturbed">低盐扰动剖面</button><button type="button" data-value="reference">参考剖面</button></div><span class="subtle">GSW 教学数据</span><a id="source" target="_blank" rel="noreferrer">原始数表</a></div>
 <div class="layout" id="workspace">
 <section class="instrument" aria-labelledby="chart-title">
 <div class="instrument-head"><div><div class="instrument-scope" id="cast-id"></div><h2 id="chart-title">温盐压力剖面</h2></div><div class="seg" aria-label="视图"><button type="button" id="profile-view" aria-pressed="true">压力剖面</button><button type="button" id="ts-view" aria-pressed="false">温盐图</button></div></div>
-<div class="plot-options"><span id="chart-legend">保守温度 CT / 绝对盐度 S<sub>A</sub></span><label>压力窗 <select id="window"><option value="1000">全剖面 · 0–1000 dbar</option><option value="250">上层 · 0–250 dbar</option></select></label></div>
-<div id="canvasbox"><canvas id="plot" role="img" aria-describedby="plot-hint">采样值可在下方原始观测表中查看。</canvas></div>
-<div class="plot-foot"><span id="plot-hint">点选采样层可联动右侧审阅。压力向下增加。</span><span id="point-count"></span></div>
+<div class="plot-options"><span id="chart-legend"></span><label class="ref-overlay"><input type="checkbox" id="ref-overlay" checked>叠加参考剖面</label></div>
+<div id="canvasbox"><canvas id="plot" tabindex="0" role="img" aria-describedby="plot-hint">采样值可在下方原始观测表中查看。</canvas><output id="plot-tip" class="plot-tip" hidden></output></div>
+<div class="plot-foot"><span id="plot-hint"></span><a class="data-instrument-link" id="to-sample" href="#sample-review">审阅本层</a><div class="window-choice" aria-label="压力窗" role="group" id="window"><button type="button" data-value="1000">全水柱</button><button type="button" data-value="250">上层 250 dbar</button></div></div>
 </section>
-<aside class="inspect" aria-labelledby="focus-title">
-<div class="card-head"><h2 id="focus-title">采样层审阅</h2><span class="rev" id="rev"></span></div>
-<label class="select-label" for="layer">当前压力层</label><select id="layer"></select>
-<div class="readouts"><div><small>保守温度 CT</small><strong id="ct-read"></strong><small>°C</small></div><div><small>绝对盐度 S<sub>A</sub></small><strong id="sa-read"></strong><small>g/kg</small></div></div>
-<label class="select-label" for="variable">复核变量</label><select id="variable"><option value="SA">绝对盐度 Sₐ</option><option value="CT">保守温度 CT</option></select>
-<p class="decision-line" id="decision-state"></p><p class="history-focus" id="historical-note" hidden></p><button type="button" class="action" id="toggle-qc">暂不采用此值</button>
-<label class="select-label" for="note">复核意见</label><textarea id="note" rows="2" maxlength="800" placeholder="记录判断理由，随本层变量交接"></textarea><div class="note-actions"><button type="button" class="minor" id="save-note">保存意见</button><span aria-live="polite" class="subtle" id="save-state"></span></div>
+<aside class="inspect" id="sample-review" tabindex="-1" aria-labelledby="focus-title">
+<div class="card-head"><h2 id="focus-title">采样层审阅</h2><a class="return-plot" href="#workspace">返回剖面</a><span class="rev" id="rev"></span></div>
+<div class="layer-head"><strong id="layer-title"></strong><span id="point-count"></span></div><div class="evidence-rail" id="layer" role="group" aria-label="压力层，单位 dbar"></div>
+<div class="readouts" id="variable" role="group" aria-label="选择复核变量"><button data-value="CT" type="button"><small>保守温度 CT</small><strong id="ct-read"></strong><small>°C</small></button><button data-value="SA" type="button"><small>绝对盐度 S<sub>A</sub></small><strong id="sa-read"></strong><small>g/kg</small></button></div>
+<div id="ref-detail" class="ref-detail"></div>
+<div class="decision-preview"><strong id="impact"></strong><p id="decision-state" role="status"></p><button type="button" class="action" id="toggle-qc">排除此值</button></div>
+<p class="history-focus" id="historical-note" hidden></p>
+<details class="notebook"><summary>复核意见<span id="note-mark"></span></summary><label class="sr" for="note">本层变量的复核意见</label><textarea id="note" rows="2" maxlength="800" placeholder="记录判断理由，随本层变量交接"></textarea><div class="note-actions"><button type="button" class="minor" id="save-note">保存意见</button><span aria-live="polite" class="subtle" id="save-state"></span></div></details>
 </aside></div>
+<section class="gradient-strip" aria-labelledby="gradient-title"><div class="card-head"><h2 id="gradient-title">相邻梯度</h2><span id="gradient-count"></span></div><div id="interval" role="group" aria-label="选择相邻区间"></div><p id="calc" class="metric"></p><p id="calc-detail" class="subtle"></p></section>
 <section class="handoff" id="handoff" aria-labelledby="handoff-title">
 <div class="card-head"><div><h2 id="handoff-title">Agent 交接</h2><p class="subtle">随请求附上原始样本、当前压力窗、逐点采用状态和可复算的梯度。</p></div><button type="button" id="export" class="secondary">导出证据 JSON</button></div>
-<div class="handoff-grid"><div><h3>本地计算</h3><div class="interval-choice"><label for="interval">相邻区间</label><select id="interval"></select></div><p id="calc" class="metric"></p><p id="calc-detail" class="subtle"></p><details><summary>查看本次上下文</summary><pre id="context"></pre></details></div>
+<div class="handoff-grid"><div><h3>交接证据</h3><p class="subtle" id="snapshot-caption"></p><details><summary>查看本次上下文</summary><pre id="context"></pre></details></div>
 <div class="ask"><div class="askline"><label for="provider">交接给</label><select id="provider"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></div><label class="sr" for="request">交接请求</label><textarea id="request" rows="2" maxlength="1800">请复核当前压力层的温盐变化，引用采样值和复核意见，指出下一步应核对的证据。</textarea>
 <div class="sendline"><button type="button" class="primary" id="send">发送给 Codex</button><span class="subtle" id="bridge-status" role="status"></span></div><div id="reply" hidden><strong id="reply-title"></strong><p id="reply-meta"></p><pre id="reply-text"></pre><button type="button" id="original-selection" hidden>查看发送时的选中样本</button><p id="citation-detail" role="status"></p><details id="event-detail"><summary>调用事件</summary><ul id="events"></ul></details></div></div></div>
 </section>

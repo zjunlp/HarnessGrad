@@ -56,3 +56,21 @@ console.log(JSON.stringify([original, stale, s.context()]));
         self.assertEqual(box["observation"]["cell"], "D3")
         with self.assertRaises(ValueError):
             tools.call(self.live, "embodied_plan", {"step": True})
+
+    def test_free_tile_blocker_is_valid_and_occupied_tile_is_rejected(self):
+        script = """
+const {Simulation} = require(process.argv[1]);
+const s = new Simulation();
+s.moveBlocker("D2");
+const stale = s.context();
+s.planRoute();
+console.log(JSON.stringify([stale, s.context()]));
+"""
+        stale, fresh = json.loads(subprocess.check_output(
+            ["node", "-e", script, str(DOMAIN / "simulation.js")], text=True))
+        self.assertEqual(tools.call(stale, "embodied_plan", {})["currentObstacleCrossings"], [1])
+        self.assertEqual(tools.call(fresh, "embodied_scene", {})["scene"]["blocker"], "D2")
+        self.assertEqual(tools.call(fresh, "embodied_plan", {})["currentObstacleCrossings"], [])
+        fresh["scene"]["blocker"] = fresh["scene"]["cart"]
+        with self.assertRaises(ValueError):
+            tools.validate(fresh)

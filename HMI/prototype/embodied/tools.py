@@ -47,13 +47,14 @@ def _validate(c):
         raise ValueError("Invalid simulation revision")
     prefix = f"EMB:E{c['episode']}:"
     if (scene["id"] != prefix + "SCENE" or not cell(scene["cart"]) or scene["tray"] != "D9" or
-            scene["blocker"] not in ("B7", "D5") or scene["fixed"] != ["C5", "E5"] or
+            not cell(scene["blocker"]) or scene["fixed"] != ["C5", "E5"] or
+            scene["blocker"] in [scene["cart"], scene["tray"], *scene["fixed"]] or
             scene["carrying"] not in (None, "A", "B") or c["phase"] not in PHASES):
         raise ValueError("Invalid observed scene")
     if len(c["boxes"]) != 2 or {box["box"] for box in c["boxes"]} != {"A", "B"} or c["target"] not in ("A", "B"):
         raise ValueError("Expected two known sample boxes and a selected target")
     for box in c["boxes"]:
-        if box["id"] != prefix + "BOX-" + box["box"] or not cell(box["cell"]):
+        if box["id"] != prefix + "BOX-" + box["box"] or not cell(box["cell"]) or box["cell"] == scene["blocker"]:
             raise ValueError("Invalid box evidence")
     if not isinstance(c["evidence"], list) or len(c["evidence"]) > 44:
         raise ValueError("Invalid evidence list")
@@ -72,7 +73,7 @@ def _validate(c):
         return
     if (not isinstance(p["id"], str) or not re.fullmatch(re.escape(prefix) + r"PLAN-[1-9][0-9]*", p["id"]) or
             p["id"] not in ids or not integer(p["sceneVersion"], 1) or p["sceneVersion"] > scene["sceneVersion"] or
-            p["target"] not in ("A", "B") or not cell(p["start"]) or p["blocker"] not in ("B7", "D5") or
+            p["target"] not in ("A", "B") or not cell(p["start"]) or not cell(p["blocker"]) or p["blocker"] in [p["start"], scene["tray"], *scene["fixed"]] or
             not integer(p["cursor"]) or not 1 <= len(p["actions"]) <= 110 or p["cursor"] > len(p["actions"])):
         raise ValueError("Invalid plan metadata")
     previous = p["start"]
