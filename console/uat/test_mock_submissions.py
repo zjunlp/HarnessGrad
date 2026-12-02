@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import importlib.util
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
+from threading import Thread
 import unittest
+from unittest.mock import patch
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,13 +54,19 @@ class MockContractTests(unittest.TestCase):
         contract = (ROOT / "docs/harness-submission-api.md").read_text(encoding="utf-8")
         section = contract.split("## 6. 错误码词表", 1)[1].split("\n---", 1)[0]
         codes = set(re.findall(r"^\| `([^`]+)` \|", section, re.MULTILINE))
-        source = (ROOT / "console/static/submit.js").read_text(encoding="utf-8")
-        mapping = source.split("const ERROR_MESSAGES = {", 1)[1].split("\n  };", 1)[0]
-        mapped = set(re.findall(r'^\s*"([^"]+)": \[', mapping, re.MULTILINE))
+        source = (ROOT / "console/frontend/src/pages/experiments/submission.ts").read_text(encoding="utf-8")
+        mapping = source.split("const problems:", 1)[1].split("\n};", 1)[0]
+        mapped = {code: json.loads(messages) for code, messages in re.findall(
+            r'^\s*"([^"]+)": (\[\[.+\]\]),$', mapping, re.MULTILINE)}
         # 26 request-time codes plus the three failure-time ones §1 lists for a
         # `failed` submission (`internal-error`, `sandbox-unavailable`, `run-refused`).
         self.assertEqual(len(codes), 29)
-        self.assertEqual(mapped, codes)
+        self.assertEqual(set(mapped), codes)
+        for code, (title, guidance) in mapped.items():
+            with self.subTest(code=code):
+                for english, chinese in (title, guidance):
+                    self.assertTrue(english.strip())
+                    self.assertRegex(chinese, r'[\u4e00-\u9fff]')
 
     def test_state_is_monotonic_and_result_counts_are_honest(self):
         status, accepted = MOCK.STORE.create({"scenario": "demo-invalid"}, ("valid.tar.gz", b"unique-state"))
@@ -107,6 +118,35 @@ class MockContractTests(unittest.TestCase):
                     MOCK.checked_query(raw, {"limit", "cursor"})
         self.assertEqual(MOCK.checked_query("limit=10&cursor=id", {"limit", "cursor"}),
                          {"limit": "10", "cursor": "id"})
+
+    def test_serves_app_and_api_on_one_origin_and_rejects_cross_origin_upload(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "dist").mkdir()
+            (root / "dist/index.html").write_text("<title>Mock SPA fixture</title>", encoding="utf-8")
+            with patch.object(MOCK, "STATIC", root), ThreadingHTTPServer(("127.0.0.1", 0), MOCK.Handler) as httpd:
+                thread = Thread(target=httpd.serve_forever)
+                thread.start()
+                port = httpd.server_port
+                http = HTTPConnection("127.0.0.1", port, timeout=3)
+                try:
+                    http.request("GET", "/submit.html?demo=1")
+                    response = http.getresponse()
+                    self.assertEqual((response.status, response.read()), (200, b"<title>Mock SPA fixture</title>"))
+                    origin = f"http://127.0.0.1:{port}"
+                    http.request("GET", "/api/scenarios", headers={"Origin": origin})
+                    response = http.getresponse()
+                    self.assertEqual((response.status, json.loads(response.read())["items"]), (200, MOCK.SCENARIOS))
+                    other_port = 1 if port != 1 else 2
+                    http.request("POST", "/api/submissions", headers={"Origin": f"http://127.0.0.1:{other_port}"})
+                    response = http.getresponse()
+                    self.assertEqual(response.status, 403)
+                    self.assertIsNone(response.getheader("Access-Control-Allow-Origin"))
+                    self.assertEqual(json.loads(response.read())["error"]["code"], "origin-forbidden")
+                finally:
+                    http.close()
+                    httpd.shutdown()
+                    thread.join()
 
 
 if __name__ == "__main__":

@@ -2,7 +2,9 @@
 import os
 import sys
 
-from console import http_routes, launch_logs, launch_worker, server
+from console import server
+from console.experiments import launch_logs, launch_worker
+from console.web import routes as http_routes
 
 
 def test_read_launch_log_redacts_configured_secrets_and_endpoints(tmp_path):

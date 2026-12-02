@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from console import record_reader as reader
+from console.runs import record_reader as reader
 from console import server
 
 

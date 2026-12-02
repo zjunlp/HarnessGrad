@@ -6,7 +6,7 @@ owners. Request-time ports carry configured roots, authorization, settings and
 process capabilities; query and explanation caches each have one app owner.
 
 Observation reads stored records without inventing missing scores or costs.
-Mutations use explicit launch, candidate, workbench, author and submission APIs.
+Mutations use explicit launch, candidate, workbench, domain and submission APIs.
 The listener is restricted to 127.0.0.1. Existing receipt roots are selected by
 HG_CONSOLE_RUNS and are never discovered, created or migrated implicitly.
 
@@ -44,25 +44,25 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-# Keep direct-file CLI execution and package imports on the same reader source.
-if __name__ == "__main__" and not __package__:
-    from record_reader import (read_json, read_curve, as_int, as_num, calls_per_task,
-                               model_in_loop, dir_count, split_id, pretty, pool_of, run_row)
-else:
-    from console.record_reader import (read_json, read_curve, as_int, as_num, calls_per_task,
-                                       model_in_loop, dir_count, split_id, pretty, pool_of, run_row)
+ROOT = pathlib.Path(__file__).resolve().parent
+# Direct-file startup and spec-loaded callers share the package import path.
+if not __package__:
+    sys.path.insert(0, str(ROOT.parent))
 
-# Composition binds configured roots/authorization at request time. Query state
-# has exactly one owner, inside this service, including its list cache and lock.
-if __name__ == "__main__" and not __package__:
-    import run_query, comparison, snapshots
-    from path_policy import within
-    from serialization import json_safe, human_bytes
-else:
-    from console import run_query, comparison, snapshots
-    from console.path_policy import within
-    from console.serialization import json_safe, human_bytes
+from console.common import settings as console_settings
+from console.common.path_policy import within
+from console.common.serialization import human_bytes, json_safe
+from console.experiments import artifact_catalogue, catalogue, custom_methods, launch, launch_logs
+from console.harness import assistant_drivers, candidate_trial, candidates, snapshot_restore, workbench
+from console.runs import comparison, explanation, health, run_query, snapshots
+from console.runs.record_reader import (
+    as_int, as_num, calls_per_task, dir_count, model_in_loop, pool_of, pretty, read_curve, read_json,
+    run_row, split_id,
+)
+from console.submission import controller as submission_controller
+from console.web import routes as http_routes, submission as submission_http, transport as http_transport
 
+# Composition binds configured roots and authorization at request time.
 _run_queries = run_query.RunQueryService()
 boot_time = run_query.boot_time
 kind_counts = run_query.kind_counts
@@ -88,13 +88,6 @@ _stamp_coverage = comparison._stamp_coverage
 pick_study = comparison.pick_study
 stamp_of = comparison.stamp_of
 study_candidates = comparison.study_candidates
-
-if __name__ == "__main__" and not __package__:
-    import catalogue, launch, launch_logs, custom_methods
-    import settings as console_settings
-else:
-    from console import catalogue, launch, launch_logs, custom_methods
-    from console import settings as console_settings
 
 display_base_url = console_settings.display_base_url
 SETTINGS_SIDES = console_settings.SETTINGS_SIDES
@@ -180,11 +173,6 @@ def _installed_harness(form, *, environment=None, preview=False):
                 _installation_previews.popitem(last=False)
     return selected
 
-if __name__ == "__main__" and not __package__:
-    import candidates, candidate_trial
-else:
-    from console import candidates, candidate_trial
-
 CANDIDATE_NAME = candidates.CANDIDATE_NAME
 CandidateReadError = candidates.CandidateReadError
 valid_workbench_candidate_name = candidates.valid_workbench_candidate_name
@@ -197,16 +185,8 @@ def _candidate_store():
     return candidates.CandidateStore(CANDIDATES, BASE_HARNESS, limits=limits,
         ledger=_candidate_ledger_module, fingerprint=_candidate_tree_sha)
 
-if __name__ == "__main__" and not __package__:
-    import workbench, assistant_drivers
-else:
-    from console import workbench, assistant_drivers
 ASSISTANT_KINDS = workbench.ASSISTANT_KINDS
 
-if __name__ == "__main__" and not __package__:
-    import explanation
-else:
-    from console import explanation
 _explanation_cache = explanation.ExplainCache()
 EXPLAIN_ENV = explanation.EXPLAIN_ENV
 EXPLAIN_EVENT_TYPES = explanation.EXPLAIN_EVENT_TYPES
@@ -240,18 +220,8 @@ def _explain_service():
     return explanation.ExplainService(lookup=find_run, config=explain_config, chat=_chat_completion,
                                       cache_get=_explain_cache_get, cache_put=_explain_cache_put)
 
-if __name__ == "__main__" and not __package__:
-    import submission_controller
-else:
-    from console import submission_controller
 _submission_controller = submission_controller.SubmissionController()
 
-if __name__ == "__main__" and not __package__:
-    import artifact_catalogue
-    import author_bundles as authored
-else:
-    from console import artifact_catalogue
-    from console import author_bundles as authored
 MANIFEST_KEYS = artifact_catalogue.MANIFEST_KEYS
 _KIND_RE = artifact_catalogue._KIND_RE
 _SPLIT_RE = artifact_catalogue._SPLIT_RE
@@ -264,12 +234,6 @@ def _artifacts():
     limits = artifact_catalogue.TextLimits(METHOD_FILE_BYTES, METHOD_FILE_LINES,
                                           PANEL_FILE_BYTES, PANEL_FILE_LINES)
     return artifact_catalogue.ArtifactCatalogue(roots, limits, skip_dirs=SKIP_DIRS)
-
-if __name__ == "__main__" and not __package__:
-    import http_routes, http_transport, submission_http
-else:
-    from console import http_routes, http_transport, submission_http
-
 
 def _submission_endpoints():
     return submission_http.SubmissionEndpoints(
@@ -289,12 +253,33 @@ def _submission_endpoints():
 def _evidence_export(manifest):
     if str(ROOT.parent) not in sys.path:
         sys.path.insert(0, str(ROOT.parent))
-    from console import evidence_service
+    from console.runs import evidence_service
     return evidence_service.execute(RUNS, manifest, is_export=True)
+
+
+def _domain_installed_source(name, environment):
+    from tools.harness_setup import installation_store
+
+    for mode in installation_store.MODES.get(name, ()):
+        try:
+            installation = _installed_harness({"harness": name, "harness_mode": mode}, environment=environment)
+            argv = installation["argv"]
+            return pathlib.Path(argv[argv.index("--harness-path") + 1])
+        except (OSError, TypeError, ValueError, KeyError, IndexError):
+            continue
+    return None
+
+
+def _domain_workflow():
+    if str(ROOT.parent) not in sys.path:
+        sys.path.insert(0, str(ROOT.parent))
+    from console.domain.workflow import DomainWorkflow
+    return DomainWorkflow(DOMAIN_RUNS, PLATFORM_ROOT, os.environ, installed_source=_domain_installed_source)
 
 
 def _read_endpoints():
     return (
+        (http_routes.domain_get, _domain_workflow),
         (http_routes.workbench_capabilities_get,
          http_routes.WorkbenchCapabilitiesEndpoints(capabilities=workbench_capabilities)),
         (http_routes.query_collection_get,
@@ -324,14 +309,13 @@ def _read_endpoints():
                                           api_base_harnesses=api_base_harnesses, api_method=api_method,
                                           api_method_file=api_method_file, api_methods=api_methods,
                                           api_protocol=api_protocol)),
-        (http_routes.author_get,
-         http_routes.AuthorGetEndpoints(author_bundles=author_bundles)),
         (http_routes.method_refusals_get, None),
     )
 
 
 def _write_endpoints():
     return (
+        (http_routes.domain_post, _domain_workflow),
         (http_routes.evidence_post,
          http_routes.EvidencePostEndpoints(evidence_export=_evidence_export)),
         (http_routes.launch_preview_post,
@@ -347,9 +331,6 @@ def _write_endpoints():
         (http_routes.workbench_post,
          http_routes.WorkbenchPostEndpoints(valid_workbench_candidate_name=valid_workbench_candidate_name,
                                             read_selection=read_selection, workbench_edit=workbench_edit)),
-        (http_routes.author_post,
-         http_routes.AuthorPostEndpoints(IMPORT_MAX_BYTES=IMPORT_MAX_BYTES, author_draft=author_draft,
-                                         author_import=author_import)),
         (http_routes.settings_post,
          http_routes.SettingsPostEndpoints(SETTINGS_SIDES=SETTINGS_SIDES, load_settings=load_settings,
                                            probe_endpoint=probe_endpoint, save_settings=save_settings,
@@ -359,12 +340,6 @@ def _write_endpoints():
     )
 
 
-if __name__ == "__main__" and not __package__:
-    import health, snapshot_restore
-else:
-    from console import health, snapshot_restore
-
-ROOT = pathlib.Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 # Installed distributions keep mutable state outside the package tree. Editable
 # checkouts retain their historical paths unless explicitly configured otherwise.
@@ -395,7 +370,11 @@ STATE_ROOT = pathlib.Path(os.environ.get("HG_CONSOLE_STATE_ROOT") or
 # created or populated implicitly).
 DEFAULT_RUNS = pathlib.Path.home() / ".local" / "share" / "harnessgrad" / "runs"
 RUNS = pathlib.Path(os.environ.get("HG_CONSOLE_RUNS", str(DEFAULT_RUNS)))
-PLATFORM = pathlib.Path(os.environ.get("HG_CONSOLE_PLATFORM", str(ROOT.parent)))
+DOMAIN_RUNS = pathlib.Path(os.environ.get("HG_CONSOLE_DOMAIN_RUNS") or
+                           ((STATE_ROOT if EXTERNAL_STATE else _state_base / "harnessgrad" / "console")
+                            / "domain-runs")).expanduser()
+PLATFORM_ROOT = ROOT.parent
+PLATFORM = pathlib.Path(os.environ.get("HG_CONSOLE_PLATFORM", str(PLATFORM_ROOT)))
 SKIP_DIRS = {"__pycache__", ".git", ".state"}
 MAX_FILE_BYTES = 400_000
 # Method-source display limits; capped reads explicitly report truncation.
@@ -761,15 +740,6 @@ def api_coverage() -> dict:
 EXPLAIN_CACHE_DIR = STATE_ROOT / ".cache" / "explain"
 
 
-# Author-bundle and builder configuration.
-PLATFORM_ROOT = ROOT.parent
-AUTHORED_ROOT = pathlib.Path(os.environ.get("HG_CONSOLE_AUTHORED",
-                                            (STATE_ROOT / "authored" if EXTERNAL_STATE else PLATFORM_ROOT / "data" / "authored")))
-SCENARIO_BUILDER = pathlib.Path(os.environ.get(
-    "HG_CONSOLE_SCENARIO_BUILDER", PLATFORM_ROOT / "tools" / "scenario_builder.py"))
-IMPORT_MAX_BYTES = 32 * 1024 * 1024        # Authored archive request limit.
-
-
 # Candidate storage never edits a measured baseline in place.
 CANDIDATES = pathlib.Path(os.environ.get("HG_CONSOLE_CANDIDATES",
                                          (STATE_ROOT / "candidates" if EXTERNAL_STATE else PLATFORM_ROOT / "data" / "candidates")))
@@ -782,7 +752,7 @@ def _candidate_tree_sha(root: pathlib.Path) -> dict[str, str]:
 
 
 def _candidate_ledger_module():
-    return candidates.load_ledger(ROOT)
+    return candidates.load_ledger(ROOT / "harness")
 
 
 def _candidate_sources() -> dict:
@@ -886,7 +856,7 @@ def _check_out_snapshot(snapshot_file, target) -> str | None:
 
 
 def _round_module(name):
-    return candidates.load_module(ROOT, name)
+    return candidates.load_module(ROOT / "harness", name)
 
 
 def harness_candidate_from_round(run_id: str, round_no: int,
@@ -926,23 +896,6 @@ def read_json_str(text: str) -> dict:
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
-
-def author_bundles() -> dict:
-    return authored.list_bundles(AUTHORED_ROOT, SCENARIO_BUILDER)
-
-
-def _safe_extract(archive: pathlib.Path, target: pathlib.Path) -> None:
-    return authored.safe_extract(archive, target)
-
-
-def author_import(archive_path: pathlib.Path, wanted_slug: str = "") -> tuple[int, dict]:
-    return authored.import_bundle(archive_path, wanted_slug, authored_root=AUTHORED_ROOT,
-        max_bytes=IMPORT_MAX_BYTES, extract=_safe_extract, list_bundles=author_bundles)
-
-
-def author_draft(note: str, materials: str = "") -> tuple[int, dict]:
-    return authored.draft(note, materials, authored_root=AUTHORED_ROOT, builder_path=SCENARIO_BUILDER,
-        platform=PLATFORM_ROOT, list_bundles=author_bundles, run_process=subprocess.run, environment=os.environ)
 
 def explain_config() -> tuple[str, str, str, list[str]]:
     return explanation.explain_config(os.environ)
@@ -1002,8 +955,8 @@ def _submission_backend():
     """Load the adjacent service for both standalone CLI and importlib tests."""
     if str(ROOT.parent) not in sys.path:
         sys.path.insert(0, str(ROOT.parent))
-    from console import submissions
-    return submissions
+    from console.submission import service
+    return service
 
 
 def _submission_reject(code, detail, field=None):
@@ -1041,9 +994,6 @@ def submission_env(scenario_name, *, settings=None, base_env=None):
 
 # Thin HTTP composition.
 class Handler(http_transport.HttpTransport):
-    def _post_framing(self, *, archive: bool = False) -> bool:
-        return http_transport.post_framing(self, archive=archive, archive_limit=IMPORT_MAX_BYTES)
-
     def _static(self, path: str) -> None:
         return http_transport.static(self, path, root=STATIC)
 
@@ -1074,7 +1024,7 @@ class Handler(http_transport.HttpTransport):
                 return self._error('bad-query', 400)
             if str(ROOT.parent) not in sys.path:
                 sys.path.insert(0, str(ROOT.parent))
-            from console import evidence_service
+            from console.runs import evidence_service
             status, payload = evidence_service.execute(RUNS)
             return self._send(payload, status)
         try:
@@ -1094,7 +1044,7 @@ class Handler(http_transport.HttpTransport):
                 return self._submission_error(_submission_backend().SubmissionRejected([
                     {'code': 'bad-query', 'detail': 'upload does not accept query fields'}]))
             return self._submission_post()
-        if not self._post_framing(archive=(route == 'api/author/import')):
+        if not http_transport.post_framing(self):
             return
         return http_routes.dispatch_post(self, route, url, _write_endpoints())
 

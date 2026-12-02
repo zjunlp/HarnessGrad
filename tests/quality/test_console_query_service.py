@@ -8,8 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from console import comparison, record_reader, server, snapshots
-from console.run_query import RunQueryService
+from console import server
+from console.runs import comparison, record_reader, snapshots
+from console.runs.run_query import RunQueryService
 
 
 def test_list_cache_keeps_original_ttl_force_root_and_live_refresh(tmp_path):

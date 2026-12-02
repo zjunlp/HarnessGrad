@@ -1,16 +1,18 @@
-"""Offline browser coverage for the launch-to-diagnostics handoff."""
+"""Offline browser coverage for launch confirmation and the diagnostics handoff."""
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import pytest
+
+from console.web.transport import static_path
 
 playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
 
 
 def serve_static(route, path):
-    file = STATIC / path.lstrip("/")
-    if not file.is_file() or file.parent != STATIC:
+    file = static_path(path, root=STATIC)
+    if file is None:
         return route.fulfill(status=404, body="not found")
     mime = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}.get(file.suffix, "text/plain")
     return route.fulfill(status=200, content_type=mime, body=file.read_bytes())
@@ -20,7 +22,11 @@ def serve_static(route, path):
     ("zh", ("查看运行", "查看启动日志")),
     ("en", ("View run", "View launch log")),
 ])
-def test_successful_launch_links_run_and_bounded_log_without_server_path(language, labels):
+@pytest.mark.parametrize("viewport", [
+    pytest.param({"width": 1280, "height": 900}, id="desktop"),
+    pytest.param({"width": 397, "height": 727}, id="compact"),
+])
+def test_successful_launch_links_run_and_bounded_log_without_server_path(language, labels, viewport):
     run_id = 'console-run-<&"'
     fixture = {
         "datasets": [{"name": "fixture", "kind": "fixture"}],
@@ -34,8 +40,10 @@ def test_successful_launch_links_run_and_bounded_log_without_server_path(languag
             browser = p.chromium.launch()
         except playwright.Error as exc:
             pytest.skip(f"Chromium unavailable: {exc}")
-        context = browser.new_context(viewport={"width": 397, "height": 727})
+        context = browser.new_context(viewport=viewport)
+        theme = "dark" if language == "zh" else "light"
         context.add_init_script(f"localStorage.setItem('hg.language', '{language}')")
+        context.add_init_script(f"localStorage.setItem('hg.theme', '{theme}')")
 
         def serve(route):
             request = route.request
@@ -62,7 +70,11 @@ def test_successful_launch_links_run_and_bounded_log_without_server_path(languag
         page.goto("http://console.test/launch.html")
         page.locator("#go").wait_for(state="visible")
         page.wait_for_function("() => !document.querySelector('#go').disabled")
+        state = page.locator("#state")
+        playwright.expect(state).to_have_attribute("data-tone", "ok")
+        playwright.expect(state).to_have_css("background-color", "rgb(18, 39, 31)" if theme == "dark" else "rgb(238, 250, 244)")
         page.locator("#go").click()
+        page.locator("#launch-confirm").click()
 
         run_link = page.get_by_role("link", name=labels[0])
         run_link.wait_for()
@@ -98,7 +110,8 @@ def test_edit_during_installation_preview_reuses_check_and_refusal_refreshes_it(
             browser = p.chromium.launch()
         except playwright.Error as exc:
             pytest.skip(f"Chromium unavailable: {exc}")
-        page = browser.new_page()
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.add_init_script("localStorage.setItem('hg.theme', 'light')")
 
         def serve(route):
             path = urlparse(route.request.url).path
@@ -118,6 +131,12 @@ def test_edit_during_installation_preview_reuses_check_and_refusal_refreshes_it(
         page.route("**/*", serve)
         with page.expect_request("**/api/launch/preview"):
             page.goto("http://console.test/launch.html")
+        opener = page.locator("#go")
+        placement = "el => el.getBoundingClientRect().top + el.closest('main').scrollTop"
+        before_preview = opener.evaluate(placement)
+        state = page.locator("#state")
+        playwright.expect(state).to_have_attribute("data-tone", "wait")
+        playwright.expect(state).to_have_css("background-color", "rgb(248, 248, 243)")
         page.locator("#f-jobs").fill("2")
         page.wait_for_timeout(350)  # Let the debounce finish while the first check remains pending.
         assert len(requests) == 1 and not requests[0]["installation_sha256"]
@@ -126,7 +145,117 @@ def test_edit_during_installation_preview_reuses_check_and_refusal_refreshes_it(
         assert updated.value.post_data_json["jobs"] == 2
         assert updated.value.post_data_json["installation_sha256"] == sha
 
+        playwright.expect(opener).to_be_enabled()
+        assert opener.evaluate(placement) == pytest.approx(before_preview, abs=1)
+        page.locator("#go").click()
+        assert "editable / 1.6.0" in page.locator("#launch-confirm-summary").inner_text()
         with page.expect_request("**/api/launch/preview") as refreshed:
-            page.locator("#go").click()
+            page.locator("#launch-confirm").click()
         assert not refreshed.value.post_data_json["installation_sha256"]
+        browser.close()
+
+
+def test_launch_dialog_requires_current_preview_and_only_submits_once():
+    host = "https://configuration-host.invalid"
+    key = "synthetic-key"
+    form = {
+        "datasets": [{"name": "fixture"}], "harnesses": ["loop"],
+        "defaults": {"dataset": "fixture", "harness": "loop", "task_backend": "openai",
+                     "task_base_url": host, "task_model": "fixture-solver"},
+    }
+    launches = []
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.add_init_script("localStorage.setItem('hg.language', 'en')")
+        page.add_init_script("localStorage.setItem('hg.theme', 'light')")
+
+        def serve(route):
+            request = route.request
+            path = urlparse(request.url).path
+            if path == "/api/launch/form":
+                return route.fulfill(json=form)
+            if path == "/api/launch/preview":
+                return route.fulfill(json={
+                    "argv": ["python3", "driver.py", "--gpu-budget", "8"],
+                    "preflight": {"ok": True},
+                    "scope": {
+                        "dataset": "fixture", "side": "train", "split": "declared", "sampling": "all",
+                        "task_count": None, "rounds": 0, "trials_per_task": 1,
+                        "jobs": request.post_data_json["jobs"],
+                        "solver": {"backend": "openai", "model": "fixture-solver", "wire": "responses"},
+                        "editor": {"method": "none", "improver": "none", "active": False},
+                    },
+                    "env": {"HG_AGENT_BASE_URL": host, "HG_AGENT_API_KEY": key},
+                })
+            if path == "/api/runs" and request.method == "POST":
+                launches.append(route)
+                return
+            return serve_static(route, path)
+
+        page.route("**/*", serve)
+        page.goto("http://console.test/launch.html")
+        page.locator("#f-task-api-key").fill(key)
+        opener = page.locator("#go")
+        dialog = page.get_by_role("dialog", name="Confirm launch")
+        cancel = dialog.get_by_role("button", name="Cancel")
+        confirm = dialog.get_by_role("button", name="Start experiment")
+        summary = dialog.locator("#launch-confirm-summary")
+        page.locator("#launch-confirm-dialog").evaluate("""modal => {
+          modal.addEventListener("focusin", () => {
+            window.readySummaryAtFocus = modal.querySelector("#launch-confirm-summary")?.textContent ?? "";
+          }, { once: true });
+        }""")
+        opener.click()
+        playwright.expect(cancel).to_be_focused()
+        assert "fixture-solver" in page.evaluate("window.readySummaryAtFocus")
+        text = summary.inner_text()
+        for expected in ("fixture / train / declared / all", "Harness", "loop", "Not determined",
+                         "Rounds 0", "Trials per task 1", "Concurrent jobs 1", "Shared execution slots",
+                         "openai / fixture-solver / Responses", "No model editing", "Environment and judge"):
+            assert expected in text
+        assert key not in text and host not in text
+        page.keyboard.press("Escape")
+        playwright.expect(dialog).to_be_hidden()
+        playwright.expect(opener).to_be_focused()
+        opener.click()
+        cancel.press("Enter")
+        playwright.expect(dialog).to_be_hidden()
+        playwright.expect(opener).to_be_focused()
+        assert not launches
+
+        opener.click()
+        page.locator("#f-jobs").evaluate("""el => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+          setter.call(el, "2");
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }""")
+        playwright.expect(dialog).to_be_hidden()
+        page.locator("#launch-confirm-form").evaluate("el => el.requestSubmit()")
+        assert not launches
+
+        opener.click()
+        playwright.expect(summary).to_contain_text("Concurrent jobs 2")
+        with page.expect_request("**/api/runs") as request:
+            confirm.click()
+        assert request.value.post_data_json["jobs"] == 2
+        assert request.value.post_data_json["task_api_key"] == key
+        playwright.expect(dialog).to_be_hidden()
+        playwright.expect(page.locator("#result")).to_be_focused()
+        state = page.locator("#state")
+        playwright.expect(state).to_have_attribute("data-tone", "wait")
+        page.locator("#f-jobs").fill("3")
+        playwright.expect(page.locator("#scope")).to_contain_text("Concurrent jobs 3")
+        playwright.expect(opener).to_be_disabled()
+        page.locator("#launch-confirm-form").evaluate("el => el.requestSubmit()")
+        assert len(launches) == 1
+        launches[0].fulfill(status=202, json={"run_id": "confirmed-fixture"})
+        playwright.expect(page.locator("#result")).to_contain_text("confirmed-fixture")
+        playwright.expect(opener).to_be_enabled()
+        page.locator("#f-jobs").fill("0")
+        playwright.expect(state).to_have_attribute("data-tone", "bad")
+        playwright.expect(state).to_have_css("background-color", "rgb(253, 243, 242)")
         browser.close()

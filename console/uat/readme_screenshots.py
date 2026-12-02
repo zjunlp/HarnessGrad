@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+from urllib.parse import quote
 
 from playwright.sync_api import sync_playwright
 
@@ -44,18 +45,25 @@ def main() -> int:
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={"width": args.width, "height": args.height},
                                 device_scale_factor=2)
-        # The version page is the run/round picker plus the curve; the editor is a page of
-        # its own, addressed by candidate id (`<run>-r<round>`).
-        page.goto(f"{args.url}/?mode=harness#/version", wait_until="networkidle")
-        page.wait_for_timeout(1800)
+        key = quote(args.run, safe="")
+        if args.round is None:
+            response = page.request.get(f"{args.url}/api/runs/{key}")
+            if not response.ok:
+                raise RuntimeError(f"Run {args.run} is unavailable")
+            rounds = response.json().get("rounds", [])
+            if not rounds:
+                raise RuntimeError(f"Run {args.run} has no recorded rounds")
+            round_no = max(int(row["round"]) for row in rounds)
+        else:
+            round_no = args.round
+        page.goto(f"{args.url}/#/version/{key}/{round_no}")
+        page.locator("#h-current").wait_for()
         page.screenshot(path=str(out / "console-version.png"))
-        rounds = page.eval_on_selector_all("#h-picker [data-round]",
-                                           "els => els.map(e => e.dataset.round)")
-        round_no = args.round if args.round is not None else (rounds[-1] if rounds else 0)
-        page.goto(f"{args.url}/harness.html?candidate={args.run}-r{round_no}",
-                  wait_until="networkidle")
-        page.wait_for_selector(".hg-srcbar__row[aria-selected='true']", timeout=20000)
-        page.wait_for_timeout(1200)
+        candidate = quote(f"{args.run}-r{round_no}", safe="")
+        page.goto(f"{args.url}/harness.html?candidate={candidate}")
+        page.locator("#editor[contenteditable]").wait_for()
+        if page.locator("#source-current").inner_text() != f"{args.run}-r{round_no}":
+            raise RuntimeError("Open or copy the intended candidate before capturing the editor")
         page.screenshot(path=str(out / "console-editor.png"))
         browser.close()
     print(f"wrote {out / 'console-version.png'} and {out / 'console-editor.png'}")

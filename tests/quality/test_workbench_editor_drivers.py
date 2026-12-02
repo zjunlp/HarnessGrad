@@ -1,5 +1,6 @@
 """Real binding readers + authored process transcripts; no CLI/agent/model runs."""
 from concurrent.futures import ThreadPoolExecutor
+from email.parser import Parser
 from html.parser import HTMLParser
 import json
 import os
@@ -10,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from console import assistant_drivers as drivers, server, workbench
+from console import server
+from console.harness import assistant_drivers as drivers, workbench
 
 
 @pytest.fixture
@@ -175,11 +177,6 @@ def test_capabilities_match_resolver_and_keep_six_visible_names(installed):
     assert len(result['assistants']) == len(drivers.SUPPORTED) + len(drivers.UNAVAILABLE)
     assert [row['kind'] for row in result['assistants'] if row['supported']] == ['codex', 'dsh']
     assert all(row['configured'] == row['supported'] for row in result['assistants'])
-    source = (Path(__file__).resolve().parents[2] / 'console/static/harness.html').read_text()
-    for kind in (*drivers.SUPPORTED, *drivers.UNAVAILABLE):
-        assert f'value="{kind}"' in source
-    for kind in drivers.UNAVAILABLE:
-        assert f'value="{kind}" disabled' in source
 
 
 def test_concurrent_dsh_requests_have_private_homes_and_pins(installed, tmp_path):
@@ -324,7 +321,7 @@ def test_http_selected_kind_reaches_only_its_driver(installed, tmp_path, monkeyp
         class Fake:
             path = '/api/workbench/edit'
             _api_guard = lambda self: True
-            _post_framing = lambda self, **kwargs: True
+            headers = Parser().parsestr("Content-Type: application/json\nContent-Length: 2\n")
             _json_body = lambda self: {'name': 'candidate-' + kind, 'kind': kind, 'instruction': 'edit'}
             _send = lambda self, payload, status=200: (status, payload)
         return server.Handler.do_POST(Fake())

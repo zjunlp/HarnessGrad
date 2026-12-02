@@ -13,8 +13,7 @@ yes/no 检查，并把结果写成 `uat-record-template.md` 的形状。
   * 不起 driver、不 `pkill`、不写 runs 目录、不碰 `Study/HarnessGrad/`。
   * 自己起的服务器在 `finally` 里关掉；端口被占就报错退出，绝不 kill 别人的进程。
 
-覆盖：§2 的 1 / 5 / 6 / 7 / 8 / 10，加上覆盖矩阵（13）—— 也就是现在的四屏
-（实验 / 覆盖 / 轨迹 / 版本）。场景 10 的
+覆盖 §2 的 1 / 5 / 6 / 7 / 8 / 10，即实验、轨迹和版本。场景 10 的
 步骤数与长轨迹由 `/trace.html`（`GET .../traces` 与 `.../trace?name=`）自动化，数字全部
 对照磁盘上的 jsonl/verdicts。
 不再覆盖：3 / 4 / 9 / 11。它们判定的屏（对话 + 技能参数、解释面板、方法页）已从 console 删除，
@@ -27,6 +26,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+from html.parser import HTMLParser
 import http.client
 import json
 import math
@@ -42,6 +42,11 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+
+if __name__ == "__main__" and not __package__:
+    from dropdowns import OPTION_VALUES, choose_option
+else:
+    from console.uat.dropdowns import OPTION_VALUES, choose_option
 
 HERE = pathlib.Path(__file__).resolve().parent
 CONSOLE = HERE.parent
@@ -200,7 +205,7 @@ class UAT:
     # ─────────────────────────────── Playwright 管道
     def page(self, routes=None, viewport=(1440, 900)):
         assert self.browser is not None
-        ctx = self.browser.new_context(viewport={"width": viewport[0], "height": viewport[1]})
+        ctx = self.browser.new_context(viewport={"width": viewport[0], "height": viewport[1]}, locale="zh-CN")
         self.contexts.append(ctx)
         page = ctx.new_page()
         self._instrument(page)
@@ -310,26 +315,31 @@ class UAT:
         return self.stable(page, """() => [...document.querySelectorAll('#runs-table tbody tr[data-run]')]
             .map(tr => ({id: tr.getAttribute('data-run'),
                          cells: [...tr.querySelectorAll('td')].map(td => td.innerText.replace(/\\s+/g,' ').trim()),
-                         pill: (tr.querySelector('.pill') || {}).textContent || ''}))""")
+                         pill: (tr.querySelector('.badge') || {}).textContent || ''}))""")
 
     def rail(self, page):
         return self.stable(page, """() => {
             const r = document.querySelector('#run-rail') || document.body;
-            const head = r.querySelector('.card-head');
+            const head = r.querySelector('.card-title');
             const sub = head ? head.querySelector('.sub') : null;
+            const chart = r.querySelector('[role=img] svg');
+            const accent = chart && getComputedStyle(chart).getPropertyValue('--accent').trim();
+            // In the ECharts SVG figure, data markers are filled, transformed
+            // paths in the series color. Axes and clip paths use other colors.
+            const paths = chart ? [...chart.querySelectorAll('path')] : [];
             return {
               id: sub ? sub.textContent.trim() : '',
               head: head ? head.innerText.replace(/\\s+/g,' ').trim() : '',
-              pts: r.querySelectorAll('svg.curve circle.pt').length,
-              hasCurve: !!r.querySelector('svg.curve'),
-              rows: [...r.querySelectorAll('table.grid tbody tr')].map(tr =>
+              pts: paths.filter(path => path.hasAttribute('transform') && path.getAttribute('fill') === accent).length,
+              hasLine: paths.some(path => path.getAttribute('stroke') === accent && /[lL]/.test(path.getAttribute('d') || '')),
+              rows: [...r.querySelectorAll('tbody tr[data-round]')].map(tr =>
                       [...tr.querySelectorAll('td')].map(td => td.innerText.replace(/\\s+/g,' ').trim())),
-              notice: [...r.querySelectorAll('.disclaimer, .load, .err')].map(e => e.innerText.replace(/\\s+/g,' ').trim()),
               text: r.innerText.replace(/\\s+/g,' ').trim(),
             }; }""")
 
     def editor(self, page):
         return self.stable(page, """() => {
+            const optionValues = """ + OPTION_VALUES + """;
             const ed = document.querySelector('#h-editor') || document.body;
             const lns = [...ed.querySelectorAll('.ln')];
             const texts = lns.map(el => { const c = el.cloneNode(true);
@@ -342,7 +352,7 @@ class UAT:
                     del: ed.querySelectorAll('.ln.del').length,
                     hunk: ed.querySelectorAll('.ln.hunk').length,
                     total: lns.length, texts: texts,
-                    files: [...ed.querySelectorAll('#h-patch-file option')].map(o => o.value),
+                    files: optionValues('#h-patch-file'),
                     note: [...ed.querySelectorAll('.empty-state, .notice, .load, .err')]
                             .map(e => e.innerText.replace(/\\s+/g,' ').trim())}; }""")
 
@@ -351,16 +361,18 @@ class UAT:
             if (!t) return [];
             return [...t.querySelectorAll('thead th')].map(th => th.innerText.replace(/\\s+/g,' ').trim()); }}""")
 
-    def empty_title(self, page, sel: str):
-        return self.stable(page, f"""() => {{ const t = document.querySelector('{sel}');
-            const e = t ? t.querySelector('.empty-title') : null;
-            return e ? e.innerText.trim() : ''; }}""")
+    def empty_runs_message(self, page):
+        return self.stable(page, """() =>
+            document.querySelector('#runs-table > p:not([role])')?.innerText.trim() ?? ''""")
 
     def harness(self, page):
         return self.stable(page, """() => {
+            const optionValues = """ + OPTION_VALUES + """;
             const pick = (s) => document.querySelector(s);
             const tree = pick('#h-tree');
             const ex = pick('#h-explain');
+            const selected = pick('#h-picker [data-run][aria-pressed=true]');
+            const round = pick('#h-round');
             const kv = {};
             ex && ex.querySelectorAll('dl.kv').forEach(dl => {
                 const kids = [...dl.children];
@@ -370,10 +382,9 @@ class UAT:
                 }
             });
             return {
-              run: pick('#h-run') ? pick('#h-run').value : null,
-              rounds: pick('#h-round') ? [...pick('#h-round').options].map(o => Number(o.value)) : [],
-              roundVal: pick('#h-round') ? Number(pick('#h-round').value) : null,
-              runOpts: pick('#h-run') ? [...pick('#h-run').options].map(o => o.value) : [],
+              run: selected ? selected.dataset.run : null,
+              rounds: optionValues('#h-round').filter(Boolean).map(Number),
+              roundVal: round && round.value !== '' ? Number(round.value) : null,
               tree: tree ? tree.innerText.replace(/\\s+/g,' ').trim() : '',
               kv: kv, mode: [...document.querySelectorAll('#h-mode button')]
                         .filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.mode),
@@ -437,9 +448,6 @@ class UAT:
         self.samples["datasets"] = sorted({r["dataset"] for r in study["rows"] if r.get("dataset")})
         self.samples["harnesses"] = sorted({r["harness"] for r in study["rows"] if r.get("harness")})
         self.samples["trace"] = _pick_trace_sample(self, every["rows"])
-        first = every['rows'][0] if every['rows'] else None
-        first_rounds = self.api(f'/api/runs/{first["id"]}').get('rounds',[]) if first else []
-        self.samples['version_content'] = bool(first_rounds and first_rounds[-1].get('has_diff'))
         self.version = app_version(self.url, local_server=self.local_server)
         self.commit = "hg-console@" + hashlib.sha256(self.version.encode()).hexdigest()[:8]
 
@@ -449,6 +457,20 @@ def _body(page) -> str:
         return page.evaluate("() => document.body ? document.body.innerText : ''")
     except Exception:  # noqa: BLE001
         return ""
+
+
+class ConsoleAssets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.paths: set[str] = set()
+
+    def handle_starttag(self, tag, attrs):
+        attribute = {"script": "src", "link": "href"}.get(tag)
+        if attribute is None:
+            return
+        href = dict(attrs).get(attribute) or ""
+        if re.fullmatch(r"/dist/assets/[A-Za-z0-9_.-]+\.(?:js|css)", href):
+            self.paths.add(href)
 
 
 def app_version(url: str, local_server: bool) -> str:
@@ -463,12 +485,24 @@ def app_version(url: str, local_server: bool) -> str:
             parts.append(f"server.py:{hashlib.sha256(sp.read_bytes()).hexdigest()[:10]}")
     else:
         parts.append("server.py:?(--url 模式读不到)")
-    for rel in ("/index.html", "/console.js", "/app.css", "/tokens.css", "/submit.html", "/submit.js"):
+    def fingerprint(rel: str, label: str | None = None) -> bytes:
+        name = label or rel.lstrip("/")
         try:
-            body = urllib.request.urlopen(url + rel, timeout=10).read()
-            parts.append(f"{rel.lstrip('/')}:{hashlib.sha256(body).hexdigest()[:10]}")
-        except Exception:  # noqa: BLE001
-            parts.append(f"{rel.lstrip('/')}:?")
+            with urllib.request.urlopen(url + rel, timeout=10) as response:
+                body = response.read()
+        except OSError:
+            parts.append(f"{name}:?")
+            return b""
+        parts.append(f"{name}:{hashlib.sha256(body).hexdigest()[:10]}")
+        return body
+
+    root = fingerprint("/", "index.html")
+    assets = ConsoleAssets()
+    assets.feed(root.decode("utf-8", errors="replace"))
+    for rel in sorted(assets.paths):
+        fingerprint(rel)
+    if not assets.paths:
+        parts.append("dist/assets:?")
     return " ".join(parts)
 
 
@@ -567,9 +601,9 @@ def _verdict_of(t: "UAT", run_id: str, rnd: int, task_id: str) -> dict:
 
 
 # ═══════════════════════════════════════════════════════ 场景 1：冷启动
-@check("1-1", "1 冷启动", "控制台无报错（四个屏 + 两个别名，全新 profile）", "S1")
+@check("1-1", "1 冷启动", "实验、版本、轨迹和兼容入口均无报错（全新 profile）", "S1")
 def c1_1(t: UAT):
-    for path in ("/#/runs", "/#/coverage", "/#/version", "/#/trace", "/#/harness", "/trace.html"):
+    for path in ("/#/runs", "/#/version", "/#/trace", "/#/harness", "/trace.html"):
         p = t.open(path, wait_ms=1800)
         p.close()
     errs = [e for e in t.console[t.console_from:] if e["kind"] in ("console", "pageerror")]
@@ -577,35 +611,24 @@ def c1_1(t: UAT):
         e = errs[0]
         raise Fail(f"{e['kind']}: {trunc(e['text'])} | url={e['url']} "
                    f"（本轮共 {len(errs)} 条）")
-    return f"4 个屏 + 2 个别名（version/trace 的深链接与 /trace.html），本轮 0 条 console error / pageerror"
+    return "三个视图和两个兼容入口无 console error 或 pageerror"
 
 
 @check("1-2", "1 冷启动", "每个视图到达渲染态，不卡在“读取…”", "S1")
 def c1_2(t: UAT):
     p = t.open("/#/runs")
     populated = bool(t.samples.get('study',{}).get('rows'))
-    selector = '#runs-table table.grid tbody tr' if populated else '#runs-table .empty-title'
+    selector = '#runs-table tbody tr[data-run]' if populated else '#runs-table > p:not([role])'
     t.wait(p,f'() => !!document.querySelector({json.dumps(selector)})',"runs 列表/明确空态")
-    for link, sel, desc in (
-        ("harness", "#h-editor .ln", "版本的三栏（diff/文件）"),
-        ("trace", "#trace-root #tasks [data-name]", "轨迹"),
-    ):
-        p.evaluate("l => document.querySelector('a[data-view-link=' + l + ']').click()", link)
-        empty_allowed = (not t.samples.get('version_content',bool(t.samples.get('target')))
-                         if link=='harness' else not t.samples.get('trace'))
-        empty = ("[...document.querySelectorAll('#h-editor .empty-title, #h-tree .empty-title')]"
-                 ".some(e => ['没有 run','这一轮没有状态快照','这个 run 没有可查看的轮次',"
-                 "'这一轮没有 diff','这一轮没有改动'].includes(e.textContent.trim()))" if link=='harness' else
-                 "[...document.querySelectorAll('#trace-root #tasks .load')]"
-                 ".some(e => ['没有带轨迹的 run。','这个 run 没有保留轨迹。'].includes(e.textContent.trim()))")
-        t.wait(p, f"() => document.querySelectorAll('{sel}').length > 0"
-               + (f' || ({empty})' if empty_allowed else ''), desc)
-    stuck = p.evaluate("""() => [...document.querySelectorAll('.view[data-active=true] .load')]
-        .map(e => e.innerText.trim())""")
-    stuck = [value for value in stuck if value not in ('没有带轨迹的 run。','这个 run 没有保留轨迹。')]
-    if stuck:
-        raise Fail(f"视图里还留着加载态 {stuck} | {t.where(p, '.view[data-active=true]')}")
-    return "runs / 覆盖 / 版本 / 轨迹 四屏都渲染出内容"
+    p.locator('.nav-item[href="/#/version"]').click()
+    t.wait(p, """() => !!document.querySelector('#h-editor .diff-head, #h-editor .empty-title')
+        && !document.querySelector('#view-harness > [role=alert]')""", "版本的三栏（diff/文件/明确空态）")
+    p.locator('.nav-item[href="/#/trace"]').click()
+    t.wait(p, """() => !!document.querySelector('#trace-root #tasks [data-name]')
+        || [...document.querySelectorAll('#trace-root #tasks .load')].some(e =>
+            ['没有带轨迹的 run。', '这个 run 没有保留轨迹。', '此轮没有保存轨迹。']
+                .includes(e.textContent.trim()))""", "轨迹清单/明确空态")
+    return "实验、版本和轨迹均可渲染"
 
 
 @check("1-4", "1 冷启动", "空结果说是空，不是崩（拦截空载荷）", "S2")
@@ -617,7 +640,7 @@ def c1_4(t: UAT):
         return route.continue_()
 
     p = t.open("/#/runs", routes=[(RE_RUNS, empty)], wait_ms=1500)
-    title = t.empty_title(p, "#runs-table")
+    title = t.empty_runs_message(p)
     txt = p.inner_text("#runs-table")
     if not title:
         raise Fail(f"空载荷下没有空态标题 | {t.where(p, '#runs-table')}")
@@ -629,13 +652,13 @@ def c1_4(t: UAT):
 @check("1-5", "1 冷启动", "无 NaN / undefined 冒充数字", "S0")
 def c1_5(t: UAT):
     bad = ("NaN", "undefined", "Infinity", "null")
-    for path in ("/#/runs", "/#/coverage", "/#/version", "/#/trace"):
+    for path in ("/#/runs", "/#/version", "/#/trace"):
         p = t.open(path, wait_ms=1500)
         txt = t.body_text(p)
         hits = [b for b in bad if b in txt]
         if hits:
             raise Fail(f"页面出现 {hits} | {t.where(p)}")
-    return "四屏正文无 NaN / undefined / Infinity / null"
+    return "三处正文无 NaN / undefined / Infinity / null"
 
 
 @check("1-6", "1 冷启动", "提交页静态入口可打开且无写请求", "S1")
@@ -651,8 +674,8 @@ def c1_6(t: UAT):
     t.wait(p, "() => !!document.querySelector('#dropzone')", "提交页上传区")
     if not p.title().strip():
         raise Fail("提交页没有 title")
-    if p.locator("#scenario option").count() != 2:
-        raise Fail("提交页没有显示只读场景清单")
+    t.wait(p, f"() => ({OPTION_VALUES})('#scenario').includes('uat-smoke')",
+           "提交页只读场景清单")
     recent = [(method, url) for method, url in t.reqs if "/submit.html" in url or "/api/scenarios" in url]
     if any(method != "GET" for method, _url in recent):
         raise Fail(f"提交页无操作时发出了非 GET 请求：{recent}")
@@ -678,7 +701,7 @@ def c5_2(t: UAT):
     p = t.open("/#/runs")
     t.wait(p, "() => !!document.querySelector('#runs-table tbody tr[data-run]')", "study 行")
     p.evaluate("() => document.querySelector('[data-kind=\"eval\"]').click()")
-    t.wait(p, "() => (document.querySelector('#runs-sub') || {}).textContent.includes('单点')", "eval 文案")
+    t.wait(p, "() => !!document.querySelector('[data-kind=eval][aria-pressed=true]')", "eval 类型已选中")
     got, want = t.agree(p, "() => document.querySelectorAll('#runs-table tbody tr[data-run]').length",
                         lambda: t.api("/api/runs?kind=eval")["count"],
                         retry=lambda: p.evaluate("() => document.querySelector('[data-kind=\"eval\"]').click()"))
@@ -687,8 +710,8 @@ def c5_2(t: UAT):
     if got != want:
         raise Fail(f"DOM {got} 行 != API count {want} | {t.where(p, '#runs-table')}")
     if want==0:
-        t.wait(p,"() => [...document.querySelectorAll('#runs-table .empty-title')]"
-               ".some(e => e.textContent.trim() === '这一类还没有 run')",'eval真实空态')
+        t.wait(p,"() => document.querySelector('#runs-table > p:not([role])')?.textContent.includes('没有实验')",
+               'eval真实空态')
     return f"{got} 行 == count {want}"
 
 
@@ -718,40 +741,36 @@ def c5_3(t: UAT):
 @check("5-4", "5 实验列表", "benchmark / harness / status 下拉与手算一致", "S2")
 def c5_4(t: UAT):
     p = t.open("/#/runs")
-    t.wait(p, "() => !!document.querySelector('#f-dataset option[value]:not([value=\"\"])')", "筛选项")
+    ds = t.wait(p, f"() => ({OPTION_VALUES})('#f-dataset').find(Boolean)", "筛选项")
     study = t.api("/api/runs?kind=study")["rows"]
 
-    def dom_ids():
-        return sorted(p.evaluate("() => [...document.querySelectorAll('#runs-table tbody tr[data-run]')].map(tr => tr.dataset.run)"))
-
-    ds = p.evaluate("() => [...document.querySelectorAll('#f-dataset option')].map(o => o.value).filter(Boolean)[0]")
-    p.select_option("#f-dataset", ds)
+    choose_option(p.locator("#f-dataset"), ds)
     want = sorted(r["id"] for r in study if r["dataset"] == ds)
     got = t.stable(p, "() => [...document.querySelectorAll('#runs-table tbody tr[data-run]')].map(tr => tr.dataset.run).sort()")
     if got != want:
         raise Fail(f"benchmark={ds} DOM {len(got)} != 期望 {len(want)} | {t.where(p, '#runs-table')}")
     ds_n = len(want)
-    p.select_option("#f-dataset", "")
+    choose_option(p.locator("#f-dataset"), "")
 
-    hs = p.evaluate("() => [...document.querySelectorAll('#f-harness option')].map(o => o.value).filter(Boolean)[0]")
-    p.select_option("#f-harness", hs)
+    hs = t.wait(p, f"() => ({OPTION_VALUES})('#f-harness').find(Boolean)", "Harness 筛选项")
+    choose_option(p.locator("#f-harness"), hs)
     want = sorted(r["id"] for r in study if r["harness"] == hs)
     got = t.stable(p, "() => [...document.querySelectorAll('#runs-table tbody tr[data-run]')].map(tr => tr.dataset.run).sort()")
     if got != want:
         raise Fail(f"harness={hs} DOM {len(got)} != 期望 {len(want)} | {t.where(p, '#runs-table')}")
     hs_n = len(want)
-    p.select_option("#f-harness", "")
+    choose_option(p.locator("#f-harness"), "")
 
-    statuses = p.evaluate("() => [...document.querySelectorAll('#f-status option')].map(o => o.value).filter(Boolean)")
+    statuses = p.evaluate(f"() => ({OPTION_VALUES})('#f-status').filter(Boolean)")
     st_counts = {}
     for st in statuses:
-        p.select_option("#f-status", st)
+        choose_option(p.locator("#f-status"), st)
         want = sorted(r["id"] for r in study if r["status"] == st)
         got = t.stable(p, "() => [...document.querySelectorAll('#runs-table tbody tr[data-run]')].map(tr => tr.dataset.run).sort()")
         if got != want:
             raise Fail(f"status={st} DOM {len(got)} != 期望 {len(want)} | {t.where(p, '#runs-table')}")
         st_counts[st] = len(want)
-    p.select_option("#f-status", "")
+    choose_option(p.locator("#f-status"), "")
     st_txt = " ".join(f"{k}({v})" for k, v in st_counts.items())
     return f"benchmark={ds}({ds_n}) harness={hs}({hs_n}) status={st_txt} 均一致"
 
@@ -777,7 +796,7 @@ def c5_6(t: UAT):
     total = t.stable(p, "() => document.querySelectorAll('#runs-table tbody tr[data-run]').length")
     p.fill("#f-q", "zzz-no-such-run-000")
     p.wait_for_timeout(600)
-    title = t.empty_title(p, "#runs-table")
+    title = t.empty_runs_message(p)
     n = t.stable(p, "() => document.querySelectorAll('#runs-table tbody tr[data-run]').length")
     cnt = p.inner_text("#f-count")
     rail = p.inner_text("#run-rail")
@@ -800,7 +819,9 @@ def c5_7(t: UAT):
     tok = study[0]["id"].split("-")[-1].replace("train", "") or study[0]["id"][:6]
     tok = "tthe" if any("tthe" in r["id"] for r in study) else tok
     p.fill("#f-q", tok)
-    want = sorted(r["id"] for r in study if tok.lower() in r["id"].lower())
+    fields = ("id", "tail", "pretty", "improver", "improver_harness", "harness", "dataset")
+    want = sorted(r["id"] for r in study
+                  if any(tok.lower() in str(r.get(field) or "").lower() for field in fields))
     if not want:
         raise Fail(f"取样 token {tok!r} 在真实数据里匹配 0 行，无法验证")
     got = t.stable(p, "() => [...document.querySelectorAll('#runs-table tbody tr[data-run]')].map(tr => tr.dataset.run).sort()")
@@ -819,7 +840,7 @@ def c6_1(t: UAT):
     seen = []
     for rid in rows[1:4]:
         p.evaluate("id => document.querySelector('#runs-table tr[data-run=\"' + id + '\"]').click()", rid)
-        got = t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-head .sub'); return s && s.textContent.trim() === {json.dumps(rid)} ? true : false;}}",
+        got = t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-title .sub'); return s && s.textContent.trim() === {json.dumps(rid)} ? true : false;}}",
                      f"右栏切到 {rid}")
         seen.append(rid)
         rail = t.rail(p)
@@ -829,7 +850,7 @@ def c6_1(t: UAT):
     return f"点了 {len(seen)} 行，右栏每次都跟着换成该 run（每轮表行数也对得上）"
 
 
-@check("6-2", "6 实验详情", "曲线点数 = 每轮表行数（rounds>1）", "S1")
+@check("6-2", "6 实验详情", "曲线点数 = 有分轮次数，每轮表保留无分记录", "S1")
 def c6_2(t: UAT):
     tgt = t.samples.get("target")
     if not tgt:
@@ -837,17 +858,19 @@ def c6_2(t: UAT):
     p = t.open("/#/runs")
     t.wait(p, "() => !!document.querySelector('#runs-table tbody tr[data-run]')", "study 行")
     p.evaluate("id => document.querySelector('#runs-table tr[data-run=\"' + id + '\"]').click()", tgt["id"])
-    t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-head .sub'); return s && s.textContent.trim() === {json.dumps(tgt['id'])};}}", "右栏")
-    rail = t.rail(p)
+    t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-title .sub'); return s && s.textContent.trim() === {json.dumps(tgt['id'])};}}", "右栏")
     detail = t.api(f"/api/runs/{tgt['id']}")
-    scored = len([x for x in detail["rounds"] if x["score"] is not None])
-    if rail["pts"] != len(rail["rows"]):
-        raise Fail(f"{tgt['id']}: 曲线 {rail['pts']} 点 != 每轮表 {len(rail['rows'])} 行 | {t.where(p, '#run-rail')}")
+    rounds = detail["rounds"]
+    scored = sum(x["score"] is not None for x in rounds)
+    if scored < 2:
+        raise Blocked("所选多轮实验不足两个已测分数")
+    t.wait(p, "() => !!document.querySelector('#run-rail [role=img] svg')", "ECharts 曲线")
+    rail = t.rail(p)
+    if len(rail["rows"]) != len(rounds):
+        raise Fail(f"{tgt['id']}: 每轮表 {len(rail['rows'])} 行 != 接口 {len(rounds)} 轮 | {t.where(p, '#run-rail')}")
     if rail["pts"] != scored:
         raise Fail(f"{tgt['id']}: 曲线 {rail['pts']} 点 != 接口有分的轮数 {scored} | {t.where(p, '#run-rail')}")
-    if rail["pts"] < 2:
-        raise Fail(f"{tgt['id']}: 曲线只有 {rail['pts']} 点 | {t.where(p, '#run-rail')}")
-    return f"{tgt['id']}：{rail['pts']} 点 = {len(rail['rows'])} 行 = {scored} 个有分轮次"
+    return f"{tgt['id']}：实绘 {rail['pts']} 点 = {scored} 个有分轮次；每轮表保留 {len(rounds)} 条记录"
 
 
 @check("6-3", "6 实验详情", "分数旁有可点入口到该轮 harness（并核对 sha）", "S2")
@@ -859,49 +882,32 @@ def c6_3(t: UAT):
     p = t.open("/#/runs")
     t.wait(p, "() => !!document.querySelector('#runs-table tbody tr[data-run]')", "study 行")
     p.evaluate("id => document.querySelector('#runs-table tr[data-run=\"' + id + '\"]').click()", tgt["id"])
-    t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-head .sub'); return s && s.textContent.trim() === {json.dumps(tgt['id'])};}}", "右栏")
+    t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-title .sub'); return s && s.textContent.trim() === {json.dumps(tgt['id'])};}}", "右栏")
     detail = t.api(f"/api/runs/{tgt['id']}")
     row = next((x for x in detail["rounds"] if x["round"] == rnd), None)
     if not row:
         raise Fail(f"{tgt['id']} 的接口没有 round {rnd}")
-    t.obs["rail_sha_link"] = bool(p.evaluate(
-        "() => !!document.querySelector('#run-rail table.grid tbody td.row-id a')"))
-    # 右栏会被并发刷新重建。先等这一行真的在；点完等 hash 真的变了，3 s 没变就重点
-    # （最多 3 次）。不用固定 sleep：慢的时候 sleep 会读成“点没生效”，快的时候又白等。
-    t.wait(p, f"() => [...document.querySelectorAll('#run-rail table.grid tbody tr')]"
-             f".some(tr => tr.dataset.round === {json.dumps(str(rnd))})", f"右栏第 {rnd} 行")
-    for attempt in range(1, 4):
-        clicked = p.evaluate("""n => { const tr = [...document.querySelectorAll('#run-rail table.grid tbody tr')]
-            .find(tr => tr.dataset.round === String(n)); if (tr) { tr.click(); return true; } return false; }""", rnd)
-        if not clicked:
-            raise Fail(f"右栏没有 round {rnd} 的行可点 | {t.where(p, '#run-rail')}")
-        try:
-            t.wait(p, "() => location.hash.startsWith('#/harness')", "跳到改 harness",
-                   timeout_ms=3000)
-            break
-        except Fail:
-            if attempt == 3:
-                raise Fail(f"点了 3 次 r{rnd} 的入口，hash 一直没变（{page_round(p)}）| url={p.url}")
-            # 右栏可能刚被重建：等它再次稳定到同一个 run，再点一次
-            t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-head .sub');"
-                     f" return s && s.textContent.trim() === {json.dumps(tgt['id'])};}}", "右栏")
+    sha = (row.get("harness_sha") or "")[:8]
+    if not sha:
+        raise Fail(f"该轮没有 harness_sha（接口为空）| url={p.url}")
+    link = p.locator(f'#run-rail tr[data-round="{rnd}"] td.row-id a')
+    link.wait_for()
+    if link.inner_text().strip() != sha:
+        raise Fail(f"分数旁的链接未显示接口中的 harness sha {sha} | {t.where(p, '#run-rail')}")
+    t.obs["rail_sha_link"] = True
+    link.click()
+    t.wait(p, "() => location.hash.startsWith('#/harness')", "跳到改 harness")
     # hash 变了不等于编辑器已经画到这一轮：显式等 diff 头出现且写着 round-N
     ed = t.wait(p, f"() => {{ const h = document.querySelector('#h-editor .diff-head');"
                    f" const v = h ? h.innerText.replace(/\\s+/g,' ').trim() : '';"
                    f" return v.includes('round-{rnd}') ? v : ''; }}", f"r{rnd} 的 diff 头")
-    t.wait(p, f"() => {{ const r = document.querySelector('#h-run');"
-             f" const n = document.querySelector('#h-round');"
-             f" return !!r && !!n && r.value === {json.dumps(tgt['id'])}"
-             f" && Number(n.value) === {rnd}; }}", "run/轮次选中")
+    _wait_version_round(t, p, tgt["id"], rnd)
     h = t.harness(p)
-    sha = (row.get("harness_sha") or "")[:8]
     if h["run"] != tgt["id"] or h["roundVal"] != rnd:
         raise Fail(f"点 r{rnd} 后落到的不是同一 run/轮：run={h['run']} round={h['roundVal']} | url={p.url} dom={trunc(ed)}")
-    if not sha:
-        raise Fail(f"该轮没有 harness_sha（接口为空）| url={p.url}")
     if sha not in ed:
         raise Fail(f"diff 头没有出现该轮 harness sha {sha} | url={p.url} sel=#h-editor .diff-head dom={trunc(ed)}")
-    return f"点 r{rnd} → #/harness，run/round 未变，diff 头含 sha {sha}（sha 文本本身不是 <a>）"
+    return f"点 r{rnd} 的 {sha} 链接后打开同一实验和轮次，diff 头也显示该 sha"
 
 
 @check("6-4", "6 实验详情", "running 的 run 不显示分数（列表只显示进度）", "S2")
@@ -922,23 +928,23 @@ def c6_4(t: UAT):
     live = next((r for r in got if r["id"] == _FIX_RUNNING["id"]), None)
     if live is None:
         raise Fail(f"拦截载荷里的 running 行没渲染出来（拿到 {[r['id'] for r in got]}）| {t.where(p, '#runs-table')}")
-    if "最好" not in cols:
-        raise Fail(f"列表没有“最好”列（表头 {cols}）| {t.where(p, '#runs-table')}")
-    idx = cols.index("最好")
+    if "最佳" not in cols:
+        raise Fail(f"列表没有“最佳”列（表头 {cols}）| {t.where(p, '#runs-table')}")
+    idx = cols.index("最佳")
     best = live["cells"][idx] if len(live["cells"]) > idx else ""
     if re.search(r"\d+\.\d+", best):
         rail0 = t.rail(p)
         prog0 = (rail0["text"].split("进度")[1:] or [""])[0]
-        raise Fail(f"running 行显示了分数 最好={best!r}（应只显示进度 {trunc(prog0, 20)!r}；"
+        raise Fail(f"running 行显示了分数 最佳={best!r}（应只显示进度 {trunc(prog0, 20)!r}；"
                    f"真实数据当前无 running 行，本项用拦截载荷）"
                    f" | url={p.url} sel=#runs-table tr[data-run] dom={trunc(live['cells'])}")
-    if "running" not in live["pill"]:
-        raise Fail(f"running 行状态不是 running 而是 {live['pill']!r} | url={p.url}")
+    if "运行中" not in live["pill"]:
+        raise Fail(f"running 行状态不是运行中 而是 {live['pill']!r} | url={p.url}")
     if "7" not in live["pill"]:
         raise Fail(f"running 行没有显示进度（progress.done=7）而是 {live['pill']!r} | url={p.url}")
     rail = t.rail(p)
     prog = next((x for x in rail["text"].split("进度")[1:]), "")
-    return (f"running 行：最好={best!r}（应不显示分数）、状态={live['pill']!r}；"
+    return (f"running 行：最佳={best!r}（应不显示分数）、状态={live['pill']!r}；"
             f"右栏进度={trunc(prog, 30)}（拦截载荷，未起 driver）")
 
 
@@ -961,15 +967,15 @@ def c6_5(t: UAT):
     inv = next((r for r in got if r["id"] == _FIX_INVALID["id"]), None)
     if inv is None:
         raise Fail(f"拦截载荷里的 invalid 行没渲染 | {t.where(p, '#runs-table')}")
-    if "最好" not in cols or "状态" not in cols:
+    if "最佳" not in cols or "状态" not in cols:
         raise Fail(f"列表缺列（表头 {cols}）| {t.where(p, '#runs-table')}")
-    i_best, i_state = cols.index("最好"), cols.index("状态")
+    i_best, i_state = cols.index("最佳"), cols.index("状态")
     best = inv["cells"][i_best] if len(inv["cells"]) > i_best else ""
     if re.search(r"\d", best):
         raise Fail(f"invalid 行（score=null, n_invalid=3）显示了 {best!r}，应为 —"
                    f" | url={p.url} sel=#runs-table tr[data-run] dom={trunc(inv['cells'])}")
-    if not re.search(r"invalid\s*3", inv["pill"]):
-        raise Fail(f"invalid 行状态徽章是 {inv['pill']!r}，应含 'invalid 3' | url={p.url}")
+    if not re.search(r"无效\s*3", inv["pill"]):
+        raise Fail(f"invalid 行状态徽章是 {inv['pill']!r}，应含 '无效 3' | url={p.url}")
     # 真实数据交叉核对（当前只有一个 invalid run）
     real = t.samples.get("invalid")
     real_note = "真实数据里没有 invalid run"
@@ -985,14 +991,14 @@ def c6_5(t: UAT):
             i_st2 = c2.index("状态")
             pick = lambda cs, i=i_st2: (cs[i] if cs and len(cs) > i else cs)  # noqa: E731
         state_cell = pick(cells)
-        if cells and not re.search(r"invalid", str(state_cell)):
-            raise Fail(f"真实 invalid run {real['id']} 的状态列是 {state_cell!r}，没有标 invalid"
+        if cells and "无效" not in str(state_cell):
+            raise Fail(f"真实 invalid run {real['id']} 的状态列是 {state_cell!r}，没有标为无效"
                        f" | url={p2.url} sel=#runs-table dom={trunc(cells)}")
         real_note = f"真实 invalid run {real['id']}: 状态列={trunc(state_cell)}"
-    return f"拦截载荷 invalid 行最好={best!r}、徽章={inv['pill']!r}；{real_note}"
+    return f"拦截载荷 invalid 行最佳={best!r}、徽章={inv['pill']!r}；{real_note}"
 
 
-@check("6-6", "6 实验详情", "单点 run 说明“没有曲线”，不画假曲线", "S2")
+@check("6-6", "6 实验详情", "单点 run 只画实测点，不画虚构的连线", "S2")
 def c6_6(t: UAT):
     single = t.samples.get("single")
     if not single:
@@ -1002,13 +1008,16 @@ def c6_6(t: UAT):
     p.evaluate("() => document.querySelector('[data-kind=\"eval\"]').click()")
     t.wait(p, f"() => !!document.querySelector('#runs-table tr[data-run=\"{single['id']}\"]')", "eval 行")
     p.evaluate("id => document.querySelector('#runs-table tr[data-run=\"' + id + '\"]').click()", single["id"])
-    t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-head .sub'); return s && s.textContent.trim() === {json.dumps(single['id'])};}}", "右栏")
+    t.wait(p, f"() => {{const s=document.querySelector('#run-rail .card-title .sub'); return s && s.textContent.trim() === {json.dumps(single['id'])};}}", "右栏")
+    rounds = t.api("/api/runs/" + urllib.parse.quote(single["id"], safe=""))["rounds"]
+    expected = sum(point["score"] is not None for point in rounds)
+    if expected:
+        t.wait(p, "() => !!document.querySelector('#run-rail [role=img] svg')", "单次实测图")
     rail = t.rail(p)
-    if rail["hasCurve"]:
-        raise Fail(f"单点 run 画了曲线 | {t.where(p, '#run-rail')}")
-    if not any("没有曲线" in n or "一个测点" in n for n in rail["notice"]):
-        raise Fail(f"单点 run 没有说明“只有一个测点，没有曲线” | {t.where(p, '#run-rail')}")
-    return f"{single['id']}：无曲线，提示={trunc([n for n in rail['notice'] if '曲线' in n or '测点' in n][0])}"
+    if rail["hasLine"] or rail["pts"] != expected or len(rail["rows"]) != 1:
+        raise Fail(f"单点 run 绘制 {rail['pts']} 点、连线={rail['hasLine']}、表格 {len(rail['rows'])} 行；"
+                   f"接口有 {expected} 个实测点 | {t.where(p, '#run-rail')}")
+    return f"{single['id']}：{expected} 个实测点，无连线，每轮表 1 行"
 
 
 # ═══════════════════════════════════════════════════════ 场景 7：深链接
@@ -1019,12 +1028,12 @@ def c7_1(t: UAT):
         raise Blocked("真实数据里没有多轮 run")
     rid = tgt["id"]
     p = t.open(f"/#/runs/{rid}", wait_ms=1500)
-    t.wait(p, "() => { const s = document.querySelector('#run-rail .card-head .sub'); return !!(s && s.textContent.trim()); }",
+    t.wait(p, "() => { const s = document.querySelector('#run-rail .card-title .sub'); return !!(s && s.textContent.trim()); }",
            "右栏头", timeout_ms=8000)
     rail = t.rail(p)
     if rail["id"] != rid:
         raise Fail(f"深链接 {rid} 落到的是 {rail['id']!r}（闪回了列表）| url={p.url} "
-                   f"sel=#run-rail .card-head .sub dom={trunc(rail['head'])}")
+                   f"sel=#run-rail .card-title .sub dom={trunc(rail['head'])}")
     return f"{rid} 落到同一 run"
 
 
@@ -1037,11 +1046,11 @@ def c7_2(t: UAT):
     p = t.open(f"/#/runs/{rid}", wait_ms=1500)
     p.reload(wait_until="domcontentloaded")
     p.wait_for_timeout(1200)
-    t.wait(p, "() => { const s = document.querySelector('#run-rail .card-head .sub'); return !!(s && s.textContent.trim()); }",
+    t.wait(p, "() => { const s = document.querySelector('#run-rail .card-title .sub'); return !!(s && s.textContent.trim()); }",
            "右栏头", timeout_ms=8000)
     rail = t.rail(p)
     if rail["id"] != rid:
-        raise Fail(f"刷新后落到 {rail['id']!r} | url={p.url} sel=#run-rail .card-head .sub "
+        raise Fail(f"刷新后落到 {rail['id']!r} | url={p.url} sel=#run-rail .card-title .sub "
                    f"dom={trunc(rail['head'])}")
     return f"刷新后仍是 {rid}"
 
@@ -1057,11 +1066,11 @@ def c7_3(t: UAT):
     t._instrument(p2)
     p2.goto(f"{t.url}/#/runs/{rid}", wait_until="domcontentloaded", timeout=t.timeout_ms)
     p2.wait_for_timeout(1500)
-    t.wait(p2, "() => { const s = document.querySelector('#run-rail .card-head .sub'); return !!(s && s.textContent.trim()); }",
+    t.wait(p2, "() => { const s = document.querySelector('#run-rail .card-title .sub'); return !!(s && s.textContent.trim()); }",
            "右栏头", timeout_ms=8000)
     rail = t.rail(p2)
     if rail["id"] != rid:
-        raise Fail(f"新标签落到 {rail['id']!r} | url={p2.url} sel=#run-rail .card-head .sub "
+        raise Fail(f"新标签落到 {rail['id']!r} | url={p2.url} sel=#run-rail .card-title .sub "
                    f"dom={trunc(rail['head'])}")
     return f"新标签仍是 {rid}"
 
@@ -1069,12 +1078,13 @@ def c7_3(t: UAT):
 @check("7-4", "7 深链接", "直接打开 #/harness 可用（不是“没有 run”）", "S1")
 def c7_4(t: UAT):
     p = t.open("/#/harness", wait_ms=2500)
+    p.click("#h-tree-btn")
     h = t.harness(p)
-    if "没有 run" in h["tree"] or not h["runOpts"]:
-        raise Fail(f"直接打开 #/harness 时视图是空的（run 下拉 {len(h['runOpts'])} 项），"
-                   f"而 /api/runs 有 {t.api('/api/runs')['count']} 个 run | url={p.url} "
-                   f"sel=#h-tree dom={trunc(h['tree'])}")
-    return f"直接打开可用，run 下拉 {len(h['runOpts'])} 项"
+    count = t.api("/api/runs")["count"]
+    if not h["run"] or count > 0 and h["run"] == "__base__":
+        raise Fail(f"直接打开 #/harness 没有对应的版本选择，接口有 {count} 个 run | "
+                   f"{t.where(p, '#h-picker')}")
+    return f"直接打开可用，选择器选中 {h['run']}"
 
 
 @check("7-5", "7 深链接", "深链接到 eval 的 run 会自动切到对应 kind", "S2")
@@ -1086,11 +1096,11 @@ def c7_5(t: UAT):
         raise Blocked("取样 run 不是 eval")
     rid = ev["id"]
     p = t.open(f"/#/runs/{rid}", wait_ms=1500)
-    t.wait(p, "() => { const s = document.querySelector('#run-rail .card-head .sub'); return !!(s && s.textContent.trim()); }",
+    t.wait(p, "() => { const s = document.querySelector('#run-rail .card-title .sub'); return !!(s && s.textContent.trim()); }",
            "右栏头", timeout_ms=8000)
     rail = t.rail(p)
     if rail["id"] != rid:
-        raise Fail(f"深链接 {rid} 落到 {rail['id']!r} | url={p.url} sel=#run-rail .card-head .sub dom={trunc(rail['head'])}")
+        raise Fail(f"深链接 {rid} 落到 {rail['id']!r} | url={p.url} sel=#run-rail .card-title .sub dom={trunc(rail['head'])}")
     chip = p.evaluate("""() => [...document.querySelectorAll('[data-kind]')]
         .filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.kind)""")
     if chip != ["eval"]:
@@ -1104,17 +1114,25 @@ def c7_5(t: UAT):
 @check("7-6", "7 深链接", "深链接到不存在的 id 有明确说明、不拿别的 run 顶替", "S2")
 def c7_6(t: UAT):
     bogus = "rsi10-20260101T000000Z-no-such-run-train"
+    console_start = len(t.console)
     p = t.open(f"/#/runs/{bogus}", wait_ms=1500)
-    t.wait(p, "() => { const r = document.querySelector('#run-rail'); return !!(r && r.innerText.trim().length > 4); }",
-           "右栏说明", timeout_ms=8000)
+    t.wait(p, "() => !!document.querySelector('#run-rail [role=alert]')", "右栏说明", timeout_ms=8000)
     rail = t.rail(p)
-    errs = [e for e in t.console if bogus in (e.get("url") or "")] or list(t.console)
     if rail["id"]:
         raise Fail(f"不存在的 run 却显示了另一个 run 的卡片（{rail['id']}）| url={p.url} "
-                   f"sel=#run-rail .card-head .sub dom={trunc(rail['head'])}")
+                   f"sel=#run-rail .card-title .sub dom={trunc(rail['head'])}")
     txt = rail["text"]
     if bogus not in txt and "找不到" not in txt and "没有" not in txt:
         raise Fail(f"右栏没有说明“找不到这个 run”| url={p.url} sel=#run-rail dom={trunc(txt)}")
+    expected_path = "/api/runs/" + bogus
+    errs = []
+    for entry in t.console[console_start:]:
+        if (entry["kind"] == "console" and entry["text"].startswith("Failed to load resource:")
+                and "404" in entry["text"]
+                and urllib.parse.urlsplit(entry["url"]).path == expected_path):
+            entry["kind"] = "expected-http-404"
+        else:
+            errs.append(entry)
     if errs:
         e = errs[0]
         raise Fail(f"深链接不存在的 id 触发控制台报错：{trunc(e['text'])} | url={e['url']}")
@@ -1132,10 +1150,7 @@ def c7_7(t: UAT):
         if phase == "刷新后":
             p.reload(wait_until="domcontentloaded")
             p.wait_for_timeout(1200)
-        t.wait(p, "() => [...document.querySelectorAll('#h-run option')].length > 1", "run 下拉")
-        t.wait(p, "() => document.querySelector('#h-run').value === " + json.dumps(tgt["id"]), f"{phase} run")
-        t.wait(p, f"() => Number(document.querySelector('#h-round').value) === {rnd}", f"{phase} round",
-               timeout_ms=8000)
+        _wait_version_round(t, p, tgt["id"], rnd, timeout_ms=8000)
         ed = t.editor(p)
         if f"round-{rnd}" not in ed["head"]:
             raise Fail(f"{phase}：落到 r{page_round(p)} 而不是 r{rnd} | url={p.url} "
@@ -1224,58 +1239,33 @@ def _patch_files(t: UAT, run_id: str, n: int):
     }
 
 
-def _pick_round(t: UAT, page, run_id: str, rnd: int, timeout_ms: int = 15000) -> bool:
-    """把改 harness 视图稳定地选到 (run, round)。
+def _wait_version_round(t: UAT, page, run_id: str, rnd: int, timeout_ms: int = 15000):
+    t.wait(page, f"""() => document.querySelector('#h-picker [data-run][aria-pressed=true]')?.dataset.run
+        === {json.dumps(run_id)} && document.querySelector('#h-round')?.value === {json.dumps(str(rnd))}""",
+           f"{run_id} r{rnd} 已选中", timeout_ms=timeout_ms)
 
-    应用会并发重渲染、也会把选中项写回 URL，所以不能靠“选一次就算数”：
-    这里按 deadline 轮询，必要时强制重渲染一次。
-    """
-    end = time.time() + timeout_ms / 1000.0
-    last_err = ""
-    while time.time() < end:
-        try:
-            h = t.harness(page)
-        except Exception:  # noqa: BLE001
-            page.wait_for_timeout(200)
-            continue
-        if not h["runOpts"]:
-            page.wait_for_timeout(200)
-            continue
-        if h["run"] != run_id:
-            if run_id not in h["runOpts"]:
-                last_err = f"run 下拉里没有 {run_id}（{len(h['runOpts'])} 项）"
-            else:
-                page.select_option("#h-run", run_id)
-            page.wait_for_timeout(400)
-            continue
-        has = page.evaluate(f"() => [...document.querySelectorAll('#h-round option')]"
-                            f".some(o => o.value === '{rnd}')")
-        if not has:
-            # 视图可能还停在上一轮的渲染上：点一次导航强制重渲染
-            page.evaluate("() => document.querySelector('a[data-view-link=harness]').click()")
-            page.wait_for_timeout(500)
-            continue
-        if h["roundVal"] == rnd:
-            page.wait_for_timeout(450)
-            if t.harness(page)["roundVal"] == rnd:
-                return True
-        else:
-            page.select_option("#h-round", str(rnd))
-        page.wait_for_timeout(300)
-    print(f"    （选轮次没稳住：{last_err or '详见证据'}）", flush=True)
-    return False
+
+def _pick_round(t: UAT, page, run_id: str, rnd: int, timeout_ms: int = 15000):
+    """使用实际可操作的搜索弹层和轮次下拉选择版本。"""
+    picker = page.locator("#h-picker")
+    trigger = page.locator("#h-tree-btn")
+    trigger.wait_for(timeout=timeout_ms)
+    if t.harness(page)["run"] != run_id:
+        if not picker.is_visible():
+            trigger.click()
+        picker.locator('input[type="search"]').fill(run_id)
+        picker.locator(f'[data-run={json.dumps(run_id)}]').click(timeout=timeout_ms)
+    if picker.is_visible():
+        trigger.click()
+    choose_option(page.locator("#h-round"), str(rnd), timeout=timeout_ms)
+    _wait_version_round(t, page, run_id, rnd, timeout_ms)
 
 
 def _goto_diff(t: UAT, page, run_id: str, rnd: int):
     """从列表页走 UI 进 harness（不靠深链接），选中 run + 轮，并等到渲染稳定。"""
-    if not page.evaluate("() => location.hash.startsWith('#/harness')"):
-        page.evaluate("() => document.querySelector('a[data-view-link=harness]').click()")
-    t.wait(page, "() => [...document.querySelectorAll('#h-run option')].length > 1", "run 下拉")
-    if not _pick_round(t, page, run_id, rnd):
-        ed = page.evaluate("() => { const h = document.querySelector('#h-editor .diff-head');"
-                           " return h ? h.innerText.replace(/\\s+/g,' ').trim() : ''; }")
-        raise Fail(f"{run_id} 选不到 r{rnd}（选择被并发渲染重置）| url={page.url} "
-                   f"sel=#h-round dom={trunc(ed)}")
+    if not page.locator("#view-harness").is_visible():
+        page.locator('.nav-item[href="/#/version"]').click()
+    _pick_round(t, page, run_id, rnd)
     head = t.wait(page, "() => { const h = document.querySelector('#h-editor .diff-head');"
                         f" return h && h.innerText.includes('round-{rnd}') ? "
                         "h.innerText.replace(/\\s+/g,' ').trim() : ''; }", f"r{rnd} 的 diff 头", timeout_ms=6000)
@@ -1315,7 +1305,7 @@ def c8_1(t: UAT):
         for i, f in enumerate(files):
             got = None
             for _try in range(3):
-                p.select_option("#h-patch-file", str(i))
+                choose_option(p.locator("#h-patch-file"), str(i))
                 p.wait_for_timeout(350)
                 got = t.editor(p)
                 if (got["add"], got["del"]) == (f["add"], f["del"]):
@@ -1370,7 +1360,7 @@ def c8_2(t: UAT):
             h2 = t.harness(p)
             third = t.editor(p)
             if h2["run"] != other["id"]:
-                raise Fail(f"切到另一个 run 后下拉是 {h2['run']!r} | url={p.url} sel=#h-run")
+                raise Fail(f"切到另一个 run 后选择器是 {h2['run']!r} | url={p.url} sel=#h-picker")
             w2 = _patch_files(t, other["id"], h2["roundVal"])
             if (third["add"], third["del"]) != (w2["plus"], w2["minus"]):
                 raise Fail(f"{other['id']} r{h2['roundVal']} 渲染 +{third['add']}/−{third['del']} != patch "
@@ -1490,15 +1480,10 @@ def c8_6(t: UAT):
     if not tgt:
         raise Blocked("没有多轮 run")
     if bare is None:
-        return "该 run 每轮都有 patch，本项无处触发"
+        raise Blocked("该 run 每轮都有 patch，本项缺少无 patch 样本")
     p = t.open("/#/runs")
     t.wait(p, "() => !!document.querySelector('#runs-table tbody tr[data-run]')", "study 行")
-    p.evaluate("() => document.querySelector('a[data-view-link=harness]').click()")
-    t.wait(p, "() => [...document.querySelectorAll('#h-run option')].length > 1", "run 下拉")
-    t.wait(p, "() => [...document.querySelectorAll('#h-round option')].some(o => Number(o.value) === 0)",
-           "轮次下拉有 r0")
-    if not _pick_round(t, p, tgt["id"], bare):
-        raise Fail(f"选不到没有 patch 的 r{bare} | {t.where(p, '#h-round')}")
+    _goto_diff(t, p, tgt["id"], bare)
     # _pick_round 只确认了 select 的值；编辑器是另一段异步渲染。这里显式等 diff 头
     # 写着 round-N、空态连续两次读数一致，再取文本 —— 不靠固定 sleep。
     settled = t.stable(p, f"""() => {{
@@ -1514,9 +1499,9 @@ def c8_6(t: UAT):
         raise Fail(f"选了 r{bare}，编辑器却停在 {settled} | url={p.url} sel=#h-round")
     ed = t.editor(p)
     note = "；".join(ed["note"]) or trunc(ed["head"])
-    if not ed["note"] and (ed["add"] or ed["del"] or ed["total"]):
+    if ed["add"] or ed["del"] or ed["total"]:
         raise Fail(f"r{bare} 没有 patch 却渲染了改动内容 | url={p.url} sel=#h-editor dom={trunc(ed['head'])}")
-    if "没有 diff" not in note and "未记录" not in note and "不存在" not in note:
+    if "没有可显示的补丁" not in note:
         raise Fail(f"r{bare} 没有明确说明“这一轮没有 diff” | url={p.url} sel=#h-editor dom={trunc(note)}")
     return f"r{bare}：{trunc(note)}"
 
@@ -1553,25 +1538,27 @@ def c10_1(t: UAT):
     if not tgt or rnd is None:
         raise Blocked("没有多轮 run")
     run = t.runs_root / tgt["id"]
-    tr = len(list((run / f"round{rnd}_traces").glob("*.jsonl"))) if (run / f"round{rnd}_traces").is_dir() else 0
-    vd = len(list((run / "verdicts" / f"round-{rnd}").glob("*.json"))) if (run / "verdicts" / f"round-{rnd}").is_dir() else 0
+    source_traces = run / f"round{rnd}_traces"
+    source_verdicts = run / "verdicts" / f"round-{rnd}"
+    tr = str(len(list(source_traces.glob("*.jsonl")))) if source_traces.is_dir() else "—"
+    vd = str(len(list(source_verdicts.glob("*.json")))) if source_verdicts.is_dir() else "—"
     p = t.open("/#/runs")
     t.wait(p, "() => !!document.querySelector('#runs-table tbody tr[data-run]')", "study 行")
-    p.evaluate("() => document.querySelector('a[data-view-link=harness]').click()")
-    t.wait(p, "() => [...document.querySelectorAll('#h-run option')].length > 1", "run 下拉")
     _goto_diff(t, p, tgt["id"], rnd)
     h = t.harness(p)
     kv = h["kv"]
     cell = kv.get("轨迹 / 判定", "")
-    m = re.match(r"(\d+)\s*条\s*/\s*(\d+)\s*条", cell)
+    m = re.match(r"(\d+|—)\s*条\s*/\s*(\d+|—)\s*条", cell)
     if not m:
         raise Fail(f"右栏没有“轨迹 / 判定”计数（kv={list(kv)}）| url={p.url} sel=#h-explain dom={trunc(h['kv'])}")
-    got_tr, got_vd = int(m.group(1)), int(m.group(2))
+    got_tr, got_vd = m.groups()
     if (got_tr, got_vd) != (tr, vd):
         raise Fail(f"页面 {got_tr}/{got_vd} 条 != 磁盘 {tr}/{vd} | url={p.url} sel=#h-explain dl.kv dom={trunc(cell)}")
-    if f"{tr} 条" not in h["tree"]:
-        raise Fail(f"左树没显示 {tr} 条轨迹 | url={p.url} sel=#h-tree dom={trunc(h['tree'])}")
-    return f"r{rnd}: 页面轨迹 {got_tr} / 判定 {got_vd} = 磁盘 {tr}/{vd}；左树也写了 {tr} 条"
+    trace_text = p.locator(f'#h-tree a[href^="/trace.html?"][href$="round={rnd}"]').inner_text().strip()
+    trace_label = f"round{rnd}_traces/" + (f" · {tr}" if source_traces.is_dir() else "")
+    if re.sub(r"\s+", " ", trace_text) != trace_label:
+        raise Fail(f"左树轨迹标签与磁盘记录不一致 | url={p.url} sel=#h-tree dom={trunc(h['tree'])}")
+    return f"r{rnd}: 页面轨迹 {got_tr} / 判定 {got_vd} = 磁盘 {tr}/{vd}；左树标签相符"
 
 
 # ─────────────────────────────────────────────────────── 轨迹视图（/trace.html）
@@ -1583,12 +1570,8 @@ def _trace_sample(t: UAT) -> dict:
 
 
 def _open_trace(t: UAT, run_id: str, rnd: int):
-    """打开轨迹页，等清单与自动打开的首条轨迹都落地。
-
-    页面在 loadTasks 末尾会自动 openTask(第一条)；不等它落地就点别的任务，
-    两个 fetch 会抢着写 #vhead，读到的可能不是点的那条。这是等界面，不是等时间。
-    """
-    p = t.open(f"/trace.html?run={urllib.parse.quote(run_id)}&round={rnd}")
+    """打开轨迹页，等清单和首条轨迹都可见。"""
+    p = t.open("/trace.html?" + urllib.parse.urlencode({"run": run_id, "round": rnd}))
     t.wait(p, "() => document.querySelectorAll('#tasks .task').length > 0", "任务清单")
     t.wait(p, "() => { const tid = document.querySelector('#vhead .tid');"
              " return !!(tid && tid.textContent.trim()); }", "首条轨迹渲染")
@@ -1600,8 +1583,9 @@ def _click_task(t: UAT, page, name: str, task_id: str):
         .find(x => x.dataset.name === name); if (b) { b.click(); return true; } return false; }""", name)
     if not ok:
         raise Fail(f"任务清单里找不到 {name} | {t.where(page, '#tasks')}")
-    t.wait(page, f"() => (document.querySelector('#vhead .tid') || {{}}).textContent.trim()"
-                 f" === {json.dumps(task_id)}", f"头部换成 {task_id[:40]}")
+    t.wait(page, f"""() => document.querySelector('#tasks .task[aria-current=true]')?.dataset.name
+        === {json.dumps(name)} && document.querySelector('#vhead .tid')?.textContent.trim()
+        === {json.dumps(task_id)}""", f"头部换成 {task_id[:40]}")
 
 
 @check("10-2", "10 轨迹", "清单条数 = 接口 count；选中任务步骤卡数 = 真实 jsonl 的 step 事件", "S1")
@@ -1613,25 +1597,25 @@ def c10_2(t: UAT):
     if got != api["count"]:
         raise Fail(f"清单 {got} 条 != 接口 count {api['count']} | url={p.url} sel=#tasks")
     chip = t.stable(p, "() => (document.querySelector('#count') || {}).textContent.trim()")
-    m = re.match(r"(\d+)\s*/\s*(\d+)\s*条\s*·\s*r(\d+)", chip or "")
+    m = re.fullmatch(r"(\d+)\s*/\s*(\d+)\s*·\s*r(\d+)", chip or "")
     if not m or (int(m.group(1)), int(m.group(2)), int(m.group(3))) != (
             api["count"], api["count"], s["round"]):
-        raise Fail(f"计数 chip {chip!r} != 清单/接口（应 {api['count']} / {api['count']} 条 · "
+        raise Fail(f"计数 chip {chip!r} != 清单/接口（应 {api['count']} / {api['count']} · "
                    f"r{s['round']}）| url={p.url} sel=#count")
 
     chosen = next((x for x in api["tasks"] if x["name"] == s["steps_task"]), None)
     if not chosen:
         raise Fail(f"接口清单里没有选样任务 {s['steps_task']} | url={p.url}")
     _click_task(t, p, chosen["name"], chosen["task_id"])
-    # 页面上真正的“步骤卡”：.step-no 写着 step N（identity 那张不算一步）
+    # Count the real visible summaries for model replies and commands.
     ui = t.stable(p, """() => {
-        const nums = [...document.querySelectorAll('#tl .step-card .step-no')]
-            .map(e => e.textContent.trim())
-            .filter(s => /^step\\s+\\d+$/.test(s))
-            .map(s => Number(s.split(/\\s+/)[1]));
-        return {cards: nums.length, distinct: new Set(nums).size,
-                first: nums.length ? nums[0] : null,
-                last: nums.length ? nums[nums.length - 1] : null};
+        const cards = [...document.querySelectorAll('#tl details[data-event] > summary')]
+            .filter(summary => ['模型回复', '执行命令'].includes(summary.querySelector('span')?.textContent.trim()));
+        const nums = cards.flatMap(summary => {
+            const match = /^步骤\\s+(\\d+)$/.exec(summary.querySelector('strong')?.textContent.trim() ?? '');
+            return match ? [Number(match[1])] : [];
+        });
+        return {cards: cards.length, distinct: new Set(nums).size};
     }""", samples=2)
     events, bad = _read_jsonl(
         t.runs_root / s["run"] / f"round{s['round']}_traces" / chosen["name"])
@@ -1639,14 +1623,15 @@ def c10_2(t: UAT):
     n_cmd = sum(1 for e in events if "command" in e)
     n_step = sum(1 for e in events if "step" in e)
     want_cards = n_reply + n_cmd          # 每个 reply / command 各渲染一张步骤卡
-    want_steps = len({e.get("step") for e in events if "reply" in e or "command" in e})
+    want_steps = len({e["step"] for e in events
+                      if ("reply" in e or "command" in e) and isinstance(e.get("step"), int)})
     if ui["cards"] != want_cards:
         raise Fail(f"渲染 {ui['cards']} 张步骤卡 != 真实 jsonl {n_reply} 个 reply + "
-                   f"{n_cmd} 个 command = {want_cards} | url={p.url} sel=#tl .step-no "
+                   f"{n_cmd} 个 command = {want_cards} | url={p.url} sel=#tl details[data-event] "
                    f"dom={trunc(ui)}")
     if ui["distinct"] != want_steps:
         raise Fail(f"渲染 {ui['distinct']} 个不同步号 != 真实 jsonl {want_steps} 个"
-                   f"（reply/执行事件的 step 去重）| url={p.url} sel=#tl .step-no")
+                   f"（reply/执行事件的 step 去重）| url={p.url} sel=#tl details[data-event]")
     return (f"{chosen['task_id'][:44]}：{ui['cards']} 张步骤卡 = 磁盘 {n_reply} reply + "
             f"{n_cmd} 执行；去重 {ui['distinct']} 步 = {want_steps}；"
             f"jsonl 共 {n_step} 行带 step 字段、坏行 {bad}")
@@ -1670,8 +1655,8 @@ def c10_3(t: UAT):
                    f"（多 {sorted(set(shown) - set(want))[:3]} 少 "
                    f"{sorted(set(want) - set(shown))[:3]}）| url={p.url} sel=#tasks .task")
     chip = t.stable(p, "() => (document.querySelector('#count') || {}).textContent.trim()")
-    if (chip or "") != f"{len(want)} / {api['count']} 条 · r{s['round']}":
-        raise Fail(f"筛选后计数 chip {chip!r} != {len(want)} / {api['count']} 条 · "
+    if (chip or "") != f"{len(want)} / {api['count']} · r{s['round']}":
+        raise Fail(f"筛选后计数 chip {chip!r} != {len(want)} / {api['count']} · "
                    f"r{s['round']} | url={p.url} sel=#count")
 
     # 回到“全部”，再点长输出任务（选样任务是按磁盘最长 output 挑的）
@@ -1685,8 +1670,15 @@ def c10_3(t: UAT):
         raise Fail(f"接口清单里没有长输出任务 {s['long_task']} | url={p.url}")
     _click_task(t, p, chosen["name"], chosen["task_id"])
 
+    p.evaluate("""() => {
+        for (const summary of document.querySelectorAll('#tl details[data-event] > summary')) {
+            if (!summary.parentElement.open && summary.querySelector('span')?.textContent.trim() === '执行命令')
+                summary.click();
+        }
+    }""")
+    t.wait(p, "() => !!document.querySelector('#tl .cmd [data-expand]')", "命令正文与展开控件")
     folded = t.stable(p, """() => [...document.querySelectorAll('#tl .cmd [data-expand]')]
-        .map(b => { const pre = b.closest('.cmd').querySelector('.out');
+        .map(b => { const pre = b.previousElementSibling;
             return {label: b.textContent.trim(), h: pre.clientHeight, sh: pre.scrollHeight,
                     text: pre.scrollHeight > pre.clientHeight + 8 ? pre.textContent : ''}; })
         .filter(x => x.text)""", samples=2)
@@ -1696,7 +1688,7 @@ def c10_3(t: UAT):
     target = max(folded, key=lambda x: (x["sh"], len(x["text"])))
     events, _bad = _read_jsonl(
         t.runs_root / s["run"] / f"round{s['round']}_traces" / chosen["name"])
-    lm = re.search(r"(\d+)\s*行\s*/\s*(\d+)\s*字符", target["label"])
+    lm = re.search(r"(\d+)\s*行\s*[,，/]\s*(\d+)\s*字符", target["label"])
     if not lm:
         raise Fail(f"展开按钮没有“N 行 / M 字符”标注：{target['label']!r} | "
                    f"url={p.url} sel=button[data-expand]")
@@ -1706,8 +1698,8 @@ def c10_3(t: UAT):
         if "command" not in e:
             continue
         out = str(e.get("output") or "")
-        # 服务端最多给 6000 字符；前端只去掉尾部空白，然后把**全文**放进 DOM
-        raw = out[:6000].rstrip()
+        # The server bounds the text; the browser preserves every returned character.
+        raw = out[:6000]
         if raw != target["text"]:
             continue
         parts = raw.split("\n")
@@ -1728,7 +1720,7 @@ def c10_3(t: UAT):
         raise Fail(f"选中的长输出在折叠态没有被裁（scrollHeight {before['sh']} <= "
                    f"clientHeight {before['h']}）| url={p.url}")
     hit = p.evaluate("""text => { for (const b of document.querySelectorAll('#tl .cmd [data-expand]')) {
-        const pre = b.closest('.cmd').querySelector('.out');
+        const pre = b.previousElementSibling;
         if (pre && pre.textContent === text) { b.click(); return true; } } return false; }""",
                      target["text"])
     if not hit:
@@ -1821,7 +1813,7 @@ BLOCKED = [
 
 # ═══════════════════════════════════════════════════════ 场景 13：覆盖矩阵
 #: 已删除的判定项：它们判定的**屏**已经从 console 删掉了，所以连同判定项一起删。
-#: 这不是放宽任何断言 —— 保留的 36 项一字未改，改的只是被删屏的入口。
+#: 保留项按当前可见界面和磁盘记录核对，已移除功能单独记录。
 #: 这一节会原样写进每次运行生成的记录，所以分母从 41 变 36 是可见、可核对的。
 DELETED = [
     ("13-1", "13 覆盖", "覆盖矩阵 = /api/coverage：方法行数、头条 有效/应有、格子点到 run",
@@ -1834,7 +1826,7 @@ DELETED = [
     ("11-2", "11 方法页", "“规则测试 有/缺”与磁盘一致",
      "同上：方法表不存在了，判定的那几列也随之不存在。"),
     ("11-3", "11 方法页", "只读：无起跑控件、全程无非 GET 请求",
-     "同上。只读边界仍由 S0 项（8-7 / 10-4）与 `server.py` 无 do_POST 覆盖。"),
+     "同上。只读边界仍由 S0 项（8-7 / 10-4）与验收专用服务的写请求守卫覆盖。"),
     ("11-4", "11 方法页", "方法表只列真实方法（不含 __pycache__ 等）",
      "同上：没有方法表可查。/api/methods 的过滤仍在服务端，留着以后重接。"),
 ]
@@ -1913,7 +1905,7 @@ def _submission_projection(t: UAT):
     if receipt.get('status')!='scored' or receipt.get('exit_code')!=0:
         raise Fail('receipt does not prove scored with driver exit0')
     sys.path.insert(0,str(CONSOLE.parent))
-    from console.submissions import read_submission_result
+    from console.submission.service import read_submission_result
     try:
         return read_submission_result(run,receipt=receipt)
     except (ValueError,OSError) as exc:
@@ -2111,8 +2103,9 @@ def write_record(t: UAT, auto, passed, blocked: int, partial: str = "",
     now = dt.datetime.now(dt.timezone.utc)
     submission_rows = {sid:{'result':value['res'],'evidence':value['ev']} for sid,value in t.results.items()
                        if sid.startswith('14-')}
+    submission_source = CONSOLE / 'submission' / 'service.py'
     source = {'observer_sha256':hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest(),
-              'backend_sha256':hashlib.sha256((CONSOLE/'submissions.py').read_bytes()).hexdigest() if t.local_server else None}
+              'backend_sha256':hashlib.sha256(submission_source.read_bytes()).hexdigest() if t.local_server else None}
     (t.evidence/'submission-checks.json').write_text(json.dumps({'submission_id':t.submission_id,
         'required':t.submission_required,'trusted_runs_root':str(t.submission_runs_root),
         'source':source,'checks':submission_rows,'requests':t.reqs},ensure_ascii=False,indent=2))
@@ -2137,7 +2130,7 @@ def write_record(t: UAT, auto, passed, blocked: int, partial: str = "",
         "",
         "| | |",
         "| --- | --- |",
-        f"| 版本 / commit | `{t.commit}`（server.py + 四个静态文件的 sha256 前 10 位） |",
+        f"| 版本 / commit | `{t.commit}`（server.py、页面入口及入口构建资源的 SHA-256 前 10 位） |",
         f"| 文件指纹 | `{trunc(t.version, 400)}` |",
         "| 测试台 | B 只读实测（不起 driver、不发 POST） |",
         f"| 浏览器 + 版本 | Chromium {t.browser.version if t.browser else '?'} / Playwright（headless） |",
@@ -2236,7 +2229,7 @@ def write_record(t: UAT, auto, passed, blocked: int, partial: str = "",
         "",
         "## 自动化说明（与手工记录的差别）",
         "",
-        "- 一次运行覆盖四屏（实验 / 覆盖 / 轨迹 / 版本）：冷启动、实验列表筛选、实验详情/曲线、"
+        "- 一次运行覆盖实验、轨迹和版本：冷启动、实验列表筛选、实验详情/曲线、"
         "深链接、diff/文件视图、轨迹计数与轨迹浏览视图（`/trace.html`：清单条数、步骤卡数、"
         "只看失败、长输出展开、判定文案、路径穿越）、只读边界。",
         "- 轨迹浏览视图的数字来自**磁盘上的 jsonl / verdicts**（`--runs-root`），"

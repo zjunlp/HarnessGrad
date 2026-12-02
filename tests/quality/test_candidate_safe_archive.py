@@ -4,7 +4,8 @@ import tarfile
 
 import pytest
 
-from console import server, submissions
+from console import server
+from console.submission import service as submissions
 
 
 @pytest.fixture

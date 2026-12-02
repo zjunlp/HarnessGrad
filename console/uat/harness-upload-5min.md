@@ -32,11 +32,13 @@ bash examples/bash-harness/run.sh --task /tmp/task.json --workdir /tmp/bash-resu
 
 ## 3. 启动 mock 提交服务
 
+前端尚未构建时，从仓库根目录运行 `npm --prefix console/frontend ci` 和 `npm --prefix console/frontend run build`。
+
 ```bash
 python3 console/uat/mock_submissions.py --port 4471
 ```
 
-打开 `console/static/submit.html?api=http://127.0.0.1:4471`，选择 `demo-valid`，上传 `/tmp/bash-harness.tar.gz`，确认后观察 `validating → queued → running → scored`。
+打开 [本机模拟提交页](http://127.0.0.1:4471/submit.html)，选择 `demo-valid` 和 `/tmp/bash-harness.tar.gz`。点击「核对提交」，在确认框中点击「上传并进入队列」，随后观察状态直到出分。页面和接口都由同一个模拟服务提供。刷新回执链接可恢复这次提交的状态。
 
 页面显示的 mock `submission_id` 是服务本地的接口演示标识，例如 `sub-20261101T000000Z-1234abcd`；它不代表 benchmark 分数。`demo-invalid` 会显示 invalid 警告，`demo-unavailable` 会保持禁用。
 

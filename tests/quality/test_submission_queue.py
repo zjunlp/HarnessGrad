@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from console import submissions as backend
+from console.submission import service as backend
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -62,7 +62,7 @@ def test_execution_lease_survives_parent_exit(tmp_path):
     # A real child inherits the actual FD; no fake PID/return-code isolation claim.
     parent_code='''import os,subprocess,sys
 from pathlib import Path
-from console.submissions import _lease
+from console.submission.service import _lease
 fd=_lease(Path(sys.argv[1]))
 p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(1.5)'],pass_fds=(fd,))
 Path(sys.argv[2]).write_text(str(p.pid))

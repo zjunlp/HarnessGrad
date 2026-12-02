@@ -7,9 +7,9 @@ diff 和轨迹。改 harness 走**编辑**屏（左：文件树与代码；右�
 顶部导航有两个工作流。
 
 - **运行实验**支持启动实验、查看曲线、逐轮轨迹和版本，以及评测和证据导出。
-- **定制 Harness**支持构建或导入领域任务包、查看已有产物和编辑候选 Harness。侧栏的**测试时演化**提供个人工作台、小绿示例和本机快速入门。打开 `/evolve.html` 或 `/evolve.html#local-quickstart` 会直接进入这一节。个人工作台由 `harnessgrad personal serve` 在本机独立启动。
+- **定制 Harness**默认打开领域定制流程（`/domain.html`），可以启动和查看领域运行，也可以从侧栏进入候选编辑器。在侧栏的**测试时演化**下，点「个人工作台」打开指南（`/evolve.html`）。指南包含小绿示例和「本机快速入门」，也可通过 `/evolve.html#local-quickstart` 直达启动步骤。个人工作台由 `harnessgrad personal serve` 在本机独立启动。
 
-评分场景及其后端 API 保留，供实验启动与评测使用。原`/author.html#/scenarios`兼容转到经验构建。
+提交评测读取 `scenarios/` 中的评分场景配置。
 
 > **边界规则：观察面只读，启动面必须先过守卫。**
 > 实验、轨迹、版本没有写操作；`POST /api/runs` 只从 `/launch.html` 的确认弹窗调用，并在预览
@@ -20,7 +20,7 @@ diff 和轨迹。改 harness 走**编辑**屏（左：文件树与代码；右�
 
 ## 运行
 
-Python 标准库即可，没有依赖、没有构建步骤：
+Console 随源码和 Python wheel 提供已构建的前端文件。部署服务器只需 Python：
 
 ```bash
 # From the HarnessGrad checkout
@@ -38,8 +38,8 @@ python3 console/server.py --port 4460
 同一主机上的其他进程仍可访问，不能将服务暴露给不可信用户。
 
 JSON POST 需要单个 Content-Length（最多 1 MiB）、`Content-Type: application/json`
-（可带 UTF-8 charset），不支持 Transfer-Encoding；归档导入和提交上传保留各自的
-大小限制。`/api/settings/test` 仅接受 POST；若指定与已保存地址不同的 base_url，
+（可带 UTF-8 charset），不支持 Transfer-Encoding。提交归档上传使用评测接口的大小限制。
+`/api/settings/test` 仅接受 POST；若指定与已保存地址不同的 base_url，
 必须显式提供 API key，且测试不会跟随重定向。保存设置改变已配置 key 的 endpoint 时
 必须同时提供新 key；启动时覆盖 task endpoint 也必须提供对应 key。实验编辑器使用所选 CLI Meta-Harness 自身的 provider 配置。
 为避免路径本身包含令牌，设置及启动预览仅显示路径为空、`/`、`/v1` 或 `/v1/` 且
@@ -74,7 +74,21 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 旧的 `tools/serve_ui.py` 的 `/api/run` 和 `/api/stop/<id>`（GET/POST）已禁用并返回 410；请改用 Console，不要将旧服务暴露给不可信客户端。旧服务仍有其他有副作用的接口，不是安全的只读服务。Console 的共享预算配置见上表及 [提交配置](../docs/harness-submission.md)；直接运行 driver 的可选预算参数语义不变，需自行协调共享资源。
 
 如果端口已被占用，直接换 `--port 4461`；不要为了腾端口去 kill 别人的进程。
-静态文件在 `static/`，`index.html` 里的脚本标签是 `/console.js`。
+前端源码在 `frontend/src/`，改动后用 `npm --prefix console/frontend run build` 更新 `static/dist/`。开发依赖和验证命令见[开发说明](DEVELOPMENT.md)。
+
+### 领域定制流程
+
+打开 **定制 Harness → 领域定制流程**（`/domain.html`）。在输入框里描述想改进的任务、答对的标准和可依据的事实。向上箭头左侧默认显示「Codex」，点击名称可以切换起始 Harness，再点箭头启动。Console 从服务端的内置清单读取选项，选中的外部适配器需要服务端已有准备好的安装。生成题目时，如果没有另外提供参考材料，工作流会把这段描述用作参考材料。可以在进阶设置里填写可选的运行名称。页头的「运行历史」可以打开已有运行，运行详情页的「新建领域运行」可返回创建页。
+
+**进阶设置**提供单独的评测说明、资料、开发题、评分与运行参数，也可以加载完整的 `harnessgrad.domain.v1` 配置。从表单生成的 JSON 会随表单更新。手改或导入后，JSON 会保留为独立草稿。点击「从表单重新生成」时可确认是否覆盖。开发数据、资料和最终测试文件使用 Console 服务所在机器的路径。配置中的相对路径以设置里的基准目录为准，留空时使用 Console 的平台目录。表单下拉框始终从服务端的内置清单解析。填写完进阶设置后，可在底部直接点击「开始运行」。「仅初始化」会准备运行记录，之后可以单步或继续整次运行。
+
+运行页显示运行名称、配置摘要、流程状态、题数、验证分数、候选采纳结果和最终测试状态。冻结后才可以另行指定终测数据。终测使用原有的问答格式和同一套评测配置。完整的评测记录保存在对应的运行目录中。
+
+- Console 进程使用 `HG_METHOD_*`、`HG_AGENT_*` 和按需配置的 `HG_JUDGE_*`。可以把 `HG_CONSOLE_DOMAIN_ENV_FILE` 设为服务端 dotenv 文件的绝对路径。每次调用的超时和每题的重复次数由领域配置指定。
+- 领域运行默认保存到 `$XDG_STATE_HOME/harnessgrad/console/domain-runs`（未设置时使用 `~/.local/state`）。配置了外置 Console 状态目录时，使用该目录下的 `domain-runs`。可用 `HG_CONSOLE_DOMAIN_RUNS` 指定另一个 checkout 外的绝对路径。
+- 运行由后台进程推进。刷新页面或重启 Console 后，可从同一运行列表继续查看。领域流程沿用命令行要求，需要 Linux、Python 3.12+、Git 和可用的 Bubblewrap。
+
+[领域配置与终测格式](../docs/domain-customization.md)
 
 ### 页面与路由
 
@@ -87,6 +101,7 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 | 地址 | 内容 |
 | --- | --- |
 | `/launch.html` | 跑实验：填配置、看等效命令与服务端预检查，二次确认后 `POST /api/runs` |
+| `/domain.html` | 领域定制：输入配置、创建或继续运行、查看验证、在冻结后单独终测 |
 | `/harness.html` | 编辑：版本条 + 文件树 + 代码 + patch 面板，右侧是与助手的对话（可续接会话） |
 | `/#/runs` | 实验列表：研究（多轮）/ 单点测量 / 无曲线 / 全部；benchmark、harness、状态、搜索筛选 |
 | `/#/runs/<id>` | 深链接到某个 run；刷新、新标签页都保持同一 run |
@@ -97,8 +112,9 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 | `/trace.html?run=<id>&round=<n>` | 轨迹的独立页（`#/trace` 的别名）；数据只来自 `roundN_traces/` 与 `verdicts/round-N/` |
 | `/#/chat`、`/#/lab*`、`/#/methods`、`/#/compare` | 旧 hash 路由 → 一律 `replaceState` 到 `#/runs`；与助手的对话在编辑屏右侧 |
 
-侧栏的手动展开/收起偏好会跨页面保存；如果用户还没有选择过，宽度不超过 `640px` 的
-窄屏会默认收起侧栏，避免主内容被固定侧栏挤成不可用的窄列。
+左上角的 HarnessGrad 标志链接到实验首页。侧栏展开时，收起按钮靠着侧栏右缘。收起后，正文占满可用宽度，展开按钮位于标志右边。展开状态和侧栏宽度会跨页面保存，当前入口随地址高亮。展开后可拖动侧栏右缘调宽，也可在分隔线上用左右方向键调整。双击分隔线恢复默认宽度。首次在不超过 `640px` 的窄屏打开时默认收起。
+
+点击顶栏右侧的齿轮可打开设置，切换语言、主题和字号，或配置编辑助手。收起侧栏时仍可打开设置。
 
 `#/version` 与 `#/harness` 落到同一个视图；在版本屏里改 run/轮次会把地址写成
 `#/harness/<run>/<round>`（旧地址不失效）。
@@ -107,8 +123,8 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 
 ## API
 
-观察接口使用 `GET`，返回 JSON；读不到就是 `null`，不是 `0`。只有经确认的实验启动、设置、
-编辑对话、场景起草与启动预览使用 `POST`。
+观察接口使用 `GET`，返回 JSON；读不到就是 `null`，不是 `0`。启动实验、推进领域运行、
+编辑候选、更新设置和提交评测使用各自的写接口。
 
 ### `GET /api/runs/<id>/history?from=1&to=N`
 
@@ -544,20 +560,19 @@ JSON 请求使用 `{"run":"<id>","round":1,"force":false}`，或用 `from` / `to
 需要停止相关进程后人工检查，不应盲目删除或覆盖候选。崩溃遗留的私有暂存保留供检查。
 此机制不承诺断电后的文件内容持久性。
 
-- 服务只监听 `127.0.0.1`。观察接口是 `GET`；写接口只有 `/api/runs`、`/api/settings`、
-  `/api/workbench/edit`、`/api/harness/save` 与 `/api/author/*`，每一个都有自己的守卫。
+- 服务只监听 `127.0.0.1`。实验启动、领域定制、设置、候选编辑和评测提交使用各自的写入接口和请求守卫。
 - `find_run` 拒绝 `.`、`..` 和含 `/` 的 id；`file`/`trace` 接口用 `resolve()` + 相对路径
   检查，路径穿越和符号链接逃逸返回 `404`。
 - 观察页不启动、不停止 driver。`POST /api/runs` 只有在 `guard_launch()` 通过后才启动；
   预览端点返回同一守卫的结果，前端未通过时禁用确认按钮。
 - 编辑助手的选区仅接受有效候选名和候选内的相对普通文件；候选目录、选区路径和清单的符号链接均拒绝。选区文件最多 1 MiB，每次最多选 10000 行，UTF-8 错误字节替换显示。无安全的 descriptor-relative no-follow 打开能力时选区读取关闭。无效候选名返回 `404 candidate-not-found`；无效、不可读、过大或不安全的选区返回 `400 bad-selection`。这不保证其他编辑操作或并发文件修改的隔离。
-- 静态文件只从 `static/` 目录读；`/` 映射到 `index.html`。
+- 静态文件从 `static/` 读取。现有 Console 页面地址共享 `static/dist/index.html`，个人进化桌面窗口使用独立入口。
 
 ## 自检
 
 ```bash
 # 端点与静态文件
-python3 uat/smoke.py --url http://127.0.0.1:4460
+python3 console/uat/smoke.py --url http://127.0.0.1:4460
 
 # 对比接口（每个方法都要能对上轮次；没测的格子必须是 null）
 curl -s 'http://127.0.0.1:4460/api/compare?method=dream_rsi' | python3 -m json.tool
@@ -565,14 +580,14 @@ curl -s 'http://127.0.0.1:4460/api/compare?method=dream_rsi' | python3 -m json.t
 # 覆盖矩阵（仍在服务端，但**没有屏在读它**；检查 totals 和缺失原因）
 curl -s 'http://127.0.0.1:4460/api/coverage' | python3 -m json.tool
 
-# 写边界（只能看到 do_POST；没有 PUT / DELETE）
-grep -n "do_POST\|do_PUT\|do_DELETE" server.py
+# 查看写接口入口
+rg -n 'def do_(POST|PUT|DELETE)' console/server.py
 ```
 
 `uat/smoke.py` 是观察面的只读 UAT（浏览器实测）；它只发 GET、不启 driver。启动器另由
 服务端单元测试覆盖守卫与预检查，人工 UAT 只确认按钮状态，不真正起跑。
 
-> 注意：`static/` 是即改即生效的，`server.py` 不是。改了 `server.py` 以后，正在跑的那个
+> 注意：`static/` 是即改即生效的。改了 Console 的 Python 代码以后，正在跑的那个
 > 实例要重启才会生效（静态文件不用）。
 
 ### Evidence export API

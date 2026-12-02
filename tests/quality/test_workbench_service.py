@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from console import workbench
+from console.harness import workbench
 
 
 def candidate(root, name):

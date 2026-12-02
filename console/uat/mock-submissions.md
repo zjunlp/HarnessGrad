@@ -1,16 +1,20 @@
 # Submission UI mock
 
-Start the contract-only service in a second terminal:
+Build the Console assets, then start the contract-only service:
 
 ```bash
 python3 console/uat/mock_submissions.py --port 4471
 ```
 
-Open the console submit page with `?api=` pointing at it:
+Open the submission page on the mock server:
 
 ```text
-http://127.0.0.1:4470/submit.html?api=http://127.0.0.1:4471
+http://127.0.0.1:4471/submit.html
 ```
+
+For a quick browser-only preview of the submission states, open
+`http://127.0.0.1:4471/submit.html?demo=1`. The four demo buttons display fixtures
+without uploading an archive.
 
 The service never opens or executes an uploaded archive. It uses the uploaded filename as
 a deterministic fixture selector:
@@ -21,9 +25,9 @@ a deterministic fixture selector:
 - `reject-<code>.tar.gz` → that frozen request/rejection code for archive codes;
 - `GET /mock/cases` lists the available filename fixtures.
 
-The mock has the three reviewed scenarios in `GET /api/scenarios`, supports loopback CORS for
-a console on another local port, and exposes the existing read-only run shapes used to enrich
-a scored submission:
+The mock has the three reviewed scenarios in `GET /api/scenarios`. It serves the
+compiled UI and its mock API on the same loopback origin and exposes the read-only
+run shapes used to enrich a scored submission:
 
 ```text
 GET /api/runs/<submission_id>

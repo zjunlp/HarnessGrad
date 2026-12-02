@@ -1,6 +1,7 @@
 """Authored launch ports, persistence and detach lifecycle; no actual driver/model."""
 import json
 from dataclasses import replace
+from email.parser import Parser
 from pathlib import Path
 import shutil
 import tempfile
@@ -9,7 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 from base_harness.opencode import opencode_runtime
-from console import catalogue, custom_methods, launch, server, settings
+from console import server
+from console.common import settings
+from console.experiments import catalogue, custom_methods, launch
 from tools import install_harness
 from tools.harness_setup import installation_store
 
@@ -607,7 +610,7 @@ def test_lost_http_response_does_not_retry_or_kill_detached_launch(ready, monkey
     handler = object.__new__(server.Handler)
     handler.path = '/api/runs'
     handler._api_guard = lambda: True
-    handler._post_framing = lambda **kwargs: True
+    handler.headers = Parser().parsestr("Content-Type: application/json\nContent-Length: 2\n")
     handler._json_body = lambda: form()
     def cancelled(*args, **kwargs):
         raise BrokenPipeError('authored client disconnected')

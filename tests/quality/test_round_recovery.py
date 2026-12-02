@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from console.round_recovery import RecoveryArtifactError, copy_state, read_snapshot
-from console import round_recovery
+from console.harness.round_recovery import RecoveryArtifactError, copy_state, read_snapshot
+from console.harness import round_recovery
 
 
 def test_copy_state_and_reject_existing_target(tmp_path):

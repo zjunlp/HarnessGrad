@@ -170,7 +170,7 @@ def test_a_corrupt_snapshot_is_skipped_and_named_in_the_error(tmp_path, monkeypa
 
 def test_snapshot_loader_supports_old_platform_and_refuses_broken_new_path(tmp_path):
     import shutil
-    from console import snapshots
+    from console.runs import snapshots
     base = tmp_path / 'platform/harnessgrad'
     base.mkdir(parents=True)
     shutil.copyfile(ROOT / 'harnessgrad/core/snapshot.py', base / 'snapshot.py')

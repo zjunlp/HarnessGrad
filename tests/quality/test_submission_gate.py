@@ -17,7 +17,7 @@ import re
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('submission_gate', ROOT / 'console/submissions.py')
+spec = importlib.util.spec_from_file_location('submission_gate', ROOT / 'console/submission/service.py')
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 MIB = 1024 * 1024

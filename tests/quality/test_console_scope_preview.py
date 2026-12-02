@@ -1,6 +1,10 @@
 """Offline preview contract: no datasets, Docker, model, or launcher are invoked."""
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -39,18 +43,6 @@ def test_preview_describes_all_tasks_and_unknown_count_without_execution(monkeyp
     assert result['preflight']['ok']
 
 
-def test_preview_and_candidate_page_explain_round_zero_and_untallied_scope():
-    launch = (ROOT / 'console/static/launch.js').read_text()
-    candidate = (ROOT / 'console/static/harness.js').read_text()
-    assert 'rounds=0 means no improvement rounds, not one task' in launch
-    assert 'rounds=0 means no improvement rounds, not one task' in candidate
-    assert 'the count is not determined' in candidate
-    assert 'Environment and judge' in launch
-    assert 'No editor improvement runs.' in candidate
-    assert 'id="scope"' in (ROOT / 'console/static/launch.html').read_text()
-    assert 'id="trial-preview"' in (ROOT / 'console/static/harness.html').read_text()
-
-
 def test_launch_scope_uses_effective_solver_and_editor_registry_fallback(monkeypatch):
     server = console()
     monkeypatch.setattr(server, 'improvers', lambda: [
@@ -71,3 +63,29 @@ def test_launch_scope_uses_effective_solver_and_editor_registry_fallback(monkeyp
     assert argv[argv.index('--rounds') + 1] == '0'
     assert argv[argv.index('--improver') + 1] == 'none'
     assert '--improver-model' not in argv
+
+
+@pytest.mark.parametrize('invalid_mode', [False, True])
+def test_launch_preview_http_preserves_installation_fields_and_drops_keys(invalid_mode):
+    from console.web.routes import LaunchPreviewPostEndpoints, launch_preview_post
+
+    fields = {'harness': 'pi', 'harness_mode': ['fixed'] if invalid_mode else 'fixed',
+              'harness_version': '1.6.0', 'installation_sha256': 'a' * 64,
+              'task_key_present': True}
+    body = {**fields, 'task_api_key': 'private-fixture', 'meta_api_key': 'private-meta-fixture'}
+    captured = []
+    handler = SimpleNamespace(_json_body=lambda: body, _send=lambda payload: (200, payload),
+                              _error=lambda error, code: (code, error))
+
+    def preview(form):
+        captured.append(form)
+        return {'preflight': {'ok': True}}
+
+    result = launch_preview_post(handler, 'api/launch/preview', urlsplit('/api/launch/preview'),
+                                 LaunchPreviewPostEndpoints(launch_preview=preview))
+    if invalid_mode:
+        assert result == (400, 'bad-preview-fields')
+        assert not captured
+    else:
+        assert result == (200, {'preflight': {'ok': True}})
+        assert captured == [fields]

@@ -1,0 +1,74 @@
+.harness-page {
+  container: harness / inline-size;
+  --harness-editor-min: 26rem;
+  --harness-editor-max: 38rem;
+  --harness-diff-label-height: 1.75rem;
+}
+
+.harness-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+}
+
+.harness-workspace > #assistant-panel {
+  grid-column: 2;
+}
+
+@container harness (min-width: 70rem) {
+  .harness-workspace {
+    grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) minmax(0, 18rem);
+  }
+
+  .harness-workspace > #assistant-panel {
+    grid-column: 3;
+  }
+}
+
+@container harness (max-width: 38rem) {
+  .harness-workspace { grid-template-columns: minmax(0, 1fr); }
+  .harness-workspace > #assistant-panel { grid-column: 1; }
+  .harness-source-menu { right: auto; left: 0; }
+}
+
+.harness-source-picker summary { display: inline-flex; }
+
+.harness-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 2rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: 0.375rem;
+  text-align: left;
+}
+
+.harness-list-item:hover, .harness-list-item[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.harness-muted { color: var(--n-600); }
+
+.harness-editor {
+  border-color: var(--n-200);
+  background: var(--n-0);
+}
+
+.harness-editor:focus-within { border-color: var(--accent); }
+
+.harness-code-placeholder { min-height: calc(var(--harness-editor-min) + 2px); }
+.harness-editor .cm-editor { min-height: var(--harness-editor-min); max-height: var(--harness-editor-max); }
+.harness-diff-labels { height: var(--harness-diff-label-height); }
+.harness-diff-body { max-height: calc(var(--harness-editor-max) - var(--harness-diff-label-height)); }
+.harness-diff .cm-editor { min-height: calc(var(--harness-editor-min) - var(--harness-diff-label-height)); }
+.harness-editor .cm-scroller { overflow: auto; }
+
+.harness-save-dialog {
+  margin: auto;
+  width: min(30rem, calc(100vw - 2rem));
+}
+
+.harness-save-dialog::backdrop { background: #172c2466; }

@@ -5,22 +5,42 @@ explicit service capabilities, and owns the loopback listener and app lifetime.
 Package/module startup, direct-file CLI and arbitrary-name spec loading are
 supported. No service imports the server to recover configuration or state.
 
-| Owner | Responsibility |
+| Directory | Responsibility |
 | --- | --- |
-| `record_reader` | Historical JSON/curve parsing, numeric conversion and run-row projection. Missing measurements remain distinct from recorded zero. |
-| `run_query`, `comparison` | Run/round/trace/history queries, training-batch joins and coverage projection. Roots, authorization lookup and live observations are inputs. |
-| `path_policy`, `serialization` | Resolved-path containment and JSON/display primitives. |
-| `settings`, `catalogue`, `launch` | Endpoint persistence/redaction, declared launch choices, ordered preflight, invocation construction and one-shot detached start. |
-| `candidates`, `round_recovery`, `round_snapshot`, `round_publish`, `round_ledger` | Candidate fd custody, byte bounds, source recovery, staged publication and provenance. |
-| `candidate_trial` | Dedicated trial-root validation, paired run/work reservations and blocking driver handoff. |
-| `workbench`, `assistant_drivers` | Explicit edit requests, admitted Codex/DSH editor protocols, scoped sessions, owned runtime state and edit-copy results. |
-| `explanation` | Bounded evidence inputs, prompts, credential-safe chat transport, reply validation and explanation caching. |
-| `submission_controller`, `submission_http` | Submission HTTP admission, scoped environment resolution, backend initialization/close synchronization and upload-token release. |
-| `submissions.SubmissionService` | Canonical durable admission, queue, quota, retention, recovery and driver mechanics. |
-| `artifact_catalogue` | Read-only inspection of method, baseline and dataset source declarations without importing adapters or executing methods. |
-| `author_bundles` | Active bundle validation/gates, archive import and builder draft requests. This is separate from read-only artifact inspection. |
-| `health`, `snapshots`, `snapshot_restore` | Health projection, configured snapshot-API loading and the legacy checkout adapter. Current candidate recovery uses the fd-based owners. |
-| `http_transport`, `http_routes` | Headers, origin/framing guards, JSON/static transport and small adapters for named endpoint capabilities. |
+| [`web/`](web/) | HTTP transport, origin and framing guards, routing, submission wire handling and static files. Routes receive service capabilities from `server.py`. |
+| [`runs/`](runs/) | Record and snapshot loading, run and round history, traces, comparisons, health, evidence export and explanations. |
+| [`experiments/`](experiments/) | Launch options, method and baseline catalogues, custom methods, preflight, detached launch and logs. |
+| [`harness/`](harness/) | Candidate storage, round recovery, trial runs, workbench edits and assistant protocols. |
+| [`domain/`](domain/) | Domain run creation, detached controls and aggregate status. The canonical workflow owns initialization, execution, scoring and acceptance. |
+| [`submission/`](submission/) | Submission service lifecycle and environment, durable admission, queue, quotas, retention and driver handoff. |
+| [`common/`](common/) | Endpoint settings, resolved path containment and serialization. |
+| [`frontend/`](frontend/) | React and TypeScript Console. Pages own their UI, and the shared shell owns navigation and preferences. Tailwind CSS v4 provides utilities and shared styles. |
+| [`static/`](static/) | Vite output in `dist/` and the standalone Personal desktop assets. Python serves these files directly. |
+| [`tests/`](tests/) and [`uat/`](uat/) | Personal JavaScript unit tests and Console acceptance checks. Run the Node suite with `node --test console/tests/*.test.js` from the repository root. |
+
+## Frontend development
+
+From the checkout root, use Node.js 22.12 or newer to rebuild the assets.
+
+```bash
+npm --prefix console/frontend ci --ignore-scripts
+npm --prefix console/frontend run build
+python3 console/server.py --port 4460
+```
+
+`npm --prefix console/frontend run dev` watches frontend sources and writes the
+same static output. Refresh the browser after a rebuild. Both workflows keep
+requests on the Python Console's origin. TypeScript checking runs with the
+production build and can also run on its own with `npm --prefix console/frontend
+run typecheck`.
+
+Commit changes to generated `console/static/dist/` together with frontend changes
+so a checkout or wheel can start without Node or an npm install. The build
+includes the bundled dependencies' license notices. Wheel resources are declared
+in [`pyproject.toml`](../pyproject.toml). The HTTP transport serves the single app
+at the existing page paths, including `/domain.html`, `/trace.html` and
+`/harness.html?mode=build`. The browser keeps hash routes such as `/#/runs` and
+`/#/version`. Personal's standalone entry retains its separate assets and service.
 
 ## State and process ownership
 
@@ -94,6 +114,5 @@ not complete another business extraction.
 
 The substantial remaining owners are durable submission execution/recovery and
 candidate fd publication/archive traversal. Their resource and failure protocols
-matter more than splitting them to reach a line target. Workbench host isolation,
-new editor-protocol implementations and active builder/gates remain explicit
-boundaries; the module layout does not establish stronger guarantees for them.
+matter more than splitting them to reach a line target. Workbench host isolation
+and new editor-protocol implementations remain separate concerns.

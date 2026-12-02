@@ -23,15 +23,18 @@ known packaging limits. Set `HG_CONSOLE_PLATFORM` when the console should use a
 separately prepared checkout for launch operations, and configure the shared
 budget and endpoints as described in the [Console guide](../console/README.md).
 
+Choose **Customize Harness** to open the [domain workflow](../console/README.md#领域定制流程)
+at `/domain.html`.
+
 Installed Console state defaults to `$XDG_STATE_HOME/harnessgrad/console`, or
 `~/.local/state/harnessgrad/console` when `XDG_STATE_HOME` is unset. Settings,
-launch logs, candidates, authored bundles, assistant threads, explain cache and
-launch workspaces are kept there, outside the installed package. Set
-`HG_CONSOLE_STATE_ROOT` to another writable directory when needed. Existing
-`HG_CONSOLE_CANDIDATES`, `HG_CONSOLE_AUTHORED` and
-`HG_CONSOLE_ASSISTANT_THREADS` overrides still take precedence. Source checkouts
-retain their existing default locations. Importing the module does not create
-these directories; actions that save state create them as needed.
+launch logs, candidates, domain runs, assistant threads, explain cache and launch
+workspaces are kept there, outside the installed package. Set
+`HG_CONSOLE_STATE_ROOT` to another writable directory when needed.
+`HG_CONSOLE_CANDIDATES`, `HG_CONSOLE_DOMAIN_RUNS` and
+`HG_CONSOLE_ASSISTANT_THREADS` override the corresponding default locations.
+Source checkouts use the locations documented in the Console guide. Actions that
+save state create the relevant directories as needed.
 
 The installed CLI can locate bundled configuration with
 `harnessgrad preset path quickstart` and select it with

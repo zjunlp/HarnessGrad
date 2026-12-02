@@ -119,7 +119,7 @@ def test_http_post_guards_before_reading_or_creating_files(httpd, tmp_path):
 
 
 def test_http_bad_archive_reuses_gate_and_retains_rejected_receipt(httpd, server, tmp_path, monkeypatch):
-    from console import submissions
+    from console.submission import service as submissions
     monkeypatch.setattr(submissions,'scenario_status',lambda *a,**kw:{'available':True,'reason':'ok'})
     h,body = form()
     status,_,raw = request(httpd,'POST','/api/submissions',body=body,extra=dict(h.items()))
@@ -151,7 +151,7 @@ def test_http_framing_is_bounded_before_body(server, mode, want):
 def test_http_invalid_warning_and_log_are_protocol_fixture_controls(httpd, server, tmp_path):
     # Artificial artifacts exercise transport only; they are not benchmark results.
     from tests.quality.test_submission_runtime import artifacts
-    from console import submissions
+    from console.submission import service as submissions
     import shutil
     run,receipt,_ = artifacts(tmp_path,invalid=True)
     runtime = server.submission_service(httpd)

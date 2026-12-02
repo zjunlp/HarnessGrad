@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract-only submission service for submit.html UAT.
+"""Same-origin submission mock for submit.html UAT.
 
 Standard library only. It accepts any archive bytes, but uses the uploaded filename to
 exercise the frozen rejection vocabulary: name a file `reject-unsafe-path.tar.gz`, for
@@ -10,18 +10,23 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import json
 import os
 import re
+import sys
 from email import policy
 from email.parser import BytesParser
-import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
 import time
 import uuid
 from urllib.parse import parse_qs, unquote, urlparse
+
+ROOT = Path(__file__).resolve().parents[2]
+STATIC = ROOT / "console" / "static"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from console.web.transport import HttpTransport, static
 
 STEP_SECONDS = float(os.environ.get("HG_MOCK_SUBMISSION_STEP_SECONDS", "1"))
 MAX_UPLOAD = 20 * 1024 * 1024 + 64 * 1024
@@ -205,31 +210,18 @@ def trace_detail(ident: str, item: dict):
 STORE = Store()
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(HttpTransport):
     server_version = "HarnessGradMock/1"
-    def log_message(self, fmt, *args):
-        return
+
     def send_json(self, status: int, body):
-        raw = json.dumps(body, ensure_ascii=False).encode()
-        self.send_response(status); self.send_header("Content-Type", "application/json; charset=utf-8"); self._cors(); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        self._send(body, status)
+
     def send_text(self, status: int, body: str):
-        raw = body.encode("utf-8")
-        self.send_response(status); self.send_header("Content-Type", "text/plain; charset=utf-8"); self._cors(); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
-    def _cors(self):
-        # Mock-only CORS for the documented console:4470 -> mock:4471 setup.
-        # The actual service stays same-origin and applies its stricter frozen Origin check.
-        origin = self.headers.get("Origin", "")
-        try:
-            parsed = urlparse(origin)
-            address = ipaddress.ip_address(parsed.hostname or "")
-            if parsed.scheme == "http" and address.is_loopback and parsed.port:
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
-        except ValueError:
-            pass
-    def do_OPTIONS(self):
-        self.send_response(204); self._cors(); self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS"); self.send_header("Access-Control-Allow-Headers", "Content-Type"); self.send_header("Content-Length", "0"); self.end_headers()
+        self._send(body.encode("utf-8"), status, ctype="text/plain; charset=utf-8")
+
     def do_GET(self):
+        if not self._api_guard():
+            return
         url = urlparse(self.path)
         path = unquote(url.path)
         if path == "/mock/cases":
@@ -240,6 +232,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.query:
                 return self.send_json(*query_error("scenarios does not accept query fields", next(iter(parse_qs(url.query, keep_blank_values=True)), "")))
             return self.send_json(200, {"api_version": "1", "items": SCENARIOS})
+        if path == "/api/health":
+            return self.send_json(200, {"platform_content_sha": "mock-platform", "runs_count": len(STORE.items), "running": []})
         if path == "/api/submissions":
             try:
                 params = checked_query(url.query, {"limit", "cursor"})
@@ -318,20 +312,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json(404, {"api_version": "1", "error": {"code": "submission-not-found", "detail": "unknown mock trace"}})
                     return self.send_json(200, {"run": ident, "round": 0, "name": name, "events": [{"reply": "mock task turn"}, {"command": "printf mock", "output": task["detail"]}]})
             return self.send_json(404, {"api_version": "1", "error": {"code": "submission-not-found", "detail": "unknown mock run route"}})
-        return self.send_json(404, {"api_version": "1", "error": {"code": "submission-not-found", "detail": "unknown endpoint"}})
+        if path == "/api" or path.startswith("/api/"):
+            return self.send_json(*error("submission-not-found", "unknown endpoint", 404))
+        return static(self, url.path, root=STATIC)
+
     def do_POST(self):
+        if not self._api_guard():
+            return
         if urlparse(self.path).path != "/api/submissions": return self.send_json(404, {"api_version": "1", "error": {"code": "submission-not-found", "detail": "unknown endpoint"}})
-        host = self.headers.get("Host", "")
-        if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
-            return self.send_json(*error("bad-host", "mock accepts only its loopback host", 400))
-        origin = self.headers.get("Origin")
-        if origin:
-            try:
-                parsed = urlparse(origin); address = ipaddress.ip_address(parsed.hostname or "")
-                if parsed.scheme != "http" or not address.is_loopback or not parsed.port:
-                    return self.send_json(*error("origin-forbidden", "mock accepts loopback browser origins only", 403))
-            except ValueError:
-                return self.send_json(*error("origin-forbidden", "mock accepts loopback browser origins only", 403))
         try: fields, archive = parse_multipart(self)
         except Exception as exc: return self.send_json(*error("bad-multipart", str(exc), 400))
         if not fields.get("scenario") or archive is None: return self.send_json(*error("bad-multipart", "archive and scenario are required", 400))
@@ -339,9 +327,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("--port", type=int, default=4471); parser.add_argument("--host", default="127.0.0.1"); args = parser.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=4471)
+    parser.add_argument("--host", default="127.0.0.1")
+    args = parser.parse_args()
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"mock submissions on http://{args.host}:{args.port} (step={STEP_SECONDS}s)", flush=True)
+    print(f"mock submissions on http://{args.host}:{httpd.server_port} (step={STEP_SECONDS}s)", flush=True)
     try: httpd.serve_forever()
     except KeyboardInterrupt: pass
     finally: httpd.server_close()

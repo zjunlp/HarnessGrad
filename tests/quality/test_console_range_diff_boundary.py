@@ -8,7 +8,7 @@ import threading
 import pytest
 
 from console import server
-from console.run_query import RunQueryService
+from console.runs.run_query import RunQueryService
 
 
 @pytest.fixture
