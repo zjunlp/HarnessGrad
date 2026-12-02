@@ -276,10 +276,14 @@ def verified_versions(name, mode=None):
 
 
 def install_harness(name: str, version: str, root: Path, *, mode: str | None = None) -> Path:
+    modes = installation_store.MODES.get(name, ())
+    normalized_version = version.removeprefix("v")
+    if mode is None and len(modes) > 1:
+        verified_modes = (choice for choice in modes if normalized_version in verified_versions(name, choice))
+        mode = next(verified_modes, modes[0])
     harness = _install_harness(name, version, root, mode=mode)
-    if name in installation_store.MODES:
-        installation_store.publish(root, name, version.removeprefix("v"),
-                                   mode or installation_store.MODES[name][0], harness)
+    if modes:
+        installation_store.publish(root, name, normalized_version, mode or modes[0], harness)
     return harness
 
 
@@ -405,7 +409,8 @@ def main(argv: list[str] | None = None) -> int:
     install.add_argument("harness", choices=catalogs)
     install.add_argument("--version", help="exact release version (default: latest verified version)")
     install.add_argument("--mode", choices=("editable", "fixed"),
-                         help="installation mode for Pi, OpenCode and Hermes Agent (default: editable)")
+                         help="installation mode for Pi, OpenCode and Hermes Agent "
+                              "(default: editable unless the version is verified only for fixed)")
     install.add_argument("--install-root", type=Path, default=default_root())
     args = parser.parse_args(argv)
     if args.action == "list":

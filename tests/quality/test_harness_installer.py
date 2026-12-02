@@ -221,22 +221,55 @@ def test_opencode_rejects_v1_without_creating_installation(tmp_path, capsys, mod
     assert not root.exists()
 
 
-@pytest.mark.parametrize("version", ["v2.2.6", "2.2.7", "2.3.0", "2.4.1"])
-def test_opencode_fixed_installs_and_publishes_the_native_release(tmp_path, monkeypatch, version):
+@pytest.mark.parametrize("mode", [None, "fixed"])
+@pytest.mark.parametrize("version", ["v2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"])
+def test_opencode_fixed_installs_and_publishes_the_native_release(tmp_path, monkeypatch, version, mode):
     chosen = version.removeprefix("v")
-    seed = tmp_path / "candidate"
-    published = []
+    seed = tmp_path / "opencode" / chosen / "candidate"
 
     def fixed(release, root, **kwargs):
         assert (release, root) == (chosen, tmp_path)
         assert kwargs["repository"] == "anomalyco/opencode"
         assert kwargs["runtime"].asset(release, "x86_64")[0] == "opencode-linux-x64.tar.gz"
+        seed.mkdir(parents=True)
+        (seed / "harness.json").write_text(json.dumps({
+            "name": "opencode", "_opencode_runtime": {"version": release},
+        }))
         return seed
 
     monkeypatch.setattr(install_harness.opencode, "install_native_release", fixed)
+    assert install_harness.install_harness("opencode", version, tmp_path, mode=mode) == seed
+    options = install_harness.installation_store.catalogue(
+        tmp_path, ["opencode"], install_harness.verified_versions, install_harness._version_key,
+    )
+    assert options["opencode"]["modes"] == {"editable": [], "fixed": [{"version": chosen, "verified": True}]}
+
+
+@pytest.mark.parametrize("name", ["pi", "hermes-agent"])
+@pytest.mark.parametrize("verified_modes, requested_mode, expected_mode", [
+    (("fixed",), None, "fixed"),
+    (("fixed",), "editable", "editable"),
+    ((), None, "editable"),
+])
+def test_install_resolves_a_mode_for_any_multimode_harness(
+        tmp_path, monkeypatch, name, verified_modes, requested_mode, expected_mode):
+    version = "9.0.0"
+    seed = tmp_path / "candidate"
+    published = []
+
+    def verified_versions(harness, mode):
+        assert harness == name
+        return {version} if mode in verified_modes else set()
+
+    def dispatch(harness, release, root, *, mode):
+        assert (harness, release, root, mode) == (name, version, tmp_path, expected_mode)
+        return seed
+
+    monkeypatch.setattr(install_harness, "verified_versions", verified_versions)
+    monkeypatch.setattr(install_harness, "_install_harness", dispatch)
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *args: published.append(args))
-    assert install_harness.install_harness("opencode", version, tmp_path, mode="fixed") == seed
-    assert published == [(tmp_path, "opencode", chosen, "fixed", seed)]
+    assert install_harness.install_harness(name, version, tmp_path, mode=requested_mode) == seed
+    assert published == [(tmp_path, name, version, expected_mode, seed)]
 
 
 def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):

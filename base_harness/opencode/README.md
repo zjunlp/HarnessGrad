@@ -5,7 +5,7 @@ Install OpenCode v2 on Linux x86-64 with Bubblewrap.
 ```sh
 HARNESS_DIR=$(harnessgrad harness install opencode)
 harnessgrad harness install opencode --mode fixed
-harnessgrad harness install opencode --mode fixed --version 2.4.1
+harnessgrad harness install opencode --version 2.4.1
 ```
 
 Use the printed directory with `harnessgrad run --harness-path`. Omitting
@@ -31,7 +31,8 @@ with network access disabled. Evaluation mounts the executable read-only, and th
 candidate contains the adapter.
 
 Verification is tracked per installation mode. An explicit v2 release
-unverified for the selected mode produces a warning and installation proceeds
+verified only for `fixed` uses that mode when `--mode` is omitted. If the release
+is unverified for the selected mode, the installer prints a warning and proceeds
 without a confirmation prompt.
 
 Existing v2 native npm installations can be selected from their recorded
