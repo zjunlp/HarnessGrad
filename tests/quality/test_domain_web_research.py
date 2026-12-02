@@ -22,11 +22,12 @@ def options():
 
 
 def execute_inline(monkeypatch):
-    def launch(self, jid, *, env):
+    def launch(self, jid, *, input_sha256, env):
         job = self.root / 'jobs' / jid
         request = read_json(job / 'request.json')
+        assert digest(request) == input_sha256
         output = worker.execute(request, job)
-        atomic(job / 'result.json', {'input_sha256': digest(request), 'status': 'completed', 'output': output})
+        atomic(job / 'result.json', {'input_sha256': input_sha256, 'status': 'completed', 'output': output})
 
     monkeypatch.setattr(Store, 'launch', launch)
 

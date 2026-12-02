@@ -496,18 +496,21 @@ def test_import_completion_starts_generation_with_a_fresh_task_objective(tmp_pat
     assert 'Repair failed import' not in json.dumps(captured)
 
 
-def test_failed_measurement_reports_persisted_partial_progress_to_main(tmp_path, monkeypatch):
+def test_failed_measurement_reports_persisted_partial_progress_to_main(tmp_path):
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
-    state.update(stage='train', awaiting='train', pending={'id': 'partial-measurement'})
-    atomic(flow.store.root / 'jobs/partial-measurement/request.json',
-           {'kind': 'measure', 'payload': {}})
-    atomic(flow.store.root / 'jobs/partial-measurement/progress.json',
+    job = flow.store.root / 'jobs/partial-measurement'
+    request = {'kind': 'measure', 'payload': {}}
+    input_sha256 = digest(request)
+    state.update(stage='train', awaiting='train',
+                 pending={'id': job.name, 'input_sha256': input_sha256})
+    atomic(job / 'request.json', request)
+    atomic(job / 'progress.json',
            {'completed': 194, 'total': 210, 'measurement_id': 'opaque-measurement'})
+    atomic(job / 'result.json', {'status': 'failed', 'error': 'actor exited',
+                                 'elapsed_s': 1, 'input_sha256': input_sha256})
     flow.store.save(state)
-    monkeypatch.setattr(flow.store, 'poll', lambda state, **kw: {
-        'status': 'failed', 'error': 'actor exited', 'elapsed_s': 1})
     assert flow.step() == 'plan'
     context = flow._main_context(flow.store.read())
     assert context['workflow_progress']['active_failure']['operation']['progress'] == {

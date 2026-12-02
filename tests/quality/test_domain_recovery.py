@@ -1,15 +1,16 @@
-"""Advisory failures must not deadlock measured work or turn into unsupported success."""
+"""Recovery must preserve the checks and receipts that make measured work trustworthy."""
+from contextlib import nullcontext
 from copy import deepcopy
 import json
+from pathlib import Path
 import time
 
 import pytest
 
-from harnessgrad.customization.workflow import stopping, worker, agents
-from harnessgrad.customization.workflow import data
+from harnessgrad.customization.workflow import agents, data, engine, stopping, store, worker
 from harnessgrad.customization.workflow.contracts import digest, read_json
 from harnessgrad.customization.workflow.engine import Workflow, resource_records
-from harnessgrad.customization.workflow.store import atomic
+from harnessgrad.customization.workflow.store import atomic, lock
 from methods.endpoint_client import EndpointError
 from test_domain_customization import endpoint, fixture_config, fixture_questions, drive
 
@@ -45,6 +46,132 @@ def complete_job(flow, *, timeout=15):
             return state
         time.sleep(0.03)
     raise AssertionError('local fixture job did not finish')
+
+
+@pytest.fixture
+def pending_job(tmp_path, monkeypatch):
+    flow, state = prepared(tmp_path, {})
+    flow._seal_validation(state)
+    state['awaiting'] = 'sources'
+    monkeypatch.setattr(flow.store, 'launch', lambda *args, **kwargs: None)
+    flow.store.submit(state, 'sources', {'sources': []}, env=flow.env)
+    directory = flow.store.root / 'jobs' / state['pending']['id']
+    return flow, state, directory
+
+
+@pytest.mark.parametrize('activity', ['starting_worker', 'execution_lock', 'live_child_group'])
+def test_waiting_scheduler_skips_run_checks_and_request_reads(pending_job, monkeypatch, activity):
+    flow, _, directory = pending_job
+    state_path = flow.store.root / 'state.json'
+    original_state = state_path.read_bytes()
+
+    def unexpected_check(*args, **kwargs):
+        pytest.fail('an active job wait performed validation or relaunched the worker')
+
+    def read_other_files(path):
+        assert path != directory / 'request.json', 'an active job wait read the request'
+        return read_json(path)
+
+    for module in (engine, store):
+        monkeypatch.setattr(module, 'read_json', read_other_files)
+        monkeypatch.setattr(module, 'digest', unexpected_check)
+    monkeypatch.setattr(engine, 'identity', unexpected_check)
+    monkeypatch.setattr(engine, 'model_identity', unexpected_check)
+    monkeypatch.setattr(engine.user_data, 'check_snapshots', unexpected_check)
+    monkeypatch.setattr(flow, '_check_validation_version', unexpected_check)
+    monkeypatch.setattr(flow.store, 'launch', unexpected_check)
+
+    if activity == 'starting_worker':
+        process = {'pid': 12345, 'start': '100', 'boot': 'fixture-boot'}
+        atomic(directory / 'launch.json', {'pid': process['pid'], 'process': process})
+        monkeypatch.setattr(store, 'process_identity', lambda pid: process if pid == process['pid'] else None)
+    elif activity == 'live_child_group':
+        atomic(directory / 'started.json', {'pgid': 12345})
+        monkeypatch.setattr(store, 'group_active', lambda pgid: pgid == 12345)
+    with lock(directory / '.execution.lock') if activity == 'execution_lock' else nullcontext():
+        for _ in range(3):
+            assert flow.step() == 'running'
+    assert state_path.read_bytes() == original_state
+
+
+@pytest.mark.parametrize('has_result', [False, True], ids=['relaunch', 'consume'])
+@pytest.mark.parametrize(('tamper', 'error'), [
+    ('harness', 'adopted version changed'),
+    ('validation', 'fixed validation version changed'),
+    ('request', 'job input changed'),
+])
+def test_pending_job_rechecks_integrity_before_relaunch_or_consume(pending_job, monkeypatch,
+                                                                  has_result, tamper, error):
+    flow, state, directory = pending_job
+    if has_result:
+        atomic(directory / 'result.json', {'status': 'completed', 'output': {'sources': []},
+                                           'input_sha256': state['pending']['input_sha256']})
+    if tamper == 'harness':
+        (Path(state['current']['path']) / 'agent.py').write_text('# changed after submission\n')
+    elif tamper == 'validation':
+        state['dataset']['validation'][0]['turns'][0]['prompt'] = 'Changed after submission.'
+        flow.store.save(state)
+    else:
+        request = read_json(directory / 'request.json')
+        request['payload']['sources'] = [{'id': 'changed', 'text': 'Changed after submission.'}]
+        atomic(directory / 'request.json', request)
+
+    def unexpected_use(*args, **kwargs):
+        pytest.fail('the scheduler used a pending job after its inputs changed')
+
+    monkeypatch.setattr(flow, '_consume', unexpected_use)
+    monkeypatch.setattr(flow.store, 'launch', unexpected_use)
+    state_path = flow.store.root / 'state.json'
+    original_state = state_path.read_bytes()
+    with pytest.raises(ValueError, match=error):
+        flow.step()
+    assert state_path.read_bytes() == original_state
+
+
+def test_scheduler_rejects_a_receipt_from_other_inputs(pending_job):
+    flow, state, directory = pending_job
+    atomic(directory / 'result.json', {'status': 'completed', 'output': {'sources': []},
+                                       'input_sha256': digest('different input')})
+    with pytest.raises(ValueError, match='job result belongs to different inputs'):
+        flow.step()
+    assert flow.store.read() == state
+
+
+def test_scheduler_consumes_a_single_verified_request(pending_job, monkeypatch):
+    flow, state, directory = pending_job
+    atomic(directory / 'result.json', {'status': 'completed', 'output': {'sources': []},
+                                       'input_sha256': state['pending']['input_sha256']})
+    request_reads = []
+
+    def track_reads(path):
+        if path == directory / 'request.json':
+            request_reads.append(path)
+        return read_json(path)
+
+    monkeypatch.setattr(store, 'read_json', track_reads)
+    monkeypatch.setattr(engine, 'read_json', track_reads)
+    flow.step()
+    completed = flow.store.read()
+    assert request_reads == [directory / 'request.json']
+    assert completed['pending'] is None and completed['error'] is None
+    assert any(event['kind'] == 'job_completed' for event in completed['events'])
+
+
+def test_worker_rejects_modified_request_before_execution(pending_job, monkeypatch):
+    _, state, directory = pending_job
+    request_path = directory / 'request.json'
+    request = read_json(request_path)
+    request['payload']['sources'] = [{'id': 'unknown', 'text': 'Changed after submission.'}]
+    atomic(request_path, request)
+
+    def unexpected_execution(*args):
+        pytest.fail('the worker executed a modified request')
+
+    monkeypatch.setattr(worker, 'execute', unexpected_execution)
+    with pytest.raises(ValueError, match='job input changed'):
+        worker.main([str(directory), state['pending']['input_sha256']])
+    assert not (directory / 'started.json').exists()
+    assert not (directory / 'result.json').exists()
 
 
 def stop_context(flow, state, monkeypatch):

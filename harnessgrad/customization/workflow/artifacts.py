@@ -41,7 +41,7 @@ def source_files(root):
     return files
 
 
-def capture(source, destination):
+def _copy_source(source, destination):
     files = source_files(source)
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
@@ -49,6 +49,10 @@ def capture(source, destination):
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
+
+
+def capture(source, destination):
+    _copy_source(source, destination)
     return identity(destination)
 
 
@@ -64,13 +68,12 @@ def assemble(source, destination, refs, *, library=None, protocol=None, remove=N
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.assemble-', dir=destination.parent) as staging:
         staged = Path(staging) / 'harness'
-        sha = capture(source, staged)
+        _copy_source(source, staged)
         installed = plugin_install.install(staged, refs, library=library, remove=remove, expected=expected)
         plugin_install.check_loading(staged)
         if protocol is not None:
             plugin_install.check_protocol(staged, protocol)
-        if refs or remove:
-            sha = identity(staged)
+        sha = identity(staged)
         destination.mkdir(exist_ok=False)
         try:
             staged.replace(destination)
@@ -170,7 +173,7 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
     if ordinary:
         _, problems = apply(Path(parent), destination, ordinary)
     else:
-        capture(parent, destination)
+        _copy_source(parent, destination)
         problems = []
     if manifest is not None:
         (destination / 'harness.json').write_text(json.dumps(manifest), encoding='utf-8')
@@ -191,8 +194,10 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
     problems += validate(destination)
     if not problems:
         problems.extend(_plugin_problems(destination))
-    return {'changed': identity(parent) != identity(destination), 'problems': problems,
-            'path': str(destination), 'sha256': identity(destination),
+    parent_sha = identity(parent)
+    sha = identity(destination)
+    return {'changed': parent_sha != sha, 'problems': problems,
+            'path': str(destination), 'sha256': sha,
             'hypothesis': proposal.get('hypothesis', '')}
 
 

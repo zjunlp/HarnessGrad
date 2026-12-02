@@ -967,7 +967,8 @@ def test_unknown_dead_worker_is_not_silently_relaunched(tmp_path):
     atomic(store.root / 'jobs' / job / 'request.json', request)
     atomic(store.root / 'jobs' / job / 'started.json', {'process': None})
     state = {'pending': {'id': job, 'input_sha256': digest(request)}}
-    result = store.poll(state, env={})
+    checked, result = store.poll(state, env={})
+    assert checked == request
     assert result['status'] == 'interrupted'
     assert not (store.root / 'jobs' / job / 'launch.json').exists()
 
