@@ -1,0 +1,178 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>三个领域的 agent 工作台应该让人动手做什么 · HarnessGrad</title><style>
+:root{color-scheme:light;--paper:#f5f4ee;--paper2:#fffef9;--ink:#152c32;--muted:#536665;--rule:#ced5cc;--teal:#0f5d57;--wash:#e8eeea;--water:#113d42;--serif:"Spectral","Noto Serif CJK SC","Songti SC",serif;--sans:"Instrument Sans","Noto Sans CJK SC","Microsoft YaHei",sans-serif;--mono:"IBM Plex Mono",monospace}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.72 var(--sans)}a{color:var(--teal);text-underline-offset:.18em}a:hover{text-decoration:underline}a:focus-visible,summary:focus-visible{outline:3px solid #975129;outline-offset:3px}header{border-bottom:1px solid var(--rule)}.wrap,.mast{width:min(1152px,calc(100% - 72px));margin:auto}.mast{min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:20px}.wordmark{font:700 18px/1.2 var(--sans);letter-spacing:-.04em;color:var(--ink);text-decoration:none}.wordmark span{font-size:13px;font-weight:400;letter-spacing:0;color:var(--muted);padding-left:10px}.topnav{display:flex;align-items:center;gap:20px}.topnav a{font-size:14px;text-decoration:none}.topnav a:hover{text-decoration:underline}h1,h2,h3,p,figure{margin:0}h1,h2,h3{line-height:1.32;text-wrap:balance}h1{font-size:clamp(32px,3.7vw,52px);letter-spacing:-.055em}h2{font-size:clamp(24px,2.5vw,33px);letter-spacing:-.04em}h3{font-size:18px;letter-spacing:-.015em}.hero{padding:45px 0 32px;border-bottom:2px solid var(--ink)}.hero p{color:var(--muted);margin-top:15px;max-width:48em;font-size:16px}.sec{padding:28px 0;border-bottom:1px solid var(--rule);scroll-margin-top:18px}.sec-header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px 20px;margin-bottom:16px}.sec-header a{font-size:14px}.tag{color:var(--muted);font-size:13px}.focus{display:grid;grid-template-columns:.88fr 1.12fr;align-items:center;gap:25px;padding:25px 0}.demo{background:var(--water);color:#f1f7ef;border-radius:7px;padding:26px 28px;display:grid;grid-template-columns:.82fr 1.18fr;gap:25px;align-items:center}.demo h2{margin-bottom:9px}.demo p{color:#d3e7e0;font-size:15px}.demo .tag{color:#b5d2c6;font-size:13px;display:block;margin-bottom:8px}.demo a{color:#e9f6e8}.demo .actions{display:flex;align-items:center;flex-wrap:wrap;gap:15px;margin-top:18px}.demo .btn{display:inline-block;color:#173f39;background:#d6eee0;border-radius:4px;padding:7px 13px;text-decoration:none;font-weight:650}.demo .screen{display:block;min-width:0}.demo .screen img{display:block;width:100%;height:auto;max-height:273px;object-fit:cover;object-position:top;border:1px solid #627d76;border-radius:4px}.casegrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid var(--rule);border-left:1px solid var(--rule)}.case,.domain{background:var(--paper2);color:var(--ink);text-decoration:none}.case{padding:16px 18px 20px;border-bottom:1px solid var(--rule);border-right:1px solid var(--rule)}.case h3,.domain h3{color:var(--teal)}.case:hover,.domain:hover{background:var(--wash);text-decoration:none}.case:hover h3,.domain:hover h3{text-decoration:underline;text-underline-offset:.2em}.case p,.domain p,.criteria p{margin-top:6px;color:var(--muted);font-size:14px}.domainset{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.domain{display:block;border-top:3px solid var(--teal);padding:16px 18px}.criteria{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}.criteria strong{display:block}footer{margin:25px 0;display:flex;justify-content:space-between;align-items:baseline;gap:10px 20px;flex-wrap:wrap;font-size:13px;color:var(--muted)}:target{scroll-margin-top:16px}.pageframe{display:grid;grid-template-columns:190px minmax(0,1fr);gap:clamp(24px,4vw,70px);padding:30px 0}.toc{position:sticky;top:16px;align-self:start;border-top:2px solid var(--ink);padding:10px 0}.toc strong{display:block;margin-bottom:7px}.toc a{display:block;padding:4px 0;font-size:14px}.story{min-width:0}.story h1{margin:0 0 20px;font-size:clamp(31px,3.3vw,44px)}.story h2{border-top:1px solid var(--rule);margin:36px 0 12px;padding-top:18px}.story h3{margin:18px 0 9px}.story p{margin:10px 0;overflow-wrap:anywhere}.story code,pre{font:13px/1.6 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}.story code{background:#e8ede6;padding:1px 3px}.story details{margin:14px 0;background:var(--paper2);border:1px solid var(--rule);padding:9px 12px}.story summary{cursor:pointer;color:var(--teal)}.tablebox{overflow:auto}.story table{border-collapse:collapse;width:100%;font-size:14px}.story thead{background:var(--wash)}.story td,.story th{border-bottom:1px solid var(--rule);padding:9px 10px;vertical-align:top;text-align:left;overflow-wrap:anywhere}.story tbody tr:nth-child(even){background:#f1f3ed}.story table:has(th:nth-child(4)) td:first-child{width:18%}.story table:has(th:nth-child(4)) td:nth-child(2){width:24%}.story .evidence{margin-top:24px}.mobiletoc{display:none}.markdown-source{font-size:13px}
+@media(max-width:820px){.wrap,.mast{width:calc(100% - 36px)}.pageframe{grid-template-columns:minmax(0,1fr)}.toc{display:none}.mobiletoc{display:block;margin:15px 0 0;border-bottom:1px solid var(--rule);padding-bottom:10px}.mobiletoc summary{color:var(--teal)}.mobiletoc a{display:inline-block;margin:4px 16px 2px 0}.hero{padding:30px 0 22px}.demo{padding:20px;gap:15px}.casegrid{grid-template-columns:repeat(2,minmax(0,1fr))}.domainset,.criteria{gap:10px}.story td,.story th{padding:7px}.story table{min-width:510px}}@media(max-width:620px){.demo{grid-template-columns:1fr}.demo .screen img{max-height:245px}.domainset,.criteria{grid-template-columns:1fr}.domain,.case{padding:12px}.criteria{gap:17px}.topnav{gap:10px}.topnav a{font-size:13px}.wordmark span{display:none}.mast{min-height:52px}.pageframe{padding:18px 0}.sec{padding:19px 0}}@media(max-width:410px){.casegrid{grid-template-columns:1fr}.mast{gap:5px}.topnav{gap:8px}.wrap,.mast{width:calc(100% - 25px)}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style></head><body><header><div class="mast"><a class="wordmark" href="../index.html">HarnessGrad<span>/ 人机交互</span></a><nav class="topnav" aria-label="工作区"><a href="../index.html#products">案例</a><a href="../index.html#domains">领域设计</a><a href="../prototype/index.html">海洋原型</a></nav></div></header><main class="wrap"><details class="mobiletoc"><summary>本页目录</summary><a href="#ocean">海洋观测</a><a href="#embodied">具身任务</a><a href="#osworld-science">OSWorld-Science</a><a href="#shared">跨领域会话</a><a href="#ocean-evidence">已有海洋回放</a></details><div class="pageframe"><nav class="toc" aria-label="章节目录"><strong>本页目录</strong><a href="#ocean">海洋观测</a><a href="#embodied">具身任务</a><a href="#osworld-science">OSWorld-Science</a><a href="#shared">跨领域会话</a><a href="#ocean-evidence">已有海洋回放</a><a href="domain-designs.md" class="markdown-source">Markdown 原文</a></nav><article class="story"><h1>三个领域的 agent 工作台应该让人动手做什么</h1>
+<p>调研日期为 2026-12-02。下表是给 HarnessGrad 的设计提案。后文分别列出已有产品的公开证据、拟接入的运行数据、用户操作及验收条件。本次核读了文档、论文、公开产品说明及代码接口，未启动第三方仿真器、科学桌面虚拟机或受限数据集。</p>
+<div class="tablebox"><table>
+<thead>
+<tr>
+<th>领域</th>
+<th>用户最需要看清的问题</th>
+<th>最值得保留的一个交互</th>
+<th>能证明动作生效的记录</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>海洋观测</td>
+<td>一条异常梯度由哪两个采样点得到，结论是否依赖可疑观测？</td>
+<td>在剖面上选中两层，切换质量规则，比较计算结果</td>
+<td>两条来源记录、采用的变量和单位、前后两个计算版本</td>
+</tr>
+<tr>
+<td>具身任务</td>
+<td>上一个动作为什么没成功，接下来该去哪里看？</td>
+<td>暂停在失败步，在当前可见场景中点击目标并提交下一步意图</td>
+<td>操作者、动作前后观测、环境返回的成败和目标状态</td>
+</tr>
+<tr>
+<td>OSWorld-Science</td>
+<td>agent 操作了专业软件，最后是否交出了可用的科研文件？</td>
+<td>从截图时间轴点开那一步产生的文件，审阅具体图层或控制点</td>
+<td>帧、动作、交付文件版本和评分器对应检查项</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="ocean">海洋观测 · 从地图上的点追到一条结论</h2>
+<p><strong>真实产品做了什么。</strong> Copernicus 的 MyOcean Light 可以在地图上选点，查看时间序列、垂直剖面及特定时间、深度的数值，导出 CSV、NetCDF 或图像。切到 Pro 会保留地点、时间、深度和图层。Pro 还支持沿线断面、区域平均和多图比较。Light 的 Blu 助手可通过帮助入口打开；公开说明能确认这两种功能同在一个产品中，尚无证据表明每次地图选择都会传进 Blu。我们的前端可以把这一步做显式。 <a href="https://help.marine.copernicus.eu/en/articles/9418874-introduction-to-myocean-light-viewer">MyOcean Light 操作图解</a> · <a href="https://help.marine.copernicus.eu/en/articles/4794675-overview-of-myocean-pro-features">MyOcean Pro 功能矩阵</a></p>
+<p><strong>为何需要保留原观测。</strong> Argo 的 Euro-Argo Selection Tool 允许按浮标、区域、时间、参数及质量模式选取剖面。GDAC 提供 NetCDF；一个周期的数据可能含多套采样方案。实测参数、调整值、质量标志和调整误差各有对应字段，BGC 参数还需逐参数检查数据模式。地图点因此要能追到具体文件、周期、剖面索引、层索引和选用的变量名。 <a href="https://argo.ucsd.edu/data/data-from-gdacs/">Argo 数据入口与选择工具</a> · <a href="https://argo.ucsd.edu/data/how-to-use-argo-files/">Argo 剖面文件指南</a></p>
+<h3>首屏和交互</h3>
+<div class="tablebox"><table>
+<thead>
+<tr>
+<th>屏上对象</th>
+<th>用户动作与即时反馈</th>
+<th>送给 agent 的内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>站位图与浮标轨迹</td>
+<td>点选一个周期，同时定位观测表和剖面；需要比较时钉住第二个周期。地图平移仅改变视图。</td>
+<td>用户提交后发送浮标号、周期、采样方向、时间、经纬度、文件版本及两次选择所代表的参数。</td>
+</tr>
+<tr>
+<td>温度或盐度剖面、逐层观测表</td>
+<td>纵轴向下。点任一观测，两处同时高亮该行；选择相邻两层，直接显示两个端点、差值、间距和有符号梯度。</td>
+<td>传稳定样本 ID、数值、单位、轴类型及派生方法。下一次回答可引用具体行，点击引用返回观测。</td>
+</tr>
+<tr>
+<td>质量标记及过滤规则</td>
+<td>调整可接受的 QC 集合，保留被排除点的轮廓和原因；显示有效行数、受影响的层及重算前后差异。缺测或端点不可用时在曲线上断开。</td>
+<td>传过滤前后版本、排除的行、用户备注。研究者自己的备注与数据提供方原始 QC 分栏保存。</td>
+</tr>
+<tr>
+<td>交接记录</td>
+<td>批注可疑层，导出采用的记录与计算。换剖面后，旧结论仍指回原数据。</td>
+<td>已确认的选择集合及导出物引用成为下一轮上下文。报告能列出本次排除和仍待核对的观测。</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>实现选择。</strong> Python 侧可用 argopy 取所选剖面并变成 xarray，按数据模式选原始或调整值，配对相应 QC；给浏览器返回带稳定行 ID 的薄表。画图、表格和提交按钮共享同一份选择状态。有压力和纬度时，可按 TEOS-10 把海水压力换算为高度，取负值得到向下为正的深度。只取得压力时，轴保留 dbar，结果写 °C/dbar。观测数据本身提供米制深度时可直接按米计算。 <a href="https://argopy.readthedocs.io/en/latest/api.html">argopy API 与过滤操作</a> · <a href="https://www.teos-10.org/pubs/gsw/html/gsw_z_from_p.html">TEOS-10 压力、高度与纬度</a></p>
+<p><strong>验收。</strong> 给线性剖面两组温度和米制深度，点击两层后，图、表和交付报告显示相同的端点与梯度。删除中间温度、重复深度或使 QC 淘汰一个端点，相应层应显示无法计算并保留原因。换到压力剖面时检查所有单位。将同一条剖面切换为调整值后，导出记录必须能还原使用了哪个变量及其标志。工作区已有两组示例动作和一组长度不一致的输入，可用于第一个回归测试。 <a href="#ocean-evidence">已有海洋工具回放证据</a></p>
+<h2 id="embodied">具身任务 · 把观察、建议和实际动作分开</h2>
+<p><strong>真实交互。</strong> AI2-THOR 的公开演示支持移动、转动视角、点击附近物体和暂停。其 Python 接口每执行一步返回一个环境事件，包含图像和动作成败；启用实例分割后还能得到可见实例的掩膜或框，并映射到对象 ID。物体出现在图像中、被模拟器判为可见以及能执行指定动作，是三个不同条件。Habitat 的人机协作框架分别实现相机控制和角色控制，能够在有真实人参与的仿真中采集交互。其最小应用的 <code>sim_update</code> 分开设置相机姿态和推进环境，适合借鉴。 <a href="https://ai2thor.allenai.org/demo/">AI2-THOR 交互演示</a> · <a href="https://ai2thor.allenai.org/ithor/documentation/environment-state/">事件与掩膜</a> · <a href="https://ai2thor.allenai.org/ithor/documentation/concepts/">可见性与可交互性</a> · <a href="https://github.com/facebookresearch/habitat-lab/blob/main/habitat-hitl/README.md">Habitat HITL 最小实现</a></p>
+<p><strong>本项目先能接什么。</strong> HarnessGrad 当前 ALFWorld 环境通过单独的 relay 暴露文字观察、可用命令、胜利、结束与步号。<code>look</code> 读取上一条环境回执，<code>do</code> 才消耗一步。上游 ALFWorld 同时覆盖对齐的文字环境和视觉环境，接口示例中特别注明 THOR 后端不提供文字环境的可用命令列表。接现有 relay 可以立即做轨迹与已观察物体关系；需要相机帧和可点击掩膜时，再对接有这些字段的后端。 <a href="https://github.com/zjunlp/HarnessGrad/blob/4f30759b71d6e9a083f64f528e29555ac077d9f1/data/datasets/alfworld.py">HarnessGrad ALFWorld 适配器</a> · <a href="https://github.com/alfworld/alfworld">ALFWorld 上游接口</a></p>
+<h3>从一处失败走到一次可验证的纠正</h3>
+<div class="tablebox"><table>
+<thead>
+<tr>
+<th>屏上对象</th>
+<th>用户动作与即时反馈</th>
+<th>送给 agent 的内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>当前观测和物体清单</td>
+<td>文字模式选一句环境观察，定位该物体最后一次出现的步；视觉模式点图像，按当前帧 ID 和实例掩膜选取目标。</td>
+<td>只传该步已观察的对象或原句、方向和用户标注。观察范围外的地图、对象真值不进入普通任务上下文。</td>
+</tr>
+<tr>
+<td>动作时间轴和前后视图</td>
+<td>定格在一次失败，左右看动作前后的图像或文字；查看环境错误和持有物变化。滚动历史回放不占用任务步数。</td>
+<td>需要重规划时，发送失败的动作、环境回执和当时可见证据；回放游标与实时运行步号独立。</td>
+</tr>
+<tr>
+<td>目标指派与接管</td>
+<td>点选“请先观察桌面”提交建议，让 agent 决定下一步。需要亲手操作时暂停在步边界，进入人工演示，交还后显示实际新状态。</td>
+<td>建议带目标和观测版本；实际动作另记操作者、参数、前后步号。存在人工操作的轨迹标记为协作运行。</td>
+</tr>
+<tr>
+<td>计划与任务进展</td>
+<td>“去桌边、观察、拾取”各自有提议、执行、环境确认状态；点击“拾取失败”展示失败原文。</td>
+<td>agent 可以提出子目标，环境信号或具名检查项确认完成。语句中的“已拿到”单独出现时仍是自述。</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>实现选择。</strong> 视觉后端以 episode、step、frame ID 对齐 RGB 和实例映射，以模拟器的 <code>controller.step</code> 回执更新状态；低帧率及时降采样显示，原始步骤仍按顺序记入日志。帧过期、场景切换或实例已不可见时，请用户重新选取。文字后端以环境输出重建局部关系，并给每条边附“第几步看到”的依据。只保留当前后端能提供的控制。LLM 规划接受环境的成功/失败和用户澄清来恢复的做法，已有具身闭环研究给出实验依据。 <a href="https://github.com/allenai/ai2thor/blob/main/ai2thor/server.py">AI2-THOR Python Event 源码</a> · <a href="https://proceedings.mlr.press/v205/huang23c/huang23c.pdf">Inner Monologue 论文</a> · <a href="https://proceedings.iclr.cc/paper_files/paper/2024/file/430894999584d0bd358611e2ecf00b15-Paper-Conference.pdf">Habitat 3.0 人机协作论文</a></p>
+<p><strong>验收。</strong> 拖动十次回放、旋转旁观相机、仅选定对象，三者均不得改变环境步数。一个已被遮挡的对象被用户指派后，显示真实的拒绝或重新定位请求。执行一次人工动作后，步数只增加一次且执行者明确；恢复 agent 时，它看到的是该动作产生的最新观测。纯文字模式用原文、命令和步号独立完成上述适用检查。最有信息量的展示是一张失败步的前后对照图，旁边给出操作者和模拟器回执。</p>
+<h2 id="osworld-science">OSWorld-Science · 同时审阅屏幕操作与科研文件</h2>
+<p><strong>选型与版本。</strong> 用户写的 OSWorld-Science 有确切对应项目。它在真实科学软件中按文件和应用状态评分。首发论文报告 146 个任务、7 个科学领域；v1 数据卡列出其中 6 个 QGIS 任务，涵盖数字化、植被指数和地理配准。v2 单独发布新增任务，数据卡本次核读列 57 项、5 个 runner 目录，两版任务互不重叠。这里选 v1 的 QGIS 工作流。通用 OSWorld 研究桌面操作，HarnessGrad 现有的 ScienceWorld 则为文字科学环境，所需的前端和运行数据各不相同。 <a href="https://arxiv.org/abs/2609.39903">首发论文</a> · <a href="https://huggingface.co/datasets/SciAILab/OSWorld-Science-data">v1 数据卡</a> · <a href="https://huggingface.co/datasets/SciAILab/osworld-science-v2">v2 数据卡</a> · <a href="https://osworld-v1.xlang.ai/">通用 OSWorld</a> · <a href="https://github.com/zjunlp/HarnessGrad/blob/4f30759b71d6e9a083f64f528e29555ac077d9f1/data/datasets/scienceworld.py">HarnessGrad ScienceWorld 适配器</a></p>
+<p><strong>可直接复用的轨迹协议。</strong> 运行指南列出了每步开始时的图像、实际送入模型的截图、<code>agent/trace.jsonl</code> 中的操作和执行回执，以及交付物目录和分项评分。它特别列出 Codex 初始截图 <code>agent/shots/seed.png</code> 和 MCP 日志。界面应区别“当前人看到的桌面”“该次调用实际送入模型的图像”和“已生成的科研文件”。Agent 自述结束、环境中断、交付缺失、评分部分通过各有自己的状态。官方的 <code>claude-cua</code> 属于该 benchmark 的计算机操作 agent；若使用 Claude Code 宿主，需要单独接其会话事件。 <a href="https://github.com/DiscoAILab/OSWorld-Science/blob/main/docs/user_guide/running.md">OSWorld-Science 运行与产物布局</a> · <a href="https://github.com/DiscoAILab/OSWorld-Science">官方仓库与评估流程</a></p>
+<h3>以 QGIS 地理配准为例</h3>
+<p>下表是依据该任务族和 QGIS 实际交互拟定的工作台。公开数据卡可阅读，任务文件与 VM 的下载需要同意数据集访问条件；此处没有使用特定试题的私有答案或声称复现其成绩。QGIS 原生配准器允许在栅格影像与地图之间配对控制点、查看偏差、设置目标坐标参考系（CRS），并输出带变换参数、残差的报告；残差的像素或地图单位需要在界面中注明。 <a href="https://docs.qgis.org/3.44/en/docs/user_manual/managing_data_source/georeferencer.html">QGIS 3.44 配准操作与控制点</a> · <a href="https://huggingface.co/datasets/SciAILab/OSWorld-Science-data">OSWorld-Science v1 数据卡及访问条件</a></p>
+<div class="tablebox"><table>
+<thead>
+<tr>
+<th>屏上对象</th>
+<th>用户动作与即时反馈</th>
+<th>送给 agent 的内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>科学桌面截图与操作时间轴</td>
+<td>选择一次按钮点击，查看动作前的截图、坐标、下一次实际截图和回执。只有前帧时显示“待后续观测”。</td>
+<td>复核建议引用运行 ID、步骤、图像哈希及图像坐标系；同一屏幕缩放后仍可定位该点。</td>
+</tr>
+<tr>
+<td>交付文件清单与图层叠加</td>
+<td>打开已收集的输出栅格，切换原图/结果，可调透明度、检查范围和 CRS。文件尚未产生时展示待生成。</td>
+<td>用户选中的图层、区域、产物路径和内容哈希，以及希望重看的原因。地图平移或调透明度仅用于查看。</td>
+</tr>
+<tr>
+<td>控制点、残差表与标注</td>
+<td>选中残差较大的点，同时定位原图像素和目标坐标；框选有疑问区域，请 agent 检查点对，下一版成果可和上一版并排。</td>
+<td>传控制点 ID、源/目标坐标、CRS、单位、用户意图及上一版产物哈希；由工具重新生成新版本并记录来源。</td>
+</tr>
+<tr>
+<td>交付检查与评分</td>
+<td>运行中显示公开交付清单，例如文件可打开、CRS 可读。评测结束后展开评分器的每项结果，定位关联文件。</td>
+<td>在人机协作模式下传公开检查与批注。在独立 benchmark 运行中，私有参考与事后评分只出现在评审视图。</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>实现选择。</strong> 第一阶段写一个只读运行目录导入器，优先适配已公开的 <code>shots/</code>、<code>trace.jsonl</code>、<code>submission/collect.json</code> 和 <code>score.json</code>。以步骤和文件内容哈希建立关系；不同 agent 未产出某类截图时直接显示缺失。GIS 产物可由服务端使用 GDAL 读取尺寸、CRS、仿射变换和预览瓦片，前端联动图层、表格和屏幕时间轴。接入运行中控制时，在协作分支的下一轮把人工批注交给 Codex 或 Claude Code，再独立采集动作和产物；模型上下文所见图像、实时桌面和交付物的来源分别记录。 <a href="https://gdal.org/en/stable/user/raster_data_model.html">GDAL 栅格数据模型</a> · <a href="https://docs.qgis.org/3.44/en/docs/user_manual/managing_data_source/georeferencer.html">QGIS 配准器</a> · <a href="https://github.com/DiscoAILab/OSWorld-Science/blob/main/docs/user_guide/running.md">官方运行目录协议</a></p>
+<p><strong>验收。</strong> 同一目录导入两次，步骤、截图数量和产物哈希一致。再给一个截图看似完成但交付文件缺失的目录，界面保留最后截图、标出缺件，并按实际可用回执显示评分状态。还应测试一次文件已生成但 CRS 不符，以及一次运行中断但留下部分文件。只用界面上的引用，可以从一个控制点一路追到其数据文件和问题发生的步骤。科研成果是否正确以文件和对应检查为准。</p>
+<h2 id="shared">三个领域如何共用 Codex / Claude Code 前端</h2>
+<div class="tablebox"><table>
+<thead>
+<tr>
+<th>共用交互</th>
+<th>必须保存的状态</th>
+<th>各领域可独立实现的内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>查看、选择、提交给 agent</td>
+<td>当前运行、可定位的对象、所见版本、用户实际提交的意图</td>
+<td>一层海水、一个场景物体、一处地理控制点</td>
+</tr>
+<tr>
+<td>暂停、回放、继续</td>
+<td>回放步与实时步分开；新回合读取被接受的最新状态</td>
+<td>样本集版本、仿真步和持有物、桌面帧与交付物</td>
+</tr>
+<tr>
+<td>检查结果并返回依据</td>
+<td>工具名、输入快照、真实输出、采集时间和产物键</td>
+<td>梯度单位与 QC、模拟器成败与步号、文件检查与分项评分</td>
+</tr>
+</tbody>
+</table></div>
+<p>优先走通“点击证据 → 提交给 agent → 从 agent 或工具的实际回执跳回原对象”。鼠标悬停、打开详情、调整图层透明度等浏览操作留在客户端。进入下一轮的反馈至少包含所选对象的稳定标识、原始证据引用和用户意图。若该对象已更新，展示新版并明确本条建议针对的版本。这样，同一套宿主会话能承载三种领域交互，前端也能解释某次结论究竟来自工具、用户还是模型。</p>
+<section class="evidence"><h2 id="ocean-evidence">已有海洋工具回放</h2><p>以下为本工作区先前对 mini-SWE-agent 定制候选执行固定动作的记录。源记录 <code>showcase/custom-harness-ocean-profile/evidence.json</code>，版本 <code>2826400fc859</code>。这项历史检查没有外部模型调用；本页首页所链接的温盐审阅台使用另一套教学数据。</p><details><summary>查看四条动作的实际输入、输出与源码指纹</summary><div class="tablebox"><table><thead><tr><th>动作</th><th>原版</th><th>定制候选</th></tr></thead><tbody><tr><td><code>studio-tool vertical_gradient {&quot;depths&quot;:[0,10,30],&quot;values&quot;:[20,18,17]}</code></td><td>退出码 127<br><code>/bin/sh: 1: studio-tool: not found</code></td><td>退出码 0<br><code>[-0.2, -0.05]</code></td></tr><tr><td><code>studio-tool vertical_gradient {&quot;depths&quot;:[0,10,30],&quot;values&quot;:[20,18]}</code></td><td>退出码 127<br><code>/bin/sh: 1: studio-tool: not found</code></td><td>退出码 1<br><code>Vectors must have equal lengths
+[hook command-recovery] Read the nonzero return and preserve successful intermediate files. Correct the first failing precondition before retrying.</code></td></tr><tr><td><code>studio-tool vertical_gradient {&quot;depths&quot;:[0,4,12],&quot;values&quot;:[12,13,11]}</code></td><td>退出码 127<br><code>/bin/sh: 1: studio-tool: not found</code></td><td>退出码 0<br><code>[0.25, -0.25]</code></td></tr><tr><td><code>echo ready</code></td><td>退出码 0<br><code>ready</code></td><td>退出码 0<br><code>ready</code></td></tr></tbody></table></div><p>原版 SHA-256　<code>a92d9aecb0a93bbfe99038e54cf3dbb3680c572ec3b80fc51c8752822e69924a</code></p><p>候选 SHA-256　<code>10c69a4b0a9a4761ef7f4a3c899156281d7e0adc1740cb258d2ea3b11902b64a</code></p></details></section></article></div><footer><span>HarnessGrad · 人机交互调研 · 2026-12-02</span><a href="../index.html">调研首页</a></footer></main></body></html>

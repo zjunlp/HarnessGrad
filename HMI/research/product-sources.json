@@ -1,0 +1,174 @@
+{
+  "checked_on": "2026-12-02",
+  "evidence_method": "读取公开的一手页面、作者论文和开源仓库说明；本次未登录商业账号。面向 HarnessGrad 的数据结构与组件建议是研究者设计。",
+  "sources": [
+    {
+      "id": "mindtrip-home",
+      "product": "Mindtrip",
+      "source_type": "产品入口",
+      "url": "https://mindtrip.ai/",
+      "evidence": "公开产品首页展示个人旅行助手及旅行规划入口。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "mindtrip-faq",
+      "product": "Mindtrip",
+      "source_type": "官方帮助",
+      "url": "https://resources.mindtrip.ai/travelers/help/traveler-faqs",
+      "evidence": "旅行者可编辑行程，分享邀请同伴，使用交互地图。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "mindtrip-guide",
+      "product": "Mindtrip",
+      "source_type": "官方带图操作指南",
+      "url": "https://resources.mindtrip.ai/creators/creator-academy/how-to-create-and-edit-a-guide",
+      "evidence": "Creator Hub 中的地图分栏、地点拖放或箭头排序、Ask AI 推荐的加号与资料导入。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "notebook-home",
+      "product": "NotebookLM / Gemini Notebook",
+      "source_type": "产品入口",
+      "url": "https://notebook.google.com/",
+      "evidence": "入口以 Gemini Notebook 名称展示；使用笔记工作区需登录。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "notebook-rename",
+      "product": "NotebookLM / Gemini Notebook",
+      "source_type": "官方发布说明",
+      "url": "https://blog.google/innovation-and-ai/products/gemini-notebook/notebooklm-gemini-notebook/",
+      "evidence": "Google 于 2026-07-16 公布产品新名称。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "notebook-citations",
+      "product": "NotebookLM / Gemini Notebook",
+      "source_type": "官方操作指南",
+      "url": "https://support.google.com/gemininotebook/answer/16179559?hl=en",
+      "evidence": "按源选择本次回答范围、悬停及点击引用查看原出处，保存回答笔记时保留引用。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "notebook-map",
+      "product": "NotebookLM / Gemini Notebook",
+      "source_type": "官方操作指南",
+      "url": "https://support.google.com/gemininotebook/answer/16212283?hl=en",
+      "evidence": "思维导图存入 Studio；缩放、折叠、展开与点节点开启相应主题的追问。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "elicit-home",
+      "product": "Elicit",
+      "source_type": "产品入口",
+      "url": "https://elicit.com/",
+      "evidence": "公开产品主页提供研究 agent 与综述工作流入口。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "elicit-paths",
+      "product": "Elicit",
+      "source_type": "官方帮助",
+      "url": "https://support.elicit.com/en/articles/14757543-getting-started-with-elicit-which-workflow-should-i-use",
+      "evidence": "Research Agent、Reports 和 Systematic Review 的工作流区别。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "elicit-columns",
+      "product": "Elicit",
+      "source_type": "官方操作指南",
+      "url": "https://support.elicit.com/en/articles/14758162-create-and-save-columns-in-elicit",
+      "evidence": "结果表可以追加列；列定义支持说明、单位、输出形式与示例。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "elicit-review",
+      "product": "Elicit",
+      "source_type": "官方操作指南",
+      "url": "https://support.elicit.com/en/articles/14759154-systematic-reviews-in-elicit",
+      "evidence": "试提取、点击单元格看来源、阈值、逐篇人工覆盖、双人裁决与审计轨迹。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "dataformulator-paper",
+      "product": "Data Formulator",
+      "source_type": "作者论文（含界面图和方法）",
+      "url": "https://arxiv.org/html/2408.16119",
+      "evidence": "第 3 节图 3、8、9 及实现段；解释如何按数据节点分叉、核验代码并本地更新视觉规格。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "dataformulator-repo",
+      "product": "Data Formulator",
+      "source_type": "官方开源仓库",
+      "url": "https://github.com/microsoft/data-formulator",
+      "evidence": "当前 README 中的 DataAgent、Data Thread 与 Flint 图表引擎，以及版本更新记录。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "zoo-agent",
+      "product": "Zoo / Zookeeper",
+      "source_type": "官方技术文档",
+      "url": "https://zoo.dev/docs/zoo-design-studio/zookeeper",
+      "evidence": "agent 使用所选几何和工程上下文，结果为可继续编辑的参数化模型。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "zoo-annotations",
+      "product": "Zoo / Zookeeper",
+      "source_type": "官方操作指南",
+      "url": "https://zoo.dev/docs/zoo-design-studio/features/ml-ai",
+      "evidence": "Zoodle 视口标注和可撤销修改。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "zoo-tree",
+      "product": "Zoo / Zookeeper",
+      "source_type": "官方操作指南",
+      "url": "https://zoo.dev/docs/zoo-design-studio/features/workspace/feature-tree",
+      "evidence": "特征树与 KCL 源范围、参数对话框存在映射。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "zoo-repo",
+      "product": "Zoo / Zookeeper",
+      "source_type": "官方开源仓库",
+      "url": "https://github.com/KittyCAD/modeling-app",
+      "evidence": "开源 CAD 客户端及其架构说明。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "zoo-architecture",
+      "product": "Zoo / Zookeeper",
+      "source_type": "上游仓库原始文档",
+      "url": "https://raw.githubusercontent.com/KittyCAD/modeling-app/main/README.md",
+      "evidence": "KCL、客户端与几何引擎的 WebSocket 命令和视频帧回传、React 与 XState。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "descript-timeline",
+      "product": "Descript / Underlord",
+      "source_type": "官方带图操作指南",
+      "url": "https://help.descript.com/hc/en-us/articles/10164575118989-Auto-scrolling",
+      "evidence": "时间线播放头、编辑标记和 storyboard/多轨切换。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "descript-context",
+      "product": "Descript / Underlord",
+      "source_type": "官方功能发布说明",
+      "url": "https://descript.canny.io/changelog/the-descript-telethon-begins-but-first-releases",
+      "evidence": "打开上下文选择器，附加场景、文件、时间码或图层以限定请求。",
+      "checked_on": "2026-12-02"
+    },
+    {
+      "id": "descript-revert",
+      "product": "Descript / Underlord",
+      "source_type": "官方功能发布说明",
+      "url": "https://descript.canny.io/changelog/release-roundupfebruary-10th-2026",
+      "evidence": "在 Underlord 响应下方对该轮编辑执行 Revert。",
+      "checked_on": "2026-12-02"
+    }
+  ]
+}

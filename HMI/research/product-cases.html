@@ -1,0 +1,124 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>领域 agent 如何让人参与工作 · HarnessGrad</title><style>
+:root{color-scheme:light;--paper:#f5f4ee;--paper2:#fffef9;--ink:#152c32;--muted:#536665;--rule:#ced5cc;--teal:#0f5d57;--wash:#e8eeea;--water:#113d42;--serif:"Spectral","Noto Serif CJK SC","Songti SC",serif;--sans:"Instrument Sans","Noto Sans CJK SC","Microsoft YaHei",sans-serif;--mono:"IBM Plex Mono",monospace}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.72 var(--sans)}a{color:var(--teal);text-underline-offset:.18em}a:hover{text-decoration:underline}a:focus-visible,summary:focus-visible{outline:3px solid #975129;outline-offset:3px}header{border-bottom:1px solid var(--rule)}.wrap,.mast{width:min(1152px,calc(100% - 72px));margin:auto}.mast{min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:20px}.wordmark{font:700 18px/1.2 var(--sans);letter-spacing:-.04em;color:var(--ink);text-decoration:none}.wordmark span{font-size:13px;font-weight:400;letter-spacing:0;color:var(--muted);padding-left:10px}.topnav{display:flex;align-items:center;gap:20px}.topnav a{font-size:14px;text-decoration:none}.topnav a:hover{text-decoration:underline}h1,h2,h3,p,figure{margin:0}h1,h2,h3{line-height:1.32;text-wrap:balance}h1{font-size:clamp(32px,3.7vw,52px);letter-spacing:-.055em}h2{font-size:clamp(24px,2.5vw,33px);letter-spacing:-.04em}h3{font-size:18px;letter-spacing:-.015em}.hero{padding:45px 0 32px;border-bottom:2px solid var(--ink)}.hero p{color:var(--muted);margin-top:15px;max-width:48em;font-size:16px}.sec{padding:28px 0;border-bottom:1px solid var(--rule);scroll-margin-top:18px}.sec-header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px 20px;margin-bottom:16px}.sec-header a{font-size:14px}.tag{color:var(--muted);font-size:13px}.focus{display:grid;grid-template-columns:.88fr 1.12fr;align-items:center;gap:25px;padding:25px 0}.demo{background:var(--water);color:#f1f7ef;border-radius:7px;padding:26px 28px;display:grid;grid-template-columns:.82fr 1.18fr;gap:25px;align-items:center}.demo h2{margin-bottom:9px}.demo p{color:#d3e7e0;font-size:15px}.demo .tag{color:#b5d2c6;font-size:13px;display:block;margin-bottom:8px}.demo a{color:#e9f6e8}.demo .actions{display:flex;align-items:center;flex-wrap:wrap;gap:15px;margin-top:18px}.demo .btn{display:inline-block;color:#173f39;background:#d6eee0;border-radius:4px;padding:7px 13px;text-decoration:none;font-weight:650}.demo .screen{display:block;min-width:0}.demo .screen img{display:block;width:100%;height:auto;max-height:273px;object-fit:cover;object-position:top;border:1px solid #627d76;border-radius:4px}.casegrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid var(--rule);border-left:1px solid var(--rule)}.case,.domain{background:var(--paper2);color:var(--ink);text-decoration:none}.case{padding:16px 18px 20px;border-bottom:1px solid var(--rule);border-right:1px solid var(--rule)}.case h3,.domain h3{color:var(--teal)}.case:hover,.domain:hover{background:var(--wash);text-decoration:none}.case:hover h3,.domain:hover h3{text-decoration:underline;text-underline-offset:.2em}.case p,.domain p,.criteria p{margin-top:6px;color:var(--muted);font-size:14px}.domainset{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.domain{display:block;border-top:3px solid var(--teal);padding:16px 18px}.criteria{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}.criteria strong{display:block}footer{margin:25px 0;display:flex;justify-content:space-between;align-items:baseline;gap:10px 20px;flex-wrap:wrap;font-size:13px;color:var(--muted)}:target{scroll-margin-top:16px}.pageframe{display:grid;grid-template-columns:190px minmax(0,1fr);gap:clamp(24px,4vw,70px);padding:30px 0}.toc{position:sticky;top:16px;align-self:start;border-top:2px solid var(--ink);padding:10px 0}.toc strong{display:block;margin-bottom:7px}.toc a{display:block;padding:4px 0;font-size:14px}.story{min-width:0}.story h1{margin:0 0 20px;font-size:clamp(31px,3.3vw,44px)}.story h2{border-top:1px solid var(--rule);margin:36px 0 12px;padding-top:18px}.story h3{margin:18px 0 9px}.story p{margin:10px 0;overflow-wrap:anywhere}.story code,pre{font:13px/1.6 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}.story code{background:#e8ede6;padding:1px 3px}.story details{margin:14px 0;background:var(--paper2);border:1px solid var(--rule);padding:9px 12px}.story summary{cursor:pointer;color:var(--teal)}.tablebox{overflow:auto}.story table{border-collapse:collapse;width:100%;font-size:14px}.story thead{background:var(--wash)}.story td,.story th{border-bottom:1px solid var(--rule);padding:9px 10px;vertical-align:top;text-align:left;overflow-wrap:anywhere}.story tbody tr:nth-child(even){background:#f1f3ed}.story table:has(th:nth-child(4)) td:first-child{width:18%}.story table:has(th:nth-child(4)) td:nth-child(2){width:24%}.story .evidence{margin-top:24px}.mobiletoc{display:none}.markdown-source{font-size:13px}
+@media(max-width:820px){.wrap,.mast{width:calc(100% - 36px)}.pageframe{grid-template-columns:minmax(0,1fr)}.toc{display:none}.mobiletoc{display:block;margin:15px 0 0;border-bottom:1px solid var(--rule);padding-bottom:10px}.mobiletoc summary{color:var(--teal)}.mobiletoc a{display:inline-block;margin:4px 16px 2px 0}.hero{padding:30px 0 22px}.demo{padding:20px;gap:15px}.casegrid{grid-template-columns:repeat(2,minmax(0,1fr))}.domainset,.criteria{gap:10px}.story td,.story th{padding:7px}.story table{min-width:510px}}@media(max-width:620px){.demo{grid-template-columns:1fr}.demo .screen img{max-height:245px}.domainset,.criteria{grid-template-columns:1fr}.domain,.case{padding:12px}.criteria{gap:17px}.topnav{gap:10px}.topnav a{font-size:13px}.wordmark span{display:none}.mast{min-height:52px}.pageframe{padding:18px 0}.sec{padding:19px 0}}@media(max-width:410px){.casegrid{grid-template-columns:1fr}.mast{gap:5px}.topnav{gap:8px}.wrap,.mast{width:calc(100% - 25px)}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style></head><body><header><div class="mast"><a class="wordmark" href="../index.html">HarnessGrad<span>/ 人机交互</span></a><nav class="topnav" aria-label="工作区"><a href="../index.html#products">案例</a><a href="../index.html#domains">领域设计</a><a href="../prototype/index.html">海洋原型</a></nav></div></header><main class="wrap"><details class="mobiletoc"><summary>本页目录</summary><a href="#catalogue">案例索引</a><a href="#mindtrip">Mindtrip</a><a href="#notebook">NotebookLM / Gemini Notebook</a><a href="#elicit">Elicit</a><a href="#dataformulator">Data Formulator</a><a href="#zoo">Zoo Zookeeper</a><a href="#descript">Descript Underlord</a><a href="#workflow">落地方案</a></details><div class="pageframe"><nav class="toc" aria-label="章节目录"><strong>本页目录</strong><a href="#catalogue">案例索引</a><a href="#mindtrip">Mindtrip</a><a href="#notebook">NotebookLM / Gemini Notebook</a><a href="#elicit">Elicit</a><a href="#dataformulator">Data Formulator</a><a href="#zoo">Zoo Zookeeper</a><a href="#descript">Descript Underlord</a><a href="#workflow">落地方案</a><a href="product-cases.md" class="markdown-source">Markdown 原文</a></nav><article class="story"><h1>领域 agent 如何让人参与工作</h1>
+<p>核查日期为 2026 年 12 月 2 日。六个案例分别覆盖旅行、资料研读、证据综述、数据分析、机械设计和音视频剪辑。调查使用厂商公开的操作指南、带界面图的发布说明、作者论文和项目仓库。商业产品的登录后步骤来自第一方操作文档，本次没有登录私人工作区，亦未提交真实订单、运行付费综述或剪辑项目。下文把厂商披露的实现和本项目可采用的实现分别说明。<a href="product-sources.json">带证据点的来源索引</a></p>
+<h2 id="catalogue">案例索引</h2>
+<div class="tablebox"><table>
+<thead>
+<tr>
+<th>案例</th>
+<th>界面中最重要的对象</th>
+<th>人可以执行的关键操作</th>
+<th>对下一步工作的影响</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#mindtrip">Mindtrip</a></td>
+<td>地点和按日编排的行程</td>
+<td>把推荐加入指南、拖动地点顺序</td>
+<td>作者确认的地点、日期和顺序成为可编辑、可分享的行程</td>
+</tr>
+<tr>
+<td><a href="#notebook">NotebookLM / Gemini Notebook</a></td>
+<td>来源、引用段落、概念节点</td>
+<td>指定回答可用的资料、从导图节点发问、从结论跳回原文</td>
+<td>资料选择改变回答范围，节点选择指定追问主题</td>
+</tr>
+<tr>
+<td><a href="#elicit">Elicit</a></td>
+<td>论文 × 提取字段，以及每一项判断的证据</td>
+<td>定义字段、查看引文、覆盖筛选判断</td>
+<td>字段定义传给提取流程，纳入的论文进入后续阶段</td>
+</tr>
+<tr>
+<td><a href="#dataformulator">Data Formulator</a></td>
+<td>分析路径、数据表与对应的图</td>
+<td>回到某一步重跑或分叉，调整视觉编码</td>
+<td>选择沿用哪次分析的上下文，按需生成新的数据变换</td>
+</tr>
+<tr>
+<td><a href="#zoo">Zoo Zookeeper</a></td>
+<td>可选择的三维几何与特征树</td>
+<td>点选面或边、在视口上画标注、撤销模型修改</td>
+<td>所选几何和标记成为编辑对象，产物仍是可编辑的参数模型</td>
+</tr>
+<tr>
+<td><a href="#descript">Descript Underlord</a></td>
+<td>素材、场景、时间码、轨道图层</td>
+<td>指定特定时刻或图层，预览后回退 agent 的编辑</td>
+<td>精确限定编辑范围，并允许回退这一次操作</td>
+</tr>
+</tbody>
+</table></div>
+
+<h2 id="mindtrip">Mindtrip · 旅行规划</h2>
+<p>用户要判断的是“这个地点值得加入周四下午的安排吗”。旅行者可以在交互地图上查看地点、调整行程并邀请同伴。创作者的指南编辑器有更明确的操作说明：可选择地图与内容分栏，以日期组织行程，从 Ask AI 的推荐逐项点加号采纳，再通过拖放或箭头调序。它还支持把链接、截图或 PDF 转为可编辑指南。拖放操作在此有创作者文档佐证，本文不把它泛化为每一个旅行者界面都采用相同操作。<a href="https://resources.mindtrip.ai/travelers/help/traveler-faqs">旅行者 FAQ</a> · <a href="https://resources.mindtrip.ai/creators/creator-academy/how-to-create-and-edit-a-guide">创作者操作指南及演示</a></p>
+<p><strong>可核实的实现行为。</strong> 从导入输入提取地点，产出可以逐项编辑的对象。推荐和采纳分开，只有用户按加号的地点才进入这次手动挑选的指南。公开文档未说明地图 SDK、地名消歧算法或排序存储方式。<strong>可移植的设计。</strong> 在海洋采样规划中，把候选站与确认站画在同一张地图，点击站位显示坐标、来源和观测变量；用户点“加入断面”才更新交给 agent 的有序站位表。地点与站位对应，行程顺序与断面顺序对应。地图缩放留在本地。<a href="https://resources.mindtrip.ai/creators/creator-academy/how-to-create-and-edit-a-guide">Mindtrip 编辑流程</a></p>
+
+<h2 id="notebook">NotebookLM / Gemini Notebook · 资料研读</h2>
+<p>Google 在 2026 年 7 月 16 日公布将 NotebookLM 更名为 Gemini Notebook，用户给的入口仍指向研究笔记产品。用户可以先指定这一问允许使用的来源，查看回答中的引文，点引文跳回出处并理解上下文。生成的思维导图保存在 Studio 中，可以缩放和展开分支；点选具体节点可以直接围绕该主题发问。保存回答为笔记会保留表格和可点击引文。<a href="https://notebook.google.com/">用户指定的产品入口</a> · <a href="https://blog.google/innovation-and-ai/products/gemini-notebook/notebooklm-gemini-notebook/">Google 更名说明</a> · <a href="https://support.google.com/gemininotebook/answer/16179559?hl=en">来源选择、引文和笔记</a> · <a href="https://support.google.com/gemininotebook/answer/16212283?hl=en">导图节点交互</a></p>
+<p><strong>可核实的实现行为。</strong> 同一张导图有两种代价不同的操作：折叠节点只改变视图，从节点发问则开启有明确主题的一轮对话。引用能定位到材料内部；公开帮助页没有披露索引结构、文档分块方案或前端图组件。<strong>可移植的设计。</strong> 让分析结论中的“站 A、深度 20–30 m”直接定位到原始文件、记录或行区间；选中某层后，再由用户发起“解释这一层”。获取详情、调整缩放都不应启动新的模型轮次。<a href="https://support.google.com/gemininotebook/answer/16212283?hl=en">导图操作</a> · <a href="https://support.google.com/gemininotebook/answer/16179559?hl=en">引用行为</a></p>
+
+<h2 id="elicit">Elicit · 论文检索与证据综述</h2>
+<p>Elicit 有开放式 Research Agent、Research Report 和有固定步骤的 Systematic Review。Research Agent 可以产生研究表，在已有表上通过按钮追加列。Systematic Review 则先配置研究问题、筛选标准和提取字段，之后经过搜集、筛选、提取和报告。研究者可先在小批论文上试验列定义，检查输出是否符合预期，再启动全量提取。点击格子显示支持该回答的引文。系统性综述流程需要相应订阅。<a href="https://support.elicit.com/en/articles/14757543-getting-started-with-elicit-which-workflow-should-i-use">工作流对照</a> · <a href="https://support.elicit.com/en/articles/14758162-create-and-save-columns-in-elicit">列定义与输出格式</a> · <a href="https://support.elicit.com/en/articles/14759154-systematic-reviews-in-elicit">筛选与提取流程</a></p>
+<p><strong>可核实的实现行为。</strong> 提取列可以携带面向标注者的自然语言说明、单位和答案格式；这会影响模型对每篇论文提取什么。筛选阶段可调整阈值，也可以逐篇覆盖 Include/Exclude，排除时填写理由。双人审核流程另外记录独立意见与裁决。界面分别承载总体策略和逐项例外。<strong>可移植的设计。</strong> 海洋数据质检可以把规则与人工意见分列：保留算法建议、观测依据、人工决定和理由，后续分析读取确认后的观测集合。在 OSWorld-Science 可把同样的组件用在“任务证据是否足以支持这个结论”。<a href="https://support.elicit.com/en/articles/14759154-systematic-reviews-in-elicit">筛选、引文、人工覆盖及双审</a> · <a href="https://support.elicit.com/en/articles/14758162-create-and-save-columns-in-elicit">字段指令</a></p>
+
+<h2 id="dataformulator">Data Formulator · 数据分析</h2>
+<p>分析师在图表编辑器选择字段和视觉通道，用自然语言表达需要派生的量。Data Formulator 2 的数据路径视图把输入表、指令、结果表和图联系起来。用户能点击历史图继续探索、修改之前的指令并重跑，也能查看变换后的表及生成代码。单纯调整颜色、对调已有字段的编码等操作可以直接预览。<a href="https://arxiv.org/html/2408.16119">作者论文，第 3 节、图 3/8/9</a> · <a href="https://github.com/microsoft/data-formulator">微软官方开源仓库</a></p>
+<p><strong>已公开的实现。</strong> 论文版本使用 React 前端、Python 数据变换服务和 Vega-Lite 图规格。数据节点附带当时的代码和对话，下一次修改可以从原始数据重算，从而支持改历史公式、生成替代方案。纯样式编辑直接更新图规格。当前仓库另有统一的 DataAgent、Data Thread 和基于 Flint 的图表引擎，复用旧论文架构时应记录所依据的版本。<strong>可移植的设计。</strong> 改图颜色即时生效；改温度梯度算法或观测集合时保存输入与规则版本，再创建新结果。两条分析路径能共享原始测量值，保留不同处理决定。<a href="https://arxiv.org/html/2408.16119">论文实现与迭代机制</a> · <a href="https://github.com/microsoft/data-formulator">当前仓库与版本说明</a></p>
+
+<h2 id="zoo">Zoo Design Studio / Zookeeper · 参数化 CAD</h2>
+<p>同一句“把这里加厚”，在有选择的三维工作台上可以指向确定的面、边、特征或零件。Zookeeper 可使用当前几何选择，Zoodle 可把用户在视口上画的标注交给 agent。特征树按建模顺序组织操作，点选可跳到对应代码，部分操作允许双击改参数。修改后的模型可以继续编辑或撤销，生成前后的几何可比较。<a href="https://zoo.dev/docs/zoo-design-studio/zookeeper">选择感知的 CAD agent</a> · <a href="https://zoo.dev/docs/zoo-design-studio/features/ml-ai">视口标注与回退</a> · <a href="https://zoo.dev/docs/zoo-design-studio/features/workspace/feature-tree">特征树与参数</a></p>
+<p><strong>已公开的实现。</strong> 图形操作和文本修改共享 KCL 参数化源文件。开源客户端说明建模命令通过 WebSocket 发往几何引擎，视口显示来自引擎的视频帧；客户端列出 React、XState 和 CodeMirror 等组件。这个设计同时保留可读源文件与服务端生成的视觉结果。<strong>可移植的设计。</strong> 具身界面可以绑定“画面上的对象—模拟器对象 ID—动作时刻”。用户选中杯子后请求“重规划到这个对象”，提交对象 ID 和帧号；成功与失败以新的环境观察来判断。视口截图用于定位，模拟状态用于验证。<a href="https://raw.githubusercontent.com/KittyCAD/modeling-app/main/README.md">开源客户端架构说明</a></p>
+
+<h2 id="descript">Descript / Underlord · 音视频剪辑</h2>
+<p>编辑器同时显示逐字稿、可拖动播放头的时间线，并可切换到场景缩略图。要让 agent 只处理某一小段，用户可以在上下文选择器里附加文件、场景、时间码或特定图层，再说明需要的修改。Underlord 的改动可以在该轮操作下方执行 Revert。这些操作分别回答“哪里”“做什么”“改错了如何恢复”。<a href="https://help.descript.com/hc/en-us/articles/10164575118989-Auto-scrolling">编辑器的时间线与分镜</a> · <a href="https://descript.canny.io/changelog/the-descript-telethon-begins-but-first-releases">具体上下文选择器</a> · <a href="https://descript.canny.io/changelog/release-roundupfebruary-10th-2026">按轮回退的发布说明</a></p>
+<p><strong>可核实的实现行为。</strong> 上下文有类型，所指对象能精确到时间码或图层。撤销的入口与发起编辑的那一轮相邻；厂商没有在这些材料中公开它采用的内部版本控制算法。<strong>可移植的设计。</strong> OSWorld-Science 的轨迹播放条可以附加第 12 步的屏幕、活动窗口和输出文件，让用户要求“从这里解释结果”。对可恢复的模拟器检查点提供分支重跑，用户回看旧帧时只移动播放头。只有实际存在的检查点才提供恢复操作。<a href="https://descript.canny.io/changelog/the-descript-telethon-begins-but-first-releases">上下文附加工作流</a> · <a href="https://descript.canny.io/changelog/release-roundupfebruary-10th-2026">回退粒度</a></p>
+<h2 id="workflow">把调研落实为前端交互</h2>
+<div class="tablebox"><table>
+<thead>
+<tr>
+<th>人的目的</th>
+<th>最小界面</th>
+<th>发给领域 agent 的内容</th>
+<th>验收动作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>看清楚某个观测、物体或历史帧</td>
+<td>图、三维视口或时间线与详情联动</td>
+<td>无。选中对象先停留在本地</td>
+<td>缩放、移动播放头和查看原始行时，模型调用数保持不变</td>
+</tr>
+<tr>
+<td>告诉 agent “只分析这一段”</td>
+<td>明确显示已选站位/层段、物体/帧、窗口/步骤，再点分析</td>
+<td>任务、稳定对象 ID、输入版本、选择范围和单位</td>
+<td>agent 收到的 ID 与高亮对象一致。替换范围后图和详情同步更新</td>
+</tr>
+<tr>
+<td>核对 agent 的判断</td>
+<td>每个结果附来源定位、方法、输入状态，支持打开记录或标记异常</td>
+<td>保存人工意见；使用意见重算时传递确认后的决策版本</td>
+<td>连续查看两条不同结果，各自能打开对应观测或文件</td>
+</tr>
+<tr>
+<td>比较一次改动的后果</td>
+<td>旧版/候选方案、差异与采用或放弃入口</td>
+<td>采用时传候选 ID 和父版本，重算时保留原始输入</td>
+<td>相同数据、不同规则可并排对比，旧结果仍可查看</td>
+</tr>
+<tr>
+<td>接手一次出错的任务</td>
+<td>当前阶段、失败动作、上一次成功产物、可恢复边界</td>
+<td>人修订的条件、要重试的步骤、可用检查点</td>
+<td>只浏览历史不会重放动作。用户重试后产生新的运行记录</td>
+</tr>
+</tbody>
+</table></div>
+<p>这张表是对本项目的设计建议。第一版最值得打通的是一条短路径：用户在领域视图选中对象 → 确认范围 → agent 根据该范围操作 → 界面返回带单位、来源和状态的结果 → 用户能回到原始观测核验。截图应同时拍到选择、结果与出处；少了其中一项，读者很难判断屏幕上的图和 agent 有没有真正发生交互。</p>
+</article></div><footer><span>HarnessGrad · 人机交互调研 · 2026-12-02</span><a href="../index.html">调研首页</a></footer></main></body></html>

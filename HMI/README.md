@@ -1,0 +1,36 @@
+# 领域 agent 的人机交互
+
+[打开调研索引](index.html) · [试用海洋剖面审阅台](prototype/index.html) · [桌面截图](preview.png) · [手机截图](mobile.png)
+
+本轮核对了 Mindtrip、NotebookLM（现名 Gemini Notebook）、Elicit、Data Formulator、Zoo Zookeeper、Descript Underlord 六例。产品报告按“显示的对象、可执行的动作、反馈到哪里、公开可知的实现”展开。领域报告给出海洋、具身与 OSWorld-Science 各四个组件及验收办法。当前有运行原型的领域是海洋。[产品案例](research/product-cases.html) · [一手来源清单](research/product-sources.json) · [三个领域的设计](research/domain-designs.html)
+
+## 先试一个可以改变结果的动作
+
+1. 打开海洋工作台，默认定位低盐扰动示例中的 **250 dbar**。右侧记录显示绝对盐度 **31.0472 g/kg**。点图上的采样点，或用压力层下拉框选择同一个点。
+2. 在“本地计算”选中 **125–250 dbar**，该段盐度梯度约为 **−0.03183 (g/kg)/dbar**。对 250 dbar 的盐度点“暂不采用此值”，该段立即标明端点不可用。展开“查看本次上下文”，盐度的有效梯度从五段变成三段，温度仍有五段。恢复采用可以重算，用户的决定和意见有各自的修订记录。
+3. 切到温盐图查看同一采样，或切到参考剖面对照。两份输入都是 GSW 公开函数文档中的示例数组。纵轴的 dbar 表示海水压力，示例没有站位和采集日期。[参考剖面数表](https://teos-10.org/pubs/gsw/html/gsw_SA_CT_interp.html) · [低盐扰动数表（Example 1）](https://www.teos-10.org/pubs/gsw/html/gsw_stabilise_SA_CT.html)
+4. 导出 JSON 可以得到当前快照。要让 Codex 或 Claude Code 回复，需在已安装并登录对应 CLI、可访问模型的本机终端，从含有本目录的工作区根目录启动服务，再打开其打印的地址。选择引擎后按“发送”。在模型回复里点有效的样本引用，例如 `[GSW-QC@250:SA]`，可以定位当前原表并查看**发送当时**的值、标记和备注。[桥接运行说明](prototype/BRIDGE.md)
+
+```bash
+python3 HMI/prototype/server.py
+```
+
+## 如何把同一做法移到其他 agent
+
+| 边界 | 这个海洋原型实际做的事 | 换领域时要换的部分 |
+|---|---|---|
+| 可定位的证据 | 每个数值由剖面、压力、变量共同标识，原始值可回查 | 具身用 episode、观测步和可见对象。科学桌面用动作步、产物版本、图层或控制点。 |
+| 本地视图与判断 | Canvas 和采样表共享选择；复核按变量和修订保存。窗内相邻梯度由原始数据确定性重算 | 换成真实的模拟器观测及动作回执，或科学软件的截图、文件和验收输出。 |
+| 交给 agent | 浏览器只在主动提交时发送领域请求和证据快照；选择显示方式、浏览和导出都可离线 | 两种 CLI 通过同一结构收到任务，各领域自行定义证据结构、工具和领域指令。 |
+| 回复回到原对象 | 文本中与发送快照匹配的证据编号才能成为可点击引用；旧回复保留原修订 | 依据当时的帧或文件版本解释反馈，当前状态更新时提示差异。 |
+
+[证据状态与梯度实现](prototype/review.js) · [前端交互](prototype/ocean.js) · [领域规程](prototype/ocean-brief.md) · [前端验收记录](VALIDATION.md)
+
+每次模型调用都有一份独立的只读快照。Codex 和 Claude Code 可以通过本地 MCP 的 `ocean_sample` 读取样本、标记和引用编号，通过 `ocean_gradient` 从原始样本重算相邻区间。前端收到的调用事件与最终文字分开展示。[领域工具](prototype/ocean_mcp.py) · [桥接与验证](prototype/BRIDGE.md)
+
+在工作区根目录运行以下命令，可重跑 Python 桥接与真实标准输入输出工具测试，以及 JavaScript 的梯度、来源和状态持久化测试。无需模型账号。
+
+```bash
+python3 -B -m unittest discover -s HMI/tests -p 'test_*.py' -v
+node HMI/tests/review.test.cjs
+```
