@@ -16,7 +16,6 @@ from contextlib import contextmanager, ExitStack, nullcontext
 import hashlib
 import json
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -461,11 +460,11 @@ def _smoke_temporary(parent, prefix, io_budget=None):
         reserved += amount
     try:
         charge(4096)
-        directory = Path(tempfile.mkdtemp(prefix=prefix,dir=parent))
-        yield directory,charge
+        directory = tempfile.TemporaryDirectory(prefix=prefix, dir=parent)
+        yield Path(directory.name), charge
     finally:
         if directory is not None:
-            shutil.rmtree(directory)
+            directory.cleanup()
         if reserved and io_budget is not None:
             io_budget(-reserved)
 
