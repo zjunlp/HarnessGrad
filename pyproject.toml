@@ -93,6 +93,7 @@ exclude = ["data.authored*", "data.candidates*", "console.uat*"]
     "deepseek-harness/AGENTS.md", "deepseek-harness/cordis.patch.yml",
     "deepseek-harness/profile.json", "deepseek-harness/settings.json",
     "hermes-agent/harness.json", "hermes-agent/README.md", "hermes-agent/requirements.lock",
+    "hermes-agent/requirements-0.23.6.lock",
     "oh-my-pi/harness.json", "oh-my-pi/README.md",
     "claude-code/harness.json", "claude-code/README.md", "claude-code/CLAUDE.md", "claude-code/settings.json",
     "claude-code/.mcp.json", "claude-code/.lsp.json", "claude-code/.claude-plugin/plugin.json",

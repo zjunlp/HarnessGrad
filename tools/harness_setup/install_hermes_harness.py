@@ -25,6 +25,10 @@ TEMPLATE = ROOT / "base_harness/hermes-agent"
 UPSTREAM = "https://github.com/NousResearch/hermes-agent.git"
 hermes_runtime = import_module("base_harness.hermes-agent.hermes_runtime")
 RELEASES = hermes_runtime.RELEASES
+VERIFIED_REQUIREMENTS = {
+    "0.23.4": "requirements.lock",
+    "0.23.6": "requirements-0.23.6.lock",
+}
 
 # These trees belong to upstream CI, evaluation, docs, or desktop/mobile builds.
 # The headless Python packages and their runtime data stay in the candidate.
@@ -153,7 +157,7 @@ def _bind_fixed(harness, fixed, artifact, version, forbidden, *, verified=True):
     source = harness.parent / "fixed-source" / "source"
     source.parent.mkdir()
     (harness / "hermes").rename(source)
-    if not verified:
+    if not verified or VERIFIED_REQUIREMENTS[version] != "requirements.lock":
         declaration = source / "harness.json"
         lock = source / manifest["runtime"]["requirements"]
         if any(path.exists() or path.is_symlink() for path in (declaration, lock)):
@@ -203,17 +207,21 @@ def install(version, root, *, mode="editable"):
             raise ValueError("Hermes source storage must belong to the installation root")
         seeds.mkdir(parents=True, exist_ok=True)
         repository, commit = _repository(release, version, pin)
-        artifact = _prepare_python(TEMPLATE) if mode == "fixed" and verified else None
+        artifact = None
         with tempfile.TemporaryDirectory(prefix=".prepare-", dir=seeds) as directory:
             stage = Path(directory)
             prepared = stage / "harness"
-            shutil.copytree(TEMPLATE, prepared, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            shutil.copytree(TEMPLATE, prepared, ignore=shutil.ignore_patterns(
+                "__pycache__", "*.pyc", "requirements-*.lock"))
             files = _export(repository, prepared / "hermes", stage / "source.tar", version, commit, verified=verified)
-            if not verified:
+            if verified:
+                requirements = VERIFIED_REQUIREMENTS[version]
+                if requirements != "requirements.lock":
+                    shutil.copyfile(TEMPLATE / requirements, prepared / "requirements.lock")
+            else:
                 _release_dependencies(prepared)
             if mode == "fixed":
-                if artifact is None:
-                    artifact = _prepare_python(prepared)
+                artifact = _prepare_python(prepared)
                 _bind_fixed(prepared, seeds.parent / "fixed", artifact, version, forbidden, verified=verified)
             else:
                 manifest_path = prepared / "harness.json"

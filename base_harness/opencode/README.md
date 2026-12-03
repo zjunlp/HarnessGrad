@@ -10,7 +10,7 @@ harnessgrad harness install opencode --version 2.4.1
 
 Use the printed directory with `harnessgrad run --harness-path`. Omitting
 `--version` selects the latest verified release for the selected mode, currently
-`2.4.3`.
+`2.4.4`.
 `--install-root` selects the dedicated store, which defaults to
 `harnessgrad/base-harnesses` under the user data directory.
 
@@ -25,7 +25,7 @@ requires a sandbox and uses no package downloads.
 
 **Fixed** installs a Linux x86-64 executable from GitHub Releases.
 Verified versions are `2.2.6`, `2.2.7`, `2.3.0`,
-`2.4.0`, `2.4.1`, `2.4.2`, and `2.4.3`.
+`2.4.0`, `2.4.1`, `2.4.2`, `2.4.3`, and `2.4.4`.
 The installer verifies the archive and executable and probes the CLI version
 with network access disabled. Evaluation mounts the executable read-only, and the
 candidate contains the adapter.
