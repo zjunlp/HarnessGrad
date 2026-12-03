@@ -456,7 +456,9 @@ or {"path":"...","delete":true}. Return {"no_change":"reason"} if no defensible 
 Alternatively, choose one available candidate generation component in proposal_options.
 Return only {"proposal":{"method":"listed name","paths":["listed file"],
 "evidence_ids":["training trial evidence_id"],"reason":"why this component fits the observed problem"}}.
-When plugin_options lists a suitable package, you may instead return
+Look for plugins in plugin_options that address the goal and observed failures.
+When a suitable package is listed, prefer trying it before editing Harness sources.
+To propose a plugin candidate, return
 {"hypothesis":"...","plugin_changes":{"install":["listed reference"],"remove":["listed package name"]}}.
 Use empty lists for unused operations. To upgrade a package, remove the listed old name
 and install the listed new reference in the same proposal. The scheduler stages the change for validation.

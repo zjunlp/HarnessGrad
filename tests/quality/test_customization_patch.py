@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from harnessgrad.customization.patch import export_patch
-from harnessgrad.customization.review import input_digest
+from harnessgrad.customization.text_edit.patch import export_patch
+from harnessgrad.customization.text_edit.review import input_digest
 from harnessgrad.improvement.contracts import Feedback, text_diff
 
 ROOT = Path(__file__).resolve().parents[2]

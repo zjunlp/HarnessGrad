@@ -10,12 +10,16 @@ from harnessgrad.customization.workflow.store import Store, atomic
 from test_domain_customization import fixture_config, fixture_questions
 
 
+@pytest.mark.parametrize('artifact', [
+    'validation-versions/version.json', 'plugin-pins/package.zip',
+    'delivery/plugin-bundle.json', 'delivery/plugins/package.zip',
+])
 @pytest.mark.parametrize('mount', ['directory', 'file', 'alias'])
-def test_validation_archive_cannot_be_exposed_by_runtime_mount(tmp_path, monkeypatch, mount):
+def test_private_archive_cannot_be_exposed_by_runtime_mount(tmp_path, monkeypatch, mount, artifact):
     monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
     config = fixture_config(tmp_path)
     root = tmp_path / 'run'
-    private = root / 'validation-versions' / 'version.json'
+    private = root / artifact
     atomic(private, {'reference': 'synthetic-private-reference'})
     target = private if mount == 'file' else private.parent
     if mount == 'alias':
@@ -41,7 +45,8 @@ def test_validation_archive_cannot_be_exposed_by_runtime_mount(tmp_path, monkeyp
 
 @pytest.mark.parametrize('artifact', [
     'state.json', 'jobs/private.json', 'observations/private.json',
-    'delivery.json', 'imports/private.json', 'validation-versions/private.json', 'final-input.json',
+    'delivery.json', 'delivery/plugin-bundle.json', 'delivery/plugins/package.zip', 'plugin-pins/package.zip',
+    'imports/private.json', 'validation-versions/private.json', 'final-input.json',
     'checkpoints/private.json', 'grading/private.json', 'relations/private.json',
 ])
 def test_final_actor_cannot_mount_parent_development_artifacts(tmp_path, monkeypatch, artifact):

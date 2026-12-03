@@ -219,7 +219,7 @@ def test_config_view_does_not_construct_client_or_create_state(tmp_path, monkeyp
 
 
 def test_legacy_constructor_and_usage_contract_are_unchanged():
-    from harnessgrad.customization.model import ProposalModel
+    from harnessgrad.customization.text_edit.model import ProposalModel
     assert list(inspect.signature(ProposalModel).parameters) == ['base_url','api_key','model','max_calls','timeout']
     old=ProposalModel(base_url='http://127.0.0.1:1/v1',api_key=KEY,model='fixture',max_calls=1)
     client=ScriptedModelClient([{'no_change':'fixture'}]);old._client=client

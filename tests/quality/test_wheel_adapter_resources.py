@@ -113,6 +113,15 @@ AUTHORED_EXAMPLE = (
     'authored/example-fix-bug/materials/t01/test_broken.py',
     'authored/example-fix-bug/oracle/t01.sh',
 )
+BUILTIN_PLUGIN_FILES = (
+    'builtin_plugins/index.json',
+    'builtin_plugins/unit-check/SKILL.md',
+    'builtin_plugins/delivery-check/plugin.json',
+    'builtin_plugins/delivery-check/runtime/check.json',
+    'builtin_plugins/delivery-check/runtime/check.py',
+    'builtin_plugins/delivery-check/runtime/trace.py',
+    'builtin_plugins/delivery-check/workbench/index.html',
+)
 
 
 def test_reviewed_resource_allowlist_and_runtime_references():
@@ -131,6 +140,8 @@ def test_reviewed_resource_allowlist_and_runtime_references():
     assert declarations['data.datasets.tau_bench'] == ['PROVENANCE.json', 'PREPARED.md']
     assert set(AUTHORED_EXAMPLE) <= set(declarations['data'])
     assert not any(token in path for path in declarations['data'] for token in ('*', '?', '['))
+    assert set(declarations['harnessgrad.plugins']) == set(BUILTIN_PLUGIN_FILES)
+    assert all((ROOT / 'harnessgrad/plugins' / name).is_file() for name in BUILTIN_PLUGIN_FILES)
 
 
 def test_installed_adapter_resource_readers_without_checkout(tmp_path):
@@ -187,6 +198,7 @@ def test_installed_adapter_resource_readers_without_checkout(tmp_path):
     expected.update(f'data/datasets/{dataset}/oracle_harness/harness.json' for dataset in ORACLES)
     expected.update(f'data/runtimes/{dataset}-native.json' for dataset in NATIVE)
     expected.update(f'data/{path}' for path in AUTHORED_EXAMPLE)
+    expected.update(f'harnessgrad/plugins/{path}' for path in BUILTIN_PLUGIN_FILES)
     expected.update({'base_harness/deepseek-harness/dsh_runtime.py',
                      'base_harness/pi/agent.py', 'base_harness/pi/harness.json',
                      'eval/service/mock_model.py', 'base_harness/pi/pi_runtime.py',
@@ -381,7 +393,7 @@ assert encode_request({'task': 'example'}) == '{"task": "example"}'
 assert decode_response(CompletedProcess([], 0, '{"changed": false}', '')) == {'changed': False}
 from harnessgrad.improvement.contracts import Feedback as SharedFeedback
 from harnessgrad.improvement import Feedback as PublicFeedback
-from harnessgrad.customization.proposals import Feedback, propose_customization
+from harnessgrad.customization.text_edit.proposals import Feedback, propose_customization
 assert SharedFeedback is PublicFeedback is Feedback
 try:
     importlib.import_module('harnessgrad.customization.contracts')
@@ -394,18 +406,17 @@ candidate = propose_customization([Feedback('one','failure','missing check')],
     ask=lambda _: {'edits':[{'path':'skills/main.md','old':'','new':'Verify.'}]})
 assert 'Verify.' in candidate.files['skills/main.md'] and candidate.stages == ('text-edit-v1',)
 from dataclasses import asdict
-from harnessgrad.customization.review import input_digest, review_proposal
+from harnessgrad.customization.text_edit.review import input_digest, review_proposal
 from harnessgrad.entrypoints.customization import main as customization_main
 assert callable(customization_main)
-from harnessgrad.customization.review import review_proposal
 assert callable(review_proposal)
-from harnessgrad.customization.inputs import collect_inputs
+from harnessgrad.customization.text_edit.inputs import collect_inputs
 selected = Path.cwd() / 'selected-harness'
 (selected / 'skills').mkdir(parents=True)
 (selected / 'skills/main.md').write_text('fixture')
 collected = collect_inputs(selected, ['skills/main.md'], None, [Feedback('a', 'failure', 'check')])
 assert collected['skills']['skills/main.md'] == 'fixture'
-from harnessgrad.customization.patch import export_patch
+from harnessgrad.customization.text_edit.patch import export_patch
 from harnessgrad.improvement import text_diff, index_feedback, is_relative_path, selected_surfaces
 patch_request = {'feedback': [Feedback('a', 'failure', 'check')],
                  'skills': {'skills/main.md': 'fixture'}, 'instruction': None}
@@ -425,6 +436,11 @@ with contextlib.redirect_stdout(inspect_output):
 assert json.loads(inspect_output.getvalue())['components'] == {'context': ['skills/main.md']}
 component_review = review_proposal(patch_request, patch_doc, root=selected, include_components=True)
 assert component_review['component_attribution']['components'] == ['context']
+from harnessgrad.plugins import library as plugin_library
+assert Path(plugin_library.__file__).resolve().is_relative_to(installed)
+plugins = plugin_library.list_plugins()
+assert [plugin['ref'] for plugin in plugins] == ['delivery-check@1.0.0', 'unit-check@1.0.0']
+assert plugins == [plugin_library.load(plugin['ref']).describe() for plugin in plugins]
 from tools.diagnostics import check_first_use, probe_tool_calls
 from harnessgrad.improvers import resolver as improver_resolver
 assert Path(improver_resolver.__file__).resolve().is_relative_to(installed)

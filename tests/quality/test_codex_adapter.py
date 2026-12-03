@@ -194,8 +194,8 @@ def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, plugin=
         fake.write_text(FAKE_CODEX)
         harness = tmp_path / "candidate"
         if plugin or mcp:
-            from harnessgrad.customization import plugins
-            from harnessgrad.customization.workflow.artifacts import assemble
+            from harnessgrad.plugins import library as plugin_library
+            from harnessgrad.plugins.assembly import assemble
             refs = ['unit-check@1.0.0'] if plugin else []
             library = tmp_path / 'library'
             if plugin:
@@ -209,7 +209,7 @@ def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, plugin=
                     'components': [{'kind': 'mcp', 'name': 'local_fixture', 'path': 'fixture.py',
                                     'config': {'command': 'python3'}}],
                 }))
-                refs.append(plugins.import_package(source, library).receipt()['ref'])
+                refs.append(plugin_library.import_package(source, library).receipt()['ref'])
                 monkeypatch.setenv('HG_AGENT_EXPECT_PLUGIN_MCP', '1')
             assemble(HARNESS, harness, refs, library=library)
         else:

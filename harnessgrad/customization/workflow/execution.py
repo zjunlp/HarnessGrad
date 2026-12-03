@@ -113,7 +113,7 @@ def check_scorers(rows, *, execution, scratch, rubric_checks=None, models=None, 
 def private_artifact_paths(run_root):
     """Evaluator artifacts, excluding public Harness workspaces under this root."""
     return tuple(Path(run_root) / name for name in
-                 ('state.json', 'jobs', 'observations', 'delivery.json',
+                 ('state.json', 'jobs', 'observations', 'delivery.json', 'delivery', 'plugin-pins',
                   'imports', 'validation-versions', 'checkpoints', 'relations', 'grading', 'reports', 'report.json'))
 
 

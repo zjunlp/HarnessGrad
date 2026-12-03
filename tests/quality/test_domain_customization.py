@@ -69,7 +69,7 @@ def fixture_config(tmp_path):
 
 
 def test_preinstalled_plugins_are_pinned_and_checked_against_protocol(tmp_path):
-    from harnessgrad.customization import plugins
+    from harnessgrad.plugins import library as plugins
 
     config = fixture_config(tmp_path)
     config['harness'] = str(ROOT / 'base_harness' / 'codex')

@@ -59,7 +59,8 @@ exclude = ["data.authored*", "data.candidates*", "console.frontend*", "console.s
 # A wheel must carry the same local demo and runtime contracts as a checkout.
 # Namespace discovery alone only includes Python modules, not these resources.
 [tool.setuptools.package-data]
-"harnessgrad.customization" = [
+"harnessgrad.plugins" = [
+    "builtin_plugins/index.json",
     "builtin_plugins/unit-check/SKILL.md",
     "builtin_plugins/delivery-check/plugin.json",
     "builtin_plugins/delivery-check/runtime/check.json",

@@ -11,6 +11,11 @@ harnessgrad customize plugins list --library /path/to/plugin-library
 harnessgrad customize plugins show delivery-check@1.0.0 --harness base_harness/codex
 ```
 
+Listing reads the bundled index and lightweight entries in the local library's
+`.catalog/` directory. Imports write these entries alongside the package record.
+An older library can rebuild missing entries when listed. `show` and installation
+still load the package itself.
+
 ## Package a plugin
 
 Put a `plugin.json` manifest beside the files it references. The package can
@@ -56,16 +61,23 @@ explicit native package mapping where the target supports the intended behavior.
 ```sh
 harnessgrad customize plugins import /path/to/package.zip --library /path/to/plugin-library
 harnessgrad customize plugins import /path/to/local-repository \
-  --commit FULL_COMMIT_HASH --subdir plugins/example --library /path/to/plugin-library
+  --commit FULL_COMMIT_HASH --subdir plugins/example \
+  --publisher k-dense --library /path/to/plugin-library
 ```
 
-Use the printed `ref` to select the imported package. Its digest binds files,
-executable bits and declared resource requirements. The import records the
-source and reads the bytes without executing package code. Imports are limited
-to 128 files and 2 MiB of unpacked data. Review files that will execute as part
-of the Harness before you select the package. A standalone Skill can declare
-requirements at import through `--requires-external-knowledge` or
-`--requires-network`.
+Use `--publisher` to keep packages from different publishers in distinct
+namespaces. A qualified reference has the form
+`publisher/name@<version-or-content-digest>`. A local import uses the package's
+content digest, for example `k-dense/example@<content-digest>`. The package keeps
+its upstream name. Imports without a publisher and existing references such as
+`unit-check@1.0.0` retain the `name@<version-or-content-digest>` form.
+
+Use the printed `ref` to select the package. Its digest binds files, executable
+bits and declared resource requirements. The import records the source and
+reads the bytes without executing package code. Imports are limited to 128 files
+and 2 MiB of unpacked data. Review files that will execute as part of the Harness
+before you select the package. A standalone Skill can declare requirements at
+import through `--requires-external-knowledge` or `--requires-network`.
 
 ## Declare what a Harness loads
 
@@ -97,6 +109,7 @@ are checked before publishing the new copy.
 All changes produce a fresh Harness directory. `--plugin` can be repeated.
 Pass `--library` when looking up an imported reference. Upgrades and removals
 check installed file digests so candidate edits cannot be overwritten silently.
+To uninstall a package with a publisher, pass its `publisher/name` identifier.
 
 ```sh
 harnessgrad customize plugins install --harness base_harness/codex \
@@ -118,8 +131,22 @@ harnessgrad customize plugins workbench --harness /path/to/custom-harness-with-d
 
 ## Preinstall in domain customization
 
-Add optional `plugins` settings to the [workflow configuration](domain-customization.md).
-Relative library paths resolve from the task configuration file.
+By default, the workflow snapshots the built-in plugin catalog and metadata
+from any configured local library when the run starts. Improve can select
+compatible plugins from that catalog, subject to the evaluation protocol. When
+a candidate first installs an automatically discovered package, the scheduler
+loads it, verifies it against the catalog and pins a local copy for the run.
+Installed files and records enter the Harness snapshot used for evaluation.
+
+Set `HG_PLUGIN_LIBRARY` in the workflow's environment to share a local library
+across runs. `plugins.library` in the [workflow configuration](domain-customization.md)
+takes precedence. A relative `plugins.library` path resolves from the task
+configuration's base directory.
+
+Use `plugins.install` to preinstall packages into the baseline. An explicit
+`plugins.available` list restricts which packages Improve can install or upgrade.
+Set `available` to `[]` to disable automatic additions. The workflow verifies and
+pins references in `install` and `available` when the run starts.
 
 ```json
 "plugins": {
@@ -129,14 +156,28 @@ Relative library paths resolve from the task configuration file.
 }
 ```
 
-`install` selects packages for the baseline. `available` gives Improve the pinned
-packages it can propose adding or upgrading, and authorizes removal of installed
-packages with matching names and file receipts. Each proposal is checked against
-the current Harness capabilities and the evaluation protocol. It produces a
-candidate for normal validation and acceptance. Packages declaring network use
+Removing a plugin inherited from the starting Harness requires an explicit
+`available` reference with the matching package identifier and valid installed
+file receipts. Each proposal must match the current Harness capabilities and pass
+normal candidate validation before adoption. Packages declaring network use
 require `protocol.network` to be `internet` and external knowledge to be allowed.
 
-The files and installation records enter the Harness snapshot. Evaluation
-loads from the snapshot. The library is consulted when resolving a new package,
-so keep available packages in the selected library until they are installed or
-excluded from the run.
+## Reinstall a domain plugin bundle
+
+When the frozen result can be reproduced exactly by plugins, the domain workflow
+writes `delivery/plugin-bundle.json` and the package ZIP files under
+`delivery/plugins/` in the run directory. Copy the entire `delivery/` directory
+together. Point `--harness` at the exact starting Base Harness, before the run's
+plugin changes, and use a fresh output directory:
+
+```sh
+harnessgrad customize plugins install \
+  --bundle /path/to/run/delivery/plugin-bundle.json \
+  --harness /path/to/exact-base \
+  --output /path/to/new-harness
+```
+
+The installer checks that the base and the packaged plugins match their pinned
+identities. It uses the HarnessGrad package ZIPs directly, and the target
+Harness's capabilities determine their installed layout. URL-based imports and
+publishing packages as GitHub Release assets are planned separately.

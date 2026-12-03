@@ -36,14 +36,15 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/orchestration/treatment_workflow.py": {"__future__", "pathlib", "shlex", "harnessgrad.orchestration.improver_readiness", "harnessgrad.orchestration.treatment_identity"},
     "harnessgrad/orchestration/execution_policy.py": {"__future__", "json", "pathlib", "sys", "eval.policy.diagnostic_policy"},
     "harnessgrad/orchestration/preflight.py": {"__future__", "dataclasses", "os", "pathlib", "secrets", "sys", "typing", "data.scaffolds.registry", "data.scaffolds.custom_split", "eval.service.action_policy", "harnessgrad.config", "harnessgrad.datasets.runtime_identity", "harnessgrad.execution.run_namespace", "harnessgrad.orchestration.readiness", "harnessgrad.orchestration.run_metadata"},
-    "harnessgrad/customization/patch.py": {"__future__", "contextlib", "os", "pathlib", "re", "typing", "harnessgrad.improvement.contracts", "harnessgrad.customization.review"},
-    "harnessgrad/customization/review.py": {"__future__", "dataclasses", "hashlib", "json", "re", "typing", "harnessgrad.customization.inputs", "harnessgrad.improvement.contracts", "harnessgrad.core.harness"},
-    "harnessgrad/customization/inputs.py": {"__future__", "contextlib", "json", "os", "pathlib", "stat", "typing", "harnessgrad.improvement.contracts"},
-    "harnessgrad/customization/model.py": {"__future__", "harnessgrad.improvement.model"},
+    "harnessgrad/customization/text_edit/patch.py": {"__future__", "contextlib", "os", "pathlib", "re", "typing", "harnessgrad.improvement.contracts", "harnessgrad.customization.text_edit.review"},
+    "harnessgrad/customization/text_edit/review.py": {"__future__", "dataclasses", "hashlib", "json", "re", "typing", "harnessgrad.customization.text_edit.inputs", "harnessgrad.improvement.contracts", "harnessgrad.core.harness"},
+    "harnessgrad/customization/text_edit/inputs.py": {"__future__", "contextlib", "json", "os", "pathlib", "stat", "typing", "harnessgrad.improvement.contracts"},
+    "harnessgrad/customization/text_edit/model.py": {"__future__", "harnessgrad.improvement.model"},
     "harnessgrad/entrypoints/customization.py": {
         "harnessgrad.core.harness", "__future__", "argparse", "dataclasses", "json", "os", "pathlib", "sys",
-        "harnessgrad.customization.model", "harnessgrad.customization.inputs", "harnessgrad.improvement.contracts",
-        "harnessgrad.customization.proposals", "harnessgrad.customization.review", "harnessgrad.customization.patch",
+        "harnessgrad.customization.text_edit.model", "harnessgrad.customization.text_edit.inputs",
+        "harnessgrad.improvement.contracts", "harnessgrad.customization.text_edit.proposals",
+        "harnessgrad.customization.text_edit.review", "harnessgrad.customization.text_edit.patch",
         "harnessgrad.entrypoints.domain_customization", "harnessgrad.entrypoints.customization_plugins",
         "harnessgrad.entrypoints.personal"},
     "harnessgrad/execution/python_runtime/python_artifacts.py": {"__future__", "contextlib", "fcntl", "functools", "hashlib", "json", "os", "pathlib", "shutil", "stat", "tempfile", "time"},
@@ -66,7 +67,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/evidence_reports/receipt_verification.py": {"__future__", "hashlib", "json", "os", "pathlib", "re", "stat", "harnessgrad.evidence_reports.evidence", "harnessgrad.store.schema"},
     "harnessgrad/evidence_reports/evidence_stats.py": {"__future__", "hashlib", "json", "math", "statistics", "harnessgrad.evidence_reports.evidence", "harnessgrad.evidence_reports.receipt_verification", "harnessgrad.datasets.runtime_identity", "harnessgrad.provenance.verification_context", "harnessgrad.provenance.measurement_components", "harnessgrad.execution.candidate_runtime"},
     "harnessgrad/evidence_reports/evidence_export.py": {"__future__", "copy", "datetime", "json", "os", "pathlib", "re", "statistics", "tempfile", "harnessgrad.evidence_reports.evidence", "harnessgrad.evidence_reports.evidence_stats", "harnessgrad.evidence_reports.receipt_verification"},
-    "harnessgrad/customization/proposals.py": {"__future__", "dataclasses", "json", "typing", "harnessgrad.improvement.contracts", "harnessgrad.improvement.stages"},
+    "harnessgrad/customization/text_edit/proposals.py": {"__future__", "dataclasses", "json", "typing", "harnessgrad.improvement.contracts", "harnessgrad.improvement.stages"},
     "harnessgrad/experiment/policies.py": {"__future__", "math", "harnessgrad.provenance.scoring_identity", "harnessgrad.provenance.measurement_components", "harnessgrad.datasets.runtime_identity"},
     "harnessgrad/experiment/config.py": {"__future__", "copy", "json", "os", "pathlib", "re", "shlex", "sys", "typing", "yaml"},
     "harnessgrad/experiment/completion.py": {"__future__", "harnessgrad.provenance.h0_identity"},
@@ -732,6 +733,10 @@ def _rule(edge: ImportEdge) -> str | None:
         return "data-eval"
     if _within(edge.source, "eval") and _within(edge.target, "harnessgrad.config"):
         return "eval-config"
+    if ((_within(edge.source, "harnessgrad.plugins")
+         or edge.source == "harnessgrad.entrypoints.customization_plugins")
+            and any(_within(edge.target, package) for package in ("harnessgrad.customization", "console"))):
+        return "plugin-direction"
     return None
 
 
@@ -1038,6 +1043,9 @@ class ImportDirectionTests(unittest.TestCase):
             ("eval/service/services.py", "from harnessgrad.config import loader"),
             # A directory/file exception cannot admit a different eval module.
             ("data/scaffolds/qa/control.py", "from eval.service.services import start"),
+            ("harnessgrad/plugins/assembly.py", "from harnessgrad.customization.workflow.artifacts import assemble"),
+            ("harnessgrad/entrypoints/customization_plugins.py",
+             "from harnessgrad.customization.workflow.artifacts import assemble"),
         ]
         modules = {"eval.run.runner", "data.scaffolds.registry", "harnessgrad.config",
                    "harnessgrad.config.loader"}

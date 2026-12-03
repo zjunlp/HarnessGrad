@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from harnessgrad.customization.inputs import MAX_FILE_BYTES, collect_inputs
-from harnessgrad.customization.proposals import Feedback
+from harnessgrad.customization.text_edit.inputs import MAX_FILE_BYTES, collect_inputs
+from harnessgrad.improvement.contracts import Feedback
 
 ROOT = Path(__file__).resolve().parents[2]
 

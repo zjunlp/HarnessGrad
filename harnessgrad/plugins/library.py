@@ -15,16 +15,19 @@ import tempfile
 import zipfile
 
 from harnessgrad.improvement.contracts import is_relative_path
-from . import plugin_manifest
+from . import manifest
 
 BUILTINS = {'unit-check': '1.0.0', 'delivery-check': '1.0.0'}
 BUILTIN_ROOT = Path(__file__).with_name('builtin_plugins')
+CATALOG_DIR = '.catalog'
 RECEIPT = 'harnessgrad-plugins.json'
 MAX_FILES = 128
 MAX_BYTES = 2 * 1024 * 1024
 MAX_RECORD_BYTES = 4 * MAX_BYTES
-NAME = plugin_manifest.NAME
-REFERENCE = re.compile(rf'({NAME})@([0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{{64}})')
+NAME = manifest.NAME
+IDENTIFIER = re.compile(rf'(?:{NAME}/)?{NAME}')
+REFERENCE = re.compile(r'([^@]+)@([0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{64})')
+_SCOPE_SEPARATOR = '--'
 BLOCKED_PATHS = {'.git', '.env', '__pycache__', '.state', '_harnessgrad',
                  '.venv', 'venv', 'node_modules'}
 RECEIPT_FIELDS = {'ref', 'sha256', 'external_knowledge', 'network'}
@@ -34,16 +37,34 @@ def _json(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(',', ':'))
 
 
-def _reference(ref):
-    if not isinstance(ref, str) or not (match := REFERENCE.fullmatch(ref)) or len(match[1]) > 64:
-        raise ValueError('plugin references must be name@version or name@sha256')
-    return match[1], match[2]
+def plugin_identifier(value):
+    if (not isinstance(value, str) or not IDENTIFIER.fullmatch(value)
+            or any(len(part) > 64 for part in value.split('/'))):
+        raise ValueError('plugin identifiers must be a portable name or publisher/name')
+    return value
+
+
+def identifier_slug(value):
+    """Encode an identifier as one portable path component."""
+    return plugin_identifier(value).replace('/', _SCOPE_SEPARATOR)
+
+
+def parse_reference(ref):
+    if not isinstance(ref, str) or not (match := REFERENCE.fullmatch(ref)):
+        raise ValueError('plugin references must be name@version or publisher/name@version')
+    return plugin_identifier(match[1]), match[2]
+
+
+def reference_filename(ref, suffix):
+    """Map a pinned reference to a flat filename, retaining legacy filenames."""
+    parse_reference(ref)
+    return ref.replace('/', _SCOPE_SEPARATOR) + suffix
 
 
 def references(values, *, allow_versions=False):
     if not isinstance(values, list):
         raise ValueError('plugin install must be a list of references')
-    names = [_reference(ref)[0] for ref in values]
+    names = [parse_reference(ref)[0] for ref in values]
     entries = values if allow_versions else names
     if len(entries) != len(set(entries)):
         raise ValueError('duplicate plugin reference' if allow_versions
@@ -166,7 +187,7 @@ def _archive_files(raw):
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
         raise ValueError('skill source must be a readable ZIP archive') from exc
     roots = {path.split('/')[0] for path in files}
-    if not {'SKILL.md', plugin_manifest.MANIFEST} & files.keys() and len(roots) == 1 and all('/' in path for path in files):
+    if not {'SKILL.md', manifest.MANIFEST} & files.keys() and len(roots) == 1 and all('/' in path for path in files):
         files = {path.split('/', 1)[1]: value for path, value in files.items()}
     return files
 
@@ -181,18 +202,25 @@ class PluginPackage:
     components: list[dict]
     external_knowledge: bool = False
     network: bool = False
+    publisher: str | None = None
+
+    @property
+    def identifier(self):
+        return f'{self.publisher}/{self.name}' if self.publisher is not None else self.name
 
     def receipt(self):
-        return {'ref': f'{self.name}@{self.version}', 'sha256': self.sha256,
+        return {'ref': f'{self.identifier}@{self.version}', 'sha256': self.sha256,
                 'external_knowledge': self.external_knowledge, 'network': self.network}
 
     def describe(self):
         return {**self.receipt(), 'source': self.source, 'components': self.components}
 
 
-def _package(files, *, source, external_knowledge=False, network=False, version=None):
+def _package(files, *, source, external_knowledge=False, network=False, version=None, publisher=None):
     _validate_files(files)
-    name, components, requirements = plugin_manifest.parse(files, _skill_name)
+    name, components, requirements = manifest.parse(files, _skill_name)
+    if publisher is not None:
+        manifest.name(publisher)
     if type(external_knowledge) is not bool or type(network) is not bool:
         raise ValueError('invalid plugin capability requirements')
     network = network or requirements.get('network', False)
@@ -204,49 +232,127 @@ def _package(files, *, source, external_knowledge=False, network=False, version=
                   for path, (content, executable) in files.items()},
         'external_knowledge': external_knowledge, 'network': network,
     }).encode()).hexdigest()
-    return PluginPackage(name, version or sha, sha, files, source, components, external_knowledge, network)
+    return PluginPackage(name, version or sha, sha, files, source, components, external_knowledge, network,
+                         publisher=publisher)
 
 
-def _read_package(path, ref):
+def _read_record(path, ref):
     if path.is_symlink():
         raise ValueError('plugin library entries cannot be links')
     raw, _ = _read_bytes(path, MAX_RECORD_BYTES, allow_hardlinks=True)
-    record = plugin_manifest.decode(raw)
+    record = manifest.decode(raw)
     if (not isinstance(record, dict) or set(record) != {'schema', 'files', 'source', *RECEIPT_FIELDS}
             or record['schema'] != 1 or not isinstance(record['files'], dict)
             or not isinstance(record['source'], dict) or record['ref'] != ref):
         raise ValueError('invalid plugin library record')
+    return record
+
+
+def _record_files(entries):
     files = {}
-    for name, entry in record['files'].items():
+    for name, entry in entries.items():
         if not isinstance(entry, list) or len(entry) != 2 or type(entry[1]) is not bool:
             raise ValueError('invalid plugin file record')
         files[name] = (base64.b64decode(entry[0], validate=True), entry[1])
+    return files
+
+
+def _read_package(path, ref):
+    record = _read_record(path, ref)
+    files = _record_files(record['files'])
+    identifier, _ = parse_reference(ref)
     result = _package(files, source=record['source'], external_knowledge=record['external_knowledge'],
-                      network=record['network'])
+                      network=record['network'], publisher=identifier.rpartition('/')[0] or None)
     if result.receipt() != {key: record[key] for key in RECEIPT_FIELDS}:
         raise ValueError('plugin library content does not match its pinned identity')
     return result
 
 
 def load(ref, library=None):
-    name, version = _reference(ref)
-    if BUILTINS.get(name) == version:
-        package = _package(_directory_files(BUILTIN_ROOT / name, skip_bytecode=True),
+    identifier, version = parse_reference(ref)
+    if BUILTINS.get(identifier) == version:
+        package = _package(_directory_files(BUILTIN_ROOT / identifier, skip_bytecode=True),
                            source={'kind': 'builtin'}, version=version)
-        if package.name != name:
+        if package.name != identifier:
             raise ValueError('built-in plugin name does not match its directory')
         return package
     if library is None:
         raise ValueError(f'plugin {ref} is not built in; specify a library directory')
-    return _read_package(Path(library) / f'{ref}.json', ref)
+    return _read_package(Path(library) / reference_filename(ref, '.json'), ref)
+
+
+def _check_description(description, ref, digest):
+    if (not isinstance(description, dict) or set(description) != RECEIPT_FIELDS | {'source', 'components'}
+            or description['ref'] != ref or description['sha256'] != digest
+            or not re.fullmatch(r'[0-9a-f]{64}', digest)
+            or type(description['external_knowledge']) is not bool or type(description['network']) is not bool
+            or (description['network'] and not description['external_knowledge'])
+            or not isinstance(description['source'], dict)
+            or not isinstance(description['components'], list)
+            or not description['components']):
+        raise ValueError('invalid plugin catalog entry')
+    for component in description['components']:
+        if (not isinstance(component, dict)
+                or not isinstance(kind := component.get('kind'), str) or kind not in manifest.FORMATS
+                or not isinstance(fmt := component.get('format'), str) or fmt not in manifest.FORMATS[kind]
+                or not isinstance(name := component.get('name'), str) or not manifest.COMPONENT_NAME.fullmatch(name)):
+            raise ValueError('invalid plugin catalog component')
+
+
+def _cache_description(path, description):
+    try:
+        if path.parent.is_symlink():
+            return
+        path.parent.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            tmp = Path(stream.name)
+        try:
+            tmp.write_text(_json(description) + '\n', encoding='utf-8')
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except OSError:
+        # The cache is derived. Read-only libraries can still list existing packages.
+        pass
+
+
+def _library_description(path, ref, identifier, digest):
+    if path.is_symlink():
+        raise ValueError('plugin library entries cannot be links')
+    cached = path.parent / CATALOG_DIR / path.name
+    if not cached.parent.is_symlink():
+        try:
+            description = manifest.decode(_read_bytes(cached, MAX_RECORD_BYTES)[0])
+            _check_description(description, ref, digest)
+            return description
+        except (OSError, ValueError):
+            pass
+
+    # Older records store the identity and source with the payload. Recover the
+    # component metadata once. Loading or installing still verifies the payload.
+    record = _read_record(path, ref)
+    package_name, components, _ = manifest.parse(_record_files(record['files']), _skill_name)
+    if package_name != identifier.rpartition('/')[2]:
+        raise ValueError('plugin library record does not match its catalog name')
+    description = {key: record[key] for key in RECEIPT_FIELDS | {'source'}}
+    description['components'] = components
+    _check_description(description, ref, digest)
+    _cache_description(cached, description)
+    return description
 
 
 def list_plugins(library=None):
-    refs = {f'{name}@{version}' for name, version in BUILTINS.items()}
+    packages = {row['ref']: row for row in manifest.decode((BUILTIN_ROOT / 'index.json').read_bytes())}
     if library is not None:
-        refs.update(path.stem for path in Path(library).glob('*.json') if REFERENCE.fullmatch(path.stem))
-    packages = (load(ref, library) for ref in sorted(refs))
-    return [package.describe() for package in packages]
+        for path in Path(library).glob('*.json'):
+            ref = path.stem.replace(_SCOPE_SEPARATOR, '/')
+            try:
+                identifier, digest = parse_reference(ref)
+            except ValueError:
+                continue
+            if ref not in packages:
+                packages[ref] = _library_description(path, ref, identifier, digest)
+    return [packages[ref] for ref in sorted(packages)]
 
 
 def _git_files(root, commit, subdir):
@@ -273,7 +379,8 @@ def _git_files(root, commit, subdir):
     return _archive_files(raw)
 
 
-def import_package(source, library, *, commit=None, subdir=None, external_knowledge=False, network=False):
+def import_package(source, library, *, commit=None, subdir=None, external_knowledge=False, network=False,
+                   publisher=None):
     source, library = Path(source), Path(library)
     if source.is_symlink():
         raise ValueError('skill source cannot be a link')
@@ -287,17 +394,18 @@ def import_package(source, library, *, commit=None, subdir=None, external_knowle
         files = _directory_files(source)
     else:
         files = _archive_files(_read_bytes(source, MAX_RECORD_BYTES)[0])
-    from . import plugin_import
-    files, converted = plugin_import.convert(files, _skill_name)
+    from . import importer
+    files, converted = importer.convert(files, _skill_name)
     if converted is not None:
         provenance['converted_from'] = converted
-    package = _package(files, source=provenance, external_knowledge=external_knowledge, network=network)
+    package = _package(files, source=provenance, external_knowledge=external_knowledge, network=network,
+                       publisher=publisher)
     receipt = package.receipt()
     record = {'schema': 1, **receipt, 'source': package.source,
               'files': {path: [base64.b64encode(content).decode('ascii'), executable]
                         for path, (content, executable) in files.items()}}
     library.mkdir(parents=True, exist_ok=True)
-    dest = library / (receipt['ref'] + '.json')
+    dest = library / reference_filename(receipt['ref'], '.json')
     with tempfile.NamedTemporaryFile(dir=library, delete=False) as stream:
         tmp = Path(stream.name)
     try:
@@ -305,7 +413,8 @@ def import_package(source, library, *, commit=None, subdir=None, external_knowle
         try:
             os.link(tmp, dest)
         except FileExistsError:
-            return _read_package(dest, receipt['ref'])
+            package = _read_package(dest, receipt['ref'])
     finally:
         tmp.unlink()
+    _cache_description(library / CATALOG_DIR / dest.name, package.describe())
     return package

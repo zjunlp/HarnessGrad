@@ -125,7 +125,7 @@ def configuration(raw, *, base):
     text(result.get('goal'), 'goal')
     result['harness'] = str((Path(base) / text(result.get('harness'), 'harness')).resolve())
     if 'plugins' in result:
-        from harnessgrad.customization.plugins import references
+        from harnessgrad.plugins.library import references
         plugins = result['plugins']
         if not isinstance(plugins, dict) or set(plugins) - {'install', 'library', 'available'}:
             raise ValueError('plugins accepts install, available and library')
@@ -258,8 +258,9 @@ def implementation_identity():
                       'eval/run', 'eval/verification', 'eval/service', 'eval/containers'):
         files.update((root / directory).rglob('*.py'))
     for name in ('methods/endpoint_client.py', 'methods/apply.py', 'methods/source_tree.py',
-                 'harnessgrad/core/snapshot.py', 'harnessgrad/customization/plugins.py',
-                 'harnessgrad/customization/plugin_manifest.py', 'harnessgrad/customization/plugin_install.py',
+                 'harnessgrad/core/snapshot.py', 'harnessgrad/core/source_tree.py',
+                 'harnessgrad/plugins/library.py', 'harnessgrad/plugins/manifest.py',
+                 'harnessgrad/plugins/install.py', 'harnessgrad/plugins/assembly.py', 'harnessgrad/plugins/archive.py',
                  'harnessgrad/improvement/model.py',
                  'harnessgrad/improvement/contracts.py', 'harnessgrad/improvement/stages.py'):
         files.add(root / name)

@@ -6,11 +6,11 @@ import mimetypes
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from . import plugin_install, plugin_manifest, plugins
+from . import install, library, manifest
 
 
 def workbenches(root):
-    return [item for row in plugin_install.installed(root) for item in row.get('components', [])
+    return [item for row in install.installed(root) for item in row.get('components', [])
             if item['kind'] == 'workbench']
 
 
@@ -20,11 +20,11 @@ def server(root, name, port):
     if len(matches) != 1:
         raise ValueError('select one installed workbench by name')
     workbench = matches[0]
-    assets = root / plugin_manifest.file_path(workbench['path'])
+    assets = root / manifest.file_path(workbench['path'])
     if not assets.resolve(strict=True).is_relative_to(root):
         raise ValueError('workbench directory must be inside the Harness')
-    entry = plugin_manifest.file_path(workbench['entrypoint'])
-    files = plugins._directory_files(assets)
+    entry = manifest.file_path(workbench['entrypoint'])
+    files = library._directory_files(assets)
     if entry not in files:
         raise ValueError('workbench entrypoint is missing')
 

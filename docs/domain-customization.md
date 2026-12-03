@@ -15,8 +15,13 @@ mean turn score aggregation. Official benchmark protocols require a correspondin
 adapter and independent checks. No dataset registry is searched, and there is no
 default final-test dataset or location.
 
-Use the optional `plugins` configuration to [preinstall versioned plugins and
-authorize later candidate changes](harness-plugins.md#preinstall-in-domain-customization).
+By default, Improve can choose compatible plugins from the built-in catalog and
+the configured local library. The optional `plugins` configuration can set the
+library, preinstall packages, or restrict which packages Improve can choose.
+See the [plugin configuration guide](harness-plugins.md#preinstall-in-domain-customization).
+
+The Console starts with Codex selected. The workflow also accepts other
+prepared Base Harnesses through the `harness` configuration path.
 
 ## Start a run
 
@@ -413,6 +418,12 @@ Improve can submit file edits, propose an authorized plugin change, or choose
 the shared `text-edit-v1` proposal stage. The scheduler lists eligible existing
 instructions and Skill files together with the assigned scored training trials.
 Improve selects the stage, paths and evidence IDs, with a reason.
+
+For a plugin proposal, Improve selects compatible packages from the run's
+catalog. The scheduler verifies and installs the selected packages in a
+candidate Harness, then applies the normal validation and acceptance checks.
+Use the package's printed reference wherever the configuration asks for a
+plugin, including its `publisher/name` prefix when present.
 
 ```json
 {"proposal":{"method":"text-edit-v1","paths":["prompt.md"],"evidence_ids":["ref-from-a-training-trial"],"reason":"The failures share a missing instruction."}}
@@ -847,7 +858,24 @@ Artifacts live under the user-selected run directory:
 - `validation-versions/`: private snapshots of validation questions and scoring;
   explicit actor runtime mounts that expose these archives are refused.
 - `measurements/`: isolated source workspaces and private execution diagnostics.
-- `delivery.json`: adopted version, validation summary, ending reason and unresolved work.
+- `plugin-pins/`: private copies of explicitly configured plugin packages and
+  packages from the default catalog that Improve has selected for installation.
+- `delivery.json`: adopted version, validation summary, ending reason, unresolved
+  work and plugin bundle status.
+- `delivery/plugin-bundle.json` and `delivery/plugins/*.zip`: the plugin-only
+  handoff when the adopted version can be reproduced exactly on its starting Harness.
+
+### Reinstall a frozen delivery
+
+Bundle creation requires a frozen run. Copy the entire `delivery/` directory to
+keep the manifest and its plugin archives together. To recreate the adopted
+version, [install the bundle](harness-plugins.md#reinstall-a-domain-plugin-bundle)
+on the same Base Harness contents the run started from.
+
+If the adopted version requires source changes beyond the plugins,
+`delivery.json` records `plugin_bundle.status` as `source_changes_required`.
+A required package missing from the run's pins yields `package_unavailable`.
+In both cases, `current.path` identifies the preserved, measured Harness snapshot.
 
 ## Separate final test
 
@@ -893,10 +921,11 @@ implementation cannot be migrated by bypassing the identity checks; use a new ru
 to validate changed code.
 
 Final actors retain the development run's private-artifact exclusions, including
-its state, job records, observations, imports and validation archives. Declaring
-these files or directories as Harness runtime mounts does not grant access. The
-separate final dataset and final job records are also private; public Harness
-execution workspaces remain available to their own actor.
+its state, job records, observations, imports, validation archives, pinned plugin
+packages and plugin deliveries. Declaring these files or directories as Harness
+runtime mounts does not grant access. The separate final dataset and final job
+records are also private. Public Harness execution workspaces remain available
+to their own actor.
 
 After `test --detach`, use `status` to collect the finished worker's report.
 It reports `running`, `completed` or `incomplete` using only the saved final-test
@@ -917,7 +946,8 @@ The repository contains focused checks for the implementation:
   conversion, independent expected outputs, fixed-validation disputes, version
   checks, scoped recovery and persisted partial progress.
 - [Isolation tests](../tests/quality/test_domain_isolation.py) check that runtime
-  directory, file and alias mounts cannot expose private validation snapshots.
+  directory, file and alias mounts cannot expose private validation snapshots or
+  plugin artifacts.
 - [Shared model tests](../tests/quality/test_improvement_model.py) cover reply parsing
   and safe failure diagnostics.
 - [Planning contract tests](../tests/quality/test_domain_planning_contracts.py) cover

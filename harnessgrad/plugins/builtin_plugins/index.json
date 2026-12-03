@@ -1,0 +1,53 @@
+[
+  {
+    "ref": "delivery-check@1.0.0",
+    "sha256": "c68c04e1d43500bd76b7068578f898cb65fd3cf2f124f59d8d6214498f8eea5e",
+    "external_knowledge": false,
+    "network": false,
+    "source": {
+      "kind": "builtin"
+    },
+    "components": [
+      {
+        "kind": "tool",
+        "format": "miniagent-python",
+        "name": "check_delivery",
+        "path": "runtime/check.py",
+        "schema": "runtime/check.json"
+      },
+      {
+        "kind": "hook",
+        "format": "miniagent-python",
+        "name": "trace_delivery",
+        "path": "runtime/trace.py",
+        "events": [
+          "before_final"
+        ]
+      },
+      {
+        "kind": "workbench",
+        "format": "static-html",
+        "name": "delivery-check",
+        "path": "workbench",
+        "entrypoint": "index.html"
+      }
+    ]
+  },
+  {
+    "ref": "unit-check@1.0.0",
+    "sha256": "8f94a52fc27ba741435b13ac44876b9b0d8bd08aa0e6ba1492f3afb6685e07b4",
+    "external_knowledge": false,
+    "network": false,
+    "source": {
+      "kind": "builtin"
+    },
+    "components": [
+      {
+        "kind": "skill",
+        "format": "agent-skills",
+        "name": "unit-check",
+        "path": "."
+      }
+    ]
+  }
+]

@@ -1,86 +1,25 @@
 """Candidate snapshots and authoritative static checks; never execute a proposal."""
 from __future__ import annotations
 
-import json
 import difflib
+from functools import partial
 import hashlib
+import json
 from pathlib import Path
-import shutil
 import stat
-import tempfile
 
-from harnessgrad.core.snapshot import collect
-from harnessgrad.customization import plugin_install, plugins
+from harnessgrad.core.source_tree import EXCLUDED, copy_source, identity, source_files
 from harnessgrad.execution.harness_validation import check
 from harnessgrad.improvement.contracts import is_relative_path
-from .contracts import digest
-
-EXCLUDED = {'.git', '__pycache__', '.state', '_harnessgrad', '.env', '.venv', 'venv', 'node_modules'}
-
-
-def source_files(root):
-    """Refuse unsafe filesystem objects before copying or sending sources to a model."""
-    root = Path(root)
-    files = {}
-    def visit(directory):
-        for path in sorted(directory.iterdir()):
-            if path.name in EXCLUDED or path.name.endswith('.pyc'):
-                continue
-            info = path.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                raise ValueError('harness source contains a symlink')
-            if stat.S_ISDIR(info.st_mode):
-                visit(path)
-            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                files[str(path.relative_to(root))] = path
-            else:
-                raise ValueError('harness source contains a special file or hardlink')
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError('harness must be an ordinary source directory')
-    visit(root)
-    return files
+from harnessgrad.plugins import assembly, install
+from harnessgrad.plugins import library as plugin_library
+from . import plugin_policy
 
 
-def _copy_source(source, destination):
-    files = source_files(source)
-    destination = Path(destination)
-    destination.mkdir(parents=True, exist_ok=False)
-    for name, path in files.items():
-        target = destination / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
-
-
-def capture(source, destination):
-    _copy_source(source, destination)
-    return identity(destination)
-
-
-def identity(root):
-    return digest(collect(root))
-
-
-def assemble(source, destination, refs, *, library=None, protocol=None, remove=None, expected=None):
-    """Publish a fresh Harness copy after the plugin changes have succeeded."""
-    source, destination = Path(source), Path(destination)
-    if destination.resolve().is_relative_to(source.resolve()):
-        raise ValueError('the new Harness must be outside the source directory')
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.assemble-', dir=destination.parent) as staging:
-        staged = Path(staging) / 'harness'
-        _copy_source(source, staged)
-        installed = plugin_install.install(staged, refs, library=library, remove=remove, expected=expected)
-        plugin_install.check_loading(staged)
-        if protocol is not None:
-            plugin_install.check_protocol(staged, protocol)
-        sha = identity(staged)
-        destination.mkdir(exist_ok=False)
-        try:
-            staged.replace(destination)
-        except OSError:
-            destination.rmdir()
-            raise
-    return sha, installed
+def assemble(source, destination, refs, *, library=None, protocol=None, remove=None, expected=None, load_package=None):
+    validate = None if protocol is None else partial(plugin_policy.check_protocol, protocol=protocol)
+    return assembly.assemble(source, destination, refs, library=library, remove=remove,
+                             expected=expected, validate=validate, load_package=load_package)
 
 
 def text_sources(root):
@@ -148,7 +87,7 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
     for edit in edits:
         if (not isinstance(edit, dict) or not is_relative_path(edit.get('path', ''))
                 or any(part in EXCLUDED for part in Path(edit['path']).parts)
-                or edit['path'] == plugins.RECEIPT):
+                or edit['path'] == plugin_library.RECEIPT):
             raise ValueError('candidate edit names a forbidden path')
         if 'old' in edit or 'new' in edit:
             if (not isinstance(edit.get('old'), str) or not isinstance(edit.get('new'), str)
@@ -173,7 +112,7 @@ def apply_proposal(parent, destination, proposal, *, adaptation=False):
     if ordinary:
         _, problems = apply(Path(parent), destination, ordinary)
     else:
-        _copy_source(parent, destination)
+        copy_source(parent, destination)
         problems = []
     if manifest is not None:
         (destination / 'harness.json').write_text(json.dumps(manifest), encoding='utf-8')
@@ -208,25 +147,25 @@ def basic_check(path):
 
 def _plugin_problems(root):
     try:
-        plugin_install.check_loading(root)
+        install.check_loading(root)
     except (OSError, TypeError, ValueError) as exc:
         return [str(exc)]
     return []
 
 
-def apply_plugin_proposal(parent, destination, reply, *, options, library, protocol):
+def apply_plugin_proposal(parent, destination, reply, *, options, load_package, protocol):
     change = reply['plugin_changes']
     if (set(reply) - {'plugin_changes', 'hypothesis'} or not isinstance(change, dict)
             or set(change) != {'install', 'remove'} or not isinstance(change['remove'], list)
             or not all(isinstance(name, str) for name in change['remove'])):
         raise ValueError('plugin_changes needs install and remove lists')
-    refs, remove = plugins.references(change['install']), change['remove']
+    refs, remove = plugin_library.references(change['install']), change['remove']
     allowed = {row['ref']: row['sha256'] for row in options.get('install', [])}
     if (not (refs or remove) or not set(refs) <= allowed.keys()
             or not set(remove) <= set(options.get('remove', []))):
         raise ValueError('plugin change is outside the authorized catalog')
-    sha, installed = assemble(parent, destination, refs, library=library, protocol=protocol,
-                              remove=remove, expected=allowed)
-    return {'changed': sha != identity(parent), 'problems': basic_check(destination),
+    sha, installed = assemble(parent, destination, refs, protocol=protocol,
+                              remove=remove, expected=allowed, load_package=load_package)
+    return {'changed': sha != identity(parent), 'problems': check(destination),
             'path': str(destination), 'sha256': sha, 'hypothesis': reply.get('hypothesis', ''),
             'plugins': installed}
