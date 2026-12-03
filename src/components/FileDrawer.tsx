@@ -21,9 +21,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FileEntry, FileScope } from "../types";
+import { uploadSizeLabel, type UploadLimit } from "../../server/upload-limits";
 
-const MAX_UPLOAD_SIZE = 10 * 1024 * 1024;
-const MAX_BATCH_SIZE = 25 * 1024 * 1024;
 type WorkspaceFile = {
   path: string;
   content?: string;
@@ -169,6 +168,7 @@ export function FileDrawer({
   read,
   write,
   upload,
+  uploadLimit,
   create,
   remove,
   basePath = "/",
@@ -191,6 +191,7 @@ export function FileDrawer({
     name: string,
     data: string,
   ) => Promise<{ path: string; size: number }>;
+  uploadLimit: UploadLimit;
   create: (directory: string, name: string) => Promise<WorkspaceFile>;
   remove: (path: string) => Promise<{ path: string }>;
   basePath?: string;
@@ -397,14 +398,15 @@ export function FileDrawer({
   };
   const uploadFiles = async (selected: FileList | null) => {
     if (!selected?.length) return;
+    const { maxFiles, maxFileBytes, maxTotalBytes } = uploadLimit;
     const files = Array.from(selected);
     if (uploadInput.current) uploadInput.current.value = "";
-    if (files.length > 10) {
-      setNotice({ text: "Choose at most 10 files per upload", error: true });
+    if (files.length > maxFiles) {
+      setNotice({ text: `Choose at most ${maxFiles} files per upload`, error: true });
       return;
     }
-    if (files.reduce((sum, next) => sum + next.size, 0) > MAX_BATCH_SIZE) {
-      setNotice({ text: "Upload batch exceeds 25 MB", error: true });
+    if (files.reduce((sum, next) => sum + next.size, 0) > maxTotalBytes) {
+      setNotice({ text: `Upload batch exceeds ${uploadSizeLabel(maxTotalBytes)}`, error: true });
       return;
     }
     setUploading(true);
@@ -412,8 +414,8 @@ export function FileDrawer({
     let completed = 0;
     const errors: string[] = [];
     for (const next of files) {
-      if (next.size > MAX_UPLOAD_SIZE) {
-        errors.push(`${next.name}: exceeds 10 MB`);
+      if (next.size > maxFileBytes) {
+        errors.push(`${next.name}: exceeds ${uploadSizeLabel(maxFileBytes)}`);
         continue;
       }
       try {

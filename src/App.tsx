@@ -32,6 +32,7 @@ import { useTheme } from "./hooks/useTheme";
 import { mergeThreadList, mergeThreadSummary, sidebarThreads } from "./thread-list";
 import { getBranchableResponseIds, threadIsRunning } from "./thread-status";
 import { readOutgoing, writeOutgoing, type OutgoingSubmission } from "./outgoing-store";
+import { defaultUploadLimits } from "../server/upload-limits";
 import type {
   CollaborationMode,
   ApprovalDecision,
@@ -370,6 +371,7 @@ export function App() {
     basePath: demo ? browserBasePath : "/",
     codexStatus: demo ? "ready" : "starting",
     codexVersion: "Codex",
+    uploadLimits: defaultUploadLimits,
   });
   const metaRef = useRef(meta);
   metaRef.current = meta;
@@ -598,6 +600,7 @@ export function App() {
             : {}),
           codexStatus: message.codexStatus,
           codexVersion: message.codexVersion || old.codexVersion,
+          uploadLimits: message.uploadLimits ?? old.uploadLimits,
           runtime: message.runtime,
         }));
         if (["stopped", "error"].includes(message.codexStatus)) {
@@ -2551,6 +2554,7 @@ export function App() {
             queued={queued}
             restoreDraft={restoreDraft}
             submissionReceipts={submissionReceipts}
+            uploadLimit={meta.uploadLimits.attachments}
             disabled={
               sending ||
               permissionSaving ||
@@ -2605,6 +2609,7 @@ export function App() {
           read={readFile}
           write={writeFile}
           upload={uploadFile}
+          uploadLimit={meta.uploadLimits.files}
           create={createFile}
           remove={deleteFile}
           basePath={meta.basePath}

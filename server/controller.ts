@@ -19,6 +19,8 @@ import { TurnQueue } from "./turn-queue.js";
 import { processTreeMemory } from "./resources.js";
 import { listAgents, readAgentResult } from "./agents.js";
 import type { PermissionPreset, WebUiSettings } from "./settings.js";
+import { config } from "./config.js";
+import { defaultUploadLimits } from "./upload-limits.js";
 
 const sourceKinds = [
   "cli",
@@ -739,6 +741,7 @@ export class CodexController {
                 item.id,
                 legacy.text,
                 legacy.attachments,
+                defaultUploadLimits.attachments,
               );
               await this.attachments.setTurnId(thread.id, item.id, turn.id);
             } catch {
@@ -1393,7 +1396,9 @@ export class CodexController {
         const text = String(msg.text || "").trim();
         const inputs = Array.isArray(msg.attachments) ? msg.attachments : [];
         if (!text && !inputs.length) return [];
-        if (inputs.length > 4) throw new Error("At most four attachments are allowed");
+        const { maxFiles } = config.uploadLimits.attachments;
+        if (inputs.length > maxFiles)
+          throw new Error(`At most ${maxFiles} attachments are allowed`);
         const threadId = String(msg.threadId || "");
         const messageId =
           typeof msg.clientUserMessageId === "string" &&
@@ -1407,7 +1412,13 @@ export class CodexController {
         if (!this.attachments.workspaceFor(threadId))
           throw new Error("Thread workspace is unavailable; resume the thread before sending");
         return [
-          await this.queue.submit({ ...msg, text, threadId, clientUserMessageId: messageId }),
+          await this.queue.submit({
+            ...msg,
+            text,
+            attachments: inputs,
+            threadId,
+            clientUserMessageId: messageId,
+          }),
         ];
       }
       if (msg.type === "turn.interrupt") {

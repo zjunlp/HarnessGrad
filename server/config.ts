@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { defaultUploadLimits, MEBIBYTE } from "./upload-limits.js";
 
 export const codexHome = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
 
@@ -23,6 +24,52 @@ function basicAuth(value = process.env.CODEX_WEB_AUTH) {
   return { username: value.slice(0, separator), password: value.slice(separator + 1) };
 }
 
+function positiveInteger(name: string, unit = 1) {
+  const value = process.env[name]?.trim();
+  if (!value) return undefined;
+  const amount = Number(value) * unit;
+  if (!/^\d+$/.test(value) || amount <= 0 || !Number.isSafeInteger(amount))
+    throw new Error(`${name} must be a positive integer within range`);
+  return amount;
+}
+
+const maxFiles = positiveInteger("CODEX_WEB_UPLOAD_MAX_FILES");
+const maxFileBytes =
+  positiveInteger("CODEX_WEB_UPLOAD_MAX_FILE_MB", MEBIBYTE) ??
+  defaultUploadLimits.files.maxFileBytes;
+const uploadLimits = {
+  attachments: {
+    maxFiles: maxFiles ?? defaultUploadLimits.attachments.maxFiles,
+    maxFileBytes,
+    maxTotalBytes:
+      positiveInteger("CODEX_WEB_ATTACHMENT_MAX_TOTAL_MB", MEBIBYTE) ??
+      Math.max(defaultUploadLimits.attachments.maxTotalBytes, maxFileBytes),
+  },
+  files: {
+    maxFiles: maxFiles ?? defaultUploadLimits.files.maxFiles,
+    maxFileBytes,
+    maxTotalBytes:
+      positiveInteger("CODEX_WEB_UPLOAD_MAX_BATCH_MB", MEBIBYTE) ??
+      Math.max(defaultUploadLimits.files.maxTotalBytes, maxFileBytes),
+  },
+};
+
+// A file panel request contains one file. A turn can contain multiple separately padded files.
+const attachmentBytes = Math.min(
+  uploadLimits.attachments.maxTotalBytes,
+  maxFileBytes * uploadLimits.attachments.maxFiles,
+);
+const attachmentPadding = Math.min(uploadLimits.attachments.maxFiles, attachmentBytes) - 1;
+const encodedUploadBytes =
+  4 *
+  Math.max(
+    Math.ceil(Math.min(maxFileBytes, uploadLimits.files.maxTotalBytes) / 3),
+    Math.ceil(attachmentBytes / 3) + attachmentPadding,
+  );
+// Allow 2 MiB for JSON, the prompt, and attachment metadata.
+const maxActionBodyBytes = Math.max(16, Math.ceil(encodedUploadBytes / MEBIBYTE) + 2) * MEBIBYTE;
+if (!Number.isSafeInteger(maxActionBodyBytes)) throw new Error("Upload limits are too large");
+
 export const config = {
   host: process.env.CODEX_WEB_HOST || "127.0.0.1",
   port: Number(process.env.CODEX_WEB_PORT || flag("--port") || 8765),
@@ -31,6 +78,8 @@ export const config = {
   workspaceExplicit: Boolean(defaultWorkspace?.trim()),
   auth: basicAuth(),
   dev: process.argv.includes("--dev"),
+  uploadLimits,
+  maxActionBodyBytes,
 };
 
 export const route = (suffix = "") =>

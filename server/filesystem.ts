@@ -2,10 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import os from "node:os";
+import { config } from "./config.js";
+import { uploadSizeLabel } from "./upload-limits.js";
 
 const hidden = new Set([".git", "node_modules", "dist", "build", ".next", "coverage"]);
 const MAX_TEXT_FILE_SIZE = 10 * 1024 * 1024;
-const MAX_UPLOAD_SIZE = 10 * 1024 * 1024;
 const textExtensions = new Set([
   ".txt",
   ".md",
@@ -430,15 +431,17 @@ export class WorkspaceFs {
     if (this.internal(name)) throw new Error("Reserved session filename");
     if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\"))
       throw new Error("Invalid upload filename");
-    if (encoded.length > Math.ceil(MAX_UPLOAD_SIZE / 3) * 4 + 4)
-      throw new Error("Upload exceeds 10 MB limit");
+    const { maxFileBytes, maxTotalBytes } = config.uploadLimits.files;
+    const limit = Math.min(maxFileBytes, maxTotalBytes);
+    if (encoded.length > Math.ceil(limit / 3) * 4)
+      throw new Error(`Upload exceeds ${uploadSizeLabel(limit)} limit`);
     if (encoded && (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)))
       throw new Error("Invalid base64 upload data");
     const parent = await this.safe(directory);
     const stat = await fs.stat(parent);
     if (!stat.isDirectory()) throw new Error("Upload destination is not a directory");
     const buffer = Buffer.from(encoded, "base64");
-    if (buffer.length > MAX_UPLOAD_SIZE) throw new Error("Upload exceeds 10 MB limit");
+    if (buffer.length > limit) throw new Error(`Upload exceeds ${uploadSizeLabel(limit)} limit`);
     const file = path.join(parent, name);
     if (!this.inside(this.root, file)) throw new Error("Upload escapes workspace root");
     try {

@@ -23,6 +23,7 @@ import { EffortPicker } from "./EffortPicker";
 import { ComposerPicker } from "./ComposerPicker";
 import { MOBILE_LAYOUT_QUERY } from "../hooks/useMobileViewport";
 import { DraftSubmissions } from "../draft-submissions";
+import { uploadSizeLabel, type UploadLimit } from "../../server/upload-limits";
 
 export type ComposerAttachment = {
   id: string;
@@ -61,8 +62,6 @@ const textTypes = new Set([
   "application/javascript",
   "application/typescript",
 ]);
-const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
-const MAX_TOTAL_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 const asDataUrl = (file: File) =>
   new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -140,6 +139,7 @@ export function Composer({
   queued = false,
   restoreDraft,
   submissionReceipts,
+  uploadLimit,
   draftKey,
   disabled,
   send,
@@ -176,6 +176,7 @@ export function Composer({
     preserveCurrent?: boolean;
   } | null;
   submissionReceipts: ReadonlyMap<string, boolean>;
+  uploadLimit: UploadLimit;
   draftKey: string;
   disabled: boolean;
   send: (text: string, attachments: ComposerAttachment[], submissionId: string) => Promise<boolean>;
@@ -403,18 +404,25 @@ export function Composer({
     setAddingFiles(true);
     setAttachmentError("");
     try {
+      const { maxFiles, maxFileBytes, maxTotalBytes } = uploadLimit;
+      const remaining = Math.max(0, maxFiles - attachments.length);
+      if (files.length > remaining) setAttachmentError(`Choose at most ${maxFiles} attachments`);
       const next: ComposerAttachment[] = [];
       let totalSize = attachments.reduce((sum, attachment) => sum + attachment.size, 0);
-      for (const file of Array.from(files).slice(0, Math.max(0, 4 - attachments.length))) {
+      for (const file of Array.from(files).slice(0, remaining)) {
+        if (file.size > maxFileBytes) {
+          setAttachmentError(
+            `${file.name} is too large (maximum ${uploadSizeLabel(maxFileBytes)})`,
+          );
+          continue;
+        }
+        if (totalSize + file.size > maxTotalBytes) {
+          setAttachmentError(
+            `Attachments exceed the ${uploadSizeLabel(maxTotalBytes)} total limit`,
+          );
+          continue;
+        }
         const kind = fileKind(file);
-        if (file.size > MAX_ATTACHMENT_SIZE) {
-          setAttachmentError(`${file.name} is too large (maximum 10 MB)`);
-          continue;
-        }
-        if (totalSize + file.size > MAX_TOTAL_ATTACHMENT_SIZE) {
-          setAttachmentError("Attachments exceed the 10 MB total limit");
-          continue;
-        }
         totalSize += file.size;
         next.push({
           id: crypto.randomUUID(),
@@ -433,15 +441,14 @@ export function Composer({
           size: file.size,
         });
       }
-      if (currentDraftKey.current === target.key) submissions.current.edit(target.key);
-      if (currentDraftKey.current === target.key)
-        setAttachments((old) => [...old, ...next].slice(0, 4));
-      else {
-        submissions.current.edit(target.key);
+      submissions.current.edit(target.key);
+      if (currentDraftKey.current === target.key) {
+        setAttachments((old) => [...old, ...next].slice(0, maxFiles));
+      } else {
         const saved = drafts.current.get(target.key) || { text: "", attachments: [] };
         drafts.current.set(target.key, {
           ...saved,
-          attachments: [...saved.attachments, ...next].slice(0, 4),
+          attachments: [...saved.attachments, ...next].slice(0, maxFiles),
         });
       }
       if (input.current) input.current.value = "";

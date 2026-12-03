@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { codexHome } from "./config.js";
+import { codexHome, config } from "./config.js";
+import { uploadSizeLabel, type UploadLimit } from "./upload-limits.js";
 
 export type AttachmentKind = "image" | "audio" | "text" | "file";
 
@@ -61,8 +62,6 @@ type DownloadableAttachment = {
 
 type AttachmentLocation = { root: string; layout: "flat" | "uploads" | "legacy" };
 
-const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
-const MAX_TOTAL_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 const TOKEN = /^[A-Za-z0-9_-]{1,160}$/;
 
 const asToken = (value: unknown, fallback: string = crypto.randomUUID()): string => {
@@ -135,7 +134,7 @@ function decodeData(value: unknown) {
   }
 }
 
-function preparedAttachment(input: IncomingAttachment): PreparedAttachment {
+function preparedAttachment(input: IncomingAttachment, maxFileBytes: number): PreparedAttachment {
   const kind =
     input.kind === "image" ||
     input.kind === "audio" ||
@@ -156,8 +155,10 @@ function preparedAttachment(input: IncomingAttachment): PreparedAttachment {
         : kind === "text"
           ? "text/plain"
           : "application/octet-stream");
-  if (decoded.bytes.length > MAX_ATTACHMENT_SIZE)
-    throw new Error(`${safeName(input.name)} is too large (maximum 10 MB)`);
+  if (decoded.bytes.length > maxFileBytes)
+    throw new Error(
+      `${safeName(input.name)} is too large (maximum ${uploadSizeLabel(maxFileBytes)})`,
+    );
   if (kind === "image" && !mime.startsWith("image/"))
     throw new Error(`${safeName(input.name)} is not a supported image`);
   if (kind === "audio" && !mime.startsWith("audio/"))
@@ -390,12 +391,13 @@ export class AttachmentStore {
     messageId: string,
     prompt: string,
     inputs: IncomingAttachment[],
+    limits: UploadLimit = config.uploadLimits.attachments,
   ): Promise<PersistedMessage> {
-    const prepared = inputs.map(preparedAttachment);
-    if (
-      prepared.reduce((total, attachment) => total + attachment.size, 0) > MAX_TOTAL_ATTACHMENT_SIZE
-    )
-      throw new Error("Attachments exceed the 10 MB total limit");
+    const prepared = inputs.map((input) => preparedAttachment(input, limits.maxFileBytes));
+    if (prepared.reduce((total, attachment) => total + attachment.size, 0) > limits.maxTotalBytes)
+      throw new Error(
+        `Attachments exceed the ${uploadSizeLabel(limits.maxTotalBytes)} total limit`,
+      );
     const location = (await this.roots(threadId, true))[0];
     if (!location) throw new Error("Thread workspace is unavailable");
     const directory = this.messageDirectory(location.root, "flat", threadId, messageId);

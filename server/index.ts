@@ -15,6 +15,7 @@ import { streamEvents } from "./event-stream.js";
 import { CodexController } from "./controller.js";
 import { WebUiSettings } from "./settings.js";
 import { acceptedEncodings, actionRequestError, fileHeaders } from "./http-policy.js";
+import { uploadSizeLabel } from "./upload-limits.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -42,6 +43,7 @@ const meta = () => ({
   sessionFilesRoot: attachmentStore.rootPath,
   basePath: config.basePath,
   codexVersion: codex.userAgent,
+  uploadLimits: config.uploadLimits,
 });
 const controller = new CodexController(codex, workspaceFs, attachmentStore, events, meta, settings);
 const vite = config.dev
@@ -113,13 +115,19 @@ const sendJson = (res: http.ServerResponse, status: number, body: any) => {
 const readJson = async (req: http.IncomingMessage) => {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += data.length;
-    if (size > 16 * 1024 * 1024) throw new Error("Request body exceeds 16 MB");
+    if (size > config.maxActionBodyBytes) return undefined;
     chunks.push(data);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+};
+const rejectLargeAction = (res: http.ServerResponse) => {
+  res.setHeader("Connection", "close");
+  return sendJson(res, 413, {
+    error: `Request body exceeds ${uploadSizeLabel(config.maxActionBodyBytes)}`,
+  });
 };
 
 let largeActions = 0;
@@ -179,8 +187,7 @@ const server = http.createServer(async (req, res) => {
     const invalid = actionRequestError(req);
     if (invalid) return sendJson(res, invalid.status, { error: invalid.error });
     const length = Number(req.headers["content-length"]);
-    if (length > 16 * 1024 * 1024)
-      return sendJson(res, 413, { error: "Request body exceeds 16 MB" });
+    if (length > config.maxActionBodyBytes) return rejectLargeAction(res);
     const large = !Number.isFinite(length) || length > 512 * 1024;
     if (actionCount >= 16 || (large && largeActions >= 1)) {
       res.setHeader("Retry-After", "2");
@@ -189,7 +196,9 @@ const server = http.createServer(async (req, res) => {
     actionCount++;
     if (large) largeActions++;
     try {
-      return sendJson(res, 200, { messages: await controller.handle(await readJson(req)) });
+      const message = await readJson(req);
+      if (message === undefined) return rejectLargeAction(res);
+      return sendJson(res, 200, { messages: await controller.handle(message) });
     } catch (error) {
       return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     } finally {

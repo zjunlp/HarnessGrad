@@ -163,7 +163,7 @@ workspace 的选择规则：
 
 默认 workspace 不改变 Codex home 或 Session files 的位置。例如 workspace 为 `/home/codex/workspace`、`CODEX_HOME=/home/codex/.codex` 时，会话文件位于 `/home/codex/.codex/web-ui/<thread.id>/`。
 
-对话支持粘贴或选择任意类型附件：**每条消息最多 4 个，单文件和附件总量均不超过 10 MB**。图片可点击预览，附件可从会话中下载。
+对话支持粘贴或选择任意类型附件。默认每条消息最多 **4 个**，单文件和附件总量均不超过 **10 MiB**。上限可通过[上传限制](#上传限制)配置。图片可点击预览，附件可从会话中下载。
 
 附件保存在 Session files，目录使用 app-server 的 `thread.id`，不是 `sessionId`。每轮向 Codex 提供实际文件路径；文本、图片和音频也直接传入模型，其他二进制文件按路径读取。
 
@@ -179,7 +179,7 @@ workspace 的选择规则：
 
 | 操作                 | 限制                                                                  |
 | -------------------- | --------------------------------------------------------------------- |
-| Files 上传           | 单文件 10 MB、单批 25 MB、每次最多 10 个文件，不覆盖同名文件          |
+| Files 上传           | 默认单文件 10 MiB、单批 25 MiB、每次最多 10 个文件，不覆盖同名文件    |
 | 文本预览与编辑       | 最大 10 MB；超过 1 MB 使用不带逐行 DOM 的轻量预览                     |
 | 图片预览             | PNG、JPEG、GIF、WebP、SVG、BMP、AVIF                                  |
 | 办公与其他二进制文件 | 支持上传、查看大小和下载，不解析或编辑 Word、PDF、Excel、压缩包等内容 |
@@ -231,15 +231,19 @@ Project / Session 文件接口绑定会话或服务端签发的 workspace 选择
 
 以下变量在 Web 服务启动时读取，实现见 [server/config.ts](server/config.ts) 和 [server/controller.ts](server/controller.ts)。
 
-| 变量                          | 默认值      | 说明                                                              |
-| ----------------------------- | ----------- | ----------------------------------------------------------------- |
-| `CODEX_WEB_HOST`              | `127.0.0.1` | Node 监听地址                                                     |
-| `CODEX_WEB_PORT`              | `8765`      | Node 监听端口                                                     |
-| `CODEX_WEB_BASE_PATH`         | `/`         | 页面、静态资源和 API 的统一子路径，例如 `/codex`                  |
-| `CODEX_WEB_DEFAULT_WORKSPACE` | 未设置      | 新对话默认目录，须存在且服务账号可访问                            |
-| `CODEX_WEB_MAX_TURNS`         | `1`         | 整个 Web 服务同时执行的任务数，支持 `1`–`4`                       |
-| `CODEX_WEB_AUTH`              | 未启用      | Basic Auth，格式为 `username:password`                            |
-| `CODEX_HOME`                  | `~/.codex`  | Codex 配置与会话目录；Web UI 设置和会话文件保存在其中的 `web-ui/` |
+| 变量                                | 默认值                      | 说明                                                               |
+| ----------------------------------- | --------------------------- | ------------------------------------------------------------------ |
+| `CODEX_WEB_HOST`                    | `127.0.0.1`                 | Node 监听地址                                                      |
+| `CODEX_WEB_PORT`                    | `8765`                      | Node 监听端口                                                      |
+| `CODEX_WEB_BASE_PATH`               | `/`                         | 页面、静态资源和 API 的统一子路径，例如 `/codex`                   |
+| `CODEX_WEB_DEFAULT_WORKSPACE`       | 未设置                      | 新对话默认目录，须存在且服务账号可访问                             |
+| `CODEX_WEB_MAX_TURNS`               | `1`                         | 整个 Web 服务同时执行的任务数，支持 `1`–`4`                        |
+| `CODEX_WEB_UPLOAD_MAX_FILES`        | `4` / `10`                  | 对话每条消息和文件面板每批的文件数上限，设置后两个入口使用同一个值 |
+| `CODEX_WEB_UPLOAD_MAX_FILE_MB`      | `10`                        | 两个入口的单文件上限，单位为 MiB                                   |
+| `CODEX_WEB_ATTACHMENT_MAX_TOTAL_MB` | `10` 或单文件上限中的较大值 | 每条消息的附件总大小上限，单位为 MiB                               |
+| `CODEX_WEB_UPLOAD_MAX_BATCH_MB`     | `25` 或单文件上限中的较大值 | 文件面板每批的总大小上限，单位为 MiB                               |
+| `CODEX_WEB_AUTH`                    | 未启用                      | Basic Auth，格式为 `username:password`                             |
+| `CODEX_HOME`                        | `~/.codex`                  | Codex 配置与会话目录；Web UI 设置和会话文件保存在其中的 `web-ui/`  |
 
 辅助脚本变量：
 
@@ -247,6 +251,17 @@ Project / Session 文件接口绑定会话或服务端签发的 workspace 选择
 | ---------------------- | ------------------------------ | -------------------------------------------- |
 | `NODE_BIN`             | `PATH` 中的 `node`             | Linux / macOS 后台脚本使用的 Node 可执行文件 |
 | `CODEX_WEB_VERIFY_URL` | `http://127.0.0.1:8876/codex/` | 浏览器验证脚本的目标地址，保留末尾 `/`       |
+
+### 上传限制
+
+以下设置允许对话每条消息和文件面板每批各最多 10 个文件，单文件最多 20 MiB。此时对话附件合计最多 20 MiB，文件面板每批合计最多 25 MiB。可用对应的总大小变量单独调整这两个上限。
+
+```bash
+export CODEX_WEB_UPLOAD_MAX_FILES=10
+export CODEX_WEB_UPLOAD_MAX_FILE_MB=20
+```
+
+上传限制接受正整数，大小值以 MiB 为单位填写数字，例如 `20`。文件面板按批检查数量和总大小，再逐个上传。服务端根据单文件上限和对话附件总量计算 HTTP 请求体上限，预留 Base64 和 JSON 开销。使用 Nginx 时，将对应 `location` 的 `client_max_body_size` 设置到足以容纳编码后的请求。上述示例可用 `32m`。
 
 ### 配置生效
 
