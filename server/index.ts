@@ -7,14 +7,14 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { codexHome, config, route } from "./config.js";
 import { ensureWebInstructions } from "./web-instructions.js";
-import { WorkspaceFs } from "./filesystem.js";
+import { UploadTooLargeError, WorkspaceFs } from "./filesystem.js";
 import { CodexClient } from "./codex/client.js";
 import { AttachmentStore } from "./attachments.js";
 import { EventHub } from "./event-hub.js";
 import { streamEvents } from "./event-stream.js";
 import { CodexController } from "./controller.js";
 import { WebUiSettings } from "./settings.js";
-import { acceptedEncodings, actionRequestError, fileHeaders } from "./http-policy.js";
+import { acceptedEncodings, fileHeaders, writeRequestError } from "./http-policy.js";
 import { uploadSizeLabel } from "./upload-limits.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -126,12 +126,13 @@ const readJson = async (req: http.IncomingMessage) => {
 const rejectLargeAction = (res: http.ServerResponse) => {
   res.setHeader("Connection", "close");
   return sendJson(res, 413, {
-    error: `Request body exceeds ${uploadSizeLabel(config.maxActionBodyBytes)}`,
+    error: `Request body exceeds ${uploadSizeLabel(config.maxActionBodyBytes)}. Upload large files from the Files panel.`,
   });
 };
 
 let largeActions = 0;
 let actionCount = 0;
+let fileUploads = 0;
 const eventStreams = new Set<http.ServerResponse>();
 const server = http.createServer(async (req, res) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -184,7 +185,7 @@ const server = http.createServer(async (req, res) => {
   if (localPath === "/api/runtime" && req.method === "GET")
     return sendJson(res, 200, controller.runtime());
   if (localPath === "/api/actions" && req.method === "POST") {
-    const invalid = actionRequestError(req);
+    const invalid = writeRequestError(req, "application/json");
     if (invalid) return sendJson(res, invalid.status, { error: invalid.error });
     const length = Number(req.headers["content-length"]);
     if (length > config.maxActionBodyBytes) return rejectLargeAction(res);
@@ -205,6 +206,46 @@ const server = http.createServer(async (req, res) => {
       actionCount--;
       if (large) largeActions--;
     }
+  }
+  if (localPath === "/api/files/upload" && req.method === "POST") {
+    const reject = (status: number, error: string) => {
+      if (res.destroyed) return;
+      if (!req.complete) res.setHeader("Connection", "close");
+      sendJson(res, status, { error });
+    };
+    const invalid = writeRequestError(req, "application/octet-stream");
+    if (invalid) return reject(invalid.status, invalid.error);
+    if (Number(req.headers["content-length"]) > config.maxFileUploadBytes)
+      return reject(413, new UploadTooLargeError(config.maxFileUploadBytes).message);
+    if (fileUploads >= 2) {
+      res.setHeader("Retry-After", "2");
+      return reject(429, "File service is busy; retry shortly");
+    }
+    const header = req.headers["x-codex-upload"];
+    if (typeof header !== "string") return reject(400, "Missing upload information");
+    const fields = new URLSearchParams(header);
+    fileUploads++;
+    try {
+      const files = await controller.filesFor({
+        scope: fields.get("scope") || undefined,
+        threadId: fields.get("threadId") || undefined,
+        workspaceToken: fields.get("workspaceToken") || undefined,
+      });
+      const file = await files.uploadStream(
+        fields.get("directory") || "",
+        fields.get("name") || "",
+        req.iterator({ destroyOnReturn: false }),
+      );
+      if (!res.destroyed) sendJson(res, 200, { file });
+    } catch (error) {
+      reject(
+        error instanceof UploadTooLargeError ? 413 : 400,
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      fileUploads--;
+    }
+    return;
   }
   const attachmentMatch = localPath.match(/^\/attachments\/([^/]+)\/([^/]+)\/([^/]+)$/);
   if (attachmentMatch) {

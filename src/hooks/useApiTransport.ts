@@ -429,7 +429,6 @@ export function useApiTransport(onMessage: (message: any) => void, disabled = fa
               "fs.list": "fs.entries",
               "fs.read": "fs.file",
               "fs.write": "fs.saved",
-              "fs.upload": "fs.uploaded",
               "fs.create": "fs.created",
               "fs.delete": "fs.deleted",
               "workspace.list": "workspace.entries",
@@ -458,6 +457,34 @@ export function useApiTransport(onMessage: (message: any) => void, disabled = fa
     },
     [disabled, deliver, request],
   );
+  const upload = useCallback(
+    (file: File, fields: URLSearchParams, onProgress: (loaded: number) => void) =>
+      new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.upload.onprogress = (event) => onProgress(Math.min(event.loaded, file.size));
+        xhr.upload.onload = () => onProgress(file.size);
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300 && xhr.response?.file?.size === file.size) {
+            resolve();
+            return;
+          }
+          const error =
+            xhr.response?.error ||
+            (xhr.status === 413
+              ? "File exceeds the server's upload limit"
+              : `Server did not confirm the upload (${xhr.status})`);
+          reject(new Error(error));
+        };
+        xhr.onerror = () => reject(new Error("Connection interrupted during upload"));
+        xhr.onabort = () => reject(new Error("Upload interrupted"));
+        xhr.open("POST", `${apiBase()}/files/upload`);
+        xhr.responseType = "json";
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.setRequestHeader("X-Codex-Upload", fields.toString());
+        xhr.send(file);
+      }),
+    [],
+  );
   const retry = useCallback(() => reconnect.current(), []);
-  return { connected, connectionError, retry, send };
+  return { connected, connectionError, retry, send, upload };
 }

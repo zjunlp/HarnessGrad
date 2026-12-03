@@ -175,6 +175,8 @@ workspace 的选择规则：
 
 路径栏显示实际目录和 **Upload to** 目标，提供 **New** 与 **Upload**。浏览目录或打开文件会更新目标目录，根目录按钮返回当前范围根目录。**Browse other folders** 打开 workspace 选择器，为新对话选择其他目录；取消后返回文件面板。
 
+大文件可通过 **Files → Session files → Upload** 上传，再在对话中引用文件名。文件面板逐个上传，显示当前文件的已传大小和百分比，收到服务器保存确认后才显示成功。
+
 切换 Project / Session 会清空搜索和预览；有未保存编辑时提示处理，操作过程中禁止切换范围。搜索仅覆盖当前范围，跳过构建产物和符号链接；最多扫描 5000 个条目、返回 100 个结果，达到时间或数量预算时提示缩小范围。
 
 | 操作                 | 限制                                                                  |
@@ -199,7 +201,7 @@ Project / Session 文件接口绑定会话或服务端签发的 workspace 选择
 
 文件写入限制在当前 Project / Session 范围，禁止通过 `..`、绝对路径或符号链接逃逸。Session files 隐藏并保护附件元数据。审批仅显示在所属会话，后端检查 thread 和可选决策。
 
-写接口只接受 `application/json`，拒绝跨来源操作。文件内容使用独立 CSP sandbox；HTML 等主动内容强制下载，SVG 可预览但不能执行脚本。
+写接口拒绝跨来源操作。文件上传使用 `application/octet-stream`，其他写操作使用 `application/json`。文件内容使用独立 CSP sandbox；HTML 等主动内容强制下载，SVG 可预览但不能执行脚本。
 
 ### 会话文件规则与旧数据
 
@@ -239,8 +241,8 @@ Project / Session 文件接口绑定会话或服务端签发的 workspace 选择
 | `CODEX_WEB_DEFAULT_WORKSPACE`       | 未设置                      | 新对话默认目录，须存在且服务账号可访问                             |
 | `CODEX_WEB_MAX_TURNS`               | `1`                         | 整个 Web 服务同时执行的任务数，支持 `1`–`4`                        |
 | `CODEX_WEB_UPLOAD_MAX_FILES`        | `4` / `10`                  | 对话每条消息和文件面板每批的文件数上限，设置后两个入口使用同一个值 |
-| `CODEX_WEB_UPLOAD_MAX_FILE_MB`      | `10`                        | 两个入口的单文件上限，单位为 MiB                                   |
-| `CODEX_WEB_ATTACHMENT_MAX_TOTAL_MB` | `10` 或单文件上限中的较大值 | 每条消息的附件总大小上限，单位为 MiB                               |
+| `CODEX_WEB_UPLOAD_MAX_FILE_MB`      | `10`                        | 两个入口的单文件上限，单位为 MiB。对话附件最多 32 MiB                |
+| `CODEX_WEB_ATTACHMENT_MAX_TOTAL_MB` | `10` 或单文件上限中的较大值 | 每条消息的附件总大小上限，单位为 MiB，最多 32 MiB                    |
 | `CODEX_WEB_UPLOAD_MAX_BATCH_MB`     | `25` 或单文件上限中的较大值 | 文件面板每批的总大小上限，单位为 MiB                               |
 | `CODEX_WEB_AUTH`                    | 未启用                      | Basic Auth，格式为 `username:password`                             |
 | `CODEX_HOME`                        | `~/.codex`                  | Codex 配置与会话目录；Web UI 设置和会话文件保存在其中的 `web-ui/`  |
@@ -261,7 +263,9 @@ export CODEX_WEB_UPLOAD_MAX_FILES=10
 export CODEX_WEB_UPLOAD_MAX_FILE_MB=20
 ```
 
-上传限制接受正整数，大小值以 MiB 为单位填写数字，例如 `20`。文件面板按批检查数量和总大小，再逐个上传。服务端根据单文件上限和对话附件总量计算 HTTP 请求体上限，预留 Base64 和 JSON 开销。使用 Nginx 时，将对应 `location` 的 `client_max_body_size` 设置到足以容纳编码后的请求。上述示例可用 `32m`。
+上传限制接受正整数，大小值以 MiB 为单位填写数字，例如 `20`。文件面板按批检查数量和总大小，再逐个发送原始文件，由服务端边接收边写入磁盘。对话附件的 Base64 JSON 请求会缓存在内存中，单文件和每条消息合计均限制在 32 MiB 内。
+
+使用 Nginx 时，对应 `location` 的 `client_max_body_size` 要能容纳文件面板的单文件大小，以及对话附件编码后的请求体。上述示例可用 `32m`。如果把单文件上限设为 `200`，该位置可用 `200m`。
 
 ### 配置生效
 

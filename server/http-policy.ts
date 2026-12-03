@@ -1,8 +1,8 @@
 import type http from "node:http";
 
-export function actionRequestError(req: http.IncomingMessage) {
-  if (req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== "application/json")
-    return { status: 415, error: "Actions require application/json" };
+export function writeRequestError(req: http.IncomingMessage, contentType: string) {
+  if (req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== contentType)
+    return { status: 415, error: `Expected ${contentType} request body` };
   if (req.headers.origin) {
     try {
       const origin = new URL(req.headers.origin);

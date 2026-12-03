@@ -7,6 +7,8 @@ import { uploadSizeLabel } from "./upload-limits.js";
 
 const hidden = new Set([".git", "node_modules", "dist", "build", ".next", "coverage"]);
 const MAX_TEXT_FILE_SIZE = 10 * 1024 * 1024;
+const uploadTemporaryPrefix = ".codex-web-upload-";
+const uploadTemporaryName = /^\.codex-web-upload-[0-9a-f-]{36}\.tmp$/i;
 const textExtensions = new Set([
   ".txt",
   ".md",
@@ -178,6 +180,12 @@ const imageMime = new Map([
   [".avif", "image/avif"],
 ]);
 
+export class UploadTooLargeError extends Error {
+  constructor(limit: number) {
+    super(`Upload exceeds ${uploadSizeLabel(limit)} limit`);
+  }
+}
+
 export class WorkspaceFs {
   private root = "";
   private base = "";
@@ -192,13 +200,14 @@ export class WorkspaceFs {
   }
 
   private internal(relative: string) {
-    return (
-      this.sessionFiles &&
-      relative
-        .replaceAll("\\", "/")
-        .split("/")
-        .some((part) => part.startsWith(".codex-web-") || part.startsWith(".manifest-"))
-    );
+    return relative
+      .replaceAll("\\", "/")
+      .split("/")
+      .some(
+        (part) =>
+          uploadTemporaryName.test(part) ||
+          (this.sessionFiles && (part.startsWith(".codex-web-") || part.startsWith(".manifest-"))),
+      );
   }
 
   async init() {
@@ -428,30 +437,54 @@ export class WorkspaceFs {
   }
 
   async upload(directory: string, name: string, encoded: string) {
-    if (this.internal(name)) throw new Error("Reserved session filename");
-    if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\"))
-      throw new Error("Invalid upload filename");
-    const { maxFileBytes, maxTotalBytes } = config.uploadLimits.files;
-    const limit = Math.min(maxFileBytes, maxTotalBytes);
+    const limit = config.maxLegacyFileUploadBytes;
     if (encoded.length > Math.ceil(limit / 3) * 4)
-      throw new Error(`Upload exceeds ${uploadSizeLabel(limit)} limit`);
+      throw new UploadTooLargeError(limit);
     if (encoded && (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)))
       throw new Error("Invalid base64 upload data");
+    const buffer = Buffer.from(encoded, "base64");
+    if (buffer.length > limit) throw new UploadTooLargeError(limit);
+    return this.uploadStream(directory, name, [buffer]);
+  }
+
+  async uploadStream(
+    directory: string,
+    name: string,
+    body: AsyncIterable<Buffer> | Iterable<Buffer>,
+  ) {
+    if (this.internal(name)) throw new Error("Reserved upload filename");
+    if (!name || name === "." || name === ".." || /[\/\\\0]/.test(name))
+      throw new Error("Invalid upload filename");
     const parent = await this.safe(directory);
     const stat = await fs.stat(parent);
     if (!stat.isDirectory()) throw new Error("Upload destination is not a directory");
-    const buffer = Buffer.from(encoded, "base64");
-    if (buffer.length > limit) throw new Error(`Upload exceeds ${uploadSizeLabel(limit)} limit`);
     const file = path.join(parent, name);
     if (!this.inside(this.root, file)) throw new Error("Upload escapes workspace root");
+    const temporary = path.join(parent, `${uploadTemporaryPrefix}${crypto.randomUUID()}.tmp`);
+    const handle = await fs.open(temporary, "wx");
+    const limit = config.maxFileUploadBytes;
+    let size = 0;
     try {
-      await fs.writeFile(file, buffer, { flag: "wx" });
+      try {
+        for await (const chunk of body) {
+          size += chunk.length;
+          if (size > limit) throw new UploadTooLargeError(limit);
+          await handle.writeFile(chunk);
+        }
+      } finally {
+        await handle.close();
+      }
+      if ((await this.safe(directory)) !== parent) throw new Error("Upload destination changed");
+      // The final name is published only after all bytes are written, with no overwrite.
+      await fs.link(temporary, file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST")
         throw new Error("A file with this name already exists");
       throw error;
+    } finally {
+      await fs.rm(temporary, { force: true });
     }
-    return { path: path.posix.join(directory.replaceAll("\\", "/"), name), size: buffer.length };
+    return { path: path.posix.join(directory.replaceAll("\\", "/"), name), size };
   }
 
   async create(directory: string, name: string) {

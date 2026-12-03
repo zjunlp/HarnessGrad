@@ -1174,9 +1174,6 @@ export function App() {
       } else if (message.type === "fs.saved") {
         pending.current.get(`write:${message.path || message.file?.path}`)?.(message);
         pending.current.delete(`write:${message.path || message.file?.path}`);
-      } else if (message.type === "fs.uploaded") {
-        pending.current.get(`upload:${message.requestId}`)?.(message);
-        pending.current.delete(`upload:${message.requestId}`);
       } else if (message.type === "fs.created") {
         pending.current.get(`create:${message.requestId}`)?.(message);
         pending.current.delete(`create:${message.requestId}`);
@@ -1306,6 +1303,7 @@ export function App() {
     connectionError,
     retry: retryConnection,
     send,
+    upload: sendFile,
   } = useApiTransport(onMessage, demo);
   const sendRef = useRef(send);
   sendRef.current = send;
@@ -1832,13 +1830,6 @@ export function App() {
                 mime: "text/plain",
               },
             };
-          else if (message.type === "fs.upload")
-            value = {
-              file: {
-                path: [message.directory, message.name].filter(Boolean).join("/"),
-                size: Math.floor(((message.data?.length || 0) * 3) / 4),
-              },
-            };
           else if (message.type === "fs.create")
             value = {
               file: {
@@ -1946,20 +1937,22 @@ export function App() {
     [request, fileScope],
   );
   const uploadFile = useCallback(
-    async (directory: string, name: string, data: string) => {
-      const requestId = crypto.randomUUID();
-      const result = await request<any>(`upload:${requestId}`, {
+    async (directory: string, file: File, onProgress: (loaded: number) => void) => {
+      if (demo) {
+        onProgress(file.size);
+        await new Promise((resolve) => window.setTimeout(resolve, 150));
+        return;
+      }
+      const threadId = activeRef.current?.id;
+      const fields = new URLSearchParams({
         scope: fileScope,
-        type: "fs.upload",
-        requestId,
         directory,
-        name,
-        data,
+        name: file.name,
+        ...(threadId ? { threadId } : { workspaceToken: metaRef.current.workspaceToken }),
       });
-      if (result.error) throw new Error(result.error);
-      return result.file as { path: string; size: number };
+      await sendFile(file, fields, onProgress);
     },
-    [request, fileScope],
+    [sendFile, fileScope],
   );
   const createFile = useCallback(
     async (directory: string, name: string) => {

@@ -412,13 +412,13 @@ export function Composer({
       for (const file of Array.from(files).slice(0, remaining)) {
         if (file.size > maxFileBytes) {
           setAttachmentError(
-            `${file.name} is too large (maximum ${uploadSizeLabel(maxFileBytes)})`,
+            `${file.name} exceeds the ${uploadSizeLabel(maxFileBytes)} attachment limit. Upload large files from the Files panel.`,
           );
           continue;
         }
         if (totalSize + file.size > maxTotalBytes) {
           setAttachmentError(
-            `Attachments exceed the ${uploadSizeLabel(maxTotalBytes)} total limit`,
+            `Attachments exceed the ${uploadSizeLabel(maxTotalBytes)} total limit. Upload large files from the Files panel.`,
           );
           continue;
         }

@@ -37,13 +37,18 @@ const maxFiles = positiveInteger("CODEX_WEB_UPLOAD_MAX_FILES");
 const maxFileBytes =
   positiveInteger("CODEX_WEB_UPLOAD_MAX_FILE_MB", MEBIBYTE) ??
   defaultUploadLimits.files.maxFileBytes;
+// Attachments and older file clients send Base64 JSON that must fit in the Node heap.
+const maxBufferedUploadBytes = 32 * MEBIBYTE;
+const maxAttachmentFileBytes = Math.min(maxFileBytes, maxBufferedUploadBytes);
 const uploadLimits = {
   attachments: {
     maxFiles: maxFiles ?? defaultUploadLimits.attachments.maxFiles,
-    maxFileBytes,
-    maxTotalBytes:
+    maxFileBytes: maxAttachmentFileBytes,
+    maxTotalBytes: Math.min(
       positiveInteger("CODEX_WEB_ATTACHMENT_MAX_TOTAL_MB", MEBIBYTE) ??
-      Math.max(defaultUploadLimits.attachments.maxTotalBytes, maxFileBytes),
+        Math.max(defaultUploadLimits.attachments.maxTotalBytes, maxAttachmentFileBytes),
+      maxBufferedUploadBytes,
+    ),
   },
   files: {
     maxFiles: maxFiles ?? defaultUploadLimits.files.maxFiles,
@@ -54,21 +59,22 @@ const uploadLimits = {
   },
 };
 
-// A file panel request contains one file. A turn can contain multiple separately padded files.
+const maxFileUploadBytes = Math.min(maxFileBytes, uploadLimits.files.maxTotalBytes);
+const maxLegacyFileUploadBytes = Math.min(maxBufferedUploadBytes, maxFileUploadBytes);
+// A turn can contain multiple separately padded files.
 const attachmentBytes = Math.min(
   uploadLimits.attachments.maxTotalBytes,
-  maxFileBytes * uploadLimits.attachments.maxFiles,
+  maxAttachmentFileBytes * uploadLimits.attachments.maxFiles,
 );
 const attachmentPadding = Math.min(uploadLimits.attachments.maxFiles, attachmentBytes) - 1;
 const encodedUploadBytes =
   4 *
   Math.max(
-    Math.ceil(Math.min(maxFileBytes, uploadLimits.files.maxTotalBytes) / 3),
+    Math.ceil(maxLegacyFileUploadBytes / 3),
     Math.ceil(attachmentBytes / 3) + attachmentPadding,
   );
 // Allow 2 MiB for JSON, the prompt, and attachment metadata.
 const maxActionBodyBytes = Math.max(16, Math.ceil(encodedUploadBytes / MEBIBYTE) + 2) * MEBIBYTE;
-if (!Number.isSafeInteger(maxActionBodyBytes)) throw new Error("Upload limits are too large");
 
 export const config = {
   host: process.env.CODEX_WEB_HOST || "127.0.0.1",
@@ -79,6 +85,8 @@ export const config = {
   auth: basicAuth(),
   dev: process.argv.includes("--dev"),
   uploadLimits,
+  maxFileUploadBytes,
+  maxLegacyFileUploadBytes,
   maxActionBodyBytes,
 };
 

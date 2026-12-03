@@ -39,13 +39,14 @@ const fileSize = (value: number) =>
     : value >= 1024
       ? `${(value / 1024).toFixed(1)} KB`
       : `${value} bytes`;
-const asBase64 = (file: File) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
+
+type UploadProgress = {
+  name: string;
+  size: number;
+  index: number;
+  total: number;
+  loaded: number | null;
+};
 
 function Tree({
   path,
@@ -186,11 +187,7 @@ export function FileDrawer({
   load: (path: string) => Promise<FileEntry[]>;
   read: (path: string) => Promise<WorkspaceFile>;
   write: (path: string, content: string, revision?: string) => Promise<WorkspaceFile>;
-  upload: (
-    directory: string,
-    name: string,
-    data: string,
-  ) => Promise<{ path: string; size: number }>;
+  upload: (directory: string, file: File, onProgress: (loaded: number) => void) => Promise<void>;
   uploadLimit: UploadLimit;
   create: (directory: string, name: string) => Promise<WorkspaceFile>;
   remove: (path: string) => Promise<{ path: string }>;
@@ -217,7 +214,8 @@ export function FileDrawer({
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const uploading = uploadProgress !== null;
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [interactionNotice, setInteractionNotice] = useState("");
   const uploadInput = useRef<HTMLInputElement>(null);
@@ -232,6 +230,11 @@ export function FileDrawer({
   const [searching, setSearching] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  useEffect(() => {
+    if (!notice || notice.error) return;
+    const timer = window.setTimeout(() => setNotice(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   useEffect(() => {
     if (!file) setPreviewFullscreen(false);
   }, [file]);
@@ -409,23 +412,24 @@ export function FileDrawer({
       setNotice({ text: `Upload batch exceeds ${uploadSizeLabel(maxTotalBytes)}`, error: true });
       return;
     }
-    setUploading(true);
     setNotice(null);
     let completed = 0;
     const errors: string[] = [];
-    for (const next of files) {
+    for (const [index, next] of files.entries()) {
       if (next.size > maxFileBytes) {
         errors.push(`${next.name}: exceeds ${uploadSizeLabel(maxFileBytes)}`);
         continue;
       }
+      const progress = { name: next.name, size: next.size, index: index + 1, total: files.length };
+      setUploadProgress({ ...progress, loaded: null });
       try {
-        await upload(directory, next.name, await asBase64(next));
+        await upload(directory, next, (loaded) => setUploadProgress({ ...progress, loaded }));
         completed++;
       } catch (error) {
         errors.push(`${next.name}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    setUploading(false);
+    setUploadProgress(null);
     if (completed) setRefresh((value) => value + 1);
     setNotice({
       text: errors.length
@@ -433,7 +437,6 @@ export function FileDrawer({
         : `${completed} ${completed === 1 ? "file" : "files"} uploaded to ${destination}`,
       error: errors.length > 0,
     });
-    if (!errors.length) window.setTimeout(() => setNotice(null), 2200);
   };
   const createNewFile = async () => {
     const name = newName.trim();
@@ -452,7 +455,6 @@ export function FileDrawer({
       setEditing(false);
       setConfirmDelete(false);
       setNotice({ text: `${next.path} created`, error: false });
-      window.setTimeout(() => setNotice(null), 2200);
     } catch (error) {
       setNotice({ text: error instanceof Error ? error.message : String(error), error: true });
     } finally {
@@ -472,13 +474,17 @@ export function FileDrawer({
       setConfirmDelete(false);
       setRefresh((value) => value + 1);
       setNotice({ text: `${removedPath} deleted`, error: false });
-      window.setTimeout(() => setNotice(null), 2200);
     } catch (error) {
       setFileError(error instanceof Error ? error.message : String(error));
     } finally {
       setDeleting(false);
     }
   };
+  const uploaded = uploadProgress?.loaded ?? 0;
+  const waitingForServer = uploadProgress !== null && uploadProgress.loaded === uploadProgress.size;
+  const uploadPercent = waitingForServer
+    ? 100
+    : Math.floor((100 * uploaded) / (uploadProgress?.size || 1));
   return (
     <div
       className="drawer-layer"
@@ -665,6 +671,28 @@ export function FileDrawer({
                 Upload to <b>{destination}</b>
               </span>
             </div>
+            {uploadProgress && (
+              <div className="file-upload-progress">
+                <div className="file-upload-progress-row">
+                  <b title={uploadProgress.name}>{uploadProgress.name}</b>
+                  {uploadProgress.total > 1 && (
+                    <span>File {uploadProgress.index} of {uploadProgress.total}</span>
+                  )}
+                </div>
+                <progress
+                  value={uploadPercent}
+                  max={100}
+                  aria-label={`Upload progress for ${uploadProgress.name}`}
+                />
+                <div className="file-upload-progress-row">
+                  <span>
+                    {fileSize(uploaded)} / {fileSize(uploadProgress.size)}
+                  </span>
+                  <span>{uploadPercent}%</span>
+                </div>
+                {waitingForServer && <span role="status">Waiting for the server to save…</span>}
+              </div>
+            )}
             {creating && (
               <form
                 className="new-file-form"
@@ -700,7 +728,12 @@ export function FileDrawer({
               </form>
             )}
             {notice && (
-              <div className={`upload-notice ${notice.error ? "error" : ""}`}>{notice.text}</div>
+              <div
+                className={`upload-notice ${notice.error ? "error" : ""}`}
+                role={notice.error ? "alert" : "status"}
+              >
+                {notice.text}
+              </div>
             )}
             {query.trim() ? (
               <div className="file-search-results">
