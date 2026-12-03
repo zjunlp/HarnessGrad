@@ -17,6 +17,8 @@ RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[0
 SOURCE_RELEASES = {
     "1.6.0": ("faac585884ae2c013a6b1400f3e9e77f10b34bac",
               "14519e288e84e713629b220bb6ade6818e32d4ff23f205fd80a7cc49dedc413e"),
+    "1.7.0": ("fb0fe823539f6d04850f6e34748c01f01f212e1f",
+              "e563ac817144441720a91873451260509fea21769b570d5a155f71f34798267f"),
 }
 NODE_VERSION = "24.22.2"
 NPM_VERSION = "11.19.1"
@@ -29,6 +31,10 @@ RELEASES = {
     "1.6.0": {
         "x86_64": ("pi-linux-x64.tar.gz", "ef77dbe4379b3bdeb425a1e1b862fa3c915c255000dfe4965c98eee96a5765d1"),
         "aarch64": ("pi-linux-arm64.tar.gz", "5404547b9739be596d50ae7142c52535899e8e7dd37a7bace9be593e0355b468"),
+    },
+    "1.7.0": {
+        "x86_64": ("pi-linux-x64.tar.gz", "42f7ed67e83f727fe51dd2746d50dc45c7d1784159a9518296a282402ac68f4a"),
+        "aarch64": ("pi-linux-arm64.tar.gz", "cd209cfc90fb94fb4b00ccd785a8d64a4a154f924e52f88febeb6cf36d5c9a24"),
     },
 }
 

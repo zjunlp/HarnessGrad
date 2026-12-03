@@ -18,7 +18,7 @@ HARNESS_DIR=$(harnessgrad harness install codex)
 
 Use the printed directory with `harnessgrad run --harness-path`. Omitting
 `--version` selects the latest verified Codex release listed by `harnessgrad
-harness list`, currently `0.172.0`, and reports the choice on stderr. Use
+harness list`, currently `0.173.0`, and reports the choice on stderr. Use
 `--install-root` to choose a dedicated store outside the platform checkout and
 shared temporary directories. By default the store is `harnessgrad/base-harnesses`
 under the user data directory. Each release has its own package lock and binding.

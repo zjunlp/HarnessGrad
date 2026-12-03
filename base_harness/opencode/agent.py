@@ -19,10 +19,6 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
-RELEASE_COMMANDS = {
-    "1": ([], ["export"]),
-    "2": (["--standalone"], ["session", "export"]),
-}
 
 
 def prepared_installation(env):
@@ -111,7 +107,7 @@ def task_prompt(task: dict) -> str:
             "Create all requested artifacts and perform required environment submissions.\n\n" + public)
 
 
-def configuration(env: dict, profile: str) -> dict:
+def configuration(env: dict) -> dict:
     model = env.get("HG_AGENT_MODEL", "")
     base = env.get("HG_AGENT_BASE_URL", "")
     if not model or not base or not env.get("HG_AGENT_API_KEY"):
@@ -121,27 +117,22 @@ def configuration(env: dict, profile: str) -> dict:
         raise ValueError("HG_AGENT_OPENCODE_WIRE must be chat or responses")
     settings = {"baseURL": base, "apiKey": "{env:HG_AGENT_API_KEY}",
                 "timeout": int(float(env.get("HG_AGENT_TIMEOUT_S", "60")) * 1000)}
-    model_config = {"name": model, "limit": {
-        "context": int(env.get("HG_AGENT_CONTEXT_WINDOW", "32768")),
-        "output": int(env.get("HG_AGENT_MAX_OUTPUT_TOKENS", "2048")),
-    }}
-    provider = {"name": "HarnessGrad task endpoint", "models": {model: model_config}}
-    config = {"model": f"harnessgrad/{model}"}
-    agents = {"build": {"steps": int(env.get("HG_AGENT_MAX_STEPS", "12"))}}
-    if profile == "1":
-        provider.update(npm="@ai-sdk/openai" if wire == "responses" else "@ai-sdk/openai-compatible",
-                        options=settings)
-        config.update(provider={"harnessgrad": provider}, share="disabled", autoupdate=False,
-                      agent=agents)
-    else:
-        model_config.update(modelID=model, capabilities={"tools": True, "input": ["text"], "output": ["text"]})
-        package = "@opencode/ai/providers/openai-compatible"
-        provider.update(package=package + ("/responses" if wire == "responses" else ""), settings=settings)
-        config.update(providers={"harnessgrad": provider}, agents=agents)
-    return config
+    model_config = {
+        "name": model, "modelID": model,
+        "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+        "limit": {"context": int(env.get("HG_AGENT_CONTEXT_WINDOW", "32768")),
+                  "output": int(env.get("HG_AGENT_MAX_OUTPUT_TOKENS", "2048"))},
+    }
+    package = "@opencode/ai/providers/openai-compatible"
+    if wire == "responses":
+        package += "/responses"
+    provider = {"name": "HarnessGrad task endpoint", "models": {model: model_config},
+                "package": package, "settings": settings}
+    return {"model": f"harnessgrad/{model}", "providers": {"harnessgrad": provider},
+            "agents": {"build": {"steps": int(env.get("HG_AGENT_MAX_STEPS", "12"))}}}
 
 
-def child_environment(parent: dict, state: Path, profile: str = "1") -> dict:
+def child_environment(parent: dict, state: Path) -> dict:
     # Retain task service endpoints/PATH; the platform has already selected task credentials.
     excluded = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "BUN_OPTIONS",
                 "CODEX_HOME", "OPENCODE_SERVER", "OPENCODE_CONFIG", "NODE_OPTIONS", "NODE_PATH"}
@@ -161,19 +152,19 @@ def child_environment(parent: dict, state: Path, profile: str = "1") -> dict:
         "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_CLAUDE_CODE": "1",
         "OPENCODE_DISABLE_FILEWATCHER": "1", "OPENCODE_DISABLE_FFF": "1",
         "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
-        "OPENCODE_CONFIG_CONTENT": json.dumps(configuration(parent, profile)),
+        "OPENCODE_CONFIG_CONTENT": json.dumps(configuration(parent)),
     })
     if parent.get("HG_AGENT_GIT_BASH_PATH"):
         env["OPENCODE_GIT_BASH_PATH"] = parent["HG_AGENT_GIT_BASH_PATH"]
     return env
 
 
-def prepare_surfaces(state: Path, env: dict, profile: str, *, version: str | None = None) -> dict:
+def prepare_surfaces(state: Path, env: dict, *, version: str | None = None) -> dict:
     spec = importlib.util.spec_from_file_location("_opencode_surfaces", ROOT / "surface_runtime.py")
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     return helper.prepare(ROOT, Path(env["OPENCODE_CONFIG_DIR"]),
-                          json.loads(env["OPENCODE_CONFIG_CONTENT"]), profile, version=version)
+                          json.loads(env["OPENCODE_CONFIG_CONTENT"]), version=version)
 
 
 def timeout_seconds(env: dict) -> float:
@@ -271,12 +262,12 @@ def child_reference(part: dict) -> tuple[bool, str | None]:
     return state.get("status") not in ("error", "failed"), None
 
 
-def snapshot_children(snapshot: dict, profile: str) -> tuple[set[str], bool]:
+def snapshot_children(snapshot: dict) -> tuple[set[str], bool]:
     children, incomplete = set(), False
     for message in snapshot.get("messages", []):
         if not isinstance(message, dict):
             continue
-        parts = message.get("parts", []) if profile == "1" else message.get("content", [])
+        parts = message.get("content", [])
         for part in parts if isinstance(parts, list) else []:
             if not isinstance(part, dict):
                 continue
@@ -311,7 +302,6 @@ class EventCollector:
         self.child_messages = 0
         self.child_usage_incomplete = False
         self.session_tokens = None
-        self.profile = None
 
     def feed(self, line: str):
         if not line.strip():
@@ -385,18 +375,13 @@ class EventCollector:
             return ""
         return self.text.get(self.finishes[-1].get("messageID", ""), "")
 
-    def reconcile(self, snapshot: dict, profile: str = "2"):
+    def reconcile(self, snapshot: dict):
         """The CLI's persisted replay can omit step_finish; use its public export."""
-        self.profile = profile
         info = snapshot.get("info") or {}
-        if profile == "1":
-            messages = [{**m["info"], "content": m["parts"]} for m in snapshot.get("messages", [])
-                        if m.get("info", {}).get("role") == "assistant"]
-        else:
-            messages = [m for m in snapshot.get("messages", []) if m.get("type") == "assistant"]
+        messages = [m for m in snapshot.get("messages", []) if m.get("type") == "assistant"]
         if self.primary_session != info.get("id"):
             raise ValueError("OpenCode session export does not match emitted session")
-        if self.provider_errors or (profile == "2" and info.get("outcome") != "succeeded"):
+        if self.provider_errors or info.get("outcome") != "succeeded":
             raise ValueError("OpenCode session did not succeed")
         if not messages or messages[-1].get("error") or messages[-1].get("finish") != "stop":
             raise ValueError("OpenCode session has no completed final assistant turn")
@@ -415,7 +400,7 @@ class EventCollector:
                 self.record({"step": len(self.finishes), "reply": json.dumps(reply, ensure_ascii=False),
                              "source": "session_export"})
         self.session_tokens = info.get("tokens")
-        children, incomplete = snapshot_children(snapshot, profile)
+        children, incomplete = snapshot_children(snapshot)
         self.child_sessions.update(children)
         self.child_usage_incomplete |= incomplete
         self.record({"opencode_session": {"id": info["id"], "outcome": "succeeded"}})
@@ -444,14 +429,9 @@ class EventCollector:
         parent_usage = dict(usage)
         if self.sessions - {self.primary_session} - self.child_sessions:
             self.child_usage_incomplete = True
-        if self.profile == '1':
-            # Native v1's export omits separately generated title/auxiliary
-            # requests even when the session's own token fields are present.
-            usage = {key: None for key in usage}
-            scope = 'native_v1_session_partial'
         if self.child_sessions or self.child_usage_incomplete:
             if (self.child_usage_incomplete or len(self.child_tokens) != len(self.child_sessions)
-                    or not complete_session_tokens(self.session_tokens) or self.profile == '1'):
+                    or not complete_session_tokens(self.session_tokens)):
                 usage = {key: None for key in usage}
                 scope = "subagent_usage_incomplete"
             else:
@@ -469,7 +449,7 @@ class EventCollector:
                 "reported_steps": len(tokens), "completed_steps": len(self.finishes)}
 
 
-def collect_child_sessions(stream, export_one, profile: str) -> None:
+def collect_child_sessions(stream, export_one) -> None:
     """Collect referenced child exports once; never replace the parent's answer.
 
     If any child is missing or lacks complete usage, the total is unknown rather
@@ -498,17 +478,17 @@ def collect_child_sessions(stream, export_one, profile: str) -> None:
             messages = snapshot.get("messages")
             if not isinstance(messages, list):
                 raise ValueError("missing child messages")
-            assistants = [m.get("info", {}) if profile == "1" else m for m in messages if isinstance(m, dict)]
-            assistants = [m for m in assistants if m.get("role", m.get("type")) == "assistant"]
+            assistants = [m for m in messages
+                          if isinstance(m, dict) and m.get("role", m.get("type")) == "assistant"]
             if (not assistants or assistants[-1].get("error") or assistants[-1].get("finish") != "stop"
-                    or (profile == "2" and info.get("outcome") != "succeeded")):
+                    or info.get("outcome") != "succeeded"):
                 raise ValueError("child session not complete")
             tokens = info.get("tokens")
             if not complete_session_tokens(tokens):
                 raise ValueError("child token usage is incomplete")
             stream.child_tokens.append(tokens)
             stream.child_messages += len(assistants)
-            children, incomplete = snapshot_children(snapshot, profile)
+            children, incomplete = snapshot_children(snapshot)
             stream.child_usage_incomplete |= incomplete
             stream.child_sessions.update(children)
             pending.extend(sorted(children - seen))
@@ -574,14 +554,11 @@ def run(task: dict, work: Path) -> int:
             expires = started + timeout_seconds(parent)
             prompt = task_prompt(task)
             installed = prepared_installation(parent)
-            profile = installed["version"].split(".", 1)[0]
-            stream.profile = profile
-            startup, export_command = RELEASE_COMMANDS[profile]
             state = work / ".opencode-state"
-            env = child_environment(parent, state, profile)
+            env = child_environment(parent, state)
             if installed.get("editable"):
                 source_environment(env, installed["version"], installed["argv"][-1], state)
-            surfaces = prepare_surfaces(state, env, profile, version=installed["version"])
+            surfaces = prepare_surfaces(state, env, version=installed["version"])
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps(surfaces["config"])
             env["PWD"] = str(work)
             record({"harness_identity": {"harness": "opencode", "agent_backend": "openai",
@@ -590,7 +567,7 @@ def run(task: dict, work: Path) -> int:
                         "wire": parent.get("HG_AGENT_OPENCODE_WIRE", "chat"),
                         "runtime": installed}, "task_id": task.get("task_id")})
             record({"opencode_resources": surfaces})
-            prefix = [*installed["argv"], *startup]
+            prefix = [*installed["argv"], "--standalone"]
             argv = [*prefix, "run", "--format", "json", "--auto",
                     "--model", "harnessgrad/" + parent["HG_AGENT_MODEL"], "--agent", surfaces["selected_agent"]]
             before = answer_stamp(work)
@@ -631,7 +608,7 @@ def run(task: dict, work: Path) -> int:
                 remaining = expires - time.monotonic()
                 if remaining <= 0:
                     raise ValueError("OpenCode session export exceeded the task deadline")
-                export = subprocess.Popen([*prefix, *export_command, session_id], cwd=work, env=env,
+                export = subprocess.Popen([*prefix, "session", "export", session_id], cwd=work, env=env,
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                           text=True, encoding="utf-8", errors="replace",
                                           start_new_session=os.name != "nt")
@@ -654,8 +631,8 @@ def run(task: dict, work: Path) -> int:
             else:
                 rendered = json.dumps(redact(snapshot, secrets), ensure_ascii=False)
                 (work / "opencode.session.json").write_text(rendered, encoding="utf-8")
-                stream.reconcile(snapshot, profile)
-                collect_child_sessions(stream, export_one, profile)
+                stream.reconcile(snapshot)
+                collect_child_sessions(stream, export_one)
             answer, origin = save_answer(work, before, stream.final_text(), task=task)
             record({"submitted": True, "answer": answer, "answer_source": origin,
                     **({"submitted_files": submission_paths(task)} if origin == "files" else {})})

@@ -153,7 +153,7 @@ STRICT_IDENTITY_SITES = {
     'tools/prepare_h0.py:149': 'Candidate runtime admission returns a validated identity JSON envelope.',
     'tools/prepare_h0.py:188': 'Verification preflight returns a validated context JSON envelope.',
     'tools/prepare_ds1000_runtime.py:161': 'Interpreter target probe returns a structured platform identity.',
-    'tools/install_harness.py:131': 'Node and npm version strings must match exact pinned versions.',
+    'tools/install_harness.py:123': 'Node and npm version strings must match exact pinned versions.',
     'base_harness/claude-code/claude_runtime.py:40': 'Native Claude version output must exactly identify the bound release.',
     'tools/harness_setup/configure_claude_harness.py:30': 'Sandboxed Claude version output must exactly match the bound native executable.',
     'tools/harness_setup/configure_opencode_harness.py:59': 'OpenCode version output must match the selected installation.',

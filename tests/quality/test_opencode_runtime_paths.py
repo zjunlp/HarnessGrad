@@ -165,22 +165,40 @@ def test_version_mismatch_leaves_manifest_unprepared(installed, version_probe, r
     assert manifest.read_bytes() == original
 
 
-def test_existing_v1_npm_binding_is_admitted(installed, monkeypatch):
+def test_preparation_rejects_v1_npm_package(installed, monkeypatch):
     harness, binary = installed
     metadata = binary.parent.parent / "package.json"
     metadata.write_text(json.dumps({"name": "opencode-linux-x64", "version": "1.19.5"}))
-    record = runtime.installation(binary)
-    assert (record["schema"], record["profile"]) == (3, "1")
+    manifest_path = harness / "harness.json"
+    original = manifest_path.read_bytes()
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("v1 reached the sandbox version probe")
+
+    monkeypatch.setattr(prepare.sandbox, "command", unexpected_probe)
+    with pytest.raises(ValueError, match="requires an exact v2 release"):
+        prepare.configure(harness, binary)
+    assert manifest_path.read_bytes() == original
+
+
+@pytest.mark.parametrize("fixed_release", [False, True])
+def test_existing_v1_binding_is_rejected(installed, monkeypatch, fixed_release):
+    harness, binary = installed
+    if fixed_release:
+        record = runtime.installation(binary, "2.99.0", unverified_sha256="a" * 64)
+    else:
+        record = runtime.installation(binary)
+        record["profile"] = "1"
+    record["version"] = "1.19.5"
     path = harness / "harness.json"
     manifest = json.loads(path.read_text())
     manifest.update(runtime_paths=record["runtime_paths"], _opencode_runtime=record)
     path.write_text(json.dumps(manifest))
-    assert external_runtime.identities(harness, {})["opencode"]["cacheable"]
+    with pytest.raises(external_runtime.RuntimeUnavailable, match="requires an exact v2 release"):
+        external_runtime.identities(harness, {})
     monkeypatch.setattr(agent, "ROOT", harness)
-    assert agent.prepared_installation({}) == record
-    metadata.write_text(json.dumps({"name": "@opencode/cli-linux-x64", "version": "1.19.5"}))
-    with pytest.raises(ValueError, match="package name"):
-        runtime.resolve(harness, {})
+    with pytest.raises(ValueError, match="requires an exact v2 release"):
+        agent.prepared_installation({})
 
 
 def test_old_opencode_source_declaration_is_refused(tmp_path):

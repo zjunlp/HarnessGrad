@@ -19,18 +19,24 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "openclaw 2026.3.13" not in supported
     assert "openclaw 2026.11.2" in supported
     assert "openclaw 2026.11.3" in supported
+    assert "openclaw 2026.12.1" in supported
     assert "codex 0.166.0" in supported
     assert "codex 0.167.0" in supported
     assert "codex 0.167.1" in supported
     assert "codex 0.167.2" in supported
     assert "codex 0.169.0" in supported
     assert "codex 0.172.0" in supported
-    for version in ("1.19.5", "2.2.6", "2.2.7", "2.3.0"):
-        assert f"opencode {version} (fixed npm release, Linux x86-64)" in supported
-    assert "opencode 2.4.0 (fixed GitHub Release, Linux x86-64)" in supported
-    assert "opencode 2.4.1 (fixed GitHub Release, Linux x86-64)" in supported
+    assert "codex 0.173.0" in supported
+    assert "opencode 1." not in supported
+    for version in ("2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"):
+        assert f"opencode {version} (fixed GitHub Release, Linux x86-64)" in supported
     assert "opencode 2.4.2 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "opencode 2.4.3 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    assert "opencode 2.4.4 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    for name, versions in (("pi", ("1.6.0", "1.7.0")), ("oh-my-pi", ("19.2.0", "19.4.1")),
+                           ("hermes-agent", ("0.23.4", "0.23.6"))):
+        for version in versions:
+            assert f"{name} {version} (" in supported
     assert "deepseek-harness 0.2.2-rc.1" in supported
     assert "deepseek-harness 0.2.2-rc.3" in supported
     assert "deepseek-harness 0.2.2-rc.5" in supported
@@ -42,9 +48,10 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("name, latest, earlier, label", [
-    ("openclaw", "2026.11.3", "2026.11.2", "OpenClaw"),
-    ("codex", "0.172.0", "0.169.0", "Codex"),
-    ("opencode", "2.4.3", "2.4.2", "OpenCode"),
+    ("openclaw", "2026.12.1", "2026.11.3", "OpenClaw"),
+    ("codex", "0.173.0", "0.172.0", "Codex"),
+    ("opencode", "2.4.4", "2.4.3", "OpenCode"),
+    ("oh-my-pi", "19.4.1", "19.2.0", "Oh My Pi"),
 ])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_install_selects_latest_verified_version_only_when_omitted(tmp_path, capsys, monkeypatch,
@@ -90,7 +97,7 @@ def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeyp
 
 def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
     def install(version, root, *, mode):
-        assert version == "0.23.4"
+        assert version == "0.23.6"
         return root / mode
 
     monkeypatch.setattr(install_harness.hermes, "install", install)
@@ -106,11 +113,11 @@ def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
 
 def test_opencode_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
     def editable(version, root):
-        assert version == "2.4.3"
+        assert version == "2.4.4"
         return root / "editable"
 
     def fixed(version, root, **kwargs):
-        assert version == "2.4.3"
+        assert version == "2.4.4"
         assert kwargs["repository"] == "anomalyco/opencode"
         return root / "fixed"
 
@@ -168,7 +175,7 @@ def test_opencode_editable_seed_is_usable_by_harness_path(monkeypatch, capsys, s
     monkeypatch.setattr(installer.sandbox, "run", probe)
 
     with tempfile.TemporaryDirectory(prefix="hg-opencode-seed-", dir=Path.home()) as directory:
-        argv = ["harness", "install", "opencode", "--install-root", directory]
+        argv = ["harness", "install", "opencode", "--version", "2.4.3", "--install-root", directory]
         assert main(argv) == 0
         seed = Path(capsys.readouterr().out.strip())
         assert not check(seed)
@@ -211,12 +218,66 @@ def test_opencode_editable_seed_is_usable_by_harness_path(monkeypatch, capsys, s
         assert len(probes) == (2 if stale_template else 1)
 
 
-def test_opencode_rejects_editable_v1_without_creating_installation(tmp_path, capsys):
+@pytest.mark.parametrize("mode", [None, "editable", "fixed"])
+def test_opencode_rejects_v1_without_creating_installation(tmp_path, capsys, mode):
     root = tmp_path / "store"
-    assert main(["harness", "install", "opencode", "--version", "1.19.6", "--mode", "editable",
-                 "--install-root", str(root)]) == 1
+    argv = ["harness", "install", "opencode", "--version", "v1.19.6", "--install-root", str(root)]
+    if mode is not None:
+        argv.extend(["--mode", mode])
+    assert main(argv) == 1
     assert "OpenCode requires an exact v2 release" in capsys.readouterr().err
     assert not root.exists()
+
+
+@pytest.mark.parametrize("mode", [None, "fixed"])
+@pytest.mark.parametrize("version", ["v2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"])
+def test_opencode_fixed_installs_and_publishes_the_native_release(tmp_path, monkeypatch, version, mode):
+    chosen = version.removeprefix("v")
+    seed = tmp_path / "opencode" / chosen / "candidate"
+
+    def fixed(release, root, **kwargs):
+        assert (release, root) == (chosen, tmp_path)
+        assert kwargs["repository"] == "anomalyco/opencode"
+        assert kwargs["runtime"].asset(release, "x86_64")[0] == "opencode-linux-x64.tar.gz"
+        seed.mkdir(parents=True)
+        (seed / "harness.json").write_text(json.dumps({
+            "name": "opencode", "_opencode_runtime": {"version": release},
+        }))
+        return seed
+
+    monkeypatch.setattr(install_harness.opencode, "install_native_release", fixed)
+    assert install_harness.install_harness("opencode", version, tmp_path, mode=mode) == seed
+    options = install_harness.installation_store.catalogue(
+        tmp_path, ["opencode"], install_harness.verified_versions, install_harness._version_key,
+    )
+    assert options["opencode"]["modes"] == {"editable": [], "fixed": [{"version": chosen, "verified": True}]}
+
+
+@pytest.mark.parametrize("name", ["pi", "hermes-agent"])
+@pytest.mark.parametrize("verified_modes, requested_mode, expected_mode", [
+    (("fixed",), None, "fixed"),
+    (("fixed",), "editable", "editable"),
+    ((), None, "editable"),
+])
+def test_install_resolves_a_mode_for_any_multimode_harness(
+        tmp_path, monkeypatch, name, verified_modes, requested_mode, expected_mode):
+    version = "9.0.0"
+    seed = tmp_path / "candidate"
+    published = []
+
+    def verified_versions(harness, mode):
+        assert harness == name
+        return {version} if mode in verified_modes else set()
+
+    def dispatch(harness, release, root, *, mode):
+        assert (harness, release, root, mode) == (name, version, tmp_path, expected_mode)
+        return seed
+
+    monkeypatch.setattr(install_harness, "verified_versions", verified_versions)
+    monkeypatch.setattr(install_harness, "_install_harness", dispatch)
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *args: published.append(args))
+    assert install_harness.install_harness(name, version, tmp_path, mode=requested_mode) == seed
+    assert published == [(tmp_path, name, version, expected_mode, seed)]
 
 
 def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
@@ -226,11 +287,9 @@ def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys
         return root / "editable"
 
     def fixed(version, root, **kwargs):
-        assert version == "1.6.0"
+        assert version == "1.7.0"
         return root / "fixed"
 
-    monkeypatch.setitem(install_harness.pi.pi_runtime.SOURCE_RELEASES, "1.7.0",
-                        install_harness.pi.pi_runtime.SOURCE_RELEASES["1.6.0"])
     monkeypatch.setattr(install_harness.pi, "_editable", editable)
     monkeypatch.setattr(install_harness.pi, "install_native_release", fixed)
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)

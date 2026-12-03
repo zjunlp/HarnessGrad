@@ -8,11 +8,26 @@ from unittest.mock import Mock
 import pytest
 
 from eval.containers import sandbox
+from harnessgrad.execution import harness_validation
 from harnessgrad.execution.python_runtime import python_harness_runtime
 from tools import validate_harness as validator
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_smoke_cleans_read_only_task_resources(tmp_path):
+    reservations = []
+    with harness_validation._smoke_temporary(tmp_path, "smoke-", reservations.append) as (work, charge):
+        resource = work / "sealed" / "nested"
+        resource.mkdir(parents=True)
+        (resource / "instructions.md").write_text("authored resource")
+        charge(8192)
+        resource.chmod(0o555)
+        resource.parent.chmod(0o555)
+
+    assert not work.exists()
+    assert reservations == [4096, 8192, -12288]
 
 
 @pytest.fixture

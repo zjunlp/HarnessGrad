@@ -4,20 +4,20 @@ Install on Linux x86-64 with Git and uv on `PATH`.
 
 The default mode is `editable`. Select `--mode fixed` to improve the adapter
 against a fixed Hermes runtime.
-Omitting `--version` selects the latest verified release. An exact unverified
-version prints a warning to stderr and attempts to use that release's Git tag
-and `uv.lock`. The installer records the resolved commit and selects exact
+Omitting `--version` selects the latest verified release, currently `0.23.6`.
+An exact unverified version prints a warning to stderr and attempts to use that
+release's Git tag and `uv.lock`. The installer records the resolved commit and selects exact
 public registry pins for the Linux x86-64 Python environment. A successful
 version check still leaves the installation marked unverified.
 
 ```sh
-hermes_harness="$(harnessgrad harness install hermes-agent --version v0.23.4)"
+hermes_harness="$(harnessgrad harness install hermes-agent)"
 harnessgrad run --dataset demo --tasks t01 --harness-path "$hermes_harness" \
   --rounds 0 --improver none
 ```
 
-The installer verifies tag `v0.23.4` against commit
-`8fc0374447313e276f6b9a2764bfc750190c966a` in a bare Git cache and exports
+The installer verifies tag `v0.23.6` against commit
+`a6d60eda2aa6d0bf59189a79647ca8e35600a141` in a bare Git cache and exports
 the headless source into the base candidate's `hermes/` directory. The source
 includes the upstream license, Python packages, and runtime resources. The
 export excludes upstream CI, tests, evaluations, the website, contributor
@@ -36,7 +36,7 @@ For improvement rounds, pass your experiment method to `--method-entrypoint`
 and select a configured `--improver`.
 
 To prepare the fixed mode, run
-`harnessgrad harness install hermes-agent --version v0.23.4 --mode fixed`.
+`harnessgrad harness install hermes-agent --mode fixed`.
 Pass the printed path to `--harness-path` in the same way. The candidate
 contains the adapter. The installer exports the same release from the bare
 Git cache into a separate read-only runtime and binds it in the launch
@@ -48,8 +48,8 @@ The sandbox uses a private `/tmp` during the version check and task execution.
 The installer provisions CPython 3.14.10 and prepares the base dependencies
 through HarnessGrad's managed Python runtime. The candidate's
 `requirements.lock` pins the Linux x86-64 base dependencies selected from the
-upstream `hermes/uv.lock`, including its Pillow override. A source-only edit
-reuses the dependency environment. Both install modes use that same locked
+upstream release's `hermes/uv.lock`, including its Pillow override. A source-only
+edit reuses the dependency environment. Both install modes use that same locked
 environment. To change Python dependencies for an editable candidate, update
 its `requirements.lock`. Any new wheels must be available in the operator's
 offline cache before evaluation. Use the same managed runtime store during

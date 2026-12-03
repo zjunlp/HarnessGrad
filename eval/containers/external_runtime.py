@@ -192,7 +192,9 @@ def identities(repo, env=None, *, content=False, _npm_mount_paths=None):
                             raise ValueError(f'Unverified {name} differs from its external installation receipt')
                 if fixed:
                     from harnessgrad.execution.python_runtime import python_harness_runtime
-                    declaration = (Path(record['runtime_paths'][0]) if unverified
+                    source = Path(record['runtime_paths'][0])
+                    # Older verified snapshots used the lock shipped with the adapter.
+                    declaration = (source if unverified or (source / 'harness.json').is_file()
                                    else ROOT / 'base_harness/hermes-agent')
                     python_harness_runtime.admit_external_artifact(
                         repo, declaration, record['artifact'])

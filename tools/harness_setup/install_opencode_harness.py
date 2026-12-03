@@ -124,7 +124,8 @@ def _provision_bun(installation, source):
             if name in os.environ:
                 env[name] = os.environ[name]
         result = subprocess.run([str(binary), "--config=/dev/null", "--no-env-file", "pm", "fetch"],
-                                cwd=source, env=env, capture_output=True, text=True, timeout=900)
+                                cwd=source, env=env, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=900)
         if result.returncode:
             raise ValueError(f"OpenCode dependency fetch failed: {result.stderr[-2000:]}")
 

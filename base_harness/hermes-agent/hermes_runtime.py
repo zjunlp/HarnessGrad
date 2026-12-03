@@ -11,7 +11,10 @@ import stat
 
 RECORD = "_hermes_runtime"
 FIXED_SCHEMA = 2
-RELEASES = {"0.23.4": "8fc0374447313e276f6b9a2764bfc750190c966a"}
+RELEASES = {
+    "0.23.4": "8fc0374447313e276f6b9a2764bfc750190c966a",
+    "0.23.6": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
+}
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 PYTHON = "3.14.10"
 BOOTSTRAP = (
