@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -319,6 +320,106 @@ def test_codex_npm_checks_linux_payload_before_installing(tmp_path, monkeypatch,
         with pytest.raises(ValueError, match=r"codex@0\.172\.0-linux-x64"):
             install_harness._install_package(tmp_path, tmp_path / "node", release)
     assert commands == expected
+
+
+@pytest.mark.parametrize("failure", [None, "probe", "receipt"])
+def test_codex_same_release_refreshes_legacy_adapter_without_reinstalling(monkeypatch, failure):
+    version = "0.172.0"
+    installs, preparations = [], []
+    fail_refresh = False
+    atomic_json = install_harness.atomic_json
+
+    def install_package(instance, node_root, release):
+        installs.append(instance)
+        package = instance / "package"
+        launcher = package / "node_modules/@openai/codex/bin/codex.js"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("// locked Codex fixture\n")
+        lock = package / "package-lock.json"
+        lock.write_text(json.dumps({"packages": {
+            "node_modules/@openai/codex": {"version": version, "integrity": release.integrity},
+            "node_modules/@openai/codex-linux-x64": {
+                "version": f"{version}-linux-x64", "integrity": release.native_integrity,
+            },
+        }}))
+        return lock
+
+    def configure(harness, launcher, *, node, **kwargs):
+        preparations.append((node, launcher))
+        if fail_refresh and failure == "probe":
+            raise ValueError("version probe failed")
+        path = harness / "harness.json"
+        manifest = json.loads(path.read_text())
+        binding = {"version": f"codex-cli {version}", "argv": [node, launcher]}
+        path.write_text(json.dumps({**manifest, "_codex_runtime": binding}))
+        return binding
+
+    def publish_receipt(path, value):
+        if fail_refresh and failure == "receipt" and "seed" in value:
+            raise OSError("receipt publication failed")
+        atomic_json(path, value)
+
+    def resolve(harness, env):
+        return json.loads((harness / "harness.json").read_text())["_codex_runtime"]
+
+    monkeypatch.setattr(install_harness.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install_harness.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(install_harness, "_toolchain", lambda root: root / "node")
+    monkeypatch.setattr(install_harness, "_install_package", install_package)
+    monkeypatch.setattr(install_harness, "atomic_json", publish_receipt)
+    monkeypatch.setattr(install_harness.codex, "configure", configure)
+    monkeypatch.setattr(install_harness.codex, "_adapter", lambda _: SimpleNamespace(
+        validate_binding=lambda *args, **kwargs: None, resolve=resolve))
+
+    with tempfile.TemporaryDirectory(prefix="hg-codex-installer-test-", dir="/var/tmp") as directory:
+        work = Path(directory)
+        root, platform_root = work / "store", work / "platform"
+        template = platform_root / "base_harness/codex"
+        template.mkdir(parents=True)
+        monkeypatch.setattr(install_harness, "ROOT", platform_root)
+        old_manifest = {"name": "codex", "version": "0.5.0", "entrypoint": "agent.py",
+                        "external_adapter": "codex", "env_kinds": ["files"]}
+        manifest_path = template / "harness.json"
+        manifest_path.write_text(json.dumps(old_manifest))
+        (template / "agent.py").write_text("# legacy adapter\n")
+
+        old = install_harness.install_harness("codex", version, root)
+        initial_manifest = (old / "harness.json").read_bytes()
+        receipt = old.parent.parent / "installation.json"
+        initial_receipt = receipt.read_bytes()
+        lock = old.parent / "package/package-lock.json"
+        initial_lock = lock.read_bytes()
+        manifest_path.write_text(json.dumps({**old_manifest, "plugin_capabilities": {
+            "skill": {"format": "agent-skills", "directory": "skills", "installation": "codex-marketplace"},
+        }}))
+        (template / "agent.py").write_text("# marketplace adapter\n")
+
+        store = install_harness.installation_store
+        if failure:
+            fail_refresh = True
+            expected = ValueError if failure == "probe" else OSError
+            with pytest.raises(expected, match="failed"):
+                install_harness.install_harness("codex", version, root)
+            assert receipt.read_bytes() == initial_receipt
+            assert store.read(root, "codex", "fixed", version, approved=True).path == old
+            assert sorted(p.name for p in old.parent.iterdir()) == ["harness", "package"]
+            fail_refresh = False
+
+        updated = install_harness.install_harness("codex", version, root)
+        published = json.loads(receipt.read_bytes())
+        assert updated == old.parent / f"harness-{published['manifest_sha256']}"
+        assert published["seed"] == updated.name
+        assert (old / "harness.json").read_bytes() == initial_manifest
+        assert (old / "agent.py").read_text() == "# legacy adapter\n"
+        assert (updated / "agent.py").read_text() == "# marketplace adapter\n"
+        assert resolve(old, {}) == resolve(updated, {})
+        assert lock.read_bytes() == initial_lock
+        assert len(installs) == 1
+        assert preparations == [preparations[0]] * (3 if failure else 2)
+        assert store.read(root, "codex", "fixed", version, approved=True).path == updated
+        assert install_harness.install_harness("codex", version, root) == updated
+        assert len(preparations) == (3 if failure else 2)
+        assert len(installs) == 1
 
 
 def test_failed_preparation_does_not_publish_an_installation(monkeypatch):

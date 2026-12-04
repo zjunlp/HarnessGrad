@@ -22,6 +22,8 @@ See the [plugin configuration guide](harness-plugins.md#preinstall-in-domain-cus
 
 The Console starts with Codex selected. The workflow also accepts other
 prepared Base Harnesses through the `harness` configuration path.
+If Console already has a prepared Codex base, update its adapter using the
+[existing-installation steps in the plugin guide](harness-plugins.md#codex-marketplace-installation).
 
 ## Start a run
 
@@ -423,7 +425,11 @@ For a plugin proposal, Improve selects compatible packages from the run's
 catalog. The scheduler verifies and installs the selected packages in a
 candidate Harness, then applies the normal validation and acceptance checks.
 Use the package's printed reference wherever the configuration asks for a
-plugin, including its `publisher/name` prefix when present.
+plugin, including its `publisher/name` prefix when present. With the bundled
+Codex template, the installer packages the selected Skills as native Codex
+plugins in candidate-local marketplaces grouped by publisher. The Codex runner
+loads those plugins in a fresh task-specific `CODEX_HOME` before running the
+dataset task. See [Codex marketplace installation](harness-plugins.md#codex-marketplace-installation).
 
 ```json
 {"proposal":{"method":"text-edit-v1","paths":["prompt.md"],"evidence_ids":["ref-from-a-training-trial"],"reason":"The failures share a missing instruction."}}
@@ -871,6 +877,9 @@ Bundle creation requires a frozen run. Copy the entire `delivery/` directory to
 keep the manifest and its plugin archives together. To recreate the adopted
 version, [install the bundle](harness-plugins.md#reinstall-a-domain-plugin-bundle)
 on the same Base Harness contents the run started from.
+
+The bundle carries the original HarnessGrad packages. Reinstalling on the same
+Codex base rebuilds the native marketplaces from the pinned packages.
 
 If the adopted version requires source changes beyond the plugins,
 `delivery.json` records `plugin_bundle.status` as `source_changes_required`.

@@ -267,9 +267,12 @@ def run(task: dict, workdir: Path) -> int:
             config["model_providers"] = {"task_endpoint": {
                 "name": "task_endpoint", "base_url": env["HG_AGENT_BASE_URL"],
                 "env_key": "HG_AGENT_API_KEY", "wire_api": "responses"}}
-        effective = resources.configuration(native_home, config,
-                                            plugin_servers=resources.installed_mcp_servers(candidate, native_home))
-        plugin_receipts = resources.activate_plugins(Path(home), effective, selected['argv'], env)
+        installed = resources.installed_plugin_receipts(candidate)
+        effective = resources.configuration(
+            native_home, config,
+            plugin_servers=resources.installed_mcp_servers(candidate, native_home, receipts=installed),
+            plugin_receipts=installed)
+        plugin_receipts = resources.activate_plugins(native_home, effective, selected['argv'], env)
         resource_identity['effective_config_sha256'] = hashlib.sha256(Path(home, 'config.toml').read_bytes()).hexdigest()
         resource_identity['native_hook_trust_bypass'] = bool(effective.get('hooks') or plugin_receipts)
         with (workdir / "trace.jsonl").open("w", buffering=1) as trace, \

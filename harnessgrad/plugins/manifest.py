@@ -183,12 +183,14 @@ def capabilities(root):
     for kind, spec in raw.items():
         if (not isinstance(spec, dict) or not isinstance(spec.get('format'), str)
                 or spec['format'] not in FORMATS[kind]
-                or set(spec) - ({'format', 'directory'} if kind == 'skill' else {'format'})):
+                or set(spec) - ({'format', 'directory', 'installation'} if kind == 'skill' else {'format'})):
             raise ValueError(f'invalid Harness loading capability for {kind}')
         if kind == 'skill':
             directory = file_path(spec.get('directory'))
             if directory.split('/', 1)[0] in ('plugins', 'harnessgrad-plugins.json', '.git', '.state'):
                 raise ValueError('Skill loading directory overlaps reserved Harness paths')
+            if 'installation' in spec and spec['installation'] != 'codex-marketplace':
+                raise ValueError('unknown Skill installation mode')
     return raw
 
 

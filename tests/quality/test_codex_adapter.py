@@ -159,16 +159,56 @@ argv = sys.argv[1:]
 if argv == ['--version']:
     print('codex-cli answer-fixture')
     raise SystemExit(0)
+home = Path(os.environ['CODEX_HOME'])
+expected_plugins = json.loads(os.environ.get('HG_AGENT_EXPECT_PLUGINS', '{}'))
+activity_path = home / 'fixture-plugin-activity.json'
+activity = (json.loads(activity_path.read_text()) if activity_path.exists()
+            else {'marketplaces': [], 'plugins': []})
+if argv[:1] == ['plugin']:
+    assert expected_plugins
+    assert argv[-1] == '--json'
+    settings = tomllib.loads((home / 'config.toml').read_text())
+    if argv[:3] == ['plugin', 'marketplace', 'add']:
+        market_root = Path(argv[3])
+        marketplace = json.loads((market_root / '.agents/plugins/marketplace.json').read_text())
+        market = marketplace['name']
+        assert market_root == home / 'plugins/.harnessgrad-marketplaces' / market
+        configured_market = settings['marketplaces'][market]
+        assert configured_market['source_type'] == 'local'
+        assert configured_market['source'] == str(market_root)
+        assert market not in activity['marketplaces']
+        activity['marketplaces'].append(market)
+    else:
+        assert argv[:2] == ['plugin', 'add']
+        plugin_id = argv[2]
+        name, market = plugin_id.split('@')
+        assert market in activity['marketplaces']
+        assert plugin_id not in activity['plugins']
+        market_root = Path(settings['marketplaces'][market]['source'])
+        marketplace = json.loads((market_root / '.agents/plugins/marketplace.json').read_text())
+        entry, = [entry for entry in marketplace['plugins'] if entry['name'] == name]
+        assert entry['source']['source'] == 'local'
+        package = market_root / entry['source']['path']
+        assert package == market_root / 'packages' / name
+        manifest = json.loads((package / '.codex-plugin/plugin.json').read_text())
+        assert manifest['name'] == name
+        skill = package / 'skills' / name / 'SKILL.md'
+        assert expected_plugins[plugin_id] in skill.read_text()
+        assert not (home / 'skills' / name).exists()
+        activity['plugins'].append(plugin_id)
+    activity_path.write_text(json.dumps(activity))
+    print(json.dumps({'fixture_operation': argv[:2]}))
+    raise SystemExit(0)
+assert argv[0] == 'exec'
+assert set(activity['plugins']) == expected_plugins.keys()
+assert set(activity['marketplaces']) == {key.split('@')[1] for key in expected_plugins}
 if os.environ.get('HG_AGENT_EXPECT_CODEX_ISOLATION'):
     assert not any(key.startswith(('OPENAI_', 'CODEX_', 'HG_METHOD_', 'HG_ENV_', 'HG_JUDGE_'))
                    and key != 'CODEX_HOME' for key in os.environ)
     assert os.environ['HG_AGENT_API_KEY'] == 'task-fixture-key'
     assert os.environ['CODEX_HOME'] != os.environ['HG_AGENT_PERSONAL_HOME_FIXTURE']
-if os.environ.get('HG_AGENT_EXPECT_PLUGIN'):
-    skill = Path(os.environ['CODEX_HOME']) / 'skills' / 'unit-check' / 'SKILL.md'
-    assert 'normalize quantities' in skill.read_text()
 if os.environ.get('HG_AGENT_EXPECT_PLUGIN_MCP'):
-    settings = tomllib.loads((Path(os.environ['CODEX_HOME']) / 'config.toml').read_text())
+    settings = tomllib.loads((home / 'config.toml').read_text())
     server = settings['mcp_servers']['local_fixture']
     assert server['required'] and server['command'] == 'python3'
     assert Path(server['args'][0]).read_text() == '# Local fixture\\n'
@@ -199,7 +239,18 @@ def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, plugin=
             refs = ['unit-check@1.0.0'] if plugin else []
             library = tmp_path / 'library'
             if plugin:
-                monkeypatch.setenv("HG_AGENT_EXPECT_PLUGIN", "1")
+                expected = {'unit-check@local': 'normalize quantities'}
+                for publisher, name in (('k-dense', 'prepare-readings'), ('k-dense', 'compare-readings'),
+                                        ('another-publisher', 'compare-readings')):
+                    source = tmp_path / publisher / name
+                    source.mkdir(parents=True)
+                    body = f'Fixture instructions for {publisher}/{name}.'
+                    (source / 'SKILL.md').write_text(
+                        f'---\nname: {name}\ndescription: A synthetic Skill.\n---\n\n{body}\n')
+                    package = plugin_library.import_package(source, library, publisher=publisher)
+                    refs.append(package.receipt()['ref'])
+                    expected[f'{name}@{publisher}'] = body
+                monkeypatch.setenv('HG_AGENT_EXPECT_PLUGINS', json.dumps(expected))
             if mcp:
                 source = tmp_path / 'package'
                 source.mkdir()
@@ -239,7 +290,7 @@ def test_a_task_written_answer_txt_is_kept_and_wins(codex, tmp_path, monkeypatch
     assert on_disk == "42", "the task's own deliverable is not overwritten by the CLI"
 
 
-def test_the_installed_skill_reaches_the_private_codex_home(codex, tmp_path, monkeypatch):
+def test_installed_skills_load_from_private_codex_marketplaces(codex, tmp_path, monkeypatch):
     submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, writes_answer=False, plugin=True)
     assert submitted['submitted'] is True
 

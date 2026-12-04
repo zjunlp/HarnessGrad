@@ -260,6 +260,7 @@ def implementation_identity():
     for name in ('methods/endpoint_client.py', 'methods/apply.py', 'methods/source_tree.py',
                  'harnessgrad/core/snapshot.py', 'harnessgrad/core/source_tree.py',
                  'harnessgrad/plugins/library.py', 'harnessgrad/plugins/manifest.py',
+                 'harnessgrad/plugins/codex_marketplace.py',
                  'harnessgrad/plugins/install.py', 'harnessgrad/plugins/assembly.py', 'harnessgrad/plugins/archive.py',
                  'harnessgrad/improvement/model.py',
                  'harnessgrad/improvement/contracts.py', 'harnessgrad/improvement/stages.py'):

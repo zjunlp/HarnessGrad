@@ -21,6 +21,7 @@ from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.customization.workflow.store import atomic, Store
 
 ROOT = Path(__file__).resolve().parents[2]
+UNIT_CHECK = 'plugins/.harnessgrad-marketplaces/local/packages/unit-check/skills/unit-check/SKILL.md'
 
 
 def fixture_questions(n=12):
@@ -89,7 +90,7 @@ def test_preinstalled_plugins_are_pinned_and_checked_against_protocol(tmp_path):
     baseline = Path(status['current']['path'])
     assert status['last_event']['kind'] == 'plugins_installed'
     assert status['current']['sha256'] == artifacts.identity(baseline)
-    assert (baseline / 'skills/unit-check/SKILL.md').is_file()
+    assert (baseline / UNIT_CHECK).is_file()
     with pytest.raises(ValueError, match='forbidden path'):
         artifacts.apply_proposal(baseline, tmp_path / 'candidate',
                                  {'files': [{'path': plugins.RECEIPT, 'delete': True}]})
@@ -116,8 +117,8 @@ def test_improve_can_stage_only_authorized_plugins(tmp_path):
     flow._consume(state, {'reply': {'hypothesis': 'Add a unit check.',
         'plugin_changes': {'install': refs, 'remove': []}}}, 'approved')
     assert state['stage'] == 'validate_candidate'
-    assert (Path(state['candidate']['path']) / 'skills/unit-check/SKILL.md').is_file()
-    assert not (Path(state['current']['path']) / 'skills/unit-check/SKILL.md').exists()
+    assert (Path(state['candidate']['path']) / UNIT_CHECK).is_file()
+    assert not (Path(state['current']['path']) / UNIT_CHECK).exists()
 
 
 def complete_relations(flow, state):

@@ -242,7 +242,9 @@ flowchart TD
     PP -->|提供所选版本的插件包| H
 
     K --> C[候选系统]
-    H --> C
+    H -->|Codex| CM[按发布者生成候选本地 Marketplace]
+    CM --> C
+    H -->|其他底座| C
     O --> CV[当前采用版本及适用的完整训练记录]
     BL -->|初始化当前版本| CV
     CV -->|当前版本作为起点| H
@@ -253,6 +255,7 @@ flowchart TD
 
     C --> B[基础检查]
     B -->|通过| E[独立正式验证与比较统计]
+    CM -.->|每次运行在独立 CODEX_HOME 原生安装| E
     B -->|未通过| I
     V --> E
     E -->|总体与分项汇总| F
@@ -269,6 +272,13 @@ flowchart TD
 图中连线表达产物依赖与反馈关系，各实验、正式任务和直属 subagent 调用均由调度程序安排。初始化先准备基线与训练／验证数据，再取得完整基线运行记录。训练记录的更新按第 10.3 节处理，候选没有额外的训练题预检试跑。用户导入的开发数据与系统自建数据进入同一准备流程，按第 6.6 节保留指定用途或划分；用户测试集直接交给评测侧。正式验证默认反馈汇总，最终测试不回流改进。
 
 默认在初始化时记录内置插件和已配置本地插件库的目录元数据。Improve Agent 根据任务选择符合目标 Harness 加载能力和评测协议的插件。调度程序在首次安装自动发现的插件时校验包内容并保存副本。也可显式指定预装或可选插件，调度程序会在初始化时固定这些包。移除继承自原基座的插件需要显式授权。冻结后，能用原基座和插件复现的结果交付插件 ZIP 与锁定清单。若仍依赖直接的源码改动，交付记录会注明并保留受测快照。具体配置和重装命令见[插件库指南](harness-plugins.md#preinstall-in-domain-customization)。
+
+插件库保存 HarnessGrad 包。导入时可以指定发布者，引用格式为
+`publisher/name@<version-or-content-digest>`。安装到新版 Codex 底座时，调度程序把所选包的 Skill
+组件装成 Codex 原生插件，以发布者为单位在候选 Harness 中生成本地 Marketplace。运行数据集任务时，
+Codex runner 在该任务独享的 `CODEX_HOME` 中注册 Marketplace 并安装所选插件。
+其他底座可按自身能力加载同一包中的兼容组件。通过 URL 导入和发布 GitHub Release 资产单独规划。
+具体目录见 [Codex Marketplace 安装方式](harness-plugins.md#codex-marketplace-installation)。
 
 <a id="data-isolation"></a>
 

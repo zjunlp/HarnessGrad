@@ -16,6 +16,7 @@ from harnessgrad.plugins import archive, assembly, bundle, library as plugin_lib
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILTIN = 'unit-check@1.0.0'
+LOCAL_MARKET = Path('plugins/.harnessgrad-marketplaces/local')
 SKILL = b'---\nname: compare-readings\ndescription: Compare fixture readings.\n---\nRead references/units.txt.\n'
 
 
@@ -36,7 +37,7 @@ def test_import_list_and_install_use_a_pinned_snapshot(tmp_path):
     assert {row['ref'] for row in json.loads(_cli('list', '--library', library).stdout)} == {
         BUILTIN, 'delivery-check@1.0.0', package['ref']}
 
-    for name, directory in (('codex', 'skills'), ('claude-code', 'skills'),
+    for name, directory in (('codex', LOCAL_MARKET / 'packages/compare-readings/skills'), ('claude-code', 'skills'),
                             ('deepseek-harness', 'skills'), ('opencode', '.opencode/skills'),
                             ('openclaw', 'skills')):
         base = ROOT / 'base_harness' / name
@@ -268,6 +269,29 @@ def test_conflicts_leave_no_partial_harness(tmp_path):
     assert marker.read_text() == 'preserve this'
 
 
+def test_codex_marketplace_rejects_conflicting_native_config(tmp_path):
+    base = tmp_path / 'base'
+    base.mkdir()
+    template = ROOT / 'base_harness/codex/harness.json'
+    (base / 'harness.json').write_bytes(template.read_bytes())
+    output = tmp_path / 'output'
+    config_path = base / 'config.toml'
+    config = '[marketplaces.local]\nsource_type = "local"\nsource = "plugins/manual"\n'
+    config_path.write_text(config)
+    with pytest.raises(ValueError, match='marketplace already has a different source'):
+        assembly.assemble(base, output, [BUILTIN])
+    assert not output.exists()
+    config = config.replace('plugins/manual', LOCAL_MARKET.as_posix())
+    config += '[plugins."unit-check@local"]\nenabled = true\n'
+    config_path.write_text(config)
+    with pytest.raises(ValueError, match='plugin already has a manual registration'):
+        assembly.assemble(base, output, [BUILTIN])
+    assert not output.exists()
+    config_path.write_text(config.replace('unit-check@local', 'other@manual').replace('true', 'false'))
+    assembly.assemble(base, output, [BUILTIN])
+    assert (output / 'config.toml').read_bytes() == config_path.read_bytes()
+
+
 def test_import_rejects_archive_path_escape(tmp_path):
     source = tmp_path / 'skill.zip'
     with zipfile.ZipFile(source, 'w') as archive:
@@ -372,10 +396,12 @@ def test_upgrade_only_replaces_the_selected_package(tmp_path):
     result = tmp_path / 'upgraded'
     assembly.assemble(base, installed, [BUILTIN, old], library=library)
     _cli('upgrade', '--harness', installed, '--output', result, '--library', library, '--plugin', new)
-    skill = 'skills/compare-readings/SKILL.md'
+    skill = LOCAL_MARKET / 'packages/compare-readings/skills/compare-readings/SKILL.md'
     assert (installed / skill).read_bytes() == SKILL
     assert (result / skill).read_bytes() == entry.read_bytes()
-    assert (result / 'skills/unit-check/SKILL.md').is_file()
+    assert (result / LOCAL_MARKET / 'packages/unit-check/skills/unit-check/SKILL.md').is_file()
+    index = json.loads((result / LOCAL_MARKET / '.agents/plugins/marketplace.json').read_text())
+    assert [item['name'] for item in index['plugins']] == ['compare-readings', 'unit-check']
 
 
 def test_serves_only_the_installed_workbench_files(tmp_path):

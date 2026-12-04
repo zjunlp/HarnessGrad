@@ -9,7 +9,7 @@ from harnessgrad.customization.workflow import artifacts
 from harnessgrad.customization.workflow.contracts import configuration, digest, read_json
 from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.entrypoints.customization_plugins import main as plugin_cli
-from harnessgrad.plugins import library
+from harnessgrad.plugins import install, library
 
 from test_domain_customization import ROOT, fixture_config, fixture_questions, measurement
 
@@ -17,10 +17,11 @@ from test_domain_customization import ROOT, fixture_config, fixture_questions, m
 CODEX = ROOT / 'base_harness' / 'codex'
 BUILTIN = 'unit-check@1.0.0'
 LOCK_PATH = Path('delivery/plugin-bundle.json')
+CODEX_MARKETS = Path('plugins/.harnessgrad-marketplaces')
 
 
-def codex_skill(root, name):
-    return Path(root) / 'skills' / name / 'SKILL.md'
+def codex_skill(root, name, market='local'):
+    return Path(root) / CODEX_MARKETS / market / 'packages' / name / 'skills' / name / 'SKILL.md'
 
 
 def import_skill(tmp_path, name, plugin_library, **requirements):
@@ -118,8 +119,14 @@ def test_frozen_bundle_contains_only_adopted_plugins_in_install_order(tmp_path):
     assert state['current']['sha256'] == candidate
     assert state['history'][-1]['adopted']
     adopted = Path(state['current']['path'])
-    assert codex_skill(adopted, 'z-first').read_bytes() == first.files['SKILL.md'][0]
+    assert codex_skill(adopted, 'z-first', 'k-dense').read_bytes() == first.files['SKILL.md'][0]
     assert codex_skill(adopted, 'a-second').read_bytes() == second.files['SKILL.md'][0]
+    market = read_json(adopted / CODEX_MARKETS / 'k-dense/.agents/plugins/marketplace.json')
+    assert market['name'] == 'k-dense'
+    assert [entry['name'] for entry in market['plugins']] == ['z-first']
+    assert [row['codex_plugin'] for row in install.installed(adopted)] == [
+        'unit-check@local', 'z-first@k-dense', 'a-second@local',
+    ]
     assert not lock_path.exists()
 
     propose(flow, state, 'rejected-plugin-edit',
@@ -160,7 +167,7 @@ def test_frozen_bundle_contains_only_adopted_plugins_in_install_order(tmp_path):
     assert plugin_cli(['install', '--bundle', str(lock_path), '--harness', str(CODEX),
                        '--output', str(replayed)]) == 0
     assert artifacts.identity(replayed) == candidate
-    assert codex_skill(replayed, 'z-first').read_bytes() == first.files['SKILL.md'][0]
+    assert codex_skill(replayed, 'z-first', 'k-dense').read_bytes() == first.files['SKILL.md'][0]
 
 
 def test_frozen_adopted_source_edit_requires_source_changes(tmp_path):

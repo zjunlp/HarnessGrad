@@ -91,18 +91,60 @@ Harness that discovers Agent Skills under its own configuration directory, use:
 ```
 
 The directory is relative to the Harness root. The installer uses the declared
-kind, format and directory. The target's runtime must actually implement that
-loading contract. Codex, Claude Code, DeepSeek Harness, OpenCode and OpenClaw
-use their native Skill directories and support static workbenches. Codex also
-registers packaged MCP servers alongside its native configuration. Python
-tools and middleware hooks require a custom Harness that implements the
-`miniagent-python` format. The `delivery-check` package requires both of
-those capabilities. Formats besides Skills consume the component entries in
-`harnessgrad-plugins.json`. Runtime assets are under `plugins/<package>/`.
+kind, format and directory. The target's runtime must implement that loading
+contract. OpenCode and other templates with only the direct Skill capability
+use the directory in their declaration. Codex also registers packaged MCP
+servers alongside its native configuration. Python tools and middleware hooks
+require a custom Harness that implements the `miniagent-python` format.
+The `delivery-check` package requires both of those capabilities. Formats
+besides Skills use the component entries in `harnessgrad-plugins.json` and
+keep their runtime assets under `plugins/`.
 
 Installation requires support for every component. `list --harness` and
 `show --harness` report missing capabilities. File and registration conflicts
 are checked before publishing the new copy.
+
+### Codex marketplace installation
+
+The bundled Codex template declares
+`plugin_capabilities.skill.installation = "codex-marketplace"` in
+`harness.json`. HarnessGrad keeps the original library package and builds a
+native Codex plugin from its Skill components inside the candidate Harness.
+For instance, `k-dense/example@<content-digest>` becomes plugin
+`example@k-dense` in Codex:
+
+```text
+plugins/.harnessgrad-marketplaces/k-dense/
+  .agents/plugins/marketplace.json
+  packages/example/
+    .codex-plugin/plugin.json
+    skills/<skill-name>/SKILL.md
+```
+
+Packages from the same publisher share one local marketplace. The package and
+Skill names stay unchanged, so two publishers may provide plugins with the
+same name or Skills with the same name in different marketplaces. Unqualified
+references use the `local` marketplace. Installation rejects a manually
+configured marketplace with the same name and a different source, or a second
+registration of a selected plugin in candidate `config.toml`. HarnessGrad adds
+its plugin entries to the task's copy of the configuration.
+
+The runner registers each required local marketplace with
+`codex plugin marketplace add` and installs each selected plugin with
+`codex plugin add` in a fresh task-specific `CODEX_HOME`. Older Codex templates
+without the marketplace capability keep their direct Skill layout. MCP and
+workbench components follow their existing deployment paths.
+
+To update a Codex base already prepared with `harnessgrad harness install`, run
+that command again for the same Codex version and installation root. For example:
+
+```sh
+harnessgrad harness install codex --version 0.172.0 --install-root /path/to/base-harnesses
+```
+
+The installer reuses the installed Codex CLI and registers an updated base with
+the marketplace capability. When Console uses a custom installation root, pass
+the same directory configured by `HG_CONSOLE_HARNESS_INSTALL_ROOT`.
 
 ## Install, replace or remove packages
 
