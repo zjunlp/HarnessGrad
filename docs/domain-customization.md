@@ -15,9 +15,10 @@ mean turn score aggregation. Official benchmark protocols require a correspondin
 adapter and independent checks. No dataset registry is searched, and there is no
 default final-test dataset or location.
 
-By default, Improve can choose compatible plugins from the built-in catalog and
-the configured local library. The optional `plugins` configuration can set the
-library, preinstall packages, or restrict which packages Improve can choose.
+By default, Improve can choose compatible plugins from the official catalog and
+the local library. The workflow downloads an official version when selected if
+it is missing locally. The optional `plugins` configuration can set the library,
+preinstall packages, or restrict which packages Improve can choose.
 See the [plugin configuration guide](harness-plugins.md#preinstall-in-domain-customization).
 
 The Console starts with Codex selected. The workflow also accepts other
@@ -864,8 +865,8 @@ Artifacts live under the user-selected run directory:
 - `validation-versions/`: private snapshots of validation questions and scoring;
   explicit actor runtime mounts that expose these archives are refused.
 - `measurements/`: isolated source workspaces and private execution diagnostics.
-- `plugin-pins/`: private copies of explicitly configured plugin packages and
-  packages from the default catalog that Improve has selected for installation.
+- `plugin-pins/`: private copies of preinstalled packages, explicitly selected
+  local options, and catalog packages that Improve has selected for installation.
 - `delivery.json`: adopted version, validation summary, ending reason, unresolved
   work and plugin bundle status.
 - `delivery/plugin-bundle.json` and `delivery/plugins/*.zip`: the plugin-only
@@ -878,8 +879,10 @@ keep the manifest and its plugin archives together. To recreate the adopted
 version, [install the bundle](harness-plugins.md#reinstall-a-domain-plugin-bundle)
 on the same Base Harness contents the run started from.
 
-The bundle carries the original HarnessGrad packages. Reinstalling on the same
-Codex base rebuilds the native marketplaces from the pinned packages.
+Each ZIP in the bundle contains the full pinned HarnessGrad package, including
+any applicable license and notice files from the local plugin library.
+Reinstalling on the same Codex base rebuilds the native marketplaces from the
+pinned packages.
 
 If the adopted version requires source changes beyond the plugins,
 `delivery.json` records `plugin_bundle.status` as `source_changes_required`.

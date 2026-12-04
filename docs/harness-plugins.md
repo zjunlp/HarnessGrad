@@ -1,20 +1,23 @@
 # Harness plugin library
 
-A plugin is a versioned package of components. The library ships
-`unit-check@1.0.0` with a Skill and `delivery-check@1.0.0` with a tool, a final
-answer hook and a browser workbench. To list packages or inspect one against a
-particular Harness, use:
+A plugin is a versioned package of components. The repository contains two
+[example packages](../tests/fixtures/plugins) that you can import from a
+HarnessGrad checkout. `unit-check` contains a Skill. `delivery-check` contains a
+tool, a final answer hook and a browser workbench.
 
 ```sh
-harnessgrad customize plugins list
+harnessgrad customize plugins import tests/fixtures/plugins/unit-check \
+  --version 1.0.0 --library /path/to/plugin-library
+harnessgrad customize plugins import tests/fixtures/plugins/delivery-check \
+  --version 1.0.0 --library /path/to/plugin-library
 harnessgrad customize plugins list --library /path/to/plugin-library
-harnessgrad customize plugins show delivery-check@1.0.0 --harness base_harness/codex
+harnessgrad customize plugins show delivery-check@1.0.0 \
+  --library /path/to/plugin-library --harness base_harness/codex
 ```
 
-Listing reads the bundled index and lightweight entries in the local library's
-`.catalog/` directory. Imports write these entries alongside the package record.
-An older library can rebuild missing entries when listed. `show` and installation
-still load the package itself.
+Listing and showing a plugin read the local and official version metadata.
+Installation and export load the selected package, downloading an official
+version if the local library does not already have it.
 
 ## Package a plugin
 
@@ -62,22 +65,98 @@ explicit native package mapping where the target supports the intended behavior.
 harnessgrad customize plugins import /path/to/package.zip --library /path/to/plugin-library
 harnessgrad customize plugins import /path/to/local-repository \
   --commit FULL_COMMIT_HASH --subdir plugins/example \
-  --publisher k-dense --library /path/to/plugin-library
+  --publisher k-dense --version 0.1.0 --library /path/to/plugin-library
 ```
 
 Use `--publisher` to keep packages from different publishers in distinct
-namespaces. A qualified reference has the form
-`publisher/name@<version-or-content-digest>`. A local import uses the package's
-content digest, for example `k-dense/example@<content-digest>`. The package keeps
-its upstream name. Imports without a publisher and existing references such as
-`unit-check@1.0.0` retain the `name@<version-or-content-digest>` form.
+namespaces. A qualified reference looks like `k-dense/example@0.1.0`. Imports
+without a publisher use references such as `example@0.1.0`. Pass `--version`
+to select an exact `X.Y.Z` version, or let the library start at `0.1.0` and
+assign a new patch version when the contents change. Repeating an import with
+the same contents and no explicit version reuses the existing version. Each
+version permanently identifies one set of package contents.
 
 Use the printed `ref` to select the package. Its digest binds files, executable
-bits and declared resource requirements. The import records the source and
-reads the bytes without executing package code. Imports are limited to 128 files
-and 2 MiB of unpacked data. Review files that will execute as part of the Harness
-before you select the package. A standalone Skill can declare requirements at
-import through `--requires-external-knowledge` or `--requires-network`.
+bits and declared resource requirements. The import records the source and, for
+a Git import, the selected commit and subdirectory. Imports read the bytes
+without executing package code and are limited to 128 files and 2 MiB of
+unpacked data. Review files that will execute as part of the Harness before you
+select the package. A standalone Skill can declare requirements at import through
+`--requires-external-knowledge` or `--requires-network`. These declarations are
+recorded in the portable manifest, so they survive export and re-import.
+
+### Local library layout
+
+```text
+k-dense/example/0.1.0/
+  package.zip
+  metadata.json
+.licenses/
+  <digest>
+```
+
+The library uses the `_local/` directory for imports without a publisher.
+`metadata.json` records the reference, content SHA-256, source and any shared
+license and notice files. The library stores each distinct root-level license
+or notice file once under `.licenses/`, including its copyright information.
+Git subdirectory imports inherit missing license and notice files from the
+closest enclosing directories at the pinned commit. The library restores
+those files when it loads the payload from `package.zip`.
+
+### Export a standalone ZIP
+
+Use `export` to prepare a single file for sharing or publishing. The exported
+ZIP includes the package contents and its applicable license and notice files.
+
+```sh
+harnessgrad customize plugins export k-dense/example@0.1.0 \
+  --library /path/to/plugin-library --output k-dense--example-0.1.0.zip
+```
+
+## Official catalog and on-demand installation
+
+The [official catalog](../harnessgrad/plugins/catalog.json) lists exact versions
+with descriptions, domain and category tags, requirements, upstream sources,
+licenses, and release URLs. The Console's Plugin library shows official
+availability and local presence for each version. CLI, Console, and
+customization use the same library. The default is
+`${XDG_DATA_HOME:-~/.local/share}/harnessgrad/plugins`. Set
+`HG_PLUGIN_LIBRARY` to use a different directory.
+
+Catalog metadata is cached locally, with the copy shipped with HarnessGrad
+available as a fallback. Set `HG_PLUGIN_CATALOG_OFFLINE=1` to use the local and
+cached catalog without fetching the catalog or any official ZIP. A download
+places the verified version in the local library. Future installations can
+reuse it. The evaluator separately applies rules for plugin network use.
+
+```sh
+harnessgrad customize plugins show simongfarmer/argo@0.1.0
+harnessgrad customize plugins install --harness base_harness/codex \
+  --plugin simongfarmer/argo@0.1.0 --output /path/to/new-harness
+```
+
+### Publish an official package
+
+Confirm the pinned source and its redistribution terms. A release can hold ZIPs
+for multiple plugin versions. Export the version as
+`PUBLISHER--NAME-VERSION.zip` with its license and notices. Generate its catalog
+entry from the same local version:
+
+```sh
+harnessgrad customize plugins catalog-entry simongfarmer/argo@0.1.0 \
+  --description 'Download and parse Argo temperature, salinity, and pressure profiles.' \
+  --domain ocean --category data-access --license MIT \
+  --upstream-repository https://github.com/SimonGFarmer/skills \
+  --upstream-commit 8268eff08bdfc993f7ecc582581691e8d9c4bc2e \
+  --upstream-path skills/argo --release-tag plugins-2026-12-04
+```
+
+Attach each standalone ZIP to its `plugins-*` GitHub Release. Publish the batch
+as a GitHub prerelease while there is no core release marked Latest. Verify the
+release status and public asset URLs, then add the entries to
+`harnessgrad/plugins/catalog.json`.
+Publish changed content under a new package version so existing references keep
+working. Catalog readers fetch the updated file from the default branch.
 
 ## Declare what a Harness loads
 
@@ -110,7 +189,7 @@ The bundled Codex template declares
 `plugin_capabilities.skill.installation = "codex-marketplace"` in
 `harness.json`. HarnessGrad keeps the original library package and builds a
 native Codex plugin from its Skill components inside the candidate Harness.
-For instance, `k-dense/example@<content-digest>` becomes plugin
+For instance, `k-dense/example@0.1.0` becomes plugin
 `example@k-dense` in Codex:
 
 ```text
@@ -155,7 +234,7 @@ To uninstall a package with a publisher, pass its `publisher/name` identifier.
 
 ```sh
 harnessgrad customize plugins install --harness base_harness/codex \
-  --plugin unit-check@1.0.0 --output /path/to/new-harness
+  --plugin unit-check@1.0.0 --library /path/to/plugin-library --output /path/to/new-harness
 harnessgrad customize plugins installed --harness /path/to/new-harness
 harnessgrad customize plugins uninstall --harness /path/to/new-harness \
   --plugin unit-check --output /path/to/next-harness
@@ -173,12 +252,12 @@ harnessgrad customize plugins workbench --harness /path/to/custom-harness-with-d
 
 ## Preinstall in domain customization
 
-By default, the workflow snapshots the built-in plugin catalog and metadata
-from any configured local library when the run starts. Improve can select
-compatible plugins from that catalog, subject to the evaluation protocol. When
-a candidate first installs an automatically discovered package, the scheduler
-loads it, verifies it against the catalog and pins a local copy for the run.
-Installed files and records enter the Harness snapshot used for evaluation.
+By default, the workflow snapshots local and official plugin metadata when the
+run starts. Improve can select compatible plugins from that catalog, subject to
+the evaluation protocol. For a selected version, the scheduler uses the local
+package or downloads the official ZIP, verifies the package against the run's
+catalog, and pins a copy for the run. Installed files and records enter the
+Harness snapshot used for evaluation.
 
 Set `HG_PLUGIN_LIBRARY` in the workflow's environment to share a local library
 across runs. `plugins.library` in the [workflow configuration](domain-customization.md)
@@ -187,8 +266,9 @@ configuration's base directory.
 
 Use `plugins.install` to preinstall packages into the baseline. An explicit
 `plugins.available` list restricts which packages Improve can install or upgrade.
-Set `available` to `[]` to disable automatic additions. The workflow verifies and
-pins references in `install` and `available` when the run starts.
+Set `available` to `[]` to disable automatic additions. The workflow pins
+preinstalled packages when the run starts. Official packages named only in
+`available` are eligible for download if Improve selects them.
 
 ```json
 "plugins": {
@@ -221,5 +301,4 @@ harnessgrad customize plugins install \
 
 The installer checks that the base and the packaged plugins match their pinned
 identities. It uses the HarnessGrad package ZIPs directly, and the target
-Harness's capabilities determine their installed layout. URL-based imports and
-publishing packages as GitHub Release assets are planned separately.
+Harness's capabilities determine their installed layout.

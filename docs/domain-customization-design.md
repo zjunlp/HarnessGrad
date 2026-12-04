@@ -228,7 +228,8 @@ flowchart TD
     Q -->|修订意见| G
     O --> I[Harness 改进 Agent]
 
-    PL[(插件库)] --> PP[固定本次运行的目录元数据和显式指定的包]
+    PL[(本地插件库)] --> PP[固定本次运行的可选插件及版本]
+    PC[(官方插件清单)] --> PP
     O -->|可选的预装包与版本范围| PP
     BH[Base Harness] --> BL[基线 Harness]
     PP -->|预装指定插件| BL
@@ -239,7 +240,10 @@ flowchart TD
     P -->|保留指定用途或划分未指定题库| T[训练任务版本]
     P -->|保留指定用途、划分未指定题库或阶段扩展| V[阶段内固定的开发验证集]
     I -->|提出插件变更或源码修改| H[调度程序装配候选 Harness]
-    PP -->|提供所选版本的插件包| H
+    PP -->|所选版本| PF[读取本地包，缺包时按需下载]
+    PL --> PF
+    PR[(GitHub Releases)] -->|下载选中的 ZIP| PF
+    PF -->|验证并固定插件包| H
 
     K --> C[候选系统]
     H -->|Codex| CM[按发布者生成候选本地 Marketplace]
@@ -271,13 +275,14 @@ flowchart TD
 
 图中连线表达产物依赖与反馈关系，各实验、正式任务和直属 subagent 调用均由调度程序安排。初始化先准备基线与训练／验证数据，再取得完整基线运行记录。训练记录的更新按第 10.3 节处理，候选没有额外的训练题预检试跑。用户导入的开发数据与系统自建数据进入同一准备流程，按第 6.6 节保留指定用途或划分；用户测试集直接交给评测侧。正式验证默认反馈汇总，最终测试不回流改进。
 
-默认在初始化时记录内置插件和已配置本地插件库的目录元数据。Improve Agent 根据任务选择符合目标 Harness 加载能力和评测协议的插件。调度程序在首次安装自动发现的插件时校验包内容并保存副本。也可显式指定预装或可选插件，调度程序会在初始化时固定这些包。移除继承自原基座的插件需要显式授权。冻结后，能用原基座和插件复现的结果交付插件 ZIP 与锁定清单。若仍依赖直接的源码改动，交付记录会注明并保留受测快照。具体配置和重装命令见[插件库指南](harness-plugins.md#preinstall-in-domain-customization)。
+默认在初始化时固定官方清单和本地插件库的目录元数据。Improve Agent 根据任务选择符合目标 Harness 加载能力和评测协议的插件。调度程序先读本地库，缺少所选官方版本时下载对应的 Release ZIP，校验后入库，并为本次运行保存副本。显式预装的包在构建基线时取用。移除继承自原基座的插件需要显式授权。冻结后，能用原基座和插件复现的结果交付插件 ZIP 与锁定清单。若仍依赖直接的源码改动，交付记录会注明并保留受测快照。具体配置和重装命令见[插件库指南](harness-plugins.md#preinstall-in-domain-customization)。
 
-插件库保存 HarnessGrad 包。导入时可以指定发布者，引用格式为
-`publisher/name@<version-or-content-digest>`。安装到新版 Codex 底座时，调度程序把所选包的 Skill
+插件库按发布者、插件名和版本保存 HarnessGrad 包，引用格式为
+`publisher/name@version`。版本记录保存来源和内容 SHA-256。相同的许可证和版权声明在本地库中只保存一份，
+独立导出和交付的 ZIP 各自带上适用的文件。安装到新版 Codex 底座时，调度程序把所选包的 Skill
 组件装成 Codex 原生插件，以发布者为单位在候选 Harness 中生成本地 Marketplace。运行数据集任务时，
 Codex runner 在该任务独享的 `CODEX_HOME` 中注册 Marketplace 并安装所选插件。
-其他底座可按自身能力加载同一包中的兼容组件。通过 URL 导入和发布 GitHub Release 资产单独规划。
+其他底座可按自身能力加载同一包中的兼容组件。官方清单、插件发布和下载方式见[官方插件目录](harness-plugins.md#official-catalog-and-on-demand-installation)。
 具体目录见 [Codex Marketplace 安装方式](harness-plugins.md#codex-marketplace-installation)。
 
 <a id="data-isolation"></a>

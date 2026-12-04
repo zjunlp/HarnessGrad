@@ -109,28 +109,16 @@ class Workflow:
             import_receipts, import_records = user_data.snapshot(config['data'].get('imports', []), self.store.root)
             baseline = self.store.root / 'versions' / 'baseline'
             plugin_config = config.get('plugins', {})
-            available, preinstall = plugin_config.get('available'), plugin_config.get('install', [])
-            library_path = plugin_config.get('library') or self.env.get('HG_PLUGIN_LIBRARY')
-            library_path = str(Path(library_path).expanduser().resolve()) if library_path else None
-            explicit_refs, preinstall_refs = set(available or []), set(preinstall)
-            catalog = ({row['ref']: plugin_policy.catalog_entry(row)
-                        for row in plugin_library.list_plugins(library_path)} if available is None else {})
-            pins, baseline_packages = {}, {}
-            for ref, package in plugin_delivery.pin_packages(
-                    self.store.root, (available or []) + preinstall, library_path):
-                pins[ref] = package.receipt()
-                if available is None or ref in explicit_refs:
-                    catalog[ref] = plugin_policy.catalog_entry(package.describe())
-                if ref in preinstall_refs:
-                    baseline_packages[ref] = package
-            if preinstall:
+            library_path, catalog, pins, baseline_packages = plugin_delivery.prepare(
+                self.store.root, plugin_config, config['protocol'], env=self.env)
+            if baseline_packages:
                 # Measure the base before installing plugins into a copy of it.
                 with tempfile.TemporaryDirectory(prefix='.base-', dir=self.store.root) as directory:
                     base = Path(directory) / 'harness'
                     copy_source(source, base)
                     base_harness = plugin_delivery.base_metadata(base, identity(base))
                     base_plugin_receipts = plugin_install.installed(base)
-                    sha, installed = assemble(base, baseline, preinstall, protocol=config['protocol'],
+                    sha, installed = assemble(base, baseline, plugin_config['install'], protocol=config['protocol'],
                                               load_package=baseline_packages.__getitem__)
             else:
                 sha, installed = assemble(source, baseline, [], protocol=config['protocol'])
@@ -157,7 +145,7 @@ class Workflow:
                      'import_policy': 'reviewed_mapping_preserved_imports_v2', 'import_plans': {},
                      'validation_version': None}
             if catalog:
-                state['plugin_catalog'] = list(catalog.values())
+                state['plugin_catalog'] = catalog
             self.store.event(state, 'initialized', source_sha256=sha)
             if installed:
                 self.store.event(state, 'plugins_installed', packages=installed, candidate_sha256=sha)
@@ -1086,11 +1074,12 @@ class Workflow:
                     if context['proposal_parent_sha256'] != state['current']['sha256']:
                         raise ValueError('plugin selection belongs to a different adopted version')
                     options = context.get('plugin_options', {})
-                    catalog = {row['ref']: row for row in options.get('install', [])}
+                    catalog = {row['ref']: row for row in state.get('plugin_catalog', [])}
                     proposal = apply_plugin_proposal(state['current']['path'], destination, output['reply'],
                         options=options, protocol=state['config']['protocol'],
                         load_package=partial(plugin_delivery.load_package, self.store.root, catalog,
-                                             library_path=state['plugin_library']))
+                            library_path=state['plugin_library'],
+                            offline=self.env.get('HG_PLUGIN_CATALOG_OFFLINE') == '1'))
                 else:
                     proposal = apply_proposal(state['current']['path'], destination, output['reply'],
                                               adaptation=awaiting == 'adapt')

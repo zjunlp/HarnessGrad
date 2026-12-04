@@ -15,7 +15,7 @@ from test_domain_customization import ROOT, fixture_config, fixture_questions, m
 
 
 CODEX = ROOT / 'base_harness' / 'codex'
-BUILTIN = 'unit-check@1.0.0'
+UNIT_CHECK_REF = 'unit-check@1.0.0'
 LOCK_PATH = Path('delivery/plugin-bundle.json')
 CODEX_MARKETS = Path('plugins/.harnessgrad-marketplaces')
 
@@ -24,11 +24,13 @@ def codex_skill(root, name, market='local'):
     return Path(root) / CODEX_MARKETS / market / 'packages' / name / 'skills' / name / 'SKILL.md'
 
 
-def import_skill(tmp_path, name, plugin_library, **requirements):
+def import_skill(tmp_path, name, plugin_library, *, license_text=None, **requirements):
     source = tmp_path / name
     source.mkdir()
     skill = source / 'SKILL.md'
     skill.write_text(f'---\nname: {name}\ndescription: A synthetic test skill.\n---\n\n{name} instructions.\n')
+    if license_text is not None:
+        (source / 'LICENSE').write_bytes(license_text)
     return library.import_package(source, plugin_library, **requirements)
 
 
@@ -95,13 +97,16 @@ def finish(flow, state):
     return result
 
 
-def test_frozen_bundle_contains_only_adopted_plugins_in_install_order(tmp_path):
-    plugin_library = tmp_path / 'external-library'
-    first = import_skill(tmp_path, 'z-first', plugin_library, publisher='k-dense')
-    second = import_skill(tmp_path, 'a-second', plugin_library)
+def test_frozen_bundle_contains_only_adopted_plugins_in_install_order(tmp_path, unit_check_library):
+    plugin_library = unit_check_library
+    unit_check = library.load(UNIT_CHECK_REF, plugin_library)
+    license_text = b'Copyright 2026 Fixture Authors\n\nPermission to use these fixtures.\n'
+    first = import_skill(tmp_path, 'z-first', plugin_library, publisher='k-dense', license_text=license_text)
+    second = import_skill(tmp_path, 'a-second', plugin_library, license_text=license_text)
     rejected = import_skill(tmp_path, 'rejected', plugin_library)
     refs = [package.receipt()['ref'] for package in (first, second, rejected)]
-    flow, state = start_workflow(tmp_path, {'install': [BUILTIN], 'available': refs,
+    assert refs == ['k-dense/z-first@0.1.0', 'a-second@0.1.0', 'rejected@0.1.0']
+    flow, state = start_workflow(tmp_path, {'install': [UNIT_CHECK_REF], 'available': refs,
                                            'library': str(plugin_library)})
     flow.store.save(state)
     plugin_library.rename(tmp_path / 'unavailable-library')
@@ -148,9 +153,8 @@ def test_frozen_bundle_contains_only_adopted_plugins_in_install_order(tmp_path):
     }
     assert lock['harness_sha256'] == candidate
     assert lock['remove'] == []
-    packages = [library.load(BUILTIN), first, second]
-    archive_names = ['unit-check@1.0.0.zip', f'k-dense--z-first@{first.version}.zip',
-                     f"{second.receipt()['ref']}.zip"]
+    packages = [unit_check, first, second]
+    archive_names = ['unit-check@1.0.0.zip', 'k-dense--z-first@0.1.0.zip', 'a-second@0.1.0.zip']
     assert lock['plugins'] == [
         {**package.receipt(), 'archive': f'plugins/{name}'}
         for package, name in zip(packages, archive_names, strict=True)
@@ -168,10 +172,12 @@ def test_frozen_bundle_contains_only_adopted_plugins_in_install_order(tmp_path):
                        '--output', str(replayed)]) == 0
     assert artifacts.identity(replayed) == candidate
     assert codex_skill(replayed, 'z-first', 'k-dense').read_bytes() == first.files['SKILL.md'][0]
+    assert codex_skill(replayed, 'z-first', 'k-dense').with_name('LICENSE').read_bytes() == license_text
 
 
-def test_frozen_adopted_source_edit_requires_source_changes(tmp_path):
-    flow, state = start_workflow(tmp_path, {'install': [BUILTIN]})
+def test_frozen_adopted_source_edit_requires_source_changes(tmp_path, unit_check_library):
+    flow, state = start_workflow(tmp_path, {'install': [UNIT_CHECK_REF],
+                                           'library': str(unit_check_library)})
     instruction = 'Follow the synthetic delivery rule.\n'
     propose(flow, state, 'adopted-source-edit',
             {'hypothesis': 'Change the base instructions.',
@@ -186,11 +192,12 @@ def test_frozen_adopted_source_edit_requires_source_changes(tmp_path):
     assert not list((flow.store.root / 'delivery/plugins').glob('*.zip'))
 
 
-def test_bundle_replays_removal_from_the_exact_base(tmp_path):
+def test_bundle_replays_removal_from_the_exact_base(tmp_path, unit_check_library):
     base = tmp_path / 'base-with-plugin'
-    base_sha, _ = artifacts.assemble(CODEX, base, [BUILTIN])
+    base_sha, _ = artifacts.assemble(CODEX, base, [UNIT_CHECK_REF], library=unit_check_library)
     assert codex_skill(base, 'unit-check').is_file()
-    flow, state = start_workflow(tmp_path, {'available': [BUILTIN]}, base=base)
+    flow, state = start_workflow(tmp_path, {'available': [UNIT_CHECK_REF],
+                                           'library': str(unit_check_library)}, base=base)
     propose(flow, state, 'adopted-removal',
             {'hypothesis': 'Remove the inherited Skill.',
              'plugin_changes': {'install': [], 'remove': ['unit-check']}})
@@ -211,25 +218,26 @@ def test_bundle_replays_removal_from_the_exact_base(tmp_path):
     assert not codex_skill(replayed, 'unit-check').exists()
 
 
-def test_default_codex_can_choose_a_compatible_builtin(tmp_path):
-    flow, state = start_workflow(tmp_path)
+@pytest.mark.usefixtures('delivery_check_library')
+def test_default_codex_can_choose_a_compatible_local_plugin(tmp_path, unit_check_library):
+    flow, state = start_workflow(tmp_path, env={'HG_PLUGIN_LIBRARY': str(unit_check_library)})
     assert 'plugins' not in state['config']
     refs = {row['ref'] for row in flow._edit_context(state)['plugin_options']['install']}
-    assert BUILTIN in refs
+    assert UNIT_CHECK_REF in refs
     assert 'delivery-check@1.0.0' not in refs
     assert not list((flow.store.root / 'plugin-pins').glob('*.zip'))
 
     propose(flow, state, 'default-plugin-edit',
-            {'hypothesis': 'Use the built-in Skill.',
-             'plugin_changes': {'install': [BUILTIN], 'remove': []}})
+            {'hypothesis': 'Use the local unit check Skill.',
+             'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}})
     assert codex_skill(state['candidate']['path'], 'unit-check').is_file()
     assert not codex_skill(state['current']['path'], 'unit-check').exists()
 
 
 @pytest.mark.parametrize('library_source', ['deployment', 'per-run'])
 def test_automatic_catalog_pins_only_selected_packages_and_reuses_the_pin(
-        tmp_path, monkeypatch, library_source):
-    plugin_library = tmp_path / 'shared-library'
+        tmp_path, monkeypatch, library_source, unit_check_library):
+    plugin_library = unit_check_library
     chosen = import_skill(tmp_path, 'chosen', plugin_library)
     unused = import_skill(tmp_path, 'unused', plugin_library)
     forbidden = import_skill(tmp_path, 'needs-network', plugin_library,
@@ -251,7 +259,7 @@ def test_automatic_catalog_pins_only_selected_packages_and_reuses_the_pin(
     flow, state = start_workflow(tmp_path, plugins, env=env)
     refs = {row['ref'] for row in flow._edit_context(state)['plugin_options']['install']}
     chosen_ref = chosen.receipt()['ref']
-    assert {BUILTIN, chosen_ref, unused.receipt()['ref']} <= refs
+    assert {UNIT_CHECK_REF, chosen_ref, unused.receipt()['ref']} <= refs
     assert forbidden.receipt()['ref'] not in refs
     assert not loads
     pins = flow.store.root / 'plugin-pins'
@@ -283,19 +291,19 @@ def test_automatic_catalog_pins_only_selected_packages_and_reuses_the_pin(
     assert [row['ref'] for row in lock['plugins']] == [chosen_ref]
 
 
-def test_explicit_empty_available_disables_automatic_catalog(tmp_path):
-    flow, state = start_workflow(tmp_path, {'available': []})
+def test_explicit_empty_available_disables_automatic_catalog(tmp_path, unit_check_library):
+    flow, state = start_workflow(tmp_path, {'available': [], 'library': str(unit_check_library)})
     assert not flow._edit_context(state).get('plugin_options', {}).get('install')
     with pytest.raises(ValueError, match='outside the authorized catalog'):
         propose(flow, state, 'opted-out-plugin-edit',
-                {'plugin_changes': {'install': [BUILTIN], 'remove': []}})
+                {'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}})
     assert state['candidate'] is None
 
 
-def test_automatic_catalog_does_not_authorize_removing_inherited_plugins(tmp_path):
+def test_automatic_catalog_does_not_authorize_removing_inherited_plugins(tmp_path, unit_check_library):
     base = tmp_path / 'base-with-plugin'
-    artifacts.assemble(CODEX, base, [BUILTIN])
-    flow, state = start_workflow(tmp_path, base=base)
+    artifacts.assemble(CODEX, base, [UNIT_CHECK_REF], library=unit_check_library)
+    flow, state = start_workflow(tmp_path, base=base, env={'HG_PLUGIN_LIBRARY': str(unit_check_library)})
     assert 'unit-check' not in flow._edit_context(state).get('plugin_options', {}).get('remove', [])
     with pytest.raises(ValueError, match='outside the authorized catalog'):
         propose(flow, state, 'inherited-plugin-removal',

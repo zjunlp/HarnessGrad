@@ -100,8 +100,7 @@ def _deployment(package, capabilities, native_id):
     if native_id:
         native_root = codex_marketplace.plugin_directory(native_id).as_posix()
         roots.append(native_root)
-        version = f'0.0.0+{package.version}' if package.version == package.sha256 else package.version
-        descriptor = {'name': package.name, 'version': version, 'skills': './skills/'}
+        descriptor = {'name': package.name, 'version': package.version, 'skills': './skills/'}
         files[f'{native_root}/.codex-plugin/plugin.json'] = (plugin_library._json(descriptor).encode(), False)
     for component in package.components:
         row = dict(component)

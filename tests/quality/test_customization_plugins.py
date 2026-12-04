@@ -1,8 +1,9 @@
 """Offline coverage for the library's CLI, content pinning and safe imports."""
 from __future__ import annotations
 
-import base64
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,27 +16,29 @@ from harnessgrad.customization.workflow import artifacts
 from harnessgrad.plugins import archive, assembly, bundle, library as plugin_library, workbench
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILTIN = 'unit-check@1.0.0'
+UNIT_CHECK = 'unit-check@1.0.0'
 LOCAL_MARKET = Path('plugins/.harnessgrad-marketplaces/local')
 SKILL = b'---\nname: compare-readings\ndescription: Compare fixture readings.\n---\nRead references/units.txt.\n'
+LICENSE = b'Copyright 2026 Fixture Authors\n\nPermission to use this fixture.\n'
 
 
 def _cli(*args):
     return subprocess.run([sys.executable, '-B', '-m', 'harnessgrad.cli', 'customize',
                            'plugins', *map(str, args)], cwd=ROOT, capture_output=True,
-                          text=True, check=True, timeout=15)
+                          env={**os.environ, 'HG_PLUGIN_CATALOG_OFFLINE': '1'}, text=True, check=True, timeout=15)
 
 
-def test_import_list_and_install_use_a_pinned_snapshot(tmp_path):
-    library = tmp_path / 'library'
+def test_import_list_and_install_use_a_pinned_snapshot(tmp_path, unit_check_library):
+    library = unit_check_library
     source = tmp_path / 'skill.zip'
     with zipfile.ZipFile(source, 'w') as archive:
         archive.writestr('compare-readings/SKILL.md', SKILL)
         archive.writestr('compare-readings/references/units.txt', '1 m = 100 cm')
     package = json.loads(_cli('import', source, '--library', library).stdout)
+    assert package['ref'] == 'compare-readings@0.1.0'
     source.unlink()
-    assert {row['ref'] for row in json.loads(_cli('list', '--library', library).stdout)} == {
-        BUILTIN, 'delivery-check@1.0.0', package['ref']}
+    listed = json.loads(_cli('list', '--library', library).stdout)
+    assert {row['ref'] for row in listed if row['local']} == {UNIT_CHECK, package['ref']}
 
     for name, directory in (('codex', LOCAL_MARKET / 'packages/compare-readings/skills'), ('claude-code', 'skills'),
                             ('deepseek-harness', 'skills'), ('opencode', '.opencode/skills'),
@@ -43,17 +46,17 @@ def test_import_list_and_install_use_a_pinned_snapshot(tmp_path):
         base = ROOT / 'base_harness' / name
         output = tmp_path / name
         result = json.loads(_cli('install', '--harness', base, '--output', output,
-            '--library', library, '--plugin', BUILTIN, '--plugin', package['ref']).stdout)
+            '--library', library, '--plugin', UNIT_CHECK, '--plugin', package['ref']).stdout)
         assert result['sha256'] == identity(output)
         assert json.loads((output / plugin_library.RECEIPT).read_text()) == result['plugins']
         assert (output / directory / 'compare-readings/SKILL.md').read_bytes() == SKILL
         assert (output / directory / 'compare-readings/references/units.txt').read_text() == '1 m = 100 cm'
         assert not (base / directory / 'compare-readings').exists()
 
-    record = library / (package['ref'] + '.json')
-    tampered = json.loads(record.read_text())
-    tampered['files']['references/units.txt'][0] = base64.b64encode(b'1 m = 500 cm').decode('ascii')
-    record.write_text(json.dumps(tampered))
+    payload = library / '_local/compare-readings/0.1.0/package.zip'
+    with zipfile.ZipFile(payload, 'w') as tampered:
+        tampered.writestr('SKILL.md', SKILL)
+        tampered.writestr('references/units.txt', b'1 m = 500 cm')
     with pytest.raises(ValueError, match='does not match its pinned identity'):
         plugin_library.load(package['ref'], library)
 
@@ -62,68 +65,145 @@ def test_list_uses_catalog_metadata_without_reading_packages(tmp_path, monkeypat
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'SKILL.md').write_bytes(SKILL)
+    (source / 'LICENSE').write_bytes(LICENSE)
     library = tmp_path / 'library'
     package = plugin_library.import_package(source, library)
     description = package.describe()
-    filename = description['ref'] + '.json'
-    assert (library / '.catalog' / filename).is_file()
-    expected = [description, plugin_library.load('delivery-check@1.0.0').describe(),
-                plugin_library.load(BUILTIN).describe()]
+    version = library / '_local/compare-readings/0.1.0'
+    assert (version / 'metadata.json').is_file()
     read_bytes = plugin_library._read_bytes
 
     def unexpected_package_access(*args, **kwargs):
         pytest.fail('Listing the catalog should not read or hash full packages')
 
     def read_metadata(path, *args, **kwargs):
-        if path == library / filename:
+        path = Path(path)
+        if path.name == 'package.zip' or '.licenses' in path.parts:
             unexpected_package_access()
         return read_bytes(path, *args, **kwargs)
 
-    for method in ('load', '_read_package', '_directory_files', '_package'):
+    for method in ('load', '_directory_files', '_package'):
         monkeypatch.setattr(plugin_library, method, unexpected_package_access)
     monkeypatch.setattr(plugin_library, '_read_bytes', read_metadata)
 
-    assert plugin_library.list_plugins(library) == expected
-    assert plugin_library.list_plugins() == expected[1:]
-    (library / filename).unlink()
-    assert plugin_library.list_plugins(library) == expected[1:]
+    assert plugin_library.list_plugins(library) == [description]
+    assert plugin_library.list_plugins() == []
+    (version / 'package.zip').unlink()
+    assert plugin_library.list_plugins(library) == []
 
 
-def test_list_backfills_legacy_metadata_once_without_hashing(tmp_path, monkeypatch):
+def test_obsolete_sha_references_and_flat_records_are_unsupported(tmp_path):
+    library = tmp_path / 'library'
+    library.mkdir()
+    obsolete_ref = f"compare-readings@{'0' * 64}"
+    (library / f'{obsolete_ref}.json').write_text('obsolete flat package payload')
+
+    with pytest.raises(ValueError, match='version'):
+        plugin_library.load(obsolete_ref, library)
+    assert plugin_library.list_plugins(library) == plugin_library.list_plugins()
+
+
+def test_package_versions_are_readable_and_immutable(tmp_path):
+    library = tmp_path / 'library'
+    source = tmp_path / 'source'
+    source.mkdir()
+    skill = source / 'SKILL.md'
+    skill.write_bytes(SKILL)
+
+    def import_version(**arguments):
+        return plugin_library.import_package(source, library, publisher='fixture', **arguments)
+
+    first = import_version()
+    assert first.receipt()['ref'] == 'fixture/compare-readings@0.1.0'
+    assert import_version() == first
+
+    skill.write_bytes(SKILL + b'Use a different comparison.\n')
+    with pytest.raises(ValueError, match='version|already exists'):
+        import_version(version='0.1.0')
+    assert plugin_library.load(first.receipt()['ref'], library) == first
+    second = import_version()
+    assert second.receipt()['ref'] == 'fixture/compare-readings@0.1.1'
+    assert second.sha256 != first.sha256
+
+    skill.write_bytes(SKILL)
+    assert import_version() == first
+    explicit = json.loads(_cli('import', source, '--library', library, '--publisher', 'fixture',
+                               '--version', '2.1.0').stdout)
+    assert explicit['ref'] == 'fixture/compare-readings@2.1.0'
+    assert explicit['sha256'] == first.sha256
+
+    skill.write_bytes(SKILL + b'A third comparison.\n')
+    assert import_version().receipt()['ref'] == 'fixture/compare-readings@2.1.1'
+
+
+def test_identical_licenses_are_shared_locally_and_restored_in_each_export(tmp_path):
+    library = tmp_path / 'library'
+    license_digest = hashlib.sha256(LICENSE).hexdigest()
+    refs = []
+    for name in ('compare-readings', 'summarize-readings'):
+        source = tmp_path / name
+        source.mkdir()
+        (source / 'SKILL.md').write_bytes(SKILL.replace(b'name: compare-readings', f'name: {name}'.encode()))
+        (source / 'LICENSE.md').write_bytes(LICENSE)
+        package = plugin_library.import_package(source, library, publisher='fixture')
+        refs.append(package.receipt()['ref'])
+        version = library / 'fixture' / name / '0.1.0'
+        metadata = json.loads((version / 'metadata.json').read_text())
+        assert metadata['schema'] == 2
+        assert metadata['licenses'] == {'LICENSE.md': license_digest}
+        with zipfile.ZipFile(version / 'package.zip') as payload:
+            assert payload.namelist() == ['SKILL.md']
+
+        exported = tmp_path / f'{name}.zip'
+        _cli('export', package.receipt()['ref'], '--library', library, '--output', exported)
+        with zipfile.ZipFile(exported) as payload:
+            assert payload.read('LICENSE.md') == LICENSE
+        assert archive.load(exported, package.describe()) == package
+        reimported = plugin_library.import_package(exported, tmp_path / 'reimported', publisher='fixture')
+        assert reimported.receipt() == package.receipt()
+
+    licenses = library / '.licenses'
+    assert [path.name for path in licenses.iterdir()] == [license_digest]
+    (licenses / license_digest).write_bytes(LICENSE + b'Modified text.\n')
+    with pytest.raises(ValueError, match='does not match its pinned identity'):
+        plugin_library.load(refs[0], library)
+
+
+@pytest.mark.parametrize('portable_manifest', [False, True])
+def test_standalone_zip_keeps_requirements_declared_during_import(tmp_path, portable_manifest):
+    library = tmp_path / 'library'
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'SKILL.md').write_bytes(SKILL)
-    library = tmp_path / 'library'
-    description = plugin_library.import_package(source, library).describe()
-    filename = description['ref'] + '.json'
-    package_path = library / filename
-    catalog_path = library / '.catalog' / filename
-    catalog_path.unlink(missing_ok=True)
-    read_bytes = plugin_library._read_bytes
-    package_reads = []
+    if portable_manifest:
+        (source / 'plugin.json').write_text(json.dumps({
+            'schema': 'harnessgrad.plugin.v1', 'name': 'compare-readings',
+            'description': 'Fixture with an existing portable manifest.',
+            'requirements': {'external_knowledge': True, 'network': False},
+            'components': [{'kind': 'skill', 'name': 'compare-readings', 'path': '.'}],
+        }))
 
-    def track_package_read(path, *args, **kwargs):
-        if path == package_path:
-            package_reads.append(path)
-        return read_bytes(path, *args, **kwargs)
+    imported = json.loads(_cli('import', source, '--library', library, '--requires-network').stdout)
+    exported = tmp_path / 'compare-readings.zip'
+    _cli('export', imported['ref'], '--library', library, '--output', exported)
+    with zipfile.ZipFile(exported) as payload:
+        encoded = json.loads(payload.read('plugin.json'))
+    assert encoded['requirements'] == {'external_knowledge': True, 'network': True}
+    if portable_manifest:
+        preserved = json.loads((source / 'plugin.json').read_text())
+        assert encoded['description'] == preserved['description']
+        assert encoded['components'] == preserved['components']
 
-    def unexpected_rehash(*args, **kwargs):
-        pytest.fail('Reading legacy metadata should not hash the full package')
-
-    monkeypatch.setattr(plugin_library, '_read_bytes', track_package_read)
-    monkeypatch.setattr(plugin_library, '_package', unexpected_rehash)
-
-    first = plugin_library.list_plugins(library)
-    assert description in first
-    assert catalog_path.is_file()
-    assert package_reads == [package_path]
-    assert plugin_library.list_plugins(library) == first
-    assert package_reads == [package_path]
+    reopened_library = tmp_path / 'reimported'
+    reimported = _cli('import', exported, '--library', reopened_library)
+    selected = plugin_library.load(json.loads(reimported.stdout)['ref'], reopened_library)
+    assert selected.external_knowledge and selected.network
+    assert selected.sha256 == imported['sha256']
 
 
-@pytest.mark.parametrize('builtin_ref', [None, BUILTIN])
-def test_plugin_zip_preserves_pinned_package(tmp_path, monkeypatch, builtin_ref):
-    if builtin_ref is None:
+@pytest.mark.parametrize('with_executable', [False, True])
+def test_plugin_zip_preserves_pinned_package(tmp_path, monkeypatch, unit_check_library, with_executable):
+    if with_executable:
         source = tmp_path / 'source'
         source.mkdir()
         executable = source / 'check.sh'
@@ -133,7 +213,7 @@ def test_plugin_zip_preserves_pinned_package(tmp_path, monkeypatch, builtin_ref)
         package = plugin_library.import_package(
             source, tmp_path / 'library', external_knowledge=True, network=True)
     else:
-        package = plugin_library.load(builtin_ref)
+        package = plugin_library.load(UNIT_CHECK, unit_check_library)
 
     build_package = plugin_library._package
     verifications = []
@@ -151,7 +231,7 @@ def test_plugin_zip_preserves_pinned_package(tmp_path, monkeypatch, builtin_ref)
     assert not verifications
     with zipfile.ZipFile(destination) as exported:
         assert exported.namelist() == sorted(package.files)
-        if builtin_ref is None:
+        if with_executable:
             assert exported.getinfo('check.sh').external_attr >> 16 & 0o111
             assert not exported.getinfo('SKILL.md').external_attr >> 16 & 0o111
 
@@ -161,9 +241,9 @@ def test_plugin_zip_preserves_pinned_package(tmp_path, monkeypatch, builtin_ref)
         archive.load(destination, {**package.receipt(), 'sha256': '0' * 64})
 
 
-def test_install_bundle_cli_reproduces_the_pinned_harness(tmp_path):
+def test_install_bundle_cli_reproduces_the_pinned_harness(tmp_path, unit_check_library):
     base = tmp_path / 'base'
-    base_sha, _ = assembly.assemble(ROOT / 'base_harness/codex', base, [BUILTIN])
+    base_sha, _ = assembly.assemble(ROOT / 'base_harness/codex', base, [UNIT_CHECK], library=unit_check_library)
     source = tmp_path / 'skill'
     source.mkdir()
     (source / 'SKILL.md').write_bytes(SKILL)
@@ -188,18 +268,18 @@ def test_install_bundle_cli_reproduces_the_pinned_harness(tmp_path):
     result = json.loads(_cli('install', '--harness', base, '--output', output, '--bundle', manifest_path).stdout)
     assert result['sha256'] == identity(output) == candidate_sha
     assert result['plugins'] == expected
-    assert not (output / 'skills/unit-check').exists()
+    assert not (output / LOCAL_MARKET / 'packages/unit-check').exists()
 
 
-def test_install_bundle_rejects_mismatches_before_publishing(tmp_path):
+def test_install_bundle_rejects_mismatches_before_publishing(tmp_path, unit_check_library):
     base = ROOT / 'base_harness/codex'
     base_manifest = json.loads((base / 'harness.json').read_text())
-    package = plugin_library.load(BUILTIN)
-    relative = f'plugins/{BUILTIN}.zip'
+    package = plugin_library.load(UNIT_CHECK, unit_check_library)
+    relative = f'plugins/{UNIT_CHECK}.zip'
     (tmp_path / 'plugins').mkdir()
     archive_path = tmp_path / relative
     archive.write(package, archive_path)
-    candidate_sha, _ = assembly.assemble(base, tmp_path / 'candidate', [BUILTIN])
+    candidate_sha, _ = assembly.assemble(base, tmp_path / 'candidate', [UNIT_CHECK], library=unit_check_library)
     row = {**package.receipt(), 'archive': relative}
     base_record = {'name': base_manifest['name'], 'version': base_manifest['version'], 'sha256': identity(base)}
     lock = {'schema': bundle.SCHEMA, 'base_harness': base_record, 'harness_sha256': candidate_sha,
@@ -248,7 +328,7 @@ def test_empty_bundle_verifies_the_unchanged_harness_once(tmp_path, monkeypatch)
     assert len(hashed) == 1
 
 
-def test_conflicts_leave_no_partial_harness(tmp_path):
+def test_conflicts_leave_no_partial_harness(tmp_path, unit_check_library):
     base = tmp_path / 'base'
     (base / 'skills').mkdir(parents=True)
     (base / 'harness.json').write_text(json.dumps({
@@ -258,18 +338,18 @@ def test_conflicts_leave_no_partial_harness(tmp_path):
     (base / 'skills/unit-check.md').write_text('existing')
     output = tmp_path / 'output'
     with pytest.raises(ValueError, match='already exists or overlaps'):
-        assembly.assemble(base, output, [BUILTIN])
+        assembly.assemble(base, output, [UNIT_CHECK], library=unit_check_library)
     assert not output.exists()
     (base / 'skills/unit-check.md').unlink()
     output.mkdir()
     marker = output / 'existing'
     marker.write_text('preserve this')
     with pytest.raises(FileExistsError):
-        assembly.assemble(base, output, [BUILTIN])
+        assembly.assemble(base, output, [UNIT_CHECK], library=unit_check_library)
     assert marker.read_text() == 'preserve this'
 
 
-def test_codex_marketplace_rejects_conflicting_native_config(tmp_path):
+def test_codex_marketplace_rejects_conflicting_native_config(tmp_path, unit_check_library):
     base = tmp_path / 'base'
     base.mkdir()
     template = ROOT / 'base_harness/codex/harness.json'
@@ -279,16 +359,16 @@ def test_codex_marketplace_rejects_conflicting_native_config(tmp_path):
     config = '[marketplaces.local]\nsource_type = "local"\nsource = "plugins/manual"\n'
     config_path.write_text(config)
     with pytest.raises(ValueError, match='marketplace already has a different source'):
-        assembly.assemble(base, output, [BUILTIN])
+        assembly.assemble(base, output, [UNIT_CHECK], library=unit_check_library)
     assert not output.exists()
     config = config.replace('plugins/manual', LOCAL_MARKET.as_posix())
     config += '[plugins."unit-check@local"]\nenabled = true\n'
     config_path.write_text(config)
     with pytest.raises(ValueError, match='plugin already has a manual registration'):
-        assembly.assemble(base, output, [BUILTIN])
+        assembly.assemble(base, output, [UNIT_CHECK], library=unit_check_library)
     assert not output.exists()
     config_path.write_text(config.replace('unit-check@local', 'other@manual').replace('true', 'false'))
-    assembly.assemble(base, output, [BUILTIN])
+    assembly.assemble(base, output, [UNIT_CHECK], library=unit_check_library)
     assert (output / 'config.toml').read_bytes() == config_path.read_bytes()
 
 
@@ -310,6 +390,8 @@ def test_import_reads_the_pinned_git_tree(tmp_path):
     skill = source / 'skills/compare-readings/SKILL.md'
     skill.parent.mkdir(parents=True)
     skill.write_bytes(SKILL)
+    license_file = source / 'LICENSE.md'
+    license_file.write_bytes(LICENSE)
 
     def git(*args):
         return subprocess.check_output(['git', '-C', str(source), '-c', 'user.name=Fixture',
@@ -317,24 +399,26 @@ def test_import_reads_the_pinned_git_tree(tmp_path):
             stderr=subprocess.DEVNULL, text=True).strip()
 
     git('init')
-    git('add', 'skills')
+    git('add', 'skills', 'LICENSE.md')
     git('commit', '-m', 'Pin fixture Skill')
     commit = git('rev-parse', 'HEAD')
     skill.write_text('dirty working copy')
+    license_file.write_text('dirty working copy license')
     package = plugin_library.import_package(
         source, tmp_path / 'library', commit=commit, subdir='skills/compare-readings')
     assert package.files['SKILL.md'][0] == SKILL
+    assert package.files['LICENSE.md'] == (LICENSE, False)
     assert package.source['commit'] == commit
 
 
-def test_admission_uses_loading_capability_not_harness_name(tmp_path):
+def test_admission_uses_loading_capability_not_harness_name(tmp_path, unit_check_library):
     base = tmp_path / 'custom'
     base.mkdir()
     target_manifest = base / 'harness.json'
     target_manifest.write_text('{"name":"codex"}')
     dest = tmp_path / 'unsupported'
     with pytest.raises(ValueError, match='skill:agent-skills'):
-        assembly.assemble(base, dest, [BUILTIN])
+        assembly.assemble(base, dest, [UNIT_CHECK], library=unit_check_library)
     assert not dest.exists()
 
     target_manifest.write_text(json.dumps({
@@ -342,7 +426,7 @@ def test_admission_uses_loading_capability_not_harness_name(tmp_path):
         'plugin_capabilities': {'skill': {'format': 'agent-skills', 'directory': 'agent-config/skills'}},
     }))
     dest = tmp_path / 'configured'
-    assembly.assemble(base, dest, [BUILTIN])
+    assembly.assemble(base, dest, [UNIT_CHECK], library=unit_check_library)
     assert (dest / 'agent-config/skills/unit-check/SKILL.md').is_file()
     assert not (dest / 'skills').exists()
 
@@ -360,17 +444,18 @@ def _python_fixture(tmp_path):
     return base
 
 
-def test_multicomponent_package_rejects_missing_capability_atomically(tmp_path):
+def test_multicomponent_package_rejects_missing_capability_atomically(
+        tmp_path, unit_check_library, delivery_check_library):
     ref = 'delivery-check@1.0.0'
     codex = ROOT / 'base_harness' / 'codex'
-    details = json.loads(_cli('show', ref, '--harness', codex).stdout)
+    details = json.loads(_cli('show', ref, '--harness', codex, '--library', delivery_check_library).stdout)
     assert details['missing_capabilities'] == ['hook:miniagent-python', 'tool:miniagent-python']
     with pytest.raises(ValueError, match='hook:miniagent-python, tool:miniagent-python'):
-        assembly.assemble(codex, tmp_path / 'unsupported', [ref, BUILTIN])
+        assembly.assemble(codex, tmp_path / 'unsupported', [ref, UNIT_CHECK], library=unit_check_library)
     assert not (tmp_path / 'unsupported').exists()
 
     candidate = tmp_path / 'installed'
-    assembly.assemble(_python_fixture(tmp_path), candidate, [ref])
+    assembly.assemble(_python_fixture(tmp_path), candidate, [ref], library=delivery_check_library)
     removed = tmp_path / 'removed'
     _cli('uninstall', '--harness', candidate, '--plugin', 'delivery-check', '--output', removed)
     assert not (removed / plugin_library.RECEIPT).exists()
@@ -382,8 +467,8 @@ def test_multicomponent_package_rejects_missing_capability_atomically(tmp_path):
     assert changed.read_text() == 'keep candidate modification'
 
 
-def test_upgrade_only_replaces_the_selected_package(tmp_path):
-    library = tmp_path / 'library'
+def test_upgrade_only_replaces_the_selected_package(tmp_path, unit_check_library):
+    library = unit_check_library
     source = tmp_path / 'external'
     source.mkdir()
     entry = source / 'SKILL.md'
@@ -394,7 +479,7 @@ def test_upgrade_only_replaces_the_selected_package(tmp_path):
     base = ROOT / 'base_harness' / 'codex'
     installed = tmp_path / 'installed'
     result = tmp_path / 'upgraded'
-    assembly.assemble(base, installed, [BUILTIN, old], library=library)
+    assembly.assemble(base, installed, [UNIT_CHECK, old], library=library)
     _cli('upgrade', '--harness', installed, '--output', result, '--library', library, '--plugin', new)
     skill = LOCAL_MARKET / 'packages/compare-readings/skills/compare-readings/SKILL.md'
     assert (installed / skill).read_bytes() == SKILL
@@ -404,13 +489,13 @@ def test_upgrade_only_replaces_the_selected_package(tmp_path):
     assert [item['name'] for item in index['plugins']] == ['compare-readings', 'unit-check']
 
 
-def test_serves_only_the_installed_workbench_files(tmp_path):
+def test_serves_only_the_installed_workbench_files(tmp_path, delivery_check_library):
     import threading
     from urllib.error import HTTPError
     from urllib.request import urlopen
 
     candidate = tmp_path / 'candidate'
-    assembly.assemble(_python_fixture(tmp_path), candidate, ['delivery-check@1.0.0'])
+    assembly.assemble(_python_fixture(tmp_path), candidate, ['delivery-check@1.0.0'], library=delivery_check_library)
     with workbench.server(candidate, 'delivery-check', 0) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

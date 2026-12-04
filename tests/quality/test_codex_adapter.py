@@ -225,7 +225,7 @@ print(json.dumps({"type": "turn.completed",
 '''
 
 
-def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, plugin=False,
+def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, skill_library=None,
                    mcp=False):
     if shutil.which("bwrap") is None:
         pytest.skip("preparing Codex requires bubblewrap")
@@ -233,12 +233,13 @@ def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, plugin=
         fake = Path(directory) / "fake-codex.py"
         fake.write_text(FAKE_CODEX)
         harness = tmp_path / "candidate"
-        if plugin or mcp:
+        if skill_library is not None or mcp:
             from harnessgrad.plugins import library as plugin_library
             from harnessgrad.plugins.assembly import assemble
-            refs = ['unit-check@1.0.0'] if plugin else []
-            library = tmp_path / 'library'
-            if plugin:
+            refs = []
+            library = skill_library if skill_library is not None else tmp_path / 'library'
+            if skill_library is not None:
+                refs.append('unit-check@1.0.0')
                 expected = {'unit-check@local': 'normalize quantities'}
                 for publisher, name in (('k-dense', 'prepare-readings'), ('k-dense', 'compare-readings'),
                                         ('another-publisher', 'compare-readings')):
@@ -290,8 +291,9 @@ def test_a_task_written_answer_txt_is_kept_and_wins(codex, tmp_path, monkeypatch
     assert on_disk == "42", "the task's own deliverable is not overwritten by the CLI"
 
 
-def test_installed_skills_load_from_private_codex_marketplaces(codex, tmp_path, monkeypatch):
-    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, writes_answer=False, plugin=True)
+def test_installed_skills_load_from_private_codex_marketplaces(codex, tmp_path, monkeypatch, unit_check_library):
+    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch, writes_answer=False,
+                                  skill_library=unit_check_library)
     assert submitted['submitted'] is True
 
 

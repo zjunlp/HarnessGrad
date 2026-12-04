@@ -5,10 +5,11 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from harnessgrad.plugins import archive, install, library
+from harnessgrad.plugins import archive, catalog as plugin_catalog, install, library
 from harnessgrad.plugins.bundle import SCHEMA, package_archive_path
 
 from .contracts import read_json
+from .plugin_policy import check_protocol
 from .store import atomic
 
 MANIFEST = 'plugin-bundle.json'
@@ -23,23 +24,43 @@ def _pin_package(root, package):
         temporary.replace(pins / f'{package.sha256}.zip')
 
 
-def pin_packages(root, refs, library_path):
-    """Pin each explicitly configured package and yield it for the run catalog."""
-    for ref in dict.fromkeys(refs):
-        package = library.load(ref, library_path)
+def prepare(root, config, protocol, *, env):
+    """Snapshot the run catalog and pin explicitly requested local or preinstalled packages."""
+    library_path = plugin_catalog.library_path(config.get('library'), env=env)
+    available, preinstall = config.get('available'), config.get('install', [])
+    preinstall_refs = set(preinstall)
+    offline = env.get('HG_PLUGIN_CATALOG_OFFLINE') == '1'
+    discovered = {}
+    if available != [] or preinstall:
+        discovered = {
+            row['ref']: row for row in plugin_catalog.list_plugins(library_path, refresh=not offline)
+        }
+    pins, baseline = {}, {}
+    for ref in dict.fromkeys((available or []) + preinstall):
+        if ref not in discovered:
+            raise ValueError(f'plugin {ref} was not found in the official or local catalog')
+        entry = discovered[ref]
+        if ref in preinstall_refs:
+            check_protocol([entry], protocol)
+        elif not entry['local']:
+            continue
+        package = plugin_catalog.resolve(ref, library_path, entry=entry, offline=offline)
         _pin_package(root, package)
-        yield ref, package
+        pins[ref] = package.receipt()
+        if ref in preinstall_refs:
+            baseline[ref] = package
+    selected = discovered.values() if available is None else (discovered[ref] for ref in available)
+    return str(library_path), list(selected), pins, baseline
 
 
-def load_package(root, catalog, ref, *, library_path):
-    receipt = {key: catalog[ref][key] for key in library.RECEIPT_FIELDS}
+def load_package(root, catalog, ref, *, library_path, offline=False):
+    entry = catalog[ref]
+    receipt = {key: entry[key] for key in library.RECEIPT_FIELDS}
     pinned = root / 'plugin-pins' / f"{receipt['sha256']}.zip"
     try:
         return archive.load(pinned, receipt)
     except FileNotFoundError:
-        package = library.load(ref, library_path)
-        if package.receipt() != receipt:
-            raise ValueError('selected plugin no longer matches the run catalog')
+        package = plugin_catalog.resolve(ref, library_path, entry=entry, offline=offline)
         _pin_package(root, package)
         return package
 

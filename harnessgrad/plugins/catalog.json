@@ -1,0 +1,437 @@
+{
+  "schema": 1,
+  "plugins": [
+    {
+      "ref": "oceanmodeling/adcirc-mcp@0.1.2",
+      "sha256": "01f912f32fe8c78b75559c49124ee344979b83409c8f9274dbaeb0c82b21cab8",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "adcirc-mcp"
+        }
+      ],
+      "description": "MCP server for ADCIRC model setup debugging, parameter lookup, and configuration validation",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "model-configuration"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/adcirc-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--adcirc-mcp-0.1.2.zip"
+    },
+    {
+      "ref": "oceanmodeling/coops-mcp@0.1.1",
+      "sha256": "33f6bfbca0fac33d584aefaf53c4428ca59fd72e540900c3ded9772fb6424598",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "coops-mcp"
+        }
+      ],
+      "description": "MCP server providing access to NOAA CO-OPS tides, water levels, currents, and meteorological data",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "tides-and-water-levels"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/coops-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--coops-mcp-0.1.1.zip"
+    },
+    {
+      "ref": "oceanmodeling/erddap-mcp@0.1.3",
+      "sha256": "24ffd916ca02578aa4663dc16a4358a3bdfd252c82fe32102ae14e09ea1df1b9",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "erddap-mcp"
+        }
+      ],
+      "description": "MCP server for accessing ocean data from ERDDAP servers worldwide",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "data-discovery"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/erddap-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--erddap-mcp-0.1.3.zip"
+    },
+    {
+      "ref": "oceanmodeling/goes-mcp@0.1.3",
+      "sha256": "9a178170fcf66f60a27e1cafdd0c138bff0c2303a1726932ba8ee4b2a00c0247",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "goes-mcp"
+        }
+      ],
+      "description": "NOAA GOES satellite imagery via STAR CDN — visible, infrared, and water vapor images from GOES-18/19",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "satellite-imagery"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/goes-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--goes-mcp-0.1.3.zip"
+    },
+    {
+      "ref": "oceanmodeling/ndbc-mcp@0.1.2",
+      "sha256": "c6f3e9a13051713a82cc4fddbdc95725a8729f28701753b7cb4b5fdd8a3c5571",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "ndbc-mcp"
+        }
+      ],
+      "description": "MCP server providing access to NOAA NDBC buoy observations: waves, SST, wind, pressure from 1,300+ stations",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "buoy-observations"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/ndbc-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--ndbc-mcp-0.1.2.zip"
+    },
+    {
+      "ref": "oceanmodeling/nhc-mcp@0.1.1",
+      "sha256": "b77aa16df7cb49d8a1f912b4be5662f0e047770be87deb30c222ddef47abe5c6",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "nhc-mcp"
+        }
+      ],
+      "description": "MCP server for NHC storm tracks, advisories, and hurricane best track data",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "tropical-cyclones"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/nhc-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--nhc-mcp-0.1.1.zip"
+    },
+    {
+      "ref": "oceanmodeling/ofs-mcp@0.1.3",
+      "sha256": "0b4de8401227d442318b6d827790469ef7021f9583e144d4a6d90e92dc429155",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "ofs-mcp"
+        }
+      ],
+      "description": "MCP server for NOAA Operational Forecast System (OFS) regional ocean model access",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "ocean-forecasting"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/ofs-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--ofs-mcp-0.1.3.zip"
+    },
+    {
+      "ref": "oceanmodeling/recon-mcp@0.1.3",
+      "sha256": "545475049746f7646bde902e93fb5ac7c8ddb8493d6ba365d4bb8a2f272ef92f",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "recon-mcp"
+        }
+      ],
+      "description": "MCP server for NOAA hurricane reconnaissance data (HDOB, VDM, ATCF fixes)",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "tropical-cyclones"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/recon-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--recon-mcp-0.1.3.zip"
+    },
+    {
+      "ref": "oceanmodeling/rtofs-mcp@0.1.4",
+      "sha256": "38ec9e740db0231efd9d03101d47e16b4b3988b7c4585f188edde0f6d480b167",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "rtofs-mcp"
+        }
+      ],
+      "description": "MCP server for NOAA RTOFS global ocean forecast data via HYCOM THREDDS",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "ocean-forecasting"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/rtofs-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--rtofs-mcp-0.1.4.zip"
+    },
+    {
+      "ref": "oceanmodeling/schism-mcp@0.1.1",
+      "sha256": "6001d39b00dad35a45ea51d4fe1dced2bdbdc543065542a827277963d0d9041f",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "schism-mcp"
+        }
+      ],
+      "description": "MCP server for SCHISM model setup debugging, parameter lookup, and configuration validation",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "model-configuration"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/schism-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--schism-mcp-0.1.1.zip"
+    },
+    {
+      "ref": "oceanmodeling/stofs-mcp@0.3.0",
+      "sha256": "8f5682f5f94c90917f4c37e28771eb70e6629f184914f9df142eb6ed887a1d5c",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "stofs-mcp"
+        }
+      ],
+      "description": "MCP server for NOAA STOFS storm surge forecast access and validation against CO-OPS observations",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "storm-surge"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/stofs-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--stofs-mcp-0.3.0.zip"
+    },
+    {
+      "ref": "oceanmodeling/usgs-mcp@0.1.2",
+      "sha256": "5b63a82ef6a5c65503e0f2247c09b8cb83a6291a15f25234655739d4a5bab4a3",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "usgs-mcp"
+        }
+      ],
+      "description": "MCP server providing access to USGS Water Services for streamflow, flood stages, and peak events",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "streamflow-and-floods"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/usgs-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--usgs-mcp-0.1.2.zip"
+    },
+    {
+      "ref": "oceanmodeling/vdatum-mcp@0.1.1",
+      "sha256": "46b7da221c727ea0e95fd54e20adeffe0a02709e3b77e621d3ca892a998dda49",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "vdatum-mcp"
+        }
+      ],
+      "description": "MCP server for vertical datum conversions using coastalmodeling-vdatum",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "vertical-datum"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/vdatum-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--vdatum-mcp-0.1.1.zip"
+    },
+    {
+      "ref": "oceanmodeling/winds-mcp@0.1.2",
+      "sha256": "cdd42c7488863d2e4f502a514e9c90a30328a173ca26b024856cde252ef74c36",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "winds-mcp"
+        }
+      ],
+      "description": "MCP server providing access to NWS surface wind observations from ASOS, AWOS, and other stations",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "surface-winds"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/winds-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--winds-mcp-0.1.2.zip"
+    },
+    {
+      "ref": "oceanmodeling/ww3-mcp@0.1.3",
+      "sha256": "9ad3bf9f657222f05b0a58ece405d521cf6cb06a94fc1880bde6d9092e2c025a",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "mcp",
+          "format": "mcp",
+          "name": "ww3-mcp"
+        }
+      ],
+      "description": "MCP server for NOAA GFS-Wave (WAVEWATCH III) forecasts and NDBC buoy observations",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "wave-forecasting"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/oceanmodeling/ocean-mcp",
+        "commit": "b6023b4a7e7ecf9fbc93ada834d191278bd91634",
+        "path": "servers/ww3-mcp"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04-oceanmcp/oceanmodeling--ww3-mcp-0.1.3.zip"
+    },
+    {
+      "ref": "simongfarmer/argo@0.1.0",
+      "sha256": "e9b4a6b3acb77e408f40849ac462f5bb5468e479173be767ac074e739d000325",
+      "external_knowledge": true,
+      "network": true,
+      "components": [
+        {
+          "kind": "skill",
+          "format": "agent-skills",
+          "name": "argo"
+        }
+      ],
+      "description": "Download and parse Argo temperature, salinity, and pressure profiles.",
+      "domains": [
+        "ocean"
+      ],
+      "categories": [
+        "data-access"
+      ],
+      "license": "MIT",
+      "upstream": {
+        "repository": "https://github.com/SimonGFarmer/skills",
+        "commit": "8268eff08bdfc993f7ecc582581691e8d9c4bc2e",
+        "path": "skills/argo"
+      },
+      "download_url": "https://github.com/zjunlp/HarnessGrad/releases/download/plugins-2026-12-04/simongfarmer--argo-0.1.0.zip"
+    }
+  ]
+}

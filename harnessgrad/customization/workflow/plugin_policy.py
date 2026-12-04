@@ -15,12 +15,12 @@ def check_protocol(receipts, protocol):
             raise ValueError(f"plugin {row['ref']} requires capabilities forbidden by the evaluation protocol")
 
 
-def catalog_entry(description):
-    """Give Improve the package identity and components without local source paths."""
+def _option(description):
+    """Give Improve the information needed to choose a package."""
     return {key: description[key] for key in library.RECEIPT_FIELDS} | {
         'components': [{key: component[key] for key in ('name', 'kind', 'format')}
                        for component in description['components']],
-    }
+    } | {key: description[key] for key in ('description', 'domains', 'categories') if key in description}
 
 
 def options(root, catalog, protocol, *, protected=()):
@@ -33,6 +33,7 @@ def options(root, catalog, protocol, *, protected=()):
     mutable = {name for name, _ in entries}.difference(protected)
     remove = [name for name, row in current.items() if name in mutable and row.get('files')]
     occupied = current.keys() - set(remove)
-    additions = [row for name, row in entries if name not in occupied and row['ref'] not in current_refs
-                 and _allowed(row, protocol) and not manifest.missing_capabilities(row['components'], capability)]
+    additions = [_option(row) for name, row in entries if name not in occupied and row['ref'] not in current_refs
+                 and not row.get('conflict') and _allowed(row, protocol)
+                 and not manifest.missing_capabilities(row['components'], capability)]
     return {'install': additions, 'remove': remove} if additions or remove else {}

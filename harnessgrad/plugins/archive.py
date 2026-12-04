@@ -10,8 +10,12 @@ from . import library
 
 def write(package: library.PluginPackage, destination: str | Path) -> None:
     """Write the package files with fixed ZIP metadata to a fresh destination."""
+    write_files(package.files, destination)
+
+
+def write_files(files: dict, destination: str | Path) -> None:
     with zipfile.ZipFile(destination, 'x', compression=zipfile.ZIP_STORED) as archive:
-        for name, (content, executable) in sorted(package.files.items()):
+        for name, (content, executable) in sorted(files.items()):
             file = zipfile.ZipInfo(name)
             file.create_system = 3
             mode = stat.S_IFREG | (0o755 if executable else 0o644)
@@ -32,8 +36,7 @@ def load(path: str | Path, receipt: dict) -> library.PluginPackage:
     raw, _ = library._read_bytes(path, library.MAX_RECORD_BYTES)
     package = library._package(
         library._archive_files(raw), source=source,
-        external_knowledge=receipt['external_knowledge'], network=receipt['network'],
-        version=version if '.' in version else None, publisher=identifier.rpartition('/')[0] or None,
+        version=version, publisher=identifier.rpartition('/')[0] or None,
     )
     if package.receipt() != {key: receipt[key] for key in library.RECEIPT_FIELDS}:
         raise ValueError('plugin archive content does not match its pinned identity')
