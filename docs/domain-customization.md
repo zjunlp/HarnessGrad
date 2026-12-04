@@ -5,15 +5,13 @@ role boundaries, planning rules and lifecycle design, see the
 [domain customization design](domain-customization-design.md).
 
 `harnessgrad customize workflow` runs a persistent, single-candidate customization
-loop. It accepts an existing Harness or a user-supplied source directory, constructs
+loop. It accepts an existing Harness or a user-supplied source directory, prepares
 development questions, independently verifies them, measures the baseline, analyzes
-training failures, edits candidates and applies independent validation acceptance.
-The older `customize inspect/collect/propose/review/patch` commands are unchanged.
+training failures, and validates candidate improvements. It freezes the adopted
+version and records the validation measurements and plugin bundle status for delivery.
 
 The workflow uses **authored QA**, with explicit mean task score and
-mean turn score aggregation. Official benchmark protocols require a corresponding
-adapter and independent checks. No dataset registry is searched, and there is no
-default final-test dataset or location.
+mean turn score aggregation.
 
 By default, Improve can choose compatible plugins from the official catalog and
 the local library. The workflow downloads an official version when selected if
@@ -100,6 +98,10 @@ An example configuration:
 }
 ```
 
+For a task without `data.imports`, use `"data": {}` to let Builder plan the initial
+question count and validation share. [Initial coverage planning](#initial-coverage-planning)
+also supports supplying either value as a constraint.
+
 These counts, timeouts and confidence settings are **example task settings**, not
 universal defaults. Execution settings are required explicitly. There is no overall
 fee, token, round or run-duration budget. Existing executor isolation limits remain
@@ -153,54 +155,78 @@ Sources may contain explicit `text`, a UTF-8 local `path`, or a public HTTPS `ur
 HTTPS downloads use the platform's pinned web fetcher. The Builder uses the saved
 source snapshots. Main can use `research` to ask for a synthesis of those snapshots.
 
+When the Console form is set to generate questions, it adds the main task
+description to `sources` as `task-brief`, alongside any reference files, public URLs
+and pasted text supplied in advanced settings.
+
 ### Discover development sources on the web
 
-Add a top-level `web_research` object to authorize public source discovery:
+The Console form enables web search for question building by default under
+**Development questions** in advanced settings. It authorizes discovery when
+Builder finds a gap in the available material. Builder proposes a topic suitable
+for public search based on that gap. The search provider receives queries
+generated from the public topic. The original task description, examples and
+source material stay in the workflow. Explicit HTTPS URLs in **Reference
+materials** remain available regardless of the discovery setting.
+
+CLI task files opt in by setting `"web_research": {}` for the same automatic topic
+selection. Set `public_topic` to use a predetermined topic. For example:
 
 ```json
 "web_research": {
   "public_topic": "Public technical manuals on building electricity meters",
   "allowed_domains": ["docs.example.org"],
-  "excluded_terms": ["Name of a benchmark to exclude"],
   "max_pages": 4
 }
 ```
 
-Use a topic which can be sent to the search provider. Query planning receives this
-topic and the approved domains, without the task goal, imported data or development
-history. The planner can propose up to four queries. The provider returns up to ten
-hits for each. A separate call sees only screened hits and selects their IDs. The
-worker checks each selected HTTPS URL and its redirect targets before publishing the
-text. The resulting source records include the final URL, redirect history, retrieval
-provenance and both text and original-body digests. Discovery supplies at most 24,000
-characters from each page, with an explicit flag for excerpts.
+The public topic and approved domains define the search scope. The planner can
+propose up to four queries. The provider returns up to ten hits for each. A
+separate call sees only screened hits and selects their IDs. The worker checks
+each selected HTTPS URL and its redirect targets before publishing the text. The
+resulting source records include the final URL, redirect history, retrieval
+provenance and both text and original-body digests. Discovery supplies at most
+24,000 characters from each page, with an explicit flag for excerpts.
 
 `allowed_domains` covers the listed hostnames and their subdomains. Omit it to allow
-public sites generally. `excluded_terms` blocks literal case-insensitive matches in
-queries, URLs, search titles and snippets, and fetched text. Both policies are
-optional. Set them explicitly for a task that needs an approved set of sources or has
-known public benchmark material to exclude. They also apply to explicitly supplied
-HTTPS source URLs when `web_research` is configured. Main's `research` action uses
-existing snapshots. For a known URL, declare it in `sources`. For additional online
-discovery, Main can choose `discover_sources` with the same frozen public topic and
-policies.
+public sites generally. The domain rule also applies to explicitly supplied HTTPS
+source URLs when `web_research` is configured. Main's `research` action uses
+existing snapshots. For a known URL, declare it in `sources`. Main can choose
+`discover_sources` under the same source rules using either an explicitly
+configured public topic or the public topic already supplied by Builder.
 
-Configure the search provider through [WebGateway](../eval/service/web_gateway.py).
+Discovery requires a search provider configured through
+[WebGateway](../eval/service/web_gateway.py).
 For example, `HG_WEB_SEARCH=searxng` with `HG_WEB_SEARXNG_URL` points to an existing
 SearXNG service with JSON search enabled. Set `HG_WEB_PROXY=` for direct egress or
-configure the intended proxy. Search provider credentials are host settings. The job records query/fetch progress, search request receipts and page
-outcomes under the run directory. If question generation starts without source
-snapshots, opt-in discovery runs before Builder. An empty initial discovery is an
-explicit failure with recovery available through the Main action loop.
+configure the intended proxy. Search provider credentials are host settings. The
+job records query and fetch progress, search request receipts and page outcomes
+under the run directory.
 
-The owner must allow external development material
-(`protocol.external_knowledge: true`). The Actor may still be offline
-(`protocol.network: "none"`). The workflow reads textual web pages and dataset
+Builder checks source sufficiency in the same call that can draft the batch. If the
+available snapshots support the requested coverage, reference answers and scoring,
+it returns the questions directly. If specific evidence is missing, Builder
+reports the gap and, when automatic discovery is authorized, proposes a public
+topic. An evaluation description can supply question types and grading
+requirements. Builder checks whether it also contains evidence for the questions
+it needs to write.
+
+When discovery is authorized and a public topic is available, the first gap for
+the pending batch triggers one automatic discovery. New approved sources are
+added to the saved snapshots, then the same batch goes back to Builder. Missing
+authorization or a public topic, a search adding zero approved sources, or a
+second gap before a draft returns control to Main with the unresolved gap. Main
+can explicitly arrange another authorized discovery. New approved
+sources from that search resume the pending batch. When Builder has seen validation
+questions or earlier drafts, Main receives a general shortage message and the
+detailed gap stays with Builder.
+
+`protocol.external_knowledge` and `protocol.network` separately govern how the
+Actor answers questions. The workflow reads textual web pages and dataset
 landing pages as source material. Binary datasets and archives use a separate
-preparation step. Use [development imports](#user-provided-development-files) for prepared
-CSV, JSON or JSONL. URL and text filtering can exclude known benchmark references.
-Unknown mirrors, paraphrases and the quality of the sources still require independent
-review.
+preparation step. Use [development imports](#user-provided-development-files) for
+prepared CSV, JSON or JSONL. The saved source snapshots are the evidence used to
+construct and verify development questions.
 
 When the task has a uniform turn layout, optional `protocol.turn_scoring` can make
 its declared public scorer settings executable. For example:
@@ -210,8 +236,8 @@ require all shown settings; rubric and command rules accept only `kind`. Referen
 answers, rubric criteria and scorer code remain in private per-question records,
 never in this public configuration. The task/evaluation owner supplies the settings
 before initialization; they are frozen with the protocol and cannot be edited by
-Main or Improve. Every imported source, generated batch, publication, measurement
-and final-test input must match. Agreement between Builder and Verifier cannot
+Main or Improve. Every imported source, generated batch, publication and development
+measurement must match. Agreement between Builder and Verifier cannot
 override a mismatch; the program reports field locations and counts without
 rewriting records or exposing reference values. Omitting the field preserves the
 existing per-question schema, including mixed turn layouts. This check does not
@@ -233,13 +259,17 @@ access; the compatibility-only Adapt role receives neither set of materials.
    code before baseline measurement. The manifest may be added or corrected.
    This prevents direct source rewrites; static checks do not prove that a new
    wrapper is behaviorally equivalent to the original program.
-2. Builder creates source-backed questions. Verifier first solves public questions
+2. Builder [plans the initial coverage](#initial-coverage-planning) when needed.
+   When drafting, it checks the available sources and either writes source-backed
+   questions or reports missing evidence for [development source discovery](#discover-development-sources-on-the-web).
+   Verifier first solves public questions
    without the builder's references, then audits the references, evidence and scoring.
    Independent solving receives batch-local opaque IDs and public turn text, with no
    per-question category/family/original ID: in classification tasks these metadata
    can disclose the answer. Original IDs are restored only after the solve reply.
-3. The program groups related variants and near-duplicates, partitions train/validation,
-   and checks custom scorers before publishing a data version.
+3. The program groups related variants and near-duplicates, checks any planned or
+   declared split or partitions unassigned data, and checks custom scorers before
+   publishing a data version.
 4. Run the full initial training set and validation set through the existing
    `eval.run.runner.run_one` sandbox. Reference answers stay in the evaluation worker. Save each
    completed question/trial separately.
@@ -304,9 +334,8 @@ value consistency; incorrect copied values are not silently discarded. Historica
 requests without the new contract retain their original observation requirement.
 A repair request
 returns the rejected structured reply as `repair.previous_analysis` to the analyst.
-Summaries, problem descriptions and causal hypotheses remain model judgments;
-binding citations does not certify all prose or causality. No
-individual validation records or final-test contents enter these evidence views.
+Summaries, problem descriptions and causal hypotheses remain model judgments.
+Validation enters these evidence views through aggregate summaries.
 
 The Main Agent's plan includes objective, rationale and confidence. Error history,
 decisions and observed execution costs are available for subsequent decisions.
@@ -362,7 +391,6 @@ Main and helper receive supplied public source text. Helpers also receive curren
 candidate source, permitted next actions and explicitly selected training records
 when Main includes `task_ids` in `delegate`. They have no file-reading, network or
 execution tools. Aggregate category names are labels, not extra domain rules.
-Per-question validation records and final tests remain excluded.
 
 After an `analyze` or `review_finish` failure, completed current training/validation
 measurements and no active candidate allow Main to choose `reanalyze`, `improve`
@@ -385,9 +413,8 @@ Those advisory failures also permit a `finish` proposal when current measurement
 are complete, no candidate is active and configured hard floors are met. The original
 failure is retained in `closure_advisory_issue` and an audit event; stale analysis is
 discarded. The proposal always goes to independent closure review, even if the target
-is met. A failed review cannot freeze a version. Required checks and hard floors still
-block this route. Deliveries record goal attainment separately from closure approval
-and final-test completion; `incomplete` never launches a final test automatically.
+is met. Required checks, hard floors and an approved review are necessary to freeze
+a version. Deliveries record goal attainment separately from closure approval.
 
 Resource summaries distinguish logical calls, transport attempts and received usage
 receipts. A zero receipt count does not mean no request reached the provider.
@@ -440,7 +467,7 @@ The separate generation job uses the configured `HG_METHOD_*` model and Improve
 deadline. It can make one to four bounded replacements or additions to selected
 files. The job receives the selected text and scored training observations
 including prompts, submitted answers, scores and traces. Reference answers and
-validation or final-test records stay outside the request. The scheduler records
+validation records stay outside the request. The scheduler records
 the stage, evidence IDs and job receipts, then applies the ordinary candidate
 checks and validation acceptance. Direct file edits remain available for code,
 new files and larger changes.
@@ -450,12 +477,34 @@ this platform revision. Historical jobs keep their original stage and evidence.
 
 ## Data and scorer adapter
 
+### Initial coverage planning
+
+Without development dataset imports, `data.questions` and
+`data.validation_fraction` are independently optional. Omit either to have the
+question-writing agent plan the initial coverage after loading the reference sources. The plan
+lists the capabilities to exercise and the distinct scenarios for each capability,
+with each scenario assigned to training or validation and producing one question.
+Providing `questions` fixes the total. Providing `validation_fraction` sets the
+validation count to the nearest feasible whole number, with at least one question
+in each split. With both values set, the workflow attempts to generate the
+configured count and splits approved questions by related groups according to the
+specified share.
+
+The run saves the scenarios, split assignments and planned counts as `data_plan`
+in `state.json` and reuses the plan on resume. Each scenario ID also identifies
+its question. The Console shows the planning stage, and Console and CLI status
+show planned training and validation counts alongside the actual published counts.
+Planned questions go through construction, independent verification and relatedness
+checks. Missing planned coverage or questions that represent the same underlying
+scenario block publication.
+
 ### User-provided development files
 
 The `data.imports` entry accepts JSON, JSONL or CSV. JSON can be an array or contain
 one `questions`, `examples`, `data` or `items` array. Each row represents a question
 or a multi-turn dialogue. Builder infers input field mappings; users do not need to
-rewrite their files into the internal scoring schema.
+rewrite their files into the internal scoring schema. When using imports, provide
+`data.questions` and `data.validation_fraction` explicitly.
 
 ```json
 "data": {
@@ -483,8 +532,7 @@ validation are excluded rather than added to its denominator.
 Use zero when importing a complete train/validation pair or an unassigned pool.
 When one partition is missing, a positive count generates that missing partition;
 when both are present, a positive count supplements training. A user-provided training
-set is never split to manufacture validation. Without imports, `questions` retains
-its original meaning as the initial generated collection size.
+set is never split to manufacture validation.
 
 Original bytes are captured under `imports/<source-id>/original`, with content
 hashes and format/purpose receipts. Builder proposes one reusable mapping per source;
@@ -637,12 +685,10 @@ Inputs retain literal case, quantities and turn boundaries; oversized inputs fai
 without truncation. Cache keys include text, preprocessing, endpoint, model/revision
 and settings. Changed models never share vectors, even with the same dimensions.
 Without embedding, receipts explicitly report lexical-only checking; a configured
-embedding failure blocks publication instead of silently falling back. Final tests
-are not sent through this development retrieval path.
+embedding failure blocks publication instead of silently falling back.
 
 Raw imported originals and their declared input files are protected evaluator paths.
-A Harness runtime declaration that would expose them is rejected. This API imports
-development files only; final tests still use the separate frozen-version command.
+A Harness runtime declaration that would expose them is rejected.
 
 ### Batched construction and verification
 
@@ -794,8 +840,7 @@ enumeration; larger comparisons use 16,383 fixed-seed permutations with a plus-o
 correction, bounded below by the proven sign-flip probability `2**(-k)` for `k`
 positive family differences. Overall gain must exceed `min_gain`, meet the configured `alpha`, and
 satisfy explicitly configured category floors. Other category regressions are retained
-for analysis rather than automatically vetoing an overall improvement. This is a
-development selection policy, not a final-test generalization claim.
+for analysis rather than automatically vetoing an overall improvement.
 
 `acceptance_reachability` evaluates necessary conditions under the current baseline
 measurements, dataset and policy. Because task scores are at most one, only families
@@ -850,12 +895,12 @@ version and job reference in `abandoned_candidates`. It keeps the candidate snap
 private failure and partial trial receipts for inspection. The adopted version and
 its existing measurements stay available. The failed attempt adds no comparison
 or score, and Main can plan another candidate against the adopted version. Use
-`retry` for a recoverable failure of the same candidate. Baseline and final-test
-failures retain their own recovery paths.
+`retry` for a recoverable failure of the same candidate.
 
 Artifacts live under the user-selected run directory:
 
 - `state.json`: scheduler state, phase, decisions and development records.
+  Includes the saved initial coverage plan when automatic planning is used.
 - `jobs/`: exact assigned inputs, worker progress/results and usage receipts.
 - `versions/`: baseline and immutable candidate snapshots.
 - `observations/`: complete question/trial measurements with identities.
@@ -889,61 +934,6 @@ If the adopted version requires source changes beyond the plugins,
 A required package missing from the run's pins yields `package_unavailable`.
 In both cases, `current.path` identifies the preserved, measured Harness snapshot.
 
-## Separate final test
-
-A normal run ends at `frozen` with `final_test: not_run`. After implementation and
-separate authorization to use an actual test dataset, the evaluator can run:
-
-```sh
-python -m harnessgrad.cli customize workflow test \
-  --run-dir /absolute/path/domain-run-001 \
-  --dataset /absolute/path/final-authored-qa.json \
-  --env-file /absolute/path/HarnessGrad/.env
-```
-
-The file must explicitly contain `{"questions": [...]}` in the supported schema.
-It is opened only by this command and only after freezing. Final jobs/results are
-stored in `final-test/`; they never update Main's state or feedback history. This path
-is exercised by the repository's workflow tests using synthetic fixtures. A real
-test run requires its own explicit dataset and configuration.
-
-After an incomplete test, explicitly resume on the evaluator side:
-
-```sh
-python -m harnessgrad.cli customize workflow test \
-  --run-dir /absolute/path/domain-run-001 \
-  --dataset /absolute/path/final-authored-qa.json \
-  --env-file /absolute/path/HarnessGrad/.env --resume
-```
-
-Dataset contents and original protected file path, frozen candidate, model/endpoints, execution/scorer configuration and executor
-implementation must match. Already scored trials, including wrong answers, are reused.
-Valid actor answers are checkpointed before grading; judge failure resumes that original
-answer rather than rerunning the actor. Earlier turns retain their actual dialogue.
-Invalid or interrupted actor executions do not create reusable answer checkpoints.
-Per-turn grading evidence is stored beneath the private checkpoints directory.
-
-Each explicit resume schedules at most one new attempt. Live workers/children prevent
-duplicate scheduling; requests during an active attempt attach to its status, and
-completed tests return the existing report. `final-test/reports/<job>.json` preserves
-each attempt's report alongside the current `report.json`. Full score aggregation
-requires all planned trials. A saved rubric dispute leaves the test incomplete and
-blocks `--resume` under the same scoring inputs. Historical runs pinned to another
-implementation cannot be migrated by bypassing the identity checks; use a new run
-to validate changed code.
-
-Final actors retain the development run's private-artifact exclusions, including
-its state, job records, observations, imports, validation archives, pinned plugin
-packages and plugin deliveries. Declaring these files or directories as Harness
-runtime mounts does not grant access. The separate final dataset and final job
-records are also private. Public Harness execution workspaces remain available
-to their own actor.
-
-After `test --detach`, use `status` to collect the finished worker's report.
-It reports `running`, `completed` or `incomplete` using only the saved final-test
-records. Repeated status checks reuse the same report. The earlier frozen
-`delivery.json` remains a snapshot of the handoff and is not rewritten with test feedback.
-
 ## Verification and current boundaries
 
 The repository contains focused checks for the implementation:
@@ -951,7 +941,7 @@ The repository contains focused checks for the implementation:
 - [Workflow tests](../tests/quality/test_domain_customization.py) use real workers,
   Bubblewrap, a local scripted model endpoint and synthetic tasks. They exercise
   adoption/rejection, syntax repair, reconnect/resume, incomplete coverage,
-  clustered statistics, evaluator isolation and separate final testing.
+  clustered statistics and version freezing.
 - [Import tests](../tests/quality/test_domain_imports.py) check file parsing, declared
   purposes, overlap handling and preservation of original inputs.
 - [Mapping tests](../tests/quality/test_domain_mapping.py) check deterministic

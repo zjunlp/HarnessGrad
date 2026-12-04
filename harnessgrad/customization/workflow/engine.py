@@ -23,8 +23,8 @@ from .data import assert_scoring_protocol, normalize_reviews, public_question, q
 from .store import Store, atomic
 from . import imports as user_data
 from . import import_mapping
-from . import candidate_proposals, evidence, plugin_delivery, plugin_policy
-from . import final_test, stopping, planning, runtime_contract
+from . import candidate_proposals, data_plan, evidence, plugin_delivery, plugin_policy
+from . import stopping, planning, runtime_contract
 
 TERMINAL = {'frozen', 'incomplete'}
 
@@ -61,6 +61,43 @@ def data_coverage(dataset):
     return {side: {'count': len(rows),
                    'categories': dict(sorted(Counter(row['category'] for row in rows).items()))}
             for side, rows in dataset.items()}
+
+
+def data_source_gap_summary(state):
+    gap = state.get('data_source_gap')
+    if gap and (state['dataset']['validation'] or state.get('last_generated_review') or state.get('data_seen')):
+        # Builder can see private validation prompts and unpublished draft reviews.
+        return 'Additional source evidence is needed for the requested batch.'
+    return gap
+
+
+def discovery_policy(state):
+    policy = state['config'].get('web_research')
+    if policy:
+        topic = policy.get('public_topic') or state.get('data_search_topic')
+        if topic:
+            return {**policy, 'public_topic': topic}
+    return None
+
+
+def _initial_data_stage(state):
+    if data_plan.required(state['config']['data']) and 'data_plan' not in state:
+        return 'plan_data'
+    return 'build'
+
+
+def _planned_scenarios(state):
+    if 'data_plan' in state and state['data_purpose'] == 'initial':
+        return state['data_plan']['scenarios']
+    return []
+
+
+def _question_target(state):
+    if scenarios := _planned_scenarios(state):
+        return len(scenarios)
+    if 'requested_count' in state:
+        return state['requested_count']
+    return state['config']['data']['questions']
 
 
 def resource_records(events):
@@ -157,19 +194,12 @@ class Workflow:
         result = {key: state[key] for key in ('run_id', 'stage', 'phase', 'attempt', 'current',
                                              'created_at', 'updated_at')}
         result['data_counts'] = {side: len(rows) for side, rows in state['dataset'].items()}
+        if 'data_plan' in state:
+            result['data_plan'] = {'counts': state['data_plan']['counts']}
         result['last_event'] = state['events'][-1] if state['events'] else None
         result['error'] = state.get('error')
-        result['final_test'] = 'not_run'
         if state['stage'] == 'frozen' and 'plugin_bundle' in state:
             result['plugin_bundle'] = state['plugin_bundle']
-        # Settle a detached result in its own test store. Inspecting status must
-        # never launch a worker or expose final-test results to development.
-        test_report = self.store.root / 'final-test' / 'report.json'
-        test_state = self.store.root / 'final-test' / 'state.json'
-        if test_state.exists():
-            result['final_test'] = final_test.poll(self, launch_missing=False)['status']
-        elif test_report.exists():
-            result['final_test'] = read_json(test_report)['status']
         if state['pending']:
             result['job'] = {**state['pending'], 'progress': self.store.progress(state['pending']['id'])}
         if state['validation_measurements']:
@@ -397,7 +427,7 @@ class Workflow:
         if (state['error'] and not state['pending'] and state['candidate']
                 and (state.get('candidate_failure') or {}).get('candidate_sha256') == state['candidate']['sha256']):
             allowed.append('abandon_candidate')
-        if state['config'].get('web_research') and (
+        if discovery_policy(state) and (
                 not state['error'] or failed.get('awaiting') in ('sources', 'discover_sources', 'build', 'solve', 'verify')):
             allowed.append('discover_sources')
         if failed.get('awaiting') == 'research_sources':
@@ -444,6 +474,7 @@ class Workflow:
                 'training_ids': [row['id'] for row in state['dataset']['train']],
                 'data_counts': {key: len(value) for key, value in state['dataset'].items()},
                 'data_coverage': data_coverage(state['dataset']),
+                'data_source_gap': data_source_gap_summary(state),
                 'import_progress': {
                     'original_records': len(state.get('import_records', [])),
                     'reviewed_records': state.get('import_index', 0),
@@ -615,8 +646,11 @@ class Workflow:
             timeout = state.get('role_timeouts', {}).get('improve', config['execution']['request_timeout_s'])
             self.store.submit(state, stage, {**state['proposal_request'], 'timeout': timeout}, env=self.env)
         elif stage == 'discover_sources':
+            policy = discovery_policy(state)
+            if policy is None:
+                raise ValueError('source discovery requires authorization and a public topic')
             state['awaiting'] = stage
-            self.store.submit(state, stage, {'policy': config['web_research'],
+            self.store.submit(state, stage, {'policy': policy,
                 'known_urls': sorted({url for source in state['sources'] if source.get('web')
                                       for url in (source['origin'], source['web']['final_url'])}),
                 'timeout': config['execution']['request_timeout_s']}, env=self.env)
@@ -625,6 +659,11 @@ class Workflow:
             sources = config['sources']
             self.store.submit(state, 'sources', {'sources': sources, 'web_policy': config.get('web_research'),
                 'timeout': config['execution']['request_timeout_s']}, env=self.env)
+        elif stage == 'plan_data':
+            constraints = {key: config['data'][key] for key in ('questions', 'validation_fraction')
+                           if key in config['data']}
+            self._agent(state, 'plan_data', {**self._context(state), 'sources': state['sources'],
+                'constraints': constraints, 'acceptance': config['acceptance']}, 'plan_data')
         elif stage == 'import':
             queue = state['import_records']
             size = config['data'].get('batch_size', len(queue))
@@ -673,13 +712,19 @@ class Workflow:
             state['awaiting'] = stage
             self.store.submit(state, stage, state['relations_request'], env=self.env)
         elif stage == 'build':
-            total = state.get('requested_count', config['data']['questions'])
+            total = _question_target(state)
             collected = state.get('data_batches', [])
-            count = min(config['data'].get('batch_size', total), total - state.get('data_attempted', 0))
+            attempted = state.get('data_attempted', 0)
+            count = min(config['data'].get('batch_size', total), total - attempted)
+            scenarios = _planned_scenarios(state)
+            web_policy = config.get('web_research')
             self._agent(state, 'build', {**self._context(state), 'sources': state['sources'],
+                **({'planned_scenarios': scenarios[attempted:attempted + count]} if scenarios else {}),
+                'previous_source_gap': state.get('data_source_gap'),
+                'suggest_public_search_topic': bool(web_policy and 'public_topic' not in web_policy),
                 'repair': state.get('data_repair'),
                 'count': count, 'purpose': state['data_purpose'],
-                'batch': {'accepted': len(collected), 'attempted': state.get('data_attempted', 0), 'target': total},
+                'batch': {'accepted': len(collected), 'attempted': attempted, 'target': total},
                 'objective': state.get('data_objective', config['goal']),
                 'review_feedback': state.get('last_generated_review'),
                 'existing_questions': [public_question(row) | {'family': row['family']}
@@ -742,7 +787,7 @@ class Workflow:
                        'advisory_issue': state.get('closure_advisory_issue'),
                        'current_sources': text_sources(state['current']['path']),
                        'continuation_actions': ['improve', 'diagnostic', 'research', 'build_train', 'extend_validation']}
-            if state['config'].get('web_research'):
+            if discovery_policy(state):
                 context['continuation_actions'].append('discover_sources')
             # Analyst findings can cite training receipts even though closure
             # omits the full training set. Rebuild only those cited facts from
@@ -818,6 +863,7 @@ class Workflow:
         awaiting = state['awaiting']
         if awaiting in ('sources', 'discover_sources'):
             existing = {source['id']: source for source in state['sources']}
+            previous_count = len(existing)
             for source in output['sources']:
                 if source['id'] in existing and source != existing[source['id']]:
                     raise ValueError('source id changed content')
@@ -825,19 +871,28 @@ class Workflow:
             state['sources'] = list(existing.values())
             if awaiting == 'discover_sources':
                 report = output['web_research']
+                added = len(existing) - previous_count
                 self.store.event(state, 'web_discovery_completed', job=jid, provider=report['provider'],
                                  queries=len(report['queries']), hits=report['hit_count'],
-                                 selected=report['selected_count'], added=len(output['sources']),
+                                 selected=report['selected_count'], added=added,
                                  rejected=len(report['failures']))
-                if not existing:
-                    raise ValueError('web discovery produced no approved text sources')
-                state['stage'] = state.pop('after_discovery', 'plan')
+                if state.get('data_source_gap'):
+                    if not added:
+                        raise ValueError('web discovery produced no new approved text sources for question construction')
+                    state['stage'] = 'build'
+                else:
+                    if not existing:
+                        raise ValueError('web discovery produced no approved text sources')
+                    state['stage'] = 'plan'
             elif state.get('import_records'):
                 state['stage'] = 'import'
-            elif existing or state['config'].get('web_research'):
-                self._prepare_build(state)
             else:
-                state['stage'] = 'plan'
+                state['stage'] = _initial_data_stage(state)
+        elif awaiting == 'plan_data':
+            plan = data_plan.normalize(output['reply'], state['config']['data'])
+            state['data_plan'] = plan
+            self.store.event(state, 'data_planned', counts=plan['counts'])
+            state['stage'] = 'build'
         elif awaiting == 'map_import':
             source_records = [row for row in state['import_records'] if row['source_id'] == state['mapping_source']]
             # Check every source record before publishing any batch of this source.
@@ -877,18 +932,37 @@ class Workflow:
                              retrieval=output['retrieval'], review_job=jid)
             state['stage'] = 'publish_imports' if origin == 'imports' else 'publish'
         elif awaiting == 'build':
+            reply = output['reply']
+            if 'needs_sources' in reply:
+                if set(reply) - {'needs_sources', 'public_topic'}:
+                    raise ValueError('builder must return either questions or a source gap')
+                gap = text(reply['needs_sources'], 'builder source gap').strip()
+                first_gap = not state.get('data_source_gap')
+                web_policy = state['config'].get('web_research')
+                if web_policy and 'public_topic' not in web_policy and 'public_topic' in reply:
+                    state['data_search_topic'] = text(reply['public_topic'], 'builder public topic').strip()
+                state['data_source_gap'] = gap
+                if first_gap and discovery_policy(state):
+                    self.store.event(state, 'data_sources_needed', job=jid, purpose=state['data_purpose'])
+                    state['stage'] = 'discover_sources'
+                    return
+                raise ValueError(f'development sources are insufficient: {data_source_gap_summary(state)}')
             state['draft_origin'] = 'generated'
-            state['draft'] = questions(output['reply'].get('questions'),
+            state['draft'] = questions(reply.get('questions'),
                                        sources={source['id'] for source in state['sources']})
             assert_scoring_protocol(state['draft'], state['config']['protocol'])
-            if 'batch_size' in state['config']['data']:
-                remaining = state.get('requested_count', state['config']['data']['questions']) - state.get('data_attempted', 0)
+            if _planned_scenarios(state):
+                data_plan.check_draft(state['draft'], request_context()['planned_scenarios'])
+            elif 'batch_size' in state['config']['data']:
+                remaining = _question_target(state) - state.get('data_attempted', 0)
                 expected = min(remaining, state['config']['data']['batch_size'])
                 if len(state['draft']) != expected:
                     raise ValueError(f'builder must return exactly {expected} questions for this batch')
                 existing_ids = {row['id'] for row in state.get('data_seen', [])}
                 if any(row['id'] in existing_ids for row in state['draft']):
                     raise ValueError('batch reuses an already verified question id')
+            state.pop('data_source_gap', None)
+            state.pop('data_search_topic', None)
             state['stage'] = 'solve'
         elif awaiting == 'solve':
             solutions = output['reply'].get('solutions')
@@ -978,7 +1052,7 @@ class Workflow:
                                             for row in state['draft'] if row['id'] not in approved)
                 self.store.event(state, 'data_batch_verified', accepted=len(state['verified']),
                                  collected=len(state['data_batches']), attempted=state['data_attempted'])
-                target = state.get('requested_count', state['config']['data']['questions'])
+                target = _question_target(state)
                 if state['data_attempted'] < target:
                     state['stage'] = 'build'
                     return
@@ -1138,13 +1212,6 @@ class Workflow:
         state['relations_origin'] = origin
         state['stage'] = 'check_relations'
 
-    def _prepare_build(self, state):
-        if state['config'].get('web_research') and not state['sources']:
-            state['after_discovery'] = 'build'
-            state['stage'] = 'discover_sources'
-        else:
-            state['stage'] = 'build'
-
     def _publish_imports(self, state):
         if not state['import_accepted']:
             raise ValueError('no imported questions passed independent review; revise or end incomplete')
@@ -1191,7 +1258,7 @@ class Workflow:
                 'Import is already complete: do not re-import or rewrite the supplied records. '
                 'Return only the current batch count, not the total construction target.')
             state.pop('data_repair', None)
-            self._prepare_build(state)
+            state['stage'] = 'build'
         else:
             state['stage'] = 'train'
 
@@ -1199,6 +1266,7 @@ class Workflow:
         rows = state['verified']
         assert_scoring_protocol(rows, state['config']['protocol'])
         purpose = state['data_purpose']
+        plan = state.get('data_plan') if purpose == 'initial' else None
         attempted = state.get('data_attempted', len(state.get('draft', rows)))
         existing = [*state['dataset']['train'], *state['dataset']['validation']]
         all_rows = [*existing, *rows]
@@ -1209,6 +1277,8 @@ class Workflow:
         if rows:
             incoming = {row['id'] for row in rows}
             duplicate_ids = {item['id'] for item in receipt['duplicates'] if item['id'] in incoming}
+            if plan and duplicate_ids:
+                raise ValueError('development plan has duplicate questions; rebuild the affected scenarios')
             state['data_issues'].extend({**item, 'status': 'withheld_duplicate', 'review_job': receipt['review_job']}
                 for item in receipt['duplicates'] if item['id'] in duplicate_ids)
             rows = [row for row in rows if row['id'] not in duplicate_ids]
@@ -1227,9 +1297,14 @@ class Workflow:
         if purpose == 'initial':
             if not rows:
                 raise ValueError('no approved questions for a missing development partition')
-            dataset, excluded = user_data.assign(rows, {},
-                fraction=state['config']['data']['validation_fraction'], seed=state['config']['seed'],
-                reviewed_groups=receipt['groups'])
+            if plan:
+                dataset = data_plan.partition(rows, plan,
+                    seed=state['config']['seed'], reviewed_groups=receipt['groups'])
+                excluded = []
+            else:
+                dataset, excluded = user_data.assign(rows, {},
+                    fraction=state['config']['data']['validation_fraction'], seed=state['config']['seed'],
+                    reviewed_groups=receipt['groups'])
             if not all(dataset.values()):
                 raise ValueError('reviewed unique questions leave a missing development partition')
             state['dataset'] = dataset
@@ -1378,16 +1453,18 @@ class Workflow:
                         # Preserve its assigned examples, but remove wrapper ambiguity.
                         context.update(import_mapping.builder_examples(context.pop('import_records')))
                     repair = {'error': state['error'], 'objective': objective}
-                    if request['payload']['role'] in ('adapt', 'improve', 'analyze', 'map_import', 'review_mapping', 'review_overlap', 'review_finish'):
+                    if role in ('adapt', 'improve', 'analyze', 'map_import', 'review_mapping',
+                                'review_overlap', 'review_finish', 'plan_data'):
                         result_path = self.store.root / 'jobs' / failed['job'] / 'result.json'
                         result = read_json(result_path) if result_path.exists() else {}
                         previous = result.get('output', {}).get('reply')
                         if result.get('status') == 'completed' and isinstance(previous, dict):
                             # Return a valid structured reply only to its own role.
                             # Malformed responses and data-review prose stay private.
-                            key = {'analyze': 'previous_analysis', 'map_import': 'previous_mapping', 'review_mapping': 'previous_review',
-                                   'review_overlap': 'previous_review', 'review_finish': 'previous_review'}.get(
-                                request['payload']['role'], 'previous_proposal')
+                            key = {'analyze': 'previous_analysis', 'map_import': 'previous_mapping',
+                                   'review_mapping': 'previous_review', 'review_overlap': 'previous_review',
+                                   'review_finish': 'previous_review', 'plan_data': 'previous_plan'}.get(
+                                role, 'previous_proposal')
                             repair[key] = previous
                         if request['payload']['role'] == 'review_mapping':
                             repair['check_summary'] = state.get('mapping_review_summary')
@@ -1477,11 +1554,16 @@ class Workflow:
             state.pop('data_batches', None)
             state.pop('data_seen', None)
             state.pop('data_attempted', None)
-            state['requested_count'] = positive_int(decision.get('count'), 'question count')
+            state.pop('data_source_gap', None)
+            state.pop('data_search_topic', None)
             state['data_objective'] = state['objective']
             state['data_purpose'] = ('validation' if action == 'extend_validation' else 'train') \
                 if state['dataset']['train'] else 'initial'
-            self._prepare_build(state)
+            if state['data_purpose'] == 'initial' and data_plan.required(state['config']['data']):
+                state['stage'] = _initial_data_stage(state)
+            else:
+                state['requested_count'] = positive_int(decision.get('count'), 'question count')
+                state['stage'] = 'build'
         elif action == 'discover_sources':
             state['error'] = state['failed_operation'] = None
             state['stage'] = 'discover_sources'
@@ -1508,7 +1590,7 @@ class Workflow:
                                        'attempted_claims': decision['attempted'],
                                        'verification': 'Agent judgment, not verified historical facts'},
                   'development_execution': state.get('role_timeouts', {}),
-                  'final_test': 'not_run', 'models': state['models'],
+                  'models': state['models'],
                   'config_sha256': state['config_sha256'], 'data_sha256': digest(state['dataset']),
                   'data_issues': state.get('data_issues', []),
                   'implementation_sha256': state['implementation_sha256'],

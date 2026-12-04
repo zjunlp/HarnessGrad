@@ -1,5 +1,4 @@
 """Desktop browser coverage of Console domain forms with intercepted requests."""
-import json
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -57,18 +56,14 @@ def serve(page, api):
     page.goto(HOST + "/domain.html")
 
 
-def test_domain_json_keeps_independent_drafts(workspace):
+def test_domain_form_layout_and_navigation_guard(workspace):
     page, language = workspace
     serve(page, lambda route, _: route.fulfill(json={}))
     goal = page.locator("#domain-goal")
     harness = page.locator("#domain-harness")
     advanced = page.locator("#domain-advanced > summary")
     start = page.locator("#domain-start")
-    editor = page.locator("#domain-config-json")
-    back = page.locator("#domain-show-form")
-    edit_json = page.locator("#domain-show-json")
-    regenerate = page.locator("#domain-regenerate-json")
-    dialog = page.locator("#domain-regenerate-dialog")
+    research = page.locator("#domain-web-research")
 
     playwright.expect(harness).to_be_visible()
     playwright.expect(harness).to_have_attribute("role", "combobox")
@@ -82,6 +77,7 @@ def test_domain_json_keeps_independent_drafts(workspace):
     playwright.expect(page.locator("input#domain-harness")).to_have_count(0)
     assert not page.locator("#domain-advanced").evaluate("details => details.open")
     assert page.evaluate(OPTION_VALUES, "#domain-harness") == ["codex", "loop", "miniswe", "opencode"]
+    playwright.expect(research).to_be_hidden()
     goal_box = goal.bounding_box()
     picker_box = harness.bounding_box()
     advanced_box = advanced.bounding_box()
@@ -97,71 +93,33 @@ def test_domain_json_keeps_independent_drafts(workspace):
     assert 0 <= start_box["x"] - (picker_box["x"] + picker_box["width"]) <= 16
 
     advanced.click()
-    playwright.expect(edit_json).to_be_visible()
+    playwright.expect(research).to_be_visible()
+    playwright.expect(research).to_be_checked()
+    playwright.expect(page.get_by_text(
+        "Allow web searches when writing questions" if language == "en" else "允许构题时联网查资料", exact=True
+    )).to_be_visible()
+    json_controls = "#domain-show-json, #domain-show-form, #domain-config-json, #domain-config-file"
+    playwright.expect(page.locator(json_controls)).to_have_count(0)
     assert harness.bounding_box() == pytest.approx(picker_box, abs=1)
     assert start.bounding_box() == pytest.approx(start_box, abs=1)
     advanced.click()
-    playwright.expect(edit_json).to_be_hidden()
+    playwright.expect(research).to_be_hidden()
     assert harness.bounding_box() == pytest.approx(picker_box, abs=1)
     assert start.bounding_box() == pytest.approx(start_box, abs=1)
 
-    goal.fill("Original form goal")
+    goal.fill("Keep this form draft")
     choose_option(harness, "loop")
     playwright.expect(harness).to_have_text("Loop", use_inner_text=True)
     advanced.click()
-    edit_json.click()
-    playwright.expect(harness).to_be_hidden()
-    advanced.click()
-    playwright.expect(editor).to_be_visible()
-    assert json.loads(editor.input_value())["goal"] == "Original form goal"
-    assert json.loads(editor.input_value())["harness"] == "base_harness/loop"
-    back.click()
-    goal.fill("Updated form goal")
-    choose_option(harness, "miniswe")
-    advanced.click()
-    edit_json.click()
-    generated = json.loads(editor.input_value())
-    assert generated["goal"] == "Updated form goal"
-    assert generated["harness"] == "base_harness/miniswe"
-
-    edited = {**generated, "goal": "Private JSON goal", "plugins": {"library": "/local/plugins"}}
-    editor.fill(json.dumps(edited))
-    back.click()
-    playwright.expect(goal).to_have_value("Updated form goal")
-    goal.fill("Newest form goal")
-    edit_json.click()
-    assert json.loads(editor.input_value()) == edited
-    regenerate.click()
-    playwright.expect(dialog).to_be_visible()
-    scroll_at_dialog = page.locator("#console-main").evaluate("element => element.scrollTop")
-    dialog.locator("button[value=cancel]").click()
-    assert json.loads(editor.input_value()) == edited
-    assert page.locator("#console-main").evaluate("element => element.scrollTop") == scroll_at_dialog
-    regenerate.click()
-    dialog.locator("button[value=replace]").click()
-    playwright.expect(page.locator("#domain-json-origin")).to_have_text(
-        "Generated from the form." if language == "en" else "由表单生成。"
-    )
-    assert json.loads(editor.input_value())["goal"] == "Newest form goal"
-    assert "plugins" not in json.loads(editor.input_value())
-
-    imported = editor.input_value()
-    page.locator("#domain-config-file").set_input_files({
-        "name": "task.json", "mimeType": "application/json", "buffer": imported.encode(),
-    })
-    playwright.expect(page.locator("#domain-json-origin")).to_have_text(
-        "Imported JSON draft." if language == "en" else "从文件导入的 JSON 草稿。"
-    )
-    back.click()
-    goal.fill("Later form goal")
-    edit_json.click()
-    playwright.expect(editor).to_have_value(imported)
+    research.uncheck()
 
     target_language = "zh" if language == "en" else "en"
     page.locator("#shell-open-settings").click()
     choose_option(page.locator("#sh-language"), target_language)
     page.locator("#sh-language-apply").click()
-    playwright.expect(editor).to_have_value(imported)
+    playwright.expect(goal).to_have_value("Keep this form draft")
+    playwright.expect(harness).to_have_attribute("value", "loop")
+    playwright.expect(research).not_to_be_checked()
     page.keyboard.press("Escape")
 
     leave_dialog = page.get_by_role("alertdialog")
@@ -175,13 +133,16 @@ def test_domain_json_keeps_independent_drafts(workspace):
     playwright.expect(stay).to_be_focused()
     stay.click()
     assert page.url == HOST + "/domain.html"
-    playwright.expect(editor).to_have_value(imported)
+    playwright.expect(goal).to_have_value("Keep this form draft")
+    playwright.expect(research).not_to_be_checked()
 
     runs_link.click()
     leave.click()
     playwright.expect(page).to_have_url(HOST + "/#/runs")
     page.evaluate("history.back()")
     playwright.expect(goal).to_have_value("")
+    advanced.click()
+    playwright.expect(research).to_be_checked()
     goal.fill("Do not discard when cancelling browser Forward")
     history_length = page.evaluate("history.length")
     page.evaluate("history.forward()")
@@ -199,13 +160,13 @@ def test_domain_json_keeps_independent_drafts(workspace):
 def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     page, language = workspace
     observed = []
+    goal_text = "Private goal\nCase: compare two readings after converting them to the same unit."
     record = {
         "id": RUN_ID, "title": "Integration review", "stage": "incomplete",
         "failed_operation": "validate_candidate", "issue": "PRIVATE_DO_NOT_RENDER",
         "created_at": 1700000000, "updated_at": 1700003600, "active": False,
         "validation": {"score": 0.75}, "data_counts": {"train": 3, "validation": 2},
-        "summary": {"source_count": 1, "import_count": 2, "questions": 12, "trials": 1},
-        "final_test": "not_run",
+        "summary": {"source_count": 3, "import_count": 2, "questions": 12, "trials": 1},
     }
 
     def api(route, path):
@@ -222,7 +183,7 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
                     })
                 if harness == "miniswe":
                     return route.fulfill(status=404, content_type="text/plain", body="not found")
-                if harness == "opencode":
+                if harness == "opencode" and body.get("mode") == "run":
                     return  # Leave this preview in flight until the form changes.
                 return route.fulfill(json={"ok": True})
             return route.fulfill(json=record)
@@ -234,17 +195,28 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     advanced = page.locator("#domain-advanced > summary")
     start = page.locator("#domain-start")
     advanced_start = page.locator("#domain-start-advanced")
+    research = page.locator("#domain-web-research")
+    questions = page.locator("#domain-questions")
+    fraction = page.locator("#domain-fraction")
     error = page.locator("#domain-preview-message")
     playwright.expect(advanced_start).to_be_hidden()
+    playwright.expect(questions).to_have_value("")
+    playwright.expect(fraction).to_have_value("")
     start.click()
     playwright.expect(goal).to_be_focused()
+    playwright.expect(questions).to_be_hidden()
     assert not observed
 
-    goal.fill("Private goal")
+    goal.fill(goal_text)
     start.click()
     playwright.expect(error).to_contain_text("prepared installation" if language == "en" else "运行环境")
     assert observed[0][1]["base_harness"] == "codex"
     assert observed[0][1]["config"]["harness"] == "base_harness/codex"
+    assert observed[0][1]["config"]["data"] == {"imports": []}
+    assert observed[0][1]["config"]["sources"] == [{"id": "task-brief", "text": goal_text}]
+    assert observed[0][1]["config"]["web_research"] == {}
+    assert observed[0][1]["config"]["protocol"]["external_knowledge"] is False
+    assert observed[0][1]["config"]["protocol"]["network"] == "none"
     playwright.expect(page.locator("body")).not_to_contain_text("PRIVATE_DO_NOT_RENDER")
     playwright.expect(harness).to_have_attribute("aria-invalid", "true")
     page.locator("#domain-preview-field").click()
@@ -273,6 +245,26 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
 
     page.locator("#domain-title").fill("  Integration review  ")
     page.locator("#domain-base-dir").fill("/local")
+    page.locator("#domain-sources").fill("/local/assessment.md")
+    page.locator("#domain-source-text").fill("Coverage includes numeric comparison.")
+    page.locator("#domain-train").fill("/local/train.json")
+    page.locator("#domain-validation").fill("/local/validation.json")
+    advanced_start.click()
+    playwright.expect(questions).to_be_focused()
+    assert len(observed) == 3
+    questions.fill("12")
+    advanced_start.click()
+    playwright.expect(fraction).to_be_focused()
+    assert len(observed) == 3
+    fraction.fill("65")
+    page.locator("#domain-advanced").get_by_text(
+        "Scoring and execution settings" if language == "en" else "评分与运行设置", exact=True
+    ).click()
+    page.locator("#domain-external").check()
+    page.locator("#domain-network").check()
+    playwright.expect(research).to_be_checked()
+    research.uncheck()
+    playwright.expect(page.locator("#domain-final-test-limit")).to_have_count(0)
     page.evaluate("window.domainBrowserDocument = true")
     advanced_start.click()
     page.wait_for_url(f"{HOST}/domain.html?run={RUN_ID}")
@@ -283,7 +275,23 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     assert observed[-1][1]["base_dir"] == "/local"
     assert observed[-1][1]["mode"] == "run"
     assert observed[-1][1]["base_harness"] == "loop"
-    assert observed[-1][1]["config"]["harness"] == "base_harness/loop"
+    config = observed[-1][1]["config"]
+    assert config["harness"] == "base_harness/loop"
+    assert config["sources"] == [
+        {"id": "source-1", "path": "/local/assessment.md"},
+        {"id": "reference-text", "text": "Coverage includes numeric comparison."},
+        {"id": "task-brief", "text": goal_text},
+    ]
+    assert config["data"]["imports"] == [
+        {"path": "/local/train.json", "purpose": "train"},
+        {"path": "/local/validation.json", "purpose": "validation"},
+    ]
+    assert config["data"]["questions"] == 12
+    assert config["data"]["validation_fraction"] == 0.65
+    assert config["execution"]["trials"] == 1
+    assert "web_research" not in config
+    assert config["protocol"]["external_knowledge"] is True
+    assert config["protocol"]["network"] == "internet"
     playwright.expect(page.locator("#domain-overview")).to_have_text("Integration review")
     playwright.expect(page.locator("#domain-summary")).to_be_visible()
     playwright.expect(page.locator("#domain-run-issue")).to_contain_text(
@@ -302,20 +310,20 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     playwright.expect(page.locator("body")).not_to_contain_text("PRIVATE_DO_NOT_RENDER")
 
     page.locator("#domain-new").click()
-    goal.fill("Initialize from JSON")
+    goal.fill("Initialize a new task")
+    choose_option(harness, "opencode")
     advanced.click()
-    page.locator("#domain-show-json").click()
-    editor = page.locator("#domain-config-json")
-    generated = json.loads(editor.input_value())
-    assert generated["harness"] == "base_harness/codex"
-    editor.fill(json.dumps({**generated, "harness": "base_harness/opencode"}))
+    playwright.expect(research).to_be_checked()
+    questions.fill("6")
     page.locator("#domain-init").click()
     page.wait_for_url(f"{HOST}/domain.html?run={RUN_ID}")
     assert [path for path, _ in observed[-2:]] == ["/api/domain/preview", "/api/domain"]
     assert observed[-1][1] == observed[-2][1]
     assert observed[-1][1]["mode"] == "init"
-    assert "base_harness" not in observed[-1][1]
+    assert observed[-1][1]["base_harness"] == "opencode"
     assert observed[-1][1]["config"]["harness"] == "base_harness/opencode"
+    assert observed[-1][1]["config"]["data"] == {"questions": 6, "imports": []}
+    assert observed[-1][1]["config"]["web_research"] == {}
 
 
 def test_domain_pending_requests_keep_controls_and_known_run_in_place(workspace):
@@ -324,7 +332,7 @@ def test_domain_pending_requests_keep_controls_and_known_run_in_place(workspace)
     detail_path = f"/api/domain/{RUN_ID}"
     cold_id = "b" * 32
     record = {
-        "id": RUN_ID, "title": "Known run", "stage": "edit", "active": False, "final_test": "not_run",
+        "id": RUN_ID, "title": "Known run", "stage": "edit", "active": False,
         "comparison": {"adopted": True, "incumbent_score": 0.7, "candidate_score": 0.8, "gain": 0.1},
     }
 
@@ -378,12 +386,12 @@ def test_domain_pending_requests_keep_controls_and_known_run_in_place(workspace)
     playwright.expect(page.locator("#domain-overview")).to_have_text("Refreshed run")
     playwright.expect(page.locator("#domain-step")).to_be_enabled()
 
-    final = page.locator("#domain-final-status")
-    final_box = final.bounding_box()
+    comparison = page.locator("#domain-comparison-summary")
+    comparison_box = comparison.bounding_box()
     with page.expect_request("**" + detail_path + "/step"):
         page.locator("#domain-step").click()
     playwright.expect(page.locator("#domain-action-status")).to_be_visible()
-    assert final.bounding_box() == final_box
+    assert comparison.bounding_box() == comparison_box
     routes[("POST", detail_path + "/step")].fulfill(json={**record, "title": "Refreshed run"})
     playwright.expect(page.locator("#domain-action-status")).to_be_hidden()
 
@@ -393,6 +401,35 @@ def test_domain_pending_requests_keep_controls_and_known_run_in_place(workspace)
     playwright.expect(page.locator("#domain-detail")).to_have_attribute("aria-busy", "true")
     playwright.expect(page.locator("#domain-run-id")).to_have_text(cold_id)
     playwright.expect(page.locator("#domain-comparison-summary")).to_have_text("")
-    playwright.expect(page.locator("#domain-final-status")).to_have_text("")
-    routes[("GET", cold_path)].fulfill(json={"id": cold_id, "stage": "frozen", "final_test": "not_run"})
-    playwright.expect(page.locator("#domain-final-form")).to_be_visible()
+    routes[("GET", cold_path)].fulfill(json={
+        "id": cold_id, "stage": "plan_data", "data_plan": None, "data_counts": {"train": 0, "validation": 0},
+    })
+    playwright.expect(page.locator("#domain-stage-status")).to_have_text(
+        "Planning capability coverage" if language == "en" else "规划能力覆盖"
+    )
+    playwright.expect(page.locator('#domain-stages li[data-stage-group="data"]')).to_have_attribute("data-state", "current")
+    playwright.expect(page.locator("#domain-summary-metrics")).to_be_hidden()
+
+    with page.expect_request("**" + cold_path):
+        page.locator("#domain-refresh").click()
+    routes[("GET", cold_path)].fulfill(json={
+        "id": cold_id, "stage": "frozen", "validation": {"score": 0.8},
+        "data_plan": {"train": 11, "validation": 7},
+        "data_counts": {"train": 9, "validation": 5},
+    })
+    playwright.expect(page.locator("#domain-stage-status")).to_have_text(
+        "Harness frozen" if language == "en" else "Harness 已冻结"
+    )
+    playwright.expect(page.locator("#domain-metrics")).to_contain_text("80%")
+    counts = [
+        ("#domain-summary-metrics", "Planned training questions", "计划训练题数", 11),
+        ("#domain-summary-metrics", "Planned validation questions", "计划验证题数", 7),
+        ("#domain-metrics", "Training questions", "训练题数", 9),
+        ("#domain-metrics", "Validation questions", "验证题数", 5),
+    ]
+    for section, en, zh, count in counts:
+        label = page.get_by_text(en if language == "en" else zh, exact=True)
+        tile = page.locator(section).locator("div").filter(has=label)
+        playwright.expect(tile.locator("dd")).to_have_text(str(count))
+    playwright.expect(page.locator("#domain-actions")).to_be_hidden()
+    playwright.expect(page.locator("#domain-final-form")).to_have_count(0)

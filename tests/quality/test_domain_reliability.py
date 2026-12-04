@@ -1,4 +1,4 @@
-"""Offline controls for dedup publication, scorer trust and final-test continuation."""
+"""Offline controls for dedup publication, scorer trust and measurement retries."""
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 
 from harnessgrad.customization.workflow import (
-    agents, artifacts, data, execution, final_test, grading, relations, retrieval, runtime_contract, worker,
+    agents, artifacts, data, execution, grading, relations, retrieval, runtime_contract, worker,
 )
-from harnessgrad.customization.workflow.contracts import UnresolvedReview, digest, read_json
+from harnessgrad.customization.workflow.contracts import UnresolvedReview, read_json
 from harnessgrad.customization.workflow.engine import Workflow
-from harnessgrad.customization.workflow.store import Store, atomic, lock
+from harnessgrad.customization.workflow.store import Store
 from test_domain_customization import fixture_config, fixture_questions, endpoint, drive
 
 
@@ -272,111 +272,42 @@ def test_judge_structural_repair_uses_original_deadline_and_triggers_audit(tmp_p
     assert len(Model.calls) == 3 and Model.calls[0] == Model.calls[1]
 
 
-def test_final_resume_keeps_wrong_scores_and_saved_multiturn_answers(tmp_path, monkeypatch):
+def test_validation_retry_keeps_wrong_scores_and_saved_multiturn_answers(tmp_path, monkeypatch):
     monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
-    flow = Workflow(tmp_path / 'run'); config = fixture_config(tmp_path)
+    config = fixture_config(tmp_path)
     config['execution']['judge_audit_fraction'] = 0
-    flow.initialize(config); state = flow.store.read(); state['stage'] = 'frozen'; flow.store.save(state)
-    before = (flow.store.root / 'state.json').read_bytes()
+    path = Path(config['harness'])
     rows = fixture_questions(2)
     rows[1]['turns'] = [{'prompt': 'How long?', 'scoring': RULE}, {'prompt': 'Repeat it.', 'scoring': RULE}]
-    dataset = tmp_path / 'final.json'; atomic(dataset, {'questions': rows})
-    monkeypatch.setattr(Store, 'launch', lambda *a, **kw: None)
+    payload = {'config': config, 'candidate': {'path': str(path), 'sha256': artifacts.identity(path)},
+               'questions': rows, 'models': {}, 'sample': 'formal', 'run_id': 'validation-retry'}
+    root = tmp_path / 'run'
     actor_calls, judge_calls = [], []
-    def actor(repo, task, **kw):
+
+    def actor(repo, task, **kwargs):
         actor_calls.append(task)
-        return {'answer': '24 hours' if len(actor_calls) > 1 else 'wrong', 'exit_code': 0, 'trace': '', 'verdict': {}}
-    def judge(role, context, **kw):
+        answer = '24 hours' if len(actor_calls) > 1 else 'wrong'
+        return {'answer': answer, 'exit_code': 0, 'trace': '', 'verdict': {}}
+
+    def judge(role, context, **kwargs):
         judge_calls.append(context)
-        if len(judge_calls) == 2: raise RuntimeError('fixture judge 502')
+        if len(judge_calls) == 2:
+            raise RuntimeError('fixture judge 502')
         return judgment(context)
+
     monkeypatch.setattr(agents, 'invoke', judge)
-    assert final_test.launch(flow, dataset)['status'] == 'running'
-    with monkeypatch.context() as inspection:
-        def unexpected_launch(*args, **kwargs):
-            pytest.fail('status launched a missing final-test worker')
-        inspection.setattr(Store, 'launch', unexpected_launch)
-        assert flow.status()['final_test'] == 'running'
-    store = Store(flow.store.root / 'final-test')
-    def complete_attempt():
-        pending = store.read()['pending']; directory = store.root / 'jobs' / pending['id']
-        request = read_json(directory / 'request.json')
-        try:
-            output = execution.measure(request['payload'], run_root=store.root, progress=lambda _: None, actor=actor)
-            result = {'status': 'completed', 'output': output}
-        except RuntimeError as exc:
-            result = {'status': 'failed', 'error': str(exc)}
-        atomic(directory / 'result.json', {**result, 'input_sha256': digest(request)})
-        return final_test.poll(flow)
-    assert complete_attempt()['status'] == 'incomplete'
-    receipts = {p: p.read_bytes() for p in (store.root / 'observations').glob('*.json')}
-    assert len(receipts) == 1 and read_json(next(iter(receipts)))['score'] == 0
-    old_job = store.read()['pending']['id']
-    assert final_test.launch(flow, dataset)['status'] == 'incomplete'
-    relocated = tmp_path / 'relocated-final.json'; atomic(relocated, {'questions': rows})
-    with pytest.raises(ValueError, match='dataset path changed'):
-        final_test.launch(flow, relocated, resume=True)
-    with lock(store.root / 'jobs' / old_job / '.execution.lock'):
-        with pytest.raises(ValueError, match='still active'): final_test.launch(flow, dataset, resume=True)
-    with monkeypatch.context() as child_check:
-        atomic(store.root / 'jobs' / old_job / 'started.json', {'pgid': 12345})
-        child_check.setattr(final_test, 'group_active', lambda pgid: pgid == 12345)
-        with pytest.raises(ValueError, match='child is still active'):
-            final_test.launch(flow, dataset, resume=True)
-    atomic(store.root / 'jobs' / old_job / 'started.json', {})
-    assert final_test.launch(flow, dataset, resume=True)['status'] == 'running'
-    new_job = store.read()['pending']['id']; assert new_job != old_job
-    assert flow.status()['final_test'] == 'running'
-    assert final_test.launch(flow, dataset, resume=True)['status'] == 'running'
-    assert store.read()['pending']['id'] == new_job  # Attach, no duplicate scheduling.
-    result = complete_attempt()
-    assert result['status'] == 'completed' and len(actor_calls) == 3
-    assert judge_calls[1] == judge_calls[2]  # Failed scorer receives the identical saved dialogue/answer.
-    assert all(p.read_bytes() == content for p, content in receipts.items())
-    assert len(list((store.root / 'reports').glob('*.json'))) == 2
-    assert (flow.store.root / 'state.json').read_bytes() == before
-    assert final_test.launch(flow, dataset, resume=True)['status'] == 'completed'
-    rows[0]['turns'][0]['prompt'] += ' changed'; atomic(dataset, {'questions': rows})
-    with pytest.raises(ValueError, match='different inputs'): final_test.launch(flow, dataset, resume=True)
+    with pytest.raises(RuntimeError, match='fixture judge 502'):
+        execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
+    receipt, = (root / 'observations').glob('*.json')
+    assert read_json(receipt)['score'] == 0
+    previous = receipt.read_bytes()
 
-
-def test_final_rubric_dispute_reports_incomplete_and_blocks_identical_resume(tmp_path, monkeypatch):
-    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
-    monkeypatch.setattr(Store, 'launch', lambda *a, **kw: None)
-    flow = Workflow(tmp_path / 'run')
-    config = fixture_config(tmp_path)
-    config['execution']['judge_audit_fraction'] = 1
-    flow.initialize(config)
-    state = flow.store.read()
-    state['stage'] = 'frozen'
-    flow.store.save(state)
-    before = (flow.store.root / 'state.json').read_bytes()
-    rows = fixture_questions(1)
-    rows[0]['turns'] = [{'prompt': 'How long?', 'scoring': RULE}]
-    dataset = tmp_path / 'final.json'
-    atomic(dataset, {'questions': rows})
-
-    def actor(*args, **kw):
-        return {'answer': '24 hours', 'exit_code': 0, 'trace': '', 'verdict': {}}
-
-    measure = execution.measure
-    monkeypatch.setattr(execution, 'measure', lambda payload, **kw: measure(payload, actor=actor, **kw))
-    monkeypatch.setattr(agents, 'invoke', lambda role, context, **kw:
-                        judgment(context, 'met' if role == 'judge' else 'not_met'))
-    assert final_test.launch(flow, dataset)['status'] == 'running'
-    store = Store(flow.store.root / 'final-test')
-    job = store.root / 'jobs' / store.read()['pending']['id']
-    assert worker.main([str(job)]) == 1
-    report = final_test.poll(flow)
-    assert report['status'] == 'incomplete' and report['unresolved_review'] == 'rubric_judgment'
-    assert 'score' not in report and not list((store.root / 'observations').glob('*.json'))
-    # The inline worker has returned, although the test process is alive.
-    monkeypatch.setattr(final_test, 'alive', lambda *_: False)
-    monkeypatch.setattr(final_test, 'group_active', lambda *_: False)
-    with pytest.raises(ValueError, match='resume would reuse the same judgments'):
-        final_test.launch(flow, dataset, resume=True)
-    assert list((store.root / 'jobs').iterdir()) == [job]
-    assert (flow.store.root / 'state.json').read_bytes() == before
+    result = execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
+    assert result['measurements'][rows[0]['id']][0]['score'] == 0
+    assert result['measurements'][rows[1]['id']][0]['score'] == 1
+    assert len(actor_calls) == 3
+    assert judge_calls[1] == judge_calls[2]
+    assert receipt.read_bytes() == previous
 
 
 def test_thousand_questions_candidate_retrieval_is_bounded_not_all_pairs(tmp_path):
@@ -385,9 +316,8 @@ def test_thousand_questions_candidate_retrieval_is_bounded_not_all_pairs(tmp_pat
     assert result['metadata']['semantic_enabled'] is False
 
 
-def test_real_workers_calibrate_rubrics_then_complete_customization_and_final_test(tmp_path, endpoint):
-    import time
-    env, requests, mode = endpoint; mode['rubric'] = True
+def test_real_workers_calibrate_rubrics_then_complete_customization(tmp_path, endpoint):
+    env, _, mode = endpoint; mode['rubric'] = True
     config = fixture_config(tmp_path); config['execution']['judge_audit_fraction'] = 1
     flow = Workflow(tmp_path / 'run', env=env); flow.initialize(config)
     state = drive(flow, timeout=120)
@@ -396,20 +326,6 @@ def test_real_workers_calibrate_rubrics_then_complete_customization_and_final_te
     assert list((flow.store.root / 'grading' / 'calibration').rglob('audit.json'))
     sample = next(iter(state['validation_measurements'].values()))[0]['turns'][0]
     assert sample['judgment']['review'] and sample['judge_usage']['logical_calls'] == 2
-    final = tmp_path / 'final.json'; rows = fixture_questions(2)
-    for row in rows:
-        row['turns'][0]['scoring'] = {'kind': 'rubric', 'reference': row['turns'][0]['scoring']['answers'][0],
-                                     'criteria': ['Return the reversed label.']}
-    atomic(final, {'questions': rows})
-    before = (flow.store.root / 'state.json').read_bytes()
-    final_test.launch(flow, final)
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        report = final_test.poll(flow)
-        if report['status'] != 'running': break
-        time.sleep(.03)
-    assert report['status'] == 'completed'
-    assert (flow.store.root / 'state.json').read_bytes() == before
 
 
 def test_custom_embedding_credential_does_not_enter_actor_environment(tmp_path, monkeypatch):

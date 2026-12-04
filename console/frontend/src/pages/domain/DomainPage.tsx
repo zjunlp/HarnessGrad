@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import PageHeader from '../../components/PageHeader';
 import { getJson } from '../../core/http';
 import { useConsoleLocation } from '../../core/navigation';
-import { finalStates, useDomainText } from './copy';
+import { useDomainText } from './copy';
 import type { DomainCopyKey } from './copy';
 import { dateOf, failedRun, formatNumber, runHref, stageLabel } from './model';
 import type { RunDetail } from './model';
@@ -29,7 +29,7 @@ function HistoryRow({ run, current, close, calendar }: {
   const tone = run.active ? 'running' : failed ? 'failed' : run.stage === 'frozen' ? 'frozen' : '';
   let stage = stageLabel(run.stage, language);
   if (run.active) {
-    stage = run.final_test === 'running' ? finalStates.running[language === 'zh' ? 1 : 0] : tx('running') + ' · ' + stage;
+    stage = tx('running') + ' · ' + stage;
   } else if (failed && !['initialization_failed', 'incomplete'].includes(run.stage)) {
     stage = tx('failed') + ' · ' + stage;
   }

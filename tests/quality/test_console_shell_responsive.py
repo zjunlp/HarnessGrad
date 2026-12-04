@@ -68,7 +68,7 @@ def test_shell_fits_mobile_in_both_languages():
                             playwright.expect(page.get_by_role("button", name=start_label, exact=True)).to_be_visible()
                             playwright.expect(page.locator('textarea:visible')).to_have_count(1)
                             playwright.expect(page.locator('#domain-rules')).to_be_hidden()
-                            playwright.expect(page.locator('#domain-config-file')).to_be_hidden()
+                            playwright.expect(page.locator('#domain-web-research')).to_be_hidden()
                             sidebar_toggle = page.locator('#sidebar-toggle')
                             playwright.expect(sidebar_toggle).to_have_attribute('aria-expanded', 'false')
                             playwright.expect(page.locator('#sidebar')).to_be_hidden()
@@ -80,8 +80,7 @@ def test_shell_fits_mobile_in_both_languages():
                             playwright.expect(page.locator('#sidebar')).to_be_hidden()
                             page.locator('#domain-advanced summary').first.click()
                             playwright.expect(page.locator('#domain-rules')).to_be_visible()
-                            page.locator('#domain-show-json').click()
-                            playwright.expect(page.locator('#domain-config-file')).to_be_visible()
+                            playwright.expect(page.locator('#domain-web-research')).to_be_checked()
                     sections = (['Experiments & evaluation', 'Customize Harness'] if language == 'en'
                                 else ['实验与评测', '定制 Harness'])
                     heading = 'Personal workspace' if language == 'en' else '个人工作台'

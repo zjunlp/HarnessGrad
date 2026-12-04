@@ -10,7 +10,7 @@ The shared layer provides reusable mechanisms; each workflow remains responsible
 | --- | --- | --- | --- | --- |
 | Input and feedback | Study channel and measured history | Selected text and caller-labeled feedback | Imported or constructed development data, training records and validation summaries | Selected project instructions, session excerpts and explicit corrections |
 | Proposal mechanisms | Method entry points and experiment-specific selection | Shared stages composed for supplied text surfaces | Main plans and Improve edits one candidate using allowed feedback | A model plans a change and proposes edits to the frozen instruction text |
-| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | Candidate text and diff | Authored-QA training, independent validation and a separate frozen-version test | A supported offline check compares the original and candidate instructions |
+| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | Candidate text and diff | Authored-QA training and independent development validation, with measurements retained for delivery | A supported offline check compares the original and candidate instructions |
 | Candidate adoption | Experiment measurement and selection | Caller reviews the diff | Scheduler applies the configured validation acceptance policy | User reviews the proposal and any comparison receipt |
 
 The [proposal guide](customization.md) covers `customize inspect/collect/propose/review/patch`.

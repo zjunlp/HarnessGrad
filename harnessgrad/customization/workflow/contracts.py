@@ -114,7 +114,7 @@ def validate_main_decision(decision, *, allowed_actions, training_ids=()):
 
 
 def configuration(raw, *, base):
-    """Resolve explicit paths, without opening tests or discovering a local dataset."""
+    """Validate the workflow configuration and resolve its declared input paths."""
     allowed = {'schema', 'goal', 'harness', 'sources', 'protocol', 'data', 'execution',
                'acceptance', 'target', 'seed', 'web_research', 'plugins'}
     if not isinstance(raw, dict) or set(raw) - allowed:
@@ -164,14 +164,11 @@ def configuration(raw, *, base):
     if not protocol['external_knowledge'] and protocol['network'] != 'none':
         raise ValueError('closed-book protocol cannot grant internet access')
     if 'web_research' in result:
-        if not protocol['external_knowledge']:
-            raise ValueError('web_research requires a protocol that permits external development material')
         from .web_sources import configuration as web_configuration
         result['web_research'] = web_configuration(result['web_research'])
     data = result.get('data')
-    if (not isinstance(data, dict) or not {'questions', 'validation_fraction'} <= set(data)
-            or set(data) - {'questions', 'validation_fraction', 'batch_size', 'imports', 'retrieval'}):
-        raise ValueError('data needs questions and validation_fraction')
+    if not isinstance(data, dict) or set(data) - {'questions', 'validation_fraction', 'batch_size', 'imports', 'retrieval'}:
+        raise ValueError('invalid development data configuration')
     declarations = data.get('imports', [])
     if not isinstance(declarations, list):
         raise ValueError('data imports must be a list')
@@ -190,16 +187,21 @@ def configuration(raw, *, base):
         if declaration['format'] not in ('json', 'jsonl', 'csv'):
             raise ValueError('development import format must be json, jsonl or csv')
         if declaration['purpose'] not in ('train', 'validation', 'pool'):
-            raise ValueError('development imports accept train, validation or pool; tests are separate')
+            raise ValueError('development imports accept train, validation or pool')
     if declarations:
+        if not {'questions', 'validation_fraction'} <= data.keys():
+            raise ValueError('development imports need questions and validation_fraction')
         if type(data['questions']) is not int or data['questions'] < 0:
             raise ValueError('questions must be a nonnegative generated-question count')
         purposes = {item['purpose'] for item in declarations}
         if data['questions'] == 0 and 'pool' not in purposes and purposes != {'train', 'validation'}:
             raise ValueError('a missing development partition requires a positive generated-question count')
-    else:
+    elif 'questions' in data:
         positive_int(data['questions'], 'questions')
-    number(data['validation_fraction'], 'validation_fraction', minimum=0.01, maximum=0.99)
+        if data['questions'] == 1 and 'validation_fraction' not in data:
+            raise ValueError('automatic coverage requires at least two questions to plan both splits')
+    if 'validation_fraction' in data:
+        number(data['validation_fraction'], 'validation_fraction', minimum=0.01, maximum=0.99)
     if 'batch_size' in data:
         positive_int(data['batch_size'], 'batch_size')
     if 'retrieval' in data:

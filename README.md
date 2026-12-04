@@ -228,7 +228,7 @@ The workflow starts with a domain task. Develop a harness on examples you can tr
 
 <p align="center"><a href=".github/assets/showcase/ocean.gif"><img src=".github/assets/showcase/ocean.gif" alt="Ocean Harness assembles research evidence and returns a sourced answer" width="800"></a></p>
 
-If a domain benchmark supplies only a test set, reserve it for the final evaluation. Use separate domain sources to construct training and validation questions. The domain workflow evaluates a baseline, edits candidate source and checks candidate changes against validation tasks. Compatible harnesses can also install versioned plugins from the library. [Domain workflow](docs/domain-customization.md) · [Plugin library and supported formats](docs/harness-plugins.md)
+Prepare training and validation questions for the domain from reference sources or supplied development data. The workflow measures a baseline, uses training evidence to improve one candidate at a time and compares candidates on validation questions. Compatible harnesses can install versioned plugins from the library. The workflow freezes the adopted version and records its validation measurements and plugin bundle status for delivery. [Domain workflow](docs/domain-customization.md) · [Plugin library and supported formats](docs/harness-plugins.md)
 
 <a id="customize-installation"></a>
 

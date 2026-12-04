@@ -327,8 +327,8 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(c
     assert initialized["summary"] == {"source_count": 1, "import_count": 0, "questions": 12, "trials": 1}
     assert initialized["phase"] == 1 and initialized["attempt"] == 0
     assert initialized["data_counts"] == {"train": 0, "validation": 0}
+    assert initialized["data_plan"] is None
     assert initialized["validation"] is None
-    assert initialized["final_test"] == "not_run"
 
     source = Path(configuration["base_dir"]) / configuration["config"]["harness"]
     state_path = runs / run_id / "state.json"
@@ -394,7 +394,47 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(c
         assert configuration["config"]["goal"] not in public
 
 
-def test_actions_guard_final_test_and_dispatch_one_local_step(console, configuration):
+def test_domain_reports_question_plan_counts_for_an_auto_sized_run(console, configuration):
+    port, runs = console
+    configuration["config"]["data"] = {}
+    assert request(port, "POST", "/api/domain/preview", configuration) == (200, {"ok": True})
+    detail = initialize(port, configuration)
+    assert detail["summary"] == {"source_count": 1, "import_count": 0, "questions": None, "trials": 1}
+    assert detail["data_plan"] is None
+    assert detail["data_counts"] == {"train": 0, "validation": 0}
+
+    run_id = detail["id"]
+    path = f"/api/domain/{run_id}"
+    state_path = runs / run_id / "state.json"
+    state = json.loads(state_path.read_bytes())
+    state.update(stage="plan_data", awaiting="plan_data", pending={"id": "a" * 32, "kind": "agent"})
+    atomic(state_path, state)
+    status, planning = request(port, "GET", path)
+    assert status == 200
+    assert planning["stage"] == "plan_data"
+    assert planning["job"]["operation"] == "plan_data"
+
+    counts = {"train": 1, "validation": 1}
+    plan = {
+        "scenarios": [{"id": f"scenario-{index}", "capability": "private-capability",
+                       "description": f"private-description-{index}", "purpose": purpose}
+                      for index, purpose in enumerate(counts, 1)],
+        "counts": counts,
+    }
+    state.update(stage="build", awaiting=None, pending=None, data_plan=plan)
+    atomic(state_path, state)
+    status, planned = request(port, "GET", path)
+    assert status == 200
+    assert planned["summary"]["questions"] == sum(counts.values())
+    assert planned["data_plan"] == counts
+    assert planned["data_counts"] == {"train": 0, "validation": 0}
+    status, listing = request(port, "GET", "/api/domain")
+    assert status == 200
+    assert listing["runs"][0]["data_plan"] == counts
+    assert "private-" not in json.dumps([planned, listing])
+
+
+def test_domain_actions_validate_and_dispatch_one_local_step(console, configuration):
     import fcntl
 
     port, runs = console
@@ -408,7 +448,7 @@ def test_actions_guard_final_test_and_dispatch_one_local_step(console, configura
     before = state_path.read_bytes()
 
     assert request(port, "POST", path + "/test",
-                   {"dataset": str(runs.parent / "does-not-exist.json")})[0] == 409
+                   {"dataset": str(runs.parent / "does-not-exist.json")}) == (404, {"error": "unknown endpoint"})
     assert request(port, "POST", path + "/resume", {"dataset": "not-an-option"})[0] == 400
     assert request(port, "POST", path + "/step", {"recovery_note": "not-an-option"})[0] == 400
     with (run_root / "jobs" / ".console" / "controller.lock").open("rb") as controller:
@@ -418,7 +458,6 @@ def test_actions_guard_final_test_and_dispatch_one_local_step(console, configura
         assert status == 409 and busy["error"] == "domain-run-active"
 
     assert state_path.read_bytes() == before
-    assert not (run_root / "final-test").exists()
 
     status, accepted = request(port, "POST", path + "/step", {})
     assert status == 202, accepted

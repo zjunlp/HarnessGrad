@@ -114,7 +114,7 @@ def private_artifact_paths(run_root):
     """Evaluator artifacts, excluding public Harness workspaces under this root."""
     return tuple(Path(run_root) / name for name in
                  ('state.json', 'jobs', 'observations', 'delivery.json', 'delivery', 'plugin-pins',
-                  'imports', 'validation-versions', 'checkpoints', 'relations', 'grading', 'reports', 'report.json'))
+                  'imports', 'validation-versions', 'checkpoints', 'relations', 'grading'))
 
 
 def measure(payload, *, run_root, progress, actor=None):
@@ -212,9 +212,7 @@ def _measure(payload, *, run_root, progress, actor=None):
                             harness_runtime_identity=runtime_id,
                             _private_paths=(
                                 *private_artifact_paths(run_root),
-                                Path(run_root) / 'final-test',
-                                *(Path(item['path']) for item in config['data'].get('imports', [])),
-                                *(Path(path) for path in payload.get('private_paths', []))))
+                                *(Path(item['path']) for item in config['data'].get('imports', []))))
                 atomic(attempt_root / f'actor-turn-{turn_index}.json', raw)
                 # Retain the existing latest-result location for inspection tools.
                 atomic(trial_root / f'actor-turn-{turn_index}.json', raw)

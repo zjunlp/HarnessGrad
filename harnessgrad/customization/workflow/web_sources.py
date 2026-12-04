@@ -5,7 +5,7 @@ from hashlib import sha256
 import html
 from http.client import HTTPException
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from eval.service.web_gateway import ProviderError, WebGateway, fetch_page
 
@@ -22,31 +22,22 @@ def _host(value):
 
 
 def configuration(raw):
-    allowed = {'public_topic', 'allowed_domains', 'excluded_terms', 'max_pages'}
+    allowed = {'public_topic', 'allowed_domains', 'max_pages'}
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError('invalid web_research configuration')
-    topic = text(raw.get('public_topic'), 'web_research public_topic').strip()
     domains = raw.get('allowed_domains', [])
     if not isinstance(domains, list) or any(not isinstance(item, str) for item in domains):
         raise ValueError('web_research allowed_domains must be a list of hostnames')
     domains = sorted({_host(item) for item in domains})
     if any(not re.fullmatch(r'[a-z0-9-]+(\.[a-z0-9-]+)*', item) for item in domains):
         raise ValueError('web_research allowed_domains must contain hostnames only')
-    exclusions = raw.get('excluded_terms', [])
-    if not isinstance(exclusions, list):
-        raise ValueError('web_research excluded_terms must be a list')
-    exclusions = sorted({' '.join(text(item, 'excluded search term').casefold().split()) for item in exclusions})
     pages = positive_int(raw.get('max_pages', 4), 'web_research max_pages')
     if pages > MAX_QUERIES * RESULTS_PER_QUERY:
         raise ValueError('web_research max_pages exceeds the number of search results available per job')
-    if _excluded(exclusions, topic):
-        raise ValueError('web_research public_topic contains an excluded term')
-    return {'public_topic': topic, 'allowed_domains': domains, 'excluded_terms': exclusions, 'max_pages': pages}
-
-
-def _excluded(terms, *values):
-    content = ' '.join(' '.join(unquote(value).casefold().split()) for value in values)
-    return any(term in content for term in terms)
+    policy = {'allowed_domains': domains, 'max_pages': pages}
+    if 'public_topic' in raw:
+        policy['public_topic'] = text(raw['public_topic'], 'web_research public_topic').strip()
+    return policy
 
 
 def _admit_url(url, policy):
@@ -62,8 +53,6 @@ def _admit_url(url, policy):
     host = _host(parsed.hostname)
     if domains and not any(host == domain or host.endswith('.' + domain) for domain in domains):
         raise ValueError('source hostname is outside the approved domains')
-    if _excluded(policy.get('excluded_terms', ()), url):
-        raise ValueError('source URL matches an excluded term')
 
 
 def load(source, *, timeout, policy=None, excerpt_limit=None, fetch=None):
@@ -85,8 +74,6 @@ def load(source, *, timeout, policy=None, excerpt_limit=None, fetch=None):
         content = html.unescape(re.sub(r'<[^>]+>', ' ', cleaned))
     else:
         content = raw
-    if _excluded(policy.get('excluded_terms', ()), source.get('title', ''), raw, content):
-        raise ValueError('source text matches an excluded term')
     text(content, 'source content')
     excerpt = excerpt_limit is not None and len(content) > excerpt_limit
     if excerpt:
@@ -98,7 +85,7 @@ def load(source, *, timeout, policy=None, excerpt_limit=None, fetch=None):
                     'excerpt': excerpt}}
 
 
-def _queries(reply, policy):
+def _queries(reply):
     values = reply.get('queries') if isinstance(reply, dict) and set(reply) == {'queries'} else None
     if not isinstance(values, list) or not 1 <= len(values) <= MAX_QUERIES:
         raise ValueError('web query planner must return between one and four queries')
@@ -107,8 +94,6 @@ def _queries(reply, policy):
         query = text(value, 'web query').strip()
         if len(query) > 400 or any(ord(c) < 32 or ord(c) == 127 for c in query):
             raise ValueError('web queries must be single-line search phrases of at most 400 characters')
-        if _excluded(policy['excluded_terms'], query):
-            raise ValueError('web query matches an excluded term')
         if query not in queries:
             queries.append(query)
     return queries
@@ -125,7 +110,7 @@ def _search(gateway, queries, policy, known_urls, progress):
                 _admit_url(url, policy)
             except ValueError:
                 continue
-            if url in known_urls or url in results or _excluded(policy['excluded_terms'], title, snippet):
+            if url in known_urls or url in results:
                 continue
             results[url] = {'id': 'result-' + str(len(results) + 1), 'url': url,
                             'title': title[:400], 'snippet': snippet[:800], 'query': query}
@@ -151,7 +136,7 @@ def discover(policy, *, timeout, record_path, known_urls, invoke, progress=lambd
             raise ValueError('web_research requires a configured search provider')
         progress({'phase': 'query'})
         query_reply = invoke('web_query', {**context, 'max_queries': MAX_QUERIES}, timeout=timeout)
-        queries = _queries(query_reply['reply'], policy)
+        queries = _queries(query_reply['reply'])
         provider = gateway.search
         try:
             matches = _search(gateway, queries, policy, set(known_urls), progress)

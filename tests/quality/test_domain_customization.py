@@ -1,21 +1,18 @@
 """Domain workflow: real local workers/sandbox, synthetic data, no external models."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
-import subprocess
-import sys
 import threading
 import time
 
 import pytest
 
-from harnessgrad.customization.workflow import acceptance, agents, artifacts, data, execution, final_test
+from harnessgrad.customization.workflow import acceptance, agents, artifacts, data, execution
 from harnessgrad.customization.workflow.contracts import SCHEMA, configuration, digest, read_json
 from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.customization.workflow.store import atomic, Store
@@ -583,7 +580,6 @@ def test_full_workflow_real_workers_sandbox_and_independent_adoption(tmp_path, e
             if 'validation' in context:
                 assert 'per_task' not in context['validation']
     assert 'fixture-secret' not in (tmp_path / 'run' / 'state.json').read_text()
-    assert read_json(tmp_path / 'run' / 'delivery.json')['final_test'] == 'not_run'
     assert (Path(config['harness']) / 'agent.py').read_text() == actor_source()
 
 
@@ -674,43 +670,14 @@ def test_reconnect_and_acceptance_restart_are_idempotent(tmp_path, endpoint):
     assert sum(event['kind'] == 'acceptance' for event in finished['events']) == 1
 
 
-def test_final_test_has_separate_state_and_no_feedback_path(tmp_path, endpoint):
-    env, requests, _ = endpoint
-    flow = Workflow(tmp_path / 'run', env=env)
-    flow.initialize(fixture_config(tmp_path))
-    state = drive(flow)
-    assert state['stage'] == 'frozen', state.get('error')
-    before = (flow.store.root / 'state.json').read_bytes()
-    calls = len(requests)
-    fixture = tmp_path / 'explicit-final.json'
-    atomic(fixture, {'questions': fixture_questions(2)})
-    def cli(*args):
-        result = subprocess.run([sys.executable, '-m', 'harnessgrad.cli', 'customize', 'workflow',
-                                 *args, '--run-dir', str(flow.store.root)],
-                                cwd=ROOT, env=env, capture_output=True, text=True, check=True, timeout=30)
-        return json.loads(result.stdout)
+def test_workflow_cli_does_not_accept_test(tmp_path, capsys):
+    from harnessgrad.cli import main
 
-    assert cli('test', '--dataset', str(fixture), '--detach')['status'] == 'running'
-    test_root = flow.store.root / 'final-test'
-    job, = (test_root / 'jobs').iterdir()
-    deadline = time.monotonic() + 30
-    while not (job / 'result.json').exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert read_json(job / 'result.json')['status'] == 'completed'
-    fixture.rename(tmp_path / 'archived-final.json')
-    with ThreadPoolExecutor(3) as pool:
-        statuses = list(pool.map(cli, ['status'] * 3))
-    assert [s['final_test'] for s in statuses] == ['completed'] * 3
-    assert cli('status')['final_test'] == 'completed'
-    report = read_json(test_root / 'report.json')
-    assert report['status'] == 'completed' and report['score'] == 1
-    assert list((test_root / 'jobs').iterdir()) == [job]
-    archive, = (test_root / 'reports').iterdir()
-    assert archive.stem == job.name and read_json(archive) == report
-    finished = [e for e in read_json(test_root / 'state.json')['events'] if e['kind'] == 'attempt_finished']
-    assert [event['job'] for event in finished] == [job.name]
-    assert len(requests) == calls
-    assert (flow.store.root / 'state.json').read_bytes() == before
+    with pytest.raises(SystemExit) as error:
+        main(['customize', 'workflow', 'test', '--run-dir', str(tmp_path / 'run'),
+              '--dataset', str(tmp_path / 'dataset.json')])
+    assert error.value.code == 2
+    assert "invalid choice: 'test'" in capsys.readouterr().err
 
 
 def test_measurement_resumes_only_unfinished_trials_and_checks_identity(tmp_path, monkeypatch):
@@ -844,15 +811,13 @@ def test_untrusted_edits_and_scorer_code_are_isolated(tmp_path):
     assert execution.command_score(rule, 'wrong', timeout=10, scratch=tmp_path) == 0
 
 
-def test_main_cannot_change_rules_or_read_unfrozen_test(tmp_path, endpoint):
+def test_main_cannot_force_adoption_or_change_model_identity(tmp_path, endpoint):
     env, _, _ = endpoint
     flow = Workflow(tmp_path / 'run', env=env)
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
     with pytest.raises(ValueError, match='unavailable'):
         flow._decide(state, {'action': 'adopt', 'reason': 'I like it', 'confidence': 1})
-    with pytest.raises(ValueError, match='frozen'):
-        final_test.launch(flow, tmp_path / 'NONEXISTENT_PRIVATE_TEST')
     state['models']['METHOD']['MODEL'] = 'different'
     flow.store.save(state)
     with pytest.raises(ValueError, match='model or endpoint'):

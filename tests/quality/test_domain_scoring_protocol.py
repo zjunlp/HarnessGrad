@@ -1,11 +1,10 @@
-"""Fixed public scoring rules survive model agreement, imports and final execution."""
+"""Fixed public scoring rules survive model agreement, imports and execution."""
 from copy import deepcopy
 import json
-import time
 
 import pytest
 
-from harnessgrad.customization.workflow import data, execution, final_test, import_mapping
+from harnessgrad.customization.workflow import data, execution, import_mapping
 from harnessgrad.customization.workflow.contracts import configuration
 from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.customization.workflow.store import atomic
@@ -137,7 +136,7 @@ def test_direct_measurement_refuses_wrong_settings_before_any_actor_or_runtime(t
     assert not root.exists()
 
 
-def test_real_workers_repair_protocol_mismatch_and_guard_final_input(tmp_path, endpoint):
+def test_real_workers_repair_import_protocol_mismatch(tmp_path, endpoint):
     env, requests, mode = endpoint
     mode.update(wrong_protocol_once=True, retry_errors=True)
     config = fixture_config(tmp_path)
@@ -156,21 +155,3 @@ def test_real_workers_repair_protocol_mismatch_and_guard_final_input(tmp_path, e
     reviews = [json.loads(r['messages'][1]['content']) for r in requests
                if 'independent data verifier reviewing a proposed import mapping' in r['messages'][0]['content']]
     assert len(reviews) == 1  # Invalid settings are blocked before independent review.
-    before = {name: (flow.store.root / name).read_bytes() for name in ('state.json', 'delivery.json')}
-    final = tmp_path / 'final.json'; rows = fixture_questions(2)
-    rows[0]['turns'][0]['scoring']['case_sensitive'] = False
-    atomic(final, {'questions': rows})
-    with pytest.raises(ValueError, match='case_sensitive'):
-        final_test.launch(flow, final)
-    assert not (flow.store.root / 'final-test' / 'state.json').exists()
-    rows[0]['turns'][0]['scoring']['case_sensitive'] = True
-    atomic(final, {'questions': rows})
-    assert final_test.launch(flow, final)['status'] == 'running'
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        report = final_test.poll(flow)
-        if report['status'] != 'running':
-            break
-        time.sleep(0.05)
-    assert report['status'] == 'completed' and report['score'] == 1
-    assert before == {name: (flow.store.root / name).read_bytes() for name in before}

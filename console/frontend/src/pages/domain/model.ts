@@ -2,8 +2,6 @@ import { previewErrors, stages } from './copy';
 import type { DomainCopyKey, DomainLanguage, DomainText } from './copy';
 
 export type StageGroup = 'data' | 'baseline' | 'candidates' | 'frozen';
-export type FinalState = 'not_run' | 'running' | 'completed' | 'incomplete';
-export type DomainMode = 'form' | 'json';
 export type CreateAction = 'run' | 'init';
 
 type Metric = number | null;
@@ -28,12 +26,11 @@ export type RunDetail = {
   failed_operation?: string | null;
   current_sha256?: string | null;
   data_counts?: { train: number; validation: number };
+  data_plan?: { train: number; validation: number } | null;
   validation?: Scores | null;
   comparison?: Comparison | null;
   comparisons?: Comparison[];
   summary?: { source_count: Metric; import_count: Metric; questions: Metric; trials: Metric } | null;
-  final_test?: FinalState;
-  final_result?: Scores | null;
   job?: { operation: string; completed: Metric; total: Metric } | null;
   progress?: { completed_comparisons: number; adopted_candidates: number };
   issue?: string | null;
@@ -86,8 +83,9 @@ export const formDefaults = {
   train: '',
   validation: '',
   pool: '',
-  questions: '12',
-  fraction: '50',
+  questions: '',
+  fraction: '',
+  webResearch: true,
   external: false,
   network: false,
   target: '',
@@ -105,15 +103,13 @@ export type FormDraft = typeof formDefaults;
 export type FormTextField = {
   [K in keyof FormDraft]: FormDraft[K] extends string ? K : never;
 }[keyof FormDraft];
-type InputTarget = FormTextField | 'config-json';
 type DataPurpose = 'train' | 'validation' | 'pool';
 const importPurposes: readonly DataPurpose[] = ['train', 'validation', 'pool'];
-type DomainConfig = Record<string, unknown>;
 
 export type CreateBody = {
-  config: DomainConfig;
+  config: ReturnType<typeof serializeForm>;
   mode: CreateAction;
-  base_harness?: string;
+  base_harness: string;
   base_dir?: string;
   title?: string;
 };
@@ -125,19 +121,20 @@ export class DraftError extends Error {
 }
 
 const split = (value: string) => value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-export function serializeForm(draft: FormDraft) {
+function serializeForm(draft: FormDraft) {
   const goal = draft.goal.trim();
-  const questions = Number(draft.questions.trim());
+  const questions = draft.questions.trim() ? Number(draft.questions) : undefined;
+  const validationFraction = draft.fraction.trim() ? Number(draft.fraction) / 100 : undefined;
   const sourceLocations = split(draft.sources);
   if (sourceLocations.some((source) => /^http:\/\//i.test(source))) {
     throw new DraftError('sourceHTTPS', 'config.sources');
   }
-  const sources: DomainConfig[] = sourceLocations.map((source, index) => ({
+  const sources: Record<string, string>[] = sourceLocations.map((source, index) => ({
     id: 'source-' + (index + 1),
     [/^https:\/\//i.test(source) ? 'url' : 'path']: source,
   }));
   if (draft['source-text'].trim()) sources.push({ id: 'reference-text', text: draft['source-text'].trim() });
-  if (!sources.length && questions > 0 && goal) sources.push({ id: 'task-brief', text: goal });
+  if (goal && (questions === undefined || questions > 0)) sources.push({ id: 'task-brief', text: goal });
   const imports = importPurposes.flatMap((purpose) => split(draft[purpose]).map((path) => ({ path, purpose })));
 
   return {
@@ -152,7 +149,12 @@ export function serializeForm(draft: FormDraft) {
       aggregation: 'mean_task_score',
       turn_aggregation: 'mean',
     },
-    data: { questions, validation_fraction: Number(draft.fraction) / 100, imports },
+    data: {
+      ...(questions === undefined ? {} : { questions }),
+      ...(validationFraction === undefined ? {} : { validation_fraction: validationFraction }),
+      imports,
+    },
+    ...(draft.webResearch !== false ? { web_research: {} } : {}),
     execution: {
       request_timeout_s: Number(draft['request-timeout']),
       actor_timeout_s: Number(draft['actor-timeout']),
@@ -170,62 +172,39 @@ const asObject = (value: unknown): Record<string, unknown> | undefined => (
     : undefined
 );
 
-function parseConfig(draft: FormDraft, mode: DomainMode, json: string): DomainConfig {
-  if (mode === 'form') {
-    const config = serializeForm(draft);
-    if (!config.goal || !draft.harness) {
-      throw new DraftError('needValidForm', config.goal ? 'config.harness' : 'config.goal');
-    }
-    return config;
+export function createBody(draft: FormDraft, action: CreateAction): CreateBody {
+  const config = serializeForm(draft);
+  if (!config.goal || !draft.harness) {
+    throw new DraftError('needValidForm', config.goal ? 'config.harness' : 'config.goal');
   }
-  try {
-    const value = asObject(JSON.parse(json));
-    if (value) return value;
-  } catch {
-    // Report a localized validation error below.
-  }
-  throw new DraftError('invalidJSON', 'config');
-}
-
-export function createBody(draft: FormDraft, mode: DomainMode, json: string, action: CreateAction,
-  generatedBaseHarness?: string): CreateBody {
-  const config = parseConfig(draft, mode, json);
-  const harness = mode === 'form' ? draft.harness : generatedBaseHarness;
   const base = draft['base-dir'].trim();
   const title = draft.title.trim();
   if (base && !base.startsWith('/')) throw new DraftError('absolutePath', 'base_dir');
   if (Array.from(title).length > 80) throw new DraftError('titleLength', 'title');
-  return { config, mode: action, ...(harness ? { base_harness: harness } : {}),
+  return { config, mode: action, base_harness: draft.harness,
     ...(base ? { base_dir: base } : {}), ...(title ? { title } : {}) };
 }
 
-const previewFields = new Map<string, readonly [DomainCopyKey, InputTarget | null]>([
+const previewFields = new Map<string, readonly [DomainCopyKey, FormTextField | null]>([
   ['config', ['configuration', null]], ['config.goal', ['goal', 'goal']],
   ['config.harness', ['harness', 'harness']], ['config.sources', ['sources', 'sources']],
+  ['config.data.questions', ['questionCount', 'questions']], ['config.data.validation_fraction', ['validationShare', 'fraction']],
   ['config.plugins.library', ['pluginLibrary', null]], ['base_dir', ['fieldBaseDir', 'base-dir']],
   ['title', ['fieldTitle', 'title']], ['operator', ['operator', null]],
 ]);
 
-function importPurpose(body: CreateBody | undefined, index: number) {
-  const entries = asObject(body?.config.data)?.imports;
-  if (!Array.isArray(entries)) return null;
-  const purpose = asObject(entries[index])?.purpose;
-  return importPurposes.find((entry) => entry === purpose) ?? null;
-}
-
-export type PreviewProblem = { message: string; target: InputTarget | null };
+export type PreviewProblem = { message: string; target: FormTextField | null };
 export function previewProblem(error: unknown, response: { status: number; payload: unknown } | null,
-  mode: DomainMode, body: CreateBody | undefined, tx: DomainText, language: DomainLanguage, checking: boolean): PreviewProblem {
+  body: CreateBody | undefined, tx: DomainText, language: DomainLanguage, checking: boolean): PreviewProblem {
   if (checking && response?.status === 404) return { message: tx('oldConsole'), target: null };
   const result = asObject(response?.payload);
   const field = typeof result?.field === 'string' ? result.field : error instanceof DraftError ? error.field : undefined;
   const code = typeof result?.error === 'string' ? result.error : undefined;
   const reference = field?.match(/^config\.sources\[(\d+)\]\.path$/);
   const dataset = field?.match(/^config\.data\.imports\[(\d+)\]\.path$/);
-  let [label, target]: readonly [DomainCopyKey, InputTarget | null] = previewFields.get(field ?? '') ?? ['configuration', null];
+  let [label, target]: readonly [DomainCopyKey, FormTextField | null] = previewFields.get(field ?? '') ?? ['configuration', null];
   if (reference) [label, target] = ['sourcePath', 'sources'];
-  if (dataset) [label, target] = ['importPath', importPurpose(body, Number(dataset[1]))];
-  if (mode === 'json' && field?.startsWith('config')) target = 'config-json';
+  if (dataset) [label, target] = ['importPath', body?.config.data.imports[Number(dataset[1])]?.purpose ?? null];
   const position = reference ?? dataset;
   const labelText = position ? tx(label).replace('{number}', formatNumber(Number(position[1]) + 1, language)) : tx(label);
   const key = error instanceof DraftError ? error.copyKey : previewErrors.get(code ?? '') ?? (field ? 'badValue' : 'requestFailed');

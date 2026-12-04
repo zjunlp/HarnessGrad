@@ -1,7 +1,7 @@
 """Bind analyst observations to scored training receipts and public aggregates.
 
 This validates structured observations, not the truth of free-form hypotheses.
-No individual validation or final-test records enter this interface.
+No individual validation records enter this interface.
 """
 from __future__ import annotations
 

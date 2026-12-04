@@ -15,19 +15,14 @@ def main(argv=None):
     from harnessgrad.env_file import read_env_file
     parser = argparse.ArgumentParser(prog='harnessgrad customize workflow', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    for command in ('run', 'init', 'resume', 'step', 'status', 'test'):
+    for command in ('run', 'init', 'resume', 'step', 'status'):
         item = sub.add_parser(command)
         item.add_argument('--run-dir', type=Path, required=True)
         if command != 'status':
             item.add_argument('--env-file', type=Path, help='explicit dotenv file; never copied into run state')
         if command in ('run', 'init'):
             item.add_argument('--config', type=Path, required=True)
-        if command == 'test':
-            item.add_argument('--dataset', type=Path, required=True,
-                              help='explicit final-test file; read only after the run is frozen')
-            item.add_argument('--resume', action='store_true',
-                              help='resume an incomplete final test with exactly the original inputs')
-        if command in ('run', 'resume', 'test'):
+        if command in ('run', 'resume'):
             item.add_argument('--detach', action='store_true', help='submit one durable job and return')
         if command == 'resume':
             item.add_argument('--recovery-note', help='new external-state evidence for the main agent')
@@ -46,14 +41,6 @@ def main(argv=None):
             return 0
         if args.command == 'resume':
             flow.resume(recovery_note=args.recovery_note)
-        if args.command == 'test':
-            from harnessgrad.customization.workflow import final_test
-            report = final_test.launch(flow, args.dataset, resume=args.resume)
-            while report['status'] == 'running' and not args.detach:
-                time.sleep(0.5)
-                report = final_test.poll(flow)
-            print(json.dumps(report, ensure_ascii=False, indent=2))
-            return 0 if report['status'] in ('running', 'completed') else 1
         if args.command == 'step' or getattr(args, 'detach', False):
             flow.step()
         else:

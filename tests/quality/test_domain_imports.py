@@ -197,7 +197,7 @@ def test_import_purpose_and_snapshot_cannot_be_changed(tmp_path):
     atomic(path, input_rows())
     config = fixture_config(tmp_path)
     config['data'].update(questions=0, imports=[{'path': str(path), 'purpose': 'test'}])
-    with pytest.raises(ValueError, match='tests are separate'):
+    with pytest.raises(ValueError, match='development imports accept train, validation or pool'):
         configuration(config, base=tmp_path)
     declarations = [{'id': 'input', 'path': str(path), 'purpose': 'pool', 'format': 'json'}]
     receipts, records = user_data.snapshot(declarations, tmp_path / 'run')

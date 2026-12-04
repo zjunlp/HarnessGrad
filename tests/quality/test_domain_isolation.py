@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 
 from eval.containers.private_mounts import reject_visible
-from harnessgrad.customization.workflow import artifacts, execution, final_test
+from harnessgrad.customization.workflow import artifacts, execution
 from harnessgrad.customization.workflow.engine import Workflow
-from harnessgrad.customization.workflow.store import Store, atomic
+from harnessgrad.customization.workflow.store import atomic
 from test_domain_customization import fixture_config, fixture_questions
 
 
@@ -46,33 +46,33 @@ def test_private_archive_cannot_be_exposed_by_runtime_mount(tmp_path, monkeypatc
 @pytest.mark.parametrize('artifact', [
     'state.json', 'jobs/private.json', 'observations/private.json',
     'delivery.json', 'delivery/plugin-bundle.json', 'delivery/plugins/package.zip', 'plugin-pins/package.zip',
-    'imports/private.json', 'validation-versions/private.json', 'final-input.json',
+    'imports/private.json', 'validation-versions/private.json',
     'checkpoints/private.json', 'grading/private.json', 'relations/private.json',
 ])
-def test_final_actor_cannot_mount_parent_development_artifacts(tmp_path, monkeypatch, artifact):
+def test_validation_actor_cannot_mount_private_artifacts(tmp_path, monkeypatch, artifact):
     monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
     root = tmp_path / 'run'
     flow = Workflow(root)
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
-    state['stage'] = 'frozen'
+    state['stage'] = 'validate_current'
+    state['dataset']['validation'] = fixture_questions(1)
     flow.store.save(state)
     private = root / artifact
     if artifact != 'state.json':
         atomic(private, {'reference': 'synthetic-private-reference'})
-    final = root / 'final-input.json'
-    atomic(final, {'questions': fixture_questions(1)})
     before = (root / 'state.json').read_bytes()
+    receipts = set((root / 'observations').glob('*.json'))
     submitted = []
-    monkeypatch.setattr(Store, 'submit',
-                        lambda self, state, kind, payload, **kwargs: submitted.append(payload))
-    assert final_test.launch(flow, final)['status'] == 'running'
+    monkeypatch.setattr(flow.store, 'submit', lambda state, kind, payload, **kwargs: submitted.append(payload))
+    flow._dispatch(state)
+    payload, = submitted
 
     def actor(repo, task, **kwargs):
         reject_visible(['--ro-bind', str(private), '/actor/private.json'], kwargs['_private_paths'])
         raise AssertionError('private mount was not rejected')
 
     with pytest.raises(ValueError, match='visible through sandbox mount'):
-        execution.measure(submitted[0], run_root=root / 'final-test', progress=lambda _: None, actor=actor)
+        execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
     assert (root / 'state.json').read_bytes() == before
-    assert not list((root / 'final-test' / 'observations').glob('*.json'))
+    assert set((root / 'observations').glob('*.json')) == receipts

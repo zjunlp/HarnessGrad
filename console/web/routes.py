@@ -36,7 +36,7 @@ def domain_post(self, route, url, service):
         return self._error("bad-query", 400)
     creating = len(parts) == 2
     previewing = parts == ["api", "domain", "preview"]
-    if not (creating or previewing) and (len(parts) != 4 or parts[3] not in ("resume", "step", "test")):
+    if not (creating or previewing) and (len(parts) != 4 or parts[3] not in ("resume", "step")):
         return self._error("unknown endpoint", 404)
     body = self._json_body(strict=True)
     if body is None:

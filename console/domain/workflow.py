@@ -17,12 +17,12 @@ import uuid
 _ID = re.compile(r'[0-9a-f]{32}')
 _SHA256 = re.compile(r'[0-9a-f]{64}')
 _STAGES = frozenset('''adapt accept analyze build check_relations check_scorers diagnostic
-    discover_sources edit frozen helper import improve_proposal incomplete plan publish
+    discover_sources edit frozen helper import improve_proposal incomplete plan plan_data publish
     publish_imports research review_finish review_mapping solve sources train
     validate_candidate validate_current verify'''.split())
 _OPERATIONS = _STAGES | {'agent', 'measure', 'map_import', 'research_sources'}
-_ACTIONS = {'init', 'run', 'step', 'resume', 'test'}
-_FINAL_STATES = {'running', 'completed', 'incomplete'}
+_ACTIONS = {'init', 'run', 'step', 'resume'}
+_DATA_SPLITS = ('train', 'validation')
 _COMPARISON_REASONS = {'accepted', 'hard_constraint', 'no_improvement', 'insufficient_evidence'}
 _ERRORS = (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError, OverflowError, ImportError)
 
@@ -35,7 +35,7 @@ def _error(status, code, detail, *, field=None):
 
 
 def _control_path(run):
-    # The workflow excludes all of jobs/ from candidate and final-test mounts.
+    # The workflow excludes all of jobs/ from candidate mounts.
     return run / 'jobs' / '.console'
 
 
@@ -69,7 +69,7 @@ def _summary(config):
     return {
         'source_count': len(config.get('sources', [])),
         'import_count': len(config['data'].get('imports', [])),
-        'questions': config['data']['questions'],
+        'questions': config['data'].get('questions'),
         'trials': config['execution']['trials'],
     }
 
@@ -105,6 +105,15 @@ def _scores(report):
     if report is None:
         return None
     return {'score': _metric(report.get('score')), 'count': _count(report.get('count'))}
+
+
+def _data_plan(state):
+    plan = state.get('data_plan')
+    counts = plan.get('counts') if isinstance(plan, dict) else None
+    if not isinstance(counts, dict):
+        return None
+    public = {side: _count(counts.get(side)) for side in _DATA_SPLITS}
+    return public if all(count is not None for count in public.values()) else None
 
 
 def _absolute(value):
@@ -304,11 +313,6 @@ class DomainWorkflow:
         receipt = _read(_control_path(run) / 'command.json')
         command = _public_command(receipt, active)
         state = _read(run / 'state.json', default={})
-        final_root = run / 'final-test'
-        final = _read(final_root / 'state.json', default={})
-        final_status = final.get('stage', 'not_run')
-        if final_status != 'not_run' and final_status not in _FINAL_STATES:
-            raise ValueError('invalid final status')
         stage = state.get('stage', 'initializing' if active else 'initialization_failed')
         if state and stage not in _STAGES:
             stage = 'unknown'
@@ -320,6 +324,11 @@ class DomainWorkflow:
         summary = receipt.get('summary')
         if summary is None and state.get('config'):
             summary = _summary(state['config'])
+        data_plan = _data_plan(state)
+        if summary:
+            summary = {key: _count(summary.get(key)) for key in ('source_count', 'import_count', 'questions', 'trials')}
+            if summary['questions'] is None and data_plan is not None:
+                summary['questions'] = sum(data_plan.values())
         base = state.get('base_harness')
         try:
             base_name = identifier(base.get('name') if isinstance(base, dict) else None)
@@ -329,19 +338,17 @@ class DomainWorkflow:
             'id': run.name, 'stage': stage, 'phase': _count(state.get('phase')),
             'title': _title(receipt.get('title') or ''),
             'base_harness_name': base_name,
-            'summary': {key: _count(summary.get(key)) for key in
-                        ('source_count', 'import_count', 'questions', 'trials')} if summary else None,
+            'summary': summary or None,
             'failed_operation': (failed_operation if state.get('error') and isinstance(failed_operation, str)
                                  and failed_operation in _OPERATIONS else None),
             'attempt': _count(state.get('attempt')),
             'current_sha256': sha if isinstance(sha, str) and _SHA256.fullmatch(sha) else None,
             'data_counts': {side: len(state.get('dataset', {}).get(side, []))
-                            for side in ('train', 'validation')},
+                            for side in _DATA_SPLITS},
+            'data_plan': data_plan,
             'validation': _validation(state), 'comparison': comparisons[-1] if comparisons else None,
             'comparisons': comparisons,
-            'final_test': final_status,
-            'final_result': _scores(_read(final_root / 'report.json')) if final_status == 'completed' else None,
-            'job': _published_job(final_root, final) if final_status == 'running' else _published_job(run, state),
+            'job': _published_job(run, state),
             'progress': {'completed_comparisons': len(history),
                          'adopted_candidates': sum(row.get('adopted') is True for row in history)},
             'issue': 'The workflow recorded an unsuccessful operation.' if state.get('error') else None,
@@ -469,22 +476,15 @@ class DomainWorkflow:
             return _error(503, 'domain-create-failed', 'The Console could not reserve a domain run.')
 
     def action(self, run_id, action, body):
-        if action not in ('step', 'resume', 'test'):
+        fields = {'step': set(), 'resume': {'recovery_note'}}
+        if action not in fields:
             return _error(404, 'domain-action-not-found', 'The domain action was not found.')
-        fields = {'step': set(), 'resume': {'recovery_note'}, 'test': {'dataset', 'resume'}}
         if not isinstance(body, dict) or set(body) - fields[action]:
             return _error(400, 'bad-domain-action', 'The action contains unsupported fields.')
         if action == 'resume' and 'recovery_note' in body:
             note = body['recovery_note']
             if not isinstance(note, str) or not note.strip():
                 return _error(400, 'bad-recovery-note', 'The optional recovery note must be nonempty text.')
-        if action == 'test':
-            try:
-                _absolute(body.get('dataset'))
-            except ValueError:
-                return _error(400, 'bad-final-dataset', 'Enter an absolute final dataset path on the Console host.')
-            if type(body.get('resume', False)) is not bool:
-                return _error(400, 'bad-final-resume', 'Final test resume must be a boolean.')
         try:
             run = self._run(run_id)
             if run is None:
@@ -505,7 +505,7 @@ class DomainWorkflow:
         try:
             previous = _read(control / 'command.json', default={})
             if action not in ('init', 'run'):
-                problem = self._check_action(run, action, request)
+                problem = self._check_action(run, action)
                 if problem:
                     return problem
                 try:
@@ -539,18 +539,12 @@ class DomainWorkflow:
         return (202 if status == 200 else status), detail
 
     @staticmethod
-    def _check_action(run, action, request):
+    def _check_action(run, action):
         state = _read(run / 'state.json', default={})
         stage = state.get('stage')
         if stage is None:
             return _error(409, 'domain-not-initialized', 'Create a new domain run after correcting the initialization issue.')
-        if action == 'test':
-            if stage != 'frozen':
-                return _error(409, 'domain-not-frozen', 'A final test requires a frozen domain run.')
-            final = _read(run / 'final-test' / 'state.json', default={}).get('stage', 'not_run')
-            if final == 'completed' or (final != 'running' and request.get('resume', False) != (final == 'incomplete')):
-                return _error(409, 'domain-final-action-unavailable', 'Use resume only for an incomplete final test.')
-        elif stage == 'frozen' or (stage == 'incomplete' and action == 'step'):
+        if stage == 'frozen' or (stage == 'incomplete' and action == 'step'):
             return _error(409, 'domain-action-unavailable', 'This action is unavailable at the current workflow stage.')
         return None
 
@@ -586,10 +580,6 @@ def _worker(run, lease):
                     args.extend(['--env-file', env_file])
                 if action == 'resume' and 'recovery_note' in request:
                     args.append('--recovery-note=' + request['recovery_note'])
-                if action == 'test':
-                    args.extend(['--dataset', request['dataset']])
-                    if request.get('resume'):
-                        args.append('--resume')
                 exit_code = main(args)
         except _ERRORS as exc:
             print(f'Domain command failed: {exc}', file=sys.stderr)

@@ -2,14 +2,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import MetricTile from "../../components/MetricTile";
 import { ApiError, getJson, postJson } from "../../core/http";
 import { useI18n } from "../../core/preferences";
-import { commandErrors, comparisonReasons, finalStates, useDomainText, type DomainCopyKey } from "./copy";
+import { commandErrors, comparisonReasons, useDomainText, type DomainCopyKey } from "./copy";
 import {
   apiRunPath, dateOf, failedRun, formatNumber, stageInfo, stageLabel,
   type RunDetail, type StageGroup,
 } from "./model";
 
-type RunAction = "step" | "resume" | "test";
-type RunError = { request: unknown } | { path: true };
+type RunAction = "step" | "resume";
+type RunError = { request: unknown };
 type LoadState = "loading" | "ready" | "failed";
 type MetricRow = { label: DomainCopyKey; value: string; title?: string; prominent?: boolean };
 type StageState = "current" | "completed" | "failed" | "pending";
@@ -34,7 +34,7 @@ function useRun(runId: string, initialDetail: RunDetail | undefined, onRunChange
   const path = apiRunPath(runId);
   const [detail, setDetail] = useState<RunDetail | null>(initialDetail ?? null);
   const [error, setError] = useState<RunError | null>(null);
-  const [busy, setBusy] = useState<RunAction | null>(null);
+  const [busy, setBusy] = useState(false);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const latest = useRef<RunDetail | null>(initialDetail ?? null);
   const callback = useRef(onRunChange);
@@ -81,7 +81,7 @@ function useRun(runId: string, initialDetail: RunDetail | undefined, onRunChange
     void refresh();
     const timer = window.setInterval(() => {
       const run = latest.current;
-      if (!document.hidden && (!current.verified || !run || run.active || run.job || run.final_test === "running")) void refresh();
+      if (!document.hidden && (!current.verified || !run || run.active || run.job)) void refresh();
     }, 2500);
     return () => {
       current.mounted = false;
@@ -92,7 +92,7 @@ function useRun(runId: string, initialDetail: RunDetail | undefined, onRunChange
     };
   }, [refresh]);
 
-  async function act(action: RunAction, body: Record<string, string | boolean>) {
+  async function act(action: RunAction, body: Record<string, string>) {
     const current = requests.current;
     if (!current.mounted || !current.verified || !latest.current || latest.current.active || current.write) return false;
     const write = Symbol();
@@ -100,7 +100,7 @@ function useRun(runId: string, initialDetail: RunDetail | undefined, onRunChange
     current.read = null;
     current.write = write;
     setError(null);
-    setBusy(action);
+    setBusy(true);
     try {
       const next = await postJson<RunDetail>(path + "/" + action, body);
       if (current.write !== write) return false;
@@ -112,12 +112,12 @@ function useRun(runId: string, initialDetail: RunDetail | undefined, onRunChange
     } finally {
       if (current.write === write) {
         current.write = null;
-        setBusy(null);
+        setBusy(false);
       }
     }
   }
 
-  return { detail, error, busy, loadState, refresh, act, setError };
+  return { detail, error, busy, loadState, refresh, act };
 }
 
 function StageList({ detail, loading }: { detail: RunDetail | null; loading: boolean }) {
@@ -171,25 +171,17 @@ function ActionError({ error }: { error: RunError | null }) {
   const { t } = useI18n();
   const display = useRef<HTMLParagraphElement>(null);
   let message = "";
-  if (error && "path" in error) {
-    message = tx("absolutePath");
-  } else if (error?.request instanceof ApiError) {
+  if (error?.request instanceof ApiError) {
     const { status, payload } = error.request;
     const code = payload && typeof payload === "object" && "error" in payload ? payload.error : null;
     if (code === "domain-run-active") {
       message = t("This run already has an active action.", "此运行已有一项正在执行的操作。");
     } else if (code === "domain-not-initialized") {
       message = t("Correct the initialization issue and create a new run.", "请修正初始化问题后新建运行。");
-    } else if (code === "domain-not-frozen") {
-      message = tx("testLocked");
-    } else if (code === "bad-final-dataset") {
-      message = tx("absolutePath");
     } else if (code === "domain-environment-unavailable") {
       message = tx("badEnvironment");
     } else if (code === "domain-controller-unavailable") {
       message = tx("commandSpawn");
-    } else if (code === "domain-final-action-unavailable") {
-      message = t("Use resume only for an incomplete final test.", "仅在最终测试未完成时使用恢复操作。");
     } else if (status === 404) {
       message = t("The domain run was not found.", "找不到此领域运行。");
     } else if (status === 409) {
@@ -212,9 +204,8 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
   onRunChange: (detail: RunDetail) => void;
 }) {
   const { language, tx } = useDomainText();
-  const { detail, error, busy, loadState, refresh, act, setError } = useRun(runId, initialDetail, onRunChange);
+  const { detail, error, busy, loadState, refresh, act } = useRun(runId, initialDetail, onRunChange);
   const [note, setNote] = useState("");
-  const [dataset, setDataset] = useState("");
   const format = (value?: number | null, percent = false) => formatNumber(value, language, percent);
   const gain = (value?: number | null) => typeof value === "number" && Number.isFinite(value)
     ? (value > 0 ? "+" : "") + format(value * 100) : format(null);
@@ -228,11 +219,6 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
   const disabled = Boolean(busy || detail?.active || loadState !== "ready");
   const pendingDetail = !detail && loadState === "loading";
   const canContinue = Boolean(detail && !frozen && !["initializing", "initialization_failed"].includes(detail.stage));
-  const finalState = detail?.final_test ?? "not_run";
-  const reconnect = finalState === "running" && !detail?.active;
-  const canTest = frozen && (reconnect || finalState === "not_run" || finalState === "incomplete");
-  const labelIndex = language === "zh" ? 1 : 0;
-  const finalMessage = frozen ? (finalStates[finalState] ?? finalStates.not_run)[labelIndex] : tx("testLocked");
   const heading = detail?.title || tx("overview");
 
   const calendar = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
@@ -269,10 +255,16 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
   const summaryFields = [
     ["source_count", "sourceCount"], ["import_count", "importCount"], ["questions", "questionCount"], ["trials", "trials"],
   ] as const;
-  const summaryRows = summaryFields.flatMap(([field, label]) => {
+  const summaryRows: MetricRow[] = summaryFields.flatMap(([field, label]) => {
     const count = detail?.summary?.[field];
     return Number.isFinite(count) ? [{ label, value: format(count) }] : [];
   });
+  if (detail?.data_plan) {
+    summaryRows.push(
+      { label: "plannedTrainCount", value: format(detail.data_plan.train) },
+      { label: "plannedValidationCount", value: format(detail.data_plan.validation) },
+    );
+  }
   const comparison = detail?.comparison;
   const reason = reasonLabel(comparison?.reason);
   const comparisonRows: MetricRow[] = comparison ? [
@@ -282,11 +274,6 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
     { label: "pValue", value: pValue(comparison.p_value) },
   ] : [];
   const earlier = detail?.comparisons?.slice(0, -1).reverse() ?? [];
-  const finalRows: MetricRow[] = finalState === "completed" && detail?.final_result ? [
-    { label: "finalScore", value: format(detail.final_result.score, true) },
-    { label: "finalCount", value: format(detail.final_result.count) },
-  ] : [];
-  const submissionStatus = busy && <p id="domain-action-status" className={hintClass} role="status">{tx("sending")}</p>;
 
   async function handleContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -295,17 +282,6 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
     const recovery = incomplete ? note.trim() : "";
     if (submitter?.id === "domain-step" && !incomplete) await act("step", {});
     if (submitter?.id === "domain-resume" && await act("resume", recovery ? { recovery_note: recovery } : {})) setNote("");
-  }
-
-  function handleTest(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!canTest || disabled) return;
-    const path = dataset.trim();
-    if (!path.startsWith("/")) {
-      setError({ path: true });
-      return;
-    }
-    void act("test", { dataset: path, resume: finalState === "incomplete" });
   }
 
   return <section id="domain-detail" aria-busy={loadState === "loading"} className="grid min-w-0 gap-4">
@@ -318,7 +294,7 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
         <p id="domain-run-id" className="mt-1 break-all font-mono text-xs text-muted">{detail?.id ?? runId}</p>
         <p id="domain-run-dates" hidden={!dates.length} className={hintClass}>{dates.join(" · ")}</p>
       </div>
-      <button id="domain-refresh" type="button" className="btn" disabled={Boolean(busy)} onClick={() => void refresh(true)}>{tx("refresh")}</button>
+      <button id="domain-refresh" type="button" className="btn" disabled={busy} onClick={() => void refresh(true)}>{tx("refresh")}</button>
     </div>
     <ActionError error={error} />
     <div className={panelClass}>
@@ -395,30 +371,7 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
         <div className="flex flex-wrap items-center gap-2">
           {!incomplete && <button id="domain-step" type="submit" value="step" className="btn" disabled={disabled}>{tx("step")}</button>}
           <button id="domain-resume" type="submit" value="resume" className="btn btn--primary" disabled={disabled}>{tx("resume")}</button>
-          {busy !== "test" && submissionStatus}
-        </div>
-      </form>
-    </div>
-    <div className={panelClass}>
-      <h3 className="text-sm font-semibold">{tx("finalTest")}</h3>
-      <p id="domain-final-status" className="min-h-5 text-sm">
-        {pendingDetail ? <LoadingLine /> : detail && finalMessage}{frozen && reconnect && " " + tx("reconnectHint")}
-      </p>
-      <Metrics id="domain-final-metrics" rows={finalRows} />
-      <form id="domain-final-form" className="grid gap-3" hidden={!canTest} onSubmit={handleTest}>
-        <label className="grid gap-1 text-sm">
-          <span className="font-medium">{tx("testDataset")}</span>
-          <input
-            id="domain-test-dataset" className="input w-full" placeholder="/path/to/final-questions.json" required spellCheck={false}
-            disabled={disabled} value={dataset} onChange={(event) => setDataset(event.target.value)}
-          />
-        </label>
-        <p className={hintClass}>{tx("finalHint")}</p>
-        <div className="flex flex-wrap items-center gap-2">
-          <button id="domain-test-submit" type="submit" className="btn btn--primary" disabled={disabled}>
-            {tx(reconnect ? "reconnectTest" : finalState === "incomplete" ? "resumeTest" : "startTest")}
-          </button>
-          {busy === "test" && submissionStatus}
+          {busy && <p id="domain-action-status" className={hintClass} role="status">{tx("sending")}</p>}
         </div>
       </form>
     </div>

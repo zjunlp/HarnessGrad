@@ -130,7 +130,7 @@ class Store:
             raise ValueError('job input changed after scheduling')
         return request
 
-    def poll(self, state, *, env, launch_missing=True, before_relaunch=None):
+    def poll(self, state, *, env, before_relaunch=None):
         """Return a verified request and result when the job finishes."""
         pending = state['pending']
         directory = self.root / 'jobs' / pending['id']
@@ -157,11 +157,10 @@ class Store:
                     return self.checked_request(pending), {
                         'status': 'interrupted', 'error': 'worker ended without a result',
                         'progress': self.progress(pending['id']), 'worker': started}
-                if launch_missing:
-                    if before_relaunch is not None:
-                        before_relaunch()
-                    self.checked_request(pending)
-                    self.launch(pending['id'], input_sha256=pending['input_sha256'], env=env)
+                if before_relaunch is not None:
+                    before_relaunch()
+                self.checked_request(pending)
+                self.launch(pending['id'], input_sha256=pending['input_sha256'], env=env)
         except BlockingIOError:
             pass
         return None

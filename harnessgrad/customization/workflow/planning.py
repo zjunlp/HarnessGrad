@@ -1,7 +1,7 @@
 """Program-owned progress, closure identity and development execution controls."""
 from .contracts import digest, number, text, validate_main_decision
 
-ROLES = ('main', 'adapt', 'build', 'solve', 'verify', 'analyze', 'improve',
+ROLES = ('main', 'adapt', 'plan_data', 'build', 'solve', 'verify', 'analyze', 'improve',
          'review_finish', 'research', 'helper', 'map_import', 'review_mapping', 'review_overlap')
 
 
