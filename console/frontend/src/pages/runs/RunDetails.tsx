@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
+import { Copyable, Skeleton } from "../../components/Feedback";
 import { navigate } from "../../core/navigation";
 import { useI18n } from "../../core/preferences";
+import ScriptedBadge from "./ScriptedBadge";
 import {
   apiRunPath, finite, formatCalls, formatCount, formatInt, formatNumber,
   metaAgentLabel, runHref, useRunsJson, versionHref,
@@ -59,7 +61,7 @@ function EvalPools({ detail, row, latestRound }: {
         {!method ? (
           <p className={note}>{t("This run has no recorded method for matching evaluations.", "这次实验没有可用于匹配评测的已记录方法。")}</p>
         ) : !result ? (
-          <p className={note} role="status">{t("Loading evaluation pools…", "正在读取评测池…")}</p>
+          <Skeleton label={t("Loading evaluation pools…", "正在读取评测池…")} />
         ) : result.error ? (
           <p className="text-sm text-bad" role="alert">
             {t("Could not load evaluation pools.", "无法读取评测池。")}{" "}{result.error.message}
@@ -162,12 +164,8 @@ function RoundHistory({ runId, rounds }: { runId: string; rounds: RunRound[] }) 
                     ) : point.harness_sha || "—"}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatInt(point.n_scored)}</td>
-                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums" title={callTitle}>
-                    {scripted ? (
-                      <span className="badge badge--accent badge-scripted">
-                        {t("Scripted", "脚本化")}
-                      </span>
-                    ) : calls == null ? "—" : formatCalls(calls)}
+                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums" title={scripted ? undefined : callTitle}>
+                    {scripted ? <ScriptedBadge /> : calls == null ? "—" : formatCalls(calls)}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatCount(point.tokens)}</td>
                 </tr>
@@ -180,12 +178,11 @@ function RoundHistory({ runId, rounds }: { runId: string; rounds: RunRound[] }) 
   );
 }
 
-function RunFacts({ detail, row, rounds, latestRound, chart }: {
+function RunFacts({ detail, row, rounds, latestRound }: {
   detail: RunDetail;
   row: RunSummary;
   rounds: RunRound[];
   latestRound: number | null;
-  chart?: ReactNode;
 }) {
   const { t } = useI18n();
   const [showLog, setShowLog] = useState(false);
@@ -205,11 +202,11 @@ function RunFacts({ detail, row, rounds, latestRound, chart }: {
   const count = finite(row.n_tasks);
   const steps = finite(row.steps);
   const meta = metaAgentLabel(row, true);
-  const facts = [
+  const facts: [string, ReactNode][] = [
     [t("Benchmark", "基准"), `${row.dataset || "—"} · ${row.pool || "—"} · ${count == null ? "—" : t(`${count} tasks`, `${count} 题`)}`],
     [t("Task agent", "任务智能体"), `${row.harness || "—"} · ${row.agent_model || "—"}${steps == null ? "" : t(` · ${steps} steps`, ` · ${steps} 步`)}`],
     [t("Meta agent", "元智能体"), meta || (row.stamp === "h0" ? t("Baseline", "基线") : "—")],
-    ["Harness SHA", row.harness_sha || "—"],
+    ["Harness SHA", row.harness_sha ? <Copyable value={row.harness_sha} label={t("Copy Harness SHA", "复制 Harness SHA")} /> : "—"],
     [t("Jobs / trials", "并发 / 试验"), `${formatInt(row.jobs)} / ${formatInt(row.trials)}`],
     [t("Invalid", "无效"), formatInt(row.invalid)],
     [t("Progress", "进度"), row.progress ? t(`r${formatInt(row.progress.round)} · ${formatInt(row.progress.done)} traces`, `第 ${formatInt(row.progress.round)} 轮 · ${formatInt(row.progress.done)} 条轨迹`) : "—"],
@@ -221,11 +218,12 @@ function RunFacts({ detail, row, rounds, latestRound, chart }: {
       <header className={panelHead}>
         <div className="card-title">
           <h3 className="break-words font-semibold">{row.pretty || row.id}</h3>
-          <p className="sub break-all pt-1 font-mono text-xs text-muted">{row.id}</p>
+          <p className="sub break-all pt-1 font-mono text-xs text-muted">
+            <Copyable value={row.id} label={t("Copy run ID", "复制实验 ID")} />
+          </p>
         </div>
       </header>
       <div className="space-y-3 px-4 py-3">
-        {chart}
         {!hasCurve ? (
           <p className={note}>{noCurve || t("There are no recorded measurements for this run.", "这次实验没有可用的测量记录。")}</p>
         ) : scored === 0 && (
@@ -268,7 +266,7 @@ function RunFacts({ detail, row, rounds, latestRound, chart }: {
         {row.id.startsWith("console-") && (
           <div id="launch-log" hidden={!showLog} className="rounded-md border border-line p-3">
             {!log ? (
-              <p className={note} role="status">{t("Loading log…", "正在读取日志…")}</p>
+              <Skeleton label={t("Loading log…", "正在读取日志…")} />
             ) : log.error ? (
               <p className="text-sm text-bad" role="alert">{log.error.message}</p>
             ) : (
@@ -286,7 +284,7 @@ function RunFacts({ detail, row, rounds, latestRound, chart }: {
   );
 }
 
-export default function RunDetails({ detail, chart }: { detail: RunDetail; chart?: ReactNode }) {
+export default function RunDetails({ detail }: { detail: RunDetail }) {
   const { t } = useI18n();
   const row = detail.row;
   if (!row) return <p className="text-sm text-bad" role="alert">{t("The run record was not returned.", "接口未返回实验记录。")}</p>;
@@ -295,7 +293,7 @@ export default function RunDetails({ detail, chart }: { detail: RunDetail; chart
   const latestRound = finite(rounds[rounds.length - 1]?.round);
   return (
     <div className="grid min-w-0 gap-3">
-      <RunFacts key={row.id} detail={detail} row={row} rounds={rounds} latestRound={latestRound} chart={chart} />
+      <RunFacts key={row.id} detail={detail} row={row} rounds={rounds} latestRound={latestRound} />
       <EvalPools detail={detail} row={row} latestRound={latestRound} />
       {rounds.length > 0 && <RoundHistory runId={row.id} rounds={rounds} />}
     </div>

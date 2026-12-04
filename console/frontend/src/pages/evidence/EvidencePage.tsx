@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import PageHeader from "../../components/PageHeader";
 import Select from "../../components/Select";
 import { ApiError, getJson } from "../../core/http";
 import { useConsoleLocation } from "../../core/navigation";
@@ -345,11 +346,8 @@ export default function EvidencePage() {
     : catalog.state === "error" ? t[catalog.message] : t.loading;
 
   return (
-    <div className="evidence-page mx-auto grid w-full max-w-5xl gap-4 p-5">
-      <header className="grid gap-2">
-        <h1 className="text-xl font-semibold">{t.title}</h1>
-        <p className="text-[var(--n-600)]">{t.intro}</p>
-      </header>
+    <div className="page evidence-page [&>section]:max-w-5xl [&>form]:max-w-5xl">
+      <PageHeader title={t.title} subtitle={t.intro} />
       <section className="card grid gap-3 p-4">
         <div className="grid gap-1 text-[var(--n-600)]">
           <p>{t.scope}</p>

@@ -1,19 +1,27 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { PointerEvent, ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import DiscardDialog from '../components/DiscardDialog'
+import { SplitPaneHandle } from '../components/SplitPane'
+import { pendingConfirmation } from '../core/confirmation'
 import { getJson } from '../core/http'
-import { navigate, useConsoleLocation } from '../core/navigation'
-import { sidebarWidth, useI18n, usePreferences } from '../core/preferences'
+import { transitionTheme } from '../core/motion'
+import { useConsoleLocation } from '../core/navigation'
+import { densities, sidebarWidth, usePreferences } from '../core/preferences'
 import { RunsSidebarStatus } from '../pages/runs/RunsSidebarStatus'
 import type { RunsHealth } from '../pages/runs/RunsSidebarStatus'
-import { CommandDialog } from './CommandDialog'
+import { CommandDialog, type ShellAction } from './CommandDialog'
 import { SettingsDialog } from './SettingsDialog'
-import { activeHref, currentMode, modeOptions, modes } from './routes'
+import { ShellIcon } from './ShellIcon'
+import { ShortcutsDialog } from './ShortcutsDialog'
+import { activeHref, navSections } from './routes'
 import './shell.css'
 
 interface Health extends RunsHealth {
   platform_content_sha?: string
   runs_count?: number
 }
+
+type ShellModal = 'settings' | 'commands' | 'shortcuts'
 
 function useHealth() {
   const [health, setHealth] = useState<Health | null>(null)
@@ -56,17 +64,19 @@ function Gear() {
 }
 
 export default function Shell({ children }: { children: ReactNode }) {
-  const url = useConsoleLocation()
-  const mode = currentMode(url)
-  const active = activeHref(url)
-  const { language, t } = useI18n()
-  const { collapsed, setCollapsed, width, setWidth, storageUnavailable } = usePreferences()
+  const active = activeHref(useConsoleLocation())
+  const { language, t, resolvedTheme, setTheme, setLanguage, density, setDensity, font,
+    collapsed, setCollapsed, width, setWidth, storageUnavailable } = usePreferences()
   const { health, unavailable } = useHealth()
-  const [modal, setModal] = useState<'settings' | 'commands' | null>(null)
-  const [dragging, setDragging] = useState(false)
-  const drag = useRef<{ id: number; x: number; width: number; next: number } | null>(null)
+  const [modal, setModal] = useState<ShellModal | null>(null)
+  const [focused, setFocused] = useState(false)
+  const [railLabel, setRailLabel] = useState<{ label: string; x: number; y: number } | null>(null)
   const toggle = useRef<HTMLButtonElement>(null)
+  const focusExit = useRef<HTMLButtonElement>(null)
+  const focusOrigin = useRef<HTMLElement | null>(null)
   const sidebar = useRef<HTMLElement>(null)
+  const navigation = useRef<HTMLElement>(null)
+  const indicator = useRef<HTMLSpanElement>(null)
   const separator = useRef<HTMLDivElement>(null)
   const main = useRef<HTMLElement>(null)
   const modalOrigin = useRef<HTMLElement | null>(null)
@@ -74,28 +84,50 @@ export default function Shell({ children }: { children: ReactNode }) {
   const toggleLabel = collapsed ? t('Open sidebar', '展开侧栏') : t('Close sidebar', '收起侧栏')
   const settingsLabel = t('Settings', '设置')
   const commandsLabel = t('Go to page', '前往页面')
+  const themeLabel = resolvedTheme === 'dark' ? t('Switch to light theme', '切换到浅色') : t('Switch to dark theme', '切换到深色')
+  const languageLabel = language === 'en' ? t('Switch to Chinese', '切换到中文') : t('Switch to English', '切换到英文')
   const healthState = unavailable ? 'bad' : health ? 'ok' : 'loading'
   const shortRevision = typeof health?.platform_content_sha === 'string' ? health.platform_content_sha.slice(0, 8) : ''
   const count = typeof health?.runs_count === 'number' ? new Intl.NumberFormat(language).format(health.runs_count) : '—'
+  const healthLabel = unavailable ? t('API unreachable', 'API 不可达') : health
+    ? [shortRevision, t(`${count} runs`, `${count} 次运行`)].filter(Boolean).join(' · ')
+    : '…'
 
   useLayoutEffect(() => {
     if (main.current) main.current.scrollTop = 0
   }, [active])
 
-  useEffect(() => {
-    const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key.toLowerCase() !== 'k' || (!event.metaKey && !event.ctrlKey)
-        || event.altKey || event.shiftKey || modal !== null) return
-      event.preventDefault()
-      modalOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      setModal('commands')
+  useLayoutEffect(() => {
+    const nav = navigation.current
+    const marker = indicator.current
+    if (!nav || !marker) return
+    const measure = () => {
+      const selected = nav.querySelector<HTMLElement>('[aria-current="page"]')
+      marker.hidden = !selected || !selected.offsetHeight
+      if (!selected || marker.hidden) return
+      marker.style.setProperty('--active-y', `${selected.offsetTop}px`)
+      marker.style.setProperty('--active-height', `${selected.offsetHeight}px`)
     }
-    window.addEventListener('keydown', keydown)
-    return () => window.removeEventListener('keydown', keydown)
-  }, [modal])
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(nav)
+    nav.querySelectorAll('.sh-nav-group').forEach(group => observer.observe(group))
+    return () => observer.disconnect()
+  }, [active, collapsed, density, focused, font, language, width])
 
-  function openModal(next: 'settings' | 'commands', origin: HTMLElement) {
-    modalOrigin.current = origin
+  useLayoutEffect(() => {
+    if (focused) {
+      focusExit.current?.focus({ preventScroll: true })
+    } else if (focusOrigin.current) {
+      const origin = focusOrigin.current
+      focusOrigin.current = null
+      const next = origin.isConnected && origin.getClientRects().length ? origin : toggle.current
+      next?.focus({ preventScroll: true })
+    }
+  }, [focused])
+
+  function openModal(next: ShellModal, origin: Element | null) {
+    modalOrigin.current = origin instanceof HTMLElement ? origin : null
     setModal(next)
   }
 
@@ -107,125 +139,177 @@ export default function Shell({ children }: { children: ReactNode }) {
   }
 
   function toggleSidebar() {
-    const focused = document.activeElement
-    if (!collapsed && (focused === separator.current || (focused && sidebar.current?.contains(focused)))) {
+    const current = document.activeElement
+    if (!collapsed && (current === separator.current || (current && sidebar.current?.contains(current)))) {
       toggle.current?.focus({ preventScroll: true })
     }
+    setRailLabel(null)
     setCollapsed(!collapsed)
   }
 
-  function updateDrag(event: PointerEvent<HTMLDivElement>) {
-    const start = drag.current
-    if (!start || event.pointerId !== start.id) return
-    start.next = start.width + event.clientX - start.x
-    setWidth(start.next, false)
+  function toggleFocus() {
+    if (!focused) focusOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setRailLabel(null)
+    setFocused(!focused)
   }
 
-  function finishDrag(event: PointerEvent<HTMLDivElement>) {
-    const start = drag.current
-    if (!start || start.id !== event.pointerId) return
-    drag.current = null
-    setDragging(false)
-    setWidth(start.next)
+  function switchTheme(origin?: HTMLElement) {
+    const next = resolvedTheme === 'dark' ? 'light' : 'dark'
+    if (origin) {
+      const bounds = origin.getBoundingClientRect()
+      transitionTheme(() => setTheme(next), { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 })
+    } else setTheme(next)
+  }
+
+  function switchLanguage() {
+    setLanguage(language === 'en' ? 'zh' : 'en')
+  }
+
+  function runAction(action: ShellAction) {
+    switch (action) {
+      case 'theme':
+        switchTheme()
+        break
+      case 'language':
+        switchLanguage()
+        break
+      case 'sidebar':
+        if (focused) toggleFocus()
+        toggleSidebar()
+        break
+      case 'density':
+        setDensity(densities[(densities.indexOf(density) + 1) % densities.length])
+        break
+      case 'focus':
+        toggleFocus()
+        break
+      case 'shortcuts':
+        openModal('shortcuts', document.activeElement)
+        break
+    }
+  }
+
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || pendingConfirmation()
+          || document.querySelector('.console-shell dialog[open]')) return
+      const modified = event.metaKey || event.ctrlKey
+      const editable = event.target instanceof HTMLElement
+        && (event.target.isContentEditable || !!event.target.closest('input, textarea, select, [role="combobox"]'))
+      if (modified && event.key.toLowerCase() === 'k' && !event.shiftKey) {
+        event.preventDefault()
+        openModal('commands', document.activeElement)
+      } else if ((modified && event.shiftKey && event.code === 'Backslash') || (!modified && focused && event.key === 'Escape')) {
+        event.preventDefault()
+        toggleFocus()
+      } else if (!modified && !editable && event.key === '[') {
+        event.preventDefault()
+        runAction('sidebar')
+      } else if (!modified && !editable && event.key === '?') {
+        event.preventDefault()
+        openModal('shortcuts', document.activeElement)
+      }
+    }
+    window.addEventListener('keydown', keydown)
+    return () => window.removeEventListener('keydown', keydown)
+  })
+
+  function showRailLabel(link: HTMLAnchorElement, label: string) {
+    if (!collapsed || focused) return
+    const bounds = link.getBoundingClientRect()
+    setRailLabel({ label, x: bounds.right + 8, y: bounds.top + bounds.height / 2 })
   }
 
   return (
-    <div className="console-shell" data-mode={mode} data-sidebar={collapsed ? 'collapsed' : 'expanded'}>
-      <header className="sh-bar">
+    <div className="console-shell" data-sidebar={collapsed ? 'collapsed' : 'expanded'} data-focus-mode={focused || undefined}>
+      <header className="sh-bar" hidden={focused}>
         <div className="sh-sidebar-header">
-          <a className="sh-logo" href="/#/runs"><b aria-hidden="true">HG</b><span>HarnessGrad</span></a>
+          <a className="sh-logo" href="/#/runs" aria-label="HarnessGrad">
+            <b className="sh-logo-mark" aria-hidden="true">HG</b><span>HarnessGrad</span>
+          </a>
           <button ref={toggle} className="sidebar-toggle" id="sidebar-toggle" aria-label={toggleLabel} title={toggleLabel}
             type="button" aria-controls="sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}>
-            <span aria-hidden="true" />
+            <ShellIcon name="sidebar" />
           </button>
         </div>
-        <div className="sh-modes" role="group" aria-label={t('Work mode', '工作模式')}>
-          {modeOptions.map(option => (
-            <button key={option} type="button" className="sh-mode" data-mode={option} aria-pressed={mode === option}
-              onClick={() => { if (mode !== option) navigate(modes[option].href) }}>
-              {t(...modes[option].label)}
-            </button>
-          ))}
-        </div>
-        <span className="sh-spacer" />
-        <span className="sh-env" id="sh-env" data-state={healthState} title={t('Console API', '控制台 API')}>
-          <i aria-hidden="true" />
-          <span>{unavailable ? t('API unreachable', 'API 不可达') : health
-            ? [t('Platform', '平台'), shortRevision, '·', t(`${count} runs`, `${count} 次运行`)].filter(Boolean).join(' ')
-            : '…'}</span>
-        </span>
-        <button className="btn btn--sm sh-icon" id="shell-open-commands" type="button" aria-haspopup="dialog"
-          aria-label={commandsLabel} title={`${commandsLabel} (Ctrl/⌘ K)`}
+        <button className="sh-command-trigger" id="shell-open-commands" type="button" aria-haspopup="dialog"
+          aria-label={commandsLabel} aria-keyshortcuts="Meta+K Control+K" title={`${commandsLabel} (Ctrl/⌘ K)`}
           onClick={event => openModal('commands', event.currentTarget)}>
-          <svg aria-hidden="true" width="17" height="17" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8">
-            <circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4 4" strokeLinecap="round" />
-          </svg>
+          <ShellIcon name="search" />
+          <span>{t('Search pages and commands', '搜索页面和命令')}</span><kbd>⌘ K</kbd>
         </button>
-        <button className="btn btn--sm sh-icon" type="button" id="shell-open-settings" aria-haspopup="dialog"
-          aria-label={settingsLabel} title={settingsLabel} onClick={event => openModal('settings', event.currentTarget)}>
-          <Gear />
-        </button>
+        <div className="sh-bar-actions">
+          <span className="sh-env" id="sh-env" data-state={healthState} title={healthLabel}>
+            <i aria-hidden="true" />
+            <span>{healthLabel}</span>
+          </span>
+          <button className="btn btn--ghost sh-icon sh-theme-trigger" id="shell-toggle-theme" type="button"
+            aria-label={themeLabel} title={themeLabel} onClick={event => switchTheme(event.currentTarget)}>
+            <ShellIcon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} />
+          </button>
+          <button className="btn btn--ghost sh-icon sh-language-trigger" id="shell-toggle-language" type="button"
+            aria-label={languageLabel} title={languageLabel} onClick={switchLanguage}>{language === 'en' ? 'EN' : '中'}</button>
+          <button className="btn btn--ghost sh-icon" type="button" id="shell-open-settings" aria-haspopup="dialog"
+            aria-label={settingsLabel} title={settingsLabel} onClick={event => openModal('settings', event.currentTarget)}>
+            <Gear />
+          </button>
+        </div>
       </header>
       <div className="app">
-        <aside ref={sidebar} className="side" id="sidebar" hidden={collapsed}>
-          <nav className="nav" aria-label={t('Console navigation', '控制台导航')}>
-            {modes[mode].sections.map(section => (
-              <Fragment key={section.title[0]}>
-                <div className="sh-section">{t(...section.title)}</div>
+        <aside ref={sidebar} className="side" id="sidebar" hidden={focused}>
+          <nav ref={navigation} className="nav" aria-label={t('Console navigation', '控制台导航')}
+            onScroll={() => setRailLabel(null)}>
+            <span ref={indicator} className="sh-nav-indicator" hidden aria-hidden="true" />
+            {navSections.map(section => (
+              <div className="sh-nav-group" data-independent={!section.title || undefined} key={section.items[0].href}>
+                {section.title && <div className="sh-section">{t(...section.title)}</div>}
                 {section.items.map(item => (
-                  <a className="nav-item" href={item.href} key={item.href}
-                    aria-current={active === item.href ? 'page' : undefined}>
-                    {t(...item.label)}
+                  <a className="nav-item" href={item.href} key={item.href} aria-label={t(...item.label)}
+                    aria-current={active === item.href ? 'page' : undefined}
+                    onPointerEnter={event => showRailLabel(event.currentTarget, t(...item.label))}
+                    onPointerLeave={() => setRailLabel(null)}
+                    onFocus={event => showRailLabel(event.currentTarget, t(...item.label))}
+                    onBlur={() => setRailLabel(null)} onClick={() => setRailLabel(null)}>
+                    <ShellIcon name={item.icon} /><span className="sh-nav-label">{t(...item.label)}</span>
                   </a>
                 ))}
-              </Fragment>
+              </div>
             ))}
           </nav>
-          {mode === 'harness' && <RunsSidebarStatus health={health} unavailable={unavailable} />}
-          <div className="side-foot">
-            <a className="side-link" href="https://zjunlp.github.io/HarnessGrad/" target="_blank" rel="noreferrer">
-              {t('Public results ↗', '公开结果站 ↗')}
-            </a>
-            <a className="side-link" href="https://huggingface.co/datasets/Xubqpanda/HarnessGrad" target="_blank" rel="noreferrer">
-              {t('Datasets ↗', '数据集 ↗')}
-            </a>
-            {mode === 'harness' && (
+          <div className="side-bottom">
+            <div className="side-status">
+              <RunsSidebarStatus health={health} unavailable={unavailable} />
+            </div>
+            <div className="side-resources">
+              <a className="side-link" href="https://zjunlp.github.io/HarnessGrad/" target="_blank" rel="noreferrer">
+                {t('Public results ↗', '公开结果站 ↗')}
+              </a>
+              <a className="side-link" href="https://huggingface.co/datasets/Xubqpanda/HarnessGrad" target="_blank" rel="noreferrer">
+                {t('Datasets ↗', '数据集 ↗')}
+              </a>
               <a className="side-link" href="https://huggingface.co/datasets/Xubqpanda/HarnessGrad/tree/dffe13f4e2eb585cb521039fe72d841da77d81e5/Experiments/ScienceWorld"
                 target="_blank" rel="noreferrer">
                 {t('Published ScienceWorld results', 'ScienceWorld 公开结果')}
               </a>
-            )}
+            </div>
           </div>
         </aside>
-        <div ref={separator} className="sh-resize" id="sh-resize" role="separator" tabIndex={0} hidden={collapsed}
-          aria-label={t('Resize sidebar', '调整侧栏宽度')} aria-orientation="vertical" aria-controls="sidebar"
-          aria-valuemin={sidebarWidth.min} aria-valuemax={sidebarWidth.max} aria-valuenow={width} data-dragging={dragging}
-          onKeyDown={event => {
-            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-            const widths: Record<string, number> = {
-              ArrowLeft: width - 16, ArrowRight: width + 16, Home: sidebarWidth.min, End: sidebarWidth.max,
-            }
-            const next = widths[event.key]
-            if (typeof next !== 'number') return
-            event.preventDefault()
-            setWidth(next)
-          }}
-          onDoubleClick={() => setWidth(sidebarWidth.default)}
-          onPointerDown={event => {
-            if (event.button !== 0 || !event.isPrimary) return
-            event.preventDefault()
-            event.currentTarget.setPointerCapture(event.pointerId)
-            drag.current = { id: event.pointerId, x: event.clientX, width, next: width }
-            setDragging(true)
-          }}
-          onPointerMove={updateDrag}
-          onPointerUp={finishDrag}
-          onPointerCancel={finishDrag}
-          onLostPointerCapture={finishDrag} />
+        <SplitPaneHandle ref={separator} className="sh-resize" id="sh-resize" hidden={collapsed || focused}
+          direction="horizontal" controls="sidebar" label={t('Resize sidebar', '调整侧栏宽度')}
+          min={sidebarWidth.min} max={sidebarWidth.max} size={width} onResize={setWidth}
+          onReset={() => setWidth(sidebarWidth.default)} />
         <main ref={main} className="main" id="console-main">{children}</main>
       </div>
+      {collapsed && railLabel && !focused && <div className="sh-rail-label" aria-hidden="true"
+        style={{ left: railLabel.x, top: railLabel.y }}>{railLabel.label}</div>}
+      {focused && <button className="btn sh-focus-exit" id="shell-exit-focus" type="button"
+        ref={focusExit} onClick={toggleFocus} aria-keyshortcuts="Escape">
+        <ShellIcon name="focus" />{t('Exit focus mode', '退出聚焦模式')}<kbd>Esc</kbd>
+      </button>}
       <SettingsDialog open={modal === 'settings'} onClose={closeModal} />
-      <CommandDialog open={modal === 'commands'} onClose={closeModal} />
+      <CommandDialog open={modal === 'commands'} onClose={closeModal} onAction={runAction} />
+      <ShortcutsDialog open={modal === 'shortcuts'} onClose={closeModal} />
+      <DiscardDialog />
       {storageUnavailable && modal !== 'settings' && <p role="status" className="sh-storage-warning" id="hg-storage-warning">
         {t('Browser storage is unavailable. Changes apply only in this tab.', '浏览器存储不可用。更改仅在当前标签页有效。')}
       </p>}

@@ -70,11 +70,12 @@ def references(values, *, allow_versions=False):
     return values
 
 
-def _skill_name(content):
+def _skill_metadata(content, *, include_body=False):
     lines = content.decode('utf-8-sig').splitlines()
     if not lines or lines[0] != '---' or '---' not in lines[1:]:
         raise ValueError('SKILL.md needs a delimited frontmatter block')
-    fields = lines[1:lines.index('---', 1)]
+    end = lines.index('---', 1)
+    fields = lines[1:end]
     names = [re.split(r'\s+#', line.removeprefix('name:').strip(), maxsplit=1)[0]
              for line in fields if line.startswith('name:')]
     names = [value[1:-1] if value[:1] in ("'", '"') and value[-1:] == value[:1] else value
@@ -96,7 +97,13 @@ def _skill_name(content):
         value = '\n'.join(continuation).strip()
     if not value or value in {"''", '""'} or value.startswith('#'):
         raise ValueError('SKILL.md needs one nonempty description')
-    return names[0]
+    if value[:1] in ("'", '"') and value[-1:] == value[:1]:
+        value = value[1:-1]
+    return names[0], value, lines[end + 1:] if include_body else ()
+
+
+def _skill_name(content):
+    return _skill_metadata(content)[0]
 
 
 def _validate_path(path):

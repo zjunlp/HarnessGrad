@@ -1,0 +1,40 @@
+.segmented-control {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  width: fit-content;
+  max-width: 100%;
+  padding: .2rem;
+  border-radius: .65rem;
+  background: var(--surface-well);
+  box-shadow: var(--well-shadow);
+}
+
+.segmented-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  border-radius: .5rem;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+  pointer-events: none;
+  transition: transform var(--motion-fast) var(--ease-ui),
+    width var(--motion-fast) var(--ease-ui), height var(--motion-fast) var(--ease-ui);
+}
+
+.segmented-control > .btn {
+  border-color: transparent;
+  border-radius: .5rem;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.segmented-control > .btn[aria-pressed="true"] { color: var(--accent-ink); }
+.segmented-control > .btn[aria-pressed="false"]:not(:disabled):hover { background: var(--n-25); }
+
+@media (forced-colors: active) {
+  .segmented-control > .btn[aria-pressed="true"] { border-color: Highlight; }
+}

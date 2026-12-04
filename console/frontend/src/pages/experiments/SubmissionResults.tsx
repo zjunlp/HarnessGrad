@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import MetricTile from "../../components/MetricTile";
 import {
   evidenceHref, problemText, statuses, terminalSubmissionStates,
   type Submission, type SubmissionResult, type Translate,
@@ -19,6 +20,12 @@ function Values({ rows }: { rows: [string, string | number | null | undefined][]
 
 function ScoredResult({ result, t }: { result: SubmissionResult; t: Translate }) {
   const cost = result.cost;
+  const costRows = [
+    [t("Harness tokens", "Harness token 数"), cost?.harness_tokens],
+    [t("Method tokens", "方法 token 数"), cost?.method_tokens],
+    [t("Model calls", "模型调用"), cost?.harness_model_calls],
+    [t("Wall clock", "耗时"), cost?.wall_clock_s != null ? `${cost.wall_clock_s} s` : null],
+  ] as const;
   const identities = result.identity;
   const pools = Object.entries(result.pools ?? {});
   return <>
@@ -55,12 +62,9 @@ function ScoredResult({ result, t }: { result: SubmissionResult; t: Translate })
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="grid content-start gap-2">
         <h3 className="font-semibold">{t("Cost", "成本")}</h3>
-        <Values rows={[
-          [t("Harness tokens", "Harness token 数"), cost?.harness_tokens],
-          [t("Method tokens", "方法 token 数"), cost?.method_tokens],
-          [t("Model calls", "模型调用"), cost?.harness_model_calls],
-          [t("Wall clock", "耗时"), cost?.wall_clock_s != null ? `${cost.wall_clock_s} s` : null],
-        ]} />
+        <dl className="grid grid-cols-2 gap-2">
+          {costRows.map(([label, value]) => <MetricTile key={label} label={label} value={value ?? "—"} />)}
+        </dl>
       </section>
       <section className="grid content-start gap-2">
         <h3 className="font-semibold">{t("Identity", "身份")}</h3>

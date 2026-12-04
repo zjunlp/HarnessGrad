@@ -6,7 +6,7 @@ import pytest
 from console.web.transport import static_path
 
 PAGES = ("/", "/index.html", "/domain.html", "/evidence.html", "/evolve.html",
-         "/harness.html", "/launch.html", "/submit.html", "/trace.html")
+         "/harness.html", "/launch.html", "/plugins.html", "/submit.html", "/trace.html")
 
 
 @pytest.mark.parametrize("path", PAGES)

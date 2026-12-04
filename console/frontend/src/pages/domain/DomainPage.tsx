@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import PageHeader from '../../components/PageHeader';
 import { getJson } from '../../core/http';
 import { useConsoleLocation } from '../../core/navigation';
 import { finalStates, useDomainText } from './copy';
@@ -132,9 +133,8 @@ export default function DomainPage() {
   }
 
   return (
-    <div ref={page}>
-      <header className="topbar border-b border-line bg-panel px-5 py-4">
-        <h1 className="me-auto text-lg font-semibold">{heading}</h1>
+    <div className="page" ref={page}>
+      <PageHeader title={heading} actions={<>
         <a className="text-sm" href="https://github.com/zjunlp/HarnessGrad/blob/main/docs/domain-customization.md">
           {language === 'zh' ? '定制指南' : 'Customization guide'}
         </a>
@@ -158,8 +158,8 @@ export default function DomainPage() {
             </p>
           </div>
         </details>
-      </header>
-      <div className={'px-5 pb-10 pt-4' + (selectedId ? ' max-w-[1180px]' : '')}>
+      </>} />
+      <div className={selectedId ? 'min-w-0 max-w-[1180px]' : 'min-w-0'}>
         {selectedId
           ? <DomainRun key={selectedId} runId={selectedId} initialDetail={initialDetail} onRunChange={updateRun} />
           : <DomainComposer onCreated={updateRun} />}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import PageHeader from '../../components/PageHeader';
 import Select from '../../components/Select';
 import { navigate, useConsoleLocation } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
@@ -106,11 +107,12 @@ export default function TracePage() {
   function selectRun(id: string) { navigate(hrefForTrace(url, id, null)); }
   function selectRound(value: string) { navigate(hrefForTrace(url, run, asRound(value))); }
 
-  return <section className="obs-workspace trace-root" id="trace-root">
-    <header className="obs-heading">
-      <h1>{t('Trace', '轨迹')}</h1>
-      <span id="st" className="field__hint">{list.data ? t('Read-only', '只读') + ' · ' + tasks.length + ' ' + t('traces', '条轨迹') : ''}</span>
-    </header>
+  return <section className="page obs-workspace trace-root" id="trace-root">
+    <PageHeader title={t('Trace', '轨迹')} badge={
+      <span id="st" className="badge" hidden={!list.data}>
+        {list.data ? t('Read-only', '只读') + ' · ' + tasks.length + ' ' + t('traces', '条轨迹') : ''}
+      </span>
+    } />
     <div className="obs-controls flex flex-wrap items-center gap-2">
       <Select id="run" aria-label={t('Run', '实验')} className="input obs-selector" value={run}
         disabled={catalogue.loading && !requestedRun} onValueChange={selectRun} options={runOptions} />

@@ -164,18 +164,36 @@ def test_domain_json_keeps_independent_drafts(workspace):
     playwright.expect(editor).to_have_value(imported)
     page.keyboard.press("Escape")
 
-    prompts = []
-
-    def keep_draft(dialog):
-        prompts.append(dialog.message)
-        dialog.dismiss()
-
-    page.once("dialog", keep_draft)
-    page.locator('.sh-bar button[data-mode="harness"]').click()
-    assert prompts == [("要离开此页并放弃领域配置草稿吗？" if target_language == "zh"
-                        else "Leave this page and discard your domain draft?")]
+    leave_dialog = page.get_by_role("alertdialog")
+    stay = leave_dialog.get_by_role("button", name="留在此处" if target_language == "zh" else "Stay here")
+    leave = leave_dialog.get_by_role("button", name="离开" if target_language == "zh" else "Leave", exact=True)
+    runs_link = page.locator('#sidebar .nav-item[href="/#/runs"]')
+    runs_link.click()
+    playwright.expect(leave_dialog).to_contain_text(
+        "要离开此页并放弃领域配置草稿吗？" if target_language == "zh" else "Leave this page and discard your domain draft?"
+    )
+    playwright.expect(stay).to_be_focused()
+    stay.click()
     assert page.url == HOST + "/domain.html"
     playwright.expect(editor).to_have_value(imported)
+
+    runs_link.click()
+    leave.click()
+    playwright.expect(page).to_have_url(HOST + "/#/runs")
+    page.evaluate("history.back()")
+    playwright.expect(goal).to_have_value("")
+    goal.fill("Do not discard when cancelling browser Forward")
+    history_length = page.evaluate("history.length")
+    page.evaluate("history.forward()")
+    playwright.expect(stay).to_be_focused()
+    assert page.url == HOST + "/domain.html"
+    page.keyboard.press("Escape")
+    playwright.expect(leave_dialog).to_be_hidden()
+    playwright.expect(goal).to_have_value("Do not discard when cancelling browser Forward")
+    page.evaluate("history.forward()")
+    leave.click()
+    playwright.expect(page).to_have_url(HOST + "/#/runs")
+    assert page.evaluate("history.length") == history_length
 
 
 def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):

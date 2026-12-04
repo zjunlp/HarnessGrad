@@ -1,14 +1,19 @@
 .harness-page {
   container: harness / inline-size;
-  --harness-editor-min: 26rem;
-  --harness-editor-max: 38rem;
-  --harness-diff-label-height: 1.75rem;
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+}
+
+.harness-page > .page-head {
+  flex: none;
 }
 
 .harness-workspace {
+  flex: 1 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: clamp(9rem, 16cqi, 13rem) minmax(0, 1fr);
+  align-content: start;
   gap: 1rem;
 }
 
@@ -16,13 +21,70 @@
   grid-column: 2;
 }
 
-@container harness (min-width: 70rem) {
+.harness-workspace > .split-pane-handle { display: none; }
+
+.harness-files > [data-panel] {
+  min-block-size: 0;
+  max-block-size: clamp(12rem, 60dvh, 36rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.harness-code {
+  display: flex;
+  flex-direction: column;
+}
+
+.harness-document {
+  flex: 1 0 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+  block-size: max(24rem, 65dvh);
+}
+
+#assistant-panel > :not(#thread) {
+  flex-shrink: 0;
+}
+
+#assistant-panel > #thread {
+  block-size: clamp(14rem, 38dvh, 32rem);
+}
+
+@container harness (min-width: 61rem) {
   .harness-workspace {
-    grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) minmax(0, 18rem);
+    flex: 1 0 0;
+    min-block-size: 26rem;
+    grid-template-columns: var(--harness-files-width) 1rem minmax(0, 1fr) 1rem var(--harness-assistant-width);
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+    column-gap: 0;
   }
 
+  .harness-workspace > .harness-files-divider { display: block; grid-area: 1 / 2; }
+  .harness-workspace > .harness-code { grid-area: 1 / 3; }
+  .harness-workspace > .harness-assistant-divider { display: block; grid-area: 1 / 4; }
   .harness-workspace > #assistant-panel {
-    grid-column: 3;
+    grid-area: 1 / 5;
+  }
+
+  .harness-files > [data-panel] {
+    max-block-size: none;
+  }
+
+  .harness-code, #assistant-panel {
+    min-block-size: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .harness-document {
+    flex: 1 0 14rem;
+    block-size: auto;
+  }
+
+  #assistant-panel > #thread {
+    flex: 1 0 8rem;
+    block-size: auto;
   }
 }
 
@@ -59,16 +121,18 @@
 
 .harness-editor:focus-within { border-color: var(--accent); }
 
-.harness-code-placeholder { min-height: calc(var(--harness-editor-min) + 2px); }
-.harness-editor .cm-editor { min-height: var(--harness-editor-min); max-height: var(--harness-editor-max); }
-.harness-diff-labels { height: var(--harness-diff-label-height); }
-.harness-diff-body { max-height: calc(var(--harness-editor-max) - var(--harness-diff-label-height)); }
-.harness-diff .cm-editor { min-height: calc(var(--harness-editor-min) - var(--harness-diff-label-height)); }
-.harness-editor .cm-scroller { overflow: auto; }
+.harness-document > :is(.harness-editor-host, .harness-editor),
+.harness-editor-host > .harness-editor,
+.harness-editor > .cm-editor,
+.harness-diff-body > .cm-mergeView {
+  block-size: 100%;
+}
+
+.harness-diff { display: flex; flex-direction: column; }
+.harness-diff-labels { flex: none; min-block-size: 1.75rem; }
+.harness-diff-body { flex: 1; min-block-size: 0; }
 
 .harness-save-dialog {
   margin: auto;
   width: min(30rem, calc(100vw - 2rem));
 }
-
-.harness-save-dialog::backdrop { background: #172c2466; }

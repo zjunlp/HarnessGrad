@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ModelSuggestions } from "../../components/ModelSuggestions";
+import PageHeader from "../../components/PageHeader";
 import Select from "../../components/Select";
 import { getJson, postJson } from "../../core/http";
 import { useConsoleLocation } from "../../core/navigation";
@@ -298,11 +299,9 @@ export default function LaunchPage() {
       "配置检查已通过。预检不会验证端点连接和身份鉴权。") }
     : { tone: "wait", text: t("Checking configuration…", "正在检查配置…") };
   const command = preview?.argv?.map((arg) => /[\s"]/.test(arg) ? JSON.stringify(arg) : arg).join(" ");
-  return <article className="mx-auto grid max-w-6xl gap-5 p-5 md:p-8">
-    <header>
-      <h1 className="text-2xl font-semibold tracking-tight">{t("Launch an experiment", "启动实验")}</h1>
-      <p className="mt-1 text-sm text-muted">{t("Choose a Harness, verify the task scope, then start a run.", "选择 Harness，核对任务范围，再启动实验。")}</p>
-    </header>
+  return <article className="page [&>section]:max-w-6xl [&>details]:max-w-6xl">
+    <PageHeader title={t("Launch an experiment", "启动实验")}
+      subtitle={t("Choose a Harness, verify the task scope, then start a run.", "选择 Harness，核对任务范围，再启动实验。")} />
 
     <section className="card grid gap-4 p-5" aria-labelledby="launch-target">
       <h2 id="launch-target" className="font-semibold">{t("Evaluation target", "评测目标")}</h2>
@@ -456,7 +455,7 @@ export default function LaunchPage() {
 
     <dialog ref={dialog} id="launch-confirm-dialog" aria-labelledby="launch-confirm-title" aria-describedby="launch-confirm-description"
       onClose={() => { if (!dialog.current?.open) setReviewed(null); }}
-      className="card m-auto max-h-[85vh] w-[min(42rem,calc(100%_-_2rem))] overflow-auto p-6 backdrop:bg-black/45">
+      className="card m-auto max-h-[85vh] w-[min(42rem,calc(100%_-_2rem))] overflow-auto p-6">
       <form id="launch-confirm-form" method="dialog" className="grid gap-4" onSubmit={confirm}>
         <h2 id="launch-confirm-title" className="text-xl font-semibold">{t("Confirm launch", "确认启动")}</h2>
         <p id="launch-confirm-description" className="text-sm">{t("The experiment starts in the background after you confirm.", "确认后，实验将在后台启动。")}</p>

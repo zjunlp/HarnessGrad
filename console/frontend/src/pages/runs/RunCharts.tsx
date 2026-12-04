@@ -1,4 +1,5 @@
 import { lazy, Suspense, useMemo } from 'react';
+import { EmptyState, Skeleton, Tooltip } from '../../components/Feedback';
 import { usePreferences } from '../../core/preferences';
 import { finite, rowLabel, type RunDetail, type RunSummary } from './runs-data';
 
@@ -71,11 +72,12 @@ export default function RunCharts({ run, pinned, togglePinned, metric, chooseMet
             {t('Score vs. calls', '分数与调用')}
           </button>
         </div>
-        <button type="button" className="btn btn--sm" disabled={!canPin} aria-pressed={isPinned}
-                title={t('Overlay runs measured on the same benchmark and pool', '叠加同一基准和数据池上的实验')}
-                onClick={() => togglePinned(run)}>
-          {isPinned ? t('Unpin', '取消固定') : t('Pin to compare', '固定对比')}
-        </button>
+        <Tooltip align="end" description={t('Overlay runs measured on the same benchmark and pool', '叠加同一基准和数据池上的实验')}>
+          <button type="button" className="btn btn--sm" disabled={!canPin} aria-pressed={isPinned}
+                  onClick={() => togglePinned(run)}>
+            {isPinned ? t('Unpin', '取消固定') : t('Pin to compare', '固定对比')}
+          </button>
+        </Tooltip>
       </div>
       {pinned.length > 0 && (
         <div className="flex flex-wrap gap-1" aria-label={t('Pinned runs', '固定实验')}>
@@ -86,22 +88,16 @@ export default function RunCharts({ run, pinned, togglePinned, metric, chooseMet
           ))}
         </div>
       )}
-      {series.length ? (
-        <div className="h-56 w-full min-w-0">
-          <Suspense fallback={
-            <div className="grid h-full place-items-center text-xs text-muted" role="status">
-              {t('Loading chart…', '正在读取图表…')}
-            </div>
-          }>
+      <div className={`run-plot-frame w-full min-w-0 ${series.length ? 'h-[clamp(15rem,34dvh,24rem)]' : 'flex flex-col justify-center'}`}>
+        {series.length ? (
+          <Suspense fallback={<Skeleton className="h-full" kind="chart" label={t('Loading chart…', '正在读取图表…')} />}>
             <RunPlot series={series} metric={metric} label={title + ' · ' + series.map(item => item.name).join(', ')} />
           </Suspense>
-        </div>
-      ) : (
-        <p className="px-1 py-3 text-xs text-[var(--n-600)]">
-          {metric === 'rounds' ? t('No measured scores are available.', '暂无可绘制的分数。')
-            : t('No round has both a score and a measured calls-per-task value.', '暂无同时记录了分数和每题调用量的轮次。')}
-        </p>
-      )}
+        ) : (
+          <EmptyState illustrated title={metric === 'rounds' ? t('No measured scores are available.', '暂无可绘制的分数。')
+            : t('No round has both a score and a measured calls-per-task value.', '暂无同时记录了分数和每题调用量的轮次。')} />
+        )}
+      </div>
     </section>
   );
 }

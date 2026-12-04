@@ -10,7 +10,7 @@ import { consoleCodeTheme, consoleMergeTheme } from "../../components/code-edito
 import type { FileSelection } from "./model";
 
 const theme = EditorView.theme({
-  "&": { fontSize: "13px", minHeight: "26rem" },
+  "&": { fontSize: "13px" },
   ".cm-scroller": { overflow: "auto", fontFamily: "ui-monospace, monospace" },
   ".cm-content": { lineHeight: "1.6", padding: "12px 0" },
   ".cm-focused": { outline: "none" },
@@ -103,7 +103,7 @@ function CodeDiff({ path, before, after, label, beforeLabel, afterLabel }: DiffP
     <div className="harness-diff-labels grid grid-cols-2 items-center gap-4 border-b border-line bg-inset px-2 text-sm text-muted">
       <span>{beforeLabel}</span><span>{afterLabel}</span>
     </div>
-    <div ref={host} className="harness-diff-body overflow-auto" />
+    <div ref={host} className="harness-diff-body" />
   </div>;
 }
 
@@ -114,7 +114,7 @@ type DocumentEditorProps = EditorProps & {
 
 export default function DocumentEditor({ documentId, comparison, ...editor }: DocumentEditorProps) {
   return <>
-    <div hidden={Boolean(comparison)}><CodeEditor key={documentId} {...editor} /></div>
+    <div hidden={Boolean(comparison)} className="harness-editor-host"><CodeEditor key={documentId} {...editor} /></div>
     {comparison && <CodeDiff path={editor.path} {...comparison} />}
   </>;
 }

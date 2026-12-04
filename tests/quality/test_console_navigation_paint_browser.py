@@ -11,7 +11,7 @@ STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
 BASE = "http://console.test"
 
 
-def test_switching_workflows_keeps_one_document_and_sidebar():
+def test_navigation_keeps_one_document_and_sidebar():
     hold_scripts = False
     deferred = []
 
@@ -52,10 +52,25 @@ def test_switching_workflows_keeps_one_document_and_sidebar():
         expect(page.locator("html")).to_have_attribute("data-theme", "dark")
         bar = page.locator(".sh-bar")
         bar.evaluate("element => { element.dataset.testContinuity = 'persistent'; }")
+        sidebar = page.locator("#sidebar")
+        expect(sidebar).to_have_css("width", "56px")
+        links = sidebar.locator(".nav-item")
+        expected_links = [
+            "/#/runs", "/launch.html", "/#/trace", "/#/version", "/submit.html", "/evidence.html",
+            "/domain.html", "/plugins.html", "/harness.html", "/evolve.html",
+        ]
+        assert links.evaluate_all("nodes => nodes.map(node => node.getAttribute('href'))") == expected_links
+        active = sidebar.locator('.nav-item[aria-current="page"]')
+
+        def go_to_page(label):
+            page.keyboard.press("Control+k")
+            palette = page.get_by_role("dialog", name="前往页面")
+            expect(palette.get_by_role("searchbox")).to_be_focused()
+            palette.get_by_role("button", name=label, exact=True).click()
 
         hold_scripts = True
         try:
-            page.get_by_role("button", name="定制 Harness", exact=True).click()
+            go_to_page("领域定制")
             expect(page.get_by_role("heading", name="领域定制流程", exact=True)).to_be_visible(timeout=3000)
             expect(page.locator("#domain-goal")).to_be_visible()
         finally:
@@ -63,10 +78,14 @@ def test_switching_workflows_keeps_one_document_and_sidebar():
             for route, file in deferred:
                 route.fulfill(path=file)
         expect(page.locator("#sidebar-toggle")).to_have_attribute("aria-expanded", "false")
+        expect(sidebar).to_have_css("width", "56px")
+        expect(active).to_have_attribute("href", "/domain.html")
+        assert links.evaluate_all("nodes => nodes.map(node => node.getAttribute('href'))") == expected_links
         expect(bar).to_have_attribute("data-test-continuity", "persistent")
 
-        page.get_by_role("button", name="运行实验", exact=True).click()
+        go_to_page("实验")
         expect(page.get_by_role("heading", name="实验", exact=True)).to_be_visible()
+        expect(active).to_have_attribute("href", "/#/runs")
         expect(bar).to_have_attribute("data-test-continuity", "persistent")
         page.go_back()
         expect(page.locator("#domain-goal")).to_be_visible()

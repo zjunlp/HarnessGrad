@@ -136,6 +136,14 @@ def editor(request):
         browser.close()
 
 
+def answer_discard(page, accept):
+    dialog = page.get_by_role("alertdialog")
+    cancel = dialog.get_by_role("button", name="Stay here")
+    playwright.expect(cancel).to_be_focused()
+    (dialog.get_by_role("button", name="Leave", exact=True) if accept else cancel).click()
+    playwright.expect(dialog).to_be_hidden()
+
+
 def test_cancelled_switches_and_navigation_keep_save_provenance(editor):
     page, requests, dialogs, _, _ = editor
     expect = playwright.expect
@@ -153,8 +161,8 @@ def test_cancelled_switches_and_navigation_keep_save_provenance(editor):
     search = page.locator("#source-search")
     picker.click()
     expect(search).to_be_focused()
-    dialogs.append(("confirm", False))
     page.locator('[data-source="fast"]').click()
+    answer_discard(page, accept=False)
     expect(page.locator('#source-list [aria-pressed="true"]')).to_have_attribute("data-source", "base-copy")
     page.get_by_role("heading", name="Edit Harness").click()
     expect(search).to_be_hidden()
@@ -162,10 +170,10 @@ def test_cancelled_switches_and_navigation_keep_save_provenance(editor):
     search.press("Escape")
     expect(search).to_be_hidden()
     expect(picker).to_be_focused()
-    dialogs.append(("confirm", False))
     page.locator('[data-path="second.py"]').click()
-    dialogs.append(("confirm", False))
+    answer_discard(page, accept=False)
     page.locator('.nav-item[href="/domain.html"]').click()
+    answer_discard(page, accept=False)
     dialogs.append(("beforeunload", False))
     page.evaluate("window.location.reload()")
 
@@ -178,6 +186,7 @@ def test_cancelled_switches_and_navigation_keep_save_provenance(editor):
     area.press("Control+s")
     dialog = page.get_by_role("dialog", name="Save as candidate")
     expect(dialog).to_be_visible()
+    expect(dialog).to_have_css("transform", "none")
     original_name = dialog.locator("#name").input_value()
     confirm_save = dialog.get_by_role("button", name="Save candidate")
     button_y = confirm_save.bounding_box()["y"]
@@ -196,7 +205,7 @@ def test_cancelled_switches_and_navigation_keep_save_provenance(editor):
 
 
 def test_stale_requests_keep_newer_content_and_round_copy_keeps_mode(editor):
-    page, requests, dialogs, held_paths, release = editor
+    page, requests, _, held_paths, release = editor
     expect = playwright.expect
     area = page.locator("#editor")
     held_paths.update({"slow.py", "/api/harness/save"})
@@ -219,8 +228,8 @@ def test_stale_requests_keep_newer_content_and_round_copy_keeps_mode(editor):
 
     area.fill("new fast code")
     picker.click()
-    dialogs.append(("confirm", True))
     page.locator('[data-source="broken"]').click()
+    answer_discard(page, accept=True)
     expect(page.locator("#editor-status")).to_contain_text("file not found")
     expect(page.locator("#source-current")).to_have_text("fast")
     expect(area).to_have_text("new fast code")
@@ -251,16 +260,16 @@ def test_stale_requests_keep_newer_content_and_round_copy_keeps_mode(editor):
     round_button = page.locator('[data-copy="fixture-run"][data-round="0"]')
     expect(round_button).to_be_visible()
     assert menu.bounding_box()["height"] == pytest.approx(menu_height, abs=1)
-    dialogs.append(("confirm", False))
     round_button.click()
+    answer_discard(page, accept=False)
     assert all(path != "/api/harness/from-round" for path, _ in requests)
     expect(area).to_have_text("edit made during save")
 
-    dialogs.append(("confirm", True))
     round_button.click()
-    expect(page).to_have_url(BASE + "/harness.html?mode=build&candidate=fixture-run-r0")
+    answer_discard(page, accept=True)
+    expect(page).to_have_url(BASE + "/harness.html?candidate=fixture-run-r0")
     expect(area).to_have_text("copied round")
-    expect(page.locator('.nav-item[href="/harness.html?mode=build"]')).to_have_attribute("aria-current", "page")
+    expect(page.locator('.nav-item[href="/harness.html"]')).to_have_attribute("aria-current", "page")
     assert requests.count(("/api/harness/from-round", {"run": "fixture-run", "round": 0})) == 1
 
 
@@ -304,12 +313,18 @@ def test_pending_history_and_comparison_keep_meaningful_content(editor):
     page.locator('[data-source="fixture-run-r2"]').click()
     files = page.get_by_role("button", name="Files", exact=True)
     history = page.locator("#history-tab")
-    active_color = files.evaluate("node => getComputedStyle(node).backgroundColor")
-    inactive_color = history.evaluate("node => getComputedStyle(node).backgroundColor")
-    assert active_color != inactive_color
+    marker = page.locator("#left-tabs .segmented-indicator")
+
+    def assert_selection(active, inactive):
+        expect(active).to_have_attribute("aria-pressed", "true")
+        expect(inactive).to_have_attribute("aria-pressed", "false")
+        x, y = active.evaluate("node => [node.offsetLeft, node.offsetTop]")
+        expect(marker).to_have_css("transform", f"matrix(1, 0, 0, 1, {x}, {y})")
+        assert marker.bounding_box() == pytest.approx(active.bounding_box(), abs=1)
+
+    assert_selection(files, history)
     history.click()
-    expect(files).to_have_css("background-color", inactive_color)
-    expect(history).to_have_css("background-color", active_color)
+    assert_selection(history, files)
     expect(page.locator("#history-hint")).to_have_text("Loading round history…")
     release(history_path)
     page.locator('#history-list [data-round="1"]').click()

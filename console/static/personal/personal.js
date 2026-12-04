@@ -1,6 +1,22 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
+  const darkScheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+  if (darkScheme && document.documentElement) {
+    const syncTheme = () => {
+      let choice;
+      try {
+        choice = window.localStorage.getItem('hg.theme');
+      } catch (_) { /* A separate or blocked origin can follow the system theme. */ }
+      document.documentElement.dataset.theme = ['light', 'dark', 'ink'].includes(choice)
+        ? choice : darkScheme.matches ? 'dark' : 'light';
+    };
+    syncTheme();
+    darkScheme.addEventListener?.('change', syncTheme);
+    window.addEventListener('storage', event => {
+      if (event.key === 'hg.theme' || event.key === null) syncTheme();
+    });
+  }
   const desktop = Boolean(window.__TAURI__);
   let ordinary = Boolean(window.HG_CONNECTION?.ordinary);
   if (desktop) document.body.classList.add('desktop');

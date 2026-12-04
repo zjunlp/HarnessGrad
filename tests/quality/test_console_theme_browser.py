@@ -104,8 +104,8 @@ def palette(page, theme):
         }));
         probe.remove();
         return colors;
-    }""", ['accent', 'accent-ink', 'accent-soft', 'accent-line', 'bad', 'bad-soft', 'bad-line',
-           'code-name', 'code-number', 'n-0', 'n-200', 'n-900', 'ok-soft', 'warn'])
+    }""", ['accent', 'accent-ink', 'accent-soft', 'accent-line', 'backdrop', 'bad', 'bad-soft', 'bad-line',
+           'code-name', 'code-number', 'n-0', 'n-200', 'n-900', 'ok-soft', 'surface-glass', 'warn'])
 
 
 def expect_error_palette(locator, colors):
@@ -160,8 +160,8 @@ def test_harness_code_and_diff_follow_live_theme_changes(themed_page):
     page.get_by_role('button', name='Back to editor').click()
     expect_python_palette(editor, colors, "'example'")
     expect(editor.get_by_text('42', exact=True)).to_have_css('color', colors['code-number'])
-    page.on('dialog', lambda dialog: dialog.accept())
     page.locator('[data-path="config.json"]').click()
+    page.get_by_role('alertdialog').get_by_role('button', name='Leave', exact=True).click()
     expect(editor.get_by_text('"limit"', exact=True)).to_have_css('color', colors['code-name'])
     expect(editor.get_by_text('42', exact=True)).to_have_css('color', colors['code-number'])
 
@@ -186,9 +186,13 @@ def test_runs_colors_follow_the_selected_theme(themed_page):
     colors = palette(page, theme)
     expect = playwright.expect
 
-    kind = page.locator('.runs-kinds [aria-pressed="true"]')
-    expect(kind).to_have_css('border-top-color', colors['accent-line'])
-    expect(kind).to_have_css('background-color', colors['accent-soft'])
+    kinds = page.get_by_role('group', name='Run type')
+    kind = kinds.locator('[aria-pressed="true"]')
+    marker = kinds.locator('.segmented-indicator')
+    expect(marker).to_be_visible()
+    expect(marker).to_have_css('background-color', colors['accent-soft'])
+    assert colors['accent-line'] in marker.evaluate('element => getComputedStyle(element).boxShadow')
+    assert marker.bounding_box() == pytest.approx(kind.bounding_box(), abs=1)
     expect(kind).to_have_css('color', colors['accent-ink'])
     expect(page.locator('#runs-table tr[data-active="true"]')).to_have_css('background-color', colors['accent-soft'])
 
@@ -255,7 +259,7 @@ def test_primary_actions_and_field_focus_follow_the_selected_theme(themed_page):
     expect(harness).to_have_text('Codex', use_inner_text=True)
     harness.press('ArrowDown')
     options = dropdown_popup(harness)
-    expect(options).to_have_css('background-color', colors['n-0'])
+    expect(options).to_have_css('background-color', colors['surface-glass'])
     expect(options.get_by_role('option', name='Codex')).to_have_attribute('aria-selected', 'true')
     harness.press('Escape')
     expect(options).to_be_hidden()
@@ -286,12 +290,14 @@ def test_settings_select_uses_the_console_palette_inside_the_modal(themed_page):
     settings = page.get_by_role('button', name='Settings', exact=True)
     settings.click()
     dialog = page.get_by_role('dialog', name='Settings')
+    expect(dialog).to_have_css('background-color', colors['surface-glass'])
+    assert dialog.evaluate("element => getComputedStyle(element, '::backdrop').backgroundColor") == colors['backdrop']
     language = dialog.get_by_role('combobox', name='Language')
     popup = dropdown_popup(language)
     expect(language).to_have_attribute('aria-expanded', 'false')
     language.click()
     expect(language).to_have_attribute('aria-expanded', 'true')
-    expect(popup).to_have_css('background-color', colors['n-0'])
+    expect(popup).to_have_css('background-color', colors['surface-glass'])
     expect(popup).to_have_css('color', colors['n-900'])
     expect(popup).to_have_css('border-top-color', colors['n-200'])
     expect(popup.get_by_role('option', name='Automatic (browser)')).to_have_attribute('aria-selected', 'true')

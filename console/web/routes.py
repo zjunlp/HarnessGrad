@@ -50,6 +50,80 @@ def domain_post(self, route, url, service):
     return self._send(payload, status)
 
 
+def _public_plugin(row):
+    return {
+        'ref': row['ref'],
+        'description': row.get('description', ''),
+        'domains': row.get('domains', []),
+        'categories': row.get('categories', []),
+        'kinds': sorted({component['kind'] for component in row['components']}),
+        'license': row.get('license'),
+        'official': row['official'],
+        'local': row['local'],
+        'conflict': row.get('conflict', False),
+    }
+
+
+def plugins_get(self, parts, query, raw_query, list_plugins):
+    if parts != ['api', 'plugins']:
+        return UNHANDLED
+    if raw_query not in ('', 'refresh=1', 'status=1'):
+        return self._error('bad-query', 400)
+    status_only = raw_query == 'status=1'
+    try:
+        rows, refreshing = list_plugins(force=raw_query == 'refresh=1', status_only=status_only)
+    except (OSError, ValueError):
+        return self._error('plugin-library-unavailable', 503)
+    if status_only:
+        return self._send({'refreshing': refreshing})
+    return self._send({'plugins': [_public_plugin(row) for row in rows], 'refreshing': refreshing})
+
+
+@dataclass(frozen=True)
+class PluginDetailGetEndpoints:
+    parse_reference: Callable
+    get_detail: Callable
+
+
+def plugin_detail_get(self, parts, query, raw_query, ports):
+    if parts != ['api', 'plugins', 'detail']:
+        return UNHANDLED
+
+    try:
+        parameters = parse_qs(raw_query, strict_parsing=True, keep_blank_values=True,
+                              errors='strict', max_num_fields=1)
+    except ValueError:
+        return self._error('bad-query', 400)
+    if not (refs := parameters.get('ref')) or not refs[0]:
+        return self._error('bad-query', 400)
+    ref = refs[0]
+    try:
+        ports.parse_reference(ref)
+    except ValueError:
+        return self._error('bad-plugin-ref', 400)
+    try:
+        row = ports.get_detail(ref)
+    except (OSError, ValueError):
+        return self._error('plugin-library-unavailable', 503)
+    if row is None:
+        return self._error('plugin-not-found', 404)
+    upstream = row.get('upstream')
+    detail = {
+        **_public_plugin(row),
+        'components': [{key: component[key] for key in ('name', 'kind', 'format')}
+                       for component in row['components']],
+        'external_knowledge': row['external_knowledge'],
+        'network': row['network'],
+        'upstream': ({key: upstream[key] for key in ('repository', 'commit', 'path', 'url') if key in upstream}
+                     if upstream else None),
+        'source_kind': row.get('source_kind'),
+        'license_files': row.get('license_files', []),
+    }
+    if 'usage' in row:
+        detail['usage'] = row['usage']
+    return self._send({'plugin': detail})
+
+
 @dataclass(frozen=True)
 class QueryCollectionGetEndpoints:
     all_rows: Callable

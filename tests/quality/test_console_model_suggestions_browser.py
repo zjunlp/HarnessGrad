@@ -12,11 +12,11 @@ playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(os.environ.get("HG_MODEL_SUGGESTIONS_STATIC", Path(__file__).resolve().parents[2] / "console" / "static"))
 
 
-@pytest.mark.parametrize("theme,panel,highlight", [
-    ("light", "rgb(255, 254, 250)", "rgb(229, 241, 233)"),
-    ("dark", "rgb(25, 39, 34)", "rgb(36, 63, 51)"),
+@pytest.mark.parametrize("theme,highlight", [
+    ("light", "rgb(229, 241, 233)"),
+    ("dark", "rgb(36, 63, 51)"),
 ])
-def test_model_suggestions_use_theme_and_keep_free_text(theme, panel, highlight):
+def test_model_suggestions_use_theme_and_keep_free_text(theme, highlight):
     fixture = {
         "datasets": [{"name": "fixture"}],
         "harnesses": ["loop"],
@@ -50,6 +50,14 @@ def test_model_suggestions_use_theme_and_keep_free_text(theme, panel, highlight)
         page.route("**/*", serve)
         page.goto("http://console.test/launch.html")
         expect = playwright.expect
+        panel = page.evaluate("""() => {
+            const probe = document.body.appendChild(document.createElement('span'));
+            probe.style.backgroundColor = 'var(--surface-glass)';
+            const color = getComputedStyle(probe).backgroundColor;
+            probe.remove();
+            return color;
+        }""")
+        assert panel != "rgba(0, 0, 0, 0)"
         solver = page.get_by_role("combobox", name="Solver model", exact=True)
         solver_list = page.get_by_role("listbox", name="Solver model", exact=True)
         expect(solver).to_have_value("model-base")

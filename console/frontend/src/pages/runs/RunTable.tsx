@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { useI18n } from '../../core/preferences';
+import ScriptedBadge from './ScriptedBadge';
 import { finite, formatCalls, formatInt, formatNumber, metaAgentLabel, rowLabel, type RunSummary } from './runs-data';
 
 function RunStatus({ row }: { row: RunSummary }) {
@@ -43,13 +44,13 @@ export default function RunTable({ rows, selected, busy, onSelect }: {
   function moveFocus(event: KeyboardEvent<HTMLTableElement>) {
     if (!(event.target instanceof HTMLButtonElement) || !event.target.matches('.run-select')
         || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'j', 'k'].includes(event.key)) return;
     const scroller = panel.current;
     if (!scroller) return;
     const buttons = Array.from(scroller.querySelectorAll<HTMLButtonElement>('.run-select'));
     const index = buttons.indexOf(event.target);
     const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-      : index + (event.key === 'ArrowDown' ? 1 : -1);
+      : index + (event.key === 'ArrowDown' || event.key === 'j' ? 1 : -1);
     event.preventDefault();
     const next = buttons[nextIndex];
     if (!next || next === event.target) return;
@@ -99,7 +100,7 @@ export default function RunTable({ rows, selected, busy, onSelect }: {
                     <button type="button" className="run-select block w-full cursor-pointer text-start focus-visible:outline-none"
                             tabIndex={tabId === row.id ? 0 : -1}
                             aria-label={label === row.id ? row.id : label + ' · ' + row.id}
-                            aria-current={active || undefined} aria-keyshortcuts="ArrowUp ArrowDown Home End"
+                            aria-current={active || undefined} aria-keyshortcuts="ArrowUp ArrowDown Home End J K"
                             onFocus={() => setFocused(row.id)}>
                       <span className="block truncate font-medium" title={row.pretty ?? undefined}>{label}</span>
                       <span className="block truncate font-mono text-[0.7rem] text-[var(--n-600)]">{nameTail(row.id)}</span>
@@ -117,10 +118,7 @@ export default function RunTable({ rows, selected, busy, onSelect }: {
                     )}
                   </td>
                   <td className="truncate px-2 py-2 text-right tabular-nums">
-                    {row.model_in_loop === false
-                      ? <span title={t('No model calls in the latest round', '最近一轮没有模型调用')}
-                              className="badge-scripted text-[var(--n-600)]">{t('Scripted', '脚本化')}</span>
-                      : formatCalls(row.calls_per_task)}
+                    {row.model_in_loop === false ? <ScriptedBadge latest /> : formatCalls(row.calls_per_task)}
                   </td>
                   <td className="truncate px-2 py-2">
                     <RunStatus row={row} />

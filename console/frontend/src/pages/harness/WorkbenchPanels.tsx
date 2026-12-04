@@ -126,7 +126,7 @@ export function HistoryPanel({ source, history, loading, loadError, attached, on
         : t('No saved round patches for this source.', '这个来源没有已保存的轮次补丁。')}
     </p>
     {!!history.length && <>
-      <ul id="history-list" className="m-0 grid max-h-52 list-none gap-1 overflow-auto p-0">
+      <ul id="history-list" className="m-0 grid list-none gap-1 p-0">
         {history.map((row) => <li key={row.round}>
           <button type="button" className="btn w-full min-w-0 justify-start text-left" data-round={row.round} onClick={() => openRound(row)}>
             <span className="shrink-0 font-mono">r{row.round}</span>
@@ -247,6 +247,7 @@ export function AssistantPanel({ source, selection, history, attached, busy, dir
   const canSend = source?.kind === 'candidate' && !busy && started === null && driver?.configured && driver.supported
   const canAttach = !dirty && Boolean(selection)
   const canRefresh = capabilityError || drivers?.length === 0 || drivers?.some((row) => row.supported && !row.configured)
+  const refreshLabel = t('Refresh availability', '刷新可用状态')
   const driverStatus = notices[kind] ?? driver?.detail ?? (
     capabilityError
       ? t('Editor configuration could not be loaded.', '无法读取编辑器配置。')
@@ -330,13 +331,16 @@ export function AssistantPanel({ source, selection, history, attached, busy, dir
     </div>
     <div className="grid h-10 grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
       <p id="assistant-capability-status" className="m-0 max-h-full overflow-auto break-words text-xs text-muted" role="status">{driverStatus}</p>
-      {canRefresh && <button type="button" className="btn btn--sm btn--ghost" disabled={started !== null} onClick={refreshCapabilities}>
-        <span aria-hidden="true">{t('Refresh', '刷新')}</span>
-        <span className="sr-only">{t('Refresh availability', '刷新可用状态')}</span>
+      {canRefresh && <button type="button" className="btn btn--sm btn--ghost size-7 p-0"
+        aria-label={refreshLabel} title={refreshLabel} disabled={started !== null} onClick={refreshCapabilities}>
+        <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 12a9 9 0 0 1 15.4-6.4L21 8m0-5v5h-5M21 12a9 9 0 0 1-15.4 6.4L3 16m0 5v-5h5" />
+        </svg>
       </button>}
     </div>
     <div id="thread" ref={thread} role="log" tabIndex={0} aria-label={t('Assistant messages', '助手消息')}
-      className="h-[clamp(14rem,38dvh,32rem)] overflow-auto overscroll-contain">
+      className="overflow-auto overscroll-contain">
       {messages.length === 0 && <p className="m-0 text-muted">{t(
         'Ask a question or describe a change. The assistant works on a separate candidate.',
         '可以提问，也可以描述想改的地方。助手会在单独的候选中修改。')}</p>}

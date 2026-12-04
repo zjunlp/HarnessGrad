@@ -10,7 +10,7 @@ from console.web.transport import static_path
 playwright = pytest.importorskip('playwright.sync_api')
 STATIC = Path(__file__).resolve().parents[2] / 'console' / 'static'
 BASE = 'http://console.test'
-PAGES = ['/', '/trace.html', '/submit.html', '/domain.html', '/harness.html', '/launch.html']
+PAGES = ['/', '/trace.html', '/submit.html', '/domain.html', '/harness.html', '/launch.html', '/plugins.html']
 
 
 def serve_console(route):
@@ -22,7 +22,11 @@ def serve_console(route):
         return route.fulfill(status=405, body='blocked')
     path = url.path
     if path.startswith('/api/'):
-        return route.fulfill(json={'runs': []} if path == '/api/domain' else {})
+        return route.fulfill(json={
+            '/api/domain': {'runs': []},
+            '/api/health': {'disk_free_gb': 42.5, 'running': [{'run_id': 'fixture-active', 'elapsed_s': 42}]},
+            '/api/plugins': {'plugins': []},
+        }.get(path, {}))
     file = static_path(path, root=STATIC)
     if file is None:
         return route.fulfill(status=404, body='not found')
@@ -52,12 +56,13 @@ def test_storage_boundary(blocked):
         for path in PAGES:
             start = len(requests)
             page.goto(BASE + path)
-            page.locator('.sh-mode').first.wait_for()
-            assert page.locator('.side .nav .nav-item').count() > 0
+            page.locator('#sidebar-toggle').wait_for()
+            assert page.locator('.side .nav-item').count() > 0
             toggle = page.locator('#sidebar-toggle')
             if toggle.get_attribute('aria-expanded') == 'true':
                 toggle.click()
-            playwright.expect(page.locator('#sidebar')).to_be_hidden()
+            playwright.expect(page.locator('#sidebar')).to_have_css('width', '56px')
+            playwright.expect(page.locator('#sidebar .nav-item[aria-current="page"]')).to_be_visible()
             settings = page.locator('.sh-bar #shell-open-settings')
             playwright.expect(settings).to_be_in_viewport()
             settings.click()
@@ -77,6 +82,14 @@ def test_storage_boundary(blocked):
         if not blocked:
             page.reload()
             playwright.expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
+            page.locator('#shell-open-settings').click()
+            page.get_by_role('button', name='High contrast', exact=True).click()
+            page.get_by_role('button', name='Compact', exact=True).click()
+            playwright.expect(page.locator('html')).to_have_attribute('data-theme', 'ink')
+            playwright.expect(page.locator('html')).to_have_attribute('data-density', 'compact')
+            page.reload()
+            playwright.expect(page.locator('html')).to_have_attribute('data-theme', 'ink')
+            playwright.expect(page.locator('html')).to_have_attribute('data-density', 'compact')
             page.goto(BASE + '/domain.html')
             draft = page.locator('#domain-goal')
             draft.fill('A draft that must survive the language switch')
@@ -130,7 +143,7 @@ def test_settings_tabs_are_stable_while_models_load_and_preserve_drafts():
             browser = p.chromium.launch()
         except playwright.Error as exc:
             pytest.skip(f'Chromium unavailable: {exc}')
-        context = browser.new_context(locale='en-US', viewport={'width': 1440, 'height': 900})
+        context = browser.new_context(locale='en-US', viewport={'width': 1440, 'height': 900}, reduced_motion='reduce')
         context.route('**/*', serve)
         page = context.new_page()
         try:
@@ -220,7 +233,7 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             browser = p.chromium.launch()
         except playwright.Error as exc:
             pytest.skip(f'Chromium unavailable: {exc}')
-        context = browser.new_context(locale='en-US', viewport={'width': 1440, 'height': 900})
+        context = browser.new_context(locale='en-US', viewport={'width': 1440, 'height': 900}, reduced_motion='reduce')
         context.route('**/*', serve_console)
         page = context.new_page()
         errors = []
@@ -238,7 +251,8 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             ('/submit.html', '/submit.html'),
             ('/evidence.html', '/evidence.html'),
             ('/domain.html', '/domain.html'),
-            ('/harness.html?mode=build', '/harness.html?mode=build'),
+            ('/harness.html?mode=build&candidate=fixture', '/harness.html'),
+            ('/plugins.html', '/plugins.html'),
             ('/evolve.html', '/evolve.html'),
         ]
         quick_start = BASE + '/evolve.html#local-quickstart'
@@ -260,6 +274,8 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             expect(toggle).to_have_accessible_name(label or ('Close sidebar' if expanded else 'Open sidebar'))
             expect(active).to_have_count(1)
             expect(active).to_have_attribute('href', href)
+            expect(sidebar).to_be_visible()
+            expect(active).to_be_visible()
             expect(brand.locator(':scope > .sh-logo:first-child + #sidebar-toggle')).to_have_count(1)
             expect(logo).to_have_attribute('href', '/#/runs')
             strip = brand.bounding_box()
@@ -270,15 +286,12 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
                 return {
                     left: parseFloat(style.paddingLeft) + parseFloat(style.borderLeftWidth),
                     right: parseFloat(style.paddingRight) + parseFloat(style.borderRightWidth),
-                    gap: parseFloat(style.columnGap) || 0,
                 };
             }""")
             assert center_y(control) == pytest.approx(center_y(mark), abs=2)
             assert mark['x'] - strip['x'] == pytest.approx(inset['left'], abs=1)
             if expanded:
-                expect(sidebar).to_be_visible()
                 expect(resize).to_be_visible()
-                expect(active).to_be_visible()
                 boundary = right(sidebar.bounding_box())
                 separator = resize.bounding_box()
                 assert right(strip) == pytest.approx(boundary, abs=1)
@@ -286,18 +299,31 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
                 assert right(mark) <= control['x'] + 1
                 assert boundary - right(control) == pytest.approx(inset['right'], abs=1)
             else:
-                expect(sidebar).to_be_hidden()
                 expect(resize).to_be_hidden()
-                assert control['x'] - right(mark) == pytest.approx(inset['gap'], abs=1)
+                expect(sidebar).to_have_css('width', '56px')
+                assert active.get_attribute('aria-label')
+                assert control['x'] >= right(sidebar.bounding_box()) - 1
                 page.wait_for_function("""() => {
                     const app = document.querySelector('.app').getBoundingClientRect();
                     const main = document.querySelector('.app .main').getBoundingClientRect();
-                    return Math.abs(app.left - main.left) <= 1 && Math.abs(app.width - main.width) <= 1;
+                    const rail = document.querySelector('#sidebar').getBoundingClientRect();
+                    return Math.abs(rail.left - app.left) <= 1 && Math.abs(main.left - rail.right) <= 1
+                        && Math.abs(main.right - app.right) <= 1;
                 }""")
 
         try:
             page.goto(BASE + '/')
             expect_sidebar('/#/runs', expanded=True)
+            expect(sidebar.locator('.sh-section')).to_have_text(['Experiments & evaluation', 'Customize Harness'])
+            expect(sidebar.locator('.nav-item[href^="/harness.html"]')).to_have_count(1)
+            live = sidebar.locator('.side-status #live')
+            expect(live.locator('a[href="/#/runs/fixture-active"]')).to_be_visible()
+            live_box = live.bounding_box()
+            resources = sidebar.locator('.side-resources')
+            expect(resources).to_have_css('border-top-width', '1px')
+            expect(resources.locator('#live')).to_have_count(0)
+            assert live_box['y'] + live_box['height'] < resources.bounding_box()['y']
+            expect(sidebar.locator('#status-disk')).to_have_count(0)
             expect(resize).to_have_attribute('role', 'separator')
             expect(resize).to_have_attribute('aria-valuenow', '248')
             assert sidebar.bounding_box()['width'] == pytest.approx(248, abs=1)
@@ -392,6 +418,9 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             palette = page.get_by_role('dialog', name='Go to page')
             search = palette.get_by_role('searchbox')
             expect(search).to_be_focused()
+            expect(palette.locator('.command-group .sh-section')).to_have_text([
+                'Experiments & evaluation', 'Customize Harness', 'Workspaces', 'Appearance and navigation',
+            ])
             palette_position = palette.bounding_box()
             search_position = search.bounding_box()
             search.fill('Domain workflow')
@@ -402,12 +431,17 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             expect(palette.get_by_role('status')).to_have_text('No matching pages.')
             assert palette.bounding_box() == pytest.approx(palette_position, abs=0.5)
             assert search.bounding_box() == pytest.approx(search_position, abs=0.5)
-            search.fill('harness')
+            search.fill('.html')
+            expect(palette.get_by_role('button', name='Launch experiment', exact=True)).to_have_attribute('data-active', 'true')
             search.press('ArrowDown')
-            expect(palette.get_by_role('button', name='Edit a harness')).to_have_attribute('data-active', 'true')
+            expect(palette.get_by_role('button', name='Evaluate', exact=True)).to_have_attribute('data-active', 'true')
+            search.fill('Personal workspace')
+            expect(palette.get_by_role('button', name='Personal workspace', exact=True)).to_be_visible()
+            search.fill('Edit Harness')
+            expect(palette.get_by_role('button', name='Edit Harness', exact=True)).to_have_attribute('data-active', 'true')
             search.press('Enter')
             expect(palette).to_be_hidden()
-            expect_sidebar('/harness.html?mode=build', expanded=True)
+            expect_sidebar('/harness.html', expanded=True)
             page.goto(BASE + '/#/harness/example/1')
             expect_sidebar('/#/version', expanded=True)
 
@@ -427,6 +461,79 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             page.goto(BASE + '/personal.html')
             expect(page.locator('.sh-bar, #sidebar-toggle')).to_have_count(0)
             assert not errors, errors
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_shell_shortcuts_keep_the_draft_and_sidebar_preference():
+    expect = playwright.expect
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        context = browser.new_context(locale='en-US', viewport={'width': 1440, 'height': 900})
+        context.route('**/*', serve_console)
+        page = context.new_page()
+        try:
+            page.goto(BASE + '/domain.html')
+            shell = page.locator('.console-shell')
+            sidebar = page.locator('#sidebar')
+            toggle = page.get_by_role('button', name='Close sidebar')
+            goal = page.locator('#domain-goal')
+            focus_exit = page.locator('#shell-exit-focus')
+            shortcuts = page.get_by_role('dialog', name='Keyboard shortcuts')
+
+            goal.focus()
+            goal.press('[')
+            goal.press('?')
+            expect(goal).to_have_value('[?')
+            expect(toggle).to_have_attribute('aria-expanded', 'true')
+            expect(shortcuts).to_be_hidden()
+
+            toggle.focus()
+            page.keyboard.press('?')
+            expect(shortcuts).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(shortcuts).to_be_hidden()
+            expect(toggle).to_be_focused()
+            page.keyboard.press('[')
+            expect(sidebar).to_have_css('width', '56px')
+            domain = sidebar.get_by_role('link', name='Domain workflow')
+            expect(domain).to_have_attribute('aria-current', 'page')
+            domain.focus()
+            expect(page.locator('.sh-rail-label')).to_have_text('Domain workflow')
+            assert page.evaluate("localStorage.getItem('hg.sidebar')") == 'collapsed'
+
+            goal.focus()
+            expect(page.locator('.sh-rail-label')).to_be_hidden()
+            page.keyboard.press('Control+k')
+            palette = page.get_by_role('dialog', name='Go to page')
+            search = palette.get_by_role('searchbox')
+            expect(search).to_be_focused()
+            search.fill('Toggle light or dark theme')
+            search.press('Enter')
+            expect(palette).to_be_hidden()
+            expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
+            expect(goal).to_be_focused()
+
+            page.keyboard.press('Control+Shift+Backslash')
+            expect(shell).to_have_attribute('data-focus-mode', 'true')
+            expect(focus_exit).to_be_focused()
+            expect(sidebar).to_be_hidden()
+            expect(goal).to_have_value('[?')
+            page.keyboard.press('Escape')
+            expect(focus_exit).to_be_hidden()
+            expect(goal).to_be_focused()
+            expect(sidebar).to_have_css('width', '56px')
+            assert page.evaluate("localStorage.getItem('hg.sidebar')") == 'collapsed'
+
+            page.keyboard.press('Control+Shift+Backslash')
+            expect(focus_exit).to_be_visible()
+            page.reload()
+            expect(focus_exit).to_be_hidden()
+            expect(sidebar).to_have_css('width', '56px')
         finally:
             context.close()
             browser.close()

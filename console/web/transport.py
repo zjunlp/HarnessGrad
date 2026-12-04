@@ -14,10 +14,10 @@ from console.common.path_policy import within
 from console.common.serialization import json_safe
 
 
-# Existing bookmarks keep their paths and query parameters in the SPA.
+# Console pages share the SPA shell at their original URLs.
 _CONSOLE_PAGES = frozenset({
     'index.html', 'domain.html', 'evidence.html', 'evolve.html',
-    'harness.html', 'launch.html', 'submit.html', 'trace.html',
+    'harness.html', 'launch.html', 'plugins.html', 'submit.html', 'trace.html',
 })
 
 # The standalone Personal service also accepts these older flat asset URLs.

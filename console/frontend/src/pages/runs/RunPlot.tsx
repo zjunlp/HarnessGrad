@@ -1,17 +1,26 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { init, use, type EChartsCoreOption, type EChartsType } from 'echarts/core';
 import { LineChart, ScatterChart } from 'echarts/charts';
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
 import { SVGRenderer } from 'echarts/renderers';
+import { prefersReducedMotion } from '../../core/motion';
 import { usePreferences } from '../../core/preferences';
 import type { ChartSeries, RunChartMetric } from './RunCharts';
 
 use([LineChart, ScatterChart, GridComponent, LegendComponent, TooltipComponent, SVGRenderer]);
 
 export default function RunPlot({ series, metric, label }: { series: ChartSeries[]; metric: RunChartMetric; label: string }) {
-  const { t, resolvedTheme } = usePreferences();
+  const { t, theme, resolvedTheme } = usePreferences();
   const host = useRef<HTMLDivElement>(null);
   const plot = useRef<EChartsType | null>(null);
+  const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
+
+  useEffect(() => {
+    const preference = matchMedia('(prefers-reduced-motion: reduce)');
+    const update = (event: MediaQueryListEvent) => setReducedMotion(event.matches);
+    preference.addEventListener('change', update);
+    return () => preference.removeEventListener('change', update);
+  }, []);
 
   useEffect(() => {
     if (!host.current) return;
@@ -43,9 +52,12 @@ export default function RunPlot({ series, metric, label }: { series: ChartSeries
       candidate => series.some(other => other.id !== candidate.id && other.name === candidate.name),
     ).map(candidate => candidate.name));
     const option: EChartsCoreOption = {
-      animation: false,
+      animation: !reducedMotion,
+      animationDuration: 260,
+      animationDurationUpdate: 180,
+      animationEasing: 'cubicOut',
       color: colors,
-      textStyle: { color: text, fontFamily: 'inherit', fontSize: 11 },
+      textStyle: { color: text, fontFamily: token('--hg-font-mono'), fontSize: 11 },
       grid: { left: 42, right: 18, top: 24, bottom: legend ? 68 : 39 },
       tooltip: {
         trigger: isRounds ? 'axis' : 'item',
@@ -87,7 +99,7 @@ export default function RunPlot({ series, metric, label }: { series: ChartSeries
       })),
     };
     plot.current.setOption(option, { notMerge: true });
-  }, [metric, resolvedTheme, series, t]);
+  }, [metric, reducedMotion, resolvedTheme, series, t, theme]);
 
   return <div className="h-full w-full min-w-0" ref={host} role="img" aria-label={label} />;
 }

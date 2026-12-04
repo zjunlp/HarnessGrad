@@ -8,11 +8,13 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import archive, library, license_files, manifest
+from . import archive, library, license_files, manifest, presentation
 
 LOCAL = '_local'
 METADATA = 'metadata.json'
 PAYLOAD = 'package.zip'
+PRESENTATION = 'presentation.json'
+MAX_PRESENTATION_BYTES = 64 * 1024
 
 
 def _package_directory(root, identifier):
@@ -47,22 +49,28 @@ def _read_metadata(entry, ref):
     return record, licenses
 
 
+def _version_entries(package_dir):
+    return (entry for entry in package_dir.glob('*') if library.VERSION.fullmatch(entry.name))
+
+
+def _payload_path(entry):
+    if entry.is_symlink():
+        raise ValueError('plugin library version directory cannot be a link')
+    payload = entry / PAYLOAD
+    if payload.is_symlink():
+        raise ValueError('plugin library payload cannot be a link')
+    return payload
+
+
 def _versions(package_dir, identifier, *, available_only=False):
-    for entry in package_dir.glob('*'):
-        if not library.VERSION.fullmatch(entry.name):
-            continue
-        if entry.is_symlink():
-            raise ValueError('plugin library version directory cannot be a link')
-        payload = entry / PAYLOAD
-        if payload.is_symlink():
-            raise ValueError('plugin library payload cannot be a link')
+    for entry in _version_entries(package_dir):
+        payload = _payload_path(entry)
         if available_only and not payload.is_file():
             continue
         yield entry.name, _read_metadata(entry, f'{identifier}@{entry.name}')[0]
 
 
-def descriptions(root):
-    root = Path(root).expanduser().resolve()
+def _packages(root):
     namespaces = (path for path in root.glob('*')
                   if (path.name == LOCAL or re.fullmatch(library.NAME, path.name))
                   and len(path.name) <= 64 and path.is_dir() and not path.is_symlink())
@@ -74,7 +82,68 @@ def descriptions(root):
             if package_dir.is_symlink():
                 raise ValueError('plugin library package directory cannot be a link')
             identifier = name if namespace.name == LOCAL else f'{namespace.name}/{name}'
-            yield from (description for _, description in _versions(package_dir, identifier, available_only=True))
+            yield identifier, package_dir
+
+
+def descriptions(root):
+    root = Path(root).expanduser().resolve()
+    for identifier, package_dir in _packages(root):
+        yield from (description for _, description in _versions(package_dir, identifier, available_only=True))
+
+
+def _read_presentation(entry):
+    try:
+        # Backfill publishes with an atomic hard link from a staged sibling.
+        raw, _ = library._read_bytes(entry / PRESENTATION, MAX_PRESENTATION_BYTES, allow_hardlinks=True)
+    except FileNotFoundError:
+        return None
+    result = presentation.index(manifest.decode(raw))
+    if result is None:
+        raise ValueError('invalid plugin presentation metadata')
+    return result
+
+
+def detail(root, identifier, version):
+    """Read the metadata for one locally available plugin version."""
+    root = Path(root).expanduser().resolve()
+    entry = _package_directory(root, identifier) / version
+    if not _payload_path(entry).is_file():
+        return None
+    description, licenses = _read_metadata(entry, f'{identifier}@{version}')
+    try:
+        indexed = _read_presentation(entry)
+    except (OSError, ValueError):
+        indexed = None
+    names = sorted(name for name in licenses if license_files._family(name)) if isinstance(licenses, dict) else []
+    return {**description, 'presentation': indexed or {}, 'license_files': names}
+
+
+def refresh_metadata(root):
+    """Backfill absent presentation sidecars using installed package ZIPs."""
+    root = Path(root).expanduser().resolve()
+    result = {'updated': 0, 'skipped': 0, 'errors': []}
+    for identifier, package_dir in _packages(root):
+        for entry in _version_entries(package_dir):
+            ref = f'{identifier}@{entry.name}'
+            try:
+                payload = _payload_path(entry)
+                if _read_presentation(entry) is not None:
+                    result['skipped'] += 1
+                    continue
+                description, _ = _read_metadata(entry, ref)
+                files = library._archive_files(library._read_bytes(payload, library.MAX_RECORD_BYTES)[0])
+                indexed = presentation.extract(files, description['components'])
+                with tempfile.TemporaryDirectory(prefix='.presentation-', dir=entry) as staging:
+                    staged = Path(staging) / PRESENTATION
+                    staged.write_text(library._json(indexed) + '\n', encoding='utf-8')
+                    os.link(staged, entry / PRESENTATION)
+            except FileExistsError:
+                result['skipped'] += 1
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                result['errors'].append({'ref': ref, 'error': str(exc)})
+            else:
+                result['updated'] += 1
+    return result
 
 
 def load(root, identifier, version):
@@ -135,6 +204,8 @@ def save(root, package, payload, notices, *, version):
                 metadata = {'schema': 2, **package.describe(), 'licenses': license_files.store(root, notices)}
                 archive.write_files(payload, staged / PAYLOAD)
                 (staged / METADATA).write_text(library._json(metadata) + '\n', encoding='utf-8')
+                indexed = presentation.extract(payload, package.components)
+                (staged / PRESENTATION).write_text(library._json(indexed) + '\n', encoding='utf-8')
                 os.rename(staged, directory / selected)
         except OSError as exc:
             if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):

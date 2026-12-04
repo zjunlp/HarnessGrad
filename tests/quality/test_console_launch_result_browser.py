@@ -88,8 +88,7 @@ def test_successful_launch_links_run_and_bounded_log_without_server_path(languag
             "el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }")
 
         page.get_by_role("button", name=labels[1]).click()
-        page.locator("#launched-log").wait_for(state="visible")
-        assert "synthetic launch failed" in page.locator("#launched-log").inner_text()
+        playwright.expect(page.locator("#launched-log")).to_contain_text("synthetic launch failed")
         context.close()
         browser.close()
 

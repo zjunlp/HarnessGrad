@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { confirmDiscard } from "../../core/confirmation";
 import { getJson, postJson } from "../../core/http";
 import { navigate, useConsoleLocation, useNavigationGuard } from "../../core/navigation";
 import { useI18n } from "../../core/preferences";
@@ -36,12 +37,12 @@ export function useHarnessWorkspace() {
   const [history, setHistory] = useState<{ source: string; rows: HistoryRound[]; error?: string } | null>(null);
 
   const dirty = editor !== null && editor.text !== editor.clean;
-  const approveLeave = useCallback(() => {
+  const leaveMessage = useCallback(() => {
     const document = current.current;
     return skipGuard.current || !document || document.text === document.clean
-      || window.confirm(t("Discard the unsaved changes to this file?", "要放弃此文件未保存的修改吗？"));
+      ? null : t("Discard the unsaved changes to this file?", "要放弃此文件未保存的修改吗？");
   }, [t]);
-  useNavigationGuard(dirty ? approveLeave : null);
+  useNavigationGuard(dirty ? leaveMessage : null);
 
   const refreshCatalogue = useCallback(async (signal?: AbortSignal) => {
     const request = ++requestedCatalogue.current;
@@ -71,6 +72,13 @@ export function useHarnessWorkspace() {
     setEditor(document);
   }
 
+  async function checkDiscard() {
+    const message = leaveMessage();
+    if (!message) return true;
+    const document = current.current;
+    return await confirmDiscard(message) && alive.current && current.current === document;
+  }
+
   async function openFile(source: Source, path: string | null, approved = false): Promise<boolean> {
     if (current.current?.source.id === source.id && current.current.path === path) {
       if (read.current) {
@@ -82,7 +90,7 @@ export function useHarnessWorkspace() {
       }
       return true;
     }
-    if (!approved && !approveLeave()) return false;
+    if (!approved && !await checkDiscard()) return false;
     read.current?.abort();
     const request = new AbortController();
     read.current = request;
@@ -183,7 +191,7 @@ export function useHarnessWorkspace() {
   }
 
   async function copyRound(run: string, round: number): Promise<boolean> {
-    if (copyInFlight.current || !approveLeave()) return false;
+    if (copyInFlight.current || !await checkDiscard() || copyInFlight.current) return false;
     read.current?.abort();
     read.current = null;
     ++revision.current;
@@ -199,12 +207,11 @@ export function useHarnessWorkspace() {
       const source = next.candidates.find((entry) => entry.name === candidate);
       if (!source) throw new Error(t("The copied candidate did not appear in the version list.", "候选已复制，但版本列表尚未显示该候选。"));
       const query = new URLSearchParams();
-      if (location.searchParams.get("mode") === "build") query.set("mode", "build");
       query.set("candidate", candidate);
       const href = `/harness.html?${query}`;
       skipGuard.current = true;
       if (href === routeKey) return await openFile(source, source.files[0] ?? null, true);
-      return navigate(href);
+      return await navigate(href);
     } catch (failure) {
       if (alive.current) setError(errorText(failure));
       return false;

@@ -1,0 +1,31 @@
+.runs-workspace {
+  display: flex;
+  flex: 1;
+  min-block-size: 0;
+  flex-direction: column;
+  gap: .75rem;
+  overflow-y: auto;
+}
+
+.runs-workspace > .split-pane-handle { display: none; }
+
+@container (min-width: 72rem) {
+  .runs-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) .75rem var(--runs-details-width);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .runs-workspace[data-has-chart="true"] {
+    grid-template-rows: minmax(13rem, 1fr) .75rem auto;
+  }
+
+  .runs-list-workspace, .runs-workspace > #run-rail { min-block-size: 0; grid-row: 1; }
+  .runs-list-workspace { grid-column: 1; }
+  .runs-workspace > #run-rail { grid-column: 3; overflow: auto; }
+  .runs-workspace > .runs-detail-divider { display: block; grid-area: 1 / 2; }
+  .runs-workspace > .runs-chart-divider { display: block; grid-area: 2 / 1 / 3 / -1; }
+  .runs-workspace > #run-chart { grid-area: 3 / 1 / 4 / -1; }
+  .runs-workspace .run-plot-frame { block-size: var(--runs-plot-height); }
+}

@@ -12,11 +12,11 @@ export function useDialog(open: boolean) {
   return dialog
 }
 
-export function closeOnBackdrop(event: MouseEvent<HTMLDialogElement>) {
+export function closeOnBackdrop(event: MouseEvent<HTMLDialogElement>, close = () => event.currentTarget.close()) {
   const dialog = event.currentTarget
   if (event.target !== dialog) return
   const { left, right, top, bottom } = dialog.getBoundingClientRect()
   if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
-    dialog.close()
+    close()
   }
 }

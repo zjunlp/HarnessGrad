@@ -39,7 +39,8 @@ so a checkout or wheel can start without Node or an npm install. The build
 includes the bundled dependencies' license notices. Wheel resources are declared
 in [`pyproject.toml`](../pyproject.toml). The HTTP transport serves the single app
 at the existing page paths, including `/domain.html`, `/trace.html` and
-`/harness.html?mode=build`. The browser keeps hash routes such as `/#/runs` and
+`/harness.html`. Legacy editor URLs with `mode=build` open the same editor.
+The browser keeps hash routes such as `/#/runs` and
 `/#/version`. Personal's standalone entry retains its separate assets and service.
 
 ## State and process ownership

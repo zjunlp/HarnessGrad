@@ -1,5 +1,6 @@
 import { Component, type ComponentType, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ToastProvider } from './components/Toast';
 import { consolePage, useConsoleLocation, type ConsolePage } from './core/navigation';
 import { PreferencesProvider, useI18n } from './core/preferences';
 import DomainPage from './pages/domain/DomainPage';
@@ -10,6 +11,7 @@ import HarnessPage from './pages/harness/HarnessPage';
 import TracePage from './pages/observability/TracePage';
 import VersionPage from './pages/observability/VersionPage';
 import EvolvePage from './pages/personal/EvolvePage';
+import PluginLibraryPage from './pages/plugins/PluginLibraryPage';
 import RunsPage from './pages/runs/RunsPage';
 import Shell from './shell/Shell';
 import './styles.css';
@@ -22,6 +24,7 @@ const pages: Record<ConsolePage, ComponentType> = {
   evolve: EvolvePage,
   harness: HarnessPage,
   launch: LaunchPage,
+  plugins: PluginLibraryPage,
   runs: RunsPage,
   submit: SubmitPage,
   trace: TracePage,
@@ -65,4 +68,4 @@ function Console() {
 
 const root = document.getElementById('console-root');
 if (!root) throw new Error('Console root is unavailable');
-createRoot(root).render(<PreferencesProvider><Console /></PreferencesProvider>);
+createRoot(root).render(<PreferencesProvider><ToastProvider><Console /></ToastProvider></PreferencesProvider>);

@@ -3,13 +3,16 @@ import type { ReactNode } from 'react'
 
 export type Language = 'en' | 'zh'
 export type LanguageChoice = 'auto' | Language
-export type ThemeChoice = 'light' | 'dark' | 'system'
+export type ThemeChoice = 'light' | 'dark' | 'ink' | 'system'
+export type Density = 'compact' | 'default' | 'spacious'
+export const densities = ['compact', 'default', 'spacious'] as const satisfies readonly Density[]
 type Translate = (en: string, zh: string) => string
 
 const keys = {
   language: 'hg.language',
   theme: 'hg.theme',
   font: 'hg.font',
+  density: 'hg.density',
   sidebar: 'hg.sidebar',
   width: 'hg.side',
 }
@@ -38,7 +41,17 @@ function readLanguage(): LanguageChoice {
 
 function readTheme(): ThemeChoice {
   const value = read(keys.theme)
-  return value === 'dark' || value === 'system' ? value : 'light'
+  return value === 'dark' || value === 'ink' || value === 'system' ? value : 'light'
+}
+
+function readDensity(): Density {
+  const value = read(keys.density)
+  return value === 'compact' || value === 'spacious' ? value : 'default'
+}
+
+export function densityLabel(value: Density, t: Translate): string {
+  return value === 'compact' ? t('Compact', '紧凑')
+    : value === 'spacious' ? t('Spacious', '宽松') : t('Default', '标准')
 }
 
 function clampFont(value: number): number {
@@ -67,6 +80,7 @@ interface Preferences {
   theme: ThemeChoice
   resolvedTheme: 'light' | 'dark'
   font: number
+  density: Density
   collapsed: boolean
   width: number
   storageUnavailable: boolean
@@ -74,6 +88,7 @@ interface Preferences {
   setLanguage: (choice: LanguageChoice) => void
   setTheme: (choice: ThemeChoice) => void
   setFont: (font: number) => void
+  setDensity: (density: Density) => void
   setCollapsed: (collapsed: boolean) => void
   setWidth: (width: number, persist?: boolean) => void
 }
@@ -87,6 +102,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const [theme, chooseTheme] = useState(readTheme)
   const [prefersDark, setPrefersDark] = useState(() => matchMedia(darkQuery).matches)
   const [font, chooseFont] = useState(() => clampFont(Number(read(keys.font))))
+  const [density, chooseDensity] = useState(readDensity)
   const [collapsed, chooseCollapsed] = useState(readCollapsed)
   const [width, chooseWidth] = useState(readWidth)
   const [storageUnavailable, setStorageUnavailable] = useState(false)
@@ -117,6 +133,10 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     chooseFont(next)
     write(keys.font, String(next))
   }, [write])
+  const setDensity = useCallback((value: Density) => {
+    chooseDensity(value)
+    write(keys.density, value)
+  }, [write])
   const setCollapsed = useCallback((value: boolean) => {
     chooseCollapsed(value)
     write(keys.sidebar, value ? 'collapsed' : 'expanded')
@@ -129,11 +149,12 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
 
   useLayoutEffect(() => {
     document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en'
-    document.documentElement.dataset.theme = resolvedTheme
+    document.documentElement.dataset.theme = theme === 'ink' ? 'ink' : resolvedTheme
+    document.documentElement.dataset.density = density
     document.documentElement.style.setProperty('--sh-font-size', `${font}px`)
     document.documentElement.style.setProperty('--sh-side', `${width}px`)
     document.body.dataset.sidebar = collapsed ? 'collapsed' : 'expanded'
-  }, [language, resolvedTheme, font, width, collapsed])
+  }, [language, theme, resolvedTheme, density, font, width, collapsed])
 
   useEffect(() => {
     const systemTheme = matchMedia(darkQuery)
@@ -143,6 +164,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       if (event.key === keys.language || event.key === null) chooseLanguage(readLanguage())
       if (event.key === keys.theme || event.key === null) chooseTheme(readTheme())
       if (event.key === keys.font || event.key === null) chooseFont(clampFont(Number(read(keys.font))))
+      if (event.key === keys.density || event.key === null) chooseDensity(readDensity())
       if (event.key === keys.sidebar || event.key === null) chooseCollapsed(readCollapsed())
       if (event.key === keys.width || event.key === null) chooseWidth(readWidth())
     }
@@ -157,10 +179,10 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<Preferences>(() => ({
-    language, languageChoice, theme, resolvedTheme, font, collapsed, width, storageUnavailable,
-    t, setLanguage, setTheme, setFont, setCollapsed, setWidth,
-  }), [language, languageChoice, theme, resolvedTheme, font, collapsed, width, storageUnavailable,
-    t, setLanguage, setTheme, setFont, setCollapsed, setWidth])
+    language, languageChoice, theme, resolvedTheme, density, font, collapsed, width, storageUnavailable,
+    t, setLanguage, setTheme, setDensity, setFont, setCollapsed, setWidth,
+  }), [language, languageChoice, theme, resolvedTheme, density, font, collapsed, width, storageUnavailable,
+    t, setLanguage, setTheme, setDensity, setFont, setCollapsed, setWidth])
   const translations = useMemo(() => ({ language, t }), [language, t])
 
   return (

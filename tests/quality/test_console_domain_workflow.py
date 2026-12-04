@@ -323,6 +323,7 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(c
     run_id = initialized["id"]
     assert initialized["stage"] == "sources", initialized
     assert initialized["title"] is None
+    assert initialized["base_harness_name"] == "console-demo"
     assert initialized["summary"] == {"source_count": 1, "import_count": 0, "questions": 12, "trials": 1}
     assert initialized["phase"] == 1 and initialized["attempt"] == 0
     assert initialized["data_counts"] == {"train": 0, "validation": 0}
@@ -363,11 +364,13 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(c
     state["events"].append({"kind": "acceptance", "decision": decision})
     state["error"] = "private-error-context-fixture"
     state["failed_operation"] = {"awaiting": "validate_candidate", "diagnostics": {"raw": "private-operation"}}
+    state["base_harness"]["name"] = str(source)
     atomic(state_path, state)
     atomic(state_path.parent / "jobs" / "private.json", row)
 
     status, detail = request(port, "GET", f"/api/domain/{run_id}")
     assert status == 200
+    assert detail["base_harness_name"] is None
     assert detail["data_counts"] == {"train": 0, "validation": 5}
     assert detail["validation"] == {"score": 1, "count": 5}
     assert detail["progress"] == {"completed_comparisons": 1, "adopted_candidates": 1}
@@ -388,6 +391,7 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(c
         public = json.dumps(payload)
         assert "private-" not in public
         assert str(source) not in public and str(baseline) not in public
+        assert configuration["config"]["goal"] not in public
 
 
 def test_actions_guard_final_test_and_dispatch_one_local_step(console, configuration):

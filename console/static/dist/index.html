@@ -7,13 +7,16 @@
     <script>
       try {
         const choice = localStorage.getItem('hg.theme');
-        if (choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) {
+        if (choice === 'ink') document.documentElement.dataset.theme = 'ink';
+        else if (choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) {
           document.documentElement.dataset.theme = 'dark';
         }
+        const density = localStorage.getItem('hg.density');
+        if (density === 'compact' || density === 'spacious') document.documentElement.dataset.density = density;
       } catch {}
     </script>
-    <script type="module" crossorigin src="/dist/assets/index-B84QT1_k.js"></script>
-    <link rel="stylesheet" crossorigin href="/dist/assets/index-tg3C7gyY.css">
+    <script type="module" crossorigin src="/dist/assets/index-DIoITjT-.js"></script>
+    <link rel="stylesheet" crossorigin href="/dist/assets/index-Cn6z9TqW.css">
   </head>
   <body>
     <div id="console-root"></div>

@@ -3,7 +3,7 @@
   flex-direction: column;
   height: 100dvh;
   min-width: 0;
-  background: var(--sh-bg);
+  background: var(--surface-canvas);
 }
 
 .console-shell > .app {
@@ -13,176 +13,297 @@
   flex: 1;
   min-height: 0;
 }
-.console-shell[data-sidebar="collapsed"] > .app { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 641px) {
+  .console-shell > .app:not(:has(.sh-resize[data-dragging="true"])) {
+    transition: grid-template-columns var(--motion-medium) var(--ease-ui);
+  }
+}
+.console-shell[data-sidebar="collapsed"] > .app { grid-template-columns: 56px minmax(0, 1fr); }
+.console-shell[data-focus-mode="true"] > .app { grid-template-columns: minmax(0, 1fr); }
 .console-shell .main { min-width: 0; min-height: 0; overflow: auto; }
-.console-shell .side[hidden], .console-shell .sh-resize[hidden] { display: none; }
+.console-shell :is(.sh-bar, .side, .sh-resize)[hidden] { display: none; }
 
 .console-shell .sh-bar {
   position: relative;
   z-index: 40;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(136px, min(28%, 340px)) minmax(0, 1fr);
   flex: none;
   align-items: center;
-  gap: 12px;
-  min-height: 54px;
-  padding-right: 20px;
+  gap: 8px;
+  min-height: 46px;
   border-bottom: 1px solid var(--n-200);
-  background: var(--n-0);
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
 }
 .console-shell .sh-sidebar-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   align-self: stretch;
-  flex: none;
-  width: var(--sh-side, 248px);
+  width: min(100%, var(--sh-side, 248px));
   gap: 12px;
-  padding: 8px 12px 8px 20px;
+  padding: 5px 10px 5px 20px;
   border-right: 1px solid var(--n-200);
 }
 .console-shell[data-sidebar="collapsed"] .sh-sidebar-header {
   width: auto;
   justify-content: flex-start;
-  gap: 18px;
+  gap: 12px;
   padding-right: 0;
   border-right: 0;
 }
 .console-shell .sh-logo {
   display: flex;
   min-width: 0;
-  min-height: 36px;
+  min-height: 32px;
   align-items: center;
   gap: 8px;
   color: var(--n-900);
   text-decoration: none;
   white-space: nowrap;
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 660;
+  letter-spacing: -.02em;
 }
-.console-shell .sh-logo b {
+.console-shell .sh-logo-mark {
   display: grid;
   place-items: center;
   flex: none;
   width: 30px;
   height: 30px;
   border-radius: 10px 10px 10px 3px;
-  background: var(--accent);
-  color: var(--n-0);
+  background: #216d5b;
+  color: #fffefa;
   font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0;
 }
 .console-shell .sh-logo span { overflow: hidden; text-overflow: ellipsis; }
+.console-shell[data-sidebar="collapsed"] .sh-logo span { display: none; }
 .console-shell .sidebar-toggle {
   display: grid;
   place-items: center;
   flex: none;
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--n-200);
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--n-0);
   color: var(--n-600);
 }
-.console-shell .sidebar-toggle:hover { background: var(--n-50); border-color: var(--n-300); color: var(--n-900); }
-.console-shell .sidebar-toggle span {
-  position: relative;
-  width: 18px;
-  height: 15px;
-  border: 1.5px solid currentColor;
-  border-radius: 3px;
+.console-shell .sidebar-toggle:hover {
+  background: var(--surface-well);
+  border-color: var(--n-200);
+  color: var(--n-900);
 }
-.console-shell .sidebar-toggle span::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 5px;
-  border-right: 1.5px solid currentColor;
-  border-radius: 2px 0 0 2px;
+.console-shell kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--n-200);
+  border-radius: 4px;
+  background: var(--surface-sheet);
+  color: var(--n-600);
+  font: 500 .84em/1.4 var(--hg-font-mono);
+  white-space: nowrap;
 }
-.console-shell .sidebar-toggle[aria-expanded="true"] span::before {
-  background: color-mix(in srgb, currentColor 32%, transparent);
-}
-.console-shell .sh-modes {
+.console-shell .sh-command-trigger {
   display: flex;
+  min-width: 0;
+  height: 32px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 7px 0 9px;
+  border: 1px solid var(--n-200);
+  border-radius: 9px;
+  background: var(--surface-well);
+  box-shadow: var(--well-shadow);
+  color: var(--n-600);
+  text-align: left;
+  transition: border-color var(--motion-fast) var(--ease-ui), color var(--motion-fast) var(--ease-ui);
+}
+.console-shell .sh-command-trigger:hover { border-color: var(--n-300); color: var(--n-900); }
+.console-shell .sh-command-trigger span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.console-shell :is(.sh-command-trigger, .sh-bar-actions, .nav-item, .command-result) > svg { flex: none; }
+
+.console-shell .sh-bar-actions {
+  display: flex;
+  justify-self: end;
+  align-items: center;
+  min-width: 0;
+  gap: 3px;
+  margin-right: 12px;
+}
+.console-shell .sh-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+}
+.console-shell .sh-language-trigger {
+  width: 32px;
+  min-height: 26px;
+  border: 1px solid var(--n-200);
+  border-radius: 999px;
+  font: 650 11px/1 var(--hg-font-sans);
+}
+.console-shell .sh-env {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 26px;
+  margin-right: 5px;
+  padding: 0 9px;
+  border: 1px solid var(--n-200);
+  border-radius: 999px;
+  background: var(--surface-well);
+  color: var(--n-600);
+  font: 500 12px/1.25 var(--hg-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.console-shell .sh-env i {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--n-300);
+}
+.console-shell .sh-env[data-state="ok"] i { background: var(--ok); animation: sh-health-pulse 3s ease-out infinite; }
+.console-shell .sh-env[data-state="bad"] i { background: var(--bad); }
+.console-shell .sh-env span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+@keyframes sh-health-pulse {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 27%, transparent); }
+  45% { box-shadow: 0 0 0 4px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .console-shell .sh-env[data-state="ok"] i { animation: none; }
+}
+
+.console-shell .sh-choice-group {
+  display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   width: fit-content;
   gap: 2px;
   padding: 4px;
+  border: 1px solid var(--n-200);
   border-radius: 8px;
-  background: var(--n-100);
+  background: var(--surface-well);
 }
-.console-shell .sh-mode {
+.console-shell .sh-choice {
   min-width: 0;
   min-height: 32px;
-  padding: 4px 12px;
+  padding: 4px 9px;
+  border: 1px solid transparent;
   border-radius: 6px;
   color: var(--n-600);
   font-size: .96em;
   font-weight: 550;
   overflow-wrap: anywhere;
 }
-.console-shell .sh-mode[aria-pressed="true"] {
-  background: var(--n-0);
+.console-shell .sh-choice[aria-pressed="true"] {
+  border-color: var(--n-300);
+  background: var(--surface-sheet);
   color: var(--n-900);
-  box-shadow: 0 0 0 1px var(--n-300);
 }
-.console-shell .sh-spacer { flex: 1; }
-.console-shell .sh-icon {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-}
-.console-shell .sh-env {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--n-600);
-  font-size: 11px;
-}
-.console-shell .sh-env i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--n-300); }
-.console-shell .sh-env[data-state="ok"] i { background: var(--ok); }
-.console-shell .sh-env[data-state="bad"] i { background: var(--bad); }
-.console-shell .sh-env span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 
 .console-shell .side {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  overflow: auto;
+  overflow: hidden;
   border-right: 1px solid var(--n-200);
-  background: var(--n-0);
+  background: var(--surface-sheet);
 }
-.console-shell .nav { display: grid; gap: 3px; padding: 8px; }
+.console-shell .nav {
+  position: relative;
+  display: grid;
+  flex: 1;
+  min-block-size: 0;
+  align-content: start;
+  isolation: isolate;
+  gap: 8px;
+  padding: 8px;
+  overflow: auto;
+}
+.console-shell .sh-nav-group { display: grid; gap: 3px; }
+.console-shell .sh-nav-group[data-independent="true"] { border-top: 1px solid var(--n-200); padding-top: 8px; }
 .console-shell .sh-section {
-  padding: 12px 10px 4px;
+  padding: 10px 10px 4px;
   color: var(--n-600);
   font-size: .82em;
   font-weight: 650;
 }
 .console-shell .nav-item {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
-  min-height: 38px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  gap: 9px;
+  min-height: calc(var(--control-height) + 2px);
+  padding: 6px 10px;
+  border-radius: 7px;
   color: var(--n-600);
   text-decoration: none;
   overflow-wrap: anywhere;
+  transition: background-color var(--motion-fast) var(--ease-ui), color var(--motion-fast) var(--ease-ui);
 }
-.console-shell .nav-item:hover { background: var(--n-50); color: var(--n-900); }
+.console-shell .nav-item:hover { background: var(--surface-well); color: var(--n-900); }
 .console-shell .nav-item[aria-current="page"] {
-  background: var(--accent-soft);
+  background: transparent;
   color: var(--accent-ink);
-  font-weight: 600;
+  font-weight: 640;
 }
-.console-shell .side-foot {
+.console-shell .sh-nav-indicator {
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  inset-inline: 8px;
+  height: var(--active-height, 0px);
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  transform: translateY(var(--active-y, 0px));
+  transition: transform var(--motion-medium) var(--ease-ui), height var(--motion-fast) var(--ease-ui);
+  pointer-events: none;
+}
+.console-shell .sh-nav-indicator::before {
+  content: "";
+  position: absolute;
+  inset: 22% auto 22% 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.console-shell[data-sidebar="collapsed"] .nav { padding: 8px 6px; gap: 9px; }
+.console-shell[data-sidebar="collapsed"] .sh-nav-indicator { inset-inline: 6px; }
+.console-shell[data-sidebar="collapsed"] :is(.nav .sh-section, .sh-nav-label, .side-bottom) { display: none; }
+.console-shell[data-sidebar="collapsed"] .nav-item { justify-content: center; padding-inline: 4px; }
+.console-shell .sh-rail-label {
+  position: fixed;
+  z-index: 45;
+  padding: 5px 9px;
+  border: 1px solid var(--n-300);
+  border-radius: 7px;
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--glass-shadow);
+  color: var(--n-900);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.console-shell .side-bottom {
+  flex: none;
+  max-block-size: 50%;
+  overflow: auto;
+}
+.console-shell .side-status { padding: 8px 8px 10px; }
+.console-shell .side-resources {
   display: grid;
   gap: 5px;
-  margin-top: auto;
-  padding: 12px 16px;
+  padding: 8px 18px 12px;
   border-top: 1px solid var(--n-200);
 }
 .console-shell .side-link { color: var(--n-600); font-size: .87em; overflow-wrap: anywhere; }
@@ -191,34 +312,30 @@
   z-index: 30;
   inset: 0 auto 0 calc(var(--sh-side, 248px) - 4px);
   width: 8px;
-  cursor: col-resize;
-  background: transparent;
-  touch-action: none;
 }
-.console-shell .sh-resize::after {
-  content: "";
-  position: absolute;
-  top: calc(50% - 14px);
-  left: 3px;
-  width: 2px;
-  height: 28px;
-  border-radius: 2px;
-  background: var(--n-300);
+.console-shell .sh-focus-exit {
+  position: fixed;
+  z-index: 40;
+  top: 8px;
+  left: 50%;
+  gap: 7px;
+  background: var(--surface-glass);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--glass-shadow);
+  transform: translateX(-50%);
 }
-.console-shell .sh-resize:is(:hover, :focus-visible, [data-dragging="true"]) { background: var(--accent-soft); }
-.console-shell .sh-resize:is(:hover, :focus-visible, [data-dragging="true"])::after { background: var(--accent); }
 
-.console-shell :is(.settings, .shell-commands) {
+.console-shell :is(.settings, .shell-commands, .shell-shortcuts) {
   width: min(860px, calc(100% - 32px));
   max-height: 84dvh;
   margin: auto;
   border: 1px solid var(--n-200);
   border-radius: 14px;
-  background: var(--n-0);
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px);
   color: var(--n-900);
-  box-shadow: 0 12px 42px rgb(0 0 0 / 20%);
+  box-shadow: var(--glass-shadow);
 }
-.console-shell :is(.settings, .shell-commands)::backdrop { background: rgb(20 33 28 / 34%); }
 .console-shell .settings[open] {
   display: flex;
   flex-direction: column;
@@ -234,6 +351,7 @@
   padding: 12px 18px;
   border-bottom: 1px solid var(--n-200);
   font-size: 1.14em;
+  flex: none;
 }
 .console-shell .settings__body {
   display: grid;
@@ -247,7 +365,7 @@
   gap: 3px;
   padding: 10px;
   border-right: 1px solid var(--n-200);
-  background: var(--n-25);
+  background: var(--surface-well);
   overflow: auto;
 }
 .console-shell .settings__nav button, .console-shell .command-result {
@@ -292,7 +410,60 @@
   height: 530px;
   overflow: hidden;
 }
-.console-shell .shell-commands .settings__head { flex: none; }
+.console-shell .command-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 12px 4px;
+  padding: 0 10px;
+  border: 1px solid var(--n-200);
+  border-radius: 8px;
+  background: var(--surface-well);
+  color: var(--n-600);
+  box-shadow: var(--well-shadow);
+}
+.console-shell .command-search:focus-within { border-color: var(--accent); }
+.console-shell .command-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--control-height);
+  background: transparent;
+  color: var(--n-900);
+  outline: none;
+}
+.console-shell .command-search input::placeholder { color: var(--n-600); }
+.console-shell .command-results { flex: 1; min-height: 0; padding: 0 12px 10px; overflow: auto; }
+.console-shell .command-group + .command-group { margin-top: 4px; }
+.console-shell .command-result { display: flex; align-items: center; gap: 10px; }
+.console-shell .command-result span { flex: 1; min-width: 0; }
+.console-shell .command-result mark {
+  border-radius: 2px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.console-shell .command-footer {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 6px 14px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--n-200);
+  color: var(--n-600);
+  font-size: .9em;
+}
+.console-shell .shell-shortcuts { width: min(430px, calc(100% - 32px)); padding: 0; }
+.console-shell .shell-shortcuts dl { padding: 8px 18px 12px; }
+.console-shell .shell-shortcuts dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+.console-shell .shell-shortcuts dl div + div { border-top: 1px solid var(--n-200); }
 .console-shell .sh-storage-warning {
   position: fixed;
   z-index: 45;
@@ -307,19 +478,36 @@
 }
 .console-shell .settings .sh-storage-warning { position: static; max-width: none; margin: 6px 18px 12px; }
 
+@media (max-width: 920px) {
+  .console-shell .sh-env {
+    justify-content: center;
+    width: 23px;
+    height: 23px;
+    padding: 0;
+  }
+  .console-shell .sh-env span { display: none; }
+}
 @media (max-width: 640px) {
-  .console-shell .sh-bar { flex-wrap: wrap; gap: 6px; padding: 7px 12px; }
+  .console-shell .sh-bar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 6px;
+    padding: 0 9px;
+  }
   .console-shell .sh-sidebar-header,
   .console-shell[data-sidebar="collapsed"] .sh-sidebar-header {
-    flex: 0 0 100%;
-    justify-content: space-between;
+    width: auto;
+    min-width: 0;
+    justify-content: flex-start;
+    gap: 7px;
     padding: 0;
     border: 0;
   }
-  .console-shell .sh-bar .sh-modes { flex: 1; }
-  .console-shell .sh-bar .sh-mode { padding-inline: 8px; }
-  .console-shell .sh-spacer, .console-shell .sh-env, .console-shell .sh-resize { display: none; }
-  .console-shell > .app { grid-template-columns: minmax(0, 1fr); }
+  .console-shell .sh-command-trigger { width: 32px; justify-content: center; padding: 0; }
+  .console-shell .sh-bar-actions { margin-right: 0; }
+  .console-shell :is(.sh-command-trigger span, .sh-command-trigger kbd, .sh-env, .sh-resize) { display: none; }
+  .console-shell > .app,
+  .console-shell[data-sidebar="collapsed"] > .app { grid-template-columns: minmax(0, 1fr); }
+  .console-shell[data-sidebar="collapsed"] .side { display: none; }
   .console-shell .side {
     position: absolute;
     z-index: 30;

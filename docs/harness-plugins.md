@@ -91,6 +91,7 @@ recorded in the portable manifest, so they survive export and re-import.
 k-dense/example/0.1.0/
   package.zip
   metadata.json
+  presentation.json
 .licenses/
   <digest>
 ```
@@ -102,6 +103,25 @@ or notice file once under `.licenses/`, including its copyright information.
 Git subdirectory imports inherit missing license and notice files from the
 closest enclosing directories at the pinned commit. The library restores
 those files when it loads the payload from `package.zip`.
+
+The optional `presentation.json` holds a short, plain-text description and a usage
+excerpt for the Console details panel. The description comes from the package
+manifest, its sole Skill's frontmatter, or the README introduction, in that order.
+Usage comes from a matching heading in the README or the Skill. Console reads
+these excerpts and the recorded names of root-level legal files from the local
+metadata when opening a plugin's details.
+
+Imports and on-demand installations index this text when saving a package. To
+index versions already in the local library, run:
+
+```sh
+harnessgrad customize plugins refresh-metadata
+```
+
+Use `--library /path/to/plugins` to select another local library. This offline
+command reads each unindexed installed ZIP once. The output reports updated and
+skipped counts and lists versions that could not be indexed. It adds display
+sidecars while preserving package content and recorded version identity.
 
 ### Export a standalone ZIP
 

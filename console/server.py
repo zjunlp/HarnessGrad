@@ -61,9 +61,12 @@ from console.runs.record_reader import (
 )
 from console.submission import controller as submission_controller
 from console.web import routes as http_routes, submission as submission_http, transport as http_transport
+from harnessgrad.plugins import catalog as plugin_catalog
+from harnessgrad.plugins.library import parse_reference as parse_plugin_reference
 
 # Composition binds configured roots and authorization at request time.
 _run_queries = run_query.RunQueryService()
+_plugin_catalog_refresh = plugin_catalog.OfficialCatalogRefresh()
 boot_time = run_query.boot_time
 kind_counts = run_query.kind_counts
 method_of_run = run_query.method_of_run
@@ -277,9 +280,34 @@ def _domain_workflow():
     return DomainWorkflow(DOMAIN_RUNS, PLATFORM_ROOT, os.environ, installed_source=_domain_installed_source)
 
 
+def _plugin_library():
+    from console.domain.workflow import operator_environment
+
+    env = operator_environment(os.environ)
+    location = env.get('HG_PLUGIN_LIBRARY')
+    path = PLATFORM_ROOT / pathlib.Path(location).expanduser() if location else None
+    root = plugin_catalog.library_path(path, env=env)
+    return root, env.get('HG_PLUGIN_CATALOG_OFFLINE') != '1'
+
+
+def _plugins(*, force=False, status_only=False):
+    root, online = _plugin_library()
+    if status_only:
+        return [], _plugin_catalog_refresh.is_refreshing(root)
+    return _plugin_catalog_refresh.list_plugins(root, online=online, force=force)
+
+
+def _plugin_detail(ref):
+    root, _ = _plugin_library()
+    return plugin_catalog.plugin_detail(root, ref)
+
+
 def _read_endpoints():
     return (
         (http_routes.domain_get, _domain_workflow),
+        (http_routes.plugins_get, _plugins),
+        (http_routes.plugin_detail_get,
+         http_routes.PluginDetailGetEndpoints(parse_reference=parse_plugin_reference, get_detail=_plugin_detail)),
         (http_routes.workbench_capabilities_get,
          http_routes.WorkbenchCapabilitiesEndpoints(capabilities=workbench_capabilities)),
         (http_routes.query_collection_get,

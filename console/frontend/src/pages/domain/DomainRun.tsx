@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import MetricTile from "../../components/MetricTile";
 import { ApiError, getJson, postJson } from "../../core/http";
 import { useI18n } from "../../core/preferences";
 import { commandErrors, comparisonReasons, finalStates, useDomainText, type DomainCopyKey } from "./copy";
@@ -10,7 +11,7 @@ import {
 type RunAction = "step" | "resume" | "test";
 type RunError = { request: unknown } | { path: true };
 type LoadState = "loading" | "ready" | "failed";
-type MetricRow = { label: DomainCopyKey; value: string; title?: string };
+type MetricRow = { label: DomainCopyKey; value: string; title?: string; prominent?: boolean };
 type StageState = "current" | "completed" | "failed" | "pending";
 
 const groups: readonly { id: StageGroup; label: DomainCopyKey }[] = [
@@ -158,10 +159,10 @@ function LoadingLine({ width = "w-28" }: { width?: string }) {
 function Metrics({ id, rows, loading = false }: { id: string; rows: MetricRow[]; loading?: boolean }) {
   const { tx } = useDomainText();
   return <dl id={id} hidden={rows.length === 0} className="grid grid-cols-2 gap-3 tabular-nums sm:grid-cols-3 lg:grid-cols-4">
-    {rows.map(({ label, value, title }) => <div key={label} className="border-t border-line pt-2">
-      <dt className={hintClass}>{tx(label)}</dt>
-      <dd className="m-0 break-all text-base font-medium" title={title}>{loading ? <LoadingLine width="w-11" /> : value}</dd>
-    </div>)}
+    {rows.map(({ label, value, title, prominent }) => (
+      <MetricTile key={label} label={tx(label)} title={title} prominent={prominent}
+        value={loading ? <LoadingLine width="w-11" /> : value} />
+    ))}
   </dl>;
 }
 
@@ -215,8 +216,13 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
   const [note, setNote] = useState("");
   const [dataset, setDataset] = useState("");
   const format = (value?: number | null, percent = false) => formatNumber(value, language, percent);
-  const gain = (value?: number | null) => format(typeof value === "number" ? value * 100 : null);
+  const gain = (value?: number | null) => typeof value === "number" && Number.isFinite(value)
+    ? (value > 0 ? "+" : "") + format(value * 100) : format(null);
+  const pValue = (value?: number | null) => typeof value === "number" && value > 0 && value < 0.0001
+    ? value.toExponential(2) : format(value);
   const decision = (adopted: boolean) => tx(adopted ? "adopted" : "rejected");
+  const reasonLabel = (reason?: string | null) => reason && Object.hasOwn(comparisonReasons, reason)
+    ? tx(comparisonReasons[reason]) : null;
   const frozen = detail?.stage === "frozen";
   const incomplete = detail?.stage === "incomplete";
   const disabled = Boolean(busy || detail?.active || loadState !== "ready");
@@ -249,13 +255,13 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
     completedJobs >= 0 && totalJobs > 0 && completedJobs <= totalJobs;
 
   const runMetrics: MetricRow[] = detail || pendingDetail ? [
+    { label: "validationScore", value: format(detail?.validation?.score, true), prominent: true },
     { label: "phase", value: format(detail?.phase) },
     { label: "attempts", value: format(detail?.attempt) },
+    { label: "adoptedCount", value: format(detail?.progress?.adopted_candidates) },
     { label: "trainCount", value: format(detail?.data_counts?.train) },
     { label: "validationCount", value: format(detail?.data_counts?.validation) },
-    { label: "validationScore", value: format(detail?.validation?.score, true) },
     { label: "comparisonCount", value: format(detail?.progress?.completed_comparisons) },
-    { label: "adoptedCount", value: format(detail?.progress?.adopted_candidates) },
   ] : [];
   if (frozen && detail.current_sha256) {
     runMetrics.push({ label: "version", value: detail.current_sha256.slice(0, 12), title: detail.current_sha256 });
@@ -268,14 +274,12 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
     return Number.isFinite(count) ? [{ label, value: format(count) }] : [];
   });
   const comparison = detail?.comparison;
-  const reason = comparison?.reason && Object.hasOwn(comparisonReasons, comparison.reason)
-    ? comparisonReasons[comparison.reason] : null;
-  const p = comparison?.p_value;
+  const reason = reasonLabel(comparison?.reason);
   const comparisonRows: MetricRow[] = comparison ? [
     { label: "incumbentScore", value: format(comparison.incumbent_score, true) },
     { label: "candidateScore", value: format(comparison.candidate_score, true) },
-    { label: "scoreGain", value: gain(comparison.gain) },
-    { label: "pValue", value: typeof p === "number" && p > 0 && p < 0.0001 ? p.toExponential(2) : format(p) },
+    { label: "scoreGain", value: gain(comparison.gain), prominent: true },
+    { label: "pValue", value: pValue(comparison.p_value) },
   ] : [];
   const earlier = detail?.comparisons?.slice(0, -1).reverse() ?? [];
   const finalRows: MetricRow[] = finalState === "completed" && detail?.final_result ? [
@@ -308,6 +312,9 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
         <h2 id="domain-overview" className="break-words text-lg font-semibold">{heading}</h2>
+        {detail?.base_harness_name && <p id="domain-base-harness" className="mt-1 text-sm text-muted [overflow-wrap:anywhere]">
+          {tx("harness")} · <span className="font-medium text-ink">{detail.base_harness_name}</span>
+        </p>}
         <p id="domain-run-id" className="mt-1 break-all font-mono text-xs text-muted">{detail?.id ?? runId}</p>
         <p id="domain-run-dates" hidden={!dates.length} className={hintClass}>{dates.join(" · ")}</p>
       </div>
@@ -315,18 +322,18 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
     </div>
     <ActionError error={error} />
     <div className={panelClass}>
-      <StageList detail={detail} loading={pendingDetail} />
       <p id="domain-stage-status" aria-live="polite" className="text-sm font-semibold">
         {detail ? stageLabel(detail.stage, language) : loadState === "loading" ? tx("loadingRun") : null}
         {detail?.active && " · " + tx("controllerRunning")}
       </p>
+      <StageList detail={detail} loading={pendingDetail} />
       <p id="domain-run-issue" aria-live="polite" hidden={!issueMessage} className={errorClass}>{issueMessage}</p>
       <div id="domain-job" hidden={!job} className="grid gap-2">
         <p id="domain-job-label" className="text-sm">{showJobProgress
           ? tx("progress").replace("{job}", jobName).replace("{completed}", format(completedJobs)).replace("{total}", format(totalJobs))
           : jobName}</p>
         <progress
-          id="domain-job-progress" aria-labelledby="domain-job-label" className="w-full"
+          id="domain-job-progress" aria-labelledby="domain-job-label" className="w-full accent-accent"
           hidden={!showJobProgress} max={showJobProgress ? totalJobs : undefined} value={showJobProgress ? completedJobs : undefined}
         />
       </div>
@@ -340,19 +347,36 @@ export default function DomainRun({ runId, initialDetail, onRunChange }: {
 
     <div className={panelClass}>
       <h3 className="text-sm font-semibold">{tx("lastComparison")}</h3>
-      <p id="domain-comparison-summary" className="min-h-5 text-sm">
-        {pendingDetail ? <LoadingLine /> : detail && (comparison ? decision(comparison.adopted) : tx("noComparison"))}
-        {reason && " " + tx(reason)}
+      <p id="domain-comparison-summary" className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        {pendingDetail ? <LoadingLine /> : comparison ? <>
+          {Number.isFinite(comparison.attempt) && <span className="tabular-nums text-muted">
+            {tx("attempt")} {format(comparison.attempt)}
+          </span>}
+          <span className={comparison.adopted ? "badge badge--ok" : "badge"}>{decision(comparison.adopted)}</span>
+          {reason && <span className="text-muted">{reason}</span>}
+        </> : detail && tx("noComparison")}
       </p>
       <Metrics id="domain-comparison-metrics" rows={comparisonRows} />
       <details id="domain-history" hidden={!earlier.length} className="rounded-md border border-line p-3 text-sm">
-        <summary className="cursor-pointer font-medium">{tx("comparisonHistory")}</summary>
+        <summary className="cursor-pointer font-medium">{tx("comparisonHistory")} ({earlier.length})</summary>
         <div className="mt-2 overflow-x-auto">
           <table className="w-full text-left text-sm tabular-nums">
-            <thead><tr>{(["attempt", "candidateScore", "scoreGain", "decision"] as const).map((label) => <th key={label} scope="col" className="px-2 py-1">{tx(label)}</th>)}</tr></thead>
-            <tbody id="domain-history-rows">{earlier.map((entry, index) => <tr key={index} className="border-t border-line">
-              {[format(entry.attempt), format(entry.candidate_score, true), gain(entry.gain), decision(entry.adopted)].map((value, column) => <td key={column} className="px-2 py-1">{value}</td>)}
-            </tr>)}</tbody>
+            <thead><tr>{(["attempt", "incumbentScore", "candidateScore", "scoreGain", "pValue", "decision"] as const)
+              .map((label) => <th key={label} scope="col" className="px-2 py-1">{tx(label)}</th>)}</tr></thead>
+            <tbody id="domain-history-rows">{earlier.map((entry, index) => {
+              const comparisonReason = reasonLabel(entry.reason);
+              return <tr key={index} className="border-t border-line align-top">
+                <th scope="row" className="px-2 py-2 font-medium">{format(entry.attempt)}</th>
+                <td className="px-2 py-2">{format(entry.incumbent_score, true)}</td>
+                <td className="px-2 py-2">{format(entry.candidate_score, true)}</td>
+                <td className="px-2 py-2">{gain(entry.gain)}</td>
+                <td className="px-2 py-2">{pValue(entry.p_value)}</td>
+                <td className="px-2 py-2">
+                  <span className={entry.adopted ? "badge badge--ok" : "badge"}>{decision(entry.adopted)}</span>
+                  {comparisonReason && <p className={"mt-1 " + hintClass}>{comparisonReason}</p>}
+                </td>
+              </tr>;
+            })}</tbody>
           </table>
         </div>
       </details>

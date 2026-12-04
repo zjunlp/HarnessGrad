@@ -1,8 +1,4 @@
-.obs-workspace { padding: clamp(1rem, 2.5vw, 2rem); min-width: 0; }
-.obs-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .75rem; margin-bottom: 1rem; }
-.obs-heading h1 { font-size: clamp(1.25rem, 2vw, 1.65rem); font-weight: 650; }
 .obs-controls {
-  margin-bottom: .9rem;
   padding: .7rem;
   background: var(--n-0);
   border: 1px solid var(--n-200);

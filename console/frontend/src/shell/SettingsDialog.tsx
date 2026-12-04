@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import Select from '../components/Select'
 import { getJson, postJson } from '../core/http'
-import { useI18n, usePreferences } from '../core/preferences'
+import { densities, densityLabel, useI18n, usePreferences } from '../core/preferences'
 import type { LanguageChoice, ThemeChoice } from '../core/preferences'
 import { closeOnBackdrop, useDialog } from './useDialog'
 
@@ -25,7 +25,7 @@ interface AssistantDraft {
   api_key: string
 }
 const emptyDraft: AssistantDraft = { base_url: '', model: '', api_key: '' }
-const themes: ThemeChoice[] = ['light', 'dark', 'system']
+const themes: ThemeChoice[] = ['light', 'dark', 'ink', 'system']
 
 function Row({ label, hint, children }: { label: string; hint: string; children: ReactNode }) {
   return (
@@ -37,12 +37,13 @@ function Row({ label, hint, children }: { label: string; hint: string; children:
 }
 
 function General() {
-  const { t, languageChoice, setLanguage, theme, setTheme, font, setFont } = usePreferences()
+  const { t, languageChoice, setLanguage, theme, setTheme, font, setFont, density, setDensity } = usePreferences()
   const [languageDraft, setLanguageDraft] = useState<LanguageChoice | null>(null)
   const [fontDraft, setFontDraft] = useState<string | null>(null)
   const languageField = useRef<HTMLButtonElement | HTMLSelectElement>(null)
   const themeLabels: Record<ThemeChoice, string> = {
-    light: t('Light', '浅色'), dark: t('Dark', '深色'), system: t('System', '跟随系统'),
+    light: t('Light', '浅色'), dark: t('Dark', '深色'),
+    ink: t('High contrast', '高对比'), system: t('System', '跟随系统'),
   }
 
   return (
@@ -72,10 +73,18 @@ function General() {
         </div>
       </Row>
       <Row label={t('Appearance', '外观')} hint={t('System follows the operating system color scheme.', '跟随系统会读取操作系统的深浅色。')}>
-        <div className="sh-modes" id="sh-theme" role="group" aria-label={t('Appearance', '外观')}>
+        <div className="sh-choice-group" id="sh-theme" role="group" aria-label={t('Appearance', '外观')}>
           {themes.map(option => (
-            <button key={option} type="button" className="sh-mode" data-theme={option} aria-pressed={theme === option}
+            <button key={option} type="button" className="sh-choice" data-theme={option} aria-pressed={theme === option}
               onClick={() => setTheme(option)}>{themeLabels[option]}</button>
+          ))}
+        </div>
+      </Row>
+      <Row label={t('Density', '界面密度')} hint={t('Adjust the spacing of controls, cards, and lists.', '调整控件、卡片和列表的间距。')}>
+        <div className="sh-choice-group" id="sh-density" role="group" aria-label={t('Density', '界面密度')}>
+          {densities.map(option => (
+            <button key={option} type="button" className="sh-choice" data-density={option} aria-pressed={density === option}
+              onClick={() => setDensity(option)}>{densityLabel(option, t)}</button>
           ))}
         </div>
       </Row>
@@ -212,18 +221,23 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
   const dialog = useDialog(open)
   const [section, selectSection] = useState<Section>('general')
   const [visitedModels, setVisitedModels] = useState(false)
+  function close() {
+    dialog.current?.close()
+    selectSection('general')
+    setVisitedModels(false)
+    onClose()
+  }
   return (
     <dialog className="settings" id="sh-set" ref={dialog} aria-labelledby="sh-set-title"
-      onClick={closeOnBackdrop}
-      onClose={() => {
-        selectSection('general')
-        setVisitedModels(false)
-        onClose()
+      onClick={event => closeOnBackdrop(event, close)}
+      onCancel={event => {
+        event.preventDefault()
+        close()
       }}>
       <div className="settings__head">
         <b id="sh-set-title">{t('Settings', '设置')}</b>
         <button className="btn btn--ghost btn--sm" type="button" id="sh-set-close" autoFocus
-          aria-label={t('Close', '关闭')} onClick={() => dialog.current?.close()}>×</button>
+          aria-label={t('Close', '关闭')} onClick={close}>×</button>
       </div>
       {open && <div className="settings__body">
         <nav className="settings__nav" id="sh-set-nav" aria-label={t('Settings sections', '设置分区')}>

@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import PageHeader from '../../components/PageHeader';
+import SegmentedControl from '../../components/SegmentedControl';
 import Select from '../../components/Select';
+import { SplitPaneHandle, usePaneSize, usePaneWorkspace } from '../../components/SplitPane';
 import { ApiError } from '../../core/http';
 import { navigate, useConsoleLocation } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
+import '../../components/scroll-edges.css';
 import RunCharts, { type PlottableRun, type RunChartMetric } from './RunCharts';
 import RunDetails from './RunDetails';
 import RunTable from './RunTable';
@@ -10,6 +14,7 @@ import {
   apiRunPath, EMPTY_FILTERS, matchesFilters, rowLabel, runFromHash, runHref, useRunsResource,
   type RunDetail, type RunFilters, type RunKind, type RunSummary,
 } from './runs-data';
+import './runs-layout.css';
 
 const NO_RUNS: RunSummary[] = [];
 const KINDS = [
@@ -31,6 +36,11 @@ function uniqueValues(rows: RunSummary[], field: 'dataset' | 'harness') {
 export default function RunsPage() {
   const { t } = useI18n();
   const location = useConsoleLocation();
+  const { workspace, width, height } = usePaneWorkspace<HTMLDivElement>();
+  const detailWidth = usePaneSize('hg.runs.details-width', Math.round(width * .28),
+    300, Math.max(300, Math.min(640, Math.round(width * .45))));
+  const plotHeight = usePaneSize('hg.runs.plot-height', Math.min(384, Math.max(240, Math.round(height * .44))),
+    192, Math.max(192, Math.min(560, height - 288)));
   const addressedRun = runFromHash(location.hash);
   const [view, setView] = useState({
     kind: 'study' as RunKind, filters: EMPTY_FILTERS, previousFilters: EMPTY_FILTERS,
@@ -116,18 +126,16 @@ export default function RunsPage() {
   ] as const;
 
   return (
-    <section id="view-runs" className="@container flex h-full min-h-0 flex-col gap-3 px-4 py-3 lg:px-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 id="runs-heading" className="text-xl font-semibold">{t('Runs', '实验')}</h1>
-        <div className="runs-kinds flex flex-wrap gap-1" role="group" aria-label={t('Run type', '实验类型')}>
+    <section id="view-runs" className="page @container flex h-full min-h-0 flex-col gap-3">
+      <PageHeader title={t('Runs', '实验')} titleId="runs-heading"
+        actions={<SegmentedControl className="runs-kinds" label={t('Run type', '实验类型')} selection={displayedKind}>
           {KINDS.map(([value, en, zh]) => (
             <button key={value} type="button" data-kind={value} aria-pressed={displayedKind === value}
                     aria-busy={loadingList && value === kind ? true : undefined}
-                    className="btn btn--sm aria-pressed:border-[var(--accent-line)] aria-pressed:bg-accent-soft aria-pressed:text-accent-ink"
+                    className="btn btn--sm"
                     onClick={() => setKind(value)}>{t(en, zh)}</button>
           ))}
-        </div>
-      </div>
+        </SegmentedControl>} />
 
       <div className="card filters flex flex-wrap items-center gap-2 px-3 py-2">
         <Select id="f-dataset" className="input max-w-48" aria-label={t('Benchmark', '基准')}
@@ -151,8 +159,9 @@ export default function RunsPage() {
                onChange={event => applyFilters({ search: event.target.value })} />
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto @min-[72rem]:grid @min-[72rem]:grid-cols-[minmax(0,1fr)_minmax(300px,28%)] @min-[72rem]:grid-rows-[minmax(0,1fr)] @min-[72rem]:overflow-hidden">
-        <div className="relative min-w-0 shrink-0 @min-[72rem]:min-h-0">
+      <div ref={workspace} className="runs-workspace" data-has-chart={Boolean(run)}
+           style={{ '--runs-details-width': `${detailWidth.size}px`, '--runs-plot-height': `${plotHeight.size}px` } as CSSProperties}>
+        <div className="runs-list-workspace scroll-edges relative min-w-0 shrink-0">
           {loadingList && (
             <p role="status" className="pointer-events-none absolute right-2 top-9 z-2 rounded-md border border-line bg-panel px-2 py-1 text-xs">
               {t('Loading runs…', '正在读取实验…')}
@@ -191,7 +200,9 @@ export default function RunsPage() {
           )}
         </div>
 
-        <aside id="run-rail" className="min-w-0 shrink-0 @min-[72rem]:min-h-0 @min-[72rem]:overflow-auto"
+        <SplitPaneHandle {...detailWidth} className="runs-detail-divider" direction="horizontal"
+          label={t('Resize run details', '调整实验详情宽度')} controls="run-rail" reverse />
+        <aside id="run-rail" className="min-w-0 shrink-0"
                aria-label={t('Run details', '实验详情')}>
           <div className="pointer-events-none sticky top-0 z-2 flex h-0 justify-end">
             {oldDetailVisible && (
@@ -202,9 +213,7 @@ export default function RunsPage() {
           </div>
           <div inert={oldDetailVisible} aria-busy={oldDetailVisible}>
             {run ? (
-              <RunDetails key={run.row.id} detail={run} chart={
-                <RunCharts run={run} pinned={pinned} togglePinned={togglePinned} metric={metric} chooseMetric={chooseMetric} />
-              } />
+              <RunDetails key={run.row.id} detail={run} />
             ) : error ? (
               <div className="card space-y-2 p-4">
                 <p role="alert" className="break-words text-[var(--bad)]">
@@ -222,6 +231,15 @@ export default function RunsPage() {
             )}
           </div>
         </aside>
+
+        {run && <>
+          <SplitPaneHandle {...plotHeight} className="runs-chart-divider" direction="vertical"
+            label={t('Resize run charts', '调整实验图表高度')} controls="run-chart" reverse />
+          <section id="run-chart" className="card min-w-0 shrink-0"
+                   aria-label={t('Run charts', '实验图表')} inert={oldDetailVisible} aria-busy={oldDetailVisible}>
+            <RunCharts run={run} pinned={pinned} togglePinned={togglePinned} metric={metric} chooseMetric={chooseMetric} />
+          </section>
+        </>}
       </div>
     </section>
   );

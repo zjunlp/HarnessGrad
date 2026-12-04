@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from harnessgrad.plugins import archive, assembly, catalog, install, library, manifest
+from harnessgrad.plugins import archive, assembly, catalog, install, library, local_store, manifest
 
 
 def _package_loader(root):
@@ -45,6 +45,8 @@ def main(argv=None):
     showing.add_argument('ref')
     showing.add_argument('--library', type=Path)
     showing.add_argument('--harness', type=Path)
+    refreshing = sub.add_parser('refresh-metadata', help='index display text from installed plugin ZIPs')
+    refreshing.add_argument('--library', type=Path, help='override the local library directory')
     entry = sub.add_parser('catalog-entry', help='generate an official catalog entry for a local package')
     entry.add_argument('ref', help='pinned plugin reference')
     entry.add_argument('--library', type=Path)
@@ -106,6 +108,8 @@ def main(argv=None):
                 for package in packages:
                     package['missing_capabilities'] = manifest.missing_capabilities(package['components'], capacity)
             result = packages if args.command == 'list' else packages[0]
+        elif args.command == 'refresh-metadata':
+            result = local_store.refresh_metadata(catalog.library_path(args.library))
         elif args.command == 'catalog-entry':
             package = catalog.resolve(args.ref, catalog.library_path(args.library))
             result = catalog.make_entry(package, description=args.description, domains=args.domain,
@@ -154,4 +158,6 @@ def main(argv=None):
         print(f'plugin operation failed: {exc}', file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.command == 'refresh-metadata' and result['errors']:
+        return 1
     return 0

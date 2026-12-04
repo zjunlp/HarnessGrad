@@ -113,6 +113,18 @@ def _absolute(value):
     return Path(value)
 
 
+def operator_environment(environment):
+    from harnessgrad.env_file import read_env_file
+
+    result = dict(environment)
+    if value := result.get('HG_CONSOLE_DOMAIN_ENV_FILE'):
+        path = _absolute(value)
+        if not _readable(path):
+            raise ValueError('operator domain environment file is unavailable')
+        result.update(read_env_file(path))
+    return result
+
+
 def _claim(path):
     import fcntl
 
@@ -287,6 +299,8 @@ class DomainWorkflow:
             return _error(503, 'domain-state-unavailable', 'The domain run state could not be read.')
 
     def _detail(self, run, active):
+        from harnessgrad.customization.workflow.contracts import identifier
+
         receipt = _read(_control_path(run) / 'command.json')
         command = _public_command(receipt, active)
         state = _read(run / 'state.json', default={})
@@ -306,9 +320,15 @@ class DomainWorkflow:
         summary = receipt.get('summary')
         if summary is None and state.get('config'):
             summary = _summary(state['config'])
+        base = state.get('base_harness')
+        try:
+            base_name = identifier(base.get('name') if isinstance(base, dict) else None)
+        except ValueError:
+            base_name = None
         return {
             'id': run.name, 'stage': stage, 'phase': _count(state.get('phase')),
             'title': _title(receipt.get('title') or ''),
+            'base_harness_name': base_name,
             'summary': {key: _count(summary.get(key)) for key in
                         ('source_count', 'import_count', 'questions', 'trials')} if summary else None,
             'failed_operation': (failed_operation if state.get('error') and isinstance(failed_operation, str)
@@ -397,13 +417,7 @@ class DomainWorkflow:
             if not _readable(path, directory=directory, domain_file=not directory):
                 return _error(400, 'domain-input-unavailable', 'The declared input is unavailable on the Console host.', field=field)
         try:
-            if not self._environment_available():
-                raise ValueError('environment file unavailable')
-            env = dict(self.environment)
-            if value := env.get('HG_CONSOLE_DOMAIN_ENV_FILE'):
-                from harnessgrad.env_file import read_env_file
-
-                env.update(read_env_file(Path(value)))
+            env = operator_environment(self.environment)
         except (OSError, ValueError):
             return _error(503, 'domain-environment-unavailable', 'The operator-configured domain environment file is unavailable.',
                           field='operator')
@@ -562,12 +576,7 @@ def _worker(run, lease):
                 raise ValueError('operator domain environment file is unavailable')
             if action in ('init', 'run'):
                 from harnessgrad.customization.workflow.engine import Workflow
-                from harnessgrad.env_file import read_env_file
-
-                env = dict(os.environ)
-                if env_file:
-                    env.update(read_env_file(Path(env_file)))
-                Workflow(run, env=env).initialize(request['config'])
+                Workflow(run, env=operator_environment(os.environ)).initialize(request['config'])
             if action == 'init':
                 exit_code = 0
             else:

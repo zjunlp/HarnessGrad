@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import PageHeader from "../../components/PageHeader";
 import Select from "../../components/Select";
 import { ApiError, getJson } from "../../core/http";
 import { navigate, useConsoleLocation } from "../../core/navigation";
@@ -246,11 +247,9 @@ export default function SubmitPage() {
     : !scenario.available ? scenarioReason(scenario.reason, t) : "";
   const demoLabels = [t("Rejected", "被拒"), t("Queued", "排队"), t("Scored", "出分"), t("Failed", "失败")];
 
-  return <div className="page max-w-6xl">
-    <header className="page-head">
-      <h1>{t("Evaluate", "评测")}</h1>
-      <p className="text-sm text-muted">{t("Submit a Harness archive for scoring in a reviewed scenario.", "上传 Harness 归档，在经过审核的场景中评分。")}</p>
-    </header>
+  return <div className="page [&>div]:max-w-6xl [&>section]:max-w-6xl">
+    <PageHeader title={t("Evaluate", "评测")}
+      subtitle={t("Submit a Harness archive for scoring in a reviewed scenario.", "上传 Harness 归档，在经过审核的场景中评分。")} />
     <div id="submit-global-error" className="error break-words" role="alert" data-visible={Boolean(error)} hidden={!error}>{error}</div>
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
       <form className="card grid gap-4" onSubmit={review} aria-labelledby="submit-form-title">

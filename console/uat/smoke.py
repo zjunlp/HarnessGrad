@@ -322,7 +322,7 @@ class UAT:
             const r = document.querySelector('#run-rail') || document.body;
             const head = r.querySelector('.card-title');
             const sub = head ? head.querySelector('.sub') : null;
-            const chart = r.querySelector('[role=img] svg');
+            const chart = document.querySelector('#run-chart [role=img] svg');
             const accent = chart && getComputedStyle(chart).getPropertyValue('--accent').trim();
             // In the ECharts SVG figure, data markers are filled, transformed
             // paths in the series color. Axes and clip paths use other colors.
@@ -864,12 +864,12 @@ def c6_2(t: UAT):
     scored = sum(x["score"] is not None for x in rounds)
     if scored < 2:
         raise Blocked("所选多轮实验不足两个已测分数")
-    t.wait(p, "() => !!document.querySelector('#run-rail [role=img] svg')", "ECharts 曲线")
+    t.wait(p, "() => !!document.querySelector('#run-chart [role=img] svg')", "ECharts 曲线")
     rail = t.rail(p)
     if len(rail["rows"]) != len(rounds):
         raise Fail(f"{tgt['id']}: 每轮表 {len(rail['rows'])} 行 != 接口 {len(rounds)} 轮 | {t.where(p, '#run-rail')}")
     if rail["pts"] != scored:
-        raise Fail(f"{tgt['id']}: 曲线 {rail['pts']} 点 != 接口有分的轮数 {scored} | {t.where(p, '#run-rail')}")
+        raise Fail(f"{tgt['id']}: 曲线 {rail['pts']} 点 != 接口有分的轮数 {scored} | {t.where(p, '#run-chart')}")
     return f"{tgt['id']}：实绘 {rail['pts']} 点 = {scored} 个有分轮次；每轮表保留 {len(rounds)} 条记录"
 
 
@@ -1012,7 +1012,7 @@ def c6_6(t: UAT):
     rounds = t.api("/api/runs/" + urllib.parse.quote(single["id"], safe=""))["rounds"]
     expected = sum(point["score"] is not None for point in rounds)
     if expected:
-        t.wait(p, "() => !!document.querySelector('#run-rail [role=img] svg')", "单次实测图")
+        t.wait(p, "() => !!document.querySelector('#run-chart [role=img] svg')", "单次实测图")
     rail = t.rail(p)
     if rail["hasLine"] or rail["pts"] != expected or len(rail["rows"]) != 1:
         raise Fail(f"单点 run 绘制 {rail['pts']} 点、连线={rail['hasLine']}、表格 {len(rail['rows'])} 行；"

@@ -185,6 +185,7 @@ def test_runs_keeps_layout_when_details_kind_and_chart_load_slowly():
             table = page.locator('.runs-list-panel')
             rail = page.locator('#run-rail')
             rail_id = rail.locator('.card-title .sub')
+            chart = page.locator('#run-chart')
             search = page.locator('#f-q')
             details_busy = rail.locator('[aria-busy="true"][inert]')
             study_kind = page.locator('.runs-kinds [data-kind="study"]')
@@ -196,7 +197,7 @@ def test_runs_keeps_layout_when_details_kind_and_chart_load_slowly():
                         const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
                         return [x, y, width, height].map(Math.round);
                     };
-                    return [rect('.runs-list-panel'), rect('#run-rail'), rect('#run-rail dl'), rect('#f-q')];
+                    return [rect('.runs-list-panel'), rect('#run-rail'), rect('#run-chart'), rect('#run-rail dl'), rect('#f-q')];
                 }""")
 
             async def wait_for_chart(title):
@@ -206,11 +207,14 @@ def test_runs_keeps_layout_when_details_kind_and_chart_load_slowly():
             try:
                 await page.goto(BASE + '/#/runs', wait_until='domcontentloaded')
                 await asyncio.wait_for(started.wait(), timeout=5)
-                await expect(rail.get_by_text('Loading chart…')).to_be_visible()
-                await expect(rail.get_by_role('button', name='Learning curve')).to_be_visible()
+                await expect(chart.get_by_text('Loading chart…')).to_be_visible()
+                await expect(chart.get_by_role('button', name='Learning curve')).to_be_visible()
                 before = await geometry()
-                table_box, rail_box, *_ = before
+                table_box, rail_box, chart_box, *_ = before
                 assert rail_box[1] >= table_box[1] + table_box[3] or rail_box[0] >= table_box[0] + table_box[2]
+                assert chart_box[0] == table_box[0]
+                assert chart_box[2] >= table_box[2]
+                assert chart_box[1] >= rail_box[1] + rail_box[3]
             finally:
                 release.set()
             await wait_for_chart('Study 0')

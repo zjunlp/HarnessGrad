@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Copyable, EmptyState } from '../../components/Feedback';
 import Select from '../../components/Select';
 import type { Baseline, ChangeStats, Explanation, FileContents, RoundState, RunRow, Translate } from './model';
 import { parsePatch } from './patch';
@@ -29,7 +30,7 @@ function lineCount(value: number | null, sign: '+' | '−') {
   return value == null ? '—' : sign + value;
 }
 
-function PaneHeader({ name, t, children }: { name: string; t: Translate; children?: ReactNode }) {
+function PaneHeader({ name, t, children }: { name: ReactNode; t: Translate; children?: ReactNode }) {
   return <div className="diff-head obs-pane-header">
     <strong className="min-w-0 break-all">{name}</strong>
     {children}
@@ -37,19 +38,14 @@ function PaneHeader({ name, t, children }: { name: string; t: Translate; childre
   </div>;
 }
 
-export function EmptyState({ title, detail }: { title: string; detail?: string }) {
-  return <div className="empty-state p-4">
-    <p className="empty-title font-semibold">{title}</p>
-    {detail && <p className="empty-sub field__hint mt-2">{detail}</p>}
-  </div>;
-}
+export { EmptyState };
 
 export function SourcePane({ file, label, t }: { file: FileContents; label: string; t: Translate }) {
   const source = typeof file.text === 'string' ? file.text : '';
   const lines = source ? source.split('\n') : [];
   if (lines.at(-1) === '') lines.pop();
   return <>
-    <PaneHeader name={file.path} t={t}>
+    <PaneHeader name={<Copyable value={file.path} label={t('Copy file path', '复制文件路径')} />} t={t}>
       <span className="chip">{label}</span>
       <span className="chip">{bytes(file.size)}</span>
     </PaneHeader>
@@ -131,7 +127,7 @@ function Facts({ label, rows, detail }: { label: string; rows: [string, ReactNod
 
 export function BaselineFacts({ data, t }: { data: Baseline; t: Translate }) {
   return <Facts label={t('Baseline facts', '基线事实')} detail={data.sha_note} rows={[
-    [t('Source', '来源'), 'base_harness/loop'],
+    [t('Source', '来源'), <Copyable value="base_harness/loop" label={t('Copy baseline path', '复制基线路径')} />],
     ['harness.json', [data.manifest?.name, data.manifest?.version, data.manifest?.entrypoint].filter(Boolean).join(' · ') || '—'],
     ['Harness SHA', '—'],
     [t('Files', '文件'), data.files?.length ?? '—'],

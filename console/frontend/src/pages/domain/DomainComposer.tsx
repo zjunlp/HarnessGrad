@@ -106,9 +106,9 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
   const navigatingAfterSubmission = useRef(false);
   const dirty = draft.kind === 'edited' || draft.kind === 'imported'
     || formKeys.some((key) => form[key] !== formDefaults[key]);
-  const approveLeave = useCallback(() => navigatingAfterSubmission.current
-    || window.confirm(tx(pending.current?.stage === 'sending' ? 'leaveSubmission' : 'leaveDraft')), [tx]);
-  useNavigationGuard(dirty || Boolean(status) || importing ? approveLeave : null);
+  const leaveMessage = useCallback(() => navigatingAfterSubmission.current ? null
+    : tx(pending.current?.stage === 'sending' ? 'leaveSubmission' : 'leaveDraft'), [tx]);
+  useNavigationGuard(dirty || Boolean(status) || importing ? leaveMessage : null);
 
   useEffect(() => {
     const request = new AbortController();
@@ -231,7 +231,7 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
       if (typeof created.stage === 'string') onCreated(created);
       navigatingAfterSubmission.current = true;
       try {
-        navigate(runHref(created.id));
+        await navigate(runHref(created.id));
       } finally {
         navigatingAfterSubmission.current = false;
       }

@@ -22,6 +22,7 @@ export type RunDetail = {
   id: string;
   stage: string;
   title?: string | null;
+  base_harness_name?: string | null;
   phase?: Metric;
   attempt?: Metric;
   failed_operation?: string | null;

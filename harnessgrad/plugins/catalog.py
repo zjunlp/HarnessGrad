@@ -6,10 +6,13 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from threading import Lock, Thread
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from harnessgrad.improvement.contracts import is_relative_path
 
 from . import archive, library, license_files, local_store, manifest
 
@@ -19,8 +22,10 @@ _ASSET_PREFIX = f'https://github.com/{_REPOSITORY}/releases/download/'
 _SHIPPED_INDEX = Path(__file__).with_name('catalog.json')
 _CACHE_NAME = '.official-catalog.json'
 _CACHE_SECONDS = 5 * 60
+_REFRESH_RETRY_SECONDS = 30
 _TIMEOUT_SECONDS = 10
 _RELEASE_TAG = re.compile(r'plugins-[a-z0-9]+(?:[.-][a-z0-9]+)*')
+_COMMIT_ID = re.compile(r'[a-f0-9]{40}|[a-f0-9]{64}')
 _PACKAGE_FIELDS = library.RECEIPT_FIELDS | {'components'}
 _ENTRY_FIELDS = _PACKAGE_FIELDS | {'description', 'domains', 'categories', 'license', 'upstream', 'download_url'}
 _COMPONENT_FIELDS = ('kind', 'format', 'name')
@@ -82,7 +87,7 @@ def _validate_entry(row):
             raise ValueError('invalid official plugin component')
     upstream = row['upstream']
     if (not isinstance(upstream, dict) or set(upstream) != {'repository', 'commit', 'path'}
-            or not isinstance(upstream['commit'], str) or not re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}', upstream['commit'])
+            or not isinstance(upstream['commit'], str) or not _COMMIT_ID.fullmatch(upstream['commit'])
             or not isinstance(upstream['repository'], str) or any(c.isspace() for c in upstream['repository'])):
         raise ValueError('official plugins require a repository, full upstream commit and path')
     source = urlsplit(upstream['repository'])
@@ -165,18 +170,25 @@ def _offline():
     return os.environ.get('HG_PLUGIN_CATALOG_OFFLINE') == '1'
 
 
-def _official(root, *, refresh):
-    cache = root / _CACHE_NAME
-    cached = None
+def _read_cache(cache):
     try:
         cached = _read_index(cache)
-        fresh = time.time() - cache.stat().st_mtime < _CACHE_SECONDS
+        return cached, time.time() - cache.stat().st_mtime < _CACHE_SECONDS
     except (OSError, ValueError):
-        fresh = False
+        return None, False
+
+
+def _download_index():
+    raw = _fetch(_INDEX_URL, library.MAX_RECORD_BYTES)
+    return raw, _decode(raw)
+
+
+def _official(root, *, refresh):
+    cache = root / _CACHE_NAME
+    cached, fresh = _read_cache(cache)
     if refresh and not fresh and not _offline():
         try:
-            raw = _fetch(_INDEX_URL, library.MAX_RECORD_BYTES)
-            rows = _decode(raw)
+            raw, rows = _download_index()
         except (OSError, ValueError):
             pass
         else:
@@ -191,18 +203,125 @@ def _official(root, *, refresh):
 def list_plugins(root, *, refresh=True):
     """Merge metadata for official and local versions without opening packages."""
     root = library_path(root)
-    rows = {ref: {**row, 'official': True, 'local': False}
-            for ref, row in _official(root, refresh=refresh).items()}
+    return _merge(root, _official(root, refresh=refresh))
+
+
+def _merge(root, official):
+    rows = {ref: _merge_version(row, None) for ref, row in official.items()}
     for local in library.list_plugins(root):
         ref = local['ref']
-        if ref in rows:
-            row = rows[ref]
-            row['local'] = True
-            if any(row[key] != local[key] for key in library.RECEIPT_FIELDS):
-                row['conflict'] = True
-        else:
-            rows[ref] = {**local, 'local': True, 'official': False}
+        rows[ref] = _merge_version(official.get(ref), local)
     return [rows[ref] for ref in sorted(rows)]
+
+
+def _merge_version(official, local):
+    if official is None:
+        return {**local, 'local': True, 'official': False}
+    row = {**official, 'official': True, 'local': local is not None}
+    if local is not None and any(row[key] != local[key] for key in library.RECEIPT_FIELDS):
+        row['conflict'] = True
+    return row
+
+
+def _public_source(official, local):
+    if official is not None:
+        upstream = dict(official['upstream'])
+        repository = upstream['repository']
+        # Only GitHub has this revision URL layout. Other hosts get a repository link.
+        parsed = urlsplit(repository)
+        if (parsed.netloc.lower() == 'github.com'
+                and len(parsed.path.strip('/').split('/')) == 2):
+            base = repository.rstrip('/').removesuffix('.git')
+            url = f'{base}/tree/{upstream["commit"]}'
+            if upstream['path'] != '.':
+                url += '/' + quote(upstream['path'])
+            upstream['url'] = url
+        return 'official', upstream
+
+    source = local['source']
+    kind = source.get('kind')
+    if kind == 'git':
+        commit = source.get('commit')
+        if isinstance(commit, str) and _COMMIT_ID.fullmatch(commit):
+            upstream = {'commit': commit}
+            path = source.get('subdir')
+            if is_relative_path(path):
+                upstream['path'] = path
+            return kind, upstream
+        return kind, None
+    return (kind if kind in ('official', 'directory', 'zip') else None), None
+
+
+def plugin_detail(root, ref):
+    """Look up one pinned version and expose only its public display metadata."""
+    identifier, version = library.parse_reference(ref)
+    root = library_path(root)
+    official = _official(root, refresh=False).get(ref)
+    local = local_store.detail(root, identifier, version)
+    if official is None and local is None:
+        return None
+    row = _merge_version(official, local)
+    source_kind, upstream = _public_source(official, local)
+    matching_local = local if local is not None and not row.get('conflict') else {}
+    presentation = matching_local.get('presentation', {})
+    detail = {key: row[key] for key in ('ref', 'official', 'local', 'conflict', 'domains', 'categories',
+                                      'license', 'network', 'external_knowledge') if key in row}
+    detail.update(components=_components(row['components']), source_kind=source_kind, upstream=upstream,
+                  description=row.get('description') or presentation.get('description', ''),
+                  license_files=matching_local.get('license_files', []))
+    if usage := presentation.get('usage'):
+        detail['usage'] = usage
+    return detail
+
+
+class OfficialCatalogRefresh:
+    """Serve local snapshots while refreshing the official index in the background."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._refreshing = set()
+        self._retry_at = {}
+
+    def list_plugins(self, root, *, online, force=False):
+        root = library_path(root)
+        with self._lock:
+            cached, fresh = _read_cache(root / _CACHE_NAME)
+            if online and not _offline() and root not in self._refreshing:
+                can_retry = time.monotonic() >= self._retry_at.get(root, 0)
+                if force or (not fresh and can_retry):
+                    self._start(root)
+            refreshing = root in self._refreshing
+        official = cached if cached is not None else _read_index(_SHIPPED_INDEX)
+        return _merge(root, official), refreshing
+
+    def is_refreshing(self, root):
+        with self._lock:
+            return root in self._refreshing
+
+    def _start(self, root):
+        # The caller holds the lock until the snapshot and refresh status agree.
+        self._refreshing.add(root)
+        try:
+            Thread(target=self._refresh, args=(root,), name='official-plugin-catalog', daemon=True).start()
+        except RuntimeError:
+            self._refreshing.remove(root)
+            self._retry_at[root] = time.monotonic() + _REFRESH_RETRY_SECONDS
+
+    def _refresh(self, root):
+        saved = False
+        try:
+            raw, _ = _download_index()
+            _save_cache(root / _CACHE_NAME, raw)
+            saved = True
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self._lock:
+                if saved:
+                    self._retry_at.pop(root, None)
+                else:
+                    self._retry_at[root] = time.monotonic() + _REFRESH_RETRY_SECONDS
+                self._refreshing.remove(root)
 
 
 def resolve(ref, root, *, entry=None, offline=False):

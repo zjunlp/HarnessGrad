@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import PageHeader from "../../components/PageHeader";
 import { useConsoleLocation } from "../../core/navigation";
 import { useI18n } from "../../core/preferences";
 
@@ -11,7 +12,7 @@ const COMMANDS = [
 export default function EvolvePage() {
   const { t } = useI18n();
   const { hash } = useConsoleLocation();
-  const title = t("Test-time evolving", "测试时演化");
+  const title = t("Personal workspace", "个人工作台");
 
   useEffect(() => {
     document.title = `HarnessGrad · ${title}`;
@@ -24,10 +25,10 @@ export default function EvolvePage() {
   }, [hash]);
 
   return (
-    <div className="personal-guide mx-auto grid w-full max-w-5xl gap-4 p-5">
+    <div className="page personal-guide [&>section]:max-w-5xl">
+      <PageHeader title={title} titleId="personal-title" />
       <section className="card grid items-center gap-6 p-6 md:grid-cols-2" aria-labelledby="personal-title">
         <div className="grid justify-items-start gap-3">
-          <h1 id="personal-title" className="text-3xl font-semibold">{title}</h1>
           <p className="text-lg font-medium">
             {t("Turn session feedback into a change you can review.", "把会话反馈变成可审阅的改动。")}
           </p>

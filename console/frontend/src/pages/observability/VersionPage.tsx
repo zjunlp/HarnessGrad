@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import PageHeader from '../../components/PageHeader';
 import Select from '../../components/Select';
 import { postJson } from '../../core/http';
 import { navigate, useConsoleLocation } from '../../core/navigation';
@@ -152,13 +153,12 @@ export default function VersionPage() {
     stat: { files: range.data.files, added: range.data.added, removed: range.data.removed },
   } : undefined;
 
-  return <section className="obs-workspace" id="view-harness">
-    <header className="obs-heading">
-      <h1>{t('Versions', '版本')}</h1>
-      <p className={copying?.error ? 'obs-bad' : 'field__hint'} id="h-start-hint" aria-live="polite">
+  return <section className="page obs-workspace" id="view-harness">
+    <PageHeader title={t('Versions', '版本')} subtitle={
+      <p className={copying?.error ? 'obs-bad' : undefined} id="h-start-hint" aria-live="polite">
         {copying?.error || basicHint}
       </p>
-    </header>
+    } />
     <div className="obs-controls lab-toolbar flex flex-wrap items-center gap-2">
       <VersionPicker run={run} round={round} rows={row && !rows.some(item => item.id === row.id) ? [row, ...rows] : rows}
         rounds={rounds} loadingRounds={loadingRounds} roundsUnavailable={Boolean(detail.error)}
