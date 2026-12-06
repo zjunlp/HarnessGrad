@@ -1,0 +1,11 @@
+{
+  "format": "domain-workbench.v1",
+  "id": "coastal-observatory",
+  "version": "2.1.0",
+  "title": "海洋观测",
+  "entry": "dist/index.html",
+  "hostBridgeVersion": 1,
+  "permissions": ["context:read", "draft:insert", "agent-results:subscribe", "data:read"],
+  "results": [{ "server": "ocean", "tool": "observations" }],
+  "reads": ["coastal.stations", "coastal.readings"]
+}

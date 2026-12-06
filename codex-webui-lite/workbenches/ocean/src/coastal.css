@@ -1,0 +1,1601 @@
+/* Abyssal Hydrographic Observatory — bespoke maritime telemetry styling */
+:root {
+  --sea-bg: #eef5f7;
+  --sea-surface: #ffffff;
+  --sea-surface-2: #f6fbfc;
+  --sea-strong: #0c2734;
+  --sea-muted: #4b6a79;
+  --sea-line: #cde0e7;
+  --sea-line-strong: #b4d1dc;
+  --sea-soft: #e3eff3;
+  --sea-accent: #007468;
+  --sea-accent-soft: rgba(0, 116, 104, 0.11);
+  --sea-focus: #077e78;
+  --sea-blue: #3460bf;
+  --sea-amber: #c26414;
+  --sea-amber-soft: rgba(194, 100, 20, 0.12);
+  --sea-coral: #c43f46;
+  --sea-action: #06635a;
+  --sea-action-ink: #ffffff;
+  --sea-glass: rgba(255, 255, 255, 0.84);
+  --sea-shadow: 0 6px 20px rgba(10, 44, 60, 0.06);
+  color: var(--sea-strong);
+  background: var(--sea-bg);
+}
+
+:root[data-theme="dark"] {
+  --sea-bg: #09131d;
+  --sea-surface: #0f1d2a;
+  --sea-surface-2: #132434;
+  --sea-strong: #ecf6fa;
+  --sea-muted: #8ea9ba;
+  --sea-line: rgba(114, 206, 224, 0.14);
+  --sea-line-strong: rgba(114, 206, 224, 0.25);
+  --sea-soft: #152737;
+  --sea-accent: #45e2c9;
+  --sea-accent-soft: rgba(69, 226, 201, 0.12);
+  --sea-focus: #5fe8d8;
+  --sea-blue: #84abff;
+  --sea-amber: #f5b15d;
+  --sea-amber-soft: rgba(245, 177, 93, 0.14);
+  --sea-coral: #f47e85;
+  --sea-action: #4ce2c8;
+  --sea-action-ink: #061c22;
+  --sea-glass: rgba(8, 22, 34, 0.82);
+  --sea-shadow: 0 12px 30px rgba(0, 8, 16, 0.34);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  container-type: inline-size;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sea-line-strong) transparent;
+  font-family:
+    "SF Pro Text",
+    "SF Pro Display",
+    -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    "Noto Sans CJK SC",
+    system-ui,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(
+      900px 420px at 88% -8%,
+      color-mix(in srgb, var(--sea-accent) 7%, transparent),
+      transparent 65%
+    ),
+    var(--sea-bg);
+}
+
+.coastal-workspace p {
+  margin: 0;
+  line-height: 1.52;
+  overflow-wrap: anywhere;
+}
+
+.coastal-wait {
+  margin: 18px;
+  color: var(--sea-muted);
+  font-size: 13px;
+}
+
+.coastal-workspace {
+  padding: clamp(10px, 1.6cqw, 18px);
+  display: grid;
+  gap: 11px;
+  font-size: 13px;
+  line-height: 1.45;
+  align-content: start;
+  font-variant-numeric: tabular-nums;
+  max-width: 1220px;
+  width: 100%;
+  margin-inline: auto;
+  min-width: 0;
+}
+
+.coastal-workspace h3 {
+  margin: 0;
+  line-height: 1.25;
+}
+
+.coastal-workspace button,
+.coastal-workspace select,
+.coastal-workspace input {
+  font: inherit;
+}
+
+.coastal-workspace :is(button, select, a, summary):focus-visible,
+.coastal-workspace canvas:focus-visible {
+  outline: 2px solid var(--sea-focus);
+  outline-offset: 2px;
+}
+
+.coastal-workspace button {
+  cursor: pointer;
+}
+
+.coastal-workspace button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Toolbar & network switcher */
+.coastal-toolbar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.coastal-segments {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: 100%;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--sea-line);
+  border-radius: 10px;
+  background: var(--sea-soft);
+}
+
+.coastal-segments button {
+  display: inline-flex;
+  white-space: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--sea-muted);
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 540;
+  transition:
+    background 130ms ease,
+    color 130ms ease,
+    border-color 130ms ease;
+}
+
+.coastal-segments button:hover {
+  color: var(--sea-strong);
+}
+
+.coastal-segments button[aria-pressed="true"] {
+  background: var(--sea-surface);
+  color: var(--sea-strong);
+  border-color: var(--sea-line-strong);
+  font-weight: 640;
+  box-shadow: 0 2px 6px rgba(6, 22, 34, 0.08);
+}
+
+.coastal-search {
+  z-index: 6;
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  padding-inline: 12px 7px;
+  gap: 8px;
+  border: 1px solid var(--sea-line);
+  border-radius: 10px;
+  background: var(--sea-surface);
+  color: var(--sea-muted);
+  box-shadow: var(--sea-shadow);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.coastal-search:focus-within {
+  border-color: var(--sea-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sea-focus) 16%, transparent);
+}
+
+.coastal-search > svg {
+  flex: none;
+}
+
+.coastal-search input {
+  width: 100%;
+  min-width: 0;
+  outline: 0;
+  color: var(--sea-strong);
+  border: 0;
+  padding: 7px 0;
+  background: transparent;
+  text-overflow: ellipsis;
+}
+
+.coastal-search input::placeholder {
+  color: var(--sea-muted);
+  opacity: 0.9;
+}
+
+.coastal-search-clear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+}
+
+.coastal-search-clear:hover {
+  background: var(--sea-soft);
+}
+
+.coastal-search-menu {
+  position: absolute;
+  inset: calc(100% + 6px) -1px auto;
+  max-height: min(296px, 44dvh);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--sea-line-strong);
+  border-radius: 11px;
+  background: var(--sea-surface);
+  box-shadow: 0 18px 40px rgba(4, 16, 26, 0.28);
+}
+
+.coastal-search-menu p {
+  padding: 10px 11px;
+  color: var(--sea-muted);
+}
+
+.coastal-search-menu ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.coastal-search-menu li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  color: var(--sea-strong);
+  cursor: pointer;
+}
+
+.coastal-search-menu li[aria-selected="true"] {
+  background: var(--sea-accent-soft);
+}
+
+.coastal-search-menu li small {
+  color: var(--sea-muted);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Hydrographic Map Shell */
+.coastal-map-group {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 9px;
+}
+
+.coastal-map-shell {
+  border: 1px solid var(--sea-line-strong);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--sea-surface);
+  box-shadow: var(--sea-shadow);
+}
+
+.coastal-map {
+  position: relative;
+  height: clamp(248px, 40cqw, 430px);
+}
+
+.coastal-workspace:has(.coastal-station) .coastal-map {
+  height: clamp(195px, 28cqw, 286px);
+}
+
+.coastal-map canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.coastal-map canvas[data-hover] {
+  cursor: pointer;
+}
+
+.coastal-map canvas[data-dragging] {
+  cursor: grabbing;
+}
+
+.coastal-map-coords {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  padding: 4px 8px;
+  border: 1px solid var(--sea-line-strong);
+  border-radius: 7px;
+  background: var(--sea-glass);
+  backdrop-filter: blur(8px);
+  color: var(--sea-strong);
+  font:
+    500 10.5px/1.2 ui-monospace,
+    monospace;
+  pointer-events: none;
+}
+
+.coastal-map-controls {
+  position: absolute;
+  display: grid;
+  gap: 4px;
+  z-index: 2;
+  inset: 10px 10px auto auto;
+}
+
+.coastal-map-controls button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--sea-line-strong);
+  background: var(--sea-glass);
+  backdrop-filter: blur(8px);
+  color: var(--sea-strong);
+  box-shadow: 0 2px 8px rgba(4, 20, 32, 0.16);
+  transition:
+    background 120ms ease,
+    border-color 120ms ease;
+}
+
+.coastal-map-controls button:hover {
+  background: var(--sea-surface);
+  border-color: var(--sea-accent);
+  color: var(--sea-accent);
+}
+
+.coastal-map-controls svg {
+  width: 15px;
+  height: 15px;
+}
+
+.coastal-map-credit,
+.coastal-map-tooltip {
+  position: absolute;
+  color: var(--sea-strong);
+  background: var(--sea-glass);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.coastal-map-credit {
+  bottom: 0;
+  right: 0;
+  padding: 3px 7px;
+  border-top-left-radius: 7px;
+  border-top: 1px solid var(--sea-line);
+  border-left: 1px solid var(--sea-line);
+  color: var(--sea-muted);
+  font:
+    500 9.5px/1.2 ui-monospace,
+    monospace;
+}
+
+.coastal-map-tooltip {
+  transform: translate(-50%, calc(-100% - 14px));
+  max-width: min(70%, 248px);
+  padding: 5px 9px;
+  border: 1px solid var(--sea-line-strong);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(4, 18, 30, 0.34);
+  font-size: 11.5px;
+  font-weight: 560;
+}
+
+.coastal-map-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--sea-line);
+  background: var(--sea-surface-2);
+  color: var(--sea-muted);
+  font-size: 11.5px;
+}
+
+.coastal-map-meta i,
+.coastal-loading i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sea-accent);
+  margin-inline-end: 7px;
+  box-shadow: 0 0 0 3px var(--sea-accent-soft);
+}
+
+.coastal-map-meta i[data-network="buoy"] {
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: var(--sea-blue);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sea-blue) 18%, transparent);
+}
+
+.coastal-map-count {
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+}
+
+/* Nearby & cross-network links */
+.coastal-nearby {
+  display: grid;
+  gap: 7px;
+}
+
+.coastal-nearby button,
+.coastal-nearby summary {
+  color: var(--sea-strong);
+  background: var(--sea-surface);
+  border: 1px solid var(--sea-line);
+  border-radius: 10px;
+  transition:
+    border-color 130ms ease,
+    background 130ms ease;
+}
+
+.coastal-nearby button {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  text-align: left;
+  font-size: 12.5px;
+}
+
+.coastal-nearby small {
+  color: var(--sea-muted);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.coastal-nearby button:hover,
+.coastal-nearby summary:hover {
+  border-color: var(--sea-line-strong);
+  background: var(--sea-soft);
+}
+
+.coastal-nearby .coastal-crossing {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  border-color: color-mix(in srgb, var(--sea-accent) 34%, var(--sea-line));
+  background: color-mix(in srgb, var(--sea-accent) 7%, var(--sea-surface));
+  color: var(--sea-accent);
+  font-weight: 560;
+}
+
+.coastal-nearby summary {
+  min-height: 34px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 540;
+}
+
+.coastal-nearby ul {
+  list-style: none;
+  display: grid;
+  gap: 5px;
+  padding: 0;
+  margin: 5px 0 0;
+}
+
+/* Overview empty state with featured stations */
+.coastal-empty {
+  display: grid;
+  gap: 16px;
+  padding: clamp(16px, 3cqw, 24px);
+  border: 1px solid var(--sea-line);
+  border-radius: 14px;
+  background: var(--sea-surface);
+  box-shadow: var(--sea-shadow);
+}
+
+.coastal-empty-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+}
+
+.coastal-empty-emblem {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--sea-accent) 34%, var(--sea-line));
+  background: var(--sea-accent-soft);
+  color: var(--sea-accent);
+}
+
+.coastal-empty h3 {
+  font-size: 15.5px;
+  font-weight: 660;
+  margin-bottom: 4px;
+}
+
+.coastal-empty p,
+.coastal-station-header p {
+  color: var(--sea-muted);
+}
+
+.coastal-featured {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sea-line);
+}
+
+.coastal-featured > span {
+  color: var(--sea-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.coastal-featured > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.coastal-featured button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--sea-line);
+  border-radius: 999px;
+  background: var(--sea-surface-2);
+  color: var(--sea-strong);
+  font-size: 12px;
+  transition:
+    border-color 130ms ease,
+    background 130ms ease,
+    transform 130ms ease;
+}
+
+.coastal-featured button svg {
+  color: var(--sea-accent);
+  flex: none;
+}
+
+.coastal-featured button b {
+  font-weight: 600;
+}
+
+.coastal-featured button small {
+  color: var(--sea-muted);
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+}
+
+.coastal-featured button:hover {
+  border-color: var(--sea-accent);
+  background: var(--sea-accent-soft);
+  transform: translateY(-1px);
+}
+
+/* Station panel & telemetry header */
+.coastal-station {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.coastal-station-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.coastal-station-header > div:first-child {
+  min-width: 0;
+}
+
+.coastal-station-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.coastal-station-header h3 {
+  font-size: clamp(22px, 3.8cqw, 29px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+
+.coastal-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--sea-accent) 36%, var(--sea-line));
+  background: var(--sea-accent-soft);
+  color: var(--sea-accent);
+  font:
+    620 10.5px/1.2 ui-monospace,
+    monospace;
+}
+
+.coastal-source-badge[data-mode="cached"] {
+  border-color: color-mix(in srgb, var(--sea-blue) 36%, var(--sea-line));
+  background: color-mix(in srgb, var(--sea-blue) 12%, transparent);
+  color: var(--sea-blue);
+}
+
+.coastal-source-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.coastal-station-header p {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font:
+    500 11.5px/1.4 ui-monospace,
+    monospace;
+}
+
+.coastal-station-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.coastal-refresh {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--sea-muted);
+  border: 1px solid var(--sea-line);
+  border-radius: 9px;
+  background: var(--sea-surface);
+  transition:
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.coastal-refresh:hover:not(:disabled) {
+  color: var(--sea-accent);
+  border-color: var(--sea-accent);
+}
+
+.coastal-refresh.is-spinning svg {
+  animation: sea-spin 900ms linear infinite;
+}
+
+@keyframes sea-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.coastal-tabs {
+  display: flex;
+  gap: 18px;
+  border-bottom: 1px solid var(--sea-line);
+}
+
+.coastal-tabs button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--sea-muted);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 540;
+  transition: color 120ms ease;
+}
+
+.coastal-tabs button:hover {
+  color: var(--sea-strong);
+}
+
+.coastal-tabs button[aria-pressed="true"] {
+  color: var(--sea-strong);
+  border-color: var(--sea-accent);
+  font-weight: 650;
+}
+
+/* Hero KPI telemetry bar */
+.coastal-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--sea-line);
+  border-radius: 13px;
+  background: var(--sea-surface);
+  box-shadow: var(--sea-shadow);
+}
+
+.coastal-metrics:empty {
+  display: none;
+}
+
+.coastal-metric {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px clamp(10px, 1.5cqw, 16px);
+}
+
+.coastal-metric[data-tone="accent"]::before,
+.coastal-metric[data-tone="surge"]::before,
+.coastal-metric[data-tone="setdown"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+}
+
+.coastal-metric[data-tone="accent"]::before {
+  background: var(--sea-accent);
+}
+
+.coastal-metric[data-tone="surge"]::before {
+  background: var(--sea-amber);
+}
+
+.coastal-metric[data-tone="setdown"]::before {
+  background: var(--sea-blue);
+}
+
+.coastal-metric[data-tone="surge"] > strong {
+  color: var(--sea-amber);
+}
+
+.coastal-metric[data-tone="setdown"] > strong {
+  color: var(--sea-blue);
+}
+
+.coastal-metric + .coastal-metric {
+  border-left: 1px solid var(--sea-line);
+}
+
+.coastal-metric > span,
+.coastal-metric > small {
+  color: var(--sea-muted);
+  font-size: 11px;
+}
+
+.coastal-metric > strong {
+  font-size: clamp(19px, 3.2cqw, 26px);
+  font-weight: 680;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+}
+
+.coastal-metric > strong small {
+  font-size: 0.52em;
+  color: var(--sea-muted);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+/* Bespoke Oceanographic Instruments: TideStageGauge & MarineWindCompass */
+.ocean-instrument {
+  border: 1px solid var(--sea-line);
+  border-radius: 13px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--sea-surface-2) 70%, var(--sea-surface)),
+    var(--sea-surface)
+  );
+  padding: 12px 14px;
+  box-shadow: var(--sea-shadow);
+}
+
+.tide-stage-card {
+  display: grid;
+  gap: 11px;
+}
+
+.tide-stage-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tide-phase-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.tide-phase-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font:
+    650 11px/1.3 ui-monospace,
+    monospace;
+  border: 1px solid color-mix(in srgb, var(--sea-accent) 40%, var(--sea-line));
+  background: var(--sea-accent-soft);
+  color: var(--sea-accent);
+}
+
+.tide-phase-badge[data-tone="falling"] {
+  border-color: color-mix(in srgb, var(--sea-blue) 40%, var(--sea-line));
+  background: color-mix(in srgb, var(--sea-blue) 12%, transparent);
+  color: var(--sea-blue);
+}
+
+.tide-phase-badge[data-tone="slack"] {
+  border-color: var(--sea-line-strong);
+  background: var(--sea-soft);
+  color: var(--sea-muted);
+}
+
+.tide-rate-chip,
+.tide-countdown-chip {
+  color: var(--sea-muted);
+  font-size: 11.5px;
+}
+
+.tide-rate-chip b,
+.tide-countdown-chip b {
+  color: var(--sea-strong);
+  font-weight: 620;
+}
+
+.tide-flood-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--sea-soft);
+  color: var(--sea-muted);
+}
+
+.tide-flood-chip[data-state="watch"] {
+  background: var(--sea-amber-soft);
+  color: var(--sea-amber);
+}
+
+.tide-flood-chip[data-state="alert"] {
+  background: color-mix(in srgb, var(--sea-coral) 16%, transparent);
+  color: var(--sea-coral);
+}
+
+.tide-ruler-wrap {
+  display: grid;
+  gap: 7px;
+}
+
+.tide-ruler-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--sea-soft);
+  border: 1px solid var(--sea-line);
+}
+
+.tide-ruler-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--sea-accent) 32%, transparent),
+    color-mix(in srgb, var(--sea-accent) 82%, transparent)
+  );
+}
+
+.tide-ruler-hazard {
+  position: absolute;
+  inset: -1px 0 -1px auto;
+  border-radius: 0 999px 999px 0;
+  border-left: 2px solid var(--sea-amber);
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--sea-amber) 24%, transparent) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+.tide-ruler-tick {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 14px;
+  border-radius: 2px;
+  transform: translateX(-50%);
+  background: var(--sea-muted);
+  opacity: 0.55;
+}
+
+.tide-ruler-tick.extrema {
+  background: var(--sea-blue);
+  opacity: 0.8;
+}
+
+.tide-ruler-pred {
+  position: absolute;
+  top: -3px;
+  width: 6px;
+  height: 14px;
+  border-radius: 3px;
+  transform: translateX(-50%);
+  border: 1.5px solid var(--sea-blue);
+  background: var(--sea-surface);
+}
+
+.tide-ruler-now {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--sea-accent);
+  border: 2.5px solid var(--sea-surface);
+  box-shadow: 0 0 0 3px var(--sea-accent-soft);
+}
+
+.tide-ruler-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--sea-muted);
+  font:
+    500 10.5px/1.3 ui-monospace,
+    monospace;
+}
+
+.tide-ruler-legend .is-hazard {
+  color: var(--sea-amber);
+  font-weight: 600;
+}
+
+/* Marine Wind & Sea-State Compass Instrument */
+.marine-compass-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+}
+
+.compass-dial-box {
+  width: 102px;
+  height: 102px;
+  flex: none;
+}
+
+.compass-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.compass-ring-outer {
+  fill: var(--sea-surface-2);
+  stroke: var(--sea-line-strong);
+  stroke-width: 1.25;
+}
+
+.compass-ring-inner {
+  fill: none;
+  stroke: var(--sea-line);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.compass-tick {
+  stroke: var(--sea-muted);
+  stroke-width: 0.9;
+  opacity: 0.42;
+}
+
+.compass-tick.major {
+  stroke: var(--sea-strong);
+  stroke-width: 1.4;
+  opacity: 0.8;
+}
+
+.compass-cardinal {
+  fill: var(--sea-muted);
+  font:
+    650 8.5px ui-monospace,
+    monospace;
+}
+
+.compass-cardinal.north {
+  fill: var(--sea-accent);
+}
+
+.compass-arrow {
+  fill: var(--sea-amber);
+}
+
+.compass-stem {
+  stroke: var(--sea-amber);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.compass-speed-num {
+  fill: var(--sea-strong);
+  font:
+    700 17px ui-monospace,
+    monospace;
+}
+
+.compass-speed-unit {
+  fill: var(--sea-muted);
+  font:
+    500 8.5px ui-monospace,
+    monospace;
+}
+
+.marine-state-readout {
+  min-width: 0;
+  display: grid;
+  gap: 9px;
+}
+
+.marine-state-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.marine-instrument-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--sea-strong);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.marine-instrument-title svg {
+  color: var(--sea-accent);
+}
+
+.marine-bearing-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--sea-amber-soft);
+  color: var(--sea-amber);
+  font:
+    600 10.5px/1.35 ui-monospace,
+    monospace;
+}
+
+.marine-state-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.marine-pill-stat {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--sea-line);
+  border-radius: 9px;
+  background: var(--sea-surface-2);
+}
+
+.marine-pill-stat span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--sea-muted);
+  font-size: 10.5px;
+}
+
+.marine-pill-stat strong {
+  color: var(--sea-strong);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.marine-pill-stat small {
+  color: var(--sea-muted);
+  font-size: 10.5px;
+}
+
+/* Hydrograph Chart Card */
+.coastal-analysis {
+  min-width: 0;
+  padding: clamp(12px, 1.8cqw, 18px);
+  border: 1px solid var(--sea-line);
+  border-radius: 13px;
+  background: var(--sea-surface);
+  box-shadow: var(--sea-shadow);
+}
+
+.coastal-analysis-header {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.coastal-analysis-header h3 {
+  font-size: 15.5px;
+  font-weight: 660;
+  margin-bottom: 2px;
+}
+
+.coastal-analysis-header span {
+  color: var(--sea-muted);
+  font-size: 11.5px;
+}
+
+.coastal-metric-select {
+  max-width: 100%;
+  border: 1px solid var(--sea-line-strong);
+  border-radius: 8px;
+  background: var(--sea-soft);
+  color: var(--sea-strong);
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.coastal-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 15px;
+  margin-top: 10px;
+  margin-bottom: 4px;
+  color: var(--sea-muted);
+  font-size: 11.5px;
+}
+
+.coastal-legend span,
+.coastal-legend label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.coastal-legend i {
+  width: 15px;
+  height: 3px;
+  border-top: 2px solid var(--sea-accent);
+}
+
+.coastal-legend [data-series="secondary"] i {
+  border-color: var(--sea-blue);
+  border-top-style: dashed;
+}
+
+.coastal-legend [data-series="residual"] i {
+  border-color: var(--sea-amber);
+}
+
+.coastal-threshold-toggle {
+  cursor: pointer;
+}
+
+.coastal-legend input {
+  margin: 0;
+  accent-color: var(--sea-amber);
+}
+
+.coastal-plot-stage {
+  position: relative;
+}
+
+.coastal-plot canvas {
+  display: block;
+  width: 100%;
+  height: clamp(190px, 26cqw, 286px);
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+/* Floating Crosshair HUD inside chart */
+.coastal-plot-hud {
+  position: absolute;
+  top: 26px;
+  z-index: 3;
+  min-width: 162px;
+  max-width: 230px;
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--sea-line-strong);
+  border-radius: 9px;
+  background: var(--sea-glass);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 22px rgba(4, 16, 28, 0.28);
+  pointer-events: none;
+  font-size: 11px;
+}
+
+.coastal-plot-hud.align-left {
+  transform: translateX(-100%);
+}
+
+.coastal-plot-hud .hud-time {
+  color: var(--sea-muted);
+  font:
+    600 10.5px/1.2 ui-monospace,
+    monospace;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--sea-line);
+}
+
+.coastal-plot-hud .hud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.coastal-plot-hud .hud-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--sea-muted);
+}
+
+.coastal-plot-hud .hud-row i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sea-accent);
+}
+
+.coastal-plot-hud .hud-row[data-series="secondary"] i {
+  background: var(--sea-blue);
+}
+
+.coastal-plot-hud .hud-row b {
+  color: var(--sea-strong);
+  font-family: ui-monospace, monospace;
+}
+
+.coastal-plot-hud .hud-delta {
+  padding-top: 3px;
+  border-top: 1px dashed var(--sea-line);
+}
+
+.coastal-plot-hud .hud-delta[data-sign="pos"] b {
+  color: var(--sea-amber);
+}
+
+.coastal-plot-hud .hud-delta[data-sign="neg"] b {
+  color: var(--sea-blue);
+}
+
+.coastal-plot-footer,
+.coastal-brush {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 22px;
+  color: var(--sea-muted);
+  font-size: 11.5px;
+}
+
+.coastal-plot-footer small {
+  font-size: inherit;
+  margin-inline-start: 5px;
+}
+
+.coastal-plot-footer b,
+.coastal-brush b {
+  color: var(--sea-strong);
+}
+
+.coastal-brush {
+  justify-content: space-between;
+  padding: 8px 10px;
+  margin-top: 6px;
+  border: 1px solid color-mix(in srgb, var(--sea-accent) 32%, var(--sea-line));
+  border-radius: 8px;
+  background: var(--sea-accent-soft);
+}
+
+.coastal-brush button,
+.coastal-status button {
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 7px;
+  background: transparent;
+  color: var(--sea-accent);
+  font-weight: 600;
+}
+
+.coastal-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  color: var(--sea-muted);
+  border: 1px solid var(--sea-line);
+  border-radius: 9px;
+  background: var(--sea-soft);
+}
+
+.coastal-analysis > .coastal-status {
+  margin-top: 8px;
+}
+
+.coastal-loading {
+  color: var(--sea-muted);
+  padding: 18px 6px;
+}
+
+/* Quick Domain Ask Pills */
+.coastal-quick-asks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.coastal-quick-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--sea-muted);
+  font-size: 11.5px;
+  margin-right: 2px;
+}
+
+.coastal-quick-label svg {
+  color: var(--sea-accent);
+}
+
+.coastal-quick-asks button {
+  padding: 5px 10px;
+  border: 1px solid var(--sea-line);
+  border-radius: 999px;
+  background: var(--sea-surface);
+  color: var(--sea-strong);
+  font-size: 11.5px;
+  font-weight: 540;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.coastal-quick-asks button:hover:not(:disabled) {
+  border-color: var(--sea-accent);
+  background: var(--sea-accent-soft);
+  color: var(--sea-accent);
+}
+
+/* Action bar */
+.coastal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 8px;
+}
+
+.coastal-evidence {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.coastal-evidence summary,
+.coastal-actions > button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 35px;
+  border: 1px solid var(--sea-line);
+  border-radius: 9px;
+  padding: 6px 11px;
+  color: var(--sea-strong);
+  background: var(--sea-surface);
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    filter 120ms ease,
+    transform 120ms ease;
+}
+
+.coastal-evidence summary::-webkit-details-marker {
+  display: none;
+}
+
+.coastal-evidence[open] {
+  flex-basis: 100%;
+}
+
+.coastal-evidence > div {
+  display: grid;
+  gap: 6px;
+  margin-top: 7px;
+  padding: 11px 12px;
+  border: 1px solid var(--sea-line);
+  border-radius: 10px;
+  background: var(--sea-surface);
+  color: var(--sea-muted);
+  font-size: 12px;
+}
+
+.coastal-evidence a {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--sea-accent);
+}
+
+.coastal-actions > .coastal-ask {
+  background: var(--sea-action);
+  color: var(--sea-action-ink);
+  border-color: var(--sea-action);
+  font-weight: 660;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--sea-action) 30%, transparent);
+}
+
+.coastal-actions > button:hover:not(:disabled) {
+  border-color: var(--sea-focus);
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
+}
+
+.coastal-draft-status {
+  color: var(--sea-accent);
+  justify-self: end;
+  font-size: 11.5px;
+  font-weight: 560;
+}
+
+@container (max-width: 560px) {
+  .coastal-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .coastal-metric:nth-child(odd) {
+    border-left: 0;
+  }
+
+  .coastal-metric:nth-child(n + 3) {
+    border-top: 1px solid var(--sea-line);
+  }
+
+  .marine-compass-card {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+}
+
+@container (max-width: 485px) {
+  .coastal-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .coastal-plot canvas {
+    height: 196px;
+  }
+
+  .coastal-workspace:has(.coastal-station) .coastal-map {
+    height: 152px;
+  }
+
+  .coastal-nearby {
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  }
+}
+
+@media (pointer: coarse) {
+  .coastal-map-controls button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .coastal-tabs button {
+    min-height: 39px;
+  }
+}
+
+@container (min-width: 820px) {
+  .coastal-workspace:has(.coastal-station) {
+    grid-template-columns: minmax(255px, 0.88fr) minmax(0, 1.82fr);
+    column-gap: 18px;
+  }
+
+  .coastal-toolbar {
+    grid-column: 1 / -1;
+  }
+
+  .coastal-workspace:has(.coastal-station) .coastal-map {
+    height: clamp(264px, 32cqw, 368px);
+  }
+
+  .coastal-station-header h3 {
+    font-size: 26px;
+  }
+
+  .coastal-metric {
+    padding-inline: 11px;
+  }
+
+  .coastal-metric > strong {
+    font-size: clamp(19px, 2.2cqw, 25px);
+  }
+
+  .coastal-plot canvas {
+    height: clamp(178px, 20cqw, 232px);
+  }
+}
