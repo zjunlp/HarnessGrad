@@ -15,9 +15,14 @@ SCHEMA = 3
 RELEASE_SCHEMA = 4
 SOURCE_RECORD = "_opencode_source"
 REMEDY = "prepare this Harness with tools/configure_opencode_harness.py"
-PACKAGES = {"1": "opencode-linux-x64", "2": "@opencode/cli-linux-x64"}
-NPM_PACKAGE = PACKAGES["2"]
+NPM_PACKAGE = "@opencode/cli-linux-x64"
 RELEASES = {
+    "2.2.6": ("08bb21d6326ce740d91cce7ebe88a6536933f6e1e30353b91a06b01f25da306c",
+              "50503d24577fa4117a7c95ee85b2cd679606a87eacf20ca54ed5db5c9e1cf895"),
+    "2.2.7": ("89a6cee227b54bc011179c528a5e63176032462b1a5e21723b616801cddc2ca7",
+              "589253d36810f21217edd51545cd435b328cdc3cf4f451fbe0cce6f88afcf5e1"),
+    "2.3.0": ("fc0f81522aceeabac47693d88389efa2bc517ce74c2c38fd6967819fcc6e4d3b",
+              "2e0e4656521ca56e5ba16a00d48429958b8105b3fa6466710a4350e68759381f"),
     "2.4.0": ("66cf6adeb02fbfe9ccbb1f6497fcf46cecf2d299a1dc3a7a32e01ea30ff20201",
               "7915c1cf09fac2fa475dc5f2e008486579da1c181a439699e2097ac3866f1da3"),
     "2.4.1": ("9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47",
@@ -26,12 +31,24 @@ RELEASES = {
                "523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4"),
     "2.4.3": ("1bf509e8055b00693bf14d1623fd74712a7c6c107565e2acf38044944e7535d7",
               "a96b460eb050b92ae49ab6598d6652790870c8e211c325ad907f89ebd54ea184"),
+    "2.4.4": ("c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c",
+              "fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40"),
+    "2.4.5": ("51a439e5522d4dd05c2ac8e97cf3cfddeffdc3d4116f644acb901741d940fdff",
+              "2447043d446e3de367d76f2b9b46983d317c53ec058e020178b13ec096c02181"),
+    "2.5.0": ("2f98ccdfaeb230b02cefc2088cf550bd35bc4e25118d1e4def4da953acd3e128",
+              "ad7ec72fd40aa52e8d0e08061b1084f2eb3416a4eeb505078ec402c6f47e6bb5"),
 }
 SOURCE_RELEASES = {
     "2.4.2": ("fc31a485317970bcf6be7b431a9830aaef875731",
               "306007d4b26be266f54249723028753647082f081ca6abc28beac68226bc0db4"),
     "2.4.3": ("4e517ca4987fd57daffef1b47dd16c31c165b114",
               "d91c6b946249011ba86a93442daf0b4ffff7da2bb88d0260df265acc172e8c14"),
+    "2.4.4": ("5b84793faccfc258d866080ae3d9bdc3586c6ae9",
+              "2a4015c8328bc3c5a4139c78db4f826e572ee4e9c1ac51f6ac97fc00e72286e8"),
+    "2.4.5": ("891bb1ba27226896e237752663fa4d9e5067ed1d",
+              "053bcf461a4a9e9fdaa61a78e3b184689da1dbf91bded696b6dc29cd4843a20f"),
+    "2.5.0": ("e6b216fd824d02493c7696e0dd012ddead3e6135",
+              "db0a2058e44a694dad241f471f0bbd32944f690b5fd56fe02ea1718c8e8c9adf"),
 }
 UNVERIFIED_RECEIPT = "unverified-installation.json"
 
@@ -174,12 +191,11 @@ def installation(binary: Path, version=None, *, forbidden: tuple[Path, ...] = ()
         raise ValueError(f"OpenCode npm executable must be a Linux x86-64 ELF binary; {REMEDY}")
     package = json.loads(metadata.read_text(encoding="utf-8"))
     version = package.get("version")
-    if not isinstance(version, str) or not re.fullmatch(r"[12]\.[0-9]+\.[0-9]+", version):
-        raise ValueError("OpenCode native package must declare an exact v1 or v2 release")
-    profile = version.split(".", 1)[0]
-    if package.get("name") != PACKAGES[profile]:
-        raise ValueError("OpenCode native package name does not match its release series")
-    return {"schema": SCHEMA, "argv": [str(binary)], "version": version, "profile": profile,
+    require_v2(version)
+    if package.get("name") != NPM_PACKAGE:
+        raise ValueError(f"OpenCode requires the native {NPM_PACKAGE} package; {REMEDY}")
+    # Match the records written for pre-existing npm installs.
+    return {"schema": SCHEMA, "argv": [str(binary)], "version": version, "profile": "2",
             "runtime_paths": [str(binary), str(metadata)],
             "sha256": [digest(binary), digest(metadata)],
             "modes": [stat.S_IMODE(path.stat().st_mode) for path in (binary, metadata)],
@@ -192,13 +208,13 @@ def resolve(harness: Path, _env: dict, *, forbidden: tuple[Path, ...] = ()) -> d
     record = manifest.get(RECORD)
     if not isinstance(record, dict) or record.get("schema") not in (SCHEMA, RELEASE_SCHEMA):
         raise ValueError(f"OpenCode release is unprepared; {REMEDY}")
+    require_v2(record.get("version"))
     argv, paths = record.get("argv"), record.get("runtime_paths")
     if (not isinstance(argv, list) or len(argv) != 1 or not isinstance(argv[0], str)
             or not isinstance(paths, list) or manifest.get("runtime_paths") != paths):
         raise ValueError(f"invalid OpenCode runtime binding; {REMEDY}")
     binary = Path(argv[0])
     if record["schema"] == RELEASE_SCHEMA:
-        require_v2(record.get("version"))
         if not binary.is_absolute() or binary.resolve() != binary or paths != [str(binary)]:
             raise ValueError("invalid OpenCode release binding")
         expected = installation(binary, record.get("version"), forbidden=(*forbidden, harness),

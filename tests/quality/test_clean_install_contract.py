@@ -33,6 +33,7 @@ RESOURCES = (
     "base_harness/miniswe/requirements-py310.lock",
     "base_harness/miniswe/requirements-py311.lock",
     "base_harness/miniswe/README.md",
+    "base_harness/hermes-agent/requirements-1.0.0.lock",
     "base_harness/openclaw/openclaw_runtime.py",
     "eval/containers/openclaw_runtime.py",
     "tools/configure_openclaw_harness.py",

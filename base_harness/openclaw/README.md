@@ -1,6 +1,7 @@
 # OpenClaw harness
 
-Harness adapter `0.7.0` has verified **OpenClaw 2026.11.3 (`847611d`)** and
+Harness adapter `0.7.0` has verified **OpenClaw 2026.12.6 (`d2bdde9`)**,
+**2026.12.4 (`ba32dcf`)**, **2026.12.1 (`6a27c35`)**, **2026.11.3 (`847611d`)**, and
 **2026.11.2 (`b556fdf`)**. The checked-in
 Harness is a portable adapter template. OpenClaw
 and Node are external read-only dependencies. Each reviewed release selects an
@@ -24,7 +25,7 @@ harnessgrad harness install openclaw
 ```
 
 The installer defaults to the latest verified release in `harnessgrad harness list`,
-currently `2026.11.3`. It reports the selected version on stderr. Use `--version`
+currently `2026.12.6`. It reports the selected version on stderr. Use `--version`
 to select an exact `YYYY.M.D` release. An unlisted release produces a warning
 on stderr and is tried with the latest verified release's adapter profile.
 The binding records the exact release and its unverified status. Its config
@@ -35,7 +36,7 @@ Use `--install-root` to choose a dedicated runtime store outside the platform
 checkout and `/tmp`. The default is `harnessgrad/base-harnesses` under the user
 data directory. The installer retains the npm lockfile and rechecks the binding
 when reusing an installation. It uses `npm ci --ignore-scripts` to install from
-the lockfile. For 2026.11.2, 2026.11.3, and unverified releases, it then targets
+the lockfile. For currently verified and unverified releases, it then targets
 the locked OpenClaw package directory with `npm rebuild` to run that package's lifecycle
 scripts in the installation sandbox. Verified releases use a pinned package
 digest. For other releases, npm checks the archive against the digest recorded
@@ -132,7 +133,7 @@ to another version can pass runtime admission if its binding validates. Its
 adapter must also support that version's configuration and session format for
 the task to complete.
 
-The 2026.11.2 and 2026.11.3 releases share a profile that writes the keyed agent
+The verified releases share a profile that writes the keyed agent
 configuration and reads transcript messages through `sessions export-trajectory`.
 The export stays in the task's private OpenClaw state. The adapter translates
 replies, completed tool calls and usage into the HarnessGrad trace format.
@@ -235,7 +236,7 @@ Enabling these capabilities changes the harness baseline and may add background
 network activity or resource usage.
 
 Native child sessions are retained in the trace separately from the parent answer.
-The shared 2026.11.2 and 2026.11.3 profile reads child runs stored inside the
+The shared profile reads child runs stored inside the
 SQLite registry's `parentCompletion` wrapper. It waits for terminal execution,
 cleanup bookkeeping and any pending or dispatching requester continuation.
 A run with `delivery.status = "not_required"` needs no completion notification.

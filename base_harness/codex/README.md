@@ -11,14 +11,15 @@ The installer requires Linux x86-64, Bubblewrap, and network access.
 harnessgrad harness install codex
 ```
 
-Use the printed Harness directory with `harnessgrad run --harness-path`. The
-installer selects the latest verified CLI release from `harnessgrad harness list`.
+Use the printed Harness directory with `harnessgrad run --harness-path`.
+Without `--version`, the installer selects the latest verified CLI release
+from `harnessgrad harness list` (currently `0.175.0`) and reports it on stderr.
 Use `--version` to pin the CLI release or `--install-root` to choose another
 store. [harness.json](harness.json) declares the adapter version.
 
-Installing the same CLI release into the same store can reuse the existing
-adapter copy. To use the current template with an existing CLI, prepare a fresh
-copy as described below.
+Run the same install command with an explicit CLI version to refresh an existing
+Harness when the adapter template advances. The installer reuses the prepared CLI
+and dependencies and keeps the old adapter copy available for pinned runs.
 
 Each release has its own npm lockfile and runtime binding. For verified releases,
 the installer checks the launcher and Linux native package against the recorded

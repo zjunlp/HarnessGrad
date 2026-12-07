@@ -64,7 +64,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # 2026-12-01: native CLI resource loaders and qualification probes add authored
 # calls; retired integrations remove calls. MiniSWE's unchanged, source-pinned
 # native package is scanned too, with only two exact verified exemptions below.
-EXPECTED_CALLS = {"base_harness": 20, "eval": 16, "data": 49, "harnessgrad": 12, "tools": 46}
+EXPECTED_CALLS = {"base_harness": 22, "eval": 16, "data": 49, "harnessgrad": 12, "tools": 47}
 EMBEDDED_SOURCES = {"tools/diagnose_appworld.py": ("ACTOR",)}
 
 #: Sites that ask for text without `errors=`, each with the reason it is left strict.
@@ -149,16 +149,17 @@ STRICT_IDENTITY_SITES = {
     'data/datasets/reasoning_gym/prepare.py:271': 'Reasoning Gym download worker returns a bounded JSON error.',
     'data/scaffolds/native_harbor_runtime/prepare_python.py:43': 'Harbor probe returns runtime admission and module identity JSON.',
     'tools/diagnostics/probe_personal_codex.py:186': 'Personal Codex probe compares the explicitly selected executable version.',
+    'harnessgrad/customization/workflow/execution.py:56': 'The authored scorer returns a numeric JSON score that must decode without replacement.',
     'harnessgrad/datasets/runtime_identity.py:322': 'H0 worker returns a validated runtime identity JSON envelope.',
     'tools/prepare_h0.py:149': 'Candidate runtime admission returns a validated identity JSON envelope.',
     'tools/prepare_h0.py:188': 'Verification preflight returns a validated context JSON envelope.',
     'tools/prepare_ds1000_runtime.py:161': 'Interpreter target probe returns a structured platform identity.',
-    'tools/install_harness.py:131': 'Node and npm version strings must match exact pinned versions.',
+    'tools/install_harness.py:135': 'Node and npm version strings must match exact pinned versions.',
     'base_harness/claude-code/claude_runtime.py:40': 'Native Claude version output must exactly identify the bound release.',
     'tools/harness_setup/configure_claude_harness.py:30': 'Sandboxed Claude version output must exactly match the bound native executable.',
     'tools/harness_setup/configure_opencode_harness.py:59': 'OpenCode version output must match the selected installation.',
-    'tools/harness_setup/configure_openclaw_harness.py:128': 'OpenClaw and Node version output must match the selected installation.',
-    'tools/harness_setup/configure_openclaw_harness.py:147': 'OpenClaw runtime projection must fail on malformed subprocess output.',
+    'tools/harness_setup/configure_openclaw_harness.py:132': 'OpenClaw and Node version output must match the selected installation.',
+    'tools/harness_setup/configure_openclaw_harness.py:151': 'OpenClaw runtime projection must fail on malformed subprocess output.',
     'tools/launch_appworld_harness_baselines.py:118': 'Git commit output must be an exact ASCII source identity.',
 }
 

@@ -116,16 +116,6 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(stream.usage()["task_steps"]["input_tokens"], 40)
         self.assertEqual(stream.usage()["completed_steps"], 1)
 
-    def test_v1_export_uses_assistant_info_and_parts(self):
-        stream, _ = self.collect([event("text", text="alpha")])
-        stream.reconcile({"info": {"id": "s1"}, "messages": [
-            {"info": {"id": "m1", "role": "assistant", "finish": "stop"},
-             "parts": [{"type": "text", "text": "alpha"}]},
-        ]}, "1")
-        self.assertEqual(stream.final_text(), "alpha")
-        self.assertIsNone(stream.usage()['input_tokens'])
-        self.assertEqual(stream.usage()['scope'], 'native_v1_session_partial')
-
     def test_rejects_wrong_session_failed_or_truncated_export(self):
         for variation in ("session", "outcome", "finish"):
             with self.subTest(variation=variation):
@@ -188,7 +178,7 @@ class AdapterTests(unittest.TestCase):
             "input": 20, "output": 3, "reasoning": 0, "cache": {"read": 5, "write": 0}}},
             "messages": [{"id": "child-msg", "type": "assistant", "finish": "stop",
                           "content": [{"type": "text", "text": "child answer"}]}]}
-        self.adapter.collect_child_sessions(stream, lambda _: child, "2")
+        self.adapter.collect_child_sessions(stream, lambda _: child)
         self.assertEqual(stream.final_text(), "alpha")
         self.assertEqual(stream.usage()["input_tokens"], 105)
         self.assertEqual(stream.usage()["scope"], "session_tree_including_auxiliary")
@@ -204,7 +194,7 @@ class AdapterTests(unittest.TestCase):
         stream.reconcile(self.snapshot())
         def missing(_):
             raise ValueError('missing')
-        self.adapter.collect_child_sessions(stream, missing, "2")
+        self.adapter.collect_child_sessions(stream, missing)
         self.assertIsNone(stream.usage()["input_tokens"])
         self.assertIsNone(stream.usage()["subagent_messages"])
         self.assertEqual(stream.usage()["scope"], "subagent_usage_incomplete")
@@ -227,7 +217,7 @@ class AdapterTests(unittest.TestCase):
                         "metadata": {"sessionID": "ses_grandchild"}}}] if session == 'ses_child' else [])
             return {"info": {"id": session, "outcome": "succeeded", "tokens": tokens},
                     "messages": [{"id": session, "type": "assistant", "finish": "stop", "content": content}]}
-        self.adapter.collect_child_sessions(stream, child, "2")
+        self.adapter.collect_child_sessions(stream, child)
         self.assertEqual(stream.usage()["input_tokens"], 86)
         self.assertEqual(stream.usage()["subagent_sessions"], 2)
 

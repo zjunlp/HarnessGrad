@@ -97,12 +97,9 @@ def test_native_subagent_and_usage(tmp_path):
     identity = next(row['harness_identity'] for row in records if 'harness_identity' in row)
     resources = next(row['opencode_resources'] for row in records if 'opencode_resources' in row)
     assert identity['runtime']['version'] == version
-    assert resources['profile'] == version.split('.', 1)[0]
-    if version.startswith('1.'):
-        assert usage['scope'] == 'subagent_usage_incomplete' and usage['input_tokens'] is None
-    else:
-        assert usage['scope'] == 'session_tree_including_auxiliary'
-        assert usage['input_tokens'] == len(server.requests) * 10
+    assert resources['profile'] == '2'
+    assert usage['scope'] == 'session_tree_including_auxiliary'
+    assert usage['input_tokens'] == len(server.requests) * 10
     assert usage['subagent_sessions'] == 1
     assert (work / 'answer.txt').read_text() == 'PARENT_COMPLETE'
 

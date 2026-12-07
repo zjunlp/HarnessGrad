@@ -15,6 +15,15 @@ RELEASES = {
     "19.2.0": {
         "x86_64": ("omp-linux-x64", "74cb641d3fcdc22fa3f2141dafa4e66c9fc581d7d2d71753e690160980472c31"),
     },
+    "19.4.1": {
+        "x86_64": ("omp-linux-x64", "475506912c5973958ceafb8ccfb1a52ef0208a46eb37daf74b726d7faad0a9cc"),
+    },
+    "19.4.8": {
+        "x86_64": ("omp-linux-x64", "b1e7f6ef160ff8db2795ea34086a4f147909baa7dc57752845edd3a5276b8631"),
+    },
+    "19.4.9": {
+        "x86_64": ("omp-linux-x64", "c75620e4733fb5d49cb2d0690c50758c2594bce64e6c30604b7adc3e9cb5c156"),
+    },
 }
 
 

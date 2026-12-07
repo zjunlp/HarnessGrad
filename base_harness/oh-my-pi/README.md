@@ -7,8 +7,8 @@ HARNESS_DIR=$(harnessgrad harness install oh-my-pi)
 harnessgrad run --harness-path "$HARNESS_DIR" ...
 ```
 
-The installer defaults to `19.2.0`. It downloads the glibc Linux x86-64 executable from the
-[v19.2.0 release](https://github.com/can1357/oh-my-pi/releases/tag/v19.2.0),
+The installer defaults to `19.4.9`. It downloads the glibc Linux x86-64 executable from the
+[v19.4.9 release](https://github.com/can1357/oh-my-pi/releases/tag/v19.4.9),
 verifies its pinned SHA-256, and checks the version inside a network-isolated
 sandbox. Ubuntu x86-64 is the tested target. The executable bundles Bun.
 The command prints the prepared adapter path. Set `--install-root` to use

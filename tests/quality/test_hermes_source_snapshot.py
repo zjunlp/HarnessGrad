@@ -117,10 +117,14 @@ def release(tmp_path, monkeypatch):
         "commit", "--quiet", "--no-gpg-sign", "-m", "Pinned release")
     git(upstream, "tag", "v0.23.4")
     git(upstream, "tag", "v0.23.5")
+    git(upstream, "tag", "v0.23.6")
+    git(upstream, "tag", "v1.0.0")
     pin = git(upstream, "rev-parse", "HEAD").decode().strip()
 
     monkeypatch.setattr(hermes, "UPSTREAM", str(upstream))
     monkeypatch.setitem(hermes.RELEASES, "0.23.4", pin)
+    monkeypatch.setitem(hermes.RELEASES, "0.23.6", pin)
+    monkeypatch.setitem(hermes.RELEASES, "1.0.0", pin)
     artifact = {"python": "/usr/bin/python3", "runtime_paths": ["/usr/bin/python3"]}
     monkeypatch.setattr(hermes, "_prepare_python", lambda _: artifact)
     monkeypatch.setattr(hermes, "_probe", lambda candidate, artifact:
@@ -278,6 +282,36 @@ def test_native_override_names_must_come_from_exact_pins():
     for value in (["absent"], ["pillow", "pillow"], ["pillow==13.0.0"], "pillow"):
         with pytest.raises(ValueError, match="overrides"):
             python_harness_runtime.declaration_identity({"runtime": {**runtime, "overrides": value}}, lock)
+
+
+def test_verified_hermes_selects_the_release_lock_in_both_modes(release, monkeypatch):
+    root, artifact = release
+    prepared_locks = []
+
+    def prepare(harness):
+        manifest = json.loads((harness / "harness.json").read_text())
+        prepared_locks.append(((harness / "requirements.lock").read_bytes(), manifest["runtime"]["overrides"]))
+        return artifact
+
+    monkeypatch.setattr(hermes, "_prepare_python", prepare)
+    for version, requirements, overrides in (
+        ("0.23.4", "requirements.lock", ["pillow"]),
+        ("0.23.6", "requirements-0.23.6.lock", ["pillow"]),
+        ("1.0.0", "requirements-1.0.0.lock", ["cryptography", "pillow"]),
+    ):
+        expected = (hermes.TEMPLATE / requirements).read_bytes()
+        editable = hermes.install(version, root)
+        assert prepared_locks[-1] == (expected, overrides)
+        assert (editable / "requirements.lock").read_bytes() == expected
+        assert not list(editable.glob("requirements-*.lock"))
+        fixed = hermes.install(version, root, mode="fixed")
+        assert prepared_locks[-1] == (expected, overrides)
+        source = Path(hermes.hermes_runtime.resolve(fixed, {})["runtime_paths"][0])
+        if version != "0.23.4":
+            assert (source / "requirements.lock").read_bytes() == expected
+            assert json.loads((source / "harness.json").read_text())["runtime"]["overrides"] == overrides
+        else:
+            assert not (source / "harness.json").exists()
 
 
 def test_unverified_hermes_uses_its_own_locked_dependencies(release, monkeypatch, capsys):

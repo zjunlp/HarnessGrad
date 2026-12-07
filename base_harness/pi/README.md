@@ -7,7 +7,7 @@ HARNESS_DIR=$(harnessgrad harness install pi)
 harnessgrad run --harness-path "$HARNESS_DIR" ...
 ```
 
-The default release is [Pi v1.6.0](https://github.com/earendil-works/pi/releases/tag/v1.6.0).
+The default release is [Pi v1.8.0](https://github.com/earendil-works/pi/releases/tag/v1.8.0).
 
 - **Editable (default, Linux x86-64).** The installer verifies the upstream
   source archive and places it under `pi/` in the H0 harness. The improve agent
@@ -20,7 +20,7 @@ The default release is [Pi v1.6.0](https://github.com/earendil-works/pi/releases
   extracted binary and its embedded Bun runtime read-only outside the candidate.
   The improve agent can edit the adapter.
 
-Use `--version 1.6.0` to select the release explicitly and `--install-root` to
+Use `--version 1.8.0` to select the release explicitly and `--install-root` to
 choose a dedicated store outside the platform and temporary storage.
 Omitting `--version` selects the latest verified release for the chosen mode.
 On Linux x86-64, an exact unverified version prints a warning to stderr and

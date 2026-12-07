@@ -193,7 +193,7 @@ def read(root, name, mode, version, *, approved):
     root = root.expanduser().resolve()
     if mode not in MODES[name] or not _VERSION.fullmatch(version):
         raise ValueError("invalid installed version or mode")
-    if name == "opencode" and mode == "editable":
+    if name == "opencode":
         opencode_runtime.require_v2(version)
     index = _records(root, name, mode) / f"{version}.json"
     if index.exists() or index.is_symlink():
@@ -244,6 +244,8 @@ def select(root, name, mode, version, *, verified_versions, version_key, env, cu
     mode = mode or MODES[name][0]
     if mode not in MODES[name] or version and not _VERSION.fullmatch(version):
         raise ValueError(f"Invalid installation mode or version for {name}.")
+    if name == "opencode" and version:
+        opencode_runtime.require_v2(version)
     approved = verified_versions(name, mode)
     command = ["harnessgrad", "harness", "install", name]
     if len(MODES[name]) > 1:

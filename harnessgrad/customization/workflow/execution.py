@@ -74,7 +74,8 @@ def command_score(rule, answer, *, timeout, scratch):
         with timeline.span('scorer_process', timeout_s=timeout) as event:
             try:
                 result = subprocess.run(argv, env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
-                                        capture_output=True, text=True, timeout=timeout)
+                                        capture_output=True, text=True, encoding='utf-8', errors='strict',
+                                        timeout=timeout)
             except subprocess.TimeoutExpired:
                 event['code'] = 'scorer_timeout'
                 raise
