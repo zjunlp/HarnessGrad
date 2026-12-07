@@ -4,11 +4,12 @@ import json
 
 import pytest
 
+from harnessgrad.core.source_tree import identity
 from harnessgrad.customization.workflow import evidence
 from harnessgrad.customization.workflow.contracts import configuration, digest, read_json
 from harnessgrad.customization.workflow.engine import Workflow, resource_records
 from harnessgrad.customization.workflow.store import atomic
-from test_domain_customization import complete_relations, drive, endpoint, fixture_config, fixture_questions, measurement
+from test_domain_customization import drive, endpoint, fixture_config, fixture_questions, measurement
 
 
 def analysis_context():
@@ -33,6 +34,13 @@ def reply(context, *, correct_trial=False):
         'problem': 'Inspect the outcome.', 'hypothesis': 'A possible boundary issue.',
         'suggestion': 'Investigate the cause.', 'confidence': .7, 'evidence_ids': [fid],
         'observations': [{'evidence_id': fid, 'field': ['score'], 'value': trial['score']}]}]}
+
+
+def archived_contexts(flow, state, role):
+    for event in state['events']:
+        if event['kind'] == 'job_completed' and event['role'] == role:
+            request = read_json(flow.store.root / 'jobs' / event['job'] / 'request.json')
+            yield request['payload']['context']
 
 
 @pytest.mark.parametrize('bad_id', ['q0', 'source-116', 'question-116', 'validation.categories'])
@@ -103,8 +111,12 @@ def test_comparison_keeps_its_validation_version_across_expansion_and_delivery(t
     original_version = deepcopy(state['validation_version'])
 
     def compare_candidate(name, attempt):
-        state['candidate'] = {'sha256': name}
-        state['candidate_change'] = {'parent_sha256': state['current']['sha256'], 'candidate_sha256': name}
+        candidate = tmp_path / name
+        candidate.mkdir()
+        (candidate / 'prompt.md').write_text(name, encoding='utf-8')
+        candidate_sha256 = identity(candidate)
+        state['candidate'] = {'path': str(candidate), 'sha256': candidate_sha256}
+        state['candidate_change'] = {'parent_sha256': state['current']['sha256'], 'candidate_sha256': candidate_sha256}
         state['candidate_measurements'] = measurement(state['dataset']['validation'], .5)
         state['attempt'] = attempt
         flow._accept(state)
@@ -118,8 +130,6 @@ def test_comparison_keeps_its_validation_version_across_expansion_and_delivery(t
     old_snapshot = flow.store.root / 'validation-versions' / (original_version['sha256'] + '.json')
     original_snapshot = old_snapshot.read_bytes()
     state.update(data_purpose='validation', verified=fixture_questions(13)[12:])
-    flow._publish_data(state)
-    complete_relations(flow, state)
     flow._publish_data(state)
     extended_version = state['validation_version']
     assert extended_version['count'] == original_version['count'] + 1
@@ -148,6 +158,29 @@ def test_comparison_keeps_its_validation_version_across_expansion_and_delivery(t
     assert flow._state_facts(state)['comparisons'][0]['validation_version'] == original_version
 
 
+def test_candidate_changed_after_measurement_is_not_compared(tmp_path):
+    from test_domain_recovery import prepared
+
+    flow, state = prepared(tmp_path, {})
+    candidate = flow.store.root / 'versions' / 'candidate'
+    candidate.mkdir()
+    prompt = candidate / 'prompt.md'
+    prompt.write_text('measured version', encoding='utf-8')
+    state['candidate'] = {'path': str(candidate), 'sha256': identity(candidate)}
+    state['stage'] = 'accept'
+    state['candidate_measurements'] = measurement(state['dataset']['validation'], 1)
+    incumbent = state['current']
+    flow.store.save(state)
+
+    prompt.write_text('different version', encoding='utf-8')
+
+    assert flow.step() == 'plan'
+    state = flow.store.read()
+    assert state['error'] == 'candidate changed before comparison'
+    assert state['current'] == incumbent
+    assert not any(item['kind'] == 'acceptance' for item in state['history'])
+
+
 @pytest.mark.parametrize('fault', ['id', 'value'])
 def test_bad_analysis_is_repaired_before_it_reaches_planning(tmp_path, endpoint, fault):
     env, requests, mode = endpoint
@@ -163,7 +196,13 @@ def test_bad_analysis_is_repaired_before_it_reaches_planning(tmp_path, endpoint,
     assert 'previous_analysis' in contexts[1]['repair']
     assert 'previous_proposal' not in contexts[1]['repair']
     assert contexts[0]['training'] == contexts[1]['training']
-    assert state['analysis']['findings'][0]['observations'][0]['binding']['partition'] == 'train'
+    accepted_analysis = next(context['analysis'] for context in archived_contexts(flow, state, 'main')
+                             if context['analysis'])
+    binding = accepted_analysis['findings'][0]['observations'][0]['binding']
+    assert binding['partition'] == 'train'
+    assert binding['candidate_sha256'] == contexts[1]['current_candidate_sha256']
+    assert binding['candidate_sha256'] != state['current']['sha256']
+    assert state['analysis'] is None
 
 
 def test_scored_answer_paths_match_the_visible_receipt_and_errors_locate_bad_claim():
@@ -254,8 +293,7 @@ def test_improve_can_use_provided_material_without_granting_runtime_retrieval(tm
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
-    state.update(stage='edit', sources=[{'id': 'manual', 'text': 'Provided organization policy.'}],
-                 knowledge=[{'summary': 'Approved design-time research note.'}])
+    state.update(stage='edit', sources=[{'id': 'manual', 'text': 'Provided organization policy.'}])
     validation = fixture_questions(1)
     validation[0]['turns'][0]['prompt'] = 'private-validation-canary'
     state['dataset']['validation'] = validation
@@ -263,16 +301,13 @@ def test_improve_can_use_provided_material_without_granting_runtime_retrieval(tm
     monkeypatch.setattr(flow, '_agent', lambda s, role, context, awaiting: captured.update(context))
     flow._dispatch(state)
     assert captured['provided_materials'] == state['sources']
-    assert captured['resources'] == state['knowledge']
     assert captured['protocol']['external_knowledge'] is False
     assert captured['protocol']['network'] == 'none'
     assert 'private-validation-canary' not in json.dumps(captured)
-    state['stage'] = 'adapt'; captured.clear(); flow._dispatch(state)
-    assert captured['provided_materials'] == captured['resources'] == []
 
 
 def test_imported_training_disagreements_are_retained_and_reach_analysis_safely(tmp_path, endpoint):
-    env, requests, mode = endpoint
+    env, _, mode = endpoint
     mode['withhold'] = ['q0', 'q11']
     config = fixture_config(tmp_path); declarations = []
     for purpose, rows in [('train', fixture_questions(12)[:6]), ('validation', fixture_questions(12)[6:])]:
@@ -284,7 +319,11 @@ def test_imported_training_disagreements_are_retained_and_reach_analysis_safely(
     state = drive(flow, timeout=100)
     assert state['stage'] == 'frozen', state.get('error')
     assert len(state['dataset']['train']) == len(state['dataset']['validation']) == 6
-    assert len(state['train_measurements']) == 6
+    assigned = next(archived_contexts(flow, state, 'analyze'))['training']
+    assert len(assigned) == 6 and all(item['trials'] for item in assigned)
+    assert assigned[0]['review']['status'] == 'retained_original_train_with_flag'
+    assert 'q11' not in {item['question']['id'] for item in assigned}
+    assert not state['train_measurements']
     assert {i['status'] for i in state['data_issues']} == {
         'retained_original_train_with_flag', 'retained_original_validation_with_flag'}
     issue = next(i for i in state['data_issues'] if i['id'] == 'q0')

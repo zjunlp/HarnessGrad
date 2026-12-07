@@ -37,7 +37,7 @@ REQUIRED = ("name", "version", "entrypoint")
 #: contract is worse than no validator, because it is believed.
 KNOWN = ("name", "version", "path", "entrypoint", "backend", "install",
          "env_kinds", "runtime_paths", "runtime", "role", "notes", "mock_model", "checkpoint_files",
-         "external_adapter", "smoke_mock_model",
+         "external_adapter", "smoke_mock_model", "plugin_activation_probe",
          # Read by `harnessgrad.core.components.declared_components` and written onto every curve
          # point as `editable_surface_components` (`harnessgrad/loops/mode_a.py`). It landed
          # on 2026-11-02 with the declarations themselves; leaving it out of this tuple would
@@ -322,6 +322,8 @@ def check(root: Path) -> list[dict]:
     for field in REQUIRED:
         if not isinstance(man.get(field), str) or not man[field].strip():
             problem('manifest-invalid', f"harness.json field {field!r} must be a non-empty string", field)
+    if 'plugin_activation_probe' in man and type(man['plugin_activation_probe']) is not bool:
+        problem('manifest-invalid', 'plugin_activation_probe must be a boolean', 'plugin_activation_probe')
     if 'external_adapter' in man:
         from eval.containers import external_runtime
         try:

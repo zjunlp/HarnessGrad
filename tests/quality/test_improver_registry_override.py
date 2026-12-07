@@ -57,8 +57,11 @@ def test_cli_route_is_recorded_and_passed_only_to_method(monkeypatch, tmp_path):
         assert _improver_identity(resolved)[key] == entry[key]
     monkeypatch.setenv("HG_AGENT_API_KEY", "task-only")
     monkeypatch.setenv("HG_METHOD_API_KEY", "method-only")
+    monkeypatch.setenv("HG_CUSTOMIZATION_API_KEY", "customization-only")
+    monkeypatch.setenv("HG_CUSTOMIZATION_BASE_URL", "https://customization.invalid/v1")
     method_env = _method_env(tmp_path, resolved)
     assert "HG_AGENT_API_KEY" not in method_env
+    assert not any(key.startswith("HG_CUSTOMIZATION_") for key in method_env)
     assert method_env["HG_METHOD_BASE_URL"] == entry["base_url"]
     assert method_env["HG_METHOD_MODEL"] == entry["model"]
     _restrict_env(method_env, _improver_identity(resolved))
@@ -66,3 +69,6 @@ def test_cli_route_is_recorded_and_passed_only_to_method(monkeypatch, tmp_path):
     assert "HG_AGENT_API_KEY" not in method_env
     assert "method-only" not in json.dumps(resolved)
     assert _improver_identity(resolved)["api_key_env"] == "HG_METHOD_API_KEY"
+    explicit = _method_env(tmp_path, {**resolved, "api_key_env": "HG_CUSTOMIZATION_API_KEY"})
+    assert explicit["HG_METHOD_API_KEY"] == "customization-only"
+    assert "HG_CUSTOMIZATION_API_KEY" not in explicit

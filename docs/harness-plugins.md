@@ -79,9 +79,11 @@ version permanently identifies one set of package contents.
 Use the printed `ref` to select the package. Its digest binds files, executable
 bits and declared resource requirements. The import records the source and, for
 a Git import, the selected commit and subdirectory. Imports read the bytes
-without executing package code and are limited to 128 files and 2 MiB of
-unpacked data. Review files that will execute as part of the Harness before you
-select the package. A standalone Skill can declare requirements at import through
+without executing package code. A package is limited to 128 files and 2 MiB of
+unpacked data. The ZIP has a separate 8 MiB read limit. Catalogs, install records,
+marketplace indexes, and delivery manifests are read as metadata and checked
+against their own formats. Review files that will execute as part of the Harness
+before you select the package. A standalone Skill can declare requirements at import through
 `--requires-external-knowledge` or `--requires-network`. These declarations are
 recorded in the portable manifest, so they survive export and re-import.
 
@@ -138,16 +140,31 @@ harnessgrad customize plugins export k-dense/example@0.1.0 \
 The [official catalog](../harnessgrad/plugins/catalog.json) lists exact versions
 with descriptions, domain and category tags, requirements, upstream sources,
 licenses, and release URLs. The Console's Plugin library shows official
-availability and local presence for each version. CLI, Console, and
-customization use the same library. The default is
-`${XDG_DATA_HOME:-~/.local/share}/harnessgrad/plugins`. Set
-`HG_PLUGIN_LIBRARY` to use a different directory.
+availability and local presence for each version. The default library for the
+CLI, Console, and customization is
+`${XDG_DATA_HOME:-~/.local/share}/harnessgrad/plugins`. Set `HG_PLUGIN_LIBRARY`
+to use a different directory.
 
 Catalog metadata is cached locally, with the copy shipped with HarnessGrad
 available as a fallback. Set `HG_PLUGIN_CATALOG_OFFLINE=1` to use the local and
 cached catalog without fetching the catalog or any official ZIP. A download
 places the verified version in the local library. Future installations can
 reuse it. The evaluator separately applies rules for plugin network use.
+
+The customization Console shows how many catalog versions the chosen Harness
+and evaluation rules allow the Improve Agent to install. The same rules apply
+when the Agent prepares a candidate. An uncached official package is unavailable
+if catalog downloads are disabled. The workflow selects and installs packages as
+needed during improvement.
+
+[Ocean Water Level QC](../harnessgrad/plugins/sources/ocean-water-level-qc/SKILL.md)
+uses a supplied CSV and Python's standard library. It can be imported directly
+from a checkout for an evaluation that runs offline.
+
+```sh
+harnessgrad customize plugins import harnessgrad/plugins/sources/ocean-water-level-qc \
+  --publisher harnessgrad --version 0.1.0 --library /path/to/plugin-library
+```
 
 ```sh
 harnessgrad customize plugins show simongfarmer/argo@0.1.0
@@ -171,9 +188,10 @@ harnessgrad customize plugins catalog-entry simongfarmer/argo@0.1.0 \
   --upstream-path skills/argo --release-tag plugins-2026-12-04
 ```
 
-Attach each standalone ZIP to its `plugins-*` GitHub Release. Publish the batch
-as a GitHub prerelease while there is no core release marked Latest. Verify the
-release status and public asset URLs, then add the entries to
+Attach each standalone ZIP to its `plugins-*` GitHub Release and publish
+the batch as a public prerelease. Reserve the Latest label for core project
+releases. The catalog uses the exact release tag and ZIP URL. Verify the public
+asset URLs, then add the entries to
 `harnessgrad/plugins/catalog.json`.
 Publish changed content under a new package version so existing references keep
 working. Catalog readers fetch the updated file from the default branch.
@@ -228,11 +246,11 @@ configured marketplace with the same name and a different source, or a second
 registration of a selected plugin in candidate `config.toml`. HarnessGrad adds
 its plugin entries to the task's copy of the configuration.
 
-The runner registers each required local marketplace with
-`codex plugin marketplace add` and installs each selected plugin with
-`codex plugin add` in a fresh task-specific `CODEX_HOME`. Older Codex templates
-without the marketplace capability keep their direct Skill layout. MCP and
-workbench components follow their existing deployment paths.
+Each Codex launch uses a fresh `CODEX_HOME`. The runner registers the local
+marketplaces with `codex plugin marketplace add` and installs the selected
+plugins with `codex plugin add` before running the task step. Older Codex
+templates without the marketplace capability load Skills directly. MCP and
+workbench components use their own installation paths.
 
 To update a Codex base already prepared with `harnessgrad harness install`, run
 that command again for the same Codex version and installation root. For example:
@@ -286,7 +304,8 @@ configuration's base directory.
 
 Use `plugins.install` to preinstall packages into the baseline. An explicit
 `plugins.available` list restricts which packages Improve can install or upgrade.
-Set `available` to `[]` to disable automatic additions. The workflow pins
+An explicit list also disables plugin authoring for the run. Set `available`
+to `[]` to disable automatic additions. The workflow pins
 preinstalled packages when the run starts. Official packages named only in
 `available` are eligible for download if Improve selects them.
 
@@ -304,13 +323,61 @@ file receipts. Each proposal must match the current Harness capabilities and pas
 normal candidate validation before adoption. Packages declaring network use
 require `protocol.network` to be `internet` and external knowledge to be allowed.
 
+### Search, create, and revise plugins during customization
+
+Improve uses `search_plugins` to search the run's catalog by keyword and filter
+by domain, category, or component kind. Results indicate which versions the
+current candidate can install and why other results are blocked. `read_plugin` lists the files in an exact
+version or reads one of its text files. When downloads are enabled, opening
+an uncached official package downloads it into the local library and pins a
+copy under `plugin-pins/` in the run directory. Improve can inspect the current
+Harness through the read-only `read_candidate_file` tool. It submits candidate
+modifications through `plugin_changes`.
+
+When `plugins.available` is omitted, Improve can call `save_plugin_draft` to
+create a private, immutable version and receive its exact reference. A draft
+declares its package `name` and a list of package-relative file edits. Each edit has
+a `path` and one of `content` for text, `content_b64` for bytes, or
+`"delete": true` for a file in the draft. A draft begins with a `plugin.json`
+and its declared components, or with a standalone `SKILL.md`. Components must
+match the target Harness's declared formats and the evaluation protocol.
+
+To revise a package, set `base` to an exact version in the run's catalog.
+The scheduler retains unchanged files, inherited license and notice files,
+resource requirements and source provenance. Each version uses the
+`generated/<name>` publisher and package name. Its ZIP is pinned under
+`plugin-pins/` in the run directory.
+Improve may save multiple alternatives and include only the exact references
+it chooses in `plugin_changes.install`. It can read, revise, or select a
+private version marked `run_draft` later in the same run. In `remove`, list
+the package identifiers to remove, including the old identifier when
+replacing a package. A successfully staged proposal is tied to the current
+adopted Harness and exact package contents. If applying it fails, the Main
+Agent can retry the saved operation when the failure is recoverable or ask
+Improve to reconsider the selection.
+
+When the run freezes, the scheduler adds generated versions still installed in
+the adopted snapshot to the configured local library. It keeps the evaluated
+version references and package contents.
+`delivery.json` records published and failed entries under `plugin_bundle.library`.
+If local library promotion fails, that status becomes `pending`. Retry it from
+the frozen run in Console or with `harnessgrad customize workflow resume --run-dir <run-directory>`.
+Official publishing follows the [release and catalog process](#publish-an-official-package).
+
 ## Reinstall a domain plugin bundle
 
-When the frozen result can be reproduced exactly by plugins, the domain workflow
-writes `delivery/plugin-bundle.json` and the package ZIP files under
-`delivery/plugins/` in the run directory. Copy the entire `delivery/` directory
-together. Point `--harness` at the exact starting Base Harness, before the run's
-plugin changes, and use a fresh output directory:
+The workflow writes `delivery/plugin-bundle.json` and copies the pinned package
+ZIPs under `delivery/plugins/`. Each plugin ZIP includes applicable license and
+notice files. A complete delivery can be used independently of `plugin-pins/`.
+When a required delivery file is missing or damaged, follow the
+[frozen delivery recovery steps](domain-customization.md#reinstall-a-frozen-delivery).
+
+Copy the entire `delivery/` directory from the run, or use **Download plugin
+bundle** in Console and extract the downloaded ZIP. Keep `plugin-bundle.json`
+and its `plugins/` directory together. Point `--harness` at the exact prepared
+Base Harness the run started from, including its runtime binding, and choose
+a fresh output directory. The same adapter and CLI versions can have different
+bindings when their installation paths differ.
 
 ```sh
 harnessgrad customize plugins install \

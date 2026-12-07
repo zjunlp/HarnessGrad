@@ -2,16 +2,19 @@
 from copy import deepcopy
 import itertools
 import json
+from pathlib import Path
 
 import pytest
 
+from harnessgrad.core.source_tree import copy_source, identity
 from harnessgrad.customization.workflow import acceptance, agents, evidence, stopping, worker
 from harnessgrad.customization.workflow.store import atomic
 from harnessgrad.customization.workflow.contracts import digest, read_json
-from test_domain_customization import endpoint, fixture_questions
+from test_domain_customization import endpoint, fixture_config, fixture_questions
 from test_domain_recovery import prepared, decision, complete_job, valid_review
 from test_domain_evidence import analysis_context, reply
 from test_domain_main_repair import Client, ENV, VALID
+from test_domain_web_research import Script, tool
 
 
 POLICY = {'alpha': .05, 'min_gain': 0, 'hard_floors': {}}
@@ -63,10 +66,63 @@ def test_monte_carlo_estimate_cannot_break_proven_lower_bound(monkeypatch):
     class ExtremeDraw:
         def choice(self, values): return -1
     monkeypatch.setattr(acceptance.random, 'Random', lambda *args: ExtremeDraw())
-    rows = fixture_questions(18)
-    result = acceptance.compare(rows, measurements(rows, [0] + [1] * 17),
-        measurements(rows, [1] + [.99] * 17), trials=1, policy=POLICY)
+    rows = fixture_questions(28)
+    result = acceptance.compare(rows, measurements(rows, [0] + [1] * 27),
+        measurements(rows, [1] + [.99] * 27), trials=1, policy=POLICY)
+    assert result['method'] == 'paired-family-sign-flip-monte-carlo'
     assert result['p_value'] == .5 and not result['adopted']
+
+
+def test_small_alpha_is_attainable_with_exact_sign_flips():
+    policy = {**POLICY, 'alpha': .00001}
+    rows = fixture_questions(17)
+    baseline = measurements(rows, [0] * len(rows))
+    improved = measurements(rows, [1] * len(rows))
+    capacity = acceptance.reachability(rows, baseline, trials=1, policy=policy)
+    comparison = acceptance.compare(rows, baseline, improved, trials=1, policy=policy)
+    assert capacity['status'] == 'not_ruled_out'
+    assert capacity['monte_carlo_draws'] == 99_999
+    assert comparison['method'] == 'paired-family-sign-flip-exact'
+    assert comparison['p_value'] == comparison['p_value_resolution'] == 2 ** -17
+    assert comparison['monte_carlo_draws'] == 0 and comparison['adopted']
+
+
+def test_monte_carlo_precision_follows_alpha(monkeypatch):
+    class ExtremeDraw:
+        calls = 0
+
+        def choice(self, values):
+            self.calls += 1
+            return -1
+
+    rng = ExtremeDraw()
+    monkeypatch.setattr(acceptance.random, 'Random', lambda seed: rng)
+    policy = {**POLICY, 'alpha': .0000095}
+    rows = fixture_questions(34)
+    baseline = measurements(rows, [0] * len(rows))
+    improved = measurements(rows, [1] * len(rows))
+    capacity = acceptance.reachability(rows, baseline, trials=1, policy=policy)
+    result = acceptance.compare(rows, baseline, improved, trials=1, policy=policy)
+    assert capacity['status'] == 'not_ruled_out'
+    assert result['method'] == 'paired-family-sign-flip-monte-carlo'
+    assert result['monte_carlo_draws'] == capacity['monte_carlo_draws'] == 105_263
+    assert rng.calls == 105_263 * len(rows)
+    assert result['p_value'] == result['p_value_resolution'] == capacity['monte_carlo_resolution']
+    assert result['p_value'] <= policy['alpha'] and result['adopted']
+
+
+def test_exact_sign_flip_matches_weighted_family_enumeration():
+    rows = fixture_questions(6)
+    rows[1]['family'] = rows[0]['family']
+    baseline = measurements(rows, [0, .125, .625, .375, .25, .75])
+    improved = measurements(rows, [.125, .625, .375, .5, .5, .25])
+    differences = [.625, -.25, .125, .25, -.5]
+    totals = [sum(sign * value for sign, value in zip(signs, differences, strict=True))
+              for signs in itertools.product((-1, 1), repeat=len(differences))]
+    expected = sum(total >= sum(differences) for total in totals) / len(totals)
+    result = acceptance.compare(rows, baseline, improved, trials=1, policy=POLICY)
+    assert result['method'] == 'paired-family-sign-flip-exact'
+    assert result['p_value'] == expected
 
 
 def test_references_only_analysis_attaches_real_values_and_versions():
@@ -112,6 +168,31 @@ def test_advisory_failure_can_request_independent_closure_with_original_evidence
     assert delivery['closure_advisory_issue']['error'] == 'Invalid analysis citation.'
 
 
+def test_finish_reviewer_reads_large_candidate_file_with_only_read_access(tmp_path, monkeypatch):
+    config = fixture_config(tmp_path)
+    (Path(config['harness']) / 'README.md').write_text('Large synthetic documentation.\n' * 100_000)
+    flow, state = prepared(tmp_path, {}, config=config)
+    monkeypatch.setattr(flow.store, 'launch', lambda *_, **__: None)
+    flow._decide(state, decision('finish', attempted=['measured work'], unresolved=['Target unmet']))
+    flow._dispatch(state)
+    job = flow.store.root / 'jobs' / state['pending']['id']
+    request = read_json(job / 'request.json')
+    context = request['payload']['context']
+    assert 'README.md' in context['candidate_paths'] and 'current_sources' not in context
+    client = Script(lambda _: tool('read_candidate_file', path='README.md', length=5),
+                    lambda _: valid_review(context))
+    invoke = agents.invoke
+    monkeypatch.setattr(agents, 'invoke',
+                        lambda role, context, **options: invoke(role, context, env=ENV, client=client, **options))
+    result = worker.execute(request, job)
+    assert result['reply']['verdict'] == 'approve'
+    first, second = client.calls
+    assert first.tools == {'read_candidate_file', 'start_tool', 'tool_status', 'cancel_tool'}
+    (name, page), = second.exchanges
+    assert name == 'read_candidate_file'
+    assert page['result'] == {'path': 'README.md', 'text': 'Large', 'offset': 0, 'next_offset': 5}
+
+
 def test_advisory_closure_still_needs_review_even_when_score_reached_target(tmp_path, endpoint):
     env, _, _ = endpoint;flow,state = prepared(tmp_path,env,score=1)
     flow._failure(state,'review unavailable',{'awaiting':'review_finish','job':'failed'})
@@ -130,6 +211,134 @@ def test_rejected_advisory_closure_cannot_skip_review_by_repeating_finish(tmp_pa
     with pytest.raises(ValueError, match='unchanged closure evidence'):
         flow._decide(result,proposal)
     assert result['stage']=='plan' and not (flow.store.root/'delivery.json').exists()
+
+
+def _write_job_result(flow, pending, output):
+    atomic(flow.store.root / 'jobs' / pending['id'] / 'result.json', {
+        'status': 'completed', 'input_sha256': pending['input_sha256'],
+        'output': output,
+    })
+
+
+def _complete_agent_reply(flow, role, make_reply):
+    flow.step()
+    pending = flow.store.read()['pending']
+    payload = flow.store.checked_request(pending)['payload']
+    assert payload['role'] == role
+    _write_job_result(flow, pending, {'reply': make_reply(payload['context'])})
+    flow.step()
+    return flow.store.read()
+
+
+@pytest.fixture
+def rejected_finish(tmp_path, monkeypatch, request):
+    target_already_met = getattr(request, 'param', False)
+    config = fixture_config(tmp_path)
+    if target_already_met:
+        config['target'] = 0.4
+    flow, state = prepared(tmp_path, {'HG_PLUGIN_CATALOG_OFFLINE': '1',
+                                     'HG_PLUGIN_LIBRARY': str(tmp_path / 'plugins')}, config=config)
+    monkeypatch.setattr(flow.store, 'launch', lambda *args, **kwargs: None)
+    if target_already_met:
+        flow._failure(state, 'Analysis did not complete.', {'awaiting': 'analyze', 'job': 'previous-analysis'})
+    proposal = decision('finish', attempted=['Measured the baseline.'], unresolved=['Scope disputed.'])
+    flow._decide(state, proposal)
+    flow.store.save(state)
+
+    def reject(context):
+        review = valid_review(context)
+        review.update(verdict='reject', reason='An authorized validation extension is still available.',
+                      remaining_gaps=['The requested validation coverage may be incomplete.'])
+        review['assessment']['findings'][0]['observations'][0]['value'] = target_already_met
+        extension = next(item for item in review['alternatives'] if item['action'] == 'extend_validation')
+        extension.update(disposition='available', reason='Assess the remaining uncertainty with new cases.')
+        return review
+
+    state = _complete_agent_reply(flow, 'review_finish', reject)
+    assert state['stage'] == 'plan' and state['finish_feedback']['verdict'] == 'reject'
+    return flow, state, proposal
+
+
+@pytest.mark.parametrize('rejected_finish', [False, True], indirect=True, ids=['below-target', 'target-met'])
+def test_improve_no_change_preserves_rejected_finish_and_its_correction(rejected_finish):
+    flow, state, proposal = rejected_finish
+    prior = flow._closure_gate(state)
+    review_job = state['finish_feedback']['job']
+    reason = state['finish_feedback']['reason']
+
+    flow._decide(state, decision('improve'))
+    assert state['stage'] == 'edit'
+    flow.store.save(state)
+    state = _complete_agent_reply(flow, 'improve', lambda _: {'no_change': 'No suitable plugin change found.'})
+    assert state['stage'] == 'plan'
+    assert state['history'][-1]['kind'] == 'no_change'
+
+    context = flow._main_context(state)
+    gate = context['closure_gate']
+    assert gate['evidence_version'] == prior['evidence_version']
+    assert gate['review_jobs'] == [review_job]
+    assert gate['previous'] == prior['previous']
+    assert context['finish_feedback']['job'] == review_job
+    assert context['finish_feedback']['verdict'] == 'reject'
+    assert context['finish_feedback']['reason'] == reason
+    with pytest.raises(ValueError, match='unchanged closure evidence'):
+        flow._decide(state, proposal)
+
+    evidence_id = next(fact['id'] for fact in gate['facts'] if fact['kind'] == 'task_scope')
+    response = {'review_job': review_job, 'issue': 'misapplied_scope', 'evidence_ids': [evidence_id],
+                'reason': 'The review should assess whether the requested scope requires an extension.'}
+    flow._decide(state, {**proposal, 'finish_response': response})
+    assert state['stage'] == 'review_finish'
+    flow.store.save(state)
+    flow.step()
+    pending = flow.store.read()['pending']
+    repair = flow.store.checked_request(pending)['payload']['context']['repair']
+    assert repair['correction'] == response
+    assert repair['previous_review']['verdict'] == 'reject'
+
+
+def test_completed_comparison_reopens_finish_even_with_unchanged_scores(rejected_finish, tmp_path):
+    flow, state, proposal = rejected_finish
+    prior = flow._closure_gate(state)
+    current = state['current']
+    candidate = tmp_path / 'candidate'
+    copy_source(Path(current['path']), candidate)
+    (candidate / 'README.md').write_text('A different evaluated candidate.', encoding='utf-8')
+    version = {'path': str(candidate), 'sha256': identity(candidate)}
+    rows = state['dataset']['validation']
+    observations = measurements(rows, [0.5] * len(rows))
+    for row in rows:
+        observations[row['id']][0].update(identity=digest([version['sha256'], row['id'], 'formal']),
+                                          candidate_sha256=version['sha256'], question_sha256=digest(row),
+                                          trial=0, sample='formal')
+
+    def compare_candidate(state, attempt):
+        state.update(stage='validate_candidate', attempt=attempt, candidate=version)
+        flow.store.save(state)
+        flow.step()
+        pending = flow.store.read()['pending']
+        assert pending['kind'] == 'measure'
+        _write_job_result(flow, pending, {'measurements': observations})
+        assert flow.step() == 'accept'
+        assert flow.step() == 'analyze'
+        return _complete_agent_reply(flow, 'analyze', reply)
+
+    state = compare_candidate(state, 1)
+    assert state['stage'] == 'plan' and state['current'] == current
+    comparison = state['history'][-1]
+    assert comparison['kind'] == 'acceptance' and not comparison['adopted']
+    assert comparison['candidate']['score'] == comparison['baseline']['score'] == 0.5
+    context = flow._main_context(state)
+    gate = context['closure_gate']
+    assert gate['evidence_version'] != prior['evidence_version']
+    assert gate['previous'] == []
+    assert context['finish_feedback'] is None
+
+    state = compare_candidate(state, 2)
+    assert state['history'][-1]['attempt'] == 2
+    assert flow._closure_gate(state)['evidence_version'] == gate['evidence_version']
+    flow._decide(state, proposal)
+    assert state['stage'] == 'review_finish'
 
 
 @pytest.mark.parametrize('failure', ['verify','check_scorers','train','validate_candidate'])
@@ -176,7 +385,7 @@ def test_review_cannot_ignore_proven_adoption_limit_but_can_request_more_evidenc
     assert context['continuation_actions']==['extend_validation']
     assert 'improve' in context['adoption_blocked_actions']
     # Defense in depth for an older request that advertised every route.
-    context['continuation_actions']=['improve','diagnostic','research','build_train','extend_validation']
+    context['continuation_actions']=['improve','diagnostic','build_train','extend_validation']
     review=valid_review(context);review['verdict']='reject'
     review['alternatives'][0]['disposition']='available'
     with pytest.raises(ValueError,match='contradicts acceptance_reachability'):

@@ -9,6 +9,7 @@ package.  ``WebGateway`` is embedded by the runner and the CLI is useful for dir
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import asyncio
 import http.client
@@ -17,6 +18,7 @@ import json
 import os
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +27,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import BinaryIO
 
 DEFAULT_SEARXNG_URL = "http://127.0.0.1:8888"
 # The platform's existing host egress chain. This is deliberately the same hop used by
@@ -33,6 +36,16 @@ DEFAULT_WEB_PROXY = "http://172.17.0.1:17890"
 MAX_FETCH_BYTES = 2_000_000
 TIMEOUT_S = 30
 MAX_REDIRECTS = 5
+_GATEWAY_PROXY = object()
+_RESOLVE_STREAM_IPS = '''
+import json, socket, sys
+host, port = json.load(sys.stdin)
+try:
+    records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+except socket.gaierror:
+    raise SystemExit(1)
+print(json.dumps([record[4][0] for record in records]))
+'''
 
 
 class ProviderError(RuntimeError):
@@ -42,6 +55,118 @@ class ProviderError(RuntimeError):
         super().__init__(message)
         self.status = status
         self.bytes = bytes_
+
+
+@contextmanager
+def _fetch_phase(progress, event, *, deadline=None, **fields):
+    outcome = {}
+    started = time.monotonic()
+    if progress is not None:
+        progress(event, 'started', **fields)
+    try:
+        yield outcome
+        if deadline is not None:
+            _remaining(deadline)
+    except Exception as exc:
+        expired = deadline is not None and time.monotonic() >= deadline
+        timeout = isinstance(exc, TimeoutError) or expired
+        code = ('timeout' if timeout else 'dns_error' if isinstance(exc, socket.gaierror) else
+                'tls_error' if isinstance(exc, ssl.SSLError) else
+                'connection_error' if isinstance(exc, ConnectionError) else 'fetch_error')
+        if progress is not None:
+            progress(event, 'timeout' if timeout else 'failed', **fields, **outcome,
+                     code=code, elapsed_s=time.monotonic() - started)
+        if expired and not isinstance(exc, TimeoutError):
+            raise TimeoutError('source request deadline exceeded') from exc
+        raise
+    else:
+        if progress is not None:
+            progress(event, 'completed', **fields, **outcome, elapsed_s=time.monotonic() - started)
+
+
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('source request deadline exceeded')
+    return remaining
+
+
+def _resolve_stream_ips(host, port, deadline):
+    if deadline is None:
+        return [row[4][0] for row in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+    _remaining(deadline)
+    try:
+        return [str(ipaddress.ip_address(host))]
+    except ValueError:
+        pass
+
+    # NSS/getaddrinfo has no cancellable deadline in Python. Run the same resolver
+    # in a short-lived child so timed-out fetches leave no blocked worker threads.
+    with subprocess.Popen([sys.executable, '-I', '-S', '-c', _RESOLVE_STREAM_IPS],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as resolver:
+        try:
+            output, _ = resolver.communicate(json.dumps([host, port]).encode(), timeout=_remaining(deadline))
+        except BaseException as exc:
+            resolver.kill()
+            resolver.wait()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise TimeoutError('source request deadline exceeded') from exc
+            raise
+        if resolver.returncode:
+            raise socket.gaierror('fetch hostname resolution failed')
+    return json.loads(output)
+
+
+def _connect_pinned(addresses, port, deadline):
+    last_error = None
+    for address in addresses:
+        remaining = _remaining(deadline)
+        family = socket.AF_INET6 if ':' in address else socket.AF_INET
+        peer = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            peer.settimeout(remaining)
+            peer.connect((address, port))
+        except BaseException as exc:
+            peer.close()
+            if not isinstance(exc, OSError):
+                raise
+            last_error = exc
+        else:
+            return peer
+    if last_error is not None:
+        raise last_error
+    raise socket.gaierror('fetch connection has no addresses')
+
+
+class _SocketDeadline:
+    """Interrupt stalled or trickling I/O even inside a buffered HTTP read."""
+
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self._peer = self._timer = None
+
+    def watch(self, peer):
+        # Keep a handle to the same TCP connection after SSL takes ownership of
+        # the original descriptor, or HTTP hands it off to the response body.
+        self._peer = peer.dup()
+        timer = threading.Timer(_remaining(self.deadline), self._shutdown)
+        timer.daemon = True
+        timer.start()
+        self._timer = timer
+
+    def _shutdown(self):
+        with suppress(OSError):
+            self._peer.shutdown(socket.SHUT_RDWR)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer.join()
+        if self._peer is not None:
+            self._peer.close()
 
 
 def _json_request(url: str, payload: dict | None = None, headers: dict | None = None,
@@ -69,7 +194,7 @@ def _urlopen(req: urllib.request.Request, *, timeout: float = TIMEOUT_S,
     return opener.open(req, timeout=timeout)
 
 
-def _public_target(url: str) -> tuple[str, int, str]:
+def _public_target(url: str, deadline=None) -> tuple[str, int, str]:
     """Resolve once, reject every non-public answer, and return a pinned address."""
     if any(ord(c) <= 32 or ord(c) == 127 for c in url) or "\\" in url:
         raise ProviderError("fetch URL contains invalid characters")
@@ -82,8 +207,7 @@ def _public_target(url: str) -> tuple[str, int, str]:
     if "%" in host:
         raise ProviderError("fetch URL must not contain an encoded or scoped hostname")
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-    answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    addresses = [ipaddress.ip_address(answer[4][0]) for answer in answers]
+    addresses = [ipaddress.ip_address(answer) for answer in _resolve_stream_ips(host, port, deadline)]
     if not addresses:
         raise ProviderError("fetch hostname has no addresses")
     # This host's resolver advertises an unroutable IPv6 sentinel (2001::1) alongside
@@ -109,41 +233,127 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _fetch_opener(host: str, port: int, address: str):
+def _parse_explicit_proxy(url: str) -> urllib.parse.SplitResult:
+    try:
+        if any(ord(char) <= 32 or ord(char) == 127 or char in "\\?#" for char in url):
+            raise ValueError
+        parts = urllib.parse.urlsplit(url)
+        if (parts.scheme != "http" or not parts.hostname or "%" in parts.hostname
+                or parts.username is not None or parts.password is not None
+                or parts.path not in ("", "/") or parts.netloc.endswith(":") or parts.port == 0):
+            raise ValueError
+    except ValueError:
+        raise ValueError("Use an HTTP proxy URL without credentials or a path, such as "
+                         "http://proxy.example:8080.") from None
+    return parts
+
+
+def validate_proxy_url(url: str) -> str:
+    """Normalize an optional HTTP CONNECT proxy setting without opening a connection."""
+    if not isinstance(url, str):
+        raise ValueError("The proxy URL must be text.")
+    url = url.strip()
+    if url:
+        _parse_explicit_proxy(url)
+    return url
+
+
+def _fetch_opener(host: str, port: int, address: str, proxy_url=_GATEWAY_PROXY):
     """Keep Host/TLS identity, but connect (also through CONNECT) to the checked IP.
 
     The proxy receives an IP, never the original hostname, so neither urllib nor the
     egress proxy can re-resolve the target after the policy check. NO_PROXY is ignored.
     """
-    proxy_url = os.environ.get("HG_WEB_PROXY", DEFAULT_WEB_PROXY)
-    proxy = urllib.parse.urlsplit(proxy_url) if proxy_url else None
-    if proxy and (proxy.scheme != "http" or not proxy.hostname or proxy.username):
-        raise ProviderError("HG_WEB_PROXY must be an HTTP proxy without credentials")
+    if proxy_url is _GATEWAY_PROXY:
+        configured = os.environ.get("HG_WEB_PROXY", DEFAULT_WEB_PROXY)
+        proxy = urllib.parse.urlsplit(configured) if configured else None
+        if proxy and (proxy.scheme != "http" or not proxy.hostname or proxy.username):
+            raise ProviderError("HG_WEB_PROXY must be an HTTP proxy without credentials")
+    else:
+        proxy = _parse_explicit_proxy(proxy_url) if proxy_url else None
 
     class PinnedHTTP(http.client.HTTPConnection):
+        _fetch_progress = (None, {})
+        _fetch_budget = None
+
+        @property
+        def _deadline(self):
+            return self._fetch_budget.deadline if self._fetch_budget is not None else None
+
+        def _refresh_timeout(self):
+            if self._deadline is not None and self.sock is not None:
+                self.sock.settimeout(_remaining(self._deadline))
+
         def connect(self):
+            progress, fields = self._fetch_progress
+            deadline = self._deadline
             if proxy:
                 tunnel_host = f"[{address}]" if ":" in address else address
                 self.set_tunnel(tunnel_host, port)
                 destination = (proxy.hostname, proxy.port or 80)
             else:
                 destination = (address, port)
-            self.sock = socket.create_connection(destination, self.timeout)
+            addresses = [address]
+            if deadline is not None and proxy:
+                with _fetch_phase(progress, 'web_dns', deadline=deadline, phase='proxy', **fields):
+                    addresses = _resolve_stream_ips(*destination, deadline)
+            with _fetch_phase(progress, 'web_connect', deadline=deadline, **fields):
+                if deadline is None:
+                    self.sock = socket.create_connection(destination, self.timeout)
+                else:
+                    self.sock = _connect_pinned(addresses, destination[1], deadline)
+                    self._fetch_budget.watch(self.sock)
             if proxy:
-                self._tunnel()
+                with _fetch_phase(progress, 'web_proxy', deadline=deadline, **fields):
+                    self._refresh_timeout()
+                    self._tunnel()
+
+        def getresponse(self):
+            progress, fields = self._fetch_progress
+            response = None
+            try:
+                with _fetch_phase(progress, 'web_response', deadline=self._deadline, **fields) as received:
+                    self._refresh_timeout()
+                    response = super().getresponse()
+                    if progress is not None:
+                        received.update(status_code=response.status, bytes_total=response.length)
+            except BaseException:
+                if response is not None:
+                    response.close()
+                raise
+            return response
 
     class PinnedHTTPS(PinnedHTTP):
         def connect(self):
             super().connect()
-            self.sock = ssl.create_default_context().wrap_socket(self.sock, server_hostname=host)
+            progress, fields = self._fetch_progress
+            with _fetch_phase(progress, 'web_tls', deadline=self._deadline, **fields):
+                context = ssl.create_default_context()
+                self._refresh_timeout()
+                self.sock = context.wrap_socket(self.sock, server_hostname=host)
+
+    def observed_connection(connection, req):
+        observation = getattr(req, '_fetch_progress', None)
+        budget = getattr(req, '_fetch_budget', None)
+        if observation is None and budget is None:
+            return connection
+
+        def create(*args, **kwargs):
+            client = connection(*args, **kwargs)
+            if observation is not None:
+                client._fetch_progress = observation
+            client._fetch_budget = budget
+            return client
+
+        return create
 
     class HTTP(urllib.request.HTTPHandler):
         def http_open(self, req):
-            return self.do_open(PinnedHTTP, req)
+            return self.do_open(observed_connection(PinnedHTTP, req), req)
 
     class HTTPS(urllib.request.HTTPSHandler):
         def https_open(self, req):
-            return self.do_open(PinnedHTTPS, req)
+            return self.do_open(observed_connection(PinnedHTTPS, req), req)
 
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), HTTP(), HTTPS(),
                                        _NoRedirect())
@@ -158,68 +368,129 @@ class FetchedPage:
     body: bytes
 
 
-def fetch_page(url: str, *, admit=None, timeout: float | None = None,
-               max_bytes: int | None = None) -> FetchedPage:
-    """Fetch pinned public HTTP data, optionally applying a task policy at every hop."""
+@dataclass(frozen=True)
+class DownloadedPage:
+    status: int
+    url: str
+    content_type: str
+    bytes_written: int
+    content_disposition: str = ""
+
+
+@contextmanager
+def _open_page(url, *, admit, deadline, proxy=_GATEWAY_PROXY, progress=None):
     status, bytes_ = 0, 0
     redirects = []
-    deadline = None if timeout is None else time.monotonic() + timeout
-    limit = MAX_FETCH_BYTES if max_bytes is None else max_bytes + 1
     for hop in range(MAX_REDIRECTS + 1):
-        try:
-            if admit is not None:
-                admit(url)
-            host, port, address = _public_target(url)
-            remaining = TIMEOUT_S if deadline is None else deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("source request deadline exceeded")
-            req = urllib.request.Request(url, headers={"User-Agent": "HarnessGrad web gateway"})
+        with _SocketDeadline(deadline) as budget:
             try:
-                response = _fetch_opener(host, port, address).open(req, timeout=remaining)
-            except urllib.error.HTTPError as exc:
-                response = exc
-        except (ProviderError, OSError, ValueError) as exc:
-            prefix = "fetch redirect rejected" if hop else "fetch failed"
-            raise ProviderError(f"{prefix}: {exc}", status=status, bytes_=bytes_) from exc
-        with response as resp:
-            status = int(resp.code)
-            if status not in {301, 302, 303, 307, 308}:
-                body = resp.read(limit) if deadline is None else _read_before(resp, limit, deadline)
-                if max_bytes is not None and len(body) > max_bytes:
-                    raise ProviderError("source exceeds the web page size limit", status=status, bytes_=len(body))
-                return FetchedPage(status, url, tuple(redirects), resp.headers.get("Content-Type", ""), body)
-            redirect_bytes = len(resp.read(MAX_FETCH_BYTES)) if deadline is None else 0
-            bytes_ += redirect_bytes
-            location = resp.headers.get("Location")
-            if not location:
-                raise ProviderError("fetch redirect has no Location", status=status, bytes_=redirect_bytes)
-            redirects.append(url)
-            try:
-                if hop == MAX_REDIRECTS:
-                    raise ProviderError("fetch redirect limit exceeded")
-                url = urllib.parse.urljoin(url, location)
-            except (ProviderError, ValueError) as exc:
-                raise ProviderError(f"fetch redirect rejected: {exc}", status=status,
-                                    bytes_=redirect_bytes) from exc
+                if admit is not None:
+                    admit(url)
+                fields = {'host': urllib.parse.urlsplit(url).hostname, 'attempt': hop + 1} if progress else {}
+                with _fetch_phase(progress, 'web_dns', deadline=deadline, **fields):
+                    host, port, address = _public_target(url, deadline)
+                remaining = TIMEOUT_S if deadline is None else _remaining(deadline)
+                req = urllib.request.Request(url, headers={"User-Agent": "HarnessGrad web gateway"})
+                if progress is not None:
+                    req._fetch_progress = (progress, fields)
+                if deadline is not None:
+                    req._fetch_budget = budget
+                try:
+                    response = _fetch_opener(host, port, address, proxy).open(req, timeout=remaining)
+                except urllib.error.HTTPError as exc:
+                    response = exc
+            except (ProviderError, OSError, ValueError) as exc:
+                if deadline is not None:
+                    if isinstance(exc, TimeoutError):
+                        raise
+                    if (time.monotonic() >= deadline or
+                            isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)):
+                        raise TimeoutError('source request deadline exceeded') from exc
+                prefix = "fetch redirect rejected" if hop else "fetch failed"
+                raise ProviderError(f"{prefix}: {exc}", status=status, bytes_=bytes_) from exc
+            with response as resp:
+                if deadline is not None:
+                    _remaining(deadline)
+                status = int(resp.code)
+                if status not in {301, 302, 303, 307, 308}:
+                    yield resp, url, tuple(redirects)
+                    return
+                redirect_bytes = len(resp.read(MAX_FETCH_BYTES)) if deadline is None else 0
+                bytes_ += redirect_bytes
+                location = resp.headers.get("Location")
+                if not location:
+                    raise ProviderError("fetch redirect has no Location", status=status, bytes_=redirect_bytes)
+                if progress is not None:
+                    progress('web_response', 'completed', **fields, phase='redirect', status_code=status)
+                redirects.append(url)
+                try:
+                    if hop == MAX_REDIRECTS:
+                        raise ProviderError("fetch redirect limit exceeded")
+                    url = urllib.parse.urljoin(url, location)
+                except (ProviderError, ValueError) as exc:
+                    raise ProviderError(f"fetch redirect rejected: {exc}", status=status,
+                                        bytes_=redirect_bytes) from exc
     raise AssertionError("unreachable")
 
 
-def _read_before(response, limit, deadline):
-    chunks = []
+def fetch_page(url: str, *, admit=None, timeout: float | None = None,
+               max_bytes: int | None = None) -> FetchedPage:
+    """Fetch pinned public HTTP data, optionally applying a task policy at every hop."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    limit = MAX_FETCH_BYTES if max_bytes is None else max_bytes + 1
+    with _open_page(url, admit=admit, deadline=deadline) as (response, final_url, redirects):
+        status = int(response.code)
+        body = response.read(limit) if deadline is None else b"".join(_body_chunks(response, deadline, limit))
+        if max_bytes is not None and len(body) > max_bytes:
+            raise ProviderError("source exceeds the web page size limit", status=status, bytes_=len(body))
+        return FetchedPage(status, final_url, redirects, response.headers.get("Content-Type", ""), body)
+
+
+def download_page(url: str, output: BinaryIO, *, admit=None, timeout: float,
+                  proxy=_GATEWAY_PROXY, progress=None) -> DownloadedPage:
+    """Stream a pinned response, using an explicit proxy URL or None for direct access."""
+    deadline = time.monotonic() + timeout
+    with _open_page(url, admit=admit, deadline=deadline, proxy=proxy, progress=progress) as (response, final_url, hops):
+        status = int(response.code)
+        bytes_written = 0
+        if status == http.client.PARTIAL_CONTENT:
+            raise ProviderError("server returned an unsolicited partial response", status=status)
+        if 200 <= status < 300:
+            expected = response.length
+            fields = {'host': urllib.parse.urlsplit(final_url).hostname, 'attempt': len(hops) + 1,
+                      'status_code': status, 'bytes_total': expected}
+            with _fetch_phase(progress, 'web_download', deadline=deadline, **fields) as outcome:
+                outcome['bytes_received'] = 0
+                download_started = time.monotonic()
+                next_update = download_started + 1
+                for chunk in _body_chunks(response, deadline):
+                    output.write(chunk)
+                    bytes_written += len(chunk)
+                    outcome['bytes_received'] = bytes_written
+                    if progress is not None and (now := time.monotonic()) >= next_update:
+                        progress('web_download', 'progress', **fields, **outcome, elapsed_s=now - download_started)
+                        next_update = now + 1
+                if expected is not None and bytes_written != expected:
+                    raise ProviderError("download ended before the declared length",
+                                        status=status, bytes_=bytes_written)
+        return DownloadedPage(status, final_url, response.headers.get("Content-Type", ""), bytes_written,
+                              response.headers.get("Content-Disposition", ""))
+
+
+def _body_chunks(response, deadline, limit=None):
     remaining_bytes = limit
-    while remaining_bytes:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("source request deadline exceeded")
+    while remaining_bytes is None or remaining_bytes > 0:
+        remaining = _remaining(deadline)
         sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
         if sock is not None:
             sock.settimeout(remaining)
-        chunk = response.read1(min(65536, remaining_bytes))
+        chunk = response.read1(65536 if remaining_bytes is None else min(65536, remaining_bytes))
+        _remaining(deadline)
         if not chunk:
-            break
-        chunks.append(chunk)
-        remaining_bytes -= len(chunk)
-    return b"".join(chunks)
+            return
+        yield chunk
+        if remaining_bytes is not None:
+            remaining_bytes -= len(chunk)
 
 
 def _fetch_url(url: str) -> tuple[int, bytes]:

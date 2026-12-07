@@ -146,7 +146,8 @@ def child_environment(parent: dict, state: Path, profile: str = "1") -> dict:
     excluded = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "BUN_OPTIONS",
                 "CODEX_HOME", "OPENCODE_SERVER", "OPENCODE_CONFIG", "NODE_OPTIONS", "NODE_PATH"}
     env = {k: v for k, v in parent.items()
-           if not k.startswith(("HG_METHOD_", "HG_ENV_", "HG_JUDGE_", "OPENCODE_", "OPENAI_", "CODEX_")) and k not in excluded}
+           if not k.startswith(("HG_METHOD_", "HG_CUSTOMIZATION_", "HG_ENV_", "HG_JUDGE_",
+                                "OPENCODE_", "OPENAI_", "CODEX_")) and k not in excluded}
     for key, folder in {
         "HOME": "home", "USERPROFILE": "home", "OPENCODE_TEST_HOME": "home",
         "XDG_CONFIG_HOME": "config", "XDG_DATA_HOME": "data", "XDG_CACHE_HOME": "cache",

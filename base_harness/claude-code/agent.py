@@ -135,7 +135,7 @@ def command(selected,resource,settings,mcp,instructions,*,model,max_turns):
 def run(task,workdir):
  selected=runtime();workdir=Path(workdir).resolve();workdir.mkdir(parents=True,exist_ok=True);answer=workdir/'answer.txt';before=_answer_stamp(answer);submission_paths(task);prompt=task_prompt(task)
  # Role-local auth/settings. Candidate resources contain no login state.
- env={k:v for k,v in os.environ.items() if not k.startswith(('ANTHROPIC_','CLAUDE_','OPENAI_','CODEX_','HG_METHOD_','HG_IMPROVER_','HG_ENV_','HG_JUDGE_')) and k not in ('DEEPSEEK_API_KEY','NODE_OPTIONS','NODE_PATH','LD_PRELOAD','LD_AUDIT','LD_LIBRARY_PATH','MAX_THINKING_TOKENS','FALLBACK_FOR_ALL_PRIMARY_MODELS')}
+ env={k:v for k,v in os.environ.items() if not k.startswith(('ANTHROPIC_','CLAUDE_','OPENAI_','CODEX_','HG_METHOD_','HG_CUSTOMIZATION_','HG_IMPROVER_','HG_ENV_','HG_JUDGE_')) and k not in ('DEEPSEEK_API_KEY','NODE_OPTIONS','NODE_PATH','LD_PRELOAD','LD_AUDIT','LD_LIBRARY_PATH','MAX_THINKING_TOKENS','FALLBACK_FOR_ALL_PRIMARY_MODELS')}
  model=env.get('HG_AGENT_MODEL','');url=env.get('HG_AGENT_BASE_URL');key=env.get('HG_AGENT_API_KEY')
  if not model or not url or not key:raise ValueError('Claude Task Harness requires explicit HG_AGENT_MODEL, HG_AGENT_BASE_URL and HG_AGENT_API_KEY')
  timeout,turns,output,thinking=limits(env)

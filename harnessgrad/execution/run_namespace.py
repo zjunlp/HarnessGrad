@@ -62,7 +62,7 @@ def effective_hg_environment(environ=None):
     source = os.environ if environ is None else environ
     result = {}
     for name, value in source.items():
-        if not name.startswith('HG_') or name.startswith('HG_CONSOLE_'):
+        if not name.startswith('HG_') or name.startswith(('HG_CONSOLE_', 'HG_CUSTOMIZATION_')):
             continue
         if re.search(r'(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL)(?:_|$)', name):
             result[name] = {'present': bool(value)}

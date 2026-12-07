@@ -1,14 +1,15 @@
 """Bind analyst observations to scored training receipts and public aggregates.
 
 This validates structured observations, not the truth of free-form hypotheses.
-No individual validation or final-test records enter this interface.
+No individual validation records enter this interface.
 """
 from __future__ import annotations
 
 from copy import deepcopy
 import math
 
-from .contracts import digest, number, text
+from .contracts import digest, identifier, number, text
+from .data import public_question
 
 
 def fact(kind, binding, values):
@@ -17,35 +18,110 @@ def fact(kind, binding, values):
 
 
 def training_context(rows, measurements, *, reviews=None):
-    """Add stable evidence IDs without changing stored questions or receipts."""
+    """Bind feedback to receipts, projecting executable cases to their public inputs."""
     result = []
     for row in rows:
+        executable = 'case' in row
+        question = public_question(row) if executable else row
+        stored_trials = measurements.get(row['id'], [])
+        question_sha256 = digest(row) if stored_trials else None
         trials = []
-        for stored in measurements.get(row['id'], []):
-            trial = deepcopy(stored)
-            trial['evidence_id'] = training_fact(row, stored)['id']
+        for stored in stored_trials:
+            record = _training_fact(question, stored, question_sha256)
+            if executable:
+                trial = {key: stored[key] for key in ('identity', 'status', 'candidate_sha256',
+                                                      'question_sha256', 'trial', 'sample', 'score')}
+                trial['outcome'] = record['values']['outcome']
+            else:
+                trial = deepcopy(stored)
+            trial['evidence_id'] = record['id']
             trials.append(trial)
-        result.append({'question': row, 'trials': trials,
-                       'review': (reviews or {}).get(row['id'])})
+        item = {'question': question, 'trials': trials, 'review': (reviews or {}).get(row['id'])}
+        if executable and stored_trials:
+            item['question_sha256'] = question_sha256
+        result.append(item)
     return result
 
 
 def training_fact(row, trial):
+    question = public_question(row) if 'case' in row else row
+    return _training_fact(question, trial, digest(row))
+
+
+def training_item_fact(item, trial):
+    """Reconstruct a fact using a training item from the scheduler's request."""
+    question = item['question']
+    question_sha256 = item['question_sha256'] if 'case' in question else digest(question)
+    return _training_fact(question, trial, question_sha256)
+
+
+def _training_fact(question, trial, question_sha256):
     if trial.get('status') != 'scored':
         raise ValueError('analysis evidence requires a scored training receipt')
-    if trial.get('question_sha256') != digest(row):
+    if trial.get('question_sha256') != question_sha256:
         raise ValueError('analysis training evidence does not match its question')
-    return fact('training_trial', {
-        'partition': 'train', 'question_id': row['id'],
+    binding = {
+        'partition': 'train', 'question_id': question['id'],
         'question_sha256': trial['question_sha256'],
         'candidate_sha256': trial['candidate_sha256'],
         'receipt_identity': trial['identity'], 'trial': trial['trial'],
         'sample': trial['sample'],
-    }, {'score': trial['score'],
-        # Keep the paths shown in the input receipt. A separate answers/turn_scores
-        # projection forced analysts to translate visible paths into a hidden schema.
-        'turns': [{'score': turn['score'], 'answer': turn['answer']}
-                  for turn in trial['turns']]})
+    }
+    values = {'score': trial['score']}
+    if 'case' in question:
+        binding['public_case_sha256'] = digest(question)
+        values['outcome'] = _case_outcome(question['case'], trial['outcome'])
+    else:
+        # Facts use the paths shown in the training context.
+        values['turns'] = [{'score': turn['score'], 'answer': turn['answer'],
+                            **({'outcome': turn['outcome']} if 'outcome' in turn else {})}
+                           for turn in trial['turns']]
+    return fact('training_trial', binding, values)
+
+
+def _case_outcome(case, outcome):
+    """Expose observable output status and named checks to development roles."""
+    kind = case['kind']
+    if not isinstance(outcome, dict) or outcome.get('kind') != kind:
+        raise ValueError('training outcome does not match its executable case')
+    source = outcome.get('evidence', {})
+    if not isinstance(source, dict):
+        raise ValueError('training case evidence must be an object')
+    evidence = {}
+    for key in ('missing_outputs', 'invalid_outputs', 'present_outputs'):
+        paths = source.get(key)
+        if isinstance(paths, list):
+            evidence[key] = [path for path in case['outputs'] if path in paths]
+    if source.get('reason') in ('missing_outputs', 'invalid_outputs', 'requirements_met',
+                                'requirements_not_met', 'verification_failed'):
+        evidence['reason'] = source['reason']
+    checks = source.get('checks')
+    if isinstance(checks, list):
+        evidence['checks'] = _file_check_results(checks)
+    result = {'kind': kind, 'evidence': evidence}
+    if type(outcome.get('exit_code')) is int:
+        result['exit_code'] = outcome['exit_code']
+    elapsed = outcome.get('elapsed_s')
+    if type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 0:
+        result['elapsed_s'] = elapsed
+    return result
+
+
+def _file_check_results(checks):
+    results = []
+    seen = set()
+    for check in checks:
+        if (not isinstance(check, dict) or set(check) != {'requirement', 'passed'}
+                or type(check['passed']) is not bool):
+            continue
+        try:
+            requirement = identifier(check['requirement'])
+        except ValueError:
+            continue
+        if requirement not in seen:
+            results.append({'requirement': requirement, 'passed': check['passed']})
+            seen.add(requirement)
+    return results
 
 
 def registry(context):
@@ -57,7 +133,7 @@ def registry(context):
         facts[item['id']] = item
     for item in context['training']:
         for trial in item['trials']:
-            current = training_fact(item['question'], trial)
+            current = training_item_fact(item, trial)
             if current['id'] != trial['evidence_id']:
                 raise ValueError('analysis evidence identity changed')
             if current['binding']['candidate_sha256'] != context['current_candidate_sha256']:
@@ -157,7 +233,7 @@ def validate_analysis(reply, context):
                 # Point to the failed entry, without reflecting arbitrary reply text.
                 errors.append(f'analysis finding {finding_index} observation {claim_index} '
                               'field does not exist; use paths within the cited fact values '
-                              '(training: score or turns/<index>/answer or score)')
+                              '(training: score, outcome, or a value from turns)')
                 continue
             if not _same(actual, claim['value']):
                 errors.append(f'analysis finding {finding_index} observation {claim_index} '

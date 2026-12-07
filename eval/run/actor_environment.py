@@ -18,7 +18,7 @@ def _files_python() -> str:
 def harness_env(*, credential_names) -> dict:
     """The environment a harness runs in: the agent's model, and not the method's.
 
-    The two are configured separately on purpose (`.env.example`), and separate
+    The roles are configured separately on purpose (`.env.example`), and separate
     configuration is not separation until something enforces it. Without this the
     harness inherits `HG_METHOD_API_KEY` and can spend the method's quota, or be
     pointed at the method's endpoint -- so a harness that misbehaves under
@@ -45,9 +45,12 @@ def harness_env(*, credential_names) -> dict:
     this one was the same budget under a name the prefix rule could not know. So the
     variables the registry declares are stripped by name, and a new improver is covered
     the moment it is added rather than when someone remembers the prefix.
+
+    Domain customization orchestration uses its own `HG_CUSTOMIZATION_*` settings.
     """
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("HG_METHOD_", "HG_ENV_", "HG_JUDGE_", "HARNESSGRAD_SEED",
+           if not k.startswith(("HG_METHOD_", "HG_CUSTOMIZATION_", "HG_ENV_", "HG_JUDGE_",
+                                "HARNESSGRAD_SEED",
                                 "HG_TASK_WORKER", "HG_TASK_JUPYTER", "HG_TASK_DAEMON",
                                 "JUPYTER_", "JUPYTERHUB_"))
            and k not in credential_names()}

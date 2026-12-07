@@ -15,9 +15,10 @@ counts. If cache counts are present they must be null or consistent nonnegative 
 no larger than prompt tokens. Missing usage remains unreported; malformed usage
 is a response error. This is stricter than SDKs that coerce malformed fields.
 Retryable failures use bounded backoff and honor `Retry-After` / `retry-after-ms`
-and `x-should-retry: false`. If the requested wait exceeds five seconds the
-call fails instead of retrying sooner. A missing or null message content is
-recorded as an empty reply, including usage, and follows the usual parse retry.
+and `x-should-retry: false`. Provider delays must fit within the caller's deadline
+or, when no deadline is supplied, the configured request timeout. Missing or null
+message content is recorded as an empty reply, including usage, and follows the
+usual parse retry.
 A received response with malformed schema or absent usage records the call as
 having unreported token usage rather than claiming a zero-cost call.
 A request that was attempted but failed may still have been processed or billed.

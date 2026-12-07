@@ -228,7 +228,9 @@ The workflow starts with a domain task. Develop a harness on examples you can tr
 
 <p align="center"><a href=".github/assets/showcase/ocean.gif"><img src=".github/assets/showcase/ocean.gif" alt="Ocean Harness assembles research evidence and returns a sourced answer" width="800"></a></p>
 
-If a domain benchmark supplies only a test set, reserve it for the final evaluation. Use separate domain sources to construct training and validation questions. The domain workflow evaluates a baseline, edits candidate source and checks candidate changes against validation tasks. Compatible harnesses can also install versioned plugins from the library. [Domain workflow](docs/domain-customization.md) · [Plugin library and supported formats](docs/harness-plugins.md)
+Provide your goal, rules and representative examples. The workflow prepares training and validation tasks that accept text answers or files such as a CSV and a plot. Reference materials and supplied development data are optional. Formal test sets stay outside the workflow.
+
+The workflow measures a prepared base harness, uses training results to propose plugin changes, and compares one candidate at a time on validation tasks. It freezes the adopted version and records its validation results and plugin bundle status for delivery. [Customization workflow](docs/domain-customization.md) · [Plugin library and supported formats](docs/harness-plugins.md)
 
 <a id="customize-installation"></a>
 
@@ -248,14 +250,14 @@ If you already have a harness, `harnessgrad customize inspect --root ./my-harnes
 
 ### 🚀 Quick start
 
-Prepare a task configuration with your domain sources and validation criteria using the [domain workflow guide](docs/domain-customization.md#start-a-run). Keep the run directory outside the checkout. List the available plugins and start development with:
+Choose a prepared base harness and write a task configuration with your goal, rules and representative examples. Keep the run directory outside the checkout. List the available plugins and start the workflow with the following commands. [Customization workflow guide](docs/domain-customization.md#start-a-run)
 
 ```bash
 harnessgrad customize plugins list
 harnessgrad customize workflow run --config /path/to/task.json --run-dir /path/to/domain-run --env-file /path/to/.env
 ```
 
-For a single text edit, configure an editor endpoint using the [customization guide](docs/customization.md) and choose the feedback and files you want it to see. For example, put the following in `feedback.json`.
+For a standalone text edit proposal, configure an editor endpoint and choose the feedback and files to include. Save the feedback in `feedback.json`. [Text proposal guide](docs/customization.md)
 
 ```json
 [{"id": "review-1", "kind": "failure", "text": "The task ended without running the project tests."}]

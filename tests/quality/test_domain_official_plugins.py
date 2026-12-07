@@ -58,7 +58,10 @@ def test_official_package_is_resolved_only_after_improve_chooses_it(tmp_path, mo
     assert state['plugin_catalog'] == [row]
 
     context = flow._edit_context(state)
-    [option] = context['plugin_options']['install']
+    if not explicit_available:
+        assert context['plugin_options']['install_count'] == 1
+        assert 'install' not in context['plugin_options']
+    [option] = flow._plugin_options(state, flow._plugin_catalog(state).values())['install']
     assert option['ref'] == ref
     assert option['description'] == row['description']
     assert option['domains'] == ['ocean']
@@ -72,6 +75,7 @@ def test_official_package_is_resolved_only_after_improve_chooses_it(tmp_path, mo
     request = {'payload': {'context': context}}
     state['awaiting'] = 'edit'
     flow._consume(state, {'reply': reply}, 'official-skill', request=request)
+    flow._dispatch(state)
     assert downloads == [row['download_url']]
     assert library.load(ref, local).receipt() == package.receipt()
     assert install.installed(Path(state['candidate']['path']))[0]['ref'] == ref
@@ -82,6 +86,7 @@ def test_official_package_is_resolved_only_after_improve_chooses_it(tmp_path, mo
     state = flow.store.read()
     state['awaiting'] = 'edit'
     flow._consume(state, {'reply': reply}, 'another-candidate', request=request)
+    flow._dispatch(state)
     assert downloads == [row['download_url']]
 
 
@@ -109,3 +114,36 @@ def test_blocked_official_preinstallation_does_not_download(
     with pytest.raises(error, match=message):
         flow.initialize(configuration(config, base=tmp_path))
     assert not (flow.store.root / 'versions' / 'baseline').exists()
+
+
+def test_preview_and_improve_apply_same_plugin_availability_rules(tmp_path, monkeypatch):
+    from harnessgrad.customization.workflow import plugin_delivery
+
+    _, entry = official_skill(tmp_path, network=True)
+    harness = ROOT / 'base_harness' / 'codex'
+    local = tmp_path / 'local'
+    config = fixture_config(tmp_path)
+    config['harness'] = str(harness)
+    config['plugins'] = {'library': str(local)}
+    protocol = config['protocol']
+    snapshot = [str(local), [entry]]
+    offline_env = {'HG_PLUGIN_CATALOG_OFFLINE': '1'}
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail('metadata checks must not open or download a plugin')
+
+    monkeypatch.setattr(catalog, '_fetch', unexpected_download)
+    assert plugin_delivery.plugin_availability(harness, {}, protocol, [entry], env=offline_env) == {
+        'available': 0, 'official_available': 0, 'total': 1,
+        'reasons': {'external_knowledge': 1, 'network': 1, 'offline': 1},
+    }
+
+    protocol.update(external_knowledge=True, network='internet')
+    flow = Workflow(tmp_path / 'run', env=offline_env)
+    flow.initialize(configuration(config, base=tmp_path), plugin_snapshot=snapshot)
+    state = flow.store.read()
+    assert not flow._edit_context(state).get('plugin_options', {}).get('install_count')
+    pin = flow.store.root / 'plugin-pins' / f"{entry['sha256']}.zip"
+    pin.parent.mkdir()
+    pin.write_bytes(b'pinned fixture')
+    assert flow._edit_context(state)['plugin_options']['install_count'] == 1

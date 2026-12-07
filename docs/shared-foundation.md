@@ -8,13 +8,13 @@ The shared layer provides reusable mechanisms; each workflow remains responsible
 
 | Concern | Experiments | Standalone proposals | Domain customization | Test-time evolving |
 | --- | --- | --- | --- | --- |
-| Input and feedback | Study channel and measured history | Selected text and caller-labeled feedback | Imported or constructed development data, training records and validation summaries | Selected project instructions, session excerpts and explicit corrections |
-| Proposal mechanisms | Method entry points and experiment-specific selection | Shared stages composed for supplied text surfaces | Main plans and Improve edits one candidate using allowed feedback | A model plans a change and proposes edits to the frozen instruction text |
-| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | Candidate text and diff | Authored-QA training, independent validation and a separate frozen-version test | A supported offline check compares the original and candidate instructions |
+| Input and feedback | Study channel and measured history | Selected text and caller-labeled feedback | Goal, rules, representative examples, optional development data, training records and validation summaries | Selected project instructions, session excerpts and explicit corrections |
+| Proposal mechanisms | Method entry points and experiment-specific selection | Shared stages composed for supplied text surfaces | Main plans and Improve proposes plugin changes for one candidate using allowed feedback | A model plans a change and proposes edits to the frozen instruction text |
+| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | Candidate text and diff | File tasks, including text answers, for training and independent development validation | A supported offline check compares the original and candidate instructions |
 | Candidate adoption | Experiment measurement and selection | Caller reviews the diff | Scheduler applies the configured validation acceptance policy | User reviews the proposal and any comparison receipt |
 
 The [proposal guide](customization.md) covers `customize inspect/collect/propose/review/patch`.
-The [domain workflow guide](domain-customization.md) covers `customize workflow` and its
+The [customization workflow guide](domain-customization.md) covers `customize workflow` and its
 persistent execution and acceptance. The [test-time evolving guide](personal-evolution.md)
 describes how to select feedback, inspect a diff and resume a local review.
 
@@ -42,10 +42,8 @@ The [repository map](architecture.md#area-map) identifies the current module own
 
 `harnessgrad.improvement.stages.text_edit_proposal` validates bounded exact edits
 to caller-selected existing text files. The standalone customization command
-selects it through `--stage text-edit-v1`. Domain customization exposes the same
-stage to Improve with a scope defined by scored training receipts and selected
-files. Personal text editing can use the same primitive. Each workflow owns
-its data access, execution, and adoption policy.
+selects it through `--stage text-edit-v1`. Personal text editing can use the same
+primitive. Each caller owns its data access, execution, and adoption policy.
 
 ## Shared JSON model interface
 
@@ -75,7 +73,7 @@ The experiment platform content digest includes paths and bytes under `harnessgr
 ## Workflow boundaries
 
 - **Experiments** retain the current driver, method subprocess protocol, isolated feedback channel, scoring and receipts. Historical runs must not be rewritten.
-- **Standalone proposals** return unevaluated text edits. **Domain customization** already imports or constructs development data, runs authored-QA tasks and applies validation acceptance. It does not provide arbitrary benchmark/environment adapters or access to benchmark-private material.
+- **Standalone proposals** return unevaluated text edits. **Domain customization** imports or constructs development tasks, assembles candidates through plugin changes, and applies its validation acceptance policy. Formal test sets stay outside the workflow. Interactive environments require a dedicated task adapter.
 - **Personal integration** provides a local service, persistent records, bounded model sessions and selected-surface candidate rendering. Automatic history discovery and the feedback-to-edit-to-apply/rollback loop remain unconnected; native Harness loading is not established by rendering a candidate.
 - A method's proposal logic is distinct from its selection strategy. Existing methods may require staged, scored experiment history. Do not invent scores, pass private data or advertise a partial method execution as the full published algorithm.
 - Methods currently run with only `methods/` and explicitly declared files visible in their sandbox. Moving their dependencies into `harnessgrad.core` requires an explicit packaging, sandbox visibility and compatibility design; importing the package from a method directly would break that boundary.

@@ -82,7 +82,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/core/methods.py": {"__future__", "dataclasses", "json", "pathlib", "typing"},
     "harnessgrad/core/method_transport.py": {"__future__", "json", "typing"},
     "harnessgrad/entrypoints/method_catalogue.py": {"__future__", "argparse", "json", "pathlib", "re", "sys", "harnessgrad", "harnessgrad.core.methods"},
-    "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "crawl4ai", "dataclasses", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "sys", "threading", "time", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
+    "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "contextlib", "crawl4ai", "dataclasses", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "subprocess", "sys", "threading", "time", "typing", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
     "eval/run/outcomes.py": {"__future__", "eval.observe.tracing", "eval.run.model_failure"},
     "console/record_reader.py": {"__future__", "json", "math", "pathlib", "re", "time"},
     "harnessgrad/execution/method_runner.py": {
@@ -1004,6 +1004,7 @@ class ImportDirectionTests(unittest.TestCase):
             if file in {"console/run_query.py", "console/launch.py",
                         "console/candidate_trial.py", "console/workbench.py",
                         "console/author_bundles.py",
+                        "eval/service/web_gateway.py",  # deadline-bound hostname resolution
                         "harnessgrad/orchestration/resume.py",
                         "harnessgrad/orchestration/readiness.py",  # version and sandbox readiness checks
                         "harnessgrad/experiment/records.py",  # Git metadata and round diffs

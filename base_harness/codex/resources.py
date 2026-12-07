@@ -207,6 +207,13 @@ def _local_marketplace(home: Path, source: dict):
     return location, entries
 
 
+class PluginPreparationError(ValueError):
+    def __init__(self, code: str, plugin: str):
+        super().__init__(code)
+        self.code = code
+        self.plugin = plugin if PLUGIN_ID.fullmatch(plugin) else None
+
+
 def activate_plugins(home: Path, config: dict, argv: list[str], env: dict) -> list[dict]:
     """Install declared candidate-local plugins with Codex's own plugin manager.
 
@@ -243,14 +250,19 @@ def activate_plugins(home: Path, config: dict, argv: list[str], env: dict) -> li
         if new_market:
             operations.insert(0, ['plugin', 'marketplace', 'add', str(location), '--json'])
         for args in operations:
-            result = subprocess.run([*argv, *args], env=env, cwd=home, capture_output=True,
-                                    text=True, encoding='utf-8', errors='replace', timeout=60)
+            try:
+                result = subprocess.run([*argv, *args], env=env, cwd=home, capture_output=True,
+                                        text=True, encoding='utf-8', errors='replace', timeout=60)
+            except subprocess.TimeoutExpired as exc:
+                raise PluginPreparationError('plugin_preparation_timeout', key) from exc
+            except OSError as exc:
+                raise PluginPreparationError('plugin_preparation_failed', key) from exc
             if result.returncode:
                 # Avoid recording configuration/provider data in an exception.
-                raise ValueError('Native Codex plugin preparation failed: ' + key)
+                raise PluginPreparationError('plugin_preparation_failed', key)
             try:
                 receipt = json.loads(result.stdout)
             except ValueError as exc:
-                raise ValueError('Native Codex plugin preparation returned no receipt') from exc
+                raise PluginPreparationError('plugin_preparation_invalid_receipt', key) from exc
             receipts.append({'operation': args[:2], 'plugin': key, 'receipt': receipt})
     return receipts

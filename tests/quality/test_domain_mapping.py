@@ -388,44 +388,40 @@ def test_fixed_validation_preserves_duplicates_and_does_not_absorb_pool():
     rows = fixture_questions(4)
     rows[1]['turns'] = deepcopy(rows[0]['turns'])
     rows[2]['turns'] = deepcopy(rows[0]['turns'])
-    result, excluded = imports.assign(rows, {'q0': 'validation', 'q1': 'validation', 'q2': 'pool', 'q3': 'pool'},
-                                      fraction=.5, seed='x')
-    assert {q['id'] for q in result['validation']} == {'q0', 'q1'}
-    assert {q['id'] for q in result['train']} == {'q3'}
-    assert len({q['family'] for q in result['validation']}) == 1
-    assert {q['id'] for q in excluded} == {'q2'}
+    result = imports.assign(rows, {'q0': 'validation', 'q1': 'validation', 'q2': 'pool', 'q3': 'pool'},
+                            fraction=.5, seed='x')
+    assert result == {'validation': rows[:2], 'train': rows[2:]}
 
 
-@pytest.mark.parametrize('overlap', ['train_duplicate', 'pool_exact', 'pool_family'])
-def test_import_publication_seals_validation_with_excluded_records(tmp_path, overlap):
-    from test_domain_customization import complete_relations
+@pytest.mark.parametrize('shared', ['train_prompt', 'pool_prompt', 'pool_family'])
+def test_import_publication_preserves_records_and_seals_validation(tmp_path, shared):
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
     rows = fixture_questions(5)
     purposes = {'q0': 'validation', 'q1': 'validation', 'q2': 'train', 'q3': 'train', 'q4': 'pool'}
-    if overlap == 'train_duplicate':
+    if shared == 'train_prompt':
         rows[3]['turns'] = deepcopy(rows[2]['turns'])
-        excluded_id, training_ids = 'q3', {'q2', 'q4'}
-    elif overlap == 'pool_exact':
+    elif shared == 'pool_prompt':
         rows[4]['turns'] = deepcopy(rows[0]['turns'])
-        excluded_id, training_ids = 'q4', {'q2', 'q3'}
     else:
         rows[4]['family'] = rows[0]['family']
-        excluded_id, training_ids = 'q4', {'q2', 'q3'}
     state['config']['data']['questions'] = 0
     state.update(import_accepted=rows, import_purposes=purposes,
                  import_records=[{'purpose': purposes[row['id']]} for row in rows],
                  data_issues=[{'id': 'q1', 'status': 'retained_original_validation_with_flag'}])
 
-    flow._publish_imports(state)
-    complete_relations(flow, state)
+    if shared == 'pool_family':
+        with pytest.raises(ValueError, match='appears in the pool and fixed validation'):
+            flow._publish_imports(state)
+        assert state['dataset'] == {'train': [], 'validation': []}
+        return
+
     flow._publish_imports(state)
 
     assert state['stage'] == 'train'
-    assert {row['id'] for row in state['dataset']['train']} == training_ids
-    assert {row['id'] for row in state['dataset']['validation']} == {'q0', 'q1'}
-    assert any(issue['id'] == excluded_id and 'reason' in issue for issue in state['data_issues'])
+    assert state['dataset'] == {'validation': rows[:2], 'train': rows[2:]}
+    assert state['data_issues'] == [{'id': 'q1', 'status': 'retained_original_validation_with_flag'}]
     version = state['validation_version']
     assert (version['count'], version['original_user_count'], version['flagged_original_count']) == (2, 2, 1)
     saved = json.loads((flow.store.root / 'validation-versions' / (version['sha256'] + '.json')).read_text())
@@ -437,20 +433,23 @@ def test_import_publication_seals_validation_with_excluded_records(tmp_path, ove
 def test_original_validation_reference_conflict_is_not_silent_filtering():
     rows = fixture_questions(2)
     rows[1]['turns'][0]['prompt'] = rows[0]['turns'][0]['prompt']
-    result, excluded = imports.assign(rows, {'q0': 'validation', 'q1': 'validation'}, fraction=.5, seed='x')
-    assert len(result['validation']) == 2 and not excluded
+    result = imports.assign(rows, {'q0': 'validation', 'q1': 'validation'}, fraction=.5, seed='x')
+    assert result['validation'] == rows
     assert result['validation'][0]['turns'][0]['scoring'] != result['validation'][1]['turns'][0]['scoring']
 
 
-def test_import_solver_gets_public_documents_but_never_original_answer_records(tmp_path):
+def test_import_trial_receives_public_documents_but_excludes_original_answer_records(tmp_path, monkeypatch):
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
-    state.update(draft_origin='import', draft=fixture_questions(1),
-                 sources=[{'id': 'guide', 'text': 'Public supporting knowledge'}],
+    state.update(stage='verify_trial', draft_origin='import', draft=fixture_questions(1), trial_ids=['q0'],
+                 sources=[{'id': 'guide', 'title': 'Guide', 'text': 'Public supporting knowledge'}],
                  import_records=[{'content': {'answer': 'private-original-answer'}}])
-    assert flow._draft_sources(state) == state['sources']
-    assert 'private-original-answer' not in json.dumps(flow._draft_sources(state))
+    captured = {}
+    monkeypatch.setattr(flow, '_agent', lambda state, role, context, awaiting: captured.update(context))
+    flow._dispatch(state)
+    assert captured['sources'] == state['sources']
+    assert 'private-original-answer' not in json.dumps(captured)
 
 
 def test_retry_instructions_do_not_replace_construction_objective(tmp_path, monkeypatch):
@@ -459,14 +458,14 @@ def test_retry_instructions_do_not_replace_construction_objective(tmp_path, monk
     state = flow.store.read()
     state.update(stage='plan', objective='Construct new validation questions.',
                  data_objective='Construct new validation questions.', data_purpose='validation',
-                 error='malformed independent solution', failed_operation={'job': 'old-solve', 'awaiting': 'solve'})
-    atomic(flow.store.root / 'jobs/old-solve/request.json',
-           {'kind': 'agent', 'payload': {'role': 'solve', 'context': {}, 'timeout': 10}})
+                 error='malformed question review', failed_operation={'job': 'old-review', 'awaiting': 'verify'})
+    atomic(flow.store.root / 'jobs/old-review/request.json',
+           {'kind': 'agent', 'payload': {'role': 'verify', 'context': {}, 'timeout': 10}})
     submitted = {}
     monkeypatch.setattr(flow.store, 'submit', lambda state, kind, payload, **kw: submitted.update(payload))
-    flow._decide(state, {'action': 'retry', 'reason': 'Repair this solution reply only.',
-                        'objective': 'Return one JSON solutions object.', 'confidence': 1})
-    assert submitted['context']['repair']['objective'] == 'Return one JSON solutions object.'
+    flow._decide(state, {'action': 'retry', 'reason': 'Repair this question review only.',
+                        'objective': 'Return one JSON reviews object.', 'confidence': 1})
+    assert submitted['context']['repair']['objective'] == 'Return one JSON reviews object.'
     assert state['objective'] == state['data_objective'] == 'Construct new validation questions.'
     captured = {}
     monkeypatch.setattr(flow, '_agent', lambda state, role, context, awaiting: captured.update(context))
@@ -474,25 +473,25 @@ def test_retry_instructions_do_not_replace_construction_objective(tmp_path, monk
     flow._dispatch(state)
     assert captured['objective'] == 'Construct new validation questions.'
     assert captured['purpose'] == 'validation'
-    assert 'solutions object' not in json.dumps(captured)
+    assert 'reviews object' not in json.dumps(captured)
 
 
 def test_import_completion_starts_generation_with_a_fresh_task_objective(tmp_path, monkeypatch):
-    from test_domain_customization import complete_relations
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
     state.update(import_accepted=fixture_questions(2), import_purposes={'q0': 'train', 'q1': 'train'},
                  objective='Repair failed import JSON only.', data_repair={'objective': 'Repair old mapping.'})
     flow._publish_imports(state)
-    complete_relations(flow, state)
-    flow._publish_imports(state)
-    assert state['stage'] == 'build' and state['data_purpose'] == 'validation'
+    assert state['stage'] == 'plan_data' and state['data_purpose'] == 'validation'
     assert state['data_objective'].startswith('Construct independent validation questions')
     assert 'data_repair' not in state
     captured = {}
     monkeypatch.setattr(flow, '_agent', lambda state, role, context, awaiting: captured.update(context))
     flow._dispatch(state)
+    assert captured['purpose'] == 'validation'
+    assert captured['constraints']['questions'] == state['config']['data']['questions']
+    assert captured['published_families'] == {'f0': 'train', 'f1': 'train'}
     assert 'Repair failed import' not in json.dumps(captured)
 
 
@@ -500,17 +499,14 @@ def test_failed_measurement_reports_persisted_partial_progress_to_main(tmp_path)
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(fixture_config(tmp_path))
     state = flow.store.read()
-    job = flow.store.root / 'jobs/partial-measurement'
-    request = {'kind': 'measure', 'payload': {}}
-    input_sha256 = digest(request)
-    state.update(stage='train', awaiting='train',
-                 pending={'id': job.name, 'input_sha256': input_sha256})
-    atomic(job / 'request.json', request)
+    state.update(stage='train', awaiting='train')
+    flow.store.submit(state, 'measure', {}, env=flow.env, launch=False)
+    pending = state['pending']
+    job = flow.store.root / 'jobs' / pending['id']
     atomic(job / 'progress.json',
            {'completed': 194, 'total': 210, 'measurement_id': 'opaque-measurement'})
     atomic(job / 'result.json', {'status': 'failed', 'error': 'actor exited',
-                                 'elapsed_s': 1, 'input_sha256': input_sha256})
-    flow.store.save(state)
+                                 'elapsed_s': 1, 'input_sha256': pending['input_sha256']})
     assert flow.step() == 'plan'
     context = flow._main_context(flow.store.read())
     assert context['workflow_progress']['active_failure']['operation']['progress'] == {

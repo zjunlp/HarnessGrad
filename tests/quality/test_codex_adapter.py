@@ -200,15 +200,18 @@ if argv[:1] == ['plugin']:
     print(json.dumps({'fixture_operation': argv[:2]}))
     raise SystemExit(0)
 assert argv[0] == 'exec'
+settings = tomllib.loads((home / 'config.toml').read_text())
+model_fields = {'model_context_window', 'model_auto_compact_token_limit', 'model_reasoning_effort'}
+overrides = {key: settings[key] for key in model_fields & settings.keys()}
+assert overrides == json.loads(os.environ.get('HG_TEST_CODEX_MODEL_OVERRIDES', '{}'))
 assert set(activity['plugins']) == expected_plugins.keys()
 assert set(activity['marketplaces']) == {key.split('@')[1] for key in expected_plugins}
 if os.environ.get('HG_AGENT_EXPECT_CODEX_ISOLATION'):
-    assert not any(key.startswith(('OPENAI_', 'CODEX_', 'HG_METHOD_', 'HG_ENV_', 'HG_JUDGE_'))
+    assert not any(key.startswith(('OPENAI_', 'CODEX_', 'HG_METHOD_', 'HG_CUSTOMIZATION_', 'HG_ENV_', 'HG_JUDGE_'))
                    and key != 'CODEX_HOME' for key in os.environ)
     assert os.environ['HG_AGENT_API_KEY'] == 'task-fixture-key'
     assert os.environ['CODEX_HOME'] != os.environ['HG_AGENT_PERSONAL_HOME_FIXTURE']
 if os.environ.get('HG_AGENT_EXPECT_PLUGIN_MCP'):
-    settings = tomllib.loads((home / 'config.toml').read_text())
     server = settings['mcp_servers']['local_fixture']
     assert server['required'] and server['command'] == 'python3'
     assert Path(server['args'][0]).read_text() == '# Local fixture\\n'
@@ -216,8 +219,15 @@ target = argv[argv.index("-o") + 1] if "-o" in argv else None
 sys.stdin.read()
 if os.environ.get("FAKE_WRITES_ANSWER"):
     open("answer.txt", "w").write("42")
-if target:
+if "FAKE_ANSWER_CONTENT" in os.environ:
+    Path("answer.txt").write_text(os.environ["FAKE_ANSWER_CONTENT"])
+if os.environ.get("FAKE_UNREADABLE_FINAL"):
+    Path(target).mkdir()
+elif target and not os.environ.get("FAKE_NO_FINAL"):
     open(target, "w").write("The user wants 17*23.\\n\\n\\n391")
+if os.environ.get("FAKE_EXEC_FAILED"):
+    print(json.dumps({"type": "turn.failed", "error": {"message": "fixture service failure"}}))
+    raise SystemExit(int(os.environ["FAKE_EXEC_FAILED"]))
 print(json.dumps({"type": "item.completed",
                   "item": {"id": "i0", "type": "agent_message", "text": "done"}}))
 print(json.dumps({"type": "turn.completed",
@@ -225,8 +235,8 @@ print(json.dumps({"type": "turn.completed",
 '''
 
 
-def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, skill_library=None,
-                   mcp=False):
+def _invoke_fake(codex, tmp_path, monkeypatch, *, writes_answer=False, skill_library=None, mcp=False,
+                 initial_answer=None):
     if shutil.which("bwrap") is None:
         pytest.skip("preparing Codex requires bubblewrap")
     with tempfile.TemporaryDirectory(prefix="hg-codex-answer-", dir="/var/tmp") as directory:
@@ -276,12 +286,28 @@ def _run_with_fake(codex, tmp_path, monkeypatch, *, writes_answer: bool, skill_l
             monkeypatch.setenv("FAKE_WRITES_ANSWER", "1")
         work = tmp_path / "work"
         work.mkdir()
-        assert codex.run({"goal": "write the answer"}, work) == 0
+        answer = work / "answer.txt"
+        if initial_answer is not None:
+            answer.write_text(initial_answer)
+        status = codex.run({"goal": "write the answer"}, work)
         rows = [json.loads(line) for line in (work / "trace.jsonl").read_text().splitlines()]
         identity = rows[0]["harness_identity"]
         assert identity["harness"] == "codex" and identity["agent_backend"] == "openai"
-        submitted = next(row for row in rows if row.get("submitted"))
-        return submitted, (work / "answer.txt").read_text()
+        return status, rows, answer
+
+
+def _run_with_fake(codex, tmp_path, monkeypatch, **options):
+    status, rows, answer = _invoke_fake(codex, tmp_path, monkeypatch, **options)
+    assert status == 0
+    return next(row for row in rows if row.get("submitted")), answer.read_text()
+
+
+def test_model_overrides_only_include_explicit_values(codex, tmp_path, monkeypatch):
+    overrides = {"model_context_window": 65536, "model_reasoning_effort": "high"}
+    monkeypatch.setattr(codex, "MODEL_OVERRIDES", {**codex.MODEL_OVERRIDES, **overrides})
+    monkeypatch.setenv("HG_TEST_CODEX_MODEL_OVERRIDES", json.dumps(overrides))
+    submitted, _ = _run_with_fake(codex, tmp_path, monkeypatch)
+    assert submitted["submitted"]
 
 
 def test_a_task_written_answer_txt_is_kept_and_wins(codex, tmp_path, monkeypatch):
@@ -310,9 +336,61 @@ def test_the_final_message_is_the_fallback_when_the_task_wrote_nothing(
     assert on_disk == submitted["answer"]
 
 
+@pytest.mark.parametrize("content", [None, " \n\N{NO-BREAK SPACE}"], ids=["missing", "blank"])
+def test_successful_codex_exit_records_an_unsubmitted_text_answer(codex, tmp_path, monkeypatch, content):
+    monkeypatch.setenv("FAKE_NO_FINAL", "1")
+    if content is not None:
+        monkeypatch.setenv("FAKE_ANSWER_CONTENT", content)
+    status, rows, answer = _invoke_fake(codex, tmp_path, monkeypatch)
+
+    assert status == 0
+    assert rows[-1] == {"submitted": False, "submission_status": "missing"}
+    if content is None:
+        assert not answer.exists()
+    else:
+        assert answer.read_text() == content
+
+
+def test_a_blank_answer_file_still_allows_the_final_message(codex, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ANSWER_CONTENT", "\N{NO-BREAK SPACE}")
+    submitted, on_disk = _run_with_fake(codex, tmp_path, monkeypatch)
+
+    assert submitted["answer_source"] == "final_message"
+    assert on_disk == submitted["answer"]
+
+
+@pytest.mark.parametrize("exit_status", [0, 2])
+def test_a_native_failure_is_not_a_missing_submission(codex, tmp_path, monkeypatch, exit_status):
+    monkeypatch.setenv("FAKE_NO_FINAL", "1")
+    monkeypatch.setenv("FAKE_EXEC_FAILED", str(exit_status))
+    status, rows, _ = _invoke_fake(codex, tmp_path, monkeypatch)
+
+    assert status == (exit_status or 1)
+    assert "error" in rows[-1]
+    assert "submission_status" not in rows[-1]
+
+
+def test_an_unreadable_final_message_is_an_execution_failure(codex, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_UNREADABLE_FINAL", "1")
+    status, rows, _ = _invoke_fake(codex, tmp_path, monkeypatch)
+
+    assert status == 1
+    assert rows[-1]["error"] == "last-message.txt must be a regular file with one link"
+
+
+def test_an_untouched_answer_file_is_kept_when_the_final_message_is_missing(codex, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_FINAL", "1")
+    status, rows, answer = _invoke_fake(codex, tmp_path, monkeypatch, initial_answer="Original input")
+
+    assert status == 1
+    assert "left the original answer file unchanged" in rows[-1]["error"]
+    assert answer.read_text() == "Original input"
+
+
 def test_personal_codex_settings_and_other_role_credentials_are_not_inherited(codex, tmp_path, monkeypatch):
     for key in ('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_PROFILE', 'HG_METHOD_API_KEY',
-                'HG_ENV_API_KEY', 'HG_JUDGE_API_KEY'):
+                'HG_ENV_API_KEY', 'HG_JUDGE_API_KEY', 'HG_CUSTOMIZATION_API_KEY',
+                'HG_CUSTOMIZATION_BASE_URL'):
         monkeypatch.setenv(key, 'synthetic-personal-value')
     personal_home = str(tmp_path / 'personal-codex')
     monkeypatch.setenv('CODEX_HOME', personal_home)

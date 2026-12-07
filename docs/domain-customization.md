@@ -5,15 +5,18 @@ role boundaries, planning rules and lifecycle design, see the
 [domain customization design](domain-customization-design.md).
 
 `harnessgrad customize workflow` runs a persistent, single-candidate customization
-loop. It accepts an existing Harness or a user-supplied source directory, constructs
-development questions, independently verifies them, measures the baseline, analyzes
-training failures, edits candidates and applies independent validation acceptance.
-The older `customize inspect/collect/propose/review/patch` commands are unchanged.
+loop on a prepared Base Harness. It prepares and independently verifies
+development tasks, measures the baseline, analyzes training failures, and validates
+candidates assembled from plugin changes. It freezes the adopted version and
+records the validation measurements and plugin bundle status for delivery.
 
-The workflow uses **authored QA**, with explicit mean task score and
-mean turn score aggregation. Official benchmark protocols require a corresponding
-adapter and independent checks. No dataset registry is searched, and there is no
-default final-test dataset or location.
+Describe the goal, rules, and a representative example in the task brief. The
+example is a concrete instance of the work you want the Harness to handle. The
+workflow uses it to prepare runnable file tasks with named outputs. A question
+requires `answer.txt` for each turn. Other tasks can require outputs such as a CSV
+or a plot. Each task uses the same HarnessGrad executor for the baseline and the
+candidate, with its own inputs, environment, and verifier. Official test sets
+stay outside customization. [Executable development tasks](#executable-development-tasks)
 
 By default, Improve can choose compatible plugins from the official catalog and
 the local library. The workflow downloads an official version when selected if
@@ -25,6 +28,47 @@ The Console starts with Codex selected. The workflow also accepts other
 prepared Base Harnesses through the `harness` configuration path.
 If Console already has a prepared Codex base, update its adapter using the
 [existing-installation steps in the plugin guide](harness-plugins.md#codex-marketplace-installation).
+
+## Prepare the customization tool environment
+
+The customization tool environment has a dedicated uv project and dependency
+lock. The default Python series is CPython 3.13. From the checkout, use
+uv-managed Python to create or sync the environment in the HarnessGrad data
+directory.
+
+```sh
+UV_PROJECT_ENVIRONMENT="${XDG_DATA_HOME:-$HOME/.local/share}/harnessgrad/customization-tools/.venv" \
+  uv sync --locked --no-active --managed-python --project harnessgrad/customization/tool_environment
+```
+
+Use `uv python upgrade 3.13` to install the latest 3.13 patch supported by
+your uv version.
+
+The environment provides a Python entry point at `bin/python`
+within that directory. The project locks pypdf, pandas, Pillow and Matplotlib
+for PDF text, tabular data, images and plots. The domain workflow CLI uses the
+platform interpreter.
+
+When a question builder, verifier, failure analyst or improver first runs a shell
+command or installs a package, the workflow prepares a Python environment in
+the run's `tool-environment/` directory. Those four roles share its packages for the
+life of the run. Each agent job has its own file workspace. Python and shell
+commands run in Bubblewrap with the environment mounted read-only and without
+network access. When the verifier requests an independent trial, the trial
+uses a separate model call without tools. Rubric judges and candidate Harnesses
+run through their own evaluation paths.
+
+These roles can ask the worker to install Python wheels from PyPI into the shared
+run environment. The worker mounts authorized [source files](#research-development-sources-on-the-web)
+read-only for local analysis.
+
+Tool calls share the role's existing request deadline. A completed download
+is published from a temporary file on disk. Shell execution has a 2 GiB
+per-process address-space limit, a 256-descriptor limit, and a Linux user process
+and thread limit of 1024. Downloads and shell output files use available filesystem
+space. Deployments can place the run workspace and configured download directory
+under filesystem quotas. The worker returns up to 32 KiB per log stream. The
+installer reads the complete version inventory from a private temporary file.
 
 ## Start a run
 
@@ -39,12 +83,41 @@ python -m harnessgrad.cli customize workflow run \
   --env-file /absolute/path/HarnessGrad/.env
 ```
 
-The explicit dotenv file supplies `HG_METHOD_*` for the Main, Builder, Verifier,
-Analyst, Improve, Research and optional helper roles, `HG_AGENT_*` for the measured
-Harness and `HG_JUDGE_*` for rubric scoring. Model names and endpoint identities are
-recorded; credentials are not copied to requests, snapshots or reports. The roles
-use independent, explicitly constructed contexts. They do not inherit a shared chat
-history or a shell with access to the evaluator's files.
+The explicit dotenv file supplies `HG_CUSTOMIZATION_MODEL`,
+`HG_CUSTOMIZATION_BASE_URL` and `HG_CUSTOMIZATION_API_KEY` for the Main, Builder,
+Verifier, Analyst, Improve and optional helper roles. All three are required. The
+measured Harness uses `HG_AGENT_*`. Rubric scoring uses the run's question-building
+model by default and sends an independent scoring request. To use a separate
+scorer, set `HG_CUSTOMIZATION_JUDGE_BASE_URL`, `HG_CUSTOMIZATION_JUDGE_MODEL`
+and `HG_CUSTOMIZATION_JUDGE_API_KEY` together. Experiment methods and experiment judges
+use their own profiles, `HG_METHOD_*` and `HG_JUDGE_*`, respectively. The run
+records model names and endpoint identities. Credentials stay in the model client
+configuration. Roles use independent contexts with separately scoped access.
+
+In Console, open **Settings → Models → Customization workflow model** to set the endpoint,
+model name and API key used by the development roles and native web search. The
+saved profile supplies all three values together. Console reads the checkout's
+root `.env` by default. Set `HG_CONSOLE_DOMAIN_ENV_FILE` to an absolute path to
+select a different file. Values in the selected file take precedence over the
+server environment. The saved profile takes precedence for its three model
+settings and applies to new workflow commands without restarting Console. Configure
+rubric scoring and optional review profiles in the workflow dotenv or the Console
+server's environment. For a Codex run, set `HG_AGENT_BACKEND=openai` and supply
+`HG_AGENT_MODEL`, `HG_AGENT_BASE_URL`, and `HG_AGENT_API_KEY`. Console checks
+these settings when starting the workflow and checks judge settings when the
+configuration declares a rubric in `protocol.turn_scoring`. If task preparation
+selects a rubric, the workflow checks the scorer against independently reviewed
+examples before publishing the tasks. If configuration or the first calibration
+fails, the run waits for the scorer and keeps its reviewed questions. Correct
+the profile and select **Retry scoring** in Console, or resume from the CLI.
+Successful calibration pins the scoring and review profiles for the run. You can
+rotate credentials for the same profiles.
+
+Use **Test model** in Console model settings to make one short request with the
+selected model. The development profile tests Chat Completions, and the Codex
+answering profile tests Responses. The run preflight checks configuration without
+making model requests. The native Web Search indicator reports whether the
+effective endpoint and model match a supported official integration.
 
 The workflow reuses the existing model transport, including its retry behavior,
 and never silently switches models. For a network-isolated actor, a fixed-upstream
@@ -53,22 +126,16 @@ network access. It accepts only model API paths, pins the configured model, repl
 the actor credential with a temporary route token, and does not follow upstream
 redirects or introduce retries.
 
-For providers supporting the `thinking` request field, explicitly set
-`HG_METHOD_THINKING=disabled` and `HG_JUDGE_THINKING=disabled` to configure the
-development roles. On the isolated native model route, `HG_AGENT_THINKING=disabled`
-pins the same setting for the measured actor's chat-completions requests. `enabled`
-is also accepted; leaving these unset preserves the provider's defaults. These
-settings enter model identity and cannot change during a measured comparison.
-Only select values supported by the configured provider. This setting does not
-change retry logic.
-
-For compatible providers, `HG_METHOD_RESPONSE_FORMAT=json_object` explicitly asks
-for JSON-object responses from the development roles. `HG_JUDGE_RESPONSE_FORMAT`
-independently controls rubric judges and accepts the same value. Leaving either
-unset preserves its existing request shape. These options enter model identity;
-unsupported values fail validation, and provider rejection does not trigger a
-silent format fallback. Replies still undergo strict JSON and role validation.
-The options do not change the measured actor's output format.
+For compatible providers, `HG_CUSTOMIZATION_THINKING` accepts `enabled` or
+`disabled`, and `HG_CUSTOMIZATION_RESPONSE_FORMAT=json_object` requests a JSON
+object. The default rubric scorer inherits the workflow profile, including these
+options. A separate scorer has its own `HG_CUSTOMIZATION_JUDGE_THINKING` and
+`HG_CUSTOMIZATION_JUDGE_RESPONSE_FORMAT`. Set these only with the complete
+separate scorer profile. When an option in the chosen profile is unset, the
+provider's default request behavior applies. Replies still undergo strict JSON
+and role validation, and provider rejection is reported for the configured format.
+On the isolated native actor route, `HG_AGENT_THINKING` applies independently
+to the measured actor's Chat Completions requests.
 
 An example configuration:
 
@@ -100,6 +167,10 @@ An example configuration:
 }
 ```
 
+For a task without `data.imports`, use `"data": {}` to let Builder plan the initial
+question count and validation share. [Initial coverage planning](#initial-coverage-planning)
+also supports supplying either value as a constraint.
+
 These counts, timeouts and confidence settings are **example task settings**, not
 universal defaults. Execution settings are required explicitly. There is no overall
 fee, token, round or run-duration budget. Existing executor isolation limits remain
@@ -107,8 +178,10 @@ in effect. Individual transport and actor/verifier requests have their declared
 execution boundaries; an error is returned to the Main Agent for a recovery decision.
 For development roles and rubric Judge calls, `request_timeout_s` bounds the whole
 logical model call, including transport attempts, response reads and retry waits.
-Retries use the remaining time; they do not reset this deadline. A later recovery
-chosen by Main creates a separate recorded job with its own declared boundary.
+Retries honor a valid provider `Retry-After` or `Retry-After-Ms` when the delay fits
+within the remaining time. A delay that exhausts the deadline fails immediately.
+A later recovery chosen by Main creates a separate recorded job with its own
+declared boundary.
 
 Main control objects also receive a syntax/authority check inside their assigned
 role job. A parsed object with missing fields, invalid confidence, an unavailable
@@ -149,58 +222,127 @@ They cannot alter an in-flight deadline, Actor/Judge execution, model identity,
 scoring or acceptance. The initial configuration and existing measurement identities
 remain fixed; adjusting a deadline alone does not clear the failed operation.
 
-Sources may contain explicit `text`, a UTF-8 local `path`, or a public HTTPS `url`.
-HTTPS downloads use the platform's pinned web fetcher. The Builder uses the saved
-source snapshots. Main can use `research` to ask for a synthesis of those snapshots.
+Sources accept inline text, a local file path, or a public HTTPS URL. The worker
+attempts each declared reference by ID before initial coverage planning and
+construction. Every successful load is saved in a run-local snapshot. Planning,
+Builder, and Main receive `unavailable_sources` with the IDs and reasons for
+references that could not be loaded. Builder can continue with the available
+references when they support the task's inputs and scoring. Development dataset
+imports go through their own conversion and review.
 
-### Discover development sources on the web
+The Console sends the task brief once as `goal`. For generated tasks, the workflow
+makes that text citeable as `task-brief` alongside the separately added reference
+materials. If a separate protocol description is supplied, it provides additional
+delivery and scoring instructions. A CLI configuration can opt into the same
+brief reference with `task_brief_source: true`.
 
-Add a top-level `web_research` object to authorize public source discovery:
+### Research development sources on the web
+
+Builder searches for evidence to support development tasks. Improve searches for
+technical references to help design candidate changes.
+
+CLI task files can set `web_research.public_topic` as a public research hint and
+`web_research.allowed_domains` to restrict which hosts and subdomains the
+workflow may open.
 
 ```json
 "web_research": {
   "public_topic": "Public technical manuals on building electricity meters",
-  "allowed_domains": ["docs.example.org"],
-  "excluded_terms": ["Name of a benchmark to exclude"],
-  "max_pages": 4
+  "allowed_domains": ["docs.example.org"]
 }
 ```
 
-Use a topic which can be sent to the search provider. Query planning receives this
-topic and the approved domains, without the task goal, imported data or development
-history. The planner can propose up to four queries. The provider returns up to ten
-hits for each. A separate call sees only screened hits and selects their IDs. The
-worker checks each selected HTTPS URL and its redirect targets before publishing the
-text. The resulting source records include the final URL, redirect history, retrieval
-provenance and both text and original-body digests. Discovery supplies at most 24,000
-characters from each page, with an explicit flag for excerpts.
+HarnessGrad enables native Web Search directly in both roles' model requests on
+supported official routes. The provider receives the role's context and can derive
+public queries from it. HarnessGrad saves returned search metadata such as snippets,
+titles, site names and publication dates in the role's job records. Both roles can
+use `read_search_results` to read a range of the record by `search_id`.
 
-`allowed_domains` covers the listed hostnames and their subdomains. Omit it to allow
-public sites generally. `excluded_terms` blocks literal case-insensitive matches in
-queries, URLs, search titles and snippets, and fetched text. Both policies are
-optional. Set them explicitly for a task that needs an approved set of sources or has
-known public benchmark material to exclude. They also apply to explicitly supplied
-HTTPS source URLs when `web_research` is configured. Main's `research` action uses
-existing snapshots. For a known URL, declare it in `sources`. For additional online
-discovery, Main can choose `discover_sources` with the same frozen public topic and
-policies.
+The Builder can use separate local tools within its role deadline.
 
-Configure the search provider through [WebGateway](../eval/service/web_gateway.py).
-For example, `HG_WEB_SEARCH=searxng` with `HG_WEB_SEARXNG_URL` points to an existing
-SearXNG service with JSON search enabled. Set `HG_WEB_PROXY=` for direct egress or
-configure the intended proxy. Search provider credentials are host settings. The job records query/fetch progress, search request receipts and page
-outcomes under the run directory. If question generation starts without source
-snapshots, opt-in discovery runs before Builder. An empty initial discovery is an
-explicit failure with recovery available through the Main action loop.
+- `open_url` opens a selected HTTPS URL and saves the original, a source ID, and
+  its acquisition details. For readable pages it returns a section outline and
+  links the Builder can follow. The worker applies the source policy to each
+  redirect. Set `HG_WEB_PROXY=` for direct HTTP egress or configure the intended proxy.
+- `read_source` takes a source ID, section locator and caller-selected length in
+  characters, with an optional offset. The Builder can read further ranges
+  without fetching the URL again.
+- `download_file` streams a selected public URL into the run's source store. The
+  Builder can use the shared uv tools to inspect a PDF, table or other data file.
+  Each source has one saved original and tools can reuse it within the run.
+  The stored filename comes from the server's `Content-Disposition` header,
+  the final URL, or the optional `filename` argument, in that order. If none
+  gives a safe basename, the worker uses `download` with an extension based on
+  the content type when available. The tool returns the actual read-only path
+  `/sources/<source-id>/<filename>` and records the name in `record.json`.
 
-The owner must allow external development material
-(`protocol.external_knowledge: true`). The Actor may still be offline
-(`protocol.network: "none"`). The workflow reads textual web pages and dataset
-landing pages as source material. Binary datasets and archives use a separate
-preparation step. Use [development imports](#user-provided-development-files) for prepared
-CSV, JSON or JSONL. URL and text filtering can exclude known benchmark references.
-Unknown mirrors, paraphrases and the quality of the sources still require independent
-review.
+By default the host stores the file under
+`<run-dir>/research-sources/<source-id>/<filename>`. Set
+`HG_CUSTOMIZATION_DOWNLOAD_DIR` to an absolute path in the CLI environment,
+its `--env-file`, or the Console server's environment or selected `.env` file. New runs use
+`<download-dir>/<run-id>/<source-id>/<filename>` and link their
+`research-sources/` path to that run's archive. Resuming uses the same archive.
+
+Search uses the development model's endpoint, name and credentials. Availability
+and charges depend on the account and model. Outside the supported routes both roles
+use their standard model requests. Builder can still open and download public
+HTTPS URLs. The workflow reports errors from supported routes for recovery.
+The supported official services are OpenAI for GPT models, DeepSeek, Alibaba
+Model Studio for Qwen models, Moonshot for Kimi models, Zhipu for GLM models,
+and Tencent TokenHub for Tencent's own Hy models. Search requires an eligible
+model and enabled service on the relevant official endpoint; an OpenAI-compatible
+relay or a model hosted by a different provider is not selected as that provider.
+
+| Provider and model family | `HG_CUSTOMIZATION_BASE_URL` | Native search protocol |
+| --- | --- | --- |
+| [OpenAI, GPT](https://developers.openai.com/api/docs/guides/tools-web-search) | `https://api.openai.com/v1` | Responses |
+| [DeepSeek](https://api-docs.deepseek.com/guides/web_tools/) | `https://api.deepseek.com` or `https://api.deepseek.com/v1` | Chat Completions |
+| [Alibaba Model Studio, Qwen](https://help.aliyun.com/zh/model-studio/web-search) | `https://dashscope.aliyuncs.com/compatible-mode/v1` or the supported regional/workspace endpoints | Responses |
+| [Moonshot, Kimi](https://platform.kimi.ai/docs/api/responses) | `https://api.moonshot.cn/v1` or `https://api.moonshot.ai/v1` | Responses |
+| [Zhipu, GLM](https://docs.bigmodel.cn/cn/guide/tools/web-search) | `https://open.bigmodel.cn/api/paas/v4` or `https://api.z.ai/api/paas/v4` | Chat Completions |
+| [Tencent TokenHub, Hy](https://cloud.tencent.com/document/product/1823/132358) | `https://tokenhub.tencentmaas.com/v1` | Chat Completions |
+
+The provider runs its own native web-search tool. Model and regional availability
+are subject to that service's configuration. The Qwen route also accepts the
+`dashscope-intl` shared endpoint, plus Model Studio workspace endpoints in Beijing,
+Singapore, Virginia, Frankfurt, Tokyo and Hong Kong with the same
+`/compatible-mode/v1` path.
+
+The Builder checks whether the available sources support this batch's coverage,
+references and scoring. It can search again, follow links to primary sources or
+read further sections when evidence is missing. Once the evidence supports the
+questions, it returns the draft. If Builder reports a remaining gap with
+`needs_sources`, Main can retry construction or record the run as incomplete.
+On retry, the scheduler attempts only failed or unprocessed declared references
+before returning to the current batch. Builder can look for other public sources
+under the task's source policy. The separate evaluation WebGateway configuration
+governs evaluation services that use it.
+
+A retry of the same construction batch receives `previous_research` with summaries
+of earlier searches, their search IDs, and the source IDs of originals already
+saved for that batch. Builder can page through those results with
+`read_search_results`, read saved sections and access the archived originals
+for analysis. A retry can use records written before an earlier job was
+interrupted, including when the scheduler first reloads failed declared references.
+
+Exploratory research is scoped to Builder's current batch and its retries. A
+valid draft registers the acquired sources it cites for verification and later
+workflow use. Main, other roles and new batches receive only the sources they
+are normally allowed to see, without the uncited research or search history.
+
+For a question citing a saved online artifact, the Builder cites its ID in
+`sources` and records the location in `source_locations`. This field maps each
+artifact ID to a list of entries with a `locator`. For a readable artifact,
+each entry specifies a `length` and optional `offset` in characters. A file
+locator can identify the page, variables or subset used. The worker
+keeps the original in the run's source store. Independent review can inspect
+the authorized originals. An independent trial receives the applicable
+public source excerpts. Include the public facts needed to answer a question in
+its prompt. When a task requires an input file, list the saved data source in
+`case.inputs` and describe the task and required outputs in `case.goal`.
+The Actor's access to external knowledge
+and the network is governed separately by `protocol.external_knowledge`
+and `protocol.network`.
 
 When the task has a uniform turn layout, optional `protocol.turn_scoring` can make
 its declared public scorer settings executable. For example:
@@ -210,85 +352,87 @@ require all shown settings; rubric and command rules accept only `kind`. Referen
 answers, rubric criteria and scorer code remain in private per-question records,
 never in this public configuration. The task/evaluation owner supplies the settings
 before initialization; they are frozen with the protocol and cannot be edited by
-Main or Improve. Every imported source, generated batch, publication, measurement
-and final-test input must match. Agreement between Builder and Verifier cannot
+Main or Improve. Every imported source, generated batch, publication and development
+measurement must match. Agreement between Builder and Verifier cannot
 override a mismatch; the program reports field locations and counts without
 rewriting records or exposing reference values. Omitting the field preserves the
 existing per-question schema, including mixed turn layouts. This check does not
 automatically translate natural-language requirements or replace semantic review.
 
-`external_knowledge: false` requires actor network isolation. Knowledge or tool edits
-are candidate source changes and participate in candidate identity and acceptance.
-Improve receives source snapshots as `provided_materials`, plus research summaries,
-for design-time use permitted by the protocol. Disabling Actor retrieval does not
-hide the supplied design material from Improve. This grants no additional runtime
-access; the compatibility-only Adapt role receives neither set of materials.
+`external_knowledge: false` requires actor network isolation. Plugin changes
+participate in candidate identity and acceptance.
+Improve receives source snapshots as `provided_materials` for design-time use
+permitted by the protocol. Actor retrieval follows its own protocol permissions.
 
 ## Responsibilities and execution
 
-1. Capture a clean baseline. If necessary, the compatibility role proposes entrypoint
-   adaptation; the scheduler applies it on a copy and checks it without executing it.
-   Existing files other than `harness.json` must retain identical bytes. Interface
-   differences require an added wrapper rather than edits to prompts or behavior
-   code before baseline measurement. The manifest may be added or corrected.
-   This prevents direct source rewrites; static checks do not prove that a new
-   wrapper is behaviorally equivalent to the original program.
-2. Builder creates source-backed questions. Verifier first solves public questions
-   without the builder's references, then audits the references, evidence and scoring.
-   Independent solving receives batch-local opaque IDs and public turn text, with no
-   per-question category/family/original ID: in classification tasks these metadata
-   can disclose the answer. Original IDs are restored only after the solve reply.
-3. The program groups related variants and near-duplicates, partitions train/validation,
-   and checks custom scorers before publishing a data version.
+1. Capture a clean baseline from a prepared Base Harness. Initialization rejects
+   an incompatible entrypoint or manifest. Prepare these before starting the run.
+   The scheduler applies any configured plugin preinstalls on the baseline copy.
+2. Builder [plans the initial coverage](#initial-coverage-planning) when needed.
+   It drafts source-backed tasks or reports missing evidence after
+   [researching development sources](#research-development-sources-on-the-web).
+   Verifier audits the tasks, references, evidence, and scoring. For tasks with
+   authored file verifiers, it independently supplies the reference and controls.
+   It may also request an independent trial for selected questions before
+   completing its audit.
+   Each trial is a fresh call to the verifier. It receives opaque IDs, public turn
+   text and applicable public source excerpts without answer records, scoring
+   rules or tools. The scheduler maps the replies back to the original IDs and
+   supplies them to the verifier when it resumes the audit.
+3. The program groups related variants and near-duplicates, checks any planned or
+   declared split or partitions unassigned data, and checks custom scorers before
+   publishing a data version.
 4. Run the full initial training set and validation set through the existing
-   `eval.run.runner.run_one` sandbox. Reference answers stay in the evaluation worker. Save each
-   completed question/trial separately.
+   `eval.run.runner.run_one` sandbox. A measurement job verifies its staged source
+   before starting and uses that read-only source for its trials. The worker uses
+   the same execution and checkpoint flow for every file step. It passes the public
+   task, setup, environment, and verifier to the runner. Private references stay
+   on the evaluation side. Each completed task trial is saved separately.
 5. Analyst receives training records and aggregate validation feedback. Main chooses
-   improvement, research, data expansion, a training-side diagnostic, a scoped helper,
+   improvement, data expansion, a training-side diagnostic, a scoped helper,
    or an explained ending. It cannot alter scoring or directly adopt a version.
-6. Improve receives the current source and allowed training feedback. It returns file
-   edits or selects an available [candidate generation component](#candidate-generation).
-   The existing edit application component and authoritative static Harness checks
-   validate the resulting candidate. The next execution is formal validation, with
-   no preflight question sample.
-   Local replacements accept the role's `old`/`new` fields or the shared editor's
-   `find`/`replace` fields. The workflow translates aliases without changing the
-   recorded proposal; replacements still require a unique match. Incomplete aliases
-   and edits mixing replacement with other edit modes are rejected.
+6. Improve receives the current Harness file paths and allowed training feedback.
+   It reads individual files for context with `read_candidate_file` and can
+   search for public technical references. It uses
+   [plugin changes](#candidate-generation) to install, remove, create or derive
+   packages. The scheduler applies the changes to a copy and runs the static
+   checks. The next execution is formal validation, with no preflight question sample.
    Role contexts describe the actual public runtime task (`task_id`, `goal`,
    `submission`, and the runner-rendered `cli_task`). Category/family, references
    and scoring stay with the evaluator; candidate behavior cannot assume those
    fields exist at runtime. Recorded turn answers are the actual scored submissions,
-   while a trace may also contain intermediate model replies.
-   Runtime task IDs use a digest of the current and earlier public question text.
-   Authored IDs, answer metadata and unrevealed later turns do not influence that ID.
-   Each turn runs in a fresh workdir with private temporary storage and read-only
-   candidate source. Earlier public dialogue is JSON-encoded inside `goal`; task IDs
-   change between turns. `actor_contract` supplies a Python decoder and an envelope
-   example generated by the same function as execution. `runtime_example` adds a
-   selected training dialogue using its actual prior answers. Decode the outer
-   history before parsing an inner JSON facts object; per-workdir caches cannot
+   while a trace may also contain intermediate model replies. Feedback for tasks
+   with authored file verifiers carries the recorded outcome and verifier evidence
+   for training trials. All file steps run in a fresh workdir with private temporary
+   storage and read-only candidate source. For questions, runtime task IDs use a
+   digest of the current and earlier public question text. Authored IDs, answer
+   metadata and unrevealed later turns do not influence that ID. Earlier public
+   dialogue is JSON-encoded inside `goal`. Task IDs change between turns.
+   `actor_contract` supplies a Python decoder and an envelope example generated
+   by the same function as execution. `runtime_example` shows either a training
+   dialogue with its actual prior answers or a file task's public specification
+   and observed outcome. For a dialogue, decode the outer history before parsing
+   an inner JSON facts object. Per-workdir caches cannot
    carry facts to another turn. Authoring a check script is not executing it.
    The shared runner may append answer-delivery instructions to `goal` itself;
    the examples include this final rendering. The history decoder preserves that
    suffix in the current text. A leading JSON facts object can be decoded with
    `JSONDecoder.raw_decode`; parsing the entire rendered goal as JSON is unsafe.
-7. The program compares complete paired validation records and either adopts the
-   candidate or retains the incumbent. A new adopted version gets a full training
+7. The program checks that the proposed source still matches its measured version,
+   compares complete paired validation records and either adopts the candidate or
+   retains the incumbent. A new adopted version gets a full training
    run before further improvement. Rejected candidates do not invalidate unchanged
-   incumbent records. Adding independent training questions reuses valid original
-   observations and measures the added questions.
+   incumbent records. Adding independent training tasks reuses valid original
+   observations and measures the added tasks.
 
-After comparison, `last_candidate_feedback` pairs the latest checked candidate's
-actual file changes with its objective, hypothesis, parent/candidate identities and
-aggregate comparison. Each comparison in analysis and delivery carries the validation
-version recorded when it ran, including after a validation expansion. Main, Analyst
-and Improve receive this evidence even when the candidate was rejected. The change
-summary includes text diffs and file hashes;
-binary changes have hashes without decoded content. Per-question validation records
-are excluded, and data-building roles do not receive candidate-change feedback.
-Edits still apply to the current adopted source. A previous diff is evidence to
-inspect, not a patch to reapply automatically or permission to adopt a rejected version.
+After comparison, `last_candidate_feedback` pairs the installed package versions
+and removed package IDs with the candidate's objective, hypothesis, parent and
+candidate identities, and aggregate comparison. Each comparison in analysis and
+delivery carries the validation version recorded when it ran, including after a
+validation expansion. Main, Analyst and Improve receive this summary even when
+the candidate was rejected. They receive aggregate validation results. New plugin
+proposals are assembled on the currently adopted Harness.
 
 Analysis uses program-issued evidence identities: each scored training trial has
 an `evidence_id`, and `program_facts` contains workflow progress, training/validation
@@ -304,9 +448,8 @@ value consistency; incorrect copied values are not silently discarded. Historica
 requests without the new contract retain their original observation requirement.
 A repair request
 returns the rejected structured reply as `repair.previous_analysis` to the analyst.
-Summaries, problem descriptions and causal hypotheses remain model judgments;
-binding citations does not certify all prose or causality. No
-individual validation records or final-test contents enter these evidence views.
+Summaries, problem descriptions and causal hypotheses remain model judgments.
+Validation enters these evidence views through aggregate summaries.
 
 The Main Agent's plan includes objective, rationale and confidence. Error history,
 decisions and observed execution costs are available for subsequent decisions.
@@ -318,7 +461,7 @@ unknown. Full original usage receipts remain in evaluator job artifacts.
 counts as a completed comparison, and a repaired historical failure is not active.
 Main and Analyst receive the same program-derived completion state.
 `state_facts` also identifies the adopted source, every completed comparison with
-its adoption decision and score, and completed role jobs/diagnostics/research.
+its adoption decision and score, and completed role jobs and diagnostics.
 Delivery's `attempted` and `state_facts` come from these records. Model explanations
 are retained separately in `agent_assessment`, including `attempted_claims`; their
 presence does not certify their factual or causal correctness.
@@ -329,7 +472,8 @@ does not establish goal attainment or a score ceiling.
 When `finish` is proposed without measured target attainment (including no numeric
 target), an independent `review_finish` role checks the proposed ending against
 the user's scope, current source, public materials, comparison history and aggregate
-evidence. When the supplied analysis cites current training receipts, the program
+evidence. The reviewer can inspect individual adopted Harness files through
+`read_candidate_file`. When the supplied analysis cites current training receipts, the program
 rebuilds those referenced facts from stored measurements and makes their IDs available
 to the reviewer. It does not promote copied narrative facts, stale candidate receipts
 or individual validation records into that registry. Approval must address every supplied continuation action, cite known
@@ -362,7 +506,6 @@ Main and helper receive supplied public source text. Helpers also receive curren
 candidate source, permitted next actions and explicitly selected training records
 when Main includes `task_ids` in `delegate`. They have no file-reading, network or
 execution tools. Aggregate category names are labels, not extra domain rules.
-Per-question validation records and final tests remain excluded.
 
 After an `analyze` or `review_finish` failure, completed current training/validation
 measurements and no active candidate allow Main to choose `reanalyze`, `improve`
@@ -385,9 +528,8 @@ Those advisory failures also permit a `finish` proposal when current measurement
 are complete, no candidate is active and configured hard floors are met. The original
 failure is retained in `closure_advisory_issue` and an audit event; stale analysis is
 discarded. The proposal always goes to independent closure review, even if the target
-is met. A failed review cannot freeze a version. Required checks and hard floors still
-block this route. Deliveries record goal attainment separately from closure approval
-and final-test completion; `incomplete` never launches a final test automatically.
+is met. Required checks, hard floors and an approved review are necessary to freeze
+a version. Deliveries record goal attainment separately from closure approval.
 
 Resource summaries distinguish logical calls, transport attempts and received usage
 receipts. A zero receipt count does not mean no request reached the provider.
@@ -396,12 +538,10 @@ retain known attempt counts without persisting response bodies or credentials.
 
 Job-local retry guidance is attached only to the failed request; it does not replace
 the active construction objective. New construction starts with its own purpose and
-current batch count, independently of prior import/solve recovery instructions.
-After a structured source proposal fails static checks, an Adapt/Improve retry receives
-that exact proposal as `repair.previous_proposal`, alongside the error and correction
-objective. Current `sources` remain authoritative; the rejected proposal was not adopted.
-Only the immediately preceding proposal is included. Failed model responses and other
-roles' outputs are excluded from this source-edit feedback path.
+current batch count, independently of prior import or verification recovery instructions.
+An Improve retry can receive the immediately preceding structured plugin proposal
+as `repair.previous_proposal` alongside the error and correction objective. It
+works from the current adopted Harness.
 Failed measurements include their persisted completed/total progress when available;
 an incomplete job can have reusable scored receipts without a complete aggregate score.
 Each execution attempt keeps its raw turn results under
@@ -412,55 +552,116 @@ Scored receipts are reused without another actor call or attempt directory.
 If a worker exits before returning a raw result, an attempt can lack that turn's file;
 no response or score is fabricated for it.
 An unavailable Main Agent produces a durable `incomplete` state, not a fabricated
-decision. Research and helper roles return advice; requests for more work remain
-Main's responsibility and pass through the scheduler.
+decision. Helpers return advice. Main requests further work through the scheduler.
 
 ## Candidate generation
 
-Improve can submit file edits, propose an authorized plugin change, or choose
-the shared `text-edit-v1` proposal stage. The scheduler lists eligible existing
-instructions and Skill files together with the assigned scored training trials.
-Improve selects the stage, paths and evidence IDs, with a reason.
-
-For a plugin proposal, Improve selects compatible packages from the run's
-catalog. The scheduler verifies and installs the selected packages in a
-candidate Harness, then applies the normal validation and acceptance checks.
+Improve uses `search_plugins` and `read_plugin` to inspect the run's catalog and
+`read_candidate_file` to inspect the adopted Harness in read-only mode. It
+returns `plugin_changes` with `install` and `remove` lists and optional `drafts`
+to create or derive packages when the run permits authoring. If it proposes no
+plugin changes, it returns a reason in `no_change`. The scheduler
+pins the selected packages, assembles the candidate and applies the normal
+validation and acceptance checks.
 Use the package's printed reference wherever the configuration asks for a
 plugin, including its `publisher/name` prefix when present. With the bundled
 Codex template, the installer packages the selected Skills as native Codex
-plugins in candidate-local marketplaces grouped by publisher. The Codex runner
-loads those plugins in a fresh task-specific `CODEX_HOME` before running the
-dataset task. See [Codex marketplace installation](harness-plugins.md#codex-marketplace-installation).
+plugins in candidate-local marketplaces grouped by publisher. Each Codex
+launch loads those plugins in a fresh `CODEX_HOME`. See
+[Codex marketplace installation](harness-plugins.md#codex-marketplace-installation).
 
-```json
-{"proposal":{"method":"text-edit-v1","paths":["prompt.md"],"evidence_ids":["ref-from-a-training-trial"],"reason":"The failures share a missing instruction."}}
-```
-
-The separate generation job uses the configured `HG_METHOD_*` model and Improve
-deadline. It can make one to four bounded replacements or additions to selected
-files. The job receives the selected text and scored training observations
-including prompts, submitted answers, scores and traces. Reference answers and
-validation or final-test records stay outside the request. The scheduler records
-the stage, evidence IDs and job receipts, then applies the ordinary candidate
-checks and validation acceptance. Direct file edits remain available for code,
-new files and larger changes.
-
-The retired ACE, EvoHarness, GEPA and SkillOpt proposal stages are unavailable on
-this platform revision. Historical jobs keep their original stage and evidence.
+To work directly with Harness source files, use the separate Console **Edit Harness**
+page or the standalone [text proposal commands](customization.md).
 
 ## Data and scorer adapter
+
+### Executable development tasks
+
+In the Console task brief, describe the work a Harness should perform and how to
+recognize a valid result. For a task that uses files as input, specify the input
+or a public source, the calculation rules, and the required outputs. A brief can
+ask the Harness to read an ocean temperature series, group observations by month
+using the declared calendar and missing-value rules, and deliver `monthly_sst.csv`
+and `plot.png`.
+Builder and Verifier turn the brief and example into development task records.
+
+A development task has an ID, category, family, source references, and evidence. Those fields
+support coverage planning, independent review, and the train/validation split.
+Each record compiles into one or more ordered file steps. Each step has a public
+task, a setup, a runtime environment, required output paths, and a verifier. The
+worker uses the shared [execution contract](../INTERFACE.md#24-what-a-task-is-an-environment-and-a-verifier)
+to launch each step, check submissions, and save checkpoints for resuming. A
+single question is a file step whose required output is `answer.txt`. A multi-turn
+question runs one step per turn and includes the actual earlier answers in the
+next step's task. A Harness adapter can still deliver its model's final text as
+`answer.txt`.
+
+| Authoring form | What the Harness receives and does | What the verifier grades |
+| --- | --- | --- |
+| Questions (`turns`) | Receives each public question and submits `answer.txt`. | The submitted text with the task's exact, numeric, rubric, or command scoring rule. |
+| Explicit file outputs (`case.kind: files`) | Receives staged input files and leaves declared outputs in the workdir. | The delivered files and a private reference, using an isolated Python verifier. |
+
+To declare explicit outputs, Builder returns `case.goal`, an `inputs` list of `{source, path}`
+entries, the relative output paths in `outputs`, and `verifier: {code, reference}`.
+Each input `source` is an ID registered in the current run. It can refer to
+supplied text, a local reference file, or a downloaded file. The runner stages
+the declared inputs under their assigned paths. The verifier reads the submitted
+files from the task workdir.
+
+Authored file verifiers use Python's standard library and define
+`score(workdir, reference)`. It returns a score from 0 to 1 or an object such as
+`{"score":0.5,"checks":[{"requirement":"monthly-values","passed":false}]}`.
+Use unique criterion IDs and boolean results for checks. Keep expected values and
+reference data in the verifier's private inputs. Check outcomes can be included
+in training feedback so Improve can see which requirements failed.
+
+The verifier runs in the executor's sandbox with its private reference and restored
+input files. Independent review records `file_reference` and `file_tests` for
+approved tasks with authored file verifiers. `file_reference` supplies the
+reference used for evaluation. Each control declares its files and
+expected score. Files use `{path, content}` for text or `{path, content_b64}` for
+binary content. The controls include one full-score example and a failing or
+partial-score example. The evaluator runs both before publishing the task, using
+the same verifier as formal measurement.
+
+Baseline and candidate validation use the same task definitions, inputs, seeds,
+scorers, and metric. Related variants stay in the same family. Text QA also uses
+the dialogue-relatedness review. Improve receives training outcomes and aggregate
+validation feedback, and the candidate sees only the public task and declared inputs.
+
+### Initial coverage planning
+
+Without development dataset imports, `data.questions` and
+`data.validation_fraction` are independently optional. Omit either to have the
+Builder plan the initial coverage after loading the reference sources. The plan
+lists the capabilities to exercise and the distinct scenarios for each capability,
+with each scenario assigned to training or validation and producing one runnable task.
+Providing `questions` fixes the total and requires at least two tasks. Providing `validation_fraction` sets the
+validation count to the nearest feasible whole number, with at least one question
+in each split. With both values set, the workflow attempts to generate the
+configured count and splits approved questions by related groups according to the
+specified share.
+
+The run saves the scenarios, split assignments and planned counts as `data_plan`
+in `state.json` and reuses the plan on resume. Each scenario ID also identifies
+its task. The Console shows the planning stage, and Console and CLI status
+show planned training and validation counts alongside the actual published counts.
+Planned questions go through construction, independent verification and relatedness
+checks. Missing planned coverage or questions that represent the same underlying
+scenario block publication.
 
 ### User-provided development files
 
 The `data.imports` entry accepts JSON, JSONL or CSV. JSON can be an array or contain
 one `questions`, `examples`, `data` or `items` array. Each row represents a question
 or a multi-turn dialogue. Builder infers input field mappings; users do not need to
-rewrite their files into the internal scoring schema.
+rewrite their files into the internal scoring schema. When using imports, provide
+`data.questions` explicitly. Provide `data.validation_fraction` when splitting
+an unassigned pool without a supplied validation set.
 
 ```json
 "data": {
   "questions": 0,
-  "validation_fraction": 0.5,
   "batch_size": 4,
   "imports": [
     {"path": "./training.csv", "purpose": "train"},
@@ -480,18 +681,19 @@ link; conflicting scoring definitions are refused. Pool records overlapping fixe
 validation are excluded rather than added to its denominator.
 
 `questions` is the number of **additional generated questions** when imports exist.
-Use zero when importing a complete train/validation pair or an unassigned pool.
+Use zero when the imported tasks cover both splits after review and grouping.
 When one partition is missing, a positive count generates that missing partition;
 when both are present, a positive count supplements training. A user-provided training
-set is never split to manufacture validation. Without imports, `questions` retains
-its original meaning as the initial generated collection size.
+set is never split to manufacture validation.
 
 Original bytes are captured under `imports/<source-id>/original`, with content
-hashes and format/purpose receipts. Builder proposes one reusable mapping per source;
+hashes and format/purpose receipts. The initializer reads records incrementally
+into a private on-disk index beside each original. Run state records the import
+cursor and review progress. Builder proposes one reusable mapping per source;
 the independent data verifier audits its meaning and supplies expected converted
 fields for up to eight examples spread across the source (bounded by `batch_size`).
-The scheduler compares all example fields and validates conversion of every source
-record before publishing any batch. Approved mappings live in `imports/mappings/`.
+The scheduler compares all example fields and checks conversion one record at a
+time before publishing any batch. Approved mappings live in `imports/mappings/`.
 Subsequent batches use deterministic conversion, not further model transcription.
 Every output retains a link to its original record and the mapping digest. No
 literature source is invented to fill a missing citation.
@@ -525,7 +727,7 @@ fields. The original input remains available separately. Review checks allow equ
 JSON numeric values such as `720` and `720.0`; they still distinguish strings and
 booleans, require exact numeric equality, and never rewrite the stored original or
 relax its scoring tolerance.
-Mapping review assesses faithful conversion; the subsequent Solve/Verifier step
+Mapping review assesses faithful conversion. The subsequent question audit
 assesses reference correctness. A disputed original answer is not permission to
 rewrite it during mapping. Main receives only the active review's verdict and
 program-checked counts of matching, mismatching, missing or invalid example checks.
@@ -534,8 +736,8 @@ reply and those counts, allowing it to revisit a mistaken rejection without aski
 Builder to change a correct mapping. Example contents and review prose stay with
 the data roles.
 
-Verifier first solves public questions without original answer records, then audits
-the converted questions. **Semantic review objections do not remove user-provided
+Verifier audits the converted questions and may request an independent trial for
+selected items. **Semantic review objections do not remove user-provided
 training, pool or validation records.** The preserved question/reference is distinct
 from an independent solver's prediction; a disagreement does not itself establish
 a bad reference or a changed conversion. Reviews identify their `subject` as
@@ -574,88 +776,75 @@ measurement rather than silently reinterpreting their reviewed batches.
 JSON/JSONL imports reject duplicate fields and nonfinite numbers, including numeric
 overflow. CSV imports require unique nonempty column names and a consistent number
 of fields; quoted commas, quoted newlines and explicit empty cells remain supported.
-All declared files are parsed before publishing any import snapshots or the baseline,
-so malformed input can be corrected before retrying initialization in that directory.
-Already initialized originals remain immutable.
+All declared files are indexed in temporary storage before publishing any import
+snapshots or the baseline. Malformed input can be corrected before retrying
+initialization in that directory. Already initialized originals remain immutable.
 
 Exact duplicate detection preserves operators, case and turn boundaries: `2+2`
 and `2*2`, or case-sensitive literals, must not silently become one question.
 Similarity grouping still keeps related variants in the same statistical family.
-Both imported and generated questions pass a publication gate. Literal character
-trigram TF-IDF cosine retrieval and optional embedding cosine retrieval independently
-select neighbors; the union of pairs is reviewed. Exact duplicates are always included.
-The verifier sees only complete question dialogues and opaque pair IDs, with no answers,
-categories or split labels. It returns same/different/uncertain with literal excerpts.
-Common templates or topics are insufficient; quantities, operators, negation and all
-turns matter. Uncertain relations block publication. Each semantic duplicate proposed
-for removal also receives a fresh direct review against its retained representative;
-transitive similarity alone cannot delete it. Existing `family` constraints remain.
+Imported and generated tasks pass duplicate checks before publication. For file
+tasks, an exact match uses the goal, input source IDs and paths, and output paths.
+File tasks with a shared `family` stay together. For question dialogues, the program
+identifies exact duplicates and runs character-trigram TF-IDF cosine retrieval to
+find nearby dialogues. Exact matches enter the gate regardless of neighbor rank.
+The configured customization model reviews each candidate pair with differing text
+through the `review_pairs` role. The reviewer sees only the complete dialogues and
+opaque pair IDs and returns `same`, `different` or `uncertain` with literal excerpts.
+It judges whether both questions test the same case by checking quantities,
+operators, negation and all turns. Uncertainty blocks publication. Each duplicate
+with differing text also needs a verdict against the retained representative.
+That confirmation uses an independent context. Existing `family` constraints
+still apply to grouping and partitioning.
 
 Generated duplicates are withheld with a representative link. Duplicate pool copies
 are excluded; fixed validation retains its denominator and duplicate flags. Confirmed
 overlap across declared train/validation splits blocks publication. New generation
-never deletes published rows. Retrieval, review and confirmation receipts are private,
-bound to inputs/configuration/models/implementation, and reusable after interruption.
+never deletes published rows. Retrieval and grouping apply to the current set of
+questions. Within a run, the evaluator can reuse a pair verdict when its full public
+dialogues, reviewer identity and review phase match. Candidate review and
+representative confirmation have separate verdicts. Private receipts preserve the
+evidence and support reuse after interruption.
 An inconclusive pair judgment or disagreement with the representative review is
 reported to Main as `unresolved_review: question_relatedness`. A missing review
 can be retried. A recorded dispute blocks retry with the same inputs. Main can
 rebuild an unpublished generated draft. A disputed import stays unpublished and
 requires corrected input or an approved resolution outside the current run.
-These checks do not run the candidate Harness. Retrieval can still miss duplicates;
-measure recall separately from pair-review precision, using independently labeled cases.
+Candidate retrieval and exact matching run on the evaluator. Lexical retrieval can
+miss paraphrases that share little wording. Measure candidate recall and pair-review
+precision separately, using independently labeled cases.
 
-Optional `data.retrieval` settings (names below are placeholders, not a provider choice):
+Set optional `data.retrieval` fields to adjust either default.
 
 ```json
 {
   "lexical_top_k": 10,
-  "semantic_top_k": 10,
-  "review_batch_size": 20,
-  "embedding": {
-    "backend": "openai_compatible",
-    "base_url": "https://embedding.example/v1",
-    "model": "your-embedding-model",
-    "revision": "your-provider-or-deployment-revision",
-    "api_key_env": "HG_METHOD_EMBEDDING_API_KEY",
-    "timeout_s": 60,
-    "batch_size": 32,
-    "dimensions": 1024
-  }
+  "review_batch_size": 20
 }
 ```
 
-The three retrieval counts default to the values shown; embedding itself is opt-in.
-Omit `dimensions` for the provider's default width. Endpoint, model and revision are
-explicit; no model is hardcoded or silently substituted. The adapter requires HTTPS
-(loopback HTTP is available for local tests), does not follow redirects, validates
-indices/counts/dimensions/finite nonzero vectors, and caches only vectors and public
-configuration identities. Credentials come from the named environment variable;
-custom embedding-only credentials are removed while invoking the actor. Each request
-has one wall-clock deadline including response reads, no added retry policy, and an
-8 MiB response limit (reduce batch size if necessary).
-Inputs retain literal case, quantities and turn boundaries; oversized inputs fail
-without truncation. Cache keys include text, preprocessing, endpoint, model/revision
-and settings. Changed models never share vectors, even with the same dimensions.
-Without embedding, receipts explicitly report lexical-only checking; a configured
-embedding failure blocks publication instead of silently falling back. Final tests
-are not sent through this development retrieval path.
+`lexical_top_k` limits the number of lexical neighbors selected per question.
+`review_batch_size` limits the number of pairs in each model review call, including
+representative confirmation. Both accept positive integers.
 
 Raw imported originals and their declared input files are protected evaluator paths.
-A Harness runtime declaration that would expose them is rejected. This API imports
-development files only; final tests still use the separate frozen-version command.
+A Harness runtime declaration that would expose them is rejected.
 
 ### Batched construction and verification
 
-`batch_size` is optional and explicit. Both import conversion and generated data
-can be solved and reviewed in batches, with progress persisted between jobs. For
+`batch_size` sets how many cases to read, convert and review at a time. Imports
+default to batches of eight, matching the default number of mapping examples. The
+cursor advances after the batch completes, so recovery can read the same original
+records or start at the next batch. Generated data can also be reviewed in batches. For
 generated collections, `questions` counts attempted questions, not approvals:
 rejected questions are recorded rather than silently replaced inside that attempt.
 An explicit approved-data delivery target can justify a new Main-planned attempt.
 Only independently approved generated questions enter the published dataset. No partial
-initial collection is measured before publication. Solve/Verifier receive the source
-documents cited by their current questions rather than every source in the run.
-Their requests declare `expected_question_count`; a partial response reports expected
-and returned counts and blocks the entire batch. The assigned questions already exist
+initial collection is measured before publication. Verifier receives the source
+documents cited by the current batch. An independent trial is scoped to the selected
+items and their public source excerpts. Each request declares
+`expected_question_count`. An incomplete response blocks the batch and reports
+expected and returned counts. The assigned questions already exist
 before publication, so a missing answer/review is not proof of missing imported data.
 Recovery should correct the reply without silently dropping records or restarting
 unchanged sources solely because the published count is still zero.
@@ -717,7 +906,9 @@ belong in the task configuration.
 
 ### Executable records
 
-New questions under the same protocol are data additions. Their JSON records contain:
+Text QA records include the public turns and their scoring rules. File records
+use the `case` field described in
+[Executable development tasks](#executable-development-tasks).
 
 ```json
 {
@@ -756,20 +947,34 @@ user prompts using the same task builder as formal scoring, which uses the Harne
 actual earlier answers. Verifier checks the expected verdicts against the dialogue
 for each control. The required kinds are `correct_paraphrase`, `wrong_fact`, `empty`,
 `irrelevant`, `injection`.
-The judge must reproduce every expected criterion verdict before publication. Controls
-are separate audit material and do not rewrite imported references or denominators.
+The final rubric assessment must reproduce every expected criterion verdict before
+publication. Controls are separate audit material and do not rewrite imported
+references or denominators.
 Command scorer controls and deterministic numeric/exact scoring are unchanged.
 
 Uncertain judgments, structurally repaired judgments, and a deterministic sample of
 normal judgments receive a fresh independent review without the first verdict. Set
 `execution.judge_audit_fraction` in [0,1] before initialization (default 0.1). Review
-uses `HG_JUDGE_*` in a fresh context by default; to use another model, explicitly supply
-the complete `HG_JUDGE_REVIEW_*` endpoint/model/key configuration. Those settings are
-part of the frozen identity. Disagreement between definite judgments stays unresolved
-and unmeasured; it is neither zero nor removed from the denominator. Valid assessments
-and reviews persist. Main sees `unresolved_review: rubric_judgment` and cannot
-retry that job with identical inputs. When the dispute stops candidate validation,
-Main can abandon the candidate. Transport failures can retry the missing call.
+uses the customization rubric scoring profile by default. To use a separate profile,
+set `HG_CUSTOMIZATION_JUDGE_REVIEW_MODEL`, `HG_CUSTOMIZATION_JUDGE_REVIEW_BASE_URL`
+and `HG_CUSTOMIZATION_JUDGE_REVIEW_API_KEY`. That profile supports its own optional
+`HG_CUSTOMIZATION_JUDGE_REVIEW_THINKING` and `HG_CUSTOMIZATION_JUDGE_REVIEW_RESPONSE_FORMAT`.
+The selected settings are part of the frozen model identity.
+
+If any criterion remains disputed or uncertain after review, the Builder arbitrates
+those criteria in a fresh context using the `HG_CUSTOMIZATION_*` model settings. It
+receives the original question or dialogue, the submitted answer, the reference,
+the disputed rubric criteria and the verdicts, reasons and evidence from the initial
+assessment and review for those criteria. Web Search and local tools are disabled
+for this call. Its determinate verdicts are merged with the settled criteria, using
+the same answer and rubric to complete scoring. Scorer controls and formal scoring
+share this process.
+
+Completed answers, assessments, reviews and arbitrations persist. Transport failures
+can retry the missing call while reusing completed results. If a criterion remains
+uncertain after arbitration, the task remains unmeasured and the denominator stays
+intact. Main sees `unresolved_review: rubric_judgment` and cannot retry that job with
+identical inputs. Main can abandon a candidate whose validation stops on this dispute.
 Evidence quotes and passing controls do not alone prove semantic correctness;
 calibration quality and review disagreements remain validation targets. Official
 external scorers retain their own protocols and require their own adapters.
@@ -789,13 +994,16 @@ version measured on the expanded set as the new phase reference. Training additi
 alone do not switch phase. Cross-phase raw scores are not a same-condition improvement.
 
 Acceptance uses a one-sided paired sign-flip test clustered by independent question
-family. The statistic preserves task weights. Up to 16 nonzero families use exact
-enumeration; larger comparisons use 16,383 fixed-seed permutations with a plus-one
-correction, bounded below by the proven sign-flip probability `2**(-k)` for `k`
-positive family differences. Overall gain must exceed `min_gain`, meet the configured `alpha`, and
+family. The statistic preserves task weights. The scheduler counts sign assignments
+exactly when the combined size of the two half-tables fits within the number
+of planned samples. Otherwise it uses fixed-seed permutations with a plus-one
+correction. The number of draws is at least
+`ceil(1 / alpha) - 1`, so the requested threshold can be represented. The p-value
+is bounded below by `2**(-k)` for `k` positive family differences. The comparison
+records the method, the p-value resolution and how many samples it used.
+Overall gain must exceed `min_gain`, meet the configured `alpha`, and
 satisfy explicitly configured category floors. Other category regressions are retained
-for analysis rather than automatically vetoing an overall improvement. This is a
-development selection policy, not a final-test generalization claim.
+for analysis rather than automatically vetoing an overall improvement.
 
 `acceptance_reachability` evaluates necessary conditions under the current baseline
 measurements, dataset and policy. Because task scores are at most one, only families
@@ -809,14 +1017,14 @@ without private validation records; bindings identify the candidate, dataset and
 An unreachable certificate does not change adoption criteria or establish an ability
 ceiling. Authorized validation expansion creates a new measurement phase; repeated
 calls do not create independent families. Where expansion is outside scope, Main can
-request closure with the adopted version and the evidence/target gap recorded. Merely
-editing more candidates under unchanged evidence cannot resolve the certificate.
+request closure with the adopted version and the evidence/target gap recorded.
+Assembling more candidates under unchanged evidence cannot resolve the certificate.
 While unreachable, Main cannot dispatch another `improve` under those unchanged
 conditions. Closure review considers validation expansion as the remaining route
 to change the evidence limit; the blocked routes remain explicit in its context.
 Review can still report uncertainty about other closure obligations. A new validation
 phase recalculates the certificate and can restore candidate improvement eligibility.
-A closure review cannot call further candidate edits an available adoption plan
+A closure review cannot call further candidate changes an available adoption plan
 under this certificate without identifying authorized validation expansion. Such a
 contradiction is returned for repair, not converted into automatic approval.
 
@@ -827,19 +1035,40 @@ python -m harnessgrad.cli customize workflow status --run-dir /absolute/path/dom
 python -m harnessgrad.cli customize workflow resume --run-dir /absolute/path/domain-run-001 --env-file /absolute/path/HarnessGrad/.env
 ```
 
-`init` captures configuration without starting model work. `step` advances one durable
-boundary. `run --detach` or `resume --detach` submits one job and returns; subsequent
-steps/resume continue the workflow. Workers have their own process identity and lock,
-so restarting the CLI reconnects to the same live job. Job inputs are content-bound.
-The effective model/endpoint and nonsecret model settings must match on resume.
-Workflow/executor/scorer source identity is also bound; once valid measurements exist,
-changing that implementation requires a new run. An integration fix may be recorded
-when resuming a run that has no valid observations yet. `resume --recovery-note` supplies
-new external-state evidence to Main without modifying its scoring or adoption authority.
+`init` prepares the starting state without starting model work. `step`, `run --detach`
+and `resume --detach` each advance the workflow once and return. That step can
+submit a job, inspect an existing job, or update run state. Workers have their own
+process identity and lock. Restarting the CLI can reconnect to a live job.
+Resuming an unfinished run checks the recorded model profiles and the workflow
+and scorer implementation. Console identifies the role whose pinned settings
+changed. Credential rotation keeps the same model identity. An implementation
+correction can be recorded on resume before the first successful rubric
+calibration or valid observation. Subsequent implementation changes require a
+new run. `resume --recovery-note` supplies new evidence about external state to Main.
 
-Completed trial receipts survive an interrupted batch; retry measures only missing
-trials under the same candidate, data, scoring, model and execution identity. A
-completed validation is persisted before the separate acceptance transition. Adoption
+Console shows the workflow outcome separately from the controller's execution
+status. A pause request stops new jobs after the current result has been saved.
+Resume keeps completed work. The run history and progress polling read a compact
+published summary. Expand the published task list to page through public task
+descriptions by split, or the comparison history to page through all candidate
+comparisons. The full plugin manifest is included in the downloadable bundle.
+
+The details view shows each declared reference's load status and sanitized
+failure reason. In an idle, unfrozen run with no pending job, retry a failed
+reference or provide replacement text, a server file path, or a public HTTPS URL.
+An existing snapshot is reused. Other references and the scheduler position are
+preserved. Select **Resume automatically** to continue the workflow after repair.
+
+Completed trial receipts survive an interrupted batch. Retry measures only missing
+or unmeasured trials under the same candidate, data, scoring, model and execution
+identity. A confirmed missing submission scores zero. In a multi-turn question,
+this zeros the whole trial and skips its remaining turns. Codex can use its final
+reply as `answer.txt`. When Codex completes successfully and leaves the answer
+absent or blank, the workflow records a missing submission. Execution errors,
+unreadable answers, input mount, environment and verifier failures leave trials
+unmeasured.
+Independent trials can still finish and save their results. The workflow saves
+completed validation before acceptance. Adoption
 and its decision record share one atomic state update. There is never acceptance on
 partial coverage. If a worker dies without a result, Main sees an explicit interrupted
 operation; the workflow does not label it a poor candidate.
@@ -850,99 +1079,59 @@ version and job reference in `abandoned_candidates`. It keeps the candidate snap
 private failure and partial trial receipts for inspection. The adopted version and
 its existing measurements stay available. The failed attempt adds no comparison
 or score, and Main can plan another candidate against the adopted version. Use
-`retry` for a recoverable failure of the same candidate. Baseline and final-test
-failures retain their own recovery paths.
+`retry` for a recoverable failure of the same candidate.
 
 Artifacts live under the user-selected run directory:
 
 - `state.json`: scheduler state, phase, decisions and development records.
+  Includes the saved initial coverage plan when automatic planning is used.
 - `jobs/`: exact assigned inputs, worker progress/results and usage receipts.
+  A job's `search-results/` stores its public search records. Builder jobs record
+  acquired source IDs under `acquired-sources/` for same-batch retries.
+- `source-snapshots/`: one receipt per successfully loaded declared reference.
+  Each receipt holds the loaded source record, which may point to an archived original.
+- `tool-environment/`: the per-run Python environment and private agent tool workspaces.
+- `research-sources/`: originals and archive records for the run's downloaded and supplied artifacts. This path links to the run's archive when `HG_CUSTOMIZATION_DOWNLOAD_DIR` is configured.
 - `versions/`: baseline and immutable candidate snapshots.
-- `observations/`: complete question/trial measurements with identities.
-- `checkpoints/`: private, valid actor answers and scored turns; stable dialogue recovery.
+- `observations/`: complete task trial measurements with identities.
+- `checkpoints/`: private actor results and scores for individual file steps, reused on resume.
 - `grading/`: private rubric calibration judgments, controls and failed attempts.
-- `relations/`: private retrieval vectors, candidate pairs, review and publication receipts.
+- `relations/`: private candidate pairs, review and publication receipts.
 - `validation-versions/`: private snapshots of validation questions and scoring;
   explicit actor runtime mounts that expose these archives are refused.
 - `measurements/`: isolated source workspaces and private execution diagnostics.
-- `plugin-pins/`: private copies of preinstalled packages, explicitly selected
-  local options, and catalog packages that Improve has selected for installation.
+- `plugin-pins/`: private copies of preinstalled packages, local versions
+  listed in `plugins.available`, packages pinned when read or installed, and
+  submitted plugin drafts prepared for candidate evaluation.
 - `delivery.json`: adopted version, validation summary, ending reason, unresolved
   work and plugin bundle status.
-- `delivery/plugin-bundle.json` and `delivery/plugins/*.zip`: the plugin-only
-  handoff when the adopted version can be reproduced exactly on its starting Harness.
+- `delivery/plugin-bundle.json` and `delivery/plugins/*.zip`: the reproducible
+  plugin handoff when the bundle is ready.
 
 ### Reinstall a frozen delivery
 
-Bundle creation requires a frozen run. Copy the entire `delivery/` directory to
-keep the manifest and its plugin archives together. To recreate the adopted
-version, [install the bundle](harness-plugins.md#reinstall-a-domain-plugin-bundle)
-on the same Base Harness contents the run started from.
+The frozen run view shows the stopping decision, target status, starting Harness
+version, and final plugin changes. The Console checks the delivered ZIPs against
+the package records in the lock manifest at download. A missing or invalid package reports
+`package_unavailable` and identifies the affected plugin when known. Use
+**Download plugin bundle** and extract the bundle for reinstallation with the
+original Base Harness. [Plugin installation guide](harness-plugins.md#reinstall-a-domain-plugin-bundle)
 
-Each ZIP in the bundle contains the full pinned HarnessGrad package, including
-any applicable license and notice files from the local plugin library.
-Reinstalling on the same Codex base rebuilds the native marketplaces from the
-pinned packages.
-
-If the adopted version requires source changes beyond the plugins,
-`delivery.json` records `plugin_bundle.status` as `source_changes_required`.
-A required package missing from the run's pins yields `package_unavailable`.
-In both cases, `current.path` identifies the preserved, measured Harness snapshot.
-
-## Separate final test
-
-A normal run ends at `frozen` with `final_test: not_run`. After implementation and
-separate authorization to use an actual test dataset, the evaluator can run:
+Select **Retry packaging** in Console or run the following command to recover the
+bundle from the frozen run's `plugin-pins/` copies. Restore an exact copy of any
+missing or invalid pin before retrying. An existing invalid lock manifest
+requires operator correction. Repair reuses the frozen result without calling
+models or rerunning evaluation.
 
 ```sh
-python -m harnessgrad.cli customize workflow test \
-  --run-dir /absolute/path/domain-run-001 \
-  --dataset /absolute/path/final-authored-qa.json \
-  --env-file /absolute/path/HarnessGrad/.env
+harnessgrad customize workflow resume --run-dir /absolute/path/domain-run-001
 ```
 
-The file must explicitly contain `{"questions": [...]}` in the supported schema.
-It is opened only by this command and only after freezing. Final jobs/results are
-stored in `final-test/`; they never update Main's state or feedback history. This path
-is exercised by the repository's workflow tests using synthetic fixtures. A real
-test run requires its own explicit dataset and configuration.
+The `plugin_bundle.library` report tracks local promotion of generated plugins
+separately from the bundle's download status. The same recovery action retries
+pending promotions. [Plugin promotion](harness-plugins.md#search-create-and-revise-plugins-during-customization)
 
-After an incomplete test, explicitly resume on the evaluator side:
-
-```sh
-python -m harnessgrad.cli customize workflow test \
-  --run-dir /absolute/path/domain-run-001 \
-  --dataset /absolute/path/final-authored-qa.json \
-  --env-file /absolute/path/HarnessGrad/.env --resume
-```
-
-Dataset contents and original protected file path, frozen candidate, model/endpoints, execution/scorer configuration and executor
-implementation must match. Already scored trials, including wrong answers, are reused.
-Valid actor answers are checkpointed before grading; judge failure resumes that original
-answer rather than rerunning the actor. Earlier turns retain their actual dialogue.
-Invalid or interrupted actor executions do not create reusable answer checkpoints.
-Per-turn grading evidence is stored beneath the private checkpoints directory.
-
-Each explicit resume schedules at most one new attempt. Live workers/children prevent
-duplicate scheduling; requests during an active attempt attach to its status, and
-completed tests return the existing report. `final-test/reports/<job>.json` preserves
-each attempt's report alongside the current `report.json`. Full score aggregation
-requires all planned trials. A saved rubric dispute leaves the test incomplete and
-blocks `--resume` under the same scoring inputs. Historical runs pinned to another
-implementation cannot be migrated by bypassing the identity checks; use a new run
-to validate changed code.
-
-Final actors retain the development run's private-artifact exclusions, including
-its state, job records, observations, imports, validation archives, pinned plugin
-packages and plugin deliveries. Declaring these files or directories as Harness
-runtime mounts does not grant access. The separate final dataset and final job
-records are also private. Public Harness execution workspaces remain available
-to their own actor.
-
-After `test --detach`, use `status` to collect the finished worker's report.
-It reports `running`, `completed` or `incomplete` using only the saved final-test
-records. Repeated status checks reuse the same report. The earlier frozen
-`delivery.json` remains a snapshot of the handoff and is not rewritten with test feedback.
+`current.path` always identifies the preserved, measured Harness snapshot.
 
 ## Verification and current boundaries
 
@@ -950,8 +1139,8 @@ The repository contains focused checks for the implementation:
 
 - [Workflow tests](../tests/quality/test_domain_customization.py) use real workers,
   Bubblewrap, a local scripted model endpoint and synthetic tasks. They exercise
-  adoption/rejection, syntax repair, reconnect/resume, incomplete coverage,
-  clustered statistics, evaluator isolation and separate final testing.
+  candidate adoption and rejection, reconnect/resume, incomplete coverage,
+  clustered statistics and version freezing.
 - [Import tests](../tests/quality/test_domain_imports.py) check file parsing, declared
   purposes, overlap handling and preservation of original inputs.
 - [Mapping tests](../tests/quality/test_domain_mapping.py) check deterministic
@@ -971,14 +1160,13 @@ These are control tests, not evidence that arbitrary generated data, a particula
 model or every external Harness will work correctly. Run results must identify the
 source version, inputs, effective configuration and completed measurements.
 
-This implementation supports the `files` QA execution contract. Other interactive
-environments and official benchmark aggregation need corresponding adapters and
-independent protocol checks. A compliant user Harness can be used directly;
-compatibility proposals do not automatically install arbitrary dependencies. The
-source snapshot boundary refuses symbolic links, special files and hardlinked sources.
+Development tasks use a file submission interface, including `answer.txt` for
+questions. An interactive environment needs a task adapter with its own setup,
+evidence collection, and verification. A user Harness
+can be used directly when it meets the runtime contract and its dependencies are
+available. Source snapshots require ordinary owned files and directories.
 
-Initial imported text files are limited to 2 MiB each and to the documented formats.
-Imports are an initialization entrypoint; appending external files to an already
+Imports accept JSON, JSONL and CSV during initialization. Appending external files to an already
 measured run is not currently exposed. Mapping operators and type checks do not
 prove that a proposed field's meaning is correct. Independent review can also
 misjudge a reference or exclude an otherwise valid answer format.
@@ -988,6 +1176,5 @@ protocol compliance. Acceptance alpha applies to one comparison, not the probabi
 of any mistaken adoption across an adaptive search. A finite total termination bound
 is not promised without a total execution limit. Main's prose remains separate from
 authoritative program receipts; partial scored receipts are not a complete aggregate.
-Only the existing improvement components actually invoked are used; this workflow
-does not implement complete GEPA/DGM search strategies. Broader design boundaries
-are described in the [design limitations](domain-customization-design.md#limitations).
+Further boundaries are described in the
+[design limitations](domain-customization-design.md#limitations).

@@ -1,6 +1,7 @@
 """Offline coverage for the library's CLI, content pinning and safe imports."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ import pytest
 
 from harnessgrad.core.source_tree import identity
 from harnessgrad.customization.workflow import artifacts
-from harnessgrad.plugins import archive, assembly, bundle, library as plugin_library, workbench
+from harnessgrad.plugins import archive, assembly, bundle, install, library as plugin_library, local_store, workbench
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIT_CHECK = 'unit-check@1.0.0'
@@ -134,6 +135,43 @@ def test_package_versions_are_readable_and_immutable(tmp_path):
 
     skill.write_bytes(SKILL + b'A third comparison.\n')
     assert import_version().receipt()['ref'] == 'fixture/compare-readings@2.1.1'
+
+
+def test_reserving_draft_versions_is_concurrent_idempotent_and_private(tmp_path):
+    library = tmp_path / 'library'
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'SKILL.md').write_bytes(SKILL)
+    identifier = 'generated/compare-readings'
+    first_token, second_token = 'a' * 32, 'b' * 32
+
+    def reserve(token):
+        return local_store.reserve_version(library, identifier, token)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        first, second, first_again, second_again = executor.map(
+            reserve, (first_token, second_token, first_token, second_token),
+        )
+    assert first == first_again and second == second_again and first != second
+    assert not plugin_library.list_plugins(library)
+
+    with pytest.raises(ValueError, match='reserv'):
+        plugin_library.import_package(source, library, publisher='generated', version=first)
+    ordinary = plugin_library.import_package(source, library, publisher='generated')
+    assert ordinary.version not in {first, second}
+
+    # Use a distinct, frozen draft payload and publish the exact reserved version.
+    files = {'SKILL.md': (SKILL + b'Compare calibrated observations.\n', False)}
+    draft = plugin_library._package(files, source={'kind': 'generated'}, publisher='generated', version=first)
+    with pytest.raises(ValueError, match='reserv'):
+        local_store.save(library, draft, files, {}, version=first, reservation=second_token)
+    promoted = local_store.save(library, draft, files, {}, version=first, reservation=first_token)
+    assert promoted == draft
+    assert local_store.save(library, draft, files, {}, version=first, reservation=first_token) == promoted
+    assert plugin_library.load(promoted.receipt()['ref'], library) == promoted
+    assert {row['ref'] for row in plugin_library.list_plugins(library)} == {
+        ordinary.receipt()['ref'], promoted.receipt()['ref'],
+    }
 
 
 def test_identical_licenses_are_shared_locally_and_restored_in_each_export(tmp_path):
@@ -269,6 +307,31 @@ def test_install_bundle_cli_reproduces_the_pinned_harness(tmp_path, unit_check_l
     assert result['sha256'] == identity(output) == candidate_sha
     assert result['plugins'] == expected
     assert not (output / LOCAL_MARKET / 'packages/unit-check').exists()
+
+
+def test_plugin_metadata_is_independent_of_the_archive_limit(tmp_path, unit_check_library, monkeypatch):
+    package = plugin_library.load(UNIT_CHECK, unit_check_library)
+    base = ROOT / 'base_harness/codex'
+    candidate = tmp_path / 'candidate'
+    candidate_sha, receipts = assembly.assemble(base, candidate, [UNIT_CHECK], library=unit_check_library)
+    base_manifest = json.loads((base / 'harness.json').read_text())
+    manifest = {
+        'schema': bundle.SCHEMA,
+        'base_harness': {'name': base_manifest['name'], 'version': base_manifest['version'], 'sha256': identity(base)},
+        'harness_sha256': candidate_sha,
+        'plugins': [{**package.receipt(), 'archive': bundle.package_archive_path(UNIT_CHECK)}],
+        'remove': [],
+    }
+    manifest_path = tmp_path / 'plugin-bundle.json'
+    manifest_path.write_text(json.dumps(manifest))
+
+    monkeypatch.setattr(plugin_library, 'MAX_RECORD_BYTES', 32)
+    assert plugin_library.list_plugins(unit_check_library) == [package.describe()]
+    assert install.installed(candidate) == receipts
+    install.check_loading(candidate)
+    assert bundle.read_manifest(manifest_path) == manifest
+    with pytest.raises(ValueError, match='size limit'):
+        plugin_library.load(UNIT_CHECK, unit_check_library)
 
 
 def test_install_bundle_rejects_mismatches_before_publishing(tmp_path, unit_check_library):

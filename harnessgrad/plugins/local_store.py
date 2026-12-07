@@ -1,8 +1,10 @@
 """Persist immutable local package versions and list their metadata."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
-import errno
+import fcntl
+from itertools import chain
 import os
 from pathlib import Path
 import re
@@ -15,6 +17,7 @@ METADATA = 'metadata.json'
 PAYLOAD = 'package.zip'
 PRESENTATION = 'presentation.json'
 MAX_PRESENTATION_BYTES = 64 * 1024
+RESERVATIONS = '.reserved-versions.json'
 
 
 def _package_directory(root, identifier):
@@ -168,7 +171,67 @@ def _version_key(version):
     return tuple(map(int, version.split('.')))
 
 
-def _assign_version(directory, package, requested):
+def _next_version(versions):
+    latest = max(versions, key=_version_key, default=None)
+    if latest is None:
+        return library.INITIAL_VERSION
+    major, minor, patch = _version_key(latest)
+    return f'{major}.{minor}.{patch + 1}'
+
+
+@contextmanager
+def _lock_package(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
+    with os.fdopen(os.open(directory / '.versions.lock', flags, 0o600), 'r+b') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+def _reservations(directory):
+    try:
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+        with os.fdopen(os.open(directory / RESERVATIONS, flags), 'rb') as stream:
+            values = manifest.decode(stream.read())
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(values, dict)
+            or any(not token or not isinstance(version, str) or not library.VERSION.fullmatch(version)
+                   for token, version in values.items())
+            or len(values) != len(set(values.values()))):
+        raise ValueError('invalid plugin version reservations')
+    return values
+
+
+def reserve_version(root, identifier, token):
+    """Reserve an invisible version before evaluation, keeping the same ref on retry."""
+    if not isinstance(token, str) or not token:
+        raise ValueError('plugin version reservation needs a token')
+    root = Path(root).expanduser().resolve()
+    directory = _package_directory(root, library.plugin_identifier(identifier))
+    with _lock_package(directory):
+        reservations = _reservations(directory)
+        if token in reservations:
+            return reservations[token]
+        selected = _next_version(chain((entry.name for entry in _version_entries(directory)),
+                                       reservations.values()))
+        reservations[token] = selected
+        with tempfile.TemporaryDirectory(prefix='.reserve-', dir=directory) as temporary:
+            staged = Path(temporary) / RESERVATIONS
+            with staged.open('w', encoding='utf-8') as stream:
+                stream.write(library._json(reservations) + '\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            staged.replace(directory / RESERVATIONS)
+        fd = os.open(directory, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return selected
+
+
+def _assign_version(directory, package, requested, reservations):
     if requested is not None:
         directory = directory / requested
         if directory.is_symlink():
@@ -181,34 +244,31 @@ def _assign_version(directory, package, requested):
     for version, description in versions:
         if description['sha256'] == package.sha256:
             return version, description
-    if not versions:
-        return library.INITIAL_VERSION, None
-    major, minor, patch = _version_key(versions[0][0])
-    return f'{major}.{minor}.{patch + 1}', None
+    return _next_version(chain((version for version, _ in versions), reservations.values())), None
 
 
-def save(root, package, payload, notices, *, version):
+def save(root, package, payload, notices, *, version, reservation=None):
     root = Path(root).expanduser().resolve()
     directory = _package_directory(root, package.identifier)
-    while True:
-        selected, existing = _assign_version(directory, package, version)
+    with _lock_package(directory):
+        reservations = _reservations(directory)
+        if reservation is not None and (not isinstance(reservation, str) or version is None
+                                        or reservations.get(reservation) != version):
+            raise ValueError('plugin version does not match its reservation')
+        selected, existing = _assign_version(directory, package, version, reservations)
         package = replace(package, version=selected)
         if existing is not None:
             if existing['sha256'] != package.sha256:
                 raise ValueError(f'plugin {package.identifier} version {selected} already has different content')
             return load(root, package.identifier, selected)
-        directory.mkdir(parents=True, exist_ok=True)
-        try:
-            with tempfile.TemporaryDirectory(prefix='.import-', dir=directory) as temporary:
-                staged = Path(temporary)
-                metadata = {'schema': 2, **package.describe(), 'licenses': license_files.store(root, notices)}
-                archive.write_files(payload, staged / PAYLOAD)
-                (staged / METADATA).write_text(library._json(metadata) + '\n', encoding='utf-8')
-                indexed = presentation.extract(payload, package.components)
-                (staged / PRESENTATION).write_text(library._json(indexed) + '\n', encoding='utf-8')
-                os.rename(staged, directory / selected)
-        except OSError as exc:
-            if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                raise
-        else:
-            return package
+        if reservation is None and selected in reservations.values():
+            raise ValueError(f'plugin {package.identifier} version {selected} is reserved by a customization run')
+        with tempfile.TemporaryDirectory(prefix='.import-', dir=directory) as temporary:
+            staged = Path(temporary)
+            metadata = {'schema': 2, **package.describe(), 'licenses': license_files.store(root, notices)}
+            archive.write_files(payload, staged / PAYLOAD)
+            (staged / METADATA).write_text(library._json(metadata) + '\n', encoding='utf-8')
+            indexed = presentation.extract(payload, package.components)
+            (staged / PRESENTATION).write_text(library._json(indexed) + '\n', encoding='utf-8')
+            os.rename(staged, directory / selected)
+        return package

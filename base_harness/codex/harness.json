@@ -1,13 +1,14 @@
 {
   "name": "codex",
   "external_adapter": "codex",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "path": ".",
   "entrypoint": "agent.py",
   "backend": "cli",
   "smoke_mock_model": "responses",
   "install": null,
   "runtime_paths": [],
+  "plugin_activation_probe": true,
   "plugin_capabilities": {
     "skill": {"format": "agent-skills", "directory": "skills", "installation": "codex-marketplace"},
     "mcp": {"format": "mcp"},

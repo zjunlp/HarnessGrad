@@ -5,7 +5,7 @@ from pathlib import Path
 FILES=('CLAUDE.md','settings.json','.mcp.json','.lsp.json')
 DIRS=('.claude-plugin','output-styles','skills','commands','agents','hooks','servers','plugins','tools')
 BLOCKED_SETTINGS={'model','apiKeyHelper','awsAuthRefresh','awsCredentialExport','forceLoginMethod','forceLoginOrgUUID','managedApiKeyHelper','primaryApiKey','apiKey','envFile'}
-BLOCKED_ENV=('ANTHROPIC_','CLAUDE_','AWS_','AZURE_','GOOGLE_','HG_AGENT_','HG_METHOD_','HG_IMPROVER_','HG_JUDGE_')
+BLOCKED_ENV=('ANTHROPIC_','CLAUDE_','AWS_','AZURE_','GOOGLE_','HG_AGENT_','HG_METHOD_','HG_CUSTOMIZATION_','HG_IMPROVER_','HG_JUDGE_')
 
 def files(path,root):
  if path.is_symlink() or path.resolve()!=root/path.relative_to(root):raise ValueError('Claude resources must be owned and cannot contain symlinks')

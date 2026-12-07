@@ -5,7 +5,8 @@ from pathlib import Path
 import time
 import uuid
 
-from .contracts import UnresolvedReview, digest, read_json, text
+from . import scorers, timeline
+from .contracts import UnresolvedReview, checkpoint_pause, digest, read_json, text
 from .store import atomic
 
 
@@ -48,42 +49,96 @@ def verdicts(reply):
     return [item['verdict'] for item in reply['criteria']]
 
 
-def assess(rule, answer, *, question, execution, scratch, judge, identity):
+class CalibrationControlIssue(scorers.ControlMismatch):
+    """A structurally invalid or reproducibly failing question-side control."""
+
+    def __init__(self, message, *, control=None, code='control_mismatch'):
+        super().__init__(message)
+        self.control = control
+        self.code = code
+
+
+def run_control(evaluate, *, expected, scratch, identity, control, total, pause_requested,
+                mismatch, **fields):
+    """Reuse a known control verdict only when its complete private input identity is pinned."""
+    checkpoint_pause(pause_requested)
+    receipt = None
+    if identity is not None:
+        binding = digest(identity)
+        receipt = Path(scratch) / 'controls' / (binding + '.json')
+    with (timeline.tags(control=control, **fields),
+          timeline.span('scorer_control', total=total) as event):
+        if receipt is not None and receipt.exists():
+            saved = read_json(receipt)
+            if saved.get('binding') != binding or type(saved.get('matched')) is not bool:
+                raise ValueError('invalid saved scorer control receipt')
+            matched = saved['matched']
+            event['status'] = 'reused'
+        else:
+            try:
+                value = evaluate()
+            except (ValueError, RuntimeError, OSError) as exc:
+                if issue := getattr(exc, 'calibration_issue', None):
+                    event['code'] = issue['code']
+                # Preserve this safe location if a sandbox scorer fails before
+                # it can supply an ordinary verdict or mismatch result.
+                exc.control = control
+                raise
+            matched = value == expected
+            if type(value) in (int, float):
+                event['score'] = value
+            if receipt is not None:
+                atomic(receipt, {'binding': binding, 'matched': matched,
+                                 'task_id': fields['task_id'], 'turn': fields.get('turn'),
+                                 'control': control, 'kind': fields['operation']})
+        if not matched:
+            event['code'] = 'control_mismatch'
+            raise mismatch()
+
+
+def assess(rule, answer, *, question, execution, scratch, judge, identity, pause_requested=None):
     context = {'question': question, 'answer': answer, 'reference': rule['reference'],
                'criteria': rule['criteria'], 'judgment_contract': 'answer_evidence_v1'}
     binding = digest({'context': context, 'execution': execution, 'identity': identity})
     root = Path(scratch) / 'grading' / binding
     root.mkdir(parents=True, exist_ok=True)
 
-    def call(role, filename):
+    def call(role, filename, *, request=context, receipt_binding=binding):
+        checkpoint_pause(pause_requested)
+        operation = filename.removesuffix('.json')
         path = root / filename
-        if path.exists():
-            saved = read_json(path)
-            if saved['binding'] != binding:
-                raise ValueError('judgment cache identity changed')
-            validate(saved['output']['reply'], context)
-            return saved['output']
-        attempt = root / ('attempt-' + uuid.uuid4().hex + '.json')
-        started = time.monotonic()
-        atomic(attempt, {'role': role, 'binding': binding, 'status': 'started', 'context': context})
-        try:
-            output = judge(role, context, timeout=execution['request_timeout_s'])
-            checked = validate(output['reply'], context)
-        except Exception as exc:
-            # Detailed model data stays on the evaluator side, never in Main's error.
-            record = {'role': role, 'binding': binding, 'status': 'failed', 'context': context,
-                      'error_type': type(exc).__name__, 'elapsed_s': time.monotonic() - started}
-            if 'output' in locals():
-                record['output'] = output
-            if hasattr(exc, 'repairs'):
-                record['repairs'] = exc.repairs
-            atomic(attempt, record)
-            raise
-        output = {**output, 'reply': checked}
-        atomic(path, {'binding': binding, 'output': output})
-        atomic(attempt, {'role': role, 'binding': binding, 'status': 'completed', 'context': context,
-                         'output': output, 'elapsed_s': time.monotonic() - started})
-        return output
+        criteria = len(request['criteria'])
+        with timeline.span('rubric_assessment', role=role, operation=operation, total=criteria,
+                           timeout_s=execution['request_timeout_s']) as event:
+            if path.exists():
+                saved = read_json(path)
+                if saved['binding'] != receipt_binding:
+                    raise ValueError('judgment cache identity changed')
+                validate(saved['output']['reply'], request)
+                event.update(status='reused', completed=criteria)
+                return saved['output']
+            attempt = root / ('attempt-' + uuid.uuid4().hex + '.json')
+            started = time.monotonic()
+            record = {'role': role, 'binding': receipt_binding, 'context': request}
+            atomic(attempt, {**record, 'status': 'started'})
+            try:
+                output = judge(role, request, timeout=execution['request_timeout_s'])
+                checked = validate(output['reply'], request)
+            except Exception as exc:
+                # Detailed model data stays on the evaluator side, never in Main's error.
+                record.update(status='failed', error_type=type(exc).__name__, elapsed_s=time.monotonic() - started)
+                if 'output' in locals():
+                    record['output'] = output
+                if hasattr(exc, 'repairs'):
+                    record['repairs'] = exc.repairs
+                atomic(attempt, record)
+                raise
+            output = {**output, 'reply': checked}
+            atomic(path, {'binding': receipt_binding, 'output': output})
+            atomic(attempt, {**record, 'status': 'completed',
+                             'output': output, 'elapsed_s': time.monotonic() - started})
+            event['completed'] = criteria
+            return output
 
     first = call('judge', 'assessment.json')
     initial = verdicts(first['reply'])
@@ -94,20 +149,42 @@ def assess(rule, answer, *, question, execution, scratch, judge, identity):
         # Fresh call receives the same materials, not the first verdict/reason.
         review = call('judge_review', 'review.json')
     resolved = initial[:]
+    adjudication = None
+    disputed = []
     if review:
         for index, second in enumerate(verdicts(review['reply'])):
             if resolved[index] == 'uncertain':
                 resolved[index] = second
             elif second != resolved[index]:
                 resolved[index] = 'uncertain'
+        disputed = [index for index, verdict in enumerate(resolved) if verdict == 'uncertain']
+        if disputed:
+            request = {
+                **context,
+                'build_mode': 'rubric_adjudication',
+                'criteria': [context['criteria'][index] for index in disputed],
+                'prior_judgments': [
+                    {
+                        'assessment': {**first['reply']['criteria'][original], 'index': compact},
+                        'review': {**review['reply']['criteria'][original], 'index': compact},
+                    }
+                    for compact, original in enumerate(disputed)
+                ],
+            }
+            adjudication_binding = digest({'assessment_binding': binding, 'indices': disputed, 'context': request})
+            adjudication = call('build', 'adjudication.json', request=request, receipt_binding=adjudication_binding)
+            for index, verdict in zip(disputed, verdicts(adjudication['reply']), strict=True):
+                resolved[index] = verdict
     audit = {'binding': binding, 'identity': identity, 'assessment': first,
              'review': review, 'sampled': sampled, 'resolved_verdicts': resolved,
              'status': 'unresolved' if 'uncertain' in resolved else 'scored'}
+    if adjudication:
+        audit.update(adjudication=adjudication, adjudicated_indices=disputed)
     atomic(root / 'audit.json', audit)
     if audit['status'] == 'unresolved':
         # Retained valid judgments prevent retries from shopping for a favorable score.
         raise UnresolvedReview('rubric_judgment', 'rubric judgment is unresolved; no score may enter aggregation')
-    usages = [o.get('usage') or {} for o in (first, review) if o]
+    usages = [o.get('usage') or {} for o in (first, review, adjudication) if o]
     usage = {key: sum(u.get(key, 0) for u in usages) for key in ('logical_calls', 'transport_attempts')}
     usage['calls'] = [call for u in usages for call in u.get('calls', [])]
     return {'score': sum(v == 'met' for v in resolved) / len(resolved),

@@ -210,16 +210,18 @@ def test_preparation_binds_untyped_runtime_environment(tmp_path):
             assert {p.name: p.read_bytes() for p in run.iterdir()} == before
 
 
-def test_hg_snapshot_redacts_secrets_and_ignores_console_environment():
+def test_hg_snapshot_redacts_secrets_and_ignores_console_and_customization_settings():
     from harnessgrad.execution.run_namespace import effective_hg_environment
     a = effective_hg_environment({'HG_AGENT_API_KEY': 'sensitive-a',
         'HG_JUDGE_TOKEN': 'secret-a', 'HG_CONSOLE_TOKEN': 'a', 'HG_APPWORLD_POOL': 'test',
-        'HG_JUDGE_MAX_OUTPUT_TOKENS': '42'})
+        'HG_JUDGE_MAX_OUTPUT_TOKENS': '42', 'HG_CUSTOMIZATION_MODEL': 'customization-a'})
     b = effective_hg_environment({'HG_AGENT_API_KEY': 'sensitive-b',
         'HG_JUDGE_TOKEN': 'secret-b', 'HG_CONSOLE_TOKEN': 'b', 'HG_APPWORLD_POOL': 'test',
-        'HG_JUDGE_MAX_OUTPUT_TOKENS': '42'})
+        'HG_JUDGE_MAX_OUTPUT_TOKENS': '42', 'HG_CUSTOMIZATION_MODEL': 'customization-b',
+        'HG_CUSTOMIZATION_API_KEY': 'customization-credential'})
     assert a == b
     assert a['HG_AGENT_API_KEY'] == {'present': True}
     assert a['HG_JUDGE_MAX_OUTPUT_TOKENS'] == '42'
     assert 'HG_CONSOLE_TOKEN' not in a
+    assert 'HG_CUSTOMIZATION_MODEL' not in a
     assert 'sensitive' not in repr(a) and 'secret-a' not in repr(a)

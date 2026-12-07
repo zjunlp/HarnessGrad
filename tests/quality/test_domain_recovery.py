@@ -7,7 +7,9 @@ import time
 
 import pytest
 
-from harnessgrad.customization.workflow import agents, data, engine, stopping, store, worker
+from eval.ckpt import source_tree
+from harnessgrad.core.source_tree import identity
+from harnessgrad.customization.workflow import agents, data, engine, execution, stopping, store, timeline, worker
 from harnessgrad.customization.workflow.contracts import digest, read_json
 from harnessgrad.customization.workflow.engine import Workflow, resource_records
 from harnessgrad.customization.workflow.store import atomic, lock
@@ -15,9 +17,9 @@ from methods.endpoint_client import EndpointError
 from test_domain_customization import endpoint, fixture_config, fixture_questions, drive
 
 
-def prepared(tmp_path, env, *, score=0.5):
+def prepared(tmp_path, env, *, score=0.5, config=None):
     flow = Workflow(tmp_path / 'run', env=env)
-    flow.initialize(fixture_config(tmp_path))
+    flow.initialize(fixture_config(tmp_path) if config is None else config)
     state = flow.store.read()
     state['stage'] = 'plan'
     state['sources'] = [{'id': 'provided', 'text': 'Primary rule: reverse the label.'}]
@@ -64,6 +66,8 @@ def test_waiting_scheduler_skips_run_checks_and_request_reads(pending_job, monke
     flow, _, directory = pending_job
     state_path = flow.store.root / 'state.json'
     original_state = state_path.read_bytes()
+    timeline_path = flow.store.root / timeline.FILENAME
+    original_timeline = timeline_path.read_bytes()
 
     def unexpected_check(*args, **kwargs):
         pytest.fail('an active job wait performed validation or relaunched the worker')
@@ -92,6 +96,7 @@ def test_waiting_scheduler_skips_run_checks_and_request_reads(pending_job, monke
         for _ in range(3):
             assert flow.step() == 'running'
     assert state_path.read_bytes() == original_state
+    assert timeline_path.read_bytes() == original_timeline
 
 
 @pytest.mark.parametrize('has_result', [False, True], ids=['relaunch', 'consume'])
@@ -157,6 +162,209 @@ def test_scheduler_consumes_a_single_verified_request(pending_job, monkeypatch):
     assert any(event['kind'] == 'job_completed' for event in completed['events'])
 
 
+@pytest.mark.parametrize('operation', ['plan', 'analyze', 'accept', 'publish', 'resume', 'status'])
+def test_validation_snapshot_is_hashed_once_per_operation(tmp_path, monkeypatch, operation):
+    flow, state = prepared(tmp_path, {})
+    flow._seal_validation(state)
+    version = state['validation_version']
+    snapshot_path = flow.store.root / 'validation-versions' / (version['sha256'] + '.json')
+    if operation == 'accept':
+        state['candidate'] = state['current']
+        state['candidate_measurements'] = state['validation_measurements']
+    elif operation == 'publish':
+        state.update(data_purpose='train', verified=fixture_questions(13)[12:])
+    if operation not in ('resume', 'status'):
+        state['stage'] = operation
+    flow.store.save(state)
+    monkeypatch.setattr(flow.store, 'launch', lambda *args, **kwargs: None)
+    original = flow._validation_snapshot
+    fingerprints = []
+
+    def count_snapshot(loaded):
+        fingerprint, snapshot = original(loaded)
+        fingerprints.append(fingerprint)
+        return fingerprint, snapshot
+
+    monkeypatch.setattr(flow, '_validation_snapshot', count_snapshot)
+    if operation in ('resume', 'status'):
+        report = getattr(flow, operation)()
+        assert report['validation']['version'] == version
+    else:
+        flow.step()
+        updated = flow.store.read()
+        assert updated['error'] is None
+        if operation in ('plan', 'analyze'):
+            request = read_json(flow.store.root / 'jobs' / updated['pending']['id'] / 'request.json')
+            context = request['payload']['context']
+            assert context['validation'] == context['state_facts']['validation']
+            assert context['validation']['version'] == version
+        elif operation == 'publish':
+            assert len(updated['dataset']['train']) == 7
+            assert updated['validation_version'] == version
+            assert read_json(snapshot_path)['version'] == version
+        else:
+            assert updated['last_candidate_feedback'] is None
+            assert updated['history'][-1]['validation_version'] == version
+    assert fingerprints == [version['sha256']]
+
+
+@pytest.mark.parametrize('changed', ['question', 'scorer'])
+def test_status_rechecks_validation_after_a_successful_read(tmp_path, changed):
+    flow, state = prepared(tmp_path, {})
+    question = state['dataset']['validation'][0]['turns'][0]
+    question['scoring'] = {'kind': 'command', 'scorer': 'shared', 'params': {}}
+    state['scorers'] = {'shared': {'kind': 'text', 'code': 'def score(answer, params): return 1'}}
+    flow._seal_validation(state)
+    flow.store.save(state)
+    assert flow.status()['validation']['count'] == len(state['dataset']['validation'])
+
+    if changed == 'question':
+        question['prompt'] = 'Changed after status.'
+    else:
+        state['scorers']['shared']['code'] = 'def score(answer, params): return 0'
+    flow.store.save(state)
+    with pytest.raises(ValueError, match='fixed validation version changed'):
+        flow.status()
+
+
+def test_scheduler_launches_deferred_job_and_reports_loss_after_worker_started(pending_job, monkeypatch):
+    flow, _, directory = pending_job
+    launches = []
+    monkeypatch.setattr(flow.store, 'launch', lambda jid, **kwargs: launches.append(jid))
+    assert not (directory / 'launch.json').exists()
+    assert flow.step() == 'running'
+    atomic(directory / 'launch.json', {'process': None, 'at': 0})
+    atomic(directory / 'started.json', {'pgid': 12345})
+    monkeypatch.setattr(store, 'group_active', lambda pgid: False)
+    assert flow.step() == 'plan'
+    assert launches == [directory.name]
+
+    rows = [json.loads(line) for line in (flow.store.root / timeline.FILENAME).read_text().splitlines()]
+    jobs = [row for row in rows if row['event'] == 'job' and row['job'] == directory.name]
+    assert [row['status'] for row in jobs] == ['scheduled', 'launching', 'launching', 'interrupted']
+    assert jobs[-2]['fields']['code'] == 'deferred_launch'
+    assert jobs[-1]['fields']['code'] == 'worker_lost'
+
+
+@pytest.mark.parametrize(('stage', 'after_failure', 'failure_field'), [
+    ('sources', 'plan', 'failed_operation'),
+    ('plan', 'main_blocked', 'main_failure'),
+])
+@pytest.mark.parametrize('initially_alive', [False, True], ids=['exits_at_launch', 'exits_while_waiting'])
+def test_worker_start_failure_reaches_the_scheduler_without_relaunch(
+        tmp_path, monkeypatch, stage, after_failure, failure_field, initially_alive):
+    flow, state = prepared(tmp_path, {'HG_PLUGIN_CATALOG_OFFLINE': '1',
+                                     'HG_PLUGIN_LIBRARY': str(tmp_path / 'plugins')})
+    state['stage'] = stage
+    flow.store.save(state)
+    launches = []
+
+    class Worker:
+        pid = 12345
+        returncode = None if initially_alive else 23
+
+        def poll(self):
+            return self.returncode
+
+    worker = Worker()
+
+    def start(command, **kwargs):
+        launches.append(command)
+        return worker
+
+    monkeypatch.setattr(store.subprocess, 'Popen', start)
+    monkeypatch.setattr(store, 'process_identity', lambda pid: None)
+    flow.step()
+    pending = flow.store.read()['pending']
+    job = pending['id']
+    directory = flow.store.root / 'jobs' / job
+    assert not (directory / 'started.json').exists()
+    if initially_alive:
+        assert flow.step() == 'running'
+        assert not (directory / 'result.json').exists()
+        worker.returncode = 23
+    assert flow.step() == after_failure
+
+    current = flow.store.read()
+    assert current['pending'] is None
+    failure = current[failure_field]
+    assert failure['job'] == job and failure['awaiting'] == stage
+    diagnostics = failure['diagnostics']
+    assert diagnostics['failure'] == 'worker_start_failed'
+    assert diagnostics['phase'] == 'startup'
+    assert diagnostics['exit_code'] == 23
+    assert diagnostics['log_path'] == f'jobs/{job}/worker.log'
+    result = flow.store.result(job)
+    assert result['status'] == 'failed' and result['input_sha256'] == pending['input_sha256']
+    assert result['diagnostics'] == diagnostics
+    assert any(row['event'] == 'job' and row['job'] == job and row['status'] == 'failed'
+               and row['fields']['code'] == 'worker_start_failed' and row['fields']['phase'] == 'startup'
+               and row['fields']['exit_code'] == 23 for row in timeline.page(flow.store.root)['events'])
+    assert len(launches) == 1
+
+    if stage == 'sources':
+        flow._decide(current, decision('retry', job_id=job), launch_retries=False)
+        retry = current['pending']
+        assert retry['id'] != job and retry['kind'] == 'sources'
+        assert flow.store.checked_request(retry)['payload'] == flow.store.checked_request(pending)['payload']
+        assert any(row['event'] == 'job' and row['job'] == retry['id']
+                   and row['status'] == 'scheduled' and row['fields']['linked_job'] == job
+                   for row in timeline.page(flow.store.root)['events'])
+    else:
+        assert flow.step() == 'main_blocked'
+        assert len(launches) == 1
+
+
+def test_worker_start_failure_with_only_a_durable_launch_record(pending_job, monkeypatch):
+    flow, state, directory = pending_job
+    process = {'pid': 12345, 'start': '100', 'boot': 'fixture-boot'}
+    atomic(directory / 'launch.json', {'pid': process['pid'], 'process': process, 'at': 0})
+    monkeypatch.setattr(store, 'process_identity', lambda pid: None)
+    reopened = Workflow(flow.store.root, env=flow.env)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail('a dead worker has already attempted this job')
+
+    monkeypatch.setattr(reopened.store, 'launch', unexpected_launch)
+    assert reopened.step() == 'plan'
+    current = reopened.store.read()
+    assert current['pending'] is None
+    failure = current['failed_operation']
+    assert failure['job'] == state['pending']['id']
+    assert failure['diagnostics']['failure'] == 'worker_start_failed'
+    assert failure['diagnostics']['phase'] == 'startup'
+    assert failure['diagnostics']['log_path'] == f'jobs/{directory.name}/worker.log'
+    assert failure['diagnostics'].get('exit_code') is None
+    assert reopened.store.result(directory.name)['status'] == 'failed'
+
+
+def test_worker_popen_error_becomes_a_safe_startup_failure(tmp_path, monkeypatch):
+    flow, state = prepared(tmp_path, {'HG_PLUGIN_CATALOG_OFFLINE': '1',
+                                     'HG_PLUGIN_LIBRARY': str(tmp_path / 'plugins')})
+    state['stage'] = 'sources'
+    flow.store.save(state)
+    launches = []
+
+    def fail_start(command, **kwargs):
+        launches.append(command)
+        raise OSError('Synthetic private process invocation details.')
+
+    monkeypatch.setattr(store.subprocess, 'Popen', fail_start)
+    assert flow.step() == 'sources'
+    pending = flow.store.read()['pending']
+    assert flow.step() == 'plan'
+    current = flow.store.read()
+    assert current['pending'] is None and len(launches) == 1
+    failure = current['failed_operation']
+    assert failure['awaiting'] == 'sources' and failure['job'] == pending['id']
+    assert failure['diagnostics']['failure'] == 'worker_start_failed'
+    assert failure['diagnostics']['phase'] == 'startup'
+    assert failure['diagnostics']['log_path'] == f"jobs/{failure['job']}/worker.log"
+    assert failure['diagnostics'].get('exit_code') is None
+    assert 'Synthetic private process invocation details.' not in current['error']
+    assert flow.store.result(pending['id'])['status'] == 'failed'
+
+
 def test_worker_rejects_modified_request_before_execution(pending_job, monkeypatch):
     _, state, directory = pending_job
     request_path = directory / 'request.json'
@@ -220,6 +428,60 @@ def test_helper_gets_materials_current_code_and_only_selected_training(tmp_path,
     assert 'reanalyze' in flow._main_context(state)['allowed_actions']
 
 
+def test_required_failure_stays_actionable_through_helper_and_main_failure(tmp_path):
+    flow, state = prepared(tmp_path, {})
+    state['awaiting'] = 'verify'
+    timeline.record('model_request', 'timeout', directory=flow.store.root, job='required-verify',
+                    code='deadline_exhausted', elapsed_s=20.0, reply='private-synthetic-response')
+    timeline.record('model_request', 'failed', directory=flow.store.root, job='unrelated', code='other-job')
+    flow._failed_job(state, {'role': 'verify'}, {'status': 'failed', 'error': 'Required verification failed.'},
+                     'required-verify')
+    original = deepcopy(state['failed_operation'])
+    assert original['activity'] == [{'event': 'model_request', 'status': 'timeout',
+                                     'code': 'deadline_exhausted', 'elapsed_s': 20.0}]
+
+    flow._failure(state, 'Optional helper failed.', {'awaiting': 'helper', 'job': 'optional-helper'})
+    assert state['failed_operation'] == original
+    assert state['helper_failure']['job'] == 'optional-helper'
+    flow._failure(state, 'The Main reply could not be read.', {'awaiting': 'plan', 'job': 'failed-main',
+                  'diagnostics': {'failure': 'invalid_json'}})
+    assert state['stage'] == 'main_blocked'
+    assert state['failed_operation'] == original
+    assert state['error'] == 'Required verification failed.'
+    assert not (flow.store.root / 'delivery.json').exists()
+
+    flow.store.save(state)
+    flow.resume(recovery_note='The model endpoint is reachable again.')
+    resumed = flow.store.read()
+    assert resumed['stage'] == 'plan'
+    context = flow._main_context(resumed)
+    assert context['retry_job_id'] == 'required-verify'
+    assert context['previous_main_failure']['job'] == 'failed-main'
+    assert context['helper_failure']['job'] == 'optional-helper'
+
+
+def test_main_failure_activity_keeps_an_earlier_job_acquisition_failure(tmp_path):
+    flow, state = prepared(tmp_path, {})
+    root, jid = flow.store.root, 'failed-job'
+    state['awaiting'] = 'analyze'
+    timeline.record('web_fetch', 'failed', directory=root, job='earlier-job', code='unrelated')
+    timeline.record('job', 'scheduled', directory=root, job=jid)
+    timeline.record('web_fetch', 'timeout', directory=root, job=jid, phase='response_headers',
+                    code='operation_deadline', host='example.org', url='https://example.org/private')
+    for call in range(60):
+        timeline.record('model_request', 'completed', directory=root, job=jid, call=call)
+    timeline.record('model_request', 'failed', directory=root, job='other-job', code='unrelated')
+    flow._failed_job(state, {'role': 'analyze'}, {'status': 'failed', 'error': 'Synthetic job failed.'}, jid)
+
+    failure = flow._main_context(state)['failed_operation']
+    assert failure['activity_truncated'] is True
+    assert failure['earlier_acquisition_failure'] == {
+        'event': 'web_fetch', 'status': 'timeout', 'phase': 'response_headers',
+        'code': 'operation_deadline', 'host': 'example.org'}
+    assert failure['activity'] and all(row['event'] == 'model_request' and row['status'] == 'completed'
+                                       for row in failure['activity'])
+
+
 def test_reanalyze_scopes_existing_receipts_but_preserves_full_aggregates(tmp_path, endpoint, monkeypatch):
     env, _, _ = endpoint
     flow, state = prepared(tmp_path, env)
@@ -241,7 +503,7 @@ def test_reanalyze_scopes_existing_receipts_but_preserves_full_aggregates(tmp_pa
     assert any(e['kind'] == 'advisory_failure_replanned' for e in state['events'])
 
 
-@pytest.mark.parametrize('operation', ['verify', 'check_scorers', 'train', 'validate_candidate', 'adapt'])
+@pytest.mark.parametrize('operation', ['verify', 'check_scorers', 'train', 'validate_candidate', 'build'])
 def test_required_failures_cannot_use_advisory_escape(tmp_path, endpoint, operation):
     env, _, _ = endpoint
     flow, state = prepared(tmp_path, env)
@@ -302,6 +564,11 @@ def test_real_finish_review_can_reject_then_approve_a_scoped_ending_below_target
 def test_real_worker_recovers_advisory_failure_into_full_measured_improvement(tmp_path, endpoint):
     env, _, _ = endpoint
     flow, state = prepared(tmp_path, env, score=0.0)
+    state['stage'] = 'validate_current'
+    flow.store.save(state)
+    flow.step()
+    state = complete_job(flow)
+    assert state['stage'] == 'analyze'
     flow._failure(state, 'analysis endpoint unavailable', {'awaiting': 'analyze', 'job': 'failed'})
     state['analysis'] = {'summary': 'Stale unsupported advice.'}
     flow._decide(state, decision('improve'))
@@ -311,7 +578,8 @@ def test_real_worker_recovers_advisory_failure_into_full_measured_improvement(tm
     assert result['stage'] == 'frozen' and result['stop_basis'] == 'target_met'
     comparisons = [h for h in result['history'] if h['kind'] == 'acceptance']
     assert len(comparisons) == 1 and comparisons[0]['candidate']['count'] == 6
-    assert len(result['train_measurements']) == 6
+    assert not result['train_measurements']
+    assert flow._completion(result)['validation_complete']
 
 
 def test_initial_transport_failure_keeps_attempts_and_unknown_usage(tmp_path, monkeypatch):
@@ -319,7 +587,7 @@ def test_initial_transport_failure_keeps_attempts_and_unknown_usage(tmp_path, mo
         def complete(self, **kwargs):
             raise EndpointError('method endpoint transport failed after 2 attempt(s)',
                                 response_received=False, attempts=2)
-    env = {'HG_METHOD_MODEL': 'fixture'}
+    env = {'HG_CUSTOMIZATION_MODEL': 'fixture'}
     monkeypatch.setattr(worker, 'execute', lambda *args: agents.invoke(
         'analyze', {}, timeout=2, env=env, client=Client()))
     job = tmp_path / 'job';job.mkdir()
@@ -497,3 +765,89 @@ def test_candidate_scoring_dispute_survives_helper_failure_and_can_be_abandoned(
     assert 'improve' in flow._main_context(state)['allowed_actions']
     abandoned, = flow._state_facts(state)['abandoned_candidates']
     assert abandoned['unresolved_review'] == 'rubric_judgment' and abandoned['job'] == 'disputed-score'
+
+
+def test_measurement_checks_one_workspace_for_all_trials(tmp_path, monkeypatch):
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    config = fixture_config(tmp_path)
+    config['execution']['trials'] = 2
+    source = Path(config['harness'])
+    rows = fixture_questions(3)
+    payload = {'config': config, 'candidate': {'path': str(source), 'sha256': identity(source)},
+               'questions': rows, 'models': {}, 'sample': 'formal', 'run_id': 'batch'}
+    root = tmp_path / 'run'
+    inspected, executed = [], []
+    collect = execution.collect
+
+    def counted_collect(tree):
+        inspected.append(tree)
+        return collect(tree)
+
+    def actor(repo, task, **options):
+        assert options['sandbox'] is True
+        executed.append(repo)
+        return {'answer': 'fixture', 'exit_code': 0, 'verdict': {}}
+
+    monkeypatch.setattr(execution, 'collect', counted_collect)
+    result = execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
+    assert len(executed) == 6
+    assert inspected == [executed[0]]
+    assert set(executed) == set(inspected)
+    assert result['measurements'].keys() == {row['id'] for row in rows}
+
+    # An interrupted worker can leave a staging directory. Reusing the saved trial
+    # scores must still validate a fresh copy rather than trusting leftover files.
+    stale = next((root / 'measurements').iterdir()) / 'harness'
+    stale.mkdir()
+    (stale / 'agent.py').write_text('# leftover partial staging\n')
+    replay = execution.measure(payload, run_root=root, progress=lambda _: None, actor=actor)
+    assert replay == result
+    assert len(executed) == 6
+    assert len(inspected) == 2 and inspected[0] != inspected[1]
+    assert stale not in inspected
+
+
+def test_measurement_rejects_bytes_changed_during_source_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    config = fixture_config(tmp_path)
+    source = Path(config['harness'])
+    payload = {'config': config, 'candidate': {'path': str(source), 'sha256': identity(source)},
+               'questions': fixture_questions(1), 'models': {}, 'sample': 'formal', 'run_id': 'stage-race'}
+    root = tmp_path / 'run'
+    copy_harness = source_tree.copy_harness
+
+    def copy_changed_source(path, target, **options):
+        original = path / 'agent.py'
+        content = original.read_bytes()
+        original.write_bytes(b'# changed just during the copy\n')
+        try:
+            copy_harness(path, target, **options)
+        finally:
+            original.write_bytes(content)
+
+    def unexpected_actor(*args, **kwargs):
+        pytest.fail('measurement ran an unverified workspace')
+
+    monkeypatch.setattr(source_tree, 'copy_harness', copy_changed_source)
+    with pytest.raises(ValueError, match='candidate changed before measurement'):
+        execution.measure(payload, run_root=root, progress=lambda _: None, actor=unexpected_actor)
+    assert not (root / 'observations').exists()
+    assert not (root / 'checkpoints').exists()
+
+
+def test_measurement_checks_managed_runtime_source_view(tmp_path):
+    config = fixture_config(tmp_path)
+    source = Path(config['harness'])
+    manifest_path = source / 'harness.json'
+    manifest = read_json(manifest_path)
+    manifest.update(name='pi', runtime={'kind': 'npm', 'source': 'pi'})
+    atomic(manifest_path, manifest)
+    generated = source / 'node_modules'
+    generated.mkdir()
+    (generated / 'cache').write_text('generated runtime fixture')
+    candidate = {'path': str(source), 'sha256': identity(source)}
+
+    repo = tmp_path / 'workspace'
+    execution._stage_candidate(candidate, repo)
+    assert not (repo / 'node_modules').exists()
+    assert (repo / 'agent.py').read_bytes() == (source / 'agent.py').read_bytes()

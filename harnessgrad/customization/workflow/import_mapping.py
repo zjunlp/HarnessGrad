@@ -89,13 +89,12 @@ def evaluate(expression, record, *, depth=0):
     return result
 
 
-def convert(records, plan, *, allowed_sources=(), protocol=None):
+def _template(plan, known_sources):
     if (not isinstance(plan, dict) or not {'template', 'explanation'} <= set(plan)
             or set(plan) - {'template', 'explanation', 'supporting_sources'}):
         raise ValueError('import plan needs template, explanation and optional supporting_sources')
     text(plan['explanation'], 'mapping explanation')
     supporting = plan.get('supporting_sources', [])
-    known_sources = {record['source_id'] for record in records} | set(allowed_sources)
     if (not isinstance(supporting, list) or any(not isinstance(sid, str) for sid in supporting)
             or len(set(supporting)) != len(supporting) or set(supporting) - known_sources):
         raise ValueError('mapping supporting_sources must name distinct supplied source IDs')
@@ -108,17 +107,50 @@ def convert(records, plan, *, allowed_sources=(), protocol=None):
         raise ValueError('mapping constants require an explicit literal expression at: ' +
                          ', '.join(unwrapped) + '. Wrap each scalar as {"literal": value}; '
                          'field path entries and literal contents are already exempt.')
+    return template, supporting
+
+
+def _render(template, supporting, record):
+    row = evaluate(template, record)
+    row.update(sources=list(dict.fromkeys([record['source_id'], *supporting])),
+               evidence=f"Original record {record['record_id']}.")
+    return row
+
+
+def validate_source(records, plan, *, allowed_sources=(), protocol=None):
+    """Check the whole source while retaining only the converted question IDs."""
+    from itertools import chain
+
+    records = iter(records)
+    first = next(records, None)
+    if first is None:
+        raise ValueError('import source has no original records')
+    known_sources = {first['source_id']} | set(allowed_sources)
+    template, supporting = _template(plan, known_sources)
+    ids = set()
+    for record in chain((first,), records):
+        row = _render(template, supporting, record)
+        questions([row], sources=known_sources)
+        assert_scoring_protocol([row], protocol if protocol is not None else {})
+        if row['id'] in ids:
+            raise ValueError('duplicate question id')
+        ids.add(row['id'])
+
+
+def convert(records, plan, *, allowed_sources=(), protocol=None):
+    known_sources = {record['source_id'] for record in records} | set(allowed_sources)
+    template, supporting = _template(plan, known_sources)
     rows, mappings = [], []
+    plan_change = 'Deterministic conversion using mapping ' + digest(plan)
     for record in records:
-        row = evaluate(template, record)
-        row.update(sources=list(dict.fromkeys([record['source_id'], *supporting])),
-                   evidence=f"Original record {record['record_id']}; content SHA256 {digest(record['content'])}.")
+        row = _render(template, supporting, record)
+        row['evidence'] = f"Original record {record['record_id']}; content SHA256 {digest(record['content'])}."
         rows.append(row)
         mappings.append({'record_id': record['record_id'], 'question_id': row['id'],
                          'purpose': record['purpose'], 'source_id': record['source_id'],
-                         'changes': ['Deterministic conversion using mapping ' + digest(plan)],
+                         'changes': [plan_change],
                          'source_status': 'not_provided'})
-    questions(rows, sources={record['source_id'] for record in records} | set(allowed_sources))
+    questions(rows, sources=known_sources)
     assert_scoring_protocol(rows, protocol if protocol is not None else {})
     return rows, mappings
 

@@ -60,6 +60,7 @@ exclude = ["data.authored*", "data.candidates*", "console.uat*", "harnessgrad.pl
 # A wheel must carry the same local demo and runtime contracts as a checkout.
 # Namespace discovery alone only includes Python modules, not these resources.
 [tool.setuptools.package-data]
+"harnessgrad.customization.tool_environment" = [".python-version", "pyproject.toml", "uv.lock"]
 "harnessgrad.plugins" = ["catalog.json"]
 "tools" = [
     "assets/alfworld-loop-study-h0/curve.jsonl", "assets/alfworld-loop-study-h0/round-0.tar.gz",
