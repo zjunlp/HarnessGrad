@@ -75,6 +75,7 @@ from eval.containers.process import run as run_process
 
 from eval.ckpt.git_state import STATE_DIRNAME
 from harnessgrad.config import current as current_config
+from harnessgrad.config import load as load_config
 
 #: The mount plan's version. Bump it whenever what the subject can see changes.
 #: A curve made under plan 1 and one made under plan 2 are measurements of a
@@ -310,7 +311,7 @@ def hidden_trees(work_root: Path, platform: Path) -> list[Path]:
     return hidden
 
 
-def _bwrap() -> str:
+def _bwrap(env=None) -> str:
     """Where bubblewrap is, honouring `HG_BWRAP` if it is set to an executable.
 
     The override exists because the installer checks the binary it is about to use and
@@ -319,14 +320,14 @@ def _bwrap() -> str:
     used a broken one from `PATH`, and the diagnostic would then be about a different
     program than the one that failed.
     """
-    override = current_config().sandbox.bwrap
+    override = (current_config() if env is None else load_config(env)).sandbox.bwrap
     if override:
         if os.access(override, os.X_OK):
             return override
         raise SandboxUnavailable(
             f"HG_BWRAP={override!r} is not an executable. Unset it to fall back to "
             f"PATH, or point it at a real bubblewrap.")
-    exe = shutil.which("bwrap")
+    exe = shutil.which("bwrap") if env is None else shutil.which("bwrap", path=env.get("PATH", os.defpath))
     if not exe:
         raise SandboxUnavailable(
             "bwrap not found on PATH. Run ./install.sh, install bubblewrap yourself "

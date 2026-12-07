@@ -25,3 +25,9 @@ A request that was attempted but failed may still have been processed or billed.
 Its token cost is unknown, including failed retries before a later successful
 response; the method receipt records the count of such transport attempts.
 A configuration error before any request leaves the no-call budget unchanged.
+
+Console's customization model checks use the same transport with one attempt.
+The workflow, scoring and review tests call Chat Completions with the selected
+profile. The Codex answer-model test reads the completed response from the
+Responses event stream. The workflow profile reports native Web Search routing
+separately from its test result.

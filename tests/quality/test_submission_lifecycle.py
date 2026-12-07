@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from console import submissions as backend
+from console.submission import service as backend
 from test_submission_queue import service_factory,seed,start,wait_until
 
 IDENTITY='sub-20261030T000000Z-1234abcd'

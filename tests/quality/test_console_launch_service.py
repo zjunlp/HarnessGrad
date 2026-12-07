@@ -1,6 +1,7 @@
 """Authored launch ports, persistence and detach lifecycle; no actual driver/model."""
 import json
 from dataclasses import replace
+from email.parser import Parser
 from pathlib import Path
 import shutil
 import tempfile
@@ -9,7 +10,10 @@ from types import SimpleNamespace
 import pytest
 
 from base_harness.opencode import opencode_runtime
-from console import catalogue, custom_methods, launch, server, settings
+from console import server
+from console.common import settings
+from console.experiments import catalogue, custom_methods, launch
+from eval.service.web_gateway import validate_proxy_url
 from tools import install_harness
 from tools.harness_setup import installation_store
 
@@ -33,7 +37,8 @@ def ready(tmp_path):
         lambda: [{'name': 'authored-cli', 'kind': 'cli', 'model': ''},
                  {'name': 'endpoint', 'kind': 'openai', 'model': 'suggested'}],
         lambda: ['mock'], lambda: [])
-    store = settings.SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {})
+    store = settings.SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {},
+                                   validate_proxy_url=validate_proxy_url)
     environment = lambda data: launch.build_environment(data, load_settings=store.read)
     validate = lambda data, **kwargs: launch.validate_launch_request(data, paths=paths,
         catalogue=catalog, python_supported=lambda: True,
@@ -371,15 +376,15 @@ def test_settings_owner_preserves_alias_binding_format_and_permissions(tmp_path)
     legacy = tmp_path / 'legacy.json'
     legacy.write_text(json.dumps({'base_url': 'http://legacy.invalid/v1', 'api_key': 'legacy-key'}))
     store = settings.SettingsStore(path, legacy, {'HG_CONSOLE_TASK_BASE_URL': 'http://solver.invalid/v1',
-                                                 'HG_CONSOLE_TASK_API_KEY': 'task-key'})
-    current = store.read()
-    merged = store.write({'chat': {'model': 'editor'}, 'task': {'model': 'solver'}}, current=current)
+                                                 'HG_CONSOLE_TASK_API_KEY': 'task-key'},
+                                   validate_proxy_url=validate_proxy_url)
+    merged = store.write({'chat': {'model': 'editor'}, 'task': {'model': 'solver'}})
     assert merged['meta']['api_key'] == 'legacy-key' and merged['meta']['model'] == 'editor'
     assert path.read_text() == json.dumps(merged, indent=1) + '\n'
     assert path.stat().st_mode & 0o777 == 0o600
     assert set(json.loads(path.read_text())) == {'task', 'meta', 'assistant'}
     with pytest.raises(ValueError, match='explicit API key'):
-        store.write({'task': {'base_url': 'http://other.invalid/v1'}}, current=store.read())
+        store.write({'task': {'base_url': 'http://other.invalid/v1'}})
     public = settings.redacted(store.read())
     assert 'task-key' not in json.dumps(public) and public['task']['api_key_set']
 
@@ -607,7 +612,7 @@ def test_lost_http_response_does_not_retry_or_kill_detached_launch(ready, monkey
     handler = object.__new__(server.Handler)
     handler.path = '/api/runs'
     handler._api_guard = lambda: True
-    handler._post_framing = lambda **kwargs: True
+    handler.headers = Parser().parsestr("Content-Type: application/json\nContent-Length: 2\n")
     handler._json_body = lambda: form()
     def cancelled(*args, **kwargs):
         raise BrokenPipeError('authored client disconnected')

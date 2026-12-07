@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from harnessgrad.evidence_reports.evidence_export import check_export
-from console import evidence_service
+from console.runs import evidence_service
 from test_evidence_export import author, save_run, SECRET, PRIVATE_TASK
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -115,7 +115,7 @@ class ReceiptStore_context:
 
 def test_invalid_deployment_limits_report_unavailable(tmp_path, monkeypatch):
     monkeypatch.setenv('HG_CONSOLE_EVIDENCE_MAX_RUNS', 'invalid')
-    spec = importlib.util.spec_from_file_location('invalid_evidence_config', ROOT / 'console/evidence_service.py')
+    spec = importlib.util.spec_from_file_location('invalid_evidence_config', ROOT / 'console/runs/evidence_service.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     def forbidden(*args, **kwargs):

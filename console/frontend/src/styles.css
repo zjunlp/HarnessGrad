@@ -1,0 +1,336 @@
+@import "tailwindcss";
+@import "../../static/shared/tokens.css";
+
+@theme inline {
+  --font-sans: var(--hg-font-sans);
+  --font-mono: var(--hg-font-mono);
+  --color-canvas: var(--surface-canvas);
+  --color-panel: var(--surface-sheet);
+  --color-inset: var(--surface-well);
+  --color-line: var(--n-200);
+  --color-ink: var(--n-900);
+  --color-muted: var(--n-600);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+}
+
+:root {
+  --surface-canvas: var(--sh-bg);
+  --surface-sheet: var(--n-0);
+  --surface-well: var(--n-25);
+  --surface-glass: color-mix(in srgb, var(--surface-sheet) 90%, transparent);
+  --surface-active: linear-gradient(rgb(255 255 255 / 8%), transparent), var(--accent);
+  --sheet-shadow: inset 0 1px rgb(255 255 255 / 75%), 0 1px 2px rgb(23 44 36 / 5%);
+  --well-shadow: inset 0 1px 2px rgb(23 44 36 / 5%);
+  --glass-shadow: 0 10px 32px rgb(16 28 23 / 14%);
+  --backdrop: rgb(16 28 23 / 38%);
+  --canvas-texture: radial-gradient(circle at 1px 1px, rgb(23 44 36 / 3%) 1px, transparent 0);
+  --canvas-grain: 24px 24px;
+  --edge-shadow: rgb(23 44 36 / 12%);
+
+  --motion-fast: 140ms;
+  --motion-medium: 200ms;
+  --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --page-inset: 1.25rem;
+  --workspace-gap: 1rem;
+  --panel-padding: 1rem;
+  --control-height: 2.25rem;
+  --control-inline: .75rem;
+}
+
+:root[data-theme="dark"] {
+  --backdrop: rgb(6 12 10 / 56%);
+  --canvas-texture: radial-gradient(ellipse at 10% 0%, rgb(84 133 110 / 10%), transparent 55%);
+  --canvas-grain: auto;
+  --sheet-shadow: inset 0 1px rgb(255 255 255 / 5%), 0 1px 3px rgb(0 0 0 / 16%);
+  --well-shadow: inset 0 1px 3px rgb(0 0 0 / 23%);
+  --glass-shadow: 0 12px 34px rgb(0 0 0 / 35%);
+  --edge-shadow: rgb(0 0 0 / 24%);
+}
+
+:root[data-theme="ink"] {
+  --canvas-texture: none;
+  --surface-glass: var(--surface-sheet);
+}
+
+:root[data-density="compact"] {
+  --page-inset: 1rem;
+  --workspace-gap: .75rem;
+  --panel-padding: .75rem;
+  --control-height: 2rem;
+  --control-inline: .625rem;
+  --table-row-padding: .375rem;
+}
+
+:root[data-density="spacious"] {
+  --page-inset: 1.5rem;
+  --workspace-gap: 1.25rem;
+  --panel-padding: 1.25rem;
+  --control-height: 2.5rem;
+  --control-inline: .875rem;
+  --table-row-padding: .75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-medium: 0ms; }
+}
+
+@layer base {
+  html {
+    min-width: 0;
+    font-family: var(--hg-font-sans);
+    accent-color: var(--accent);
+    background: var(--sh-bg);
+    color: var(--n-900);
+  }
+  body { font-size: var(--sh-font-size, 13px); line-height: 1.55; }
+  button:not(:disabled), summary { cursor: pointer; }
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  a { color: var(--accent-ink); }
+  a:hover { text-decoration: underline; }
+  summary { display: list-item; }
+}
+
+@layer components {
+  .page {
+    @apply grid w-full min-w-0;
+    gap: var(--workspace-gap);
+    padding: var(--page-inset);
+  }
+  .page--centered {
+    max-inline-size: calc(90rem + 2 * var(--page-inset));
+    margin-inline: auto;
+  }
+  .page-head { @apply flex min-h-9 min-w-0 flex-wrap items-start gap-x-4 gap-y-2; }
+  .page-head h1 { @apply text-xl/9 font-semibold; }
+  .card {
+    @apply min-w-0 rounded-xl border border-line bg-panel;
+    padding: var(--panel-padding);
+    box-shadow: var(--sheet-shadow);
+  }
+  .card h2 { @apply text-base font-semibold; }
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-line bg-panel py-1.5 font-medium text-ink;
+    min-height: var(--control-height);
+    padding-inline: var(--control-inline);
+    transition: background-color var(--motion-fast) var(--ease-ui),
+      border-color var(--motion-fast) var(--ease-ui), scale var(--motion-fast) var(--ease-ui);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .btn:not(:disabled):active { scale: .985; }
+  }
+  .btn:not(:disabled):hover { @apply bg-inset no-underline; }
+  .btn:disabled { @apply cursor-not-allowed opacity-50; }
+  .btn--sm { @apply min-h-7 px-2 py-1 text-xs; }
+  .btn--ghost { @apply border-transparent bg-transparent; }
+  .btn--primary, .btn--accent {
+    @apply border-accent bg-accent;
+    color: var(--n-0);
+    background: var(--surface-active);
+  }
+  .btn--primary:not(:disabled):hover, .btn--accent:not(:disabled):hover {
+    @apply border-accent-ink bg-accent-ink;
+    background: var(--accent-ink);
+  }
+  .badge {
+    @apply inline-flex rounded-full border border-line bg-inset px-2 py-0.5 text-xs font-medium text-muted;
+  }
+  .badge--ok { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }
+  .badge--warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line); }
+  .badge--bad { color: var(--bad); background: var(--bad-soft); border-color: var(--bad-line); }
+  .badge--accent { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-line); }
+  .input, .textarea, .select {
+    @apply min-w-0 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-ink;
+    min-height: var(--control-height);
+  }
+  .input[type="number"][step="any"] { appearance: textfield; }
+  .input[type="number"][step="any"]::-webkit-inner-spin-button,
+  .input[type="number"][step="any"]::-webkit-outer-spin-button {
+    appearance: none;
+    margin: 0;
+  }
+  :is(.input, .textarea, .select):focus {
+    @apply border-accent ring-2 ring-accent-soft;
+    outline: none;
+  }
+  .textarea { @apply w-full resize-y; }
+
+  .dropdown-trigger {
+    display: inline-grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem;
+    vertical-align: middle;
+    text-align: start;
+  }
+
+  .dropdown-trigger:disabled { opacity: 0.55; }
+  button > [data-chevron] { flex: none; color: var(--n-600); }
+  button[aria-expanded="true"] > [data-chevron] { transform: rotate(180deg); }
+
+  .dropdown-label { display: grid; min-width: 0; }
+  .dropdown-label > span {
+    grid-area: 1 / 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .dropdown-sizer { visibility: hidden; }
+
+  .dropdown-popup {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0.25rem;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--n-200);
+    border-radius: 0.625rem;
+    background: var(--n-0);
+    color: var(--n-900);
+    box-shadow: 0 8px 24px rgb(12 26 19 / 0.2);
+  }
+
+  .dropdown-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-height: 2rem;
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.375rem;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  .dropdown-option[aria-selected="true"] { color: var(--accent-ink); }
+  .dropdown-option[data-active="true"], .dropdown-option:not([aria-disabled="true"]):hover {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+  .dropdown-option[aria-disabled="true"] { color: var(--n-500); opacity: 0.72; cursor: default; }
+  .dropdown-option svg { flex: none; }
+
+  @media (forced-colors: active) {
+    .dropdown-option[data-active="true"] { outline: 1px solid Highlight; outline-offset: -1px; }
+    .dropdown-option[aria-selected="true"] { color: LinkText; }
+  }
+
+  .field { @apply grid min-w-0 gap-1.5; }
+  .field__label { @apply font-medium text-ink; }
+  .field__required { color: var(--n-600); }
+  .field__hint { @apply text-xs text-muted; }
+  .field__error {
+    @apply flex min-w-0 items-start gap-1.5 text-xs;
+    color: var(--bad);
+    overflow-wrap: anywhere;
+  }
+  .field__error > svg { flex: none; margin-block-start: .075rem; }
+  :is(.input, .textarea, .select)[aria-invalid="true"] { border-color: var(--bad-line); }
+  :is(.input, .textarea, .select)[aria-invalid="true"]:focus { --tw-ring-color: var(--bad-soft); }
+  .error, .obs-error {
+    @apply rounded-md px-3 py-2;
+    border-inline-start: 3px solid var(--bad);
+    color: var(--n-900);
+    background: color-mix(in srgb, var(--bad-soft) 62%, var(--n-0));
+    overflow-wrap: anywhere;
+  }
+  .dialog {
+    @apply m-auto max-h-[calc(100dvh-2rem)] w-[min(42rem,calc(100%-2rem))] overflow-auto rounded-xl border border-line bg-panel p-5 text-ink shadow-xl;
+  }
+}
+
+.console-shell .main {
+  background-image: var(--canvas-texture);
+  background-size: var(--canvas-grain);
+}
+
+:root:where([data-density="compact"], [data-density="spacious"]) #console-main :where(td, th) {
+  padding-block: var(--table-row-padding);
+}
+
+.console-shell :where(.main, .nav, .side-bottom, .cm-scroller, .dropdown-popup, [class*="overflow-auto"]) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--n-300) transparent;
+}
+
+.console-shell .nav {
+  background:
+    linear-gradient(var(--surface-sheet) 30%, transparent) center top / 100% 1.25rem,
+    linear-gradient(transparent, var(--surface-sheet) 70%) center bottom / 100% 1.25rem,
+    radial-gradient(farthest-side at 50% 0, var(--edge-shadow), transparent) center top / 100% .65rem,
+    radial-gradient(farthest-side at 50% 100%, var(--edge-shadow), transparent) center bottom / 100% .65rem;
+  background-repeat: no-repeat;
+  background-attachment: local, local, scroll, scroll;
+}
+
+.console-shell :where(.harness-editor, .dropdown-trigger) { box-shadow: var(--well-shadow); }
+#domain-harness.dropdown-trigger { box-shadow: none; }
+
+.console-shell dialog[open], .console-shell .dropdown-popup:popover-open {
+  background: var(--surface-glass);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(16px) saturate(135%);
+}
+
+.console-shell dialog[open] { animation: surface-in var(--motion-medium) var(--ease-ui); }
+.console-shell .dropdown-popup:popover-open { animation: fade-in var(--motion-fast) var(--ease-ui); }
+
+.console-shell dialog::backdrop {
+  background: var(--backdrop);
+  backdrop-filter: blur(3px);
+}
+
+.console-shell dialog[open]::backdrop { animation: fade-in var(--motion-medium) var(--ease-ui); }
+
+@supports (transition-behavior: allow-discrete) {
+  .console-shell dialog {
+    opacity: 0;
+    transform: translateY(5px) scale(.98);
+    transition: opacity var(--motion-medium) var(--ease-ui), transform var(--motion-medium) var(--ease-ui),
+      display var(--motion-medium) allow-discrete, overlay var(--motion-medium) allow-discrete;
+  }
+  .console-shell dialog[open] { opacity: 1; transform: none; animation: none; }
+  @starting-style {
+    .console-shell dialog[open] { opacity: 0; transform: translateY(5px) scale(.98); }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) and (transition-behavior: allow-discrete) {
+    .console-shell details { interpolate-size: allow-keywords; }
+    .console-shell details::details-content {
+      block-size: 0;
+      content-visibility: hidden;
+      opacity: 0;
+      overflow: clip;
+      transition: block-size var(--motion-medium) var(--ease-ui), opacity var(--motion-fast) var(--ease-ui),
+        content-visibility var(--motion-medium) allow-discrete;
+    }
+    .console-shell details[open]::details-content { block-size: auto; content-visibility: visible; opacity: 1; }
+  }
+}
+
+@keyframes surface-in {
+  from { opacity: 0; transform: translateY(5px) scale(.98); }
+}
+@keyframes fade-in { from { opacity: 0; } }
+
+:root[data-view-motion="page"] #console-main { view-transition-name: console-main; }
+:root[data-view-motion]::view-transition { pointer-events: none; }
+:root[data-view-motion]::view-transition-group(root),
+:root[data-view-motion]::view-transition-old(root),
+:root[data-view-motion]::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-group(console-main) { animation-duration: var(--motion-fast); }
+::view-transition-old(console-main) { animation: fade-in var(--motion-fast) var(--ease-ui) reverse both; }
+::view-transition-new(console-main) { animation: page-in var(--motion-fast) var(--ease-ui) both; }
+@keyframes page-in { from { opacity: 0; transform: translateY(4px); } }

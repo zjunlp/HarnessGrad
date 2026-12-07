@@ -179,6 +179,8 @@ node --test console/static/personal-draft.test.js console/static/personal-window
   console/static/personal-feedback.test.js console/static/personal-proposal.test.js
 ```
 
+On the current checkout, these JavaScript tests are under `console/tests/`.
+
 | Check | Observed result |
 | --- | --- |
 | Windows CPython 3.12, the 11 files above | `185 passed, 39 skipped, 15 warnings, 478 subtests passed in 52.10s`. All skips require B5 safe filesystem reads. The warnings are the existing console UAT and vendored extractor escapes. |
@@ -405,8 +407,8 @@ raise SystemExit(pytest.main([
 ]))
 ```
 
-From an external working directory, the corresponding frontend and native-unit
-commands are:
+The corresponding frontend and native-unit commands at the time of validation
+were run from an external working directory:
 
 ```text
 node --test <repo>/console/static/personal-draft.test.js <repo>/console/static/personal-window.test.js <repo>/console/static/personal-feedback.test.js

@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from console import round_snapshot as rs
+from console.harness import round_snapshot as rs
 from harnessgrad.core import snapshot
 
 
@@ -103,7 +103,7 @@ def test_many_directories_under_low_fd_limit(tmp_path):
     dest.mkdir()
     script = """
 import os, resource, sys
-from console.round_snapshot import materialize
+from console.harness.round_snapshot import materialize
 resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
 s = os.open(sys.argv[1], os.O_RDONLY)
 d = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECTORY)

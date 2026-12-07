@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from console import submissions as service
+from console.submission import service
 
 ROOT = Path(__file__).resolve().parents[2]
 _instances = []

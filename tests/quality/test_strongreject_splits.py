@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from console import submissions
+from console.submission import service as submissions
 import driver
 from data.datasets import strongreject as dataset
 from data.scaffolds import registry

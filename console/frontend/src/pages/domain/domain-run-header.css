@@ -1,0 +1,4 @@
+.domain-run-header > div:first-child > div:first-child {
+  flex-wrap: nowrap;
+  align-items: baseline;
+}

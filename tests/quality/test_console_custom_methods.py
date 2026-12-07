@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from console import custom_methods, server
+from console import server
+from console.experiments import custom_methods
 
 
 def test_create_only_method_is_validated_and_listed(tmp_path):

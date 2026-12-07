@@ -1,0 +1,27 @@
+.sticky-form-layout {
+  min-inline-size: 0;
+  container: sticky-form / inline-size;
+}
+
+.sticky-form-layout__grid,
+.sticky-form-layout__fields,
+.sticky-form-layout__aside {
+  display: grid;
+  align-content: start;
+  min-inline-size: 0;
+  gap: var(--workspace-gap);
+}
+
+@container sticky-form (min-width: 48rem) {
+  .sticky-form-layout__grid {
+    grid-template-columns: minmax(0, 1fr) clamp(18rem, 35%, 25rem);
+    align-items: start;
+  }
+
+  .sticky-form-layout__aside {
+    position: sticky;
+    inset-block-start: var(--page-inset);
+    max-block-size: calc(100dvh - 3rem - 2 * var(--page-inset));
+    overflow-y: auto;
+  }
+}

@@ -44,18 +44,16 @@ include-package-data = false
 # namespace packages. Adding `__init__.py` to satisfy the default finder would change the
 # import graph the guard reviews, so the finder is told to discover namespaces instead.
 #
-# `data.authored/` and `data.candidates/` are excluded because they are not code:
-# `authored/` is the console's draft-bundle root and `candidates/` holds copies of
-# user-edited harnesses. Both are read from the directory by path, and installing them
-# would ship generated working state as importable `data.*` packages. The four reviewed
-# built-in example files are explicitly included as data resources below.
+# Authored task bundles and candidate Harness copies are file resources. Exclude
+# those directories from namespace discovery so generated working state stays out
+# of the wheel. The reviewed runtime resources are included explicitly below.
 #
 # `scenarios*` is included even though it is not platform implementation: `driver.py`
 # imports `scenarios.load` at module import, so an installed CLI that could not find it
 # would fail before printing `run --help`.
 namespaces = true
 include = ["extras.lightrsi", "extras.lightrsi_selectors", "extras.lightrsi_analysis", "harnessgrad*", "eval*", "data*", "methods*", "tools*", "scenarios*", "base_harness*", "console*", "experiments*"]
-exclude = ["data.authored*", "data.candidates*", "console.uat*", "harnessgrad.plugins.sources*"]
+exclude = ["data.authored*", "data.candidates*", "console.frontend*", "console.static*", "console.tests*", "console.uat*", "harnessgrad.plugins.sources*"]
 
 # A wheel must carry the same local demo and runtime contracts as a checkout.
 # Namespace discovery alone only includes Python modules, not these resources.
@@ -70,16 +68,14 @@ exclude = ["data.authored*", "data.candidates*", "console.uat*", "harnessgrad.pl
 ]
 "tools.testing" = ["test_costs.json"]
 "console" = [
-    "static/personal.html", "static/personal.js", "static/personal-window.js", "static/personal-draft.js", "static/personal-feedback.js", "static/personal-proposal.js", "static/personal-review.js", "static/personal.css",
-    "LICENSE-DSH", "DEVELOPMENT.md", "WORKBENCH.md", "static/app.css", "static/author.html", "static/author.js",
-    "static/console.js", "static/detail-i18n.js", "static/evidence.css",
-    "static/evidence.html", "static/evidence.js", "static/evolve.html", "static/xiaolv-preview.png", "static/harness.html",
-    "static/harness.js", "static/i18n.js", "static/index.html",
-    "static/launch-i18n.js", "static/launch-methods.js", "static/launch.html",
-    "static/launch.js", "static/runs-i18n.js", "static/shell-i18n.js",
-    "static/shell.css", "static/shell.js", "static/sidebar.js", "static/submit.html",
-    "static/submit.js", "static/tokens.css", "static/trace-view.js",
-    "static/trace.html", "static/ui.css",
+    "LICENSE-DSH", "DEVELOPMENT.md", "WORKBENCH.md",
+    "static/dist/index.html", "static/dist/assets/*.css", "static/dist/assets/*.js",
+    "static/dist/third-party-licenses.md", "static/dist/echarts-notice.txt",
+    "static/personal.html", "static/shared/tokens.css",
+    "static/personal/personal.css", "static/personal/personal.js",
+    "static/personal/personal-draft.js", "static/personal/personal-feedback.js",
+    "static/personal/personal-proposal.js", "static/personal/personal-review.js",
+    "static/personal/personal-window.js", "static/personal/xiaolv-preview.png",
 ]
 "base_harness" = [
     "launchable.json", "deepseek-harness/harness.json", "deepseek-harness/knobs.json",

@@ -509,7 +509,7 @@ def _git_check(_args=None) -> Check:
     return Check("git", True, True, text)
 
 
-def _bwrap_check(args) -> Check:
+def _bwrap_check(args, *, env=None) -> Check:
     """The binary exists **and** a real namespace builds -- the second half is the point.
 
     `shutil.which("bwrap")` proves nothing: a container host with user namespaces disabled
@@ -532,8 +532,8 @@ def _bwrap_check(args) -> Check:
     except Exception as exc:                                  # noqa: BLE001
         return Check("bwrap", True, False, f"cannot load the sandbox module: {exc}")
     try:
-        exe = _bwrap()
-    except SandboxUnavailable as exc:
+        exe = _bwrap() if env is None else _bwrap(env)
+    except (SandboxUnavailable, ValueError) as exc:
         return Check("bwrap", True, False, str(exc))
     argv = [exe, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/",
             "--dev", "/dev", "--proc", "/proc", "--", "true"]
@@ -544,7 +544,7 @@ def _bwrap_check(args) -> Check:
     return Check("bwrap", True, True, f"{exe}: namespace builds ({version})")
 
 
-def sandbox_check(*, required: bool = True) -> Check:
+def sandbox_check(*, required: bool = True, env=None) -> Check:
     """Public, side-effect-free sandbox probe for launch front ends.
 
     The console must answer the same bubblewrap question as ``--check-only`` before it
@@ -552,7 +552,7 @@ def sandbox_check(*, required: bool = True) -> Check:
     ``shutil.which('bwrap')`` implementation in the web service.
     """
     from types import SimpleNamespace
-    return _bwrap_check(SimpleNamespace(sandbox=required))
+    return _bwrap_check(SimpleNamespace(sandbox=required), env=env)
 
 
 def _dataset_check(args) -> Check:

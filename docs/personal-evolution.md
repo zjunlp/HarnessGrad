@@ -39,7 +39,7 @@ owned proposal worker only after an explicit generation request.
 | [Model session](../harnessgrad/personal/model.py) | Execution context, stage callbacks, per-job lock, deadlines and durable reservations |
 | [Model store](../harnessgrad/personal/model_store.py) | Budget/call ledger SQL using the event store's transactions |
 | [Shared JSON model](../harnessgrad/improvement/model.py) | Strict JSON callback, logical calls and observed transport usage |
-| [Personal page](../console/static/personal.js) | Project interaction and API requests; separate controllers handle drafts, window actions and proposal polling |
+| [Personal page](../console/static/personal/personal.js) | Project interaction and API requests; separate controllers handle drafts, window actions and proposal polling |
 | [Native shell](../desktop/personal/src/main.rs) | Window commands, with placement and diagnostics in separate leaf modules |
 
 Personal modules do not import experiment drivers, datasets or scorers. The
@@ -437,7 +437,7 @@ Run the focused checks from a temporary directory outside the checkout with
 ```powershell
 $env:PYTHONPATH = $repo
 $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
-$scripts = Get-ChildItem "$repo/console/static/personal-*.test.js" | ForEach-Object FullName
+$scripts = Get-ChildItem "$repo/console/tests/personal-*.test.js" | ForEach-Object FullName
 node --test @scripts
 python -B -X utf8 -m pytest -q -rs -p no:cacheprovider --basetemp ./pytest-review `
     "$repo/tests/quality/test_personal_proposal_flow.py" "$repo/tests/quality/test_personal_learning_queue.py" `

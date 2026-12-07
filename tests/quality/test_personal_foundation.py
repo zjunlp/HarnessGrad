@@ -250,10 +250,16 @@ def test_owned_service_lifecycle_survives_restart_and_refuses_other_identity(tmp
 
 def test_public_static_assets_are_served_without_authentication(server):
     host, _ = server
-    for path in ('/', '/personal.css', '/personal.js', '/personal-window.js', '/personal-draft.js',
-                 '/personal-feedback.js', '/personal-review.js', '/personal-proposal.js', '/tokens.css'):
-        status, text = request(host, path, authenticated=False)
-        assert status == 200 and text
+    status, html = request(host, '/', authenticated=False)
+    assert status == 200 and html
+    for path in ('/personal/personal.css', '/personal/personal.js', '/personal/personal-window.js',
+                 '/personal/personal-draft.js', '/personal/personal-feedback.js', '/personal/personal-review.js',
+                 '/personal/personal-proposal.js', '/shared/tokens.css'):
+        assert path in html
+        status, content = request(host, path, authenticated=False)
+        assert status == 200 and content
+        alias = path[path.rindex('/'):]
+        assert request(host, alias, authenticated=False) == (status, content)
 
 
 def test_concurrent_event_append_has_monotonic_persisted_cursors(selected):

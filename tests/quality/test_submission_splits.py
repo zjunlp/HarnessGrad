@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from console import submissions
+from console.submission import service as submissions
 from data.scaffolds import registry
 from test_split_groups import grouped
 from test_strongreject_dataset import prepared

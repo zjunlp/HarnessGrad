@@ -4,12 +4,14 @@
 diff 和轨迹。改 harness 走**编辑**屏（左：文件树与代码；右：与助手的对话），跑实验走
 **启动**屏（受服务端守卫保护）；观察页仍然不修改实验。
 
-顶部导航有两个工作流。
+全站使用同一套侧栏。
 
-- **运行实验**支持启动实验、查看曲线、逐轮轨迹和版本，以及评测和证据导出。
-- **定制 Harness**支持构建或导入领域任务包、查看已有产物和编辑候选 Harness。侧栏的**测试时演化**提供个人工作台、小绿示例和本机快速入门。打开 `/evolve.html` 或 `/evolve.html#local-quickstart` 会直接进入这一节。个人工作台由 `harnessgrad personal serve` 在本机独立启动。
+- **实验与评测**包含启动实验、查看曲线、逐轮轨迹和版本，以及评测和证据导出。
+- **定制 Harness**包含领域定制和插件库。
+- 两组导航之后是**编辑 Harness**和**个人工作台**的独立入口。个人工作台打开指南（`/evolve.html`），可通过 `/evolve.html#local-quickstart` 直达本机启动步骤。个人工作台由 `harnessgrad personal serve` 在本机独立启动。
+- 侧栏下部独立显示正在运行的实验，公开资源链接位于分隔线下方。
 
-评分场景及其后端 API 保留，供实验启动与评测使用。原`/author.html#/scenarios`兼容转到经验构建。
+提交评测读取 `scenarios/` 中的评分场景配置。
 
 > **边界规则：观察面只读，启动面必须先过守卫。**
 > 实验、轨迹、版本没有写操作；`POST /api/runs` 只从 `/launch.html` 的确认弹窗调用，并在预览
@@ -20,7 +22,7 @@ diff 和轨迹。改 harness 走**编辑**屏（左：文件树与代码；右�
 
 ## 运行
 
-Python 标准库即可，没有依赖、没有构建步骤：
+Console 随源码和 Python wheel 提供已构建的前端文件。部署服务器只需 Python：
 
 ```bash
 # From the HarnessGrad checkout
@@ -38,15 +40,15 @@ python3 console/server.py --port 4460
 同一主机上的其他进程仍可访问，不能将服务暴露给不可信用户。
 
 JSON POST 需要单个 Content-Length（最多 1 MiB）、`Content-Type: application/json`
-（可带 UTF-8 charset），不支持 Transfer-Encoding；归档导入和提交上传保留各自的
-大小限制。`/api/settings/test` 仅接受 POST；若指定与已保存地址不同的 base_url，
-必须显式提供 API key，且测试不会跟随重定向。保存设置改变已配置 key 的 endpoint 时
-必须同时提供新 key；启动时覆盖 task endpoint 也必须提供对应 key。实验编辑器使用所选 CLI Meta-Harness 自身的 provider 配置。
-为避免路径本身包含令牌，设置及启动预览仅显示路径为空、`/`、`/v1` 或 `/v1/` 且
-没有 userinfo、查询或片段的 HTTP(S) 地址；其他地址显示为已配置但隐藏（包括合法自定义路径）。
-留空保留原地址，不修改磁盘配置；启动 task 时留空使用原地址及其绑定 key。预检仍拒绝带
-userinfo、查询、片段或控制字符的实际地址，需重新配置；合法自定义路径仍可使用。更换已保存
-地址须同时输入新 key。连接测试失败只返回通用错误，不返回可能泄露凭据的原始异常或模型列表。
+（可带 UTF-8 charset），不支持 Transfer-Encoding。提交归档上传使用评测接口的大小限制。
+`/api/settings/test` 仅接受 POST。测试定制模型时，草稿地址与该角色当前生效的地址不同时，须提供对应密钥。
+测试实验端点和编辑助手端点时，基准是已保存地址。测试请求禁止跟随重定向。更换已保存的端点或在启动时覆盖
+任务端点，须同时提供对应密钥。实验编辑器使用所选 CLI Meta-Harness 自身的 provider 配置。
+为避免路径本身包含令牌，设置及启动预览只显示没有 userinfo、查询或片段，且路径为
+空、`/` 或 `/v1` 的 HTTP(S) 地址。定制模型设置还显示 `/compatible-mode/v1` 和
+`/api/paas/v4`。这些路径也可带尾斜杠。其他合法自定义路径显示为已配置但隐藏。
+编辑已保存的配置时，服务地址和密钥留空可沿用原值。启动 task 时留空使用原地址及其绑定密钥。
+预检会拒绝带 userinfo、查询、片段或控制字符的地址。测试失败会返回脱敏的错误类型。
 `POST /api/explain` 可能调用模型，即使无 Origin 的本机调用也一样；仅在明确授权后使用。
 
 观察已有结果只需将 `HG_CONSOLE_RUNS` 指向结果根目录；上例与源码 checkout 的默认运行结果目录一致。空列表时先核对该路径。启动实验或候选试跑还需要数据、模型端点及共享预算配置；预览中检查任务池、模型角色和预算。`rounds=0` 不表示只运行一题，可能测量整个选定任务池。
@@ -74,7 +76,32 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 旧的 `tools/serve_ui.py` 的 `/api/run` 和 `/api/stop/<id>`（GET/POST）已禁用并返回 410；请改用 Console，不要将旧服务暴露给不可信客户端。旧服务仍有其他有副作用的接口，不是安全的只读服务。Console 的共享预算配置见上表及 [提交配置](../docs/harness-submission.md)；直接运行 driver 的可选预算参数语义不变，需自行协调共享资源。
 
 如果端口已被占用，直接换 `--port 4461`；不要为了腾端口去 kill 别人的进程。
-静态文件在 `static/`，`index.html` 里的脚本标签是 `/console.js`。
+前端源码在 `frontend/src/`，改动后用 `npm --prefix console/frontend run build` 更新 `static/dist/`。开发依赖和验证命令见[开发说明](DEVELOPMENT.md)。
+
+### 领域定制流程
+
+打开侧栏的 **定制 Harness → 领域定制**（`/domain.html`）。在居中的输入框写目标、规则和几个实际任务示例，包括希望 Harness 交付什么、怎样算做对。交付物可以是文本回答，也可以是 CSV、图片等文件。箭头左侧显示 Codex CLI 版本。服务端装有多个版本时可展开选择，默认选择最高的已验证安装。点箭头启动。
+
+展开 **进阶设置** 后可向下滚动，填写评测要求、参考材料、开发任务、评分与运行参数。生成任务时，构题 Agent 可以引用任务描述，也会使用用户另加的参考材料。可在「参考材料」粘贴文字、填写公开 HTTPS 网址或添加服务端可访问的文件路径。相对路径以配置的基准目录为准，留空使用 Console 的平台目录。
+
+未导入开发数据时，「生成任务数」和「验证任务占比」可分别留空，由构题 Agent 按能力和独立场景规划训练和验证任务。显式指定总数时，至少需要两道独立题。也可导入 JSON、JSONL 或 CSV 格式的开发问答。导入时填写需要追加的题数，有待划分题且没有指定验证集时填写验证占比。正式测试集在定制流程之外。
+
+在支持的官方模型线路上，构题和改进 Agent 通过各自的模型请求按需联网搜索公开资料。模型服务会收到角色上下文。构题 Agent 可以另外打开网页、下载并分析资料。被测 Harness 的外部知识和联网权限由评测设置单独控制。
+
+底座需要事先准备好并通过初始化检查。展开 **进阶设置 → 插件与联网状态**，可查看当前底座和答题规则下可选的插件数量，以及流程模型的原生 Web Search 适配状态。目录下载权限也影响可选范围。改进 Agent 自行通过安装、移除、新建或派生插件提出候选改进。「编辑 Harness」是单独的源码编辑入口。
+
+「运行历史」可打开已有运行，列表和轮询读取轻量进度。运行详情分别显示本轮的 Codex CLI 和 HarnessGrad 适配器版本。宽屏详情页将当前阶段、关键指标和运行操作集中在右侧，滚动查看资料和评测记录时仍可操作。展开「已发布的题目」或「比较历史」可按需翻页。请求暂停后，后台保存当前作业结果再停止派发。资料读取失败时，可以在原运行重试或替换失败项。冻结版本、开发评测记录和插件交付信息保存在运行目录中。
+
+冻结后的运行详情显示结束原因、目标达成情况、底座版本、插件变更和交付状态。点击「下载插件包」时验证归档内容，并返回包含安装清单和所需插件 ZIP 的归档。解压后可从原始底座重装采纳的结果。如果交付文件缺失或损坏，点击「重新打包」，流程会尝试从运行保留的插件副本恢复。[插件包重装说明](../docs/harness-plugins.md#reinstall-a-domain-plugin-bundle)
+
+- 在 **设置 → 模型 → 定制 Harness** 查看流程模型、答题模型、评分模型和复评模型。点某项的「编辑」可使用服务端配置，或独立填写服务地址、模型名称和 API 密钥。答题模型用于 Codex 定制运行。评分默认沿用流程模型，复评默认沿用评分模型，也可在表单里显式选择沿用。配置流程模型的地址和名称后，该行显示原生 Web Search 的适配状态。**编辑 Harness** 页签配置源码编辑助手。
+- 定制运行按角色使用网页保存的配置。选用服务端配置时，Console 默认读取工作树根目录的 `.env`，也可通过 `HG_CONSOLE_DOMAIN_ENV_FILE` 指定绝对路径。所选文件优先于进程环境。API 密钥保存在服务端。可直接测试已就绪的模型，也可在表单里先测试当前输入，再保存。测试发一次简短请求。Codex 答题使用流式 Responses，流程、评分和复评使用 Chat Completions。启动预检校验实际使用的配置，显式指定量表评分时也检查评分配置。运行中遇到首次评分校准问题时，可保留验过的题，在修正配置后重试评分。
+- 服务端可用 `HG_CUSTOMIZATION_ACTOR_MODEL`、`HG_CUSTOMIZATION_ACTOR_BASE_URL` 和 `HG_CUSTOMIZATION_ACTOR_API_KEY` 单独配置定制流程的答题模型。三项全部留空时沿用 `HG_AGENT_*`。以 Codex 为底座时，网页保存的答题模型优先。
+- 领域运行默认保存到 `$XDG_STATE_HOME/harnessgrad/console/domain-runs`（未设置时使用 `~/.local/state`）。配置了外置 Console 状态目录时，使用该目录下的 `domain-runs`。可用 `HG_CONSOLE_DOMAIN_RUNS` 指定另一个 checkout 外的绝对路径。
+- 下载的参考资料默认保存在运行目录下的 `research-sources/`。在 Console 读取的配置文件或服务端进程环境中设置 `HG_CUSTOMIZATION_DOWNLOAD_DIR`，可为新运行指定独立的下载根目录。设置值为服务器上的绝对路径，每次运行有自己的子目录。
+- 运行由后台进程推进。刷新页面或重启 Console 后，可从同一运行列表继续查看。领域流程沿用命令行要求，需要 Linux、Python 3.12+、Git 和可用的 Bubblewrap。
+
+[领域定制配置和操作指南](../docs/domain-customization.md)
 
 ### 页面与路由
 
@@ -87,18 +114,25 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 | 地址 | 内容 |
 | --- | --- |
 | `/launch.html` | 跑实验：填配置、看等效命令与服务端预检查，二次确认后 `POST /api/runs` |
-| `/harness.html` | 编辑：版本条 + 文件树 + 代码 + patch 面板，右侧是与助手的对话（可续接会话） |
+| `/domain.html` | 配置并运行领域定制，查看验证分数和候选采纳结果 |
+| `/plugins.html` | 插件库：网格或列表浏览，按类型、领域、类别和可用状态筛选，打开详情或复制版本引用 |
+| `/harness.html` | 编辑：版本条 + 文件树 + 代码 + patch 面板，右侧是与助手的对话（可续接会话）。旧链接的 `mode=build` 参数也能打开同一个编辑器 |
 | `/#/runs` | 实验列表：研究（多轮）/ 单点测量 / 无曲线 / 全部；benchmark、harness、状态、搜索筛选 |
 | `/#/runs/<id>` | 深链接到某个 run；刷新、新标签页都保持同一 run |
-| `/#/trace[?run=<id>&round=<n>]` | 轨迹视图（主界面；挂载 `trace-view.js`，与 `/trace.html` 同一条轨迹） |
+| `/#/trace[?run=<id>&round=<n>]` | 轨迹视图，与 `/trace.html` 共用同一页面组件 |
 | `/#/version[/<run>/<round>]` | 版本：逐轮 patch / per-file diff / 状态快照文件 / 事实卡 |
 | `/#/version?start=base` | 版本的基线起点（`base_harness/loop` 的只读文件） |
 | `/#/harness[/<run>/<round>]` | `#/version` 的别名（旧深链接，验收套件按它读） |
 | `/trace.html?run=<id>&round=<n>` | 轨迹的独立页（`#/trace` 的别名）；数据只来自 `roundN_traces/` 与 `verdicts/round-N/` |
 | `/#/chat`、`/#/lab*`、`/#/methods`、`/#/compare` | 旧 hash 路由 → 一律 `replaceState` 到 `#/runs`；与助手的对话在编辑屏右侧 |
 
-侧栏的手动展开/收起偏好会跨页面保存；如果用户还没有选择过，宽度不超过 `640px` 的
-窄屏会默认收起侧栏，避免主内容被固定侧栏挤成不可用的窄列。
+左上角的 HarnessGrad 标志链接到实验首页。桌面侧栏收起后保留一列导航图标，当前入口继续高亮。有实验在跑时，点击折叠侧栏底部的计数可查看列表。点击标志右侧的按钮或按 `[` 切换侧栏，展开状态和宽度会跨页面保存。展开时可拖动侧栏右缘调整宽度，也可聚焦分隔线后按左右方向键，双击可恢复默认宽度。
+
+点击顶栏中央的搜索按钮或按 `⌘K`（Windows 和 Linux 上为 `Ctrl+K`）查找页面和常用命令。输入框外可按 `?` 查看全局和当前页快捷键。在支持搜索的页面按 `/` 直接聚焦搜索框。按 `⌘⇧\`（Windows 和 Linux 上为 `Ctrl+Shift+\`）进入聚焦模式，暂时把空间留给当前页面。按 `Esc` 或点击「退出聚焦模式」恢复原来的侧栏状态。
+
+顶栏右侧可快速切换语言和浅色、深色主题。打开 **设置 → 通用设置** 可立即切换「跟随浏览器」「English」或「中文」，也可选择高对比度、调整界面密度和字号。重新打开设置会回到最近使用的分区。宽屏下可拖动实验页、轨迹页、版本页和 Harness 编辑页的分隔线调整面板。聚焦分隔线后也可用方向键调整，双击恢复默认大小。聚焦实验列表中的一行后，按 `j` 下移焦点，按 `k` 上移焦点。
+
+实验列表和插件库的筛选状态保存在链接中。插件库显示筛选命中数。打开插件详情后，可用上一项、下一项按钮或左右方向键浏览当前筛选结果。插件库链接也可保留网格或列表视图及正在查看的插件。运行实验和证据导出页在宽屏上把预览与操作放到右侧，编辑参数时仍可查看。离开有未提交改动的表单前会提示确认。
 
 `#/version` 与 `#/harness` 落到同一个视图；在版本屏里改 run/轮次会把地址写成
 `#/harness/<run>/<round>`（旧地址不失效）。
@@ -107,8 +141,49 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 
 ## API
 
-观察接口使用 `GET`，返回 JSON；读不到就是 `null`，不是 `0`。只有经确认的实验启动、设置、
-编辑对话、场景起草与启动预览使用 `POST`。
+观察接口使用 `GET`，返回 JSON；读不到就是 `null`，不是 `0`。启动实验、推进领域运行、
+编辑候选、更新设置和提交评测使用各自的写接口。
+
+### `GET /api/plugins`
+
+返回 `{"plugins": [...], "refreshing": false}`，包含官方目录与 Console 所用本地插件库的版本元数据。
+`official` 表示目录收录，`local` 表示本地有包，`conflict` 表示相同版本的本地包与目录不同。
+列表立即读取本地元数据及已缓存的官方目录，首次使用时读取随项目附带的官方目录。官方目录缺失或过期时在后台刷新，
+同一插件库同一时间只刷新一次。刷新失败时保留已有目录，并暂停自动重试 30 秒。
+`?refresh=1` 可主动请求刷新，`?status=1` 只返回 `{"refreshing": …}`，用于在刷新期间查询状态。
+设置 `HG_PLUGIN_CATALOG_OFFLINE=1` 时仍可浏览本地包以及已缓存或随项目附带的官方条目，远程目录与 ZIP 下载停用。
+本地库沿用领域定制的 `HG_PLUGIN_LIBRARY` 设置，支持 `HG_CONSOLE_DOMAIN_ENV_FILE` 覆盖；
+相对路径以平台目录为准。单次领域运行也可通过任务配置指定自己的库。
+
+### `GET /api/plugins/detail?ref=...`
+
+`ref` 为完整的插件版本引用，例如 `publisher/name@1.0.0`，作为查询参数进行 URL 编码。
+返回 `{"plugin": {...}}`。除列表字段外，还包含组件的名称、类型和格式，联网与外部知识要求、
+来源类型和许可证文件名，以及可用的上游来源和使用说明。详情直接读取指定版本的本地元数据和已有官方目录。
+引用格式错误返回 400，找不到该版本时返回 404。
+
+### 领域定制 API
+
+| 入口 | 用途 |
+| --- | --- |
+| `GET /api/domain/base-harnesses` | 查看可选底座名称及服务端已安装的 Codex CLI 版本 |
+| `GET /api/domain/plugin-availability?base=codex&external=0&network=0` | 查看本轮可选插件数和限制原因。使用 `version` 指定安装版本，两个开关用 `0` 或 `1` |
+| `GET /api/domain`、`GET /api/domain/<id>/summary` | 读取运行列表和轻量进度 |
+| `GET /api/domain/<id>` | 查看运行详情和最近一次比较 |
+| `GET /api/domain/<id>/observations?kind=comparisons&page=1` | 分页读取比较历史。查阅题干时使用 `kind=tasks`，并指定 `split=train` 或 `split=validation` |
+| `GET /api/domain/<id>/plugin-bundle` | 下载经校验的冻结交付 ZIP |
+| `POST /api/domain/preview`、`POST /api/domain` | 预检和创建运行。指定 `harness_version` 时，创建请求同时携带预检返回的 `installation.sha256`，字段名为 `installation_sha256` |
+| `POST /api/domain/<id>/step`、`/resume`、`/pause` | 单步、继续、请求在安全检查点暂停。`resume` 可提交恢复说明或确认切换流程模型。对冻结运行调用 `resume` 可重试打包或入库 |
+| `POST /api/domain/<id>/add-reference` | 在作业边界给未冻结的运行补充资料。在 `source` 中提供一个 `path`、`url` 或 `text` |
+| `POST /api/domain/<id>/retry-reference` | 重试指定 `source_id`。可在 `replacement` 中提供一个 `path`、`url` 或 `text` |
+
+模型设置使用 `GET /api/settings` 和 `POST /api/settings`。四项定制设置分别使用
+`customization`、`domain_actor`、`domain_judge`、`domain_judge_review`。
+向对应项提交 `base_url`、`model` 和 `api_key` 保存独立模型。提交
+`{"mode":"server"}` 恢复服务端配置。提交 `{"mode":"inherit"}` 可让评分沿用流程模型，或让复评沿用评分模型。
+保存这两种模式时会移除该角色之前保存的独立端点配置。
+`GET` 返回脱敏配置及 `domain_models` 中各项生效的模型与来源。
+`POST /api/settings/test` 指定 `side` 可测试生效配置，也可附上草稿字段或 `mode` 测试后再保存。
 
 ### `GET /api/runs/<id>/history?from=1&to=N`
 
@@ -544,20 +619,19 @@ JSON 请求使用 `{"run":"<id>","round":1,"force":false}`，或用 `from` / `to
 需要停止相关进程后人工检查，不应盲目删除或覆盖候选。崩溃遗留的私有暂存保留供检查。
 此机制不承诺断电后的文件内容持久性。
 
-- 服务只监听 `127.0.0.1`。观察接口是 `GET`；写接口只有 `/api/runs`、`/api/settings`、
-  `/api/workbench/edit`、`/api/harness/save` 与 `/api/author/*`，每一个都有自己的守卫。
+- 服务只监听 `127.0.0.1`。实验启动、领域定制、设置、候选编辑和评测提交使用各自的写入接口和请求守卫。
 - `find_run` 拒绝 `.`、`..` 和含 `/` 的 id；`file`/`trace` 接口用 `resolve()` + 相对路径
   检查，路径穿越和符号链接逃逸返回 `404`。
 - 观察页不启动、不停止 driver。`POST /api/runs` 只有在 `guard_launch()` 通过后才启动；
   预览端点返回同一守卫的结果，前端未通过时禁用确认按钮。
 - 编辑助手的选区仅接受有效候选名和候选内的相对普通文件；候选目录、选区路径和清单的符号链接均拒绝。选区文件最多 1 MiB，每次最多选 10000 行，UTF-8 错误字节替换显示。无安全的 descriptor-relative no-follow 打开能力时选区读取关闭。无效候选名返回 `404 candidate-not-found`；无效、不可读、过大或不安全的选区返回 `400 bad-selection`。这不保证其他编辑操作或并发文件修改的隔离。
-- 静态文件只从 `static/` 目录读；`/` 映射到 `index.html`。
+- 静态文件从 `static/` 读取。现有 Console 页面地址共享 `static/dist/index.html`，个人进化桌面窗口使用独立入口。
 
 ## 自检
 
 ```bash
 # 端点与静态文件
-python3 uat/smoke.py --url http://127.0.0.1:4460
+python3 console/uat/smoke.py --url http://127.0.0.1:4460
 
 # 对比接口（每个方法都要能对上轮次；没测的格子必须是 null）
 curl -s 'http://127.0.0.1:4460/api/compare?method=dream_rsi' | python3 -m json.tool
@@ -565,14 +639,14 @@ curl -s 'http://127.0.0.1:4460/api/compare?method=dream_rsi' | python3 -m json.t
 # 覆盖矩阵（仍在服务端，但**没有屏在读它**；检查 totals 和缺失原因）
 curl -s 'http://127.0.0.1:4460/api/coverage' | python3 -m json.tool
 
-# 写边界（只能看到 do_POST；没有 PUT / DELETE）
-grep -n "do_POST\|do_PUT\|do_DELETE" server.py
+# 查看写接口入口
+rg -n 'def do_(POST|PUT|DELETE)' console/server.py
 ```
 
 `uat/smoke.py` 是观察面的只读 UAT（浏览器实测）；它只发 GET、不启 driver。启动器另由
 服务端单元测试覆盖守卫与预检查，人工 UAT 只确认按钮状态，不真正起跑。
 
-> 注意：`static/` 是即改即生效的，`server.py` 不是。改了 `server.py` 以后，正在跑的那个
+> 注意：`static/` 是即改即生效的。改了 Console 的 Python 代码以后，正在跑的那个
 > 实例要重启才会生效（静态文件不用）。
 
 ### Evidence export API

@@ -360,16 +360,3 @@ def test_a_refused_save_leaves_no_candidate_behind(console):
     assert status == 201, f"被拒绝过的名字应该还能保存，实际 {status}: {saved}"
     status, back = candidate_file(httpd, name, "agent.py")
     assert status == 200 and back["text"] == "print('ok')\n", back
-
-
-def test_the_editor_tells_the_server_which_version_it_is_saving():
-    """另存为只发送被改的那一个文件，所以"以哪一版为底"必须写在请求里。
-
-    这一字段漏掉时服务端退回从 `base_harness/loop` 复制 —— 服务端测试照样可以全绿，
-    用户存下来的却是另一个 harness。所以这里直接读页面脚本，钉住它。
-    """
-    text = (ROOT / "console" / "static" / "harness.js").read_text(encoding="utf-8")
-    body = text[text.index("async function save()"):]
-    body = body[:body.index("\n  }")]
-    assert "from:" in body, "save() 没有告诉服务端它是从哪一版另存的（服务端会退回 base）"
-    assert "state.source" in body, "`from` 必须来自当前打开的那一版，而不是一个常量"

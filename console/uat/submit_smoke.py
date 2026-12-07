@@ -1,61 +1,218 @@
 #!/usr/bin/env python3
-"""Browser UAT for submit.html and its contract mock."""
+"""Desktop browser UAT for the built Console and its same-origin submission mock."""
 from __future__ import annotations
-import argparse, json, os, socket, subprocess, sys, time
+
+import argparse
+from contextlib import contextmanager
+import json
+import os
 from pathlib import Path
-from playwright.sync_api import sync_playwright
-ROOT=Path(__file__).resolve().parents[2]; STATIC=ROOT/'console/static'; MOCK=ROOT/'console/uat/mock_submissions.py'
-def port():
- with socket.socket() as s: s.bind(('127.0.0.1',0)); return s.getsockname()[1]
-def start(argv,env,port_arg="--port"):
- p=port(); q=subprocess.Popen(argv+([port_arg,str(p)] if port_arg else [str(p)]),cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
- for _ in range(100):
-  try:
-   with socket.create_connection(('127.0.0.1',p),.15): return p,q
-  except OSError: time.sleep(.05)
- out,err=q.communicate(timeout=1); raise RuntimeError(f'server failed: {out[-300:]} {err[-300:]}')
-def file(name,data=b'mock archive'): return {'name':name,'mimeType':'application/gzip','buffer':data}
+import selectors
+import subprocess
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+if __name__ == "__main__" and not __package__:
+    from dropdowns import choose_option, dropdown_popup
+else:
+    from console.uat.dropdowns import choose_option, dropdown_popup
+
+ROOT = Path(__file__).resolve().parents[2]
+MOCK = ROOT / "console" / "uat" / "mock_submissions.py"
+SPA = ROOT / "console" / "static" / "dist" / "index.html"
+
+
+@contextmanager
+def mock_service():
+    env = {**os.environ, "HG_MOCK_SUBMISSION_STEP_SECONDS": "0.16"}
+    with subprocess.Popen(
+        [sys.executable, str(MOCK), "--port", "0"],
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as process:
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(process.stdout, selectors.EVENT_READ)
+                if not ready.select(timeout=5):
+                    raise RuntimeError("Mock server did not announce its address.")
+            message = process.stdout.readline()
+            if not message.startswith("mock submissions on "):
+                stderr = process.stderr.read() if process.poll() is not None else ""
+                raise RuntimeError(f"Mock server did not start: {message or stderr}")
+            yield message.split()[3]
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def archive(name, data=b"mock archive"):
+    return {"name": name, "mimeType": "application/gzip", "buffer": data}
+
+
+def prepare(page, fixture, scenario="demo-valid"):
+    choose_option(page.locator("#scenario"), scenario)
+    page.set_input_files("#archive", fixture)
+
+
+def confirm(page, status):
+    page.locator("#submit").click()
+    expect(page.locator("#submit-confirm-dialog")).to_be_visible()
+    page.locator("#submit-confirm").click()
+    expect(page.locator("#state-card")).to_have_attribute("data-status", status, timeout=12_000)
+
+
+def desktop_checks(base, evidence_dir, checks, screenshots, errors):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, locale="zh-CN")
+        context.add_init_script("localStorage.setItem('hg.language', 'zh')")
+        mock_authority = urlsplit(base).netloc
+        context.route("**/*", lambda route: route.continue_()
+                      if urlsplit(route.request.url).netloc == mock_authority else route.abort())
+
+        def open_page(query=""):
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(f"{base}/submit.html{query}")
+            expect(dropdown_popup(page.locator("#scenario")).locator('[role="option"]')).to_have_count(4)
+            return page
+
+        page = open_page()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        expect(page.locator("#submit-demo")).to_have_count(0)
+        screenshot = evidence_dir / "submit-1440.png"
+        page.screenshot(path=str(screenshot), full_page=True)
+        screenshots.append(str(screenshot))
+        checks.append("initial-1440")
+
+        dropzone = page.locator("#dropzone")
+        dropzone.focus()
+        with page.expect_file_chooser() as chooser:
+            dropzone.press("Enter")
+        chooser.value.set_files(archive("keyboard.tar.gz", b"keyboard"))
+        expect(page.locator("#file-name")).to_have_text("keyboard.tar.gz")
+        expect(page.locator("#submit")).to_be_disabled()
+        checks.append("keyboard-upload")
+
+        page = open_page()
+        prepare(page, archive("valid.tar.gz", b"normal-lifecycle"))
+        uploads = []
+        page.on("request", lambda request: uploads.append(request.url)
+                if request.method == "POST" and urlsplit(request.url).path == "/api/submissions" else None)
+        opener = page.locator("#submit")
+        dialog = page.locator("#submit-confirm-dialog")
+        opener.click()
+        expect(dialog).to_contain_text("valid.tar.gz")
+        expect(dialog).to_contain_text("demo-valid")
+        page.locator("#submit-cancel").click()
+        expect(dialog).to_be_hidden()
+        expect(opener).to_be_focused()
+        opener.click()
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(opener).to_be_focused()
+        assert not uploads
+        checks.append("confirm-cancel")
+
+        confirm(page, "scored")
+        assert uploads == [f"{base}/api/submissions"]
+        receipt = parse_qs(urlsplit(page.url).query)["submission"][0]
+        assert receipt.startswith("sub-")
+        checks.append("normal-lifecycle")
+        page.reload()
+        expect(page.locator("#state-card")).to_have_attribute("data-status", "scored")
+        expect(page.locator("#state-line")).to_contain_text(receipt)
+        assert uploads == [f"{base}/api/submissions"]
+        checks.append("restore-receipt")
+
+        page = open_page()
+        prepare(page, archive("demo-invalid.tar.gz", b"invalid"), "demo-invalid")
+        confirm(page, "scored")
+        expect(page.locator(".submit-pool")).to_have_count(3)
+        expect(page.locator(".submit-warning")).to_have_count(1)
+        expect(page.locator(".submit-tasks tbody tr")).to_have_count(9)
+        dev_score = page.get_by_role("table", name="dev").get_by_role("row").filter(has_text="分数")
+        expect(dev_score.get_by_role("cell").last).to_have_text("—")
+        checks.append("invalid-enrichment")
+
+        page = open_page()
+        prepare(page, archive("demo-failed.tar.gz", b"failed"))
+        confirm(page, "failed")
+        expect(page.locator("#state-error")).to_contain_text("沙箱")
+        expect(page.locator("#result-root pre")).to_contain_text("mock driver started")
+        checks.append("failed-lifecycle")
+
+        page = open_page()
+        prepare(page, archive("unavailable.tar.gz"), "demo-unavailable")
+        expect(page.locator("#submit")).to_be_disabled()
+        expect(page.locator("#scenario-note")).to_contain_text("数据集")
+        checks.append("unavailable")
+
+        for filename, data, message in [
+            ("bad.txt", b"bad", "格式不支持"),
+            ("too-big.tar.gz", b"x" * (21 * 1024 * 1024), "20 MiB"),
+        ]:
+            page = open_page()
+            prepare(page, archive(filename, data))
+            expect(page.locator("#submit-global-error")).to_contain_text(message)
+            expect(page.locator("#submit")).to_be_disabled()
+            checks.append(f"client-{filename}")
+
+        for code, label in {
+            "unsafe-path": "包里有越界路径",
+            "unsafe-entry": "包里有不允许的条目类型",
+            "payload-too-large": "包太大",
+            "manifest-invalid": "harness.json 无效",
+            "smoke-failed": "smoke 未通过",
+        }.items():
+            page = open_page()
+            prepare(page, archive(f"reject-{code}.tar.gz", code.encode()))
+            confirm(page, "rejected")
+            expect(page.locator("#state-error")).to_contain_text(label)
+            checks.append(f"reject-{code}")
+
+        page = open_page("?demo=1")
+        requests = []
+        page.on("request", lambda request: requests.append(request.method))
+        expect(page.locator("#submit-demo [data-demo]")).to_have_count(4)
+        page.locator('[data-demo="scored"]').click()
+        expect(page.locator("#state-card")).to_have_attribute("data-status", "scored")
+        assert "POST" not in requests
+        checks.append("demo-no-upload")
+        context.close()
+        browser.close()
+
+
 def main():
- ap=argparse.ArgumentParser(); ap.add_argument('--out',type=Path,default=Path('/tmp/hg-submit-ui-browser-evidence.json')); ap.add_argument('--evidence-dir',type=Path,default=Path('/tmp/hg-submit-ui-browser-evidence')); a=ap.parse_args()
- env=os.environ.copy(); env['HG_MOCK_SUBMISSION_STEP_SECONDS']='0.16'; static=mock=None; checks=[]; shots=[]; errors=[]
- try:
-  sp,static=start([sys.executable,'-m','http.server','--bind','127.0.0.1','--directory',str(STATIC)],env,port_arg=''); mp,mock=start([sys.executable,str(MOCK)],env); base=f'http://127.0.0.1:{sp}'; api=f'http://127.0.0.1:{mp}'; a.evidence_dir.mkdir(parents=True,exist_ok=True)
-  with sync_playwright() as pw:
-   b=pw.chromium.launch(headless=True)
-   def page(width=1440):
-    pg=b.new_page(viewport={'width':width,'height':900}); pg.on('pageerror',lambda e:errors.append(str(e))); pg.on('console',lambda m:errors.append(m.text) if m.type=='error' and 'Failed to load resource' not in m.text else None); pg.goto(f'{base}/submit.html?api={api}',wait_until='networkidle'); pg.wait_for_function("document.querySelectorAll('#scenario option').length >= 2"); return pg
-   pg=page(390); pg.wait_for_timeout(100); assert pg.evaluate('()=>document.documentElement.scrollWidth<=innerWidth'); pg.screenshot(path=str(a.evidence_dir/'submit-390.png'),full_page=True); shots.append(str(a.evidence_dir/'submit-390.png')); checks.append('initial-390')
-   pg.set_viewport_size({'width':1440,'height':900}); assert pg.evaluate('()=>document.documentElement.scrollWidth<=innerWidth'); pg.screenshot(path=str(a.evidence_dir/'submit-1440.png'),full_page=True); shots.append(str(a.evidence_dir/'submit-1440.png')); checks.append('initial-1440')
-   pg=page(390); pg.select_option('#scenario','demo-valid'); pg.set_input_files('#archive',file('tab.tar.gz',b'tab-focus')); active=[]
-   for _ in range(30):
-    pg.keyboard.press('Tab'); ident=pg.evaluate('()=>document.activeElement&&document.activeElement.id');
-    if ident and ident not in active: active.append(ident)
-   assert 'dropzone' in active and 'scenario' in active and 'submit' in active, active; pg.locator('#dropzone').focus()
-   pg.set_input_files('#archive',file('keyboard.tar.gz')); assert pg.locator('#file-row').is_visible(); checks.append('keyboard-upload')
-   pg=page(); pg.select_option('#scenario','demo-valid'); pg.set_input_files('#archive',file('cancel.tar.gz',b'cancel')); methods=[]; pg.on('request',lambda r:methods.append(r.method) if '/api/submissions' in r.url else None); dialog_action={'accept':False}; pg.on('dialog',lambda d:d.accept() if dialog_action['accept'] else d.dismiss()); pg.click('#submit'); pg.wait_for_timeout(150); assert 'POST' not in methods; checks.append('confirm-cancel')
-   dialog_action['accept']=True; pg.click('#submit'); pg.wait_for_function("()=>document.querySelector('#state-title')?.textContent==='已出分'",timeout=12000); assert methods.count('POST')==1; checks.append('normal-lifecycle')
-   pg=page(390); pg.select_option('#scenario','demo-invalid'); pg.set_input_files('#archive',file('demo-invalid.tar.gz',b'invalid')); pg.on('dialog',lambda d:d.accept()); pg.click('#submit'); pg.wait_for_function("()=>document.querySelector('#state-title')?.textContent==='已出分'",timeout=12000)
-   # The title flips before the tables finish rendering, so counting straight after it is a
-   # race: measured 2026-11-02, the first read saw (3, 1, 0) and the same page showed 9 rows
-   # microseconds later. Wait for the evidence table, then assert on it.
-   pg.wait_for_function("()=>document.querySelectorAll('.submit-tasks tbody tr').length===9",timeout=12000)
-   assert (pg.locator('.submit-pool').count(), pg.locator('.submit-warning').count(), pg.locator('.submit-tasks tbody tr').count()) == (3, 1, 9), (pg.locator('.submit-pool').count(), pg.locator('.submit-warning').count(), pg.locator('.submit-tasks tbody tr').count(), pg.locator('#result-root').inner_text()); checks.append('invalid-enrichment')
-   pg=page(); pg.select_option('#scenario','demo-valid'); pg.set_input_files('#archive',file('demo-failed.tar.gz',b'failed')); pg.on('dialog',lambda d:d.accept()); pg.click('#submit'); pg.wait_for_function("()=>document.querySelector('#state-title')?.textContent==='运行失败'",timeout=12000); assert '沙箱' in pg.locator('#state-error').inner_text(), pg.locator('#state-error').inner_text(); checks.append('failed-lifecycle')
-   pg=page(390); pg.select_option('#scenario','demo-unavailable'); pg.set_input_files('#archive',file('unavailable.tar.gz')); assert pg.locator('#submit').is_disabled() and '数据集' in pg.locator('#scenario-note').inner_text(); checks.append('unavailable')
-   for name,data,msg in [('bad.txt',b'bad','格式不支持'),('too-big.tar.gz',b'x'*(25*1024*1024),'20 MiB')]:
-    pg=page(390); pg.select_option('#scenario','demo-valid'); methods=[]; pg.on('request',lambda r:methods.append(r.method) if '/api/submissions' in r.url else None); pg.set_input_files('#archive',file(name,data)); pg.wait_for_timeout(100); assert msg in pg.locator('#submit-global-error').inner_text() and 'POST' not in methods; checks.append('client-'+name)
-   for i,code in enumerate(('unsafe-path','unsafe-entry','payload-too-large','manifest-invalid','smoke-failed')):
-    pg=page(); pg.select_option('#scenario','demo-valid'); pg.set_input_files('#archive',file('reject-'+code+'.tar.gz',f'{code}-{i}'.encode())); pg.on('dialog',lambda d:d.accept()); pg.click('#submit'); pg.wait_for_function("()=>document.querySelector('#state-title')?.textContent==='已拒绝'",timeout=5000); assert pg.locator('#state-error').inner_text(); checks.append('reject-'+code)
-   b.close()
-  result={'status':'pass','checks':checks,'screenshots':shots,'errors':errors,'static_port':sp,'mock_port':mp}
- except Exception as exc:
-  result={'status':'failed','error':f'{type(exc).__name__}: {exc}','checks':checks,'screenshots':shots,'errors':errors}
- finally:
-  for p in (mock,static):
-   if p and p.poll() is None: p.terminate();
-  for p in (mock,static):
-   if p:
-    try:p.wait(3)
-    except subprocess.TimeoutExpired:p.kill();p.wait()
- a.out.parent.mkdir(parents=True,exist_ok=True); a.out.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n'); print(json.dumps(result,ensure_ascii=False,indent=2)); return 0 if result['status']=='pass' else 1
-if __name__=='__main__': raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=Path("/tmp/hg-submit-ui-browser-evidence.json"))
+    parser.add_argument("--evidence-dir", type=Path, default=Path("/tmp/hg-submit-ui-browser-evidence"))
+    args = parser.parse_args()
+    checks, screenshots, errors = [], [], []
+    result = {"checks": checks, "screenshots": screenshots, "errors": errors}
+    try:
+        if not SPA.is_file():
+            raise RuntimeError("Build the Console with npm --prefix console/frontend run build before running UAT.")
+        args.evidence_dir.mkdir(parents=True, exist_ok=True)
+        with mock_service() as base:
+            result["mock_port"] = urlsplit(base).port
+            desktop_checks(base, args.evidence_dir, checks, screenshots, errors)
+        assert not errors, errors
+        result["status"] = "pass"
+    except Exception as error:
+        result.update(status="failed", error=f"{type(error).__name__}: {error}")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    output = json.dumps(result, ensure_ascii=False, indent=2)
+    args.out.write_text(output + "\n", encoding="utf-8")
+    print(output)
+    return 0 if result["status"] == "pass" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

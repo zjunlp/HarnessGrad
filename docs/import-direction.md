@@ -146,7 +146,7 @@ dependency sets in `EXTRACTED_UNIT_IMPORTS` in the guard. The initial leaves are
 | Module | Repository imports | Other imports |
 | --- | --- | --- |
 | `eval.run.outcomes` | `eval.observe.tracing` | `__future__` |
-| `console.record_reader` | None | `__future__`, `json`, `math`, `pathlib`, `re`, `time` |
+| `console.runs.record_reader` | None | `__future__`, `json`, `math`, `pathlib`, `re`, `time` |
 | `harnessgrad.entrypoints.experiment_config` | `harnessgrad.config`, `harnessgrad.experiment.config` | `__future__`, `pathlib` |
 | `harnessgrad.entrypoints.run_parser` | `harnessgrad.entrypoints.experiment_config` | `__future__`, `argparse`, `collections.abc`, `pathlib` |
 
@@ -156,19 +156,17 @@ evaluator admission/cache decisions, per-task trial journals, scheduling, result
 reduction, usage and actor environment/spec/execution, and Console
 query/comparison/path/serialization/snapshot modules,
 plus settings, catalogues, launch composition, candidate custody/trials,
-workbench edits, explanation/cache, submission control, authored bundles and
-HTTP adapters.
+workbench edits, explanation/cache, submission control and HTTP adapters.
 These consumers retain only their reviewed canonical contracts and reader ports;
-they cannot import driver, server or the runner composition root. Direct-file
-Console import spellings are allowed only beside their package spellings.
-`console.run_query` retains `subprocess` for its bounded, read-only GNU diff
-operation. `console.launch` uses its constants for a single detached spawn through
-an explicit caller-supplied port. `console.settings` owns the separately requested
+they cannot import driver, server or the runner composition root. The Console
+entrypoint uses the same package imports when launched directly.
+`console.runs.run_query` retains `subprocess` for its bounded, read-only GNU diff
+operation. `console.experiments.launch` uses its constants for a single detached spawn through
+an explicit caller-supplied port. `console.common.settings` owns the separately requested
 HTTP endpoint probe; launch validation and preview never invoke it. These exact
 capabilities do not authorize process or transport imports in the other helpers.
 Candidate trials and workbench edits retain blocking invocation ports and use
-`subprocess` for timeout handling. Authored bundles retain their explicit process
-port and subprocess exception handling. Candidate storage imports the canonical
+`subprocess` for timeout handling. Candidate storage imports the canonical
 submission archive policy and loads configured platform recovery helpers;
 it never imports candidate code or the server.
 The resume owner uses `subprocess.CalledProcessError` for the existing workspace

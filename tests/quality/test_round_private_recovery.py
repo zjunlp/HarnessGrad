@@ -112,7 +112,7 @@ def test_failed_materialization_cleans_private_stage(env):
 
 @pytest.mark.parametrize("after_rename", [False, True])
 def test_pending_publication_is_reconciled_by_identity(tmp_path, monkeypatch, after_rename):
-    from console.round_publish import Publisher
+    from console.harness.round_publish import Publisher
     root = tmp_path / "candidates"
     root.mkdir()
     with Publisher(root) as publisher:
@@ -143,7 +143,7 @@ def test_pending_publication_is_reconciled_by_identity(tmp_path, monkeypatch, af
 
 
 def test_ambiguous_pending_preserves_candidate(tmp_path):
-    from console.round_publish import Publisher, PublishError
+    from console.harness.round_publish import Publisher, PublishError
     root = tmp_path / "candidates"
     root.mkdir()
     with Publisher(root) as publisher:
@@ -203,7 +203,7 @@ def test_manifest_path_escape_is_denied(env, path):
 
 @pytest.mark.parametrize("after_replace", [False, True])
 def test_pending_write_failure_cleans_only_unreferenced_stage(tmp_path, monkeypatch, after_replace):
-    from console.round_publish import Publisher
+    from console.harness.round_publish import Publisher
     root = tmp_path / "candidates"
     root.mkdir()
     with Publisher(root) as publisher:

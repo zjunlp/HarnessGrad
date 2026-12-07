@@ -1,0 +1,51 @@
+.domain-run-work-area {
+  display: grid;
+  min-inline-size: 0;
+  gap: 1rem;
+}
+
+.domain-comparison-current,
+.domain-delivery-bundle {
+  display: grid;
+  min-inline-size: 0;
+  gap: .65rem;
+  padding: .85rem 1rem;
+  border-radius: .65rem;
+  background: var(--surface-well);
+}
+
+.domain-comparison-scores {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: clamp(.7rem, 2vw, 1.5rem);
+  row-gap: .4rem;
+}
+
+.domain-comparison-candidate {
+  position: relative;
+  padding-inline-start: 1.5rem;
+}
+
+.domain-comparison-arrow {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-end: .1rem;
+}
+
+.domain-comparison-history th,
+.domain-comparison-history td {
+  padding: .45rem .55rem;
+}
+
+.domain-comparison-history thead {
+  color: var(--n-600);
+}
+
+.domain-delivery-bundle[data-ready="true"] {
+  background: var(--ok-soft);
+}
+
+.domain-delivery-details {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}

@@ -1,0 +1,135 @@
+.console-shell .settings[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(820px, calc(100% - 32px));
+  height: min(600px, 84dvh);
+  padding: 0;
+  overflow: hidden;
+}
+.console-shell .settings__body {
+  display: grid;
+  grid-template-columns: minmax(120px, 190px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.console-shell .settings__nav {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  padding: 10px;
+  border-right: 1px solid var(--n-200);
+  background: var(--surface-well);
+  overflow: auto;
+}
+.console-shell .settings__nav button {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 7px;
+  text-align: left;
+  color: var(--n-600);
+}
+.console-shell .settings__nav button:hover {
+  background: var(--n-100);
+  color: var(--n-900);
+}
+.console-shell .settings__nav button[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.console-shell .settings__pane { min-height: 0; }
+.console-shell .settings__panel {
+  height: 100%;
+  padding: 0 18px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.console-shell .settings__row {
+  display: grid;
+  grid-template-columns: minmax(130px, 205px) minmax(0, 1fr);
+  gap: 8px 14px;
+  align-items: start;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--n-200);
+}
+.console-shell .settings__row:last-child { border-bottom: 0; }
+.console-shell .settings__label span { display: block; color: var(--n-600); margin-top: 3px; }
+.console-shell .settings__control { display: flex; justify-content: flex-end; min-width: 0; }
+.console-shell :is(.settings__model-row, .settings__model-group) {
+  min-width: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-well) 60%, transparent);
+}
+.console-shell .settings__model-group .settings__model-row { background: none; }
+.console-shell .settings__model-group .settings__model-row + .settings__model-row {
+  border-top: 1px solid var(--n-200);
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.console-shell .settings__model-editor {
+  padding: .3rem .875rem .875rem;
+}
+.console-shell .settings__model-light {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--n-400);
+}
+.console-shell .settings__model-light[data-state="ready"] { background: var(--ok); }
+.console-shell .settings__model-light[data-state="incomplete"] { background: var(--warn); }
+.console-shell .settings__model-source {
+  padding: 0 .45em;
+  border-radius: .375rem;
+  color: var(--n-600);
+  background: var(--n-100);
+  font-size: .85em;
+}
+.console-shell .settings__model-feedback:not([hidden]),
+.console-shell .settings__model-capability {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .2rem .5rem;
+  color: var(--n-600);
+  font-size: .75rem;
+}
+.console-shell .settings__model-feedback[data-tone="ok"] { color: var(--ok); }
+.console-shell .settings__model-feedback[data-tone="bad"] { color: var(--bad); }
+.console-shell .settings__model-feedback [data-model-status-detail] {
+  border-radius: .25rem;
+  padding-inline: .3rem;
+  color: var(--n-600);
+  background: var(--n-100);
+  font-family: var(--hg-font-mono, monospace);
+  font-size: .6875rem;
+}
+.console-shell .settings__model-capability [data-model-capability-status] {
+  color: var(--n-900);
+  font-weight: 500;
+}
+.console-shell .settings__model-capability [data-matched="true"] { color: var(--ok); }
+.console-shell .settings__model-capability [data-matched="true"]::before {
+  display: inline-block;
+  inline-size: .375rem;
+  block-size: .375rem;
+  margin-inline-end: .3rem;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: .07em;
+  content: "";
+}
+.console-shell .settings__model-secret { padding-inline-end: 2.75rem; }
+.console-shell .settings .feedback-toast-viewport { position: absolute; }
+.console-shell .settings .sh-storage-warning { position: static; max-width: none; margin: 6px 18px 12px; }
+
+@media (max-width: 640px) {
+  .console-shell .settings__body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .console-shell .settings__nav { display: flex; border: 0; padding: 6px 12px; }
+  .console-shell .settings__row { grid-template-columns: minmax(0, 1fr); }
+  .console-shell .settings__control { justify-content: flex-start; }
+}

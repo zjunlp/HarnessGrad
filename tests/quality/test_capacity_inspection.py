@@ -6,7 +6,7 @@ import os
 import pytest
 
 from harnessgrad.execution import slots
-from console import submissions
+from console.submission import service as submissions
 from test_console_launch_preflight import _console, _form, _prepare
 
 

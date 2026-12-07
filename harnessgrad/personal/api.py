@@ -22,13 +22,21 @@ from harnessgrad.personal.feedback_store import FeedbackConflict
 from harnessgrad.personal.proposal_run_store import ACTIVE, ProposalUnavailable
 from harnessgrad.personal.service import PersonalService
 
-ASSETS = {'/': ('personal.html', 'text/html'), '/personal.js': ('personal.js', 'text/javascript'),
-          '/personal-window.js': ('personal-window.js', 'text/javascript'),
-          '/personal-draft.js': ('personal-draft.js', 'text/javascript'),
-          '/personal-feedback.js': ('personal-feedback.js', 'text/javascript'),
-          '/personal-proposal.js': ('personal-proposal.js', 'text/javascript'),
-          '/personal-review.js': ('personal-review.js', 'text/javascript'),
-          '/personal.css': ('personal.css', 'text/css'), '/tokens.css': ('tokens.css', 'text/css')}
+_ASSET_TYPES = {
+    'personal/personal.js': 'text/javascript',
+    'personal/personal-window.js': 'text/javascript',
+    'personal/personal-draft.js': 'text/javascript',
+    'personal/personal-feedback.js': 'text/javascript',
+    'personal/personal-proposal.js': 'text/javascript',
+    'personal/personal-review.js': 'text/javascript',
+    'personal/personal.css': 'text/css',
+    'shared/tokens.css': 'text/css',
+}
+ASSETS = {'/': ('personal.html', 'text/html'), **{
+    route: (path, content_type)
+    for path, content_type in _ASSET_TYPES.items()
+    for route in ('/' + path, '/' + path.rsplit('/', 1)[1])
+}}
 ASSET_ROOT = PLATFORM_ROOT / 'console' / 'static'
 
 

@@ -1,0 +1,208 @@
+.feedback-icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: 1.625rem;
+  block-size: 1.625rem;
+  border-radius: .375rem;
+  color: var(--n-600);
+  transition: background var(--motion-fast, 140ms) var(--ease-ui, ease-out),
+    color var(--motion-fast, 140ms) var(--ease-ui, ease-out);
+}
+
+.feedback-icon-button:is(:hover, :focus-visible) {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.feedback-icon-button[data-copied="true"] { color: var(--ok); }
+
+.feedback-copyable {
+  display: inline-flex;
+  align-items: baseline;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  gap: .25rem;
+  overflow-wrap: anywhere;
+}
+.feedback-copyable > span { min-inline-size: 0; }
+.feedback-copyable .feedback-icon-button {
+  vertical-align: middle;
+  /* Keep the button in the flow so showing feedback never moves text. */
+  align-self: center;
+  opacity: .7;
+}
+.feedback-copyable:is(:hover, :focus-within) .feedback-icon-button,
+.feedback-copyable .feedback-icon-button[data-copied="true"] { opacity: 1; }
+.feedback-copy-buffer {
+  position: fixed;
+  inset: 0 auto auto 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.feedback-toast-viewport {
+  display: grid;
+  position: fixed;
+  inset: auto 1.25rem 1.25rem auto;
+  z-index: 50;
+  inline-size: min(22rem, calc(100vw - 2.5rem));
+  pointer-events: none;
+}
+.feedback-toast-slot {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  transition: grid-template-rows var(--motion-fast) var(--ease-ui), opacity var(--motion-fast) var(--ease-ui),
+    margin-block-start var(--motion-fast) var(--ease-ui);
+}
+.feedback-toast-slot + .feedback-toast-slot { margin-block-start: .5rem; }
+.feedback-toast-frame { min-block-size: 0; }
+.feedback-toast-slot[data-leaving="true"] {
+  margin-block-start: 0;
+  grid-template-rows: minmax(0, 0fr);
+  opacity: 0;
+}
+.feedback-toast-slot[data-leaving="true"] .feedback-toast-frame { overflow: clip; }
+.feedback-toast-slot[data-leaving="true"] + .feedback-toast-slot { margin-block-start: 0; }
+.feedback-toast {
+  --toast-tone: var(--accent);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  padding: .6rem .7rem .65rem .8rem;
+  border: 1px solid var(--n-200);
+  border-inline-start: 3px solid var(--toast-tone);
+  border-radius: .625rem;
+  background: var(--surface-glass, var(--n-0));
+  color: var(--n-900);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 .35rem 1.25rem rgb(15 28 22 / .15);
+  overflow: hidden;
+  pointer-events: auto;
+  animation: feedback-toast-in var(--motion-medium, 200ms) var(--ease-ui, ease-out);
+}
+.feedback-toast[data-tone="ok"] { --toast-tone: var(--ok); }
+.feedback-toast[data-tone="warn"] { --toast-tone: var(--warn); }
+.feedback-toast[data-tone="bad"] { --toast-tone: var(--bad); }
+.feedback-toast > p { margin: 0; overflow-wrap: anywhere; }
+.feedback-toast::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  block-size: 2px;
+  background: var(--toast-tone);
+  opacity: .35;
+  transform-origin: left;
+  animation: feedback-toast-time 4500ms linear forwards;
+}
+.feedback-toast[data-paused="true"]::after { animation-play-state: paused; }
+@keyframes feedback-toast-in {
+  from { transform: translateY(.35rem); opacity: 0; }
+}
+@keyframes feedback-toast-time {
+  to { transform: scaleX(0); }
+}
+
+.feedback-tooltip {
+  display: inline-flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.feedback-tooltip-popup {
+  position: fixed;
+  inset: auto;
+  z-index: 46;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  inline-size: max-content;
+  max-inline-size: min(16rem, calc(100vw - 1rem));
+  visibility: hidden;
+  pointer-events: none;
+  animation: feedback-tooltip-in var(--motion-fast, 140ms) var(--ease-ui, ease-out);
+}
+.feedback-tooltip-popup[data-truncated="true"] {
+  max-inline-size: min(20rem, calc(100vw - 1rem));
+}
+@keyframes feedback-tooltip-in { from { opacity: 0; } }
+.feedback-tooltip-label {
+  display: block;
+  padding: .3rem .55rem;
+  border: 1px solid var(--n-200);
+  border-radius: .375rem;
+  background: var(--surface-glass, var(--n-0));
+  color: var(--n-900);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 .15rem .5rem rgb(15 28 22 / .15);
+  font-size: .75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.feedback-skeleton {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: .55rem;
+  min-inline-size: 0;
+  font-size: .75rem;
+  color: var(--n-600);
+}
+.feedback-skeleton-shape {
+  position: relative;
+  display: grid;
+  gap: .45rem;
+  align-content: center;
+  overflow: hidden;
+  border-radius: .5rem;
+}
+.feedback-skeleton-shape > i {
+  block-size: .5rem;
+  inline-size: 75%;
+  border-radius: .25rem;
+  background: var(--n-100);
+}
+.feedback-skeleton-shape > i:first-child { inline-size: 46%; }
+.feedback-skeleton-shape > i:last-child { inline-size: 62%; }
+.feedback-skeleton-card {
+  gap: .75rem;
+  border-radius: .75rem;
+}
+.feedback-skeleton-card i { background: var(--n-100); }
+.feedback-skeleton[data-kind="chart"] .feedback-skeleton-shape {
+  min-block-size: 5rem;
+  border: 1px solid var(--n-200);
+  background: repeating-linear-gradient(to bottom, transparent 0 calc(25% - 1px), var(--n-200) calc(25% - 1px) 25%),
+    var(--surface-well, var(--n-25));
+}
+.feedback-skeleton[data-kind="chart"] > span { justify-self: center; }
+.feedback-skeleton-shape::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 25%, color-mix(in srgb, var(--n-0) 58%, transparent) 50%, transparent 75%);
+  animation: feedback-skeleton-shimmer 1800ms ease-in-out infinite;
+}
+@keyframes feedback-skeleton-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+.feedback-empty { padding: 1rem; }
+.feedback-empty[data-illustrated="true"] {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .65rem .4rem;
+  color: var(--n-600);
+  font-size: .8125rem;
+}
+.feedback-empty[data-illustrated="true"] > svg { flex: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .feedback-icon-button, .feedback-tooltip-popup { transition: none; }
+  .feedback-toast, .feedback-skeleton-shape::after { animation: none; }
+  .feedback-toast::after, .feedback-skeleton-shape::after { display: none; }
+}

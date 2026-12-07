@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import secrets
 import time
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from playwright.sync_api import sync_playwright
+
+if __name__ == "__main__" and not __package__:
+    from dropdowns import choose_option
+else:
+    from console.uat.dropdowns import choose_option
 
 
 MANIFEST = json.dumps({'name': 'uat', 'version': '0.1', 'path': '.',
@@ -25,6 +29,21 @@ p = argparse.ArgumentParser(); p.add_argument('--task'); p.add_argument('--workd
 Path(a.workdir, 'answer.txt').write_text('alpha')
 Path(a.workdir, 'trace.jsonl').write_text(json.dumps({'usage': {'calls': 0, 'input_tokens': 0, 'output_tokens': 0}}) + '\\n')
 '''
+
+
+def edit_and_save(page, path, source, candidate):
+    page.locator(f'#files [data-path="{path}"]').click()
+    page.wait_for_function("path => document.querySelector('#editing')?.textContent.trim() === path", arg=path)
+    page.locator('#editor[contenteditable=true]').fill(source)
+    page.click('#save')
+    dialog = page.locator('dialog[aria-labelledby="candidate-dialog-title"]')
+    dialog.locator('#name').fill(candidate)
+    dialog.locator('button[type="submit"]').click()
+    page.wait_for_function(
+        "name => document.querySelector('#source-current')?.textContent.trim() === name",
+        arg=candidate,
+        timeout=30000,
+    )
 
 
 def main():
@@ -42,31 +61,34 @@ def main():
         page = browser.new_page(viewport={'width': 1450, 'height': 1000})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.goto(base + '/harness.html', wait_until='networkidle')
-        page.wait_for_selector('#files [data-path="harness.json"]')
-        page.click('#files [data-path="harness.json"]')
-        page.wait_for_function("document.querySelector('#editing').textContent.trim()==='harness.json'")
-        page.fill('#editor', MANIFEST); page.fill('#name', initial); page.click('#save')
-        page.wait_for_selector('#candidate-launch-link', timeout=30000)
-        page.click('#files [data-path="agent.py"]')
-        page.wait_for_function("document.querySelector('#editing').textContent.trim()==='agent.py'")
-        page.fill('#editor', AGENT); page.fill('#name', candidate); page.click('#save')
-        page.wait_for_function("name => document.querySelector('#candidate-launch-link')?.getAttribute('href')?.includes(name)", arg=candidate, timeout=30000)
+        page.goto(base + '/harness.html?candidate=base', wait_until='networkidle')
+        page.locator('#source-picker-button').click()
+        page.locator('[data-source="base:loop"]').click()
+        edit_and_save(page, 'harness.json', MANIFEST, initial)
+        edit_and_save(page, 'agent.py', AGENT, candidate)
         page.click('#candidate-launch-link'); page.wait_for_selector('#f-harness')
-        assert page.input_value('#f-harness') == 'candidate:' + candidate
-        page.select_option('#f-dataset', 'demo'); page.select_option('#f-task-backend', 'mock')
+        assert page.locator('#f-harness').get_attribute('value') == 'candidate:' + candidate
+        choose_option(page.locator('#f-dataset'), 'demo')
+        choose_option(page.locator('#f-task-backend'), 'mock')
         page.fill('#f-jobs', '1')
-        page.locator('details summary').click(); page.click('#load-method-template')
-        page.wait_for_function("document.querySelector('#custom-method-source').value.includes('def propose')")
+        page.locator('details:has(#load-method-template) > summary').click()
+        page.click('#load-method-template')
+        page.wait_for_function(
+            "document.querySelector('#custom-method-source .cm-content')?.textContent.includes('def propose')",
+        )
         page.fill('#custom-method-name', method); page.click('#create-method')
         page.wait_for_function("name => document.querySelector('#f-method').value === 'custom:' + name", arg=method, timeout=30000)
-        page.select_option('#f-improver', 'none')  # the authored method template is self-contained
+        choose_option(page.locator('#f-improver'), 'none')  # the authored method template is self-contained
         page.fill('#f-rounds', '1')
         page.wait_for_function("!document.querySelector('#go').disabled", timeout=45000)
-        assert page.input_value('#f-task-backend') == 'mock' and page.input_value('#f-dataset') == 'demo'
-        assert page.input_value('#f-improver') == 'none'
-        page.click('#go'); page.wait_for_function("document.querySelector('#result').textContent.includes('run:')", timeout=15000)
-        run_id = re.search(r'run:\s*(\S+)', page.inner_text('#result')).group(1)
+        assert page.locator('#f-task-backend').get_attribute('value') == 'mock'
+        assert page.locator('#f-dataset').get_attribute('value') == 'demo'
+        assert page.locator('#f-improver').get_attribute('value') == 'none'
+        page.click('#go')
+        page.click('#launch-confirm')
+        run_link = page.locator('#open-launched-run')
+        run_link.wait_for(timeout=15000)
+        run_id = unquote(run_link.get_attribute('href').rsplit('/', 1)[-1])
         for _ in range(120):
             response = page.request.get(base + '/api/runs/' + run_id)
             data = response.json() if response.ok else {}
@@ -83,7 +105,7 @@ def main():
         assert all(point.get('n_harness_failed') == 0 for point in data['rounds'])
         page.goto(base + '/#/runs/' + run_id, wait_until='networkidle')
         page.wait_for_selector('#show-launch-log'); page.click('#show-launch-log')
-        page.wait_for_function("document.querySelector('#launch-log').textContent.includes('日志') || document.querySelector('#launch-log').textContent.includes('Logs')")
+        page.locator('#launch-log pre').wait_for()
         assert not errors, errors
         print(json.dumps({'run_id': run_id, 'candidate': candidate, 'method': method,
                           'rounds': len(data['rounds']), 'exit_code': row['launch_exit_code']}))

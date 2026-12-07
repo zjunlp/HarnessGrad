@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from console import round_recovery as recovery
+from console.harness import round_recovery as recovery
 
 
 def test_run_fd_survives_path_replacement(tmp_path):
