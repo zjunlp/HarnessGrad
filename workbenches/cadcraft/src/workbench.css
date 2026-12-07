@@ -1,0 +1,276 @@
+:root {
+  color-scheme: dark;
+  --background: #171e27;
+  --panel: #1c2632;
+  --raised: #253343;
+  --ink: #eef4fb;
+  --muted: #a6b6c8;
+  --line: #34475b;
+  --accent: #8cbcff;
+  --highlight: #193250;
+  --preview: #141e2b;
+  --danger: #ffc39d;
+  font-family: system-ui, "PingFang SC", sans-serif;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --background: #eef2f7;
+  --panel: #fff;
+  --raised: #f0f5fa;
+  --ink: #18283a;
+  --muted: #546d82;
+  --line: #ccd9e5;
+  --accent: #194d8d;
+  --highlight: #e4f0fe;
+  --preview: #f3f7fb;
+  --danger: #8f370f;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--ink);
+  background: var(--background);
+}
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--ink);
+  border-radius: 6px;
+  min-height: 34px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.primary {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--highlight);
+  font-weight: 640;
+}
+
+.cad-workbench {
+  display: grid;
+  height: 100dvh;
+  min-height: 0;
+  grid-template-rows: auto auto minmax(200px, 1fr) auto;
+  font-size: 13px;
+}
+.cad-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.cad-document {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.cad-mark {
+  width: 35px;
+  height: 35px;
+  border: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 8px;
+  font:
+    650 21px ui-monospace,
+    monospace;
+  color: var(--accent);
+  background: var(--highlight);
+}
+.cad-identity {
+  min-width: 0;
+}
+.cad-identity h1,
+.plan-header h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 680;
+  overflow-wrap: anywhere;
+}
+.cad-identity p,
+.plan-header p {
+  color: var(--muted);
+  margin: 3px 0 0;
+}
+.cad-identity p,
+.cad-statusbar,
+.plan-actions small {
+  font-size: 11px;
+}
+.cad-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cad-plan {
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  padding: 10px 12px;
+  max-height: min(37dvh, 360px);
+  overflow: auto;
+}
+.plan-header,
+.plan-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.plan-header p {
+  overflow-wrap: anywhere;
+}
+.plan-content {
+  display: grid;
+  margin: 9px 0;
+  grid-template-columns: minmax(108px, 0.65fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.plan-content canvas {
+  display: block;
+  color: var(--accent);
+  width: 100%;
+  height: 115px;
+  background: var(--preview);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.plan-content canvas[hidden] {
+  display: none;
+}
+.plan-content.plan-command {
+  grid-template-columns: minmax(0, 1fr);
+}
+.plan-content ol {
+  max-height: 115px;
+  overflow: auto;
+  margin: 0;
+  padding: 6px 6px 6px 28px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.plan-content li {
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+.plan-actions small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.editor-area {
+  position: relative;
+  grid-row: 3;
+  min-height: 0;
+  overflow: hidden;
+  background: #22282f;
+}
+#cadcraft_canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.editor-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  color: #d3e3f4;
+  text-align: center;
+  pointer-events: none;
+}
+.spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid #536a81;
+  border-top-color: #a1c8ff;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+.cad-statusbar {
+  grid-row: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+  color: var(--muted);
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+.cad-statusbar span {
+  overflow-wrap: anywhere;
+}
+.cad-statusbar a {
+  color: var(--accent);
+  flex: none;
+  text-decoration: none;
+}
+[data-error="true"] {
+  color: var(--danger);
+}
+
+@media (max-width: 520px) {
+  .cad-toolbar {
+    padding: 7px 8px;
+    gap: 7px;
+  }
+  button {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+  .cad-plan {
+    padding-inline: 8px;
+  }
+  .cad-statusbar {
+    padding-inline: 8px;
+  }
+}

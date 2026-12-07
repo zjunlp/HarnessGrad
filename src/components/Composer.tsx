@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   ArrowUp,
   ClipboardList,
@@ -16,7 +16,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import type { CollaborationMode, ModelOption } from "../types";
+import type { CollaborationMode, ModelOption, UiItem } from "../types";
 import type { CompactionStatus, ThreadUsage } from "./SettingsDrawer";
 import { ModelPicker } from "./ModelPicker";
 import { EffortPicker } from "./EffortPicker";
@@ -32,6 +32,9 @@ export type ComposerAttachment = {
   kind: "image" | "audio" | "text" | "file";
   data: string;
   size: number;
+};
+export type ComposerHandle = {
+  insertDraft: (scope: string, text: string) => boolean;
 };
 type ComposerDraft = { text: string; attachments: ComposerAttachment[]; submissionId?: string };
 const hasDraft = (draft: ComposerDraft) => Boolean(draft.text || draft.attachments.length);
@@ -134,9 +137,13 @@ function PermissionPicker({
 }
 
 export function Composer({
+  ref,
   running,
   sending = false,
   queued = false,
+  allowQueue = false,
+  queuedMessages = [],
+  cancelQueued,
   restoreDraft,
   submissionReceipts,
   uploadLimit,
@@ -163,10 +170,15 @@ export function Composer({
   blockingQuestion = false,
   onAnswerQuestion,
   onReviewApproval,
+  placeholder = "Ask Codex to work on your code",
 }: {
+  ref?: Ref<ComposerHandle>;
   running: boolean;
   sending?: boolean;
   queued?: boolean;
+  allowQueue?: boolean;
+  queuedMessages?: Extract<UiItem, { type: "user_message" }>[];
+  cancelQueued?: (messageId: string) => void;
   restoreDraft?: {
     id: string;
     threadId: string;
@@ -200,8 +212,10 @@ export function Composer({
   blockingQuestion?: boolean;
   onAnswerQuestion: () => void;
   onReviewApproval: () => void;
+  placeholder?: string;
 }) {
   const unavailable = disabled || sending;
+  const lockedByTask = running && !allowQueue;
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const drafts = useRef(new Map<string, ComposerDraft>());
@@ -221,10 +235,30 @@ export function Composer({
   const [addingFiles, setAddingFiles] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const fileDragDepth = useRef(0);
-  const attachmentsDisabled = unavailable || running || addingFiles;
+  const attachmentsDisabled = unavailable || lockedByTask || addingFiles;
   const area = useRef<HTMLTextAreaElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
+  useImperativeHandle(ref, () => ({
+    insertDraft(scope, addition) {
+      if (
+        scope !== currentDraftKey.current ||
+        unavailable ||
+        lockedByTask ||
+        submitting.current ||
+        composing.current ||
+        !addition.trim()
+      )
+        return false;
+      const current = currentDraft.current;
+      const next = current.text ? `${current.text}\n\n${addition}` : addition;
+      currentDraft.current = { ...current, text: next };
+      submissions.current.edit(scope);
+      setText(next);
+      area.current?.focus();
+      return true;
+    },
+  }));
   useEffect(() => {
     fileDragDepth.current = 0;
     setDraggingFiles(false);
@@ -376,7 +410,7 @@ export function Composer({
   const submit = async () => {
     if (
       (!text.trim() && !attachments.length) ||
-      running ||
+      lockedByTask ||
       sending ||
       disabled ||
       submitting.current ||
@@ -498,6 +532,33 @@ export function Composer({
             <b>Review</b>
           </button>
         )}
+        {queuedMessages.length > 0 && (
+          <section className="composer-queue" aria-label="Message queue">
+            <div className="composer-queue-title" role="status">
+              {queuedMessages.length} queued {queuedMessages.length === 1 ? "message" : "messages"}
+            </div>
+            <ol>
+              {queuedMessages.map((message, index) => {
+                const text =
+                  message.text.trim() || message.attachments?.map((file) => file.name).join(", ");
+                return (
+                  <li key={message.id}>
+                    <span title={text}>{text}</span>
+                    <button
+                      type="button"
+                      disabled={disabled && !sending}
+                      aria-label={`Cancel queued message ${index + 1}`}
+                      title="Cancel queued message"
+                      onClick={() => cancelQueued?.(message.id)}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        )}
         {pendingQuestions > 0 && (
           <button type="button" className="question-banner" onClick={onAnswerQuestion}>
             <CircleHelp />
@@ -560,7 +621,7 @@ export function Composer({
             <button
               type="button"
               className="composer-draft-switch"
-              disabled={unavailable || running || addingFiles}
+              disabled={unavailable || lockedByTask || addingFiles}
               onClick={switchDraft}
             >
               Switch to saved draft ({alternateCount})
@@ -620,20 +681,23 @@ export function Composer({
           <textarea
             ref={area}
             value={text}
-            disabled={unavailable || running}
+            disabled={(disabled && !sending) || lockedByTask}
+            readOnly={sending}
             rows={1}
             placeholder={
-              disabled
+              disabled && !sending
                 ? "Connect to Codex to start…"
-                : queued
-                  ? "Waiting in queue…"
-                  : blockingQuestion
-                    ? "Answer the question above to continue…"
-                    : running
-                      ? "Codex is working…"
-                      : mode === "plan"
-                        ? "Describe what you want to plan…"
-                        : "Ask Codex to work on your code"
+                : allowQueue && running
+                  ? "Queue a follow-up message…"
+                  : queued
+                    ? "Waiting in queue…"
+                    : blockingQuestion
+                      ? "Answer the question above to continue…"
+                      : running
+                        ? "Codex is working…"
+                        : mode === "plan"
+                          ? "Describe what you want to plan…"
+                          : placeholder
             }
             onPaste={paste}
             onChange={(event) => {
@@ -756,16 +820,30 @@ export function Composer({
                   </div>
                 </div>
               )}
+              {running && allowQueue && !queued && (
+                <button
+                  type="button"
+                  className="send stop composer-stop"
+                  aria-label="Stop"
+                  title="Stop current task"
+                  onClick={stop}
+                >
+                  <Square />
+                </button>
+              )}
               <button
-                className={`send ${running ? "stop" : ""}`}
-                aria-label={running ? "Stop" : sending ? "Sending" : "Send"}
+                type="button"
+                className={`send ${lockedByTask ? "stop" : ""}`}
+                aria-label={
+                  lockedByTask ? "Stop" : sending ? "Sending" : running ? "Queue message" : "Send"
+                }
                 disabled={
-                  !running &&
+                  !lockedByTask &&
                   (sending || disabled || addingFiles || (!text.trim() && !attachments.length))
                 }
-                onClick={running ? stop : submit}
+                onClick={lockedByTask ? stop : submit}
               >
-                {running ? <Square /> : sending ? <LoaderCircle /> : <ArrowUp />}
+                {lockedByTask ? <Square /> : sending ? <LoaderCircle /> : <ArrowUp />}
               </button>
             </div>
           </div>

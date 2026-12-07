@@ -25,7 +25,7 @@ export function useTheme() {
       document.documentElement.dataset.theme = resolved;
       document
         .querySelector('meta[name="theme-color"]')
-        ?.setAttribute("content", resolved === "dark" ? "#161715" : "#f5f5f2");
+        ?.setAttribute("content", resolved === "dark" ? "#0d1117" : "#f4f3ef");
     };
     apply();
     if (theme === "system") system.addEventListener("change", apply);

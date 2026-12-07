@@ -21,6 +21,7 @@ import { listAgents, readAgentResult } from "./agents.js";
 import type { PermissionPreset, WebUiSettings } from "./settings.js";
 import { config } from "./config.js";
 import { defaultUploadLimits } from "./upload-limits.js";
+import { WorkbenchTools } from "./workbench/tools.js";
 
 const sourceKinds = [
   "cli",
@@ -192,6 +193,7 @@ export class CodexController {
   private fileRequests = 0;
   private fileAncestors = new Map<string, string[]>();
   private stateRevision = 0;
+  private queueRevision = 0;
   private stateRevisions = new Map<string, number>();
   private threadSummaries = new Map<string, { thread: any; archived: boolean; bytes: number }>();
   private summaryBytes = 0;
@@ -200,6 +202,7 @@ export class CodexController {
   private summaryBusy = false;
   private summaryGeneration = 0;
   private stateChecks = new Map<string, Promise<any>>();
+  readonly workbenchTools = new WorkbenchTools(config.workbenchDirectory);
 
   constructor(
     private codex: CodexClient,
@@ -213,16 +216,18 @@ export class CodexController {
     this.queue = new TurnQueue(
       (msg, cancelled) => this.startTurn(msg, cancelled),
       (message) => {
-        this.events.push(message);
+        this.events.push({ ...message, queueState: this.turnQueueState(message.threadId) });
         if (message.threadId) this.scheduleThreadSummary(message.threadId);
       },
       Math.max(1, Math.min(4, Math.floor(Number(process.env.CODEX_WEB_MAX_TURNS)) || 1)),
       8,
-      () => [...this.runningThreads].filter((id) => !this.queue.status(id)).length,
+      () => [...this.runningThreads].filter((id) => !this.queue.hasActive(id)).length,
+      (id) => this.runningThreads.has(id) || this.activeTurns.has(id),
     );
     codex.on("status", (status) => {
       if (status === "starting") this.approvalGeneration = crypto.randomUUID();
       if (status === "stopped" || status === "error") {
+        this.workbenchTools.reset();
         this.summaryGeneration++;
         clearTimeout(this.summaryTimer);
         this.summaryTimer = undefined;
@@ -246,6 +251,7 @@ export class CodexController {
     codex.on("message", (message) => {
       const threadId = message.params?.threadId;
       const eventTurnId = message.params?.turn?.id || message.params?.turnId;
+      let startedMessageId: string | undefined;
       const currentTurnId = this.activeTurns.get(threadId) || this.queue.status(threadId)?.turnId;
       // A delayed terminal event from the preceding turn cannot finish a newer one.
       if (
@@ -271,7 +277,7 @@ export class CodexController {
         this.runningThreads.add(threadId);
         if (eventTurnId) {
           this.activeTurns.set(threadId, eventTurnId);
-          this.queue.started(threadId, eventTurnId);
+          startedMessageId = this.queue.started(threadId, eventTurnId);
         }
         const plan = this.plans.get(threadId);
         if (plan?.item.ready) {
@@ -284,6 +290,7 @@ export class CodexController {
         (message.method === "turn/completed" ||
           (message.method === "error" && !message.params?.willRetry && eventTurnId))
       ) {
+        this.workbenchTools.end(threadId);
         this.runningThreads.delete(threadId);
         this.activeTurns.delete(threadId);
         if (eventTurnId) this.queue.completed(threadId, eventTurnId);
@@ -310,6 +317,27 @@ export class CodexController {
         ].includes(message.method)
       )
         this.scheduleThreadSummary(threadId);
+      if (message.method === "item/tool/call" && message.id !== undefined) {
+        const generation = this.approvalGeneration;
+        const id = message.id;
+        const { tool, arguments: args } = message.params || {};
+        const respond = (reply: { ok: boolean; value: unknown }) => {
+          if (generation === this.approvalGeneration && this.codex.status === "ready")
+            this.codex.respond(id, {
+              success: reply.ok,
+              contentItems: [{ type: "inputText", text: JSON.stringify(reply.value ?? null) }],
+            });
+        };
+        if (!threadId || !eventTurnId || this.activeTurns.get(threadId) !== eventTurnId)
+          respond({ ok: false, value: "当前工具调用的 Codex 会话已结束。" });
+        else {
+          void this.workbenchTools.call(threadId, tool, args)
+            .catch(() => ({ ok: false, value: "工作台工具调用失败，执行结果未确认。" }))
+            .then(respond)
+            .catch(() => {});
+        }
+        return;
+      }
       const question = userInputRequest(message);
       if (question && threadId) {
         this.rememberQuestion(threadId, question);
@@ -418,9 +446,27 @@ export class CodexController {
             return timed;
           });
         }
-        this.events.push({ type: "event", ...event });
+        this.events.push({
+          type: "event",
+          ...event,
+          ...(threadId && (typeof event.running === "boolean" || event.threadStatus)
+            ? { queueState: this.turnQueueState(threadId) }
+            : {}),
+          ...(startedMessageId && { messageId: startedMessageId }),
+        });
       }
     });
+  }
+
+  private turnQueueState(threadId: string) {
+    const job = this.queue.status(threadId);
+    return {
+      instance: this.events.instance,
+      version: ++this.queueRevision,
+      waiting: this.queue.waiting(threadId),
+      running: this.runningThreads.has(threadId) || Boolean(job?.unconfirmed),
+      turnId: this.activeTurns.get(threadId),
+    };
   }
 
   private expireApproval(id: string | number) {
@@ -541,7 +587,7 @@ export class CodexController {
       ...defaults,
       threads: (threadResult.data || []).map((thread: any) => ({
         ...threadSummary(thread),
-        queued: this.queue.status(thread.id)?.queued || false,
+        queued: this.queue.waiting(thread.id) > 0,
       })),
       nextCursor: threadResult.nextCursor || null,
     };
@@ -635,7 +681,7 @@ export class CodexController {
 
   private rememberThread(id: string, thread: any, archived: boolean) {
     const summary = thread
-      ? { ...threadSummary(thread), queued: this.queue.status(id)?.queued || false }
+      ? { ...threadSummary(thread), queued: this.queue.waiting(id) > 0 }
       : null;
     const bytes = Buffer.byteLength(JSON.stringify(summary), "utf8");
     this.summaryBytes -= this.threadSummaries.get(id)?.bytes || 0;
@@ -914,6 +960,8 @@ export class CodexController {
       } else {
         this.runningThreads.delete(threadId);
         this.activeTurns.delete(threadId);
+        if (terminal && (latest.id === job?.turnId || !this.queue.hasActive(threadId)))
+          this.workbenchTools.end(threadId);
         if (terminal) this.queue.completed(threadId, latest.id, job?.messageId);
         else this.queue.pump();
       }
@@ -932,6 +980,7 @@ export class CodexController {
         messageId: pending?.messageId || job?.messageId,
         turnId: this.activeTurns.get(threadId),
         completedTurnId: !running && terminal ? latest.id : undefined,
+        queueState: this.turnQueueState(threadId),
       };
       this.events.push(state);
       return state;
@@ -983,7 +1032,7 @@ export class CodexController {
       ...workspace,
       sessionFileThreads: [thread.id, ...(this.fileAncestors.get(thread.id) || [])],
     };
-    const preview = await this.queue.preview(thread.id);
+    const previews = this.queue.previews(thread.id);
     if (!this.runningThreads.has(thread.id) && this.modes.get(thread.id) === "plan") {
       const plan = [...page.items].reverse().find((item) => item.type === "plan");
       const cached = this.plans.get(thread.id)?.item;
@@ -1043,17 +1092,18 @@ export class CodexController {
       items: [...merged.values()]
         .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
         .concat(
-          preview && !page.items.some((item) => item.id === preview.id) ? [preview] : [],
+          previews.filter((preview) => !merged.has(preview.id)),
           pending,
         ),
       running: this.runningThreads.has(thread.id),
-      queued: this.queue.status(thread.id)?.queued || false,
+      queued: !this.runningThreads.has(thread.id) && this.queue.waiting(thread.id) > 0,
       unconfirmed: this.queue.status(thread.id)?.unconfirmed || false,
       turnId: this.activeTurns.get(thread.id),
       model: result.model,
       effort: result.reasoningEffort,
       eventInstance: this.events.instance,
       pendingInteractions: this.pendingInteractions(),
+      queueState: this.turnQueueState(thread.id),
     };
   }
 
@@ -1085,6 +1135,15 @@ export class CodexController {
       const mode = msg.collaborationMode === "plan" ? "plan" : "default";
       const selectedModel = msg.model || this.models.find((model) => model.isDefault)?.model;
       if (!selectedModel) throw new Error("Choose a model before sending");
+      if (msg.workbenchBinding) {
+        const plugin = await this.workbenchTools.begin(msg.workbenchBinding, threadId, mode === "plan");
+        if (plugin.toolInstructions) input.push({
+          type: "text",
+          text: `[Active workbench: ${plugin.title}]\n${plugin.toolInstructions}`,
+          text_elements: [],
+        });
+      }
+      if (cancelled()) throw new Error("Turn cancelled");
       const result = await this.codex.request("turn/start", {
         threadId,
         input,
@@ -1120,6 +1179,8 @@ export class CodexController {
         this.runningThreads.add(threadId);
         this.activeTurns.set(threadId, result.turn.id);
         this.busy = true;
+      } else if (this.queue.status(threadId)?.messageId === messageId) {
+        this.workbenchTools.end(threadId);
       }
       if (persisted)
         await this.attachments.setTurnId(threadId, messageId, result.turn.id).catch(() => {});
@@ -1133,6 +1194,7 @@ export class CodexController {
         attachments: persisted?.attachments || [],
       };
     } catch (error) {
+      if (!accepted && !(error as any)?.deliveryUnknown) this.workbenchTools.end(threadId);
       if (persisted && !accepted && !(error as any)?.deliveryUnknown)
         await this.attachments.removeMessage(threadId, messageId);
       throw error;
@@ -1215,6 +1277,11 @@ export class CodexController {
         message = { ...message, eventId: crypto.randomUUID() };
         this.events.push(message);
       }
+      if (
+        message.threadId &&
+        ["turn.queued", "turn.accepted", "turn.failed", "turn.unconfirmed"].includes(message.type)
+      )
+        message = { ...message, queueState: this.turnQueueState(message.threadId) };
       return {
         ...message,
         requestId: message.requestId ?? msg.requestId,
@@ -1275,7 +1342,7 @@ export class CodexController {
             refresh: Boolean(msg.refresh),
             threads: (result.data || []).map((thread: any) => ({
               ...threadSummary(thread),
-              queued: this.queue.status(thread.id)?.queued || false,
+              queued: this.queue.waiting(thread.id) > 0,
             })),
             nextCursor: result.nextCursor || null,
           },
@@ -1291,12 +1358,25 @@ export class CodexController {
       }
       if (msg.type === "thread.create") {
         const scope = await this.workspaceFor({ workspaceToken: msg.workspaceToken });
-        const result = await this.codex.request("thread/start", {
+        const startArgs = {
           cwd: scope.path,
           model: msg.model || null,
           ...threadPermissionSettings(this.settings.snapshot.permission),
           experimentalRawEvents: false,
-        });
+        };
+        const result = msg.workbenchBinding
+          ? await this.workbenchTools.createThread(msg.workbenchBinding, (plugin) =>
+              this.codex.request("thread/start", {
+                ...startArgs,
+                dynamicTools: plugin.tools?.map(({ name, description, inputSchema }) => ({
+                  type: "function",
+                  name,
+                  description,
+                  inputSchema,
+                })),
+              }),
+            )
+          : await this.codex.request("thread/start", startArgs);
         this.attachments.bindThread(result.thread.id, result.thread.cwd || scope.path);
         this.activeThreadId = result.thread.id;
         const thread = threadSummary(result.thread);
@@ -1380,6 +1460,7 @@ export class CodexController {
         if (this.queue.status(msg.threadId) || this.runningThreads.has(msg.threadId))
           throw new Error("Stop the task before deleting this thread");
         await this.codex.request("thread/delete", { threadId: msg.threadId });
+        await this.workbenchTools.forget(msg.threadId).catch(() => {});
         await this.attachments.removeThread(String(msg.threadId || ""));
         for (const [id, entry] of this.pendingApprovals)
           if (entry.threadId === msg.threadId) this.expireApproval(id);
@@ -1407,10 +1488,10 @@ export class CodexController {
             : crypto.randomUUID();
         const receipt = this.queue.receipt(threadId, messageId);
         if (receipt) return [receipt];
-        if (this.runningThreads.has(threadId) || this.activeTurns.has(threadId))
-          throw new Error("This thread is still running; stop or wait for the current turn");
         if (!this.attachments.workspaceFor(threadId))
           throw new Error("Thread workspace is unavailable; resume the thread before sending");
+        if (msg.workbenchBinding)
+          await this.workbenchTools.validate(msg.workbenchBinding, threadId);
         return [
           await this.queue.submit({
             ...msg,
@@ -1421,10 +1502,22 @@ export class CodexController {
           }),
         ];
       }
+      if (msg.type === "turn.cancelQueued") {
+        const threadId = String(msg.threadId || "");
+        const messageId = msg.messageId;
+        if (typeof messageId !== "string")
+          throw new Error("Choose a queued message to cancel");
+        const previous = this.queue.receipt(threadId, messageId);
+        if (previous?.cancelled) return [previous];
+        if (!(await this.queue.cancel(threadId, messageId)))
+          throw new Error("This message has already started or left the queue");
+        return [this.queue.receipt(threadId, messageId)];
+      }
       if (msg.type === "turn.interrupt") {
         const threadId = String(msg.threadId || "");
-        if (await this.queue.cancel(threadId)) return [];
         let turnId = this.activeTurns.get(threadId) || msg.turnId;
+        if (!turnId && !this.runningThreads.has(threadId) && (await this.queue.cancel(threadId)))
+          return [];
         if (!turnId) {
           try {
             const turns = await this.codex.request("thread/turns/list", {
@@ -1509,19 +1602,6 @@ export class CodexController {
                 model: msg.model,
                 effort: msg.effort,
                 collaborationMode: this.modes.get(msg.threadId) || "default",
-              });
-              this.events.push({
-                type: "items",
-                threadId: msg.threadId,
-                items: [
-                  {
-                    type: "user_message",
-                    id: messageId,
-                    text,
-                    timestamp: Date.now(),
-                    delivery: "queued",
-                  },
-                ],
               });
             }
           }

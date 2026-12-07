@@ -1,6 +1,7 @@
 import {
   Activity,
   ArrowDown,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -14,7 +15,17 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  isValidElement,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { FileScope, QuestionAnswers, UiItem } from "../types";
@@ -300,6 +311,51 @@ async function copyText(text: string) {
   input.remove();
   if (!copied) throw new Error("Copy failed");
 }
+const extractText = (node: ReactNode): string => {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return extractText(node.props.children);
+  return "";
+};
+
+function CodeBlock({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const child = Array.isArray(children) ? children[0] : children;
+  const className = isValidElement<{ className?: string }>(child)
+    ? child.props.className || ""
+    : "";
+  const language = /language-([a-zA-Z0-9_+-]+)/.exec(className)?.[1] || "";
+  const raw = extractText(children).replace(/\n$/, "");
+  return (
+    <div className="code-block">
+      <div className="code-block-head">
+        <span>{language || "code"}</span>
+        <button
+          type="button"
+          className={copied ? "copied" : undefined}
+          aria-label={copied ? "Copied code" : "Copy code"}
+          onClick={async () => {
+            try {
+              await copyText(raw);
+              setCopied(true);
+              window.clearTimeout(timer.current);
+              timer.current = window.setTimeout(() => setCopied(false), 1500);
+            } catch {
+              setCopied(false);
+            }
+          }}
+        >
+          {copied ? <Check /> : <Copy />}
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+      <pre {...props}>{children}</pre>
+    </div>
+  );
+}
+
 const MarkdownBody = memo(function MarkdownBody({
   text,
   workspace,
@@ -336,6 +392,7 @@ const MarkdownBody = memo(function MarkdownBody({
       remarkPlugins={[remarkGfm]}
       urlTransform={markdownUrlTransform}
       components={{
+        pre: ({ children, ...props }) => <CodeBlock {...props}>{children}</CodeBlock>,
         table: ({ children, ...props }) => (
           <div className="markdown-table">
             <table {...props}>{children}</table>
@@ -476,6 +533,9 @@ export function Conversation({
   implementPlan,
   revisePlan,
   disabled = false,
+  emptyCopy,
+  emptySuggestions,
+  onSelectSuggestion,
 }: {
   items: UiItem[];
   threadId: string;
@@ -503,6 +563,9 @@ export function Conversation({
   implementPlan: () => Promise<boolean>;
   revisePlan: () => void;
   disabled?: boolean;
+  emptyCopy?: { title: string; description: string };
+  emptySuggestions?: { label: string; prompt: string }[];
+  onSelectSuggestion?: (prompt: string) => void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const newestUser = useRef<HTMLElement>(null);
@@ -648,8 +711,26 @@ export function Conversation({
             <span className="empty-logo">
               <CodexLogo />
             </span>
-            <h1>What are we coding next?</h1>
-            <p>Describe a task, ask a question, or explore this workspace with Codex.</p>
+            <h1>{emptyCopy?.title ?? "What are we building next?"}</h1>
+            <p>
+              {emptyCopy?.description ??
+                "Describe a task, inspect files, or pair with a domain workbench."}
+            </p>
+            {emptySuggestions && emptySuggestions.length > 0 && onSelectSuggestion && (
+              <div className="empty-suggestions" aria-label="Suggested prompts">
+                {emptySuggestions.map((entry) => (
+                  <button
+                    key={entry.label}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onSelectSuggestion(entry.prompt)}
+                  >
+                    <span>{entry.label}</span>
+                    <ArrowUpRight aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
         {segments.map((segment) =>
@@ -925,7 +1006,7 @@ export function Conversation({
               <span>
                 {statusError ||
                   (progress.phase === "queued"
-                    ? "Waiting for another task to finish. You can cancel with Stop."
+                    ? "Waiting for a task slot. You can cancel from the message queue."
                     : progress.phase === "starting"
                       ? "Codex is preparing the turn"
                       : "Waiting for the next update")}

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CAD 图纸</title>
+    <link rel="stylesheet" href="./workbench.css" />
+    <script type="module" src="./app.mjs"></script>
+  </head>
+  <body>
+    <main class="cad-workbench">
+      <header class="cad-toolbar">
+        <div class="cad-document">
+          <span class="cad-mark" aria-hidden="true">⌗</span>
+          <div class="cad-identity">
+            <h1 id="drawing-title">CADCraft</h1>
+            <p id="drawing-meta">二维绘图与审阅</p>
+          </div>
+        </div>
+        <div class="cad-controls">
+          <input id="drawing-file" type="file" accept=".dxf" hidden />
+          <button id="open-drawing" type="button" disabled>打开图纸</button>
+          <button id="fit-drawing" type="button" disabled>适合窗口</button>
+          <button id="save-drawing" type="button" disabled>导出 DXF</button>
+          <button id="review-drawing" type="button" disabled>让 Agent 审图</button>
+          <button id="draft-plan" class="primary" type="button" disabled>让 Agent 绘图</button>
+        </div>
+      </header>
+      <section id="plan-panel" class="cad-plan" aria-labelledby="plan-title" hidden>
+        <div class="plan-header">
+          <div>
+            <h2 id="plan-title">待确认的绘图方案</h2>
+            <p id="plan-summary"></p>
+          </div>
+          <button id="dismiss-plan" type="button">拒绝修改</button>
+        </div>
+        <div class="plan-content">
+          <canvas id="plan-preview" aria-label="方案拟新增几何的预览"></canvas>
+          <ol id="plan-operations"></ol>
+        </div>
+        <footer class="plan-actions">
+          <small id="plan-target"></small>
+          <button type="button" id="apply-plan" class="primary">追加到图纸</button>
+        </footer>
+      </section>
+      <section id="editor-area" class="editor-area" aria-label="CADCraft 编辑器">
+        <canvas id="cadcraft_canvas"></canvas>
+        <div id="cadcraft_loading" class="editor-loading" role="status">
+          <span class="spinner" aria-hidden="true"></span>正在加载 CADCraft…
+        </div>
+      </section>
+      <footer class="cad-statusbar">
+        <span id="status" role="status">支持 DXF 文件。也可直接在 CADCraft 中绘图。</span>
+        <small id="agent-connection" role="status">Agent 工具连接中</small>
+        <a href="./vendor/NOTICE" target="_blank" rel="noopener noreferrer">CADCraft 0.21.0</a>
+      </footer>
+    </main>
+  </body>
+</html>

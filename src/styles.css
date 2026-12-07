@@ -14,21 +14,23 @@
   color: #20201e;
   background: #f5f5f2;
   font-synthesis: none;
-  --bg: #ffffff;
-  --sidebar: #f5f5f2;
+  --bg: #fafaf7;
+  --sidebar: #f3f2ed;
   --surface: #ffffff;
-  --soft: #f4f4f1;
-  --soft-hover: #ecece8;
-  --line: #e5e5e0;
-  --line-strong: #d8d8d2;
-  --ink: #20201e;
-  --muted: #777873;
-  --faint: #a2a39e;
-  --blue: #3976d4;
-  --green: #2f9d62;
-  --orange: #bd7626;
-  --red: #c24a43;
-  --shadow: 0 18px 50px rgba(23, 23, 18, 0.09), 0 2px 8px rgba(23, 23, 18, 0.04);
+  --soft: #efeee9;
+  --soft-hover: #e7e6df;
+  --line: #e4e3dc;
+  --line-strong: #d3d2c9;
+  --ink: #181917;
+  --muted: #666862;
+  --faint: #94968f;
+  --blue: #235ec4;
+  --blue-hover: #1b4ea8;
+  --accent-surface: #ebf2fc;
+  --green: #1e8855;
+  --orange: #b86c1b;
+  --red: #c2423d;
+  --shadow: 0 16px 40px rgba(20, 21, 16, 0.08), 0 2px 8px rgba(20, 21, 16, 0.04);
   color-scheme: light;
 }
 
@@ -1548,6 +1550,61 @@ svg {
   display: flex;
   margin: 0 auto 8px;
   pointer-events: auto;
+}
+.composer-queue {
+  width: min(100%, 790px);
+  margin: 0 auto 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  pointer-events: auto;
+}
+.composer-queue-title {
+  margin: 1px 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.composer-queue ol {
+  max-height: min(112px, 22dvh);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.composer-queue li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  font-size: 12px;
+}
+.composer-queue li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-queue li button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 25px;
+  height: 25px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.composer-queue li button:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+.composer-queue li svg {
+  width: 14px;
+  height: 14px;
 }
 .workspace-trigger {
   max-width: 100%;
@@ -4349,39 +4406,64 @@ svg {
 }
 
 :root[data-theme="dark"] {
-  --bg: #191a18;
-  --sidebar: #161715;
-  --surface: #20211f;
-  --soft: #292a27;
-  --soft-hover: #2c2d2a;
-  --line: #333531;
-  --line-strong: #3d3f3a;
-  --ink: #ecede9;
-  --muted: #a0a29b;
-  --faint: #777972;
-  background: #161715;
-  color: #ecede9;
+  --bg: #11161f;
+  --sidebar: #0d1118;
+  --surface: #161d29;
+  --soft: #1d2636;
+  --soft-hover: #253145;
+  --line: rgba(212, 228, 252, 0.095);
+  --line-strong: rgba(212, 228, 252, 0.17);
+  --ink: #edf2fa;
+  --muted: #98a6be;
+  --faint: #6f7e98;
+  --blue: #70abff;
+  --blue-hover: #90beff;
+  --accent-surface: rgba(112, 171, 255, 0.13);
+  --green: #4fd19b;
+  --orange: #f0b364;
+  --red: #f07d85;
+  --shadow: 0 22px 54px rgba(3, 6, 12, 0.48), 0 2px 10px rgba(3, 6, 12, 0.26);
+  background: var(--sidebar);
+  color: var(--ink);
   color-scheme: dark;
-  --blue: #85b4fb;
-  --green: #78c59a;
-  --orange: #e0aa64;
-  --red: #ed948c;
-  --shadow: 0 18px 50px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.2);
 }
 
 :root[data-theme="dark"] .workspace-header {
-  background: rgba(25, 26, 24, 0.92);
+  background: var(--bg);
+}
+
+:root[data-theme="dark"] .header-button,
+:root[data-theme="dark"] .header-icon-button,
+:root[data-theme="dark"] .icon-button,
+:root[data-theme="dark"] .thread,
+:root[data-theme="dark"] .thread-more,
+:root[data-theme="dark"] .activity-icon,
+:root[data-theme="dark"] .bulk-actions button:not(.danger) {
+  color: var(--muted);
+}
+
+:root[data-theme="dark"] .thread small,
+:root[data-theme="dark"] .composer-hint {
+  color: var(--faint);
+}
+
+:root[data-theme="dark"] .header-button:hover:not(:disabled),
+:root[data-theme="dark"] .header-icon-button:hover:not(:disabled),
+:root[data-theme="dark"] .icon-button:hover:not(:disabled),
+:root[data-theme="dark"] .thread-more:hover {
+  background: var(--soft-hover);
+  color: var(--ink);
+}
+
+:root[data-theme="dark"] :is(.header-button, .header-icon-button, .icon-button):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
 :root[data-theme="dark"] .brand-icon,
 :root[data-theme="dark"] .empty-logo {
-  background: #ecede9;
-  color: #191a18;
-}
-
-:root[data-theme="dark"] .brand-icon .codex-logo,
-:root[data-theme="dark"] .empty-logo .codex-logo {
-  filter: none;
+  background: var(--soft);
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .codex-logo {
@@ -4389,26 +4471,33 @@ svg {
 }
 
 :root[data-theme="dark"] .thread:hover {
-  background: #242522;
+  background: var(--soft);
 }
 
 :root[data-theme="dark"] .thread.active {
-  background: #2b2d29;
-  color: #fff;
+  background: var(--accent-surface);
+  box-shadow: inset 2px 0 var(--blue);
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .thread-running {
   background: #203a2a;
-  color: #a0deb4;
+  color: var(--green);
+}
+
+:root[data-theme="dark"] .thread-attention {
+  background: #362b23;
+  color: var(--orange);
 }
 
 :root[data-theme="dark"] .new-thread {
-  background: #ecede9;
-  color: #191a18;
+  background: var(--soft);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .new-thread:hover {
-  background: #fff;
+  background: var(--accent-surface);
 }
 
 :root[data-theme="dark"] .thread-tabs button.active,
@@ -4419,56 +4508,78 @@ svg {
 :root[data-theme="dark"] .settings,
 :root[data-theme="dark"] .preview-pane,
 :root[data-theme="dark"] .workspace-picker,
-:root[data-theme="dark"] .diff-drawer {
-  background: #20211f;
-}
-
+:root[data-theme="dark"] .diff-drawer,
 :root[data-theme="dark"] .attachment-chip,
 :root[data-theme="dark"] .bulk-actions,
 :root[data-theme="dark"] .resource-card,
 :root[data-theme="dark"] .context-card,
 :root[data-theme="dark"] .account-card,
 :root[data-theme="dark"] .user-attachment-file {
-  background: #20211f;
+  background: var(--surface);
 }
 
 :root[data-theme="dark"] .user-bubble {
-  background: #292a27;
-  color: #ecede9;
+  background: var(--accent-surface);
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .assistant-body code,
 :root[data-theme="dark"] .user-bubble code {
-  background: #2b2c29;
+  background: var(--soft-hover);
+}
+
+:root[data-theme="dark"] :is(.assistant-body, .user-bubble) pre {
+  background: var(--sidebar);
+  color: var(--ink);
+}
+
+:root[data-theme="dark"] :is(.assistant-body, .user-bubble) pre code {
+  background: transparent;
 }
 
 :root[data-theme="dark"] .activity-group,
 :root[data-theme="dark"] .activity-toggle,
 :root[data-theme="dark"] .activity-list,
-:root[data-theme="dark"] .tool-row.thinking .tool-output {
-  background: #20211f;
-}
-
+:root[data-theme="dark"] .tool-row.thinking .tool-output,
 :root[data-theme="dark"] .status-line {
-  background: #20211f;
+  background: var(--surface);
+  color: var(--ink);
 }
 
-:root[data-theme="dark"] .status-line.warning {
-  background: #30291c;
-  border-color: #625134;
+:root[data-theme="dark"] .status-line > svg,
+:root[data-theme="dark"] .tool-row.thinking .tool-output {
+  color: var(--muted);
+}
+
+:root[data-theme="dark"] .status-line.success > svg {
+  color: var(--green);
+}
+
+:root[data-theme="dark"] .status-line.warning,
+:root[data-theme="dark"] .approval-card,
+:root[data-theme="dark"] .approval-banner {
+  background: #30271f;
+  border-color: #6b5136;
+}
+
+:root[data-theme="dark"] .status-line.warning > svg,
+:root[data-theme="dark"] .approval-icon,
+:root[data-theme="dark"] .approval-banner :is(svg, b) {
+  color: var(--orange);
 }
 
 :root[data-theme="dark"] .tool-summary:hover {
-  background: #292a27;
+  background: var(--soft);
 }
 
 :root[data-theme="dark"] .tool-copy b {
-  color: #d6d7d2;
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .tool-output,
 :root[data-theme="dark"] .diff {
-  background: #191a18;
+  background: var(--bg);
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .diff .added {
@@ -4481,9 +4592,8 @@ svg {
   color: #e6a09c;
 }
 
-:root[data-theme="dark"] .approval-card {
-  background: #2b261d;
-  border-color: #665236;
+:root[data-theme="dark"] .approval-icon {
+  background: #443424;
 }
 
 :root[data-theme="dark"] .approval-card code {
@@ -4495,22 +4605,42 @@ svg {
 }
 
 :root[data-theme="dark"] .approval-actions button {
-  background: #262724;
-  border-color: #3a3c37;
+  background: var(--soft);
+  border-color: var(--line-strong);
 }
 
 :root[data-theme="dark"] .approval-actions button:hover {
-  background: #363833;
+  background: var(--soft-hover);
 }
 
 :root[data-theme="dark"] .approval-actions button.danger {
-  color: #ef8e86;
+  color: var(--red);
 }
 
 :root[data-theme="dark"] .approval-actions button.primary,
-:root[data-theme="dark"] .send {
-  background: #ecede9;
-  color: #191a18;
+:root[data-theme="dark"] .send,
+:root[data-theme="dark"] .runtime-actions button.primary,
+:root[data-theme="dark"] .new-file-form button.primary,
+:root[data-theme="dark"] .preview-download {
+  background: var(--blue);
+  color: var(--bg);
+}
+
+:root[data-theme="dark"] .approval-actions button.primary:hover,
+:root[data-theme="dark"] .send:hover:not(:disabled),
+:root[data-theme="dark"] .runtime-actions button.primary:hover,
+:root[data-theme="dark"] .new-file-form button.primary:hover,
+:root[data-theme="dark"] .preview-download:hover {
+  background: var(--blue-hover);
+}
+
+:root[data-theme="dark"] .composer:focus-within {
+  border-color: color-mix(in srgb, var(--blue) 52%, var(--line-strong));
+  box-shadow: var(--shadow);
+}
+
+:root[data-theme="dark"] .composer textarea::placeholder {
+  color: var(--faint);
 }
 
 :root[data-theme="dark"] .composer-wrap {
@@ -4518,15 +4648,15 @@ svg {
 }
 
 :root[data-theme="dark"] .usage-meter {
-  background: #3b3d38;
+  background: var(--line-strong);
 }
 
 :root[data-theme="dark"] .context-indicator > span {
-  background: conic-gradient(#aeb0a9 var(--context-used), #444641 0);
+  background: conic-gradient(var(--blue) var(--context-used), var(--line-strong) 0);
 }
 
 :root[data-theme="dark"] .context-indicator.running > span {
-  background: conic-gradient(var(--orange) 0 24%, #444641 24% 100%);
+  background: conic-gradient(var(--orange) 0 24%, var(--line-strong) 24% 100%);
 }
 
 :root[data-theme="dark"] .tree-pane,
@@ -4534,7 +4664,7 @@ svg {
 :root[data-theme="dark"] .file-editor,
 :root[data-theme="dark"] .diff-drawer-body pre,
 :root[data-theme="dark"] .changed-files {
-  background: #1b1c1a;
+  background: var(--bg);
 }
 
 :root[data-theme="dark"] .file-scope-switch button[aria-selected="true"],
@@ -4575,28 +4705,28 @@ svg {
 }
 
 :root[data-theme="dark"] .file-open-overlay {
-  background: rgba(19, 20, 18, 0.76);
+  background: color-mix(in srgb, var(--sidebar) 76%, transparent);
 }
 
 :root[data-theme="dark"] .preview-unavailable b {
-  color: #d6d7d2;
-}
-
-:root[data-theme="dark"] .preview-download {
-  background: #ecede9;
-  color: #191a18;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
-}
-
-:root[data-theme="dark"] .preview-download:hover {
-  background: #fff;
-  color: #191a18;
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .file-preview-error {
   background: #3b2221;
   border-color: #60312e;
   color: #e6a09c;
+}
+
+:root[data-theme="dark"] .service-error {
+  background: #33242b;
+  border-color: #68434f;
+  color: var(--red);
+}
+
+:root[data-theme="dark"] .service-error button {
+  background: #643b49;
+  color: var(--ink);
 }
 
 :root[data-theme="dark"] .upload-notice {
@@ -4607,15 +4737,6 @@ svg {
   background: #3b2221;
 }
 
-:root[data-theme="dark"] .new-file-form {
-  background: #222320;
-}
-
-:root[data-theme="dark"] .new-file-form button.primary {
-  background: #ecede9;
-  color: #191a18;
-}
-
 :root[data-theme="dark"] .delete-confirm {
   border-color: #60312e;
   background: #30201f;
@@ -4623,11 +4744,12 @@ svg {
 }
 
 :root[data-theme="dark"] .changed-files button.active {
-  background: #2b2d29;
+  background: var(--accent-surface);
 }
 
+:root[data-theme="dark"] .new-file-form,
 :root[data-theme="dark"] .search {
-  background: #222320;
+  background: var(--surface);
 }
 
 @media (max-width: 700px), (max-width: 1000px) and (pointer: coarse) {
@@ -4635,7 +4757,7 @@ svg {
     background: linear-gradient(transparent, var(--bg) 28%);
   }
   :root[data-theme="dark"] .preview-pane {
-    background: #20211f;
+    background: var(--surface);
   }
 }
 
@@ -4647,7 +4769,7 @@ svg {
   background: var(--surface);
 }
 :root[data-theme="dark"] .boot-loading {
-  background: rgba(19, 20, 18, 0.86);
+  background: color-mix(in srgb, var(--sidebar) 86%, transparent);
 }
 :root[data-theme="dark"] .thread-tabs,
 :root[data-theme="dark"] .badge {
@@ -4663,10 +4785,6 @@ svg {
 :root[data-theme="dark"] .thread-tabs small,
 :root[data-theme="dark"] .tool-copy small {
   color: var(--muted);
-}
-:root[data-theme="dark"] .runtime-actions button.primary {
-  background: var(--ink);
-  color: var(--bg);
 }
 :root[data-theme="dark"] .settings-section h3 small,
 :root[data-theme="dark"] .badge.ready {

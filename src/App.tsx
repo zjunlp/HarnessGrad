@@ -1,15 +1,23 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Bell,
   Bot,
   FolderOpen,
   GitCompareArrows,
   Menu,
+  Moon,
   PanelLeftOpen,
+  PanelRightOpen,
   Settings2,
+  Sun,
   X,
 } from "lucide-react";
-import { Composer, type ComposerAttachment, type PermissionPreset } from "./components/Composer";
+import {
+  Composer,
+  type ComposerAttachment,
+  type ComposerHandle,
+  type PermissionPreset,
+} from "./components/Composer";
 import { ApprovalDialog } from "./components/ApprovalDialog";
 import { Conversation } from "./components/Conversation";
 import { DiffDrawer } from "./components/DiffDrawer";
@@ -33,6 +41,10 @@ import { mergeThreadList, mergeThreadSummary, sidebarThreads } from "./thread-li
 import { getBranchableResponseIds, threadIsRunning } from "./thread-status";
 import { readOutgoing, writeOutgoing, type OutgoingSubmission } from "./outgoing-store";
 import { defaultUploadLimits } from "../server/upload-limits";
+import { WORKBENCH_OVERLAY_QUERY, WorkbenchSidebar } from "./workbench/WorkbenchSidebar";
+import { useWorkbench } from "./workbench/useWorkbench";
+import type { WorkbenchBinding } from "./workbench/WorkbenchFrame";
+import { isAppWorkbench, workbenchKey } from "../server/workbench/manifest";
 import type {
   CollaborationMode,
   ApprovalDecision,
@@ -45,14 +57,23 @@ import type {
   UiItem,
 } from "./types";
 
-const demo = new URLSearchParams(location.search).has("demo");
-const demoScenario = new URLSearchParams(location.search).get("demo");
+const launchParams = new URLSearchParams(location.search);
+const demoScenario = launchParams.get("demo");
+const requestedWorkbench = launchParams.get("workbench");
+const workbenchLaunch =
+  requestedWorkbench === "ocean" || demoScenario === "workbench"
+    ? "coastal-observatory"
+    : requestedWorkbench && /^[a-z0-9@.-]{1,105}$/.test(requestedWorkbench)
+      ? requestedWorkbench
+      : undefined;
+const demo = launchParams.has("demo") && !workbenchLaunch;
 const initialDemoItems =
   demoScenario === "questions"
     ? demoQuestionItems
     : demoScenario === "plan"
       ? demoPlanItems
       : demoItems;
+const initialDemoThreads = demoThreads;
 const initialFile = new URLSearchParams(location.search).get("file") || "";
 const initialFileScope: FileScope =
   new URLSearchParams(location.search).get("scope") === "thread" ? "thread" : "workspace";
@@ -136,6 +157,24 @@ const mergeItems = (current: UiItem[], incoming: UiItem[]) => {
   }
   return next;
 };
+type UserItem = Extract<UiItem, { type: "user_message" }>;
+const updateSentItem = (
+  items: UiItem[],
+  id: string,
+  patch: Partial<UserItem>,
+  fallback?: UserItem,
+): UiItem[] => {
+  const index = items.findIndex((item) => item.id === id);
+  const existing = items[index];
+  const current = existing?.type === "user_message" ? existing : fallback;
+  if (!current) return items;
+  const next: UserItem = { ...current, ...patch, delivery: "sent", failure: undefined };
+  if (existing?.turnId) return items.map((item) => (item.id === id ? next : item));
+  const remaining = items.filter((item) => item.id !== id);
+  const start = next.turnId ? remaining.findIndex((item) => item.turnId === next.turnId) : -1;
+  if (start < 0) return [...remaining, next];
+  return [...remaining.slice(0, start), next, ...remaining.slice(start)];
+};
 const diffFromItems = (value: UiItem[]) =>
   value
     .filter(
@@ -214,7 +253,7 @@ const editDiff = (path: string, before: string, after: string) => {
 
 export function App() {
   useMobileViewport();
-  const [threads, setThreads] = useState<Thread[]>(demo ? demoThreads : []);
+  const [threads, setThreads] = useState<Thread[]>(demo ? initialDemoThreads : []);
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
   const notifications = useTaskNotifications(demo);
@@ -233,7 +272,7 @@ export function App() {
   }>({ recent: null, archived: null });
   const threadListPaginated = useRef({ recent: false, archived: false });
   const threadListLoading = useRef(new Set<"recent" | "archived">());
-  const [active, setActive] = useState<Thread | null>(demo ? demoThreads[0] : null);
+  const [active, setActive] = useState<Thread | null>(demo ? initialDemoThreads[0] : null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const [items, setItems] = useState<UiItem[]>(demo ? initialDemoItems : []);
@@ -301,6 +340,7 @@ export function App() {
     running: false,
   });
   const latestSubmissions = useRef(new Map<string, string>());
+  const queueVersions = useRef(new Map<string, { instance: string; version: number }>());
   const reconciledTurns = useRef(new Set<string>());
   const saveOutgoing = useCallback((prompt: OutgoingSubmission) => {
     touchedOutgoing.current.add(prompt.id);
@@ -341,8 +381,21 @@ export function App() {
   } | null>(null);
   const [scrollRequest, setScrollRequest] = useState(0);
   const [sidebar, setSidebar] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(Boolean(workbenchLaunch));
   const sidebarResize = useSidebarResize();
+  const [workbenchOpen, setWorkbenchOpen] = useState(Boolean(workbenchLaunch));
+  const [workbenchExpanded, setWorkbenchExpanded] = useState(Boolean(workbenchLaunch));
+  const workbenchResize = useSidebarResize(
+    "right",
+    (sidebarCollapsed ? 0 : sidebarResize.width) + 390,
+  );
+  const workbenchButton = useRef<HTMLButtonElement>(null);
+  const workbenchBinding = useRef<WorkbenchBinding | null>(null);
+  const composer = useRef<ComposerHandle>(null);
+  const closeWorkbench = () => {
+    setWorkbenchOpen(false);
+    workbenchButton.current?.focus();
+  };
   const [files, setFiles] = useState(false);
   const [fileTarget, setFileTarget] = useState(initialFile);
   const [settings, setSettings] = useState(false);
@@ -375,6 +428,16 @@ export function App() {
   });
   const metaRef = useRef(meta);
   metaRef.current = meta;
+  const draftKey = active?.id
+    ? `thread:${active.id}`
+    : `workspace:${meta.workspaceSelected ? meta.workspace : "unselected"}`;
+  const workbench = useWorkbench({
+    open: workbenchOpen,
+    basePath: browserBasePath,
+    scope: draftKey,
+    launch: workbenchLaunch,
+    sending,
+  });
   const [resources, setResources] = useState<ResourceUsage | null>(
     demo
       ? {
@@ -537,6 +600,39 @@ export function App() {
         message.messageId &&
         latestSubmissions.current.has(message.threadId) &&
         latestSubmissions.current.get(message.threadId) !== message.messageId;
+      const queueState = message.queueState;
+      const queueThreadId = message.threadId || message.thread?.id;
+      if (queueState && queueThreadId) {
+        const previous = queueVersions.current.get(queueThreadId);
+        if (
+          !previous ||
+          previous.instance !== queueState.instance ||
+          previous.version < queueState.version
+        ) {
+          queueVersions.current.delete(queueThreadId);
+          queueVersions.current.set(queueThreadId, queueState);
+          while (queueVersions.current.size > 256)
+            queueVersions.current.delete(queueVersions.current.keys().next().value!);
+          const running = Boolean(queueState.running);
+          const waiting = queueState.waiting > 0;
+          const update = (thread: Thread) =>
+            thread.id === queueThreadId
+              ? { ...thread, queued: waiting, status: { type: running ? "active" : "idle" } }
+              : thread;
+          setThreads((old) => old.map(update));
+          setArchivedThreads((old) => old.map(update));
+          if (queueThreadId === activeRef.current?.id) {
+            setRunning(running || waiting);
+            setQueued(!running && waiting);
+            setTurnId(queueState.turnId);
+            liveTurn.current = {
+              threadId: queueThreadId,
+              turnId: queueState.turnId,
+              running: running || waiting,
+            };
+          }
+        }
+      }
       if (["event", "items"].includes(message.type) && Array.isArray(message.items)) {
         message = {
           ...message,
@@ -681,7 +777,7 @@ export function App() {
         if (current?.status && !submitting.current) {
           const isRunning = threadIsRunning(current);
           setRunning(isRunning);
-          setQueued(Boolean(current.queued));
+          setQueued(Boolean(current.queued) && current.status.type !== "active");
           if (!isRunning) setTurnId(undefined);
         }
         const view = message.archived ? "archived" : "recent";
@@ -901,7 +997,7 @@ export function App() {
           (typeof message.running === "boolean"
             ? { type: message.running ? "active" : "idle" }
             : null);
-        if (message.threadId && nextStatus) {
+        if (!queueState && message.threadId && nextStatus) {
           setThreads((old) =>
             old.map((thread) =>
               thread.id === message.threadId
@@ -920,13 +1016,17 @@ export function App() {
         if (!message.threadId || message.threadId === activeRef.current?.id) {
           if (message.turnId && (message.turnStartedAt || message.turnCompletedAt))
             setItems((old) => {
-              const lastUser = old.reduce(
+              const ordered =
+                message.running === true && message.messageId
+                  ? updateSentItem(old, message.messageId, { turnId: message.turnId })
+                  : old;
+              const lastUser = ordered.reduce(
                 (last, item, index) => (item.type === "user_message" ? index : last),
                 -1,
               );
-              return old.map((item, index) =>
+              return ordered.map((item, index) =>
                 item.turnId === message.turnId ||
-                (message.running === true && index === lastUser && !item.turnId)
+                (!queueState && message.running === true && index === lastUser && !item.turnId)
                   ? {
                       ...item,
                       turnId: message.turnId,
@@ -950,7 +1050,7 @@ export function App() {
               ? message.threadStatus.type === "active"
               : message.running
             : undefined;
-          if (typeof nextRunning === "boolean") {
+          if (!queueState && typeof nextRunning === "boolean") {
             liveTurn.current = {
               threadId: message.threadId,
               turnId: nextRunning ? message.turnId || liveTurn.current.turnId : undefined,
@@ -962,31 +1062,35 @@ export function App() {
               setTurnId(undefined);
             }
           }
-          if (message.turnId && nextRunning !== false) setTurnId(message.turnId);
+          if (!queueState && message.turnId && nextRunning !== false) setTurnId(message.turnId);
         }
       } else if (message.type === "turn.queued") {
         recordReceipt(message.messageId, true);
         const prompt = outgoing.current.get(message.messageId);
         if (prompt) saveOutgoing({ ...prompt, state: "queued" });
-        if (!supersededSubmission)
+        if (!queueState && !supersededSubmission)
           setThreads((old) =>
             old.map((thread) =>
               thread.id === message.threadId ? { ...thread, queued: true } : thread,
             ),
           );
         if (message.threadId === activeRef.current?.id) {
-          if (!supersededSubmission) {
+          if (!queueState && !supersededSubmission) {
             setQueued(true);
             setRunning(true);
             liveTurn.current = { threadId: message.threadId, running: true };
           }
-          setItems((old) =>
-            old.map((item) =>
-              item.id === message.messageId && item.type === "user_message"
-                ? { ...item, delivery: "queued" }
-                : item,
-            ),
-          );
+          setItems((old) => {
+            if (old.some((item) => item.id === message.messageId))
+              return old.map((item) =>
+                item.id === message.messageId &&
+                item.type === "user_message" &&
+                ["sending", "unknown"].includes(item.delivery || "")
+                  ? { ...item, delivery: "queued" }
+                  : item,
+              );
+            return message.item ? mergeItems(old, [message.item]) : old;
+          });
         }
       } else if (message.type === "turn.unconfirmed") {
         const prompt = outgoing.current.get(message.messageId);
@@ -999,7 +1103,7 @@ export function App() {
                 : item,
             ),
           );
-          if (!supersededSubmission) {
+          if (!queueState && !supersededSubmission) {
             setRunning(true);
             setQueued(false);
             setTurnStatusError("Task status is unknown. Checking with Codex automatically.");
@@ -1008,8 +1112,9 @@ export function App() {
       } else if (message.type === "turn.failed") {
         recordReceipt(message.messageId, false);
         const prompt = outgoing.current.get(message.messageId);
-        if (prompt) saveOutgoing({ ...prompt, state: "failed" });
-        if (!supersededSubmission)
+        if (message.cancelled) forgetOutgoing(message.messageId);
+        else if (prompt) saveOutgoing({ ...prompt, state: "failed" });
+        if (!queueState && !supersededSubmission)
           setThreads((old) =>
             old.map((thread) =>
               thread.id === message.threadId
@@ -1019,18 +1124,20 @@ export function App() {
           );
         if (!supersededSubmission) lastAttempt.current = null;
         if (message.threadId === activeRef.current?.id) {
-          if (!supersededSubmission) {
+          if (!queueState && !supersededSubmission) {
             setQueued(false);
             setRunning(false);
             setTurnId(undefined);
             liveTurn.current = { threadId: message.threadId, running: false };
           }
           setItems((old) =>
-            old.map((item) =>
-              item.id === message.messageId && item.type === "user_message"
-                ? { ...item, delivery: "failed", failure: message.message }
-                : item,
-            ),
+            message.cancelled
+              ? old.filter((item) => item.id !== message.messageId)
+              : old.map((item) =>
+                  item.id === message.messageId && item.type === "user_message"
+                    ? { ...item, delivery: "failed", failure: message.message }
+                    : item,
+                ),
           );
         }
       } else if (message.type === "turn.accepted") {
@@ -1058,7 +1165,7 @@ export function App() {
           (message.threadId === liveTurn.current.threadId &&
             liveTurn.current.turnId &&
             liveTurn.current.turnId !== message.turnId);
-        if (message.threadId && !superseded)
+        if (!queueState && message.threadId && !superseded)
           setThreads((old) =>
             old.map((thread) =>
               thread.id === message.threadId
@@ -1072,7 +1179,7 @@ export function App() {
           );
         if (message.threadId !== activeRef.current?.id) return;
         if (message.collaborationMode && !superseded) setMode(message.collaborationMode);
-        if (!superseded) {
+        if (!queueState && !superseded) {
           setQueued(false);
           setTurnId(message.running === false ? undefined : message.turnId);
           setRunning(message.running !== false);
@@ -1084,24 +1191,43 @@ export function App() {
         }
         if (message.messageId)
           setItems((old) =>
-            old.map((item) => {
-              if (item.type !== "user_message" || item.id !== message.messageId) return item;
-              return {
-                ...item,
-                delivery: "sent",
+            updateSentItem(
+              old,
+              message.messageId,
+              {
                 turnId: message.turnId,
-                failure: undefined,
-                attachments: Array.isArray(message.attachments)
-                  ? message.attachments.map((attachment: any) => ({
-                      ...attachment,
-                      data: undefined,
-                    }))
-                  : item.attachments,
-              };
-            }),
+                ...(Array.isArray(message.attachments) && {
+                  attachments: message.attachments.map((attachment: any) => ({
+                    ...attachment,
+                    data: undefined,
+                  })),
+                }),
+              },
+              message.item,
+            ),
           );
       } else if (message.type === "turn.status") {
         if (message.stale) return;
+        if (queueState) {
+          if (message.threadId !== activeRef.current?.id) return;
+          setTurnStatusError(
+            message.unconfirmed ? "Task status is unknown. Checking with Codex automatically." : "",
+          );
+          const completedKey = `${message.threadId}:${message.completedTurnId}`;
+          if (
+            !queueState.running &&
+            !queueState.waiting &&
+            message.completedTurnId &&
+            !reconciledTurns.current.has(completedKey) &&
+            beginSessionLoading(message.threadId, "Refreshing task result", true)
+          ) {
+            reconciledTurns.current.add(completedKey);
+            while (reconciledTurns.current.size > 128)
+              reconciledTurns.current.delete(reconciledTurns.current.values().next().value!);
+            void sendRef.current({ type: "thread.resume", threadId: message.threadId });
+          }
+          return;
+        }
         const latestId = latestSubmissions.current.get(message.threadId);
         const pending = latestId ? outgoing.current.get(latestId) : undefined;
         if (
@@ -1261,10 +1387,7 @@ export function App() {
           const unknown = Boolean(message.deliveryUnknown);
           if (prompt) saveOutgoing({ ...prompt, state: unknown ? "unknown" : "failed" });
           if (!unknown) recordReceipt(message.messageId, false);
-          if (
-            !supersededSubmission &&
-            (!message.threadId || message.threadId === activeRef.current?.id)
-          ) {
+          if (message.action === "thread.create" && !activeRef.current) {
             setRunning(false);
             setQueued(false);
           }
@@ -1512,7 +1635,7 @@ export function App() {
       history.replaceState(null, "", fileUrl);
       updateSessionUrl(id);
       setActive(
-        demoThreads.find((entry) => entry.id === id) ||
+        initialDemoThreads.find((entry) => entry.id === id) ||
           threads.find((entry) => entry.id === id) ||
           null,
       );
@@ -1601,7 +1724,7 @@ export function App() {
     submissionId?: string,
   ) => {
     if (
-      running ||
+      (demo && running) ||
       submitting.current ||
       sessionLoadingRef.current ||
       workspaceSelectingRef.current ||
@@ -1614,12 +1737,16 @@ export function App() {
     }
     submitting.current = true;
     setSending(true);
-    setQueued(false);
-    setTurnId(undefined);
     setTurnStatusError("");
     let submittedThreadId = activeRef.current?.id || "";
     let submittedMessageId = "";
     try {
+      const plugin = workbench.plugin;
+      const expectsTools = !demo && workbenchOpen && isAppWorkbench(plugin) && !!plugin.tools;
+      const binding = workbenchBinding.current;
+      if (expectsTools && (!binding || binding.key !== workbenchKey(plugin)))
+        throw new Error("工作台还在连接，等右侧显示「Agent 工具已连接」后再发送。");
+      const workbenchToken = expectsTools ? binding?.token : undefined;
       let thread = activeRef.current;
       if (!thread && !demo) {
         const created = await send({
@@ -1628,12 +1755,14 @@ export function App() {
           workspaceToken: metaRef.current.workspaceToken,
           model,
           effort,
+          workbenchBinding: workbenchToken,
         });
         thread = created.find((entry) => entry.type === "thread.active")?.thread;
         if (!thread) {
           setRunning(false);
           return false;
         }
+        workbench.transfer(thread.id);
       }
       submittedThreadId = thread?.id || "";
       const signature = JSON.stringify([
@@ -1738,6 +1867,7 @@ export function App() {
         model,
         effort,
         collaborationMode: nextMode,
+        workbenchBinding: workbenchToken,
       });
       const accepted = result.some(
         (entry) => entry.type === "turn.queued" || entry.type === "turn.accepted",
@@ -1745,20 +1875,10 @@ export function App() {
       if (accepted) {
         lastAttempt.current = null;
         setMode(nextMode);
-      } else if (
-        !result.some((entry) => entry.type === "turn.unconfirmed") &&
-        activeRef.current?.id === submittedThreadId
-      ) {
-        setRunning(false);
-        setQueued(false);
-        setTurnId(undefined);
       }
       return accepted;
     } catch (error) {
       if (activeRef.current?.id === submittedThreadId) {
-        setRunning(false);
-        setQueued(false);
-        setTurnId(undefined);
         setItems((old) =>
           old.map((item) =>
             item.id === submittedMessageId && item.type === "user_message"
@@ -2291,10 +2411,119 @@ export function App() {
       history.replaceState(null, "", url);
     }
   };
+  const oceanVisible = workbenchOpen && workbench.plugin?.id === "coastal-observatory";
+  const docWorkbenchVisible = workbenchOpen && workbench.plugin?.id === "document-evidence";
+  const obsWorkbenchVisible = workbenchOpen && workbench.plugin?.id === "station-observations";
+  const workbenchDomain = workbenchOpen ? workbench.plugin?.id || "" : "";
+  const threadStatusTone =
+    approvals.length || blockingQuestion
+      ? "attention"
+      : sending || running
+        ? "running"
+        : queued
+          ? "queued"
+          : "idle";
+  const emptyCopy = oceanVisible
+    ? {
+        title: "海洋观测分析",
+        description: "在右侧海图选定潮位站或浮标，拖拽时间窗将 NOAA 实测与预报带入对话。",
+      }
+    : docWorkbenchVisible
+      ? {
+          title: "证据审阅与溯源",
+          description: "在右侧检索 PDF 与文档，将带页码和哈希校验的原文摘录加入对话。",
+        }
+      : obsWorkbenchVisible
+        ? {
+            title: "站点观测质控",
+            description: "在右侧圈选站点与时间窗，核查缺测、质量标记与垂直基准面。",
+          }
+        : undefined;
+  const emptySuggestions = oceanVisible
+    ? [
+        {
+          label: "解读潮位差异常",
+          prompt:
+            "请结合当前观测站点的实测潮位与天文潮预报，分析潮位差变化并评估是否存在缺测或轻度淹水风险。",
+        },
+        {
+          label: "对比近岸与浮标海况",
+          prompt: "请对比近岸潮位站与附近海上浮标的同步风浪、气压与水位变化，判断天气驱动特征。",
+        },
+      ]
+    : docWorkbenchVisible
+      ? [
+          {
+            label: "核对证据缺口",
+            prompt: "请梳理当前文档的关键依据，区分原文陈述与推论，并指出仍需补充验证的上下文。",
+          },
+          {
+            label: "整理核验清单",
+            prompt: "请基于已核验的摘录输出结构化证据表，保留来源文件名与页码/行号定位。",
+          },
+        ]
+      : obsWorkbenchVisible
+        ? [
+            {
+              label: "检查缺测与基准面",
+              prompt: "请检查当前会话的站点观测数据，汇总缺测时段、数据质量标记及垂直基准面差异。",
+            },
+          ]
+        : [
+            {
+              label: "Explore architecture",
+              prompt: "Map out the architecture, key modules, and entry points of this workspace.",
+            },
+            {
+              label: "Review changes",
+              prompt: "Review uncommitted changes for bugs, edge cases, and missing test coverage.",
+            },
+            {
+              label: "Design a plan",
+              prompt: "Outline a clear implementation plan before making any code edits.",
+            },
+          ];
+  const composerDisabled =
+    sending ||
+    permissionSaving ||
+    ((!connected || meta.codexStatus !== "ready" || Boolean(sessionLoading)) && !demo);
+  const queuedMessages = useMemo(
+    () =>
+      items.filter(
+        (item): item is UserItem => item.type === "user_message" && item.delivery === "queued",
+      ),
+    [items],
+  );
+  const conversationItems = useMemo(
+    () =>
+      items.filter(
+        (item) =>
+          item.type !== "user_message" || !["queued", "sending"].includes(item.delivery || ""),
+      ),
+    [items],
+  );
+  const toggleQuickTheme = () => {
+    const darkNow = document.documentElement.dataset.theme === "dark";
+    changeTheme(darkNow ? "light" : "dark");
+  };
   return (
     <div
-      className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${sidebarResize.resizing ? "sidebar-resizing" : ""}`}
-      style={{ "--sidebar-width": `${sidebarResize.width}px` } as CSSProperties}
+      className={[
+        "app-shell",
+        sidebarCollapsed && "sidebar-collapsed",
+        (sidebarResize.resizing || workbenchResize.resizing) && "sidebar-resizing",
+        workbenchOpen && "workbench-open",
+        workbenchOpen && workbenchExpanded && "workbench-expanded",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      data-workbench-domain={workbenchDomain || undefined}
+      style={
+        {
+          "--sidebar-width": `${sidebarResize.width}px`,
+          "--workbench-width": `${workbenchResize.width}px`,
+        } as CSSProperties
+      }
     >
       {boot.active && !connectionError && !boot.error && (
         <div className="boot-loading" role="status">
@@ -2344,7 +2573,8 @@ export function App() {
             )}
             <div className="thread-heading">
               <strong>{title}</strong>
-              <span>
+              <span className={`thread-subtitle tone-${threadStatusTone}`}>
+                <i className="thread-status-dot" aria-hidden="true" />
                 {sending
                   ? active
                     ? "Sending message…"
@@ -2364,6 +2594,23 @@ export function App() {
             </div>
           </div>
           <div className="header-actions">
+            <button
+              ref={workbenchButton}
+              className="header-button workbench-trigger"
+              data-domain={workbenchDomain || undefined}
+              aria-label="Workbench"
+              aria-controls="workbench-sidebar"
+              aria-expanded={workbenchOpen}
+              onClick={() => {
+                setWorkbenchOpen((current) => !current);
+                if (!workbenchOpen && workbench.plugin?.id === "coastal-observatory")
+                  setWorkbenchExpanded(true);
+              }}
+            >
+              <PanelRightOpen />
+              <span>Workbench</span>
+              {workbenchOpen && <i className="workbench-live-dot" aria-hidden="true" />}
+            </button>
             {active && (
               <button
                 className="header-button"
@@ -2402,6 +2649,15 @@ export function App() {
             >
               <FolderOpen />
               <span>Files</span>
+            </button>
+            <button
+              className="header-icon-button theme-quick-toggle"
+              aria-label="Toggle color theme"
+              title="Toggle light / dark theme"
+              onClick={toggleQuickTheme}
+            >
+              <Sun className="theme-icon-sun" />
+              <Moon className="theme-icon-moon" />
             </button>
             <button
               className="header-icon-button"
@@ -2467,14 +2723,21 @@ export function App() {
               </button>
             </div>
           )}
-        <main className={`chat-main ${items.length === 0 ? "is-empty" : ""}`}>
+        <main
+          className={`chat-main ${items.length === 0 ? "is-empty" : ""} ${oceanVisible ? "coastal-chat" : ""}`}
+        >
           {recoveryError && (
             <div className="error-card" role="status">
               {recoveryError}
             </div>
           )}
           <Conversation
-            items={items}
+            emptyCopy={emptyCopy}
+            emptySuggestions={emptySuggestions}
+            onSelectSuggestion={(text) => {
+              composer.current?.insertDraft(draftKey, text);
+            }}
+            items={conversationItems}
             threadId={active?.id || ""}
             activeTurnId={turnId}
             running={running}
@@ -2530,11 +2793,9 @@ export function App() {
             }}
           />
           <Composer
-            draftKey={
-              active?.id
-                ? `thread:${active.id}`
-                : `workspace:${meta.workspaceSelected ? meta.workspace : "unselected"}`
-            }
+            ref={composer}
+            placeholder={oceanVisible ? "询问潮位、海况或观测异常…" : undefined}
+            draftKey={draftKey}
             mode={mode}
             onMode={setMode}
             pendingQuestions={questions.length}
@@ -2545,14 +2806,15 @@ export function App() {
             running={running}
             sending={sending}
             queued={queued}
+            allowQueue={!demo}
+            queuedMessages={queuedMessages}
+            cancelQueued={(messageId) => {
+              if (active) void send({ type: "turn.cancelQueued", threadId: active.id, messageId });
+            }}
             restoreDraft={restoreDraft}
             submissionReceipts={submissionReceipts}
             uploadLimit={meta.uploadLimits.attachments}
-            disabled={
-              sending ||
-              permissionSaving ||
-              ((!connected || meta.codexStatus !== "ready" || Boolean(sessionLoading)) && !demo)
-            }
+            disabled={composerDisabled}
             send={(text, attachments, submissionId) =>
               sendTurn(text, attachments, mode, submissionId)
             }
@@ -2574,6 +2836,68 @@ export function App() {
           />
         </main>
       </section>
+      {workbenchOpen && (
+        <button
+          className="workbench-backdrop"
+          aria-label="Dismiss workbench"
+          tabIndex={-1}
+          onClick={closeWorkbench}
+        />
+      )}
+      <WorkbenchSidebar
+        open={workbenchOpen}
+        expanded={workbenchExpanded}
+        scope={draftKey}
+        basePath={browserBasePath}
+        items={conversationItems}
+        workbench={workbench}
+        resize={workbenchResize}
+        demo={demo}
+        disabled={composerDisabled || (demo && running)}
+        sessionLoading={Boolean(sessionLoading)}
+        close={closeWorkbench}
+        toggleExpanded={() => setWorkbenchExpanded((current) => !current)}
+        bindingRef={workbenchBinding}
+        bridge={{
+          documentLimit: meta.uploadLimits.files.maxFileBytes,
+          ...(active &&
+            !demo &&
+            meta.sessionFilesRoot && {
+              importDocument: async (file: File) => {
+                if (sessionLoadingRef.current || activeRef.current?.id !== active.id)
+                  throw new Error("The active session changed. Open the workbench again.");
+                await sendFile(
+                  file,
+                  new URLSearchParams({
+                    scope: "thread",
+                    threadId: active.id,
+                    name: file.name,
+                    directory: "",
+                  }),
+                  () => {},
+                );
+                return {
+                  path: file.name,
+                  agentPath: `${meta.sessionFilesRoot}/${active.id}/${file.name}`,
+                };
+              },
+              documentUrl: (path: string) =>
+                `${browserBasePath === "/" ? "" : browserBasePath}/api/files/raw?${new URLSearchParams(
+                  {
+                    scope: "thread",
+                    threadId: active.id,
+                    path,
+                  },
+                )}`,
+            }),
+          insertDraft: (text) => {
+            if (sessionLoadingRef.current || workbenchResize.resizing) return false;
+            if (!composer.current?.insertDraft(draftKey, text)) return false;
+            if (matchMedia(WORKBENCH_OVERLAY_QUERY).matches) setWorkbenchOpen(false);
+            return true;
+          },
+        }}
+      />
       {sidebar && (
         <div
           className="drawer-layer sidebar-layer"

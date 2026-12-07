@@ -1,3 +1,5 @@
+import type { WorkbenchToolResult } from "../workbench/manifest.js";
+
 export type JsonRpcId = number | string;
 export type JsonRpcMessage = {
   id?: JsonRpcId;
@@ -32,6 +34,7 @@ export type UiItem = TimedItem &
         type: "user_message";
         id: string;
         text: string;
+        delivery?: "queued" | "sent" | "unknown";
         attachments?: Array<{
           id?: string;
           name: string;
@@ -57,6 +60,7 @@ export type UiItem = TimedItem &
         command: string;
         output: string;
         status: "running" | "done" | "error";
+        workbenchResult?: WorkbenchToolResult | null;
       }
     | { type: "file_read"; id: string; path: string }
     | { type: "file_change"; id: string; path: string; diff?: string; status?: string }

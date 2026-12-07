@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "session-review",
+  "version": "1.0.0",
+  "title": "Session review",
+  "views": [
+    {
+      "id": "activity",
+      "title": "Activity",
+      "blocks": [
+        { "kind": "activity", "title": "Recent tool and file activity" },
+        {
+          "kind": "prompt",
+          "label": "Draft a review",
+          "text": "Summarize this session’s tool activity, file changes, and any remaining checks. Cite the relevant files or tool results."
+        }
+      ]
+    }
+  ]
+}

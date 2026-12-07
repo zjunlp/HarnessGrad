@@ -16,6 +16,10 @@ import { CodexController } from "./controller.js";
 import { WebUiSettings } from "./settings.js";
 import { acceptedEncodings, fileHeaders, writeRequestError } from "./http-policy.js";
 import { uploadSizeLabel } from "./upload-limits.js";
+import { readWorkbenchBundle, readWorkbenchCatalog } from "./workbench/catalog.js";
+import { openWorkbenchBundle, serveWorkbenchAsset } from "./workbench/packages.js";
+import { coastalRanges } from "./workbench/coastal-contract.js";
+import { coastalCatalog, coastalReadings, validStation } from "./workbench/coastal.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -54,6 +58,7 @@ const vite = config.dev
 const mime: Record<string, string> = {
   ".html": "text/html",
   ".js": "text/javascript",
+  ".mjs": "text/javascript",
   ".css": "text/css",
   ".svg": "image/svg+xml",
   ".png": "image/png",
@@ -112,13 +117,44 @@ const sendJson = (res: http.ServerResponse, status: number, body: any) => {
   });
   res.end(data);
 };
-const readJson = async (req: http.IncomingMessage) => {
+async function runWorkbenchRead(
+  operation: string,
+  params: URLSearchParams,
+  res: http.ServerResponse,
+) {
+  if (operation !== "coastal.stations" && operation !== "coastal.readings")
+    return sendJson(res, 404, { error: "No provider for this workbench read" });
+  const network = params.get("network");
+  if (network !== "tide" && network !== "buoy")
+    return sendJson(res, 400, { error: "Invalid network" });
+  try {
+    if (operation === "coastal.stations") return sendJson(res, 200, await coastalCatalog(network));
+    const station = params.get("station") || "";
+    const hours = Number(params.get("hours") || 24);
+    const product = params.get("product") || "main";
+    if (
+      !validStation(network, station) ||
+      !coastalRanges.some((range) => range === hours) ||
+      (product !== "main" && (product !== "weather" || network !== "tide"))
+    ) {
+      return sendJson(res, 400, { error: "Invalid station, range, or product" });
+    }
+    return sendJson(
+      res,
+      200,
+      await coastalReadings(network, station, hours, product, params.get("refresh") === "1"),
+    );
+  } catch {
+    return sendJson(res, 503, { error: "NOAA data temporarily unavailable" });
+  }
+}
+const readJson = async (req: http.IncomingMessage, limit = config.maxActionBodyBytes) => {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += data.length;
-    if (size > config.maxActionBodyBytes) return undefined;
+    if (size > limit) return undefined;
     chunks.push(data);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -137,7 +173,6 @@ const eventStreams = new Set<http.ServerResponse>();
 const server = http.createServer(async (req, res) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "same-origin");
-  if (!authorized(req)) return requireAuthorization(res);
   let url: URL;
   try {
     url = new URL(req.url || "/", "http://localhost");
@@ -155,6 +190,84 @@ const server = http.createServer(async (req, res) => {
     return res.end("Not found");
   }
   const localPath = url.pathname.slice(prefix.length) || "/";
+  if (localPath.startsWith("/workbench-frame/")) {
+    await serveWorkbenchAsset(localPath, req.method, res);
+    return;
+  }
+  if (!authorized(req)) return requireAuthorization(res);
+  if (localPath === "/api/workbench/plugins" && req.method === "GET") {
+    try {
+      return sendJson(res, 200, await readWorkbenchCatalog(config.workbenchDirectory));
+    } catch {
+      return sendJson(res, 503, { error: "The workbench registry could not be read." });
+    }
+  }
+  if (localPath === "/api/workbench/tools" && req.method === "POST") {
+    const invalid = writeRequestError(req, "application/json");
+    if (invalid) return sendJson(res, invalid.status, { error: invalid.error });
+    if (Number(req.headers["content-length"]) > 64_000)
+      return sendJson(res, 413, { error: "Tool message is too large" });
+    const abort = new AbortController();
+    res.once("close", () => abort.abort());
+    const tools = controller.workbenchTools;
+    try {
+      const message = await readJson(req, 64_000);
+      res.setHeader("Cache-Control", "no-store");
+      switch (message?.type) {
+        case "bind":
+          return sendJson(res, 200, { token: await tools.bind(message.key) });
+        case "poll": {
+          const result = await tools.poll(message.token, message.after, abort.signal);
+          if (!abort.signal.aborted) return sendJson(res, 200, result);
+          return;
+        }
+        case "reply":
+          tools.reply(message.token, message.id, message.reply);
+          return sendJson(res, 200, {});
+        case "close":
+          tools.close(message.token);
+          return sendJson(res, 200, {});
+      }
+      return sendJson(res, 400, { error: "Invalid workbench tool message" });
+    } catch (error) {
+      if (!abort.signal.aborted)
+        return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+  }
+  if (req.method === "POST" && localPath === "/api/workbench/frame") {
+    const invalid = writeRequestError(req, "application/json");
+    if (invalid) return sendJson(res, invalid.status, { error: invalid.error });
+    try {
+      const key = url.searchParams.get("key") || "";
+      return sendJson(res, 200, {
+        url: prefix + (await openWorkbenchBundle(config.workbenchDirectory, key)),
+      });
+    } catch {
+      return sendJson(res, 404, { error: "Workbench package is unavailable" });
+    }
+  }
+  const bundleRead = /^\/api\/workbench\/package-data\/([^/]+)\/([a-z0-9.-]+)$/.exec(localPath);
+  if (bundleRead && req.method === "GET") {
+    try {
+      const [, key, read] = bundleRead;
+      const { manifest } = await readWorkbenchBundle(
+        config.workbenchDirectory,
+        decodeURIComponent(key),
+      );
+      if (!manifest.reads?.includes(read))
+        return sendJson(res, 403, { error: "Read was not declared by this package" });
+      return await runWorkbenchRead(read, url.searchParams, res);
+    } catch {
+      return sendJson(res, 404, { error: "Workbench package is unavailable" });
+    }
+  }
+  if (req.method === "GET") {
+    if (localPath === "/api/workbench/coastal/stations")
+      return runWorkbenchRead("coastal.stations", url.searchParams, res);
+    if (localPath === "/api/workbench/coastal/readings")
+      return runWorkbenchRead("coastal.readings", url.searchParams, res);
+  }
   if (localPath === "/api/bootstrap" && req.method === "GET") {
     try {
       return sendJson(res, 200, await controller.bootstrap());

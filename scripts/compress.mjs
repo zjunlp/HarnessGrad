@@ -10,6 +10,7 @@ const compressible = new Set([
   ".html",
   ".css",
   ".js",
+  ".mjs",
   ".svg",
   ".json",
   ".txt",

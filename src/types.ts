@@ -1,3 +1,5 @@
+import type { WorkbenchToolResult } from "../server/workbench/manifest";
+
 export type UserAttachment = {
   id?: string;
   name: string;
@@ -51,6 +53,7 @@ export type UiItem = TimedItem &
         command: string;
         output: string;
         status: "running" | "done" | "error";
+        workbenchResult?: WorkbenchToolResult | null;
       }
     | { type: "file_read"; id: string; path: string }
     | { type: "file_change"; id: string; path: string; diff?: string; status?: string }

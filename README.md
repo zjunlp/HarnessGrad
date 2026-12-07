@@ -299,7 +299,9 @@ npm start
 
 ### 并发与排队
 
-`CODEX_WEB_MAX_TURNS` 控制不同会话之间的并发，一次请求及其执行过程称为一轮任务（turn）。同一会话最多有一个待处理或执行中的任务；等待回答或审批仍占用名额。
+`CODEX_WEB_MAX_TURNS` 控制不同会话之间的并发。一轮任务执行期间，可以在同一会话继续发送消息和附件。后续消息会显示在输入框上方，按提交顺序执行。等待回答或审批的一轮仍占用名额。
+
+在排队列表中，可单独取消尚未开始的消息。输入框的停止按钮中止当前任务，队列中的后续消息仍可继续执行。
 
 设为 `2` 时，会话 A、B 可同时执行，C 提交后等待。切换会话、创建分支不会停止原任务，分支任务共用名额。此设置不限制任务内部的模型调用、工具调用或子 agent 数量。
 
@@ -655,6 +657,67 @@ location /codex-mock/ {
 访问 `/codex-mock/`，保留末尾 `/`。聊天默认使用 `/`，问题和计划场景分别为 `/?demo=questions`、`/?demo=plan`。
 
 ## 开发与维护
+
+### 右侧工作台插件
+
+点击会话页头的 **Workbench** 打开右侧工作台。面板可收起、拖宽或展开，在窄屏上以抽屉显示。同一 WebUI 可以安装多个插件，每条会话可从右栏选择工作台。浏览器保存会话的插件选择，安装不同版本可并存。
+
+```bash
+npm run workbench:install -- examples/workbenches/station-observations.json --set-default
+npm run workbench:install -- examples/workbenches/document-evidence.json
+npm run workbench:install -- examples/workbenches/session-review.json
+```
+
+安装命令与 WebUI 使用同一个 `CODEX_HOME`。默认注册目录为 `${CODEX_HOME}/web-ui/workbenches/`，也可以在安装和启动时同时设置 `CODEX_WEB_WORKBENCH_DIR`。安装完成后重新打开右栏。
+
+#### 海洋观测
+
+海洋界面是位于 `workbenches/ocean` 的独立前端。构建和安装命令从 WebUI 根目录执行。
+
+```bash
+npm --prefix workbenches/ocean ci
+npm --prefix workbenches/ocean run build
+npm run workbench:install -- workbenches/ocean
+```
+
+安装完成后重新打开右栏，或访问 `?workbench=ocean`。在现有 WebUI 构建上可以安装和切换不同的工作台包。要在独立页面预览海洋前端，运行 `npm --prefix workbenches/ocean run preview`。预览默认向 `http://127.0.0.1:8766` 请求 NOAA 数据，可用 `OCEAN_DATA_ORIGIN` 指定数据服务。
+
+搜索站名、州缩写或 NOAA 站号，也可以在地图上点击站点。选站后可直接跳到附近潮位站或浮标。服务端需要能访问 NOAA 公共接口。潮位站覆盖美国沿岸及属地，浮标目录使用 NOAA NDBC 当前登记的气象浮标。
+
+- 潮位显示六分钟实测、天文潮预报及其同一时刻的差值。高潮、低潮标明预报时间。潮位基准统一为站点 MLLW，可按需叠加 NOAA 轻度淹水阈值。气象页显示站点有数据的传感器。 [CO-OPS Data API](https://api.tidesandcurrents.noaa.gov/api/prod/) · [CO-OPS Metadata API](https://api.tidesandcurrents.noaa.gov/mdapi/prod/)
+- 浮标显示有效浪高、主导波周期、风、水温等数据，每项保留各自的观测时间。图表可选时间段，CSV 保留 UTC 时间、单位、质量和原始来源。**问 Agent** 把当前站点、时间段和出处填入对话草稿。 [NDBC 数据说明](https://www.ndbc.noaa.gov/faq/measdes.shtml)
+- 工作台也支持由已配置的 MCP 工具选站。海洋插件的 `results` 绑定 MCP 的 `server` 和 `tool`，结构化结果可返回 `stationId` 或只含一个站点的 `stations` 数组。站点必须能在 NOAA 目录中核对。 [海洋插件规格](workbenches/ocean/plugin.json)
+
+#### CAD 图纸
+
+`workbenches/cadcraft` 将官方 CADCraft v0.21.0 WebAssembly 版装入同一个右栏。构建脚本下载对应发布 ZIP、校验 SHA-256，并随包保留上游许可证和署名声明。 [CADCraft 发布](https://github.com/storytold/cadcraft/releases/tag/v0.21.0)
+
+```bash
+python workbenches/cadcraft/build.py
+npm run workbench:install -- workbenches/cadcraft
+```
+
+打开 `?workbench=cadcraft`，在右栏打开或拖入 DXF。在工作台显示 **Agent 工具已连接** 后，于新会话直接输入「读取我选中的对象」，或选中一个圆后输入「把它的半径改为 60 个图纸单位，再向右移动 40」。Agent 可在同一轮对话中依次查询、请求修改并读取结果。
+
+- `cadcraft_list_commands` 从浏览器 CADCraft 读取原生命令目录，包括参数说明、当前可用状态和调用方式。
+- `cadcraft_inspect_drawing` 和 `cadcraft_query` 读取实时图纸。可查询选区、按 handle 查找对象，或使用 CADCraft 的原生测量和查询命令。
+- `cadcraft_run_command` 使用同一个入口调用 CADCraft 的绘制、移动、属性修改、修剪等命令。它在右栏展示命令、参数和目标，用户确认后执行，并返回 CADCraft 的真实回执。改圆时额外预览原圆和修改后的圆。图纸或选区变化时须重新确认。
+- `cadcraft_add_geometry` 可追加直线、矩形、圆和多段线。右栏预览修改，点击 **追加到图纸** 后才执行，并将新对象的 handle 返回给 Agent。拒绝修改或图纸版本变化会返回相应的结果。一次追加共用一个撤销组。
+
+通用工具由 Codex App Server 在创建会话时注册，调用仅发给提交该轮消息的浏览器页。原生命令的发现沿用 CADCraft 目录，打开、保存、脚本和编辑器对话框由用户在界面操作。已有会话可以继续使用原插件版本。升级时先导出未保存的图纸，再在新版工作台的新会话打开。 [命令分组与路由](workbenches/cadcraft/src/commands.mjs)
+
+#### 独立工作台包
+
+用 `npm run workbench:install -- PATH` 安装一个包含 `plugin.json` 和构建产物 `dist/` 的目录。清单声明 `domain-workbench.v1`、插件标识、版本、HTML 入口和所请求的能力。任意框架产出的相对路径静态资源都可以随包提供。宿主用隔离的 iframe 加载，并通过绑定到当前会话的消息通道提供主题、已授权的工具结果、清单声明的结构化回答、草稿写入和已登记的数据读取。NOAA 读取沿用 WebUI 的数据服务。 [格式校验](server/workbench/manifest.ts) · [宿主桥接](src/workbench/WorkbenchFrame.tsx) · [包内接入示例](workbenches/ocean/src/host.ts)
+
+声明式 JSON 插件也可继续安装。 [组件入口](src/workbench/WorkbenchSidebar.tsx)
+
+- **Coastal observations** 使用会话已返回的观测数据。结果包含 `observations` 数组，观测行使用 `stationId`、带时区的 `observedAt`、`waterLevelM`，可附 `quality`、`datum`。可用 `stations` 声明名称、经度和纬度。 [结构化观测插件](examples/workbenches/station-observations.json)
+- **Document evidence** 支持拖入 PDF、Markdown、纯文本，跨文档找短语并定位页码或行号。已有真实会话时，文件走 WebUI 的会话文件接口。扫描 PDF 可预览页面，搜索会标记无法检索的页面。 [文档插件](examples/workbenches/document-evidence.json)
+
+此处的安装配置的是会话的工作台界面。Skill、MCP 和 Agent 运行时继续由启动 WebUI 时绑定的 Codex 配置提供。连接 HarnessGrad 独立运行档案需要后续的运行时接入。
+
+需要 Agent 原生操作浏览器状态的插件可声明 `agent-tools:expose`、`tools` 和可选的 `toolInstructions`。声明包含函数名、描述、入参的 JSON Schema 和 `read` 或 `confirm` 访问类型。插件的编辑器准备好后发送 `tools-ready`，处理宿主的 `tool-call` 和 `tool-cancel`，并用 `tool-result` 返回真实结果。计划模式可以调用只读工具。插件负责修改预览、用户确认及目标版本检查。CAD 包提供了基于 App Server 动态工具的完整示例。 [工具声明](workbenches/cadcraft/plugin.json) · [浏览器消息接口](workbenches/cadcraft/src/host.mjs) · [宿主调用路由](server/workbench/tools.ts)
 
 ### 开发运行
 

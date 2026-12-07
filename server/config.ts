@@ -82,6 +82,9 @@ export const config = {
   basePath: normalizeBasePath(process.env.CODEX_WEB_BASE_PATH || flag("--base-path") || "/"),
   workspace: defaultWorkspace?.trim() ? defaultWorkspace : os.homedir(),
   workspaceExplicit: Boolean(defaultWorkspace?.trim()),
+  workbenchDirectory: path.resolve(
+    process.env.CODEX_WEB_WORKBENCH_DIR || path.join(codexHome, "web-ui", "workbenches"),
+  ),
   auth: basicAuth(),
   dev: process.argv.includes("--dev"),
   uploadLimits,

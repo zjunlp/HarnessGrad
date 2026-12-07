@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "document-evidence",
+  "version": "1.0.0",
+  "title": "Document evidence",
+  "views": [
+    {
+      "id": "reader",
+      "title": "Review",
+      "blocks": [{ "kind": "document-review", "title": "Evidence workspace" }]
+    }
+  ]
+}

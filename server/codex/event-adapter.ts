@@ -1,8 +1,10 @@
 import type { JsonRpcMessage, UiItem } from "./protocol.js";
 import { messageQuestions } from "./user-input.js";
+import type { WorkbenchToolResult } from "../workbench/manifest.js";
 
 const MAX_TOOL_OUTPUT = 64 * 1024;
 const MAX_DIFF_OUTPUT = 256 * 1024;
+const MAX_WORKBENCH_RESULT = 16 * 1024;
 const clip = (value: string, limit = MAX_TOOL_OUTPUT) =>
   value.length <= limit
     ? value
@@ -19,6 +21,19 @@ const pathFor = (change: any) =>
   change?.path || change?.file_path || change?.move_path || "Changed files";
 const details = (value: any) =>
   clip(value == null ? "" : typeof value === "string" ? value : JSON.stringify(value, null, 2));
+function workbenchResult(item: any, done: boolean): WorkbenchToolResult | null {
+  if (item.type !== "mcpToolCall" || !done || item.error || item.status === "failed") return null;
+  const data = item.result?.structuredContent;
+  if (
+    !data ||
+    typeof data !== "object" ||
+    typeof item.server !== "string" ||
+    typeof item.tool !== "string" ||
+    Buffer.byteLength(JSON.stringify(data)) > MAX_WORKBENCH_RESULT
+  )
+    return null;
+  return { server: item.server, tool: item.tool, data };
+}
 const status = (
   id: string,
   title: string,
@@ -387,6 +402,7 @@ export function adapt(message: JsonRpcMessage): {
             command: `${item.server || item.namespace || "tool"} · ${item.tool}`,
             output: details(item.result),
             status: done ? (item.error ? "error" : "done") : "running",
+            ...(item.type === "mcpToolCall" && { workbenchResult: workbenchResult(item, done) }),
           },
         ],
       };

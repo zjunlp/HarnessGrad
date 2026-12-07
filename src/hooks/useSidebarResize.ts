@@ -1,16 +1,28 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
-const storageKey = "codex-web:sidebar-width";
-const defaultWidth = 272;
-const minWidth = 240;
-const maxWidth = () => Math.max(minWidth, Math.min(480, window.innerWidth - 420));
-const clamp = (width: number) => Math.max(minWidth, Math.min(maxWidth(), width));
+const dimensions = {
+  left: {
+    storageKey: "codex-web:sidebar-width",
+    defaultWidth: 272,
+    minWidth: 240,
+    ceiling: 480,
+    direction: 1,
+  },
+  right: {
+    storageKey: "codex-web:workbench-width",
+    defaultWidth: 460,
+    minWidth: 320,
+    ceiling: 720,
+    direction: -1,
+  },
+};
 
-export function useSidebarResize() {
+export function useSidebarResize(side: "left" | "right" = "left", reserved = 420) {
+  const { storageKey, defaultWidth, minWidth, ceiling, direction } = dimensions[side];
   const [savedWidth, setWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(storageKey));
-      if (Number.isFinite(saved) && saved >= minWidth) return Math.min(480, saved);
+      if (Number.isFinite(saved) && saved >= minWidth) return Math.min(ceiling, saved);
     } catch {
       // Resizing still works when browser storage is unavailable.
     }
@@ -18,12 +30,14 @@ export function useSidebarResize() {
   });
   const [resizing, setResizing] = useState(false);
   const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
-  const [limit, setLimit] = useState(maxWidth);
+  const [viewport, setViewport] = useState(() => window.innerWidth);
+  const limit = Math.max(minWidth, Math.min(ceiling, viewport - reserved));
   const width = Math.min(savedWidth, limit);
+  const clamp = (value: number) => Math.max(minWidth, Math.min(limit, value));
 
   useEffect(() => {
     const resize = () => {
-      setLimit(maxWidth());
+      setViewport(window.innerWidth);
     };
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
@@ -36,7 +50,7 @@ export function useSidebarResize() {
     } catch {
       // Keep the current width even if it cannot be saved.
     }
-  }, [savedWidth, resizing]);
+  }, [savedWidth, resizing, storageKey]);
 
   const finish = (event: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.pointerId !== event.pointerId) return;
@@ -50,7 +64,7 @@ export function useSidebarResize() {
     handleProps: {
       role: "separator",
       tabIndex: 0,
-      "aria-label": "Resize sidebar",
+      "aria-label": side === "right" ? "Resize workbench" : "Resize sidebar",
       "aria-orientation": "vertical" as const,
       "aria-valuemin": minWidth,
       "aria-valuemax": limit,
@@ -67,7 +81,7 @@ export function useSidebarResize() {
       onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
         const start = drag.current;
         if (start?.pointerId === event.pointerId)
-          setWidth(clamp(start.width + event.clientX - start.x));
+          setWidth(clamp(start.width + (event.clientX - start.x) * direction));
       },
       onPointerUp: finish,
       onPointerCancel: finish,
@@ -77,13 +91,13 @@ export function useSidebarResize() {
         const step = event.shiftKey ? 40 : 10;
         const next =
           event.key === "ArrowLeft"
-            ? width - step
+            ? width - step * direction
             : event.key === "ArrowRight"
-              ? width + step
+              ? width + step * direction
               : event.key === "Home"
                 ? minWidth
                 : event.key === "End"
-                  ? maxWidth()
+                  ? limit
                   : undefined;
         if (next === undefined) return;
         event.preventDefault();
