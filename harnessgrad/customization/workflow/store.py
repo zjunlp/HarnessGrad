@@ -111,31 +111,42 @@ class Store:
         state['pending'] = {'id': jid, 'kind': kind, 'input_sha256': digest(request)}
         self.event(state, 'submitted', job=jid, operation=kind)
         self.save(state)
-        self.launch(jid, env=env)
+        self.launch(jid, input_sha256=state['pending']['input_sha256'], env=env)
 
-    def launch(self, jid, *, env):
+    def launch(self, jid, *, input_sha256, env):
         directory = self.root / 'jobs' / jid
         with (directory / 'worker.log').open('ab') as log:
             process = subprocess.Popen(
-                [sys.executable, '-m', 'harnessgrad.customization.workflow.worker', str(directory)],
+                [sys.executable, '-m', 'harnessgrad.customization.workflow.worker', str(directory), input_sha256],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                 start_new_session=True, env=env)
         # The worker writes its own authoritative identity under its lock.
-        atomic(directory / 'launch.json', {'pid': process.pid, 'at': time.time()})
+        atomic(directory / 'launch.json', {'pid': process.pid, 'process': process_identity(process.pid),
+                                           'at': time.time()})
 
-    def poll(self, state, *, env, launch_missing=True):
-        pending = state['pending']
-        directory = self.root / 'jobs' / pending['id']
-        request = read_json(directory / 'request.json')
+    def checked_request(self, pending):
+        request = read_json(self.root / 'jobs' / pending['id'] / 'request.json')
         if digest(request) != pending['input_sha256']:
             raise ValueError('job input changed after scheduling')
+        return request
+
+    def poll(self, state, *, env, launch_missing=True, before_relaunch=None):
+        """Return a verified request and result when the job finishes."""
+        pending = state['pending']
+        directory = self.root / 'jobs' / pending['id']
+        launch = directory / 'launch.json'
+        # The spawned worker can still be starting up before it takes the lock.
+        if launch.exists() and not (directory / 'started.json').exists() and not (directory / 'result.json').exists():
+            if alive(read_json(launch).get('process')):
+                return None
         try:
             with lock(directory / '.execution.lock', blocking=False):
                 if (directory / 'result.json').exists():
+                    request = self.checked_request(pending)
                     result = read_json(directory / 'result.json')
                     if result.get('input_sha256') != pending['input_sha256']:
                         raise ValueError('job result belongs to different inputs')
-                    return result
+                    return request, result
                 if (directory / 'started.json').exists():
                     started = read_json(directory / 'started.json')
                     if alive(started.get('process')) or group_active(started.get('pgid')):
@@ -143,10 +154,14 @@ class Store:
                         # duplicate after the parent worker loses its file lock.
                         return None
                     # Lost worker: never silently repeat an unknown side effect.
-                    return {'status': 'interrupted', 'error': 'worker ended without a result',
-                            'progress': self.progress(pending['id']), 'worker': started}
+                    return self.checked_request(pending), {
+                        'status': 'interrupted', 'error': 'worker ended without a result',
+                        'progress': self.progress(pending['id']), 'worker': started}
                 if launch_missing:
-                    self.launch(pending['id'], env=env)
+                    if before_relaunch is not None:
+                        before_relaunch()
+                    self.checked_request(pending)
+                    self.launch(pending['id'], input_sha256=pending['input_sha256'], env=env)
         except BlockingIOError:
             pass
         return None

@@ -50,12 +50,16 @@ def execute(request, directory):
 
 
 def main(argv=None):
-    directory = Path((sys.argv[1:] if argv is None else argv)[0]).resolve()
+    args = sys.argv[1:] if argv is None else argv
+    directory = Path(args[0]).resolve()
     try:
         with lock(directory / '.execution.lock', blocking=False):
             if (directory / 'result.json').exists() or (directory / 'started.json').exists():
                 return 0
             request = read_json(directory / 'request.json')
+            input_sha256 = digest(request)
+            if len(args) > 1 and input_sha256 != args[1]:
+                raise ValueError('job input changed after scheduling')
             atomic(directory / 'started.json', {'process': process_identity(os.getpid()),
                                                 'pgid': os.getpgrp(), 'at': time.time()})
             started = time.monotonic()
@@ -86,7 +90,7 @@ def main(argv=None):
                     from .candidate_proposals import InvalidProposal
                     if isinstance(exc, InvalidProposal):
                         result['output'] = {'usage': exc.usage}
-            result.update(input_sha256=digest(request), elapsed_s=time.monotonic() - started)
+            result.update(input_sha256=input_sha256, elapsed_s=time.monotonic() - started)
             atomic(directory / 'result.json', result)
             return 0 if result['status'] == 'completed' else 1
     except BlockingIOError:

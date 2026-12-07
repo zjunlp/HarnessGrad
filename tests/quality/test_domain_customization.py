@@ -21,6 +21,7 @@ from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.customization.workflow.store import atomic, Store
 
 ROOT = Path(__file__).resolve().parents[2]
+UNIT_CHECK = 'plugins/.harnessgrad-marketplaces/local/packages/unit-check/skills/unit-check/SKILL.md'
 
 
 def fixture_questions(n=12):
@@ -68,17 +69,17 @@ def fixture_config(tmp_path):
         'target': 1.0}, base=tmp_path)
 
 
-def test_preinstalled_plugins_are_pinned_and_checked_against_protocol(tmp_path):
-    from harnessgrad.customization import plugins
+def test_preinstalled_plugins_are_pinned_and_checked_against_protocol(tmp_path, unit_check_library):
+    from harnessgrad.plugins import library as plugins
 
     config = fixture_config(tmp_path)
     config['harness'] = str(ROOT / 'base_harness' / 'codex')
     skill = tmp_path / 'skill'
     skill.mkdir()
     (skill / 'SKILL.md').write_text('---\nname: online-check\ndescription: Needs a service.\n---\n')
-    library = tmp_path / 'library'
-    package = plugins.import_package(skill, library, external_knowledge=True, network=True)
-    config['plugins'] = {'install': [package.receipt()['ref']], 'library': 'library'}
+    package = plugins.import_package(skill, unit_check_library, external_knowledge=True, network=True)
+    config['plugins'] = {'install': [package.receipt()['ref']],
+                         'library': unit_check_library.relative_to(tmp_path).as_posix()}
     flow = Workflow(tmp_path / 'run', env={})
     with pytest.raises(ValueError, match='forbidden by the evaluation protocol'):
         flow.initialize(configuration(config, base=tmp_path))
@@ -89,16 +90,17 @@ def test_preinstalled_plugins_are_pinned_and_checked_against_protocol(tmp_path):
     baseline = Path(status['current']['path'])
     assert status['last_event']['kind'] == 'plugins_installed'
     assert status['current']['sha256'] == artifacts.identity(baseline)
-    assert (baseline / 'skills/unit-check/SKILL.md').is_file()
+    assert (baseline / UNIT_CHECK).is_file()
     with pytest.raises(ValueError, match='forbidden path'):
         artifacts.apply_proposal(baseline, tmp_path / 'candidate',
                                  {'files': [{'path': plugins.RECEIPT, 'delete': True}]})
 
 
-def test_improve_can_stage_only_authorized_plugins(tmp_path):
+@pytest.mark.usefixtures('delivery_check_library')
+def test_improve_can_stage_only_authorized_plugins(tmp_path, unit_check_library):
     config = fixture_config(tmp_path)
     config['harness'] = str(ROOT / 'base_harness' / 'codex')
-    config['plugins'] = {'available': ['unit-check@1.0.0']}
+    config['plugins'] = {'available': ['unit-check@1.0.0'], 'library': str(unit_check_library)}
     flow = Workflow(tmp_path / 'run', env={})
     flow.initialize(configuration(config, base=tmp_path))
     state = flow.store.read()
@@ -116,8 +118,8 @@ def test_improve_can_stage_only_authorized_plugins(tmp_path):
     flow._consume(state, {'reply': {'hypothesis': 'Add a unit check.',
         'plugin_changes': {'install': refs, 'remove': []}}}, 'approved')
     assert state['stage'] == 'validate_candidate'
-    assert (Path(state['candidate']['path']) / 'skills/unit-check/SKILL.md').is_file()
-    assert not (Path(state['current']['path']) / 'skills/unit-check/SKILL.md').exists()
+    assert (Path(state['candidate']['path']) / UNIT_CHECK).is_file()
+    assert not (Path(state['current']['path']) / UNIT_CHECK).exists()
 
 
 def complete_relations(flow, state):
@@ -967,7 +969,8 @@ def test_unknown_dead_worker_is_not_silently_relaunched(tmp_path):
     atomic(store.root / 'jobs' / job / 'request.json', request)
     atomic(store.root / 'jobs' / job / 'started.json', {'process': None})
     state = {'pending': {'id': job, 'input_sha256': digest(request)}}
-    result = store.poll(state, env={})
+    checked, result = store.poll(state, env={})
+    assert checked == request
     assert result['status'] == 'interrupted'
     assert not (store.root / 'jobs' / job / 'launch.json').exists()
 

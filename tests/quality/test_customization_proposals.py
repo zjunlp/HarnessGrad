@@ -1,6 +1,6 @@
 """Explicit text customization keeps source, provenance and provider failures visible."""
 import pytest
-from harnessgrad.customization.proposals import propose_customization
+from harnessgrad.customization.text_edit.proposals import propose_customization
 from harnessgrad.improvement.contracts import Feedback
 
 

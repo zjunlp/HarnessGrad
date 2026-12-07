@@ -173,6 +173,32 @@ def parse(files, skill_name):
     return plugin, components, requirements
 
 
+def with_requirements(files, skill_name, *, external_knowledge, network):
+    """Record extra import-time requirements in the portable package itself."""
+    if type(external_knowledge) is not bool or type(network) is not bool:
+        raise ValueError('invalid plugin capability requirements')
+    if not (external_knowledge or network):
+        return files
+
+    plugin, components, inferred = parse(files, skill_name)
+    if network and not (external_knowledge or inferred.get('external_knowledge')):
+        raise ValueError('network-dependent plugins must also declare external knowledge')
+    requested = {'external_knowledge': external_knowledge, 'network': network}
+    added = {key: True for key, enabled in requested.items() if enabled and not inferred.get(key)}
+    if not added:
+        return files
+
+    if MANIFEST in files:
+        content, executable = files[MANIFEST]
+        document = decode(content)
+    else:
+        document = {'schema': SCHEMA, 'name': plugin, 'components': components}
+        executable = False
+    document['requirements'] = {**document.get('requirements', {}), **added}
+    content = json.dumps(document, sort_keys=True, separators=(',', ':')).encode()
+    return {**files, MANIFEST: (content, executable)}
+
+
 def capabilities(root):
     manifest = decode((Path(root) / 'harness.json').read_bytes())
     if not isinstance(manifest, dict):
@@ -183,12 +209,14 @@ def capabilities(root):
     for kind, spec in raw.items():
         if (not isinstance(spec, dict) or not isinstance(spec.get('format'), str)
                 or spec['format'] not in FORMATS[kind]
-                or set(spec) - ({'format', 'directory'} if kind == 'skill' else {'format'})):
+                or set(spec) - ({'format', 'directory', 'installation'} if kind == 'skill' else {'format'})):
             raise ValueError(f'invalid Harness loading capability for {kind}')
         if kind == 'skill':
             directory = file_path(spec.get('directory'))
             if directory.split('/', 1)[0] in ('plugins', 'harnessgrad-plugins.json', '.git', '.state'):
                 raise ValueError('Skill loading directory overlaps reserved Harness paths')
+            if 'installation' in spec and spec['installation'] != 'codex-marketplace':
+                raise ValueError('unknown Skill installation mode')
     return raw
 
 

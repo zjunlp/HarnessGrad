@@ -63,9 +63,10 @@ def launch(workflow, dataset, *, resume=False):
                                 raise ValueError('previous final-test worker or child is still active')
                     except BlockingIOError:
                         raise ValueError('previous final-test worker is still active') from None
-                    result = store.poll(state, env=workflow.env)
-                    if result is None:
+                    finished = store.poll(state, env=workflow.env)
+                    if finished is None:
                         raise ValueError('previous final-test worker is still active')
+                    _, result = finished
                     if result['status'] not in ('failed', 'interrupted'):
                         raise ValueError('only an unsuccessful final-test attempt may resume')
                     if result.get('diagnostics', {}).get('unresolved_review') == 'rubric_judgment':
@@ -108,9 +109,10 @@ def poll(workflow, *, launch_missing=True):
         state = store.read()
         if state['stage'] != 'running':
             return read_json(store.root / 'report.json')
-        result = store.poll(state, env=workflow.env, launch_missing=launch_missing)
-        if result is None:
+        finished = store.poll(state, env=workflow.env, launch_missing=launch_missing)
+        if finished is None:
             return {'status': 'running', 'progress': store.progress(state['pending']['id'])}
+        _, result = finished
         if result['status'] == 'completed':
             report = summary(state['questions'], result['output']['measurements'], state['trials'])
             report = {key: value for key, value in report.items() if key != 'per_task'}

@@ -55,19 +55,12 @@ include-package-data = false
 # would fail before printing `run --help`.
 namespaces = true
 include = ["extras.lightrsi", "extras.lightrsi_selectors", "extras.lightrsi_analysis", "harnessgrad*", "eval*", "data*", "methods*", "tools*", "scenarios*", "base_harness*", "console*", "experiments*"]
-exclude = ["data.authored*", "data.candidates*", "console.uat*"]
+exclude = ["data.authored*", "data.candidates*", "console.uat*", "harnessgrad.plugins.sources*"]
 
 # A wheel must carry the same local demo and runtime contracts as a checkout.
 # Namespace discovery alone only includes Python modules, not these resources.
 [tool.setuptools.package-data]
-"harnessgrad.customization" = [
-    "builtin_plugins/unit-check/SKILL.md",
-    "builtin_plugins/delivery-check/plugin.json",
-    "builtin_plugins/delivery-check/runtime/check.json",
-    "builtin_plugins/delivery-check/runtime/check.py",
-    "builtin_plugins/delivery-check/runtime/trace.py",
-    "builtin_plugins/delivery-check/workbench/index.html",
-]
+"harnessgrad.plugins" = ["catalog.json"]
 "tools" = [
     "assets/alfworld-loop-study-h0/curve.jsonl", "assets/alfworld-loop-study-h0/round-0.tar.gz",
     "assets/alfworld-loop-study-h0/train100.csv", "assets/loop-0.2.0.zip", "assets/loop-study-0.2.0.provenance.json",

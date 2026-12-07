@@ -140,6 +140,14 @@ selected experiment, using native Codex's hook-trust bypass for that invocation.
 The trace records source hashes for every staged resource; this identity is not
 proof of loading or behavior by itself.
 
+HarnessGrad installs plugin-provided Skills through Codex's native plugin
+loader when the installed package records a `codex_plugin` ID in
+`harnessgrad-plugins.json`. The adapter reads the assembled marketplaces under
+`plugins/.harnessgrad-marketplaces/` and enables those IDs in the task-local
+configuration. Candidate-owned loose Skills and manually configured plugins
+also load through Codex. The adapter rejects conflicting marketplace sources
+and duplicate manual registrations of installed plugins.
+
 Codex versions differ in their native extension vocabulary. In particular,
 non-interactive `exec` does not provide Claude Code's LSP declaration or a
 universal slash-command/output-style extension API. Files in `prompts/` and

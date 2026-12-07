@@ -9,7 +9,7 @@
   "install": null,
   "runtime_paths": [],
   "plugin_capabilities": {
-    "skill": {"format": "agent-skills", "directory": "skills"},
+    "skill": {"format": "agent-skills", "directory": "skills", "installation": "codex-marketplace"},
     "mcp": {"format": "mcp"},
     "workbench": {"format": "static-html"}
   },

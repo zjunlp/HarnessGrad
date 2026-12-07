@@ -5,10 +5,12 @@ result using its normal global AGENTS, config, skills, hooks and plugin loaders.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tomllib
@@ -16,6 +18,8 @@ import tomllib
 FILES = ('AGENTS.md', 'config.toml', 'instructions.md', 'compact.md')
 DIRECTORIES = ('skills', 'agents', 'rules', 'hooks', 'plugins', 'prompts',
                'servers', 'tools', 'output-styles')
+MANAGED_MARKETPLACES = Path('plugins/.harnessgrad-marketplaces')
+PLUGIN_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*@[a-z0-9]+(?:-[a-z0-9]+)*')
 PLATFORM_KEYS = frozenset({
     'model', 'model_provider', 'model_providers', 'openai_base_url',
     'chatgpt_base_url', 'model_catalog_json', 'forced_login_method',
@@ -55,7 +59,45 @@ def _toml(value):
     raise ValueError('Codex configuration uses an unsupported value type')
 
 
-def configuration(home: Path, fixed: dict, *, plugin_servers=None) -> dict:
+def _configure_installed_plugins(config: dict, home: Path, receipts: Iterable[dict]) -> None:
+    installed: dict[str, str] = {}
+    for row in receipts:
+        if 'codex_plugin' not in row:
+            continue
+        plugin_id = row['codex_plugin']
+        if not isinstance(plugin_id, str) or PLUGIN_ID.fullmatch(plugin_id) is None:
+            raise ValueError('Invalid installed Codex plugin ID')
+        if plugin_id in installed:
+            raise ValueError(f'Installed Codex plugin is declared twice: {plugin_id}')
+        installed[plugin_id] = plugin_id.rsplit('@', 1)[1]
+    if not installed:
+        return
+
+    marketplaces = config.setdefault('marketplaces', {})
+    plugins = config.setdefault('plugins', {})
+    if not isinstance(marketplaces, dict) or not isinstance(plugins, dict):
+        raise ValueError('Codex marketplaces and plugins configuration must be tables')
+
+    local_root = home.resolve() / MANAGED_MARKETPLACES
+    for market in dict.fromkeys(installed.values()):
+        location = local_root / market
+        if market in marketplaces:
+            authored = marketplaces[market]
+            if (not isinstance(authored, dict) or authored.get('source_type') != 'local'
+                    or not isinstance(authored.get('source'), str)
+                    or (home / authored['source']).resolve() != location):
+                raise ValueError(f'Installed Codex marketplace conflicts with native configuration: {market}')
+        else:
+            marketplaces[market] = {'source_type': 'local', 'source': str(location)}
+
+    for plugin_id in installed:
+        if plugin_id in plugins:
+            raise ValueError(f'Installed Codex plugin already has a manual registration: {plugin_id}')
+        plugins[plugin_id] = {'enabled': True}
+
+
+def configuration(home: Path, fixed: dict, *, plugin_servers=None,
+                  plugin_receipts: Iterable[dict] = ()) -> dict:
     path = home / 'config.toml'
     if path.exists():
         # Explicit runtime-local expansion, not shell evaluation. Native path
@@ -72,6 +114,7 @@ def configuration(home: Path, fixed: dict, *, plugin_servers=None) -> dict:
         if not isinstance(servers, dict) or servers.keys() & plugin_servers.keys():
             raise ValueError('Installed plugin MCP server conflicts with native Codex configuration')
         candidate['mcp_servers'] = {**servers, **plugin_servers}
+    _configure_installed_plugins(candidate, home, plugin_receipts)
     agents = candidate.get('agents') or {}
     if not isinstance(agents, dict):
         raise ValueError('Codex agents configuration must be a table')
@@ -93,13 +136,20 @@ def configuration(home: Path, fixed: dict, *, plugin_servers=None) -> dict:
     return result
 
 
-def installed_mcp_servers(candidate: Path, home: Path) -> dict:
+def installed_plugin_receipts(candidate: Path) -> list:
     receipt = candidate / 'harnessgrad-plugins.json'
-    if not receipt.is_file():
-        return {}
     if receipt.is_symlink():
         raise ValueError('Installed plugin receipt must be a candidate-owned file')
+    if not receipt.is_file():
+        return []
     rows = json.loads(receipt.read_text(encoding='utf-8'))
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError('Invalid installed plugin receipts')
+    return rows
+
+
+def installed_mcp_servers(candidate: Path, home: Path, *, receipts=None) -> dict:
+    rows = installed_plugin_receipts(candidate) if receipts is None else receipts
     servers = {}
     for item in (item for row in rows for item in row.get('components', []) if item['kind'] == 'mcp'):
         name = item['name']
@@ -138,6 +188,25 @@ def stage(candidate: Path, home: Path) -> dict:
             'note': 'presence is resource identity; native load and behavior receipts establish effect'}
 
 
+def _local_marketplace(home: Path, source: dict):
+    if not isinstance(source, dict):
+        raise ValueError('Codex marketplace configuration must be a table')
+    if source.get('source_type') != 'local' or not isinstance(source.get('source'), str):
+        raise ValueError('Codex plugins require a prepared candidate-local marketplace')
+    location = (home / source['source']).resolve()
+    if not location.is_relative_to(home.resolve()) or not location.is_dir():
+        raise ValueError('Codex plugin marketplace must belong to candidate resources')
+    manifests = [location / '.agents/plugins/marketplace.json',
+                 location / '.agents/plugins/api_marketplace.json']
+    manifest = next((p for p in manifests if p.is_file()), None)
+    if manifest is None:
+        raise ValueError('Codex local marketplace has no native manifest')
+    entries = {}
+    for entry in json.loads(manifest.read_text()).get('plugins', []):
+        entries.setdefault(entry.get('name'), []).append(entry)
+    return location, entries
+
+
 def activate_plugins(home: Path, config: dict, argv: list[str], env: dict) -> list[dict]:
     """Install declared candidate-local plugins with Codex's own plugin manager.
 
@@ -149,38 +218,31 @@ def activate_plugins(home: Path, config: dict, argv: list[str], env: dict) -> li
         raise ValueError('Codex plugins configuration must be a table')
     active = [key for key, value in declarations.items()
               if key != '_default' and isinstance(value, dict) and value.get('enabled', True)]
+    if not active:
+        return []
+    marketplaces = config.get('marketplaces') or {}
+    if not isinstance(marketplaces, dict):
+        raise ValueError('Codex marketplaces configuration must be a table')
     receipts = []
+    registered_markets = {}
     for key in active:
         if '@' not in key:
             raise ValueError('Codex plugin ID must be name@marketplace')
-        _, market = key.rsplit('@', 1)
-        marketplaces = config.get('marketplaces') or {}
-        if not isinstance(marketplaces, dict):
-            raise ValueError('Codex marketplaces configuration must be a table')
-        source = marketplaces.get(market) or {}
-        if not isinstance(source, dict):
-            raise ValueError('Codex marketplace configuration must be a table')
-        if source.get('source_type') != 'local' or not isinstance(source.get('source'), str):
-            raise ValueError('Codex plugins require a prepared candidate-local marketplace')
-        location = Path(source['source'])
-        location = location if location.is_absolute() else home / location
-        if not location.resolve().is_relative_to(home.resolve()) or not location.is_dir():
-            raise ValueError('Codex plugin marketplace must belong to candidate resources')
-        manifests = [location / '.agents/plugins/marketplace.json',
-                     location / '.agents/plugins/api_marketplace.json']
-        manifest = next((p for p in manifests if p.is_file()), None)
-        if manifest is None:
-            raise ValueError('Codex local marketplace has no native manifest')
-        declared = json.loads(manifest.read_text())
-        plugin_name = key.rsplit('@', 1)[0]
-        entries = [p for p in declared.get('plugins', []) if p.get('name') == plugin_name]
+        plugin_name, market = key.rsplit('@', 1)
+        new_market = market not in registered_markets
+        if new_market:
+            registered_markets[market] = _local_marketplace(home, marketplaces.get(market) or {})
+        location, catalog = registered_markets[market]
+        entries = catalog.get(plugin_name, [])
         if len(entries) != 1 or entries[0].get('source', {}).get('source') != 'local':
             raise ValueError('Codex candidate plugin source must be local and declared once')
         plugin_path = location / entries[0]['source'].get('path', '')
-        if not plugin_path.resolve().is_relative_to(location.resolve()) or not plugin_path.is_dir():
+        if not plugin_path.resolve().is_relative_to(location) or not plugin_path.is_dir():
             raise ValueError('Codex plugin source must stay within the candidate marketplace')
-        for args in (['plugin', 'marketplace', 'add', str(location), '--json'],
-                     ['plugin', 'add', key, '--json']):
+        operations = [['plugin', 'add', key, '--json']]
+        if new_market:
+            operations.insert(0, ['plugin', 'marketplace', 'add', str(location), '--json'])
+        for args in operations:
             result = subprocess.run([*argv, *args], env=env, cwd=home, capture_output=True,
                                     text=True, encoding='utf-8', errors='replace', timeout=60)
             if result.returncode:

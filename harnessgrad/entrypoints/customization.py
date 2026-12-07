@@ -8,9 +8,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from harnessgrad.customization.inputs import collect_inputs, read_component_manifest
 from harnessgrad.improvement.contracts import Feedback, reject_json_constant, unique_json_object
-from harnessgrad.customization.review import input_digest, review_proposal
 
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_PROPOSAL_BYTES = 8 * 1024 * 1024
@@ -67,6 +65,10 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] == 'plugins':
         from harnessgrad.entrypoints.customization_plugins import main as plugins_main
         return plugins_main(argv[1:])
+
+    from harnessgrad.customization.text_edit.inputs import collect_inputs, read_component_manifest
+    from harnessgrad.customization.text_edit.review import input_digest, review_proposal
+
     parser = argparse.ArgumentParser(prog='harnessgrad customize', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('workflow', help='build and validate a harness for a domain')
@@ -120,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == 'review':
                 print(json.dumps(review_proposal(request, document, root=args.root, include_components=args.components), ensure_ascii=False, indent=2))
             else:
-                from harnessgrad.customization.patch import export_patch
+                from harnessgrad.customization.text_edit.patch import export_patch
                 print(export_patch(request, document, root=args.root), end='')
             return 0
         digest = input_digest(request)
@@ -128,12 +130,12 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError('method-composed memory and instruction-refinement proposals were retired')
         if args.stage != 'text-edit-v1':
             raise ValueError('automatic method-composed customization was retired; explicitly select --stage text-edit-v1')
-        from harnessgrad.customization.model import ProposalModel
+        from harnessgrad.customization.text_edit.model import ProposalModel
         model = ProposalModel(base_url=os.environ.get('HG_METHOD_BASE_URL', ''),
                               api_key=os.environ.get('HG_METHOD_API_KEY', ''),
                               model=os.environ.get('HG_METHOD_MODEL', ''),
                               max_calls=args.max_calls, timeout=args.timeout)
-        from harnessgrad.customization.proposals import propose_customization
+        from harnessgrad.customization.text_edit.proposals import propose_customization
         result = propose_customization(**request, ask=model, stage=args.stage)
         document = {'status': 'unevaluated', 'input_sha256': digest, 'proposal': asdict(result),
                     'model_usage': model.usage()}

@@ -5,8 +5,9 @@ import hashlib
 from pathlib import Path, PurePosixPath
 import re
 
-from . import plugin_manifest as manifest
-from . import plugins
+from . import codex_marketplace
+from . import library as plugin_library
+from . import manifest
 
 
 def _file_hash(content, executable):
@@ -14,15 +15,16 @@ def _file_hash(content, executable):
 
 
 def installed(root):
-    path = Path(root) / plugins.RECEIPT
+    path = Path(root) / plugin_library.RECEIPT
     if not path.exists() and not path.is_symlink():
         return []
-    rows = manifest.decode(plugins._read_bytes(path, plugins.MAX_RECORD_BYTES)[0])
+    raw, _ = plugin_library._read_bytes(path, None)
+    rows = manifest.decode(raw)
     if not isinstance(rows, list):
         raise ValueError('invalid installed plugin receipts')
     for row in rows:
-        if (not isinstance(row, dict) or not plugins.RECEIPT_FIELDS <= row.keys()
-                or set(row) - plugins.RECEIPT_FIELDS - {'components', 'files'}
+        if (not isinstance(row, dict) or not plugin_library.RECEIPT_FIELDS <= row.keys()
+                or set(row) - plugin_library.RECEIPT_FIELDS - {'components', 'files', 'codex_plugin'}
                 or not isinstance(row['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', row['sha256'])
                 or type(row['external_knowledge']) is not bool or type(row['network']) is not bool
                 or (row['network'] and not row['external_knowledge'])):
@@ -34,50 +36,32 @@ def installed(root):
                            and isinstance(c.get('format'), str) and c['format'] in manifest.FORMATS[c['kind']]
                            for c in components)):
             raise ValueError('invalid installed plugin components')
+        if 'codex_plugin' in row:
+            identifier, _ = plugin_library.parse_reference(row['ref'])
+            if (row['codex_plugin'] != codex_marketplace.plugin_id(identifier)
+                    or not any(c['kind'] == 'skill' for c in components)):
+                raise ValueError('invalid installed Codex plugin identity')
         for file, sha in files.items():
-            plugins._validate_path(file)
+            plugin_library._validate_path(file)
             if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha):
                 raise ValueError('invalid installed plugin file digest')
-    plugins.references([row['ref'] for row in rows])
+    plugin_library.references([row['ref'] for row in rows])
     return rows
 
 
-def _allowed(row, protocol):
-    return ((not row['external_knowledge'] or protocol['external_knowledge'])
-            and (not row['network'] or protocol['network'] == 'internet'))
-
-
-def check_protocol(root, protocol):
-    for row in installed(root):
-        if not _allowed(row, protocol):
-            raise ValueError(f"plugin {row['ref']} requires capabilities forbidden by the evaluation protocol")
-
-
-def options(root, catalog, protocol):
-    if not catalog:
-        return {}
-    capability = manifest.capabilities(root)
-    current = installed(root)
-    current_refs = {row['ref'] for row in current}
-    mutable = {plugins._reference(row['ref'])[0] for row in catalog}
-    return {
-        'install': [row for row in catalog if row['ref'] not in current_refs and _allowed(row, protocol)
-                    and not manifest.missing_capabilities(row['components'], capability)],
-        'remove': [plugins._reference(row['ref'])[0] for row in current if row.get('files')
-                   and plugins._reference(row['ref'])[0] in mutable],
-    }
-
-
-def check_loading(root):
+def check_loading(root, *, receipts=None):
     root = Path(root).resolve()
-    components = [item for row in installed(root) for item in row.get('components', [])]
+    if receipts is None:
+        receipts = installed(root)
+    components = [(item, row.get('codex_plugin'))
+                  for row in receipts for item in row.get('components', [])]
     if not components:
         return
     capabilities = manifest.capabilities(root)
-    missing = manifest.missing_capabilities(components, capabilities)
+    missing = manifest.missing_capabilities([item for item, _ in components], capabilities)
     if missing:
         raise ValueError(f"Harness no longer declares: {', '.join(missing)}")
-    for item in components:
+    for item, native_id in components:
         kind = item['kind']
         if kind == 'mcp':
             manifest.mcp_config(item.get('config'))
@@ -85,7 +69,16 @@ def check_loading(root):
             continue
         path = manifest.file_path(item.get('path'))
         if kind == 'skill':
-            if path != f"{capabilities['skill']['directory']}/{item['name']}":
+            directory = capabilities['skill']['directory']
+            if native_id:
+                if capabilities['skill'].get('installation') != 'codex-marketplace':
+                    raise ValueError('Harness no longer supports native Codex plugin installation')
+                plugin_root = codex_marketplace.plugin_directory(native_id)
+                directory = (plugin_root / 'skills').as_posix()
+                plugin_manifest = root / plugin_root / '.codex-plugin/plugin.json'
+                if not plugin_manifest.is_file() or plugin_manifest.resolve() != plugin_manifest:
+                    raise ValueError(f'missing candidate-owned Codex plugin manifest: {native_id}')
+            if path != f"{directory}/{item['name']}":
                 raise ValueError('installed Skill path disagrees with the Harness loading directory')
             path += '/SKILL.md'
         if kind == 'workbench':
@@ -96,23 +89,30 @@ def check_loading(root):
         if any(not (root / name).is_file() or not (root / name).resolve().is_relative_to(root)
                for name in files):
             raise ValueError(f"installed {kind} {item['name']} is missing a Harness-owned file")
+    codex_marketplace.check(root, receipts)
 
 
-def _deployment(package, capabilities):
+def _deployment(package, capabilities, native_id):
     files, components, roots = {}, [], []
-    asset_root = 'plugins/' + package.name
+    asset_root = 'plugins/' + plugin_library.identifier_slug(package.identifier)
     if any(c['kind'] != 'skill' for c in package.components):
         roots.append(asset_root)
         files.update({f'{asset_root}/{name}': value for name, value in package.files.items()})
+    if native_id:
+        native_root = codex_marketplace.plugin_directory(native_id).as_posix()
+        roots.append(native_root)
+        descriptor = {'name': package.name, 'version': package.version, 'skills': './skills/'}
+        files[f'{native_root}/.codex-plugin/plugin.json'] = (plugin_library._json(descriptor).encode(), False)
     for component in package.components:
         row = dict(component)
         kind = row['kind']
         if kind == 'skill':
             prefix = '' if row['path'] == '.' else row['path'] + '/'
-            directory = capabilities['skill']['directory']
-            plugins._validate_path(directory)
+            directory = f'{native_root}/skills' if native_id else capabilities['skill']['directory']
+            plugin_library._validate_path(directory)
             row['path'] = f"{directory}/{row['name']}"
-            roots.append(row['path'])
+            if not native_id:
+                roots.append(row['path'])
             files.update({f"{row['path']}/{name[len(prefix):]}": value
                           for name, value in package.files.items()
                           if name.startswith(prefix) and name != manifest.MANIFEST})
@@ -142,19 +142,19 @@ def _conflict(root, target):
 
 
 def _write_receipt(root, rows):
-    path = root / plugins.RECEIPT
+    path = root / plugin_library.RECEIPT
     if rows:
-        path.write_text(plugins._json(rows) + '\n', encoding='utf-8')
+        path.write_text(plugin_library._json(rows) + '\n', encoding='utf-8')
     elif path.exists():
         path.unlink()
 
 
-def _component_key(component):
-    return component['kind'], component['name'].casefold()
+def _component_key(component, native_id):
+    return component['kind'], component['name'].casefold(), native_id if component['kind'] == 'skill' else None
 
 
 def _remove(root, rows, names):
-    by_name = {plugins._reference(row['ref'])[0]: row for row in rows}
+    by_name = {plugin_library.parse_reference(row['ref'])[0]: row for row in rows}
     if not isinstance(names, list) or len(names) != len(set(names)) or not set(names) <= by_name.keys():
         raise ValueError('select distinct installed plugin names for removal')
     files = {}
@@ -166,7 +166,7 @@ def _remove(root, rows, names):
         files.update(owned)
     for name, expected in files.items():
         path = root / name
-        if not path.is_file() or _file_hash(*plugins._read_bytes(path, plugins.MAX_BYTES)) != expected:
+        if not path.is_file() or _file_hash(*plugin_library._read_bytes(path, plugin_library.MAX_BYTES)) != expected:
             raise ValueError(f'installed plugin file was changed or removed: {name}')
     for name in sorted(files, reverse=True):
         path = root / name
@@ -175,36 +175,47 @@ def _remove(root, rows, names):
             if parent == root or any(parent.iterdir()):
                 break
             parent.rmdir()
-    return [row for row in rows if plugins._reference(row['ref'])[0] not in names]
+    return [row for row in rows if plugin_library.parse_reference(row['ref'])[0] not in names]
 
 
-def install(root, refs, *, library=None, remove=None, expected=None):
+def install(root, refs, *, library=None, remove=None, expected=None, load_package=None):
     root = Path(root)
-    packages = [plugins.load(ref, library) for ref in plugins.references(refs)]
-    if expected is not None and any(expected.get(package.receipt()['ref']) != package.sha256 for package in packages):
+    refs = plugin_library.references(refs)
+    if load_package is None:
+        packages = [plugin_library.load(ref, library) for ref in refs]
+    else:
+        packages = [load_package(ref) for ref in refs]
+        if any(package.receipt()['ref'] != ref for ref, package in zip(refs, packages)):
+            raise ValueError('loaded plugin does not match its requested reference')
+    if expected is not None and any(expected.get(ref) != package.sha256 for ref, package in zip(refs, packages)):
         raise ValueError('selected plugin no longer matches the pinned catalog')
-    rows = installed(root)
+    previous = rows = installed(root)
     if not packages and not remove:
         return rows
     if remove:
         rows = _remove(root, rows, remove)
     capabilities = manifest.capabilities(root) if packages else {}
-    names = {plugins._reference(row['ref'])[0] for row in rows}
-    registered = {_component_key(c) for row in rows for c in row.get('components', [])}
+    names = {plugin_library.parse_reference(row['ref'])[0] for row in rows}
+    registered = {_component_key(c, row.get('codex_plugin'))
+                  for row in rows for c in row.get('components', [])}
     all_roots = set()
     staged = []
     for package in packages:
         missing = manifest.missing_capabilities(package.components, capabilities)
         if missing:
             raise ValueError(f"Harness cannot load {package.name}: {', '.join(missing)}")
-        if package.name in names:
-            raise ValueError(f'plugin {package.name} already exists in the Harness')
-        components, files, roots = _deployment(package, capabilities)
+        if package.identifier in names:
+            raise ValueError(f'plugin {package.identifier} already exists in the Harness')
+        native_id = None
+        if (capabilities.get('skill', {}).get('installation') == 'codex-marketplace'
+                and any(c['kind'] == 'skill' for c in package.components)):
+            native_id = codex_marketplace.plugin_id(package.identifier)
+        components, files, roots = _deployment(package, capabilities, native_id)
         for component in components:
             kind, name = component['kind'], component['name']
             native = (f'tool_descriptions/{name}.json' if kind == 'tool' else
                       f'middleware/{name}.py' if kind == 'hook' else None)
-            key = _component_key(component)
+            key = _component_key(component, native_id)
             if key in registered or (native and (root / native).exists()):
                 raise ValueError(f'{kind} {name} already exists in the Harness')
             registered.add(key)
@@ -212,12 +223,13 @@ def install(root, refs, *, library=None, remove=None, expected=None):
             folded = PurePosixPath(target.casefold())
             if (_conflict(root, target)
                     or any(folded == path or folded in path.parents or path in folded.parents for path in all_roots)
-                    or (target.startswith(capabilities.get('skill', {}).get('directory', '') + '/')
+                    or (not native_id and target.startswith(capabilities.get('skill', {}).get('directory', '') + '/')
                         and _conflict(root, target + '.md'))):
                 raise ValueError(f'plugin destination already exists or overlaps: {target}')
             all_roots.add(folded)
-        staged.append((package, components, files))
-    for package, components, files in staged:
+        staged.append((package, components, files, native_id))
+    rows = list(rows)
+    for package, components, files, native_id in staged:
         for name, (content, executable) in files.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -226,6 +238,8 @@ def install(root, refs, *, library=None, remove=None, expected=None):
             if executable:
                 path.chmod(0o755)
         rows.append({**package.receipt(), 'components': components,
+                     **({'codex_plugin': native_id} if native_id else {}),
                      'files': {name: _file_hash(*data) for name, data in files.items()}})
+    codex_marketplace.update(root, previous, rows)
     _write_receipt(root, rows)
     return rows

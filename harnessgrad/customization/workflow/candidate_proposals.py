@@ -7,6 +7,7 @@ import time
 from harnessgrad.improvement.contracts import is_relative_path
 from harnessgrad.improvement.model import JsonModel
 from harnessgrad.improvement.stages import TEXT_EDIT_STAGE, text_edit_proposal
+from harnessgrad.plugins import codex_marketplace
 
 from .contracts import encode, text
 
@@ -14,6 +15,9 @@ from .contracts import encode, text
 def _editable_text(path):
     if not is_relative_path(path) or not path.endswith(('.md', '.txt')):
         return False
+    if path.startswith(codex_marketplace.ROOT.as_posix() + '/'):
+        parts = path.split('/')
+        return len(parts) >= 8 and parts[3] == 'packages' and parts[5] == 'skills'
     return (path.lower() in {
         'agents.md', 'claude.md', 'prompt.md', 'prompt.txt', 'instruction.md', 'instruction.txt',
         'instructions.md', 'instructions.txt', 'system.md', 'system.txt', 'compact.md',

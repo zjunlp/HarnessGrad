@@ -18,6 +18,7 @@ from urllib.request import urlopen
 from eval.containers import sandbox
 from harnessgrad.paths import main_checkout
 from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, digest, locked
+from harnessgrad.execution.python_runtime.python_harness_runtime import source_fingerprint
 from tools import loop_releases as loop
 from tools.harness_setup import configure_codex_harness as codex
 from tools.harness_setup import configure_dsh_harness as dsh
@@ -85,6 +86,7 @@ EXACT_SEMVER = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 LABELS = {"loop": "Loop", "openclaw": "OpenClaw", "codex": "Codex", "opencode": "OpenCode",
           "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness", "pi": "Pi", "oh-my-pi": "Oh My Pi",
           "hermes-agent": "Hermes Agent"}
+TEMPLATE_IGNORES = (".git", ".env", ".state", "__pycache__", "*.pyc")
 
 
 @dataclass(frozen=True)
@@ -245,7 +247,7 @@ def _install_package(instance: Path, node_root: Path, release: NpmRelease) -> Pa
     return lockfile
 
 
-def _existing(receipt_path: Path, release: NpmRelease) -> Path:
+def _existing(receipt_path: Path, release: NpmRelease) -> tuple[Path, dict]:
     receipt = json.loads(receipt_path.read_text())
     name = receipt.get("instance")
     if (receipt.get("schema") != 1 or receipt.get("version") != release.version
@@ -254,7 +256,11 @@ def _existing(receipt_path: Path, release: NpmRelease) -> Path:
             or not name.startswith("install-") or Path(name).name != name):
         raise ValueError(f"invalid installation receipt: {receipt_path}")
     instance = receipt_path.parent / name
-    harness = instance / "harness"
+    seed = receipt.get("seed", "harness") if release.package == CODEX_PACKAGE else "harness"
+    if seed != "harness" and (not isinstance(seed, str) or not re.fullmatch(r"harness-[0-9a-f]{64}", seed)
+                              or seed != f"harness-{receipt.get('manifest_sha256')}"):
+        raise ValueError(f"invalid installation seed: {receipt_path}")
+    harness = instance / seed
     manifest = harness / "harness.json"
     lockfile = instance / "package" / "package-lock.json"
     if (instance.is_symlink() or harness.is_symlink()
@@ -262,7 +268,7 @@ def _existing(receipt_path: Path, release: NpmRelease) -> Path:
             or receipt.get("lock_sha256") != digest(lockfile)
             or receipt.get("package_integrity") != _locked_integrity(lockfile, release)):
         raise ValueError(f"installed {release.package} binding or lock changed: {instance}")
-    return harness
+    return harness, receipt
 
 
 def _check_binding(record: dict, argv: list[str], expected_version: str) -> None:
@@ -270,6 +276,40 @@ def _check_binding(record: dict, argv: list[str], expected_version: str) -> None
         raise ValueError(f"CLI version mismatch: expected {expected_version}, found {record['version']}")
     if record["argv"] != argv:
         raise ValueError(f"CLI binding differs from the selected launch command: {argv}")
+
+
+def _codex_uses_marketplaces(harness: Path) -> bool:
+    manifest = json.loads((harness / "harness.json").read_text())
+    capabilities = manifest.get("plugin_capabilities")
+    skill = capabilities.get("skill") if isinstance(capabilities, dict) else None
+    return isinstance(skill, dict) and skill.get("installation") == "codex-marketplace"
+
+
+def _refresh_codex_template(template: Path, installed: Path, receipt_path: Path, receipt: dict,
+                            argv: list[str], expected_version: str, *, sandbox_only: bool) -> Path:
+    """Prepare a new adapter seed around the verified CLI bound to this instance."""
+    instance = installed.parent
+    with tempfile.TemporaryDirectory(prefix=".codex-template-", dir=instance) as directory:
+        staged = Path(directory) / "harness"
+        shutil.copytree(template, staged, ignore=shutil.ignore_patterns(*TEMPLATE_IGNORES))
+        record = codex.configure(staged, argv[1], node=argv[0], env={"PATH": os.defpath},
+                                 sandbox_only=sandbox_only)
+        _check_binding(record, argv, expected_version)
+        manifest_sha = digest(staged / "harness.json")
+        updated = instance / f"harness-{manifest_sha}"
+        created = not os.path.lexists(updated)
+        if created:
+            staged.rename(updated)
+        elif (updated.resolve() != updated or not updated.is_dir()
+              or source_fingerprint(updated) != source_fingerprint(staged)):
+            raise ValueError(f"cannot reuse conflicting Codex adapter seed: {updated}")
+        try:
+            atomic_json(receipt_path, {**receipt, "seed": updated.name, "manifest_sha256": manifest_sha})
+        except BaseException:
+            if created and json.loads(receipt_path.read_text()).get("seed") != updated.name:
+                shutil.rmtree(updated)
+            raise
+    return updated
 
 
 def _version_key(version: str) -> tuple:
@@ -294,7 +334,7 @@ def install_harness(name: str, version: str, root: Path, *, mode: str | None = N
             and (version.startswith("1.") or version in OPENCODE_NPM_RELEASES and version not in opencode.SOURCE_RELEASES)):
         mode = "fixed"
     harness = _install_harness(name, version, root, mode=mode)
-    if name in installation_store.MODES:
+    if name in installation_store.MODES and name != "codex":
         installation_store.publish(root, name, version.removeprefix("v"),
                                    mode or installation_store.MODES[name][0], harness)
     return harness
@@ -362,10 +402,17 @@ def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -
             print(f"Warning: {LABELS[name]} {version} is unverified. Trying its adapter.", file=sys.stderr)
         archived_receipt = None
         if receipt_path.exists():
-            harness = _existing(receipt_path, recipe)
+            harness, receipt = _existing(receipt_path, recipe)
             record = helper(harness).resolve(harness, {})
-            _check_binding(record, [*prefix, str(harness.parent / launcher_path)], expected_version)
+            argv = [*prefix, str(harness.parent / launcher_path)]
+            _check_binding(record, argv, expected_version)
             if source is None:
+                if name == "codex":
+                    if not _codex_uses_marketplaces(harness) and _codex_uses_marketplaces(template):
+                        harness = _refresh_codex_template(template, harness, receipt_path, receipt,
+                                                          argv, expected_version,
+                                                          sandbox_only=recipe.integrity is None)
+                    installation_store.publish(root, name, version, "fixed", harness)
                 return harness
             installed_source = record["source_identity"]
             if recipe.integrity is None or installed_source == source:
@@ -382,8 +429,7 @@ def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -
             lockfile = _install_package(instance, node_root, recipe)
             launcher = instance / launcher_path
             harness = instance / "harness"
-            shutil.copytree(template, harness, ignore=shutil.ignore_patterns(
-                ".git", ".env", ".state", "__pycache__", "*.pyc"))
+            shutil.copytree(template, harness, ignore=shutil.ignore_patterns(*TEMPLATE_IGNORES))
             env = {"PATH": os.defpath}
             if name == "opencode":
                 record = opencode_npm.configure(harness, launcher, expected_version=version)
@@ -414,6 +460,8 @@ def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -
             if not receipt_path.exists() or json.loads(receipt_path.read_text()).get("instance") != instance.name:
                 shutil.rmtree(instance)
             raise
+        if name == "codex":
+            installation_store.publish(root, name, version, "fixed", harness)
         return harness
 
 

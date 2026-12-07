@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import plugin_manifest as manifest
+from . import manifest
 
 FOREIGN = {
     '.codex-plugin/plugin.json': 'codex',

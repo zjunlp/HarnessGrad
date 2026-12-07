@@ -2,24 +2,28 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import partial
 import json
 import os
 import shutil
 from pathlib import Path
+import tempfile
 import time
 import uuid
 
-from .acceptance import compare, summary, reachability
-from harnessgrad.customization import plugin_install, plugins
+from harnessgrad.core.source_tree import copy_source, identity, source_files
+from harnessgrad.plugins import install as plugin_install
+from harnessgrad.plugins import library as plugin_library
 
-from .artifacts import (apply_plugin_proposal, apply_proposal, assemble, basic_check, capture,
-                        identity, source_changes, source_files, text_sources)
+from .acceptance import compare, summary, reachability
+from .artifacts import (apply_plugin_proposal, apply_proposal, assemble, basic_check,
+                        source_changes, text_sources)
 from .contracts import SCHEMA, digest, implementation_identity, model_identity, positive_int, read_json, text
 from .data import assert_scoring_protocol, normalize_reviews, public_question, questions, review_result
 from .store import Store, atomic
 from . import imports as user_data
 from . import import_mapping
-from . import candidate_proposals, evidence
+from . import candidate_proposals, evidence, plugin_delivery, plugin_policy
 from . import final_test, stopping, planning, runtime_contract
 
 TERMINAL = {'frozen', 'incomplete'}
@@ -105,19 +109,30 @@ class Workflow:
             import_receipts, import_records = user_data.snapshot(config['data'].get('imports', []), self.store.root)
             baseline = self.store.root / 'versions' / 'baseline'
             plugin_config = config.get('plugins', {})
-            catalog = []
-            for ref in plugin_config.get('available', []):
-                package = plugins.load(ref, plugin_config.get('library'))
-                catalog.append({**package.receipt(), 'components': [
-                    {key: item[key] for key in ('name', 'kind', 'format')} for item in package.components]})
-            sha, installed = assemble(source, baseline, plugin_config.get('install', []),
-                                      library=plugin_config.get('library'), protocol=config['protocol'])
+            library_path, catalog, pins, baseline_packages = plugin_delivery.prepare(
+                self.store.root, plugin_config, config['protocol'], env=self.env)
+            if baseline_packages:
+                # Measure the base before installing plugins into a copy of it.
+                with tempfile.TemporaryDirectory(prefix='.base-', dir=self.store.root) as directory:
+                    base = Path(directory) / 'harness'
+                    copy_source(source, base)
+                    base_harness = plugin_delivery.base_metadata(base, identity(base))
+                    base_plugin_receipts = plugin_install.installed(base)
+                    sha, installed = assemble(base, baseline, plugin_config['install'], protocol=config['protocol'],
+                                              load_package=baseline_packages.__getitem__)
+            else:
+                sha, installed = assemble(source, baseline, [], protocol=config['protocol'])
+                base_harness = plugin_delivery.base_metadata(baseline, sha)
+                base_plugin_receipts = installed
             candidate = {'path': str(baseline), 'sha256': sha}
             state = {'schema': SCHEMA, 'run_id': uuid.uuid4().hex, 'config': config,
                      'config_sha256': digest(config), 'models': models,
                      'implementation_sha256': self.implementation,
                      'stage': 'adapt' if basic_check(baseline) else 'sources',
                      'current': candidate, 'phase_reference': candidate, 'candidate': None,
+                     'base_harness': base_harness, 'base_plugin_receipts': base_plugin_receipts,
+                     'plugin_pins': pins, 'plugin_library': library_path,
+                     'source_changes_required': False,
                      'phase': 1, 'attempt': 0, 'events': [], 'history': [], 'pending': None,
                      'sources': [], 'dataset': {'train': [], 'validation': []},
                      'train_measurements': {}, 'validation_measurements': {},
@@ -145,6 +160,8 @@ class Workflow:
         result['last_event'] = state['events'][-1] if state['events'] else None
         result['error'] = state.get('error')
         result['final_test'] = 'not_run'
+        if state['stage'] == 'frozen' and 'plugin_bundle' in state:
+            result['plugin_bundle'] = state['plugin_bundle']
         # Settle a detached result in its own test store. Inspecting status must
         # never launch a worker or expose final-test results to development.
         test_report = self.store.root / 'final-test' / 'report.json'
@@ -213,8 +230,11 @@ class Workflow:
             training = [item for item in training if item['question']['id'] in task_ids]
         sources = text_sources(state['current']['path'])
         parent_sha256 = state['current']['sha256']
-        plugin_options = plugin_install.options(state['current']['path'], state.get('plugin_catalog'),
-                                                state['config']['protocol'])
+        protected = []
+        if 'available' not in state['config'].get('plugins', {}):
+            protected = [plugin_library.parse_reference(row['ref'])[0] for row in state['base_plugin_receipts']]
+        plugin_options = plugin_policy.options(state['current']['path'], state.get('plugin_catalog'),
+                                               state['config']['protocol'], protected=protected)
         return {**self._context(state), 'sources': sources,
                 'proposal_options': candidate_proposals.options(sources, training, parent_sha256),
                 **({'plugin_options': plugin_options} if plugin_options else {}),
@@ -481,30 +501,35 @@ class Workflow:
             'questions': state['dataset'][side] if rows is None else rows,
             'candidate': candidate, 'sample': sample}, env=self.env)
 
+    def _check_state(self, state):
+        if digest(state['config']) != state['config_sha256']:
+            raise ValueError('run configuration changed; comparisons cannot resume')
+        if state.get('role_timeouts_sha256', digest({})) != digest(state.get('role_timeouts', {})):
+            raise ValueError('development execution settings changed outside scheduler')
+        user_data.check_snapshots(state.get('import_receipts', []))
+        self._check_validation_version(state)
+        if state.get('implementation_sha256') != self.implementation:
+            raise ValueError('workflow or evaluator implementation changed; measurement reuse refused')
+        if model_identity(self.env) != state['models']:
+            raise ValueError('model or endpoint identity changed; resume requires the original configuration')
+        if state['stage'] not in TERMINAL and identity(state['current']['path']) != state['current']['sha256']:
+            raise ValueError('adopted version changed outside the scheduler')
+
     def step(self):
         with self.store.transaction():
             state = self.store.read()
-            if digest(state['config']) != state['config_sha256']:
-                raise ValueError('run configuration changed; comparisons cannot resume')
-            if state.get('role_timeouts_sha256', digest({})) != digest(state.get('role_timeouts', {})):
-                raise ValueError('development execution settings changed outside scheduler')
-            user_data.check_snapshots(state.get('import_receipts', []))
-            self._check_validation_version(state)
-            if state.get('implementation_sha256') != self.implementation:
-                raise ValueError('workflow or evaluator implementation changed; measurement reuse refused')
-            if model_identity(self.env) != state['models']:
-                raise ValueError('model or endpoint identity changed; resume requires the original configuration')
+            finished = None
+            if state['stage'] not in TERMINAL and state['pending']:
+                finished = self.store.poll(state, env=self.env, before_relaunch=lambda: self._check_state(state))
+                if finished is None:
+                    return 'running'
+            self._check_state(state)
             if state['stage'] in TERMINAL:
                 return state['stage']
-            if identity(state['current']['path']) != state['current']['sha256']:
-                raise ValueError('adopted version changed outside the scheduler')
-            if state['pending']:
-                result = self.store.poll(state, env=self.env)
-                if result is None:
-                    return 'running'
+            if finished is not None:
+                request, result = finished
                 pending = state['pending']
                 state['pending'] = None
-                request = read_json(self.store.root / 'jobs' / pending['id'] / 'request.json')
                 payload = request['payload']
                 if payload.get('role') == 'review_finish' and state.get('closure_requests'):
                     state['closure_requests'][-1]['job'] = pending['id']
@@ -520,7 +545,7 @@ class Workflow:
                                    'diagnostics': result.get('diagnostics', {})}, status=result['status'])
                 else:
                     try:
-                        self._consume(state, result['output'], pending['id'])
+                        self._consume(state, result['output'], pending['id'], request=request)
                     except (ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
                         self._failure(state, str(exc), {'job': pending['id'], 'awaiting': state['awaiting']})
                 self.store.save(state)
@@ -783,7 +808,13 @@ class Workflow:
         else:
             raise ValueError('unknown workflow stage')
 
-    def _consume(self, state, output, jid):
+    def _consume(self, state, output, jid, *, request=None):
+        def request_context():
+            original = request
+            if original is None:
+                original = read_json(self.store.root / 'jobs' / jid / 'request.json')
+            return original['payload']['context']
+
         awaiting = state['awaiting']
         if awaiting in ('sources', 'discover_sources'):
             existing = {source['id']: source for source in state['sources']}
@@ -974,13 +1005,13 @@ class Workflow:
             # Acceptance is a separate durable boundary, safely replayed after restart.
             state['stage'] = 'accept'
         elif awaiting == 'analyze':
-            context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
+            context = request_context()
             state['analysis'] = evidence.validate_analysis(output['reply'], context)
             state['analysis']['training_scope'] = context.get('training_scope')
             state.pop('advisory_failure', None)
             state['stage'] = 'plan'
         elif awaiting == 'review_finish':
-            context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
+            context = request_context()
             if context['completion'] != self._completion(state):
                 raise ValueError('candidate or completion state changed during finish review')
             review = stopping.review(output['reply'], context)
@@ -998,13 +1029,14 @@ class Workflow:
         elif awaiting == 'plan':
             self._decide(state, output['reply'])
         elif awaiting == 'edit' and 'proposal' in output['reply']:
-            context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
+            context = request_context()
             if context.get('proposal_parent_sha256') != state['current']['sha256']:
                 raise ValueError('proposal selection belongs to a different adopted version')
-            request = candidate_proposals.prepare(output['reply'], context)
-            state['proposal_request'] = request
+            proposal_request = candidate_proposals.prepare(output['reply'], context)
+            state['proposal_request'] = proposal_request
             state['proposal_selection_job'] = jid
-            self.store.event(state, 'improve_proposal_selected', job=jid, **candidate_proposals.provenance(request))
+            self.store.event(state, 'improve_proposal_selected', job=jid,
+                             **candidate_proposals.provenance(proposal_request))
             state['stage'] = 'improve_proposal'
         elif awaiting in ('adapt', 'edit', 'improve_proposal'):
             generation = None
@@ -1038,12 +1070,16 @@ class Workflow:
                 if 'plugin_changes' in output['reply']:
                     if awaiting != 'edit':
                         raise ValueError('only Improve can propose a plugin change')
-                    context = read_json(self.store.root / 'jobs' / jid / 'request.json')['payload']['context']
+                    context = request_context()
                     if context['proposal_parent_sha256'] != state['current']['sha256']:
                         raise ValueError('plugin selection belongs to a different adopted version')
+                    options = context.get('plugin_options', {})
+                    catalog = {row['ref']: row for row in state.get('plugin_catalog', [])}
                     proposal = apply_plugin_proposal(state['current']['path'], destination, output['reply'],
-                        options=context.get('plugin_options', {}), protocol=state['config']['protocol'],
-                        library=state['config'].get('plugins', {}).get('library'))
+                        options=options, protocol=state['config']['protocol'],
+                        load_package=partial(plugin_delivery.load_package, self.store.root, catalog,
+                            library_path=state['plugin_library'],
+                            offline=self.env.get('HG_PLUGIN_CATALOG_OFFLINE') == '1'))
                 else:
                     proposal = apply_proposal(state['current']['path'], destination, output['reply'],
                                               adaptation=awaiting == 'adapt')
@@ -1064,10 +1100,12 @@ class Workflow:
             version = {key: proposal[key] for key in ('path', 'sha256')}
             if awaiting == 'adapt':
                 state['current'] = state['phase_reference'] = version
+                state['source_changes_required'] = True
                 state['stage'] = 'sources'
             else:
                 state['candidate_change'] = {
                     'parent_sha256': state['current']['sha256'], 'candidate_sha256': version['sha256'],
+                    'source_edit': 'plugin_changes' not in output['reply'],
                     'objective': state.get('objective'), 'hypothesis': proposal.get('hypothesis', ''),
                     'changes': source_changes(state['current']['path'], version['path'])}
                 if generation is not None:
@@ -1234,6 +1272,8 @@ class Workflow:
                                             if change is not None else None)
         if decision['adopted']:
             state['current'] = state['candidate']
+            if change is None or change.get('source_edit', True):
+                state['source_changes_required'] = True
             state['validation_measurements'] = state['candidate_measurements']
             state['train_measurements'] = {}
             state['stage'] = 'train'
@@ -1477,6 +1517,9 @@ class Workflow:
                   'closure_advisory_issue': state.get('closure_advisory_issue'),
                   'finish_review': state.get('finish_feedback'),
                   'validation': self._validation_summary(state) if state['validation_measurements'] else None}
+        if state['stage'] == 'frozen':
+            state['plugin_bundle'] = plugin_delivery.publish(self.store.root, state)
+            report['plugin_bundle'] = state['plugin_bundle']
         atomic(self.store.root / 'delivery.json', report)
 
     def resume(self, recovery_note=None):
@@ -1507,5 +1550,8 @@ class Workflow:
                     state['error'] = context.get('error')
                     state['failed_operation'] = context.get('failed_operation')
                 self.store.event(state, 'resume_requested')
+            self._check_state(state)
+            if state.get('pending'):
+                self.store.checked_request(state['pending'])
             self.store.save(state)
         return self.status()
