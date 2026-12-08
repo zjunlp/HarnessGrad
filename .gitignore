@@ -288,6 +288,7 @@ harnessgrad_work/
 # repository root, is the contract and is public.
 /docs/*
 !/docs/getting-started.md
+!/docs/task-executors.md
 !/docs/resume-design.md
 !/docs/writing_a_harness.md
 !/docs/adapter-spec.md
@@ -526,3 +527,6 @@ data/candidates/
 # Personal foundation architecture and scoped validation; working notes remain local.
 !/docs/personal-evolution.md
 !/docs/validation/personal-foundation.md
+
+# Public external benchmark evaluation contract.
+!/docs/evaluation-providers.md

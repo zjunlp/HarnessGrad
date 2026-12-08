@@ -6,6 +6,7 @@ Start with the [installation and offline checks](getting-started.md), then choos
 
 ## Run experiments
 
+- [External benchmark evaluation](evaluation-providers.md) — delegate benchmark execution and grading through a provider.
 - [RSI experiments](rsi-experiments.md) — prepare and run a research recipe.
 - [PTC-Bench](../data/datasets/ptc_bench/README.md) and its [train, validation, and test partition](../experiments/splits/ptc-bench/README.md).
 - [WTM-Bench](../data/datasets/wtm_bench/README.md) and its [workbook-grouped train, validation, and test partition](../experiments/splits/wtm-bench/README.md).

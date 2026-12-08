@@ -988,7 +988,7 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
         preparation = None
         actor_binding = None
         preparation_started = time.monotonic()
-        if has_manifest:
+        if has_manifest and not getattr(args, 'external_evaluation', False):
             try:
                 prior_binding = next((point.get("harness_runtime_identity") for point in reversed(curve)
                                       if (point.get("identity") or {}).get("harness_sha") == sha
@@ -1076,6 +1076,9 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
         # two arms of one comparison do not differ by a command-line option.
         declared_point, declaration = _declared_no_change(
             step, curve, sha, args.trials, has_manifest=has_manifest)
+        if getattr(args, 'external_evaluation', False):
+            # Native reuse receipts cannot attest a provider's benchmark/runtime.
+            declared_point = None
         if declaration is not None:
             console.note(
                 f"round {r}: the method declared no change, but {declaration['ignored']}; "
@@ -1254,6 +1257,8 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                                jobs=args.jobs, trials=args.trials,
                                gpu_budget=getattr(args, "gpu_budget", None)),
             sampling=sampling,
+            benchmark_evaluation=((res or {}).get('benchmark_evaluation')
+                                  or getattr(args, 'external_evaluation_context', None)),
             scoring_identity=getattr(args, "scoring_identity", None),
             measurement_components=getattr(args, "measurement_components", None),
             dataset_runtime_identity=(getattr(args, 'dataset_runtime_identity', None)

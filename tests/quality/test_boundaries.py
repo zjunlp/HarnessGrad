@@ -113,8 +113,12 @@ def test_r1_platform_does_not_import_a_method():
             resolved_dataset = (isinstance(argument, ast.Call)
                                 and isinstance(argument.func, ast.Name)
                                 and argument.func.id == "module_name")
+            resolved_provider = (
+                path.relative_to(ROOT).as_posix() == 'harnessgrad/execution/evaluation_provider.py'
+                and isinstance(argument, ast.Call) and isinstance(argument.func, ast.Name)
+                and argument.func.id == 'provider_module')
             if "method" in arg or "base_harness" in arg or (
-                    not resolved_dataset and '"' not in arg and "'" not in arg):
+                    not resolved_dataset and not resolved_provider and '"' not in arg and "'" not in arg):
                 bad.append(f"{path.relative_to(ROOT)} dynamically imports "
                            f"{'a method' if arg else 'an opaque module'}: "
                            f"import_module({arg})")

@@ -1202,6 +1202,11 @@ def evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
     before; only the `with` is new.
     """
     with progress_mod.reporting(_reporter()):
+        validate = getattr(trial_executor, 'validate_evaluation', None)
+        if validate is not None:
+            validate(sandbox=sandbox, task_budget_context=task_budget_context,
+                     diagnostic_authorization=diagnostic_authorization,
+                     visual_evidence=visual_evidence)
         result = _evaluate(repo, tasks, scorable, cache=cache, harness_sha=harness_sha,
                          sandbox=sandbox, setups=setups, verifiers=verifiers,
                          envs=envs, run_id=run_id, run_seed=run_seed,
@@ -1403,8 +1408,9 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
     # in `_measure`: a probe starts a container and costs about 1.3 s, and `_measure` runs
     # on up to `jobs` threads. A diagnostic authorization bypasses admission by design, so
     # it needs none and this does not spend the probe on it.
+    observe = getattr(trial_executor, 'observe', _observations_for)
     observations = ({} if diagnostic_authorization is not None or harness_runtime_error is not None
-                    else _observations_for(envs, tasks, run_id=run_id))
+                    else observe(envs, tasks, run_id=run_id))
     if observations:
         admitted = len({id(receipt) for receipt in observations.values()})
         print(f"  admission: {admitted} container observation(s) admit "
@@ -1526,7 +1532,8 @@ def _evaluate(repo: Path, tasks: list[dict], scorable: dict[str, str],
         return task_worker.run(plan, inputs, journal)
 
     with verification_context_mod.watch_asset_directories() as capture_task_context:
-        outcomes = _in_parallel(tasks, _measure, jobs)
+        cancel = getattr(trial_executor, "cancel", None)
+        outcomes = _in_parallel(tasks, _measure, jobs, **({"cancel": cancel} if cancel is not None else {}))
 
     # The merge. Sequential and in **task order** on purpose: a run that used `--jobs 3`
     # and one that did not must produce comparable records, down to the order of

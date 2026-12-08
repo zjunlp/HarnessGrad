@@ -319,6 +319,8 @@ def _treatment_runtime(args):
 def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     sources.enter_context(datasets.provider_session())
     ap, args, explicit = parse_run_args(sys.argv[1:], _SCENARIO_ARG_DEFAULTS)
+    if args.evaluation_config and not args.evaluation_provider:
+        ap.error('--evaluation-config requires --evaluation-provider')
     # The embedded task harness reads its route from the environment. Apply
     # explicit run flags to both driver and actor for the lifetime of this run.
     for key, value in (("HG_AGENT_BACKEND", getattr(args, "agent_backend", None)),
@@ -334,6 +336,11 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     if (args.run_id or "").startswith("task25-") and not args.budget_profile:
         print("refusing approved Task25 run without --budget-profile", file=sys.stderr)
         return 2
+
+    if args.evaluation_provider and not args.show_config:
+        load_env(Path(__file__).parent / '.env')
+        from harnessgrad.orchestration.external_evaluation import run as run_external_evaluation
+        return run_external_evaluation(args, roots=_harness_roots, named_source=_harness_by_name)
 
     if args.show_config:
         # The effective configuration, not the declared one: `.env` is folded in first,

@@ -65,6 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     #: share the model endpoint and this host's CPU, which is why the default stays 1: a
     #: number produced under contention is not comparable with one produced without it,
     #: and the run records the value it used.
+    ap.add_argument("--evaluation-provider", metavar="MODULE:FACTORY",
+                    help="external benchmark evaluation provider; default is native standalone execution")
+    ap.add_argument("--evaluation-config", type=Path, metavar="JSON",
+                    help="nonsecret configuration for the evaluation provider")
     ap.add_argument("--gpu-budget", type=int, default=None, metavar="N",
                     help="machine-wide ceiling on concurrently *measured* tasks across every "
                          "run sharing this host, enforced with file locks "
