@@ -491,6 +491,14 @@ def resolve(config: dict | None = None, *, version: str = "", requested: str = "
     #     script, and `apps/cli/lib/bin.js` underneath it is rebuilt whenever someone works
     #     in that repository. Without this the curve would record an identity that cannot
     #     change while the improver behind it does.
+    pi_options = None
+    if entry.get('argv_style') == 'pi':
+        from methods.pi_model_options import model_options
+        try:
+            pi_options = model_options(entry)
+        except ValueError as exc:
+            return {'ok': False, 'name': entry.get('name') or key, 'kind': 'cli',
+                    'requested': requested or key, 'reason': str(exc)}
     launcher = str(entry.get("launcher") or "")
     if launcher:
         path = (ROOT / launcher).expanduser()
@@ -558,7 +566,7 @@ def resolve(config: dict | None = None, *, version: str = "", requested: str = "
         # Only the bundled DSH launcher is already visible under methods/. An
         # external launcher still needs its package and shebang interpreter, but
         # neither DSH path should inherit the unrelated Codex credential home.
-        if dsh_runtime:
+        if dsh_runtime or entry.get('argv_style') == 'pi':
             implied_trees = () if bundled else _program_runtime_trees(path)
         else:
             implied_trees = runtime_trees(path)
@@ -580,8 +588,10 @@ def resolve(config: dict | None = None, *, version: str = "", requested: str = "
                 "api_key_env": str(entry.get("api_key_env") or ""),
                 **{key: str(entry[key]) for key in ("base_url", "provider", "profile", "wire")
                    if entry.get(key)},
+                **({'model_options': pi_options} if pi_options is not None else {}),
                 "model": (model_override
                           or declared_model(config, source=config_home(), entry=entry)),
+                "effort": os.environ.get("HG_IMPROVER_EFFORT"),
                 "runtime": trees,
                 "reason": "" if ok else reason}
 

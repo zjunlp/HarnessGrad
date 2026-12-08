@@ -269,6 +269,9 @@ def _cli_argv(req: dict, candidate: Path, task: str) -> list[str]:
         return argv + extra + [task]
     if style == "dsh":
         return command + extra + [task]
+    if style == "pi":
+        return _siblings.load('pi_improver').argv(command, req['improver'], task,
+            extra=extra, effort=os.environ.get('HG_IMPROVER_EFFORT'))
     raise SystemExit(
         f"the resolved improver {(req.get('improver') or {}).get('name')!r} declares "
         f"argv_style {style!r} and this method has no argument builder for it. A CLI's argv "
@@ -685,6 +688,8 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
         restored = _set_dsh_identity(env, req.get("improver") or {})
         withheld = [name for name in withheld if name not in restored]
         _seed_dsh_home(workspace, env)
+    elif style == "pi":
+        _siblings.load('pi_improver').seed_home(workspace, env, req['improver'])
     else:
         _seed_codex_home(workspace, env)
 
@@ -769,6 +774,11 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
                     raise ValueError('terminal receipt has no terminal status')
             except (OSError, ValueError, TypeError):
                 terminal = status_module.terminal_stop({'terminal_stop': {}})
+        completion_error = (_siblings.load('pi_improver').completion_error(transcript, req['improver'])
+                            if style == 'pi' and code == 0 else None)
+        process_exit_code = code
+        if completion_error:
+            code = 2
         changed = (sorted(entry.name for entry in candidate.iterdir()) if req.get("structured_role")
                    else _changed_files(candidate, parent))
         protected = [f for f in changed if Path(f).name == "harness.json"]
@@ -777,6 +787,8 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
             "improver": (req.get("improver") or {}).get("name") or "cli (resolved)",
             "improver_path": (req.get("improver") or {}).get("path") or "",
             "exit_code": code,
+            **({'process_exit_code': process_exit_code, 'completion_error': completion_error}
+               if completion_error else {}),
             "seconds": round(time.time() - started, 1),
             "files_changed": changed,
             "note": summary,

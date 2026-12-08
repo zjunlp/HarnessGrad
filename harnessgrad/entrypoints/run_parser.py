@@ -99,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="harnessgrad/improvers/improvers.json 里的名字,或一个可执行文件的路径")
     ap.add_argument("--improver-model", default=None, help="覆盖改进器自己的模型")
     ap.add_argument("--improver-effort", default=None,
-                    help="codex 系:low|medium|high|xhigh")
+                    help="CLI reasoning effort; Pi supports off|minimal|low|medium|high|xhigh|max")
     ap.add_argument("--method-entrypoint", default=None,
                     help="mode B only: argv for the method's own runner, e.g. "
                          "'python /path/to/rrsi_wrap.py'. Defaults to "

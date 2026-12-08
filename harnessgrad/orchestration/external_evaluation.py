@@ -1,11 +1,14 @@
 """Wire external benchmark measurements into the existing RSI engine."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import signal
+import threading
 import time
 
 from eval.ckpt.git_state import stage_workspace, commit_state, manifest
@@ -79,6 +82,38 @@ def _partition(args, catalog):
     return [task for task in catalog['tasks'] if task['task_id'] in set(ids)], ids, split
 
 
+def _split_protocol(args, split):
+    if not split or not args.split or args.split == 'official':
+        return None
+    raw = (json.dumps(split, sort_keys=True).encode() if args.split == 'default'
+           else Path(args.split).read_bytes())
+    return {'kind': 'custom-heldout', 'schema': 'harnessgrad.external-split/1',
+        'file_sha256': hashlib.sha256(raw).hexdigest(), 'manifest': split,
+        'counts': {side: len(ids) for side, ids in split.items()},
+        'official_eval_reused_for_train': None, 'official_score_comparable': False}
+
+
+@contextmanager
+def _cancel_on_term():
+    if threading.current_thread() is not threading.main_thread():
+        yield lambda: None
+        return
+    previous = signal.getsignal(signal.SIGTERM)
+    cancelling = False
+    def begin_cleanup():
+        nonlocal cancelling
+        cancelling = True
+    def terminate(signum, frame):
+        if not cancelling:
+            begin_cleanup()
+            raise KeyboardInterrupt('external evaluation cancelled by SIGTERM')
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield begin_cleanup
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def run(args, *, roots, named_source):
     if args.rounds is None:
         args.rounds = 3
@@ -87,8 +122,10 @@ def run(args, *, roots, named_source):
     if not isinstance(config, dict):
         raise ValueError('evaluation configuration must be a JSON object')
     with ExitStack() as scope:
+        begin_cleanup = scope.enter_context(_cancel_on_term())
         provider = open_provider(args.evaluation_provider, config)
         scope.callback(provider.close)
+        scope.callback(begin_cleanup)
         try:
             catalog = validate_catalog(provider.catalog(args.dataset))
             if catalog['metric']['direction'] != 'maximize':
@@ -145,6 +182,7 @@ def run(args, *, roots, named_source):
             _write_run_meta(run_dir, fresh=True, run_id=run_id, dataset=args.dataset,
                 side=args.side, evaluation_provider=args.evaluation_provider,
                 benchmark=catalog['benchmark'], metric=catalog['metric'], split=split,
+                split_protocol=_split_protocol(args, split),
                 source=source.provenance, seed=os.environ['HARNESSGRAD_SEED'],
                 round_task_selector_sha256=args.round_selector_sha)
             measure = Measurement(provider, catalog, run_dir,
@@ -189,5 +227,6 @@ def run(args, *, roots, named_source):
             return run_completion.finish_eval(run_completion.EvalFinishOptions(
                 args.fail_on_incomplete, summary), run_dir, 0, console)
         except BaseException:
+            begin_cleanup()
             provider.cancel()
             raise

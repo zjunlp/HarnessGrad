@@ -530,3 +530,4 @@ data/candidates/
 
 # Public external benchmark evaluation contract.
 !/docs/evaluation-providers.md
+!/docs/pi-improver.md

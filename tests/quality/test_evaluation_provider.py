@@ -34,7 +34,8 @@ class FakeEvaluationProvider:
                 'aggregate': {'value': 17.0 + context['round'], 'metric': catalog['metric']},
                 'measurement': {'per_task': {tid: 0.5 for tid in task_ids}, 'trials': trials,
                     'traces': {tid: '{"event":"synthetic trace"}\n' for tid in task_ids},
-                    'verdicts': {tid: {'score': 0.5, 'detail': 'public fixture feedback'} for tid in task_ids}},
+                    'verdicts': {tid: {'score': 0.5, 'detail': 'public fixture feedback',
+                        'evidence': {'verify_run_id': 'fixture-verify'}} for tid in task_ids}},
                 'execution': {'status': 'succeeded'}, 'cleanup': {'complete': not self.unclean},
                 'validity': {'valid': True}, 'artifacts': []}
     def cancel(self):
@@ -191,6 +192,9 @@ def test_lower_is_better_is_not_silently_inverted(driver_control, monkeypatch):
 
 def test_method_receives_only_training_feedback(driver_control, monkeypatch, tmp_path):
     driver, argv, provider, run_dir = driver_control
+    split = tmp_path / 'private-split.json'
+    split.write_text(json.dumps({'train': ['train-one'], 'eval': ['heldout']}))
+    argv += ['--split', str(split)]
     method = tmp_path / 'feedback_method.py'
     method.write_text('''import json, shutil, sys
 from pathlib import Path
@@ -200,6 +204,12 @@ feedback=json.loads((base/'_harnessgrad/tasks/train-one.json').read_text())
 assert feedback['goal']=='public train prompt'
 assert feedback['score']==0.5
 assert feedback['verdict']['detail']=='public fixture feedback'
+assert feedback['verdict']['evidence']['verify_run_id']=='fixture-verify'
+round_record=json.loads((base/'_harnessgrad/round.json').read_text())
+assert round_record['split']=={'train':['train-one']}
+assert round_record['split_protocol']['kind']=='custom-heldout'
+for page in (base/'_harnessgrad/history').glob('*.json'):
+    assert 'heldout' not in json.dumps(json.loads(page.read_text()).get('split'))
 assert not (base/'_harnessgrad/tasks/heldout.json').exists()
 assert request['incumbent_score']==17.0
 dest=Path(request['workspace'])/'candidate'
@@ -212,6 +222,10 @@ print(json.dumps({'steps':1,'changed':True,'generation_tokens':0}))
     monkeypatch.setattr(sys, 'argv', argv)
     assert driver.main() == 0
     assert json.loads((run_dir / 'state_after_round1' / 'feedback_seen.json').read_text()) == {'seen': True}
+    saved = json.loads((run_dir / 'verdicts/round-0/train-one.json').read_text())
+    assert saved['evidence']['verify_run_id'] == 'fixture-verify'
+    metadata = json.loads((run_dir / 'run_meta.json').read_text())
+    assert metadata['split_protocol']['manifest']['eval'] == ['heldout']
 
 
 def test_unmeasurable_candidate_does_not_call_native_aggregation(driver_control, monkeypatch, tmp_path):
