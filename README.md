@@ -731,6 +731,8 @@ npm run dev -- --port 8766
 
 #### 独立工作台包
 
+从 HarnessGrad 候选、MCP 工具或已有编辑器生成侧栏时，可调用 [`$codex-workbench-sidebar`](skills/codex-workbench-sidebar/SKILL.md)。
+
 用 `npm run workbench:install -- PATH` 安装一个包含 `plugin.json` 和构建产物 `dist/` 的目录。清单声明 `domain-workbench.v1`、插件标识、版本、HTML 入口和所请求的能力。任意框架产出的相对路径静态资源都可以随包提供。宿主用隔离的 iframe 加载，并通过绑定到当前会话的消息通道提供主题、已授权的工具结果、清单声明的结构化回答、草稿写入和已登记的数据读取。NOAA 读取沿用 WebUI 的数据服务。 [格式校验](server/workbench/manifest.ts) · [宿主桥接](src/workbench/WorkbenchFrame.tsx) · [包内接入示例](workbenches/ocean/src/host.ts)
 
 声明式 JSON 插件也可继续安装。 [组件入口](src/workbench/WorkbenchSidebar.tsx)
