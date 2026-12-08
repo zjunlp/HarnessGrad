@@ -20,6 +20,7 @@ import { readWorkbenchBundle, readWorkbenchCatalog } from "./workbench/catalog.j
 import { openWorkbenchBundle, serveWorkbenchAsset } from "./workbench/packages.js";
 import { coastalRanges } from "./workbench/coastal-contract.js";
 import { coastalCatalog, coastalReadings, validStation } from "./workbench/coastal.js";
+import { BlenderOperationError, BlenderRuntime } from "./workbench/blender-runtime.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -50,6 +51,7 @@ const meta = () => ({
   uploadLimits: config.uploadLimits,
 });
 const controller = new CodexController(codex, workspaceFs, attachmentStore, events, meta, settings);
+const blender = new BlenderRuntime(path.join(codexHome, "web-ui", "blender-projects"), route);
 const vite = config.dev
   ? await (
       await import("vite")
@@ -195,6 +197,51 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (!authorized(req)) return requireAuthorization(res);
+  if (localPath.startsWith("/api/workbench/blender")) {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    try {
+      if (localPath === "/api/workbench/blender/download" && req.method === "GET") {
+        const download = await blender.download(url.searchParams.get("token"));
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": download.size,
+          "Content-Disposition": 'attachment; filename="project.blend"',
+        });
+        const stream = createReadStream(download.path);
+        res.once("close", () => stream.destroy());
+        stream.on("error", () => res.destroy()).pipe(res);
+        return;
+      }
+      if (req.method !== "POST") return sendJson(res, 404, { error: "Not found" });
+      const upload = localPath === "/api/workbench/blender/upload";
+      const invalid = writeRequestError(req, upload ? "application/octet-stream" : "application/json");
+      if (invalid) return sendJson(res, invalid.status, { error: invalid.error });
+      if (upload)
+        return sendJson(res, 200, await blender.upload(
+          url.searchParams.get("token"), req, config.maxFileUploadBytes, url.searchParams.get("revision")));
+      if (localPath !== "/api/workbench/blender") return sendJson(res, 404, { error: "Not found" });
+      const message = await readJson(req, 48_000);
+      if (message?.operation === "start") {
+        const { manifest } = await readWorkbenchBundle(config.workbenchDirectory, message.key || "");
+        if (!manifest.permissions.includes("runtime:blender"))
+          return sendJson(res, 403, { error: "此工作台没有 Blender 运行权限。" });
+        return sendJson(res, 200, await blender.open(message.token));
+      }
+      if (message?.operation === "save")
+        return sendJson(res, 200, await blender.save(message.token, message.arguments?.expectedRevision));
+      if (typeof message?.operation !== "string") throw new Error("Invalid Blender request");
+      const args = message.arguments ?? {};
+      if (typeof args !== "object" || Array.isArray(args)) throw new Error("Invalid Blender parameters");
+      return sendJson(res, 200, await blender.call(message.token, message.operation, args));
+    } catch (error) {
+      if (error instanceof BlenderOperationError && !res.destroyed)
+        return sendJson(res, 200, { error: error.message });
+      if (!res.headersSent && !res.destroyed)
+        return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+  }
   if (localPath === "/api/workbench/plugins" && req.method === "GET") {
     try {
       return sendJson(res, 200, await readWorkbenchCatalog(config.workbenchDirectory));
@@ -492,6 +539,7 @@ const server = http.createServer(async (req, res) => {
     res.end("Not found");
   }
 });
+blender.attach(server);
 server.listen(config.port, config.host, async () => {
   console.log(`Codex Web: http://${config.host}:${config.port}${route()}`);
   console.log(`Workspace: ${workspaceFs.path}`);
@@ -510,6 +558,7 @@ const shutdown = async () => {
   shuttingDown = true;
   for (const stream of eventStreams) stream.end();
   server.close();
+  await blender.stop();
   await controller.handle({ type: "runtime.stop" });
   await vite?.close();
 };

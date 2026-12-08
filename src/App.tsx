@@ -34,7 +34,7 @@ import { WorkspacePicker } from "./components/WorkspacePicker";
 import { demoItems, demoThreads, demoQuestionItems, demoPlanItems } from "./demo";
 import { useApiTransport } from "./hooks/useApiTransport";
 import { useMobileViewport } from "./hooks/useMobileViewport";
-import { useSidebarResize } from "./hooks/useSidebarResize";
+import { minWorkbenchWidth, useSidebarResize } from "./hooks/useSidebarResize";
 import { useTaskNotifications } from "./hooks/useTaskNotifications";
 import { useTheme } from "./hooks/useTheme";
 import { mergeThreadList, mergeThreadSummary, sidebarThreads } from "./thread-list";
@@ -44,7 +44,7 @@ import { defaultUploadLimits } from "../server/upload-limits";
 import { WORKBENCH_OVERLAY_QUERY, WorkbenchSidebar } from "./workbench/WorkbenchSidebar";
 import { useWorkbench } from "./workbench/useWorkbench";
 import type { WorkbenchBinding } from "./workbench/WorkbenchFrame";
-import { isAppWorkbench, workbenchKey } from "../server/workbench/manifest";
+import { isAppWorkbench } from "../server/workbench/manifest";
 import type {
   CollaborationMode,
   ApprovalDecision,
@@ -60,6 +60,7 @@ import type {
 const launchParams = new URLSearchParams(location.search);
 const demoScenario = launchParams.get("demo");
 const requestedWorkbench = launchParams.get("workbench");
+const minWorkbenchChatWidth = 400;
 const workbenchLaunch =
   requestedWorkbench === "ocean" || demoScenario === "workbench"
     ? "coastal-observatory"
@@ -382,12 +383,17 @@ export function App() {
   const [scrollRequest, setScrollRequest] = useState(0);
   const [sidebar, setSidebar] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(Boolean(workbenchLaunch));
-  const sidebarResize = useSidebarResize();
   const [workbenchOpen, setWorkbenchOpen] = useState(Boolean(workbenchLaunch));
   const [workbenchExpanded, setWorkbenchExpanded] = useState(Boolean(workbenchLaunch));
+  const sidebarResize = useSidebarResize(
+    "left",
+    workbenchOpen ? minWorkbenchChatWidth + minWorkbenchWidth : undefined,
+  );
   const workbenchResize = useSidebarResize(
     "right",
-    (sidebarCollapsed ? 0 : sidebarResize.width) + 390,
+    (sidebarCollapsed ? 0 : sidebarResize.width) + minWorkbenchChatWidth,
+    workbenchExpanded,
+    () => setWorkbenchExpanded(false),
   );
   const workbenchButton = useRef<HTMLButtonElement>(null);
   const workbenchBinding = useRef<WorkbenchBinding | null>(null);
@@ -1742,9 +1748,10 @@ export function App() {
     let submittedMessageId = "";
     try {
       const plugin = workbench.plugin;
-      const expectsTools = !demo && workbenchOpen && isAppWorkbench(plugin) && !!plugin.tools;
+      const expectsTools =
+        !demo && workbench.frameActive && isAppWorkbench(plugin) && !!plugin.tools;
       const binding = workbenchBinding.current;
-      if (expectsTools && (!binding || binding.key !== workbenchKey(plugin)))
+      if (expectsTools && binding?.frameId !== workbench.frameId)
         throw new Error("工作台还在连接，等右侧显示「Agent 工具已连接」后再发送。");
       const workbenchToken = expectsTools ? binding?.token : undefined;
       let thread = activeRef.current;
@@ -2513,7 +2520,6 @@ export function App() {
         sidebarCollapsed && "sidebar-collapsed",
         (sidebarResize.resizing || workbenchResize.resizing) && "sidebar-resizing",
         workbenchOpen && "workbench-open",
-        workbenchOpen && workbenchExpanded && "workbench-expanded",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -2522,6 +2528,8 @@ export function App() {
         {
           "--sidebar-width": `${sidebarResize.width}px`,
           "--workbench-width": `${workbenchResize.width}px`,
+          "--workbench-min-width": `${minWorkbenchWidth}px`,
+          "--workbench-chat-min-width": `${minWorkbenchChatWidth}px`,
         } as CSSProperties
       }
     >
@@ -2603,7 +2611,11 @@ export function App() {
               aria-expanded={workbenchOpen}
               onClick={() => {
                 setWorkbenchOpen((current) => !current);
-                if (!workbenchOpen && workbench.plugin?.id === "coastal-observatory")
+                if (
+                  !workbenchOpen &&
+                  !workbench.frameActive &&
+                  workbench.plugin?.id === "coastal-observatory"
+                )
                   setWorkbenchExpanded(true);
               }}
             >
@@ -2856,6 +2868,7 @@ export function App() {
         disabled={composerDisabled || (demo && running)}
         sessionLoading={Boolean(sessionLoading)}
         close={closeWorkbench}
+        reveal={() => setWorkbenchOpen(true)}
         toggleExpanded={() => setWorkbenchExpanded((current) => !current)}
         bindingRef={workbenchBinding}
         bridge={{

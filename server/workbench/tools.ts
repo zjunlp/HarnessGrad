@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readWorkbenchBundle } from "./catalog.js";
-import { validWorkbenchKey, workbenchKey, type AppWorkbench } from "./manifest.js";
+import {
+  replacesWorkbench,
+  validWorkbenchKey,
+  workbenchKey,
+  type AppWorkbench,
+} from "./manifest.js";
 
 const leaseMs = 30_000;
 const callMs = 90_000;
@@ -12,7 +17,13 @@ const validId = (value: unknown): value is string =>
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
 
 type Reply = { ok: boolean; value: unknown };
-type Job = { id: string; tool: string; args: unknown; expiresAt: number };
+type Job = {
+  id: string;
+  tool: string;
+  args: unknown;
+  expiresAt: number;
+  approvalRequired: boolean;
+};
 type Binding = {
   plugin: AppWorkbench;
   threadId?: string;
@@ -26,7 +37,7 @@ const failure = (message: string): Reply => ({ ok: false, value: message });
 
 export class WorkbenchTools {
   private bindings = new Map<string, Binding>();
-  private turns = new Map<string, { token: string; plan: boolean }>();
+  private turns = new Map<string, { token: string; plan: boolean; fullAccess: boolean }>();
 
   constructor(private directory: string) {}
 
@@ -82,8 +93,15 @@ export class WorkbenchTools {
       if (error.code !== "ENOENT") throw error;
       return "";
     });
-    if (!validWorkbenchKey(key) || workbenchKey(binding.plugin) !== key)
-      throw new Error("此会话没有注册当前工作台的工具。请打开工作台后新建会话。");
+    if (workbenchKey(binding.plugin) !== key) {
+      const previous = validWorkbenchKey(key)
+        ? await readWorkbenchBundle(this.directory, key)
+            .then(({ manifest }) => manifest)
+            .catch(() => undefined)
+        : undefined;
+      if (!previous || !replacesWorkbench(binding.plugin, previous))
+        throw new Error("此会话没有注册当前工作台的工具。请打开工作台后新建会话。");
+    }
     // Recheck after the file read in case another turn claimed this connection.
     if (this.require(token) !== binding || (binding.threadId && binding.threadId !== threadId))
       throw new Error("工作台连接已切换。");
@@ -91,9 +109,13 @@ export class WorkbenchTools {
     return binding.plugin;
   }
 
-  async begin(token: string, threadId: string, plan: boolean) {
+  async begin(
+    token: string,
+    threadId: string,
+    { plan, fullAccess }: { plan: boolean; fullAccess: boolean },
+  ) {
     const plugin = await this.validate(token, threadId);
-    this.turns.set(threadId, { token, plan });
+    this.turns.set(threadId, { token, plan, fullAccess });
     return plugin;
   }
 
@@ -168,9 +190,25 @@ export class WorkbenchTools {
       Buffer.byteLength(JSON.stringify(args)) > maxPayload
     )
       return failure("工作台工具参数无效或超出大小限制。");
-    const job = { id: randomUUID(), tool: name, args, expiresAt: Date.now() + callMs };
+    const approvalRequired =
+      tool.access === "confirm" && !(turn.fullAccess && binding.plugin.followsSessionApproval);
+    const job: Job = {
+      id: randomUUID(),
+      tool: name,
+      args,
+      expiresAt: Date.now() + callMs,
+      approvalRequired,
+    };
     return new Promise((resolve) => {
-      const timeout = setTimeout(() => finish(failure("工作台调用超时，执行结果未确认。")), callMs);
+      const timeout = setTimeout(
+        () =>
+          finish(
+            failure(
+              approvalRequired ? "工作台确认未在时限内返回。" : "工作台调用超时，未收到执行结果。",
+            ),
+          ),
+        callMs,
+      );
       const finish = (reply: Reply) => {
         clearTimeout(timeout);
         binding.pending = undefined;

@@ -243,6 +243,13 @@ function showPlan(plan, target, job) {
   );
 }
 
+async function handlePlan(plan, target, job) {
+  if (job.approvalRequired !== false) return showPlan(plan, target, job);
+  if (busy) throw new Error("CADCraft 正在处理其他操作，请稍后重试。");
+  previewed = { plan, target, job };
+  await complete(applyCurrentPlan);
+}
+
 async function onToolCall(job) {
   try {
     if (!editor || busy || previewed) throw new Error("CADCraft 正在处理其他操作，请稍后重试。");
@@ -268,7 +275,11 @@ async function onToolCall(job) {
       const target = await currentDrawing();
       if (job.args.expectedRevision !== target.revision)
         throw new Error("图纸已变化，请重新读取图纸后提出修改。");
-      showPlan(await prepareNativePlan(command, commandArgs(job.args.arguments)), target, job);
+      await handlePlan(
+        await prepareNativePlan(command, commandArgs(job.args.arguments)),
+        target,
+        job,
+      );
       return;
     }
     if (job.tool === "cadcraft_add_geometry") {
@@ -276,7 +287,7 @@ async function onToolCall(job) {
       if (target.space !== "Model") throw new Error("请切换到 Model 模型空间再确认绘图。");
       if (job.args.expectedRevision !== undefined && job.args.expectedRevision !== target.revision)
         throw new Error("图纸已变化，请重新读取图纸后提出修改。");
-      showPlan(parsePlan(job.args), target, job);
+      await handlePlan(parsePlan(job.args), target, job);
       return;
     }
     throw new Error("未识别的 CAD 工具。");
@@ -393,81 +404,81 @@ byId("dismiss-plan").addEventListener("click", () => {
   settlePlan(false, "用户拒绝此次修改，图纸未更改。");
   notice("已拒绝此次修改。");
 });
-byId("apply-plan").addEventListener("click", () =>
-  complete(async () => {
-    if (!previewed) return;
-    const { plan, target, job } = previewed;
-    const beforeWrite = () => {
-      if (previewed?.job.id !== job.id || Date.now() >= job.expiresAt)
-        throw new Error("此次修改请求已结束，请重新发送。");
-    };
-    try {
-      if (plan.circleEdit) {
-        const edit = await applyCircleEdit(
-          editor,
-          plan.circleEdit,
-          target,
-          currentDrawing,
-          beforeWrite,
-        );
-        const updated = await inspect();
-        settlePlan(true, {
-          status: "updated",
-          ...edit,
-          drawing: target.title,
-          entityCount: updated?.entityCount,
-        });
-        notice(`已修改圆 ${edit.after.handle}，可撤销。`);
-      } else if (plan.command) {
-        if (!sameDrawing(target, await currentDrawing()))
-          throw new Error("图纸、空间或图层已变化，请重新提出修改。");
-        const selected = (await editor.docInspect()).selection ?? [];
-        if (JSON.stringify(selected) !== JSON.stringify(plan.selected))
-          throw new Error("对象选择已变化，请重新确认目标。");
-        beforeWrite();
-        const result = await editor.execute(plan.command.id, plan.args);
-        const updated = await inspect();
-        const latest = await currentDrawing().catch(() => null);
-        settlePlan(true, {
-          command: plan.command.id,
-          result: boundedResult(result),
-          drawing: updated?.title,
-          entityCount: updated?.entityCount,
-          revisionBefore: target.revision,
-          revisionAfter: latest?.revision,
-        });
-        notice(`已执行 ${plan.command.label}，结果已返回 Agent。`);
-      } else {
-        const handles = [];
-        const applied = await applyPlan(
-          editor,
-          plan,
-          target,
-          currentDrawing,
-          beforeWrite,
-          (result) => {
-            if (result?.handle) handles.push(result.handle);
-            if (Array.isArray(result?.handles)) handles.push(...result.handles);
-          },
-        );
-        const updated = await inspect();
-        settlePlan(true, {
-          status: "applied",
-          applied,
-          drawing: target.title,
-          layer: target.layer,
-          handles: [...new Set(handles)],
-          entityCount: updated?.entityCount,
-        });
-        notice(`已追加 ${applied} 项几何。整个方案可作为一次撤销。`);
-        await editor.execute("zoom", { mode: "extents" }).catch(() => {});
-      }
-    } catch (error) {
-      settlePlan(false, error instanceof Error ? error.message : String(error));
-      throw error;
+async function applyCurrentPlan() {
+  if (!previewed) return;
+  const { plan, target, job } = previewed;
+  const beforeWrite = () => {
+    if (previewed?.job.id !== job.id || Date.now() >= job.expiresAt)
+      throw new Error("此次修改请求已结束，请重新发送。");
+  };
+  try {
+    if (plan.circleEdit) {
+      const edit = await applyCircleEdit(
+        editor,
+        plan.circleEdit,
+        target,
+        currentDrawing,
+        beforeWrite,
+      );
+      const updated = await inspect();
+      settlePlan(true, {
+        status: "updated",
+        ...edit,
+        drawing: target.title,
+        entityCount: updated?.entityCount,
+      });
+      notice(`已修改圆 ${edit.after.handle}，可撤销。`);
+    } else if (plan.command) {
+      if (!sameDrawing(target, await currentDrawing()))
+        throw new Error("图纸、空间或图层已变化，请重新提出修改。");
+      const selected = (await editor.docInspect()).selection ?? [];
+      if (JSON.stringify(selected) !== JSON.stringify(plan.selected))
+        throw new Error("对象选择已变化，请重新确认目标。");
+      beforeWrite();
+      const result = await editor.execute(plan.command.id, plan.args);
+      const updated = await inspect();
+      const latest = await currentDrawing().catch(() => null);
+      settlePlan(true, {
+        command: plan.command.id,
+        result: boundedResult(result),
+        drawing: updated?.title,
+        entityCount: updated?.entityCount,
+        revisionBefore: target.revision,
+        revisionAfter: latest?.revision,
+      });
+      notice(`已执行 ${plan.command.label}，结果已返回 Agent。`);
+    } else {
+      const handles = [];
+      const applied = await applyPlan(
+        editor,
+        plan,
+        target,
+        currentDrawing,
+        beforeWrite,
+        (result) => {
+          if (result?.handle) handles.push(result.handle);
+          if (Array.isArray(result?.handles)) handles.push(...result.handles);
+        },
+      );
+      const updated = await inspect();
+      await editor.execute("zoom", { mode: "extents" }).catch(() => {});
+      settlePlan(true, {
+        status: "applied",
+        applied,
+        drawing: target.title,
+        layer: target.layer,
+        handles: [...new Set(handles)],
+        entityCount: updated?.entityCount,
+      });
+      notice(`已追加 ${applied} 项几何。整个方案可作为一次撤销。`);
     }
-  }),
-);
+  } catch (error) {
+    settlePlan(false, error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}
+
+byId("apply-plan").addEventListener("click", () => complete(applyCurrentPlan));
 
 window.addEventListener("resize", () => {
   updateNativeChrome();

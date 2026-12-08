@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
+export const minWorkbenchWidth = 320;
+
 const dimensions = {
   left: {
     storageKey: "codex-web:sidebar-width",
@@ -11,13 +13,18 @@ const dimensions = {
   right: {
     storageKey: "codex-web:workbench-width",
     defaultWidth: 460,
-    minWidth: 320,
-    ceiling: 720,
+    minWidth: minWorkbenchWidth,
+    ceiling: Infinity,
     direction: -1,
   },
 };
 
-export function useSidebarResize(side: "left" | "right" = "left", reserved = 420) {
+export function useSidebarResize(
+  side: "left" | "right" = "left",
+  reserved = 420,
+  expanded = false,
+  onResize?: () => void,
+) {
   const { storageKey, defaultWidth, minWidth, ceiling, direction } = dimensions[side];
   const [savedWidth, setWidth] = useState(() => {
     try {
@@ -29,11 +36,15 @@ export function useSidebarResize(side: "left" | "right" = "left", reserved = 420
     return defaultWidth;
   });
   const [resizing, setResizing] = useState(false);
-  const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
+  const drag = useRef<{ pointerId: number; x: number; width: number; moved: boolean } | null>(null);
   const [viewport, setViewport] = useState(() => window.innerWidth);
   const limit = Math.max(minWidth, Math.min(ceiling, viewport - reserved));
-  const width = Math.min(savedWidth, limit);
+  const width = expanded ? limit : Math.min(savedWidth, limit);
   const clamp = (value: number) => Math.max(minWidth, Math.min(limit, value));
+  const resizeTo = (value: number) => {
+    onResize?.();
+    setWidth(clamp(value));
+  };
 
   useEffect(() => {
     const resize = () => {
@@ -75,18 +86,20 @@ export function useSidebarResize(side: "left" | "right" = "left", reserved = 420
         event.preventDefault();
         event.currentTarget.focus();
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { pointerId: event.pointerId, x: event.clientX, width };
+        drag.current = { pointerId: event.pointerId, x: event.clientX, width, moved: false };
         setResizing(true);
       },
       onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
         const start = drag.current;
-        if (start?.pointerId === event.pointerId)
-          setWidth(clamp(start.width + (event.clientX - start.x) * direction));
+        if (start?.pointerId !== event.pointerId || (!start.moved && event.clientX === start.x))
+          return;
+        start.moved = true;
+        resizeTo(start.width + (event.clientX - start.x) * direction);
       },
       onPointerUp: finish,
       onPointerCancel: finish,
       onLostPointerCapture: finish,
-      onDoubleClick: () => setWidth(clamp(defaultWidth)),
+      onDoubleClick: () => resizeTo(defaultWidth),
       onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
         const step = event.shiftKey ? 40 : 10;
         const next =
@@ -101,7 +114,7 @@ export function useSidebarResize(side: "left" | "right" = "left", reserved = 420
                   : undefined;
         if (next === undefined) return;
         event.preventDefault();
-        setWidth(clamp(next));
+        resizeTo(next);
       },
     },
   };

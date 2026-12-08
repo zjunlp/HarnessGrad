@@ -1136,10 +1136,23 @@ export class CodexController {
       const selectedModel = msg.model || this.models.find((model) => model.isDefault)?.model;
       if (!selectedModel) throw new Error("Choose a model before sending");
       if (msg.workbenchBinding) {
-        const plugin = await this.workbenchTools.begin(msg.workbenchBinding, threadId, mode === "plan");
-        if (plugin.toolInstructions) input.push({
+        const plan = mode === "plan";
+        const fullAccess = permission === "full";
+        const plugin = await this.workbenchTools.begin(msg.workbenchBinding, threadId, {
+          plan,
+          fullAccess,
+        });
+        const instruction = [plugin.toolInstructions];
+        if (plugin.followsSessionApproval) {
+          instruction.push(plan
+            ? "Plan mode only allows reading the workbench."
+            : fullAccess
+              ? "This turn uses Full Access. Workbench tools execute directly and return the result. Use the tools without asking the user to confirm in the workbench."
+              : "The workbench asks the user to confirm mutations. Wait for the tool result before reporting a change.");
+        }
+        if (instruction.some(Boolean)) input.push({
           type: "text",
-          text: `[Active workbench: ${plugin.title}]\n${plugin.toolInstructions}`,
+          text: `[Active workbench: ${plugin.title}]\n${instruction.filter(Boolean).join("\n")}`,
           text_elements: [],
         });
       }

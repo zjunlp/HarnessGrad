@@ -39,6 +39,8 @@ export type AppWorkbench = {
   reads?: string[];
   tools?: WorkbenchTool[];
   toolInstructions?: string;
+  followsSessionApproval?: true;
+  replacesVersions?: string[];
 };
 export type WorkbenchTool = {
   name: string;
@@ -47,7 +49,12 @@ export type WorkbenchTool = {
   access: "read" | "confirm";
 };
 export type AppPermission =
-  "context:read" | "draft:insert" | "agent-results:subscribe" | "data:read" | "agent-tools:expose";
+  | "context:read"
+  | "draft:insert"
+  | "agent-results:subscribe"
+  | "data:read"
+  | "agent-tools:expose"
+  | "runtime:blender";
 export type WorkbenchManifest = DeclarativeWorkbench | AppWorkbench;
 
 export function isAppWorkbench(value: WorkbenchManifest | undefined): value is AppWorkbench {
@@ -62,6 +69,21 @@ export type WorkbenchCatalog = {
 
 export const workbenchKey = ({ id, version }: Pick<WorkbenchManifest, "id" | "version">) =>
   `${id}@${version}`;
+
+export function replacesWorkbench(candidate: WorkbenchManifest, previous: WorkbenchManifest) {
+  if (
+    !isAppWorkbench(candidate) ||
+    !isAppWorkbench(previous) ||
+    candidate.id !== previous.id ||
+    !candidate.replacesVersions?.includes(previous.version) ||
+    candidate.permissions.length !== previous.permissions.length ||
+    !candidate.permissions.every((permission) => previous.permissions.includes(permission))
+  )
+    return false;
+  const contract = (plugin: AppWorkbench) =>
+    plugin.tools?.map(({ name, access, inputSchema }) => ({ name, access, inputSchema }));
+  return JSON.stringify(contract(candidate)) === JSON.stringify(contract(previous));
+}
 
 type Fields = Record<string, unknown>;
 const identifier = /^[a-z0-9][a-z0-9-]*$/;
@@ -200,6 +222,7 @@ const bundlePermissions = new Set([
   "agent-results:subscribe",
   "data:read",
   "agent-tools:expose",
+  "runtime:blender",
 ]);
 export const validBundlePath = (name: string) =>
   name.length <= 512 && name.split("/").every((part) => /^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/.test(part));
@@ -229,6 +252,8 @@ function parseAppWorkbench(value: unknown): AppWorkbench {
     "reads",
     "tools",
     "toolInstructions",
+    "followsSessionApproval",
+    "replacesVersions",
   ]);
   const id = string(input.id, "manifest.id", 64, identifier);
   const version = string(input.version, "manifest.version", 40, versionNumber);
@@ -240,12 +265,19 @@ function parseAppWorkbench(value: unknown): AppWorkbench {
   const permissions =
     Array.isArray(input.permissions) && !input.permissions.length
       ? []
-      : list(input.permissions, "manifest.permissions", bundlePermissions.size, (permission, name) => {
-          if (typeof permission !== "string" || !bundlePermissions.has(permission))
-            fail(name, "unsupported permission");
-          return permission as AppPermission;
-        });
+      : list(
+          input.permissions,
+          "manifest.permissions",
+          bundlePermissions.size,
+          (permission, name) => {
+            if (typeof permission !== "string" || !bundlePermissions.has(permission))
+              fail(name, "unsupported permission");
+            return permission as AppPermission;
+          },
+        );
   distinct(permissions, "manifest.permissions");
+  if (permissions.includes("runtime:blender") && id !== "blender")
+    fail("manifest.permissions", "the Blender runtime requires the Blender workbench");
   const result: AppWorkbench = {
     format: "domain-workbench.v1",
     id,
@@ -298,11 +330,33 @@ function parseAppWorkbench(value: unknown): AppWorkbench {
         access: tool.access,
       };
     });
-    distinct(result.tools.map(({ name }) => name), "manifest.tools");
+    distinct(
+      result.tools.map(({ name }) => name),
+      "manifest.tools",
+    );
   }
   if (input.toolInstructions !== undefined) {
     if (!result.tools) fail("manifest.toolInstructions", "missing tools");
     result.toolInstructions = string(input.toolInstructions, "manifest.toolInstructions", 4000);
+  }
+  if (input.followsSessionApproval !== undefined) {
+    if (
+      input.followsSessionApproval !== true ||
+      !result.tools?.some(({ access }) => access === "confirm")
+    )
+      fail("manifest.followsSessionApproval", "requires mutating tools and a value of true");
+    result.followsSessionApproval = true;
+  }
+  if (input.replacesVersions !== undefined) {
+    result.replacesVersions = list(
+      input.replacesVersions,
+      "manifest.replacesVersions",
+      20,
+      (value, name) => string(value, name, 40, versionNumber),
+    );
+    distinct(result.replacesVersions, "manifest.replacesVersions");
+    if (result.replacesVersions.includes(version))
+      fail("manifest.replacesVersions", "cannot replace its own version");
   }
   return result;
 }

@@ -1,4 +1,13 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 import {
   Activity as ActivityIcon,
   BookOpen,
@@ -6,7 +15,9 @@ import {
   Compass,
   Expand,
   Layers,
+  Minus,
   PanelRightClose,
+  Plus,
   RefreshCw,
   Shrink,
 } from "lucide-react";
@@ -306,6 +317,7 @@ export function WorkbenchSidebar({
   disabled,
   sessionLoading,
   close,
+  reveal,
   toggleExpanded,
   bindingRef,
 }: {
@@ -321,15 +333,17 @@ export function WorkbenchSidebar({
   disabled: boolean;
   sessionLoading: boolean;
   close: () => void;
+  reveal: () => void;
   toggleExpanded: () => void;
   bindingRef: { current: WorkbenchBinding | null };
 }) {
-  const { plugin, catalog, selection, error } = workbench;
+  const { plugin, catalog, choices, selection, error } = workbench;
   const closeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (open) closeButton.current?.focus();
   }, [open]);
   const [views, setViews] = useState<Record<string, string>>({});
+  const [zoom, setZoom] = useState(100);
   const pluginScope = plugin ? `${scope}:${workbenchKey(plugin)}` : scope;
   const app = isAppWorkbench(plugin) ? plugin : undefined;
   const declaredViews = plugin && "views" in plugin ? plugin.views : [];
@@ -360,7 +374,9 @@ export function WorkbenchSidebar({
     }
   };
 
-  const showPicker = catalog.plugins.length > 1 || (!plugin && catalog.plugins.length > 0);
+  const activeLegacyVersion = plugin && !choices.some((entry) => workbenchKey(entry) === selection);
+  const showPicker =
+    choices.length > 1 || Boolean(activeLegacyVersion) || (!plugin && choices.length > 0);
   const domainId = plugin?.id || "";
 
   return (
@@ -370,9 +386,10 @@ export function WorkbenchSidebar({
       data-domain={domainId || undefined}
       aria-labelledby="workbench-heading"
       hidden={!open}
+      inert={!open}
       onKeyDown={handleKeys}
     >
-      {!expanded && <div className="workbench-resize" {...resize.handleProps} />}
+      <div className="workbench-resize" {...resize.handleProps} />
       <header className="workbench-header">
         <div className="workbench-identity">
           <span className="workbench-domain-icon">
@@ -390,10 +407,12 @@ export function WorkbenchSidebar({
                 onChange={(event) => workbench.select(event.target.value)}
               >
                 <option value="">No workbench</option>
-                {selection && !plugin && (
-                  <option value={selection}>Unavailable · {selection}</option>
+                {selection && (activeLegacyVersion || !plugin) && (
+                  <option value={selection} hidden>
+                    {plugin ? `${plugin.title} · v${plugin.version}` : `Unavailable · ${selection}`}
+                  </option>
                 )}
-                {catalog.plugins.map((entry) => (
+                {choices.map((entry) => (
                   <option key={workbenchKey(entry)} value={workbenchKey(entry)}>
                     {entry.title} · v{entry.version}
                   </option>
@@ -409,6 +428,36 @@ export function WorkbenchSidebar({
           )}
         </div>
         <div className="workbench-header-actions">
+          {plugin && (
+            <div className="workbench-zoom" role="group" aria-label="Workbench zoom">
+              <button
+                type="button"
+                aria-label="Zoom out"
+                title="Zoom out"
+                disabled={zoom <= 80}
+                onClick={() => setZoom(zoom - 10)}
+              >
+                <Minus aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Reset zoom, currently ${zoom}%`}
+                title="Reset zoom"
+                onClick={() => setZoom(100)}
+              >
+                {zoom}%
+              </button>
+              <button
+                type="button"
+                aria-label="Zoom in"
+                title="Zoom in"
+                disabled={zoom >= 150}
+                onClick={() => setZoom(zoom + 10)}
+              >
+                <Plus aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {!demo && (
             <button
               className="icon-button"
@@ -454,11 +503,9 @@ export function WorkbenchSidebar({
       )}
       <div
         className={`workbench-body${framed ? " workbench-body-frame" : ""}`}
-        key={
-          app
-            ? `${workbenchKey(app)}:${workbench.frameInstance}`
-            : `${pluginScope}:${activeView?.id || ""}`
-        }
+        key={app ? workbench.frameId : `${pluginScope}:${activeView?.id || ""}`}
+        data-magnified={zoom > 100 || undefined}
+        style={{ "--workbench-zoom": zoom / 100 } as CSSProperties}
       >
         {demo && !domainView && !framed && <p className="workbench-muted">Example data</p>}
         {error && (
@@ -472,7 +519,21 @@ export function WorkbenchSidebar({
             {catalog.invalidCount === 1 ? "entry could" : "entries could"} not be loaded.
           </p>
         )}
-        {sessionLoading ? (
+        {app && workbench.frameActive ? (
+          <WorkbenchFrame
+            plugin={app}
+            frameId={workbench.frameId}
+            bindingRef={bindingRef}
+            basePath={basePath}
+            scope={scope}
+            items={items}
+            bridge={bridge}
+            disabled={disabled || sessionLoading}
+            open={open}
+            close={close}
+            reveal={reveal}
+          />
+        ) : sessionLoading ? (
           <p className="workbench-muted" role="status">
             Opening session…
           </p>
@@ -480,19 +541,7 @@ export function WorkbenchSidebar({
           <p className="workbench-muted" role="status">
             Loading workbenches…
           </p>
-        ) : app ? (
-          <WorkbenchFrame
-            plugin={app}
-            bindingRef={bindingRef}
-            basePath={basePath}
-            scope={scope}
-            items={items}
-            bridge={bridge}
-            disabled={disabled}
-            open={open}
-            close={close}
-          />
-        ) : activeView ? (
+        ) : app ? null : activeView ? (
           activeView.blocks.map((block, index) => (
             <Block
               key={index}

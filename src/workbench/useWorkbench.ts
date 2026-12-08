@@ -1,14 +1,37 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   isAppWorkbench,
   parseWorkbenchManifest,
+  replacesWorkbench,
   workbenchKey,
   type WorkbenchCatalog,
+  type WorkbenchManifest,
 } from "../../server/workbench/manifest";
 
 const emptyCatalog: WorkbenchCatalog = { plugins: [], defaultPlugin: null, invalidCount: 0 };
 const selectionLimit = 128;
 type Selection = Record<string, string>;
+const versionOrder = new Intl.Collator("en", { numeric: true });
+
+function compareVersions(left: string, right: string) {
+  const [leftCore] = left.split("-", 1);
+  const [rightCore] = right.split("-", 1);
+  const core = versionOrder.compare(leftCore, rightCore);
+  if (core) return core;
+  const leftStable = left === leftCore;
+  const rightStable = right === rightCore;
+  return Number(leftStable) - Number(rightStable) || versionOrder.compare(left, right);
+}
+
+export function latestWorkbenchPlugins(plugins: WorkbenchManifest[]) {
+  const latest = new Map<string, WorkbenchManifest>();
+  for (const plugin of plugins) {
+    const previous = latest.get(plugin.id);
+    if (!previous || compareVersions(plugin.version, previous.version) > 0)
+      latest.set(plugin.id, plugin);
+  }
+  return [...latest.values()];
+}
 
 function readSelections(key: string): Selection {
   try {
@@ -44,6 +67,7 @@ export function useWorkbench({
   const [error, setError] = useState("");
   const [request, setRequest] = useState(0);
   const [frameBinding, setFrameBinding] = useState({ scope, instance: 0, draftScope: "" });
+  const [activated, setActivated] = useState("");
   if (frameBinding.scope !== scope) {
     const adoptsDraft =
       sending && frameBinding.scope.startsWith("workspace:") && scope.startsWith("thread:");
@@ -80,9 +104,18 @@ export function useWorkbench({
           defaultPlugin: typeof data.defaultPlugin === "string" ? data.defaultPlugin : null,
           invalidCount: Number(data.invalidCount) || 0,
         };
-        setRemote((previous) =>
-          JSON.stringify(previous) === JSON.stringify(loaded) ? previous : loaded,
-        );
+        setRemote((previous) => {
+          if (JSON.stringify(previous) === JSON.stringify(loaded)) return previous;
+          // Updating the registry must keep already loaded plugin manifests stable.
+          return {
+            ...loaded,
+            plugins: plugins.map(
+              (entry) =>
+                previous?.plugins.find((old) => JSON.stringify(old) === JSON.stringify(entry)) ??
+                entry,
+            ),
+          };
+        });
       })
       .catch(() => {
         if (!controller.signal.aborted || controller.signal.reason === "timeout")
@@ -96,26 +129,38 @@ export function useWorkbench({
   }, [basePath, open, request]);
 
   const catalog = remote || emptyCatalog;
+  const choices = useMemo(() => latestWorkbenchPlugins(catalog.plugins), [catalog.plugins]);
   const coastal = [...catalog.plugins]
     .reverse()
     .find((candidate) => candidate.id === "coastal-observatory" && isAppWorkbench(candidate));
   const requested = launch
-    ? [...catalog.plugins]
-        .reverse()
-        .find((candidate) => workbenchKey(candidate) === launch || candidate.id === launch)
+    ? (catalog.plugins.find((candidate) => workbenchKey(candidate) === launch) ??
+      choices.find((candidate) => candidate.id === launch))
     : undefined;
+  const configured = catalog.plugins.find(
+    (candidate) => workbenchKey(candidate) === catalog.defaultPlugin,
+  );
+  const preferred =
+    requested ?? choices.find((candidate) => candidate.id === configured?.id) ?? coastal;
   const saved = selections[scope] ?? selections[frameBinding.draftScope];
   const legacyCoastal =
     saved === "coastal-observatory@1.0.0" ||
     (!saved && !requested && catalog.defaultPlugin === "coastal-observatory@1.0.0");
-  const selection =
+  const requestedSelection =
     legacyCoastal && coastal
       ? workbenchKey(coastal)
-      : (saved ??
-        (requested
-          ? workbenchKey(requested)
-          : (catalog.defaultPlugin ?? (coastal ? workbenchKey(coastal) : ""))));
-  const plugin = catalog.plugins.find((candidate) => workbenchKey(candidate) === selection);
+      : (saved ?? (preferred ? workbenchKey(preferred) : ""));
+  const previous = catalog.plugins.find(
+    (candidate) => workbenchKey(candidate) === requestedSelection,
+  );
+  const replacement =
+    previous &&
+    [...catalog.plugins].reverse().find((candidate) => replacesWorkbench(candidate, previous));
+  const plugin = replacement || previous;
+  const selection = plugin ? workbenchKey(plugin) : requestedSelection;
+  const frameId = plugin ? `${frameBinding.instance}:${workbenchKey(plugin)}` : "";
+  const frameActive = Boolean(frameId && (open || activated === frameId));
+  if (open && frameId !== activated) setActivated(frameId);
   const save = (target: string, value: string) =>
     setSelections((current) => {
       if (current[target] === value) return current;
@@ -127,15 +172,17 @@ export function useWorkbench({
       open &&
       plugin &&
       scope.startsWith("thread:") &&
-      (!Object.hasOwn(selections, scope) || (legacyCoastal && coastal))
+      (!Object.hasOwn(selections, scope) || replacement || (legacyCoastal && coastal))
     )
       save(scope, workbenchKey(plugin));
   }, [open, plugin, scope, selections, legacyCoastal, coastal]);
 
   return {
     catalog,
+    choices,
     plugin,
-    frameInstance: frameBinding.instance,
+    frameActive,
+    frameId,
     coastal: isAppWorkbench(coastal) ? coastal : undefined,
     selection,
     loading: !remote && !error,

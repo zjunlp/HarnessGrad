@@ -321,14 +321,6 @@
   flex: none;
 }
 
-.app-shell.workbench-expanded .workbench-trigger .workbench-live-dot {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 5px;
-  height: 5px;
-}
-
 /* Quick light/dark theme toggle */
 .theme-quick-toggle .theme-icon-sun {
   display: none;

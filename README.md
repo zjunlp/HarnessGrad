@@ -660,7 +660,7 @@ location /codex-mock/ {
 
 ### 右侧工作台插件
 
-点击会话页头的 **Workbench** 打开右侧工作台。面板可收起、拖宽或展开，在窄屏上以抽屉显示。同一 WebUI 可以安装多个插件，每条会话可从右栏选择工作台。浏览器保存会话的插件选择，安装不同版本可并存。
+点击会话页头的 **Workbench** 打开右侧工作台。面板可收起、拖宽或展开，在窄屏上以抽屉显示。同一 WebUI 可以安装多个插件，右栏下拉框为每个插件列出最新版本。浏览器保存每条会话的插件选择，旧会话可以继续使用已安装的历史版本。
 
 ```bash
 npm run workbench:install -- examples/workbenches/station-observations.json --set-default
@@ -701,10 +701,33 @@ npm run workbench:install -- workbenches/cadcraft
 
 - `cadcraft_list_commands` 从浏览器 CADCraft 读取原生命令目录，包括参数说明、当前可用状态和调用方式。
 - `cadcraft_inspect_drawing` 和 `cadcraft_query` 读取实时图纸。可查询选区、按 handle 查找对象，或使用 CADCraft 的原生测量和查询命令。
-- `cadcraft_run_command` 使用同一个入口调用 CADCraft 的绘制、移动、属性修改、修剪等命令。它在右栏展示命令、参数和目标，用户确认后执行，并返回 CADCraft 的真实回执。改圆时额外预览原圆和修改后的圆。图纸或选区变化时须重新确认。
-- `cadcraft_add_geometry` 可追加直线、矩形、圆和多段线。右栏预览修改，点击 **追加到图纸** 后才执行，并将新对象的 handle 返回给 Agent。拒绝修改或图纸版本变化会返回相应的结果。一次追加共用一个撤销组。
+- `cadcraft_run_command` 使用同一个入口调用 CADCraft 的绘制、移动、属性修改、修剪等命令，并返回 CADCraft 的真实回执。需要确认时，右栏展示命令、参数和目标，改圆时额外预览原圆和修改后的圆。图纸或选区变化时须重新读取。
+- `cadcraft_add_geometry` 可追加直线、矩形、圆和多段线，并将新对象的 handle 返回给 Agent。需要确认时，右栏预览修改，点击 **追加到图纸** 后执行。一次追加共用一个撤销组。
 
 通用工具由 Codex App Server 在创建会话时注册，调用仅发给提交该轮消息的浏览器页。原生命令的发现沿用 CADCraft 目录，打开、保存、脚本和编辑器对话框由用户在界面操作。已有会话可以继续使用原插件版本。升级时先导出未保存的图纸，再在新版工作台的新会话打开。 [命令分组与路由](workbenches/cadcraft/src/commands.mjs)
+
+#### Blender
+
+访问 `?workbench=blender`。右栏连接服务器上的原版 Blender 桌面，可以直接使用视口、场景树、编辑模式和时间轴。点击 **打开 .blend** 上传项目，点击 **保存 .blend** 后可以下载文件。
+
+在右侧选择一个对象后，左侧可以直接发送「读取当前选区，把选中的网格沿 X 移动 2 个单位」。Agent 会读取同一实例中的选区和版本，可查询 Blender 原生命令及参数。Blender 执行命令后返回实际状态。命令目录包含物体、网格、变换、曲线、UV、姿态和动画等工具组，按当前上下文判断可用性。文件操作使用独立工具。保存后的项目会记录在 `${CODEX_HOME}/web-ui/blender-projects/`，原标签页刷新时可以重新连接。
+
+Blender 和 CADCraft 跟随 WebUI 当轮权限。**Full access** 直接执行 Agent 的工作台编辑及保存工具，**Ask when needed** 在右栏请求确认。计划模式只允许读取。执行修改时仍会校验图纸或场景的版本和选区。
+
+在运行 WebUI 的 Linux 机器上准备原版 Blender、`Xvfb`、`xauth` 和 `x11vnc`。Blender 可以使用官方发行包直接解压。 [Linux 安装文档](https://docs.blender.org/manual/en/latest/getting_started/installing/linux.html) · [noVNC](https://novnc.com/)
+
+```bash
+npm --prefix workbenches/blender ci
+npm --prefix workbenches/blender run build
+npm run workbench:install -- workbenches/blender
+BLENDER_WORKBENCH_BIN=/path/to/blender \
+BLENDER_WORKBENCH_VNC=/path/to/x11vnc \
+npm run dev -- --port 8766
+```
+
+两个环境变量分别指定可执行文件，也可直接从 `PATH` 查找。显示和 VNC 启动后仅通过 WebUI 访问。默认用软件 OpenGL 绘制远程视口。已有适用的显示配置时可用 `BLENDER_WORKBENCH_SOFTWARE=0` 关闭强制软件渲染。
+
+上传应包含所用素材，或先在 Blender 里用 **Pack Resources** 将资源打包到 `.blend`。上传大小使用 WebUI 的单文件限制。
 
 #### 独立工作台包
 

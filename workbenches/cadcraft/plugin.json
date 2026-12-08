@@ -1,7 +1,9 @@
 {
   "format": "domain-workbench.v1",
   "id": "cadcraft",
-  "version": "1.2.0",
+  "version": "1.2.1",
+  "replacesVersions": ["1.2.0"],
+  "followsSessionApproval": true,
   "title": "CAD 图纸",
   "entry": "dist/index.html",
   "hostBridgeVersion": 1,
@@ -33,7 +35,7 @@
     },
     {
       "name": "cadcraft_add_geometry",
-      "description": "Request approval to append geometry to the live browser drawing in model space and current layer. Provide actual 2D world coordinates and drawing units. The call waits for the user to approve or decline in the workbench, then returns the real outcome. One successful batch is one undo step.",
+      "description": "Append geometry to the live browser drawing in model space and current layer, following the session approval mode. Provide actual 2D world coordinates and drawing units. Returns the real outcome. One successful batch is one undo step.",
       "access": "confirm",
       "inputSchema": {
         "type": "object",
@@ -217,7 +219,7 @@
     },
     {
       "name": "cadcraft_run_command",
-      "description": "Run a native CAD drawing/editing command after the user approves it in the workbench. First look up the command and its parameter signature with cadcraft_list_commands. Read the current drawing revision. Prefer explicit object handles. Examples include properties.set to modify an existing circle or line, move, trim, fillet, and layer.set. Returns the live CAD command receipt.",
+      "description": "Run a native CAD drawing/editing command following the session approval mode. First look up the command and its parameter signature with cadcraft_list_commands. Read the current drawing revision. Prefer explicit object handles. Examples include properties.set to modify an existing circle or line, move, trim, fillet, and layer.set. Returns the live CAD command receipt.",
       "access": "confirm",
       "inputSchema": {
         "type": "object",
