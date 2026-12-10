@@ -1006,6 +1006,19 @@ def parse_usage_lines(transcript: str) -> dict | None:
             and observation['cache_read_complete'] else None)
 
 
+def _cli_usage_records(transcript):
+    records = []
+    for line_index, line in enumerate((transcript or '').splitlines()):
+        if line.strip().startswith(DASH_USAGE_PREFIX):
+            try:
+                payload = json.loads(line.strip()[len(DASH_USAGE_PREFIX):])
+            except (ValueError, TypeError):
+                payload = None
+            records.append((line_index, payload, 'dsh-usage'))
+    records.extend(_siblings.load('pi_improver').usage_records(transcript))
+    return records
+
+
 def _cli_usage_observation(transcript, capture_complete=True):
     """Reported lower bounds and explicit totals; no missing field becomes zero."""
     lower = {'input': 0, 'output': 0, 'cache_read': 0, 'calls': 0}
@@ -1016,14 +1029,8 @@ def _cli_usage_observation(transcript, capture_complete=True):
     reported_total = 0
     found = False
     seen = {}
-    for line in (transcript or '').splitlines():
-        if not line.strip().startswith(DASH_USAGE_PREFIX):
-            continue
+    for _, value, _ in _cli_usage_records(transcript):
         found = True
-        try:
-            value = json.loads(line.strip()[len(DASH_USAGE_PREFIX):])
-        except (ValueError, TypeError):
-            value = None
         if not isinstance(value, dict):
             canonical = totals_complete = False
             cache_complete = False
@@ -1499,16 +1506,9 @@ def _keep_improver_audit(result: dict, improver_ws: Path) -> list[str]:
     records = []
     seen_identities = {}
     duplicate_identity = False
-    for line_index, line in enumerate(transcript.splitlines()):
-        line = line.strip()
-        if not line.startswith(DASH_USAGE_PREFIX):
-            continue
+    for line_index, payload, event_source in _cli_usage_records(transcript):
         record = {"ordinal": len(records) + 1, "line_index": line_index,
-                  "retries": None, "provider_seconds": None}
-        try:
-            payload = json.loads(line[len(DASH_USAGE_PREFIX):])
-        except (ValueError, TypeError):
-            payload = None
+                  "event_source": event_source, "retries": None, "provider_seconds": None}
         valid = isinstance(payload, dict)
         coverage = {}
         for provider_field, field in (("input_tokens", "input"),
@@ -1534,7 +1534,10 @@ def _keep_improver_audit(result: dict, improver_ws: Path) -> list[str]:
         elif identity is not None:
             seen_identities[identity] = record['ordinal']
         record['provider_calls'] = None
-        record['call_count_basis'] = 'usage_observation_not_provider_request_count'
+        record['call_count_basis'] = {
+            'pi-message-end': 'native_assistant_message_end_not_http_request_count',
+            'pi-message-incomplete': 'unfinished_native_assistant_message_not_http_request_count',
+        }.get(event_source, 'usage_observation_not_provider_request_count')
         records.append(record)
     complete_usage = None
     if records:
@@ -1763,6 +1766,7 @@ def _ask_cli(prompt: str, base: Path, parent: Path, improver: dict, *,
         _LAST_IMPROVER.clear()
         _LAST_IMPROVER.update({
             "exit_code": reported.get("exit_code"),
+            **{key: reported[key] for key in ('process_exit_code', 'completion_error') if key in reported},
             "seconds": reported.get("seconds"),
             "files_changed": len(result.get("files") or []),
             "env_withheld": reported.get("env_withheld"),
@@ -1789,6 +1793,10 @@ def _ask_cli(prompt: str, base: Path, parent: Path, improver: dict, *,
         try:
             _keep_improver_transcript(result, workspace)
             _keep_improver_audit(result, workspace)
+            if improver.get('argv_style') == 'pi' and result['exit_code'] != 0:
+                raise UnparseableReply(
+                    f"Pi improver turn failed ({result['exit_code']}): "
+                    + str(reported.get('completion_error') or 'native process did not complete'))
             declared_terminal = stop_status.terminal_stop(result)
             if declared_terminal:
                 raise stop_status.TerminalStop(declared_terminal)

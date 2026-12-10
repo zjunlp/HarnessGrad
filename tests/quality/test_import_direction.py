@@ -19,6 +19,8 @@ SOURCE_DIRS = ("data", "eval", "harnessgrad", "tools", "console")
 # Small extracted units have explicit dependencies, including stdlib capabilities.
 # Keep these separate from permissions: extraction must not grant a reverse edge.
 EXTRACTED_UNIT_IMPORTS = {
+    # Shared sandbox metadata is a leaf protocol, never method execution.
+    "methods/pi_model_options.py": {"json", "re"},
     # Byte commitments and the built-in release reader are leaf modules.
     "harnessgrad/provenance/runtime_content.py": {"__future__", "hashlib", "json", "pathlib", "re"},
     "harnessgrad/provenance/published_h0.py": {"__future__", "hashlib", "io", "json", "pathlib", "tarfile"},
@@ -56,7 +58,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/datasets/runtime_identity.py": {"__future__", "contextlib", "hashlib", "json", "pathlib", "re", "subprocess", "sys", "harnessgrad.datasets.runtime", "harnessgrad.datasets.task_python", "harnessgrad.provenance.native_judge_identity", "harnessgrad.execution.candidate_runtime", "data.scaffolds.registry", "data.scaffolds.custom_split", "eval.run.metrics", "harnessgrad.provenance.runtime_content"},
     "harnessgrad/datasets/runtime.py": {"__future__", "concurrent.futures", "contextlib", "contextvars", "copy", "hashlib", "json", "os", "pathlib", "platform", "re", "shutil", "signal", "stat", "subprocess", "sys", "tempfile", "threading", "time", "weakref", "harnessgrad.paths", "harnessgrad.execution.python_runtime.python_artifacts"},
     "harnessgrad/execution/candidate_runtime.py": {"__future__", "contextlib", "json", "os", "pathlib", "tempfile", "harnessgrad.core.snapshot", "eval.ckpt.source_tree", "eval.containers.external_runtime", "eval.containers.npm_runtime", "harnessgrad.execution.python_runtime.python_harness_runtime", "harnessgrad.execution.python_runtime.python_exec_runtime", "harnessgrad.provenance.runtime_content", "harnessgrad.execution.python_runtime.python_artifacts"},
-    "harnessgrad/improvers/resolver.py": {"__future__", "argparse", "hashlib", "json", "os", "re", "shutil", "subprocess", "sys", "pathlib", "tempfile", "harnessgrad.config", "eval.containers.sandbox"},
+    "harnessgrad/improvers/resolver.py": {"__future__", "argparse", "hashlib", "json", "os", "re", "shutil", "subprocess", "sys", "pathlib", "tempfile", "harnessgrad.config", "eval.containers.sandbox", "methods.pi_model_options"},
     "harnessgrad/execution/harness_validation.py": {"__future__", "argparse", "contextlib", "hashlib", "json", "shutil", "stat", "subprocess", "sys", "tempfile", "pathlib", "os", "eval.ckpt.source_tree", "eval.containers.sandbox", "eval.containers.bun_runtime", "eval.containers.external_runtime", "eval.containers.npm_runtime", "eval.service.mock_model", "eval.service.modelgate", "eval.service.native_model_route", "harnessgrad.execution.candidate_runtime", "harnessgrad.execution.python_runtime.python_harness_runtime", "harnessgrad.execution.python_runtime.python_exec_runtime", "harnessgrad.execution.python_runtime"},
     "harnessgrad/execution/tool_call_probe.py": {"__future__", "json", "urllib.error", "urllib.request"},
     "harnessgrad/execution/bubblewrap.py": {"__future__", "os", "pathlib", "shutil"},
@@ -686,9 +688,11 @@ def _imports(file: str, text: str, modules: set[str]) -> list[ImportEdge]:
 
 
 def _source_paths(root: Path) -> list[Path]:
+    shared = root / "methods/pi_model_options.py"
     return sorted(path for directory in SOURCE_DIRS
                   for path in (root / directory).rglob("*.py")
-                  if "__pycache__" not in path.parts) + [root / "driver.py"]
+                  if "__pycache__" not in path.parts) + [root / "driver.py"] + (
+                      [shared] if shared.is_file() else [])
 
 
 def _source_imports(root: Path) -> list[ImportEdge]:

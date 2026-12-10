@@ -223,8 +223,9 @@ def resolve_readiness(request: ImproverRequest, *, reporter, load_config,
                         level="error")
                     return ImproverReadiness(improver, improver_tool_calls, improver_tool_calls_detail, refused=True)
         else:
-            improver_tool_calls_detail = ("the CLI's provider is built in, so its endpoint "
-                                          "cannot be probed from here")
+            improver_tool_calls_detail = ("capability is checked by the native Pi turn, not a separate API probe"
+                if improver.get('argv_style') == 'pi' else
+                "the CLI's provider is built in, so its endpoint cannot be probed from here")
         reporter.note(
             "improver tool calls: "
             + ("yes" if improver_tool_calls else

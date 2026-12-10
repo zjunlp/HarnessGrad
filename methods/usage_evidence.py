@@ -8,7 +8,7 @@ FIELDS = frozenset({'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWrit
 RAW = frozenset({'input_tokens', 'output_tokens', 'prompt_tokens', 'completion_tokens',
                  'total_tokens', 'prompt_cache_hit_tokens', 'prompt_cache_miss_tokens',
                  'cache_read_input_tokens', 'cache_creation_input_tokens', 'reasoning_tokens',
-                 'input', 'output', 'cacheRead', 'cacheWrite', 'total', *FIELDS})
+                 'input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'total', *FIELDS})
 
 
 def usage_evidence(payload):
