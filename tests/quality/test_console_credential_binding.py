@@ -67,6 +67,7 @@ def ready(console, tmp_path, monkeypatch):
         monkeypatch.setattr(console, name, value)
     monkeypatch.setattr(console, "python_supported", lambda: True)
     monkeypatch.setattr(console, "sandbox_supported", lambda: SimpleNamespace(ok=True, detail="fixture"))
+    monkeypatch.setattr(console, "loop_runtime_preflight", lambda: (200, {}))
     monkeypatch.setattr(console, "adapters", lambda: [{"name": "demo"}])
     monkeypatch.setattr(console, "base_harnesses", lambda: ["loop"])
     monkeypatch.setattr(console, "improvers", lambda: [{"name": "authored-cli", "kind": "cli", "model": ""}])

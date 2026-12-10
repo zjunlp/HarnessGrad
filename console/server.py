@@ -658,10 +658,26 @@ def new_run_id(form: dict) -> str:
 
 def guard_launch(form: dict, *, preview_key_pending: bool = False, preview_meta_key_pending: bool = False,
                  resolve_environment=None) -> tuple[int, dict]:
-    return launch.validate_launch_request(form, paths=_launch_paths(), catalogue=_launch_catalogue(),
+    code, fields = launch.validate_launch_request(form, paths=_launch_paths(), catalogue=_launch_catalogue(),
         python_supported=python_supported, sandbox_supported=sandbox_supported,
         budget_capacity=budget_capacity, launch_env=resolve_environment or launch_env,
         preview_key_pending=preview_key_pending, preview_meta_key_pending=preview_meta_key_pending)
+    if code == 200 and form.get("harness") == "loop":
+        return loop_runtime_preflight()
+    return code, fields
+
+
+def loop_runtime_preflight():
+    from harnessgrad.orchestration.readiness import native_harness_runtime_check
+    check = native_harness_runtime_check(PLATFORM / "base_harness" / "loop")
+    if check is None or check.ok:
+        return 200, {}
+    if check.required:
+        return 400, {"error": "loop-runtime-invalid", "detail": check.detail}
+    if not shutil.which("uv"):
+        return 400, {"error": "loop-runtime-unavailable",
+                     "detail": "Loop 运行环境尚未准备，且缺少 uv。Install uv and prepare the Loop runtime."}
+    return 200, {"warning": "loop-runtime-unprepared"}
 
 
 def sandbox_supported():

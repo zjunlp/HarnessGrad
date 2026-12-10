@@ -41,7 +41,7 @@ export interface Catalogue {
 }
 
 export interface Preview {
-  preflight: { ok: boolean; error?: string; detail?: string };
+  preflight: { ok: boolean; error?: string; detail?: string; warning?: string };
   argv?: string[];
   scope?: {
     dataset?: string;

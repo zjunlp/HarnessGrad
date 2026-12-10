@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlparse
 from console.common.settings import display_base_url
+from harnessgrad.experiment.config import python_method_command
 
 
 @dataclass(frozen=True)
@@ -204,6 +205,10 @@ def _custom_method(form, paths):
     return data, digest
 
 
+def _snapshot_filename(method, digest):
+    return f"{method.removeprefix('custom:')}.{digest}.py"
+
+
 def build_argv(form: dict, run_id: str, *, paths, budget_capacity, installation=None) -> list[str]:
     """预览与真正起跑**共用这一个函数** —— 否则"预览的命令"和"实际跑的命令"迟早分叉。"""
     jobs = int(form["jobs"])
@@ -219,6 +224,14 @@ def build_argv(form: dict, run_id: str, *, paths, budget_capacity, installation=
                   "--expected-harness-filesystem-sha256", str(form.get('candidate_filesystem_sha256') or candidate[2])]
     else:
         source = ["--harness", str(form["harness"])]
+    method_args = []
+    method = str(form.get("method") or "").strip()
+    if method and not single:
+        script = paths.methods_root / method / "run.py"
+        if method.startswith("custom:"):
+            digest = form.get("custom_method_sha256") or _custom_method(form, paths)[1]
+            script = paths.launch_dir / "method-sources" / run_id / _snapshot_filename(method, digest)
+        method_args = ["--method-entrypoint", python_method_command(script)]
     return [sys.executable, str(paths.driver),
             *source,
             "--dataset", str(form["dataset"]),
@@ -229,11 +242,7 @@ def build_argv(form: dict, run_id: str, *, paths, budget_capacity, installation=
             "--trials", str(int(form["trials"])),
             "--jobs", str(jobs),
             "--fail-on-incomplete",
-            *(["--method-entrypoint", shlex.join([sys.executable, str(paths.launch_dir / 'method-sources' / run_id / 'run.py')])
-               if str(form.get('method') or '').startswith('custom:') else
-               str(paths.methods_root / str(form["method"]) / "run.py")]
-              if str(form.get("method") or "").strip() not in ("", "none")
-              and not (single and str(form.get('method') or '').startswith('custom:')) else []),
+            *method_args,
             "--improver", improver,
             *(["--improver-model", improver_model] if improver_model and improver != "none" else []),
             "--run-id", run_id,
@@ -308,6 +317,10 @@ def _host_capabilities(form, paths, catalogue, python_supported, sandbox_support
             return 400, {"error": "unknown-method",
                          "detail": f"methods/{method}/run.py 不存在；可选："
                                    + ", ".join(sorted(available))}
+        from harnessgrad.execution.method_runner import _check_method_entrypoint
+        problem = _check_method_entrypoint(shlex.split(python_method_command(entry)))
+        if problem:
+            return 400, {"error": "invalid-method-entrypoint", "detail": problem}
     return None
 
 
@@ -498,7 +511,8 @@ def start(form: dict, *, paths, catalogue, plan, make_run_id, spawn, base_enviro
                 methods_fd = os.open('method-sources', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
                 os.mkdir(run_id, 0o700, dir_fd=methods_fd)
                 run_fd = os.open(run_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=methods_fd)
-                fd = os.open('run.py', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=run_fd)
+                filename = _snapshot_filename(form['method'], digest)
+                fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=run_fd)
                 with os.fdopen(fd, 'wb') as stream:
                     stream.write(data)
                     stream.flush()

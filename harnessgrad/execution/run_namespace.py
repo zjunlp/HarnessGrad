@@ -48,7 +48,7 @@ def driver_lock(args, run_id):
 
 
 def _paths(args, run_id):
-    if not run_id or Path(run_id).name != run_id or run_id in ('.', '..'):
+    if not run_id or Path(run_id).name != run_id or run_id in ('.', '..', '.driver-locks'):
         raise NamespaceRefused('run ID must be a single path component')
     run = Path(args.runs_root).resolve() / run_id
     work = Path(args.work_root).resolve() / run_id
