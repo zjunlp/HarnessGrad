@@ -1,4 +1,5 @@
 """Offline, synthetic tests for the workbench selection boundary."""
+from email.parser import Parser
 import importlib.util
 from pathlib import Path
 from unittest.mock import Mock
@@ -39,7 +40,7 @@ def request(server, body):
     class Fake:
         path = "/api/workbench/edit"
         _api_guard = lambda self: True
-        _post_framing = lambda self, **kw: True
+        headers = Parser().parsestr("Content-Type: application/json\nContent-Length: 2\n")
         _json_body = lambda self: body
         _send = lambda self, payload, code=200: (code, payload)
     return server.Handler.do_POST(Fake())

@@ -36,6 +36,9 @@ def loads(raw, *a, **k):
     return original_loads(raw, *a, **k)
 json.loads = loads
 def handle(op, arguments):
+    if op == 'environment':
+        return {'customization_settings': sorted(k for k in os.environ if k.startswith('HG_CUSTOMIZATION_')),
+                'fixture': os.environ.get('HG_TEST_RELAY_MARKER')}
     if op == 'handler':
         raise ValueError('private-handler-detail')
     if op == 'serialization':
@@ -51,7 +54,8 @@ failed = relay.receipt['errors'] > relay.receipt['request_errors']
 Path(args.receipt).write_text(json.dumps({'transport': relay.receipt,
     'failure_detail': {'type': 'FixtureError', 'message': 'private-receipt-detail',
                        'traceback': 'private-receipt-trace'}}))
-Path(os.environ['HG_RELAY_RECORD_PATH']).write_text(json.dumps({'private': 'private-episode-detail'}))
+if 'HG_RELAY_RECORD_PATH' in os.environ:
+    Path(os.environ['HG_RELAY_RECORD_PATH']).write_text(json.dumps({'private': 'private-episode-detail'}))
 raise SystemExit(int(failed))
 '''
 
@@ -62,6 +66,21 @@ def setup(tmp_path):
     script.write_text(PROGRAM.replace('REPO', repr(str(ROOT))))
     return {'tool_relay': {'program': str(script), 'python': sys.executable,
                           'content': 'normal', 'record': {'path': 'trusted_episode'}}}
+
+
+@pytest.mark.parametrize('recording', [False, True])
+def test_relay_subprocess_filters_customization_environment(setup, monkeypatch, recording):
+    if not recording:
+        setup['tool_relay'].pop('record')
+    monkeypatch.setenv('HG_CUSTOMIZATION_API_KEY', 'synthetic-customization-key')
+    monkeypatch.setenv('HG_CUSTOMIZATION_MODEL', 'synthetic-customization-model')
+    monkeypatch.setenv('HG_TEST_RELAY_MARKER', 'fixture')
+    relay = tool_relay.start(setup, context=CONTEXT)
+    try:
+        assert tool_transport.call(relay.path, 'environment') == {
+            'customization_settings': [], 'fixture': 'fixture'}
+    finally:
+        relay.cleanup()
 
 
 @pytest.mark.parametrize('operation,category,error_type', [

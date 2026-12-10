@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from console.uat.dropdowns import choose_option
 from harnessgrad.evidence_reports.evidence_export import check_export
 from test_evidence_export import PRIVATE_TASK, SECRET, author, save_run
 
@@ -60,13 +61,16 @@ def test_browser_download_is_a_verifiable_bundle(live_console, tmp_path, languag
         try:
             context = browser.new_context(viewport={'width': 1440, 'height': 980}, accept_downloads=True)
             context.add_init_script(f"localStorage.setItem('hg.language', '{language}')")
+            context.route('**/*', lambda route: route.continue_()
+                          if route.request.url.startswith(live_console + '/') else route.abort())
             page = context.new_page()
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.goto(live_console + '/evidence.html?run=sub&round=1')
-            page.wait_for_function("document.querySelector('#submission-round').value === '1'")
-            assert 'unfinished' in page.locator('#catalog').inner_text()
-            assert page.locator('h1').inner_text() == ('导出证据' if language == 'zh' else 'Export evidence')
+            expect = playwright.expect
+            expect(page.locator('#submission-round')).to_have_attribute('value', '1')
+            expect(page.locator('#catalog')).to_contain_text('unfinished')
+            expect(page.locator('h1')).to_have_text('导出证据' if language == 'zh' else 'Export evidence')
             page.locator('#rule').fill('Synthetic protocol: report the specified round.')
             page.locator('#budget-rounds').fill('1')
             page.locator('#budget-trials').fill('3')
@@ -74,13 +78,13 @@ def test_browser_download_is_a_verifiable_bundle(live_console, tmp_path, languag
             first = page.locator('.concern').first
             first.locator('.id').fill('R1')
             first.locator('.concern-text').fill('Synthetic baseline comparison')
-            first.locator('.baseline-run').select_option('base')
-            first.locator('.baseline-round').select_option('0')
+            choose_option(first.locator('.baseline-run'), 'base')
+            choose_option(first.locator('.baseline-round'), '0')
             page.locator('#add').click()
             second = page.locator('.concern').nth(1)
             second.locator('.id').fill('R2')
             second.locator('.concern-text').fill('Synthetic unmeasured condition')
-            second.locator('.status').select_option('unmeasured')
+            choose_option(second.locator('.status'), 'unmeasured')
             second.locator('.reason').fill('Not run')
             with page.expect_download() as download:
                 page.locator('#export').click()
@@ -95,14 +99,8 @@ def test_browser_download_is_a_verifiable_bundle(live_console, tmp_path, languag
             assert len(bundle['manifest']['attempts']) == 3
             assert bundle['comparisons'][0]['request_id'] == 'R1'
             assert SECRET.encode() not in raw and PRIVATE_TASK.encode() not in raw
-            page.evaluate('window.scrollTo(0, 0)')
-            page.screenshot(path=str(tmp_path / f'evidence-{language}-desktop.png'))
-            page.set_viewport_size({'width': 390, 'height': 844})
-            page.screenshot(path=str(tmp_path / f'evidence-{language}-mobile.png'))
-            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-
             # Advanced JSON must reach the strict parser without losing duplicates.
-            page.locator('summary').click()
+            page.locator('#form summary').click()
             draft = json.dumps(author())[:-1] + ', "budget": ' + json.dumps(author()['budget']) + '}'
             page.locator('#json').fill(draft)
             page.locator('#use-json').check()

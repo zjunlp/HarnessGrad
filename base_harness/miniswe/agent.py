@@ -163,7 +163,7 @@ def child_environment(parent: dict, scratch: Path, *, managed: bool = False) -> 
     """Private mini state; managed CLI isolation leaves task Python settings intact."""
     blocked = {"CODEX_HOME", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY",
                "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY"}
-    prefixes = ("MSWEA_", "LITELLM_", "OPENAI_", "HG_METHOD_", "HG_ENV_", "HG_JUDGE_")
+    prefixes = ("MSWEA_", "LITELLM_", "OPENAI_", "HG_METHOD_", "HG_CUSTOMIZATION_", "HG_ENV_", "HG_JUDGE_")
     child = {k: v for k, v in parent.items() if k not in blocked and not k.startswith(prefixes)
              and (managed or not k.startswith("PYTHON") or k == "PYTHONPATH")}
     for variable, folder in {"HOME": "home", "USERPROFILE": "home", "XDG_CONFIG_HOME": "config",
@@ -340,7 +340,7 @@ def write_trace(trajectory: Path, record) -> dict:
 def run(task: dict, workdir: Path) -> int:
     workdir = workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HG_METHOD_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HG_METHOD_", "HG_CUSTOMIZATION_"))}
     backend = env.get("HG_AGENT_BACKEND", "mock")
     model = _model(env, backend)
     server = None

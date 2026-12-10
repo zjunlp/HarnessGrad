@@ -26,6 +26,24 @@ os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.fixture
+def unit_check_library(tmp_path):
+    from harnessgrad.plugins.library import import_package
+
+    library = tmp_path / 'example-plugins'
+    import_package(ROOT / 'tests/fixtures/plugins/unit-check', library, version='1.0.0')
+    return library
+
+
+@pytest.fixture
+def delivery_check_library(tmp_path):
+    from harnessgrad.plugins.library import import_package
+
+    library = tmp_path / 'example-plugins'
+    import_package(ROOT / 'tests/fixtures/plugins/delivery-check', library, version='1.0.0')
+    return library
+
+
 @pytest.fixture(scope="module")
 def scienceworld_goldpaths_archive():
     """Optional original source for fold/study checks; invalid bytes must fail."""

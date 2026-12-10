@@ -1,6 +1,7 @@
 """Authored launch ports, persistence and detach lifecycle; no actual driver/model."""
 import json
 from dataclasses import replace
+from email.parser import Parser
 from pathlib import Path
 import shutil
 import tempfile
@@ -9,7 +10,10 @@ from types import SimpleNamespace
 import pytest
 
 from base_harness.opencode import opencode_runtime
-from console import catalogue, custom_methods, launch, server, settings
+from console import server
+from console.common import settings
+from console.experiments import catalogue, custom_methods, launch
+from eval.service.web_gateway import validate_proxy_url
 from tools import install_harness
 from tools.harness_setup import installation_store
 
@@ -33,7 +37,8 @@ def ready(tmp_path):
         lambda: [{'name': 'authored-cli', 'kind': 'cli', 'model': ''},
                  {'name': 'endpoint', 'kind': 'openai', 'model': 'suggested'}],
         lambda: ['mock'], lambda: [])
-    store = settings.SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {})
+    store = settings.SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {},
+                                   validate_proxy_url=validate_proxy_url)
     environment = lambda data: launch.build_environment(data, load_settings=store.read)
     validate = lambda data, **kwargs: launch.validate_launch_request(data, paths=paths,
         catalogue=catalog, python_supported=lambda: True,
@@ -155,14 +160,8 @@ def test_console_selects_legacy_opencode_npm_only_as_fixed(old_opencode_npm):
     old_v1 = release.with_name("1.19.5")
     shutil.copytree(release, old_v1)
     old_manifest = old_v1 / harness.relative_to(release) / "harness.json"
-    modules = old_manifest.parent.parent / "package/node_modules"
-    package = modules / opencode_runtime.PACKAGES["1"]
-    (modules / opencode_runtime.NPM_PACKAGE).rename(package)
-    (package / "package.json").write_text(json.dumps({"name": package.name, "version": "1.19.5"}))
-    legacy = opencode_runtime.installation(package / "bin/opencode")
     fields = json.loads(old_manifest.read_text())
-    fields.update(runtime_paths=legacy["runtime_paths"])
-    fields[opencode_runtime.RECORD] = legacy
+    fields[opencode_runtime.RECORD].update(version="1.19.5", profile="1")
     old_manifest.write_text(json.dumps(fields))
     old_receipt = old_v1 / "installation.json"
     receipt = json.loads(old_receipt.read_text())
@@ -171,7 +170,7 @@ def test_console_selects_legacy_opencode_npm_only_as_fixed(old_opencode_npm):
     options = installation_store.catalogue(root, ["opencode"], install_harness.verified_versions,
                                            install_harness._version_key)["opencode"]
     assert options == {"default_mode": "editable", "modes": {
-        "editable": [], "fixed": [{"version": "2.4.2", "verified": True}, {"version": "1.19.5", "verified": True}],
+        "editable": [], "fixed": [{"version": "2.4.2", "verified": True}],
     }}
 
     def select(mode, version):
@@ -184,7 +183,8 @@ def test_console_selects_legacy_opencode_npm_only_as_fixed(old_opencode_npm):
         assert selected["verified"]
     with pytest.raises(ValueError, match="No usable installation of opencode editable"):
         select(None, None)
-    assert select("fixed", "1.19.5")["argv"][:2] == ["--harness-path", str(old_manifest.parent)]
+    with pytest.raises(ValueError, match="requires an exact v2 release"):
+        select("fixed", "1.19.5")
 
     lock = harness.parent / "package/package-lock.json"
     lock.write_text("changed lock\n")
@@ -371,15 +371,15 @@ def test_settings_owner_preserves_alias_binding_format_and_permissions(tmp_path)
     legacy = tmp_path / 'legacy.json'
     legacy.write_text(json.dumps({'base_url': 'http://legacy.invalid/v1', 'api_key': 'legacy-key'}))
     store = settings.SettingsStore(path, legacy, {'HG_CONSOLE_TASK_BASE_URL': 'http://solver.invalid/v1',
-                                                 'HG_CONSOLE_TASK_API_KEY': 'task-key'})
-    current = store.read()
-    merged = store.write({'chat': {'model': 'editor'}, 'task': {'model': 'solver'}}, current=current)
+                                                 'HG_CONSOLE_TASK_API_KEY': 'task-key'},
+                                   validate_proxy_url=validate_proxy_url)
+    merged = store.write({'chat': {'model': 'editor'}, 'task': {'model': 'solver'}})
     assert merged['meta']['api_key'] == 'legacy-key' and merged['meta']['model'] == 'editor'
     assert path.read_text() == json.dumps(merged, indent=1) + '\n'
     assert path.stat().st_mode & 0o777 == 0o600
     assert set(json.loads(path.read_text())) == {'task', 'meta', 'assistant'}
     with pytest.raises(ValueError, match='explicit API key'):
-        store.write({'task': {'base_url': 'http://other.invalid/v1'}}, current=store.read())
+        store.write({'task': {'base_url': 'http://other.invalid/v1'}})
     public = settings.redacted(store.read())
     assert 'task-key' not in json.dumps(public) and public['task']['api_key_set']
 
@@ -607,7 +607,7 @@ def test_lost_http_response_does_not_retry_or_kill_detached_launch(ready, monkey
     handler = object.__new__(server.Handler)
     handler.path = '/api/runs'
     handler._api_guard = lambda: True
-    handler._post_framing = lambda **kwargs: True
+    handler.headers = Parser().parsestr("Content-Type: application/json\nContent-Length: 2\n")
     handler._json_body = lambda: form()
     def cancelled(*args, **kwargs):
         raise BrokenPipeError('authored client disconnected')

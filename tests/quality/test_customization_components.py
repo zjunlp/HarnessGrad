@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harnessgrad.customization.review import input_digest, review_proposal
+from harnessgrad.customization.text_edit.review import input_digest, review_proposal
 from harnessgrad.improvement.contracts import Feedback, text_diff
 
 ROOT = Path(__file__).resolve().parents[2]

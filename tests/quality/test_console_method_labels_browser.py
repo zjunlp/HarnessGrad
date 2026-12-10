@@ -4,6 +4,9 @@ from urllib.parse import urlparse
 
 import pytest
 
+from console.uat.dropdowns import choose_option, dropdown_popup
+from console.web.transport import static_path
+
 playwright = pytest.importorskip('playwright.sync_api')
 STATIC = Path(__file__).resolve().parents[2] / 'console' / 'static'
 
@@ -42,8 +45,8 @@ def test_launch_method_options(language, default):
                 return route.fulfill(json={'argv': [], 'preflight': {'ok': True}})
             if path.startswith('/api/'):
                 return route.fulfill(json={})
-            file = STATIC / path.lstrip('/')
-            if not file.is_file() or file.parent != STATIC:
+            file = static_path(path, root=STATIC)
+            if file is None:
                 return route.fulfill(status=404, body='not found')
             mime = {'.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript'}.get(file.suffix, 'text/plain')
             route.fulfill(status=200, content_type=mime, body=file.read_bytes())
@@ -51,35 +54,41 @@ def test_launch_method_options(language, default):
         context.route('**/*', serve)
         page = context.new_page()
         page.goto('http://console.test/launch.html')
-        page.locator('#f-method').wait_for()
-        options = page.locator('#f-method option').evaluate_all('(els) => els.map(e => [e.value, e.textContent])')
+        method = page.locator('#f-method')
+        method.wait_for()
+        playwright.expect(page.locator('#go')).to_be_enabled()
+        options = dropdown_popup(method).locator('[role="option"]').evaluate_all(
+            '(elements) => elements.map(e => [e.dataset.value, e.textContent])'
+        )
         assert options[1:] == [['gepa', 'GEPA'], ['noop', 'No-op'], ['A', 'A'], ['future_<"&', 'future_<"&']]
         assert options[0][0] == 'none'
-        assert options[0][1] == ('No method (single-point measurement)' if language == 'en' else '不使用方法（只测一个点）')
-        assert '4' in page.locator('#preset-hint').inner_text()
-        assert page.locator('#f-method').input_value() == 'none'
+        assert options[0][1] == ('No method (baseline only)' if language == 'en' else '无改进方法（只测量基线）')
+        playwright.expect(method).to_have_attribute('value', 'none')
         assert page.locator('#f-rounds').input_value() == '0'
         assert previews[-1]['rounds'] == 0
-        page.locator('#f-method').select_option('future_<"&')
-        page.wait_for_function("() => document.querySelector('#f-method').value === 'future_<\"&'")
-        page.wait_for_timeout(100)
-        assert previews[-1]['method'] == 'future_<"&'
+        with page.expect_response(lambda response: urlparse(response.url).path == '/api/launch/preview'
+                                  and response.request.post_data_json['method'] == 'future_<"&'):
+            choose_option(method, 'future_<"&')
         picker = page.locator('#f-improver')
-        assert picker.input_value() == 'dsh'
-        assert picker.locator('option').evaluate_all('(els) => els.map(e => e.value)') == ['dsh', 'other-cli']
+        playwright.expect(picker).to_have_attribute('value', 'dsh')
+        assert dropdown_popup(picker).locator('[role="option"]').evaluate_all(
+            '(elements) => elements.map(e => e.dataset.value)'
+        ) == ['dsh', 'other-cli']
         assert page.locator('#f-improver-model').get_attribute('placeholder') == 'deepseek-flash'
         assert not page.locator('#f-meta-base-url, #f-meta-api-key').count()
-        picker.select_option('other-cli')
+        choose_option(picker, 'other-cli')
         page.wait_for_function("() => document.querySelector('#f-improver-model').placeholder === 'other-model'")
-        page.locator('#f-method').select_option('noop')
-        picker.select_option('none')
+        choose_option(method, 'noop')
+        choose_option(picker, 'none')
         assert page.locator('#f-improver-model').is_disabled()
-        page.locator('#f-method').select_option('gepa')
-        assert picker.input_value() == 'dsh'
-        page.locator('#f-task-base-url').fill('https://user:secret@host.invalid/pathsecret?token=querysecret')
-        page.wait_for_function("() => document.querySelector('#f-task-base-url').value.includes('querysecret')")
-        page.wait_for_timeout(100)
-        assert previews[-1]['task_base_url'].endswith('querysecret')
+        choose_option(method, 'gepa')
+        playwright.expect(picker).to_have_attribute('value', 'dsh')
+        assert page.locator('#f-task-base-url, #f-task-api-key').count() == 0
+        choose_option(page.locator('#f-task-backend'), 'openai')
+        endpoint = 'https://user:secret@host.invalid/pathsecret?token=querysecret'
+        with page.expect_response(lambda response: urlparse(response.url).path == '/api/launch/preview'
+                                  and response.request.post_data_json['task_base_url'] == endpoint):
+            page.locator('#f-task-base-url').fill(endpoint)
         assert all('secret' not in url for _, url in requests)
         assert all(method == ('POST' if urlparse(url).path == '/api/launch/preview' else 'GET') for method, url in requests)
         context.close()

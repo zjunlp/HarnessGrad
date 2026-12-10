@@ -165,7 +165,8 @@ def run(spec,artifact_root,*,task_id,run_id,trial_id,timeout_s):
                      'trial_root':str(scratch/'trials'),'verifier_env':verifier_env}
             request_path=scratch/'request.json';request_path.write_text(json.dumps(request));request_path.chmod(0o600)
             response=scratch/'response.json'
-            env={k:v for k,v in os.environ.items() if not k.startswith(('HG_AGENT_','HG_METHOD_','HG_ENV_','HG_JUDGE_'))
+            env={k:v for k,v in os.environ.items()
+                 if not k.startswith(('HG_AGENT_','HG_METHOD_','HG_CUSTOMIZATION_','HG_ENV_','HG_JUDGE_'))
                  and not any(token in k.upper() for token in ('API_KEY','SECRET','PASSWORD','ACCESS_TOKEN'))}
             env.update(PYTHONDONTWRITEBYTECODE='1',PYTHONPATH='',HOME=str(scratch/'home'))
             Path(env['HOME']).mkdir()

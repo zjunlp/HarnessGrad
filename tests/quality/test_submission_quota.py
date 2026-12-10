@@ -2,7 +2,7 @@
 
 import pytest
 
-from console import submissions as backend
+from console.submission import service as backend
 from test_submission_queue import service_factory
 from test_submission_gate import archive, files
 

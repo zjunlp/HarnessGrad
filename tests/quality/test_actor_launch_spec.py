@@ -40,12 +40,14 @@ def test_actor_environment_keeps_role_and_python_projection_without_mutating_inp
     monkeypatch.setattr(runner, '_improver_credentials', lambda: {'IMPROVER_SENTINEL'})
     for key, value in {'HG_AGENT_API_KEY': 'actor', 'HG_ENV_API_KEY': 'environment-secret',
         'HG_JUDGE_API_KEY': 'scorer-secret', 'HG_METHOD_API_KEY': 'method-secret',
+        'HG_CUSTOMIZATION_API_KEY': 'customization-secret',
         'HARNESSGRAD_SEED': 'service-seed', 'IMPROVER_SENTINEL': 'improver-secret',
         'XDG_RUNTIME_DIR': '/run/user/test', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/test/bus'}.items():
         monkeypatch.setenv(key, value)
     filtered = runner.harness_env()
     assert filtered['HG_AGENT_API_KEY'] == 'actor'
     assert not {'HG_ENV_API_KEY', 'HG_JUDGE_API_KEY', 'HG_METHOD_API_KEY',
+                'HG_CUSTOMIZATION_API_KEY',
                 'HARNESSGRAD_SEED', 'IMPROVER_SENTINEL',
                 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'} & filtered.keys()
     base = {'PATH': '/task/bin', 'PYTHONPATH': 'ambient', 'HG_AGENT_API_KEY': 'actor'}
@@ -98,7 +100,10 @@ def test_runner_serialized_actor_payload_excludes_private_verification_inputs(tm
     (private / 'dependency.py').write_text('SCORER_DEPENDENCY_SENTINEL')
     captured = []
     original_execute = actor_execution.execute
-    interesting = {'HG_AGENT_API_KEY', 'HG_JUDGE_API_KEY', 'HG_ENV_API_KEY', 'HG_METHOD_API_KEY'}
+    private_settings = {f'HG_CUSTOMIZATION_{key}': f'customization-only-{key}' for key in
+                        ('MODEL', 'BASE_URL', 'API_KEY', 'THINKING', 'RESPONSE_FORMAT')}
+    interesting = {'HG_AGENT_API_KEY', 'HG_JUDGE_API_KEY', 'HG_ENV_API_KEY', 'HG_METHOD_API_KEY',
+                   *private_settings}
 
     def inspect(spec, **ports):
         public = asdict(spec)
@@ -125,7 +130,8 @@ def test_runner_serialized_actor_payload_excludes_private_verification_inputs(tm
     monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
     monkeypatch.setenv('HARNESSGRAD_WORK_ROOT', str(tmp_path / 'work'))
     for key, value in {'HG_AGENT_API_KEY': 'ACTOR_ONLY', 'HG_JUDGE_API_KEY': 'SCORER_CREDENTIAL_SENTINEL',
-                       'HG_ENV_API_KEY': 'SERVICE_CREDENTIAL_SENTINEL', 'HG_METHOD_API_KEY': 'METHOD_SECRET'}.items():
+                       'HG_ENV_API_KEY': 'SERVICE_CREDENTIAL_SENTINEL', 'HG_METHOD_API_KEY': 'METHOD_SECRET',
+                       **private_settings}.items():
         monkeypatch.setenv(key, value)
     # Immutable verifier inputs are real and privately validated, never actor binds.
     verifier = {'kind': 'answer', 'expected': 'GOLD_CONTENT_SENTINEL'}
@@ -138,7 +144,7 @@ def test_runner_serialized_actor_payload_excludes_private_verification_inputs(tm
     assert result['verdict']['passed'] and len(captured) == 1
     payload = json.dumps(captured, default=str)
     for sentinel in ('GOLD_CONTENT_SENTINEL', 'SCORER_CREDENTIAL_SENTINEL', 'SCORER_DEPENDENCY_SENTINEL',
-                     'SERVICE_CREDENTIAL_SENTINEL', str(private)):
+                     'SERVICE_CREDENTIAL_SENTINEL', 'METHOD_SECRET', str(private), *private_settings.values()):
         assert sentinel not in payload
     assert captured[0]['backend'] == backend
     assert captured[0]['options']['env']['HG_AGENT_API_KEY'] == 'ACTOR_ONLY'

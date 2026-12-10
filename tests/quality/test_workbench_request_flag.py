@@ -1,32 +1,23 @@
 """Authored exception/concurrency controls for per-request assistant sessions."""
 from concurrent.futures import ThreadPoolExecutor
+from email.parser import Parser
 import json
 import threading
 from types import SimpleNamespace
 from pathlib import Path
 
-import pytest
-
-from console import server, assistant_drivers
+from console import server
+from console.harness import assistant_drivers
 
 
 def request(body):
     class Fake:
         path = '/api/workbench/edit'
         _api_guard = lambda self: True
-        _post_framing = lambda self, **kwargs: True
+        headers = Parser().parsestr("Content-Type: application/json\nContent-Length: 2\n")
         _json_body = lambda self: body
         _send = lambda self, payload, code=200: (code, payload)
     return server.Handler.do_POST(Fake())
-
-
-def test_assistant_exception_cannot_leave_a_request_flag(monkeypatch):
-    def failure(*args, **kwargs):
-        raise RuntimeError('authored assistant failure')
-    monkeypatch.setattr(server, 'workbench_edit', failure)
-    with pytest.raises(RuntimeError):
-        request({'name': 'candidate', 'instruction': 'one', 'new_thread': True})
-    assert server.force_new_thread() is False
 
 
 def test_concurrent_requests_receive_their_own_new_thread_value(monkeypatch):

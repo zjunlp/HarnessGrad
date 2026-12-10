@@ -1,0 +1,130 @@
+.domain-run-hero {
+  display: grid;
+  gap: .875rem;
+}
+
+.domain-run-hero[data-frozen="true"] {
+  background: color-mix(in srgb, var(--ok-soft) 58%, var(--surface-sheet));
+  border-color: var(--ok-line);
+}
+
+.domain-run-hero__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem 1rem;
+}
+
+.domain-run-hero__heading > button {
+  margin-inline-start: auto;
+}
+
+.domain-run-hero__stages {
+  display: flex;
+  flex: 1 1 30rem;
+  min-inline-size: 0;
+  gap: clamp(.25rem, 1.3cqi, .875rem);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.domain-run-hero__stage {
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  align-items: center;
+  gap: .375rem;
+  font-size: .8125rem;
+  color: var(--n-600);
+}
+
+.domain-run-hero__stage:last-child {
+  flex: 0 1 auto;
+}
+
+.domain-run-hero__stage:not(:last-child)::after {
+  flex: 1 1 .5rem;
+  min-inline-size: .25rem;
+  block-size: 1px;
+  margin-inline-start: .125rem;
+  background: var(--n-200);
+  content: "";
+}
+
+.domain-run-hero__stage-marker {
+  display: grid;
+  flex: none;
+  inline-size: 1.375rem;
+  block-size: 1.375rem;
+  place-items: center;
+  border: 1px solid var(--n-200);
+  border-radius: 50%;
+  font-size: .6875rem;
+  font-weight: 600;
+}
+
+.domain-run-hero__stage-label {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.domain-run-hero__stage[data-state="completed"] {
+  color: var(--n-900);
+}
+
+.domain-run-hero__stage[data-state="completed"] > .domain-run-hero__stage-marker {
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.domain-run-hero__stage[data-state="completed"]::after {
+  background: var(--ok-line);
+}
+
+.domain-run-hero__stage[data-state="current"] {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.domain-run-hero__stage[data-state="current"] > .domain-run-hero__stage-marker {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.domain-run-hero__stage[data-state="failed"] {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.domain-run-hero__stage[data-state="failed"] > .domain-run-hero__stage-marker {
+  border-color: var(--bad-line);
+  background: var(--bad-soft);
+}
+
+.domain-run-hero__stage[data-state="blocked"] {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.domain-run-hero__stage[data-state="blocked"] > .domain-run-hero__stage-marker {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+}
+
+.domain-run-hero__recovery {
+  display: grid;
+  gap: .625rem;
+  padding-block-start: .75rem;
+  border-block-start: 1px solid var(--n-200);
+}
+
+.domain-run-hero__recovery[hidden] {
+  display: none;
+}
+
+.domain-run-hero__recovery:first-child {
+  padding-block-start: 0;
+  border-block-start: 0;
+}

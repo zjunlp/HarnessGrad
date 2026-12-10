@@ -108,7 +108,8 @@ def child_environment(parent: dict, state: Path, config: Path, work: Path) -> di
     blocked = {"HOME", "USERPROFILE", "CODEX_HOME", "NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS",
                "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY",
                "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY"}
-    prefixes = ("OPENCLAW_", "CLAWDBOT_", "PI_", "OPENAI_", "CODEX_", "HG_METHOD_", "HG_ENV_", "HG_JUDGE_")
+    prefixes = ("OPENCLAW_", "CLAWDBOT_", "PI_", "OPENAI_", "CODEX_", "HG_METHOD_",
+                "HG_CUSTOMIZATION_", "HG_ENV_", "HG_JUDGE_")
     child = {k: v for k, v in parent.items() if k not in blocked and not k.startswith(prefixes)}
     for name, folder in {"HOME": "home", "USERPROFILE": "home", "XDG_CONFIG_HOME": "config",
                          "XDG_DATA_HOME": "data", "XDG_CACHE_HOME": "cache", "XDG_STATE_HOME": "state",

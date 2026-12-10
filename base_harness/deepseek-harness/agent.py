@@ -549,7 +549,7 @@ def run(task: dict, workdir: Path) -> int:
     prompt_path.write_text(prompt, encoding="utf-8")
 
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("HG_METHOD_", "HG_ENV_", "HG_JUDGE_"))}
+           if not k.startswith(("HG_METHOD_", "HG_CUSTOMIZATION_", "HG_ENV_", "HG_JUDGE_"))}
     # **The one environment fact this harness has to add, and it is not optional.**
     #
     # DSH resolves loader-entry package names through Node's internal ESM loader, reached by

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bind an installed OpenCode npm native executable."""
+"""Bind an installed OpenCode v2 npm native executable."""
 from __future__ import annotations
 
 import argparse

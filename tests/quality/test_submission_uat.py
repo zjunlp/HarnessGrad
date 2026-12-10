@@ -35,6 +35,11 @@ def free_port():
 
 
 def test_self_started_console_is_read_only_and_uses_explicit_roots(smoke,roots,monkeypatch):
+    budget = roots / 'budget'
+    budget.mkdir()
+    monkeypatch.setenv('HG_CONSOLE_BUDGET_DIR', str(budget))
+    monkeypatch.setenv('HG_CONSOLE_BUDGET_CAPACITY', '1')
+    monkeypatch.setenv('HG_CONSOLE_SUBMISSIONS_WORK', str(roots / 'work'))
     identity='sub-20261030T000000Z-1234abcd'
     record=roots/'submissions'/identity
     record.mkdir()
@@ -76,7 +81,7 @@ def test_self_started_console_is_read_only_and_uses_explicit_roots(smoke,roots,m
 @pytest.fixture
 def submitted(smoke,roots,monkeypatch):
     from test_submission_runtime import artifacts
-    from console.submissions import read_submission_result
+    from console.submission.service import read_submission_result
     source,receipt,_=artifacts(roots/'fixture',invalid=True)
     identity=receipt['submission_id']
     shutil.copytree(source,roots/'runs'/identity)

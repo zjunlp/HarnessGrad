@@ -1,0 +1,33 @@
+name: Console frontend
+
+on:
+  push:
+    branches: [main]
+    paths: ['console/frontend/**', 'console/static/dist/**', '.github/workflows/console-frontend.yml']
+  pull_request:
+    paths: ['console/frontend/**', 'console/static/dist/**', '.github/workflows/console-frontend.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: console/frontend/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: console/frontend
+      - run: npm run build
+        working-directory: console/frontend
+      - run: npm test
+        working-directory: console/frontend
+      - name: Verify the bundled static files
+        run: |
+          git diff --exit-code -- console/static/dist
+          test -z "$(git ls-files --others --exclude-standard -- console/static/dist)"

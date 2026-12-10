@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Adapt Codex exec to HarnessGrad's task/answer/trace contract.
+"""Run Codex for a HarnessGrad task and record its output and trace.
 
 Prepare a copy with tools/configure_codex_harness.py before sandbox execution.
-HG_AGENT_CODEX_COMMAND / HG_AGENT_CODEX must match that prepared installation.
-Credentials come from HG_AGENT_API_KEY; no improver credentials reach Codex.
+Runtime overrides must match that prepared installation. The task model uses
+HG_AGENT_API_KEY.
 """
 from __future__ import annotations
 
@@ -14,8 +14,17 @@ import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import tempfile
+
+
+# An improve-harness experiment can set these in the candidate. None uses Codex defaults.
+MODEL_OVERRIDES = {
+    "model_context_window": None,
+    "model_auto_compact_token_limit": None,
+    "model_reasoning_effort": None,
+}
 
 
 def _runtime() -> dict:
@@ -48,29 +57,14 @@ def command(workdir: Path, answer: Path, *, argv: list[str] | None = None,
                    "-o", str(answer), "-"]
 
 
-#: `file_change` items are Codex's own patch tool, not a shell command. The contract's
-#: `command` field is "the action that was executed", so the action is named for what it
-#: was rather than smuggled in as a shell line that never ran.
+# Name the native patch action in the platform's command field.
 PATCH_ACTION = "apply_patch"
 
 
 class CodexTrace:
-    """Translate `codex exec --json` into the adapter contract's records.
+    """Preserve native events and emit the turn and action records that HarnessGrad reads.
 
-    Codex's stream is the CLI's own: `item.completed` carries an `item` whose `type` is
-    `command_execution` (`command`, `aggregated_output`, `exit_code`) or `agent_message`
-    (`text`), plus `file_change`; `turn.completed` closes a model turn and carries `usage`.
-    The platform's one extractor counts `reply` and `command`
-    (`eval/observe/tracing.py:loop_facts`), so without this translation a Codex run that
-    issued forty commands is reported to the method as `0 steps, 0 commands` -- the initial
-    record for this defect is the two shapes in `tests/quality/test_trace_contract.py`.
-
-    The raw event is still recorded under `codex_event`: nothing is lost, and a reader who
-    needs a field the contract does not name can still reach it. **Both exits go through
-    here** -- the timeout path used to write every line raw, so the three tasks that hit the
-    wall in the first Codex run (`cobol-modernization`, `git-multibranch`,
-    `large-scale-text-editing`) contributed thousands of opaque strings instead of the
-    commands and messages they produced, and a timeout is when a reader most needs them.
+    The timeout path also collects the events available before termination.
     """
 
     def __init__(self, record):
@@ -78,6 +72,7 @@ class CodexTrace:
         self.turns = 0
         self.reply = ""
         self.delegated = False
+        self.turn_failed = False
 
     def feed(self, stdout: str) -> None:
         for line in (stdout or "").splitlines():
@@ -92,17 +87,16 @@ class CodexTrace:
             if not isinstance(event, dict):
                 continue
             kind, item = event.get("type"), event.get("item") or {}
+            if kind in ("turn.failed", "turn.completed"):
+                self.turn_failed = kind == "turn.failed"
             if (isinstance(item, dict) and item.get("type") in ("collab_tool_call", "collab_agent_tool_call")
                     and item.get("tool") in ("spawn_agent", "send_input", "resume_agent")):
-                # The exec JSON stream reports the parent turn's usage, not a
-                # verified complete accounting of the child threads.
+                # The parent stream cannot establish total usage across child sessions.
                 self.delegated = True
             if kind != "item.completed" or not isinstance(item, dict):
                 if kind == "turn.completed" and isinstance(event.get("usage"), dict):
                     self.turns += 1
-                    # One `reply` per model turn, which is what `loop_facts` counts as a
-                    # step; `calls` says the same thing in the usage record so a reader
-                    # comparing the two can see them disagree.
+                    # The platform counts one reply as one model turn.
                     self.record({"reply": self.reply})
                     usage = {**event["usage"], "calls": self.turns}
                     if self.delegated:
@@ -129,9 +123,7 @@ class CodexTrace:
                     "command": PATCH_ACTION,
                     "observation": {
                         "kind": "filesystem",
-                        # Codex reports what changed, not a status: a patch that applied
-                        # cleanly and one that failed are both `null` here, and the item's
-                        # own `status` is in the raw event beside this record.
+                        # The native patch status is available in the preserved event.
                         "returncode": None,
                         "output_chars": len(json.dumps(changes, ensure_ascii=False)),
                         "truncated": False,
@@ -139,20 +131,24 @@ class CodexTrace:
                 })
 
 
-def _answer_stamp(path: Path):
-    """What `answer.txt` held before the CLI ran, so a change can be attributed."""
+def _answer_stamp(path: Path) -> bytes | None:
+    """Read an output artifact and distinguish an absent file from an unreadable one."""
     try:
-        return path.read_bytes()
-    except OSError:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
         return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"{path.name} must be a regular file with one link")
+        with os.fdopen(fd, "rb", closefd=False) as output:
+            return output.read()
+    finally:
+        os.close(fd)
 
 
 def submission_paths(task: dict) -> list[str] | None:
-    """Public delivery metadata only; never infer a contract from IDs or the grader.
-
-    Omission keeps legacy text transport. File presence is a completion check,
-    not a correctness check: the platform still owns all content validation.
-    """
+    """Read public file-delivery requirements. The platform validates their contents."""
     if "submission" not in task:
         return None
     spec = task["submission"]
@@ -168,7 +164,6 @@ def submission_paths(task: dict) -> list[str] | None:
                 or any(part in ("", ".", "..") for part in name.split("/"))):
             raise ValueError("File submission paths must be relative paths within the workdir")
     return paths
-
 
 
 def file_submission(work: Path, task: dict) -> dict | None:
@@ -203,42 +198,36 @@ def task_prompt(task: dict) -> str:
             "Use the available tools and follow the task's delivery and environment instructions.\n\n" + public)
 
 
+def _activation_failed(workdir: Path, code: str, *, plugin: str | None = None) -> int:
+    outcome = {"status": "failed", "code": code}
+    if plugin is not None:
+        outcome["plugin"] = plugin
+    (workdir / "trace.jsonl").write_text(json.dumps({"codex_plugin_activation": outcome}) + "\n",
+                                        encoding="utf-8")
+    return 1
+
+
 def run(task: dict, workdir: Path) -> int:
-    selected = _runtime()
     workdir = workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
+    probe = task.get("plugin_activation_probe") is True
+    try:
+        selected = _runtime()
+    except (OSError, ValueError, ImportError):
+        return _activation_failed(workdir, "runtime_unavailable")
     answer = workdir / "answer.txt"
-    # **`answer.txt` belongs to the task first.** The adapter used to delete it before the
-    # CLI started and let Codex write it at exit (`-o`), which meant the task's own
-    # deliverable -- the file a dataset's goal tells the agent to write -- was replaced by
-    # Codex's final message. Measured 2026-11-01: the message Codex hands over is whatever
-    # the model said last, and this model narrates before answering
-    # ("The user wants me to calculate 17*23...\n\n\n17*23 = 391"), so an exact-content
-    # task would have been scored against the narration. The dataset is what asks for an
-    # answer (gsm8k's own goal names `answer.txt`), so a file the agent wrote is kept and
-    # only the absence of one falls back to the CLI's channel.
-    before = _answer_stamp(answer)
-    # **The final message is the hand-over, so do not ask for a description of it.**
-    # Measured 2026-11-01 on `demo/t01` ("Answer with the word alpha"): this prompt said
-    # "your final message should briefly describe the result", the model obliged with
-    # `Done. I can see the command successfully returned "alpha" as the output.`, and the
-    # exact-match verifier scored 0 -- for a reason the harness had created. The four
-    # harnesses that scored 1.000 on the same task all say "answer only" instead
-    # (`opencode`, `openclaw`, and DSH's knobs.json preamble).
-    submission_paths(task)  # Validate before launching the external CLI.
-    prompt = task_prompt(task)
-    # Daily CLI defaults and other model roles must not select this task's
-    # provider, credentials or profile. CODEX_HOME is supplied privately below.
+    paths = None if probe else submission_paths(task)
+    # Read the starting contents to distinguish a new answer from a supplied file.
+    before = _answer_stamp(answer) if paths is None and not probe else None
+    prompt = None if probe else task_prompt(task)
+    # Only task settings select the model, provider, and credentials.
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("HG_METHOD_", "HG_ENV_", "HG_JUDGE_", "OPENAI_", "CODEX_"))
+           if not k.startswith(("HG_METHOD_", "HG_CUSTOMIZATION_", "HG_ENV_", "HG_JUDGE_", "OPENAI_", "CODEX_"))
            and k not in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "NODE_OPTIONS", "NODE_PATH",
                          "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH")}
     env["PATH"] = os.pathsep.join(dict.fromkeys([*selected["path"],
                                                *env.get("PATH", os.defpath).split(os.pathsep)]))
-    # **Stop before the environment kills the container.** `HG_AGENT_DEADLINE_S` is the
-    # platform's own `agent_timeout_s`; the margin lets Codex be reaped and the trace be
-    # written, so a run that ran out of time is recorded as a harness that stopped rather
-    # than as a container that was killed (which reads like the harness never started).
+    # Leave time to reap the process group and save its trace before the platform deadline.
     deadline = env.get("HG_AGENT_DEADLINE_S")
     if deadline:
         timeout = max(60.0, float(deadline) - float(env.get("HG_AGENT_STOP_MARGIN_S", "90")))
@@ -251,15 +240,11 @@ def run(task: dict, workdir: Path) -> int:
         env["HOME"] = home
         env["XDG_CONFIG_HOME"] = str(Path(home, ".config"))
         env["HARNESS_ROOT"] = home
-        resources = _resources()
         candidate = Path(__file__).resolve().parent
         native_home = Path(home)
-        resource_identity = resources.stage(candidate, native_home)
         config = {"approval_policy": "never", "sandbox_mode": "danger-full-access",
-                  "model_context_window": 32768,
-                  "model_auto_compact_token_limit": 16000,
-                  "model_reasoning_effort": "low",
                   "suppress_unstable_features_warning": True}
+        config.update({key: value for key, value in MODEL_OVERRIDES.items() if value is not None})
         if model:
             config["model"] = model
         if env.get("HG_AGENT_BASE_URL"):
@@ -267,9 +252,22 @@ def run(task: dict, workdir: Path) -> int:
             config["model_providers"] = {"task_endpoint": {
                 "name": "task_endpoint", "base_url": env["HG_AGENT_BASE_URL"],
                 "env_key": "HG_AGENT_API_KEY", "wire_api": "responses"}}
-        effective = resources.configuration(native_home, config,
-                                            plugin_servers=resources.installed_mcp_servers(candidate, native_home))
-        plugin_receipts = resources.activate_plugins(Path(home), effective, selected['argv'], env)
+        try:
+            resources = _resources()
+            resource_identity = resources.stage(candidate, native_home)
+            installed = resources.installed_plugin_receipts(candidate)
+            effective = resources.configuration(
+                native_home, config,
+                plugin_servers=resources.installed_mcp_servers(candidate, native_home, receipts=installed),
+                plugin_receipts=installed)
+        except (OSError, ValueError, TypeError, KeyError, ImportError):
+            return _activation_failed(workdir, "resource_preparation_failed")
+        try:
+            plugin_receipts = resources.activate_plugins(native_home, effective, selected['argv'], env)
+        except resources.PluginPreparationError as exc:
+            return _activation_failed(workdir, exc.code, plugin=exc.plugin)
+        except (OSError, ValueError, TypeError, KeyError):
+            return _activation_failed(workdir, "plugin_preparation_failed")
         resource_identity['effective_config_sha256'] = hashlib.sha256(Path(home, 'config.toml').read_bytes()).hexdigest()
         resource_identity['native_hook_trust_bypass'] = bool(effective.get('hooks') or plugin_receipts)
         with (workdir / "trace.jsonl").open("w", buffering=1) as trace, \
@@ -282,23 +280,22 @@ def run(task: dict, workdir: Path) -> int:
                     "task_id": task.get("task_id")})
             if plugin_receipts:
                 record({'codex_plugin_preparation': plugin_receipts})
+            record({'codex_plugin_activation': {'status': 'ready'}})
+            if probe:
+                answer.write_text("OK\n", encoding="utf-8")
+                record({"submitted": True, "answer": "OK", "answer_source": "artifact"})
+                return 0
             trace_events = CodexTrace(record)
-            # `-o` writes Codex's final message, and it must not write it over the task's
-            # own file: a scratch path inside the private home, copied in only if the agent
-            # left no answer of its own.
+            # Keep the CLI response separate from a task-written answer file.
             last_message = Path(home, "last-message.txt")
             proc = subprocess.Popen(command(workdir, last_message, argv=selected["argv"],
                                             enable_hooks=bool(effective.get('hooks') or plugin_receipts)), cwd=workdir, env=env,
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    # NB: `errors` above is the caller's stream object, not this
-                                    # kwarg; decoding must still not raise on agent output.
                                     stderr=errors, text=True, errors="replace", start_new_session=True)
             try:
                 stdout, _ = proc.communicate(prompt, timeout=timeout)
             except subprocess.TimeoutExpired:
-                # Candidate MCP servers and command hooks are descendants of
-                # this task's native Codex process. Reap the owned process group
-                # so a timed-out extension cannot outlive the task adapter.
+                # Reap Codex and its extension processes together.
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
@@ -312,29 +309,29 @@ def run(task: dict, workdir: Path) -> int:
             if proc.returncode:
                 record({"error": "codex failed", "exit_code": proc.returncode})
                 return proc.returncode
+            if paths is None and trace_events.turn_failed:
+                record({"error": "codex turn failed", "exit_code": proc.returncode})
+                return 1
             try:
                 record(file_submission(workdir, task) or submitted(answer, before, last_message))
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 record({"error": str(exc), "exit_code": proc.returncode})
                 return 1
     return 0
 
 
-def submitted(answer: Path, before, last_message: Path) -> dict:
-    """The `submitted` record: the task's file if the agent wrote one, else the message.
-
-    Separated from `run` so the precedence is testable without the CLI binary: the rule is
-    the whole content, and getting it wrong is invisible in a score (a task graded on an
-    exact file is graded on the model's prose instead).
-    """
+def submitted(answer: Path, before: bytes | None, last_message: Path) -> dict:
+    """Prefer a fresh answer file and use the entire final message as a fallback."""
     current = _answer_stamp(answer)
-    if current is not None and current != before and current.strip():
-        return {"submitted": True, "answer": current.decode("utf-8", "replace"),
-                "answer_source": "artifact"}
-    text = (last_message.read_text(encoding="utf-8", errors="replace")
-            if last_message.is_file() else "")
+    answer_text = (current or b"").decode("utf-8", "replace")
+    if current != before and answer_text.strip():
+        return {"submitted": True, "answer": answer_text, "answer_source": "artifact"}
+    text = (_answer_stamp(last_message) or b"").decode("utf-8", "replace")
     if not text.strip():
-        raise ValueError("codex produced no final message and the task wrote no answer.txt")
+        if answer_text.strip():
+            raise ValueError("codex left the original answer file unchanged and produced no final message")
+        return {"submitted": False, "submission_status": "missing"}
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     answer.write_text(text, encoding="utf-8")
     return {"submitted": True, "answer": text, "answer_source": "final_message"}
 

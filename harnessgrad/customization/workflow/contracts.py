@@ -11,6 +11,39 @@ from urllib.parse import urlsplit
 from harnessgrad.improvement.contracts import reject_json_constant, unique_json_object
 
 SCHEMA = 'harnessgrad.domain.v1'
+TASK_BRIEF_SOURCE = 'task-brief'
+TOOL_ROLES = frozenset({'build', 'verify', 'analyze', 'improve'})
+CANDIDATE_FILE_ROLES = frozenset({'improve', 'review_finish'})
+WEB_SEARCH_ROLES = frozenset({'build', 'improve'})
+CUSTOMIZATION_MODEL_PREFIX = 'HG_CUSTOMIZATION_'
+WEB_PROXY_ENV = 'HG_CUSTOMIZATION_WEB_PROXY'
+ACTOR_MODEL_PREFIX = CUSTOMIZATION_MODEL_PREFIX + 'ACTOR_'
+JUDGE_MODEL_PREFIX = CUSTOMIZATION_MODEL_PREFIX + 'JUDGE_'
+JUDGE_REVIEW_MODEL_PREFIX = JUDGE_MODEL_PREFIX + 'REVIEW_'
+RUN_MODEL_PREFIXES = {'AGENT': 'HG_AGENT_', 'CUSTOMIZATION': CUSTOMIZATION_MODEL_PREFIX}
+_ACTOR_CONNECTION_FIELDS = ('MODEL', 'BASE_URL', 'API_KEY')
+
+
+class ToolError(ValueError):
+    """A tool failure whose message is safe to return to its calling Agent."""
+
+
+class WorkflowPaused(Exception):
+    """The worker stopped at a durable boundary on the user's request."""
+
+
+def checkpoint_pause(pause_requested):
+    if pause_requested is not None and pause_requested():
+        raise WorkflowPaused
+
+
+class ConfigurationFieldError(ValueError):
+    """A configuration error that can be reported against a specific input field."""
+
+    def __init__(self, field, code, message):
+        super().__init__(message)
+        self.field = field
+        self.code = code
 
 
 class UnresolvedReview(ValueError):
@@ -19,6 +52,14 @@ class UnresolvedReview(ValueError):
     def __init__(self, review, message):
         super().__init__(message)
         self.review = review
+
+
+class ScoringModelConfigurationError(ValueError):
+    """A grader configuration problem that can be shown without its values."""
+
+    def __init__(self, message, *, missing=()):
+        super().__init__(message)
+        self.missing = tuple(missing)
 
 
 def encode(value):
@@ -80,6 +121,35 @@ def validate_turn_scoring(rules):
                 number(rule[key], 'protocol ' + key)
 
 
+def task_shape(value):
+    """Normalize explicit task kinds and turn counts without choosing unspecified fields."""
+    if not isinstance(value, dict) or not value or set(value) - {'task_kind', 'turn_count'}:
+        raise ValueError('task_shape needs task_kind, turn_count or both')
+    shape = dict(value)
+    kind = shape.get('task_kind')
+    if 'task_kind' in shape and kind not in ('text', 'files'):
+        raise ValueError('task_shape task_kind must be text or files')
+    turns = positive_int(shape['turn_count'], 'task_shape turn_count') if 'turn_count' in shape else None
+    if kind == 'files':
+        if turns not in (None, 1):
+            raise ValueError('file tasks require one turn')
+        shape['turn_count'] = 1
+    elif turns is not None and turns > 1:
+        shape['task_kind'] = 'text'
+    return shape
+
+
+def protocol_task_shape(protocol):
+    """Return the task shape fixed by the operator's protocol."""
+    declared = task_shape(protocol['task_shape']) if 'task_shape' in protocol else {}
+    if 'turn_scoring' not in protocol:
+        return declared
+    scored = {'task_kind': 'text', 'turn_count': len(protocol['turn_scoring'])}
+    if any(value != scored[field] for field, value in declared.items()):
+        raise ValueError('protocol.task_shape conflicts with protocol.turn_scoring')
+    return scored
+
+
 def validate_main_decision(decision, *, allowed_actions, training_ids=()):
     """Validate control syntax without executing or changing any workflow state."""
     if not isinstance(decision, dict):
@@ -89,10 +159,24 @@ def validate_main_decision(decision, *, allowed_actions, training_ids=()):
         raise ValueError('main agent requested an unavailable action; choose from allowed_actions')
     text(decision.get('reason'), 'decision reason')
     number(decision.get('confidence'), 'decision confidence', maximum=1)
-    permitted = {'action', 'reason', 'objective', 'confidence', 'count', 'urls',
-                 'task_ids', 'unresolved', 'attempted', 'finish_response', 'finish_basis', 'role_timeouts'}
+    permitted = {'action', 'reason', 'objective', 'confidence', 'count',
+                 'task_ids', 'unresolved', 'attempted', 'finish_response', 'finish_basis', 'role_timeouts',
+                 'plan_revision', 'scenario_ids', 'scenario_batches', 'job_id', 'source_ids'}
     if set(decision) - permitted:
         raise ValueError('main agent attempted an undeclared control change')
+    if ('plan_revision' in decision) != (action == 'revise_plan'):
+        raise ValueError('only revise_plan needs plan_revision')
+    if ('scenario_batches' in decision) != (action == 'reschedule'):
+        raise ValueError('only reschedule needs scenario_batches')
+    scoped_actions = ('research_scenarios', 'repair_scenarios', 'recheck_scenarios', 'calibrate_difficulty')
+    if action in scoped_actions and 'scenario_ids' not in decision:
+        raise ValueError(f'{action} requires scenario_ids')
+    if 'scenario_ids' in decision and (action not in ('retry', 'defer_batch', *scoped_actions) or 'task_ids' in decision):
+        raise ValueError('scenario_ids is only valid for a scoped scenario action without task_ids')
+    if ('source_ids' in decision) != (action == 'retry_references'):
+        raise ValueError('only retry_references needs source_ids')
+    if 'job_id' in decision and action != 'retry':
+        raise ValueError('job_id is only valid for retry')
     if action in ('finish', 'incomplete'):
         if not isinstance(decision.get('unresolved'), list) or not isinstance(decision.get('attempted'), list):
             raise ValueError('ending requires attempted work and unresolved issues')
@@ -100,12 +184,6 @@ def validate_main_decision(decision, *, allowed_actions, training_ids=()):
     text(decision.get('objective'), 'task objective')
     if action in ('build_train', 'extend_validation'):
         positive_int(decision.get('count'), 'question count')
-    if action == 'research':
-        urls = decision.get('urls', [])
-        if not isinstance(urls, list) or any(not isinstance(url, str) for url in urls):
-            raise ValueError('research urls must be a list')
-        if urls:
-            raise ValueError('declare known source URLs in sources or select discover_sources when allowed')
     if action in ('diagnostic', 'reanalyze') or (action in ('delegate', 'improve', 'retry') and 'task_ids' in decision):
         ids = decision.get('task_ids')
         if (not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids)
@@ -113,9 +191,76 @@ def validate_main_decision(decision, *, allowed_actions, training_ids=()):
             raise ValueError('diagnostics and advisory scopes may select only training questions')
 
 
+def validate_improve_reply(reply):
+    """Accept the plugin proposal envelope before any candidate is assembled."""
+    message = 'Improve can only propose plugin changes or no_change'
+    if not isinstance(reply, dict):
+        raise ValueError(message)
+    if set(reply) == {'no_change'}:
+        text(reply['no_change'], 'no_change reason')
+        return reply
+    if 'plugin_changes' not in reply or set(reply) - {'plugin_changes', 'hypothesis'}:
+        raise ValueError(message)
+    change = reply['plugin_changes']
+    required = {'install', 'remove'}
+    if (not isinstance(change, dict) or change.keys() != required
+            or any(not isinstance(items, list) for items in change.values())):
+        raise ValueError('plugin_changes requires install and remove lists. Save drafts using save_plugin_draft.')
+    if any(not isinstance(item, str) for field in required for item in change[field]):
+        raise ValueError('plugin install and remove entries must be strings')
+    if not any(change.values()):
+        raise ValueError('plugin_changes must contain an operation; return no_change otherwise')
+    if 'hypothesis' in reply:
+        text(reply['hypothesis'], 'plugin hypothesis')
+    return reply
+
+
+def verify_trial_ids(reply, available):
+    ids = reply.get('trial_ids')
+    if (set(reply) != {'trial_ids'} or not isinstance(ids, list) or not ids
+            or any(not isinstance(value, str) for value in ids)
+            or len(ids) != len(set(ids)) or set(ids) - set(available)):
+        raise ValueError('trial_ids must be the only reply field and list distinct available_trial_ids')
+    return ids
+
+
+def verify_trial_solutions(reply, questions):
+    solutions = reply.get('solutions')
+    turns = {row['id']: len(row['turns']) for row in questions}
+    if (set(reply) != {'solutions'} or not isinstance(solutions, list) or len(solutions) != len(turns)
+            or any(not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in solutions)
+            or {row['id'] for row in solutions} != set(turns)):
+        raise ValueError('independent trial must answer every assigned question exactly once')
+    for row in solutions:
+        answers = row.get('answers')
+        ambiguities = row.get('ambiguities')
+        if (set(row) != {'id', 'answers', 'evidence', 'ambiguities'}
+                or not isinstance(answers, list) or len(answers) != turns[row['id']]
+                or any(not isinstance(answer, str) for answer in answers)
+                or not isinstance(row['evidence'], str) or not isinstance(ambiguities, list)
+                or any(not isinstance(ambiguity, str) for ambiguity in ambiguities)):
+            raise ValueError('independent trial needs a text answer per turn, evidence text and an ambiguities list')
+    return solutions
+
+
+def source_declaration(source, *, base):
+    if not isinstance(source, dict) or set(source) - {'id', 'path', 'url', 'text', 'title'}:
+        raise ValueError('invalid source declaration')
+    identifier(source.get('id'))
+    if sum(key in source for key in ('path', 'url', 'text')) != 1:
+        raise ValueError('sources need unique ids and exactly one path, url or text')
+    result = dict(source)
+    if 'path' in result:
+        result['path'] = str((Path(base) / text(source['path'], 'source path')).resolve())
+    for key in ('url', 'text'):
+        if key in result:
+            text(result[key], f'source {key}')
+    return result
+
+
 def configuration(raw, *, base):
-    """Resolve explicit paths, without opening tests or discovering a local dataset."""
-    allowed = {'schema', 'goal', 'harness', 'sources', 'protocol', 'data', 'execution',
+    """Validate the workflow configuration and resolve its declared input paths."""
+    allowed = {'schema', 'goal', 'task_brief_source', 'harness', 'sources', 'protocol', 'data', 'execution',
                'acceptance', 'target', 'seed', 'web_research', 'plugins'}
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError('unknown domain configuration field')
@@ -123,9 +268,11 @@ def configuration(raw, *, base):
     if result.get('schema') != SCHEMA:
         raise ValueError(f'schema must be {SCHEMA}')
     text(result.get('goal'), 'goal')
+    if 'task_brief_source' in result and type(result['task_brief_source']) is not bool:
+        raise ValueError('task_brief_source must be boolean')
     result['harness'] = str((Path(base) / text(result.get('harness'), 'harness')).resolve())
     if 'plugins' in result:
-        from harnessgrad.customization.plugins import references
+        from harnessgrad.plugins.library import references
         plugins = result['plugins']
         if not isinstance(plugins, dict) or set(plugins) - {'install', 'library', 'available'}:
             raise ValueError('plugins accepts install, available and library')
@@ -136,42 +283,35 @@ def configuration(raw, *, base):
     sources = result.setdefault('sources', [])
     if not isinstance(sources, list):
         raise ValueError('sources must be a list')
-    ids = set()
-    for source in sources:
-        if not isinstance(source, dict) or set(source) - {'id', 'path', 'url', 'text', 'title'}:
-            raise ValueError('invalid source declaration')
-        sid = identifier(source.get('id'))
-        if sid in ids or sum(key in source for key in ('path', 'url', 'text')) != 1:
+    ids = {TASK_BRIEF_SOURCE} if result.get('task_brief_source') else set()
+    for index, source in enumerate(sources):
+        declaration = source_declaration(source, base=base)
+        sid = declaration['id']
+        if sid in ids:
             raise ValueError('sources need unique ids and exactly one path, url or text')
         ids.add(sid)
-        if 'path' in source:
-            source['path'] = str((Path(base) / text(source['path'], 'source path')).resolve())
-        for key in ('url', 'text'):
-            if key in source:
-                text(source[key], f'source {key}')
+        sources[index] = declaration
     protocol = result.get('protocol')
-    required_protocol = {'description', 'external_knowledge', 'network', 'aggregation', 'turn_aggregation'}
+    required_protocol = {'external_knowledge', 'network', 'aggregation', 'turn_aggregation'}
     if (not isinstance(protocol, dict) or not required_protocol <= set(protocol)
-            or set(protocol) - required_protocol - {'turn_scoring'}):
-        raise ValueError('protocol needs description, information permissions and explicit score aggregation')
+            or set(protocol) - required_protocol - {'description', 'turn_scoring', 'task_shape'}):
+        raise ValueError('protocol needs information permissions and explicit score aggregation')
     if 'turn_scoring' in protocol:
         validate_turn_scoring(protocol['turn_scoring'])
+    protocol_task_shape(protocol)
     if protocol['aggregation'] != 'mean_task_score' or protocol['turn_aggregation'] != 'mean':
         raise ValueError('this authored QA adapter supports mean_task_score and mean turn aggregation only')
-    text(protocol['description'], 'protocol description')
+    if 'description' in protocol:
+        text(protocol['description'], 'protocol description')
     if type(protocol['external_knowledge']) is not bool or protocol['network'] not in ('none', 'internet'):
         raise ValueError('invalid protocol permissions')
     if not protocol['external_knowledge'] and protocol['network'] != 'none':
         raise ValueError('closed-book protocol cannot grant internet access')
-    if 'web_research' in result:
-        if not protocol['external_knowledge']:
-            raise ValueError('web_research requires a protocol that permits external development material')
-        from .web_sources import configuration as web_configuration
-        result['web_research'] = web_configuration(result['web_research'])
+    from .web_sources import configuration as web_configuration
+    result['web_research'] = web_configuration(result.get('web_research', {}))
     data = result.get('data')
-    if (not isinstance(data, dict) or not {'questions', 'validation_fraction'} <= set(data)
-            or set(data) - {'questions', 'validation_fraction', 'batch_size', 'imports', 'retrieval'}):
-        raise ValueError('data needs questions and validation_fraction')
+    if not isinstance(data, dict) or set(data) - {'questions', 'validation_fraction', 'batch_size', 'imports'}:
+        raise ValueError('invalid development data configuration')
     declarations = data.get('imports', [])
     if not isinstance(declarations, list):
         raise ValueError('data imports must be a list')
@@ -190,21 +330,25 @@ def configuration(raw, *, base):
         if declaration['format'] not in ('json', 'jsonl', 'csv'):
             raise ValueError('development import format must be json, jsonl or csv')
         if declaration['purpose'] not in ('train', 'validation', 'pool'):
-            raise ValueError('development imports accept train, validation or pool; tests are separate')
+            raise ValueError('development imports accept train, validation or pool')
     if declarations:
-        if type(data['questions']) is not int or data['questions'] < 0:
-            raise ValueError('questions must be a nonnegative generated-question count')
+        if type(data.get('questions')) is not int or data['questions'] < 0:
+            raise ConfigurationFieldError('data.questions', 'bad-domain-config',
+                                          'development imports need a nonnegative generated-question count')
         purposes = {item['purpose'] for item in declarations}
+        if 'pool' in purposes and 'validation' not in purposes and 'validation_fraction' not in data:
+            raise ConfigurationFieldError('data.validation_fraction', 'domain-pool-validation-share-required',
+                                          'splitting an unassigned question pool requires a validation fraction')
         if data['questions'] == 0 and 'pool' not in purposes and purposes != {'train', 'validation'}:
-            raise ValueError('a missing development partition requires a positive generated-question count')
-    else:
-        positive_int(data['questions'], 'questions')
-    number(data['validation_fraction'], 'validation_fraction', minimum=0.01, maximum=0.99)
+            raise ConfigurationFieldError('data.questions', 'domain-missing-development-partition',
+                                          'a missing development partition requires a positive generated-question count')
+    elif 'questions' in data and (type(data['questions']) is not int or data['questions'] < 2):
+        raise ConfigurationFieldError('data.questions', 'domain-initial-questions-too-low',
+                                      'initial generation requires at least two questions for both splits')
+    if 'validation_fraction' in data:
+        number(data['validation_fraction'], 'validation_fraction', minimum=0.01, maximum=0.99)
     if 'batch_size' in data:
         positive_int(data['batch_size'], 'batch_size')
-    if 'retrieval' in data:
-        from .retrieval import configuration as retrieval_configuration
-        data['retrieval'] = retrieval_configuration(data['retrieval'])
     execution = result.get('execution')
     required = {'request_timeout_s', 'actor_timeout_s', 'verify_timeout_s', 'trials'}
     if not isinstance(execution, dict) or not required <= set(execution) or set(execution) - required - {'judge_audit_fraction'}:
@@ -230,24 +374,121 @@ def configuration(raw, *, base):
     return result
 
 
+def _actor_profile(environment):
+    profile = {field: environment.get(ACTOR_MODEL_PREFIX + field, '').strip()
+               for field in _ACTOR_CONNECTION_FIELDS}
+    return profile if any(profile.values()) else {}
+
+
+def missing_actor_settings(environment):
+    """Return missing variable names when an independent actor profile was selected."""
+    return [ACTOR_MODEL_PREFIX + field for field, value in _actor_profile(environment).items() if not value]
+
+
+def actor_environment(environment):
+    """Project the customization-only actor profile into the shared actor runtime."""
+    env = {name: value for name, value in environment.items() if not name.startswith(ACTOR_MODEL_PREFIX)}
+    if profile := _actor_profile(environment):
+        env.update({'HG_AGENT_' + field: value for field, value in profile.items()})
+        env['HG_AGENT_BACKEND'] = 'openai'
+    return env
+
+
+def _configured_model(env, prefix, *, exclude=''):
+    return any(name.startswith(prefix) and (not exclude or not name.startswith(exclude)) and value.strip()
+               for name, value in env.items())
+
+
+def model_prefix(role, env):
+    if role == 'judge_review' and _configured_model(env, JUDGE_REVIEW_MODEL_PREFIX):
+        return JUDGE_REVIEW_MODEL_PREFIX
+    if role in ('judge', 'judge_review') and _configured_model(env, JUDGE_MODEL_PREFIX,
+                                                               exclude=JUDGE_REVIEW_MODEL_PREFIX):
+        return JUDGE_MODEL_PREFIX
+    return CUSTOMIZATION_MODEL_PREFIX
+
+
+def _model_profile_identity(env, prefix):
+    parts = urlsplit(env.get(prefix + 'BASE_URL', ''))
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError('model endpoint must not embed credentials or query parameters')
+    settings = {key: env.get(prefix + key, '') for key in ('MODEL', 'BASE_URL', 'BACKEND')}
+    nested_prefixes = {CUSTOMIZATION_MODEL_PREFIX: (ACTOR_MODEL_PREFIX, JUDGE_MODEL_PREFIX),
+                       JUDGE_MODEL_PREFIX: (JUDGE_REVIEW_MODEL_PREFIX,)}.get(prefix, ())
+    settings['parameters'] = {key[len(prefix):]: value for key, value in sorted(env.items())
+                              if key.startswith(prefix)
+                              and not key.startswith(nested_prefixes)
+                              and key not in ('HG_CUSTOMIZATION_DOWNLOAD_DIR', WEB_PROXY_ENV)
+                              and not re.search(r'KEY|SECRET|PASSWORD|CREDENTIAL|(?:^|_)TOKEN$', key)
+                              and key[len(prefix):] not in settings}
+    return settings
+
+
 def model_identity(env):
-    """Public identity; credentials are never copied into durable run state."""
-    roles = ('AGENT', 'METHOD', 'JUDGE') + (('JUDGE_REVIEW',) if any(k.startswith('HG_JUDGE_REVIEW_') for k in env) else ())
-    for role in roles:
-        url = env.get(f'HG_{role}_BASE_URL', '')
-        parts = urlsplit(url)
-        if parts.username or parts.password or parts.query or parts.fragment:
-            raise ValueError('model endpoint must not embed credentials or query parameters')
-    result = {role: {key: env.get(f'HG_{role}_{key}', '')
-                     for key in ('MODEL', 'BASE_URL', 'BACKEND')}
-              for role in roles}
-    for role, settings in result.items():
-        prefix = f'HG_{role}_'
-        settings['parameters'] = {key[len(prefix):]: value for key, value in sorted(env.items())
-                                  if key.startswith(prefix)
-                                  and not re.search(r'KEY|SECRET|PASSWORD|CREDENTIAL|(?:^|_)TOKEN$', key)
-                                  and key[len(prefix):] not in settings}
-    return result
+    """Credential-free model identities known when the run starts."""
+    return {role: _model_profile_identity(env, prefix) for role, prefix in RUN_MODEL_PREFIXES.items()}
+
+
+def _scoring_prefixes(env):
+    prefixes = {'JUDGE': model_prefix('judge', env)}
+    review = model_prefix('judge_review', env)
+    if review != prefixes['JUDGE']:
+        prefixes['JUDGE_REVIEW'] = review
+    return prefixes
+
+
+def scoring_model_identity(env):
+    return {role: _model_profile_identity(env, prefix) for role, prefix in _scoring_prefixes(env).items()}
+
+
+def checked_scoring_models(env, *, timeout):
+    """Validate the effective grader profiles before using them for rubric scoring."""
+    from methods.endpoint_client import validate_config
+
+    prefixes = _scoring_prefixes(env)
+    missing = [prefix + field for prefix in prefixes.values() for field in ('BASE_URL', 'MODEL', 'API_KEY')
+               if not env.get(prefix + field, '').strip()]
+    if missing:
+        raise ScoringModelConfigurationError('Missing scoring model configuration: ' + ', '.join(missing),
+                                             missing=missing)
+    for prefix in prefixes.values():
+        try:
+            if not env[prefix + 'MODEL'].isprintable():
+                raise ValueError('invalid model name')
+            validate_config(base_url=env[prefix + 'BASE_URL'], api_key=env[prefix + 'API_KEY'], timeout=timeout)
+        except (ValueError, RuntimeError):
+            raise ScoringModelConfigurationError(f'Check the scoring model settings in {prefix}*.') from None
+    return scoring_model_identity(env)
+
+
+def uses_rubric(rows):
+    return any(turn['scoring']['kind'] == 'rubric' for row in rows for turn in row.get('turns', ()))
+
+
+def changed_model_role(state, env):
+    """Return a changed pinned role. Credential rotation keeps identities equal."""
+    saved = state['models']
+    for role, prefix in RUN_MODEL_PREFIXES.items():
+        try:
+            if saved.get(role) == _model_profile_identity(env, prefix):
+                continue
+        except ValueError:
+            pass
+        return role.lower()
+    if state.get('scoring_models_locked'):
+        judges = {role: saved[role] for role in ('JUDGE', 'JUDGE_REVIEW') if role in saved}
+        try:
+            if scoring_model_identity(env) == judges:
+                return None
+        except ValueError:
+            pass
+        return 'judge'
+    return None
+
+
+def model_change_message(role):
+    label = {'agent': 'task', 'customization': 'workflow', 'judge': 'scoring'}[role]
+    return f'The {label} model or endpoint changed. Restore the original configuration to resume this run.'
 
 
 def implementation_identity():
@@ -257,11 +498,13 @@ def implementation_identity():
     for directory in ('harnessgrad/customization/workflow', 'harnessgrad/execution',
                       'eval/run', 'eval/verification', 'eval/service', 'eval/containers'):
         files.update((root / directory).rglob('*.py'))
-    for name in ('methods/endpoint_client.py', 'methods/apply.py', 'methods/source_tree.py',
-                 'harnessgrad/core/snapshot.py', 'harnessgrad/customization/plugins.py',
-                 'harnessgrad/customization/plugin_manifest.py', 'harnessgrad/customization/plugin_install.py',
-                 'harnessgrad/improvement/model.py',
-                 'harnessgrad/improvement/contracts.py', 'harnessgrad/improvement/stages.py'):
+    for name in ('methods/endpoint_client.py',
+                 'harnessgrad/core/snapshot.py', 'harnessgrad/core/source_tree.py',
+                 'harnessgrad/plugins/library.py', 'harnessgrad/plugins/manifest.py', 'harnessgrad/plugins/catalog.py',
+                 'harnessgrad/plugins/local_store.py', 'harnessgrad/plugins/license_files.py',
+                 'harnessgrad/plugins/codex_marketplace.py',
+                 'harnessgrad/plugins/install.py', 'harnessgrad/plugins/assembly.py', 'harnessgrad/plugins/archive.py',
+                 'harnessgrad/improvement/model.py', 'harnessgrad/improvement/contracts.py'):
         files.add(root / name)
     return digest({str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
                    for path in sorted(files)})

@@ -5,40 +5,110 @@ from pathlib import Path
 
 import pytest
 
-from harnessgrad.customization.workflow import agents, artifacts, data, execution, planning, runtime_contract, worker
+from harnessgrad.core.source_tree import identity
+from harnessgrad.customization.workflow import agents, data, execution, planned_work, planning, runtime_contract, worker
 from harnessgrad.customization.workflow.contracts import digest, read_json
 from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.customization.workflow.store import atomic
-from test_domain_customization import endpoint, fixture_config, fixture_questions
+from test_domain_customization import endpoint, fixture_config, fixture_questions, fixture_scorer_tests
 from test_domain_main_repair import Client, ENV
 from test_domain_recovery import prepared, decision, complete_job, stop_context, valid_review
 
 
-@pytest.mark.parametrize('verdict,issue', [('reject', 'none'), ('uncertain', 'none'),
-                                         ('pass', 'reference_error')])
-def test_contradictory_review_is_repaired_without_changing_supplied_records(verdict, issue):
+def test_build_reply_retry_requires_scenario_ids_to_change_the_assignment():
+    context = {'allowed_actions': ['retry'], 'retry_role': 'build',
+               'build_reply_recovery': {'scenario_ids': ['scenario-1', 'scenario-2']}}
+    with pytest.raises(ValueError, match='Use scenario_ids'):
+        planning.validate_plan(decision('retry', count=1), context)
+    planning.validate_plan(decision('retry', scenario_ids=['scenario-2']), context)
+
+
+def test_repeated_parser_error_informs_main_without_changing_authorized_scope():
+    context = {'allowed_actions': ['retry'], 'retry_role': 'build',
+               'build_reply_recovery': {'scenario_ids': ['scenario-1', 'scenario-2'],
+                                            'same_scope_parser_error_seen': True}}
+    planning.validate_plan(decision('retry'), context)
+    planning.validate_plan(decision('retry', scenario_ids=['scenario-2', 'scenario-1']), context)
+    planning.validate_plan(decision('retry', scenario_ids=['scenario-1']), context)
+
+
+def test_reschedule_changes_only_current_pending_groups():
+    first, second, third = 'scenario-1', 'scenario-2', 'scenario-3'
+    context = {'allowed_actions': ['reschedule'], 'draft_plan': {
+        'pending_scenario_ids': [first, second, third],
+        'pending_batches': [[first, second], [third]],
+        'approved_scenarios': ['scenario-4'],
+        'constraints': {'batch_size': 2}}}
+    schedule = [[third], [second, first]]
+    original_context = deepcopy(context)
+    assert planning.validate_plan(decision('reschedule', scenario_batches=schedule), context) == schedule
+    assert context == original_context
+    for groups, error in (
+        ([[first, second], [third]], 'must change'),
+        ([[first], [first, third]], 'exactly once'),
+        ([[first, second], ['scenario-4']], 'exactly once'),
+        ([[first, second, third]], 'batch_size'),
+    ):
+        with pytest.raises(ValueError, match=error):
+            planning.validate_plan(decision('reschedule', scenario_batches=groups), context)
+
+
+def test_reschedule_can_reopen_deferred_construction_and_stalled_review():
+    context = {'allowed_actions': ['reschedule'], 'draft_plan': {
+        'pending_scenario_ids': ['scenario-2'], 'pending_batches': [['scenario-2']],
+        'deferred_scenarios': ['scenario-2']}}
+    assert planning.validate_plan(decision('reschedule', scenario_batches=[['scenario-2']]), context) == [['scenario-2']]
+    context['draft_plan'] = {'pending_scenario_ids': ['scenario-2'], 'pending_batches': [['scenario-2']],
+                             'verify_stalled_scenarios': ['scenario-2']}
+    assert planning.validate_plan(decision('reschedule', scenario_batches=[['scenario-2']]), context) == [['scenario-2']]
+
+
+def test_reschedule_dispatches_in_order_even_when_later_cases_need_repair():
+    items = [{'id': name} for name in ('fresh', 'repair', 'isolated')]
+    work = {'repair': {'repair': {'phase': 'verify'}},
+            'isolated': {'repair': {'phase': 'build'}, 'isolate': True}}
+    batches = [['fresh', 'isolated', 'repair']]
+    assert planned_work.next_batch(items, work, size=None, batches=batches) == [items[0], items[2], items[1]]
+    work['repair']['needs_decision'] = True
+    work['fresh'] = {'approved': {}}
+    assert planned_work.next_batch(items, work, size=None, batches=batches) == items[2:]
+
+
+def test_defer_batch_and_explicit_retry_only_address_the_failed_assignment():
+    context = {'allowed_actions': ['defer_batch', 'retry'], 'retry_job_id': '015',
+               'build_reply_recovery': {'scenario_ids': ['scenario-1', 'scenario-3']}}
+    planning.validate_plan(decision('defer_batch', scenario_ids=['scenario-3']), context)
+    planning.validate_plan(decision('retry', job_id='015'), context)
+    with pytest.raises(ValueError, match='failed batch'):
+        planning.validate_plan(decision('defer_batch', scenario_ids=['scenario-2']), context)
+    with pytest.raises(ValueError, match='current failed job'):
+        planning.validate_plan(decision('retry', job_id='009'), context)
+
+
+def test_conflicting_review_fields_are_repaired_without_changing_supplied_records():
     rows = fixture_questions(1); original = deepcopy(rows)
-    bad = {'reviews': [{'id': 'q0', 'family': 'f0', 'verdict': verdict, 'issue': issue,
-                        'reason': 'The supplied answer agrees with the policy.'}]}
-    good = deepcopy(bad); good['reviews'][0].update(verdict='pass', issue='none')
+    good = {'reviews': [{'id': 'q0', 'family': 'f0', 'outcome': 'pass',
+                         'reason': 'The supplied answer agrees with the policy.',
+                         'scorer_tests': fixture_scorer_tests(rows[0])}]}
+    bad = {'reviews': [{**good['reviews'][0], 'issue': 'reference_error'}]}
     client = Client([bad, good])
-    context = {'questions': rows, 'preserved_import_ids': ['q0'], 'review_contract': 'verdict_issue_v1'}
+    context = {'questions': rows, 'preserved_import_ids': ['q0'], 'review_contract': 'outcome_v2'}
     result = agents.invoke('verify', context, timeout=10, env=ENV, client=client)
-    assert result['reply'] == good and result['usage']['logical_calls'] == 2
+    assert result['reply'] == data.normalize_reviews(good) and result['usage']['logical_calls'] == 2
     assert len(result['contract_repairs']) == 1
     correction = json.loads(client.requests[1]['messages'][1]['content'])['contract_repair']
-    assert correction['previous_reply'] == bad and 'verdict/issue conflict' in correction['error']
-    assert data.review_result(rows, result['reply'], retain_ids={'q0'}) == original == rows
+    assert correction['previous_reply'] == bad and 'one outcome' in correction['error']
+    assert data.review_result(rows, result['reply'], retain_ids={'q0'}, require_controls=True) == original == rows
     assert len({r['deadline'] for r in client.requests}) == 1
 
 
 def test_rewording_a_structurally_invalid_review_does_not_restart_repair():
     row = fixture_questions(1)
-    bad = {'reviews': [{'id': 'q0', 'family': 'f0', 'verdict': 'reject', 'issue': 'none', 'reason': 'First prose'}]}
+    bad = {'reviews': [{'id': 'q0', 'family': 'f0', 'outcome': 'reject:none', 'reason': 'First prose'}]}
     reworded = deepcopy(bad); reworded['reviews'][0]['reason'] = 'Different prose'
     client = Client([bad, reworded])
     with pytest.raises(agents.MainDecisionError) as caught:
-        agents.invoke('verify', {'questions': row, 'review_contract': 'verdict_issue_v1'},
+        agents.invoke('verify', {'questions': row, 'review_contract': 'outcome_v2'},
                       timeout=10, env=ENV, client=client)
     assert caught.value.diagnostics['failure'] == 'repeated_invalid_verify'
     assert caught.value.usage['logical_calls'] == 2 and len(client.requests) == 2
@@ -46,8 +116,7 @@ def test_rewording_a_structurally_invalid_review_does_not_restart_repair():
 
 def test_valid_reference_disagreement_remains_a_flag_not_automatic_correction():
     rows = fixture_questions(1); before = deepcopy(rows)
-    review = {'reviews': [{'id': 'q0', 'family': 'other', 'verdict': 'reject',
-                          'issue': 'reference_error', 'subject': 'reference',
+    review = {'reviews': [{'id': 'q0', 'family': 'other', 'outcome': 'reject:reference_error', 'subject': 'reference',
                           'reason': 'A claimed semantic disagreement needs independent judgment.'}]}
     assert data.review_result(rows, review, retain_ids={'q0'}) == before
     assert data.review_result(rows, review) == [] and rows == before
@@ -83,9 +152,16 @@ def test_closure_dedup_survives_restarts_and_allows_a_fact_based_correction(tmp_
     restarted._decide(state, appeal)
     with pytest.raises(ValueError, match='already assessed'):
         restarted._decide(state, {**appeal, 'finish_response': {**response, 'reason': 'Same facts, new words'}})
-    state['history'].append({'kind': 'diagnostic', 'result': 'new actual observation'})
-    assert planning.closure_key(state) != key
+    diagnostic = deepcopy(state['train_measurements'])
+    for trials in diagnostic.values():
+        for trial in trials:
+            trial['identity'] = digest(['new diagnostic', trial['identity']])
+    state['history'].append({'kind': 'diagnostic', 'measurements': diagnostic})
+    diagnostic_key = planning.closure_key(state)
+    assert diagnostic_key != key
     assert not restarted._closure_gate(state)['previous']
+    state['history'].append({'kind': 'diagnostic', 'measurements': diagnostic, 'objective': 'Replayed job'})
+    assert planning.closure_key(state) == diagnostic_key
 
 
 def test_fact_ledger_and_delivery_distinguish_rejected_candidate_from_incumbent(tmp_path, endpoint):
@@ -95,16 +171,16 @@ def test_fact_ledger_and_delivery_distinguish_rejected_candidate_from_incumbent(
          'decision': {'adopted': True, 'reason': 'accepted', 'candidate': {'score': .5}}},
         {'kind': 'acceptance', 'attempt': 2, 'parent': current, 'candidate': 'rejected-version',
          'decision': {'adopted': False, 'reason': 'insufficient evidence', 'candidate': {'score': .6}}},
-        {'kind': 'job_completed', 'job': 'research-1', 'role': 'research', 'status': 'completed'}]
+        {'kind': 'job_completed', 'job': 'diagnostic-1', 'role': 'diagnostic', 'status': 'completed'}]
     state['history'].append({'kind': 'diagnostic'})
     state['stage'] = 'incomplete'
-    flow._deliver(state, decision('incomplete', attempted=['candidate 2 adopted, no research'], unresolved=['Review unavailable']))
+    flow._deliver(state, decision('incomplete', attempted=['candidate 2 adopted'], unresolved=['Review unavailable']))
     report = read_json(flow.store.root / 'delivery.json'); facts = report['state_facts']
     assert facts['current_candidate_sha256'] == current and facts['validation']['score'] == .5
     assert facts['comparisons'][-1]['adopted'] is False and facts['comparisons'][-1]['score'] == .6
-    assert facts['completed_research'] == facts['completed_diagnostics'] == 1
+    assert facts['completed_diagnostics'] == 1
     assert report['attempted'] == planning.ledger(state)
-    assert report['agent_assessment']['attempted_claims'] == ['candidate 2 adopted, no research']
+    assert report['agent_assessment']['attempted_claims'] == ['candidate 2 adopted']
     assert 'per_task' not in json.dumps(facts)
 
 
@@ -159,7 +235,7 @@ value=json.JSONDecoder().raw_decode(first)[0]['quantity']
     row['turns'] = [{'prompt': '{"quantity":7}', 'scoring': {'kind': 'exact', 'answers': ['7'], 'case_sensitive': True}},
                     {'prompt': 'Return the original quantity again.', 'scoring': {'kind': 'numeric', 'value': 7,
                      'absolute_tolerance': 0, 'relative_tolerance': 0}}]
-    payload = {'config': config, 'candidate': {'path': str(source), 'sha256': artifacts.identity(source)},
+    payload = {'config': config, 'candidate': {'path': str(source), 'sha256': identity(source)},
                'questions': [row], 'models': {}, 'sample': 'formal', 'run_id': 'history-contract'}
     result = execution.measure(payload, run_root=tmp_path / 'receipts', progress=lambda _: None)
     assert result['measurements']['q0'][0]['score'] == 1
@@ -222,27 +298,27 @@ def test_retry_cannot_shrink_mandatory_question_audit(tmp_path, endpoint):
     assert state == before
 
 
-@pytest.mark.parametrize('repair_key', ['contract_repairs', 'decision_repairs'])
-def test_review_retry_preserves_private_feedback_but_main_gets_only_safe_cause(tmp_path, endpoint, monkeypatch, repair_key):
+def test_review_retry_preserves_private_feedback_but_main_gets_only_safe_cause(tmp_path, endpoint, monkeypatch):
     flow, state = prepared(tmp_path, endpoint[0]); original = deepcopy(state['dataset'])
     question = state['dataset']['validation'][0]
-    private = {'reviews': [{'id': question['id'], 'family': question['family'], 'verdict': 'reject',
-                           'issue': 'none', 'reason': 'PRIVATE-REVIEW-CANARY'}]}
-    error = 'question review verdict/issue conflict: pass requires none; reject/uncertain require a problem code.'
+    private = {'reviews': [{'id': question['id'], 'family': question['family'],
+                            'outcome': 'reject:none', 'reason': 'PRIVATE-REVIEW-CANARY'}]}
+    error = 'invalid review outcome; choose a documented pass or problem outcome'
     job = flow.store.root / 'jobs' / 'failed-private-review'
     atomic(job / 'request.json', {'kind': 'agent', 'payload': {'role': 'verify', 'timeout': 20,
-        'context': {'questions': [question], 'review_contract': 'verdict_issue_v1'}}})
-    atomic(job / 'result.json', {'status': 'failed', 'output': {repair_key: [{'reply': private, 'error': error}]}})
+        'context': {'questions': [question], 'review_contract': 'outcome_v2'}}})
+    atomic(job / 'result.json', {'status': 'failed',
+                                 'output': {'contract_repairs': [{'reply': private, 'error': error}]}})
     flow._failure(state, 'verify contract repair repeated an invalid control',
                   {'awaiting': 'verify', 'job': 'failed-private-review',
                    'diagnostics': {'failure': 'repeated_invalid_verify'}})
     context = flow._main_context(state)
-    assert context['reply_repair']['contract_error'] == 'verdict_issue_conflict'
+    assert context['reply_repair']['contract_error'] == 'invalid_review_outcome'
     assert 'retry' in context['allowed_actions']
     assert 'PRIVATE-REVIEW-CANARY' not in json.dumps(context)
     assert question['turns'][0]['prompt'] not in json.dumps(context)
     submitted = {};monkeypatch.setattr(flow.store, 'submit', lambda s,k,p,**kw: submitted.update(p))
-    flow._decide(state, decision('retry', objective='Reconsider the review verdict/issue pair without editing the question.'))
+    flow._decide(state, decision('retry', objective='Choose a valid review outcome without editing the question.'))
     assert submitted['role'] == 'verify'
     assert submitted['context']['contract_repair'] == {'previous_reply': private, 'error': error}
     assert submitted['context']['questions'] == [question] and state['dataset'] == original
@@ -250,16 +326,19 @@ def test_review_retry_preserves_private_feedback_but_main_gets_only_safe_cause(t
 
 def test_failed_review_worker_retains_role_and_safe_repair_diagnostics(tmp_path, monkeypatch):
     rows = fixture_questions(1)
-    bad = {'reviews': [{'id': 'q0', 'family': 'f0', 'verdict': 'reject', 'issue': 'none', 'reason': 'PRIVATE-REASON'}]}
+    bad = {'reviews': [{'id': 'q0', 'family': 'f0', 'outcome': 'reject:none', 'reason': 'PRIVATE-REASON'}]}
     client = Client([bad])
     monkeypatch.setattr(worker, 'execute', lambda *args: agents.invoke('verify',
-        {'questions': rows, 'review_contract': 'verdict_issue_v1'}, timeout=10, env=ENV, client=client))
-    job = tmp_path / 'job';job.mkdir();atomic(job / 'request.json', {'kind': 'agent', 'payload': {}})
-    assert worker.main([str(job)]) == 1
+        {'questions': rows, 'review_contract': 'outcome_v2'}, timeout=10, env=ENV, client=client))
+    request = {'kind': 'agent', 'payload': {'role': 'verify'}}
+    job = tmp_path / 'job'
+    job.mkdir()
+    atomic(job / 'request.json', request)
+    assert worker.main([str(job), digest(request)]) == 1
     result = read_json(job / 'result.json')
     assert result['output']['role'] == 'verify' and 'decision_repairs' not in result['output']
     assert len(result['output']['contract_repairs']) == 2
-    assert result['diagnostics']['reply_repair']['contract_error'] == 'verdict_issue_conflict'
+    assert result['diagnostics']['reply_repair']['contract_error'] == 'invalid_review_outcome'
     assert 'PRIVATE-REASON' not in json.dumps(result['diagnostics'])
     assert result['output']['usage']['logical_calls'] == 2
 
@@ -267,14 +346,15 @@ def test_failed_review_worker_retains_role_and_safe_repair_diagnostics(tmp_path,
 @pytest.mark.parametrize('outcome,pair', list(data.REVIEW_OUTCOMES.items()))
 def test_single_outcome_expands_only_the_reviewers_explicit_choice(outcome, pair):
     row = fixture_questions(1)
-    raw = {'reviews': [{'id': 'q0', 'family': 'f0', 'reason': 'Source-based review.', 'outcome': outcome}]}
+    raw = {'reviews': [{'id': 'q0', 'family': 'f0', 'reason': 'Source-based review.', 'outcome': outcome,
+                        'scorer_tests': fixture_scorer_tests(row[0])}]}
     original = deepcopy(raw)
     result = agents.invoke('verify', {'questions': row, 'preserved_import_ids': ['q0'],
-        'review_contract': 'verdict_issue_v1'}, timeout=10, env=ENV, client=Client([raw]))
+        'review_contract': 'outcome_v2'}, timeout=10, env=ENV, client=Client([raw]))
     review = result['reply']['reviews'][0]
     assert (review['verdict'], review['issue']) == pair
     assert result['submitted_reply'] == original == raw
-    assert data.review_result(row, result['reply'], retain_ids={'q0'}) == row
+    assert data.review_result(row, result['reply'], retain_ids={'q0'}, require_controls=True) == row
 
 
 @pytest.mark.parametrize('fields', [{'outcome': 'reject:none'}, {'outcome': 'uncertain:none'},
@@ -285,13 +365,15 @@ def test_outcome_contract_cannot_hide_a_conflict_or_infer_an_answer(fields):
 
 
 def test_joined_review_subject_is_rejected_and_exact_choices_return_to_verifier():
+    rows = fixture_questions(1)
     raw = {'reviews': [{'id': 'q0', 'family': 'f0', 'reason': 'Question checked.',
-                       'outcome': 'pass', 'subject': 'question|reference|unspecified'}]}
+                       'outcome': 'pass', 'subject': 'question|reference|unspecified',
+                       'scorer_tests': fixture_scorer_tests(rows[0])}]}
     corrected = deepcopy(raw)
     corrected['reviews'][0]['subject'] = 'question'
     client = Client([raw, corrected])
-    result = agents.invoke('verify', {'questions': fixture_questions(1),
-        'review_contract': 'verdict_issue_v1'}, timeout=10, env=ENV, client=client)
+    result = agents.invoke('verify', {'questions': rows, 'review_contract': 'outcome_v2'},
+                           timeout=10, env=ENV, client=client)
     repair = result['contract_repairs'][0]
     assert repair['reply'] == raw
     assert 'choose exactly one of question, reference, conversion, scorer' in repair['error']
@@ -302,13 +384,13 @@ def test_joined_review_subject_is_rejected_and_exact_choices_return_to_verifier(
 
 def test_reworded_cross_job_review_retry_is_blocked_but_transport_retry_is_not(tmp_path, endpoint):
     flow, state = prepared(tmp_path, endpoint[0]);qid = state['dataset']['validation'][0]['id']
-    first = {'reviews': [{'id': qid, 'verdict': 'reject', 'issue': 'none', 'reason': 'PRIVATE-FIRST'}]}
+    first = {'reviews': [{'id': qid, 'outcome': 'reject:none', 'reason': 'PRIVATE-FIRST'}]}
     again = deepcopy(first);again['reviews'][0]['reason'] = 'PRIVATE-REWORDED'
     job = flow.store.root / 'jobs' / 'corrective-retry'
     request = {'kind': 'agent', 'payload': {'role': 'verify', 'implementation_sha256': state['implementation_sha256'],
-               'context': {'contract_repair': {'previous_reply': first}}}}
+               'context': {'review_contract': 'outcome_v2', 'contract_repair': {'previous_reply': first}}}}
     result = {'status': 'failed', 'diagnostics': {'failure': 'repeated_invalid_verify'},
-              'output': {'contract_repairs': [{'reply': again, 'error': 'question review verdict/issue conflict'}]}}
+              'output': {'contract_repairs': [{'reply': again, 'error': 'invalid review outcome'}]}}
     atomic(job / 'request.json', request);atomic(job / 'result.json', result)
     flow._failure(state, 'Repeated invalid review', {'awaiting': 'verify', 'job': 'corrective-retry'})
     context = flow._main_context(state)

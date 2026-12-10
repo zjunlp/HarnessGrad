@@ -1,0 +1,92 @@
+.domain-run {
+  display: grid;
+  inline-size: 100%;
+  min-inline-size: 0;
+  gap: var(--workspace-gap);
+  container: domain-run / inline-size;
+}
+
+.domain-run__layout,
+.domain-run__content,
+.domain-run__context {
+  display: grid;
+  min-inline-size: 0;
+  align-content: start;
+  gap: var(--workspace-gap);
+}
+
+.domain-run__content:empty { display: none; }
+
+.domain-run__summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .75rem;
+}
+
+.domain-run__summary > div {
+  display: grid;
+  min-inline-size: 0;
+  align-content: start;
+  gap: .25rem;
+  padding: .75rem 1rem;
+  border: 1px solid var(--n-200);
+  border-radius: .75rem;
+  background: var(--surface-sheet);
+}
+
+.domain-run__summary > div:only-child { max-inline-size: 22rem; }
+
+.domain-run__summary dt {
+  font-size: .75rem;
+  color: var(--n-600);
+}
+
+.domain-run__summary-value {
+  font-size: 1.25rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.domain-run-panel {
+  display: grid;
+  min-inline-size: 0;
+  align-content: start;
+  gap: .75rem;
+}
+
+.domain-run-panel[hidden] { display: none; }
+
+@container domain-run (min-width: 48rem) {
+  .domain-run__layout:has(> .domain-run__content:not(:empty)) {
+    grid-template-columns: minmax(0, 1fr) clamp(18rem, 32%, 27rem);
+    align-items: start;
+  }
+
+  .domain-run__layout:has(> .domain-run__content:empty) > .domain-run__context {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    align-items: start;
+  }
+}
+
+.domain-run-progress-track {
+  overflow: hidden;
+  block-size: .375rem;
+  border-radius: 999px;
+  background: var(--n-200);
+}
+
+.domain-run-progress-fill {
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: inline-size var(--motion-fast) var(--ease-ui);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .domain-run-progress-fill { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .domain-run-progress-track { border: 1px solid CanvasText; }
+  .domain-run-progress-fill { forced-color-adjust: none; background: Highlight; }
+}

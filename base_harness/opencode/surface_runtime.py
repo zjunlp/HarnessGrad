@@ -56,7 +56,7 @@ def _config(path: Path) -> dict:
     return result
 
 
-def prepare(source: Path, config_root: Path, config: dict, profile: str, *, version: str | None = None) -> dict:
+def prepare(source: Path, config_root: Path, config: dict, *, version: str | None = None) -> dict:
     """Return the effective config and a digest manifest after native staging.
 
     This is called after task-local state creation, before native OpenCode starts.
@@ -113,12 +113,10 @@ def prepare(source: Path, config_root: Path, config: dict, profile: str, *, vers
             item=lock.get('packages',{}).get('node_modules/'+name)
             if not isinstance(item,dict) or not isinstance(item.get('version'),str) or not item.get('integrity'):
                 raise ValueError('OpenCode plugin dependency is missing a locked version and integrity: '+name)
-        if profile=='1' and '@opencode-ai/plugin' not in package.get('dependencies',{}):
-            raise ValueError('OpenCode v1 plugin dependencies must pin @opencode-ai/plugin explicitly')
     tun=_config(source/'opencode.json')
     if version=='2.4.1' and tun.get('lsp') not in (None,False,{}):
-        raise ValueError('OpenCode 2.4.1 LSP resource execution is not qualified; use native 1.19.5 for LSP experiments')
-    if profile=='2' and any(p.relative_to(extension).parts[0] in ('tool','tools') for p in files):
+        raise ValueError('OpenCode 2.4.1 LSP resource execution is not qualified')
+    if any(p.relative_to(extension).parts[0] in ('tool','tools') for p in files):
         raise ValueError('OpenCode v2 custom tools must be registered by its native plugin tool.transform API')
     config_root.mkdir(parents=True,exist_ok=True)
     manifest={}
@@ -133,12 +131,8 @@ def prepare(source: Path, config_root: Path, config: dict, profile: str, *, vers
         if instruction.is_symlink() or not instruction.is_file():
             raise ValueError('OpenCode AGENTS.md must be an owned file')
         dest=config_root/'AGENTS.md';shutil.copyfile(instruction,dest)
-        instructions=tun.setdefault('instructions',[])
-        if not isinstance(instructions,list) or not all(isinstance(x,str) for x in instructions):
-            raise ValueError('OpenCode instructions must be a list of paths')
-        # v2 reads the config-root AGENTS.md as ambient instructions itself.
-        if profile == '1':
-            instructions.insert(0,str(dest))
+        # OpenCode reads the config-root AGENTS.md as ambient instructions.
+        tun.setdefault('instructions',[])
         manifest['AGENTS.md']=hashlib.sha256(instruction.read_bytes()).hexdigest()
     if 'instructions' in tun:
         if not isinstance(tun['instructions'],list) or not all(isinstance(x,str) for x in tun['instructions']):
@@ -204,9 +198,8 @@ def prepare(source: Path, config_root: Path, config: dict, profile: str, *, vers
     if not isinstance(selected,str) or not selected.strip():
         raise ValueError('OpenCode default_agent must name a native primary agent')
     if selected!='build':
-        key='agent' if profile=='1' else 'agents'
-        agents=dict(effective.get(key,{}))
+        agents=dict(effective.get('agents',{}))
         agents[selected]={'steps':agents.get('build',{}).get('steps',12)}
-        effective[key]=agents
+        effective['agents']=agents
     return {'config':effective,'files':manifest,'native_config':str(path) if path.exists() else None,
-            'profile':profile,'native_dependency_install':bool(metadata),'selected_agent':selected,'scope':'candidate resources; native discovery; platform model/budget overlay'}
+            'profile':'2','native_dependency_install':bool(metadata),'selected_agent':selected,'scope':'candidate resources; native discovery; platform model/budget overlay'}

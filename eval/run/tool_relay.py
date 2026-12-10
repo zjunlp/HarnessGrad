@@ -372,7 +372,7 @@ def start(setup: dict | None, *, ready_timeout_s: float | None = None,
             if decl.get(key) is not None:
                 argv += [flag, str(decl[key])]
 
-        child_env = None
+        child_env = {k: v for k, v in os.environ.items() if not k.startswith("HG_CUSTOMIZATION_")}
         recording_handles = {}
         if decl.get("record") is not None:
             binding = {**(context or {}), "input_sha256": hashlib.sha256(payload.read_bytes()).hexdigest()}
@@ -382,12 +382,12 @@ def start(setup: dict | None, *, ready_timeout_s: float | None = None,
             context_path.write_text(json.dumps(binding))
             recording_handles = {"HG_RELAY_CONTEXT_PATH": str(context_path),
                                  "HG_RELAY_RECORD_PATH": str(directory / "episode.json")}
-            child_env = {**os.environ, **recording_handles}
+            child_env.update(recording_handles)
         if decl.get("model") is not None:
             from eval.service.judge import Judge
             model = Judge(decl["model"], role="environment",
                           trial_seed=(context or {}).get("seed")).__enter__()
-            child_env = {k: v for k, v in (child_env or os.environ).items()
+            child_env = {k: v for k, v in child_env.items()
                          if not k.startswith(("HG_AGENT_", "HG_METHOD_", "HG_JUDGE_", "HG_ENV_"))}
             child_env["HG_ENV_MODEL_SOCKET"] = str(model.path)
         selected_runtime = None

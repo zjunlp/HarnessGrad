@@ -104,6 +104,26 @@ def test_redirect_is_refused_and_never_forwards_key(endpoint):
     assert len(requests) == 1
 
 
+def test_request_json_posts_to_responses_and_returns_the_raw_object(endpoint):
+    url, requests, plan = endpoint
+    body = {'model': 'fixture-model', 'tools': [{'type': 'web_search'}], 'input': 'synthetic prompt'}
+    payload = {'output': [{'type': 'web_search_call', 'status': 'completed'}]}
+    plan.extend([(503, b'discarded', {}), (200, json.dumps(payload).encode(), {})])
+    client = endpoint_client.Client(base_url=url, api_key='synthetic-secret-key')
+
+    assert client.request_json(path='responses', body=body) == (payload, 2)
+    assert requests == [('/v1/responses', 'Bearer synthetic-secret-key', body)] * 2
+
+
+def test_request_json_rejects_arbitrary_endpoint_paths_before_sending(endpoint):
+    url, requests, _ = endpoint
+    client = endpoint_client.Client(base_url=url, api_key='synthetic-secret-key')
+
+    with pytest.raises(endpoint_client.EndpointError, match='invalid method endpoint path'):
+        client.request_json(path='https://relay.example/responses', body={})
+    assert not requests
+
+
 @pytest.mark.parametrize('payload', [b'not json', b'{}', b'{"choices":[{"message":{"content":123}}]}'])
 def test_bad_response_schema_is_error_not_no_change(endpoint, payload):
     url, requests, plan = endpoint
@@ -269,9 +289,52 @@ def test_retry_after_and_explicit_no_retry(endpoint, monkeypatch):
         model(url)('fixture')
     assert len(requests) == 3 and waits == [1.5]
     plan.append((429, b'private', {'Retry-After': '60'}))
-    with pytest.raises(endpoint_client.EndpointError, match='retry delay exceeds limit'):
+    with pytest.raises(endpoint_client.EndpointError, match='deadline prevents retry'):
         model(url)('fixture')
     assert len(requests) == 4 and waits == [1.5]
+
+
+@pytest.mark.parametrize(('headers', 'wait'), [
+    ({'Retry-After': '7'}, 7),
+    ({'Retry-After-Ms': '7500'}, 7.5),
+    ({'Retry-After-Ms': 'invalid', 'Retry-After': 'Mon, 01 Jan 2024 00:00:07 GMT'}, 7),
+    ({'Retry-After-Ms': '-100', 'Retry-After': 'NaN'}, 0.25),
+])
+def test_responses_retry_after_uses_the_explicit_deadline(endpoint, monkeypatch, headers, wait):
+    url, requests, plan = endpoint
+    waits = []
+    monkeypatch.setattr(endpoint_client.time, 'sleep', waits.append)
+    monkeypatch.setattr(endpoint_client.time, 'time', lambda: 1704067200)
+    client = endpoint_client.Client(base_url=url, api_key='synthetic-secret-key', timeout=2)
+    deadline = endpoint_client.time.monotonic() + 30
+    plan.extend([(429, b'private', headers), (200, b'{"output": []}', {})])
+
+    assert client.request_json(path='responses', body={}, deadline=deadline) == ({'output': []}, 2)
+    assert waits == [wait] and len(requests) == 2
+
+
+def test_chat_retry_after_uses_the_configured_timeout_without_a_deadline(endpoint, monkeypatch):
+    url, requests, plan = endpoint
+    waits = []
+    monkeypatch.setattr(endpoint_client.time, 'sleep', waits.append)
+    plan.extend([(429, b'private', {'Retry-After': '7'}), (200, response(), {})])
+
+    assert model(url, timeout=30)('fixture') == {'no_change': 'synthetic'}
+    assert waits == [7] and len(requests) == 2
+
+
+def test_retry_after_that_exceeds_an_explicit_deadline_fails_before_waiting(endpoint, monkeypatch):
+    url, requests, plan = endpoint
+    waits = []
+    monkeypatch.setattr(endpoint_client.time, 'sleep', waits.append)
+    client = endpoint_client.Client(base_url=url, api_key='synthetic-secret-key', timeout=30)
+    plan.append((429, b'private', {'Retry-After': '7'}))
+
+    with pytest.raises(endpoint_client.EndpointError, match='deadline prevents retry') as exc:
+        client.request_json(path='responses', body={}, deadline=endpoint_client.time.monotonic() + 3)
+    assert exc.value.attempts == len(requests) == 1
+    assert exc.value.deadline_exhausted
+    assert not waits
 
 
 def test_experiment_with_only_method_credentials_cannot_post_an_edit(endpoint, tmp_path, monkeypatch):

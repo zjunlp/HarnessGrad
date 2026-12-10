@@ -92,7 +92,7 @@ class MethodConfig:
     """Standalone model-client settings and experiment evidence limits.
 
     Built-in experiments select their editing CLI using ImproverConfig.
-    The customization and personal workflows can use independent model clients.
+    Personal evolution and standalone text-edit proposals can use this model client.
     """
 
     model: str | None = _var(

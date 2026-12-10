@@ -1,5 +1,7 @@
 """Trial invalidation from platform-observed model failures."""
+import json
 import os
+import re
 
 from data.scaffolds.runtime_extensions import validate_model_failure_policy
 
@@ -76,3 +78,37 @@ def terminal_chat_failure(result):
                     'detail': f'The harness exited after the model relay observed an upstream {error} failure'}
         break
     return None
+
+
+def terminal_actor_trace(result):
+    """Classify the terminal outcome recorded by a native adapter."""
+    trace = result.get('trace')
+    if not isinstance(trace, str):
+        return {}
+    disposition = {}
+    for line in reversed(trace.splitlines()):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        error = row.get('error')
+        if error in ('codex timed out', 'dsh timed out', 'claude timed out'):
+            return {'code': 'actor_timeout'}
+        if isinstance(error, str) and error.startswith('Missing or unsafe submission files: '):
+            # The supported adapters emit this only after native execution
+            # returns successfully and the declared delivery check fails.
+            disposition = {'code': 'file_submission_incomplete'}
+        native = row.get('codex_event')
+        if not isinstance(native, dict):
+            continue
+        if native.get('type') == 'turn.completed':
+            return disposition
+        if native.get('type') == 'turn.failed':
+            error = native.get('error')
+            message = error.get('message') if isinstance(error, dict) else None
+            http = re.match(r'unexpected status ([45][0-9]{2})\b', message) if isinstance(message, str) else None
+            return ({'code': 'actor_model_http_error', 'status_code': int(http[1])} if http else
+                    {'code': 'actor_model_turn_failed'})
+    return disposition

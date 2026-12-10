@@ -36,14 +36,15 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/orchestration/treatment_workflow.py": {"__future__", "pathlib", "shlex", "harnessgrad.orchestration.improver_readiness", "harnessgrad.orchestration.treatment_identity"},
     "harnessgrad/orchestration/execution_policy.py": {"__future__", "json", "pathlib", "sys", "eval.policy.diagnostic_policy"},
     "harnessgrad/orchestration/preflight.py": {"__future__", "dataclasses", "os", "pathlib", "secrets", "sys", "typing", "data.scaffolds.registry", "data.scaffolds.custom_split", "eval.service.action_policy", "harnessgrad.config", "harnessgrad.datasets.runtime_identity", "harnessgrad.execution.run_namespace", "harnessgrad.orchestration.readiness", "harnessgrad.orchestration.run_metadata"},
-    "harnessgrad/customization/patch.py": {"__future__", "contextlib", "os", "pathlib", "re", "typing", "harnessgrad.improvement.contracts", "harnessgrad.customization.review"},
-    "harnessgrad/customization/review.py": {"__future__", "dataclasses", "hashlib", "json", "re", "typing", "harnessgrad.customization.inputs", "harnessgrad.improvement.contracts", "harnessgrad.core.harness"},
-    "harnessgrad/customization/inputs.py": {"__future__", "contextlib", "json", "os", "pathlib", "stat", "typing", "harnessgrad.improvement.contracts"},
-    "harnessgrad/customization/model.py": {"__future__", "harnessgrad.improvement.model"},
+    "harnessgrad/customization/text_edit/patch.py": {"__future__", "contextlib", "os", "pathlib", "re", "typing", "harnessgrad.improvement.contracts", "harnessgrad.customization.text_edit.review"},
+    "harnessgrad/customization/text_edit/review.py": {"__future__", "dataclasses", "hashlib", "json", "re", "typing", "harnessgrad.customization.text_edit.inputs", "harnessgrad.improvement.contracts", "harnessgrad.core.harness"},
+    "harnessgrad/customization/text_edit/inputs.py": {"__future__", "contextlib", "json", "os", "pathlib", "stat", "typing", "harnessgrad.improvement.contracts"},
+    "harnessgrad/customization/text_edit/model.py": {"__future__", "harnessgrad.improvement.model"},
     "harnessgrad/entrypoints/customization.py": {
         "harnessgrad.core.harness", "__future__", "argparse", "dataclasses", "json", "os", "pathlib", "sys",
-        "harnessgrad.customization.model", "harnessgrad.customization.inputs", "harnessgrad.improvement.contracts",
-        "harnessgrad.customization.proposals", "harnessgrad.customization.review", "harnessgrad.customization.patch",
+        "harnessgrad.customization.text_edit.model", "harnessgrad.customization.text_edit.inputs",
+        "harnessgrad.improvement.contracts", "harnessgrad.customization.text_edit.proposals",
+        "harnessgrad.customization.text_edit.review", "harnessgrad.customization.text_edit.patch",
         "harnessgrad.entrypoints.domain_customization", "harnessgrad.entrypoints.customization_plugins",
         "harnessgrad.entrypoints.personal"},
     "harnessgrad/execution/python_runtime/python_artifacts.py": {"__future__", "contextlib", "fcntl", "functools", "hashlib", "json", "os", "pathlib", "shutil", "stat", "tempfile", "time"},
@@ -66,7 +67,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/evidence_reports/receipt_verification.py": {"__future__", "hashlib", "json", "os", "pathlib", "re", "stat", "harnessgrad.evidence_reports.evidence", "harnessgrad.store.schema"},
     "harnessgrad/evidence_reports/evidence_stats.py": {"__future__", "hashlib", "json", "math", "statistics", "harnessgrad.evidence_reports.evidence", "harnessgrad.evidence_reports.receipt_verification", "harnessgrad.datasets.runtime_identity", "harnessgrad.provenance.verification_context", "harnessgrad.provenance.measurement_components", "harnessgrad.execution.candidate_runtime"},
     "harnessgrad/evidence_reports/evidence_export.py": {"__future__", "copy", "datetime", "json", "os", "pathlib", "re", "statistics", "tempfile", "harnessgrad.evidence_reports.evidence", "harnessgrad.evidence_reports.evidence_stats", "harnessgrad.evidence_reports.receipt_verification"},
-    "harnessgrad/customization/proposals.py": {"__future__", "dataclasses", "json", "typing", "harnessgrad.improvement.contracts", "harnessgrad.improvement.stages"},
+    "harnessgrad/customization/text_edit/proposals.py": {"__future__", "dataclasses", "json", "typing", "harnessgrad.improvement.contracts", "harnessgrad.improvement.stages"},
     "harnessgrad/experiment/policies.py": {"__future__", "math", "harnessgrad.provenance.scoring_identity", "harnessgrad.provenance.measurement_components", "harnessgrad.datasets.runtime_identity"},
     "harnessgrad/experiment/config.py": {"__future__", "copy", "json", "os", "pathlib", "re", "shlex", "sys", "typing", "yaml"},
     "harnessgrad/experiment/completion.py": {"__future__", "harnessgrad.provenance.h0_identity"},
@@ -81,9 +82,9 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/core/methods.py": {"__future__", "dataclasses", "json", "pathlib", "typing"},
     "harnessgrad/core/method_transport.py": {"__future__", "json", "typing"},
     "harnessgrad/entrypoints/method_catalogue.py": {"__future__", "argparse", "json", "pathlib", "re", "sys", "harnessgrad", "harnessgrad.core.methods"},
-    "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "crawl4ai", "dataclasses", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "sys", "threading", "time", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
+    "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "contextlib", "crawl4ai", "dataclasses", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "subprocess", "sys", "threading", "time", "typing", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
     "eval/run/outcomes.py": {"__future__", "eval.observe.tracing", "eval.run.model_failure"},
-    "console/record_reader.py": {"__future__", "json", "math", "pathlib", "re", "time"},
+    "console/runs/record_reader.py": {"__future__", "json", "math", "pathlib", "re", "time"},
     "harnessgrad/execution/method_runner.py": {
         "__future__", "contextlib", "pathlib", "json", "os", "shutil", "subprocess", "sys",
         "eval.ckpt.git_state",
@@ -225,64 +226,58 @@ EXTRACTED_UNIT_IMPORTS = {
     "eval/run/task_output.py": {
         "__future__", "dataclasses", "json", "urllib.parse", "eval.run.outcomes", "eval.run.trial_evidence"},
     "eval/run/task_verification.py": {"__future__", "dataclasses", "eval.containers.immutable_runtime"},
-    "console/run_query.py": {
+    "console/runs/run_query.py": {
         "__future__", "json", "os", "pathlib", "re", "threading", "time", "subprocess",
-        "console.record_reader", "console.path_policy", "console.serialization",
-        "record_reader", "path_policy", "serialization"},
-    "console/comparison.py": {
-        "__future__", "pathlib", "re", "console.record_reader", "console.serialization",
-        "record_reader", "serialization"},
-    "console/path_policy.py": {"__future__", "pathlib"},
-    "console/serialization.py": {"__future__", "math"},
-    "console/snapshots.py": {"importlib.util", "pathlib"},
-    "console/settings.py": {
-        "__future__", "json", "urllib.parse", "urllib.request",
-        "console.record_reader", "record_reader"},
-    "console/catalogue.py": {
+        "console.runs.record_reader", "console.common.path_policy", "console.common.serialization"},
+    "console/runs/comparison.py": {
+        "__future__", "pathlib", "re", "console.runs.record_reader", "console.common.serialization"},
+    "console/common/path_policy.py": {"__future__", "pathlib"},
+    "console/common/serialization.py": {"__future__", "math"},
+    "console/runs/snapshots.py": {"importlib.util", "pathlib"},
+    "console/common/settings.py": {
+        "__future__", "fcntl", "json", "os", "tempfile", "urllib.parse", "urllib.request",
+        "console.runs.record_reader"},
+    "console/experiments/catalogue.py": {
         "__future__", "dataclasses", "re", "sys", "typing", "harnessgrad.config",
-        "data.scaffolds.registry", "console.record_reader", "record_reader"},
-    "console/launch.py": {
+        "data.scaffolds.registry", "console.runs.record_reader"},
+    "console/experiments/launch.py": {
         "__future__", "dataclasses", "json", "math", "os", "pathlib", "platform", "re", "shlex", "subprocess",
         "sys", "time", "typing", "urllib.parse", "uuid", "harnessgrad.config",
-        "harnessgrad.execution.slots", "console.record_reader", "console.settings",
-        "console.custom_methods", "custom_methods", "harnessgrad.execution.harness_validation", "record_reader", "settings"},
-    "console/candidates.py": {
+        "harnessgrad.execution.slots", "console.common.settings",
+        "console.experiments.custom_methods", "harnessgrad.execution.harness_validation"},
+    "console/harness/candidates.py": {
         "__future__", "dataclasses", "hashlib", "importlib.util", "io", "json", "os",
         "pathlib", "re", "secrets", "shlex", "shutil", "stat", "sys", "tarfile", "time",
-        "console.record_reader", "console.submissions", "record_reader"},
-    "console/candidate_trial.py": {
+        "console.runs.record_reader", "console.submission.service"},
+    "console/harness/candidate_trial.py": {
         "__future__", "json", "os", "pathlib", "subprocess", "sys",
-        "console.candidates", "candidates"},
-    "console/workbench.py": {
+        "console.harness.candidates"},
+    "console/harness/workbench.py": {
         "__future__", "contextlib", "dataclasses", "difflib", "fcntl", "json", "os", "pathlib",
-        "shlex", "shutil", "subprocess", "tempfile", "threading", "time", "console.assistant_drivers",
-        "console.candidates", "console.record_reader", "assistant_drivers", "candidates", "record_reader"},
-    "console/assistant_drivers.py": {
+        "shlex", "shutil", "subprocess", "tempfile", "threading", "time", "console.harness.assistant_drivers",
+        "console.harness.candidates", "console.runs.record_reader"},
+    "console/harness/assistant_drivers.py": {
         "__future__", "contextlib", "dataclasses", "hashlib", "importlib.util", "json", "os",
         "pathlib", "re", "shlex", "shutil", "tempfile", "urllib.parse"},
-    "console/explanation.py": {
+    "console/runs/explanation.py": {
         "__future__", "dataclasses", "hashlib", "http.client", "json", "os", "pathlib",
-        "threading", "time", "urllib.error", "urllib.request", "console.record_reader",
-        "console.run_query", "record_reader", "run_query"},
-    "console/submission_controller.py": {
+        "threading", "time", "urllib.error", "urllib.request", "console.runs.record_reader",
+        "console.runs.run_query"},
+    "console/submission/controller.py": {
         "__future__", "dataclasses", "email", "email.parser", "ipaddress", "os", "pathlib",
         "re", "sys", "threading", "urllib.parse"},
-    "console/artifact_catalogue.py": {
+    "console/experiments/artifact_catalogue.py": {
         "__future__", "ast", "dataclasses", "hashlib", "json", "pathlib", "re",
-        "console.path_policy", "console.record_reader", "console.serialization",
-        "path_policy", "record_reader", "serialization"},
-    "console/author_bundles.py": {
-        "__future__", "importlib.util", "json", "os", "pathlib", "re", "shutil",
-        "subprocess", "sys", "tarfile", "tempfile", "time", "zipfile"},
-    "console/http_transport.py": {
-        "__future__", "http.server", "ipaddress", "json", "pathlib", "re", "urllib.parse",
-        "console.path_policy", "console.serialization", "path_policy", "serialization"},
-    "console/http_routes.py": {
-        "__future__", "dataclasses", "pathlib", "re", "tempfile", "typing", "urllib.parse"},
-    "console/submission_http.py": {
+        "console.common.path_policy", "console.runs.record_reader", "console.common.serialization"},
+    "console/web/transport.py": {
+        "__future__", "http.server", "io", "ipaddress", "json", "pathlib", "re", "shutil", "urllib.parse",
+        "console.common.path_policy", "console.common.serialization"},
+    "console/web/routes.py": {
+        "__future__", "dataclasses", "re", "tempfile", "typing", "urllib.parse"},
+    "console/web/submission.py": {
         "__future__", "dataclasses", "os", "typing", "urllib.parse"},
-    "console/health.py": {"console.run_query", "run_query", "shutil"},
-    "console/snapshot_restore.py": {"__future__", "pathlib", "shutil"},
+    "console/runs/health.py": {"console.runs.run_query", "shutil"},
+    "console/harness/snapshot_restore.py": {"__future__", "pathlib", "shutil"},
 }
 
 # Exact file/module edges, not permission for all of eval to depend on config.
@@ -738,6 +733,10 @@ def _rule(edge: ImportEdge) -> str | None:
         return "data-eval"
     if _within(edge.source, "eval") and _within(edge.target, "harnessgrad.config"):
         return "eval-config"
+    if ((_within(edge.source, "harnessgrad.plugins")
+         or edge.source == "harnessgrad.entrypoints.customization_plugins")
+            and any(_within(edge.target, package) for package in ("harnessgrad.customization", "console"))):
+        return "plugin-direction"
     return None
 
 
@@ -996,9 +995,9 @@ class ImportDirectionTests(unittest.TestCase):
             # Other extracted units cannot acquire a subprocess dependency.
             edges = _imports(file, "import subprocess", set())
             errors = _policy_errors(edges, {}, {})
-            if file in {"console/run_query.py", "console/launch.py",
-                        "console/candidate_trial.py", "console/workbench.py",
-                        "console/author_bundles.py",
+            if file in {"console/runs/run_query.py", "console/experiments/launch.py",
+                        "console/harness/candidate_trial.py", "console/harness/workbench.py",
+                        "eval/service/web_gateway.py",  # deadline-bound hostname resolution
                         "harnessgrad/orchestration/resume.py",
                         "harnessgrad/orchestration/readiness.py",  # version and sandbox readiness checks
                         "harnessgrad/experiment/records.py",  # Git metadata and round diffs
@@ -1045,6 +1044,9 @@ class ImportDirectionTests(unittest.TestCase):
             ("eval/service/services.py", "from harnessgrad.config import loader"),
             # A directory/file exception cannot admit a different eval module.
             ("data/scaffolds/qa/control.py", "from eval.service.services import start"),
+            ("harnessgrad/plugins/assembly.py", "from harnessgrad.customization.workflow.artifacts import assemble"),
+            ("harnessgrad/entrypoints/customization_plugins.py",
+             "from harnessgrad.customization.workflow.artifacts import assemble"),
         ]
         modules = {"eval.run.runner", "data.scaffolds.registry", "harnessgrad.config",
                    "harnessgrad.config.loader"}

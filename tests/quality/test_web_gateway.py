@@ -6,13 +6,14 @@ import json
 import socket
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 import threading
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -252,6 +253,8 @@ def mock_dns(monkeypatch, addresses=None):
         return [(socket.AF_INET6 if ':' in ip else socket.AF_INET,
                  socket.SOCK_STREAM, 6, '', (ip, port)) for ip in ips]
     monkeypatch.setattr(gateway_mod.socket, 'getaddrinfo', resolve)
+    monkeypatch.setattr(gateway_mod, '_resolve_stream_ips',
+                        lambda host, port, _deadline: [row[4][0] for row in resolve(host, port)])
 
 
 @pytest.mark.parametrize('addresses', [
@@ -263,6 +266,78 @@ def test_dns_rejects_any_private_answer(monkeypatch, addresses):
     mock_dns(monkeypatch, addresses)
     with pytest.raises(ProviderError, match='not public'):
         gateway_mod._public_target('https://example.test/')
+
+
+def test_timed_fetch_stops_and_reaps_blocked_dns(monkeypatch):
+    monkeypatch.setattr(gateway_mod, '_RESOLVE_STREAM_IPS', 'import time; time.sleep(10)')
+    children, spawn = [], subprocess.Popen
+
+    def track(*args, **kwargs):
+        child = spawn(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(gateway_mod.subprocess, 'Popen', track)
+    phases = []
+    started = time.monotonic()
+
+    with pytest.raises(TimeoutError):
+        gateway_mod.download_page('https://resolver.test/', io.BytesIO(), timeout=.5, proxy=None,
+                                  progress=lambda event, state, **_fields: phases.append((event, state)))
+
+    assert time.monotonic() - started < 2
+    assert phases == [('web_dns', 'started'), ('web_dns', 'timeout')]
+    child, = children
+    with pytest.raises(ChildProcessError):
+        os.waitpid(child.pid, os.WNOHANG)
+
+
+def test_timed_resolver_keeps_public_address_validation(monkeypatch):
+    script = """import json, sys
+assert json.load(sys.stdin) == ['resolver.test', 443]
+print(json.dumps(['93.184.216.34', '127.0.0.1']))
+"""
+    monkeypatch.setattr(gateway_mod, '_RESOLVE_STREAM_IPS', script)
+    with pytest.raises(ProviderError, match='not public'):
+        gateway_mod._public_target('https://resolver.test/', time.monotonic() + 2)
+
+
+@pytest.mark.parametrize('scheme,phase', [('http', 'web_response'), ('https', 'web_tls')])
+def test_timed_fetch_bounds_stalled_tls_and_trickling_response_headers(monkeypatch, scheme, phase):
+    stop = threading.Event()
+
+    class SlowPeer(BaseHTTPRequestHandler):
+        def handle(self):
+            self.request.recv(4096)
+            if scheme == 'https':
+                stop.wait(3)
+                return
+            for byte in b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok':
+                with suppress(OSError):
+                    self.request.sendall(bytes([byte]))
+                if stop.wait(.05):
+                    break
+
+    mock_dns(monkeypatch)
+    pinned = gateway_mod._connect_pinned
+    with ThreadingHTTPServer(('127.0.0.1', 0), SlowPeer) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+        thread.start()
+        port = server.server_address[1]
+        monkeypatch.setattr(gateway_mod, '_connect_pinned',
+                            lambda _addresses, _port, deadline: pinned(['127.0.0.1'], port, deadline))
+        phases = []
+        started = time.monotonic()
+        try:
+            with pytest.raises(TimeoutError):
+                gateway_mod.download_page(f'{scheme}://example.test/', io.BytesIO(), timeout=.4, proxy=None,
+                                          progress=lambda event, state, **_fields: phases.append((event, state)))
+            assert time.monotonic() - started < 1.5
+            assert phases[-1] == (phase, 'timeout')
+        finally:
+            stop.set()
+            server.shutdown()
+            thread.join()
 
 
 @contextmanager
@@ -309,8 +384,9 @@ def test_real_transport_pins_ip_and_does_not_resolve_hostname_twice(monkeypatch)
 
 
 @pytest.mark.parametrize('scheme', ['http', 'https'])
-def test_proxy_connect_uses_pinned_ip_and_https_keeps_original_tls_name(monkeypatch, scheme):
-    monkeypatch.setenv('HG_WEB_PROXY', 'http://proxy.test:8080')
+@pytest.mark.parametrize('override', [(), (None,), ('http://customization-proxy.test:8081',)])
+def test_proxy_connect_uses_pinned_ip_and_https_keeps_original_tls_name(monkeypatch, scheme, override):
+    monkeypatch.setenv('HG_WEB_PROXY', 'http://gateway-proxy.test:8080')
     destinations, sent, tls_names = [], [], []
     fake_socket = SimpleNamespace(
         sendall=lambda data: sent.append(data), close=lambda: None,
@@ -324,12 +400,59 @@ def test_proxy_connect_uses_pinned_ip_and_https_keeps_original_tls_name(monkeypa
         connection.connect()
         return _FakeResponse()
     monkeypatch.setattr(urllib.request.AbstractHTTPHandler, 'do_open', do_open)
-    gateway_mod._fetch_opener('example.test', 443 if scheme == 'https' else 80,
-                              '93.184.216.34').open(scheme + '://example.test/')
-    assert destinations == [('proxy.test', 8080)]
-    assert b'CONNECT 93.184.216.34:' in b''.join(sent)
+    port = 443 if scheme == 'https' else 80
+    gateway_mod._fetch_opener('example.test', port, '93.184.216.34', *override).open(
+        scheme + '://example.test/')
+    if override == (None,):
+        assert destinations == [('93.184.216.34', port)]
+        assert not sent
+    else:
+        assert destinations == ([('customization-proxy.test', 8081)] if override else
+                                [('gateway-proxy.test', 8080)])
+        assert b'CONNECT 93.184.216.34:' in b''.join(sent)
     assert b'example.test' not in b''.join(sent)
     assert tls_names == (['example.test'] if scheme == 'https' else [])
+
+
+@pytest.mark.parametrize('proxy', [None, 'http://customization-proxy.test:8081'])
+def test_download_keeps_proxy_override_across_redirects(monkeypatch, proxy):
+    mock_dns(monkeypatch)
+    seen = []
+
+    def opener(host, port, address, proxy_override):
+        seen.append((host, proxy_override))
+
+        def open(request, *, timeout):
+            if host == 'example.test':
+                return _FakeResponse(302, headers={'Location': 'https://cdn.test/final'})
+            body = io.BytesIO(b'ok')
+            body.code, body.length, body.headers = 200, 2, {}
+            return body
+
+        return SimpleNamespace(open=open)
+
+    monkeypatch.setattr(gateway_mod, '_fetch_opener', opener)
+    with io.BytesIO() as output:
+        result = gateway_mod.download_page('https://example.test/start', output, timeout=1, proxy=proxy)
+        assert output.getvalue() == b'ok'
+    assert result.url == 'https://cdn.test/final'
+    assert seen == [('example.test', proxy), ('cdn.test', proxy)]
+
+
+def test_validate_proxy_url_accepts_blank_and_http_proxy():
+    assert gateway_mod.validate_proxy_url(' ') == ''
+    assert gateway_mod.validate_proxy_url(' http://[::1]:8080 ') == 'http://[::1]:8080'
+
+
+@pytest.mark.parametrize('proxy', [
+    'socks5://proxy.test:1080', 'http://proxy.test:65536', 'http://proxy.test:0',
+    'http://user:password@proxy.test', 'http://proxy.test/path', 'http://proxy.test/?key=value',
+    'http://proxy.test:'
+])
+def test_validate_proxy_url_rejects_invalid_explicit_proxy(proxy):
+    with pytest.raises(ValueError, match='Use an HTTP proxy URL') as error:
+        gateway_mod.validate_proxy_url(proxy)
+    assert proxy not in str(error.value)
 
 
 def test_redirect_handler_cannot_bypass_private_policy_and_preserves_failed_bytes(tmp_path, monkeypatch):

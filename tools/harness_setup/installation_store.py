@@ -107,6 +107,7 @@ class InstalledHarness:
     verified: bool
     source_sha256: str | None = None
     manifest_sha256: str | None = None
+    adapter_version: str | None = None
 
     def validate(self, env):
         problems = harness_validation.check(self.path)
@@ -132,9 +133,12 @@ def _manifest_binding(harness, name):
         raise ValueError("installed harness manifest has a different name")
     runtime = manifest.get("runtime") or {}
     record = manifest.get(external_runtime.INSTALLATION_RECORDS[name])
+    adapter_version = manifest.get("version")
+    if not isinstance(adapter_version, str) or not _VERSION.fullmatch(adapter_version):
+        adapter_version = None
     if name == "hermes-agent" and record is None:
         stamp = _json(harness / "hermes/install-stamp.json")
-        return "editable", stamp["baseVersion"], stamp.get("verified") is not False
+        return "editable", stamp["baseVersion"], stamp.get("verified") is not False, adapter_version
     if name == "opencode" and "_opencode_source" in manifest:
         record = manifest["_opencode_source"]
     if not isinstance(record, dict):
@@ -144,7 +148,7 @@ def _manifest_binding(harness, name):
     if name == "codex":
         version = version.removeprefix("codex-cli ")
     source = record.get("source_identity") or record
-    return mode, version, source.get("verified") is not False
+    return mode, version, source.get("verified") is not False, adapter_version
 
 
 def _legacy_receipt(release, name, mode, version):
@@ -189,7 +193,7 @@ def read(root, name, mode, version, *, approved):
     root = root.expanduser().resolve()
     if mode not in MODES[name] or not _VERSION.fullmatch(version):
         raise ValueError("invalid installed version or mode")
-    if name == "opencode" and mode == "editable":
+    if name == "opencode":
         opencode_runtime.require_v2(version)
     index = _records(root, name, mode) / f"{version}.json"
     if index.exists() or index.is_symlink():
@@ -202,14 +206,14 @@ def read(root, name, mode, version, *, approved):
     else:
         harness, receipt = _legacy_receipt(root / name / version, name, mode, version)
     harness = _directory(harness)
-    actual_mode, actual_version, verified = _manifest_binding(harness, name)
+    actual_mode, actual_version, verified, adapter_version = _manifest_binding(harness, name)
     if (actual_mode, actual_version) != (mode, version):
         raise ValueError("installation mode or version differs from its manifest")
     return InstalledHarness(harness, name, version, mode, verified and approved, receipt.get("source_sha256"),
-                            receipt.get("manifest_sha256"))
+                            receipt.get("manifest_sha256"), adapter_version)
 
 
-def catalogue(root, names, verified_versions, version_key):
+def catalogue(root, names, verified_versions, version_key, *, include_adapter_version=False):
     result = {}
     for name in MODES.keys() & set(names):
         options = {}
@@ -225,7 +229,10 @@ def catalogue(root, names, verified_versions, version_key):
                     installation = read(root, name, mode, version, approved=version in approved)
                 except (OSError, TypeError, ValueError, KeyError):
                     continue  # Missing and broken selections are diagnosed on preview.
-                rows.append({"version": version, "verified": installation.verified})
+                row = {"version": version, "verified": installation.verified}
+                if include_adapter_version:
+                    row["adapter_version"] = installation.adapter_version
+                rows.append(row)
             options[mode] = rows
         result[name] = {"default_mode": MODES[name][0], "modes": options}
     return result
@@ -237,6 +244,8 @@ def select(root, name, mode, version, *, verified_versions, version_key, env, cu
     mode = mode or MODES[name][0]
     if mode not in MODES[name] or version and not _VERSION.fullmatch(version):
         raise ValueError(f"Invalid installation mode or version for {name}.")
+    if name == "opencode" and version:
+        opencode_runtime.require_v2(version)
     approved = verified_versions(name, mode)
     command = ["harnessgrad", "harness", "install", name]
     if len(MODES[name]) > 1:

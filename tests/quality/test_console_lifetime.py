@@ -53,7 +53,7 @@ def test_backend_close_error_still_closes_listener_once():
 
 
 def test_submission_backend_cannot_be_created_after_listener_close(tmp_path):
-    from console.submission_controller import SubmissionController, SubmissionPaths
+    from console.submission.controller import SubmissionController, SubmissionPaths
     created = []
     def reject(code, detail, field=None):
         raise ValueError(code)
@@ -70,7 +70,7 @@ def test_submission_backend_cannot_be_created_after_listener_close(tmp_path):
 def test_close_waits_for_inflight_backend_constructor(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor, TimeoutError
     import threading
-    from console.submission_controller import SubmissionController, SubmissionPaths
+    from console.submission.controller import SubmissionController, SubmissionPaths
     controller = SubmissionController()
     monkeypatch.setattr(server, '_submission_controller', controller)
     httpd = server.ConsoleServer(('127.0.0.1', 0), server.Handler)

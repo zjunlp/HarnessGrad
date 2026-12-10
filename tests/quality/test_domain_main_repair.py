@@ -13,7 +13,7 @@ from harnessgrad.customization.workflow.store import atomic
 from test_domain_customization import endpoint, fixture_config, fixture_questions, drive
 
 
-ENV = {'HG_METHOD_MODEL': 'offline-fixture', 'HG_METHOD_RESPONSE_FORMAT': 'json_object'}
+ENV = {'HG_CUSTOMIZATION_MODEL': 'offline-fixture', 'HG_CUSTOMIZATION_RESPONSE_FORMAT': 'json_object'}
 VALID = {'action': 'retry', 'reason': 'Repair the failed job.', 'objective': 'Return all assigned records.',
          'confidence': 0.37}
 
@@ -42,6 +42,7 @@ def test_main_repairs_unavailable_action_and_missing_confidence_without_filling_
     assert len(result['decision_repairs']) == 2
     assert result['usage'] == {'logical_calls': 3, 'transport_attempts': 3, 'calls': [
         {'prompt_tokens': 7, 'completion_tokens': 3, 'transport_attempts': 1, 'unknown_transport_attempts': 0}] * 3}
+    assert all(r['model'] == 'offline-fixture' and r['response_format'] == 'json_object' for r in client.requests)
     assert len({r['deadline'] for r in client.requests}) == 1
     second = json.loads(client.requests[1]['messages'][1]['content'])
     third = json.loads(client.requests[2]['messages'][1]['content'])
@@ -83,9 +84,28 @@ def test_main_shape_and_action_parameters_remain_strict(decision):
 
 def test_other_roles_do_not_receive_automatic_control_repairs():
     client = Client([{'not_a_decision': True}])
-    result = agents.invoke('solve', {}, timeout=10, env=ENV, client=client)
+    result = agents.invoke('analyze', {}, timeout=10, env=ENV, client=client)
     assert result['reply'] == {'not_a_decision': True}
     assert len(client.requests) == 1 and 'decision_repairs' not in result
+
+
+@pytest.mark.parametrize('invalid', [
+    {'trial_ids': []}, {'trial_ids': ['q1', 'q1']}, {'trial_ids': ['q0']},
+    {'trial_ids': ['q1'], 'reviews': []},
+])
+def test_verify_repairs_invalid_trial_choices_within_the_audit_deadline(invalid):
+    valid = {'trial_ids': ['q1']}
+    client = Client([invalid, valid])
+    result = agents.invoke('verify', {
+        'review_contract': 'outcome_v2',
+        'questions': fixture_questions(2),
+        'available_trial_ids': ['q1'],
+    }, timeout=10, env=ENV, client=client)
+    assert result['reply'] == valid
+    assert len(result['contract_repairs']) == 1
+    assert len({request['deadline'] for request in client.requests}) == 1
+    repair = json.loads(client.requests[1]['messages'][1]['content'])['contract_repair']
+    assert repair['previous_reply'] == invalid
 
 
 def test_transport_failure_after_control_rejection_keeps_evidence_and_unknown_usage():

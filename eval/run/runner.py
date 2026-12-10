@@ -326,7 +326,15 @@ def run_one(repo: Path, task: dict, timeout_s: int | None = None,
             harness_runtime_identity: dict | None = None,
             _worker: dict | None = None,
             _private_paths: tuple[Path, ...] = (), dataset_runtime_identity=None,
-            task_budget_context=None, visual_trial=None, _expected_external: dict | None = None) -> dict:
+            task_budget_context=None, visual_trial=None, _expected_external: dict | None = None,
+            _plugin_activation_probe: bool = False) -> dict:
+    # Only the evaluator can choose an adapter path that skips answering. A
+    # dataset field of the same name must never turn a formal trial into a probe.
+    if _plugin_activation_probe or 'plugin_activation_probe' in task:
+        task = dict(task)
+        task.pop('plugin_activation_probe', None)
+        if _plugin_activation_probe:
+            task['plugin_activation_probe'] = True
     trial_dispatch.mark("not_dispatched")
     # A direct caller must learn configuration faults before paying for actor work.
     # Construction reuses the broker's frozen declaration/config checks; entering

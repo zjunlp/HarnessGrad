@@ -1,5 +1,6 @@
 """Real binding readers + authored process transcripts; no CLI/agent/model runs."""
 from concurrent.futures import ThreadPoolExecutor
+from email.parser import Parser
 from html.parser import HTMLParser
 import json
 import os
@@ -10,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from console import assistant_drivers as drivers, server, workbench
+from console import server
+from console.harness import assistant_drivers as drivers, workbench
 
 
 @pytest.fixture
@@ -66,13 +68,18 @@ def codex_reply(thread='thread-one'):
 
 def test_codex_and_dsh_use_their_own_real_protocols(installed, tmp_path):
     root = tmp_path / 'candidates'; make_candidate(root, 'codex-source'); make_candidate(root, 'dsh-source')
+    environment = {**installed.env, 'HG_CUSTOMIZATION_API_KEY': 'domain-only',
+                   'HG_CUSTOMIZATION_BASE_URL': 'https://customization.invalid/v1',
+                   'HG_CUSTOMIZATION_MODEL': 'domain-model-fixture'}
     calls = []
     def process(argv, **kwargs):
         calls.append((argv, kwargs))
+        assert not any(key.startswith('HG_CUSTOMIZATION_') for key in kwargs['env'])
         (Path(kwargs['cwd']) / 'agent.py').write_text('after=2\n')
         if argv[0] == str(installed.codex):
             assert argv[1] == 'exec' and '-C' in argv and argv[-1] == '-'
             assert kwargs['input'] == 'edit'
+            assert kwargs['env']['HG_AGENT_API_KEY'] == 'assistant-only'
             return SimpleNamespace(returncode=0, stdout=codex_reply(), stderr='')
         assert argv[:2] == [str(installed.node), str(installed.cli)]
         assert '-C' not in argv and '--json' not in argv and argv[-1] == 'edit'
@@ -90,8 +97,8 @@ def test_codex_and_dsh_use_their_own_real_protocols(installed, tmp_path):
         assert kwargs['env']['DEEPSEEK_API_KEY'] == 'assistant-only'
         return SimpleNamespace(returncode=0, stdout='DSH editor changed the selected file.', stderr='')
     service = helper(root, installed, process, settings={'api_key': 'assistant-only'})
-    codex = service.edit(workbench.WorkbenchRequest('codex-source', 'edit', kind='codex'), environment=installed.env)
-    dsh = service.edit(workbench.WorkbenchRequest('dsh-source', 'edit', kind='dsh'), environment=installed.env)
+    codex = service.edit(workbench.WorkbenchRequest('codex-source', 'edit', kind='codex'), environment=environment)
+    dsh = service.edit(workbench.WorkbenchRequest('dsh-source', 'edit', kind='dsh'), environment=environment)
     assert codex[0] == dsh[0] == 200
     assert codex[1]['message'] == 'Codex reply' and codex[1]['session'] == 'thread-one'
     assert dsh[1]['message'] == 'DSH editor changed the selected file.' and dsh[1]['session'] is None
@@ -175,11 +182,6 @@ def test_capabilities_match_resolver_and_keep_six_visible_names(installed):
     assert len(result['assistants']) == len(drivers.SUPPORTED) + len(drivers.UNAVAILABLE)
     assert [row['kind'] for row in result['assistants'] if row['supported']] == ['codex', 'dsh']
     assert all(row['configured'] == row['supported'] for row in result['assistants'])
-    source = (Path(__file__).resolve().parents[2] / 'console/static/harness.html').read_text()
-    for kind in (*drivers.SUPPORTED, *drivers.UNAVAILABLE):
-        assert f'value="{kind}"' in source
-    for kind in drivers.UNAVAILABLE:
-        assert f'value="{kind}" disabled' in source
 
 
 def test_concurrent_dsh_requests_have_private_homes_and_pins(installed, tmp_path):
@@ -324,7 +326,7 @@ def test_http_selected_kind_reaches_only_its_driver(installed, tmp_path, monkeyp
         class Fake:
             path = '/api/workbench/edit'
             _api_guard = lambda self: True
-            _post_framing = lambda self, **kwargs: True
+            headers = Parser().parsestr("Content-Type: application/json\nContent-Length: 2\n")
             _json_body = lambda self: {'name': 'candidate-' + kind, 'kind': kind, 'instruction': 'edit'}
             _send = lambda self, payload, status=200: (status, payload)
         return server.Handler.do_POST(Fake())

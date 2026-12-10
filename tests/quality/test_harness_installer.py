@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,18 +20,31 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "openclaw 2026.3.13" not in supported
     assert "openclaw 2026.11.2" in supported
     assert "openclaw 2026.11.3" in supported
+    assert "openclaw 2026.12.1" in supported
+    assert "openclaw 2026.12.4" in supported
+    assert "openclaw 2026.12.6" in supported
     assert "codex 0.166.0" in supported
     assert "codex 0.167.0" in supported
     assert "codex 0.167.1" in supported
     assert "codex 0.167.2" in supported
     assert "codex 0.169.0" in supported
     assert "codex 0.172.0" in supported
-    for version in ("1.19.5", "2.2.6", "2.2.7", "2.3.0"):
-        assert f"opencode {version} (fixed npm release, Linux x86-64)" in supported
-    assert "opencode 2.4.0 (fixed GitHub Release, Linux x86-64)" in supported
-    assert "opencode 2.4.1 (fixed GitHub Release, Linux x86-64)" in supported
+    assert "codex 0.173.0" in supported
+    assert "codex 0.174.0" in supported
+    assert "codex 0.175.0" in supported
+    assert "opencode 1." not in supported
+    for version in ("2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"):
+        assert f"opencode {version} (fixed GitHub Release, Linux x86-64)" in supported
     assert "opencode 2.4.2 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "opencode 2.4.3 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    assert "opencode 2.4.4 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    assert "opencode 2.4.5 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    assert "opencode 2.5.0 (editable Bun 1.4.4; fixed GitHub Release" in supported
+    for name, versions in (("pi", ("1.6.0", "1.7.0", "1.8.0")),
+                           ("oh-my-pi", ("19.2.0", "19.4.1", "19.4.8", "19.4.9")),
+                           ("hermes-agent", ("0.23.4", "0.23.6", "1.0.0"))):
+        for version in versions:
+            assert f"{name} {version} (" in supported
     assert "deepseek-harness 0.2.2-rc.1" in supported
     assert "deepseek-harness 0.2.2-rc.3" in supported
     assert "deepseek-harness 0.2.2-rc.5" in supported
@@ -42,9 +56,10 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("name, latest, earlier, label", [
-    ("openclaw", "2026.11.3", "2026.11.2", "OpenClaw"),
-    ("codex", "0.172.0", "0.169.0", "Codex"),
-    ("opencode", "2.4.3", "2.4.2", "OpenCode"),
+    ("openclaw", "2026.12.6", "2026.12.4", "OpenClaw"),
+    ("codex", "0.175.0", "0.174.0", "Codex"),
+    ("opencode", "2.5.0", "2.4.5", "OpenCode"),
+    ("oh-my-pi", "19.4.9", "19.4.8", "Oh My Pi"),
 ])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_install_selects_latest_verified_version_only_when_omitted(tmp_path, capsys, monkeypatch,
@@ -90,7 +105,7 @@ def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeyp
 
 def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
     def install(version, root, *, mode):
-        assert version == "0.23.4"
+        assert version == "1.0.0"
         return root / mode
 
     monkeypatch.setattr(install_harness.hermes, "install", install)
@@ -106,11 +121,11 @@ def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
 
 def test_opencode_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
     def editable(version, root):
-        assert version == "2.4.3"
+        assert version == "2.5.0"
         return root / "editable"
 
     def fixed(version, root, **kwargs):
-        assert version == "2.4.3"
+        assert version == "2.5.0"
         assert kwargs["repository"] == "anomalyco/opencode"
         return root / "fixed"
 
@@ -168,7 +183,7 @@ def test_opencode_editable_seed_is_usable_by_harness_path(monkeypatch, capsys, s
     monkeypatch.setattr(installer.sandbox, "run", probe)
 
     with tempfile.TemporaryDirectory(prefix="hg-opencode-seed-", dir=Path.home()) as directory:
-        argv = ["harness", "install", "opencode", "--install-root", directory]
+        argv = ["harness", "install", "opencode", "--version", "2.4.3", "--install-root", directory]
         assert main(argv) == 0
         seed = Path(capsys.readouterr().out.strip())
         assert not check(seed)
@@ -211,26 +226,78 @@ def test_opencode_editable_seed_is_usable_by_harness_path(monkeypatch, capsys, s
         assert len(probes) == (2 if stale_template else 1)
 
 
-def test_opencode_rejects_editable_v1_without_creating_installation(tmp_path, capsys):
+@pytest.mark.parametrize("mode", [None, "editable", "fixed"])
+def test_opencode_rejects_v1_without_creating_installation(tmp_path, capsys, mode):
     root = tmp_path / "store"
-    assert main(["harness", "install", "opencode", "--version", "1.19.6", "--mode", "editable",
-                 "--install-root", str(root)]) == 1
+    argv = ["harness", "install", "opencode", "--version", "v1.19.6", "--install-root", str(root)]
+    if mode is not None:
+        argv.extend(["--mode", mode])
+    assert main(argv) == 1
     assert "OpenCode requires an exact v2 release" in capsys.readouterr().err
     assert not root.exists()
 
 
+@pytest.mark.parametrize("mode", [None, "fixed"])
+@pytest.mark.parametrize("version", ["v2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"])
+def test_opencode_fixed_installs_and_publishes_the_native_release(tmp_path, monkeypatch, version, mode):
+    chosen = version.removeprefix("v")
+    seed = tmp_path / "opencode" / chosen / "candidate"
+
+    def fixed(release, root, **kwargs):
+        assert (release, root) == (chosen, tmp_path)
+        assert kwargs["repository"] == "anomalyco/opencode"
+        assert kwargs["runtime"].asset(release, "x86_64")[0] == "opencode-linux-x64.tar.gz"
+        seed.mkdir(parents=True)
+        (seed / "harness.json").write_text(json.dumps({
+            "name": "opencode", "_opencode_runtime": {"version": release},
+        }))
+        return seed
+
+    monkeypatch.setattr(install_harness.opencode, "install_native_release", fixed)
+    assert install_harness.install_harness("opencode", version, tmp_path, mode=mode) == seed
+    options = install_harness.installation_store.catalogue(
+        tmp_path, ["opencode"], install_harness.verified_versions, install_harness._version_key,
+    )
+    assert options["opencode"]["modes"] == {"editable": [], "fixed": [{"version": chosen, "verified": True}]}
+
+
+@pytest.mark.parametrize("name", ["pi", "hermes-agent"])
+@pytest.mark.parametrize("verified_modes, requested_mode, expected_mode", [
+    (("fixed",), None, "fixed"),
+    (("fixed",), "editable", "editable"),
+    ((), None, "editable"),
+])
+def test_install_resolves_a_mode_for_any_multimode_harness(
+        tmp_path, monkeypatch, name, verified_modes, requested_mode, expected_mode):
+    version = "9.0.0"
+    seed = tmp_path / "candidate"
+    published = []
+
+    def verified_versions(harness, mode):
+        assert harness == name
+        return {version} if mode in verified_modes else set()
+
+    def dispatch(harness, release, root, *, mode):
+        assert (harness, release, root, mode) == (name, version, tmp_path, expected_mode)
+        return seed
+
+    monkeypatch.setattr(install_harness, "verified_versions", verified_versions)
+    monkeypatch.setattr(install_harness, "_install_harness", dispatch)
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *args: published.append(args))
+    assert install_harness.install_harness(name, version, tmp_path, mode=requested_mode) == seed
+    assert published == [(tmp_path, name, version, expected_mode, seed)]
+
+
 def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
     def editable(version, root, provision_node):
-        assert version == "1.7.0"
+        assert version == "1.8.0"
         assert provision_node is install_harness._toolchain
         return root / "editable"
 
     def fixed(version, root, **kwargs):
-        assert version == "1.6.0"
+        assert version == "1.8.0"
         return root / "fixed"
 
-    monkeypatch.setitem(install_harness.pi.pi_runtime.SOURCE_RELEASES, "1.7.0",
-                        install_harness.pi.pi_runtime.SOURCE_RELEASES["1.6.0"])
     monkeypatch.setattr(install_harness.pi, "_editable", editable)
     monkeypatch.setattr(install_harness.pi, "install_native_release", fixed)
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
@@ -319,6 +386,117 @@ def test_codex_npm_checks_linux_payload_before_installing(tmp_path, monkeypatch,
         with pytest.raises(ValueError, match=r"codex@0\.172\.0-linux-x64"):
             install_harness._install_package(tmp_path, tmp_path / "node", release)
     assert commands == expected
+
+
+@pytest.mark.parametrize("failure", [None, "probe", "receipt"])
+@pytest.mark.parametrize("refresh_for", ["marketplace", "version"])
+def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, failure, refresh_for):
+    version = "0.172.0"
+    installs, preparations = [], []
+    fail_refresh = False
+    atomic_json = install_harness.atomic_json
+
+    def install_package(instance, node_root, release):
+        installs.append(instance)
+        package = instance / "package"
+        launcher = package / "node_modules/@openai/codex/bin/codex.js"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("// locked Codex fixture\n")
+        lock = package / "package-lock.json"
+        lock.write_text(json.dumps({"packages": {
+            "node_modules/@openai/codex": {"version": version, "integrity": release.integrity},
+            "node_modules/@openai/codex-linux-x64": {
+                "version": f"{version}-linux-x64", "integrity": release.native_integrity,
+            },
+        }}))
+        return lock
+
+    def configure(harness, launcher, *, node, **kwargs):
+        preparations.append((node, launcher))
+        if fail_refresh and failure == "probe":
+            raise ValueError("version probe failed")
+        path = harness / "harness.json"
+        manifest = json.loads(path.read_text())
+        binding = {"version": f"codex-cli {version}", "argv": [node, launcher]}
+        path.write_text(json.dumps({**manifest, "_codex_runtime": binding}))
+        return binding
+
+    def publish_receipt(path, value):
+        if fail_refresh and failure == "receipt" and "seed" in value:
+            raise OSError("receipt publication failed")
+        atomic_json(path, value)
+
+    def resolve(harness, env):
+        return json.loads((harness / "harness.json").read_text())["_codex_runtime"]
+
+    monkeypatch.setattr(install_harness.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install_harness.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(install_harness, "_toolchain", lambda root: root / "node")
+    monkeypatch.setattr(install_harness, "_install_package", install_package)
+    monkeypatch.setattr(install_harness, "atomic_json", publish_receipt)
+    monkeypatch.setattr(install_harness.codex, "configure", configure)
+    monkeypatch.setattr(install_harness.codex, "_adapter", lambda _: SimpleNamespace(
+        validate_binding=lambda *args, **kwargs: None, resolve=resolve))
+
+    with tempfile.TemporaryDirectory(prefix="hg-codex-installer-test-", dir="/var/tmp") as directory:
+        work = Path(directory)
+        root, platform_root = work / "store", work / "platform"
+        template = platform_root / "base_harness/codex"
+        template.mkdir(parents=True)
+        monkeypatch.setattr(install_harness, "ROOT", platform_root)
+        old_manifest = {"name": "codex", "version": "0.5.0", "entrypoint": "agent.py",
+                        "external_adapter": "codex", "env_kinds": ["files"]}
+        marketplace = {
+            "skill": {"format": "agent-skills", "directory": "skills", "installation": "codex-marketplace"},
+        }
+        if refresh_for == "version":
+            old_manifest["plugin_capabilities"] = marketplace
+        manifest_path = template / "harness.json"
+        manifest_path.write_text(json.dumps(old_manifest))
+        (template / "agent.py").write_text("# legacy adapter\n")
+
+        old = install_harness.install_harness("codex", version, root)
+        initial_manifest = (old / "harness.json").read_bytes()
+        receipt = old.parent.parent / "installation.json"
+        initial_receipt = receipt.read_bytes()
+        lock = old.parent / "package/package-lock.json"
+        initial_lock = lock.read_bytes()
+        adapter_version = "0.10.0" if refresh_for == "version" else old_manifest["version"]
+        manifest_path.write_text(json.dumps({**old_manifest, "version": adapter_version,
+                                             "plugin_capabilities": marketplace}))
+        (template / "agent.py").write_text("# refreshed adapter\n")
+
+        store = install_harness.installation_store
+        if failure:
+            fail_refresh = True
+            expected = ValueError if failure == "probe" else OSError
+            with pytest.raises(expected, match="failed"):
+                install_harness.install_harness("codex", version, root)
+            assert receipt.read_bytes() == initial_receipt
+            assert store.read(root, "codex", "fixed", version, approved=True).path == old
+            assert sorted(p.name for p in old.parent.iterdir()) == ["harness", "package"]
+            fail_refresh = False
+
+        updated = install_harness.install_harness("codex", version, root)
+        updated_receipt = receipt.read_bytes()
+        published = json.loads(updated_receipt)
+        assert updated == old.parent / f"harness-{published['manifest_sha256']}"
+        assert published["seed"] == updated.name
+        assert (old / "harness.json").read_bytes() == initial_manifest
+        assert (old / "agent.py").read_text() == "# legacy adapter\n"
+        assert (updated / "agent.py").read_text() == "# refreshed adapter\n"
+        assert json.loads((updated / "harness.json").read_text())["version"] == adapter_version
+        assert resolve(old, {}) == resolve(updated, {})
+        assert lock.read_bytes() == initial_lock
+        assert len(installs) == 1
+        assert preparations == [preparations[0]] * (3 if failure else 2)
+        assert store.read(root, "codex", "fixed", version, approved=True).path == updated
+        assert install_harness.install_harness("codex", version, root) == updated
+        manifest_path.write_text(json.dumps({**old_manifest, "version": "0.4.0"}))
+        assert install_harness.install_harness("codex", version, root) == updated
+        assert receipt.read_bytes() == updated_receipt
+        assert len(preparations) == (3 if failure else 2)
+        assert len(installs) == 1
 
 
 def test_failed_preparation_does_not_publish_an_installation(monkeypatch):

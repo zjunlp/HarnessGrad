@@ -1,5 +1,5 @@
 """One explicit explanation cache owns memory/recency/lock/disk for each app."""
-from console.explanation import ExplainCache
+from console.runs.explanation import ExplainCache
 
 
 def test_cache_deep_copies_reads_and_new_owner_restores_disk(tmp_path):

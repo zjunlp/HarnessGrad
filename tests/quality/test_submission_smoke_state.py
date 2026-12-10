@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from console import submissions as backend
+from console.submission import service as backend
 from eval.containers import sandbox
 from tools import validate_harness as validator
 from test_submission_gate import ACTOR, ROOT, files, gate, harness

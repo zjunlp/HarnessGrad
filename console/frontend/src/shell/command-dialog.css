@@ -1,0 +1,78 @@
+.console-shell .command-result {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 7px;
+  text-align: left;
+  color: var(--n-600);
+}
+.console-shell .command-result[data-active="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.console-shell .command-result > svg { flex: none; }
+.console-shell .shell-commands { width: min(490px, calc(100% - 32px)); padding: 0; }
+.console-shell .shell-commands[open] {
+  --command-height-limit: 78dvh;
+  display: flex;
+  flex-direction: column;
+  height: fit-content;
+  max-height: var(--command-height-limit);
+  margin-block: calc((100dvh - var(--command-height-limit)) / 2) auto;
+  overflow: hidden;
+}
+.console-shell .command-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--n-200);
+  color: var(--n-600);
+}
+.console-shell .command-search:focus-within { border-color: var(--accent); }
+.console-shell .command-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  background: transparent;
+  color: var(--n-900);
+  font-size: 1.05em;
+  outline: none;
+}
+.console-shell .command-search input::placeholder { color: var(--n-600); }
+.console-shell .command-close { order: 1; color: var(--n-600); }
+.console-shell .command-results { flex: 0 1 auto; min-height: 0; padding: 6px 12px 10px; overflow: auto; }
+.console-shell .command-group + .command-group { margin-top: 4px; }
+.console-shell .command-result { display: flex; align-items: center; gap: 10px; }
+.console-shell .command-result span { flex: 1; min-width: 0; }
+.console-shell .command-result mark {
+  border-radius: 2px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.console-shell .command-footer {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 6px 14px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--n-200);
+  color: var(--n-600);
+  font-size: .9em;
+}
+.console-shell .shell-shortcuts { width: min(430px, calc(100% - 32px)); padding: 0; }
+.console-shell .shortcuts__groups { padding: 12px 18px; }
+.console-shell .shortcuts__groups section + section { margin-top: 12px; }
+.console-shell .shortcuts__groups h2 { color: var(--n-600); font-size: .94em; font-weight: 650; }
+.console-shell .shortcuts__groups .field__hint { margin-top: 6px; }
+.console-shell .shell-shortcuts dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+.console-shell .shell-shortcuts dl div + div { border-top: 1px solid var(--n-200); }

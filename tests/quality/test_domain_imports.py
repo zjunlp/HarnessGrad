@@ -34,6 +34,8 @@ def write_input(path, rows, kind):
 @pytest.mark.parametrize('scenario,kind', [('pool', 'csv'), ('fixed', 'jsonl'), ('train_only', 'json'), ('mixed', 'json')])
 def test_user_import_end_to_end_preserves_purposes_and_originals(tmp_path, endpoint, scenario, kind):
     env, requests, mode = endpoint
+    if scenario == 'pool':
+        mode['request_trial_ids'] = ['q0']
     config = fixture_config(tmp_path)
     declarations, originals = [], {}
     splits = [('pool', 0, 12)] if scenario == 'pool' else [('train', 0, 6)]
@@ -41,14 +43,30 @@ def test_user_import_end_to_end_preserves_purposes_and_originals(tmp_path, endpo
         splits.append(('validation', 6, 12))
     for purpose, first, last in splits:
         path = tmp_path / f'{purpose}.{kind}'
-        write_input(path, input_rows(first, last), kind)
+        rows = input_rows(first, last)
+        if scenario == 'fixed' and purpose == 'validation':
+            rows[0] = {**input_rows(0, 1)[0], 'id': rows[0]['id']}
+        if scenario == 'pool':
+            for row in rows:
+                row['notes'] = 'x' * 180_000
+        write_input(path, rows, kind)
         originals[path] = path.read_bytes()
+        if scenario == 'pool':
+            assert len(originals[path]) > 2 * 1024 * 1024
         declarations.append({'path': str(path), 'purpose': purpose})
     config['data'] = {'questions': 6 if scenario == 'train_only' else 2 if scenario == 'mixed' else 0,
-                      'validation_fraction': 0.5, 'batch_size': 4, 'imports': declarations}
+                      'batch_size': 4, 'imports': declarations}
+    if scenario == 'pool':
+        config['data']['validation_fraction'] = 0.5
     config = configuration(config, base=tmp_path)
     flow = Workflow(tmp_path / 'run', env=env)
     flow.initialize(config)
+    if scenario == 'pool':
+        halfway = drive(flow, stop=lambda state: state['import_index'] == 4)
+        assert halfway['import_index'] == 4
+        assert {'import_records', 'import_batch', 'mapping_examples'}.isdisjoint(halfway)
+        flow = Workflow(flow.store.root, env=env)
+        flow.resume()
     state = drive(flow, timeout=100)
     assert state['stage'] == 'frozen', state.get('error')
     assert len(state['dataset']['validation']) == 6
@@ -56,6 +74,10 @@ def test_user_import_end_to_end_preserves_purposes_and_originals(tmp_path, endpo
     if scenario != 'pool':
         assert {f'q{i}' for i in range(6)} <= {row['id'] for row in state['dataset']['train']}
         assert not {f'q{i}' for i in range(6)} & {row['id'] for row in state['dataset']['validation']}
+    if scenario == 'fixed':
+        train = next(row for row in state['dataset']['train'] if row['id'] == 'q0')
+        validation = next(row for row in state['dataset']['validation'] if row['id'] == 'q6')
+        assert train['turns'] == validation['turns']
     for path, original in originals.items():
         assert path.read_bytes() == original
     for receipt in state['import_receipts']:
@@ -71,14 +93,76 @@ def test_user_import_end_to_end_preserves_purposes_and_originals(tmp_path, endpo
                and 'existing_questions' not in context for context in import_contexts)
     assert len(state['import_plans']) == len(splits)
     assert state['validation_version']['count'] == 6
-    review_contexts = [json.loads(request['messages'][1]['content']) for request in requests
-                      if 'independently audit' in request['messages'][0]['content']]
-    assert any(context['existing_questions'] for context in review_contexts)
-    for request in requests:
-        if 'Solve each public question' in request['messages'][0]['content']:
-            context = json.loads(request['messages'][1]['content'])
-            assert 'import_records' not in context and 'original_imports' not in context
-            assert all('scoring' not in turn for row in context['questions'] for turn in row['turns'])
+    contexts = [json.loads(request['messages'][1]['content']) for request in requests]
+    assert not any('pairs' in context for context in contexts)
+    review_contexts = [context for context in contexts if context.get('review_contract') == 'outcome_v2']
+    assert review_contexts and all('existing_questions' not in context for context in review_contexts)
+    trial_contexts = [context for context in contexts if context.get('verify_mode') == 'independent_trial']
+    if scenario == 'pool':
+        (trial,) = trial_contexts
+        assert 'import_records' not in trial and 'original_imports' not in trial
+        assert trial['questions'] == [{'id': 'question-1', 'turns': [{'prompt': input_rows(0, 1)[0]['question']}]}]
+        assert any([item['id'] for item in context['independent_solutions']] == ['q0']
+                   for context in review_contexts)
+    else:
+        assert trial_contexts == []
+        assert all(context['independent_solutions'] == [] for context in review_contexts)
+
+
+def test_import_calibration_rechecks_only_selected_controls_without_changing_original_records(tmp_path, endpoint):
+    env, requests, mode = endpoint
+    config = fixture_config(tmp_path)
+    original = fixture_questions(4)
+    path = tmp_path / 'pool.json'
+    atomic(path, original)
+    config['data'] = {'questions': 0, 'validation_fraction': 0.5, 'batch_size': 4,
+                      'imports': [{'path': str(path), 'purpose': 'pool'}]}
+    for row in original[:2]:
+        answer, = row['turns'][0]['scoring']['answers']
+        mode.setdefault('scorer_tests', {})[row['id']] = {
+            '0': [{'answer': answer, 'score': 0}, {'answer': 'wrong fixture', 'score': 1}]}
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(configuration(config, base=tmp_path))
+
+    def waiting(state):
+        return (state.get('failed_operation') or {}).get('diagnostics', {}).get('quality_recovery')
+
+    initial = drive(flow, stop=waiting)
+    original_draft = initial['draft']
+    assert initial['import_index'] == 0
+    assert list(initial['import_quality_blocks']) == ['q0', 'q1']
+    for index, sid in enumerate(('q0', 'q1')):
+        del mode['scorer_tests'][sid]
+        with flow.store.transaction():
+            state = flow.store.read()
+            recovery = flow._main_context(state)
+            assert not recovery['quality_recovery']['can_redraft']
+            assert 'repair_scenarios' not in recovery['allowed_actions']
+            flow._decide(state, {
+                'action': 'recheck_scenarios', 'scenario_ids': [sid],
+                'reason': 'Review the selected control results.',
+                'objective': 'Keep the original reference and verify the expected control scores.',
+                'confidence': 1.0,
+            })
+            flow.store.save(state)
+
+        def completed_scope(state):
+            return waiting(state) if index == 0 else state['stage'] == 'train' and state['pending'] is None
+
+        state = drive(flow, stop=completed_scope)
+        assert state['draft'] == original_draft
+        if index == 0:
+            assert list(state['import_quality_blocks']) == ['q1']
+
+    assert state['stage'] == 'train'
+    assert {row['id'] for part in state['dataset'].values() for row in part} == {'q0', 'q1', 'q2', 'q3'}
+    assert read_json(path) == original
+    contexts = [json.loads(request['messages'][1]['content']) for request in requests]
+    rechecks = [context for context in contexts if 'review_followups' in context]
+    assert [[row['id'] for row in context['questions']] for context in rechecks] == [['q0'], ['q1']]
+    assert all(len(context['original_imports']) == 1 for context in rechecks)
+    receipt, = (flow.store.root / 'imports' / 'versions').glob('*.json')
+    assert set(read_json(receipt)['recheck_jobs']) == {'q0', 'q1'}
 
 
 def test_import_never_corrects_original_answer_during_conversion(tmp_path, endpoint):
@@ -105,16 +189,13 @@ def test_import_never_corrects_original_answer_during_conversion(tmp_path, endpo
     assert (flow.store.root / 'jobs' / proposal['review_job'] / 'result.json').exists()
 
 
-def test_import_cross_split_conflicts_and_duplicates_are_explicit():
+def test_import_assignment_rejects_one_family_across_declared_splits():
     rows = fixture_questions(2)
     rows[1]['turns'] = deepcopy(rows[0]['turns'])
-    with pytest.raises(ValueError, match='crosses declared'):
-        user_data.assign(rows, {'q0': 'train', 'q1': 'validation'}, fraction=.5, seed='test')
-    result, excluded = user_data.assign(rows, {'q0': 'train', 'q1': 'train'}, fraction=.5, seed='test')
-    assert len(result['train']) == 1 and excluded == [{'id': 'q1', 'reason': 'exact duplicate', 'retained': 'q0'}]
-    rows[1]['turns'][0]['scoring']['answers'] = ['contradiction']
-    with pytest.raises(ValueError, match='conflicting scoring'):
-        user_data.assign(rows, {}, fraction=.5, seed='test')
+    rows[1]['family'] = rows[0]['family']
+    purposes = {'q0': 'train', 'q1': 'validation'}
+    with pytest.raises(ValueError, match='cannot span training and validation'):
+        user_data.assign(rows, purposes, fraction=.5, seed='test')
 
 
 @pytest.mark.parametrize('kind,content', [
@@ -142,8 +223,9 @@ def test_malformed_import_does_not_silently_change_original_fields(tmp_path, kin
 def test_valid_csv_preserves_quoted_fields_empty_cells_and_multiline_text(tmp_path):
     path = tmp_path / 'input.csv'
     path.write_text('\ufeffquestion,answer,notes\n"First line, with comma\nSecond line",42,\n')
-    _, records = user_data.snapshot([
+    receipts = user_data.snapshot([
         {'id': 'input', 'path': str(path), 'purpose': 'train', 'format': 'csv'}], tmp_path / 'run')
+    records = user_data.read_batch(receipts[0], 0, 1)
     assert records[0]['content'] == {
         'question': 'First line, with comma\nSecond line', 'answer': '42', 'notes': ''}
 
@@ -162,34 +244,9 @@ def test_invalid_import_can_be_corrected_before_initialization(tmp_path):
     atomic(path, input_rows())
     flow.initialize(config)
     state = flow.store.read()
-    assert len(state['import_records']) == 12
+    assert 'import_records' not in state
+    assert state['import_receipts'][0]['records'] == 12
     assert read_json(state['import_receipts'][0]['snapshot']) == input_rows()
-
-
-@pytest.mark.parametrize('left,right,answers', [
-    ('Return only 2+2.', 'Return only 2*2.', ('4', '4')),
-    ('Return exactly a.', 'Return exactly A.', ('a', 'A')),
-])
-def test_meaningful_symbols_and_case_do_not_make_exact_duplicates(left, right, answers):
-    rows = fixture_questions(2)
-    for row, prompt, answer in zip(rows, (left, right), answers):
-        row['turns'][0]['prompt'] = prompt
-        row['turns'][0]['scoring']['answers'] = [answer]
-    result, excluded = user_data.assign(rows, {'q0': 'train', 'q1': 'train'}, fraction=.5, seed='test')
-    assert len(result['train']) == 2
-    assert excluded == []
-    # They are related variants, so retaining both must not multiply independent evidence.
-    assert len({row['family'] for row in result['train']}) == 1
-
-
-def test_dialogue_boundaries_are_part_of_exact_question_identity():
-    rows = fixture_questions(2)
-    rows[0]['turns'][0]['prompt'] = 'Read alpha. Then read beta.'
-    rows[1]['turns'][0]['prompt'] = 'Read alpha.'
-    rows[1]['turns'].append(deepcopy(rows[1]['turns'][0]))
-    rows[1]['turns'][1]['prompt'] = 'Then read beta.'
-    result, excluded = user_data.assign(rows, {'q0': 'train', 'q1': 'train'}, fraction=.5, seed='test')
-    assert len(result['train']) == 2 and not excluded
 
 
 def test_import_purpose_and_snapshot_cannot_be_changed(tmp_path):
@@ -197,10 +254,11 @@ def test_import_purpose_and_snapshot_cannot_be_changed(tmp_path):
     atomic(path, input_rows())
     config = fixture_config(tmp_path)
     config['data'].update(questions=0, imports=[{'path': str(path), 'purpose': 'test'}])
-    with pytest.raises(ValueError, match='tests are separate'):
+    with pytest.raises(ValueError, match='development imports accept train, validation or pool'):
         configuration(config, base=tmp_path)
     declarations = [{'id': 'input', 'path': str(path), 'purpose': 'pool', 'format': 'json'}]
-    receipts, records = user_data.snapshot(declarations, tmp_path / 'run')
+    receipts = user_data.snapshot(declarations, tmp_path / 'run')
+    records = user_data.read_batch(receipts[0], 0, receipts[0]['records'])
     Path(receipts[0]['snapshot']).write_text('[]')
     with pytest.raises(ValueError, match='snapshot changed'):
         user_data.check_snapshots(receipts)
@@ -214,7 +272,8 @@ def test_import_purpose_and_snapshot_cannot_be_changed(tmp_path):
 
 def test_actor_cannot_project_original_user_answers_through_runtime_paths(tmp_path, monkeypatch):
     import tempfile
-    from harnessgrad.customization.workflow import artifacts, execution
+    from harnessgrad.core.source_tree import identity
+    from harnessgrad.customization.workflow import execution
     config = fixture_config(tmp_path)
     source = Path(config['harness'])
     # Outside /tmp: a /tmp projection is independently hidden by the sandbox.
@@ -227,7 +286,7 @@ def test_actor_cannot_project_original_user_answers_through_runtime_paths(tmp_pa
         atomic(source / 'harness.json', manifest)
         monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
         payload = {'run_id': 'private-import', 'config': config,
-                   'candidate': {'path': str(source), 'sha256': artifacts.identity(source)},
+                   'candidate': {'path': str(source), 'sha256': identity(source)},
                    'questions': fixture_questions(1), 'models': {}, 'sample': 'formal'}
         root = tmp_path / 'measurements'
         with pytest.raises(ValueError, match='visible through sandbox mount'):

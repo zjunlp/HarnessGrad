@@ -37,6 +37,12 @@ RELEASES = {
                          adapter_profile="entries", rebuild=True),
     "2026.11.3": Release("847611d", "sha512-FBq/q0TCaoA2b7qfdV0q81fHhI6RBB1zAQfJQREc1u2TlK5khVgCUsAlXskLWthyVqRz5PWEj+oOmfYgK58dHg==",
                          adapter_profile="entries", rebuild=True),
+    "2026.12.1": Release("6a27c35", "sha512-Q7cZpHrc9cpDloKHQBMS05Lia0I6q3ZRn8QmFyOoDjs8oGCfb7apeFe8bMiR9U9Kwl+IHP52dSH+49V6QjJSeA==",
+                          adapter_profile="entries", rebuild=True),
+    "2026.12.4": Release("ba32dcf", "sha512-kiLslVY0s4TYONEdWJUfab2sIbHmOQA3QaQNRrQT+lT0EfAXD+SoiZ4w+G6GOInBFd4/VEeQaKAkqmiYypyI7A==",
+                          adapter_profile="entries", rebuild=True),
+    "2026.12.6": Release("d2bdde9", "sha512-z9BVdPyh2PfPE8NeE3G7PVHn5cxh15SL0Zf+H2t/H1pi4dkosA3LrKhOj/iMUYSF3qX0TNbAcBYPqlvi/t4bSw==",
+                          adapter_profile="entries", rebuild=True),
 }
 
 

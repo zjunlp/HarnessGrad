@@ -6,7 +6,7 @@ the public improvement package or a pure proposal stage does not load this modul
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, NamedTuple
 
 from methods.endpoint_client import Client, EndpointError as EndpointError
 
@@ -14,12 +14,20 @@ from harnessgrad.improvement.contracts import reject_json_constant, unique_json_
 
 
 class ModelReplyError(ValueError):
-    """A malformed reply with safe structural diagnostics and observed usage."""
+    """An unusable reply with safe structural diagnostics and observed usage."""
 
     def __init__(self, *, diagnostics, usage):
-        super().__init__('model reply must be one JSON object')
+        super().__init__('provider reported an incomplete model response'
+                         if diagnostics.get('failure') == 'incomplete_response'
+                         else 'model reply must be one JSON object')
         self.diagnostics = diagnostics
         self.usage = usage
+
+
+class ModelToolCalls(NamedTuple):
+    """A structured tool turn returned by a tool-aware client."""
+
+    calls: tuple
 
 
 class JsonModel:
@@ -28,7 +36,7 @@ class JsonModel:
     def __init__(self, *, base_url: str, api_key: str, model: str,
                  max_calls: int | None, system_prompt: str, timeout: float = 180,
                  client=None, deadline: float | None = None, thinking: str | None = None,
-                 response_format: str | None = None):
+                 response_format: str | None = None, observe_reply=None, prepare_json=None):
         if not isinstance(model, str) or not model.strip():
             raise ValueError('model name is required')
         if max_calls is None:
@@ -49,12 +57,14 @@ class JsonModel:
         if response_format not in (None, 'json_object'):
             raise ValueError('response_format must be json_object when explicitly configured')
         self.response_format = response_format
+        self.observe_reply = observe_reply
+        self.prepare_json = prepare_json
         self.max_calls = max_calls
         self.calls = 0
         self.attempts = 0
         self.observed_usage: list[dict[str, Any]] = []
 
-    def __call__(self, prompt: str) -> dict:
+    def __call__(self, prompt: str) -> dict | ModelToolCalls:
         if self.max_calls is not None and self.calls >= self.max_calls:
             raise ValueError('logical model call limit reached')
         self.calls += 1
@@ -76,12 +86,13 @@ class JsonModel:
             raise
         self.attempts += result.transport_attempts
         usage = result.usage
-        self.observed_usage.append({
+        call_usage = {
             'prompt_tokens': getattr(usage, 'prompt_tokens', None),
             'completion_tokens': getattr(usage, 'completion_tokens', None),
             'transport_attempts': result.transport_attempts,
             'unknown_transport_attempts': result.unknown_transport_attempts,
-        })
+        }
+        self.observed_usage.append(call_usage)
         content = result.choices[0].message.content
         stripped = content.lstrip() if isinstance(content, str) else ''
         finish = getattr(result.choices[0], 'finish_reason', None)
@@ -92,6 +103,18 @@ class JsonModel:
             'finish_reason': finish if finish in (None, 'stop', 'length', 'tool_calls',
                                                   'content_filter', 'function_call') else 'other',
         }
+        if getattr(result, 'response_incomplete', False):
+            diagnostics['failure'] = 'incomplete_response'
+            if result.incomplete_reason is not None:
+                diagnostics['incomplete_reason'] = result.incomplete_reason
+        if self.observe_reply is not None:
+            self.observe_reply(content, dict(diagnostics), dict(call_usage))
+        if 'failure' in diagnostics:
+            raise ModelReplyError(diagnostics=diagnostics, usage=self.usage())
+        if calls := getattr(result, 'function_calls', ()):
+            return ModelToolCalls(calls)
+        if self.prepare_json is not None:
+            content = self.prepare_json(content)
         try:
             value = json.loads(content, object_pairs_hook=unique_json_object,
                                parse_constant=reject_json_constant)
@@ -110,8 +133,12 @@ class JsonModel:
                     'Unterminated string starting at': 'unterminated_string',
                     'Invalid control character at': 'invalid_control_character',
                 }.get(exc.msg, 'other')
-            # Do not retain exception text, raw replies or provider bodies: even
-            # duplicate-key error messages can contain model-generated secrets.
+            elif str(exc) == 'duplicate JSON key':
+                diagnostics['json_error'] = 'duplicate_key'
+            elif str(exc) == 'non-finite JSON number':
+                diagnostics['json_error'] = 'non_finite_number'
+            # Keep raw replies and parser exception text out of failure
+            # diagnostics, which may be forwarded to another role.
             raise ModelReplyError(diagnostics=diagnostics, usage=self.usage()) from None
         if not isinstance(value, dict):
             raise ModelReplyError(diagnostics={**diagnostics, 'failure': 'non_object'},

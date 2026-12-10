@@ -1,0 +1,31 @@
+.console-shell .drawer {
+  inset-block: 0;
+  inset-inline: auto 0;
+  margin: 0;
+  inline-size: min(29rem, 100%);
+  block-size: 100dvh;
+  max-block-size: none;
+  overflow: hidden;
+  padding: 0;
+  border-block: 0;
+  border-inline-end: 0;
+  border-radius: .875rem 0 0 .875rem;
+}
+
+.console-shell .drawer[open] { display: flex; flex-direction: column; }
+.drawer__header { display: flex; flex: none; align-items: start; gap: .75rem; padding: 1.25rem; border-bottom: 1px solid var(--n-200); }
+.drawer__heading { min-inline-size: 0; flex: 1; }
+.drawer__body { min-block-size: 0; flex: 1; overflow: auto; padding: 1.25rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .console-shell .drawer {
+    opacity: 0;
+    transform: translateX(1rem);
+    transition: opacity var(--motion-medium) var(--ease-ui), transform var(--motion-medium) var(--ease-ui),
+      display var(--motion-medium) allow-discrete, overlay var(--motion-medium) allow-discrete;
+  }
+  .console-shell .drawer[open] { opacity: 1; transform: none; }
+  @starting-style {
+    .console-shell .drawer[open] { opacity: 0; transform: translateX(1rem); }
+  }
+}

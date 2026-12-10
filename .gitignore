@@ -237,6 +237,8 @@ __marimo__/
 # Run artifacts: every run contains a workspace that is itself a git repo, so
 # committing runs/ would nest repositories and grow without bound.
 runs/
+!/console/runs/
+!/console/frontend/src/pages/runs/
 
 # Runs archived rather than deleted, when a batch was declared meaningless. Same
 # reason as runs/, and named separately so an archive is never mistaken for a live
@@ -276,7 +278,7 @@ current_harness/
 # inside it can reach the driver and .env through `..`.
 harnessgrad_work/
 
-# 服务 PID 文件:本地运行状态,不该进版本库
+# Service PID files are local runtime state and belong outside version control.
 .harnessgrad-state/
 
 # ---------------------------------------------------------------- local notes ---
@@ -468,6 +470,7 @@ tests/fixtures/hg_*/
 # would add ~11 MB of PNGs to the repository for no reader.
 console/uat/evidence/
 console/.cache/
+console/frontend/node_modules/
 
 # Launch output from the console's run skill: per-run logs and the append-only
 # launch ledger (time, run id, full argv). Outputs, not source.
@@ -481,8 +484,8 @@ console/.local/
 # the console's endpoint settings live here and carry API keys
 .local/
 
-# 候选副本的来源账本：记录每个副本创建时的文件指纹，用来判断"打开同一轮要不要复用"。
-# 它是这台机器上的状态（时间戳 + 本地路径决策），不是源文件。
+# The provenance ledger records file fingerprints when a candidate copy is created
+# to determine whether reopening the same round can reuse it. It stores local timestamps and path decisions.
 # The console's edit screen writes one copy per opened version here (383 KB agent.py copies
 # accumulate fast), plus the `.sources.json` ledger that decides whether a copy is reused.
 # It is per-machine state, not source: 68 files of it were tracked before 2026-11-03 and the

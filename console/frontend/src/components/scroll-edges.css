@@ -1,0 +1,41 @@
+@supports (animation-timeline: scroll()) and (timeline-scope: --scroll-edges) {
+  .scroll-edges {
+    position: relative;
+    timeline-scope: --scroll-edges;
+  }
+
+  .scroll-edges > .runs-list-panel,
+  .scroll-edges:not(:has(.cm-mergeView)) .cm-scroller {
+    scroll-timeline: --scroll-edges block;
+  }
+
+  .scroll-edges::before,
+  .scroll-edges::after {
+    content: "";
+    position: absolute;
+    z-index: 2;
+    inset-inline: 1px;
+    block-size: .45rem;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .scroll-edges::before {
+    inset-block-start: 1px;
+    background: linear-gradient(var(--edge-shadow), transparent);
+    animation: scroll-edge-in 1s linear both;
+    animation-timeline: --scroll-edges;
+    animation-range: 0 .65rem;
+  }
+
+  .scroll-edges::after {
+    inset-block-end: 1px;
+    background: linear-gradient(transparent, var(--edge-shadow));
+    animation: scroll-edge-out 1s linear both;
+    animation-timeline: --scroll-edges;
+    animation-range: calc(100% - .65rem) 100%;
+  }
+
+  @keyframes scroll-edge-in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes scroll-edge-out { from { opacity: 1; } to { opacity: 0; } }
+}

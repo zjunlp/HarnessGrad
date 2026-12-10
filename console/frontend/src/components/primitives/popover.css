@@ -1,0 +1,31 @@
+.console-popover {
+  position: fixed;
+  inset: auto;
+  z-index: 30;
+  box-sizing: border-box;
+  margin: 0;
+  overflow: auto;
+  border: 1px solid var(--n-200);
+  border-radius: .75rem;
+  background: var(--surface-glass, var(--n-0));
+  color: var(--n-900);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(16px) saturate(135%);
+  scrollbar-width: thin;
+  scrollbar-color: var(--n-300) transparent;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-ui),
+    display var(--motion-fast) allow-discrete, overlay var(--motion-fast) allow-discrete;
+}
+
+.console-popover[hidden] { display: none; }
+.console-popover[popover]:not(:popover-open) { display: none; }
+.console-popover:is(:popover-open, :not([popover], [hidden])) { opacity: 1; }
+
+@starting-style {
+  .console-popover:is(:popover-open, :not([popover], [hidden])) { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-popover { transition: none; }
+}

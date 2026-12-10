@@ -840,7 +840,8 @@ def _verify_inner(workdir: Path, verifier: dict | None, answer: str,
             # anything, and the failure would have been recorded as a harness failure.
             check_env = _verifier_env(workdir)
             check_env.update({"HOME": "/tmp", "TMPDIR": "/tmp"})
-            sandbox_options = {"network": "none"} if env_spec.get("network") == "none" else {}
+            sandbox_options = ({"network": "none"}
+                               if "none" in (env_spec.get("network"), spec.get("network")) else {})
             if judge is not None:
                 check_env["HG_JUDGE_SOCKET"] = "/run/harnessgrad-tool/tool.sock"
                 sandbox_options.update(network="none", tool_socket=judge.path)

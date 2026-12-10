@@ -91,6 +91,54 @@ def test_template_contains_no_local_installation_and_requires_preparation(tmp_pa
         agent(harness)._codex_argv()
 
 
+@pytest.mark.parametrize("native_status", [0, 1])
+def test_candidate_plugin_probe_prepares_codex_without_starting_the_model(installed, tmp_path,
+                                                                  monkeypatch, native_status):
+    harness, program, _ = installed
+    market = harness / "plugins" / "fixture-market"
+    (market / ".agents" / "plugins").mkdir(parents=True)
+    (market / "fixture-plugin").mkdir()
+    (market / ".agents" / "plugins" / "marketplace.json").write_text(json.dumps({
+        "name": "fixture-market",
+        "plugins": [{"name": "fixture-plugin", "source": {"source": "local", "path": "./fixture-plugin"}}],
+    }))
+    (harness / "config.toml").write_text(
+        '[marketplaces.fixture-market]\nsource_type = "local"\nsource = "plugins/fixture-market"\n'
+        '[plugins."fixture-plugin@fixture-market"]\nenabled = true\n')
+    prepare(harness, program)
+    adapter = agent(harness)
+    selected = adapter._runtime()
+    monkeypatch.setattr(adapter, "_runtime", lambda: selected)
+    commands = []
+
+    def install_plugin(argv, **kwargs):
+        assert kwargs["cwd"] == Path(kwargs["env"]["CODEX_HOME"])
+        command = argv[len(selected["argv"]):]
+        commands.append(command[:2])
+        code = native_status if command[:2] == ["plugin", "add"] else 0
+        return subprocess.CompletedProcess(argv, code, stdout="{}", stderr="private native diagnostics")
+
+    def unexpected_model(*args, **kwargs):
+        pytest.fail("resource activation probe must not launch the Codex model")
+
+    monkeypatch.setattr(adapter.subprocess, "run", install_plugin)
+    monkeypatch.setattr(adapter.subprocess, "Popen", unexpected_model)
+    work = tmp_path / "probe"
+    assert adapter.run({"plugin_activation_probe": True}, work) == native_status
+    assert commands == [["plugin", "marketplace"], ["plugin", "add"]]
+    trace = (work / "trace.jsonl").read_text()
+    marker, = [row["codex_plugin_activation"] for line in trace.splitlines()
+               if "codex_plugin_activation" in (row := json.loads(line))]
+    if native_status:
+        assert marker == {"status": "failed", "code": "plugin_preparation_failed",
+                          "plugin": "fixture-plugin@fixture-market"}
+        assert not (work / "answer.txt").exists()
+    else:
+        assert marker == {"status": "ready"}
+        assert (work / "answer.txt").read_text() == "OK\n"
+    assert "private native diagnostics" not in trace
+
+
 @needs_bwrap
 def test_path_discovery_is_fixed_before_path_changes(installed):
     harness, program, base = installed

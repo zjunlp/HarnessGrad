@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from console import assistant_drivers as drivers, workbench
+from console.harness import assistant_drivers as drivers, workbench
 from test_workbench_editor_drivers import installed, make_candidate, codex_reply
 
 

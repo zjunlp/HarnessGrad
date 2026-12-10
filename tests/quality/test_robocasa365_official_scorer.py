@@ -78,7 +78,7 @@ def test_full_catalog_leaves_study_split_open_and_preserves_leaderboard(monkeypa
 
 
 def test_frozen_catalog_study_and_official_test_agree_across_entries(monkeypatch, tmp_path):
-    from console.submissions import _metadata
+    from console.submission.service import _metadata
     from harnessgrad.orchestration.selected_dataset import SelectionOptions, resolve_catalog_partition
     from tools.serve_ui import task_options
 

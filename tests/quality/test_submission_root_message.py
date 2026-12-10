@@ -1,42 +1,49 @@
-"""Submission setup failures must give actionable, safely rendered guidance."""
-import subprocess
+"""Submission setup failures report actionable text on the compiled page."""
 from pathlib import Path
+from urllib.parse import urlparse
 
+import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / 'console/static/submit.js'
+from console.web.transport import static_path
+
+playwright = pytest.importorskip("playwright.sync_api")
+STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
 
 
 def test_scenario_root_configuration_error_is_actionable_and_escaped():
-    program = r'''
-const fs = require('fs');
-const vm = require('vm');
-const elements = new Map();
-function element(id) {
-  if (!elements.has(id)) elements.set(id, {dataset: {}, style: {}, value: '', options: [{}],
-    addEventListener() {}, appendChild() {}, dispatchEvent() {}});
-  return elements.get(id);
-}
-global.window = {};
-vm.runInThisContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'launch-i18n.js'), 'utf8'));
-window.HGI18n = {t: key => window.HG_LAUNCH_I18N.zh[key] || key};
-global.location = {search: ''};
-global.document = {getElementById: element, querySelectorAll: () => [],
-  querySelector: () => element('query'), readyState: 'complete'};
-global.fetch = async () => ({ok: false, json: async () => ({error: {
-  code: 'service-not-ready', detail: process.argv[2]}})});
-vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
-setImmediate(() => console.log(element('submit-global-error').innerHTML));
-'''
-    def render(detail):
-        return subprocess.run(['node', '-e', program, str(SCRIPT), detail],
-                              check=True, capture_output=True, text=True).stdout
+    detail = "configure HG_CONSOLE_SUBMISSIONS_ROOT outside the platform"
+    attempted_origins = set()
 
-    message = render('configure HG_CONSOLE_SUBMISSIONS_ROOT outside the platform')
-    assert 'HG_CONSOLE_SUBMISSIONS_ROOT=/tmp/hg-console-submissions' in message
-    assert '重启服务' in message
-    assert '平台目录之外' in message
-    assert '持久' in message
-    assert 'bwrap' not in message
-    other = render('specific & <unsafe> detail')
-    assert 'specific &amp; &lt;unsafe&gt; detail' in other
-    assert 'bwrap' not in other
+    def serve(route):
+        url = urlparse(route.request.url)
+        attempted_origins.add(url.netloc)
+        if url.netloc != "console.test":
+            return route.abort()
+        if url.path == "/api/scenarios":
+            return route.fulfill(status=503, json={"error": {"code": "service-not-ready", "detail": detail}})
+        if url.path.startswith("/api/"):
+            return route.fulfill(json={})
+        file = static_path(url.path, root=STATIC)
+        return route.fulfill(path=file) if file else route.fulfill(status=404)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        page = browser.new_page(locale="zh-CN", viewport={"width": 1440, "height": 900})
+        page.route("**/*", serve)
+        url = "http://console.test/submit.html?api=https%3A%2F%2Fother.invalid"
+        page.goto(url)
+        message = page.locator("#submit-global-error")
+        expect = playwright.expect
+        for text in ("HG_CONSOLE_SUBMISSIONS_ROOT=/tmp/hg-console-submissions", "重启服务", "平台目录之外", "持久"):
+            expect(message).to_contain_text(text)
+        assert "bwrap" not in message.inner_text()
+
+        detail = 'specific & <unsafe> detail'
+        page.goto(url)
+        expect(message).to_contain_text(detail)
+        assert message.locator("unsafe").count() == 0
+        assert attempted_origins == {"console.test"}
+        browser.close()
