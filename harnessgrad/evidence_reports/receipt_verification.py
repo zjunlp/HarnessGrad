@@ -156,6 +156,12 @@ class ReceiptStore:
                 count += 1
                 if self.max_runs is not None and count > self.max_runs:
                     raise ReceiptLimitExceeded()
+                if entry.name == ".driver-locks":
+                    # Only the driver's reserved, private directory is administrative.
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+                        continue
+                    raise ValueError("unsafe_driver_lock_directory")
                 if not entry.is_file(follow_symlinks=False):
                     names.append(entry.name)
                     if self.max_runs is not None and len(names) > self.max_runs:

@@ -10,7 +10,7 @@ import { ApiError } from '../../core/http';
 import { navigate, useConsoleLocation } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useQueryState } from '../../core/query-state';
-import { useResource } from '../../core/resources';
+import { usePollingResource } from '../../core/resources';
 import '../../components/scroll-edges.css';
 import RunCharts, { type PlottableRun, type RunChartMetric } from './RunCharts';
 import RunDetails from './RunDetails';
@@ -28,6 +28,13 @@ const KINDS = [
   ['unknown', 'No curve', '无曲线'],
   ['', 'All', '全部'],
 ] as const;
+
+function awaitingResult(row?: RunSummary) {
+  if (row?.status === 'running') return true;
+  // A fresh Console launch can be visible before the driver has a PID or exit receipt.
+  return Boolean(row?.id.startsWith('console-') && row.launch_exit_code == null &&
+    row.mtime_s != null && Date.now() / 1000 - row.mtime_s < 30);
+}
 
 function listPath(kind: RunKind) {
   return kind ? '/api/runs?kind=' + encodeURIComponent(kind) : '/api/runs';
@@ -68,7 +75,9 @@ export default function RunsPage() {
   const [previousFilters, setPreviousFilters] = useState(requestedFilters);
   const [pinned, setPinned] = useState<PlottableRun[]>([]);
   const [metric, chooseMetric] = useState<RunChartMetric>('rounds');
-  const list = useResource<{ rows?: RunSummary[] }>(listPath(kind), { cache: true, timeoutMs: 20_000 });
+  const list = usePollingResource<{ rows?: RunSummary[] }>(listPath(kind), 2500, {
+    cache: true, timeoutMs: 20_000, shouldPoll: data => Boolean(data?.rows?.some(awaitingResult)),
+  });
   const oldList = list.loading ? list.previous?.data : undefined;
   const displayedKind = oldList ? KINDS.find(([value]) => listPath(value) === list.previous?.url)?.[0] ?? kind : kind;
   const loadingList = Boolean(oldList);
@@ -80,7 +89,9 @@ export default function RunsPage() {
   const harnesses = useMemo(() => uniqueValues(rows, 'harness'), [rows]);
   const filtered = useMemo(() => rows.filter(row => matchesFilters(row, filters)), [rows, filters]);
   const selected = addressedRun ?? (list.data ? filtered[0]?.id : undefined) ?? null;
-  const detail = useResource<RunDetail>(selected ? apiRunPath(selected) : null, { cache: true, timeoutMs: 20_000 });
+  const detail = usePollingResource<RunDetail>(selected ? apiRunPath(selected) : null, 2500, {
+    cache: true, timeoutMs: 20_000, shouldPoll: data => awaitingResult(data?.row),
+  });
   const waitingForDetail = detail.loading;
   const oldDetail = waitingForDetail || (loadingList && !selected) ? detail.previous?.data : undefined;
   const error = detail.error;

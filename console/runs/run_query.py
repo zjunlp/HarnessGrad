@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import threading
 import time
 
@@ -90,13 +91,28 @@ def live_drivers() -> dict[str, dict]:
 
 def method_of_run(run_id: str, meta: dict | None = None) -> str | None:
     """run 是哪个方法跑出来的：先读 `run_meta.json` 的入口，再看 run id。"""
-    entry = (((meta or {}).get("config") or {}).get("run") or {}).get("method_entrypoint")
+    config = (meta or {}).get("config")
+    run = config.get("run") if isinstance(config, dict) else None
+    run = run if isinstance(run, dict) else {}
+    entry = run.get("method_entrypoint") or (meta or {}).get("method_entrypoint")
     if isinstance(entry, str):
-        match = re.search(r"/methods/([^/]+)/run\.py$", entry)
-        if match:
-            return match.group(1)
+        try:
+            argv = shlex.split(entry)
+        except ValueError:
+            argv = []
+        if argv:
+            script = pathlib.PurePosixPath(argv[-1])
+            match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9_-]{0,47})\.[0-9a-f]{64}\.py", script.name)
+            if match and script.parts[-4:-1] == (".launch", "method-sources", run_id):
+                return "custom:" + match.group(1)
+            if script.name == "run.py" and script.parent.parent.name == "methods":
+                return script.parent.name
     match = _RUN_METHOD.match(run_id or "")
-    return match.group("method") if match else None
+    if match:
+        return match.group("method")
+    if type(run.get("rounds")) is int and run["rounds"] == 0 and not entry:
+        return "none"
+    return None
 
 
 def _task_of(stem: str) -> tuple[str, int]:
@@ -158,6 +174,8 @@ class RunQueryService:
                 dirs = []
             for d in dirs:
                 try:
+                    if d.name == ".driver-locks":
+                        continue
                     row = self.reader.run_row(d, live)
                 except OSError:
                     continue

@@ -32,10 +32,11 @@ export interface RunSummary extends RunMetrics {
   invalid?: Numeric;
   launch_exit_code?: Numeric;
   mtime?: string | null;
+  mtime_s?: number | null;
   has_curve?: boolean;
   curve_state?: string | null;
   curve_errors?: Numeric;
-  progress?: { round?: Numeric; done?: Numeric } | null;
+  progress?: { round?: Numeric; done?: Numeric; recorded?: boolean; reused_from?: Numeric } | null;
 }
 
 export interface RunRound extends RunMetrics {

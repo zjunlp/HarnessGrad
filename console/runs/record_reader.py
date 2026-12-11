@@ -167,14 +167,22 @@ def run_row(run_dir: pathlib.Path, live: dict[str, dict],
     # 进度：progress/round-N/ 里已写了几条轨迹（正在跑的 run 唯一能显示的"进展"）
     progress = None
     prog_root = run_dir / "progress"
-    if prog_root.is_dir():
+    recorded_round = last.get("round")
+    if run_dir.name not in live and type(recorded_round) is int and recorded_round >= 0:
+        traces = run_dir / f"round{recorded_round}_traces"
+        progress = {"round": str(recorded_round), "done": dir_count(traces, "**/*.jsonl"),
+                    "recorded": True}
+        reused = last.get("reused_from")
+        if type(reused) is int and 0 <= reused < recorded_round:
+            progress["reused_from"] = reused
+    elif prog_root.is_dir():
         rounds = sorted((p for p in prog_root.iterdir() if p.is_dir()),
                         key=lambda p: int(re.sub(r"\D", "", p.name) or 0))
         if rounds:
             traces = rounds[-1] / "traces"
             if traces.is_dir():
                 progress = {"round": re.sub(r"\D", "", rounds[-1].name) or "0",
-                            "done": len(list(traces.glob("*.jsonl")))}
+                            "done": dir_count(traces, "**/*.jsonl")}
 
     stamp, tail, ts = split_id(run_dir.name)
     try:
@@ -187,7 +195,13 @@ def run_row(run_dir: pathlib.Path, live: dict[str, dict],
         kind = "unknown"
         status = "running" if run_dir.name in live else "empty"
     else:
-        kind = "study" if (len(points) > 1 or last.get("side") == "train") else "eval"
+        config = meta.get("config")
+        plan = config.get("run") if isinstance(config, dict) else None
+        planned_rounds = plan.get("rounds") if isinstance(plan, dict) else None
+        if type(planned_rounds) is int and planned_rounds >= 0:
+            kind = "study" if planned_rounds > 0 or len(points) > 1 else "eval"
+        else:
+            kind = "study" if len(points) > 1 or last.get("side") == "train" else "eval"
         status = "running" if run_dir.name in live else "done"
 
     harness_config = ident.get("harness_config")

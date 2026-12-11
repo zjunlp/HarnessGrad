@@ -49,6 +49,7 @@ def _prepare(module, monkeypatch, budget_dir: Path):
     monkeypatch.setattr(module, "RUNS", runs)
     monkeypatch.setattr(module, "python_supported", lambda: True)
     monkeypatch.setattr(module, "sandbox_supported", lambda: SimpleNamespace(ok=True, detail="fixture"))
+    monkeypatch.setattr(module, "loop_runtime_preflight", lambda: (200, {}))
     monkeypatch.setattr(module, "live_drivers_by_run", lambda: {})
     monkeypatch.setattr(module, "adapters", lambda: [{"name": "demo"}])
     monkeypatch.setattr(module, "base_harnesses", lambda: ["loop"])
@@ -107,6 +108,21 @@ def test_preview_is_ready_only_when_the_real_guard_passes(tmp_path, monkeypatch)
     assert payload["preflight"] == {"ok": True, "status": 200}
     assert "--dataset" in payload["argv"]
     assert "demo" in payload["argv"]
+
+
+def test_loop_preflight_reports_missing_and_invalid_publications(monkeypatch):
+    from harnessgrad.orchestration import readiness
+    module = _console()
+    def check(required, ok):
+        monkeypatch.setattr(readiness, "native_harness_runtime_check",
+                            lambda path: readiness.Check("loop-runtime", required, ok, "fixture detail"))
+        return module.loop_runtime_preflight()
+    monkeypatch.setattr(module.shutil, "which", lambda tool: None)
+    assert check(False, False)[1]["error"] == "loop-runtime-unavailable"
+    monkeypatch.setattr(module.shutil, "which", lambda tool: "/fixture/uv")
+    assert check(False, False) == (200, {"warning": "loop-runtime-unprepared"})
+    assert check(True, False) == (400, {"error": "loop-runtime-invalid", "detail": "fixture detail"})
+    assert check(False, True) == (200, {})
 
 
 def test_preview_rejects_invalid_numbers_without_a_broken_argv(tmp_path, monkeypatch):
