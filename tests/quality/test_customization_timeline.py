@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from harnessgrad.customization.workflow import agents, timeline, worker
-from harnessgrad.customization.workflow.store import Store, atomic
+from harnessgrad.customization.workflow import timeline
+from harnessgrad.customization.workflow.runs import Workflow
+from harnessgrad.customization.workflow.store import atomic
 
 from test_console_domain_workflow import console, request
-from test_domain_main_repair import Client, ENV
 
 
 RUN_ID = 'a' * 32
@@ -19,7 +19,7 @@ ACTIVITY_URL = RUN_URL + '/activity'
 def register_run(runs):
     run = runs / RUN_ID
     control = run / 'jobs' / '.console'
-    atomic(control / 'command.json', {'created_at': 1, 'title': 'Timeline fixture',
+    atomic(control / 'command.json', {'created_at': 1, 'title': 'Timeline fixture', 'runner': 'pi',
                                       'action': 'init', 'status': 'completed'})
     (control / 'controller.lock').touch()
     return run
@@ -39,7 +39,7 @@ def test_public_timeline_is_unavailable_when_only_a_private_journal_exists(conso
     port, runs = console
     assert request(port, 'GET', ACTIVITY_URL)[0] == 404
     run = register_run(runs)
-    atomic(run / 'state.json', {'stage': 'build'})
+    atomic(run / 'state.json', {'runner': 'pi', 'stage': 'build'})
     atomic(run / 'jobs' / 'build' / 'activity.jsonl', {'text': 'private-model-reply'})
 
     payload = activity(port)
@@ -115,45 +115,42 @@ def test_timeline_preserves_each_concurrent_append(console):
     assert len({entry['id'] for entry in entries}) == len(expected)
 
 
-def test_worker_activity_is_public_while_raw_job_records_remain_private(console, monkeypatch):
+def test_pi_tool_activity_is_public_while_raw_session_records_remain_private(console):
     port, runs = console
     run = register_run(runs)
     raw_reply = 'synthetic raw model output'
     raw_prompt = 'synthetic case details'
     credential = 'private-model-key-fixture'
-    client = Client([{'answer': raw_reply}])
-    invoke = agents.invoke
-    monkeypatch.setattr(agents, 'invoke', lambda role, context, **options: invoke(
-        role, context, env=ENV, client=client, **options))
-
-    def launch_inline(self, jid, *, input_sha256, env):
-        assert worker.main([str(self.root / 'jobs' / jid), input_sha256]) == 0
-
-    monkeypatch.setattr(Store, 'launch', launch_inline)
-    state = {'events': [], 'stage': 'build', 'awaiting': 'build'}
-    Store(run).submit(state, 'agent', {'role': 'build', 'timeout': 5, 'context': {'goal': raw_prompt}}, env={})
-    job = state['pending']['id']
-    timeline.record('model_request', 'completed', directory=run, role='build', job=job, call=2,
-                    prompt=raw_prompt, text=raw_reply, stdout='synthetic command output', model=credential)
+    flow = Workflow(run, env={'HG_CUSTOMIZATION_API_KEY': credential})
+    job = 'build-job'
+    atomic(run / 'state.json', {'runner': 'pi', 'stage': 'build'})
+    journal = run / 'jobs' / job / 'pi' / 'session.jsonl'
+    atomic(journal, {'reply': raw_reply, 'prompt': raw_prompt})
+    tools = {}
+    for event in ('tool_execution_start', 'tool_execution_end'):
+        flow.jobs._agent_event(job, 'build', {
+            'type': event, 'toolName': 'bash', 'toolCallId': 'call-1',
+            'args': {'command': raw_prompt}, 'result': {'output': raw_reply},
+        }, tools)
+    with timeline.bind(run / 'jobs' / job, env=flow.env):
+        timeline.record('model_request', 'completed', role='build', call=2,
+                        prompt=raw_prompt, text=raw_reply, stdout='synthetic command output', model=credential)
 
     response = activity(port)
     entries = response['events']
-    job_events = [row for row in reversed(entries) if row.get('job') == job]
-    (scheduled,) = [row for row in job_events if (row['event'], row['status']) == ('job', 'scheduled')]
-    (started,) = [row for row in job_events if (row['event'], row['status']) == ('job', 'started')]
-    (persisted,) = [row for row in job_events if row['event'] == 'worker' and row['status'] == 'completed'
-                    and row['fields'].get('phase') == 'persist_result']
-    assert scheduled['id'] < started['id'] < persisted['id']
-    assert any(row['event'] == 'model_request' and row['fields']['call'] == 1 for row in entries)
+    started, completed = [row for row in reversed(entries)
+                          if row.get('job') == job and row['event'] == 'pi_activity']
+    assert started['status'] == 'started' and completed['status'] == 'completed'
+    assert started['fields']['tool_call_id'] == completed['fields']['tool_call_id'] == 'call-1'
+    assert completed['fields']['tool'] == 'bash' and completed['fields']['elapsed_s'] >= 0
     assert entries[0]['fields']['call'] == 2
     status, summary = request(port, 'GET', RUN_URL + '/summary')
     assert status == 200, summary
     assert summary['activity']['available'] is True
     assert summary['activity']['latest']['id'] == entries[0]['id']
-    assert request(port, 'GET', f'{RUN_URL}/jobs/{job}/activity.jsonl')[0] == 404
+    assert request(port, 'GET', f'{RUN_URL}/jobs/{job}/pi/session.jsonl')[0] == 404
 
-    journal = (run / 'jobs' / job / 'activity.jsonl').read_text()
-    assert raw_reply in journal
+    assert raw_reply in journal.read_text()
     for payload in (response, summary):
         public = json.dumps(payload)
         assert raw_reply not in public and raw_prompt not in public

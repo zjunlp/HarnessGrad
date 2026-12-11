@@ -1,6 +1,7 @@
-"""Drive executable development cases through the real scheduler and verifier offline."""
+"""Measure mixed executable development cases against real submitted artifacts offline."""
 
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -10,11 +11,11 @@ import tempfile
 import pytest
 
 from harnessgrad.core.source_tree import identity
-from harnessgrad.customization.workflow import acceptance, agents, execution, worker
+from harnessgrad.customization.workflow import acceptance, candidates, cases, data, evaluation, execution
 from harnessgrad.customization.workflow.contracts import digest, read_json
-from harnessgrad.customization.workflow.engine import Workflow
+from harnessgrad.customization.workflow.runs import Workflow
 from harnessgrad.plugins import install, library
-from test_domain_customization import ROOT, fixture_config, fixture_difficulty_plan, fixture_questions, fixture_scorer_tests
+from test_domain_customization import ROOT, fixture_config, fixture_questions, fixture_scorer_tests
 from tools.configure_codex_harness import configure
 
 
@@ -86,62 +87,8 @@ Path(sys.argv[sys.argv.index('-o') + 1]).write_text('7')
 '''
 
 
-def _workflow(tmp_path, monkeypatch, config):
-    # Use real durable requests and Worker.main; run the worker inline so test
-    # doubles are inherited without a provider process.
-    flow = Workflow(tmp_path / 'run', env={'HG_AGENT_BACKEND': 'mock', 'HG_PLUGIN_CATALOG_OFFLINE': '1'})
-    monkeypatch.setattr(flow.store, 'launch', lambda *args, **kwargs: None)
-    for key in ('HG_AGENT_BACKEND', 'HARNESSGRAD_WORK_ROOT', 'HG_REVIEWED_ENVIRONMENT_ONLY'):
-        monkeypatch.setenv(key, flow.env[key])
-    monkeypatch.setenv('HG_CUSTOMIZATION_BASE_URL', 'http://127.0.0.1:1/v1')
-    monkeypatch.setenv('HG_CUSTOMIZATION_API_KEY', 'synthetic-key')
-    monkeypatch.setenv('HG_CUSTOMIZATION_MODEL', 'offline-fixture')
-    flow.initialize(config)
-    return flow
-
-
-def _drive(flow, stop):
-    for _ in range(50):
-        state = flow.store.read()
-        assert state['error'] is None, state['error']
-        if stop(state):
-            return state
-        if pending := state['pending']:
-            directory = flow.store.root / 'jobs' / pending['id']
-            exit_code = worker.main([str(directory), pending['input_sha256']])
-            assert exit_code == 0, read_json(directory / 'result.json')
-        flow.step()
-    pytest.fail(f'workflow did not reach the requested state: {flow.status()}')
-
-
-def _fake_model(monkeypatch, *, plan, rows, reviews, scorers, additional):
-    class Model:
-        model = 'offline-fixture'
-
-        def __init__(self, **kwargs):
-            pass
-
-        def __call__(self, value):
-            context = json.loads(value)
-            if 'constraints' in context:
-                return fixture_difficulty_plan({'capabilities': plan})
-            if 'batch' in context and 'existing_questions' in context:
-                return {'scorers': scorers, 'questions': {
-                    row['id']: {key: value for key, value in row.items() if key not in ('id', 'family', 'category')}
-                    for row in rows
-                }}
-            if 'review_contract' in context:
-                assert context['scorers'] == scorers
-                return {'reviews': reviews}
-            return additional(context)
-
-        def usage(self):
-            return {'logical_calls': 1, 'transport_attempts': 1, 'calls': []}
-
-    monkeypatch.setattr(agents, 'JsonModel', Model)
-
-
-def test_mixed_cases_adopt_plugin_after_comparing_real_artifacts(tmp_path, monkeypatch):
+@pytest.mark.usefixtures('offline_pi_runtime')
+def test_mixed_cases_adopt_plugin_after_comparing_real_artifacts(tmp_path):
     config = fixture_config(tmp_path)
     config['goal'] = ('Increase the reading by one and deliver the CSV. In a two-turn instrument case, '
                       'report the temperature scale and recall it when asked again.')
@@ -159,15 +106,13 @@ def test_mixed_cases_adopt_plugin_after_comparing_real_artifacts(tmp_path, monke
     plugin_library = tmp_path / 'plugins'
     ref = library.import_package(plugin_source, plugin_library, version='1.0.0').receipt()['ref']
     config['plugins'] = {'available': [ref], 'library': str(plugin_library)}
-    rows, reviews, scenarios = [], [], []
+    rows, reviews = [], []
     config['sources'] = []
     for index, value in enumerate((17, 18, 19, 24, 31), start=1):
         name = f'scenario-{index}'
         source_id = f'readings-{index}'
         expected = f'value\n{value + 1}\n'
         description = f'Add one to the reading in station {index} and submit result.csv.'
-        scenarios.append({'description': description, 'purpose': 'train' if index <= 3 else 'validation',
-                          'task_kind': 'files', 'turn_count': 1, 'batch': 1, 'family': f'station-{index}'})
         config['sources'].append({'id': source_id, 'text': f'value\n{value}\n'})
         rows.append({'id': name, 'family': f'station-{index}', 'category': 'sensor analysis',
                      'sources': [source_id], 'evidence': 'A distinct station reading is supplied.',
@@ -191,53 +136,41 @@ def test_mixed_cases_adopt_plugin_after_comparing_real_artifacts(tmp_path, monke
                     'reason': 'The unit and required output form are stated.',
                     'scorer_tests': fixture_scorer_tests(rows[-1])})
 
-    def reply(context):
-        if 'allowed_actions' in context:
-            assert 'improve' in context['allowed_actions']
-            return {'action': 'improve', 'objective': 'Always increment the reading and submit the CSV.',
-                    'reason': 'Baseline failed its file submissions.', 'confidence': 1.0}
-        if 'training' in context:
-            assert 'private-expected-result' not in json.dumps(context)
-            assert 'unverified builder guess' not in json.dumps(context)
-            assert [r['question']['id'] for r in context['training']] == [
-                'scenario-1', 'scenario-2', 'scenario-3', 'scenario-6']
-            assert [r['trials'][0]['score'] for r in context['training']] == [0.0, 1.0, 0.0, 1.0]
-            failure = context['training'][0]['trials'][0]
-            assert failure['outcome']['evidence']['missing_outputs'] == ['result.csv']
-            passed = context['training'][1]['trials'][0]['outcome']['evidence']
-            failed = context['training'][2]['trials'][0]['outcome']['evidence']
-            assert passed['checks'] == [{'requirement': 'incremented-reading', 'passed': True}]
-            assert failed['checks'] == [{'requirement': 'incremented-reading', 'passed': False}]
-            assert [turn['answer'] for turn in context['training'][3]['trials'][0]['turns']] == ['C', 'C']
-            if 'proposal_parent_sha256' in context:
-                assert [item['ref'] for item in context['plugin_options']['install']] == [ref]
-                return {'hypothesis': 'Compute the intended output on every input.',
-                        'plugin_changes': {'install': [ref], 'remove': []}}
-            return {'summary': 'The harness sometimes omits its required CSV.', 'findings': [
-                {'problem': 'The first file task received no deliverable.', 'hypothesis': 'The writer is conditional.',
-                 'suggestion': 'Write the result for every reading.', 'confidence': 1.0,
-                 'evidence_ids': [failure['evidence_id']]}]}
-        pytest.fail(f'unexpected role context: {sorted(context)}')
+    env = {'HG_AGENT_BACKEND': 'mock', 'HG_PLUGIN_CATALOG_OFFLINE': '1', 'PATH': os.environ['PATH']}
+    flow = Workflow(tmp_path / 'run', env=env)
+    flow.initialize(config)
+    state = flow.store.read()
+    state['sources'] = config['sources']
+    state['scorers'] = {'incremented-reading': {'kind': 'files', 'code': CHECKER}}
+    approved = data.review_result(rows, {'reviews': reviews}, require_controls=True)
+    state['dataset'] = cases.freeze([
+        ('validation' if row['id'] in {'scenario-4', 'scenario-5'} else 'train', row)
+        for row in approved
+    ])
 
-    plan = [{'name': 'sensor analysis', 'scenarios': scenarios},
-            {'name': 'instrument interpretation', 'scenarios': [
-                {'description': 'Identify the documented temperature unit and recall it on a follow-up.',
-                 'purpose': 'train', 'task_kind': 'text', 'turn_count': 2, 'batch': 1, 'family': 'units'}]}]
-    scorers = {'incremented-reading': {'kind': 'files', 'code': CHECKER}}
-    _fake_model(monkeypatch, plan=plan, rows=rows, reviews=reviews, scorers=scorers, additional=reply)
-    flow = _workflow(tmp_path, monkeypatch, config)
-    state = _drive(flow, lambda s: any(item['kind'] == 'acceptance' for item in s['history']))
-    comparison = next(item for item in state['history'] if item['kind'] == 'acceptance')
+    result = evaluation.measure(flow.root, state, 'train', state['current'], env=flow.env)
+    training = evaluation.training_feedback(state, result)
+    assert 'private-expected-result' not in json.dumps(training)
+    assert 'unverified builder guess' not in json.dumps(training)
+    assert [r['question']['id'] for r in training] == ['scenario-1', 'scenario-2', 'scenario-3', 'scenario-6']
+    assert [r['trials'][0]['score'] for r in training] == [0.0, 1.0, 0.0, 1.0]
+    assert training[0]['trials'][0]['outcome']['evidence']['missing_outputs'] == ['result.csv']
+    passed = training[1]['trials'][0]['outcome']['evidence']
+    failed = training[2]['trials'][0]['outcome']['evidence']
+    assert passed['checks'] == [{'requirement': 'incremented-reading', 'passed': True}]
+    assert failed['checks'] == [{'requirement': 'incremented-reading', 'passed': False}]
+    assert [turn['answer'] for turn in training[3]['trials'][0]['turns']] == ['C', 'C']
+
+    candidate = candidates.assemble_candidate(
+        flow.root, state, 'increment', {'install': [ref], 'remove': []}, env=flow.env)
+    baseline = evaluation.measure(flow.root, state, 'validation', state['current'], env=flow.env)
+    improved = evaluation.measure(flow.root, state, 'validation', candidate, env=flow.env)
+    comparison = evaluation.compare(state, baseline, improved)
     assert comparison['adopted'] is True
     assert comparison['baseline']['score'] == 0.0
     assert comparison['candidate']['score'] == 1.0
-    requests = [read_json(path) for path in (flow.store.root / 'jobs').glob('*/request.json')]
-    validation_jobs = [request['payload'] for request in requests if request['kind'] == 'measure'
-                       and {row['id'] for row in request['payload']['questions']} == {'scenario-4', 'scenario-5'}]
-    assert len(validation_jobs) == 2
-    assert all(job['scorers'] == scorers for job in validation_jobs)
-    assert validation_jobs[0]['questions'] == validation_jobs[1]['questions']
-    adopted = Path(state['current']['path'])
+    assert baseline['binding']['dataset_sha256'] == improved['binding']['dataset_sha256']
+    adopted = Path(candidate['path'])
     assert (adopted / 'agent.py').read_text() == ACTOR
     assert [item['ref'] for item in install.installed(adopted)] == [ref]
     assert [row['case']['verifier']['reference']['csv'] for row in state['dataset']['train'] if 'case' in row] == [

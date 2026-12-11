@@ -17,12 +17,9 @@ Arbitrary-name importlib loading is retained for installed and test consumers.
 from __future__ import annotations
 
 import argparse
-import ast
 from collections import OrderedDict
 import errno
 import hashlib
-import http.client
-import importlib.util
 import importlib.metadata
 import json
 import os
@@ -30,19 +27,12 @@ import pathlib
 import subprocess
 import sys
 import re
-import shlex
-import stat
-import shutil
 import threading
 import time
 import urllib.error
 import urllib.request
-import ipaddress
-import tempfile
 import sysconfig
-from email import policy as email_policy
-from email.parser import BytesParser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -335,7 +325,7 @@ def _domain_installation_catalogue(names):
 def _domain_workflow():
     if str(ROOT.parent) not in sys.path:
         sys.path.insert(0, str(ROOT.parent))
-    from console.domain.workflow import DomainWorkflow
+    from console.customization.workflow import DomainWorkflow
     return DomainWorkflow(DOMAIN_RUNS, PLATFORM_ROOT, os.environ,
                           installed_source=_domain_installed_source,
                           installed_selection=_domain_installed_selection,
@@ -346,7 +336,7 @@ def _domain_workflow():
 
 
 def _plugin_library():
-    from console.domain.workflow import operator_environment
+    from console.customization.workflow import operator_environment
 
     env = operator_environment(os.environ, platform=PLATFORM_ROOT)
     location = env.get('HG_PLUGIN_LIBRARY')
@@ -560,11 +550,6 @@ def task_models() -> list[str]:
     return catalogue.task_models(PLATFORM, load_settings=load_settings)
 
 
-def meta_harnesses() -> list[dict]:
-    """The improver harnesses, each with the models it can drive. One choice per side."""
-    return improvers()
-
-
 def improvers() -> list[dict]:
     registry = os.environ.get("HG_IMPROVER_CONFIG")
     return catalogue.improvers(PLATFORM, registry_path=PLATFORM / pathlib.Path(registry).expanduser() if registry else None)
@@ -595,7 +580,7 @@ def save_settings(payload: dict) -> dict:
 
 
 def settings_for_ui() -> dict:
-    from console.domain.model_probe import model_status
+    from console.customization.model_probe import model_status
     from harnessgrad.customization.workflow.contracts import WEB_PROXY_ENV
 
     settings = load_settings()
@@ -611,7 +596,7 @@ def settings_for_ui() -> dict:
 
 
 def probe_domain_model(side: str, body: dict) -> tuple[int, dict]:
-    from console.domain.model_probe import probe_role
+    from console.customization.model_probe import probe_role
 
     return probe_role(_domain_workflow(), load_settings(), side, body)
 
@@ -992,10 +977,6 @@ def _candidate_reusable(name: str, run_id: str, round_no: int) -> bool:
 ASSISTANT_THREADS = pathlib.Path(os.environ.get(
     "HG_CONSOLE_ASSISTANT_THREADS", (STATE_ROOT / ".local" / "assistant-threads.json" if EXTERNAL_STATE else PLATFORM_ROOT / ".local" / "assistant-threads.json")))
 
-
-def force_new_thread() -> bool:
-    """Legacy default; request session choice is now an explicit argument."""
-    return False
 
 def _threads() -> dict:
     return workbench.ThreadStore(ASSISTANT_THREADS).read()

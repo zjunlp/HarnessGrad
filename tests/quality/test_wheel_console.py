@@ -48,7 +48,8 @@ def test_wheel_console_without_checkout(tmp_path):
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
         assert {"console/server.py", "console/runs/record_reader.py", "console/submission/service.py",
-                "console/runs/evidence_service.py", "console/domain/workflow.py",
+                "console/runs/evidence_service.py", "console/customization/workflow.py",
+                "console/customization/model_probe.py",
                 "console/static/dist/index.html", "console/static/dist/third-party-licenses.md",
                 "console/static/dist/echarts-notice.txt", "console/static/personal.html", "console/LICENSE-DSH"} <= names
         expected_static = {p.relative_to(ROOT).as_posix() for p in (ROOT / "console/static").rglob("*")

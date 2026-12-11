@@ -114,13 +114,3 @@ def save(root, job_dir, draft, *, catalog, library_path, offline=False):
                 record[key] = entry[key]
         atomic(receipt, record)
         return record
-
-
-def saved_drafts(job_dir):
-    records = {}
-    for receipt in sorted((job_dir / 'plugin-drafts').glob('*.json')):
-        record = read_json(receipt)
-        if record['reservation'] != receipt.stem or record['source']['job'] != job_dir.name:
-            raise ValueError('plugin draft receipt belongs to a different job')
-        records[record['ref']] = record
-    return records

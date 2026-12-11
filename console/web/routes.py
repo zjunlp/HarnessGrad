@@ -43,25 +43,37 @@ def domain_get(self, parts, query, raw_query, service):
                 return self._error('bad-query', 400)
         status, payload = service().activity(parts[2], before=before)
         return self._send(payload, status)
-    if len(parts) == 4 and parts[3] == "observations":
+    if len(parts) == 4 and parts[3] == 'records':
         try:
-            query = parse_qs(raw_query, strict_parsing=True, keep_blank_values=True)
-        except ValueError:
-            return self._error("bad-query", 400)
-        kind = query.get('kind')
-        task_list = kind == ['tasks']
-        fields = {'kind', 'page', 'split'} if task_list else {'kind', 'page'}
-        pages = query.get('page', [])
-        split = query.get('split')
-        if (kind not in (['tasks'], ['comparisons']) or set(query) != fields
-                or task_list and split not in (['train'], ['validation'])
-                or len(pages) != 1 or not re.fullmatch(r'[1-9][0-9]*', pages[0])):
-            return self._error("bad-query", 400)
-        try:
-            page = int(pages[0])
-        except ValueError:
-            return self._error("bad-query", 400)
-        status, payload = service().observations(parts[2], kind=kind[0], page=page, split=split[0] if split else None)
+            params = parse_qs(raw_query, strict_parsing=True, keep_blank_values=True)
+            section, = params.pop('section')
+            if 'page' in params and section in ('activity', 'sources', 'tasks', 'evaluation', 'plugins'):
+                value, = params.pop('page')
+                if not re.fullmatch(r'[1-9][0-9]*', value):
+                    raise ValueError('invalid page')
+                if set(params) - {'q', 'status', 'kind', 'purpose', 'category'}:
+                    raise ValueError('invalid filters')
+                filters = {}
+                for key, (filter_value,) in params.items():
+                    filters[key] = filter_value
+                selection = {'page': int(value), 'filters': filters}
+            elif set(params) == {'revision_of'} and section == 'tasks':
+                from harnessgrad.customization.workflow.contracts import identifier
+
+                case_id, = params['revision_of']
+                selection = {'revision_of': identifier(case_id)}
+            elif set(params) == {'id'} and section in (
+                'activity', 'event', 'sources', 'tasks', 'evaluation', 'plugins', 'delivery', 'overview'
+            ):
+                item, = params['id']
+                if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_:@.+-]*', item):
+                    raise ValueError('invalid record identifier')
+                selection = {'record_id': item}
+            else:
+                raise ValueError('invalid selection')
+        except (KeyError, ValueError):
+            return self._error('bad-query', 400)
+        status, payload = service().records(parts[2], section, **selection)
         return self._send(payload, status)
     if raw_query:
         return self._error("bad-query", 400)
@@ -98,7 +110,7 @@ def domain_post(self, route, url, service):
         return self._error("bad-query", 400)
     creating = len(parts) == 2
     previewing = parts == ["api", "domain", "preview"]
-    actions = ("resume", "step", "pause", "add-reference", "retry-reference", "rename")
+    actions = ("resume", "pause", "add-reference", "retry-reference", "rename")
     if not (creating or previewing) and (len(parts) != 4 or parts[3] not in actions):
         return self._error("unknown endpoint", 404)
     body = self._json_body(strict=True)

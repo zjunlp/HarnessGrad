@@ -4,7 +4,6 @@ from __future__ import annotations
 from functools import partial
 from pathlib import Path
 
-from harnessgrad.core.source_tree import source_files
 from harnessgrad.execution.harness_validation import check
 from harnessgrad.plugins import assembly, install
 from harnessgrad.plugins import library as plugin_library
@@ -24,21 +23,6 @@ def assemble(source, destination, refs, *, library=None, protocol=None, remove=N
     if remove:
         timeline.record('plugin_candidate_install', 'completed', operation='remove', count=len(remove))
     return result
-
-
-def text_sources(root):
-    output = {}
-    size = 0
-    for name, path in source_files(root).items():
-        try:
-            content = path.read_text(encoding='utf-8')
-        except UnicodeDecodeError:
-            continue
-        size += len(content.encode())
-        if size > 2 * 1024 * 1024:
-            raise ValueError('selected source exceeds 2 MiB; configure a narrower harness root')
-        output[name] = content
-    return output
 
 
 def basic_check(path):

@@ -109,6 +109,45 @@ def test_settings_reject_changed_url_without_replacement_atomically(console, sid
     assert console.load_settings()[side]["base_url"] == OTHER
 
 
+def test_unrelated_settings_never_persist_environment_task_credentials(console, tmp_path, monkeypatch):
+    monkeypatch.setattr(console, "SETTINGS", tmp_path / "environment-task.json")
+    monkeypatch.setenv("HG_CONSOLE_TASK_BASE_URL", SAVED)
+    monkeypatch.setenv("HG_CONSOLE_TASK_API_KEY", "environment-task-fixture")
+    assert console.load_settings()["task"]["api_key"] == "environment-task-fixture"
+
+    console.save_settings({"assistant": {"model": "assistant-fixture"}})
+    console.save_settings({"task": {"model": "task-fixture"}})
+    persisted = console.SETTINGS.read_text()
+    assert "environment-task-fixture" not in persisted and SAVED not in persisted
+    assert json.loads(persisted)["task"]["model"] == "task-fixture"
+
+    monkeypatch.setenv("HG_CONSOLE_TASK_API_KEY", "rotated-task-fixture")
+    assert console.load_settings()["task"]["api_key"] == "rotated-task-fixture"
+    with pytest.raises(ValueError, match="explicit API key"):
+        console.save_settings({"task": {"base_url": OTHER}})
+    assert console.SETTINGS.read_text() == persisted
+
+    console.save_settings({"task": {"base_url": OTHER, "api_key": "explicit-task-fixture"}})
+    assert json.loads(console.SETTINGS.read_text())["task"]["api_key"] == "explicit-task-fixture"
+    assert console.load_settings()["task"]["api_key"] == "explicit-task-fixture"
+
+
+def test_custom_profiles_remove_only_their_own_provider_request_options():
+    from console.customization.workflow import DOMAIN_MODEL_PREFIXES, domain_model_environment
+
+    options = ("THINKING", "RESPONSE_FORMAT", "REASONING_EFFORT")
+    setting = {"base_url": "https://fixture.invalid/v1", "model": "fixture-model", "api_key": "fixture-model-key"}
+    base = {prefix + option: f"server-{option}" for prefix in DOMAIN_MODEL_PREFIXES.values() for option in options}
+    base.update({"HG_CUSTOMIZATION_PI_WIRE_API": "openai-responses", "HG_CUSTOMIZATION_PI_BIN": "/fixture/pi",
+                 "HG_CUSTOMIZATION_SEARCH_URL": "https://search.invalid", "HG_CUSTOMIZATION_DOWNLOAD_DIR": "/fixture/data",
+                 "HG_AGENT_CODEX": "/fixture/codex"})
+    for side, prefix in DOMAIN_MODEL_PREFIXES.items():
+        actual = domain_model_environment(base, {side: setting})
+        assert all(prefix + option not in actual for option in options)
+        assert all(actual[prefix + field.upper()] == value for field, value in setting.items())
+        assert all(actual[key] == value for key, value in base.items() if key not in {prefix + option for option in options})
+
+
 @pytest.fixture
 def http_console(console, monkeypatch):
     calls = []
@@ -205,24 +244,46 @@ def test_manual_customization_probe_uses_effective_profile_and_draft_model(
     assert status == 400 and denied["error"] == "api-key-required-for-different-base-url"
     assert not calls
 
-    status, result = post(server, "/api/settings/test", {"side": "customization", "model": "draft-model"})
+    status, result = post(server, "/api/settings/test", {"side": "customization"})
     assert status == 200 and result == {
-        "ok": True, "protocol": "chat_completions", "native_web_search": "unavailable",
+        "ok": True, "protocol": "chat_completions",
     }
     assert not legacy_probes
     assert len(calls) == 1
     path, auth, _, body = calls[0]
-    assert (path, auth, body["model"]) == ("/v1/chat/completions", "Bearer operator-secret", "draft-model")
+    assert (path, auth, body["model"]) == ("/v1/chat/completions", "Bearer operator-secret", "operator-model")
     assert body["response_format"] == {"type": "json_object"}
     assert body["thinking"] == {"type": "disabled"}
     assert "tools" not in body
-    status, result = post(server, "/api/settings/test", {"side": "customization", "model": ""})
+    status, result = post(server, "/api/settings/test", {"side": "customization", "model": "draft-model"})
     assert status == 200 and result["ok"]
-    assert len(calls) == 2 and calls[1][3]["model"] == "operator-model"
+    assert len(calls) == 2 and calls[1][3]["model"] == "draft-model"
+    assert not {"response_format", "thinking"} & calls[1][3].keys()
     console.save_settings({"customization": {"base_url": endpoint, "model": "saved-model", "api_key": "saved-key"}})
     status, result = post(server, "/api/settings/test", {"side": "customization"})
     assert status == 200 and result["ok"] and len(calls) == 3
     assert (calls[2][1], calls[2][3]["model"]) == ("Bearer saved-key", "saved-model")
+    assert not {"response_format", "thinking"} & calls[2][3].keys()
+
+
+def test_manual_customization_probe_uses_pi_responses_route(http_console, model_endpoint, tmp_path, monkeypatch):
+    server, legacy_probes = http_console
+    endpoint, calls, reply = model_endpoint
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"HG_CUSTOMIZATION_BASE_URL={endpoint}\nHG_CUSTOMIZATION_API_KEY=operator-secret\n"
+        "HG_CUSTOMIZATION_MODEL=operator-model\nHG_CUSTOMIZATION_PI_WIRE_API=openai-responses\n")
+    monkeypatch.setenv("HG_CONSOLE_DOMAIN_ENV_FILE", str(env_file))
+    response = {"output": [{"type": "message", "content": [{"type": "output_text", "text": "OK"}]}]}
+    event = {"type": "response.completed", "response": response}
+    reply.update(content_type="text/event-stream", body=("data: " + json.dumps(event) + "\n\n").encode())
+
+    status, result = post(server, "/api/settings/test", {"side": "customization"})
+    assert status == 200 and result == {"ok": True, "protocol": "responses"}
+    assert not legacy_probes and len(calls) == 1
+    path, auth, _, body = calls[0]
+    assert (path, auth, body["model"]) == ("/v1/responses", "Bearer operator-secret", "operator-model")
+    assert body["stream"] is True and body["store"] is False
 
 
 @pytest.mark.parametrize(("status", "code"), [
@@ -238,7 +299,7 @@ def test_manual_model_probe_reports_provider_error_without_retry(
         "side": "customization", "base_url": endpoint, "model": "fixture", "api_key": "transient-private",
     })
     assert returned == 200 and result == {
-        "ok": False, "protocol": "chat_completions", "code": code, "native_web_search": "unavailable",
+        "ok": False, "protocol": "chat_completions", "code": code,
     }
     assert len(calls) == 1 and not legacy_probes
 
@@ -284,7 +345,7 @@ def test_codex_model_test_runs_prepared_harness_with_effective_profile(
     monkeypatch.setenv("HG_CONSOLE_DOMAIN_ENV_FILE", str(env_file))
     status, settings = request(server, "GET", "/api/settings")
     assert status == 200 and settings["domain_models"] == {
-        "native_web_search": "matched", "actor": {"model": "codex-actor", "ready": True, "source": "server"},
+        "web_search": False, "actor": {"model": "codex-actor", "ready": True, "source": "server"},
         "workflow": {"model": "gpt-4.1", "ready": True, "source": "server"},
         "judge": {"model": "gpt-4.1", "ready": True, "source": "inherited"},
         "judge_review": {"model": "gpt-4.1", "ready": True, "source": "inherited"},

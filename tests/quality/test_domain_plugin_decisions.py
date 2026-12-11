@@ -1,24 +1,26 @@
-"""Keep plugin design decisions separate from durable execution."""
+"""Plugin selection, assembly retries and adoption under the Pi workflow."""
 
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from harnessgrad.customization.workflow import plugin_delivery
-from harnessgrad.customization.workflow.contracts import read_json
-from harnessgrad.customization.workflow.engine import Workflow
+from harnessgrad.customization.workflow import candidates, evaluation, plugin_delivery
+from harnessgrad.customization.workflow.contracts import ToolError, read_json
+from harnessgrad.customization.workflow.runs import Workflow
+from harnessgrad.customization.workflow.runs import jobs
 from harnessgrad.plugins import install, library
 
-from test_domain_customization import measurement
 from test_domain_plugin_delivery import (
     compare_candidate, improvement_scores, propose, save_drafts, skill_text, start_workflow, UNIT_CHECK_REF,
+    validation_result,
 )
-from test_domain_recovery import decision
+
+
+pytestmark = pytest.mark.usefixtures('offline_pi_runtime')
 
 
 def test_saved_drafts_remain_private_until_one_exact_reference_is_selected(tmp_path, unit_check_library):
-    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)},
-                                 env={'HG_PLUGIN_CATALOG_OFFLINE': '1'})
+    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)})
     names = ('primary-observation', 'alternate-observation')
     drafts = [{'name': name, 'files': [
         {'path': 'SKILL.md', 'content': skill_text(name, f'Use the {name} technique.')},
@@ -28,15 +30,13 @@ def test_saved_drafts_remain_private_until_one_exact_reference_is_selected(tmp_p
     assert save_drafts(flow, state, job, drafts) == refs
     assert not install.installed(state['current']['path'])
     assert [row['ref'] for row in library.list_plugins(unit_check_library)] == [UNIT_CHECK_REF]
-
-    state['awaiting'] = 'edit'
-    flow._consume(state, {'reply': {'no_change': 'Preserve the alternatives for a later decision.'}}, job)
     assert state['attempt'] == 0 and state['candidate'] is None
     flow.store.save(state)
-    flow = Workflow(flow.store.root, env=flow.env)
+    flow = Workflow(flow.root, env=flow.env)
     state = flow.store.read()
     assert set(state['authored_drafts']) == set(refs)
-    assert set(flow._plugin_catalog(state)) >= set(refs)
+    options = candidates.search(flow.root, state, 'observation', env=flow.env)
+    assert {row['ref'] for row in options['available'] if row['installable']} >= set(refs)
 
     propose(flow, state, 'choose-alternative', {'plugin_changes': {'install': [refs[1]], 'remove': []}})
     assert [row['ref'] for row in install.installed(state['candidate']['path'])] == [refs[1]]
@@ -45,13 +45,9 @@ def test_saved_drafts_remain_private_until_one_exact_reference_is_selected(tmp_p
 
 
 def test_retry_application_replays_exact_proposal_across_restart(tmp_path, unit_check_library, monkeypatch):
-    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)},
-                                 env={'HG_PLUGIN_CATALOG_OFFLINE': '1'})
-    reply = {'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}}
-    state['awaiting'] = 'edit'
-    flow._consume(state, {'reply': reply}, 'plugin-proposal', request={'payload': {'context': flow._edit_context(state)}})
-    staged = state['pending_plugin_proposal']
-    flow.store.save(state)
+    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)})
+    inputs = {'current': state['current'], 'changes': {'install': [UNIT_CHECK_REF], 'remove': []},
+              'hypothesis': 'Check units before computing the answer.'}
     original_load = plugin_delivery.load_package
     attempts = []
 
@@ -62,97 +58,134 @@ def test_retry_application_replays_exact_proposal_across_restart(tmp_path, unit_
         return original_load(root, catalog, ref, **options)
 
     monkeypatch.setattr(plugin_delivery, 'load_package', temporarily_unavailable)
-    assert flow.step() == 'plan'
-    flow = Workflow(flow.store.root, env=flow.env)
+    first = flow.jobs.submit('assemble', inputs, parent='improve')
+    flow.jobs.join()
+    flow = Workflow(flow.root, env=flow.env)
     state = flow.store.read()
-    assert state['pending_plugin_proposal'] == staged
-    assert state['failed_operation']['stage'] == 'apply_plugin_proposal'
-    context = flow._main_context(state)
-    assert {'retry_application', 'reconsider_proposal'} <= set(context['allowed_actions'])
-    assert 'retry' not in context['allowed_actions']
-    assert context['failed_plugin_proposal'] == reply
-    monkeypatch.setattr(flow.store, 'submit', lambda *args, **kwargs: pytest.fail('replayed proposal called a model'))
-    flow._decide(state, decision('retry_application'))
+    failed = state['work'][first['id']]
+    assert failed['status'] == 'failed' and failed['inputs'] == inputs
+    assert state['candidate'] is None
+    assert flow.jobs.submit('assemble', inputs, parent='improve')['id'] == first['id']
+    assert len(attempts) == 1
+
+    retry = flow.jobs.submit('assemble', inputs, parent='improve', retry=True)
+    flow.jobs.join()
+    state = flow.store.read()
+    assert state['work'][retry['id']]['retry_of'] == first['id']
+    assert state['work'][retry['id']]['status'] == 'completed'
+    assert attempts == [(UNIT_CHECK_REF, library.load(UNIT_CHECK_REF, unit_check_library).sha256)] * 2
+    assert state['attempt'] == 0 and state['candidate']['plugin_changes'] == inputs['changes']
+    receipt = read_json(flow.root / 'jobs' / retry['id'] / 'candidate.json')
+    assert receipt['binding']['parent'] == inputs['current']['sha256']
+    assert receipt['binding']['changes'] == inputs['changes']
+
+
+@pytest.mark.parametrize('settlement', ['adopted', 'rejected', 'withdrawn'])
+def test_comparison_replays_the_settled_attempt_after_a_retry(tmp_path, unit_check_library, monkeypatch, settlement):
+    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)})
+    candidate_id = 'compare-retry-candidate'
+    propose(flow, state, candidate_id, {'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}})
     flow.store.save(state)
-    assert flow.step() == 'validate_candidate'
+    old_id, retry_id = '1' * 32, 'f' * 32
+    ids = iter((old_id, retry_id))
+    monkeypatch.setattr(jobs, 'uuid', SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=next(ids))))
+
+    def compare(state, entry):
+        if entry['id'] == old_id or settlement == 'withdrawn':
+            raise OSError('temporary fixture failure')
+        current, candidate = state['current'], state['candidate']
+        baseline = validation_result(flow, state, current, state['validation_measurements'])
+        scores = improvement_scores(state) if settlement == 'adopted' else state['validation_measurements']
+        measurement = validation_result(flow, state, candidate, scores)
+        return {'current': current, 'candidate': candidate, 'baseline': baseline, 'measurement': measurement,
+                'decision': evaluation.compare(state, baseline, measurement)}
+
+    ops = flow.jobs.ops
+    monkeypatch.setattr(ops.evaluation, 'run', compare)
+    args = {'candidate_id': candidate_id}
+    assert ops._evaluation_job('compare', args, 'main')['id'] == old_id
+    flow.jobs.join()
+    first = ops._evaluation_job('compare', args, 'main')
+    assert first['id'] == old_id and first['status'] == 'failed'
+    assert ops._evaluation_job('compare', {**args, 'retry': True}, 'main')['id'] == retry_id
+    flow.jobs.join()
+
+    with flow.change() as state:
+        assert state['work'][retry_id]['retry_of'] == old_id
+        if settlement == 'withdrawn':
+            # The retry link remains ordered even if the wall clock does not advance.
+            state['work'][retry_id]['created_at'] = state['work'][old_id]['created_at']
+            ops._discard(state, candidate_id)
+        assert state['candidate'] is None
+        latest = flow.jobs.public(state['work'][retry_id])
+        if settlement == 'withdrawn':
+            assert latest['status'] == 'failed'
+        else:
+            assert latest['status'] == 'completed' and latest['result']['adopted'] == (settlement == 'adopted')
+
+    restarted = Workflow(flow.root, env=flow.env)
+    for retry in (False, True):
+        assert restarted.jobs.ops._evaluation_job('compare', {**args, 'retry': retry}, 'main') == latest
+    assert set(restarted.store.read()['work']) == {old_id, retry_id}
+
+
+def test_comparison_receipt_prefers_a_committed_decision_bound_to_the_requested_assembly(tmp_path):
+    flow = Workflow(tmp_path / 'run', env={})
+    sha = 'a' * 64
+
+    def attempt(job_id, assembly_id, created_at, *, status='completed', **receipt):
+        return {'id': job_id, 'kind': 'compare', 'inputs': {'candidate': {'job': assembly_id, 'sha256': sha}},
+                'created_at': created_at, 'status': status, **receipt}
+
+    first = {'kind': 'acceptance', 'job': 'committed', 'candidate_sha256': sha, 'adopted': False}
+    unrelated = {**first, 'job': 'other-committed', 'adopted': True}
+    state = {'history': [first, unrelated], 'work': {
+        'committed': attempt('committed', 'requested', 1, result=first),
+        'uncommitted': attempt('uncommitted', 'requested', 2, status='failed'),
+        'other-committed': attempt('other-committed', 'different-assembly', 3, result=unrelated),
+    }}
+    assert flow.jobs.ops._comparison_receipt(state, 'requested') == flow.jobs.public(state['work']['committed'])
+
+
+def test_rejected_assembly_leaves_the_adopted_harness_available_for_another_proposal(tmp_path, unit_check_library):
+    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)})
+    current = state['current']
+    inputs = {'current': current, 'changes': {'install': ['missing@1.0.0'], 'remove': []},
+              'hypothesis': 'Try an unavailable plugin.'}
+    job = flow.jobs.submit('assemble', inputs, parent='improve')
+    flow.jobs.join()
     state = flow.store.read()
-    assert attempts == [(UNIT_CHECK_REF, staged['packages'][UNIT_CHECK_REF])] * 2
-    assert state['attempt'] == 1 and state['candidate_change']['plugin_changes'] == reply['plugin_changes']
-    assert 'pending_plugin_proposal' not in state
-    receipt = read_json(flow.store.root / 'jobs' / 'plugin-proposal' / 'candidate.json')
-    assert receipt['binding']['packages'] == staged['packages']
+    assert state['work'][job['id']]['status'] == 'failed'
+    assert 'outside the authorized catalog' in state['work'][job['id']]['error']
+    assert state['current'] == current and state['candidate'] is None
+    propose(flow, state, 'replacement', {'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}})
+    assert state['candidate']['job'] == 'replacement'
 
 
-def test_plugin_conflict_requires_reconsidering_the_proposal(tmp_path, unit_check_library, monkeypatch):
-    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)},
-                                 env={'HG_PLUGIN_CATALOG_OFFLINE': '1'})
-    reply = {'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}}
-    state['awaiting'] = 'edit'
-    flow._consume(state, {'reply': reply}, 'plugin-proposal', request={'payload': {'context': flow._edit_context(state)}})
-
-    def conflict(*args):
-        raise ValueError('fixture component collision')
-
-    monkeypatch.setattr(flow, '_apply_plugin_change', conflict)
-    flow._dispatch(state)
-    allowed = flow._main_context(state)['allowed_actions']
-    assert 'reconsider_proposal' in allowed and 'retry_application' not in allowed
-    flow._decide(state, decision('reconsider_proposal'))
-    request = {}
-    monkeypatch.setattr(flow, '_agent', lambda s, role, context, awaiting: request.update(role=role, context=context))
-    flow._dispatch(state)
-    assert request['role'] == 'improve'
-    assert request['context']['repair']['previous_proposal'] == reply
-    assert request['context']['repair']['error'] == 'fixture component collision'
-
-
-@pytest.mark.parametrize('action', ['finish', 'improve', 'measure_train'])
-def test_main_decides_whether_adopted_version_needs_a_training_run(tmp_path, unit_check_library, monkeypatch, action):
-    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)},
-                                 env={'HG_PLUGIN_CATALOG_OFFLINE': '1'})
+def test_adoption_allows_delivery_but_further_improvement_needs_fresh_training(tmp_path, unit_check_library):
+    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)})
     propose(flow, state, 'first-change', {'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}})
     state = compare_candidate(flow, state, improvement_scores(state))
-    adopted = state['current']
-    assert state['stage'] == 'plan' and not state['train_measurements']
-    context = flow._main_context(state)
-    assert context['completion']['target_met'] and context['completion']['validation_complete']
-    assert not context['completion']['training_complete']
-    assert {'finish', 'improve', 'measure_train'} <= set(context['allowed_actions'])
-
-    flow._decide(state, decision(action, **({'attempted': [], 'unresolved': []} if action == 'finish' else {})))
-    if action == 'finish':
-        assert state['stage'] == 'frozen' and state['stop_basis'] == 'target_met'
-        assert not state['train_measurements']
-        assert (Path(flow.store.root) / 'delivery.json').is_file()
-        return
-    if action == 'measure_train':
-        assert flow._completion(state)['training_pending']
-        assert 'finish' not in flow._main_context(state)['allowed_actions']
-    requests = []
-    monkeypatch.setattr(flow, '_measure', lambda s, side, candidate, awaiting: requests.append(
-        (side, candidate, awaiting)))
-    flow._dispatch(state)
-    assert requests == [('train', adopted, 'train')]
-    state['awaiting'] = 'train'
-    flow._consume(state, {'measurements': measurement(state['dataset']['train'], 1)}, 'new-training')
-    assert flow._completion(state)['training_complete']
-    assert state['stage'] == ('analyze' if action == 'improve' else 'plan')
+    assert state['history'][-1]['adopted']
+    assert not state['train_measurements']
+    with pytest.raises(ToolError, match='run training on the adopted Harness'):
+        flow.jobs.ops.check_job(state, 'improve', {'training': None})
+    request = flow.jobs.ops.evaluation.finish_request(state, 'Target reached', [])
+    assert request['completion']['target_met']
+    assert not request['completion']['training_complete']
+    assert not request['needs_review']
 
 
-def test_failed_finish_review_can_request_unmeasured_training(tmp_path, unit_check_library):
-    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)},
-                                 env={'HG_PLUGIN_CATALOG_OFFLINE': '1'})
+def test_below_target_adoption_needs_an_independent_finish_review(tmp_path, unit_check_library):
+    flow, state = start_workflow(tmp_path, {'library': str(unit_check_library)})
     propose(flow, state, 'first-change', {'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}})
     scores = improvement_scores(state)
     scores[state['dataset']['validation'][0]['id']][0]['score'] = 0
     state = compare_candidate(flow, state, scores)
-    assert state['history'][-1]['adopted'] and not flow._completion(state)['target_met']
-    flow._decide(state, decision('finish', attempted=[], unresolved=['The configured target was not met.']))
-    assert state['stage'] == 'review_finish'
-
-    flow._failure(state, 'fixture finish reviewer failure', {'awaiting': 'review_finish', 'job': 'review-attempt'})
-    assert 'measure_train' in flow._main_context(state)['allowed_actions']
-    flow._decide(state, decision('measure_train'))
-    assert state['stage'] == 'train' and state['after_train'] == 'plan'
-    assert state['error'] is None and state['failed_operation'] is None
-    assert 'proposed_finish' not in state
+    assert state['history'][-1]['adopted']
+    evaluation = flow.jobs.ops.evaluation
+    request = evaluation.finish_request(state, 'No other supported changes.', ['Target not met.'])
+    assert request['needs_review']
+    with pytest.raises(ValueError, match='independent approval'):
+        evaluation.deliver(state, request)
+    assert not (flow.root / 'delivery.json').exists()

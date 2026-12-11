@@ -48,6 +48,9 @@ class SettingsStore:
 
         Callers producing UI data must use redacted rather than serialize credentials.
         """
+        return self._with_task_defaults(self._read_saved())
+
+    def _read_saved(self) -> dict:
         data = read_json(self.path)
         chat_fallback = read_json(self.legacy_path)
         out = {}
@@ -64,15 +67,21 @@ class SettingsStore:
                 if mode != 'custom':
                     out[side] = {field: '' for field in SETTINGS_FIELDS}
                     out[side]['mode'] = mode
-        out["task"]["base_url"] = out["task"]["base_url"] or self.environment.get(
-            "HG_CONSOLE_TASK_BASE_URL", "").strip()
-        out["task"]["api_key"] = out["task"]["api_key"] or self.environment.get(
-            "HG_CONSOLE_TASK_API_KEY", "").strip()
         # An absent setting inherits the server default. A saved blank means direct access.
         proxy = data.get(CUSTOMIZATION_WEB_PROXY_SETTING)
         if isinstance(proxy, dict) and 'url' in proxy:
             out[CUSTOMIZATION_WEB_PROXY_SETTING] = {'url': self.validate_proxy_url(proxy['url'])}
         return out
+
+    def _task_defaults(self, saved):
+        base_url = self.environment.get('HG_CONSOLE_TASK_BASE_URL', '').strip()
+        block = {**saved, 'base_url': saved['base_url'] or base_url}
+        if not block['api_key'] and (not base_url or block['base_url'] == base_url):
+            block['api_key'] = self.environment.get('HG_CONSOLE_TASK_API_KEY', '').strip()
+        return block
+
+    def _with_task_defaults(self, settings):
+        return {**settings, 'task': self._task_defaults(settings['task'])}
 
     def write(self, payload: dict) -> dict:
         """Keep blank fields and serialize partial updates across Console processes."""
@@ -80,7 +89,7 @@ class SettingsStore:
         lock = self.path.with_name(f'.{self.path.name}.lock')
         with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+b') as held:
             fcntl.flock(held.fileno(), fcntl.LOCK_EX)
-            merged = self._merge(payload, self.read())
+            merged = self._merge(payload, self._read_saved())
             fd, temporary = tempfile.mkstemp(prefix='.settings-', dir=self.path.parent)
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8') as stream:
@@ -92,7 +101,7 @@ class SettingsStore:
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
-            return merged
+            return self._with_task_defaults(merged)
 
     def _merge(self, payload, current):
         merged = {}
@@ -108,7 +117,8 @@ class SettingsStore:
                         for key, value in (payload.get(alias) or {}).items()}
             incoming.update(payload.get(side) or {})
             new_url = str(incoming.get('base_url') or '').strip()
-            if (new_url and new_url != current[side]['base_url'] and current[side]['api_key']
+            effective = self._task_defaults(current[side]) if side == 'task' else current[side]
+            if (new_url and new_url != effective['base_url'] and effective['api_key']
                     and not str(incoming.get('api_key') or '').strip()):
                 raise ValueError(f'{side}: changing base_url requires an explicit API key')
             block = dict(current[side])

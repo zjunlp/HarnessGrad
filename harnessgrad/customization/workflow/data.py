@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-import re
 from pathlib import Path
 
 from . import scorers
 from .contracts import (digest, encode, identifier, number, positive_int, protocol_task_shape, text,
-                        validate_turn_scoring, verify_trial_solutions)
+                        validate_turn_scoring)
 
 
 def assert_scoring_protocol(rows, protocol):
@@ -277,14 +276,13 @@ def _normalize_review(review):
     return {k: v for k, v in review.items() if k != 'outcome'} | {'verdict': verdict, 'issue': issue}
 
 
-def review_result(rows, reply, *, retain_ids=frozenset(), require_controls=False):
+def review_result(rows, reply, *, require_controls=False):
     reply = normalize_reviews(reply)
     reviews = reply.get('reviews')
     if not isinstance(reviews, list) or len(reviews) != len(rows):
         received = len(reviews) if isinstance(reviews, list) else 0
         raise ValueError(f'verifier must review every assigned question: expected {len(rows)} reviews, '
-                         f'received {received}; return the full current batch, not a sample. '
-                         'The questions are already prepared; repair this reply without re-importing data.')
+                         f'received {received}')
     if any(not isinstance(item, dict) or not isinstance(item.get('id'), str) for item in reviews):
         raise ValueError('verifier reviews must be objects with question ids')
     indexed = {item.get('id'): item for item in reviews}
@@ -293,118 +291,23 @@ def review_result(rows, reply, *, retain_ids=frozenset(), require_controls=False
         raise ValueError('verifier returned missing or duplicate question ids: '
                          f'{len(assigned - set(indexed))} assigned ids missing, '
                          f'{len(set(indexed) - assigned)} unassigned ids, '
-                         f'{len(reviews) - len(indexed)} repeated entries in the verifier reply. '
-                         'Copy every assigned questions[].id exactly once, not an incident id '
-                         'inside the question. The current batch is already prepared; '
-                         'repair this review reply without re-importing data.')
+                         f'{len(reviews) - len(indexed)} repeated entries in the verifier reply.')
     accepted = []
     for row in rows:
-        checked = _reviewed_row(row, indexed[row['id']], retain=row['id'] in retain_ids,
-                                require_controls=require_controls)
+        checked = _reviewed_row(row, indexed[row['id']], require_controls=require_controls)
         if checked is not None:
             accepted.append(checked)
     return accepted
 
 
-def _assigned_reply_items(rows, submitted):
-    assigned = {row['id'] for row in rows}
-    indexed, duplicates = {}, set()
-    for item in submitted:
-        sid = item.get('id') if isinstance(item, dict) else None
-        if isinstance(sid, str) and sid in assigned:
-            if sid in indexed:
-                duplicates.add(sid)
-            indexed[sid] = item
-    return indexed, duplicates
-
-
-def planned_trial_solutions(questions, reply):
-    """Validate independent solutions individually without changing their opaque IDs."""
-    submitted = reply.get('solutions') if isinstance(reply, dict) and set(reply) == {'solutions'} else None
-    if not isinstance(submitted, list) or not submitted:
-        raise ValueError('independent trial reply must contain a nonempty solutions list')
-    indexed, duplicates = _assigned_reply_items(questions, submitted)
-    if not indexed:
-        raise ValueError('none of the independent trial IDs match an assigned question')
-    valid, issues = [], {}
-    for question in questions:
-        qid = question['id']
-        if qid not in indexed:
-            continue
-        if qid in duplicates:
-            issues[qid] = 'a question can have only one independent solution'
-            continue
-        try:
-            valid.extend(verify_trial_solutions({'solutions': [indexed[qid]]}, [question]))
-        except ValueError as exc:
-            issues[qid] = str(exc)
-    return valid, issues
-
-
-def planned_reviews(rows, reply, *, family_purposes=None, purpose_by_id=None, require_family=False,
-                    difficulty_scenario_ids=frozenset()):
-    """Return normalized reviews, approved rows and local contract errors keyed by scenario ID."""
-    submitted = reply.get('reviews') if isinstance(reply, dict) else None
-    if not isinstance(submitted, list) or not submitted:
-        raise ValueError('verifier reply must contain a nonempty reviews list')
-    indexed, duplicates = _assigned_reply_items(rows, submitted)
-    if not indexed:
-        raise ValueError('none of the verifier review IDs match an assigned scenario')
-    if require_family and (family_purposes is None or purpose_by_id is None):
-        raise ValueError('family confirmation requires the active plan families and partitions')
-
-    reviews, approved, issues = {}, {}, {}
-    for row in rows:
-        sid = row['id']
-        if sid not in indexed:
-            continue
-        if sid in duplicates:
-            issues[sid] = 'a scenario can have only one review'
-            continue
-        try:
-            review = _normalize_review(indexed[sid])
-            if 'issue' not in review:
-                raise ValueError('every question review must include an outcome or explicit issue')
-            if 'next_step' in review and (review.get('verdict') != 'uncertain' or review['next_step'] != 'recheck'):
-                raise ValueError('next_step may be recheck only for an uncertain review')
-            checked = _reviewed_row(row, review, require_controls=True,
-                                    allow_scenario=sid in difficulty_scenario_ids)
-            if checked is not None and (require_family or (family_purposes is not None and 'family' in review)):
-                family = review.get('family')
-                if not isinstance(family, str) or family not in family_purposes:
-                    raise ValueError('passed review needs a family from the active plan')
-                if family_purposes[family] != purpose_by_id.get(sid):
-                    raise ValueError('confirmed family must stay within its training or validation partition')
-                checked = {**checked, 'family': family}
-        except ValueError as exc:
-            issues[sid] = str(exc)
-            continue
-        except (TypeError, AttributeError, KeyError):
-            issues[sid] = 'question review contains an invalid field'
-            continue
-        reviews[sid] = review
-        if checked is not None:
-            approved[sid] = checked
-    return reviews, approved, issues
-
-
-def _reviewed_row(row, review, *, retain=False, require_controls=False, allow_scenario=False):
+def _reviewed_row(row, review, *, require_controls):
     if review.get('verdict') not in ('pass', 'reject', 'uncertain'):
         raise ValueError('invalid question review verdict')
     issue = review.get('issue', 'none' if review['verdict'] == 'pass' else 'unspecified')
     subject = review.get('subject', 'unspecified')
-    if subject == 'scenario' and allow_scenario:
-        if review['verdict'] != 'reject' or issue != 'protocol_mismatch':
-            raise ValueError('a scenario design objection requires reject:protocol_mismatch')
-        if review.get('scenario_issue') not in ('too_easy', 'too_hard', 'out_of_scope'):
-            raise ValueError('scenario_issue must be too_easy, too_hard or out_of_scope')
-    elif subject not in {'question', 'reference', 'conversion', 'scorer', 'independent_solution', 'unspecified'}:
+    if subject not in {'question', 'reference', 'conversion', 'scorer', 'independent_solution', 'unspecified'}:
         subjects = 'question, reference, conversion, scorer, independent_solution, unspecified'
-        if allow_scenario:
-            subjects += ', scenario'
         raise ValueError('invalid question review subject; choose exactly one of ' + subjects)
-    elif 'scenario_issue' in review:
-        raise ValueError('scenario_issue is only valid for a scenario design objection')
     allowed_issues = {'none', 'reference_error', 'ambiguous', 'unsupported',
                       'scorer_error', 'protocol_mismatch', 'unspecified'}
     if issue not in allowed_issues:
@@ -414,7 +317,7 @@ def _reviewed_row(row, review, *, retain=False, require_controls=False, allow_sc
                          'reject/uncertain require a problem code. Correct this review, '
                          'not the original question or reference.')
     text(review.get('reason'), 'review reason')
-    if review['verdict'] != 'pass' and not retain:
+    if review['verdict'] != 'pass':
         return None
     if 'case' in row:
         return reviewed_case(row, review)

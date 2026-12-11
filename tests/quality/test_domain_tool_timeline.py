@@ -1,18 +1,14 @@
-"""Offline coverage for the worker's compact tool and reference activity."""
+"""Public progress events for Pi research jobs."""
 import http.client
 import io
-import json
-import sys
-import time
 from types import SimpleNamespace
 import urllib.request
 
 import pytest
 
 from eval.service import web_gateway
-from harnessgrad.customization.workflow import timeline, tool_runtime, worker
-from harnessgrad.customization.workflow.activity import record_activity
-from harnessgrad.customization.workflow.store import atomic
+from harnessgrad.customization.workflow import timeline
+from harnessgrad.customization.workflow.research.worker import _execute
 
 
 class Response(io.BytesIO):
@@ -53,15 +49,20 @@ def test_web_fetch_records_network_phases_and_preserves_partial_byte_count(tmp_p
 
     monkeypatch.setattr(urllib.request.AbstractHTTPHandler, 'do_open', open_response)
     monkeypatch.setenv('HG_CUSTOMIZATION_WEB_PROXY', 'http://proxy.example:18080')
-    job = tmp_path / 'jobs' / 'build-job'
-    job.mkdir(parents=True)
-    runtime = tool_runtime.ToolRuntime(tmp_path, job, 'build', web_policy={'allowed_domains': ['docs.example']})
-    arguments = {'url': 'https://docs.example/data.bin?case=raw-private-query', 'use_proxy': True}
-    with timeline.bind(job, role='build'):
-        result = runtime.call('download_file', arguments, timeout=5)
-        assert runtime.call('download_file', arguments, timeout=5)['source_id'] == result['source_id']
-        with pytest.raises(TimeoutError):
-            runtime.call('download_file', {**arguments, 'url': 'https://docs.example/slow.bin'}, timeout=5)
+    staging = tmp_path / 'research-sources' / '.research-job-fixture'
+    staging.mkdir(parents=True)
+
+    def fetch(url):
+        return _execute({'run_root': str(tmp_path), 'operation': 'fetch', 'job_id': 'fetch-job',
+                         'policy': {'allowed_domains': ['docs.example']}, 'timeout': 5,
+                         'staging': str(staging), 'arguments': {'url': url, 'use_proxy': True}})
+
+    url = 'https://docs.example/data.bin'
+    request = url + '?case=raw-private-query'
+    result = fetch(request)
+    assert fetch(request)['source'] == result['source']
+    with pytest.raises(TimeoutError):
+        fetch('https://docs.example/slow.bin')
 
     events = timeline.page(tmp_path)['events']
     phases = {(event['event'], event['status']) for event in events}
@@ -69,52 +70,11 @@ def test_web_fetch_records_network_phases_and_preserves_partial_byte_count(tmp_p
             ('web_tls', 'completed'), ('web_response', 'completed'), ('web_archive', 'reused'),
             ('web_download', 'completed'), ('web_download', 'timeout')} <= phases
     failed = next(event for event in events if event['event'] == 'web_download' and event['status'] == 'timeout')
-    assert failed['job'] == 'build-job' and failed['fields']['role'] == 'build'
+    assert failed['job'] == 'fetch-job' and failed['fields']['operation'] == 'fetch'
     assert failed['fields']['host'] == 'docs.example' and failed['fields']['route'] == 'proxy'
     assert failed['fields']['bytes_received'] == failed['fields']['bytes_total'] == 4
     log = (tmp_path / timeline.FILENAME).read_text()
-    assert all(value not in log for value in ('raw-private-query', 'synthetic network details', 'proxy.example', 'data.bin'))
-    assert len(list((job / 'acquired-sources').glob('*.json'))) == 1
-
-
-def test_worker_logs_reference_success_failure_and_reuse_without_input_text(tmp_path):
-    sources = [{'id': 'supplied', 'text': 'private fixture text'},
-               {'id': 'unreadable', 'path': str(tmp_path / 'private-name.csv')}]
-    for job_id in ('first-job', 'second-job'):
-        job = tmp_path / 'jobs' / job_id
-        atomic(job / 'request.json', {'kind': 'sources', 'payload': {'timeout': 5, 'sources': sources}})
-        assert worker.main([str(job)]) == 0
-
-    events = timeline.page(tmp_path)['events']
-    assert {(event['job'], event['status']) for event in events if event['event'] == 'job'} == {
-        ('first-job', 'started'), ('second-job', 'started')}
-    assert {(event['job'], event['status']) for event in events if event['event'] == 'reference'} >= {
-        ('first-job', 'completed'), ('first-job', 'failed'), ('second-job', 'reused')}
-    failed = next(event for event in events if event['event'] == 'reference' and event['status'] == 'failed')
-    assert failed['fields']['reason_code'] == 'unavailable_local'
-    log = (tmp_path / timeline.FILENAME).read_text()
-    assert 'private fixture text' not in log and 'private-name.csv' not in log
-
-
-def test_timed_out_process_keeps_bounded_redacted_output_in_private_journal(tmp_path, monkeypatch):
-    job = tmp_path / 'jobs' / 'shell-job'
-    job.mkdir(parents=True)
-    secret = 'synthetic-local-api-key'
-    monkeypatch.setattr(tool_runtime, 'MAX_OUTPUT_BYTES', 64)
-    command = ('import sys, time; '
-               f'print("local-output {secret} " + "Z" * 100, flush=True); '
-               'print("diagnostic-output", file=sys.stderr, flush=True); time.sleep(30)')
-    with record_activity(job, env={'HG_CUSTOMIZATION_API_KEY': secret}):
-        with pytest.raises(tool_runtime.ToolError, match='tool execution deadline exceeded'):
-            with tool_runtime._tool_phase('shell', phase='execute'):
-                tool_runtime._capture([sys.executable, '-c', command], time.monotonic() + 0.75)
-
-    private = [json.loads(line) for line in (job / 'activity.jsonl').read_text().splitlines()]
-    receipt, = private
-    assert receipt['event'] == 'local_process_output' and receipt['status'] == 'timeout'
-    assert 'local-output <redacted>' in receipt['stdout'] and receipt['stdout_truncated']
-    assert receipt['stderr'] == 'diagnostic-output\n' and not receipt['stderr_truncated']
-    assert secret not in str(receipt)
-    public = timeline.page(tmp_path)['events']
-    assert [(event['event'], event['status']) for event in public] == [('shell', 'timeout'), ('shell', 'started')]
-    assert 'local-output' not in str(public) and secret not in str(public)
+    assert all(value not in log for value in ('raw-private-query', 'synthetic network details', 'proxy.example'))
+    saved = next(event for event in events if event['event'] == 'web_archive' and event['status'] == 'completed')
+    assert saved['fields']['url'] == url and saved['fields']['filename'] == 'data.bin'
+    assert len(list((tmp_path / 'research-sources').glob('web-*/record.json'))) == 1

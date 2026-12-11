@@ -1,263 +1,314 @@
-"""Tool budgeting and durable, private construction work with offline receipts."""
-from pathlib import Path
+"""Evidence handoff through the host's role-scoped Pi tools and durable run state."""
+import json
+from threading import Event
+from unittest.mock import Mock
 
 import pytest
 
-from harnessgrad.customization.workflow import agents, tool_runtime, web_sources
-from harnessgrad.customization.workflow.contracts import ToolError
-from harnessgrad.customization.workflow.engine import Workflow
-from harnessgrad.customization.workflow.store import lock
+from harnessgrad.customization.workflow import evaluation
+from harnessgrad.customization.workflow.contracts import ToolError, digest
+from harnessgrad.customization.workflow.research import SEARCH_URL_ENV
+from harnessgrad.customization.workflow.runs import Workflow
+from harnessgrad.customization.workflow.runs import jobs
+from harnessgrad.customization.workflow.store import atomic
+from harnessgrad.customization.workflow.web_sources import ResearchSources
 
-from test_domain_customization import fixture_config, fixture_plan, fixture_questions, fixture_scorer_tests
-from test_domain_main_repair import ENV
-from test_domain_web_research import ModelInput, execute_inline, tool
-
-
-def test_explicit_web_wait_leaves_the_agent_in_control_of_its_role_budget(monkeypatch):
-    now = [100.0]
-    monkeypatch.setattr(agents.time, 'monotonic', lambda: now[0])
-    url = 'https://example.org/fixture'
-    calls = [
-        tool('open_url', url=url + '/available'),
-        tool('open_url', url=url + '/short', wait_s=1.25),
-        tool('open_url', url=url + '/slow', wait_s=2),
-        tool('save_draft', scenario_id='scenario-1', question={}),
-    ]
-    final_reply = {'questions': {}}
-
-    class Client:
-        flags = []
-
-        def request_json(self, *, path, body, deadline):
-            assert path == 'chat/completions'
-            assert deadline == 120
-            context = ModelInput(body['messages'], body['tools'])
-            if not context.exchanges:
-                assert context['batch_time_remaining_s'] == 20
-                now[0] += 3
-                message = {'role': 'assistant', 'content': None, 'tool_calls': [
-                    call.item(str(index)) for index, call in enumerate(calls)]}
-                return {'choices': [{'message': message, 'finish_reason': 'tool_calls'}]}, 1
-            assert context['batch_time_remaining_s'] == 13
-            self.flags = ['result' if 'result' in item else item['error'] for _, item in context.exchanges]
-            now[0] += 2
-            return {'choices': [{'message': {'role': 'assistant', 'content': '{"questions":{}}'}}]}, 1
-
-    class Tools:
-        definitions = [{'name': name, 'parameters': {'type': 'object'}}
-                       for name in ('open_url', 'download_file', 'save_draft')]
-        timeouts = []
-
-        def call(self, name, arguments, *, timeout):
-            self.timeouts.append((name, timeout))
-            if arguments.get('url', '').endswith('/available'):
-                now[0] += 0.75
-                return {'source_id': 'web-fixture'}
-            if name == 'save_draft':
-                return {'saved': True}
-            now[0] += timeout
-            raise TimeoutError
-
-    client, tools = Client(), Tools()
-    result = agents.invoke('build', {'planned_scenarios': [{'id': 'scenario-1'}]},
-                           timeout=20, env=ENV, client=client, tools=tools)
-
-    assert result['reply'] == final_reply
-    assert tools.timeouts == [('open_url', 17), ('open_url', 1.25), ('open_url', 2), ('save_draft', 13)]
-    assert client.flags[0] == client.flags[-1] == 'result'
-    assert all('did not finish in time' in item for item in client.flags[1:3])
+from test_domain_customization import fixture_config, fixture_questions
 
 
-def runtime_with_source(tmp_path):
-    run = tmp_path / 'run'
-    job = run / 'jobs' / 'build-first'
-    job.mkdir(parents=True)
-    source = tmp_path / 'readings.csv'
-    source.write_text('Station,Depth\nOne,32\n')
-    original = tool_runtime.ResearchSources(run).snapshot(source)
-    context = {'sources': [original], 'goal': 'List the depth at Station One.', 'protocol': {},
-               'planned_scenarios': [{'id': 'scenario-1', 'family': 'station-one',
-                                      'capability': 'depth', 'task_kind': 'text', 'purpose': 'train'}]}
-    runtime = tool_runtime.ToolRuntime(run, job, 'build', web_policy={}, build_context=context,
-                                       source_ids=[original['id']])
-    runtime.workspace.mkdir(parents=True)
-    return run, job, runtime, original
+@pytest.fixture
+def builder(tmp_path, offline_pi_runtime):
+    config = fixture_config(tmp_path)
+    config['sources'] = []
+    flow = Workflow(tmp_path / 'run', env={'HG_PLUGIN_CATALOG_OFFLINE': '1'})
+    config['plugins'] = {'available': [], 'library': str(tmp_path / 'library')}
+    flow.initialize(config)
+    original = tmp_path / 'readings.csv'
+    original.write_text('Station,Depth\nOne,32\n')
+    source = ResearchSources(flow.root).snapshot(original)
+    with flow.change() as state:
+        state['sources'].append({**source, 'id': 'depth-table'})
+        state['sources'].append({'id': 'other', 'title': 'Unrelated source', 'text': 'Unrelated text.'})
+    workspace = flow.root / 'jobs' / 'builder' / 'workspace'
+    workspace.mkdir(parents=True)
+    tools = flow.jobs.ops.tools({'id': 'builder'}, 'build', workspace, {'depth-table'})
+    return flow, workspace, tools
 
 
-def test_derived_source_and_saved_draft_survive_later_tool_failure_and_reuse(tmp_path):
-    run, job, tools, original = runtime_with_source(tmp_path)
-    relative = Path('extracted/depth.csv')
-    extracted = tools.workspace / relative
-    extracted.parent.mkdir()
-    extracted.write_text('Depth\n32\n')
-    registered = tools.call('register_evidence', {
-        'path': relative.as_posix(), 'source_ids': [original['id']],
-        'method': 'Selected the Depth column and the row for Station One.',
-    }, timeout=5)
-    parent_id = registered['source_id']
-    followup = tools.workspace / 'depth-value.txt'
-    followup.write_text('32\n')
-    sid = tools.call('register_evidence', {
-        'path': f'/work/{followup.name}', 'source_ids': [parent_id],
-        'method': 'Converted the selected Depth cell to plain text.',
-    }, timeout=5)['source_id']
-    draft = {'sources': [sid], 'source_locations': {sid: [{'locator': 'rows 1–2'}]},
-             'evidence': 'Station One is measured at a depth of 32.',
-             'turns': [{'prompt': 'Give the depth at Station One.',
-                        'scoring': {'kind': 'exact', 'answers': ['32'], 'case_sensitive': True}}]}
-    assert tools.call('save_draft', {'scenario_id': 'scenario-1', 'question': draft}, timeout=5) == {
-        'scenario_id': 'scenario-1', 'saved': True}
-    with pytest.raises(ToolError, match='unknown source'):
-        tools.call('save_draft', {'scenario_id': 'scenario-1',
-                                 'question': {**draft, 'sources': ['unknown-source']}}, timeout=5)
+def test_declared_research_tools_follow_role_and_search_configuration(tmp_path):
+    flow = Workflow(tmp_path / 'run', env={})
 
-    saved, = tool_runtime.read_draft_checkpoints(job)
-    derived, parent = saved['research_sources']
-    assert saved['question'] == draft and saved['scorers'] == {}
-    assert derived['provenance']['source_ids'] == [parent_id]
-    assert derived['provenance']['artifact_ids'] == [parent_id, original['id']]
-    assert parent['provenance']['source_ids'] == parent['provenance']['artifact_ids'] == [original['id']]
-    assert 'Selected the Depth column' in parent['provenance']['method']
-    assert tools.sources.original(sid).read_text() == followup.read_text()
-    resumed_job = run / 'jobs' / 'build-resumed'
-    resumed_job.mkdir()
-    resumed = tool_runtime.ToolRuntime(run, resumed_job, 'build', web_policy={}, research_jobs=[job.name])
-    assert {original['id'], parent_id, sid} <= resumed.source_ids
-    restored = {source['id']: source for source in resumed.previous_research['sources']}
-    assert restored[sid]['provenance'] == derived['provenance']
+    def advertised(role):
+        return flow.jobs.ops.tools({'id': role}, role, tmp_path, set()).keys()
+
+    assert 'search_web' not in advertised('build')
+    assert 'fetch_source' in advertised('build')
+    flow.env[SEARCH_URL_ENV] = 'https://search.example'
+    research_tools = {'search_web', 'fetch_source', 'register_evidence'}
+    for role in ('build', 'improve'):
+        assert research_tools <= advertised(role)
+    for role in ('main', 'verify', 'solve', 'finish'):
+        assert research_tools.isdisjoint(advertised(role))
+    assert 'read_source' in advertised('verify')
 
 
-def test_draft_tool_advertises_fields_and_infers_sources_from_citations(tmp_path):
-    run, _, tools, original = runtime_with_source(tmp_path)
-    job = run / 'jobs' / 'aliased-source'
-    job.mkdir()
-    source_id = 'provided-depth'
-    source = {**original, 'id': source_id}
-    context = {**tools._build_context, 'sources': [source]}
-    tools = tool_runtime.ToolRuntime(run, job, 'build', source_ids=[original['id']],
-                                     source_aliases={source_id: original['id']}, build_context=context)
-    spec = next(item['parameters'] for item in tools.definitions if item['name'] == 'save_draft')
-    assert spec['properties']['scenario_id']['enum'] == ['scenario-1']
-    question = spec['properties']['question']
-    assert set(question['required']) == {'evidence', 'turns'} and 'case' not in question['properties']
-    assert question['properties']['turns']['items']['required'] == ['prompt', 'scoring']
-    outline = tools.call('read_source', {'source_id': source_id}, timeout=5)
-    locator = outline['sections'][0]['locator']
-    excerpt = tools.call('read_source', {'source_id': source_id, 'section': locator}, timeout=5)
-    assert excerpt['source_id'] == source_id and 'One,32' in excerpt['text']
-    draft = {'source_locations': {source_id: excerpt['citation']},
-             'evidence': 'The cited table gives the depth.',
-             'turns': [{'prompt': 'Give the depth at Station One.',
-                        'scoring': {'kind': 'exact', 'answers': ['32'], 'case_sensitive': True}}]}
-    assert tools.call('save_draft', {'scenario_id': 'scenario-1', 'question': draft}, timeout=5)['saved']
-    with pytest.raises(ToolError, match='missing scenario_id.*unexpected scenario'):
-        tools.call('save_draft', {'scenario': 'scenario-1', 'question': draft}, timeout=5)
+def test_improvement_mount_and_tools_share_source_partition(builder, monkeypatch):
+    flow, workspace, build_tools = builder
+    build_workspace = workspace
+    workspace = workspace.parent.parent / 'improver' / 'workspace'
+    workspace.mkdir(parents=True)
+    # Sentinels represent independent sources and known provenance chains.
+    train, validation, draft = fixture_questions(3)
+    train['sources'] = ['training-derived', 'mixed', 'shared']
+    train['source_locations'] = {'training-derived': [{'locator': 'content', 'quote': 'Visible quotation'}],
+                                 'mixed': [{'locator': 'content', 'quote': 'Restricted quotation'}]}
+    train['evidence'] = 'Description that mixes visible and restricted material'
+    validation['sources'] = ['validation-derived', 'shared']
+    draft['sources'] = ['unpublished']
+    source_rows = {'provided': [], 'added': [], 'shared': [], 'training-base': [],
+                   'training-derived': ['training-base'], 'validation-base': [],
+                   'validation-derived': ['validation-base'], 'mixed': ['validation-base'],
+                   'unpublished': [], 'earlier-draft': [], 'unrelated': []}
+    entry = {'id': 'improver', 'kind': 'improve', 'inputs': {'task': 'Improve fixture'},
+             'status': 'running', 'parent': 'main'}
+    with flow.change() as state:
+        state['work'][entry['id']] = entry
+        state['work']['other-session'] = {**entry, 'id': 'other-session'}
+        state['work']['old-fetch'] = {'id': 'old-fetch', 'kind': 'fetch', 'parent': entry['id'],
+                                      'status': 'completed', 'result': {'source_id': 'validation-derived'}}
+        state['config']['sources'] = [{'id': 'provided'}, {'id': 'shared'}]
+        state['added_references'] = [{'id': 'added'}]
+        state['sources'].extend({'id': name, 'title': name, 'text': 'fixture ' + name,
+                                 'provenance': {'source_ids': parents}}
+                                for name, parents in source_rows.items())
+        state['dataset'] = {'train': [train], 'validation': [validation]}
+        state['drafts'] = {draft['id']: {'state': 'approved', 'purpose': 'train', 'row': draft},
+                           train['id']: {'state': 'published', 'purpose': 'train',
+                                         'row': {**train, 'evidence': 'pre-review wording'}}}
+        state['draft_history'] = {draft['id']: [{'purpose': 'validation', 'sources': ['earlier-draft']}]}
+        state['train_binding'] = evaluation.measure_spec(flow.root, state, 'train', state['current'], env=flow.env)
+        state['train_measurements'] = {train['id']: [{'identity': 'fixture-trial', 'status': 'scored',
+            'score': 1.0, 'trial': 0, 'sample': 'formal', 'question_sha256': digest(train),
+            'candidate_sha256': state['current']['sha256'], 'turns': [{'score': 1.0, 'answer': 'answer'}]}]}
+    (workspace.parent / 'sources' / 'validation-derived').mkdir(parents=True)
+    stale = workspace.parent / 'improvement-sources' / 'unpublished'
+    stale.mkdir(parents=True)
+    (stale / 'content.txt').write_text('Stale projection')
+
+    ops = flow.jobs.ops
+    mounts, assignment, visible = ops.inputs(entry, 'improve', workspace, flow.store.read())
+    assert visible == {'provided', 'added', 'training-base', 'training-derived'}
+    assert set(json.loads(assignment.split('\n', 1)[1])['sources']) == visible
+    assert {path.name for path in mounts['/sources'].iterdir()} == visible
+    feedback, = json.loads((mounts['/inputs'] / 'training.json').read_text())
+    assert feedback['question']['turns'] == train['turns']
+    assert feedback['question']['sources'] == ['training-derived']
+    assert feedback['question']['source_locations'] == {'training-derived': train['source_locations']['training-derived']}
+    assert 'evidence' not in feedback['question']
+    persisted = flow.store.read()
+    assert persisted['dataset']['train'] == [train]
+    original, = evaluation.training_feedback(persisted, {'binding': persisted['train_binding'],
+                                                          'measurements': persisted['train_measurements']})
+    assert feedback['trials'] == original['trials']
+    tools = ops.tools(entry, 'improve', workspace, visible)
+    for source_id in source_rows:
+        args = {'source_id': source_id, 'locator': 'content'}
+        if source_id in visible:
+            assert tools['read_source'].handler(args)['text'] == 'fixture ' + source_id
+        else:
+            with pytest.raises(ToolError, match='outside this session'):
+                tools['read_source'].handler(args)
+    assert 'result' not in tools['get_jobs'].handler({'ids': ['old-fetch']})['jobs'][0]
+
+    def fetch(kind, args, **kwargs):
+        assert kind == 'fetch'
+        return {'source': {'id': 'validation-derived', 'title': 'New public data', 'text': 'Fresh downloads'},
+                'result': {'source_id': 'validation-derived'}}
+
+    monkeypatch.setattr(jobs, 'research_job', fetch)
+    receipt = tools['fetch_source'].handler({'url': 'https://public.example/notes'})
+    assert receipt['status'] == 'completed'
+    source_id = receipt['result']['source_id']
+    assert source_id != 'validation-derived'
+    assert (mounts['/sources'] / source_id / 'content.txt').read_text() == 'Fresh downloads'
+    assert tools['read_source'].handler({'source_id': source_id, 'locator': 'content'})['text'] == 'Fresh downloads'
+    registered = {source['id']: source for source in flow.store.read()['sources']}
+    assert registered['validation-derived']['text'] == 'fixture validation-derived'
+    other = ops.tools({'id': 'other-session'}, 'improve', workspace, set())
+    with pytest.raises(ToolError, match='outside this session'):
+        other['read_source'].handler({'source_id': source_id})
+    (workspace / 'analysis.txt').write_text('A training error counts as one observation.')
+    notes = tools['register_evidence'].handler({'source_ids': [source_id], 'path': 'analysis.txt',
+                                               'method': 'Summarize training errors'})
+    assert tools['read_source'].handler({'source_id': notes['source_id']})['source_id'] == notes['source_id']
+    with pytest.raises(ToolError, match='outside this session'):
+        other['read_source'].handler({'source_id': notes['source_id']})
+
+    parallel = {**train, 'id': 'parallel', 'family': 'independent-family', 'sources': ['unrelated'],
+                'source_locations': {}}
+    path = build_workspace / 'case.json'
+    atomic(path, parallel)
+    assert build_tools['submit_case'].handler({'path': 'case.json', 'purpose': 'validation'})['id'] == 'parallel'
+    atomic(path, {**parallel, 'id': 'would-restrict', 'sources': ['training-base']})
+    with pytest.raises(ToolError, match='restrict sources in an active improvement session'):
+        build_tools['submit_case'].handler({'path': 'case.json', 'purpose': 'validation'})
+    assert 'would-restrict' not in flow.store.read()['drafts']
+    with flow.change() as state:
+        state['work'][entry['id']]['status'] = 'paused'
+        state['work']['other-session']['status'] = 'completed'
+    with pytest.raises(ToolError, match='restrict sources in an active improvement session'):
+        build_tools['submit_case'].handler({'path': 'case.json', 'purpose': 'validation'})
+    with flow.change() as state:
+        state['work'][entry['id']]['status'] = 'completed'
+    assert build_tools['submit_case'].handler({'path': 'case.json', 'purpose': 'validation'})['id'] == 'would-restrict'
 
 
-def test_search_result_paging_keeps_each_hit_and_its_metadata(tmp_path, monkeypatch):
-    _, _, tools, _ = runtime_with_source(tmp_path)
-    monkeypatch.setattr(tool_runtime, '_admit_url', lambda *_args: None)
-    hits = [{'url': f'https://example.org/{index}', 'title': f'Document {index}',
-             'snippet': 'A whole sentence.', 'provider_fields': {'rank': index}} for index in range(3)]
-    stored = tools.record_search({'provider': 'mock', 'queries': ['sample query'], 'results': hits})
-    first = tools.call('read_search_results', {'search_id': stored['search_id'], 'result_count': 2}, timeout=5)
-    last = tools.call('read_search_results', {'search_id': stored['search_id'], 'result_count': 2,
-                                              'result_offset': first['next_result_offset']}, timeout=5)
-    assert first['results'] + last['results'] == hits
-    assert last['next_result_offset'] is None
+@pytest.mark.parametrize('tool_name,arguments', [
+    ('search_web', {'query': 'tide datum'}),
+    ('fetch_source', {'url': 'https://data.example/tides'}),
+])
+def test_research_returns_fast_results_or_leaves_one_background_job(builder, monkeypatch, tool_name, arguments):
+    flow, workspace, _ = builder
+    flow.env[SEARCH_URL_ENV] = 'https://search.example'
+    tools = flow.jobs.ops.tools({'id': 'builder'}, 'build', workspace, set())
+    release = Event()
+    calls = []
+
+    def research(kind, inputs, **kwargs):
+        calls.append(inputs)
+        assert release.wait(5)
+        if kind == 'search':
+            return {'query': inputs['query'], 'results': [{'url': 'https://data.example/tides'}]}
+        source = {'id': 'tides', 'text': 'Levels in meters', 'title': 'Tide table'}
+        return {'source': source, 'result': {'source_id': source['id']}}
+
+    monkeypatch.setattr(jobs, 'research_job', research)
+    wait = Mock(wraps=flow.jobs.wait_jobs)
+    monkeypatch.setattr(flow.jobs, 'wait_jobs', wait)
+    assert tools[tool_name].schema['properties']['wait_s']['default'] == 5
+    request = tools[tool_name].handler
+    try:
+        pending = request({**arguments, 'wait_s': 0})
+        assert pending['status'] in ('queued', 'running')
+        assert request({**arguments, 'wait_s': 0.01})['id'] == pending['id']
+    finally:
+        release.set()
+    completed = request(arguments)
+    assert [call.kwargs['wait_s'] for call in wait.call_args_list] == [0, 0.01, 5]
+    assert completed['id'] == pending['id']
+    assert completed['status'] == 'completed' and len(calls) == 1
+    if tool_name == 'fetch_source':
+        assert completed['result']['path'] == '/sources/tides/content.txt'
+        assert tools['read_source'].handler({'source_id': 'tides', 'locator': 'content'})['text'] == 'Levels in meters'
+    else:
+        assert completed['result']['results'][0]['url'] == 'https://data.example/tides'
+    assert flow.jobs._next_results('builder', {completed['id']}) == []
 
 
-def test_derived_evidence_refuses_paths_outside_workspace(tmp_path):
-    _, _, tools, original = runtime_with_source(tmp_path)
+def test_derived_evidence_survives_rejected_revision_and_reaches_independent_review(builder):
+    flow, workspace, tools = builder
+    (workspace / 'selected.csv').write_text('Depth\n32\n')
+    selected = tools['register_evidence'].handler({
+        'path': 'selected.csv', 'source_ids': ['depth-table'],
+        'method': 'Select the Depth column and the row for Station One.',
+    })['source_id']
+    (workspace / 'depth.txt').write_text('32\n')
+    derived = tools['register_evidence'].handler({
+        'path': '/workspace/depth.txt', 'source_ids': [selected],
+        'method': 'Export the value as plain text.',
+    })['source_id']
+    outline = tools['read_source'].handler({'source_id': derived})
+    excerpt = tools['read_source'].handler({'source_id': derived, 'locator': outline['sections'][0]['locator']})
+    row = {'id': 'depth', 'family': 'station-one', 'category': 'depth',
+           'sources': [derived], 'source_locations': {derived: [excerpt['citation']]},
+           'evidence': 'Station One is measured at a depth of 32.',
+           'turns': [{'prompt': 'Give the depth at Station One.',
+                      'scoring': {'kind': 'exact', 'answers': ['32'], 'case_sensitive': True}}]}
+    args = {'path': 'case.json', 'purpose': 'train'}
+    atomic(workspace / 'case.json', row)
+    receipt = tools['submit_case'].handler(args)
+    atomic(workspace / 'case.json', {**row, 'sources': ['unknown-source']})
+    with pytest.raises(ValueError, match='unknown source'):
+        tools['submit_case'].handler(args)
+
+    restored = Workflow(flow.root, env=flow.env)
+    state = restored.store.read()
+    by_id = {item['id']: item for item in state['sources']}
+    original_id = by_id['depth-table']['artifact']['id']
+    assert by_id[derived]['provenance']['source_ids'] == [selected]
+    assert by_id[derived]['provenance']['artifact_ids'] == [selected, original_id]
+    assert by_id[selected]['provenance']['source_ids'] == ['depth-table']
+    assert state['drafts']['depth']['row'] == row
+    reviewer = flow.root / 'jobs' / 'reviewer' / 'workspace'
+    reviewer.mkdir(parents=True)
+    entry = {'id': 'reviewer', 'inputs': {'cases': {'depth': receipt['version']}}}
+    mounts, _, visible = restored.jobs.ops.inputs(entry, 'verify', reviewer, state)
+    assert visible == {derived, selected, 'depth-table'}
+    assert {item.name for item in mounts['/sources'].iterdir()} == {derived, selected, original_id}
+    assert (mounts['/sources'] / derived / 'depth.txt').read_text() == '32\n'
+    review, = json.loads((mounts['/inputs'] / 'review_cases.json').read_text())['cases']
+    assert review['source_excerpts'][derived][0]['text'] == '32\n'
+
+
+def test_registration_rejects_an_origin_replaced_during_archival(builder, monkeypatch):
+    flow, workspace, tools = builder
+    (workspace / 'depth.txt').write_text('32\n')
+    original = ResearchSources.derived
+
+    def replace_origin(archive, *args, **kwargs):
+        result = original(archive, *args, **kwargs)
+        with flow.change() as state:
+            source = next(item for item in state['sources'] if item['id'] == 'depth-table')
+            source.update(artifact={'id': 'replacement'})
+        return result
+
+    monkeypatch.setattr(ResearchSources, 'derived', replace_origin)
+    with pytest.raises(ToolError, match='source changed during archival'):
+        tools['register_evidence'].handler({'path': 'depth.txt', 'source_ids': ['depth-table'],
+                                            'method': 'Select the first row.'})
+    assert not any('provenance' in source for source in flow.store.read()['sources'])
+
+
+def test_registration_requires_a_visible_origin_and_an_owned_workspace_file(builder, tmp_path):
+    _, workspace, tools = builder
     outside = tmp_path / 'outside.csv'
     outside.write_text('outside data')
-    (tools.workspace / 'alias').symlink_to(tmp_path, target_is_directory=True)
-
-    with pytest.raises(ToolError, match='could not be read'):
-        tools.call('register_evidence', {'path': 'alias/outside.csv', 'source_ids': [original['id']],
-                                         'method': 'Synthetic path traversal check.'}, timeout=5)
-
-
-def test_saved_draft_carries_only_referenced_shared_scorers(tmp_path):
-    _, job, tools, _ = runtime_with_source(tmp_path)
-    selected = {'kind': 'text', 'code': 'def score(answer, params):\n    return answer == params["expected"]'}
-    unused = {'kind': 'text', 'code': 'def score(answer, params):\n    return 0'}
-    draft = {'sources': [], 'evidence': '32 is supplied in the question.',
-             'turns': [{'prompt': 'Return 32.', 'scoring': {
-                 'kind': 'command', 'scorer': 'depth', 'params': {'expected': '32'},
-             }}]}
-    tools.call('save_draft', {'scenario_id': 'scenario-1', 'question': draft,
-                              'scorers': {'depth': selected, 'unused': unused}}, timeout=5)
-    with pytest.raises(ToolError, match='cannot change'):
-        tools.call('save_draft', {'scenario_id': 'scenario-1', 'question': draft,
-                                  'scorers': {'depth': unused}}, timeout=5)
-
-    saved, = tool_runtime.read_draft_checkpoints(job)
-    assert saved['scorers'] == {'depth': selected}
+    (workspace / 'alias').symlink_to(tmp_path, target_is_directory=True)
+    register = tools['register_evidence'].handler
+    args = {'path': 'alias/outside.csv', 'source_ids': ['depth-table'], 'method': 'Select a row.'}
+    with pytest.raises(ToolError, match='symbolic link'):
+        register(args)
+    with pytest.raises(ToolError, match='available to this session'):
+        register({**args, 'source_ids': ['other']})
+    with pytest.raises(ToolError, match='outside this session'):
+        tools['read_source'].handler({'source_id': 'other'})
 
 
-def test_open_url_wait_also_bounds_archive_lock(tmp_path, monkeypatch):
-    _, _, tools, _ = runtime_with_source(tmp_path)
-    now = [100.0]
-    monkeypatch.setattr(web_sources.time, 'monotonic', lambda: now[0])
-    monkeypatch.setattr(web_sources.time, 'sleep', lambda duration: now.__setitem__(0, now[0] + duration))
-    monkeypatch.setattr(tools.sources, '_download', lambda *a, **k: pytest.fail('locked archive started a request'))
-    with lock(tools.sources.root / '.lock'):
-        with pytest.raises(TimeoutError):
-            tools.call('open_url', {'url': 'https://example.org/fixture', 'wait_s': 1}, timeout=10)
-
-    assert now[0] == pytest.approx(101)
-
-
-@pytest.mark.parametrize('interrupted', [False, True], ids=['partial-success', 'timeout'])
-def test_build_keeps_saved_case_for_review_and_retries_only_the_remainder(tmp_path, monkeypatch, interrupted):
-    execute_inline(monkeypatch)
+def test_reference_retry_preserves_successful_sources_and_only_retries_the_failed_job(tmp_path, offline_pi_runtime):
+    flow = Workflow(tmp_path / 'run', env={'HG_PLUGIN_CATALOG_OFFLINE': '1'})
     config = fixture_config(tmp_path)
-    config['data'] = {'questions': 2, 'validation_fraction': 0.5}
-    questions = {f'scenario-{index}': {key: row[key] for key in ('sources', 'evidence', 'turns')}
-                 for index, row in enumerate(fixture_questions(2), start=1)}
-    built = []
-
-    def invoke(role, context, *, timeout, tools=None, **options):
-        if role == 'plan_data':
-            return {'reply': fixture_plan(context)}
-        if role == 'build':
-            assigned = [item['id'] for item in context['planned_scenarios']]
-            built.append(assigned)
-            if len(built) == 1:
-                tools.call('save_draft', {'scenario_id': 'scenario-1', 'question': questions['scenario-1']},
-                           timeout=timeout)
-                if interrupted:
-                    raise agents.MainDecisionError('Synthetic late timeout.', usage={}, repairs=[],
-                                                   role='build', failure='build_timeout')
-                return {'reply': {'questions': {}}}
-            return {'reply': {'questions': {sid: questions[sid] for sid in assigned}}}
-        if role == 'main':
-            assert interrupted
-            recovery = context['build_reply_recovery']
-            assert recovery['checkpointed_scenario_ids'] == ['scenario-1']
-            assert recovery['scenario_ids'] == ['scenario-2']
-            return {'reply': {'action': 'retry', 'reason': 'Resume after transient timeout.',
-                              'objective': 'Draft the remaining question.', 'confidence': 1}}
-        assert role == 'verify'
-        return {'reply': {'reviews': [
-            {'id': row['id'], 'family': row['family'], 'outcome': 'pass',
-             'reason': 'Independently checked.', 'scorer_tests': fixture_scorer_tests(row)}
-            for row in context['questions']
-        ]}}
-
-    monkeypatch.setattr(agents, 'invoke', invoke)
-    flow = Workflow(tmp_path / 'workflow', env={})
+    original, = config['sources']
+    missing = tmp_path / 'missing.csv'
+    config['sources'].append({'id': 'missing', 'path': str(missing)})
+    config['plugins'] = {'available': [], 'library': str(tmp_path / 'library')}
     flow.initialize(config)
-    for _ in range(32):
-        state = flow.store.read()
-        if state['stage'] == 'train' and state['pending'] is None:
-            break
-        failure = state['failed_operation'] or {}
-        assert not state['error'] or (state['stage'] == 'plan' and
-                                     failure.get('diagnostics', {}).get('failure') == 'build_timeout'), state['error']
-        flow.step()
-    else:
-        pytest.fail('construction checkpoints did not reach publication')
-    assert built == [['scenario-1', 'scenario-2'], ['scenario-2']]
-    assert {row['id'] for rows in state['dataset'].values() for row in rows} == {'scenario-1', 'scenario-2'}
+    for job_id in flow.store.read()['work']:
+        flow.jobs.launch(job_id)
+    flow.jobs.join()
+    state = flow.store.read()
+    assert {item['id'] for item in state['sources']} == {original['id']}
+    assert [row['id'] for row in state['source_failures']] == ['missing']
+    failed, = [work for work in state['work'].values() if work['status'] == 'failed']
+
+    missing.write_text('Station,Depth\nOne,32\n')
+    flow.store.request_pause()
+    flow.retry_reference('missing', base=tmp_path)
+    restored = flow.store.read()
+    retry, = [work for work in restored['work'].values() if work.get('retry_of') == failed['id']]
+    assert retry['status'] == 'completed'
+    assert flow.store.pause_requested()
+    assert not restored['source_failures']
+    assert len(restored['work']) == 3
+    assert {row['id']: row['text'] for row in restored['sources']} == {
+        original['id']: original['text'], 'missing': missing.read_text(),
+    }

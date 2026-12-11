@@ -2,22 +2,24 @@
 
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 import pytest
 
 from harnessgrad.core.source_tree import identity
-from harnessgrad.customization.workflow import artifacts, timeline
+from harnessgrad.customization.workflow import acceptance, artifacts, candidates, evaluation, timeline
 from harnessgrad.customization.workflow.contracts import configuration, digest, read_json
-from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.customization.workflow.plugin_delivery import adopted_changes
-from harnessgrad.customization.workflow.tool_runtime import ToolRuntime
+from harnessgrad.customization.workflow.runs import Workflow
 from harnessgrad.entrypoints.customization_plugins import main as plugin_cli
 from harnessgrad.entrypoints.domain_customization import main as workflow_cli
 from harnessgrad.plugins import install, library, local_store
 
 from test_domain_customization import ROOT, fixture_config, fixture_questions, measurement
 
+
+pytestmark = pytest.mark.usefixtures('offline_pi_runtime')
 
 CODEX = ROOT / 'base_harness' / 'codex'
 UNIT_CHECK_REF = 'unit-check@1.0.0'
@@ -66,46 +68,68 @@ def import_skill(tmp_path, name, plugin_library, *, license_text=None, **require
 
 def start_workflow(tmp_path, plugins=None, *, base=CODEX, env=None):
     config = fixture_config(tmp_path)
-    config.update(harness=str(base), target=.5)
+    config.update(harness=str(base), target=.5, sources=[])
     if plugins is not None:
         config['plugins'] = plugins
-    flow = Workflow(tmp_path / 'run', env={} if env is None else env)
+    flow = Workflow(tmp_path / 'run', env={'HG_PLUGIN_CATALOG_OFFLINE': '1', **(env or {})})
     flow.initialize(configuration(config, base=tmp_path))
     state = flow.store.read()
     rows = fixture_questions(18)
     state['dataset'] = {'train': rows[:6], 'validation': rows[6:]}
     state['validation_measurements'] = measurement(rows[6:], 0)
-    flow._seal_validation(state)
     return flow, state
 
 
 def save_drafts(flow, state, job, drafts):
-    context = flow._edit_context(state)
-    directory = flow.store.root / 'jobs' / job
-    directory.mkdir(parents=True, exist_ok=True)
-    runtime = ToolRuntime(flow.store.root, directory, 'improve', candidate_path=state['current']['path'],
-                          plugin_access=flow._plugin_tool_policy(state, context))
-    return [runtime.call('save_plugin_draft', draft, timeout=5)['ref'] for draft in drafts]
+    refs = []
+    for draft in drafts:
+        name, base = draft['name'], draft.get('base')
+        with TemporaryDirectory(dir=flow.root) as workspace:
+            if base:
+                candidates.checkout(flow.root, state, workspace, base, name, env=flow.env)
+            for edit in draft['files']:
+                path = Path(workspace) / name / edit['path']
+                if edit.get('delete'):
+                    path.unlink()
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(edit['content'])
+            record = candidates.author(flow.root, state, workspace, name, job, name=name, base=base, env=flow.env)
+        state['authored_drafts'][record['ref']] = record
+        refs.append(record['ref'])
+    return refs
 
 
 def propose(flow, state, job, reply):
+    changes = dict(reply['plugin_changes'])
     if drafts := reply.get('fixture_drafts'):
-        refs = save_drafts(flow, state, job, drafts)
-        reply = {key: value for key, value in reply.items() if key != 'fixture_drafts'}
-        reply['plugin_changes'] = {**reply['plugin_changes'], 'install': refs}
-    state['awaiting'] = 'edit'
-    request = {'payload': {'context': flow._edit_context(state)}}
-    flow._consume(state, {'reply': reply}, job, request=request)
-    flow._dispatch(state)
-    assert state['stage'] == 'validate_candidate'
+        changes['install'] = save_drafts(flow, state, job, drafts)
+    inputs = {'current': state['current'], 'changes': changes, 'hypothesis': reply.get('hypothesis', '')}
+    entry = {'id': job, 'kind': 'assemble', 'inputs': inputs}
+    ops = flow.jobs.ops
+    ops.check_job(state, 'assemble', inputs)
+    with timeline.bind(flow.root / 'jobs' / job, env=flow.env):
+        result = ops.run(state, entry)
+        ops.commit(state, entry, result)
+
+
+def validation_result(flow, state, candidate, scores):
+    binding = evaluation.measure_spec(flow.root, state, 'validation', candidate, env=flow.env)
+    trials = {key: [{**row, 'identity': digest([binding, key, i])} for i, row in enumerate(values)]
+              for key, values in scores.items()}
+    summary = acceptance.summary(state['dataset']['validation'], trials, state['config']['execution']['trials'])
+    return {'measurements': trials, 'binding': binding, 'models': binding['models'],
+            'summary': {key: value for key, value in summary.items() if key != 'per_task'}}
 
 
 def compare_candidate(flow, state, scores):
-    state['awaiting'] = 'validate_candidate'
-    flow._consume(state, {'measurements': scores}, f"synthetic-candidate-measurement-{state['attempt']}")
-    assert state['stage'] == 'accept'
+    baseline = validation_result(flow, state, state['current'], state['validation_measurements'])
+    proposed = validation_result(flow, state, state['candidate'], scores)
+    result = {'current': state['current'], 'candidate': state['candidate'], 'baseline': baseline,
+              'measurement': proposed, 'decision': evaluation.compare(state, baseline, proposed)}
+    entry = {'kind': 'compare', 'id': 'compare-' + state['candidate']['job'], 'inputs': {}}
+    flow.jobs.ops.commit(state, entry, result)
     flow.store.save(state)
-    flow.step()
     return flow.store.read()
 
 
@@ -118,23 +142,13 @@ def improvement_scores(state):
 
 
 def finish(flow, state):
-    candidate = state['current']['sha256']
-    state['train_measurements'] = {
-        row['id']: [{
-            'identity': digest([candidate, row['id']]),
-            'status': 'scored',
-            'candidate_sha256': candidate,
-            'question_sha256': digest(row),
-            'trial': 0,
-            'sample': 'formal',
-            'score': 1,
-            'turns': [{'answer': 'Synthetic training answer.', 'score': 1}],
-        }]
-        for row in state['dataset']['train']
-    }
-    state['stage'] = 'plan'
-    flow._decide(state, {'action': 'finish', 'reason': 'The measured target was reached.',
-                         'attempted': [], 'unresolved': [], 'confidence': 1})
+    evaluation_ops = flow.jobs.ops.evaluation
+    if not state.get('validation_binding'):
+        validation = validation_result(flow, state, state['current'], state['validation_measurements'])
+        evaluation_ops.commit(state, {'kind': 'validate', 'id': 'baseline'},
+                              {'current': state['current'], 'measurement': validation})
+    request = evaluation_ops.finish_request(state, 'The measured target was reached.', [])
+    evaluation_ops.deliver(state, request)
     flow.store.save(state)
     result = flow.status()
     assert result['stage'] == 'frozen'
@@ -229,10 +243,12 @@ def test_rejected_direct_edits_preserve_plugin_delivery(tmp_path, unit_check_lib
         receipts = install.installed(current)
         for index, path in enumerate(paths):
             original = path.read_bytes()
-            with pytest.raises(ValueError, match='Improve can only propose plugin changes or no_change'):
+            with pytest.raises(ValueError, match='plugin_changes needs install and remove lists'):
                 propose(flow, state, f'direct-edit-{state["attempt"]}-{index}',
                         {'hypothesis': 'Replace the instructions in place.',
-                         'files': [{'path': path.relative_to(current).as_posix(), 'content': 'Changed instruction.'}]})
+                         'plugin_changes': {'install': [], 'remove': [], 'files': [
+                             {'path': path.relative_to(current).as_posix(), 'content': 'Changed instruction.'},
+                         ]}})
             assert path.read_bytes() == original
         assert state['candidate'] is None
         assert install.installed(current) == receipts
@@ -292,10 +308,8 @@ def test_bundle_replays_removal_from_the_exact_base(tmp_path, unit_check_library
 def test_default_codex_can_choose_a_compatible_local_plugin(tmp_path, unit_check_library):
     flow, state = start_workflow(tmp_path, env={'HG_PLUGIN_LIBRARY': str(unit_check_library)})
     assert 'plugins' not in state['config']
-    context = flow._edit_context(state)
-    assert 'install' not in context['plugin_options']
-    refs = {row['ref'] for row in flow._plugin_options(state, flow._plugin_catalog(state).values())['install']}
-    assert context['plugin_options']['install_count'] == len(refs)
+    options = candidates.search(flow.root, state, env=flow.env)
+    refs = {row['ref'] for row in options['available'] if row['installable']}
     assert UNIT_CHECK_REF in refs
     assert 'delivery-check@1.0.0' not in refs
     assert not list((flow.store.root / 'plugin-pins').glob('*.zip'))
@@ -330,7 +344,8 @@ def test_automatic_catalog_pins_only_selected_packages_and_reuses_the_pin(
 
     monkeypatch.setattr(library, 'load', load)
     flow, state = start_workflow(tmp_path, plugins, env=env)
-    refs = {row['ref'] for row in flow._plugin_options(state, flow._plugin_catalog(state).values())['install']}
+    options = candidates.search(flow.root, state, env=flow.env)
+    refs = {row['ref'] for row in options['available'] if row['installable']}
     chosen_ref = chosen.receipt()['ref']
     assert {UNIT_CHECK_REF, chosen_ref, unused.receipt()['ref']} <= refs
     assert forbidden.receipt()['ref'] not in refs
@@ -376,7 +391,7 @@ def test_automatic_catalog_pins_only_selected_packages_and_reuses_the_pin(
 
 def test_explicit_empty_available_disables_automatic_catalog(tmp_path, unit_check_library):
     flow, state = start_workflow(tmp_path, {'available': [], 'library': str(unit_check_library)})
-    assert not flow._edit_context(state).get('plugin_options', {}).get('install')
+    assert not candidates.search(flow.root, state, env=flow.env)['available']
     with pytest.raises(ValueError, match='outside the authorized catalog'):
         propose(flow, state, 'opted-out-plugin-edit',
                 {'plugin_changes': {'install': [UNIT_CHECK_REF], 'remove': []}})
@@ -387,7 +402,7 @@ def test_automatic_catalog_does_not_authorize_removing_inherited_plugins(tmp_pat
     base = tmp_path / 'base-with-plugin'
     artifacts.assemble(CODEX, base, [UNIT_CHECK_REF], library=unit_check_library)
     flow, state = start_workflow(tmp_path, base=base, env={'HG_PLUGIN_LIBRARY': str(unit_check_library)})
-    assert 'unit-check' not in flow._edit_context(state).get('plugin_options', {}).get('remove', [])
+    assert 'unit-check' not in candidates.search(flow.root, state, env=flow.env)['removable']
     with pytest.raises(ValueError, match='outside the authorized catalog'):
         propose(flow, state, 'inherited-plugin-removal',
                 {'plugin_changes': {'install': [], 'remove': ['unit-check']}})
@@ -438,7 +453,7 @@ def test_frozen_bundle_promotes_only_the_tested_authored_revision(tmp_path, unit
     assert state['candidate'] == first_candidate
     state = compare_candidate(flow, state, improvement_scores(state))
     assert state['history'][-1]['adopted']
-    assert identifier in flow._edit_context(state)['plugin_options']['remove']
+    assert identifier in candidates.search(flow.root, state, env=flow.env)['removable']
 
     revised = skill_text(name, 'Read the revised observation.')
     propose(flow, state, 'revise-plugin', authored_reply(name, [
@@ -552,7 +567,7 @@ def test_explicit_available_scope_cannot_be_bypassed_by_authoring(tmp_path, unit
     flow, state = start_workflow(tmp_path, {'available': [UNIT_CHECK_REF], 'library': str(unit_check_library)},
                                  env={'HG_PLUGIN_CATALOG_OFFLINE': '1'})
     name = 'unapproved-check'
-    with pytest.raises(ValueError, match='tool is unavailable'):
+    with pytest.raises(ValueError, match='plugin authoring is disabled'):
         propose(flow, state, 'draft-outside-catalog', authored_reply(name, [
             {'path': 'SKILL.md', 'content': skill_text(name, 'Outside the explicit selection.')},
         ]))

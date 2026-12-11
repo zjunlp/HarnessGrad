@@ -9,7 +9,9 @@ import time
 
 import pytest
 
-from harnessgrad.customization.workflow import actor_preflight
+from harnessgrad.customization.workflow import actor_preflight, candidates
+from harnessgrad.customization.workflow.runs import Workflow
+from harnessgrad.customization.workflow.store import Store
 from harnessgrad.entrypoints import domain_customization
 from test_domain_customization import ROOT, fixture_config
 
@@ -38,10 +40,9 @@ def test_probe_stops_a_running_helper_and_removes_its_scratch(tmp_path, monkeypa
     assert time.monotonic() - start < (4 if cancel else 2)
 
 
+@pytest.mark.usefixtures('offline_pi_runtime')
 @pytest.mark.parametrize('command', ['init', 'run'])
 def test_cli_probes_effective_live_actor_before_initialization(tmp_path, monkeypatch, capsys, command):
-    from harnessgrad.customization.workflow.engine import Workflow
-
     config = fixture_config(tmp_path)
     source = Path(config['harness'])
     manifest = source / 'harness.json'
@@ -70,7 +71,7 @@ def test_cli_probes_effective_live_actor_before_initialization(tmp_path, monkeyp
 
     monkeypatch.setattr(actor_preflight, 'probe_harness', probe)
     monkeypatch.setattr(Workflow, 'initialize', lambda *args: events.append('initialize'))
-    monkeypatch.setattr(Workflow, 'status', lambda *args: {'stage': 'sources'})
+    monkeypatch.setattr(Workflow, 'status', lambda *args: {'stage': 'plan'})
     code = domain_customization.main([command, '--config', str(cfg), '--run-dir', str(run),
                                      '--env-file', str(dotenv)], env=env)
     if command == 'init':
@@ -82,11 +83,9 @@ def test_cli_probes_effective_live_actor_before_initialization(tmp_path, monkeyp
         assert all(env_value not in error for env_value in ('dedicated-fixture', 'shared-fixture'))
 
 
-@pytest.mark.parametrize('command', ['step', 'resume', 'run'])
+@pytest.mark.usefixtures('offline_pi_runtime')
+@pytest.mark.parametrize('command', ['resume', 'run'])
 def test_cli_remembers_answer_preflight_for_the_initial_binding(tmp_path, monkeypatch, capsys, command):
-    from harnessgrad.customization.workflow import engine
-    from harnessgrad.customization.workflow.store import Store
-
     config = fixture_config(tmp_path)
     config['protocol'].update(external_knowledge=True, network='internet')
     source = Path(config['harness'])
@@ -114,32 +113,33 @@ def test_cli_remembers_answer_preflight_for_the_initial_binding(tmp_path, monkey
                 {'ok': False, 'protocol': 'responses', 'code': 'model_unavailable', 'status': 404})
 
     monkeypatch.setattr(actor_preflight, 'probe_harness', probe)
-    monkeypatch.setattr(engine, 'basic_check', lambda *args: [])
-    monkeypatch.setattr(Store, 'launch', lambda _self, jid, **_options: dispatches.append(jid))
+    monkeypatch.setattr(candidates, 'basic_check', lambda *args: [])
+
+    def pause_controller(flow, **kwargs):
+        dispatches.append(flow.root)
+        return 'paused'
+
+    monkeypatch.setattr(Workflow, 'step', pause_controller)
     args = ['--run-dir', str(run)]
     if command == 'run':
-        assert domain_customization.main(['run', *args, '--config', str(cfg), '--detach'], env=env) == 0
+        assert domain_customization.main(['run', *args, '--config', str(cfg)], env=env) == 0
         assert calls == [source] and dispatches
     else:
         assert domain_customization.main(['init', *args, '--config', str(cfg)], env=env) == 0
         assert not calls and not dispatches and not receipt.exists()
         manifest.write_text(original)  # Live admission must now use the stored snapshot.
         store = Store(run)
-        state = store.read()
-        state['stage'] = 'plan_data'
-        store.save(state)
-        if command == 'resume':
-            assert domain_customization.main(['pause', *args], env=env) == 0
-        advance = [command, *args, *(['--detach'] if command == 'resume' else [])]
+        assert domain_customization.main(['pause', *args], env=env) == 0
+        advance = ['resume', *args]
         assert domain_customization.main(advance, env=env) == 1
         assert 'model_unavailable (HTTP 404)' in capsys.readouterr().err
         assert calls == [baseline] and not dispatches and not receipt.exists()
-        assert store.pause_requested() == (command == 'resume')
+        assert store.pause_requested()
         allowed = True
         assert domain_customization.main(advance, env=env) == 0
         assert calls == [baseline, baseline] and dispatches
         assert not store.pause_requested()
     assert set(json.loads(receipt.read_text())) == {'binding'}
     completed_probes = list(calls)
-    assert domain_customization.main(['step', *args], env=env) == 0
+    assert domain_customization.main(['resume', *args], env=env) == 0
     assert calls == completed_probes

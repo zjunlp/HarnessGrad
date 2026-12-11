@@ -1,8 +1,8 @@
 """Compact run activity shared by workers and safe to project to Console."""
 from __future__ import annotations
 
-from collections.abc import Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import fcntl
@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import stat
 import time
+from urllib.parse import urlsplit, urlunsplit
 
 FILENAME = 'timeline.jsonl'
 INCOMPLETE_MARKER = '.timeline-incomplete'
@@ -36,12 +37,14 @@ _TEXT_FIELDS = frozenset({
 _LIST_FIELDS = frozenset({'scenario_ids', 'source_ids', 'search_ids', 'tool_call_ids'})
 _NUMBER_FIELDS = frozenset({
     'accepted', 'approved', 'attempt', 'batch', 'batch_count', 'bytes_received', 'bytes_total',
+    'cache_read_tokens', 'cache_write_tokens',
     'call', 'call_count', 'call_index', 'column', 'completed', 'completion_tokens', 'control',
     'count', 'drafted', 'elapsed_s', 'failed', 'filtered_count', 'index', 'invocation', 'line', 'phase',
     'prompt_tokens', 'query_count', 'rejected',
     'remaining_s', 'repair_count', 'request_bytes', 'result_count', 'reused', 'score',
     'signal', 'skipped', 'started_at', 'status_code', 'submitted', 'timeout_s',
-    'tool_history_count', 'tool_history_omitted', 'total', 'train', 'transport_attempts',
+    'tool_history_count', 'tool_history_omitted', 'total', 'total_tokens', 'train', 'transport_attempts',
+    'uncached_input_tokens',
     'trial', 'turn', 'validation', 'wait_s', 'exit_code',
 })
 _BOOL_FIELDS = frozenset({'cached', 'format_repair', 'native_search_enabled', 'response_received'})
@@ -52,6 +55,7 @@ class _Destination:
     root: Path
     fields: Mapping
     secrets: re.Pattern[str] | None
+    on_record: Callable[[dict], None] | None
 
 
 _destination: ContextVar[_Destination | None] = ContextVar('customization_timeline_destination', default=None)
@@ -64,7 +68,7 @@ def _location(directory):
     return path, None
 
 
-def _for_directory(directory, fields, env=None):
+def _for_directory(directory, fields, env=None, on_record=None):
     from .activity import _secret_pattern
 
     root, job = _location(directory)
@@ -74,13 +78,14 @@ def _for_directory(directory, fields, env=None):
     if job is not None:
         inherited['job'] = job
     secrets = current.secrets if same_run and env is None else _secret_pattern(os.environ if env is None else env)
-    return _Destination(root, {**inherited, **fields}, secrets)
+    observer = current.on_record if same_run and on_record is None else on_record
+    return _Destination(root, {**inherited, **fields}, secrets, observer)
 
 
 @contextmanager
-def bind(directory, *, env=None, **fields):
+def bind(directory, *, env=None, on_record=None, **fields):
     """Associate nested operations with a run and, optionally, a job."""
-    reset = _destination.set(_for_directory(directory, fields, env))
+    reset = _destination.set(_for_directory(directory, fields, env, on_record))
     try:
         yield
     finally:
@@ -94,7 +99,8 @@ def tags(**fields):
     if destination is None:
         yield
         return
-    reset = _destination.set(_Destination(destination.root, {**destination.fields, **fields}, destination.secrets))
+    reset = _destination.set(_Destination(destination.root, {**destination.fields, **fields},
+                                         destination.secrets, destination.on_record))
     try:
         yield
     finally:
@@ -109,7 +115,22 @@ def _text(key, value, secrets=None):
 def _fields(fields, secrets=None):
     projected = {}
     for key, value in fields.items():
-        if key in _TEXT_FIELDS and _text(key, value, secrets):
+        if key == 'url' and isinstance(value, str):
+            try:
+                parts = urlsplit(value)
+                public = urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+                if (parts.scheme == 'https' and parts.hostname and not (parts.username or parts.password)
+                        and not any(ord(character) <= 32 for character in public)
+                        and (secrets is None or not secrets.search(public))):
+                    projected[key] = public
+            except ValueError:
+                continue
+        elif (key == 'filename' and isinstance(value, str) and value not in ('', '.', '..')
+              and not any(character in value for character in ('/', '\\'))
+              and all(ord(character) >= 32 for character in value)
+              and (secrets is None or not secrets.search(value))):
+            projected[key] = value
+        elif key in _TEXT_FIELDS and _text(key, value, secrets):
             projected[key] = value
         elif key in _NUMBER_FIELDS and type(value) in (int, float) and math.isfinite(value):
             projected[key] = value
@@ -152,12 +173,13 @@ def _degraded(root, error):
 
 
 def record(event, status, *, directory=None, **fields):
-    """Append safe status metadata without storing prompts, replies, or tool output."""
+    """Append an internal event label and redact fields derived from external data."""
     destination = _destination.get() if directory is None else _for_directory(directory, {})
     if destination is None:
         return
     try:
-        if not _text('event', event, destination.secrets) or status not in _STATUS:
+        # Event labels come from the runtime, independent of configured credentials.
+        if not _text('event', event) or status not in _STATUS:
             raise ValueError('invalid activity event')
         values = {**destination.fields, **fields}
         job = values.pop('job', None)
@@ -168,6 +190,9 @@ def record(event, status, *, directory=None, **fields):
         _append(destination.root / FILENAME, line)
     except (OSError, ValueError, TypeError, OverflowError) as exc:
         _degraded(destination.root, exc)
+    else:
+        if destination.on_record is not None:
+            destination.on_record(entry)
 
 
 @contextmanager
@@ -236,20 +261,22 @@ def _public_entry(offset, line):
     return result
 
 
-def _read(root, *, before=None, limit):
+def _entries(root, before, result):
     root = Path(root)
-    result = {'events': [], 'before': None, 'available': False, 'incomplete': (root / INCOMPLETE_MARKER).exists()}
+    result.update(available=False, incomplete=(root / INCOMPLETE_MARKER).exists())
     try:
         fd = os.open(root / FILENAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return result
+        return
     except OSError:
-        return {**result, 'incomplete': True}
+        result['incomplete'] = True
+        return
     with os.fdopen(fd, 'rb') as stream:
         try:
             metadata = os.fstat(stream.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077 or metadata.st_nlink != 1:
-                return {**result, 'incomplete': True}
+                result['incomplete'] = True
+                return
             result['available'] = True
             end = metadata.st_size if before is None else min(metadata.st_size, before)
             for offset, line in _reverse_lines(stream, end):
@@ -258,12 +285,24 @@ def _read(root, *, before=None, limit):
                 except (UnicodeError, ValueError, TypeError, RecursionError, OverflowError):
                     result['incomplete'] = True
                     continue
-                if len(result['events']) == limit:
-                    result['before'] = result['events'][-1]['id']
-                    break
-                result['events'].append(entry)
+                yield entry
         except OSError:
             result['incomplete'] = True
+
+
+def events(root):
+    """Iterate compact, validated entries newest first without reading detail artifacts."""
+    yield from _entries(root, None, {})
+
+
+def _read(root, *, before=None, limit):
+    result = {'events': [], 'before': None}
+    with closing(_entries(root, before, result)) as entries:
+        for entry in entries:
+            if len(result['events']) == limit:
+                result['before'] = result['events'][-1]['id']
+                break
+            result['events'].append(entry)
     return result
 
 

@@ -40,6 +40,10 @@ def console(tmp_path, monkeypatch):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HG_AGENT_BACKEND", "mock")
     monkeypatch.setenv("HG_CUSTOMIZATION_API_KEY", "private-model-key-fixture")
+    binary = tmp_path / "pi"
+    binary.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then printf "1.8.0\\n"; else exit 1; fi\n')
+    binary.chmod(0o700)
+    monkeypatch.setenv("HG_CUSTOMIZATION_PI_BIN", str(binary))
     httpd = server.ConsoleServer(("127.0.0.1", 0), server.Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -118,9 +122,9 @@ def initialize(port, configuration):
     return wait_for_idle(port, detail["id"])
 
 
-def assert_preview(port, configuration, capability="unconfigured"):
+def assert_preview(port, configuration, web_search=False):
     status, body = request(port, "POST", "/api/domain/preview", configuration)
-    assert status == 200 and body["ok"] is True and body["native_web_search"] == capability, body
+    assert status == 200 and body["ok"] is True and body["web_search"] is web_search, body
     assert isinstance(body["plugin_availability"]["available"], int)
 
 
@@ -135,25 +139,15 @@ def test_domain_preview_rejects_one_generated_task_in_either_planning_mode(conso
     assert not runs.exists()
 
 
-def test_domain_import_preview_only_needs_validation_share_for_an_unsplit_pool(console, configuration, tmp_path):
-    port, _ = console
-    for name in ("train", "pool", "validation"):
-        (tmp_path / f"{name}.json").write_text("[]")
-    train = {"path": "train.json", "purpose": "train"}
-    pool = {"path": "pool.json", "purpose": "pool"}
-    validation = {"path": "validation.json", "purpose": "validation"}
-    configuration["config"]["data"] = {"questions": 0, "imports": [train, validation, pool]}
-    status, result = request(port, "POST", "/api/domain/preview", configuration)
-    assert status == 200 and result["ok"] is True
-
-    configuration["config"]["data"]["imports"] = [pool, train]
+@pytest.mark.parametrize("imports", [[], [{"path": "train.json", "purpose": "train"}]])
+def test_domain_preview_rejects_removed_import_field(console, configuration, imports):
+    port, runs = console
+    configuration["config"]["data"] = {"questions": 12, "imports": imports}
     status, problem = request(port, "POST", "/api/domain/preview", configuration)
     assert (status, problem["error"], problem["field"]) == (
-        400, "domain-pool-validation-share-required", "config.data.validation_fraction",
+        400, "bad-domain-config", "config",
     )
-    configuration["config"]["data"]["validation_fraction"] = 0.5
-    status, result = request(port, "POST", "/api/domain/preview", configuration)
-    assert status == 200 and result["ok"] is True
+    assert not runs.exists()
 
 
 def test_domain_virtual_brief_keeps_single_copy_and_does_not_count_as_reference(console, configuration):
@@ -330,7 +324,7 @@ def test_console_customization_proxy_ignores_invalid_server_url(console, monkeyp
 
 
 def test_domain_worker_uses_one_checked_environment_snapshot(console, configuration, monkeypatch):
-    from console.domain import workflow
+    from console.customization import workflow
 
     port, runs = console
     dotenv = Path(os.environ["HG_CONSOLE_DOMAIN_ENV_FILE"])
@@ -338,24 +332,27 @@ def test_domain_worker_uses_one_checked_environment_snapshot(console, configurat
         "HG_CUSTOMIZATION_MODEL=gpt-offline-fixture\n"
         "HG_CUSTOMIZATION_BASE_URL=https://api.openai.com/v1\n"
         "HG_CUSTOMIZATION_API_KEY=private-snapshot-key\n"
+        "HG_CUSTOMIZATION_SEARCH_URL=https://search.invalid/search\n"
         "PYTHONHOME=/must-not-be-used-to-start-worker\n",
         encoding="utf-8",
     )
     real_popen = workflow.subprocess.Popen
 
     def change_dotenv_before_start(argv, **kwargs):
-        if argv[1:3] == ["-m", "console.domain.workflow"]:
+        if argv[1:3] == ["-m", "console.customization.workflow"]:
             dotenv.write_text("HG_CUSTOMIZATION_MODEL=later-fixture\n", encoding="utf-8")
         return real_popen(argv, **kwargs)
 
     monkeypatch.setattr(workflow.subprocess, "Popen", change_dotenv_before_start)
-    assert_preview(port, configuration, "matched")
+    assert_preview(port, configuration, True)
     detail = initialize(port, configuration)
     assert detail["command"]["status"] == "completed"
-    assert detail["native_web_search"] == "matched"
+    assert detail["web_search"] is True
     run = runs / detail["id"]
     state = json.loads((run / "state.json").read_bytes())
     assert state["models"]["CUSTOMIZATION"]["MODEL"] == "gpt-offline-fixture"
+    assert "SEARCH_URL" not in state["models"]["CUSTOMIZATION"]["parameters"]
+    assert "PI_BIN" not in state["models"]["CUSTOMIZATION"]["parameters"]
     for receipt in (run / "state.json", run / "jobs" / ".console" / "command.json",
                     run / "jobs" / ".console" / "request.json"):
         assert "private-snapshot-key" not in receipt.read_text()
@@ -531,6 +528,84 @@ def test_domain_codex_catalogue_displays_only_public_installation_fields(console
     assert not runs.exists()
 
 
+def test_compact_poll_keeps_codex_identity_during_preflight(console, monkeypatch):
+    from console.customization import workflow
+
+    port, runs = console
+    run = runs / ("1" * 32)
+    control = workflow._control_path(run)
+    started = {
+        "runner": "pi", "title": "Codex preflight", "action": "run", "status": "running",
+        "actor_preflight": {"status": "pending"},
+        "installation": {"version": "0.175.0", "adapter_version": "0.7.0", "private": "fixture"},
+        "summary": {"source_count": 0, "questions": 12, "trials": 1},
+    }
+    atomic(control / "command.json", started)
+    monkeypatch.setattr(workflow, "_controller_active", lambda _: True)
+    path = f"/api/domain/{run.name}"
+
+    expected = {
+        "stage": "preflight", "base_harness_name": "codex",
+        "base_harness_cli_version": "0.175.0", "base_harness_adapter_version": "0.7.0",
+        "summary": started["summary"],
+    }
+    for suffix in ("", "/summary", "/summary"):
+        status, result = request(port, "GET", path + suffix)
+        assert status == 200
+        assert {key: result[key] for key in expected} == expected
+        assert "private" not in json.dumps(result)
+    assert not (run / "state.json").exists()
+
+
+def test_compact_poll_uses_cached_state_summary_without_console_receipt_summary(console, monkeypatch):
+    from console.customization import workflow
+    from harnessgrad.customization.workflow import public_summary
+    from harnessgrad.customization.workflow.store import Store
+
+    port, runs = console
+    run = runs / ("2" * 32)
+    receipt = {"runner": "pi", "title": "Codex run", "action": "run", "status": "running",
+               "installation": {"version": "0.172.0", "adapter_version": "0.6.0"}}
+    atomic(workflow._control_path(run) / "command.json", receipt)
+    state = {
+        "runner": "pi", "stage": "plan", "base_harness": {"name": "codex", "version": "0.7.0"},
+        "base_harness_cli_version": "0.175.0",
+        "config": {
+            "sources": [{"id": "declared", "text": "fixture source"}],
+            "data": {"questions": 12}, "execution": {"trials": 2},
+        },
+        "added_references": [{"id": "added", "text": "another fixture source"}],
+    }
+    Store(run).save(state)
+    monkeypatch.setattr(workflow, "_controller_active", lambda _: True)
+    path = f"/api/domain/{run.name}"
+
+    # Existing caches lack the configuration projection and are rebuilt once.
+    cache = run / public_summary.SUMMARY_FILE
+    saved = json.loads(cache.read_bytes())
+    saved["summary"].pop("configuration_summary")
+    atomic(cache, saved)
+    assert request(port, "GET", path + "/summary")[0] == 200
+    assert "configuration_summary" in json.loads(cache.read_bytes())["summary"]
+
+    status, detail = request(port, "GET", path)
+    assert status == 200
+
+    def unexpected_state_read(_):
+        pytest.fail("a current cached projection should not read state.json")
+
+    monkeypatch.setattr(workflow, "_record_state", unexpected_state_read)
+    status, summary = request(port, "GET", path + "/summary")
+    assert status == 200
+    expected = {
+        "base_harness_name": "codex", "base_harness_cli_version": "0.175.0", "base_harness_adapter_version": "0.7.0",
+        "summary": {"source_count": 2, "questions": 12, "trials": 2},
+    }
+    for result in (detail, summary):
+        assert {key: result[key] for key in expected} == expected
+        assert "fixture source" not in json.dumps(result)
+
+
 def test_explicit_codex_version_binds_preview_availability_actor_and_initialized_run(
         configuration, prepared_codex_versions, live_codex_preflight, monkeypatch):
     from harnessgrad.customization.workflow import plugin_delivery
@@ -611,7 +686,7 @@ def test_explicit_codex_version_does_not_fall_back_or_reuse_changed_preview(
 @pytest.mark.parametrize("boundary", ["after-selection", "before-snapshot"])
 def test_explicit_codex_version_refuses_a_changed_worker_snapshot(
         console, configuration, prepared_codex_versions, monkeypatch, boundary):
-    from console.domain.workflow import DomainWorkflow
+    from console.customization.workflow import DomainWorkflow
 
     port, runs = console
     version = "0.172.0"
@@ -687,31 +762,22 @@ def test_domain_preview_checks_base_harness_compatibility_without_running_code(c
 
 
 def test_domain_preview_checks_host_inputs_without_creating_a_run(console, configuration, monkeypatch):
-    from console.domain import workflow
+    from console.customization import workflow
 
     port, runs = console
     configuration["title"] = "Offline test"
     config = configuration["config"]
     config["sources"].append({"id": "guide", "path": "private-source.txt"})
-    config["data"]["imports"] = [{"id": "examples", "path": "private-import.json"}]
     config["plugins"] = {"library": "private-plugin-library"}
 
     def unexpected_process(*args, **kwargs):
         pytest.fail("Preview must not spawn a process")
 
     monkeypatch.setattr(workflow.subprocess, "Popen", unexpected_process)
-    for field, name in (
-        ("config.data.imports[0].path", "private-import.json"),
-        ("config.plugins.library", "private-plugin-library"),
-    ):
-        status, problem = request(port, "POST", "/api/domain/preview", configuration)
-        assert (status, problem["error"], problem["field"]) == (400, "domain-input-unavailable", field)
-        assert "private-" not in json.dumps(problem)
-        item = runs.parent / name
-        if field == "config.plugins.library":
-            item.mkdir()
-        else:
-            item.write_text(json.dumps([{"notes": "x" * (2 * 1024 * 1024)}]), encoding="utf-8")
+    status, problem = request(port, "POST", "/api/domain/preview", configuration)
+    assert (status, problem["error"], problem["field"]) == (400, "domain-input-unavailable", "config.plugins.library")
+    assert "private-" not in json.dumps(problem)
+    (runs.parent / "private-plugin-library").mkdir()
 
     assert_preview(port, configuration)
     assert not (runs.parent / "private-source.txt").exists()
@@ -742,7 +808,7 @@ def test_domain_preview_hides_operator_settings_and_rejects_multiline_titles(con
 
 
 def test_run_preview_checks_model_roles_without_connecting(console, configuration, monkeypatch):
-    from console.domain import workflow
+    from console.customization import workflow
     from harnessgrad.orchestration import readiness
     from methods.endpoint_client import Client
 
@@ -772,14 +838,19 @@ def test_run_preview_checks_model_roles_without_connecting(console, configuratio
     status, problem = request(port, "POST", "/api/domain/preview", configuration)
     assert (status, problem["error"], problem["field"]) == (503, "domain-platform-unavailable", "operator")
     monkeypatch.setattr(readiness, "sandbox_check", lambda **kwargs: readiness.Check("bwrap", True, True, "fixture"))
-    assert_preview(port, configuration, "unavailable")
+    configured_pi = os.environ["HG_CUSTOMIZATION_PI_BIN"]
+    monkeypatch.setenv("HG_CUSTOMIZATION_PI_BIN", "/synthetic/unavailable-pi")
+    status, problem = request(port, "POST", "/api/domain/preview", configuration)
+    assert (status, problem["error"], problem["field"]) == (503, "domain-pi-unavailable", "operator")
+    monkeypatch.setenv("HG_CUSTOMIZATION_PI_BIN", configured_pi)
+    assert_preview(port, configuration)
 
     configuration["config"]["protocol"]["turn_scoring"] = [{"kind": "rubric"}]
-    assert_preview(port, configuration, "unavailable")
+    assert_preview(port, configuration)
     monkeypatch.setenv("HG_JUDGE_BASE_URL", "https://experiment-judge.invalid/v1")
     monkeypatch.setenv("HG_JUDGE_MODEL", "experiment-judge-fixture")
     monkeypatch.setenv("HG_JUDGE_API_KEY", "private-experiment-judge-key")
-    assert_preview(port, configuration, "unavailable")
+    assert_preview(port, configuration)
     monkeypatch.setenv("HG_CUSTOMIZATION_JUDGE_MODEL", "offline-judge-fixture")
     status, problem = request(port, "POST", "/api/domain/preview", configuration)
     assert (status, problem["error"]) == (503, "domain-judge-models-unavailable")
@@ -788,7 +859,7 @@ def test_run_preview_checks_model_roles_without_connecting(console, configuratio
     monkeypatch.setenv("HG_CUSTOMIZATION_JUDGE_API_KEY", "private-judge-key-fixture")
     monkeypatch.setenv("HG_JUDGE_REVIEW_MODEL", "experiment-review-fixture")
     monkeypatch.setenv("HG_CUSTOMIZATION_JUDGE_REVIEW_MODEL", "")
-    assert_preview(port, configuration, "unavailable")
+    assert_preview(port, configuration)
 
     monkeypatch.setenv("HG_CUSTOMIZATION_JUDGE_REVIEW_MODEL", "offline-review-fixture")
     status, problem = request(port, "POST", "/api/domain/preview", configuration)
@@ -796,7 +867,7 @@ def test_run_preview_checks_model_roles_without_connecting(console, configuratio
     assert problem["missing"] == ["HG_CUSTOMIZATION_JUDGE_REVIEW_BASE_URL", "HG_CUSTOMIZATION_JUDGE_REVIEW_API_KEY"]
     monkeypatch.setenv("HG_CUSTOMIZATION_JUDGE_REVIEW_BASE_URL", "https://review.invalid/v1")
     monkeypatch.setenv("HG_CUSTOMIZATION_JUDGE_REVIEW_API_KEY", "private-review-key-fixture")
-    assert_preview(port, configuration, "unavailable")
+    assert_preview(port, configuration)
     assert not runs.exists()
 
 
@@ -849,12 +920,12 @@ def test_run_preview_checks_task_model_for_live_harness(console, configuration, 
     status, detail = request(port, "POST", "/api/domain/preview", configuration)
     assert (status, detail["error"]) == (503, "domain-platform-unavailable")
     monkeypatch.setattr(readiness, "sandbox_check", lambda **kwargs: readiness.Check("bwrap", True, True, "fixture"))
-    assert_preview(port, configuration, "matched")
+    assert_preview(port, configuration)
     assert not runs.exists()
 
 
 def test_resume_reports_changed_workflow_and_actor_models_before_launch(console, configuration, monkeypatch):
-    from console.domain.workflow import DomainWorkflow
+    from console.customization.workflow import DomainWorkflow
 
     port, _ = console
     monkeypatch.setenv("HG_CUSTOMIZATION_MODEL", "workflow-model")
@@ -889,24 +960,30 @@ def test_resume_reports_changed_workflow_and_actor_models_before_launch(console,
     assert request(port, "GET", run)[1]["command"]["action"] == "init"
 
 
-def test_confirmed_workflow_model_can_park_deferred_build(console, configuration, monkeypatch):
-    from console.domain.workflow import DomainWorkflow
-    from harnessgrad.customization.workflow.engine import Workflow
+def test_confirmed_workflow_model_can_resume_with_pinned_scorer(console, configuration, monkeypatch):
+    from console.customization.workflow import DomainWorkflow
+    from harnessgrad.customization.workflow.contracts import scoring_model_identity
+    from harnessgrad.customization.workflow.runs import Workflow
     from harnessgrad.customization.workflow.store import Store
 
     port, runs = console
     monkeypatch.setenv('HG_CUSTOMIZATION_MODEL', 'older-workflow')
     monkeypatch.setenv('HG_CUSTOMIZATION_BASE_URL', 'https://workflow.invalid/v1')
+    monkeypatch.setenv('HG_CUSTOMIZATION_JUDGE_MODEL', 'fixed-scorer')
+    monkeypatch.setenv('HG_CUSTOMIZATION_JUDGE_BASE_URL', 'https://judge.invalid/v1')
+    monkeypatch.setenv('HG_CUSTOMIZATION_JUDGE_API_KEY', 'private-judge-key')
     initialized = initialize(port, configuration)
     run = runs / initialized['id']
     store = Store(run)
     state = store.read()
-    state.update(stage='build', awaiting='build')
-    store.submit(state, 'agent', {'role': 'build', 'context': {}, 'timeout': 5}, env={}, launch=False)
-    prior_job = state['pending']['id']
+    state.update(stage='build', awaiting='build', scoring_models_locked=True)
+    state['models'].update(scoring_model_identity(os.environ))
+    build = Workflow(run).jobs.queue(state, 'build', {'task': 'Continue evidence-based questions.'}, parent='main')
+    build['status'] = 'paused'
+    state['pending'] = {'id': build['id'], 'kind': 'build'}
+    store.save(state)
     store.request_pause()
     path = f'/api/domain/{run.name}'
-    assert request(port, 'POST', path + '/step', {})[0] == 409
 
     monkeypatch.setenv('HG_CUSTOMIZATION_MODEL', 'newer-workflow')
     status, detail = request(port, 'GET', path)
@@ -922,14 +999,16 @@ def test_confirmed_workflow_model_can_park_deferred_build(console, configuration
     updated = store.read()
     assert updated['models']['CUSTOMIZATION']['MODEL'] == 'newer-workflow'
     assert updated['models']['AGENT'] == state['models']['AGENT']
-    assert updated['pending'] is None and updated['stage'] == 'build'
-    assert prior_job in updated['build_research_jobs'] and (run / 'jobs' / prior_job / 'request.json').exists()
+    assert updated['models']['JUDGE'] == state['models']['JUDGE']
+    assert updated['pending'] is None and updated['stage'] == 'plan'
+    assert updated['work'][build['id']]['status'] == 'queued'
+    assert updated['work'][build['id']]['session'] != build['session']
     assert not store.pause_requested()
 
 
 @pytest.fixture
 def live_codex_preflight(console, configuration, tmp_path, monkeypatch):
-    from console.domain import workflow
+    from console.customization import workflow
     from harnessgrad.customization.workflow import actor_preflight
     from harnessgrad.orchestration import readiness
 
@@ -964,7 +1043,7 @@ def live_codex_preflight(console, configuration, tmp_path, monkeypatch):
     real_popen = workflow.subprocess.Popen
 
     def launch(argv, **kwargs):
-        if argv[1:3] != ['-m', 'console.domain.workflow']:
+        if argv[1:3] != ['-m', 'console.customization.workflow']:
             return real_popen(argv, **kwargs)
         lease, environment = (os.dup(fd) for fd in kwargs['pass_fds'])
         return ThreadController(workflow._worker, Path(argv[3]), lease, environment)
@@ -991,13 +1070,15 @@ def live_codex_preflight(console, configuration, tmp_path, monkeypatch):
 def test_live_actor_preflight_blocks_create_after_static_preview(configuration, live_codex_preflight):
     port, runs, harness, probe, calls = live_codex_preflight
     configuration['mode'] = 'run'
-    assert_preview(port, configuration, 'unavailable')
+    assert_preview(port, configuration)
     assert not calls and not runs.exists()
 
     status, detail = request(port, 'POST', '/api/domain', configuration)
     assert status == 202
     rejected = wait_for_idle(port, detail['id'])
     assert rejected['stage'] == 'preflight_failed' and rejected['command']['error_code'] == 'preflight'
+    assert rejected['runner'] == 'pi'
+    assert rejected['insights']['drafts'] == {} and rejected['insights']['active_jobs'] == []
     assert rejected['actor_probe'] == probe and rejected['actor_profile_editable'] is True
     assert calls == [harness] and not (runs / detail['id'] / 'state.json').exists()
     assert 'private-' not in json.dumps(rejected)
@@ -1015,7 +1096,7 @@ def test_live_actor_preflight_success_initializes_and_starts_work(configuration,
     def advance(flow, *, command, **kwargs):
         assert calls == [harness]
         state = flow.store.read()
-        assert state['stage'] == 'sources' and state['config']['harness'] == str(harness)
+        assert state['stage'] == 'plan' and state['config']['harness'] == str(harness)
         started.append(flow.store.root.name)
         return 'completed', flow.status()
 
@@ -1023,7 +1104,7 @@ def test_live_actor_preflight_success_initializes_and_starts_work(configuration,
     status, detail = request(port, 'POST', '/api/domain', configuration)
     assert status == 202
     finished = wait_for_idle(port, detail['id'])
-    assert finished['stage'] == 'sources' and finished['command']['status'] == 'completed'
+    assert finished['stage'] == 'plan' and finished['command']['status'] == 'completed'
     assert started == [detail['id']] and (runs / detail['id'] / 'state.json').exists()
 
 
@@ -1048,9 +1129,12 @@ def test_live_actor_preflight_can_be_cancelled_before_initialization(configurati
         status, detail = request(port, 'POST', '/api/domain', configuration)
         assert status == 202 and detail['stage'] == 'preflight' and detail['active']
         assert detail['job']['operation'] == 'preflight' and detail['command']['can_pause']
+        assert detail['runner'] == 'pi'
+        assert detail['insights']['drafts'] == {} and detail['insights']['active_jobs'] == []
         assert entered.wait(3)
         path = f"/api/domain/{detail['id']}"
         assert request(port, 'GET', path + '/summary')[1]['stage'] == 'preflight'
+        assert request(port, 'GET', path + '/records?section=activity&page=1')[1]['rows'] == []
         assert request(port, 'POST', path + '/pause', {})[0] in (200, 202)
         stopped = wait_for_idle(port, detail['id'])
         assert stopped['stage'] == 'preflight_cancelled' and stopped['command']['status'] == 'paused'
@@ -1063,37 +1147,26 @@ def test_live_actor_preflight_can_be_cancelled_before_initialization(configurati
         release.set()
 
 
-def test_live_actor_preflight_for_initial_resume_or_first_model_step(configuration, live_codex_preflight):
+def test_live_actor_preflight_for_initial_and_repeated_resume(configuration, live_codex_preflight):
     port, runs, _, probe, calls = live_codex_preflight
     initialized = initialize(port, configuration)
     run_id = initialized['id']
-    assert initialized['stage'] == 'sources' and not calls
+    assert initialized['stage'] == 'plan' and not calls
     before = (runs / run_id / 'state.json').read_bytes()
 
     status, detail = request(port, 'POST', f'/api/domain/{run_id}/resume', {})
     assert status == 202
     detail = wait_for_idle(port, run_id)
-    assert detail['stage'] == 'sources' and detail['command']['error_code'] == 'preflight'
+    assert detail['stage'] == 'plan' and detail['command']['error_code'] == 'preflight'
     assert detail['actor_probe'] == probe and 'private-' not in json.dumps(detail)
     staged = runs / run_id / 'versions' / 'baseline'
     assert calls == [staged]
     assert (runs / run_id / 'state.json').read_bytes() == before
 
-    detail = initialized
-    deadline = time.monotonic() + 10
-    while detail['stage'] == 'sources':
-        assert time.monotonic() < deadline
-        status, detail = request(port, 'POST', f'/api/domain/{run_id}/step', {})
-        assert status == 202 and detail['id'] == run_id
-        detail = wait_for_idle(port, run_id)
-        assert calls == [staged]
-    assert detail['stage'] == 'plan_data'
-
-    before = (runs / run_id / 'state.json').read_bytes()
-    status, detail = request(port, 'POST', f'/api/domain/{run_id}/step', {})
+    status, detail = request(port, 'POST', f'/api/domain/{run_id}/resume', {})
     assert status == 202
     detail = wait_for_idle(port, run_id)
-    assert detail['stage'] == 'plan_data' and detail['command']['error_code'] == 'preflight'
+    assert detail['stage'] == 'plan' and detail['command']['error_code'] == 'preflight'
     assert detail['actor_probe'] == probe and (runs / run_id / 'state.json').read_bytes() == before
     assert calls == [staged, staged]
 
@@ -1120,7 +1193,7 @@ def test_dedicated_task_model_requires_its_own_key(console, configuration, monke
     assert not runs.exists()
 
     monkeypatch.setenv('HG_CUSTOMIZATION_ACTOR_API_KEY', 'dedicated-secret')
-    assert_preview(port, configuration, 'unavailable')
+    assert_preview(port, configuration)
 
 
 def test_saved_codex_actor_is_pinned_only_for_codex_runs(console, configuration, tmp_path, monkeypatch):
@@ -1155,10 +1228,15 @@ def test_saved_codex_actor_is_pinned_only_for_codex_runs(console, configuration,
     assert 'private-codex-key' not in state
 
     assert request(port, 'POST', '/api/settings', {'domain_actor': {'model': 'changed-codex'}})[0] == 200
-    status, problem = request(port, 'POST', f'/api/domain/{codex["id"]}/step', {})
+    status, problem = request(port, 'POST', f'/api/domain/{codex["id"]}/resume', {})
     assert status == 409 and problem['error'] == 'domain-actor-model-changed' and problem['actor_profile_editable']
     monkeypatch.setenv('HG_AGENT_MODEL', 'changed-shared')
-    status, continued = request(port, 'POST', f'/api/domain/{other["id"]}/step', {})
+    monkeypatch.setenv('HG_CUSTOMIZATION_MODEL', 'workflow-for-actor-fixture')
+    monkeypatch.setenv('HG_CUSTOMIZATION_BASE_URL', 'http://127.0.0.1:1/v1')
+    path = f'/api/domain/{other["id"]}/resume'
+    status, problem = request(port, 'POST', path, {})
+    assert status == 409 and problem['error'] == 'domain-workflow-model-changed'
+    status, continued = request(port, 'POST', path, {'workflow_model_change': problem['workflow_model_change']['token']})
     assert status == 202 and continued['id'] == other['id']
     wait_for_idle(port, other['id'])
     monkeypatch.setenv('HG_CUSTOMIZATION_ACTOR_MODEL', 'changed-dedicated')
@@ -1166,7 +1244,7 @@ def test_saved_codex_actor_is_pinned_only_for_codex_runs(console, configuration,
     assert status == 409 and problem['error'] == 'domain-actor-model-changed' and not problem['actor_profile_editable']
 
 
-def test_saved_customization_model_used_by_domain_preview_and_detached_run(
+def test_saved_customization_model_used_by_pi_from_console(
         console, configuration, tmp_path, monkeypatch):
     from harnessgrad.orchestration import readiness
 
@@ -1203,8 +1281,46 @@ def test_saved_customization_model_used_by_domain_preview_and_detached_run(
     status, problem = request(port, "POST", "/api/domain/preview", configuration)
     assert (status, problem["error"]) == (503, "domain-models-unavailable")
 
+    fake_pi = Path(os.environ['HG_CUSTOMIZATION_PI_BIN'])
+    fake_pi.write_text("""#!/usr/bin/python3
+import json
+import os
+from pathlib import Path
+import sys
+from urllib.request import Request, urlopen
+
+if sys.argv[1:] == ['--version']:
+    print('1.8.0')
+    sys.exit()
+
+assert 'HG_CUSTOMIZATION_API_KEY' not in os.environ
+config = Path('/hg/config')
+provider = json.loads((config / 'models.json').read_text())['providers']['harnessgrad']
+tool_server = json.loads((config / 'mcp.json').read_text())['mcpServers']['harnessgrad']
+
+def post(url, body, headers):
+    request = Request(url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json', **headers})
+    with urlopen(request, timeout=5) as response:
+        return json.load(response)
+
+for line in sys.stdin:
+    command = json.loads(line)
+    print(json.dumps({'type': 'response', 'id': command['id'], 'success': True,
+                      'data': {'disposition': 'started'}}), flush=True)
+    if command['type'] == 'prompt':
+        result = post(provider['baseUrl'] + '/chat/completions', {
+            'model': provider['models'][0]['id'], 'messages': [{'role': 'user', 'content': 'Synthetic Pi turn'}],
+        }, {'Authorization': 'Bearer ' + provider['apiKey']})
+        reason = result['choices'][0]['message']['content']
+        result = post(tool_server['url'], {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                     'params': {'name': 'record_blocker', 'arguments': {'reason': reason}}}, tool_server['headers'])
+        assert result['result'].get('isError') is not True, result
+        print(json.dumps({'type': 'agent_settled'}), flush=True)
+""", encoding="utf-8")
+
     calls = []
     saved_key = "private-customization-key"
+    reason = "End the fixture before actor execution."
 
     class ModelHandler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -1213,24 +1329,7 @@ def test_saved_customization_model_used_by_domain_preview_and_detached_run(
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append((self.path, self.headers.get("Authorization"), body))
-            system = body["messages"][0]["content"]
-            if system.startswith("You are planning the initial development cases"):
-                reply = {"difficulty_levels": {"direct": "Read the requested value from one fixture report."},
-                         "capabilities": [{"name": "Fixture measurements", "scenarios": [
-                    {"description": f"Read the value from fixture report {index}.", "family": f"fixture-{index}", "task_kind": "text",
-                     "turn_count": 1, "batch": 1, "purpose": "train" if index < 6 else "validation",
-                     "difficulty": {"level": "direct", "required_work": "Read the requested value."}}
-                    for index in range(12)
-                ]}]}
-            elif system.startswith("You are the data builder"):
-                reply = {"needs_sources": "The synthetic fixture needs another source."}
-            elif system.startswith("You are the global main agent"):
-                reply = {"action": "incomplete", "reason": "End the fixture before actor execution.",
-                         "confidence": 1, "attempted": [], "unresolved": []}
-            else:
-                self.send_error(400)
-                return
-            payload = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}],
+            payload = json.dumps({"choices": [{"message": {"content": reason}}],
                                   "model": "saved-customization-model"}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1251,7 +1350,7 @@ def test_saved_customization_model_used_by_domain_preview_and_detached_run(
             assert saved["customization"]["api_key_set"] is True
             assert {side: saved[side] for side in prior} == {side: public_prior[side] for side in prior}
             assert request(port, "GET", "/api/settings") == (200, saved)
-            assert_preview(port, configuration, "unavailable")
+            assert_preview(port, configuration)
             assert not calls
 
             status, accepted = request(port, "POST", "/api/domain", configuration)
@@ -1262,21 +1361,13 @@ def test_saved_customization_model_used_by_domain_preview_and_detached_run(
             model_server.shutdown()
             thread.join(timeout=5)
 
-    assert len(calls) == 3
-    for path, auth, body in calls:
-        assert path == "/v1/chat/completions"
-        assert auth == f"Bearer {saved_key}"
-        assert body["model"] == "saved-customization-model"
-        assert body["thinking"] == {"type": "disabled"}
-        assert body["response_format"] == {"type": "json_object"}
-    assert calls[0][2]["messages"][0]["content"].startswith("You are planning the initial development cases")
-    assert calls[1][2]["messages"][0]["content"].startswith("You are the data builder")
-    assert calls[2][2]["messages"][0]["content"].startswith("You are the global main agent")
+    (path, auth, body), = calls
+    assert (path, auth, body["model"]) == ("/v1/chat/completions", f"Bearer {saved_key}", "saved-customization-model")
 
     run = runs / detail["id"]
-    delivery = json.loads((run / "delivery.json").read_bytes())
-    assert delivery["reason"] == "End the fixture before actor execution."
-    models = json.loads((run / "state.json").read_bytes())["models"]
+    state = json.loads((run / "state.json").read_bytes())
+    assert state["error"] == reason and not (run / "delivery.json").exists()
+    models = state["models"]
     assert models["CUSTOMIZATION"]["MODEL"] == "saved-customization-model"
     assert models["CUSTOMIZATION"]["BASE_URL"] == base_url
     assert models["AGENT"]["MODEL"] == "dotenv-actor"
@@ -1312,18 +1403,19 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(
     configuration["config"]["goal"] = prompt
     initialized = initialize(port, configuration)
     run_id = initialized["id"]
-    assert initialized["stage"] == "sources", initialized
+    assert initialized["stage"] == "plan" and initialized["runner"] == "pi", initialized
     assert initialized["title"] == "Adapt the demo"
     assert initialized["base_harness_name"] == "console-demo"
-    assert initialized["summary"] == {"source_count": 1, "import_count": 0, "questions": 12, "trials": 1}
+    assert initialized["summary"] == {"source_count": 1, "questions": 12, "trials": 1}
     assert initialized["phase"] == 1 and initialized["attempt"] == 0
     assert initialized["data_counts"] == {"train": 0, "validation": 0}
-    assert initialized["data_plan"] is None
+    assert initialized["insights"]["plan_revision"] is None
     assert initialized["validation"] is None
 
     source = Path(configuration["base_dir"]) / configuration["config"]["harness"]
     state_path = runs / run_id / "state.json"
     state = json.loads(state_path.read_bytes())
+    assert state["pi"] == {"version": "1.8.0", "api": "openai-completions"}
     assert state["config"]["harness"] == str(source)
     model = state["models"]["CUSTOMIZATION"]
     assert model["MODEL"] == "private-customization-model-fixture"
@@ -1360,7 +1452,6 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(
     state["history"].append({"kind": "acceptance", "attempt": 1, **decision})
     state["events"].append({"kind": "acceptance", "decision": decision})
     state["error"] = "private-error-context-fixture"
-    state["failed_operation"] = {"awaiting": "validate_candidate", "diagnostics": {"raw": "private-operation"}}
     state["base_harness"]["name"] = str(source)
     atomic(state_path, state)
     atomic(state_path.parent / "jobs" / "private.json", row)
@@ -1376,13 +1467,7 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(
         "gain": 1, "p_value": 0.03125, "reason": "accepted",
     }
     assert "comparisons" not in detail
-    observations_path = f"/api/domain/{run_id}/observations"
-    assert request(port, "GET", observations_path + "?kind=comparisons&page=1") == (
-        200, {"rows": [detail["comparison"]], "next_page": None},
-    )
-    assert request(port, "GET", observations_path + "?kind=tasks&split=validation&page=0")[0] == 400
     assert detail["issue"]
-    assert detail["failed_operation"] == "validate_candidate"
     status, listing = request(port, "GET", "/api/domain")
     assert status == 200
     assert len(listing["runs"]) == 1
@@ -1399,30 +1484,6 @@ def test_initialize_domain_run_through_console_and_keep_public_views_aggregate(
         assert "Use the **supplied task**." not in public
 
 
-def test_domain_exposes_only_current_worker_start_failure(console, configuration):
-    port, runs = console
-    initialized = initialize(port, configuration)
-    run_id = initialized["id"]
-    state_path = runs / run_id / "state.json"
-    state = json.loads(state_path.read_bytes())
-    launch_failure = {"awaiting": "build", "diagnostics": {
-        "failure": "worker_start_failed", "phase": "startup", "exit_code": 1,
-        "log_path": f"jobs/{'a' * 32}/worker.log", "message": "PRIVATE_STARTUP_OUTPUT",
-    }}
-    decision_failure = {"awaiting": "plan", "diagnostics": {"failure": "invalid_decision"}}
-    path = f"/api/domain/{run_id}"
-    for stage, error, main, ordinary, expected in (
-        ("main_blocked", "Private error", launch_failure, decision_failure, "worker_start_failed"),
-        ("main_blocked", "Private error", decision_failure, launch_failure, None),
-        ("plan", "Private error", decision_failure, launch_failure, "worker_start_failed"),
-        ("plan", None, decision_failure, launch_failure, None),
-    ):
-        atomic(state_path, {**state, "stage": stage, "error": error, "main_failure": main, "failed_operation": ordinary})
-        status, detail = request(port, "GET", path)
-        assert status == 200 and detail.get("failure_code") == expected
-        assert all(value not in json.dumps(detail) for value in ("worker.log", "PRIVATE_STARTUP_OUTPUT", "Private error"))
-
-
 def test_domain_prompt_for_uninitialized_or_unreadable_run(console, tmp_path):
     port, runs = console
     run_id = "a" * 32
@@ -1431,12 +1492,12 @@ def test_domain_prompt_for_uninitialized_or_unreadable_run(console, tmp_path):
     assert (status, payload["error"]) == (404, "domain-run-not-found")
 
     run = runs / run_id
-    atomic(run / "jobs" / ".console" / "command.json", {})
+    atomic(run / "jobs" / ".console" / "command.json", {"runner": "pi"})
     status, payload = request(port, "GET", path)
     assert (status, payload["error"]) == (404, "domain-prompt-unavailable")
 
     state_path = run / "state.json"
-    atomic(state_path, {"config": {}})
+    atomic(state_path, {"runner": "pi", "config": {}})
     status, payload = request(port, "GET", path)
     assert (status, payload["error"]) == (404, "domain-prompt-unavailable")
 
@@ -1452,8 +1513,8 @@ def test_domain_prompt_for_uninitialized_or_unreadable_run(console, tmp_path):
     assert (status, payload["error"]) == (503, "domain-state-unavailable")
 
 
-def test_legacy_domain_title_is_cached_after_first_summary(console, configuration, monkeypatch):
-    from console.domain import workflow
+def test_missing_domain_title_is_cached_after_first_summary(console, configuration, monkeypatch):
+    from console.customization import workflow
 
     port, runs = console
     configuration["config"]["goal"] = "\n---\n## 调查海水盐度及密度\n\n更多详细信息。"
@@ -1505,6 +1566,11 @@ def test_domain_detail_reports_reference_status_without_exposing_material(consol
         {"id": "source-1", "reason": "unavailable_local", "diagnostics": "private-file-error"},
         {"id": "reference-text", "reason": "private-raw-error"},
     ]
+    statuses = {"manual": "completed", "source-1": "failed", "reference-text": "failed"}
+    for job in state["work"].values():
+        source_id = job["inputs"]["source"]["id"]
+        if source_id in statuses:
+            job["status"] = statuses[source_id]
     atomic(state_path, state)
 
     status, detail = request(port, "GET", f"/api/domain/{run_id}")
@@ -1540,6 +1606,10 @@ def test_domain_add_reference_updates_the_idle_run_without_replacing_inputs(cons
     assert added["text"] == reference
     assert after["command"]["status"] == "completed"
     assert after["references"] == [{"id": "manual", "status": "pending"}, {"id": added["id"], "status": "loaded"}]
+    job = next(job for job in state["work"].values() if job["inputs"].get("source") == added)
+    assert job["status"] == "completed"
+    assert state["stage"] == before["stage"] and state["main_session"] == before["main_session"]
+    assert not (runs / run_id / "jobs" / "main").exists()
     assert after["summary"]["source_count"] == 2
     assert request(port, "GET", path + "/summary")[1]["summary"]["source_count"] == 2
     assert request(port, "GET", path + "/prompt")[1]["prompt"] == before["config"]["goal"]
@@ -1549,6 +1619,7 @@ def test_domain_add_reference_updates_the_idle_run_without_replacing_inputs(cons
 
 
 def test_domain_replace_failed_reference_at_paused_build_boundary(console, configuration):
+    from harnessgrad.customization.workflow.runs import Workflow
     from harnessgrad.customization.workflow.store import Store
 
     port, runs = console
@@ -1556,9 +1627,13 @@ def test_domain_replace_failed_reference_at_paused_build_boundary(console, confi
     run = runs / run_id
     store = Store(run)
     state = store.read()
+    original, = state['work'].values()
+    original['status'] = 'failed'
     state.update(stage='build', awaiting='build', source_failures=[{'id': 'manual', 'reason': 'unavailable_local'}])
-    store.submit(state, 'agent', {'role': 'build', 'context': {}, 'timeout': 5}, env={}, launch=False)
-    prior_job = state['pending']['id']
+    build = Workflow(run).jobs.queue(state, 'build', {'task': 'Continue when the reference is available.'}, parent='main')
+    build['status'] = 'paused'
+    state['pending'] = {'id': build['id'], 'kind': 'build'}
+    store.save(state)
     path = f'/api/domain/{run_id}'
     replacement = {'source_id': 'manual', 'replacement': {'text': 'Synthetic replacement reference.'}}
     assert request(port, 'POST', path + '/retry-reference', replacement)[0] == 409
@@ -1572,8 +1647,12 @@ def test_domain_replace_failed_reference_at_paused_build_boundary(console, confi
     after = wait_for_idle(port, run_id)
     updated = store.read()
     assert after['references'] == [{'id': 'manual', 'status': 'loaded'}]
-    assert after['stage'] == 'build' and updated['pending'] is None
-    assert prior_job in updated['build_research_jobs'] and store.pause_requested()
+    assert after['command']['status'] == 'paused'
+    assert after['stage'] == 'build' and updated['pending']['id'] == build['id']
+    completed, = [job for job in updated['work'].values() if job['status'] == 'completed']
+    assert completed['inputs']['source'] == {'id': 'manual', 'text': replacement['replacement']['text']}
+    assert updated['work'][build['id']] == build
+    assert store.pause_requested()
     assert updated['config'] == state['config'] and updated['dataset'] == state['dataset']
 
 
@@ -1597,6 +1676,51 @@ def test_cli_uses_console_lease_but_can_request_a_pause_and_add_at_checkpoint(co
     assert main(add) == 0
     assert store.pause_requested()
     assert store.read()['added_references'] == [{'id': 'added-from-cli', 'text': 'Synthetic tide reference.'}]
+    assert any(row['id'] == 'added-from-cli' for row in store.read()['sources'])
+    capsys.readouterr()
+    assert main(['add-reference', *options, '--id', 'missing', '--path', str(run / 'missing.txt')]) == 1
+    failure, = json.loads(capsys.readouterr().out)['source_failures']
+    assert failure['id'] == 'missing' and failure['error']
+    assert main(['retry-reference', *options, '--id', 'missing', '--text', 'Corrected source.']) == 0
+    assert not json.loads(capsys.readouterr().out).get('source_failures')
+    assert store.pause_requested() and not (run / 'jobs' / 'main').exists()
+
+
+def test_console_hides_pre_pi_runs_without_changing_their_files(console, configuration):
+    port, runs = console
+    run_id = initialize(port, configuration)['id']
+    run = runs / run_id
+    path = f'/api/domain/{run_id}'
+    state_path = run / 'state.json'
+    state = json.loads(state_path.read_bytes())
+    for key in ('runner', 'pi', 'work', 'operations', 'main_session'):
+        state.pop(key)
+    state['stage'] = 'build'
+    state['data_plan'] = {'counts': {'train': 6, 'validation': 5}}
+    atomic(state_path, state)
+    saved = state_path.read_bytes()
+    receipt_path = run / 'jobs' / '.console' / 'command.json'
+    receipt = json.loads(receipt_path.read_bytes())
+    receipt.pop('runner')
+    receipt.pop('web_search', None)
+    receipt['native_web_search'] = 'matched'
+    atomic(receipt_path, receipt)
+    old_receipt = receipt_path.read_bytes()
+    old_uninitialized = runs / ('8' * 32) / 'jobs' / '.console'
+    atomic(old_uninitialized / 'command.json', {'action': 'run', 'status': 'failed', 'web_search': True})
+    (old_uninitialized / 'controller.lock').touch()
+    assert request(port, 'GET', '/api/domain/' + ('8' * 32))[0] == 404
+    assert request(port, 'GET', '/api/domain') == (200, {'runs': []})
+    for suffix in ('', '/summary', '/prompt', '/activity', '/records?section=tasks&page=1',
+                   '/records?section=overview&id=config', '/plugin-bundle'):
+        status, outcome = request(port, 'GET', path + suffix)
+        assert (status, outcome['error']) == (404, 'domain-run-not-found'), suffix
+    for suffix, body in (('/pause', {}), ('/resume', {}), ('/rename', {'title': 'Extra'}),
+                         ('/add-reference', {'source': {'text': 'Extra'}})):
+        status, outcome = request(port, 'POST', path + suffix, body)
+        assert (status, outcome['error']) == (404, 'domain-run-not-found'), suffix
+    assert state_path.read_bytes() == saved
+    assert receipt_path.read_bytes() == old_receipt
 
 
 def test_frozen_domain_bundle_download_tracks_missing_files_and_can_retry(
@@ -1645,7 +1769,6 @@ def test_frozen_domain_bundle_download_tracks_missing_files_and_can_retry(
     assert "private-model-prose" not in json.dumps(detail)
     assert "plugin_bundle" not in request(port, "GET", "/api/domain")[1]["runs"][0]
     assert "frozen_outcome" not in request(port, "GET", "/api/domain")[1]["runs"][0]
-    assert request(port, "POST", url + "/step", {})[0] == 409
 
     connection = HTTPConnection("127.0.0.1", port, timeout=5)
     try:
@@ -1696,54 +1819,48 @@ def test_frozen_domain_bundle_download_tracks_missing_files_and_can_retry(
     assert request(port, "GET", download + "?path=state.json")[0] == 400
 
 
-def test_domain_reports_question_plan_counts_for_an_auto_sized_run(console, configuration):
+def test_domain_reports_plan_revisions_without_implying_a_fixed_question_count(console, configuration):
     port, runs = console
     configuration["config"]["data"] = {}
     assert_preview(port, configuration)
     detail = initialize(port, configuration)
-    assert detail["summary"] == {"source_count": 1, "import_count": 0, "questions": None, "trials": 1}
-    assert detail["data_plan"] is None
+    assert detail["summary"] == {"source_count": 1, "questions": None, "trials": 1}
+    assert detail["insights"]["plan_revision"] is None
     assert detail["data_counts"] == {"train": 0, "validation": 0}
 
     run_id = detail["id"]
     path = f"/api/domain/{run_id}"
     state_path = runs / run_id / "state.json"
     state = json.loads(state_path.read_bytes())
-    state.update(stage="plan_data", awaiting="plan_data", pending={"id": "a" * 32, "kind": "agent"})
+    state.update(stage="plan", awaiting="plan", pending={"id": "a" * 32, "kind": "agent"})
     atomic(state_path, state)
     status, planning = request(port, "GET", path)
     assert status == 200
-    assert planning["stage"] == "plan_data"
-    assert planning["job"] == {"operation": "plan_data", "completed": None, "total": None}
+    assert planning["stage"] == "plan"
+    assert planning["job"] == {"operation": "plan", "completed": None, "total": None}
     job_dir = state_path.parent / "jobs" / state["pending"]["id"]
     started_at = 1_700_000_000.25
     atomic(job_dir / "started.json", {"at": started_at, "process": "private-process-fixture"})
     atomic(job_dir / "progress.json", {"completed": 1, "total": 2})
-    job = {"operation": "plan_data", "completed": 1, "total": 2, "started_at": started_at}
+    job = {"operation": "plan", "completed": 1, "total": 2, "started_at": started_at}
     assert request(port, "GET", path)[1]["job"] == job
     assert request(port, "GET", path + "/summary")[1]["job"] == job
 
-    counts = {"train": 1, "validation": 1}
-    plan = {
-        "scenarios": [{"id": f"scenario-{index}", "capability": "private-capability",
-                       "description": f"private-description-{index}", "purpose": purpose}
-                      for index, purpose in enumerate(counts, 1)],
-        "counts": counts,
-    }
-    state.update(stage="build", awaiting=None, pending=None, data_plan=plan)
+    plan = {"revision": 1, "coverage": ["private-capability"], "difficulty": "private-difficulty"}
+    state.update(stage="build", awaiting=None, pending=None, case_plans=[plan])
     atomic(state_path, state)
     status, planned = request(port, "GET", path)
     assert status == 200
-    assert planned["summary"]["questions"] == sum(counts.values())
-    assert planned["data_plan"] == counts
+    assert planned["summary"]["questions"] is None
+    assert planned["insights"]["plan_revision"] == 1
     assert planned["data_counts"] == {"train": 0, "validation": 0}
     status, listing = request(port, "GET", "/api/domain")
     assert status == 200
-    assert listing["runs"][0]["data_plan"] == counts
+    assert request(port, "GET", path + "/summary")[1]["insights"]["plan_revision"] == 1
     assert "private-" not in json.dumps([planned, listing])
 
 
-def test_domain_actions_validate_and_dispatch_one_local_step(console, configuration):
+def test_domain_actions_validate_and_preserve_the_controller_lease(console, configuration):
     import fcntl
 
     port, runs = console
@@ -1759,14 +1876,14 @@ def test_domain_actions_validate_and_dispatch_one_local_step(console, configurat
     assert request(port, "POST", path + "/test",
                    {"dataset": str(runs.parent / "does-not-exist.json")}) == (404, {"error": "unknown endpoint"})
     assert request(port, "POST", path + "/resume", {"dataset": "not-an-option"})[0] == 400
-    assert request(port, "POST", path + "/step", {"recovery_note": "not-an-option"})[0] == 400
+    assert request(port, "POST", path + "/step", {"recovery_note": "not-an-option"})[0] == 404
     for invalid in (None, "   ", "Two\nlines", "a" * 81):
         status, error = request(port, "POST", path + "/rename", {"title": invalid})
         assert (status, error["error"], error["field"]) == (400, "bad-domain-title", "title")
     with (run_root / "jobs" / ".console" / "controller.lock").open("rb") as controller:
         fcntl.flock(controller, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert request(port, "GET", path)[1]["active"]
-        status, busy = request(port, "POST", path + "/step", {})
+        status, busy = request(port, "POST", path + "/resume", {})
         assert status == 409 and busy["error"] == "domain-run-active"
         status, renamed = request(port, "POST", path + "/rename", {"title": "  修订运行标题  "})
         assert status == 200 and renamed["active"]
@@ -1775,21 +1892,9 @@ def test_domain_actions_validate_and_dispatch_one_local_step(console, configurat
 
     assert state_path.read_bytes() == before
 
-    status, accepted = request(port, "POST", path + "/step", {})
-    assert status == 202, accepted
-    detail = wait_for_idle(port, run_id)
-    assert detail["title"] == renamed["title"]
-    assert detail["summary"] == initialized["summary"]
-    state = json.loads(state_path.read_bytes())
-    assert state["pending"]["kind"] == "sources"
-    assert detail["job"]["operation"] == "sources"
-    assert "private-source-text-fixture" not in json.dumps(detail)
-    result = run_root / "jobs" / state["pending"]["id"] / "result.json"
-    deadline = time.monotonic() + 15
-    while not result.exists():
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    assert json.loads(result.read_bytes())["status"] == "completed"
+    status, denied = request(port, "POST", path + "/step", {})
+    assert (status, denied["error"]) == (404, "unknown endpoint")
+    assert state_path.read_bytes() == before
 
 
 @pytest.mark.parametrize(

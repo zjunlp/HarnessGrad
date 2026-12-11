@@ -27,6 +27,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
+def offline_pi_runtime(monkeypatch):
+    """Exercise the controller and its recorded binding without launching a Pi process."""
+    from harnessgrad.customization.workflow.agents import pi
+    from harnessgrad.customization.workflow.runs import Workflow
+
+    monkeypatch.setattr(pi, 'resolve_executable', lambda env: Path(sys.executable))
+    monkeypatch.setattr(Workflow, 'runtime', lambda self: {'version': 'fixture', 'api': 'openai-completions'})
+
+
+@pytest.fixture
 def unit_check_library(tmp_path):
     from harnessgrad.plugins.library import import_package
 

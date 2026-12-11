@@ -8,7 +8,12 @@ from __future__ import annotations
 import json
 from typing import Any, NamedTuple
 
-from methods.endpoint_client import Client, EndpointError as EndpointError
+from methods.endpoint_client import (
+    Client,
+    EndpointError as EndpointError,
+    observe_transport as observe_transport,
+    validate_config as validate_endpoint,
+)
 
 from harnessgrad.improvement.contracts import reject_json_constant, unique_json_object
 

@@ -4,11 +4,15 @@ from pathlib import Path
 
 import pytest
 
+from harnessgrad.customization.workflow import candidates
 from harnessgrad.customization.workflow.contracts import configuration
-from harnessgrad.customization.workflow.engine import Workflow
+from harnessgrad.customization.workflow.runs import Workflow
 from harnessgrad.plugins import archive, catalog, install, library
 
 from test_domain_customization import ROOT, fixture_config
+
+
+pytestmark = pytest.mark.usefixtures('offline_pi_runtime')
 
 
 def official_skill(tmp_path, *, network=False):
@@ -57,11 +61,9 @@ def test_official_package_is_resolved_only_after_improve_chooses_it(tmp_path, mo
     assert not state['plugin_pins']
     assert state['plugin_catalog'] == [row]
 
-    context = flow._edit_context(state)
-    if not explicit_available:
-        assert context['plugin_options']['install_count'] == 1
-        assert 'install' not in context['plugin_options']
-    [option] = flow._plugin_options(state, flow._plugin_catalog(state).values())['install']
+    options = candidates.search(flow.root, state, 'ocean', env=flow.env)
+    [option] = options['available']
+    assert option['installable'] and not option['issues']
     assert option['ref'] == ref
     assert option['description'] == row['description']
     assert option['domains'] == ['ocean']
@@ -71,22 +73,18 @@ def test_official_package_is_resolved_only_after_improve_chooses_it(tmp_path, mo
     updated = {**row, 'download_url': row['download_url'].replace('plugins-test', 'plugins-new')}
     monkeypatch.setattr(catalog, 'list_plugins', lambda root, *, refresh: [updated])
 
-    reply = {'plugin_changes': {'install': [ref], 'remove': []}}
-    request = {'payload': {'context': context}}
-    state['awaiting'] = 'edit'
-    flow._consume(state, {'reply': reply}, 'official-skill', request=request)
-    flow._dispatch(state)
+    changes = {'install': [ref], 'remove': []}
+    candidate = candidates.assemble_candidate(flow.root, state, 'official-skill', changes, env=flow.env)
     assert downloads == [row['download_url']]
     assert library.load(ref, local).receipt() == package.receipt()
-    assert install.installed(Path(state['candidate']['path']))[0]['ref'] == ref
+    assert install.installed(Path(candidate['path']))[0]['ref'] == ref
     assert not install.installed(Path(state['current']['path']))
     assert list((flow.store.root / 'plugin-pins').glob('*.zip'))
 
     local.rename(tmp_path / 'unavailable-library')
-    state = flow.store.read()
-    state['awaiting'] = 'edit'
-    flow._consume(state, {'reply': reply}, 'another-candidate', request=request)
-    flow._dispatch(state)
+    replayed = candidates.assemble_candidate(flow.root, flow.store.read(), 'another-candidate', changes,
+                                              env=flow.env)
+    assert replayed['sha256'] == candidate['sha256']
     assert downloads == [row['download_url']]
 
 
@@ -119,7 +117,7 @@ def test_blocked_official_preinstallation_does_not_download(
 def test_preview_and_improve_apply_same_plugin_availability_rules(tmp_path, monkeypatch):
     from harnessgrad.customization.workflow import plugin_delivery
 
-    _, entry = official_skill(tmp_path, network=True)
+    package, entry = official_skill(tmp_path, network=True)
     harness = ROOT / 'base_harness' / 'codex'
     local = tmp_path / 'local'
     config = fixture_config(tmp_path)
@@ -142,8 +140,10 @@ def test_preview_and_improve_apply_same_plugin_availability_rules(tmp_path, monk
     flow = Workflow(tmp_path / 'run', env=offline_env)
     flow.initialize(configuration(config, base=tmp_path), plugin_snapshot=snapshot)
     state = flow.store.read()
-    assert not flow._edit_context(state).get('plugin_options', {}).get('install_count')
+    [option] = candidates.search(flow.root, state, env=flow.env)['available']
+    assert not option['installable'] and option['issues'] == ['offline']
     pin = flow.store.root / 'plugin-pins' / f"{entry['sha256']}.zip"
     pin.parent.mkdir()
-    pin.write_bytes(b'pinned fixture')
-    assert flow._edit_context(state)['plugin_options']['install_count'] == 1
+    archive.write(package, pin)
+    [option] = candidates.search(flow.root, state, env=flow.env)['available']
+    assert option['installable'] and not option['issues']

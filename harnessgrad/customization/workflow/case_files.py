@@ -231,7 +231,7 @@ def validate_controls(spec, tests):
 
 
 def check_controls(row, tests, *, root, sources, timeout, source_cache=None, scorer_catalog=None,
-                   scratch=None, implementation=None, pause_requested=None):
+                   scratch=None, implementation=None, pause_requested=None, control_results=None):
     from eval.verification.verifier import _verify
 
     try:
@@ -268,6 +268,7 @@ def check_controls(row, tests, *, root, sources, timeout, source_cache=None, sco
             'control': control, 'index': index, 'timeout_s': timeout}
         grading.run_control(evaluate, expected=control['score'], scratch=scratch, identity=identity,
             task_id=row['id'], operation='files', control=index, total=len(tests), pause_requested=pause_requested,
+            control_results=control_results,
             mismatch=lambda: grading.CalibrationControlIssue('file verifier failed its independently reviewed controls',
                                                                control=index))
     return {'id': row['id'], 'cases': len(tests), 'kind': 'files'}

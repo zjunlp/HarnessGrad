@@ -308,7 +308,6 @@ class ResearchSources:
         self.root = Path(run_root) / 'research-sources'
         self.policy = {} if policy is None else policy
         self.staging = None
-        self.progress = None
 
     def _temporary(self, prefix, directory):
         if self.staging is not None:
@@ -320,7 +319,7 @@ class ResearchSources:
         return self.root / _archive_id(source_id)
 
     def original(self, source_id):
-        name = self.record(source_id)['artifact'].get('filename', 'original')
+        name = self.record(source_id)['artifact'].get('filename')
         if not is_download_basename(name) or name in _RESERVED_FILENAMES:
             raise ToolError('invalid filename in web source record')
         original = self._directory(source_id) / name
@@ -411,7 +410,7 @@ class ResearchSources:
         url_locks = self.root / '.url-locks'
         url_locks.mkdir(mode=0o700, exist_ok=True)
         url_lock = url_locks / hashlib.sha256(key.encode('utf-8')).hexdigest()
-        with timeline.tags(host=host, route=route), _deadline_lock(url_lock, deadline):
+        with timeline.tags(host=host, url=url, route=route), _deadline_lock(url_lock, deadline):
             with timeline.span('web_fetch', phase='archive_lock'):
                 with _deadline_lock(self.root / '.lock', deadline):
                     _remaining(deadline)
@@ -420,7 +419,8 @@ class ResearchSources:
                 for hop in (*receipt['redirects'], receipt['final_url']):
                     self._approved_url(hop)
                 record = self.record(receipt['id'])
-                timeline.record('web_archive', 'reused', phase='cache', source_id=record['id'])
+                timeline.record('web_archive', 'reused', phase='cache', source_id=record['id'],
+                                filename=record['artifact']['filename'])
                 return record
             with self._temporary('.fetch-', self.root) as temporary:
                 directory = Path(temporary)
@@ -443,7 +443,8 @@ class ResearchSources:
                         urls[key] = {'id': record['id'], 'redirects': redirects, 'final_url': final_url}
                         urls.setdefault(final_key, {'id': record['id'], 'redirects': [], 'final_url': final_url})
                         atomic(index_path, urls)
-                    saved.update(source_id=record['id'], bytes_received=page.bytes_written)
+                    saved.update(source_id=record['id'], bytes_received=page.bytes_written,
+                                 url=final_url, filename=record['artifact']['filename'])
                 return record
 
     def _approved_url(self, url):
@@ -467,7 +468,7 @@ class ResearchSources:
         try:
             with original.open('wb') as output:
                 page = download_page(url, output, admit=admit, timeout=_remaining(deadline), proxy=proxy,
-                                     progress=self._record_progress)
+                                     progress=timeline.record)
         except ProviderError as exc:
             # The gateway chains policy errors. Expose that cause without leaking DNS or server text.
             if isinstance(exc.__cause__, ToolError):
@@ -484,12 +485,6 @@ class ResearchSources:
         if not 200 <= page.status < 300:
             raise ToolError(f'web source returned HTTP {page.status}')
         return page, visited[:-1]
-
-    def _record_progress(self, event, status, **fields):
-        timeline.record(event, status, **fields)
-        if self.progress is not None:
-            counts = {key: fields[key] for key in ('bytes_received', 'bytes_total', 'status_code') if key in fields}
-            self.progress(phase=event, phase_status=status, **counts)
 
     def _save(self, original, url, final_url, page, redirects, fallback_filename, *, route):
         source_id = f'web-{uuid4().hex}'

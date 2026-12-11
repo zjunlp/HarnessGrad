@@ -1,9 +1,13 @@
 """Executable cases use private verifiers and registered inputs."""
 
+from copy import deepcopy
+from types import SimpleNamespace
+
 import pytest
 
-from harnessgrad.customization.workflow import data
+from harnessgrad.customization.workflow import data, source_evidence
 from harnessgrad.customization.workflow.web_sources import ResearchSources
+from test_domain_customization import fixture_questions, fixture_scorer_tests
 
 
 def file_case(case_id, source='input'):
@@ -59,3 +63,51 @@ def test_local_binary_source_is_snapshotted_for_native_case_inputs(tmp_path):
     assert source['id'] == 'input' and 'text' not in source
     assert source['artifact']['kind'] == 'file'
     assert ResearchSources(run_root).original(source['artifact']['id']).read_bytes() == original
+
+
+@pytest.mark.parametrize('outcome,pair', list(data.REVIEW_OUTCOMES.items()))
+def test_single_outcome_expands_only_the_reviewers_explicit_choice(outcome, pair):
+    row = fixture_questions(1)
+    raw = {'reviews': [{'id': 'q0', 'family': 'f0', 'reason': 'Source-based review.', 'outcome': outcome,
+                        'scorer_tests': fixture_scorer_tests(row[0])}]}
+    original = deepcopy(raw)
+    result = data.normalize_reviews(raw)
+    review, = result['reviews']
+    assert (review['verdict'], review['issue']) == pair
+    assert raw == original
+
+
+@pytest.mark.parametrize('fields', [{'outcome': 'reject:none'}, {'outcome': 'uncertain:none'},
+    {'outcome': 'pass', 'verdict': 'pass', 'issue': 'none'}, {'outcome': None}])
+def test_outcome_contract_cannot_hide_a_conflict_or_infer_an_answer(fields):
+    with pytest.raises(ValueError):
+        data.normalize_reviews({'reviews': [{'id': 'q0', **fields}]})
+
+
+def test_joined_review_subject_is_rejected_with_exact_choices():
+    rows = fixture_questions(1)
+    raw = {'reviews': [{'id': 'q0', 'family': 'f0', 'reason': 'Question checked.',
+                       'outcome': 'pass', 'subject': 'question|reference|unspecified',
+                       'scorer_tests': fixture_scorer_tests(rows[0])}]}
+    corrected = deepcopy(raw)
+    corrected['reviews'][0]['subject'] = 'question'
+    with pytest.raises(ValueError, match='choose exactly one of question, reference, conversion, scorer'):
+        data.review_result(rows, raw, require_controls=True)
+    assert data.review_result(rows, corrected, require_controls=True) == rows
+
+
+def test_binary_source_location_refers_to_the_original_not_the_task_brief(tmp_path, monkeypatch):
+    original = tmp_path / 'tides.nc'
+    original.write_bytes(b'fixture')
+    monkeypatch.setattr(source_evidence, 'ResearchSources',
+                        lambda _: SimpleNamespace(original=lambda _: original))
+    sources = {'tides': {'artifact': {'kind': 'file', 'id': 'tides'}}}
+    row = {**fixture_questions(1)[0], 'sources': ['tides'],
+           'source_locations': {'tides': [{'locator': 'station A, variable water_level'}]}}
+    data.questions([row], sources=sources)
+    assert source_evidence.excerpts([row], sources, run_root=tmp_path, goal='Test range.') == {}
+
+    row['source_locations']['tides'] = [{'locator': 'goal', 'quote': 'Test range.'}]
+    data.questions([row], sources=sources)
+    with pytest.raises(ValueError, match='locator in the original file'):
+        source_evidence.excerpts([row], sources, run_root=tmp_path, goal='Test range.')

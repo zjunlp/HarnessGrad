@@ -1,10 +1,9 @@
 """Executable training evidence exposes results without private verifier inputs."""
-from copy import deepcopy
 import json
 
 import pytest
 
-from harnessgrad.customization.workflow import evidence, runtime_contract
+from harnessgrad.customization.workflow import evidence, execution
 from harnessgrad.customization.workflow.contracts import digest
 
 
@@ -36,22 +35,7 @@ def test_file_case_feedback_is_bound_to_the_public_problem_and_measured_outputs(
     expected = {'kind': 'files', 'exit_code': 1,
                 'evidence': {'missing_outputs': ['report.csv'], 'reason': 'missing_outputs'}}
     assert trial['outcome'] == expected
-    example = runtime_contract.training_example(training)
-    assert example == {'question_id': 'case-1', 'case': training[0]['question']['case'], 'outcome': expected}
-
-    context = {'training': training, 'program_facts': [], 'current_candidate_sha256': 'candidate',
-               'evidence_contract': 'references_v2'}
-    finding = {'problem': 'Missing deliverable', 'hypothesis': 'The save step is absent', 'confidence': .75,
-               'suggestion': 'Write the summary to the requested path', 'evidence_ids': [trial['evidence_id']]}
-    checked, = evidence.validate_analysis({'summary': 'Inspect task output', 'findings': [finding]}, context)['findings']
-    assert checked['evidence'] == [evidence.training_fact(row, receipt)]
-    assert checked['evidence'][0]['values']['outcome'] == expected
-    tampered = deepcopy(context)
-    tampered['training'][0]['question']['case']['goal'] = 'A different task'
-    with pytest.raises(ValueError, match='identity changed'):
-        evidence.validate_analysis({'summary': 'Inspect task output', 'findings': [finding]}, tampered)
-
-    combined = json.dumps([training, example, checked])
+    combined = json.dumps(training)
     for private in ('private source review', 'private-verifier-code', 'hidden-reference-values',
                     'scoring-runtime-private', 'raw-verifier-state', 'secret.txt'):
         assert private not in combined
@@ -75,3 +59,42 @@ def test_file_feedback_projects_named_checks_without_expected_values():
         'checks': [{'requirement': 'month-07-temperature', 'passed': False},
                    {'requirement': 'month-08-temperature', 'passed': True}],
     }
+
+
+@pytest.mark.parametrize('field', ['answer', 'trace', 'judgment', 'stderr'])
+def test_sensitive_turn_retains_receipt_but_withholds_all_original_text(monkeypatch, tmp_path, field):
+    sentinel = 'synthetic-route-key-for-offline-check'
+    monkeypatch.setenv('HG_AGENT_API_KEY', sentinel)
+    raw = {'trace': 'clean trace', 'stderr': 'clean stderr', 'exit_code': 0}
+    judgment = {'initial': [{'quote': 'clean judgment'}]}
+    submission = {'answer': 'clean answer', 'evidence': {}}
+    if field in raw:
+        raw[field] = sentinel
+    elif field == 'answer':
+        submission['answer'] = sentinel
+    else:
+        judgment['initial'][0]['quote'] = sentinel
+    monkeypatch.setattr(execution, 'score_answer', lambda *args, **kwargs: {'score': 1, 'judgment': judgment})
+    row = {'id': 'question', 'turns': [{'prompt': 'Question one', 'scoring': {'kind': 'exact'}}]}
+    result = execution._score_file_step(row['turns'][0], {}, raw, submission,
+                                        execution={}, models={}, scratch=tmp_path, actor_elapsed_s=0.2)
+    assert result['operator_text_withheld'] is True
+    assert result['answer'] == submission['answer']
+    assert result['trace'] == raw['trace']
+
+    # Preserve historical receipts whose flag was only stored on the affected turn.
+    receipt = {'identity': 'fixture-receipt', 'status': 'scored', 'candidate_sha256': 'candidate',
+               'question_sha256': digest(row), 'score': 0.5, 'trial': 0, 'sample': 'formal',
+               'answer': 'unknown raw receipt field', 'turns': [result, {
+                   'score': 0, 'answer': 'text from another turn', 'outcome': 'missing_submission'}]}
+    snapshot = json.dumps(receipt)
+    trial = _training(row, receipt)[0]['trials'][0]
+    assert trial['operator_text_withheld'] is True
+    assert trial['score'] == 0.5 and trial['trial'] == 0
+    assert trial['turns'] == [{'score': 1, 'exit_code': 0, 'elapsed_s': result['elapsed_s']},
+                              {'score': 0, 'outcome': 'missing_submission'}]
+    projected = json.dumps(trial)
+    for withheld in (sentinel, 'clean answer', 'clean judgment', 'clean trace',
+                     'text from another turn', 'unknown raw receipt field'):
+        assert withheld not in projected
+    assert json.dumps(receipt) == snapshot

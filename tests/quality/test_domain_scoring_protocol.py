@@ -1,15 +1,12 @@
-"""Fixed public scoring rules survive model agreement, imports and execution."""
+"""Explicit task and scoring constraints apply to drafting and evaluation."""
 from copy import deepcopy
-import json
 
 import pytest
 
-from harnessgrad.customization.workflow import data, execution, import_mapping
+from harnessgrad.customization.workflow import cases, data, execution
 from harnessgrad.customization.workflow.contracts import configuration
-from harnessgrad.customization.workflow.engine import Workflow
 from harnessgrad.customization.workflow.store import atomic
-from test_domain_customization import endpoint, fixture_config, fixture_questions, drive
-from test_domain_imports import input_rows
+from test_domain_customization import fixture_config, fixture_questions
 
 
 RULES = [{'kind': 'exact', 'case_sensitive': True},
@@ -78,52 +75,40 @@ def test_protocol_errors_report_all_safe_locations_without_ids_or_reference_valu
     assert rows == before
 
 
-def test_model_agreement_cannot_approve_a_protocol_violation():
-    rows = numeric_rows(2)
-    for row in rows:
-        row['turns'][1]['scoring']['absolute_tolerance'] = 0
-    records = [{'record_id': f'source-{i}', 'source_id': 'provided', 'purpose': 'train', 'content': row}
-               for i, row in enumerate(rows)]
-    plan = {'template': {key: {'field': [key]} for key in import_mapping.FIELDS}, 'explanation': 'Copy input.'}
-    reply = {'verdict': 'pass', 'reason': 'Model approves these settings.', 'checks': [
-        {'record_id': record['record_id'], 'expected': {key: record['content'][key] for key in import_mapping.FIELDS}}
-        for record in records]}
-    import_mapping.review(plan, records, reply)  # Matching model expectations alone are insufficient.
-    with pytest.raises(ValueError, match='absolute_tolerance'):
-        import_mapping.review(plan, records, reply, protocol={'turn_scoring': RULES})
+def test_typed_protocol_shape_is_validated_before_any_planning(tmp_path):
+    config = fixture_config(tmp_path)
+    config['protocol']['task_shape'] = {'task_kind': 'files'}
+    resolved = configuration(config, base=tmp_path)
+    assert resolved['protocol']['task_shape'] == {'task_kind': 'files'}
+
+    config['protocol']['turn_scoring'] = [{'kind': 'exact', 'case_sensitive': True}]
+    with pytest.raises(ValueError, match=r'protocol.task_shape conflicts with protocol.turn_scoring'):
+        configuration(config, base=tmp_path)
 
 
-def test_full_source_guard_catches_an_unsampled_bad_record_before_publication(tmp_path):
-    flow = Workflow(tmp_path / 'run'); config = fixture_config(tmp_path)
+def test_fixed_task_shape_is_enforced_for_submitted_rows_without_changing_them():
+    one = {'id': 'private-question', 'turns': [{'prompt': 'What is surface pressure?'}]}
+    two = {'id': 'private-question-2', 'turns': one['turns'] * 2}
+    file_case = {'id': 'private-file-case', 'case': {'kind': 'files'}}
+    rows = [one, two, file_case]
+    before = deepcopy(rows)
+    with pytest.raises(ValueError, match=r'protocol.task_shape: task_kind \(1 records\), turn_count \(1 records\)') as error:
+        data.assert_scoring_protocol(rows, {'task_shape': {'task_kind': 'text', 'turn_count': 1}})
+    assert 'private-' not in str(error.value)
+    assert rows == before
+    data.assert_scoring_protocol([one, file_case], {'task_shape': {'turn_count': 1}})
+    data.assert_scoring_protocol(rows, {})
+
+
+def test_generated_bad_settings_never_reach_publication(tmp_path):
+    config = fixture_config(tmp_path)
     config['protocol']['turn_scoring'] = deepcopy(RULES)
-    flow.initialize(config); state = flow.store.read()
-    rows = numeric_rows(24)
-    records = [{'record_id': f'source-{i}', 'source_id': 'provided', 'purpose': 'train', 'content': row}
-               for i, row in enumerate(rows)]
-    sample = import_mapping.examples(records, 8)
-    omitted = next(record for record in records if record not in sample)
-    omitted['content']['turns'][1]['scoring']['absolute_tolerance'] = 0
-    plan = {'template': {key: {'field': [key]} for key in import_mapping.FIELDS}, 'explanation': 'Copy input.'}
-    import_mapping.convert(sample, plan, protocol=config['protocol'])
-    state.update(awaiting='map_import', mapping_source='provided', import_records=records)
-    with pytest.raises(ValueError, match='absolute_tolerance'):
-        flow._consume(state, {'reply': plan}, 'bad-map')
-    assert not state['import_plans'] and not any(state['dataset'].values())
-
-
-def test_generated_bad_settings_never_reach_solver_or_publication(tmp_path, monkeypatch):
-    flow = Workflow(tmp_path / 'run'); config = fixture_config(tmp_path)
-    config['protocol']['turn_scoring'] = deepcopy(RULES)
-    flow.initialize(config); state = flow.store.read()
-    state.update(awaiting='build', stage='build', sources=[{'id': 'provided'}])
-    rows = numeric_rows(12); rows[-1]['turns'][1]['scoring']['relative_tolerance'] = 0.1
-    monkeypatch.setattr(flow, '_agent', lambda *a, **k: pytest.fail('must not dispatch an agent'))
+    row, = numeric_rows(1)
+    row['turns'][1]['scoring']['relative_tolerance'] = 0.1
+    atomic(tmp_path / 'draft.json', row)
     with pytest.raises(ValueError, match='relative_tolerance'):
-        flow._consume(state, {'reply': {'questions': rows}}, 'bad-build')
-    assert state['stage'] == 'build' and not any(state['dataset'].values())
-    state['verified'] = rows
-    with pytest.raises(ValueError, match='relative_tolerance'):
-        flow._publish_data(state)
+        cases.read_draft(tmp_path, 'draft.json', purpose='train', sources=config['sources'],
+                         protocol=config['protocol'], run_root=tmp_path / 'run', goal=config['goal'])
 
 
 def test_direct_measurement_refuses_wrong_settings_before_any_actor_or_runtime(tmp_path):
@@ -134,24 +119,3 @@ def test_direct_measurement_refuses_wrong_settings_before_any_actor_or_runtime(t
             run_root=root, progress=lambda _: pytest.fail('must not start'),
             actor=lambda *a, **k: pytest.fail('must not call actor'))
     assert not root.exists()
-
-
-def test_real_workers_repair_import_protocol_mismatch(tmp_path, endpoint):
-    env, requests, mode = endpoint
-    mode.update(wrong_protocol_once=True, retry_errors=True)
-    config = fixture_config(tmp_path)
-    config['protocol']['turn_scoring'] = [RULES[0]]
-    path = tmp_path / 'pool.json'; atomic(path, input_rows())
-    config['data'].update(questions=0, batch_size=4, imports=[{'path': str(path), 'purpose': 'pool'}])
-    flow = Workflow(tmp_path / 'run', env=env)
-    flow.initialize(configuration(config, base=tmp_path)); state = drive(flow, timeout=100)
-    assert state['stage'] == 'frozen', state.get('error')
-    contexts = [json.loads(r['messages'][1]['content']) for r in requests
-                if 'data builder specifying a reusable import mapping' in r['messages'][0]['content']]
-    assert len(contexts) == 2
-    assert 'case_sensitive' in contexts[1]['repair']['error']
-    assert contexts[1]['protocol']['turn_scoring'] == [RULES[0]]
-    assert contexts[1]['repair']['previous_mapping']['template']['turns'][0]['scoring']['case_sensitive'] == {'literal': False}
-    reviews = [json.loads(r['messages'][1]['content']) for r in requests
-               if 'independent data verifier reviewing a proposed import mapping' in r['messages'][0]['content']]
-    assert len(reviews) == 1  # Invalid settings are blocked before independent review.

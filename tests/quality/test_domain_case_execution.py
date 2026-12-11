@@ -7,7 +7,7 @@ import pytest
 
 from harnessgrad.core.source_tree import identity
 from eval.observe import progress as actor_progress
-from harnessgrad.customization.workflow import case_files, execution, grading, timeline
+from harnessgrad.customization.workflow import case_files, execution, grading, runtime_contract, timeline
 from harnessgrad.customization.workflow.contracts import WorkflowPaused, digest, read_json
 from test_domain_customization import fixture_config, fixture_questions, fixture_scorer_tests
 
@@ -72,6 +72,25 @@ def test_clean_missing_answer_fails_that_trial_and_continues(tmp_path, monkeypat
     phases = _timeline(root, 'actor_phase')
     assert [event['status'] for event in phases] == ['started', 'completed'] * 2
     assert all(event['job'] == 'measurement-mock' and event['fields']['operation'] == 'agent' for event in phases)
+
+
+def test_later_missing_answer_preserves_points_from_completed_turns(tmp_path, monkeypatch):
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    rows = fixture_questions(1)
+    rows[0]['turns'] *= 3
+    payload = _payload(tmp_path, rows)
+    answer = rows[0]['turns'][0]['scoring']['answers'][0]
+    submissions = iter([{'answer': answer, 'verdict': {}},
+                        {'answer': '', 'trial_evidence_output': {'answer_status': 'missing'}, 'verdict': {}}])
+
+    def actor(repo, task, **options):
+        return {'exit_code': 0, **next(submissions)}
+
+    trial, = _measure(payload, tmp_path / 'run', actor)['measurements'][rows[0]['id']]
+    assert trial['status'] == 'scored'
+    assert trial['score'] == pytest.approx(1 / 3)
+    assert [turn['score'] for turn in trial['turns']] == [1, 0, 0]
+    assert [turn['outcome'] for turn in trial['turns'][1:]] == ['missing_submission', 'not_run']
 
 
 @pytest.mark.parametrize(('fault', 'message'), [
@@ -333,3 +352,62 @@ def test_common_plugin_activation_failure_skips_formal_trials(tmp_path, monkeypa
         _measure(payload, tmp_path / 'run', actor)
     assert [task['task_id'] for task in calls] == ['plugin-activation-probe']
     assert failure.value.candidate_activation == {'code': 'plugin_preparation_failed', 'proven': True}
+
+
+def test_public_decoder_handles_nested_json_and_marker_inside_previous_content():
+    facts = {'a': 10, 'b': 5, 'q': False, 'note': '\nCurrent question:\n'}
+    first = 'Facts: ' + json.dumps(facts)
+    dialogue = [{'role': 'user', 'content': first}, {'role': 'assistant', 'content': 'REORDER'}]
+    task = runtime_contract.public_task([first, 'How many?'], dialogue)
+    decoded, current = runtime_contract.decode_goal(task['goal'])
+    assert decoded == dialogue and current == 'How many?'
+    assert json.loads(decoded[0]['content'][7:]) == facts
+    assert runtime_contract.decode_goal(first) == ([], first)
+    assert runtime_contract.public_task([first], [])['task_id'] != task['task_id']
+    assert set(task) == {'task_id', 'goal', 'submission'}
+
+
+def test_actual_sandbox_uses_history_across_fresh_turns_and_private_tmp(tmp_path, monkeypatch):
+    config = fixture_config(tmp_path)
+    source = Path(config['harness'])
+    monkeypatch.setenv('HG_AGENT_BACKEND', 'mock')
+    monkeypatch.setenv('HARNESSGRAD_WORK_ROOT', str(tmp_path / 'runtime'))
+    code = r'''
+import argparse
+import json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--task')
+parser.add_argument('--workdir')
+args = parser.parse_args()
+workdir = Path(args.workdir)
+goal = json.loads(Path(args.task).read_text())['goal']
+assert not (workdir / 'turn-cache').exists()
+assert not Path('/tmp/domain-turn-cache').exists()
+(workdir / 'turn-cache').write_text('not persistent')
+Path('/tmp/domain-turn-cache').write_text('not persistent')
+try:
+    Path(__file__).with_name('source-cache').write_text('must fail')
+except OSError:
+    pass
+else:
+    raise AssertionError('candidate source must be read-only')
+if goal.startswith('Previous conversation:\n'):
+    history, _ = json.JSONDecoder().raw_decode(goal.removeprefix('Previous conversation:\n'))
+    assert history[1] == {'role': 'assistant', 'content': '7'}
+    goal = history[0]['content']
+value = json.JSONDecoder().raw_decode(goal)[0]['quantity']
+(workdir / 'answer.txt').write_text(str(value))
+(workdir / 'trace.jsonl').write_text('{}\n')
+'''
+    (source / 'agent.py').write_text(code)
+    row = fixture_questions(1)[0]
+    row['turns'] = [{'prompt': '{"quantity":7}', 'scoring': {'kind': 'exact', 'answers': ['7'], 'case_sensitive': True}},
+                    {'prompt': 'Return the original quantity again.', 'scoring': {'kind': 'numeric', 'value': 7,
+                     'absolute_tolerance': 0, 'relative_tolerance': 0}}]
+    payload = {'config': config, 'candidate': {'path': str(source), 'sha256': identity(source)},
+               'questions': [row], 'models': {}, 'sample': 'formal', 'run_id': 'history-contract'}
+    result = execution.measure(payload, run_root=tmp_path / 'receipts', progress=lambda _: None)
+    assert result['measurements']['q0'][0]['score'] == 1
+    assert [x['answer'] for x in result['measurements']['q0'][0]['turns']] == ['7', '7']

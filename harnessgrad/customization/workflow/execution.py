@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import time
 
-from . import agents, grading, scorers, timeline
+from . import grading, scorers, timeline
 from harnessgrad.core.snapshot import collect
 
 from .contracts import UnresolvedReview, WorkflowPaused, checkpoint_pause, digest, encode, identifier, number, read_json
@@ -106,7 +106,7 @@ def score_answer(rule, answer, *, execution, scratch, judge=None, question=None,
                       rel_tol=rule['relative_tolerance'], abs_tol=rule['absolute_tolerance']))
     elif kind == 'rubric':
         return grading.assess(rule, answer, question=question, execution=execution,
-                              scratch=scratch, judge=judge or agents.invoke, identity=models,
+                              scratch=scratch, judge=judge, identity=models,
                               pause_requested=pause_requested)
     elif kind == 'command':
         score = command_score(rule, answer, timeout=execution['verify_timeout_s'], scratch=scratch)
@@ -117,7 +117,8 @@ def score_answer(rule, answer, *, execution, scratch, judge=None, question=None,
 
 def check_scorers(rows, *, execution, scratch, rubric_checks=None, models=None, judge=None,
                   file_checks=None, run_root=None, sources=None, scorer_catalog=None,
-                  scorer_checks=None, failures=None, implementation=None, pause_requested=None):
+                  scorer_checks=None, failures=None, implementation=None, pause_requested=None,
+                  control_results=None):
     from . import case_files
 
     checks = []
@@ -133,7 +134,7 @@ def check_scorers(rows, *, execution, scratch, rubric_checks=None, models=None, 
                         result = case_files.check_controls(row, controls, root=run_root, sources=source_records,
                             timeout=execution['verify_timeout_s'], source_cache=source_cache,
                             scorer_catalog=scorer_catalog, scratch=scratch, implementation=implementation,
-                            pause_requested=pause_requested)
+                            pause_requested=pause_requested, control_results=control_results)
                         calibration.update(completed=result['cases'], total=result['cases'])
                     checks.append(result)
                 except scorers.ControlMismatch as exc:
@@ -151,7 +152,7 @@ def check_scorers(rows, *, execution, scratch, rubric_checks=None, models=None, 
                         count = _check_text_controls(row, index, rubric_checks if kind == 'rubric' else scorer_checks,
                             calibration, execution=execution, scratch=scratch, judge=judge, models=models,
                             scorer_catalog=scorer_catalog, implementation=implementation,
-                            pause_requested=pause_requested)
+                            pause_requested=pause_requested, control_results=control_results)
                 except (scorers.ControlMismatch, AuthoredScorerError, subprocess.TimeoutExpired) as exc:
                     _control_failure(failures, row['id'], exc, turn=index)
                 except RubricCalibrationError as exc:
@@ -182,7 +183,7 @@ def _control_failure(failures, task_id, exc, *, turn=None):
 
 
 def _check_text_controls(row, index, controls, calibration, *, execution, scratch, judge, models,
-                         scorer_catalog, implementation, pause_requested):
+                         scorer_catalog, implementation, pause_requested, control_results):
     rule = row['turns'][index]['scoring']
     kind = rule['kind']
     declared = (controls or {}).get(row['id'], {}).get(str(index))
@@ -226,7 +227,8 @@ def _check_text_controls(row, index, controls, calibration, *, execution, scratc
                                                    control=control)
 
         grading.run_control(evaluate, expected=expected, scratch=scratch, identity=identity, total=len(cases),
-                            mismatch=mismatch, pause_requested=pause_requested, **fields)
+                            mismatch=mismatch, pause_requested=pause_requested,
+                            control_results=control_results, **fields)
         calibration['completed'] = control
     return len(cases)
 
@@ -259,8 +261,8 @@ def private_artifact_paths(run_root):
     return tuple(Path(run_root) / name for name in
                  ('state.json', timeline.FILENAME, timeline.INCOMPLETE_MARKER, 'jobs', 'observations',
                   'delivery.json', 'delivery', 'plugin-pins',
-                  'imports', 'validation-versions', 'checkpoints', 'relations', 'grading', 'tool-environment',
-                  'research-sources', 'source-snapshots'))
+                  'validation-versions', 'dataset-versions', 'checkpoints', 'grading', 'research-sources',
+                  'case-revisions', 'measurements'))
 
 
 def measure(payload, *, run_root, progress, actor=None, pause_requested=None):
@@ -331,7 +333,9 @@ def _measure(payload, *, run_root, progress, actor=None, pause_requested=None):
     # A worker retry keeps completed observations and turn checkpoints, but never
     # trusts a workspace left behind by an interrupted source copy or Git setup.
     checkpoint_pause(pause_requested)
-    with tempfile.TemporaryDirectory(prefix='.harness-', dir=cache) as directory:
+    staging = Path(run_root) / 'measurement-staging'
+    staging.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.harness-', dir=staging) as directory:
         repo = Path(directory) / 'harness'
         with timeline.span('measurement_setup', operation='stage_candidate'):
             _stage_candidate(payload['candidate'], repo)
@@ -461,8 +465,7 @@ def _measure_trials(payload, *, run_root, cache, repo, measurement_id, progress,
     launch = {'sandbox': True, 'timeout_s': execution['actor_timeout_s'],
               'verify_timeout_s': execution['verify_timeout_s'], 'run_id': payload['run_id'],
               'run_seed': config['seed'], 'harness_runtime_identity': runtime_id,
-              '_private_paths': (*private_artifact_paths(run_root),
-                                 *(Path(item['path']) for item in config['data'].get('imports', [])))}
+              '_private_paths': private_artifact_paths(run_root)}
     progress({'completed': 0, 'total': total, 'measurement_id': measurement_id})
     checkpoint_pause(pause_requested)
     if payload.get('plugin_activation_probe'):
@@ -534,8 +537,16 @@ def _measure_trials(payload, *, run_root, cache, repo, measurement_id, progress,
         first_error.measurement_failures = {'unmeasured': sum(errors.values()), 'error_types': dict(errors)}
         first_error.measurement_issues = issues
         first_error.measurement_partial = {'measurement_id': measurement_id, 'completed': complete, 'total': total}
+        first_error.measurement_observations = observation_index(results)
         raise first_error
     return {'measurements': results, 'measurement_id': measurement_id}
+
+
+def observation_index(measurements):
+    """Index existing receipts without copying submissions or private evaluator records."""
+    return {case_id: [{key: trial[key] for key in ('identity', 'trial', 'score', 'execution_sha256')
+                       if key in trial} for trial in trials]
+            for case_id, trials in measurements.items()}
 
 
 def _check_actor_result(raw, *, failed_delivery=False, outcome=None):
@@ -697,10 +708,13 @@ def _measure_file_steps(recipe, key, *, actor, repo, attempt_root, trial_root, r
                 timeline.record('trial_turn', 'skipped', turn=turn, code='prior_turn_missing_submission')
             results.extend({'score': 0.0, 'answer': '', 'outcome': 'not_run'}
                            for _ in steps[index + 1:])
-            return {'turns': results, 'score': 0.0}
+            break
         dialogue += [{'role': 'user', 'content': step['task']['goal']},
                      {'role': 'assistant', 'content': result['answer']}]
-    return {'turns': results, 'score': sum(item['score'] for item in results) / len(results)}
+    receipt = {'turns': results, 'score': sum(item['score'] for item in results) / len(results)}
+    if any(turn.get('operator_text_withheld') for turn in results):
+        receipt['operator_text_withheld'] = True
+    return receipt
 
 
 def _verify_delivery(raw, outputs, *, text_answer, outcome=None):
@@ -759,8 +773,9 @@ def _verify_delivery(raw, outputs, *, text_answer, outcome=None):
 def _score_file_step(step, task, raw, submission, *, execution, models, scratch, actor_elapsed_s,
                      pause_requested=None):
     if 'scoring' not in step:
-        return {'score': submission['score'], 'outcome': {'kind': 'files', 'evidence': submission['evidence'],
-                'exit_code': raw.get('exit_code'), 'elapsed_s': actor_elapsed_s}}
+        result = {'score': submission['score'], 'outcome': {'kind': 'files', 'evidence': submission['evidence'],
+                  'exit_code': raw.get('exit_code'), 'elapsed_s': actor_elapsed_s}}
+        return _flag_operator_withholding(result, raw)
     answer = submission['answer']
     started = time.monotonic()
     if submission['evidence'].get('missing_outputs'):
@@ -768,5 +783,26 @@ def _score_file_step(step, task, raw, submission, *, execution, models, scratch,
     else:
         scored = score_answer(step['scoring'], answer, execution=execution, scratch=scratch,
                               question=task, models=models, pause_requested=pause_requested)
-    return {**scored, 'answer': answer, 'trace': raw.get('trace', ''), 'exit_code': raw.get('exit_code'),
-            'elapsed_s': actor_elapsed_s + time.monotonic() - started}
+    result = {**scored, 'answer': answer, 'trace': raw.get('trace', ''), 'exit_code': raw.get('exit_code'),
+              'elapsed_s': actor_elapsed_s + time.monotonic() - started}
+    return _flag_operator_withholding(result, raw)
+
+
+def _flag_operator_withholding(result, *evidence):
+    """Mark sensitive evidence while the actor's temporary route credential is still known."""
+    credential = os.environ.get('HG_AGENT_API_KEY')
+    if not credential:
+        return result
+
+    def contains(value):
+        if isinstance(value, str):
+            return credential in value
+        if isinstance(value, dict):
+            return any(contains(key) or contains(item) for key, item in value.items())
+        if isinstance(value, (list, tuple)):
+            return any(contains(item) for item in value)
+        return False
+
+    if contains(result) or contains(evidence):
+        result['operator_text_withheld'] = True
+    return result

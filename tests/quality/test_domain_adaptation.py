@@ -4,8 +4,11 @@ from pathlib import Path
 import pytest
 
 from harnessgrad.core.source_tree import identity
-from harnessgrad.customization.workflow.engine import Workflow
+from harnessgrad.customization.workflow.runs import Workflow
 from test_domain_customization import fixture_config
+
+
+pytestmark = pytest.mark.usefixtures('offline_pi_runtime')
 
 
 @pytest.fixture
@@ -40,7 +43,7 @@ def test_initialization_copies_prepared_base_without_rewriting_it(tmp_path, base
 
     state = flow.store.read()
     baseline = Path(state['current']['path'])
-    assert state['stage'] == 'sources'
+    assert state['runner'] == 'pi'
     assert baseline != source
     assert identity(baseline) == state['current']['sha256'] == before
     assert identity(source) == before

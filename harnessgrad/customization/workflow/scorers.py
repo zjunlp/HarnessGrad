@@ -1,6 +1,6 @@
 """Private reusable scoring scripts registered by the data builder."""
 
-from .contracts import identifier, text
+from .contracts import digest, identifier, text
 
 
 class ControlMismatch(ValueError):
@@ -28,19 +28,6 @@ def register(existing, definitions):
             raise ValueError(f'shared scorer {scorer_id} has invalid Python syntax at line {exc.lineno}') from exc
         catalog[scorer_id] = dict(definition)
     return catalog
-
-
-def register_for_task(existing, definitions, row):
-    """Check only definitions a draft depends on, then retain immutable IDs."""
-    kind = 'files' if 'case' in row else 'text'
-    rules = ([row['case']['verifier']] if kind == 'files' else
-             [turn['scoring'] for turn in row['turns']])
-    needed = {identifier(rule['scorer']) for rule in rules if isinstance(rule, dict) and 'scorer' in rule}
-    if not needed:
-        return existing
-    if not isinstance(definitions, dict):
-        raise ValueError('scorers must map IDs to script definitions')
-    return register(existing, {sid: definitions[sid] for sid in needed if sid in definitions})
 
 
 def _definition(catalog, scorer_id, kind):
@@ -76,3 +63,21 @@ def used(rows, catalog):
                 scorer_id = rule['scorer']
                 selected[scorer_id] = _definition(catalog, scorer_id, kind)
     return selected
+
+
+def snapshot(rows, catalog, versions):
+    """Keep only the private definitions and versions required by these rows."""
+    selected = used(rows, catalog)
+    if not selected:
+        return {}
+    # A saved catalog may predate explicit registration receipts.
+    selected_versions = {name: versions.get(name) or digest(definition)
+                         for name, definition in selected.items()}
+    return {'scorers': selected, 'scorer_versions': selected_versions}
+
+
+def validation_snapshot(state, rows):
+    """Build the validation archive payload and its stable version digest."""
+    definitions = snapshot(rows, state.get('scorers', {}), state.get('scorer_versions', {}))
+    archive = {'questions': rows, **definitions}
+    return archive, digest(archive if definitions else rows)

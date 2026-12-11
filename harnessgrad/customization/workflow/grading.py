@@ -7,11 +7,7 @@ import uuid
 
 from . import scorers, timeline
 from .contracts import UnresolvedReview, checkpoint_pause, digest, read_json, text
-from .store import atomic
-
-
-def criterion_text(criterion):
-    return criterion if isinstance(criterion, str) else criterion['requirement']
+from .store import atomic, lock
 
 
 def validate(reply, context):
@@ -59,7 +55,7 @@ class CalibrationControlIssue(scorers.ControlMismatch):
 
 
 def run_control(evaluate, *, expected, scratch, identity, control, total, pause_requested,
-                mismatch, **fields):
+                mismatch, control_results=None, **fields):
     """Reuse a known control verdict only when its complete private input identity is pinned."""
     checkpoint_pause(pause_requested)
     receipt = None
@@ -68,12 +64,16 @@ def run_control(evaluate, *, expected, scratch, identity, control, total, pause_
         receipt = Path(scratch) / 'controls' / (binding + '.json')
     with (timeline.tags(control=control, **fields),
           timeline.span('scorer_control', total=total) as event):
+        outcome = {'control': control, 'kind': fields['operation'],
+                   'task_id': fields['task_id'], 'turn': fields.get('turn')}
         if receipt is not None and receipt.exists():
             saved = read_json(receipt)
             if saved.get('binding') != binding or type(saved.get('matched')) is not bool:
                 raise ValueError('invalid saved scorer control receipt')
             matched = saved['matched']
             event['status'] = 'reused'
+            if 'actual' in saved:
+                outcome['actual'] = saved['actual']
         else:
             try:
                 value = evaluate()
@@ -85,12 +85,15 @@ def run_control(evaluate, *, expected, scratch, identity, control, total, pause_
                 exc.control = control
                 raise
             matched = value == expected
+            outcome['actual'] = value
             if type(value) in (int, float):
                 event['score'] = value
             if receipt is not None:
                 atomic(receipt, {'binding': binding, 'matched': matched,
                                  'task_id': fields['task_id'], 'turn': fields.get('turn'),
-                                 'control': control, 'kind': fields['operation']})
+                                 'control': control, 'kind': fields['operation'], 'actual': value})
+        if control_results is not None:
+            control_results.append({**outcome, 'matched': matched})
         if not matched:
             event['code'] = 'control_mismatch'
             raise mismatch()
@@ -108,8 +111,9 @@ def assess(rule, answer, *, question, execution, scratch, judge, identity, pause
         operation = filename.removesuffix('.json')
         path = root / filename
         criteria = len(request['criteria'])
-        with timeline.span('rubric_assessment', role=role, operation=operation, total=criteria,
-                           timeout_s=execution['request_timeout_s']) as event:
+        with (lock(root / '.assessment.lock'),
+              timeline.span('rubric_assessment', role=role, operation=operation, total=criteria,
+                            timeout_s=execution['request_timeout_s']) as event):
             if path.exists():
                 saved = read_json(path)
                 if saved['binding'] != receipt_binding:
@@ -122,18 +126,20 @@ def assess(rule, answer, *, question, execution, scratch, judge, identity, pause
             record = {'role': role, 'binding': receipt_binding, 'context': request}
             atomic(attempt, {**record, 'status': 'started'})
             try:
-                output = judge(role, request, timeout=execution['request_timeout_s'])
-                checked = validate(output['reply'], request)
+                if judge is None:
+                    from .evaluation.judge import invoke
+                    output = invoke(role, request, timeout=execution['request_timeout_s'],
+                                    pause_requested=pause_requested)
+                else:
+                    output = judge(role, request, timeout=execution['request_timeout_s'])
+                output = {**output, 'reply': validate(output['reply'], request)}
             except Exception as exc:
                 # Detailed model data stays on the evaluator side, never in Main's error.
                 record.update(status='failed', error_type=type(exc).__name__, elapsed_s=time.monotonic() - started)
                 if 'output' in locals():
                     record['output'] = output
-                if hasattr(exc, 'repairs'):
-                    record['repairs'] = exc.repairs
                 atomic(attempt, record)
                 raise
-            output = {**output, 'reply': checked}
             atomic(path, {'binding': receipt_binding, 'output': output})
             atomic(attempt, {**record, 'status': 'completed',
                              'output': output, 'elapsed_s': time.monotonic() - started})
@@ -145,7 +151,7 @@ def assess(rule, answer, *, question, execution, scratch, judge, identity, pause
     fraction = execution.get('judge_audit_fraction', 0.1)
     sampled = int(binding[:16], 16) / 2**64 < fraction
     review = None
-    if sampled or 'uncertain' in initial or first.get('contract_repairs'):
+    if sampled or 'uncertain' in initial:
         # Fresh call receives the same materials, not the first verdict/reason.
         review = call('judge_review', 'review.json')
     resolved = initial[:]
