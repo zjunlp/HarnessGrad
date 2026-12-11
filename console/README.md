@@ -143,22 +143,24 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 
 展开 **进阶设置** 后可向下滚动，填写评测要求、参考材料、开发任务、评分与运行参数。生成任务时，构题 Agent 可以引用任务描述，也会使用用户另加的参考材料。可在「参考材料」粘贴文字、填写公开 HTTPS 网址或添加服务端可访问的文件路径。相对路径以配置的基准目录为准，留空使用 Console 的平台目录。
 
-未导入开发数据时，「生成任务数」和「验证任务占比」可分别留空，由构题 Agent 按能力和独立场景规划训练和验证任务。显式指定总数时，至少需要两道独立题。也可导入 JSON、JSONL 或 CSV 格式的开发问答。导入时填写需要追加的题数，有待划分题且没有指定验证集时填写验证占比。正式测试集在定制流程之外。
+「生成任务数」和「验证任务占比」可分别留空，由构题 Agent 按能力和独立场景规划训练和验证任务。显式指定总数时，至少需要两道独立题。当前 Pi 流程根据任务描述和参考资料构题。正式测试集在定制流程之外。
 
-在支持的官方模型线路上，构题和改进 Agent 通过各自的模型请求按需联网搜索公开资料。模型服务会收到角色上下文。构题 Agent 可以另外打开网页、下载并分析资料。被测 Harness 的外部知识和联网权限由评测设置单独控制。
+服务端配置 `HG_CUSTOMIZATION_SEARCH_URL` 后，构题和改进 Agent 可通过 SearXNG 搜索公开资料，也可抓取网页或文件。被测 Harness 的外部知识和联网权限由评测设置单独控制。
 
-底座需要事先准备好并通过初始化检查。展开 **进阶设置 → 插件与联网状态**，可查看当前底座和答题规则下可选的插件数量，以及流程模型的原生 Web Search 适配状态。目录下载权限也影响可选范围。改进 Agent 自行通过安装、移除、新建或派生插件提出候选改进。「编辑 Harness」是单独的源码编辑入口。
+底座需要事先准备好并通过初始化检查。展开 **进阶设置 → 插件与联网状态**，可查看当前底座和答题规则下可选的插件数量及搜索工具配置状态。目录下载权限也影响可选范围。改进 Agent 可通过安装、移除、新建或派生插件提出候选改进。「编辑 Harness」是单独的源码编辑入口。
 
-「运行历史」可打开已有运行，列表和轮询读取轻量进度。运行详情分别显示本轮的 Codex CLI 和 HarnessGrad 适配器版本。宽屏详情页将当前阶段、关键指标和运行操作集中在右侧，滚动查看资料和评测记录时仍可操作。展开「已发布的题目」或「比较历史」可按需翻页。请求暂停后，后台保存当前作业结果再停止派发。资料读取失败时，可以在原运行重试或替换失败项。冻结版本、开发评测记录和插件交付信息保存在运行目录中。
+从「运行历史」打开 Pi 定制运行。详情页提供「运行过程」「资料库」「评测题库」「评测结果」「插件改进」「交付产物」六个入口。点击记录可在面板查看只读详情，并跟随链接核对相关任务、资料、题稿版本或评测。概览显示当前进展，可查看「本次配置」和已记录的 Pi 耗时与用量。详情按需加载，只展示该次运行已保存的记录。[运行记录查看指南](../docs/domain-customization.md#inspect-a-run-in-console)
+
+暂停后，可在当前运行补充参考资料或重试失败项。恢复运行会保留已保存的工作。记录会过滤凭据和内部信息，供 Console 操作人员查看。题面与正式评测证据可能包含敏感内容，分享前请检查。
 
 冻结后的运行详情显示结束原因、目标达成情况、底座版本、插件变更和交付状态。点击「下载插件包」时验证归档内容，并返回包含安装清单和所需插件 ZIP 的归档。解压后可从原始底座重装采纳的结果。如果交付文件缺失或损坏，点击「重新打包」，流程会尝试从运行保留的插件副本恢复。[插件包重装说明](../docs/harness-plugins.md#reinstall-a-domain-plugin-bundle)
 
-- 在 **设置 → 模型 → 定制 Harness** 查看流程模型、答题模型、评分模型和复评模型。点某项的「编辑」可使用服务端配置，或独立填写服务地址、模型名称和 API 密钥。答题模型用于 Codex 定制运行。评分默认沿用流程模型，复评默认沿用评分模型，也可在表单里显式选择沿用。配置流程模型的地址和名称后，该行显示原生 Web Search 的适配状态。**编辑 Harness** 页签配置源码编辑助手。
-- 定制运行按角色使用网页保存的配置。选用服务端配置时，Console 默认读取工作树根目录的 `.env`，也可通过 `HG_CONSOLE_DOMAIN_ENV_FILE` 指定绝对路径。所选文件优先于进程环境。API 密钥保存在服务端。可直接测试已就绪的模型，也可在表单里先测试当前输入，再保存。测试发一次简短请求。Codex 答题使用流式 Responses，流程、评分和复评使用 Chat Completions。启动预检校验实际使用的配置，显式指定量表评分时也检查评分配置。运行中遇到首次评分校准问题时，可保留验过的题，在修正配置后重试评分。
+- 在 **设置 → 模型 → 定制 Harness** 查看流程模型、答题模型、评分模型和复评模型。点某项的「编辑」可使用服务端配置，或独立填写服务地址、模型名称和 API 密钥。答题模型用于 Codex 定制运行。评分默认沿用流程模型，复评默认沿用评分模型，也可在表单里显式选择沿用。**编辑 Harness** 页签配置源码编辑助手。
+- 定制运行按角色使用网页保存的配置。选用服务端配置时，Console 默认读取工作树根目录的 `.env`，也可通过 `HG_CONSOLE_DOMAIN_ENV_FILE` 指定绝对路径。所选文件优先于进程环境。API 密钥保存在服务端。可直接测试已就绪的模型，也可在表单里先测试当前输入，再保存。测试发一次简短请求。Codex 答题使用流式 Responses。Pi 流程默认使用 Chat Completions，也可通过 `HG_CUSTOMIZATION_PI_WIRE_API=openai-responses` 选择兼容的 Responses 接口。评分和复评使用 Chat Completions。
 - 服务端可用 `HG_CUSTOMIZATION_ACTOR_MODEL`、`HG_CUSTOMIZATION_ACTOR_BASE_URL` 和 `HG_CUSTOMIZATION_ACTOR_API_KEY` 单独配置定制流程的答题模型。三项全部留空时沿用 `HG_AGENT_*`。以 Codex 为底座时，网页保存的答题模型优先。
 - 领域运行默认保存到 `$XDG_STATE_HOME/harnessgrad/console/domain-runs`（未设置时使用 `~/.local/state`）。配置了外置 Console 状态目录时，使用该目录下的 `domain-runs`。可用 `HG_CONSOLE_DOMAIN_RUNS` 指定另一个 checkout 外的绝对路径。
 - 下载的参考资料默认保存在运行目录下的 `research-sources/`。在 Console 读取的配置文件或服务端进程环境中设置 `HG_CUSTOMIZATION_DOWNLOAD_DIR`，可为新运行指定独立的下载根目录。设置值为服务器上的绝对路径，每次运行有自己的子目录。
-- 运行由后台进程推进。刷新页面或重启 Console 后，可从同一运行列表继续查看。领域流程沿用命令行要求，需要 Linux、Python 3.12+、Git 和可用的 Bubblewrap。
+- 运行由后台进程推进。刷新页面或重启 Console 后，可从同一运行列表继续查看。领域流程沿用命令行要求，需要 Linux、Python 3.12+、Git、可用的 Bubblewrap 和 Pi CLI。
 
 [领域定制配置和操作指南](../docs/domain-customization.md)
 
@@ -235,12 +237,14 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 | --- | --- |
 | `GET /api/domain/base-harnesses` | 查看可选底座名称及服务端已安装的 Codex CLI 版本 |
 | `GET /api/domain/plugin-availability?base=codex&external=0&network=0` | 查看本轮可选插件数和限制原因。使用 `version` 指定安装版本，两个开关用 `0` 或 `1` |
-| `GET /api/domain`、`GET /api/domain/<id>/summary` | 读取运行列表和轻量进度 |
+| `GET /api/domain`、`GET /api/domain/<id>/summary` | 读取 Pi 定制运行列表和轻量进度。预检期间也返回已选的 Codex 版本和运行配置摘要 |
 | `GET /api/domain/<id>` | 查看运行详情和最近一次比较 |
-| `GET /api/domain/<id>/observations?kind=comparisons&page=1` | 分页读取比较历史。查阅题干时使用 `kind=tasks`，并指定 `split=train` 或 `split=validation` |
+| `GET /api/domain/<id>/activity` | 读取近期活动。传入 `before` 游标可读取更早的活动 |
+| `GET /api/domain/<id>/records?section=tasks&page=1` | 分页读取题目、资料、评测或插件改动。用 `q` 搜索，或用 `status`、`kind`、`purpose`、`category` 筛选 |
+| `GET /api/domain/<id>/records?section=tasks&id=<record-id>` | 查看单条记录。题目 ID 可带 `@<version>` 查看指定题稿版本 |
 | `GET /api/domain/<id>/plugin-bundle` | 下载经校验的冻结交付 ZIP |
 | `POST /api/domain/preview`、`POST /api/domain` | 预检和创建运行。指定 `harness_version` 时，创建请求同时携带预检返回的 `installation.sha256`，字段名为 `installation_sha256` |
-| `POST /api/domain/<id>/step`、`/resume`、`/pause` | 单步、继续、请求在安全检查点暂停。`resume` 可提交恢复说明或确认切换流程模型。对冻结运行调用 `resume` 可重试打包或入库 |
+| `POST /api/domain/<id>/resume`、`/pause` | 继续运行或请求在安全检查点暂停。`resume` 可提交恢复说明或确认切换流程模型。对冻结运行调用 `resume` 可重试打包或入库 |
 | `POST /api/domain/<id>/add-reference` | 在作业边界给未冻结的运行补充资料。在 `source` 中提供一个 `path`、`url` 或 `text` |
 | `POST /api/domain/<id>/retry-reference` | 重试指定 `source_id`。可在 `replacement` 中提供一个 `path`、`url` 或 `text` |
 

@@ -11,7 +11,7 @@ supported. No service imports the server to recover configuration or state.
 | [`runs/`](runs/) | Record and snapshot loading, run and round history, traces, comparisons, health, evidence export and explanations. |
 | [`experiments/`](experiments/) | Launch options, method and baseline catalogues, custom methods, preflight, detached launch and logs. |
 | [`harness/`](harness/) | Candidate storage, round recovery, trial runs, workbench edits and assistant protocols. |
-| [`domain/`](domain/) | Domain run creation, detached controls and aggregate status. The canonical workflow owns initialization, execution, scoring and acceptance. |
+| [`customization/`](customization/) | Customization run creation, detached controls and aggregate status. The canonical workflow owns initialization, execution, scoring and acceptance. |
 | [`submission/`](submission/) | Submission service lifecycle and environment, durable admission, queue, quotas, retention and driver handoff. |
 | [`common/`](common/) | Endpoint settings, resolved path containment and serialization. |
 | [`frontend/`](frontend/) | React and TypeScript Console. Pages own their UI, and the shared shell owns navigation and preferences. Tailwind CSS v4 provides utilities and shared styles. |

@@ -226,7 +226,7 @@ The workflow starts with a domain task. Develop a harness on examples you can tr
 
 <p align="center"><a href=".github/assets/showcase/ocean.gif"><img src=".github/assets/showcase/ocean.gif" alt="Ocean Harness assembles research evidence and returns a sourced answer" width="800"></a></p>
 
-Provide your goal, rules and representative examples. The workflow prepares training and validation tasks that accept text answers or files such as a CSV and a plot. Reference materials and supplied development data are optional. Formal test sets stay outside the workflow.
+Provide your goal, rules, representative examples and any reference materials. The workflow prepares training and validation tasks that accept text answers or files such as a CSV and a plot. Formal test sets stay outside the workflow.
 
 The workflow measures a prepared base harness, uses training results to propose plugin changes, and compares one candidate at a time on validation tasks. It freezes the adopted version and records its validation results and plugin bundle status for delivery. [Customization workflow](docs/domain-customization.md) · [Plugin library and supported formats](docs/harness-plugins.md)
 
