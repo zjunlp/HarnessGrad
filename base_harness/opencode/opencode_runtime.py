@@ -37,6 +37,8 @@ RELEASES = {
               "2447043d446e3de367d76f2b9b46983d317c53ec058e020178b13ec096c02181"),
     "2.5.0": ("2f98ccdfaeb230b02cefc2088cf550bd35bc4e25118d1e4def4da953acd3e128",
               "ad7ec72fd40aa52e8d0e08061b1084f2eb3416a4eeb505078ec402c6f47e6bb5"),
+    "2.5.1": ("44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def",
+              "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b"),
 }
 SOURCE_RELEASES = {
     "2.4.2": ("fc31a485317970bcf6be7b431a9830aaef875731",
@@ -49,6 +51,8 @@ SOURCE_RELEASES = {
               "053bcf461a4a9e9fdaa61a78e3b184689da1dbf91bded696b6dc29cd4843a20f"),
     "2.5.0": ("e6b216fd824d02493c7696e0dd012ddead3e6135",
               "db0a2058e44a694dad241f471f0bbd32944f690b5fd56fe02ea1718c8e8c9adf"),
+    "2.5.1": ("d98c6c183c72d0f9aa66108721b2a27c04936df2",
+              "b1caaf0d861e96c3e40bbb1063ed12c80d2042062d89899f53b9e2e2f5cd3aa7"),
 }
 UNVERIFIED_RECEIPT = "unverified-installation.json"
 

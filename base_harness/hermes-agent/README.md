@@ -4,7 +4,7 @@ Install on Linux x86-64 with Git and uv on `PATH`.
 
 The default mode is `editable`. Select `--mode fixed` to improve the adapter
 against a fixed Hermes runtime.
-Omitting `--version` selects the latest verified release, currently `1.0.0`.
+Omitting `--version` selects the latest verified release, currently `1.0.1`.
 An exact unverified version prints a warning to stderr and attempts to use that
 release's Git tag and `uv.lock`. The installer records the resolved commit and selects exact
 public registry pins for the Linux x86-64 Python environment. A successful
@@ -16,8 +16,8 @@ harnessgrad run --dataset demo --tasks t01 --harness-path "$hermes_harness" \
   --rounds 0 --improver none
 ```
 
-The installer verifies tag `v1.0.0` against commit
-`2e0157dd930767521e3f9ed1a7f61a7b59a0576d` in a bare Git cache and exports
+The installer verifies tag `v1.0.1` against commit
+`1432f26bd6df5474ce36fb3c77acf4555de283c7` in a bare Git cache and exports
 the headless source into the base candidate's `hermes/` directory. The source
 includes the upstream license, Python packages, and runtime resources. The
 export excludes upstream CI, tests, evaluations, the website, contributor
@@ -49,9 +49,9 @@ The installer provisions CPython 3.14.10 and prepares the base dependencies
 through HarnessGrad's managed Python runtime. The candidate's
 `requirements.lock` pins the Linux x86-64 base dependencies selected from the
 upstream release's `hermes/uv.lock`, including the `cryptography` and `pillow`
-overrides for `1.0.0`. A source-only edit reuses the dependency environment.
-Both install modes use that same locked
-environment. To change Python dependencies for an editable candidate, update
+overrides for `1.0.0` and `1.0.1`. Both versions use the same lockfile. A source-only
+edit reuses the dependency environment in either mode.
+To change Python dependencies for an editable candidate, update
 its `requirements.lock`. Any new wheels must be available in the operator's
 offline cache before evaluation. Use the same managed runtime store during
 fixed installation and runs if you configure `HG_HARNESS_RUNTIME_ROOT`.

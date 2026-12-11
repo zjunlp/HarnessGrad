@@ -29,9 +29,11 @@ VERIFIED_REQUIREMENTS = {
     "0.23.4": "requirements.lock",
     "0.23.6": "requirements-0.23.6.lock",
     "1.0.0": "requirements-1.0.0.lock",
+    "1.0.1": "requirements-1.0.0.lock",
 }
 VERIFIED_OVERRIDES = {
     "1.0.0": ["cryptography", "pillow"],
+    "1.0.1": ["cryptography", "pillow"],
 }
 
 # These trees belong to upstream CI, evaluation, docs, or desktop/mobile builds.

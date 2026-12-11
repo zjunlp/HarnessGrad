@@ -155,12 +155,12 @@ STRICT_IDENTITY_SITES = {
     'tools/prepare_h0.py:149': 'Candidate runtime admission returns a validated identity JSON envelope.',
     'tools/prepare_h0.py:188': 'Verification preflight returns a validated context JSON envelope.',
     'tools/prepare_ds1000_runtime.py:161': 'Interpreter target probe returns a structured platform identity.',
-    'tools/install_harness.py:139': 'Node and npm version strings must match exact pinned versions.',
+    'tools/install_harness.py:144': 'Node and npm version strings must match exact pinned versions.',
     'base_harness/claude-code/claude_runtime.py:40': 'Native Claude version output must exactly identify the bound release.',
     'tools/harness_setup/configure_claude_harness.py:30': 'Sandboxed Claude version output must exactly match the bound native executable.',
     'tools/harness_setup/configure_opencode_harness.py:59': 'OpenCode version output must match the selected installation.',
-    'tools/harness_setup/configure_openclaw_harness.py:134': 'OpenClaw and Node version output must match the selected installation.',
-    'tools/harness_setup/configure_openclaw_harness.py:153': 'OpenClaw runtime projection must fail on malformed subprocess output.',
+    'tools/harness_setup/configure_openclaw_harness.py:136': 'OpenClaw and Node version output must match the selected installation.',
+    'tools/harness_setup/configure_openclaw_harness.py:155': 'OpenClaw runtime projection must fail on malformed subprocess output.',
     'tools/launch_appworld_harness_baselines.py:118': 'Git commit output must be an exact ASCII source identity.',
 }
 

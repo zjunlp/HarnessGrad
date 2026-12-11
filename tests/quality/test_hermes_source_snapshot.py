@@ -119,12 +119,14 @@ def release(tmp_path, monkeypatch):
     git(upstream, "tag", "v0.23.5")
     git(upstream, "tag", "v0.23.6")
     git(upstream, "tag", "v1.0.0")
+    git(upstream, "tag", "v1.0.1")
     pin = git(upstream, "rev-parse", "HEAD").decode().strip()
 
     monkeypatch.setattr(hermes, "UPSTREAM", str(upstream))
     monkeypatch.setitem(hermes.RELEASES, "0.23.4", pin)
     monkeypatch.setitem(hermes.RELEASES, "0.23.6", pin)
     monkeypatch.setitem(hermes.RELEASES, "1.0.0", pin)
+    monkeypatch.setitem(hermes.RELEASES, "1.0.1", pin)
     artifact = {"python": "/usr/bin/python3", "runtime_paths": ["/usr/bin/python3"]}
     monkeypatch.setattr(hermes, "_prepare_python", lambda _: artifact)
     monkeypatch.setattr(hermes, "_probe", lambda candidate, artifact:
@@ -298,6 +300,7 @@ def test_verified_hermes_selects_the_release_lock_in_both_modes(release, monkeyp
         ("0.23.4", "requirements.lock", ["pillow"]),
         ("0.23.6", "requirements-0.23.6.lock", ["pillow"]),
         ("1.0.0", "requirements-1.0.0.lock", ["cryptography", "pillow"]),
+        ("1.0.1", "requirements-1.0.0.lock", ["cryptography", "pillow"]),
     ):
         expected = (hermes.TEMPLATE / requirements).read_bytes()
         editable = hermes.install(version, root)
