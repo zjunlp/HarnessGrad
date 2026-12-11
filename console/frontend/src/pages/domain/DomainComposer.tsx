@@ -3,7 +3,6 @@ import type { FormEvent } from 'react';
 import { FieldError, Tooltip } from '../../components/primitives/Feedback';
 import Select from '../../components/primitives/Select';
 import { ApiError, postJson } from '../../core/http';
-import type { NativeWebSearchCapability } from '../../core/modelCapabilities';
 import { navigate, useNavigationGuard } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
@@ -17,6 +16,7 @@ import {
 import type { CreateBody, DomainHarnessCatalogue, DomainPreview, FormDraft, PreviewProblem, RunDetail } from './model';
 
 const individuallySummarized = new Set<keyof FormDraft>(['sources', 'source-text', 'fraction', 'target']);
+const requirementId = 'domain-start-requirement';
 type Pending = { controller: AbortController; stage: 'checking' | 'sending' };
 
 export default function DomainComposer({ onCreated }: { onCreated: (detail: RunDetail) => void }) {
@@ -43,7 +43,6 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
   const [advancedProblem, setAdvancedProblem] = useState<PreviewProblem | null>(null);
   const [status, setStatus] = useState<Pending['stage'] | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [previewSearch, setPreviewSearch] = useState<NativeWebSearchCapability>();
   const pending = useRef<Pending | null>(null);
   const formElement = useRef<HTMLFormElement>(null);
   const startButton = useRef<HTMLButtonElement>(null);
@@ -82,7 +81,7 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
     const fieldIssue = formElement.current && advancedFieldProblem(formElement.current, tx);
     if (fieldIssue) return fieldIssue;
     const draftIssue = validateAdvancedDraft(form);
-    if (draftIssue) return previewProblem(draftIssue, null, undefined, tx, language, false);
+    if (draftIssue) return previewProblem(draftIssue, null, tx, language);
     return problem?.target && problem.target !== 'goal' && problem.target !== 'harness' ? problem : null;
   }
 
@@ -115,8 +114,8 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
     if (issue.target && issue.target !== 'goal' && issue.target !== 'harness') setAdvancedOpen(true);
   }
 
-  function showProblem(reason: unknown, body?: CreateBody, checking = false) {
-    revealProblem(previewProblem(reason, reason instanceof ApiError ? reason : null, body, tx, language, checking));
+  function showProblem(reason: unknown) {
+    revealProblem(previewProblem(reason, reason instanceof ApiError ? reason : null, tx, language));
   }
 
   function submitFromGoal() {
@@ -152,7 +151,6 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
       if (!installation || installation.version !== body.harness_version || !/^[a-f0-9]{64}$/.test(installation.sha256)) {
         throw new DraftError('harnessInstallationChanged', 'harness_version');
       }
-      setPreviewSearch(result.native_web_search);
       run.stage = 'sending';
       setStatus('sending');
       const created = await postJson<RunDetail>('/api/domain', { ...body, installation_sha256: installation.sha256 });
@@ -166,7 +164,7 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
         navigatingAfterSubmission.current = false;
       }
     } catch (reason) {
-      if (pending.current === run) showProblem(reason, body, run.stage === 'checking');
+      if (pending.current === run) showProblem(reason);
     } finally {
       if (pending.current === run) {
         pending.current = null;
@@ -176,6 +174,8 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
   }
 
   const goalEmpty = !form.goal.trim();
+  const startRequirement = !selectedVersion ? harnessMessage ?? tx('selectHarnessVersion')
+    : goalEmpty ? tx('goalEmpty') : undefined;
   const goalInvalid = problem?.target === 'goal';
   const globalProblem = problem && (!problem.target || problem.target === 'harness');
   const advancedChanges = changedAdvancedFields(form);
@@ -196,7 +196,9 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
         <div data-invalid={goalInvalid || undefined}
           className="card grid gap-3 rounded-2xl p-[clamp(13px,2vw,20px)] transition-[border-color,box-shadow] duration-150 focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft)] data-[invalid=true]:border-[var(--bad-line)] data-[invalid=true]:focus-within:border-bad data-[invalid=true]:focus-within:shadow-[0_0_0_3px_var(--bad-soft)] motion-reduce:transition-none">
           <GoalField inputRef={goalInput} label={tx('goal')} placeholder={tx('goalExample')} value={form.goal}
+            describedBy={startRequirement && (selectedVersion || !withVersionPicker) ? requirementId : undefined}
             invalid={goalInvalid} onChange={goal => updateForm({ goal })} onSubmit={submitFromGoal} />
+          {startRequirement && <span id={requirementId} hidden>{startRequirement}</span>}
           {goalInvalid && <FieldError id="domain-goal-error">{problem.message}</FieldError>}
           <div ref={previewBox} className="error grid gap-2" id="domain-preview-error" hidden={!globalProblem}>
             <p id="domain-preview-message" role="alert">{globalProblem ? problem.message : ''}</p>
@@ -228,17 +230,18 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
               <p className="field__hint min-w-0 text-end [overflow-wrap:anywhere]"
                 id="domain-create-status" role="status" hidden={!status}>{status && tx(status)}</p>
               {withVersionPicker ? <Select id="domain-harness" aria-label={tx('harnessVersion')}
+                aria-describedby={!selectedVersion && startRequirement ? requirementId : undefined}
                 className="btn btn--ghost min-h-9 shrink-0 rounded-full px-2 text-sm font-medium text-muted hover:text-ink"
                 value={selectedVersion ?? ''} onValueChange={selectVersion} disabled={status === 'sending'} detailsInMenu
                 options={selectedVersion ? versionOptions : [{ value: '', label: tx('selectHarnessVersion'), disabled: true }, ...versionOptions]} />
                 : <span id="domain-harness" data-value={DOMAIN_BASE_HARNESS} className="shrink-0 px-1.5 text-sm font-medium text-muted">
                   <span className="sr-only">{tx('harness')} </span>Codex{selectedVersion && ` ${selectedVersion}`}
                 </span>}
-              <Tooltip align="end" description={!selectedVersion || goalEmpty
-                ? tx(!selectedVersion ? 'selectHarnessVersion' : 'goalEmpty') : tx('startRun') + ' (Ctrl/⌘ + Enter)'}>
-                <button ref={startButton} className="btn btn--primary size-10 rounded-full p-0 disabled:border-transparent disabled:bg-accent-soft disabled:text-muted disabled:opacity-100"
-                  type="submit" id="domain-start" aria-label={tx('startRun')} aria-keyshortcuts="Control+Enter Meta+Enter"
-                  disabled={!selectedVersion || goalEmpty || Boolean(status)}>
+              <Tooltip align="end" description={status ? tx(status) : startRequirement ?? tx('startRun') + ' (Ctrl/⌘ + Enter)'}>
+                <button ref={startButton} className="btn btn--primary size-10 rounded-full p-0 disabled:pointer-events-none disabled:border-transparent disabled:bg-accent-soft disabled:text-muted disabled:opacity-100"
+                  type="submit" id="domain-start" aria-label={tx('startRun')}
+                  aria-keyshortcuts={status || startRequirement ? undefined : 'Control+Enter Meta+Enter'}
+                  disabled={Boolean(status || startRequirement)}>
                   <svg viewBox="0 0 20 20" width="20" height="20" fill="none" aria-hidden="true" focusable="false">
                     <path d="M10 15.2V4.8m-4.75 4.75L10 4.8l4.75 4.75" stroke="currentColor" strokeWidth="2.35"
                       strokeLinecap="round" strokeLinejoin="round" />
@@ -251,7 +254,7 @@ export default function DomainComposer({ onCreated }: { onCreated: (detail: RunD
         </div>
         <DomainAdvancedDialog open={advancedOpen} form={form} changedFields={advancedChanges}
           onChange={updateForm} onClose={closeAdvanced} onDone={completeAdvanced} problem={problem} selectedVersion={selectedVersion}
-          catalogueLoading={catalogue.loading} harnessUnavailable={Boolean(harnessMessage)} previewSearch={previewSearch} />
+          catalogueLoading={catalogue.loading} harnessUnavailable={Boolean(harnessMessage)} />
       </form>
     </section>
   );

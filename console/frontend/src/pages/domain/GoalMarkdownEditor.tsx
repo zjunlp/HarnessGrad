@@ -79,14 +79,15 @@ const blockStyles = ViewPlugin.fromClass(class {
   }
 }, { decorations: plugin => plugin.decorations });
 
-function fieldAttributes({ label, invalid, placeholder: hint }: GoalEditorProps) {
+function fieldAttributes({ label, invalid, describedBy, placeholder: hint }: GoalEditorProps) {
   return [
     placeholder(hint),
     EditorView.contentAttributes.of({
       id: 'domain-goal',
       'aria-label': label,
       'aria-required': 'true',
-      ...(invalid ? { 'aria-invalid': 'true', 'aria-describedby': 'domain-goal-error' } : {}),
+      ...(invalid ? { 'aria-invalid': 'true', 'aria-describedby': 'domain-goal-error' }
+        : describedBy ? { 'aria-describedby': describedBy } : {}),
     }),
   ];
 }
@@ -129,7 +130,7 @@ export default function GoalMarkdownEditor(props: GoalEditorProps) {
 
   useLayoutEffect(() => {
     view.current?.dispatch({ effects: attributes.current.reconfigure(fieldAttributes(latest.current)) });
-  }, [props.label, props.invalid, props.placeholder]);
+  }, [props.label, props.invalid, props.describedBy, props.placeholder]);
 
   useLayoutEffect(() => {
     const editor = view.current;

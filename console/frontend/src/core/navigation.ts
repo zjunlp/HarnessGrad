@@ -43,9 +43,9 @@ function canonical(url: URL): URL {
   return url;
 }
 
-function writeLocation(url: URL, replace: boolean) {
+function writeLocation(url: URL, replace: boolean, statePatch?: Record<string, unknown>) {
   if (!replace) position += 1;
-  const state = { ...history.state, [entry]: position };
+  const state = { ...(replace ? history.state : {}), ...statePatch, [entry]: position };
   if (replace) history.replaceState(state, '', url);
   else history.pushState(state, '', url);
 }
@@ -70,14 +70,14 @@ function leaveMessage() {
   return null;
 }
 
-export async function navigate(href: string, options: { replace?: boolean } = {}): Promise<boolean> {
+export async function navigate(href: string, options: { replace?: boolean; state?: Record<string, unknown> } = {}): Promise<boolean> {
   const origin = current;
   const next = canonical(new URL(href, origin));
   if (restoring || approvedTraversal || next.origin !== origin.origin || !consolePage(next)) return false;
   if (next.href === origin.href) return true;
   const message = leaveMessage();
   if (message && (!await confirmDiscard(message) || current !== origin || restoring || approvedTraversal)) return false;
-  publish(next, () => writeLocation(next, Boolean(options.replace)));
+  publish(next, () => writeLocation(next, Boolean(options.replace), options.state));
   return current.href === next.href;
 }
 
@@ -160,6 +160,10 @@ function subscribe(listener: () => void): () => void {
 
 export function useConsoleLocation(): URL {
   return useSyncExternalStore(subscribe, () => current);
+}
+
+export function consoleHistoryPosition() {
+  return position;
 }
 
 export function updateConsoleQuery(update: (query: URLSearchParams) => void, options: { replace?: boolean } = {}) {

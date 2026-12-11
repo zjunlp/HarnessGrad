@@ -7,6 +7,7 @@ export type GoalFieldProps = {
   placeholder: string;
   value: string;
   invalid: boolean;
+  describedBy?: string;
   onChange: (text: string) => void;
   onSubmit: () => void;
 };
@@ -55,7 +56,7 @@ export default function GoalField(props: GoalFieldProps) {
           ref={node => { fallback.current = props.inputRef.current = node; }}
           id="domain-goal" rows={4} aria-label={props.label} aria-required="true"
           aria-invalid={props.invalid || undefined}
-          aria-describedby={props.invalid ? 'domain-goal-error' : undefined}
+          aria-describedby={props.invalid ? 'domain-goal-error' : props.describedBy}
           placeholder={props.placeholder} value={props.value}
           onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
           onChange={event => props.onChange(event.currentTarget.value)} />

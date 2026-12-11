@@ -3,7 +3,7 @@ import { Skeleton } from '../components/primitives/Feedback'
 import SegmentedControl from '../components/primitives/SegmentedControl'
 import { useToast } from '../components/primitives/Toast'
 import { ApiError, asRecord, postJson } from '../core/http'
-import { modelProbeStatus, nativeWebSearchStatus, type DomainModelReadiness } from '../core/modelCapabilities'
+import { modelProbeStatus, type DomainModelReadiness } from '../core/modelCapabilities'
 import { useI18n } from '../core/preferences'
 import ModelProfileFields, {
   modelFieldId, ModelStatusMessage, ModelSummary, profileDraft,
@@ -21,7 +21,7 @@ type StatusMessage = { message: string; detail?: string }
 
 const roles: readonly {
   side: DomainModelSide
-  status: keyof Omit<DomainModelReadiness, 'native_web_search'>
+  status: keyof Omit<DomainModelReadiness, 'web_search'>
   label: readonly [string, string]
 }[] = [
   { side: 'customization', status: 'workflow', label: ['Customization workflow model', '定制流程模型'] },
@@ -241,8 +241,6 @@ export default function DomainModelSettings({ settings, visible, loadFailed, rel
     const label = t(...role.label)
     const effective = current?.domain_models?.[role.status]
     const profile = current?.[side]
-    const capability = side === 'customization' ? current?.domain_models?.native_web_search : undefined
-    const search = capability !== 'unconfigured' ? nativeWebSearchStatus(capability, language) : undefined
     const origin = effective?.source === 'saved' ? t('Saved in Console', 'Console 配置')
       : effective?.source === 'inherited' ? inheritanceLabel(side, t)
         : effective?.source === 'server' ? t('Server configuration', '服务端配置') : undefined
@@ -262,10 +260,6 @@ export default function DomainModelSettings({ settings, visible, loadFailed, rel
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5">
         <div className="grid min-w-0 gap-1">
           <ModelSummary label={label} state={state} source={state === 'unset' ? undefined : origin} model={effective?.model} />
-          {search && <div id="sh-customization-native-search" className="settings__model-capability ml-4">
-            <span data-model-capability-label>{search.label}</span>
-            <span data-model-capability-status data-matched={search.matched}>{search.status}</span>
-          </div>}
           <ModelStatusMessage id={`sh-${side}-state`} className="ml-4" tone={rowTone} {...rowStatus} />
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">

@@ -30,8 +30,7 @@ export default function DomainRunJobProgress({ detail, runState }: { detail: Run
   const operation = job && job.operation !== detail.stage &&
     (stageInfo(job.operation) ? stageLabel(job.operation, language) : tx("workPending"));
   const showElapsed = detail.active && typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0;
-  const stageName = detail.stage === "main_blocked" && detail.failure_code === "worker_start_failed"
-    ? tx("mainWorkerStartFailed") : stageLabel(detail.stage, language);
+  const stageName = stageLabel(detail.stage, language);
 
   return <div id={job ? "domain-job" : undefined} className="grid gap-2">
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">

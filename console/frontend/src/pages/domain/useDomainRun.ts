@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getJson, postJson } from '../../core/http';
+import { ApiError, getJson, postJson } from '../../core/http';
 import { usePollingResource } from '../../core/resources';
 import { apiRunPath, type RunDetail } from './model';
 
 export type RunError = { request: unknown };
-type RunAction = 'step' | 'resume' | 'pause' | 'retry-reference' | 'add-reference';
+type RunAction = 'resume' | 'pause' | 'retry-reference' | 'add-reference';
 type LoadState = 'loading' | 'ready' | 'failed';
 
 export function useDomainRun(runId: string, initialDetail: RunDetail | undefined, onRunChange: (detail: RunDetail) => void) {
@@ -21,7 +21,8 @@ export function useDomainRun(runId: string, initialDetail: RunDetail | undefined
 
   const read = usePollingResource<RunDetail>(path, 2500, {
     enabled: !busy,
-    shouldPoll: run => !run || run.active || (Boolean(run.job) && run.command?.status !== 'paused'),
+    shouldPoll: (run, error) => !(error instanceof ApiError && error.status === 404) &&
+      (!run || run.active || (Boolean(run.job) && run.command?.status !== 'paused')),
     async load(url, signal) {
       const previous = latest.current;
       if (!previous?.detail_revision || manual.current) return getJson<RunDetail>(url, { signal });

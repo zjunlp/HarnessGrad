@@ -316,9 +316,10 @@ def test_network_settings_save_and_clear_a_single_proxy_address():
             with page.expect_response(lambda res: res.url == settings_url and res.request.method == 'GET'):
                 page.locator('#shell-open-settings').click()
             playwright.expect(models).to_have_attribute('aria-current', 'page')
-            playwright.expect(address).to_have_value(proxy)
-            playwright.expect(save).to_be_enabled()
+            playwright.expect(address).to_have_value(inherited['url'])
+            playwright.expect(save).to_be_disabled()
             assert not writes
+            address.fill(proxy)
             with page.expect_response(lambda res: res.url == settings_url and res.request.method == 'POST'):
                 save.click()
             playwright.expect(address).to_have_value(proxy)
@@ -366,7 +367,7 @@ def test_customization_model_settings_save_and_test_each_role():
     posts = []
 
     def settings_reply():
-        effective = {'native_web_search': 'unavailable'}
+        effective = {'web_search': False}
         for side, (role, _, _) in roles.items():
             profile = profiles[side]
             if profile['mode'] == 'inherit':
@@ -398,8 +399,6 @@ def test_customization_model_settings_save_and_test_each_role():
                         'installation': {'version': '0.174.0', 'adapter_version': '0.6.0'},
                     })
                 reply = {'ok': True, 'protocol': roles[side][2]}
-                if side == 'customization':
-                    reply['native_web_search'] = 'unavailable'
                 return route.fulfill(json=reply)
             (side, update), = payload.items()
             if 'mode' in update:
@@ -459,9 +458,6 @@ def test_customization_model_settings_save_and_test_each_role():
             result = field('domain_actor', 'state')
             expect(result.locator('[data-model-status-message]')).to_have_text('The model or Responses API path is unavailable.')
             expect(result.locator('[data-model-status-detail]')).to_have_text('HTTP 404 / Tested Codex 0.174.0 (adapter 0.6.0)')
-            capability = customization.locator('#sh-customization-native-search')
-            expect(capability.locator('[data-model-capability-label]')).to_have_text('Native Web Search')
-            expect(capability.locator('[data-model-capability-status]')).to_have_text('Not supported with these settings')
             edit_harness.click()
             expect(customization).to_be_hidden()
             expect(dialog.locator('#sh-save')).to_be_in_viewport(ratio=1)

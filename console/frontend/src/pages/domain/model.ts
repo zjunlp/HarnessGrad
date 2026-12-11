@@ -1,11 +1,9 @@
 import { modelSetupErrors, previewErrors, stages } from './copy';
 import type { DomainCopyKey, DomainLanguage, DomainText } from './copy';
 import { modelProbeLabel } from '../../core/modelCapabilities';
-import type { NativeWebSearchCapability } from '../../core/modelCapabilities';
 import type { ModelSettingsDestination } from '../../shell/settingsNavigation';
 import type { RunActivity } from './activity';
 
-export type StageGroup = 'data' | 'baseline' | 'candidates' | 'frozen';
 export const DOMAIN_BASE_HARNESS = 'codex';
 
 export type DomainHarnessInstallation = { version: string; verified: boolean; adapter_version: string | null };
@@ -18,22 +16,11 @@ export type DomainHarnessCatalogue = {
 };
 export type DomainPreview = {
   ok: boolean;
-  native_web_search?: NativeWebSearchCapability;
   installation?: DomainHarnessInstallation & { sha256: string };
 };
 
 type Metric = number | null;
 type Scores = { score: Metric; count?: Metric };
-export type Comparison = {
-  attempt: Metric;
-  adopted: boolean;
-  incumbent_score: Metric;
-  candidate_score: Metric;
-  gain: Metric;
-  p_value: Metric;
-  reason?: string | null;
-};
-
 export type RunReference = {
   id: string;
   label?: string;
@@ -60,11 +47,6 @@ export type FrozenOutcome = {
   plugin_changes?: { added: string[]; modified: { from: string; to: string }[]; removed: string[] };
 };
 
-type RunScoringIssue = {
-  code: 'judge-configuration' | 'judge-calibration';
-  missing?: string[];
-};
-
 export type RunDetail = {
   id: string;
   stage: string;
@@ -74,19 +56,12 @@ export type RunDetail = {
   base_harness_adapter_version?: string | null;
   actor_probe?: Record<string, unknown>;
   actor_profile_editable?: boolean;
-  native_web_search?: NativeWebSearchCapability;
-  phase?: Metric;
-  attempt?: Metric;
-  failed_operation?: string | null;
-  failure_code?: 'worker_start_failed';
-  current_sha256?: string | null;
   data_counts?: { train: number; validation: number };
-  data_plan?: { train: number; validation: number } | null;
   validation?: Scores | null;
-  comparison?: Comparison | null;
-  summary?: { source_count: Metric; import_count: Metric; questions: Metric; trials: Metric } | null;
   references?: RunReference[];
   can_add_reference?: boolean;
+  runner?: 'pi';
+  insights?: import('./runRecords').RunInsights;
   workflow_model_change?: WorkflowModelChange;
   plugin_bundle?: RunPluginBundle;
   frozen_outcome?: FrozenOutcome;
@@ -95,7 +70,6 @@ export type RunDetail = {
   progress?: { completed_comparisons: number; adopted_candidates: number };
   issue?: string | null;
   outcome?: 'needs_material';
-  scoring_issue?: RunScoringIssue | null;
   active?: boolean;
   command?: { action?: string; status: string; error_code?: string; can_pause?: boolean };
   created_at?: Metric;
@@ -107,7 +81,7 @@ export const apiRunPath = (id: string) => '/api/domain/' + encodeURIComponent(id
 export const runHref = (id: string) => '/domain.html?run=' + encodeURIComponent(id);
 
 export function failedRun(run: RunDetail) {
-  return !run.active && run.stage !== 'scoring_blocked' && Boolean(run.issue || run.stage === 'initialization_failed' || run.stage === 'incomplete'
+  return !run.active && Boolean(run.issue || run.stage === 'initialization_failed' || run.stage === 'incomplete'
     || run.command?.status === 'failed' || run.command?.status === 'interrupted');
 }
 
@@ -127,13 +101,13 @@ function missingJudgeFields(missing: unknown) {
   });
 }
 
-export function missingJudgeSettingsLabel(missing: unknown, tx: DomainText) {
+function missingJudgeSettingsLabel(missing: unknown, tx: DomainText) {
   const settings = missingJudgeFields(missing).map(({ profile, labels }) =>
     tx(profile) + ' (' + labels.map(tx).join(', ') + ')');
   return settings.length ? tx('missingJudgeSettings').replace('{settings}', settings.join(', ')) : '';
 }
 
-export function scoringSettingsDestination(missing: unknown): ModelSettingsDestination {
+function scoringSettingsDestination(missing: unknown): ModelSettingsDestination {
   const profiles = missingJudgeFields(missing);
   return profiles.length === 1 ? { side: profiles[0].side } : {};
 }
@@ -167,13 +141,11 @@ export function modelSetupErrorLabel(payload: Record<string, unknown> | undefine
 
 export function stageInfo(stage: string | null | undefined) {
   if (!stage || !Object.hasOwn(stages, stage)) return undefined;
-  const [group, en, zh] = stages[stage];
-  return { group, labels: [en, zh] as const };
+  return stages[stage];
 }
 
 export function stageLabel(stage: string | null | undefined, language: DomainLanguage) {
-  const info = stageInfo(stage);
-  return info?.labels[language === 'zh' ? 1 : 0] ?? (language === 'zh' ? '未知阶段' : 'Unknown stage');
+  return stageInfo(stage)?.[language === 'zh' ? 1 : 0] ?? (language === 'zh' ? '未知阶段' : 'Unknown stage');
 }
 
 export function dateOf(seconds: unknown) {
@@ -207,9 +179,6 @@ export const formDefaults = {
   rules: '',
   sources: '',
   'source-text': '',
-  train: '',
-  validation: '',
-  pool: '',
   questions: '',
   fraction: '',
   external: false,
@@ -229,8 +198,6 @@ export type FormDraft = typeof formDefaults;
 export type FormTextField = {
   [K in keyof FormDraft]: FormDraft[K] extends string ? K : never;
 }[keyof FormDraft];
-type DataPurpose = 'train' | 'validation' | 'pool';
-const importPurposes: readonly DataPurpose[] = ['train', 'validation', 'pool'];
 
 export type CreateBody = {
   config: ReturnType<typeof serializeForm>;
@@ -249,29 +216,20 @@ export class DraftError extends Error {
 
 const split = (value: string) => value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
-export function developmentInputMode(draft: FormDraft) {
-  if (draft.validation.trim()) return 'imported';
-  if (draft.pool.trim()) return 'pool';
-  return draft.train.trim() ? 'imported' : 'generated';
-}
-
 function serializeForm(draft: FormDraft) {
   const rules = draft.rules.trim();
   const questions = draft.questions.trim() ? Number(draft.questions) : undefined;
-  const validationFraction = developmentInputMode(draft) !== 'imported' && draft.fraction.trim()
-    ? Number(draft.fraction) / 100 : undefined;
+  const validationFraction = draft.fraction.trim() ? Number(draft.fraction) / 100 : undefined;
   const sourceLocations = split(draft.sources);
   const sources: Record<string, string>[] = sourceLocations.map((source, index) => ({
     id: 'source-' + (index + 1),
     [/^https:\/\//i.test(source) ? 'url' : 'path']: source,
   }));
   if (draft['source-text'].trim()) sources.push({ id: 'reference-text', text: draft['source-text'].trim() });
-  const imports = importPurposes.flatMap((purpose) => split(draft[purpose]).map((path) => ({ path, purpose })));
-
   return {
     schema: 'harnessgrad.domain.v1',
     goal: draft.goal,
-    ...(questions === undefined || questions > 0 ? { task_brief_source: true } : {}),
+    task_brief_source: true,
     harness: `base_harness/${DOMAIN_BASE_HARNESS}`,
     sources,
     protocol: {
@@ -284,7 +242,6 @@ function serializeForm(draft: FormDraft) {
     data: {
       ...(questions === undefined ? {} : { questions }),
       ...(validationFraction === undefined ? {} : { validation_fraction: validationFraction }),
-      imports,
     },
     execution: {
       request_timeout_s: Number(draft['request-timeout']),
@@ -336,27 +293,17 @@ const previewFields = new Map<string, readonly [DomainCopyKey, PreviewProblem['t
 
 export type PreviewProblem = { message: string; target: FormTextField | 'harness' | null; modelSettings?: ModelSettingsDestination };
 export function previewProblem(error: unknown, response: { status: number; payload: unknown } | null,
-  body: CreateBody | undefined, tx: DomainText, language: DomainLanguage, checking: boolean): PreviewProblem {
+  tx: DomainText, language: DomainLanguage): PreviewProblem {
   const result = asObject(response?.payload);
   const setupMessage = modelSetupErrorLabel(result, tx, language);
   if (setupMessage) return { message: setupMessage, target: null, modelSettings: modelSettingsDestination(result) };
-  if (checking && response?.status === 404) return { message: tx('oldConsole'), target: null };
   const field = typeof result?.field === 'string' ? result.field : error instanceof DraftError ? error.field : undefined;
   const code = typeof result?.error === 'string' ? result.error : undefined;
   const reference = field?.match(/^config\.sources\[(\d+)\]\.path$/);
-  const dataset = field?.match(/^config\.data\.imports\[(\d+)\]\.path$/);
   let [label, target]: readonly [DomainCopyKey, PreviewProblem['target']] = previewFields.get(field ?? '') ?? ['configuration', null];
   if (reference) [label, target] = ['sourcePath', 'sources'];
-  if (dataset) [label, target] = ['importPath', body?.config.data.imports[Number(dataset[1])]?.purpose ?? null];
-  const position = reference ?? dataset;
-  const labelText = position ? tx(label).replace('{number}', formatNumber(Number(position[1]) + 1, language)) : tx(label);
+  const labelText = reference ? tx(label).replace('{number}', formatNumber(Number(reference[1]) + 1, language)) : tx(label);
   const key = error instanceof DraftError ? error.copyKey : previewErrors.get(code ?? '') ?? (field ? 'badValue' : 'requestFailed');
   const message = tx(key).replace('{field}', labelText);
   return { message, target };
-}
-
-export function revealDetails(element: HTMLElement) {
-  for (let section = element.closest('details'); section; section = section.parentElement?.closest('details') ?? null) {
-    section.open = true;
-  }
 }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { FieldError, FieldLabel } from '../components/primitives/Feedback'
 import { useI18n } from '../core/preferences'
-import type { DomainModelReadiness, NativeWebSearchCapability } from '../core/modelCapabilities'
+import type { DomainModelReadiness } from '../core/modelCapabilities'
 
 export type DomainModelSide = 'customization' | 'domain_actor' | 'domain_judge' | 'domain_judge_review'
 type ModelSide = 'assistant' | DomainModelSide
@@ -26,7 +26,6 @@ export interface ProbeReply {
   protocol?: 'chat_completions' | 'responses'
   code?: string
   status?: number
-  native_web_search?: NativeWebSearchCapability
   installation?: { version: string; adapter_version?: string }
 }
 

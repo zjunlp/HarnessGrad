@@ -1,14 +1,14 @@
 import { useRef, useState } from 'react';
 import type { ChangeEvent, FocusEvent } from 'react';
 import { FieldError, FieldLabel } from '../../components/primitives/Feedback';
-import { nativeWebSearchStatus } from '../../core/modelCapabilities';
-import type { DomainModelReadiness, NativeWebSearchCapability } from '../../core/modelCapabilities';
+import { webSearchStatus } from '../../core/modelCapabilities';
+import type { DomainModelReadiness } from '../../core/modelCapabilities';
 import { useI18n } from '../../core/preferences';
 import { usePollingResource, useResource } from '../../core/resources';
 import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
 import { useDomainText } from './copy';
 import type { DomainCopyKey, DomainText } from './copy';
-import { developmentInputMode, DOMAIN_BASE_HARNESS, formDefaults } from './model';
+import { DOMAIN_BASE_HARNESS, formDefaults } from './model';
 import type { FormDraft, FormTextField, PreviewProblem } from './model';
 
 const fieldGroup = 'grid min-w-0 gap-3';
@@ -24,11 +24,6 @@ const executionFields = [
   { field: 'verify-timeout', labelKey: 'verifierTime', min: 1, required: true },
 ] as const;
 
-const importFields = [
-  { field: 'train', labelKey: 'trainData' },
-  { field: 'validation', labelKey: 'validationData' },
-  { field: 'pool', labelKey: 'poolData' },
-] as const;
 export const formKeys = Object.keys(formDefaults) as Array<keyof FormDraft>;
 const numericParameters = new Set<keyof FormDraft>([
   'questions', 'fraction', ...executionFields.map(({ field }) => field),
@@ -130,9 +125,7 @@ function TextField({ field, labelKey, value, onValue, placeholder, hint, rows, s
 }
 
 export function changedAdvancedFields(form: FormDraft) {
-  const dataMode = developmentInputMode(form);
-  return formKeys.filter(key => key !== 'goal' && (key !== 'fraction' || dataMode !== 'imported')
-    && differsFromDefault(form, key));
+  return formKeys.filter(key => key !== 'goal' && differsFromDefault(form, key));
 }
 
 export function advancedFieldProblem(form: HTMLFormElement, tx: DomainText): PreviewProblem | null {
@@ -154,28 +147,22 @@ type AdvancedDialogProps = {
   selectedVersion?: string;
   catalogueLoading: boolean;
   harnessUnavailable: boolean;
-  previewSearch?: NativeWebSearchCapability;
 };
 
 export default function DomainAdvancedDialog({ open, form, changedFields, onChange, onClose, onDone, problem,
-  selectedVersion, catalogueLoading, harnessUnavailable, previewSearch }: AdvancedDialogProps) {
+  selectedVersion, catalogueLoading, harnessUnavailable }: AdvancedDialogProps) {
   const { language, tx } = useDomainText();
   const { t } = useI18n();
   const dialog = useDialog(open);
   const doneButton = useRef<HTMLButtonElement>(null);
   const modelSettings = useResource<{ domain_models?: DomainModelReadiness }>('/api/settings', { enabled: open });
-  const dataMode = developmentInputMode(form);
-  const hasImports = dataMode !== 'generated';
   const fieldProps = (key: FormTextField) => ({
     field: key,
     value: form[key],
     onValue: (value: string) => onChange({ [key]: value }),
     issue: problem?.target === key ? problem.message : undefined,
   });
-  const search = nativeWebSearchStatus(
-    previewSearch ?? modelSettings.data?.domain_models?.native_web_search ?? (modelSettings.data ? 'unconfigured' : undefined),
-    language,
-  );
+  const search = webSearchStatus(modelSettings.data?.domain_models?.web_search, language);
   const pluginQuery = new URLSearchParams({
     base: DOMAIN_BASE_HARNESS, version: selectedVersion ?? '', external: form.external ? '1' : '0', network: form.network ? '1' : '0',
   });
@@ -205,7 +192,7 @@ export default function DomainAdvancedDialog({ open, form, changedFields, onChan
       <div id="domain-advanced-fields" className="grid min-h-0 gap-7 overflow-auto overscroll-contain p-5">
         <div className={fieldGroup}>
           {open && <section className="grid gap-2 rounded-lg bg-inset/65 p-3 text-xs" aria-label={tx('capabilities')} id="domain-capabilities">
-            <div id="domain-preview-native-search" role="status">
+            <div id="domain-preview-web-search" role="status">
               {search ? <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                 <span className="text-muted">{search.label}</span>
                 <span className={search.matched ? 'font-medium text-ok' : 'font-medium text-ink'}>{search.status}</span>
@@ -252,16 +239,9 @@ export default function DomainAdvancedDialog({ open, form, changedFields, onChan
         </fieldset>
         <fieldset className={fieldGroup}>
           <legend className="mb-3 text-sm font-semibold">{tx('data')}</legend>
-          <p className="field__hint">{tx('dataHint')}</p>
-          {importFields.map(({ field, labelKey }) => (
-            <TextField key={field} {...fieldProps(field)} labelKey={labelKey} rows={2} spellCheck={false} />
-          ))}
           <div className={fieldLayout}>
-            <TextField {...fieldProps('questions')} labelKey={hasImports ? 'additionalQuestions' : 'questionCount'}
-              min={hasImports ? 0 : 2} required={hasImports} />
-            {dataMode !== 'imported' && (
-              <TextField {...fieldProps('fraction')} labelKey="validationShare" min={1} max={99} required={dataMode === 'pool'} />
-            )}
+            <TextField {...fieldProps('questions')} labelKey="questionCount" min={2} />
+            <TextField {...fieldProps('fraction')} labelKey="validationShare" min={1} max={99} />
           </div>
         </fieldset>
         <fieldset className={fieldGroup}>

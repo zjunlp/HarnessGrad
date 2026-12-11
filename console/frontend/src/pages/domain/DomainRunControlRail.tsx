@@ -1,63 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Skeleton } from "../../components/primitives/Feedback";
 import { ApiError, asRecord } from "../../core/http";
 import { useI18n } from "../../core/preferences";
 import type { ModelSettingsDestination } from "../../shell/settingsNavigation";
-import { commandErrors, useDomainText, type DomainCopyKey } from "./copy";
+import { commandErrors, useDomainText } from "./copy";
 import { DomainModelSettingsButton } from "./DomainModelSettingsButton";
-import {
-  failedRun, missingJudgeSettingsLabel, modelSettingsDestination, modelSetupErrorLabel, scoringSettingsDestination,
-  stageInfo, stageLabel, type RunDetail, type StageGroup,
-} from "./model";
+import { modelSettingsDestination, modelSetupErrorLabel, type RunDetail } from "./model";
 import DomainRunJobProgress from "./DomainRunJobProgress";
-import { DomainRunCurrentActivity } from "./DomainRunActivity";
 import type { RunError } from "./useDomainRun";
 import "./domain-run-hero.css";
-
-type StageState = "current" | "completed" | "failed" | "pending" | "blocked";
-
-const groups: readonly { id: StageGroup; label: DomainCopyKey }[] = [
-  { id: "data", label: "prepareData" },
-  { id: "baseline", label: "measureBaseline" },
-  { id: "candidates", label: "compareCandidates" },
-  { id: "frozen", label: "freeze" },
-];
-function StageList({ detail }: { detail: RunDetail }) {
-  const { tx } = useDomainText();
-  const frozen = detail?.stage === "frozen";
-  const blocked = detail?.outcome === "needs_material" || ["scoring_blocked", "main_blocked"].includes(detail.stage);
-  const failed = Boolean(detail && !frozen && !blocked && failedRun(detail));
-  const prepared = (detail?.data_counts?.train ?? 0) > 0 && (detail?.data_counts?.validation ?? 0) > 0;
-  const measured = Number.isFinite(detail?.validation?.score) || (detail?.progress?.completed_comparisons ?? 0) > 0;
-  const currentGroup = stageInfo(detail?.stage)?.group || stageInfo(detail?.job?.operation)?.group;
-  const failedGroup = (failed || blocked) && (stageInfo(detail?.failed_operation)?.group || currentGroup || (
-    measured ? "candidates" : prepared ? "baseline" : "data"
-  ));
-  const group = failedGroup || currentGroup;
-  const previous = groups.findIndex(({ id }) => id === group) - 1;
-  const completed = frozen ? groups.length - 1 : Math.max(previous, measured ? 1 : prepared ? 0 : -1);
-
-  return <ol id="domain-stages" role="list" className="domain-run-hero__stages" aria-label={tx("workflowStages")}>
-    {groups.map(({ id, label }, index) => {
-      const current = !frozen && id === group;
-      const state: StageState = current ? (blocked ? "blocked" : failed ? "failed" : "current")
-        : index <= completed ? "completed" : "pending";
-      return <li
-        key={id}
-        data-stage-group={id}
-        data-state={state}
-        aria-current={current ? "step" : undefined}
-        className="domain-run-hero__stage"
-      >
-        <span className="domain-run-hero__stage-marker" aria-hidden="true">
-          {state === "completed" ? "✓" : state === "failed" || state === "blocked" ? "!" : index + 1}
-        </span>
-        <span className="domain-run-hero__stage-label">{tx(label)}</span>
-        <span className="sr-only">{tx(state)}</span>
-      </li>;
-    })}
-  </ol>;
-}
 
 function ActionError({ error, destination }: { error: RunError | null; destination?: ModelSettingsDestination }) {
   const { tx, language } = useDomainText();
@@ -75,6 +26,8 @@ function ActionError({ error, destination }: { error: RunError | null; destinati
       message = t("Correct the initialization issue and create a new run.", "请修正初始化问题后新建运行。");
     } else if (code === "domain-environment-unavailable") {
       message = tx("badEnvironment");
+    } else if (code === "domain-pi-unavailable") {
+      message = tx("piUnavailable");
     } else if (setupError) {
       message = setupError;
     } else if (code === "domain-controller-unavailable") {
@@ -89,8 +42,6 @@ function ActionError({ error, destination }: { error: RunError | null; destinati
       message = t("The workflow model change is unavailable. Refresh the run and check the model settings.", "暂时无法切换流程模型。请刷新运行页面并检查模型设置。");
     } else if (code === "domain-reference-not-retryable") {
       message = tx("referenceRetryUnavailable");
-    } else if (code === "domain-reference-snapshot-exists") {
-      message = tx("referenceSnapshotExists");
     } else if (status === 404) {
       message = t("The domain run was not found.", "找不到此领域运行。");
     } else if (status === 409) {
@@ -110,21 +61,20 @@ function ActionError({ error, destination }: { error: RunError | null; destinati
   </div>;
 }
 
-export default function DomainRunControlRail({ detail, loadState, busy, error, onPause, onAdvance, onViewProcess }: {
+export default function DomainRunControlRail({ detail, loadState, busy, error, onPause, onAdvance, overview, onConfig }: {
   detail: RunDetail | null;
   loadState: "loading" | "ready" | "failed";
   busy: boolean;
   error: RunError | null;
   onPause: () => void;
-  onViewProcess: () => void;
-  onAdvance: (action: "step" | "resume", recovery?: string, modelChange?: string) => Promise<boolean>;
+  overview?: ReactNode;
+  onConfig?: () => void;
+  onAdvance: (recovery?: string, modelChange?: string) => Promise<boolean>;
 }) {
   const { language, tx } = useDomainText();
   const { t } = useI18n();
   const [note, setNote] = useState("");
   const frozen = detail?.stage === "frozen";
-  const scoringBlocked = detail?.stage === "scoring_blocked";
-  const scoringIssue = scoringBlocked ? detail?.scoring_issue : null;
   const incomplete = detail?.stage === "incomplete";
   const mainBlocked = detail?.stage === "main_blocked";
   const needsMaterial = detail?.outcome === "needs_material";
@@ -136,7 +86,6 @@ export default function DomainRunControlRail({ detail, loadState, busy, error, o
   const command = detail?.command;
   const paused = command?.status === "paused";
   const pausing = command?.status === "pausing";
-  const canStep = !paused && !incomplete && !mainBlocked && !scoringBlocked;
   const hasRecoveryNote = incomplete || mainBlocked || needsMaterial || paused || command?.status === "interrupted";
   const actionProblem = error?.request instanceof ApiError ? asRecord(error.request.payload) : null;
   const actionSettings = modelSettingsDestination(actionProblem);
@@ -152,41 +101,34 @@ export default function DomainRunControlRail({ detail, loadState, busy, error, o
   } : null;
   const probeIssue = modelSetupErrorLabel(probeProblem, tx, language);
   const probeSettings = modelSettingsDestination(probeProblem);
-  const workerStartFailed = detail?.failure_code === "worker_start_failed";
-  const mainWorkerStartFailed = mainBlocked && workerStartFailed;
-  const issue = !probeIssue && !mainWorkerStartFailed && ((workerStartFailed && "workerStartFailed") ||
-    (command?.error_code && commandErrors.get(command.error_code)) ||
+  const issue = !probeIssue && ((command?.error_code && commandErrors.get(command.error_code)) ||
     (command?.status === "failed" ? "commandFailed" : command?.status === "interrupted" ? "commandInterrupted" : null) ||
-    (needsMaterial || scoringBlocked ? null : incomplete ? "incompleteOutcome" : detail?.issue ? "workflowIssue" : null));
-  const operation = !mainWorkerStartFailed && stageInfo(detail?.failed_operation)
-    ? stageLabel(detail?.failed_operation, language) : null;
+    (needsMaterial ? null : incomplete ? "incompleteOutcome" : detail?.issue ? "workflowIssue" : null));
   const runState = pausing ? tx(checkingActor ? "cancellingPreflight" : "pausing")
     : cancelledPreflight || checkingActor ? null : paused ? tx("paused") : detail?.active ? tx("running") : null;
-  const scoringMessage = scoringIssue && tx(scoringIssue.code === "judge-configuration" ? "judgeConfiguration" : "judgeCalibration");
-  const missingScoringSettings = missingJudgeSettingsLabel(scoringIssue?.missing, tx);
   const submitting = busy && <span id="domain-action-status" className="text-xs text-muted" role="status">{tx("sending")}</span>;
-  const showRecovery = canContinue || error || needsMaterial || scoringMessage || probeIssue || issue || operation;
+  const showRecovery = canContinue || error || needsMaterial || probeIssue || issue;
 
   async function handleContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canContinue || disabled) return;
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
-    if (submitter?.id === "domain-step" && canStep) await onAdvance("step");
-    if (submitter?.id === "domain-resume" && await onAdvance("resume", hasRecoveryNote ? note.trim() : "")) setNote("");
+    if (submitter?.id === "domain-resume" && await onAdvance(hasRecoveryNote ? note.trim() : "")) setNote("");
     if (submitter?.id === "domain-resume-workflow-model" && modelToken &&
-        await onAdvance("resume", hasRecoveryNote ? note.trim() : "", modelToken)) setNote("");
+        await onAdvance(hasRecoveryNote ? note.trim() : "", modelToken)) setNote("");
   }
 
   return <section id="domain-control-rail" aria-label={tx("overview")} className="card domain-run-hero"
     data-frozen={frozen || undefined}>
     {detail && <>
       <div className="domain-run-hero__heading">
-        <StageList detail={detail} />
+        <DomainRunJobProgress detail={detail} runState={runState} />
+        {onConfig && <button type="button" className="btn btn--sm" onClick={onConfig}>
+          {t("Run configuration", "本次配置")}</button>}
         {canPause && <button id="domain-pause" type="button" className="btn btn--sm shrink-0" disabled={busy}
           onClick={onPause}>{tx(checkingActor ? "cancelPreflight" : "pause")}</button>}
       </div>
-      <DomainRunJobProgress detail={detail} runState={runState} />
-      <DomainRunCurrentActivity detail={detail} onViewProcess={onViewProcess} />
+      {overview}
     </>}
     <div hidden={!showRecovery} className="domain-run-hero__recovery">
       <ActionError error={error} destination={actionSettings} />
@@ -195,18 +137,7 @@ export default function DomainRunControlRail({ detail, loadState, busy, error, o
         {!actionSettings && probeSettings && <DomainModelSettingsButton destination={probeSettings} />}
       </div>}
       {needsMaterial && <p id="domain-material-issue" role="status" className="text-sm">{tx("needsMaterial")}</p>}
-      {scoringMessage ? <div id="domain-scoring-issue" aria-live="polite" className="grid gap-1 text-sm">
-        <p>{scoringMessage}</p>
-        {missingScoringSettings && <p className="break-words text-xs text-muted">{missingScoringSettings}</p>}
-        <p className="text-xs text-muted">{tx("reviewedQuestionsKept")}</p>
-        {!actionSettings && <DomainModelSettingsButton destination={scoringSettingsDestination(scoringIssue?.missing)} />}
-      </div> : <div id="domain-run-issue" aria-live="polite" hidden={!issue && !operation}
-        className="error grid gap-0.5 text-sm">
-        {issue && <p className="font-medium">{tx(issue)}</p>}
-        {operation && <p className="flex flex-wrap gap-x-2 text-xs text-muted">
-          <span>{tx("operation")}</span><span>{operation}</span>
-        </p>}
-      </div>}
+      {issue && <p id="domain-run-issue" aria-live="polite" className="error text-sm font-medium">{tx(issue)}</p>}
       <section id="domain-actions" aria-label={tx("controls")} hidden={!canContinue}>
         <form id="domain-action-form" className="grid gap-2" onSubmit={handleContinue}>
           {modelToken && <p id="domain-workflow-model-change" className="break-words text-sm text-muted">
@@ -221,12 +152,10 @@ export default function DomainRunControlRail({ detail, loadState, busy, error, o
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <button id="domain-resume" type="submit" value="resume" className="btn btn--primary" disabled={disabled}>
-              {tx(scoringBlocked ? "retryScoring" : "resume")}
+              {tx("resume")}
             </button>
             {modelToken && <button id="domain-resume-workflow-model" type="submit" value="resume-workflow-model" className="btn"
               disabled={disabled}>{t("Switch workflow model and resume", "切换流程模型并继续")}</button>}
-            {canStep && <button id="domain-step" type="submit" value="step" className="btn"
-              disabled={disabled}>{tx("step")}</button>}
             {submitting}
           </div>
         </form>

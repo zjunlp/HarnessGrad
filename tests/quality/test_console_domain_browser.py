@@ -17,6 +17,14 @@ CODEX_SHA = "f" * 64
 DOMAIN_PREFLIGHT = {"ok": True, "installation": CODEX_INSTALLATION | {"sha256": CODEX_SHA}}
 
 
+def pi_run(**fields):
+    return {"id": RUN_ID, "runner": "pi", "insights": {"drafts": {}, "active_jobs": []}, **fields}
+
+
+def run_catalogue_row(record):
+    return {key: value for key, value in record.items() if key != "insights"}
+
+
 @pytest.fixture(params=[(1280, "en"), (1440, "zh")], ids=["1280-en", "1440-zh"])
 def workspace(request):
     width, language = request.param
@@ -37,7 +45,7 @@ def workspace(request):
             browser.close()
 
 
-def serve(page, api, *, native_web_search=None, plugin_availability=None, delayed_goal_editor=None, versions=None):
+def serve(page, api, *, web_search=None, plugin_availability=None, delayed_goal_editor=None, versions=None):
     def handle(route):
         address = urlparse(route.request.url)
         if address.netloc != "console.test":
@@ -53,8 +61,8 @@ def serve(page, api, *, native_web_search=None, plugin_availability=None, delaye
             return route.fulfill(json=plugin_availability or {"available": 0, "official_available": 0, "reasons": {}})
         if path.startswith("/api/domain"):
             return api(route, path)
-        if path == "/api/settings" and native_web_search:
-            return route.fulfill(json={"domain_models": {"native_web_search": native_web_search}})
+        if path == "/api/settings" and web_search is not None:
+            return route.fulfill(json={"domain_models": {"web_search": web_search}})
         if path.startswith("/api/"):
             return route.fulfill(json={})
         asset = static_path(path, root=STATIC)
@@ -83,7 +91,7 @@ def assert_centered_composer(page):
 
 def test_domain_form_layout_and_navigation_guard(workspace):
     page, language = workspace
-    serve(page, lambda route, _: route.fulfill(json={}), native_web_search="unavailable",
+    serve(page, lambda route, _: route.fulfill(json={}), web_search=False,
           plugin_availability={"available": 202, "official_available": 0, "reasons": {"network": 16}})
     goal = page.locator("#domain-goal")
     harness = page.locator("#domain-harness")
@@ -106,7 +114,7 @@ def test_domain_form_layout_and_navigation_guard(workspace):
     playwright.expect(dialog).to_be_hidden()
     playwright.expect(reference_text).to_be_hidden()
     playwright.expect(page.locator("#domain-plugin-availability")).to_be_hidden()
-    playwright.expect(page.locator("#domain-preview-native-search")).to_be_hidden()
+    playwright.expect(page.locator("#domain-preview-web-search")).to_be_hidden()
     playwright.expect(summaries).to_have_count(0)
     assert_centered_composer(page)
     goal_box = goal.bounding_box()
@@ -147,8 +155,8 @@ def test_domain_form_layout_and_navigation_guard(workspace):
     playwright.expect(plugins).to_contain_text(
         "16 require internet access while answering" if language == "en" else "16 个要求答题时联网"
     )
-    playwright.expect(page.locator("#domain-preview-native-search")).to_contain_text(
-        "Not supported with these settings" if language == "en" else "当前配置不支持"
+    playwright.expect(page.locator("#domain-preview-web-search")).to_contain_text(
+        "Not configured on the server" if language == "en" else "服务端未配置"
     )
     playwright.expect(page.locator("#domain-capabilities")).to_be_in_viewport(ratio=1)
     network = page.locator("#domain-network")
@@ -264,9 +272,10 @@ def test_advanced_dialog_keeps_keyboard_focus_and_submit_reachable(workspace):
     expect(reference).to_be_empty()
     expect(reset).to_have_count(0)
     expect(goal).to_have_text("Review the submitted workflow")
-    source_paths = [dialog.locator(f"#domain-{split}") for split in ("train", "validation", "pool")]
-    widths = [field.bounding_box()["width"] for field in source_paths]
-    assert widths == pytest.approx([reference.bounding_box()["width"]] * len(widths), abs=1)
+    expect(dialog.locator("#domain-train, #domain-validation, #domain-pool")).to_have_count(0)
+    for field in ("rules", "sources"):
+        width = dialog.locator(f"#domain-{field}").bounding_box()["width"]
+        assert width == pytest.approx(reference.bounding_box()["width"], abs=1)
     alpha.fill("0.6")
     done.click()
     expect(dialog).to_be_visible()
@@ -303,12 +312,14 @@ def test_advanced_dialog_keeps_keyboard_focus_and_submit_reachable(workspace):
 def test_domain_goal_styles_markdown_and_submits_the_edited_source(workspace):
     page, language = workspace
     posts = []
-    record = {"id": RUN_ID, "stage": "build", "active": False}
+    record = pi_run(stage="build", active=False)
 
     def api(route, path):
         if route.request.method == "POST":
             posts.append((path, route.request.post_data_json))
             return route.fulfill(json=DOMAIN_PREFLIGHT if path == "/api/domain/preview" else record)
+        if path.endswith("/records"):
+            return route.fulfill(json={"rows": [], "next_page": None})
         return route.fulfill(json={"runs": []} if path == "/api/domain" else record)
 
     delayed = []
@@ -357,6 +368,7 @@ def test_domain_goal_styles_markdown_and_submits_the_edited_source(workspace):
     expect(heading).to_contain_text("Ocean timing checks")
     goal.press("Control+Enter" if language == "en" else "Meta+Enter")
     expect(page).to_have_url(f"{HOST}/domain.html?run={RUN_ID}")
+    expect(page.locator("#domain-run-work-area")).to_be_visible()
     assert [path for path, _ in posts] == ["/api/domain/preview", "/api/domain"]
     assert posts[0][1]["harness_version"] == CODEX_INSTALLATION["version"]
     assert posts[1][1] == posts[0][1] | {"installation_sha256": CODEX_SHA}
@@ -367,7 +379,7 @@ def test_domain_version_drives_plugin_availability_preflight_and_launch(workspac
     page, language = workspace
     selected = {"version": "0.174.0", "adapter_version": "0.6.0", "verified": True}
     versions = [CODEX_INSTALLATION | {"version": "0.176.0", "verified": False}, CODEX_INSTALLATION, selected]
-    record = {"id": RUN_ID, "stage": "build", "active": False}
+    record = pi_run(stage="build", active=False)
     posts = []
     plugin_versions = []
 
@@ -379,6 +391,8 @@ def test_domain_version_drives_plugin_availability_preflight_and_launch(workspac
                     "ok": True, "installation": selected | {"sha256": CODEX_SHA},
                 }
                 return route.fulfill(json=result)
+        if path.endswith("/records"):
+            return route.fulfill(json={"rows": [], "next_page": None})
         return route.fulfill(json={"runs": []} if path == "/api/domain" and route.request.method == "GET" else record)
 
     def plugins(route, query):
@@ -407,6 +421,7 @@ def test_domain_version_drives_plugin_availability_preflight_and_launch(workspac
     assert [path for path, _ in posts] == ["/api/domain/preview"]
     start.click()
     expect(page).to_have_url(f"{HOST}/domain.html?run={RUN_ID}")
+    expect(page.locator("#domain-run-work-area")).to_be_visible()
     assert [path for path, _ in posts] == ["/api/domain/preview", "/api/domain/preview", "/api/domain"]
     assert posts[0][1] == posts[1][1]
     assert posts[1][1]["harness_version"] == "0.174.0"
@@ -438,7 +453,8 @@ def test_domain_shows_live_codex_preflight_and_can_cancel_it(workspace):
     en = language == "en"
     detail_path = f"/api/domain/{RUN_ID}"
     record = {
-        "id": RUN_ID, "stage": "preflight", "active": True,
+        **pi_run(),
+        "stage": "preflight", "active": True,
         "base_harness_name": "codex", "base_harness_cli_version": "0.175.0",
         "job": {"operation": "preflight", "started_at": 1700000000},
         "command": {"action": "run", "status": "running", "can_pause": True},
@@ -454,6 +470,8 @@ def test_domain_shows_live_codex_preflight_and_can_cancel_it(workspace):
                 record.update(stage="preflight_cancelled", active=False, job=None,
                               command={"action": "run", "status": "paused"})
             return route.fulfill(status=202, json=record)
+        if path == detail_path + "/records":
+            return route.fulfill(json={"rows": [], "next_page": None})
         return route.fulfill(json=record if path in {detail_path, detail_path + "/summary"} else {"runs": []})
 
     serve(page, respond)
@@ -466,6 +484,7 @@ def test_domain_shows_live_codex_preflight_and_can_cancel_it(workspace):
     )
     expect(page.locator("#domain-job-elapsed")).to_be_visible()
     expect(page.locator("#domain-base-harness")).to_contain_text("Codex 0.175.0")
+    expect(page.locator("#domain-work-sections button")).to_have_count(6)
     page.get_by_role("button", name="Cancel answer model check" if en else "取消答题模型预检").click()
     expect(page.locator("#domain-stage-name")).to_have_text("Answer model check cancelled" if en else "已取消答题模型预检")
     expect(page.locator("#domain-resume")).to_be_hidden()
@@ -529,12 +548,11 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     observed = []
     goal_text = "Private goal\nCase: compare two readings after converting them to the same unit."
     record = {
-        "id": RUN_ID, "title": "Integration review", "stage": "incomplete",
-        "failed_operation": "validate_candidate", "issue": "PRIVATE_DO_NOT_RENDER",
-        "native_web_search": "matched",
+        **pi_run(),
+        "title": "Integration review", "stage": "incomplete",
+        "issue": "PRIVATE_DO_NOT_RENDER",
         "created_at": 1700000000, "updated_at": 1700003600, "active": False,
         "validation": {"score": 0.75}, "data_counts": {"train": 3, "validation": 2},
-        "summary": {"source_count": 3, "import_count": 2, "questions": 12, "trials": 1},
     }
 
     def api(route, path):
@@ -553,9 +571,11 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
                     return route.fulfill(status=404, content_type="text/plain", body="not found")
                 if previews == 3:
                     return  # Leave this preview in flight until the form changes.
-                return route.fulfill(json=DOMAIN_PREFLIGHT | {"native_web_search": "matched"})
+                return route.fulfill(json=DOMAIN_PREFLIGHT | {"web_search": True})
             return route.fulfill(json=record)
-        return route.fulfill(json={"runs": [record]} if path == "/api/domain" else record)
+        if path.endswith("/records"):
+            return route.fulfill(json={"rows": [], "next_page": None})
+        return route.fulfill(json={"runs": [run_catalogue_row(record)]} if path == "/api/domain" else record)
 
     serve(page, api)
     goal = page.locator("#domain-goal")
@@ -583,7 +603,7 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     playwright.expect(error).to_contain_text("prepared installation" if language == "en" else "运行环境")
     assert observed[0][1]["base_harness"] == "codex"
     assert observed[0][1]["config"]["harness"] == "base_harness/codex"
-    assert observed[0][1]["config"]["data"] == {"imports": []}
+    assert observed[0][1]["config"]["data"] == {}
     assert observed[0][1]["config"]["sources"] == []
     assert observed[0][1]["config"]["execution"]["request_timeout_s"] == 600
     assert observed[0][1]["config"]["task_brief_source"] is True
@@ -598,7 +618,7 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     playwright.expect(dialog).to_be_hidden()
 
     start.click()
-    playwright.expect(error).to_contain_text("Restart" if language == "en" else "重启")
+    playwright.expect(error).to_have_text("Request failed." if language == "en" else "请求失败。")
     with page.expect_request("**/api/domain/preview"):
         start.click()
     playwright.expect(start).to_be_disabled()
@@ -615,7 +635,7 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     page.locator("#domain-base-dir").fill("/local")
     page.locator("#domain-sources").fill("/local/assessment.md")
     page.locator("#domain-source-text").fill("Coverage includes numeric comparison.")
-    page.locator("#domain-pool").fill("/local/unsplit.json")
+    questions.fill("1")
     page.keyboard.press("Escape")
     start.click()
     playwright.expect(dialog).to_be_visible()
@@ -626,15 +646,13 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     assert len(observed) == 3
     questions.fill("12")
     playwright.expect(page.locator("#domain-questions-error")).to_be_hidden()
+    fraction.fill("100")
     page.keyboard.press("Escape")
     start.click()
     playwright.expect(fraction).to_be_focused()
     playwright.expect(page.locator("#domain-fraction-error")).to_be_visible()
     assert len(observed) == 3
     fraction.fill("65")
-    page.locator("#domain-pool").fill("")
-    page.locator("#domain-train").fill("/local/train.json")
-    page.locator("#domain-validation").fill("/local/validation.json")
     page.locator("#domain-rules").fill("Compare the readings in the same unit.")
     alpha = page.locator("#domain-alpha")
     playwright.expect(alpha).to_have_css("appearance", "textfield")
@@ -642,7 +660,7 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     alpha.press("ArrowUp")
     alpha.press("ArrowDown")
     playwright.expect(alpha).to_have_value("0.03125")
-    playwright.expect(fraction).to_have_count(0)
+    playwright.expect(fraction).to_have_value("65")
     page.locator("#domain-external").check()
     page.locator("#domain-network").check()
     playwright.expect(page.locator("#domain-final-test-limit")).to_have_count(0)
@@ -666,29 +684,18 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     assert config["task_brief_source"] is True
     assert config["goal"] == goal_text
     assert config["protocol"]["description"] == "Compare the readings in the same unit."
-    assert config["data"]["imports"] == [
-        {"path": "/local/train.json", "purpose": "train"},
-        {"path": "/local/validation.json", "purpose": "validation"},
-    ]
-    assert config["data"]["questions"] == 12
-    assert "validation_fraction" not in config["data"]
+    assert config["data"] == {"questions": 12, "validation_fraction": 0.65}
     assert config["execution"]["trials"] == 1
     assert config["acceptance"]["alpha"] == 0.03125
     assert "web_research" not in config
     assert config["protocol"]["external_knowledge"] is True
     assert config["protocol"]["network"] == "internet"
     playwright.expect(page.locator("#domain-overview")).to_have_text("Integration review")
-    playwright.expect(page.locator("#domain-summary")).to_be_visible()
-    search_status = page.locator("#domain-run-native-search").get_by_text(
-        "Supported" if language == "en" else "支持", exact=True
-    )
-    playwright.expect(search_status).to_be_visible()
+    playwright.expect(page.locator("#domain-run-work-area")).to_be_visible()
     playwright.expect(page.locator("#domain-run-issue")).to_contain_text(
-        "Testing the candidate" if language == "en" else "用验证任务测试候选"
+        "The workflow ended before meeting the completion criteria." if language == "en"
+        else "定制流程结束时尚未满足完成条件。"
     )
-    assert page.locator("#domain-stages li").evaluate_all("steps => steps.map(step => step.dataset.state)") == [
-        "completed", "completed", "failed", "pending",
-    ]
     page.locator("#domain-run-list-button").click()
     history = page.locator("#domain-runs a[aria-current=page]")
     playwright.expect(history).to_contain_text("Integration review")
@@ -716,7 +723,7 @@ def test_domain_launch_checks_current_payload_and_shows_safe_failure(workspace):
     assert observed[-1][1]["mode"] == "run"
     assert observed[-1][1]["base_harness"] == "codex"
     assert observed[-1][1]["config"]["harness"] == "base_harness/codex"
-    assert observed[-1][1]["config"]["data"] == {"questions": 6, "imports": []}
+    assert observed[-1][1]["config"]["data"] == {"questions": 6}
     assert "web_research" not in observed[-1][1]["config"]
 
 
@@ -726,11 +733,16 @@ def test_domain_pending_requests_keep_controls_and_known_run_in_place(workspace)
     detail_path = f"/api/domain/{RUN_ID}"
     cold_id = "b" * 32
     record = {
-        "id": RUN_ID, "title": "Known run", "stage": "edit", "active": False,
-        "comparison": {"adopted": True, "incumbent_score": 0.7, "candidate_score": 0.8, "gain": 0.1},
+        **pi_run(title="Known run", stage="edit", active=False),
+        "validation": {"score": 0.8},
+        "progress": {"completed_comparisons": 1, "adopted_candidates": 1},
     }
 
     def api(route, path):
+        if path.endswith("/records"):
+            query = parse_qs(urlparse(route.request.url).query)
+            rows = [{"id": "compare-1", "title": "Candidate 1 adopted", "status": "adopted"}]
+            return route.fulfill(json={"rows": rows if query["section"] == ["evaluation"] else [], "next_page": None})
         routes[(route.request.method, path)] = route
 
     serve(page, api)
@@ -760,7 +772,7 @@ def test_domain_pending_requests_keep_controls_and_known_run_in_place(workspace)
     with page.expect_request("**/api/domain"):
         disclosure.click()
     playwright.expect(page.locator("#domain-list-status")).to_be_visible()
-    routes[("GET", "/api/domain")].fulfill(json={"runs": [record]})
+    routes[("GET", "/api/domain")].fulfill(json={"runs": [run_catalogue_row(record)]})
     history_row = rows.locator("a")
     playwright.expect(history_row).to_contain_text("Known run")
     row_box = history_row.bounding_box()
@@ -772,26 +784,22 @@ def test_domain_pending_requests_keep_controls_and_known_run_in_place(workspace)
     with page.expect_request("**" + detail_path):
         history_row.click()
     playwright.expect(page.locator("#domain-overview")).to_have_text("Known run")
-    playwright.expect(page.locator("#domain-step")).to_be_disabled()
-    page.locator("#domain-work-comparison").click()
-    playwright.expect(page.locator("#domain-comparison-summary")).to_contain_text(
-        "Adopted" if language == "en" else "已采纳"
-    )
-    playwright.expect(page.locator("#domain-comparison-metrics")).to_contain_text(
-        "+10 pp" if language == "en" else "+10 个百分点"
-    )
-    routes[("GET", "/api/domain")].fulfill(json={"runs": [record]})
+    playwright.expect(page.locator("#domain-detail-loading")).to_be_visible()
+    playwright.expect(page.locator("#domain-resume")).to_be_hidden()
+    routes[("GET", "/api/domain")].fulfill(json={"runs": [run_catalogue_row(record)]})
     routes[("GET", detail_path)].fulfill(json={**record, "title": "Refreshed run"})
     playwright.expect(page.locator("#domain-overview")).to_have_text("Refreshed run")
-    playwright.expect(page.locator("#domain-step")).to_be_enabled()
+    playwright.expect(page.locator("#domain-resume")).to_be_enabled()
 
-    comparison = page.locator("#domain-comparison-summary")
+    page.locator("#domain-work-evaluation").click()
+    comparison = page.locator("#domain-evaluation-card .run-record")
+    playwright.expect(comparison).to_contain_text("Candidate 1 adopted")
     comparison_box = comparison.bounding_box()
-    with page.expect_request("**" + detail_path + "/step"):
-        page.locator("#domain-step").click()
+    with page.expect_request("**" + detail_path + "/resume"):
+        page.locator("#domain-resume").click()
     playwright.expect(page.locator("#domain-action-status")).to_be_visible()
     assert comparison.bounding_box() == comparison_box
-    routes[("POST", detail_path + "/step")].fulfill(json={**record, "title": "Refreshed run"})
+    routes[("POST", detail_path + "/resume")].fulfill(json={**record, "title": "Refreshed run"})
     playwright.expect(page.locator("#domain-action-status")).to_be_hidden()
 
     cold_path = f"/api/domain/{cold_id}"
@@ -800,46 +808,39 @@ def test_domain_pending_requests_keep_controls_and_known_run_in_place(workspace)
     playwright.expect(page.locator("#domain-detail")).to_have_attribute("aria-busy", "true")
     playwright.expect(page.locator("#domain-run-id")).to_contain_text(cold_id[:10])
     assert cold_id not in page.locator("#domain-run-id").inner_text()
-    playwright.expect(page.locator("#domain-comparison-summary")).to_have_count(0)
-    routes[("GET", cold_path)].fulfill(json={
-        "id": cold_id, "stage": "plan_data", "data_plan": {"train": 11, "validation": 7},
-        "data_counts": {"train": 0, "validation": 0},
-    })
+    playwright.expect(page.locator("#domain-run-work-area")).to_have_count(0)
+    routes[("GET", cold_path)].fulfill(json=pi_run(
+        id=cold_id, stage="plan", data_counts={"train": 0, "validation": 0},
+    ))
     playwright.expect(page.locator("#domain-stage-status")).to_have_text(
-        "Planning capability coverage" if language == "en" else "规划能力覆盖"
+        "Planning the next action" if language == "en" else "计划下一步"
     )
-    playwright.expect(page.locator('#domain-stages li[data-stage-group="data"]')).to_have_attribute("data-state", "current")
-    playwright.expect(page.locator("#domain-summary-metrics")).to_be_hidden()
-    playwright.expect(page.locator("#domain-evidence-card, #domain-tasks-card, #domain-delivery-card")).to_have_count(0)
-    metrics = page.locator("#domain-metrics")
-    playwright.expect(metrics).to_contain_text("Planned questions" if language == "en" else "计划题目")
-    playwright.expect(metrics).to_contain_text("18")
-    assert metrics.locator(":scope > div").bounding_box()["width"] < metrics.bounding_box()["width"] / 2
+    playwright.expect(page.locator("#domain-work-activity")).to_have_attribute("aria-pressed", "true")
+    metrics = page.get_by_role("group", name="Run results so far" if language == "en" else "当前运行成果")
+    playwright.expect(metrics).to_contain_text("None published yet" if language == "en" else "尚未发布")
 
     with page.expect_request("**" + cold_path):
         page.locator("#domain-refresh").click()
-    routes[("GET", cold_path)].fulfill(json={
-        "id": cold_id, "stage": "frozen", "validation": {"score": 0.8},
-        "data_plan": {"train": 11, "validation": 7},
-        "data_counts": {"train": 9, "validation": 5},
-    })
+    routes[("GET", cold_path)].fulfill(json=pi_run(
+        id=cold_id, stage="frozen", validation={"score": 0.8},
+        data_counts={"train": 9, "validation": 5},
+    ))
     playwright.expect(page.locator("#domain-stage-status")).to_have_text(
         "Harness frozen" if language == "en" else "Harness 已冻结"
     )
     playwright.expect(metrics).to_contain_text("80%")
     playwright.expect(metrics).to_contain_text("Published questions" if language == "en" else "已发布题目")
-    playwright.expect(metrics).to_contain_text("Training questions 9" if language == "en" else "训练题数 9")
-    playwright.expect(metrics).to_contain_text("Validation questions 5" if language == "en" else "验证题数 5")
+    playwright.expect(metrics).to_contain_text("Training 9" if language == "en" else "训练 9")
+    playwright.expect(metrics).to_contain_text("Validation 5" if language == "en" else "验证 5")
     playwright.expect(page.locator("#domain-actions")).to_be_hidden()
-    playwright.expect(page.locator("#domain-final-form")).to_have_count(0)
 
 
-def test_domain_history_previews_each_runs_original_input_and_reuses_it_in_the_dialog(workspace):
+def test_domain_history_loads_each_pi_runs_original_input_on_demand(workspace):
     page, language = workspace
     older = "b" * 32
     records = [
-        {"id": RUN_ID, "title": "Recent run", "stage": "incomplete", "active": False},
-        {"id": older, "title": "Earlier run", "stage": "frozen", "active": False},
+        pi_run(title="Recent run", stage="incomplete", active=False),
+        pi_run(id=older, title="Earlier run", stage="frozen", active=False),
     ]
     prompts = {
         RUN_ID: "  # First task\n\n- Report **salinity**.\n<sample>Read as text</sample>\n",
@@ -849,11 +850,16 @@ def test_domain_history_previews_each_runs_original_input_and_reuses_it_in_the_d
 
     def api(route, path):
         if path == "/api/domain":
-            return route.fulfill(json={"runs": records})
+            return route.fulfill(json={"runs": [run_catalogue_row(record) for record in records]})
         for record in records:
             detail_path = f"/api/domain/{record['id']}"
             if path == detail_path:
                 return route.fulfill(json=record)
+            if path == detail_path + "/records":
+                query = parse_qs(urlparse(route.request.url).query)
+                if query.get("id") == ["config"]:
+                    return route.fulfill(json={"id": "config", "title": "Run configuration"})
+                return route.fulfill(json={"rows": [], "next_page": None})
             if path == detail_path + "/prompt":
                 run_id = record["id"]
                 prompt_reads.append(run_id)
@@ -867,6 +873,7 @@ def test_domain_history_previews_each_runs_original_input_and_reuses_it_in_the_d
     });""")
     serve(page, api)
     expect = playwright.expect
+    config = page.get_by_role("button", name="Run configuration" if language == "en" else "本次配置", exact=True)
     opener = page.get_by_role("button", name="View original input" if language == "en" else "查看原始输入")
     dialog = page.get_by_role("dialog", name="Original input" if language == "en" else "原始输入")
     content = dialog.locator("#domain-prompt-text")
@@ -878,6 +885,9 @@ def test_domain_history_previews_each_runs_original_input_and_reuses_it_in_the_d
         expect(page.locator("#domain-overview")).to_have_text(record["title"])
 
     open_run(records[0])
+    expect(preview).to_have_count(0)
+    assert prompt_reads == []
+    config.click()
     expect(preview).to_contain_text("First task")
     assert prompt_reads == [RUN_ID]
     opener.click()
@@ -892,6 +902,9 @@ def test_domain_history_previews_each_runs_original_input_and_reuses_it_in_the_d
     expect(opener).to_be_focused()
 
     open_run(records[1])
+    expect(preview).to_have_count(0)
+    assert prompt_reads == [RUN_ID]
+    config.click()
     expect(preview).not_to_contain_text("First task")
     opener.click()
     expect(dialog.get_by_role("status")).to_have_text(
@@ -903,14 +916,55 @@ def test_domain_history_previews_each_runs_original_input_and_reuses_it_in_the_d
     assert prompt_reads == [RUN_ID, older, older]
 
 
+def test_domain_history_excludes_removed_runs_and_keeps_pi_preflight_failures(workspace):
+    page, language = workspace
+    en = language == "en"
+    removed_id = "b" * 32
+    run = pi_run(
+        title="Pi answer model check", stage="preflight_failed", active=False,
+        actor_probe={"ok": False, "protocol": "responses", "code": "model_unavailable", "status": 404},
+        actor_profile_editable=True,
+    )
+
+    def respond(route, path):
+        if path == "/api/domain":
+            return route.fulfill(json={"runs": [run_catalogue_row(run)]})
+        if path == f"/api/domain/{removed_id}":
+            return route.fulfill(status=404, json={"error": "domain-run-not-found"})
+        if path == f"/api/domain/{RUN_ID}":
+            return route.fulfill(json=run)
+        return route.fulfill(json={"rows": [], "next_page": None})
+
+    serve(page, respond)
+    page.goto(HOST + f"/domain.html?run={removed_id}")
+    expect = playwright.expect
+    expect(page.locator("#domain-detail").get_by_role("alert")).to_have_text(
+        "Run not found." if en else "找不到此运行。"
+    )
+    expect(page.locator("#domain-run-work-area")).to_have_count(0)
+    expect(page.locator("#domain-resume")).to_be_hidden()
+    disclosure = page.locator("#domain-run-list-button")
+    disclosure.click()
+    rows = page.locator("#domain-runs")
+    expect(rows.locator(f'li[data-run-id="{removed_id}"]')).to_have_count(0)
+    expect(rows.get_by_role("link")).to_have_count(1)
+    rows.get_by_role("link", name="Pi answer model check").click()
+    expect(page.locator("#domain-overview")).to_have_text(run["title"])
+    expect(page.locator("#domain-stage-name")).to_have_text(
+        "Answer model check failed" if en else "答题模型预检失败"
+    )
+    expect(page.locator("#domain-actor-probe-issue")).to_contain_text("HTTP 404")
+    expect(page.locator("#domain-resume")).to_be_hidden()
+
+
 def test_domain_history_filters_and_reflects_inline_run_rename(workspace):
     page, language = workspace
     en = language == "en"
     detail_path = f"/api/domain/{RUN_ID}"
-    record = {"id": RUN_ID, "title": "Ocean tide stations", "stage": "edit", "active": False}
-    archived = {"id": "b" * 32, "title": "Ocean salinity", "stage": "frozen", "active": False}
+    record = pi_run(title="Ocean tide stations", stage="edit", active=False)
+    archived = pi_run(id="b" * 32, title="Ocean salinity", stage="frozen", active=False)
     unnamed_id = "abcdef" * 5 + "12"
-    unnamed = {"id": unnamed_id, "stage": "build", "active": True}
+    unnamed = pi_run(id=unnamed_id, stage="build", active=True)
     archive_path = "/api/domain/" + archived["id"]
     renamed = []
     history_requests = 0
@@ -930,7 +984,9 @@ def test_domain_history_filters_and_reflects_inline_run_rename(workspace):
             history_requests += 1
             if history_requests == 1:
                 return route.fulfill(status=503, json={"error": "synthetic-list-failure"})
-            return route.fulfill(json={"runs": [record, archived, unnamed]})
+            return route.fulfill(json={"runs": [run_catalogue_row(row) for row in (record, archived, unnamed)]})
+        if path == detail_path + "/records":
+            return route.fulfill(json={"rows": [], "next_page": None})
         return route.fulfill(json={})
 
     serve(page, respond)
@@ -1001,7 +1057,7 @@ def test_domain_run_polls_summary_until_the_workflow_changes(workspace):
     page, language = workspace
     detail_path = f"/api/domain/{RUN_ID}"
     requests = []
-    record = {"id": RUN_ID, "stage": "train", "active": True, "detail_revision": "1",
+    record = {**pi_run(stage="train", active=True, detail_revision="1"),
               "references": [{"id": "source-1", "status": "loaded"}],
               "job": {"operation": "train", "completed": 0, "total": 4, "started_at": 1700000000}}
 
@@ -1013,6 +1069,13 @@ def test_domain_run_polls_summary_until_the_workflow_changes(workspace):
             requests.append(path)
             summary = {key: value for key, value in record.items() if key != "references"}
             return route.fulfill(json=summary)
+        if path == detail_path + "/records":
+            query = parse_qs(urlparse(route.request.url).query)
+            rows = [{"id": "source-1", "title": "Tide data", "status": "acquired", "kind": "reference"}]
+            return route.fulfill(json={
+                "rows": rows if query["section"] == ["sources"] and record["references"] else [],
+                "next_page": None,
+            })
         return route.fulfill(json={"runs": []})
 
     page.add_init_script("Date.now = () => 1700000000000 + window.elapsedMs; window.elapsedMs = 62000")
@@ -1029,100 +1092,118 @@ def test_domain_run_polls_summary_until_the_workflow_changes(workspace):
         record["job"]["completed"] = 1
     playwright.expect(progress).to_have_attribute("value", "1")
     assert requests.count(detail_path) == 1
-    playwright.expect(page.locator("#domain-references")).to_be_visible()
+    page.locator("#domain-work-sources").click()
+    source = page.locator("#domain-sources-card .run-record")
+    playwright.expect(source).to_contain_text("Tide data")
 
     with page.expect_request("**" + detail_path):
         record.update(stage="incomplete", detail_revision="2", job=None, active=False, references=[])
     playwright.expect(progress).to_be_hidden()
     playwright.expect(elapsed).to_have_count(0)
-    playwright.expect(page.locator("#domain-references")).to_have_count(0)
+    playwright.expect(source).to_have_count(0)
 
 
-def test_domain_run_loads_published_tasks_and_complete_history_on_demand(workspace):
+def test_domain_run_loads_published_tasks_and_evaluations_on_demand(workspace):
     page, language = workspace
+    en = language == "en"
     detail_path = f"/api/domain/{RUN_ID}"
-    evidence_path = detail_path + "/observations"
     observed = []
-    record = {"id": RUN_ID, "stage": "frozen", "active": False,
-              "data_counts": {"train": 1, "validation": 1},
-              "progress": {"completed_comparisons": 23, "adopted_candidates": 1},
-              "plugin_bundle": {"status": "ready"}}
+    record = pi_run(
+        stage="frozen", active=False, data_counts={"train": 1, "validation": 1},
+        progress={"completed_comparisons": 2, "adopted_candidates": 1}, plugin_bundle={"status": "ready"},
+    )
 
     def respond(route, path):
         if path == detail_path:
             return route.fulfill(json=record)
-        if path == evidence_path:
-            query = urlparse(route.request.url).query
-            observed.append(query)
-            if query.startswith("kind=tasks"):
-                prompt = "Public validation task" if "split=validation" in query else "Public training task"
-                return route.fulfill(json={"rows": [{"number": 1, "kind": "text", "prompts": [prompt]}],
-                                           "next_page": None})
-            return route.fulfill(json={
-                "rows": [{"attempt": 1 if query.endswith("page=1") else 23, "adopted": True,
-                          "incumbent_score": 0.25, "candidate_score": 0.5, "gain": 0.25, "p_value": 0.01}],
-                "next_page": 2 if query.endswith("page=1") else None,
-            })
+        if path == detail_path + "/records":
+            query = parse_qs(urlparse(route.request.url).query)
+            section = query["section"][0]
+            purpose = query.get("purpose", [None])[0]
+            number = int(query["page"][0])
+            observed.append((section, purpose, number))
+            if section == "tasks":
+                rows = [
+                    {"id": "case-train", "title": "Public training task", "status": "published", "purpose": "train"},
+                    {"id": "case-valid", "title": "Public validation task", "status": "published", "purpose": "validation"},
+                ]
+                if purpose:
+                    rows = [row for row in rows if row["purpose"] == purpose]
+                return route.fulfill(json={"rows": rows, "next_page": None, "total": len(rows),
+                                           "facets": {"purpose": ["train", "validation"]}})
+            assert section == "evaluation"
+            return route.fulfill(json={"rows": [
+                {"id": f"comparison-{number}", "title": f"Candidate comparison {number}", "status": "completed"},
+            ], "next_page": 2 if number == 1 else None, "total": 2})
         return route.fulfill(json={"runs": []})
 
     serve(page, respond)
     page.goto(HOST + f"/domain.html?run={RUN_ID}")
-    tasks = page.locator("#domain-published-tasks")
+    expect = playwright.expect
+    tasks = page.locator("#domain-tasks-card")
     tasks_tab = page.locator("#domain-work-tasks")
-    comparison_tab = page.locator("#domain-work-comparison")
+    evaluations_tab = page.locator("#domain-work-evaluation")
     delivery_tab = page.locator("#domain-work-delivery")
-    history = page.locator("#domain-history")
-    playwright.expect(tasks_tab).to_be_visible()
-    playwright.expect(comparison_tab).to_be_visible()
-    playwright.expect(delivery_tab).to_have_attribute("aria-pressed", "true")
-    playwright.expect(page.locator("#domain-delivery-card")).to_be_visible()
-    playwright.expect(tasks).to_be_hidden()
-    playwright.expect(history).to_be_hidden()
+    evaluations = page.locator("#domain-evaluation-card")
+    expect(tasks_tab).to_be_visible()
+    expect(evaluations_tab).to_be_visible()
+    expect(delivery_tab).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#domain-delivery-card")).to_be_visible()
+    expect(tasks).to_be_hidden()
+    expect(evaluations).to_be_hidden()
     assert observed == []
 
-    page.locator("#domain-view-process").click()
-    playwright.expect(page.locator("#domain-work-activity")).to_have_attribute("aria-pressed", "true")
-    playwright.expect(page.locator("#domain-delivery-card")).to_be_hidden()
     tasks_tab.click()
-    playwright.expect(tasks).to_contain_text("Public training task")
-    tasks.get_by_role("button", name=("Validation (1)" if language == "en" else "验证题 (1)")).click()
-    playwright.expect(tasks).to_contain_text("Public validation task")
+    expect(page.locator("#domain-delivery-card")).to_be_hidden()
+    expect(tasks.locator(".run-record")).to_have_count(2)
+    expect(tasks).to_contain_text("Public training task")
+    choose_option(tasks.get_by_role("combobox", name="All splits" if en else "全部用途"), "validation")
+    expect(tasks.locator(".run-record")).to_have_count(1)
+    expect(tasks.locator(".run-record")).to_contain_text("Public validation task")
 
-    comparison_tab.click()
-    playwright.expect(history.get_by_role("rowheader")).to_have_text("1")
-    history.get_by_role("button", name=("Next page" if language == "en" else "下一页")).click()
-    playwright.expect(history.get_by_role("rowheader")).to_have_text("23")
-    assert observed == ["kind=tasks&split=train&page=1", "kind=tasks&split=validation&page=1",
-                        "kind=comparisons&page=1", "kind=comparisons&page=2"]
+    evaluations_tab.click()
+    expect(evaluations).to_contain_text("Candidate comparison 1")
+    evaluations.get_by_role("button", name="Next" if en else "下一页", exact=True).click()
+    expect(evaluations).to_contain_text("Candidate comparison 2")
+    assert observed == [("tasks", None, 1), ("tasks", "validation", 1),
+                        ("evaluation", None, 1), ("evaluation", None, 2)]
 
 
-def test_domain_run_shows_reference_status_in_summary(workspace):
+def test_domain_run_shows_reference_status_in_sources(workspace):
     page, language = workspace
-    record = {
-        "id": RUN_ID, "stage": "sources",
-        "summary": {"source_count": 3, "import_count": 0, "questions": 12, "trials": 1},
-        "references": [
-            {"id": "source-1", "status": "failed", "reason": "unavailable_local"},
-            {"id": "source-2", "label": "tide.nc", "status": "pending"},
-            {"id": "task-brief", "status": "loaded"},
-        ],
-    }
+    en = language == "en"
+    run_path = f"/api/domain/{RUN_ID}"
+    record = pi_run(stage="sources")
+    records = [
+        {"id": "source-1", "title": "guide.md", "status": "failed", "kind": "reference"},
+        {"id": "source-2", "title": "tide.nc", "status": "queued", "kind": "reference"},
+        {"id": "task-brief", "title": "Task description", "status": "acquired", "kind": "reference"},
+    ]
 
-    serve(page, lambda route, path: route.fulfill(json=record if path == f"/api/domain/{RUN_ID}" else {"runs": []}))
-    page.goto(HOST + f"/domain.html?run={RUN_ID}")
-    references = page.get_by_role("list", name="Reference status" if language == "en" else "参考材料状态")
-    rows = references.get_by_role("listitem")
-    playwright.expect(rows).to_have_count(3)
-    for row, label, status in zip(rows.all(), [
-        ("Reference 1", "参考材料 1"), ("tide.nc", "tide.nc"), ("Task description", "任务描述"),
-    ], [
-        ("File unavailable on the Console server", "Console 服务端无法读取该文件"),
-        ("Waiting to load", "等待读取"),
-        ("Loaded", "已读取"),
-    ]):
-        index = 0 if language == "en" else 1
-        playwright.expect(row).to_contain_text(label[index])
-        playwright.expect(row).to_contain_text(status[index])
+    def respond(route, path):
+        if path == run_path:
+            return route.fulfill(json=record)
+        if path == run_path + "/records":
+            query = parse_qs(urlparse(route.request.url).query)
+            assert query["section"] == ["sources"]
+            if query.get("id") == ["source-1"]:
+                return route.fulfill(json=records[0] | {"blocks": [{
+                    "label": {"en": "Error", "zh": "错误"},
+                    "text": {"en": "Reference could not be opened.", "zh": "无法打开资料文件。"},
+                }]})
+            return route.fulfill(json={"rows": records, "next_page": None, "total": 3})
+        return route.fulfill(json={"runs": []})
+
+    serve(page, respond)
+    page.goto(HOST + f"/domain.html?run={RUN_ID}&section=sources")
+    rows = page.locator("#domain-sources-card .run-record")
+    expect = playwright.expect
+    expect(rows).to_have_count(3)
+    for row, item in zip(rows.all(), records):
+        expect(row).to_contain_text(item["title"])
+        expect(row.locator(".run-status")).to_have_attribute("data-status", item["status"])
+    rows.filter(has_text="guide.md").click()
+    expect(page.locator("#run-inspector")).to_contain_text("Reference could not be opened." if en else "无法打开资料文件。")
 
 
 def test_frozen_domain_bundle_shows_live_status_download_and_retry(workspace):
@@ -1131,7 +1212,7 @@ def test_frozen_domain_bundle_shows_live_status_download_and_retry(workspace):
     detail_path = f"/api/domain/{RUN_ID}"
     download_path = f"{detail_path}/plugin-bundle"
     record = {
-        "id": RUN_ID, "stage": "frozen", "plugin_bundle": {"status": "ready"},
+        **pi_run(stage="frozen", active=False), "plugin_bundle": {"status": "ready"},
         "base_harness_name": "codex", "base_harness_cli_version": "0.174.0", "base_harness_adapter_version": "0.6.0",
         "frozen_outcome": {
             "base_harness": {"name": "codex", "version": "0.6.0", "sha256": "a" * 64},
@@ -1190,41 +1271,42 @@ def test_frozen_domain_bundle_shows_live_status_download_and_retry(workspace):
     playwright.expect(download).to_be_visible()
 
 
-def test_domain_scoring_retries_in_the_same_run(workspace):
+def test_domain_resume_reports_missing_scoring_models_and_preserves_the_run(workspace):
     page, language = workspace
     en = language == "en"
     detail_path = f"/api/domain/{RUN_ID}"
-    record = {
-        "id": RUN_ID, "stage": "scoring_blocked", "active": False,
-        "scoring_issue": {"code": "judge-calibration"}, "issue": "calibration failed",
-    }
+    record = pi_run(stage="main_blocked", active=False, insights={"drafts": {"approved": 2}, "active_jobs": []})
     retries = []
 
     def respond(route, path):
         if path == f"{detail_path}/resume" and route.request.method == "POST":
             retries.append(route.request.post_data_json)
             if len(retries) == 1:
-                return route.fulfill(status=400, json={
+                return route.fulfill(status=503, json={
                     "error": "domain-judge-models-unavailable",
                     "missing": ["HG_CUSTOMIZATION_JUDGE_MODEL", "HG_CUSTOMIZATION_JUDGE_REVIEW_API_KEY",
                                 "internal-error-detail"],
                 })
-            record.update(stage="train", scoring_issue=None, issue=None)
+            record.update(stage="train", active=True)
             return route.fulfill(json=record)
+        if path == detail_path + "/records":
+            return route.fulfill(json={"rows": [], "next_page": None})
         return route.fulfill(json=record if path in {detail_path, f"{detail_path}/summary"} else {"runs": []})
 
     serve(page, respond)
     page.goto(HOST + f"/domain.html?run={RUN_ID}")
-    notice = page.locator("#domain-scoring-issue")
-    retry = page.get_by_role("button", name="Retry scoring" if en else "重试评分")
+    retry = page.locator("#domain-resume")
     request_error = page.locator("#domain-request-error")
-    playwright.expect(page.locator("#domain-stage-status")).to_have_text("Waiting for the scoring model" if en else "等待评分模型")
-    playwright.expect(page.locator("#domain-stages [data-stage-group='data']")).to_have_attribute("data-state", "blocked")
-    playwright.expect(notice).to_contain_text("Settings → Models" if en else "设置 → 模型")
-    playwright.expect(notice).to_contain_text("This run keeps its reviewed questions." if en else "本次运行会保留已审过的题目。")
-    playwright.expect(page.locator("#domain-step")).to_have_count(0)
-
-    entry = notice.get_by_role("button", name="Open model settings" if en else "打开模型设置")
+    playwright.expect(page.locator("#domain-stage-name")).to_have_text(
+        "Waiting for a Main Agent decision" if en else "等待主 Agent 重新决策"
+    )
+    drafts = page.get_by_role("group", name="Draft status" if en else "题稿状态")
+    playwright.expect(drafts).to_contain_text("2")
+    retry.click()
+    playwright.expect(request_error).to_contain_text("Scoring model (Model name)" if en else "评分模型 (模型名称)")
+    playwright.expect(request_error).to_contain_text("Review model (API key)" if en else "复评模型 (API 密钥)")
+    playwright.expect(request_error).not_to_contain_text("internal-error-detail")
+    entry = page.get_by_role("button", name="Open model settings" if en else "打开模型设置", exact=True)
     entry.click()
     settings = page.locator("#sh-set")
     playwright.expect(settings.locator('[data-section="models"]')).to_have_attribute("aria-current", "page")
@@ -1232,63 +1314,50 @@ def test_domain_scoring_retries_in_the_same_run(workspace):
     playwright.expect(entry).to_be_focused()
 
     retry.click()
-    playwright.expect(request_error).to_contain_text("Scoring model (Model name)" if en else "评分模型 (模型名称)")
-    playwright.expect(request_error).to_contain_text("Review model (API key)" if en else "复评模型 (API 密钥)")
-    playwright.expect(request_error).not_to_contain_text("internal-error-detail")
-    retry.click()
-    playwright.expect(notice).to_have_count(0)
-    playwright.expect(page.locator("#domain-stage-status")).to_have_text("Measuring on training tasks" if en else "在训练任务上测量")
+    playwright.expect(request_error).to_be_hidden()
+    playwright.expect(page.locator("#domain-stage-name")).to_have_text("Training trial" if en else "训练试跑")
+    playwright.expect(drafts).to_contain_text("2")
     playwright.expect(page).to_have_url(HOST + f"/domain.html?run={RUN_ID}")
     assert retries == [{}, {}]
 
 
-def test_domain_shows_worker_start_failure_without_treating_it_as_an_agent_decision(workspace):
+def test_domain_shows_controller_start_failure_without_treating_it_as_an_agent_decision(workspace):
     page, language = workspace
     en = language == "en"
     detail_path = f"/api/domain/{RUN_ID}"
-    failure = {
-        "id": 1, "event": "job", "status": "failed", "at": 1700000000,
-        "fields": {"role": "main", "code": "worker_start_failed", "phase": "startup", "exit_code": 1},
-    }
-    paused = {
-        "id": 2, "event": "workflow", "status": "paused", "at": 1700000000,
-        "fields": {"operation": "main_blocked", "code": "worker_start_failed"},
-    }
-    record = {
-        "id": RUN_ID, "stage": "main_blocked", "active": False, "failure_code": "worker_start_failed",
-        "failed_operation": "build",
-        "activity": {"latest": paused, "available": True},
-        "command": {"action": "run", "status": "main_blocked"},
-    }
+    failure = {"id": 1, "event": "control", "status": "failed", "at": 1700000000,
+               "fields": {"action": "resume", "code": "spawn_failed"}}
+    record = pi_run(
+        stage="build", active=False, activity={"latest": failure, "available": True},
+        command={"action": "resume", "status": "failed", "error_code": "spawn"},
+    )
 
     def respond(route, path):
         if path == detail_path + "/activity":
-            return route.fulfill(json={"events": [paused, failure], "before": None, "available": True})
+            return route.fulfill(json={"events": [failure], "before": None, "available": True})
         return route.fulfill(json=record if path == detail_path else {"runs": []})
 
     serve(page, respond)
     page.goto(HOST + f"/domain.html?run={RUN_ID}")
     expect = playwright.expect
-    stage = page.locator("#domain-stage-name")
-    expect(stage).to_have_text("Could not start Main Agent's background process" if en else "主 Agent 的后台进程未能启动")
-    expect(page.locator("#domain-run-issue")).to_be_hidden()
-    expect(page.locator("#domain-resume")).to_be_enabled()
-    expect(page.locator("#domain-current-activity")).to_contain_text(
-        "The job’s background process could not start" if en else "作业的后台进程未能启动"
+    expect(page.locator("#domain-stage-name")).to_have_text("Writing questions" if en else "构题")
+    expect(page.locator("#domain-run-issue")).to_have_text(
+        "The Console could not start the controller." if en else "Console 无法启动后台控制进程。"
     )
+    expect(page.locator("#domain-resume")).to_be_enabled()
     expect(page.locator("#domain-work-activity")).to_have_attribute("aria-pressed", "true")
     page.get_by_role("button", name="All details" if en else "全部明细", exact=True).click()
-    expect(page.locator("#domain-activity-history-content")).to_contain_text("Exit code 1" if en else "退出码 1")
-    record.pop("failure_code")
-    page.reload()
-    expect(stage).to_have_text("Waiting for a Main Agent decision" if en else "等待主 Agent 重新决策")
+    timeline = page.locator("#domain-activity-history-content")
+    expect(timeline).to_contain_text(
+        "The process could not be started" if en else "进程未能启动"
+    )
 
 
 def test_domain_pause_and_replace_one_reference(workspace):
     page, language = workspace
     en = language == "en"
     detail_path = f"/api/domain/{RUN_ID}"
-    record = {"id": RUN_ID, "stage": "build", "active": True,
+    record = {**pi_run(stage="build", active=True, detail_revision="1"),
               "command": {"action": "run", "status": "running", "can_pause": True}}
     controls = []
 
@@ -1296,15 +1365,24 @@ def test_domain_pause_and_replace_one_reference(workspace):
         if route.request.method == "POST":
             controls.append((path, route.request.post_data_json))
             if path == detail_path + "/pause":
-                record.update(active=False, outcome="needs_material", command={"action": "run", "status": "paused"},
-                              references=[{"id": "guide", "status": "loaded"},
-                                          {"id": "appendix", "status": "failed",
+                record.update(active=False, detail_revision="2", outcome="needs_material",
+                              command={"action": "run", "status": "paused"},
+                              references=[{"id": "guide", "label": "Field notes", "status": "loaded"},
+                                          {"id": "appendix", "label": "Data file", "status": "failed",
                                            "retryable": True, "replaceable": True}])
             elif path == detail_path + "/retry-reference":
-                record["references"][1] = {"id": "appendix", "status": "loaded"}
+                record.update(detail_revision="3")
+                record["references"][1] = {"id": "appendix", "label": "Data file", "status": "loaded"}
             else:
                 pytest.fail(f"unexpected mutation: {path}")
             return route.fulfill(json=record)
+        if path == detail_path + "/records":
+            query = parse_qs(urlparse(route.request.url).query)
+            refs = record.get("references", []) if query["section"] == ["sources"] else []
+            return route.fulfill(json={"rows": [
+                {"id": ref["id"], "title": ref["label"], "kind": "reference",
+                 "status": "acquired" if ref["status"] == "loaded" else "failed"} for ref in refs
+            ], "next_page": None})
         return route.fulfill(json=record if path in {detail_path, detail_path + "/summary"} else {"runs": []})
 
     serve(page, respond)
@@ -1312,13 +1390,21 @@ def test_domain_pause_and_replace_one_reference(workspace):
     page.locator("#domain-pause").click()
     playwright.expect(page.locator("#domain-stage-status")).to_contain_text("Paused" if en else "已暂停")
     playwright.expect(page.locator("#domain-material-issue")).to_be_visible()
-    references = page.locator("#domain-references")
+    page.get_by_role("button", name="Provide materials" if en else "补充资料", exact=True).click()
+    sources = page.locator("#domain-sources-card")
+    label = "Resolve failed references" if en else "处理失败资料"
+    sources.get_by_role("button", name=f"{label} (1)").click()
+    references = sources.get_by_role("dialog", name=label)
     replace = references.get_by_role("button", name="Replace reference" if en else "更换资料")
     playwright.expect(replace).to_have_count(1)
     replace.click()
     references.get_by_role("textbox", name="Reference text" if en else "参考文本").fill("A new reliable reference.")
     references.get_by_role("button", name="Replace and retry" if en else "更换并重试").click()
-    playwright.expect(references.get_by_text("Loaded" if en else "已读取", exact=True)).to_have_count(2)
+    playwright.expect(references.get_by_role("status")).to_have_text(
+        "No references need attention." if en else "没有需要处理的参考资料。"
+    )
+    references.get_by_role("button", name="Close" if en else "关闭", exact=True).click()
+    playwright.expect(sources.locator(".run-record [data-status=acquired]")).to_have_count(2)
     assert controls == [
         (detail_path + "/pause", {}),
         (detail_path + "/retry-reference",
@@ -1329,14 +1415,10 @@ def test_domain_pause_and_replace_one_reference(workspace):
 def test_domain_run_layout_stays_aligned_when_sidebar_collapses(workspace):
     page, language = workspace
     detail_path = f"/api/domain/{RUN_ID}"
-    record = {
-        "id": RUN_ID, "title": "Ocean Harness", "stage": "edit", "active": False,
-        "comparison": {"adopted": True, "incumbent_score": 0.7, "candidate_score": 0.8, "gain": 0.1},
-        "references": [{"id": "source-1", "label": "Tide model observations", "status": "loaded"}],
-    }
+    record = pi_run(title="Ocean Harness", stage="edit", active=False)
 
     def respond(route, path):
-        route.fulfill(json=record if path == detail_path else {"runs": []})
+        route.fulfill(json=record if path == detail_path else {"rows": [], "next_page": None})
 
     page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
         value: { writeText: async value => { window.copiedRunId = value; } }
@@ -1348,7 +1430,6 @@ def test_domain_run_layout_stays_aligned_when_sidebar_collapses(workspace):
     heading = page.get_by_role("heading", level=1)
     header = page.locator(".page-head").filter(has=heading)
     panel = page.locator("#domain-run-work-area")
-    task_input = page.locator('section[aria-labelledby="domain-task-input-heading"]')
     shell = page.locator("#console-main")
     resume = hero.locator("#domain-resume")
     expect(heading).to_have_count(1)
@@ -1362,7 +1443,7 @@ def test_domain_run_layout_stays_aligned_when_sidebar_collapses(workspace):
     copy_id.click()
     page.wait_for_function("window.copiedRunId !== undefined")
     assert page.evaluate("window.copiedRunId") == RUN_ID
-    expect(page.locator("#domain-stages li")).to_have_count(4)
+    expect(page.locator("#domain-work-sections button")).to_have_count(6)
     page.emulate_media(reduced_motion="reduce")
 
     def assert_aligned():
@@ -1370,13 +1451,12 @@ def test_domain_run_layout_stays_aligned_when_sidebar_collapses(workspace):
         hero_box = hero.bounding_box()
         header_box = header.bounding_box()
         panel_box = panel.bounding_box()
-        task_box = task_input.bounding_box()
         shell_box = shell.bounding_box()
         assert hero_box["x"] == pytest.approx(header_box["x"], abs=1)
         assert hero_box["width"] == pytest.approx(header_box["width"], abs=1)
-        assert hero_box["x"] + hero_box["width"] == pytest.approx(task_box["x"] + task_box["width"], abs=1)
+        assert panel_box["x"] == pytest.approx(header_box["x"], abs=1)
+        assert panel_box["width"] == pytest.approx(header_box["width"], abs=1)
         assert hero_box["x"] + hero_box["width"] / 2 == pytest.approx(shell_box["x"] + shell_box["width"] / 2, abs=10)
-        assert panel_box["x"] + panel_box["width"] < task_box["x"]
         assert hero_box["y"] + hero_box["height"] < panel_box["y"]
         assert shell.evaluate("element => element.scrollWidth <= element.clientWidth")
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Copyable } from "../../components/primitives/Feedback";
 import { ApiError } from "../../core/http";
+import { useI18n } from "../../core/preferences";
 import { useDomainText, type DomainCopyKey } from "./copy";
 import { apiRunPath, formatNumber, type FrozenOutcome, type RunPluginBundle } from "./model";
 
@@ -13,6 +14,7 @@ const stoppingReasons: Record<NonNullable<FrozenOutcome["stop_basis"]>, DomainCo
 
 export function FrozenOutcomeCard({ outcome, cliVersion }: { outcome: FrozenOutcome; cliVersion?: string | null }) {
   const { language, tx } = useDomainText();
+  const { t } = useI18n();
   const { base_harness: base, plugin_changes: changes, target, target_met, stop_basis: reason } = outcome;
   const groups: [DomainCopyKey, string[]][] = changes ? [
     ["addedPlugins", changes.added],
@@ -38,6 +40,10 @@ export function FrozenOutcomeCard({ outcome, cliVersion }: { outcome: FrozenOutc
       {reason && <div>
         <dt className="text-xs text-muted">{tx("frozenStopBasis")}</dt>
         <dd>{tx(stoppingReasons[reason])}</dd>
+      </div>}
+      {target === null && <div>
+        <dt className="text-xs text-muted">{tx("frozenTarget")}</dt>
+        <dd>{t("Not set", "未设置")}</dd>
       </div>}
       {typeof target === "number" && <div>
         <dt className="text-xs text-muted">{tx("frozenTarget")}</dt>
@@ -78,7 +84,7 @@ export function PluginBundle({ bundle, runId, busy, disabled, onRetry, onRefresh
   runId: string;
   busy: boolean;
   disabled: boolean;
-  onRetry: () => void;
+  onRetry?: () => void;
   onRefresh: () => void;
 }) {
   const { tx } = useDomainText();
@@ -138,7 +144,7 @@ export function PluginBundle({ bundle, runId, busy, disabled, onRetry, onRefresh
       {ready && <a className="btn btn--primary" href={downloadPath} download aria-disabled={downloading || undefined}
         onClick={event => { event.preventDefault(); void download(); }}>
         {tx(downloading ? "downloadingPluginBundle" : "downloadPluginBundle")}</a>}
-      {canRetry && <button type="button" className="btn" disabled={disabled || downloading}
+      {canRetry && onRetry && <button type="button" className="btn" disabled={disabled || downloading}
         onClick={() => { setDownloadError(false); onRetry(); }}>
         {tx(busy ? "retryingPluginBundle" : ready ? "retryLibraryUpdate" : "retryPluginBundle")}
       </button>}

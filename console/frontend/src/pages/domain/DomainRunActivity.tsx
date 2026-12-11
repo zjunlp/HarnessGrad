@@ -7,12 +7,15 @@ import { Timeline, TimelineChip, TimelineItem, TimelineMarker } from "../../comp
 import { useI18n } from "../../core/preferences";
 import { usePollingResource, useResource } from "../../core/resources";
 import {
-  activityContext, activityDetail, activityDuration, activityGroups, activityInProgress, activityIsAnomaly,
-  activityIsKey, activityLabel, activityMatches, activityRole, activityStatus, activityTone,
+  activityContext, activityDetail, activityDuration, activityEffectiveStatus, activityGroups, activityInProgress,
+  activityIsAnomaly, activityIsKey, activityLabel, activityMatches, activityRole, activityStatus, activityTarget,
+  activityTasks, activityTone,
   type ActivityEvent, type ActivityPage,
 } from "./activity";
 import { apiRunPath, dateOf, formatNumber, type RunDetail } from "./model";
 import "./domain-run-activity.css";
+
+type OpenActivity = (section: string, id: string) => void;
 
 function LiveElapsed({ row }: { row: ActivityEvent }) {
   const { t, language } = useI18n();
@@ -23,35 +26,11 @@ function LiveElapsed({ row }: { row: ActivityEvent }) {
   }, []);
 
   const duration = activityDuration(Math.max(0, now / 1000 - row.at) + (row.fields.elapsed_s ?? 0), language);
-  const waiting = ["model_request", "transport_attempt", "web_response"].includes(row.event);
+  const waiting = ["model_request", "transport_attempt", "web_response"].includes(row.event)
+    || row.fields.operation === "wait_jobs" || row.fields.tool?.replace(/^mcp__harnessgrad__/, "") === "wait_jobs";
   return <span aria-live="off" className="tabular-nums">
     {t(`${waiting ? "Waited" : "Elapsed"} ${duration}`, `${waiting ? "已等待" : "已用时"} ${duration}`)}
   </span>;
-}
-
-export function DomainRunCurrentActivity({ detail, onViewProcess }: { detail: RunDetail; onViewProcess: () => void }) {
-  const { t, language } = useI18n();
-  const row = detail.activity?.latest;
-  const live = Boolean(row && detail.active && activityInProgress(row.status));
-  const startedAt = detail.job?.started_at;
-  const hasJobTimer = detail.active && typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0;
-  const reason = row?.fields.code === "worker_start_failed" ? activityDetail(row, language).at(-1) : null;
-  return <div className="domain-run-current">
-    {row && <div id="domain-current-activity" className="domain-run-current__caption">
-      <TimelineMarker tone={activityTone(row.status, live)} compact />
-      <span aria-live="polite" className="min-w-0 break-words font-medium">{reason ?? activityLabel(row, language, live)}</span>
-      {row.fields.host && <TimelineChip>{row.fields.host}</TimelineChip>}
-      {!live && <TimelineChip tone={activityTone(row.status)}>{activityStatus(row.status, language)}</TimelineChip>}
-      {live && !hasJobTimer && <span className="text-xs text-muted"><LiveElapsed key={row.id} row={row} /></span>}
-    </div>}
-    <button id="domain-view-process" type="button" className="btn btn--sm btn--ghost ms-auto text-sm"
-      aria-controls="domain-activity-card" onClick={onViewProcess}>
-      {t("View process", "查看过程")}
-      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none">
-        <path d="M8 3v10m-4-4 4 4 4-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </button>
-  </div>;
 }
 
 function combineEvents(first: ActivityEvent[], later: ActivityEvent[]) {
@@ -69,47 +48,67 @@ function latestView(previous: ActivityPage | undefined, latest: ActivityPage): A
     before: newerCursor ? latest.before : previous.before, incomplete: previous.incomplete || latest.incomplete };
 }
 
-function ActivityRow({ row, role, live, detailed, time }: {
+function ActivityRow({ row, role, live, detailed, time, selected, onOpen, retryCompleted }: {
   row: ActivityEvent; role?: string; live: boolean; detailed: boolean; time: Intl.DateTimeFormat;
+  selected?: boolean; onOpen?: OpenActivity; retryCompleted?: boolean;
 }) {
-  const { language } = useI18n();
+  const { t, language } = useI18n();
   const date = dateOf(row.at);
   const isLive = live && activityInProgress(row.status);
-  const tone = activityTone(row.status, isLive);
-  const status = activityStatus(row.status, language);
+  const state = activityEffectiveStatus(row);
+  const tone = activityTone(state, isLive);
+  const status = activityStatus(state, language);
   const statusShownByMarker = row.status === "completed" || row.status === "succeeded";
   const label = activityLabel(row, language, isLive);
   const roleLabel = activityRole(role, language);
   const context = activityContext(row, language, detailed);
   const notes = activityDetail(row, language, detailed);
+  if (retryCompleted && row.event === "job" && activityIsAnomaly(row)) {
+    notes.push(t("A later retry completed", "后续重试已完成"));
+  }
   const elapsed = row.fields.elapsed_s;
-  return <div className="domain-activity__event">
-    <div className="domain-activity__heading">
+  const target = onOpen && activityTarget(row);
+  const content = <span className="domain-activity__main">
+    <span className="domain-activity__heading">
       <span className="domain-activity__name">{label}</span>
       {roleLabel && roleLabel !== label && <span className="domain-activity__meta">{roleLabel}</span>}
-      {tone === "bad" || tone === "warn" ? <TimelineChip tone={tone}>{status}</TimelineChip>
-        : <span className={statusShownByMarker ? "sr-only" : "domain-activity__meta"}>{status}</span>}
+      {tone === "bad" || tone === "warn" || state === "approved" ? <TimelineChip tone={tone}>{status}</TimelineChip>
+        : <span className={statusShownByMarker && !detailed ? "sr-only" : "domain-activity__meta"}>{status}</span>}
       {isLive ? <span className="domain-activity__duration"><LiveElapsed key={row.id} row={row} /></span>
         : typeof elapsed === "number" && <span className="domain-activity__duration">{activityDuration(elapsed, language)}</span>}
       {date && <time className="domain-activity__time" dateTime={date.toISOString()}>{time.format(date)}</time>}
-    </div>
-    {context.length > 0 && <div className="domain-activity__context domain-activity__meta">
+    </span>
+    {context.length > 0 && <span className="domain-activity__context domain-activity__meta">
       {context.map((label, index) => <span key={`${index}:${label}`}>{label}</span>)}
-    </div>}
-    {notes.length > 0 && <div className="domain-activity__notes">
+    </span>}
+    {notes.length > 0 && <span className="domain-activity__notes">
       {notes.map((label, index) => <span key={`${index}:${label}`}>{label}</span>)}
-    </div>}
-  </div>;
+    </span>}
+  </span>;
+  if (!target || !onOpen) return <div className="domain-activity__event">{content}</div>;
+  return <button type="button" className="domain-activity__event domain-activity__event--open"
+    data-record-id={target.id} aria-current={selected || undefined} onClick={() => onOpen(target.section, target.id)}>
+    {content}
+    <span className="sr-only">{t("View details", "查看详情")}</span>
+    <svg className="domain-activity__chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16"
+      fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m6 4 4 4-4 4" />
+    </svg>
+  </button>;
 }
 
-export default function DomainRunActivity({ detail, active }: { detail: RunDetail; active: boolean }) {
+export default function DomainRunActivity({ detail, active, selectedId, onOpen }: {
+  detail: RunDetail; active: boolean; selectedId?: string; onOpen?: OpenActivity;
+}) {
   const { t, language } = useI18n();
   const [mode, setMode] = useState<"key" | "all">("key");
   const [role, setRole] = useState("");
+  const [task, setTask] = useState("");
   const [anomalies, setAnomalies] = useState(false);
   const [search, setSearch] = useState("");
   const [history, setHistory] = useState<ActivityPage>();
   const [olderCursor, setOlderCursor] = useState<number | null>(null);
+  const [openedRowId, setOpenedRowId] = useState<number>();
   const searchInput = useRef<HTMLInputElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -123,15 +122,18 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
   });
   const older = useResource<ActivityPage>(olderCursor === null ? null : `${path}?before=${olderCursor}`, { enabled: active });
   const fresh = latest.data;
+  const lastRead = useMemo(() => fresh ? new Date() : null, [fresh]);
   const refreshLatest = latest.refresh;
   const olderPage = older.data;
   const view = history ?? fresh;
+  const olderPending = olderCursor !== null && !older.error;
   const time = useMemo(() => new Intl.DateTimeFormat(language, {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   }), [language]);
 
   useEffect(() => {
-    if (fresh && follow.current) setHistory(previous => latestView(previous, fresh));
+    // Opening an inspector does not change the reader's position on the timeline.
+    if (fresh) setHistory(previous => !previous || follow.current ? latestView(previous, fresh) : previous);
   }, [fresh]);
 
   useEffect(() => {
@@ -152,7 +154,11 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
   }, [olderPage, olderCursor]);
 
   useLayoutEffect(() => {
-    if (viewport.current && restoreScroll.current !== null) viewport.current.scrollTop = restoreScroll.current;
+    if (viewport.current && restoreScroll.current !== null) {
+      viewport.current.scrollTop = restoreScroll.current;
+    } else if (viewport.current && follow.current) {
+      viewport.current.scrollTop = 0;
+    }
     restoreScroll.current = null;
   }, [history]);
 
@@ -165,14 +171,16 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
   }
 
   function loadOlder() {
-    if (view?.before == null || olderCursor !== null) return;
+    if (view?.before == null || olderPending) return;
     follow.current = false;
     if (!history) setHistory(view);
-    setOlderCursor(view.before);
+    if (olderCursor === view.before) older.refresh();
+    else setOlderCursor(view.before);
   }
 
   function clearFilters() {
     setRole("");
+    setTask("");
     setAnomalies(false);
     setSearch("");
     searchInput.current?.focus();
@@ -180,15 +188,16 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
 
   const query = search.trim().toLocaleLowerCase(language);
   const activity = useMemo(() => activityGroups(view?.events ?? []), [view?.events]);
-  const anomalyCount = formatNumber(view?.events.filter(activityIsAnomaly).length ?? 0, language);
+  const completedRetries = useMemo(() => new Set((view?.events ?? []).flatMap(row =>
+    row.event === "job" && row.status === "completed" && row.fields.retry_of ? [row.fields.retry_of] : [])), [view?.events]);
   const matchingGroups = activity.flatMap(group => {
     const matching = group.entries.filter(row => {
       const eventRole = row.fields.role ?? group.role;
-      return (!role || eventRole === role) && (!anomalies || activityIsAnomaly(row))
+      return (!role || eventRole === role) && (!task || activityTasks(row).includes(task)) && (!anomalies || activityIsAnomaly(row))
         && (!query || activityMatches(row, query, language, eventRole, row.id === liveId));
     });
     const anchor = mode === "key" ? (matching.find(row => row === group.anchor && activityIsKey(row))
-      ?? matching.find(activityIsKey) ?? (group.job || query ? matching[0] : undefined))
+      ?? matching.find(activityIsKey) ?? (group.job || query || task ? matching[0] : undefined))
       : matching.find(row => row === group.anchor) ?? matching[0];
     if (!anchor) return [];
     const children = matching.filter(row => row !== anchor);
@@ -197,13 +206,34 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
   // Full details preserve the original ordering when jobs run concurrently.
   const groups = mode === "all" ? matchingGroups.flatMap(group => [group.anchor, ...group.children].map(anchor => ({
     key: `event:${anchor.id}`, job: undefined, anchor, role: anchor.fields.role ?? group.role, children: [],
-  }))).sort((a, b) => b.anchor.id - a.anchor.id) : matchingGroups;
+  }))).sort((a, b) => b.anchor.id - a.anchor.id) : matchingGroups.sort((a, b) => b.anchor.id - a.anchor.id);
+  const matchingAnomalies = groups.reduce((total, { anchor, children }) =>
+    total + Number(activityIsAnomaly(anchor)) + children.filter(activityIsAnomaly).length, 0);
+  const anomalyCount = formatNumber(matchingAnomalies, language);
+  const candidates = selectedId ? groups.flatMap(group => [group.anchor, ...group.children])
+    .filter(row => activityTarget(row)?.id === selectedId) : [];
+  const selectedRow = candidates.find(row => row.id === openedRowId)?.id ?? candidates[0]?.id;
+  useLayoutEffect(() => {
+    const parent = viewport.current?.querySelector("button[aria-current='true']")?.closest("details");
+    if (parent) parent.open = true;
+  }, [selectedRow, active, mode, query, anomalies]);
+  function openFor(row: ActivityEvent): OpenActivity | undefined {
+    return onOpen && ((section, id) => {
+      setOpenedRowId(row.id);
+      onOpen(section, id);
+    });
+  }
   const seenRoles = new Set((view?.events ?? []).flatMap(row => row.fields.role ? [row.fields.role] : []));
   if (role) seenRoles.add(role);
   const roles = [{ value: "", label: t("All roles", "全部角色") },
     ...Array.from(seenRoles, value => ({ value, label: activityRole(value, language) ?? value }))
       .sort((a, b) => a.label.localeCompare(b.label, language))];
-  const hasFilters = Boolean(role || anomalies || query);
+  const seenTasks = new Set((view?.events ?? []).flatMap(activityTasks));
+  if (task) seenTasks.add(task);
+  const tasks = [{ value: "", label: t("All tasks", "全部题目") },
+    ...Array.from(seenTasks).sort((a, b) => a.localeCompare(b, language, { numeric: true }))
+      .map(value => ({ value, label: value }))];
+  const hasFilters = Boolean(role || task || anomalies || query);
   const error = latest.error || older.error;
   const loading = latest.loading && !view;
 
@@ -219,6 +249,8 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
       </SegmentedControl>
       <Select id="domain-activity-role" aria-label={t("Agent role", "Agent 角色")} className="input text-sm"
         disabled={roles.length === 1} options={roles} value={role} onValueChange={setRole} />
+      {tasks.length > 1 && <Select id="domain-activity-task" aria-label={t("Task", "题目")} className="input text-sm"
+        options={tasks} value={task} onValueChange={setTask} />}
       <button type="button" className="btn btn--sm domain-activity__filter" aria-pressed={anomalies}
         aria-label={t("Anomalies only", "仅看异常")} aria-describedby="domain-activity-anomaly-count"
         onClick={() => setAnomalies(value => !value)}>
@@ -226,13 +258,17 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
         <span className="domain-activity__filter-count" aria-hidden="true">{anomalyCount}</span>
       </button>
       <span id="domain-activity-anomaly-count" className="sr-only">
-        {t(`Anomalies in loaded records: ${anomalyCount}`, `已加载记录中的异常数 ${anomalyCount}`)}
+        {t(matchingAnomalies === 1
+          ? "1 anomalous event matches the filters, including nested steps"
+          : `${anomalyCount} anomalous events match the filters, including nested steps`,
+          `符合筛选条件的异常事件 ${anomalyCount} 条，含展开后可见的步骤`)}
       </span>
       <SearchInput id="domain-activity-search" inputRef={searchInput} className="domain-activity__search"
-        label={t("Search activity", "搜索活动")} placeholder={t("Search activity or task ID", "搜索活动或题号")}
+        label={t("Search loaded activity", "搜索已加载的活动")} placeholder={t("Search loaded activity", "搜索已加载的活动")}
         value={search} onChange={setSearch} disabled={!active || !view?.events.length} />
       {newActivity && <button id="domain-activity-newest" type="button" className="btn btn--sm domain-activity__newest"
         onClick={showLatest}><span aria-hidden="true">↑</span>{t("Jump to latest activity", "回到最新动态")}</button>}
+      <span role="status" className="sr-only">{newActivity && t("New activity recorded", "有新动态")}</span>
     </div>
     <div id="domain-activity-scroll" className="domain-activity__scroll" ref={viewport} tabIndex={0}
       aria-label={t("Activity records", "活动记录")} aria-busy={loading || older.loading}
@@ -240,9 +276,12 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
         follow.current = event.currentTarget.scrollTop <= 1 && !newActivity;
       }}>
       {loading && <Skeleton kind="lines" label={t("Loading activity…", "正在读取活动记录…")} />}
-      {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+      {latest.error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
         <span className="error">{t("Activity could not be loaded.", "无法读取活动记录。")}</span>
-        <button type="button" className="btn btn--sm" onClick={older.error ? older.refresh : latest.refresh}>{t("Retry", "重试")}</button>
+        {lastRead && <span className="text-muted">
+          {t("Last updated", "上次更新")} <time dateTime={lastRead.toISOString()}>{time.format(lastRead)}</time>
+        </span>}
+        <button type="button" className="btn btn--sm" onClick={latest.refresh}>{t("Retry", "重试")}</button>
       </div>}
       {(detail.activity?.incomplete || view?.incomplete) && <p className="text-sm text-muted">
         {t("Some activity may be missing from the record.", "部分活动可能没有写入记录。")}
@@ -258,10 +297,12 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
       {groups.length > 0 && <Timeline className="domain-activity__timeline" aria-label={t("Run activities", "运行活动")}>
         {groups.map(group => {
           const live = group.anchor.id === liveId && activityInProgress(group.anchor.status);
-          const tone = activityTone(group.anchor.status, live);
+          const tone = activityTone(activityEffectiveStatus(group.anchor), live);
           const childAnomalies = group.children.filter(activityIsAnomaly).length;
           return <TimelineItem key={group.key} className="domain-activity__entry" tone={tone} data-job={group.job}>
             <ActivityRow row={group.anchor} role={group.anchor.fields.role ?? group.role} time={time}
+              selected={selectedRow === group.anchor.id} onOpen={openFor(group.anchor)}
+              retryCompleted={Boolean(group.anchor.job && completedRetries.has(group.anchor.job))}
               detailed={mode === "all" || Boolean(query || anomalies) || !activityIsKey(group.anchor)} live={live} />
             {group.children.length > 0 && <details className="domain-activity__substeps" open={Boolean(query) || anomalies}>
               <summary>
@@ -271,8 +312,11 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
                 </span>}
               </summary>
               <Timeline className="domain-activity__steps">
-                {group.children.map(row => <TimelineItem key={row.id} tone={activityTone(row.status, row.id === liveId)}>
+                {group.children.map(row => <TimelineItem key={row.id}
+                  tone={activityTone(activityEffectiveStatus(row), row.id === liveId && activityInProgress(row.status))}>
                   <ActivityRow row={row} detailed time={time} live={row.id === liveId}
+                    selected={selectedRow === row.id} onOpen={openFor(row)}
+                    retryCompleted={Boolean(row.job && completedRetries.has(row.job))}
                     role={row.fields.role !== group.role ? row.fields.role : undefined} />
                 </TimelineItem>)}
               </Timeline>
@@ -281,8 +325,12 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
         })}
       </Timeline>}
       {view?.before != null && <div className="domain-activity__older">
-        <button id="domain-activity-older" type="button" className="btn btn--sm" disabled={olderCursor !== null} onClick={loadOlder}>
-          {olderCursor !== null && !older.error ? t("Loading…", "正在读取…") : t("Load older activity", "加载更早的记录")}
+        {older.error && <p className="text-sm text-bad" role="alert">
+          {t("Could not load older activity.", "无法读取更早的活动记录。")}
+        </p>}
+        <button id="domain-activity-older" type="button" className="btn btn--sm" disabled={olderPending} onClick={loadOlder}>
+          {olderPending ? t("Loading…", "正在读取…") : older.error ? t("Retry loading older activity", "重试加载更早的记录")
+            : t("Load older activity", "加载更早的记录")}
         </button>
       </div>}
     </div>

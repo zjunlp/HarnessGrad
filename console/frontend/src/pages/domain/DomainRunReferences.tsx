@@ -1,10 +1,9 @@
 import { useState, type FormEvent } from "react";
 import Select from "../../components/primitives/Select";
-import { nativeWebSearchStatus } from "../../core/modelCapabilities";
 import { useI18n } from "../../core/preferences";
 import { closeOnBackdrop, useDialog } from "../../shell/useDialog";
 import { useDomainText, type DomainCopyKey } from "./copy";
-import { formatNumber, type RunDetail, type RunReference } from "./model";
+import type { RunDetail, RunReference } from "./model";
 
 type ReferenceKind = "path" | "url" | "text";
 export type ReferenceReplacement = Partial<Record<ReferenceKind, string>>;
@@ -27,20 +26,30 @@ function ReferenceStatuses({ references, disabled, onRetry }: {
   onRetry: RetryReference;
 }) {
   const { tx } = useDomainText();
+  const { t } = useI18n();
   const [editing, setEditing] = useState<string | null>(null);
   const [kind, setKind] = useState<ReferenceKind>("text");
   const [value, setValue] = useState("");
+  const [failure, setFailure] = useState<{ id: string; replacement: boolean }>();
   const kinds = [
     { value: "text", label: tx("replacementText") },
     { value: "path", label: tx("replacementPath") },
     { value: "url", label: tx("replacementUrl") },
   ] as const;
 
+  async function retry(id: string, replacement?: ReferenceReplacement) {
+    if (disabled) return false;
+    setFailure(undefined);
+    const success = await onRetry(id, replacement);
+    if (!success) setFailure({ id, replacement: replacement !== undefined });
+    return success;
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>, id: string) {
     event.preventDefault();
     const replacement = value.trim();
     if (disabled || !replacement) return;
-    if (await onRetry(id, { [kind]: replacement })) setEditing(null);
+    if (await retry(id, { [kind]: replacement })) setEditing(null);
   }
 
   return <ul id="domain-references" role="list" aria-label={tx("referenceStatus")} className="grid gap-2 text-sm">
@@ -58,11 +67,11 @@ function ReferenceStatuses({ references, disabled, onRetry }: {
           <span className={"text-end text-xs " + (status === "failed" ? "text-bad" : "text-muted")}>{tx(statusLabel)}</span>
         </div>
         {retryable && <div className="flex flex-wrap gap-2">
-          <button className="btn btn--sm" type="button" disabled={disabled} onClick={() => void onRetry(id)}>
+          <button className="btn btn--sm" type="button" disabled={disabled} onClick={() => void retry(id)}>
             {tx("retryReference")}
           </button>
           {replaceable && editing !== id && <button className="btn btn--sm" type="button" disabled={disabled}
-            onClick={() => { setEditing(id); setKind("text"); setValue(""); }}>
+            onClick={() => { setEditing(id); setKind("text"); setValue(""); setFailure(undefined); }}>
             {tx("replaceReference")}
           </button>}
         </div>}
@@ -70,18 +79,28 @@ function ReferenceStatuses({ references, disabled, onRetry }: {
           onSubmit={event => void submit(event, id)}>
           <Select aria-label={tx("replacementKind")} options={kinds} value={kind} disabled={disabled}
             onValueChange={next => {
-              if (next === "path" || next === "url" || next === "text") setKind(next);
+              if (next === "path" || next === "url" || next === "text") {
+                setKind(next);
+                setFailure(undefined);
+              }
             }} />
           <label className="grid gap-1">
             <span>{tx(kind === "path" ? "replacementPath" : kind === "url" ? "replacementUrl" : "replacementText")}</span>
             <textarea className="textarea" rows={kind === "text" ? 3 : 1} value={value} disabled={disabled}
-              onChange={event => setValue(event.currentTarget.value)} required />
+              onChange={event => { setValue(event.currentTarget.value); setFailure(undefined); }} required />
           </label>
           <div className="flex flex-wrap gap-2">
             <button className="btn btn--primary btn--sm" disabled={disabled || !value.trim()} type="submit">{tx("replaceAndRetry")}</button>
-            <button className="btn btn--sm" type="button" onClick={() => setEditing(null)}>{tx("cancelReplacement")}</button>
+            <button className="btn btn--sm" type="button" onClick={() => { setEditing(null); setFailure(undefined); }}>
+              {tx("cancelReplacement")}
+            </button>
           </div>
         </form>}
+        {failure?.id === id && <p role="alert" className="text-bad">
+          {failure.replacement
+            ? t("Could not replace this reference. Check the input and try again.", "无法更换这份资料。请检查填写内容后重试。")
+            : t("Could not retry this reference. Try again.", "无法重试这份资料。请稍后再试。")}
+        </p>}
       </li>;
     })}
   </ul>;
@@ -148,57 +167,44 @@ function AddReference({ disabled, onAdd }: { disabled: boolean; onAdd: (source: 
   </>;
 }
 
+function RepairReferences({ references, disabled, onRetry }: {
+  references: RunReference[];
+  disabled: boolean;
+  onRetry: RetryReference;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const dialog = useDialog(open);
+  const label = t("Resolve failed references", "处理失败资料");
+  const close = () => setOpen(false);
+  return <>
+    {references.length > 0 && <button type="button" className="btn btn--sm shrink-0"
+      aria-haspopup="dialog" aria-controls="domain-repair-references" onClick={() => setOpen(true)}>
+      {label} ({references.length})
+    </button>}
+    <dialog ref={dialog} id="domain-repair-references" className="dialog max-w-lg"
+      aria-labelledby="domain-repair-references-title" onClick={event => closeOnBackdrop(event, close)}
+      onCancel={event => { event.preventDefault(); close(); }}>
+      <div className="grid min-w-0 gap-4">
+        <h2 id="domain-repair-references-title" className="text-base font-semibold">{label}</h2>
+        {open && (references.length > 0
+          ? <ReferenceStatuses references={references} disabled={disabled} onRetry={onRetry} />
+          : <p className="text-sm text-muted" role="status">{t("No references need attention.", "没有需要处理的参考资料。")}</p>)}
+        <button className="btn justify-self-end" type="button" onClick={close}>{t("Close", "关闭")}</button>
+      </div>
+    </dialog>
+  </>;
+}
+
 export default function DomainRunReferences({ detail, disabled, onRetry, onAdd }: {
-  detail: RunDetail | null;
+  detail: RunDetail;
   disabled: boolean;
   onRetry: RetryReference;
   onAdd: (source: ReferenceReplacement) => Promise<boolean>;
 }) {
-  const { language, tx } = useDomainText();
-  const { t } = useI18n();
-  const fields = [
-    ["source_count", "sourceCount"], ["import_count", "importCount"], ["trials", "trials"],
-  ] as const;
-  const rows: { label: DomainCopyKey; value: string }[] = fields.flatMap(([field, label]) => {
-    const count = detail?.summary?.[field];
-    return Number.isFinite(count) ? [{ label, value: formatNumber(count, language) }] : [];
-  });
-  const published = (detail?.data_counts?.train ?? 0) + (detail?.data_counts?.validation ?? 0);
-  if (!detail?.data_plan && !published && Number.isFinite(detail?.summary?.questions)) {
-    rows.push({ label: "questionCount", value: formatNumber(detail?.summary?.questions, language) });
-  }
-
-  const references = detail?.references ?? [];
-  const canAdd = detail?.can_add_reference === true;
-  const search = nativeWebSearchStatus(detail?.native_web_search, language);
-  const hasConfiguration = rows.length > 0 || Boolean(search);
-  return <div id="domain-summary" className="card domain-run-panel"
-    hidden={!hasConfiguration && !references.length && !canAdd}>
-    <section className="grid gap-2" aria-labelledby="domain-run-config-heading" hidden={!hasConfiguration}>
-      <h3 id="domain-run-config-heading" className="text-sm font-semibold">
-        {t("Configuration and capabilities", "运行配置与能力")}
-      </h3>
-      <dl id="domain-summary-metrics" hidden={!rows.length} className="text-xs tabular-nums">
-        {rows.map(({ label, value }) => <div key={label} className="flex items-baseline justify-between gap-2 py-1">
-          <dt className="text-muted">{tx(label)}</dt>
-          <dd className="font-mono font-medium">{value}</dd>
-        </div>)}
-      </dl>
-      {search && <p id="domain-run-native-search" className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
-        <span className="text-muted">{search.label}</span>
-        <span className={"inline-flex items-center gap-1.5 " + (search.matched ? "font-medium text-ok" : "text-muted")}>
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-current" />
-          {search.status}
-        </span>
-      </p>}
-    </section>
-    {(references.length > 0 || canAdd) && <section aria-labelledby="domain-reference-heading"
-      className={"grid gap-2" + (hasConfiguration ? " border-t border-line pt-3" : "")}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="domain-reference-heading" className="text-sm font-semibold">{t("References", "参考资料")}</h3>
-        {canAdd && <AddReference disabled={disabled} onAdd={onAdd} />}
-      </div>
-      {references.length > 0 && <ReferenceStatuses references={references} disabled={disabled} onRetry={onRetry} />}
-    </section>}
-  </div>;
+  const failed = (detail.references ?? []).filter(reference => reference.status === "failed" && reference.retryable);
+  return <>
+    {detail.can_add_reference && <AddReference disabled={disabled} onAdd={onAdd} />}
+    <RepairReferences references={failed} disabled={disabled} onRetry={onRetry} />
+  </>;
 }

@@ -1,7 +1,6 @@
 """Offline desktop visual and interaction checks against the Console bundle."""
 
 import os
-import re
 import time
 from base64 import b64encode
 from pathlib import Path
@@ -21,11 +20,12 @@ PREVIEW = {
               'solver': {'backend': 'mock', 'model': 'mock'}, 'editor': {'method': 'none', 'active': False}},
 }
 DOMAIN_RUN_ID = 'a' * 32
+DOMAIN_INSIGHTS = {'drafts': {}, 'active_jobs': []}
 DOMAIN_RUN = {
     'id': DOMAIN_RUN_ID, 'title': 'Ocean observation workflow', 'stage': 'frozen', 'active': False,
+    'runner': 'pi', 'insights': DOMAIN_INSIGHTS,
     'data_counts': {'train': 12, 'validation': 7},
     'progress': {'completed_comparisons': 3, 'adopted_candidates': 1},
-    'comparison': {'incumbent_score': .5, 'candidate_score': .75, 'gain': .25, 'p_value': .01},
     'plugin_bundle': {'status': 'ready'},
     'frozen_outcome': {
         'base_harness': {'name': 'codex', 'version': '0.6.0'},
@@ -70,10 +70,12 @@ def desktop(chromium):
                 return route.fulfill(json={'plugin': OCEAN_DETAIL})
             if url.path == '/api/domain':
                 assert route.request.method == 'GET'
-                return route.fulfill(json={'runs': [DOMAIN_RUN]})
+                return route.fulfill(json={'runs': [{key: value for key, value in DOMAIN_RUN.items() if key != 'insights'}]})
             if url.path == f'/api/domain/{DOMAIN_RUN_ID}':
                 assert route.request.method == 'GET'
                 return route.fulfill(json=DOMAIN_RUN)
+            if url.path == f'/api/domain/{DOMAIN_RUN_ID}/records':
+                return route.fulfill(json={'rows': [], 'next_page': None, 'total': 0})
         return serve_console(route)
 
     context.route('**/*', serve)
@@ -109,8 +111,8 @@ def test_domain_activity_groups_steps_appends_history_and_keeps_the_live_head_av
     page = desktop
     path = f'/api/domain/{DOMAIN_RUN_ID}'
     build_job = 'b' * 32
-    first = {'id': 120, 'event': 'tool', 'status': 'started', 'at': time.time() - 48, 'job': build_job,
-             'fields': {'role': 'build', 'tool': 'open_url', 'call_index': 2, 'call_count': 4}}
+    first = {'id': 120, 'event': 'pi_activity', 'status': 'started', 'at': time.time() - 48, 'job': build_job,
+             'fields': {'role': 'build', 'tool': 'fetch_source', 'operation': 'tool_execution_start'}}
     dns = {'id': 110, 'event': 'web_dns', 'status': 'completed', 'at': time.time() - 50, 'job': build_job,
            'fields': {'role': 'build', 'host': 'example.org', 'elapsed_s': 0.2,
                       'scenario_ids': ['case-ocean-01', 'case-ocean-02']}}
@@ -122,9 +124,11 @@ def test_domain_activity_groups_steps_appends_history_and_keeps_the_live_head_av
                    'fields': {'host': 'earlier.example.org'}}
     older = {'id': 1, 'event': 'model_request', 'status': 'completed', 'at': time.time() - 120,
              'fields': {'role': 'verify', 'model': 'fixture-model', 'elapsed_s': 20}}
-    failed = {'id': 2, 'event': 'job', 'status': 'failed', 'at': time.time() - 100, 'job': 'c' * 32,
-              'fields': {'role': 'verify', 'code': 'worker_start_failed', 'exit_code': 23}}
-    active = {'id': DOMAIN_RUN_ID, 'stage': 'build', 'active': True, 'detail_revision': 'stable-revision',
+    failed = {'id': 2, 'event': 'scorer_process', 'status': 'failed', 'at': time.time() - 100, 'job': 'c' * 32,
+              'fields': {'role': 'verify', 'exit_code': 23}}
+    current_job = {'id': build_job, 'kind': 'build', 'status': 'running', 'action': 'tool', 'tool': 'fetch_source'}
+    active = {'id': DOMAIN_RUN_ID, 'stage': 'build', 'active': True, 'detail_revision': 'stable-revision', 'runner': 'pi',
+              'insights': {**DOMAIN_INSIGHTS, 'active_jobs': [current_job]},
               'activity': {'latest': first, 'available': True}}
     page_cursors = []
     initial = {'events': [first, dns, started], 'before': 100, 'available': True}
@@ -150,16 +154,16 @@ def test_domain_activity_groups_steps_appends_history_and_keeps_the_live_head_av
     page.route(f'**{path}**', serve)
     page.goto(BASE + '/domain.html?run=' + DOMAIN_RUN_ID)
     expect = playwright.expect
-    current = page.locator('#domain-current-activity')
+    current = page.get_by_role('region', name='Current jobs')
     history = page.locator('#domain-activity-history-content')
-    expect(current).to_contain_text('Opening webpage 2')
+    expect(current).to_contain_text('Request a source')
     expect(page.locator('#domain-work-activity')).to_have_attribute('aria-pressed', 'true')
     expect(history).to_be_visible()
     timeline = history.get_by_role('list', name='Run activities')
-    webpage = timeline.get_by_text(re.compile(r'^Open(?:ing)? webpage 2$'))
+    webpage = timeline.get_by_text('Request a source', exact=True)
     dns_step = history.get_by_text('Resolve website address', exact=True)
     build_group = timeline.locator(f'[data-job="{build_job}"]')
-    search = history.get_by_role('searchbox', name='Search activity')
+    search = history.get_by_role('searchbox', name='Search loaded activity')
     role = page.locator('#domain-activity-role')
     anomalies = history.get_by_role('button', name='Anomalies only')
     anomaly_count = anomalies.locator('.domain-activity__filter-count')
@@ -167,7 +171,7 @@ def test_domain_activity_groups_steps_appends_history_and_keeps_the_live_head_av
     expect(dns_step).to_be_hidden()
     expect(build_group.locator('details')).to_have_count(1)
     expect(build_group.locator('summary')).to_have_text('2 steps')
-    expect(history.locator('#domain-activity-scroll')).to_have_css('overscroll-behavior-y', 'auto')
+    expect(history.locator('#domain-activity-scroll')).to_have_css('overscroll-behavior-y', 'contain')
     expect(page.locator('#domain-control-rail').locator('#domain-activity-history-content')).to_have_count(0)
 
     role.click()
@@ -216,14 +220,20 @@ def test_domain_activity_groups_steps_appends_history_and_keeps_the_live_head_av
 
     active['activity']['latest'] = {
         'id': 140, 'event': 'web_download', 'status': 'progress', 'at': time.time(),
-        'job': build_job, 'fields': {'role': 'build', 'host': 'example.org', 'bytes_received': 1024, 'bytes_total': 4096},
+        'job': build_job, 'fields': {'role': 'build', 'host': 'example.org', 'route': 'proxy',
+                                     'bytes_received': 1024, 'bytes_total': 4096},
     }
+    current_job['network'] = {'event': 'web_download', 'status': 'progress', 'at': time.time(),
+                              'host': 'example.org', 'route': 'proxy', 'bytes_received': 1024, 'bytes_total': 4096}
     expect(current).to_contain_text('Download content')
     expect(current).to_contain_text('example.org')
+    expect(current).to_contain_text('Proxy')
+    expect(current).to_contain_text('25% received')
     expect(history).to_contain_text('fixture-model')
     expect(history.get_by_text('Download content', exact=True)).to_have_count(0)
     page.get_by_role('button', name='Jump to latest activity').click()
     expect(history).to_contain_text('Download content')
+    expect(history).to_contain_text('Via proxy')
     if has_gap:
         expect(history).not_to_contain_text('fixture-model')
         page.get_by_role('button', name='Load older activity').click()
@@ -238,6 +248,7 @@ def test_domain_paused_run_can_add_reference_and_explicitly_change_model(desktop
     path = f'/api/domain/{DOMAIN_RUN_ID}'
     token = 'c' * 64
     detail = {'id': DOMAIN_RUN_ID, 'stage': 'build', 'active': False, 'can_add_reference': True,
+              'runner': 'pi', 'insights': DOMAIN_INSIGHTS, 'detail_revision': '1',
               'command': {'action': 'run', 'status': 'paused'}, 'references': [],
               'workflow_model_change': {'current': 'old-fixture', 'next': 'new-fixture', 'token': token}}
     actions = []
@@ -246,9 +257,15 @@ def test_domain_paused_run_can_add_reference_and_explicitly_change_model(desktop
         url = urlsplit(route.request.url)
         if url.path in (path, path + '/summary'):
             return route.fulfill(json=detail)
+        if url.path == path + '/records':
+            query = parse_qs(url.query)
+            rows = [{'id': ref['id'], 'title': ref['label'], 'kind': 'reference', 'status': 'acquired'}
+                    for ref in detail['references']] if query['section'] == ['sources'] else []
+            return route.fulfill(json={'rows': rows, 'next_page': None, 'total': len(rows)})
         if url.path == path + '/add-reference':
             actions.append(route.request.post_data_json)
-            detail['references'] = [{'id': 'reference-text', 'status': 'loaded'}]
+            detail['references'] = [{'id': 'reference-text', 'label': 'Reference text', 'status': 'loaded'}]
+            detail['detail_revision'] = '2'
             return route.fulfill(json=detail)
         if url.path == path + '/resume':
             actions.append(route.request.post_data_json)
@@ -260,12 +277,14 @@ def test_domain_paused_run_can_add_reference_and_explicitly_change_model(desktop
     page.goto(BASE + '/domain.html?run=' + DOMAIN_RUN_ID)
     expect = playwright.expect
     expect(page.locator('#domain-stage-status')).to_contain_text('Paused')
+    page.locator('#domain-work-sources').click()
     page.get_by_role('button', name='Add reference').click()
     dialog = page.get_by_role('dialog', name='Add reference')
     dialog.get_by_role('textbox').fill('Synthetic calibration details.')
     dialog.get_by_role('button', name='Add', exact=True).click()
     expect(dialog).to_be_hidden()
-    expect(page.locator('#domain-references')).to_contain_text('Loaded')
+    expect(page.locator('#domain-sources-card .run-record')).to_contain_text('Reference text')
+    expect(page.locator('#domain-sources-card .run-record')).to_contain_text('Acquired')
     expect(page.locator('#domain-workflow-model-change')).to_contain_text('new-fixture')
     page.locator('#domain-recovery-note').fill('Use the newly supplied fixture.')
     page.get_by_role('button', name='Switch workflow model and resume').click()
@@ -448,7 +467,7 @@ def test_flow_pages_align_the_header_and_content_when_the_sidebar_collapses(desk
         ('/submit.html', '.page--centered > .page-head', '.page--centered > div:has(> form[aria-labelledby="submit-form-title"])'),
         ('/evidence.html', '.page--centered > .page-head', '.page--centered > .sticky-form-layout'),
         ('/evolve.html', '.personal-guide > .page-head', '.personal-guide > section'),
-        (f'/domain.html?run={DOMAIN_RUN_ID}', '#domain-detail > .page-head', '#domain-detail > .domain-run__layout'),
+        (f'/domain.html?run={DOMAIN_RUN_ID}', '#domain-detail > .page-head', '#domain-run-work-area'),
     ]
 
     def assert_edges(header, content):
@@ -704,6 +723,147 @@ def test_domain_arrow_geometry_and_single_primary_action(desktop):
     page.keyboard.press('Escape')
     expect(advanced).to_be_focused()
     check_action_row()
+
+
+def test_domain_start_arrow_explains_disabled_states_without_a_tab_stop(desktop):
+    page = desktop
+    expect = playwright.expect
+    pending = {}
+    posts = []
+
+    def hold_submission(route):
+        if route.request.method != 'POST':
+            return route.fallback()
+        path = urlsplit(route.request.url).path
+        posts.append(path)
+        pending[path] = route
+
+    page.route('**/api/domain/preview', hold_submission)
+    page.route('**/api/domain', hold_submission)
+    page.goto(BASE + '/domain.html')
+    goal = page.locator('#domain-goal')
+    advanced = page.locator('#domain-advanced-button')
+    start = page.locator('#domain-start')
+    arrow = start.locator('..')
+    status = page.locator('#domain-create-status')
+
+    def check_skips_disabled_arrow():
+        expect(start).to_be_disabled()
+        advanced.focus()
+        page.keyboard.press('Tab')
+        expect(start).not_to_be_focused()
+        expect(arrow).not_to_be_focused()
+
+    expect(page.locator('#domain-harness')).to_contain_text('Codex 0.175.0')
+    expect(goal).to_have_accessible_description('Enter a task goal')
+    expect(start).to_have_accessible_description('Enter a task goal')
+    tooltip = page.locator(f'[role="tooltip"][id="{start.get_attribute("aria-describedby")}"]')
+    check_skips_disabled_arrow()
+    arrow.hover()
+    expect(tooltip).to_have_text('Enter a task goal')
+
+    goal.fill('Compare equivalent readings.')
+    expect(goal).not_to_have_attribute('aria-describedby', 'domain-start-requirement')
+    expect(start).to_be_enabled()
+    expect(start).to_have_accessible_description('Start run (Ctrl/⌘ + Enter)')
+    advanced.focus()
+    page.keyboard.press('Tab')
+    expect(start).to_be_focused()
+    with page.expect_request('**/api/domain/preview'):
+        page.keyboard.press('Enter')
+
+    expect(status).to_have_text('Checking configuration…')
+    expect(start).to_have_accessible_description('Checking configuration…')
+    check_skips_disabled_arrow()
+    advanced.hover()
+    arrow.hover()
+    expect(tooltip).to_have_text('Checking configuration…')
+    with page.expect_request(lambda request: request.method == 'POST' and request.url == BASE + '/api/domain'):
+        pending['/api/domain/preview'].fulfill(json={'ok': True, 'installation': {
+            'version': '0.175.0', 'sha256': 'f' * 64,
+        }})
+
+    expect(status).to_have_text('Submitting…')
+    expect(tooltip).to_have_text('Submitting…')
+    expect(start).to_have_accessible_description('Submitting…')
+    check_skips_disabled_arrow()
+    goal.press('Control+Enter')
+    assert posts == ['/api/domain/preview', '/api/domain']
+    pending['/api/domain'].fulfill(status=400, json={'error': 'synthetic-failure'})
+    expect(start).to_be_enabled()
+    expect(start).to_have_accessible_description('Start run (Ctrl/⌘ + Enter)')
+
+
+def test_domain_version_picker_explains_why_start_is_disabled(desktop):
+    page = desktop
+    expect = playwright.expect
+    page.route('**/api/domain/base-harnesses', lambda route: route.fulfill(json={
+        'installations': {'codex': {'modes': {'fixed': [{'version': '0.175.0', 'verified': False}]}}},
+    }))
+    page.goto(BASE + '/domain.html')
+    page.locator('#domain-goal').fill('Compare equivalent readings.')
+    picker = page.get_by_role('combobox', name='Codex version')
+    start = page.locator('#domain-start')
+    expect(picker).to_have_accessible_description('Select a Codex version')
+    expect(start).to_be_disabled()
+    expect(start).to_have_accessible_description('Select a Codex version')
+
+    page.locator('#domain-advanced-button').focus()
+    page.keyboard.press('Tab')
+    expect(picker).to_be_focused()
+    page.keyboard.press('Enter')
+    page.keyboard.press('Enter')
+    expect(picker).not_to_have_attribute('aria-describedby', 'domain-start-requirement')
+    expect(start).to_be_enabled()
+
+
+def test_settings_close_discards_proxy_draft_and_errors(desktop):
+    page = desktop
+    expect = playwright.expect
+    saved_url = 'http://saved.example:8080'
+    posts = []
+
+    def settings(route):
+        if route.request.method == 'POST':
+            posts.append(route.request.post_data_json)
+            return route.fulfill(status=400, json={'error': 'synthetic-save-failure'})
+        return route.fulfill(json={'customization_web_proxy': {'url': saved_url}})
+
+    page.route('**/api/settings', settings)
+    page.goto(BASE + '/domain.html')
+    opener = page.locator('#shell-open-settings')
+    proxy = page.get_by_role('textbox', name='HTTP proxy address')
+    form = page.locator('#sh-web-proxy')
+    save = form.get_by_role('button', name='Save')
+    error = page.locator('#sh-customization-web-proxy-url-error')
+    feedback = page.locator('#sh-web-proxy-state')
+    opener.click()
+    page.locator('#sh-set-nav').get_by_role('button', name='Models').click()
+    expect(proxy).to_have_value(saved_url)
+
+    proxy.fill('https://invalid.example:8080')
+    proxy.press('Tab')
+    expect(proxy).to_have_attribute('aria-invalid', 'true')
+    expect(error).to_be_visible()
+    expect(save).to_be_disabled()
+    page.keyboard.press('Escape')
+    expect(opener).to_be_focused()
+    opener.click()
+    expect(proxy).to_have_value(saved_url)
+    expect(error).to_have_count(0)
+    expect(save).to_be_disabled()
+
+    staged = 'http://new.example:8081'
+    proxy.fill(staged)
+    save.click()
+    expect(feedback).to_have_text('Could not save network settings.')
+    assert posts == [{'customization_web_proxy': {'url': staged}}]
+    page.locator('#sh-set-close').click()
+    opener.click()
+    expect(proxy).to_have_value(saved_url)
+    expect(feedback).to_be_hidden()
+    expect(save).to_be_disabled()
+    assert len(posts) == 1
 
 
 def test_launch_keeps_preflight_visible_while_editing_a_long_form(desktop):

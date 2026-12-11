@@ -1,7 +1,5 @@
 import type { Language } from './preferences';
 
-export type NativeWebSearchCapability = 'matched' | 'unavailable' | 'unconfigured';
-
 export interface DomainModelStatus {
   model: string | null;
   ready: boolean;
@@ -9,36 +7,22 @@ export interface DomainModelStatus {
 }
 
 export interface DomainModelReadiness {
-  native_web_search: NativeWebSearchCapability;
+  web_search: boolean;
   workflow: DomainModelStatus;
   actor: DomainModelStatus;
   judge: DomainModelStatus;
   judge_review: DomainModelStatus;
 }
 
-const searchLabels = {
-  matched: {
-    en: 'Supported',
-    zh: '支持',
-  },
-  unavailable: {
-    en: 'Not supported with these settings',
-    zh: '当前配置不支持',
-  },
-  unconfigured: {
-    en: 'Set up the workflow model',
-    zh: '请配置流程模型',
-  },
-} as const;
-
-export function nativeWebSearchStatus(capability: NativeWebSearchCapability | undefined, language: Language) {
-  const status = capability && searchLabels[capability]?.[language];
-  if (status) return { label: language === 'zh' ? '原生联网搜索' : 'Native Web Search', status, matched: capability === 'matched' };
-}
-
-export function nativeWebSearchLabel(capability: NativeWebSearchCapability | undefined, language: Language) {
-  const state = nativeWebSearchStatus(capability, language);
-  return state ? `${state.label} (${state.status})` : undefined;
+export function webSearchStatus(configured: boolean | undefined, language: Language) {
+  if (configured === undefined) return;
+  return {
+    label: language === 'zh' ? '联网搜索' : 'Web Search',
+    status: language === 'zh'
+      ? (configured ? '已配置' : '服务端未配置')
+      : (configured ? 'Configured' : 'Not configured on the server'),
+    matched: configured,
+  };
 }
 
 export function modelProbeStatus(reply: { ok?: unknown; code?: unknown; protocol?: unknown; status?: unknown }, language: Language) {

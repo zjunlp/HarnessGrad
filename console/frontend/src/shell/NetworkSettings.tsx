@@ -17,13 +17,13 @@ function validProxyUrl(value: string) {
   }
 }
 
-export default function NetworkSettings({ settings, refreshing }: {
-  settings: SettingsReply | undefined
+export default function NetworkSettings({ current, refreshing, onSaved }: {
+  current: string
   refreshing: boolean
+  onSaved: (url: string) => void
 }) {
   const { t } = useI18n()
   const notify = useToast()
-  const [saved, setSaved] = useState<{ from: SettingsReply; url: string }>()
   const [draft, setDraft] = useState<string>()
   const [touched, setTouched] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -32,14 +32,13 @@ export default function NetworkSettings({ settings, refreshing }: {
 
   useEffect(() => () => active.current?.abort(), [])
 
-  const current = saved && saved.from === settings ? saved.url : settings?.customization_web_proxy?.url ?? ''
   const address = draft ?? current
   const url = address.trim()
   const invalid = url !== '' && !validProxyUrl(url)
   const dirty = url !== current
 
   async function save() {
-    if (!settings || !dirty || invalid || active.current || refreshing) return
+    if (!dirty || invalid || active.current || refreshing) return
     const controller = new AbortController()
     active.current = controller
     setBusy(true)
@@ -54,7 +53,7 @@ export default function NetworkSettings({ settings, refreshing }: {
         setFailed(true)
         return
       }
-      setSaved({ from: settings, url: savedUrl })
+      onSaved(savedUrl)
       setDraft(undefined)
       setTouched(false)
       notify(t('Network settings saved', '已保存网络代理设置'), 'ok')
@@ -65,8 +64,6 @@ export default function NetworkSettings({ settings, refreshing }: {
       if (!controller.signal.aborted) setBusy(false)
     }
   }
-
-  if (!settings) return null
 
   const showError = invalid && touched
   return <form id="sh-web-proxy" className="grid gap-2.5 border-t border-line pt-4" aria-labelledby={urlInput + '-label'} onSubmit={event => {
