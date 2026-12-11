@@ -580,8 +580,9 @@ def save_settings(payload: dict) -> dict:
 
 
 def settings_for_ui() -> dict:
-    from console.customization.model_probe import model_status
+    from console.customization.model_probe import model_status, native_search_status
     from harnessgrad.customization.workflow.contracts import WEB_PROXY_ENV
+    from harnessgrad.customization.workflow.research import search_providers, search_settings
 
     settings = load_settings()
     result = console_settings.redacted(settings)
@@ -591,7 +592,17 @@ def settings_for_ui() -> dict:
         env = {}
     if WEB_PROXY_ENV in env:
         result[console_settings.CUSTOMIZATION_WEB_PROXY_SETTING] = {'url': env[WEB_PROXY_ENV]}
+    search_setting = console_settings.CUSTOMIZATION_WEB_SEARCH_SETTING
+    result[search_setting] = {
+        **search_settings(env),
+        'source': 'console' if search_setting in settings else 'server',
+        'providers': search_providers(),
+    }
     result['domain_models'] = model_status(env, settings)
+    result['native_search'] = native_search_status(env)
+    wire_api = env.get('HG_CUSTOMIZATION_PI_WIRE_API', 'openai-completions')
+    if wire_api in console_settings.CUSTOMIZATION_WIRE_APIS:
+        result['customization']['wire_api'] = wire_api
     return result
 
 

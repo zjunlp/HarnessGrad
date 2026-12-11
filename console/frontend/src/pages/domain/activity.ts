@@ -193,6 +193,7 @@ const operations: Record<string, Label> = {
   wait_jobs: ['Wait for jobs', '等待作业结果'],
   tool_execution_start: ['Run tool', '调用工具'],
   tool_execution_end: ['Run tool', '调用工具'],
+  native_search: ['Model web search', '模型联网搜索'],
   auto_retry_start: ['Retry model request', '重试模型请求'],
   auto_retry_end: ['Retry model request', '重试模型请求'],
   answer_model: ['Check answer model in Codex', '用 Codex 检查答题模型'],

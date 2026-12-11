@@ -5,7 +5,6 @@ import { postJson } from '../core/http'
 import { useI18n } from '../core/preferences'
 import { useResource } from '../core/resources'
 import DomainModelSettings from './DomainModelSettings'
-import NetworkSettings from './NetworkSettings'
 import type { SettingsView } from './settingsNavigation'
 import ModelProfileFields, {
   modelFieldId, ModelStatusMessage, ModelSummary, profileDraft, type ModelDraft, type ModelField,
@@ -26,7 +25,6 @@ export default function ModelSettings({ open, visible, view, onNavigate }: {
   const { data: settings, error, refresh, refreshing } = useResource<SettingsReply>('/api/settings', { enabled: open })
   const [savedDomainSettings, setSavedDomainSettings] = useState<SavedReply<SettingsReply>>()
   const [savedAssistantProfile, setSavedAssistantProfile] = useState<SavedReply<ModelProfile>>()
-  const [savedProxy, setSavedProxy] = useState<SavedReply<string>>()
 
   function selectSide(modelPurpose: SettingsView['modelPurpose']) {
     onNavigate({ ...view, modelPurpose, modelTarget: undefined })
@@ -48,9 +46,6 @@ export default function ModelSettings({ open, visible, view, onNavigate }: {
         loadFailed={Boolean(error)} reloadPending={refreshing} retry={refresh}
         focusSide={view.modelTarget}
         visible={visible && side === 'customization'} onSaved={value => setSavedDomainSettings({ read: settings, value })} />}
-      {open && settings && !error && <NetworkSettings
-        current={savedProxy?.read === settings ? savedProxy.value : settings.customization_web_proxy?.url ?? ''}
-        refreshing={refreshing} onSaved={value => setSavedProxy({ read: settings, value })} />}
     </div>
     {open && <div id="sh-model-assistant" hidden={side !== 'assistant'}>
       <AssistantModelSettings profile={savedAssistantProfile?.read === settings && savedAssistantProfile ? savedAssistantProfile.value : settings?.assistant}

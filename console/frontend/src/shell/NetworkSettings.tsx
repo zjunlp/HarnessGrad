@@ -3,7 +3,10 @@ import { FieldError, FieldLabel } from '../components/primitives/Feedback'
 import { useToast } from '../components/primitives/Toast'
 import { postJson } from '../core/http'
 import { useI18n } from '../core/preferences'
+import { useResource } from '../core/resources'
 import { ModelStatusMessage, type SettingsReply } from './ModelProfileFields'
+import SearchSettings from './SearchSettings'
+import type { SearchSettingsProfile } from '../core/searchSettings'
 
 const urlInput = 'sh-customization-web-proxy-url'
 
@@ -17,7 +20,27 @@ function validProxyUrl(value: string) {
   }
 }
 
-export default function NetworkSettings({ current, refreshing, onSaved }: {
+export default function NetworkSettings() {
+  const { t } = useI18n()
+  const { data, error, refresh, refreshing } = useResource<SettingsReply>('/api/settings')
+  const [savedProxy, setSavedProxy] = useState<{ read: SettingsReply; value: string }>()
+  const [savedSearch, setSavedSearch] = useState<{ read: SettingsReply; value: SearchSettingsProfile }>()
+  const search = savedSearch?.read === data ? savedSearch?.value : data?.customization_web_search
+  if (error || !data) return <div className="flex items-center gap-3 pt-4">
+    <ModelStatusMessage id="sh-network-settings-state" tone={error ? 'bad' : undefined}
+      message={error ? t('Could not load network settings', '无法载入网络设置') : t('Loading…', '正在载入…')} />
+    {error && <button type="button" className="btn btn--sm" onClick={refresh}>{t('Retry', '重试')}</button>}
+  </div>
+
+  return <div className="grid max-w-2xl gap-5 py-4">
+    {search && <SearchSettings current={search} native={data.native_search} refreshing={refreshing}
+      onSaved={value => setSavedSearch({ read: data, value })} />}
+    <ProxySettings current={savedProxy?.read === data ? savedProxy.value : data.customization_web_proxy?.url ?? ''}
+      refreshing={refreshing} onSaved={value => setSavedProxy({ read: data, value })} />
+  </div>
+}
+
+function ProxySettings({ current, refreshing, onSaved }: {
   current: string
   refreshing: boolean
   onSaved: (url: string) => void

@@ -48,19 +48,20 @@ starts. This disposable preflight does not contribute to the run's score.
 For server profiles, Console reads the root `.env` of its checkout by default.
 An absolute `HG_CONSOLE_DOMAIN_ENV_FILE` selects another file. A saved Console
 profile takes precedence for its role. To edit or test profiles, open
-**Settings → Models → Customize Harness**. The answer-model test uses a prepared
-Codex installation. The workflow model test uses the configured Pi protocol.
+**Settings → Models → Customize Harness**. For a custom workflow model profile,
+select Chat Completions or Responses in that form. The answer-model test uses a
+prepared Codex installation. The workflow model test uses the selected Pi protocol.
 Scoring, review, and arbitration use Chat Completions. Once a rubric is
 calibrated or used in evaluation, its model, endpoint, and scoring parameters
 must stay fixed to resume the same run. API keys can be rotated for the same
 profiles.
 
-A custom profile saved in Console uses its own endpoint, model and API key.
+A custom profile saved in Console uses its own endpoint, model, API key and, for
+the workflow model, protocol.
 The server profile's `THINKING`, `RESPONSE_FORMAT` and `REASONING_EFFORT`
-settings do not carry over. The workflow model still uses the configured Pi
-protocol. Console keeps server environment credentials in the environment
-when saving settings and redacts both server and active profile credentials
-from run record text.
+settings do not carry over. Console does not copy server environment credentials
+into saved settings and redacts both server and active profile credentials from
+run record text.
 
 The CLI reads the environment of its process and the file selected by
 `--env-file`. The Pi model proxy keeps provider credentials on the host.
@@ -141,10 +142,67 @@ Before the main Agent starts, the controller loads the initial references in
 parallel and records each outcome. The first writing session can read every
 successful source and see which references failed.
 
-Set `HG_CUSTOMIZATION_SEARCH_URL` to a SearXNG base URL or search endpoint that
-allows JSON results. Set `HG_CUSTOMIZATION_SEARCH_API_KEY` only if that
-deployment expects a bearer token. Search returns the provider's source links
-and available metadata. The Agent decides which results to open and archive.
+In Console, choose **Settings → Network → Search service**. For CLI runs, set
+`HG_CUSTOMIZATION_SEARCH_PROVIDER`. The choice applies to the construction and
+improvement Agents. It leaves the evaluated Harness's network policy unchanged.
+
+#### Search through the workflow model
+
+Choose **Use workflow model search**, or set `HG_CUSTOMIZATION_SEARCH_PROVIDER=native`.
+Configure the workflow model with its provider's official endpoint, a model from
+that provider, and a protocol supported for native search. The Pi gateway enables
+search in the same model request the Agent uses for its work. This mode uses the
+workflow model's API key.
+
+The first-party integrations cover supported routes for OpenAI GPT, DeepSeek,
+Qwen, Kimi, GLM, Tencent Hunyuan, Xiaomi MiMo and Ant Ling. Availability depends on
+the specific endpoint, model, protocol, and account access. Relay and third-party
+model routes are outside this mode.
+MiMo users must first activate the [Web Search Plugin](https://mimo.mi.com/docs/en-US/quick-start/usage-guide/text-generation/tool-calling/web-search)
+in their MiMo account.
+
+To check the configured route, use **Test web search** next to **Test model**
+under **Settings → Models → Customize Harness**. Each test has a separate
+result. The web search test sends a small live request with a local function
+declaration to check that both tools are accepted together. It may incur a
+charge. Saving settings and run preflight do not run this test.
+
+When the provider reports a search, run activity shows its recorded actions and
+available sources. Agents can also read their own job's recorded sources through
+`read_native_search`. When an Agent needs to cite a source in a task, it opens
+and archives the source with `fetch_source` so verification can inspect the same
+material.
+
+#### Standalone search services
+
+Choose one of the services below to give the construction and improvement Agents
+the `search_web` tool. It uses the selected service independently of the workflow
+model and returns the ranked links, excerpts, and metadata the service supplies.
+The Agent decides what to open and archive with `fetch_source`.
+
+| Provider setting | Search service | Configuration |
+| --- | --- | --- |
+| `searxng` | [SearXNG](https://docs.searxng.org/dev/search_api.html) | `HG_CUSTOMIZATION_SEARCH_URL` points to an instance or `/search` endpoint that serves JSON. Set `HG_CUSTOMIZATION_SEARCH_API_KEY` if it expects a bearer token. |
+| `tavily` | [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a Tavily API key. |
+| `brave` | [Brave Search API (Web Search)](https://api-dashboard.search.brave.com/documentation/services/web-search) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a Brave Search API subscription token. |
+| `brave-context` | [Brave LLM Context](https://api-dashboard.search.brave.com/documentation/services/llm-context) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a Brave Search API key with LLM Context access. The tool returns relevant passages grouped by source URL, along with available source metadata. |
+| `zhipu` | [智谱网络搜索 (Web Search API)](https://docs.bigmodel.cn/api-reference/工具-api/网络搜索) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a BigModel API key. Use `HG_CUSTOMIZATION_SEARCH_ENGINE` to choose Search-Std (`search_std`, default), Search-Pro (`search_pro`), Search-Pro-Sogou (`search_pro_sogou`), or Search-Pro-Quark (`search_pro_quark`). |
+| `deepseek` | [DeepSeek Search API](https://api-docs.deepseek.com/guides/search/) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a DeepSeek API key. |
+| `aliyun` | [阿里云 OpenSearch 联网搜索](https://help.aliyun.com/zh/open-search/ai-search-open-platform/web-search) | Set `HG_CUSTOMIZATION_SEARCH_URL` to the official OpenSearch workspace endpoint, `HG_CUSTOMIZATION_SEARCH_WORKSPACE` to the workspace name (blank uses `default`), and `HG_CUSTOMIZATION_SEARCH_API_KEY` to its API key. |
+| `tencent` | [腾讯云元宝搜索](https://cloud.tencent.com/document/product/1806/130615) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a Yuanbao Search API key. |
+| `kimi` | Kimi 联网搜索 [Basic](https://platform.kimi.com/docs/api/tools-search) / [Pro](https://platform.kimi.com/docs/api/tools-search-pro) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a Moonshot API key. Use `HG_CUSTOMIZATION_SEARCH_ENGINE=basic` (default) or `pro`. |
+| `minimax` | [MiniMax M Plan 网络搜索](https://platform.minimax.cn/docs/m-plan/mcp-guide) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to an M Plan subscription key. Use `HG_CUSTOMIZATION_SEARCH_ENGINE=cn` (default) or `global` to match the key's region. HarnessGrad calls the search endpoint used by the [MiniMax SDK](https://github.com/MiniMax-AI/cli/blob/main/SDK.md#search). |
+| `stepfun` | [阶跃星辰网页搜索](https://platform.stepfun.com/docs/zh/api-reference/search/search) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a StepFun Open Platform API key. |
+| `doubao-custom` | [豆包搜索 Custom 版](https://docs.volcengine.com/docs/networked-search/networked-search?lang=zh) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a Doubao Search API key with Custom access. |
+| `doubao-global` | [豆包搜索 Global 版](https://docs.volcengine.com/docs/networked-search/doubao-search-global-edition?lang=zh) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to the pay-as-you-go Doubao Search API key for Global access. |
+| `baidu` | [百度搜索](https://cloud.baidu.com/doc/qianfan-api/s/wmwbk70bv) | Set `HG_CUSTOMIZATION_SEARCH_API_KEY` to a Baidu Qianfan API key. Use `HG_CUSTOMIZATION_SEARCH_ENGINE=standard` (default), `turbo`, or `pro` to choose the search edition. |
+| `disabled` | Search disabled | A URL can still be opened with `fetch_source`. |
+
+A blank provider uses SearXNG if a search URL is set. Console runs use settings
+saved in Console or inherit the server configuration. For standalone search,
+**Configured** means the required fields are present. Settings and run preflight
+do not call the search service. Previously saved results retain their provider
+identity when settings change.
 
 `search_web` and `fetch_source` wait up to 5 seconds by default. A job that
 finishes within that time returns its result directly. Otherwise the Agent

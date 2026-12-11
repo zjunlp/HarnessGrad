@@ -4,7 +4,7 @@ import type { DomainModelSide } from './ModelProfileFields'
 export type ModelSettingsDestination = { side?: DomainModelSide }
 
 export type SettingsView = {
-  section: 'general' | 'models'
+  section: 'general' | 'models' | 'network'
   modelPurpose: 'customization' | 'assistant'
   modelTarget?: DomainModelSide
 }

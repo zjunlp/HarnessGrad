@@ -17,7 +17,10 @@ DOMAIN_MODEL_INHERITANCE = frozenset(('domain_judge', 'domain_judge_review'))
 SETTINGS_SIDES = ('task', 'meta', 'assistant', *DOMAIN_MODEL_SIDES)
 SETTINGS_ALIASES = {'chat': 'meta'}
 SETTINGS_FIELDS = ('base_url', 'api_key', 'model')
+CUSTOMIZATION_WIRE_APIS = frozenset(('openai-completions', 'openai-responses'))
 CUSTOMIZATION_WEB_PROXY_SETTING = 'customization_web_proxy'
+CUSTOMIZATION_WEB_SEARCH_SETTING = 'customization_web_search'
+_SEARCH_FIELDS = frozenset({'provider', 'url', 'engine', 'api_key', 'workspace'})
 DISPLAY_PATHS = frozenset(("", "/", "/v1", "/v1/"))
 CUSTOMIZATION_DISPLAY_PATHS = DISPLAY_PATHS | {
     "/api/paas/v4", "/api/paas/v4/", "/compatible-mode/v1", "/compatible-mode/v1/",
@@ -67,10 +70,19 @@ class SettingsStore:
                 if mode != 'custom':
                     out[side] = {field: '' for field in SETTINGS_FIELDS}
                     out[side]['mode'] = mode
+                elif (side == 'customization' and isinstance(block.get('wire_api'), str)
+                      and block['wire_api'] in CUSTOMIZATION_WIRE_APIS):
+                    out[side]['wire_api'] = block['wire_api']
         # An absent setting inherits the server default. A saved blank means direct access.
         proxy = data.get(CUSTOMIZATION_WEB_PROXY_SETTING)
         if isinstance(proxy, dict) and 'url' in proxy:
             out[CUSTOMIZATION_WEB_PROXY_SETTING] = {'url': self.validate_proxy_url(proxy['url'])}
+        search = data.get(CUSTOMIZATION_WEB_SEARCH_SETTING)
+        if isinstance(search, dict) and isinstance(search.get('provider'), str):
+            out[CUSTOMIZATION_WEB_SEARCH_SETTING] = {
+                field: value for field, value in search.items()
+                if field in _SEARCH_FIELDS and isinstance(value, str)
+            }
         return out
 
     def _task_defaults(self, saved):
@@ -138,17 +150,58 @@ class SettingsStore:
                 raise InvalidCustomizationSettings(str(exc)) from None
         if proxy is not None:
             merged[CUSTOMIZATION_WEB_PROXY_SETTING] = proxy
+        search = current.get(CUSTOMIZATION_WEB_SEARCH_SETTING)
+        if CUSTOMIZATION_WEB_SEARCH_SETTING in payload:
+            search = _merge_search_settings(search, payload[CUSTOMIZATION_WEB_SEARCH_SETTING])
+        if search is not None:
+            merged[CUSTOMIZATION_WEB_SEARCH_SETTING] = search
         return merged
+
+
+def _merge_search_settings(current, incoming):
+    from harnessgrad.customization.workflow.research import search_environment, search_providers
+
+    if (not isinstance(incoming, dict) or set(incoming) - _SEARCH_FIELDS
+            or not all(isinstance(value, str) for value in incoming.values())):
+        raise InvalidCustomizationSettings('Supply a search provider and its settings as text')
+    block = {field: value.strip() for field, value in incoming.items()}
+    provider = block.get('provider')
+    if provider in ('server', 'disabled'):
+        if block.keys() != {'provider'}:
+            raise InvalidCustomizationSettings('The selected search option does not accept provider settings')
+        return None if provider == 'server' else block
+    info = next((item for item in search_providers() if item['id'] == provider), None)
+    if info is None or block.keys() - {'provider', *info['fields']}:
+        raise InvalidCustomizationSettings('Supply settings for the selected search provider')
+    if current and current['provider'] == provider:
+        key_scope = ('url', 'workspace', *info.get('key_scope_fields', ()))
+        defaults = {'engine': info.get('default_engine', '')}
+
+        def target(profile):
+            return tuple(profile.get(field) or defaults.get(field, '') for field in key_scope)
+
+        if 'api_key' not in block and target({**current, **block}) != target(current):
+            # The saved or inherited key may belong to a different endpoint or account.
+            block['api_key'] = ''
+        for field in ('url', 'workspace', 'engine', 'api_key'):
+            if field in info['fields'] and field in current and field not in block:
+                block[field] = current[field]
+    try:
+        search_environment({}, block)
+    except ValueError as exc:
+        raise InvalidCustomizationSettings(str(exc)) from None
+    return block
 
 
 def _merge_domain_model(side, current, incoming):
     fields = set(SETTINGS_FIELDS)
-    if (not isinstance(incoming, dict) or set(incoming) - fields - {'mode'}
+    extras = {'wire_api'} if side == 'customization' else set()
+    if (not isinstance(incoming, dict) or set(incoming) - fields - {'mode'} - extras
             or not all(isinstance(value, str) for value in incoming.values())):
         raise InvalidCustomizationSettings(f'{side}: base_url, model and api_key must be text')
     mode = incoming.get('mode', 'custom')
     if mode == 'server' or (mode == 'inherit' and side in DOMAIN_MODEL_INHERITANCE):
-        if fields & incoming.keys():
+        if (fields | extras) & incoming.keys():
             raise InvalidCustomizationSettings(f'{side}: the selected mode does not accept an endpoint profile')
         return {'mode': mode}
     if mode != 'custom':
@@ -158,6 +211,12 @@ def _merge_domain_model(side, current, incoming):
     if (previous.get('api_key') and block['base_url'] != previous.get('base_url')
             and not incoming.get('api_key', '').strip()):
         raise ValueError(f'{side}: changing base_url requires an explicit API key')
+    if side == 'customization':
+        wire = incoming.get('wire_api', previous.get('wire_api'))
+        if wire is not None:
+            if wire not in CUSTOMIZATION_WIRE_APIS:
+                raise InvalidCustomizationSettings('customization: select Chat Completions or Responses')
+            block['wire_api'] = wire
     _validate_customization(block, side=side)
     return block
 

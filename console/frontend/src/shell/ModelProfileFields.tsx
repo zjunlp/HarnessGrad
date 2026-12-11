@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import { FieldError, FieldLabel } from '../components/primitives/Feedback'
 import { useI18n } from '../core/preferences'
-import type { DomainModelReadiness } from '../core/modelCapabilities'
+import type { DomainModelReadiness, NativeSearchStatus } from '../core/modelCapabilities'
+import type { SearchSettingsProfile } from '../core/searchSettings'
 
 export type DomainModelSide = 'customization' | 'domain_actor' | 'domain_judge' | 'domain_judge_review'
 type ModelSide = 'assistant' | DomainModelSide
 export type ModelProfileMode = 'custom' | 'server' | 'inherit'
+export type WorkflowWireApi = 'openai-completions' | 'openai-responses'
 
 export interface ModelProfile {
   mode?: ModelProfileMode
@@ -13,11 +15,14 @@ export interface ModelProfile {
   base_url_redacted?: boolean
   model?: string
   api_key_set?: boolean
+  wire_api?: WorkflowWireApi
 }
 
 export interface SettingsReply extends Partial<Record<ModelSide, ModelProfile>> {
   domain_models?: DomainModelReadiness
   customization_web_proxy?: { url: string }
+  customization_web_search?: SearchSettingsProfile
+  native_search?: NativeSearchStatus
 }
 
 export interface ProbeReply {
@@ -27,6 +32,7 @@ export interface ProbeReply {
   code?: string
   status?: number
   installation?: { version: string; adapter_version?: string }
+  native_search?: NativeSearchStatus
 }
 
 export interface ModelDraft {

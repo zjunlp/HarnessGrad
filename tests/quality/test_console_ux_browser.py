@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from console.uat.dropdowns import dropdown_popup
+from console.uat.dropdowns import choose_option, dropdown_popup
 from test_console_plugins_browser import OCEAN, OCEAN_DETAIL, PLUGINS
 from test_console_theme_browser import BASE, RUN, serve_console
 
@@ -838,7 +838,7 @@ def test_settings_close_discards_proxy_draft_and_errors(desktop):
     error = page.locator('#sh-customization-web-proxy-url-error')
     feedback = page.locator('#sh-web-proxy-state')
     opener.click()
-    page.locator('#sh-set-nav').get_by_role('button', name='Models').click()
+    page.locator('#sh-set-nav').get_by_role('button', name='Network').click()
     expect(proxy).to_have_value(saved_url)
 
     proxy.fill('https://invalid.example:8080')
@@ -864,6 +864,283 @@ def test_settings_close_discards_proxy_draft_and_errors(desktop):
     expect(feedback).to_be_hidden()
     expect(save).to_be_disabled()
     assert len(posts) == 1
+
+
+def test_search_settings_switches_providers_without_reusing_their_keys(desktop):
+    page = desktop
+    expect = playwright.expect
+    setting = 'customization_web_search'
+    engines = [('search_std', 'Search-Std'), ('search_pro', 'Search-Pro'),
+               ('search_pro_sogou', 'Search-Pro-Sogou'), ('search_pro_quark', 'Search-Pro-Quark')]
+    providers = [
+        {'id': 'brave', 'label': 'Brave Search API (Web Search)', 'fields': ['api_key']},
+        {'id': 'zhipu', 'label': '智谱网络搜索', 'fields': ['engine', 'api_key'], 'default_engine': 'search_std',
+         'engines': [{'id': value, 'label': label} for value, label in engines]},
+    ]
+    profile = {'source': 'server', 'configured': False, 'provider': 'disabled',
+               'api_key_set': False, 'providers': providers}
+    posts = []
+
+    def settings(route):
+        if route.request.method == 'POST':
+            payload = route.request.post_data_json[setting]
+            posts.append(payload)
+            profile.update({key: value for key, value in payload.items() if key != 'api_key'})
+            profile.update(source='console', configured=True, api_key_set=True)
+        return route.fulfill(json={setting: profile, 'domain_models': {'web_search': profile['configured']}})
+
+    page.route('**/api/settings', settings)
+    page.goto(BASE + '/domain.html')
+    page.locator('#shell-open-settings').click()
+    page.locator('#sh-set-nav').get_by_role('button', name='Network').click()
+    form = page.get_by_role('form', name='Web Search')
+    selected = form.get_by_role('combobox', name='Search service')
+    key = form.locator('input[type=password]')
+    save = form.get_by_role('button', name='Save')
+    expect(selected).to_have_attribute('value', 'server')
+    expect(save).to_be_disabled()
+
+    choose_option(selected, 'zhipu')
+    engine = form.get_by_role('combobox', name='Search engine')
+    engine.click()
+    expect(dropdown_popup(engine).get_by_role('option')).to_have_text([name for _, name in engines])
+    choose_option(engine, 'search_pro_quark')
+    expect(save).to_be_disabled()
+    key.fill('fixture-zhipu-key')
+    save.click()
+    expect(form.get_by_text('Configured with 智谱网络搜索 (Search-Pro-Quark)')).to_be_visible()
+    expect(key).to_have_value('')
+    expect(key).to_have_accessible_description('Leave blank to keep the current key')
+    assert posts == [{'provider': 'zhipu', 'engine': 'search_pro_quark', 'api_key': 'fixture-zhipu-key'}]
+
+    choose_option(engine, 'search_pro_sogou')
+    save.click()
+    expect(form.get_by_text('Configured with 智谱网络搜索 (Search-Pro-Sogou)')).to_be_visible()
+    assert posts[-1] == {'provider': 'zhipu', 'engine': 'search_pro_sogou'}
+
+    choose_option(selected, 'brave')
+    expect(engine).to_have_count(0)
+    expect(key).to_have_value('')
+    expect(save).to_be_disabled()
+    assert len(posts) == 2
+
+    page.locator('#sh-set-close').click()
+    page.locator('#domain-advanced-button').click()
+    expect(page.locator('#domain-preview-web-search')).to_contain_text('智谱网络搜索 (Search-Pro-Sogou)')
+
+
+def test_search_settings_offers_brave_web_search_and_llm_context_separately(desktop):
+    from harnessgrad.customization.workflow.research import search_environment, search_providers, search_settings
+
+    page = desktop
+    expect = playwright.expect
+    setting = 'customization_web_search'
+    providers = search_providers()
+    env = search_environment({}, {'provider': 'brave', 'api_key': 'fixture-web-search-key'})
+    posts = []
+
+    def settings(route):
+        nonlocal env
+        if route.request.method == 'POST':
+            patch = route.request.post_data_json[setting]
+            posts.append(patch)
+            env = search_environment(env, patch)
+        return route.fulfill(json={setting: {
+            **search_settings(env), 'source': 'console', 'providers': providers,
+        }})
+
+    page.route('**/api/settings', settings)
+    page.goto(BASE + '/domain.html')
+    page.locator('#shell-open-settings').click()
+    page.locator('#sh-set-nav').get_by_role('button', name='Network').click()
+    form = page.get_by_role('form', name='Web Search')
+    selected = form.get_by_role('combobox', name='Search service')
+    key = form.locator('input[type=password]')
+    save = form.get_by_role('button', name='Save')
+
+    expect(selected).to_have_attribute('value', 'brave')
+    expect(key).to_have_accessible_description('Leave blank to keep the current key')
+    selected.click()
+    options = dropdown_popup(selected)
+    expect(options.locator('[data-value="brave"]')).to_contain_text('Web Search')
+    expect(options.locator('[data-value="brave-context"]')).to_contain_text('LLM Context')
+    choose_option(selected, 'brave-context')
+    expect(key).to_have_value('')
+    expect(key).to_have_attribute('aria-required', 'true')
+    expect(save).to_be_disabled()
+    assert not posts
+
+    key.fill('fixture-llm-context-key')
+    save.click()
+    expect(form.get_by_role('status').filter(has_text='LLM Context')).to_be_visible()
+    expect(key).to_have_value('')
+    assert posts == [{'provider': 'brave-context', 'api_key': 'fixture-llm-context-key'}]
+
+    choose_option(selected, 'brave')
+    expect(key).to_have_value('')
+    expect(save).to_be_disabled()
+
+
+def test_search_settings_offers_new_providers_and_scopes_minimax_keys_to_region(desktop):
+    from harnessgrad.customization.workflow.research import search_environment, search_providers, search_settings
+
+    page = desktop
+    expect = playwright.expect
+    setting = 'customization_web_search'
+    providers = search_providers()
+    env = {}
+    saved_profiles = []
+
+    def settings(route):
+        nonlocal env
+        if route.request.method == 'POST':
+            patch = route.request.post_data_json[setting]
+            saved_profiles.append(patch)
+            env = search_environment(env, patch)
+        return route.fulfill(json={setting: {
+            **search_settings(env), 'source': 'console' if saved_profiles else 'server', 'providers': providers,
+        }})
+
+    page.route('**/api/settings', settings)
+    page.goto(BASE + '/domain.html')
+    page.locator('#shell-open-settings').click()
+    page.locator('#sh-set-nav').get_by_role('button', name='Network').click()
+    form = page.get_by_role('form', name='Web Search')
+    selected = form.get_by_role('combobox', name='Search service')
+    key = form.locator('input[type=password]')
+    save = form.get_by_role('button', name='Save')
+
+    selected.click()
+    options = dropdown_popup(selected).get_by_role('option')
+    labels = {item['id']: item['label'] for item in providers}
+    for service in ('minimax', 'stepfun', 'doubao-custom', 'doubao-global', 'baidu'):
+        expect(options.filter(has_text=labels[service])).to_have_attribute('data-value', service)
+    choose_option(selected, 'minimax')
+    region = form.get_by_role('combobox', name='Region')
+    expect(region).to_be_visible()
+    choose_option(region, 'cn')
+    key.fill('unsaved-mainland-key')
+    choose_option(region, 'global')
+    expect(key).to_have_value('')
+    expect(save).to_be_disabled()
+    choose_option(region, 'cn')
+    key.fill('fixture-mainland-key')
+    save.click()
+    expect(key).to_have_value('')
+    expect(key).to_have_accessible_description('Leave blank to keep the current key')
+    assert saved_profiles == [{'provider': 'minimax', 'engine': 'cn', 'api_key': 'fixture-mainland-key'}]
+
+    choose_option(region, 'global')
+    expect(key).to_have_accessible_description('Enter an API key for the selected configuration')
+    expect(save).to_be_disabled()
+    key.fill('fixture-global-key')
+    save.click()
+    expect(key).to_have_value('')
+    assert saved_profiles[-1] == {'provider': 'minimax', 'engine': 'global', 'api_key': 'fixture-global-key'}
+
+    choose_option(selected, 'baidu')
+    edition = form.get_by_role('combobox', name='Edition')
+    edition.click()
+    for value in ('standard', 'turbo', 'pro'):
+        expect(dropdown_popup(edition).locator(f'[role="option"][data-value="{value}"]')).to_be_visible()
+    expect(key).to_have_value('')
+    expect(save).to_be_disabled()
+
+
+def test_native_search_settings_keep_model_and_search_probes_separate(desktop):
+    page = desktop
+    expect = playwright.expect
+    profile = {'mode': 'custom', 'base_url': 'https://api.openai.com/v1', 'model': 'fixture-gpt',
+               'api_key_set': True, 'wire_api': 'openai-completions'}
+    provider = 'disabled'
+    model_posts = []
+    test_posts = []
+    search_posts = []
+
+    def settings_reply():
+        ready = profile['wire_api'] == 'openai-responses'
+        return {
+            'customization': profile,
+            'domain_models': {'web_search': provider == 'native' and ready,
+                              'workflow': {'model': profile['model'], 'ready': True, 'source': 'saved'}},
+            'native_search': {'state': 'ready' if ready else 'unsupported', 'label': 'OpenAI Web Search'},
+            'customization_web_search': {
+                'provider': provider, 'configured': provider == 'native' and ready, 'source': 'console',
+                'api_key_set': False, 'providers': [{'id': 'native', 'label': 'Use workflow model search',
+                                                   'label_zh': '使用流程模型的搜索', 'fields': []}],
+            },
+        }
+
+    def settings(route):
+        nonlocal provider
+        if route.request.method == 'POST':
+            body = route.request.post_data_json
+            if 'customization' in body:
+                model_posts.append(body['customization'])
+                profile['wire_api'] = body['customization']['wire_api']
+            else:
+                search_posts.append(body['customization_web_search'])
+                provider = body['customization_web_search']['provider']
+        return route.fulfill(json=settings_reply())
+
+    def probe(route):
+        body = route.request.post_data_json
+        test_posts.append(body)
+        if body.get('check') != 'native_search':
+            return route.fulfill(json={'ok': True, 'protocol': 'chat_completions'})
+        if 'wire_api' in body:
+            state = 'unadapted' if body['wire_api'] == 'openai-completions' else 'not_observed'
+            return route.fulfill(json={'ok': False, 'native_search': {'state': state}})
+        return route.fulfill(json={'ok': True, 'native_search': {'state': 'succeeded', 'source_count': 2}})
+
+    page.route('**/api/settings', settings)
+    page.route('**/api/settings/test', probe)
+    page.goto(BASE + '/domain.html')
+    page.locator('#shell-open-settings').click()
+    sections = page.locator('#sh-set-nav')
+    sections.get_by_role('button', name='Models').click()
+    row = page.get_by_role('group', name='Customization workflow model')
+    saved_probe = row.get_by_role('button', name='Test web search')
+    saved_capability = row.locator('#sh-customization-native-capability')
+    expect(saved_capability).to_contain_text('Native web search is not supported')
+    expect(saved_probe).to_be_disabled()
+    row.get_by_role('button', name='Test model', exact=True).click()
+    expect(row.locator('#sh-customization-state')).to_contain_text('Model test passed')
+    assert test_posts == [{'side': 'customization'}]
+
+    row.get_by_role('button', name='Edit', exact=True).click()
+    editor = row.get_by_role('form')
+    protocol = editor.get_by_role('combobox', name='API protocol')
+    test_draft = editor.get_by_role('button', name='Test web search')
+    result = editor.locator('#sh-customization-draft-state')
+    expect(protocol).to_have_attribute('value', 'openai-completions')
+    test_draft.click()
+    expect(result).to_contain_text('Native web search integration is unavailable')
+    choose_option(protocol, 'openai-responses')
+    test_draft.click()
+    expect(result).to_contain_text('The model replied without a search record')
+    assert not model_posts
+    assert test_posts[-1] == {'side': 'customization', 'check': 'native_search',
+                              'base_url': profile['base_url'], 'model': profile['model'], 'api_key': '',
+                              'wire_api': 'openai-responses'}
+    editor.get_by_role('button', name='Save', exact=True).click()
+    expect(saved_capability).to_contain_text('Native web search can be tested')
+    expect(saved_probe).to_be_enabled()
+    assert model_posts[-1]['wire_api'] == 'openai-responses'
+    saved_probe.click()
+    expect(row.locator('#sh-customization-state')).to_contain_text('Web search test passed')
+    expect(row.locator('#sh-customization-state')).to_contain_text('2 sources')
+    assert test_posts[-1] == {'side': 'customization', 'check': 'native_search'}
+
+    sections.get_by_role('button', name='Network').click()
+    form = page.get_by_role('form', name='Web Search')
+    selected = form.get_by_role('combobox', name='Search service')
+    choose_option(selected, 'native')
+    expect(selected).to_contain_text('Use workflow model search')
+    expect(form.locator('input')).to_have_count(0)
+    form.get_by_role('button', name='Save', exact=True).click()
+    expect(form.get_by_role('status').filter(has_text='Native web search can be tested')).to_be_visible()
+    assert search_posts == [{'provider': 'native'}]
 
 
 def test_launch_keeps_preflight_visible_while_editing_a_long_form(desktop):

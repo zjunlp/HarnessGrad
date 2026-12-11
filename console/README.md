@@ -145,7 +145,13 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 
 「生成任务数」和「验证任务占比」可分别留空，由构题 Agent 按能力和独立场景规划训练和验证任务。显式指定总数时，至少需要两道独立题。当前 Pi 流程根据任务描述和参考资料构题。正式测试集在定制流程之外。
 
-服务端配置 `HG_CUSTOMIZATION_SEARCH_URL` 后，构题和改进 Agent 可通过 SearXNG 搜索公开资料，也可抓取网页或文件。被测 Harness 的外部知识和联网权限由评测设置单独控制。
+在 **设置 → 网络 → 搜索服务** 可以选择「使用流程模型的搜索」、独立搜索服务，或沿用服务端配置。构题和改进 Agent 按选择搜索公开资料。打开网页、下载并归档可核对的原文仍由抓取工具负责。被测 Harness 的外部知识和联网权限由评测设置单独控制。
+
+「使用流程模型的搜索」使用流程模型的官方地址、模型、协议和密钥，在构题或改进的模型请求中启用搜索。可在 **设置 → 模型 → 定制 Harness** 的流程模型旁点「测试联网搜索」。它与「测试模型」分别显示结果。只有主动点击才会发出测试搜索请求，可能产生费用。[支持范围与 CLI 配置](../docs/domain-customization.md#search-through-the-workflow-model)
+
+独立搜索服务按需填写服务自己的密钥、引擎或地址。「已配置」表示必填项齐全，保存设置和运行预检不会调用搜索服务。[各服务与 CLI 配置](../docs/domain-customization.md#standalone-search-services)
+
+Brave Web Search 和 Brave LLM Context 分别可选。LLM Context 会给 Agent 返回各网页的相关正文片段，需要支持 LLM Context 的 Brave API Key。MiniMax M Plan 网络搜索需要选择与订阅密钥匹配的地区。豆包搜索 Custom 版和 Global 版分别可选，使用所选版本的搜索密钥。百度搜索可选标准版、增强版（Turbo）或旗舰版（Pro）。
 
 底座需要事先准备好并通过初始化检查。展开 **进阶设置 → 插件与联网状态**，可查看当前底座和答题规则下可选的插件数量及搜索工具配置状态。目录下载权限也影响可选范围。改进 Agent 可通过安装、移除、新建或派生插件提出候选改进。「编辑 Harness」是单独的源码编辑入口。
 
@@ -156,7 +162,7 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 冻结后的运行详情显示结束原因、目标达成情况、底座版本、插件变更和交付状态。点击「下载插件包」时验证归档内容，并返回包含安装清单和所需插件 ZIP 的归档。解压后可从原始底座重装采纳的结果。如果交付文件缺失或损坏，点击「重新打包」，流程会尝试从运行保留的插件副本恢复。[插件包重装说明](../docs/harness-plugins.md#reinstall-a-domain-plugin-bundle)
 
 - 在 **设置 → 模型 → 定制 Harness** 查看流程模型、答题模型、评分模型和复评模型。点某项的「编辑」可使用服务端配置，或独立填写服务地址、模型名称和 API 密钥。答题模型用于 Codex 定制运行。评分默认沿用流程模型，复评默认沿用评分模型，也可在表单里显式选择沿用。**编辑 Harness** 页签配置源码编辑助手。
-- 定制运行按角色使用网页保存的配置。选用服务端配置时，Console 默认读取工作树根目录的 `.env`，也可通过 `HG_CONSOLE_DOMAIN_ENV_FILE` 指定绝对路径。所选文件优先于进程环境。API 密钥保存在服务端。可直接测试已就绪的模型，也可在表单里先测试当前输入，再保存。测试发一次简短请求。Codex 答题使用流式 Responses。Pi 流程默认使用 Chat Completions，也可通过 `HG_CUSTOMIZATION_PI_WIRE_API=openai-responses` 选择兼容的 Responses 接口。评分和复评使用 Chat Completions。
+- 定制运行按角色使用网页保存的配置。选用服务端配置时，Console 默认读取工作树根目录的 `.env`，也可通过 `HG_CONSOLE_DOMAIN_ENV_FILE` 指定绝对路径。所选文件优先于进程环境。API 密钥保存在服务端。可直接测试已就绪的模型，也可在表单里先测试当前输入，再保存。Codex 答题使用流式 Responses。流程模型可在网页表单中选择 Chat Completions 或 Responses。使用服务端配置时，Pi 默认走 Chat Completions，可通过 `HG_CUSTOMIZATION_PI_WIRE_API=openai-responses` 改用 Responses。评分和复评使用 Chat Completions。
 - 服务端可用 `HG_CUSTOMIZATION_ACTOR_MODEL`、`HG_CUSTOMIZATION_ACTOR_BASE_URL` 和 `HG_CUSTOMIZATION_ACTOR_API_KEY` 单独配置定制流程的答题模型。三项全部留空时沿用 `HG_AGENT_*`。以 Codex 为底座时，网页保存的答题模型优先。
 - 领域运行默认保存到 `$XDG_STATE_HOME/harnessgrad/console/domain-runs`（未设置时使用 `~/.local/state`）。配置了外置 Console 状态目录时，使用该目录下的 `domain-runs`。可用 `HG_CONSOLE_DOMAIN_RUNS` 指定另一个 checkout 外的绝对路径。
 - 下载的参考资料默认保存在运行目录下的 `research-sources/`。在 Console 读取的配置文件或服务端进程环境中设置 `HG_CUSTOMIZATION_DOWNLOAD_DIR`，可为新运行指定独立的下载根目录。设置值为服务器上的绝对路径，每次运行有自己的子目录。

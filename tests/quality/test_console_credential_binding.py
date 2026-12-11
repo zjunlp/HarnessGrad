@@ -412,7 +412,8 @@ def test_customization_only_saves_a_complete_profile_and_never_uses_ambient_valu
     monkeypatch.setenv("HG_CUSTOMIZATION_MODEL", "ambient-model")
     monkeypatch.setenv("HG_CUSTOMIZATION_API_KEY", "ambient-key")
     expected = {"base_url": "", "base_url_set": False, "base_url_redacted": False,
-                "model": "", "api_key_set": False, "mode": "server"}
+                "model": "", "api_key_set": False, "mode": "server",
+                "wire_api": "openai-completions"}
     status, reply = request(server, "GET", "/api/settings")
     assert status == 200 and reply["customization"] == expected
     assert "customization" not in json.loads(console.SETTINGS.read_text())

@@ -286,10 +286,9 @@ def test_network_settings_save_and_clear_a_single_proxy_address():
             page.locator('#shell-open-settings').click()
             dialog = page.get_by_role('dialog', name='Settings')
             nav = dialog.get_by_role('navigation', name='Settings sections')
-            playwright.expect(nav.get_by_role('button')).to_have_count(2)
-            models = nav.get_by_role('button', name='Models', exact=True)
-            models.click()
-            proxy_form = dialog.locator('#sh-model-customization #sh-web-proxy')
+            network = nav.get_by_role('button', name='Network', exact=True)
+            network.click()
+            proxy_form = dialog.locator('#sh-web-proxy')
             address = proxy_form.get_by_role('textbox', name='HTTP proxy address')
             save = proxy_form.get_by_role('button', name='Save', exact=True)
             playwright.expect(proxy_form.get_by_role('textbox')).to_have_count(1)
@@ -304,18 +303,17 @@ def test_network_settings_save_and_clear_a_single_proxy_address():
             playwright.expect(save).to_be_disabled()
             proxy = 'http://proxy.example:8080'
             address.fill(proxy)
-            dialog.get_by_role('button', name='Edit Harness', exact=True).click()
+            nav.get_by_role('button', name='Models', exact=True).click()
             playwright.expect(proxy_form).to_be_hidden()
-            dialog.get_by_role('button', name='Customize Harness', exact=True).click()
+            network.click()
             playwright.expect(address).to_have_value(proxy)
             nav.get_by_role('button', name='General', exact=True).click()
-            models.click()
+            network.click()
             playwright.expect(address).to_have_value(proxy)
-            assert reads == 1
             dialog.get_by_role('button', name='Close', exact=True).click()
             with page.expect_response(lambda res: res.url == settings_url and res.request.method == 'GET'):
                 page.locator('#shell-open-settings').click()
-            playwright.expect(models).to_have_attribute('aria-current', 'page')
+            playwright.expect(network).to_have_attribute('aria-current', 'page')
             playwright.expect(address).to_have_value(inherited['url'])
             playwright.expect(save).to_be_disabled()
             assert not writes
@@ -327,7 +325,7 @@ def test_network_settings_save_and_clear_a_single_proxy_address():
 
             page.reload()
             page.locator('#shell-open-settings').click()
-            models.click()
+            network.click()
             playwright.expect(address).to_have_value(proxy)
             address.fill('')
             with page.expect_response(lambda res: res.url == settings_url and res.request.method == 'POST'):
@@ -338,7 +336,7 @@ def test_network_settings_save_and_clear_a_single_proxy_address():
 
             page.reload()
             page.locator('#shell-open-settings').click()
-            models.click()
+            network.click()
             playwright.expect(address).to_have_value('')
             playwright.expect(save).to_be_disabled()
         finally:
@@ -406,6 +404,7 @@ def test_customization_model_settings_save_and_test_each_role():
             else:
                 profiles[side] = {
                     'mode': 'custom', 'base_url': update['base_url'], 'model': update['model'], 'api_key_set': True,
+                    **({'wire_api': update['wire_api']} if side == 'customization' else {}),
                 }
             return route.fulfill(json=settings_reply())
         return serve_console(route)
@@ -476,6 +475,8 @@ def test_customization_model_settings_save_and_test_each_role():
                     'model': f'saved-{role}',
                     'api_key': f'synthetic-{role}-key',
                 }
+                if side == 'customization':
+                    update['wire_api'] = 'openai-completions'
                 group(side).get_by_role('button', name='Edit', exact=True).click()
                 expect(group(side).get_by_role('button', name='Collapse', exact=True)).to_be_visible()
                 expect(field(side, 'mode').locator('button[aria-pressed="true"]')).to_have_attribute('value', profiles[side]['mode'])

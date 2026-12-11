@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { ChangeEvent, FocusEvent } from 'react';
 import { FieldError, FieldLabel } from '../../components/primitives/Feedback';
 import { webSearchStatus } from '../../core/modelCapabilities';
-import type { DomainModelReadiness } from '../../core/modelCapabilities';
+import type { SettingsReply } from '../../shell/ModelProfileFields';
 import { useI18n } from '../../core/preferences';
 import { usePollingResource, useResource } from '../../core/resources';
 import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
@@ -155,14 +155,15 @@ export default function DomainAdvancedDialog({ open, form, changedFields, onChan
   const { t } = useI18n();
   const dialog = useDialog(open);
   const doneButton = useRef<HTMLButtonElement>(null);
-  const modelSettings = useResource<{ domain_models?: DomainModelReadiness }>('/api/settings', { enabled: open });
+  const modelSettings = useResource<SettingsReply>('/api/settings', { enabled: open });
   const fieldProps = (key: FormTextField) => ({
     field: key,
     value: form[key],
     onValue: (value: string) => onChange({ [key]: value }),
     issue: problem?.target === key ? problem.message : undefined,
   });
-  const search = webSearchStatus(modelSettings.data?.domain_models?.web_search, language);
+  const search = webSearchStatus(modelSettings.data?.domain_models?.web_search, language,
+    modelSettings.data?.customization_web_search, modelSettings.data?.native_search);
   const pluginQuery = new URLSearchParams({
     base: DOMAIN_BASE_HARNESS, version: selectedVersion ?? '', external: form.external ? '1' : '0', network: form.network ? '1' : '0',
   });

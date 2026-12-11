@@ -323,6 +323,137 @@ def test_console_customization_proxy_ignores_invalid_server_url(console, monkeyp
     assert not server._domain_workflow().model_environment().get(env_var)
 
 
+def test_console_search_settings_configure_the_same_workflow_environment(console, configuration):
+    port, runs = console
+    setting = 'customization_web_search'
+    search_env = 'HG_CUSTOMIZATION_SEARCH_'
+    env_file = Path(os.environ['HG_CONSOLE_DOMAIN_ENV_FILE'])
+    env_file.write_text(
+        f'{search_env}URL=https://search.invalid/search?tenant=private-search-tenant\n'
+        f'{search_env}API_KEY=private-server-search-key\n',
+        encoding='utf-8',
+    )
+
+    def view(profile=None):
+        status, result = (request(port, 'GET', '/api/settings') if profile is None
+                          else request(port, 'POST', '/api/settings', {setting: profile}))
+        assert status == 200, result
+        assert 'private-' not in json.dumps(result)
+        return result[setting]
+
+    inherited = view()
+    assert (inherited['provider'], inherited['source'], inherited['url'], inherited['api_key_set']) == (
+        'searxng', 'server', 'https://search.invalid/search', True,
+    )
+    assert inherited['configured']
+    assert_preview(port, configuration, True)
+    providers = {item['id']: item for item in inherited['providers']}
+    assert {'searxng', 'tavily', 'brave', 'brave-context', 'zhipu', 'deepseek', 'aliyun', 'tencent', 'kimi',
+            'minimax', 'stepfun', 'doubao-custom', 'doubao-global', 'baidu'} <= providers.keys()
+    assert [item['label'] for item in providers['zhipu']['engines']] == [
+        'Search-Std', 'Search-Pro', 'Search-Pro-Sogou', 'Search-Pro-Quark',
+    ]
+
+    pending = view({'provider': 'brave'})
+    assert pending['provider'] == 'brave' and not pending['api_key_set'] and not pending['configured']
+    assert_preview(port, configuration, False)
+    assert search_env + 'API_KEY' not in server._domain_workflow().model_environment()
+
+    provider_key = 'private-console-search-key'
+    configured = view({'provider': 'zhipu', 'engine': 'search_pro_sogou', 'api_key': provider_key})
+    assert (configured['provider'], configured['source'], configured['engine'], configured['api_key_set']) == (
+        'zhipu', 'console', 'search_pro_sogou', True,
+    )
+    assert configured['configured']
+    assert_preview(port, configuration, True)
+    assert view({'provider': 'zhipu', 'engine': 'search_pro_quark'})['engine'] == 'search_pro_quark'
+    env = server._domain_workflow().model_environment()
+    assert env[search_env + 'PROVIDER'] == 'zhipu'
+    assert env[search_env + 'ENGINE'] == 'search_pro_quark'
+    assert env[search_env + 'API_KEY'] == provider_key
+    assert search_env + 'URL' not in env
+    assert server.SETTINGS.stat().st_mode & 0o777 == 0o600
+    assert json.loads(server.SETTINGS.read_text())[setting]['api_key'] == provider_key
+
+    status, error = request(port, 'POST', '/api/settings', {setting: {'provider': 'zhipu', 'engine': 'unspecified'}})
+    assert (status, error['error']) == (400, 'bad-customization-settings')
+    assert view()['engine'] == 'search_pro_quark'
+
+    detail = initialize(port, configuration)
+    assert detail['web_search'] is True
+    state = (runs / detail['id'] / 'state.json').read_text()
+    assert provider_key not in state
+
+    assert view({'provider': 'brave', 'api_key': 'private-brave-web-key'})['configured']
+    pending = view({'provider': 'brave-context'})
+    assert pending['provider'] == 'brave-context' and not pending['configured']
+    assert search_env + 'API_KEY' not in server._domain_workflow().model_environment()
+    assert view({'provider': 'brave-context', 'api_key': 'private-context-key'})['configured']
+    env = server._domain_workflow().model_environment()
+    assert env[search_env + 'PROVIDER'] == 'brave-context'
+    assert env[search_env + 'API_KEY'] == 'private-context-key'
+
+    assert view({'provider': 'disabled'})['provider'] == 'disabled'
+    assert_preview(port, configuration, False)
+    assert view({'provider': 'server'}) == inherited
+    assert setting not in json.loads(server.SETTINGS.read_text())
+
+
+def test_console_native_search_settings_drive_the_workflow_without_exposing_the_model_key(console):
+    port, _ = console
+    key = 'private-native-model-key-fixture'
+    profile = {'mode': 'custom', 'base_url': 'https://api.openai.com/v1', 'model': 'gpt-6-luna',
+               'api_key': key, 'wire_api': 'openai-responses'}
+    status, reply = request(port, 'POST', '/api/settings', {
+        'customization': profile, 'customization_web_search': {'provider': 'native'},
+    })
+    assert status == 200 and key not in json.dumps(reply)
+    status, settings = request(port, 'GET', '/api/settings')
+    assert status == 200 and key not in json.dumps(settings)
+    assert settings['customization']['wire_api'] == 'openai-responses'
+    assert settings['customization_web_search']['configured'] is True
+    assert settings['native_search']['state'] == 'ready'
+    assert settings['native_search']['provider'] == 'openai'
+    env = server._domain_workflow().model_environment(saved_models=server.load_settings())
+    assert env['HG_CUSTOMIZATION_PI_WIRE_API'] == 'openai-responses'
+    assert env['HG_CUSTOMIZATION_SEARCH_PROVIDER'] == 'native'
+
+    status, reply = request(port, 'POST', '/api/settings', {
+        'customization': {**profile, 'base_url': 'https://relay.example/v1'},
+    })
+    assert status == 200 and key not in json.dumps(reply)
+    assert reply['native_search']['state'] == 'unadapted'
+    assert reply['customization_web_search']['configured'] is False
+
+
+def test_console_search_regions_and_editions_keep_credentials_scoped(console):
+    port, _ = console
+    setting = 'customization_web_search'
+    env_key = 'HG_CUSTOMIZATION_SEARCH_API_KEY'
+
+    def save(provider, **fields):
+        status, result = request(port, 'POST', '/api/settings', {setting: {'provider': provider, **fields}})
+        assert status == 200, result
+        assert 'private-' not in json.dumps(result)
+        return result[setting]
+
+    assert save('minimax', api_key='private-minimax-cn-key')['engine'] == 'cn'
+    assert save('minimax', engine='cn')['api_key_set']
+    assert not save('minimax', engine='global')['api_key_set']
+    assert env_key not in server._domain_workflow().model_environment()
+    assert save('minimax', api_key='private-minimax-global-key')['engine'] == 'global'
+    assert save('doubao-custom', api_key='private-custom-key')['configured']
+    assert not save('doubao-global')['configured']
+    assert env_key not in server._domain_workflow().model_environment()
+    assert save('doubao-global', api_key='private-global-key')['configured']
+    assert save('baidu', api_key='private-baidu-key')['engine'] == 'standard'
+    assert save('baidu', engine='pro')['api_key_set']
+    env = server._domain_workflow().model_environment()
+    assert env[env_key] == 'private-baidu-key'
+    assert env['HG_CUSTOMIZATION_SEARCH_ENGINE'] == 'pro'
+    assert save('stepfun', api_key='private-stepfun-key')['configured']
+
+
 def test_domain_worker_uses_one_checked_environment_snapshot(console, configuration, monkeypatch):
     from console.customization import workflow
 

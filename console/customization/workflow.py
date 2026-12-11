@@ -19,7 +19,9 @@ import uuid
 from urllib.parse import urlsplit
 from zipfile import ZipFile, ZipInfo
 
-from console.common.settings import CUSTOMIZATION_WEB_PROXY_SETTING, SETTINGS_FIELDS, domain_model_mode
+from console.common.settings import (
+    CUSTOMIZATION_WEB_PROXY_SETTING, CUSTOMIZATION_WEB_SEARCH_SETTING, SETTINGS_FIELDS, domain_model_mode,
+)
 from harnessgrad.customization.workflow.public_summary import HARNESS_VERSION as _HARNESS_VERSION
 
 
@@ -566,6 +568,10 @@ def domain_model_environment(environment, profiles, *, codex_actor=True):
     from harnessgrad.customization.workflow.contracts import WEB_PROXY_ENV, actor_environment
 
     env = actor_environment(environment)
+    if search := profiles.get(CUSTOMIZATION_WEB_SEARCH_SETTING):
+        from harnessgrad.customization.workflow.research import search_environment
+
+        env = search_environment(env, search)
     proxy = profiles.get(CUSTOMIZATION_WEB_PROXY_SETTING, {}).get('url', env.get(WEB_PROXY_ENV, ''))
     try:
         env[WEB_PROXY_ENV] = validate_proxy_url(proxy)
@@ -585,6 +591,8 @@ def domain_model_environment(environment, profiles, *, codex_actor=True):
             env.update({prefix + field.upper(): profile.get(field, '') for field in SETTINGS_FIELDS})
             if side == 'domain_actor':
                 env['HG_AGENT_BACKEND'] = 'openai'
+            if side == 'customization' and profile.get('wire_api'):
+                env['HG_CUSTOMIZATION_PI_WIRE_API'] = profile['wire_api']
         elif mode == 'inherit':
             review_prefix = DOMAIN_MODEL_PREFIXES['domain_judge_review']
             for name in tuple(env):

@@ -1,4 +1,5 @@
 import type { Language } from './preferences';
+import { searchServiceName, type SearchSettingsProfile } from './searchSettings';
 
 export interface DomainModelStatus {
   model: string | null;
@@ -14,13 +15,49 @@ export interface DomainModelReadiness {
   judge_review: DomainModelStatus;
 }
 
-export function webSearchStatus(configured: boolean | undefined, language: Language) {
+export interface NativeSearchStatus {
+  state: 'ready' | 'unsupported' | 'unadapted' | 'unconfigured' | 'succeeded' | 'not_observed' | 'failed';
+  provider?: string;
+  label?: string;
+  reason?: string;
+  source_count?: number;
+}
+
+export function nativeSearchStatus(status: NativeSearchStatus | undefined, language: Language, failure?: Parameters<typeof modelProbeStatus>[0]) {
+  const t = (en: string, zh: string) => language === 'zh' ? zh : en;
+  switch (status?.state) {
+    case 'ready': return { message: t('Native web search can be tested', '可测试原生联网搜索'), detail: status.label };
+    case 'unsupported': return { message: t('Native web search is not supported on this route', '当前线路不支持原生联网搜索') };
+    case 'unadapted': return { message: t('Native web search integration is unavailable', '原生联网搜索尚未适配') };
+    case 'unconfigured': return { message: t('Set up the workflow model to test web search', '请配置流程模型后测试联网搜索') };
+    case 'succeeded': {
+      const count = status.source_count;
+      return { message: t('Web search test passed', '联网搜索测试通过'), detail: typeof count === 'number'
+        ? t(`${count} ${count === 1 ? 'source' : 'sources'}`, `${count} 条来源`) : status.label };
+    }
+    case 'not_observed': return { message: t('The model replied without a search record', '模型已回复，未返回搜索记录') };
+    case 'failed':
+    case undefined: {
+      const result = failure && modelProbeStatus(failure, language);
+      return { message: t('Web search test failed', '联网搜索测试失败'),
+        detail: result && failure?.code ? [result.message, result.detail].filter(Boolean).join(' ') : undefined };
+    }
+  }
+}
+
+export function webSearchStatus(configured: boolean | undefined, language: Language, profile?: SearchSettingsProfile,
+  native?: NativeSearchStatus) {
   if (configured === undefined) return;
+  const service = searchServiceName(profile, language);
+  const disabled = profile?.source === 'console' && profile.provider === 'disabled';
+  const status = profile?.provider === 'native' && native
+    ? nativeSearchStatus(native, language).message
+    : configured ? service ?? (language === 'zh' ? '已配置' : 'Configured')
+    : disabled ? (language === 'zh' ? '已停用' : 'Disabled')
+      : (language === 'zh' ? '未配置' : 'Not configured');
   return {
     label: language === 'zh' ? '联网搜索' : 'Web Search',
-    status: language === 'zh'
-      ? (configured ? '已配置' : '服务端未配置')
-      : (configured ? 'Configured' : 'Not configured on the server'),
+    status,
     matched: configured,
   };
 }
