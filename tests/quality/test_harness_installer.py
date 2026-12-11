@@ -24,6 +24,7 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "openclaw 2026.12.4" in supported
     assert "openclaw 2026.12.6" in supported
     assert "openclaw 2026.12.8" in supported
+    assert "openclaw 2026.12.10" in supported
     assert "codex 0.166.0" in supported
     assert "codex 0.167.0" in supported
     assert "codex 0.167.1" in supported
@@ -34,6 +35,7 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "codex 0.174.0" in supported
     assert "codex 0.175.0" in supported
     assert "codex 0.177.0" in supported
+    assert "codex 0.177.3" in supported
     assert "opencode 1." not in supported
     for version in ("2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"):
         assert f"opencode {version} (fixed GitHub Release, Linux x86-64)" in supported
@@ -43,9 +45,9 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "opencode 2.4.5 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "opencode 2.5.0 (editable Bun 1.4.4; fixed GitHub Release" in supported
     assert "opencode 2.5.1 (editable Bun 1.4.4; fixed GitHub Release" in supported
-    for name, versions in (("pi", ("1.6.0", "1.7.0", "1.8.0", "1.9.1")),
-                           ("oh-my-pi", ("19.2.0", "19.4.1", "19.4.8", "19.4.9", "19.4.11")),
-                           ("hermes-agent", ("0.23.4", "0.23.6", "1.0.0", "1.0.1"))):
+    for name, versions in (("pi", ("1.6.0", "1.7.0", "1.8.0", "1.9.1", "1.10.0")),
+                           ("oh-my-pi", ("19.2.0", "19.4.1", "19.4.8", "19.4.9", "19.4.11", "19.5.1")),
+                           ("hermes-agent", ("0.23.4", "0.23.6", "1.0.0", "1.0.1", "1.0.2"))):
         for version in versions:
             assert f"{name} {version} (" in supported
     assert "deepseek-harness 0.2.2-rc.1" in supported
@@ -59,10 +61,10 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("name, latest, earlier, label", [
-    ("openclaw", "2026.12.8", "2026.12.6", "OpenClaw"),
-    ("codex", "0.177.0", "0.175.0", "Codex"),
+    ("openclaw", "2026.12.10", "2026.12.8", "OpenClaw"),
+    ("codex", "0.177.3", "0.177.0", "Codex"),
     ("opencode", "2.5.1", "2.5.0", "OpenCode"),
-    ("oh-my-pi", "19.4.11", "19.4.9", "Oh My Pi"),
+    ("oh-my-pi", "19.5.1", "19.4.11", "Oh My Pi"),
 ])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_install_selects_latest_verified_version_only_when_omitted(tmp_path, capsys, monkeypatch,
@@ -108,7 +110,7 @@ def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeyp
 
 def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
     def install(version, root, *, mode):
-        assert version == "1.0.1"
+        assert version == "1.0.2"
         return root / mode
 
     monkeypatch.setattr(install_harness.hermes, "install", install)
@@ -293,12 +295,12 @@ def test_install_resolves_a_mode_for_any_multimode_harness(
 
 def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
     def editable(version, root, provision_node):
-        assert version == "1.9.1"
+        assert version == "1.10.0"
         assert provision_node is install_harness._toolchain
         return root / "editable"
 
     def fixed(version, root, **kwargs):
-        assert version == "1.9.1"
+        assert version == "1.10.0"
         return root / "fixed"
 
     monkeypatch.setattr(install_harness.pi, "_editable", editable)

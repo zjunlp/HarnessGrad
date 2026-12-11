@@ -45,6 +45,8 @@ RELEASES = {
                           adapter_profile="entries", rebuild=True),
     "2026.12.8": Release("d62c572", "sha512-2UpieT7ZfK0gd+hOV25iZeLU1m2+UN0DR0CZyZx28GfTdMK0Wel8326LGniwFp7bao5O+y1xQDCf6570oEB6EA==",
                           adapter_profile="entries", rebuild=True),
+    "2026.12.10": Release("0f68edc", "sha512-oERunOShJYs4NPndCVGsui/QwZAKuDCgTC8UprOh4tC6Ifk9ZutMIqHVVHlEb8zyBKUyI+MZiyZdmE0V4WEliQ==",
+                          adapter_profile="entries", rebuild=True),
 }
 
 

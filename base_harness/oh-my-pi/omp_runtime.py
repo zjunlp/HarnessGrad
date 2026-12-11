@@ -27,6 +27,9 @@ RELEASES = {
     "19.4.11": {
         "x86_64": ("omp-linux-x64", "677e13a5741fbb7b5485799f90e2c5493d3aec9cc22ccb98bd8fe81cdac344e7"),
     },
+    "19.5.1": {
+        "x86_64": ("omp-linux-x64", "c87d455208e2bb0787f5ede29384272aff0b1be833fe303cc53c0d494a893148"),
+    },
 }
 
 

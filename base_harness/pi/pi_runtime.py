@@ -23,6 +23,8 @@ SOURCE_RELEASES = {
               "ab0e8903c835ef4631e341049cefb4fd713cd1aaf6a5a3bb783a4b0d7f637d6e"),
     "1.9.1": ("85d8aa1104042064da11f68c1f77cbd931dbb769",
               "0a518ffda29b1157884a60fe573d614e8a73a52749a7c9e1ea9ada11668435f6"),
+    "1.10.0": ("23b38e60d3506a7fefc2b31db65e680f4d7a8350",
+              "72f70d8e9cfa430a7ab26761655e6e240fb706e7641af8377c481e2166b1a612"),
 }
 NODE_VERSION = "24.22.2"
 NPM_VERSION = "11.19.1"
@@ -47,6 +49,10 @@ RELEASES = {
     "1.9.1": {
         "x86_64": ("pi-linux-x64.tar.gz", "14ec898a01f6d0b7ab5a7ce4f91727a34f643ad4061bf1da33bdf3b9a0b242a0"),
         "aarch64": ("pi-linux-arm64.tar.gz", "b746a2f2b2f0bb1d6c6219ae370c23b91170b33652423d6f138fce703f00f225"),
+    },
+    "1.10.0": {
+        "x86_64": ("pi-linux-x64.tar.gz", "9d3ab63c88f9974b74526b206592f50b2ef6e5858a5016d174a0234b28a6bd82"),
+        "aarch64": ("pi-linux-arm64.tar.gz", "8a481b3a167f8442813e2263b1f6025a99480ac39b1d02f841b4627a8b2aaaba"),
     },
 }
 
