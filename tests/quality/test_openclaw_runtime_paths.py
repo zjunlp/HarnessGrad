@@ -37,7 +37,7 @@ def package(root, version="2026.11.2"):
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import net from 'node:net';
+import http from 'node:http';
 const args = process.argv.slice(2);
 const metadata = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url)));
 if (args.includes('--version')) {
@@ -61,7 +61,14 @@ if (args[0] === 'sessions' && args[1] === 'export-trajectory') {
     fs.writeFileSync(path.join(dir, 'events.jsonl'), events.map(event => JSON.stringify(event)).join('\\n'));
 } else if (args[0] === 'gateway') {
     const port = Number(args[args.indexOf('--port') + 1]);
-    const server = net.createServer(s => s.end());
+    const server = http.createServer((req, res) => {
+        if (req.method !== 'GET' || req.url !== '/readyz') {
+            res.writeHead(404).end();
+            return;
+        }
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({ready: true}));
+    });
     server.listen(port, '127.0.0.1');
     process.on('SIGTERM', () => server.close(() => process.exit(0)));
 } else {

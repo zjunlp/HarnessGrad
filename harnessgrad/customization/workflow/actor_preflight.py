@@ -114,7 +114,7 @@ def probe_harness(harness, env, *, platform, network='none', timeout, request_ti
             with subprocess.Popen([sys.executable, '-B', '-s', '-m', __name__, scratch],
                                   cwd=platform, env={'PYTHONPATH': str(platform)},
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  start_new_session=True, text=True, encoding='utf-8') as process:
+                                  start_new_session=True, text=True, encoding='utf-8', errors='strict') as process:
                 try:
                     stop, output = _wait(process, request, deadline, pause_requested)
                 finally:
