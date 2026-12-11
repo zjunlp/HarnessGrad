@@ -38,6 +38,8 @@ def _job_activity(entry, result=None):
         fields['scenario_ids'] = list(inputs['cases'])
     elif kind == 'fetch':
         fields['route'] = 'proxy' if inputs.get('use_proxy') else 'direct'
+    elif kind == 'search' and isinstance(inputs.get('search_service'), dict):
+        fields['provider'] = inputs['search_service'].get('provider')
     elif kind == 'reference' and isinstance(inputs.get('source'), dict):
         fields['source_id'] = inputs['source'].get('id')
     if not isinstance(result, dict):

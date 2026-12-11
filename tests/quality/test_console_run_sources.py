@@ -42,7 +42,9 @@ def test_query_links_only_matching_requests_and_acquisition_keeps_transfers_and_
     })
     (folder / 'document' / 'section-1.txt').write_text('Water levels use the local datum.')
     jobs = {
-        'search-a': {'kind': 'search', 'status': 'completed', 'inputs': {'query': 'local datum'}, 'parent': 'builder',
+        'search-a': {'kind': 'search', 'status': 'completed', 'parent': 'builder',
+                     'inputs': {'query': 'local datum',
+                                'search_service': {'provider': 'zhipu', 'engine': 'search_pro_quark'}},
                      'result': {'results': [
                          {'title': 'Datum reference', 'url': target + '#local', 'content': 'Reference datum notes.'},
                          {'title': 'A distinct search match', 'url': 'https://data.example/query?edition=other'},
@@ -63,6 +65,7 @@ def test_query_links_only_matching_requests_and_acquisition_keeps_transfers_and_
     listed = {row['id']: row for row in sources.rows(tmp_path, state)}
     assert set(listed) == {'search-a', 'direct', source['id']}
     assert listed['search-a']['role'] == 'build'
+    assert listed['search-a']['subtitle'].endswith('(Search-Pro-Quark)')
     assert listed['search-a']['tag']['en'] == '3 results, 1 with acquired sources'
     assert listed['direct']['tag']['en'] == 'Direct · Later acquired'
     assert all('blocks' not in row for row in listed.values())

@@ -552,8 +552,9 @@ class Operations:
 
     def _request_source(self, kind, args, parent):
         wait = number(args.get('wait_s', _DEFAULT_RESEARCH_WAIT_S), 'wait_s')
-        inputs = ({'url': args['url'], 'use_proxy': args.get('use_proxy', False)}
-                  if kind == 'fetch' else {'query': args['query']})
+        inputs = ({'url': args['url'], 'use_proxy': args.get('use_proxy', False)} if kind == 'fetch' else
+                  {'query': text(args['query'], 'search query').strip(),
+                   'search_service': research.search_binding(self.flow.env)})
         receipt = self.jobs.submit(kind, inputs, parent=parent, retry=args.get('retry', False))
         return self.jobs.wait_jobs([receipt['id']], parent=parent, wait_s=wait)['jobs'][0]
 

@@ -13,7 +13,8 @@ import tempfile
 
 from .. import network_progress, timeline
 from ..contracts import ToolError, WEB_PROXY_ENV, WorkflowPaused, checkpoint_pause, encode
-from . import Research, SEARCH_KEY_ENV, SEARCH_URL_ENV
+from . import Research
+from .config import SEARCH_ENV
 
 
 def run(operation, arguments, *, run_root, env, timeout, policy=None, cancelled=None, job_id=None):
@@ -23,8 +24,8 @@ def run(operation, arguments, *, run_root, env, timeout, policy=None, cancelled=
     archive = root / 'research-sources'
     archive.mkdir(mode=0o700, parents=True, exist_ok=True)
     environment = {name: env[name] for name in (
-        'HOME', 'PATH', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR', SEARCH_URL_ENV,
-        SEARCH_KEY_ENV, WEB_PROXY_ENV,
+        'HOME', 'PATH', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+        *(SEARCH_ENV if operation == 'search' else (WEB_PROXY_ENV,)),
     ) if name in env}
     with tempfile.TemporaryDirectory(prefix='.research-job-', dir=archive) as staging:
         request = encode({'operation': operation, 'arguments': arguments, 'policy': policy,

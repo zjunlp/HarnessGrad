@@ -8,6 +8,7 @@ import pytest
 from harnessgrad.customization.workflow import evaluation
 from harnessgrad.customization.workflow.contracts import ToolError, digest
 from harnessgrad.customization.workflow.research import SEARCH_URL_ENV
+from harnessgrad.customization.workflow.research.config import SEARCH_ENGINE_ENV, SEARCH_KEY_ENV, SEARCH_PROVIDER_ENV
 from harnessgrad.customization.workflow.runs import Workflow
 from harnessgrad.customization.workflow.runs import jobs
 from harnessgrad.customization.workflow.store import atomic
@@ -50,6 +51,31 @@ def test_declared_research_tools_follow_role_and_search_configuration(tmp_path):
     for role in ('main', 'verify', 'solve', 'finish'):
         assert research_tools.isdisjoint(advertised(role))
     assert 'read_source' in advertised('verify')
+
+
+def test_search_jobs_reuse_only_the_same_provider_and_engine(builder, monkeypatch):
+    flow, workspace, _ = builder
+    flow.env.update({SEARCH_PROVIDER_ENV: 'zhipu', SEARCH_KEY_ENV: 'offline-test-search-key'})
+    tools = flow.jobs.ops.tools({'id': 'builder'}, 'build', workspace, set())
+    saved = []
+
+    def search(kind, inputs, **kwargs):
+        assert kind == 'search'
+        saved.append(inputs)
+        return {'query': inputs['query'], 'results': [], **inputs['search_service']}
+
+    monkeypatch.setattr(jobs, 'research_job', search)
+    args = {'query': 'local datum'}
+    basic = tools['search_web'].handler(args)
+    same = tools['search_web'].handler(args)
+    flow.env[SEARCH_ENGINE_ENV] = 'search_pro_quark'
+    quark = tools['search_web'].handler(args)
+    assert basic['status'] == same['status'] == quark['status'] == 'completed'
+    assert basic['id'] == same['id'] != quark['id']
+    assert [row['search_service'] for row in saved] == [
+        {'provider': 'zhipu', 'engine': 'search_std'}, {'provider': 'zhipu', 'engine': 'search_pro_quark'},
+    ]
+    assert flow.env[SEARCH_KEY_ENV] not in json.dumps(flow.store.read())
 
 
 def test_improvement_mount_and_tools_share_source_partition(builder, monkeypatch):

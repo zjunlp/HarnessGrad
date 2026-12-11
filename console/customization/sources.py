@@ -8,6 +8,7 @@ from pathlib import Path, PureWindowsPath
 import re
 from urllib.parse import urlsplit, urlunsplit
 
+from harnessgrad.customization.workflow.research.config import search_label
 from harnessgrad.customization.workflow.source_evidence import related_sources
 from harnessgrad.customization.workflow.web_sources import is_download_basename
 
@@ -324,7 +325,8 @@ class _Library:
                            f'{len(hits)} results, {acquired} with acquired sources')
             else:
                 tag = None
-            subtitle = None
+            binding = arguments.get('search_service') or job.get('result') or {}
+            subtitle = search_label(binding.get('provider'), binding.get('engine'))
         else:
             declaration = arguments.get('source') or {}
             requested = _request(job)

@@ -9,17 +9,20 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from ..activity import _redact, _secret_pattern
 from ..contracts import ToolError, identifier, text
 from ..store import atomic
 from ..web_sources import ResearchSources, is_download_basename
-
-
-SEARCH_URL_ENV = 'HG_CUSTOMIZATION_SEARCH_URL'
-SEARCH_KEY_ENV = 'HG_CUSTOMIZATION_SEARCH_API_KEY'
-
-
-def search_capability(env):
-    return bool(env.get(SEARCH_URL_ENV, '').strip())
+from . import minimax_step, providers, volcengine_baidu
+from .config import SEARCH_KEY_ENV, active_search_config, search_label, searxng_url
+from .config import (
+    SEARCH_URL_ENV as SEARCH_URL_ENV,
+    search_binding as search_binding,
+    search_capability as search_capability,
+    search_environment as search_environment,
+    search_providers as search_providers,
+    search_settings as search_settings,
+)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -28,14 +31,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _search_endpoint(raw, query):
-    try:
-        parsed = urlsplit(raw)
-        if (parsed.scheme not in ('http', 'https') or not parsed.hostname
-                or parsed.username is not None or parsed.password is not None or parsed.fragment):
-            raise ValueError
-        _ = parsed.port
-    except ValueError:
-        raise ToolError(f'{SEARCH_URL_ENV} must contain a valid SearXNG HTTP or HTTPS endpoint') from None
+    parsed = searxng_url(raw)
     route = parsed.path.rstrip('/')
     if not route.endswith('/search'):
         route += '/search'
@@ -73,26 +69,55 @@ class Research:
         self.env = env
         self.timeout = timeout
 
-    def search(self, query):
+    def search(self, query, *, search_service=None):
         query = text(query, 'search query').strip()
-        raw = self.env.get(SEARCH_URL_ENV, '').strip()
-        if not raw:
-            raise ToolError(f'web search is unavailable; set {SEARCH_URL_ENV} to a SearXNG endpoint')
-        url = _search_endpoint(raw, query)
-        headers = {'Accept': 'application/json'}
-        if credential := self.env.get(SEARCH_KEY_ENV, '').strip():
-            headers['Authorization'] = 'Bearer ' + credential
+        config = active_search_config(self.env)
+        if search_service is not None and search_service != config.binding():
+            raise ToolError('the search service changed; submit a new search using the current configuration')
+        provider = config.provider
+        label = search_label(provider, config.engine)
+        credential = self.env.get(SEARCH_KEY_ENV, '').strip()
+        metadata = None
+        if provider == 'searxng':
+            headers = {'Accept': 'application/json'}
+            if credential:
+                headers['Authorization'] = 'Bearer ' + credential
+            request = Request(_search_endpoint(config.url, query), headers=headers)
+            parse = _search_results
+        elif provider in ('aliyun', 'tencent'):
+            from . import cloud_providers
+
+            request = cloud_providers.make_provider_request(provider, query, credential=credential,
+                                                            url=config.url, workspace=config.workspace)
+            parse = lambda body: cloud_providers.parse_provider_results(provider, body)
+        elif provider in minimax_step.MINIMAX_STEP_PROVIDER_NAMES:
+            request = minimax_step.make_provider_request(provider, query, credential=credential, region=config.engine)
+            parse = lambda body: minimax_step.parse_provider_results(provider, body)
+            metadata = lambda body: minimax_step.search_metadata(provider, body)
+        elif provider in volcengine_baidu.ADDITIONAL_PROVIDER_NAMES:
+            request = volcengine_baidu.make_provider_request(provider, query, credential=credential, engine=config.engine)
+            parse = lambda body: volcengine_baidu.parse_provider_results(provider, body, engine=config.engine)
+        else:
+            request = providers.make_provider_request(provider, query, credential=credential, engine=config.engine)
+            parse = lambda body: providers.parse_provider_results(provider, body, engine=config.engine)
         opener = build_opener(ProxyHandler({}), _NoRedirect())
         try:
-            with opener.open(Request(url, headers=headers), timeout=self.timeout) as response:
+            with opener.open(request, timeout=self.timeout) as response:
                 body = json.load(response)
         except HTTPError as exc:
-            raise ToolError(f'SearXNG returned HTTP {exc.code}') from None
+            raise ToolError(f'{label} returned HTTP {exc.code}') from None
         except (TimeoutError, URLError, OSError):
-            raise ToolError('could not reach the configured SearXNG endpoint') from None
+            raise ToolError(f'could not reach the configured {label} endpoint') from None
         except (ValueError, UnicodeError):
-            raise ToolError('SearXNG did not return valid JSON; enable its JSON response format') from None
-        return {'query': query, 'results': _search_results(body)}
+            advice = '; enable its JSON response format' if provider == 'searxng' else ''
+            raise ToolError(f'{label} did not return valid JSON{advice}') from None
+        output = {'query': query, 'results': parse(body), 'provider': provider,
+                  **({'engine': config.engine} if config.engine else {})}
+        if metadata is not None:
+            output.update(metadata(body))
+        if secrets := _secret_pattern({SEARCH_KEY_ENV: credential}):
+            return _redact(output, secrets)
+        return output
 
     def fetch(self, url, *, use_proxy=False):
         source = self.archive.acquire(url, timeout=self.timeout, use_proxy=use_proxy)
