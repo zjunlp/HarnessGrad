@@ -1,4 +1,5 @@
 """Offline controller regression with deterministic Pi, actual MCP and scoring."""
+from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
 import os
@@ -177,6 +178,50 @@ class _ScriptedPi:
         assert 'scorer_tests' not in json.dumps(self.assignment)
         assert self._tool('submit_finish_review', verdict='approve', basis='scope_complete',
                           reason='The measured effect covers the stated scope.')['submitted']
+
+
+def test_native_search_is_enabled_only_for_research_roles(tmp_path, monkeypatch):
+    flow = Workflow(tmp_path / 'run', env={
+        'HG_CUSTOMIZATION_MODEL': 'gpt-6-luna',
+        'HG_CUSTOMIZATION_BASE_URL': 'https://api.openai.com/v1',
+        'HG_CUSTOMIZATION_API_KEY': 'offline-model-key',
+        'HG_CUSTOMIZATION_SEARCH_PROVIDER': 'native',
+    })
+    state = {'pi': {'api': 'openai-responses'}, 'stage': 'frozen',
+             'config': {'execution': {'request_timeout_s': 40}}}
+    monkeypatch.setattr(flow.store, 'read', lambda: state)
+    monkeypatch.setattr(flow, 'check_runtime', lambda env: tmp_path / 'fake-pi')
+    monkeypatch.setattr(flow.jobs.ops, 'inputs', lambda *_: ({}, '', {}))
+    monkeypatch.setattr(flow.jobs.ops, 'agent_result', lambda _, role: role)
+    monkeypatch.setattr(flow.jobs, '_start_turn', lambda *_, **__: set())
+    monkeypatch.setattr(flow.jobs, '_acknowledge_turn', lambda *_: None)
+    gateways = []
+    original_gateway = jobs.SessionGateway
+
+    @contextmanager
+    def gateway(path, methods, route, **options):
+        gateways.append((methods, route, options))
+        with original_gateway(path, methods, route, **options) as opened:
+            yield opened
+
+    @contextmanager
+    def session(*_, **__):
+        class QuietPi:
+            def wait(self, cancelled):
+                return True
+        yield QuietPi()
+
+    monkeypatch.setattr(jobs, 'SessionGateway', gateway)
+    monkeypatch.setattr(jobs, 'PiSession', session)
+    for role in INSTRUCTIONS:
+        assert flow.jobs.agent({'id': role, 'session': role}, role) == role
+        methods, route, options = gateways[-1]
+        expected = role in ('build', 'improve')
+        assert bool(route.native_search) is expected
+        assert bool(options['on_native_search']) is expected
+        assert ('fetch_source' in methods) is expected
+        assert ('read_native_search' in methods) is expected
+        assert 'search_web' not in methods
 
 
 def test_public_summary_projects_current_pi_stages_and_plan_revision():

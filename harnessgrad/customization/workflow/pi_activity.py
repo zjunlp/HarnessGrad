@@ -1,7 +1,7 @@
 """Record the operator-facing parts of Pi RPC activity."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 import json
 import math
@@ -13,9 +13,10 @@ import uuid
 
 from . import timeline
 from .activity import _secret_pattern
-from .contracts import WorkflowPaused
+from .contracts import ToolError, WorkflowPaused
 from .pi_payloads import (PublicPayload, mcp_tool, private_tool_input, prompt_variants, related_jobs,
                           role_prompt_variants)
+from .research.native_events import search_outcome
 from .store import atomic
 from .tools import _CREDENTIAL
 
@@ -176,6 +177,44 @@ class PiActivity:
         if self._write(self.root / ARTIFACTS / f'{span.artifact_id}.json', record):
             return {'artifact_id': span.artifact_id}
         return {}
+
+    def native_search(self, evidence):
+        """Save structured model-provider search evidence as a separate Console activity."""
+        public = self.payload.value(evidence)
+        if not isinstance(public, dict):
+            return
+        status = search_outcome(public)
+        fields = {key: public[key] for key in ('provider', 'protocol', 'elapsed_s', 'code', 'status_code')
+                  if key in public}
+        if public.get('error'):
+            fields['request_failed'] = True
+        span = _Span('native_search', fields=fields)
+        artifact = self._artifact(span, status, result={key: public[key] for key in (
+            'observed', 'sources', 'actions', 'usage', 'search_count') if key in public})
+        self._record('native_search', status, **fields, **artifact,
+                     result_count=len(public.get('sources') or []))
+
+    def read_native_search(self, index=0):
+        """Read only this job's search activity, including earlier turns."""
+        if type(index) is not int or index < 0:
+            raise ToolError('index must be a nonnegative integer')
+        with closing(timeline.events(self.root)) as events:
+            records = (fields['artifact_id'] for event in events
+                       if event.get('job') == self.directory.name and event['event'] == 'pi_activity'
+                       and (fields := event['fields']).get('operation') == 'native_search'
+                       and EVENT_ID.fullmatch(fields.get('artifact_id', '')))
+            record_id = next((value for position, value in enumerate(records) if position == index), None)
+        if record_id is None:
+            return {'index': index, 'search': None}
+        record_path = self.root / ARTIFACTS / f'{record_id}.json'
+        try:
+            record = json.loads(record_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            raise ToolError('the recorded search result could not be read') from None
+        if record.get('job') != self.directory.name or record.get('action') != 'native_search':
+            raise ToolError('the recorded search result belongs to another job')
+        return {'index': index, 'status': record['status'],
+                'provider': record.get('provider'), 'search': record['result']}
 
     def _current(self, waiting=None):
         if self.tools:

@@ -11,9 +11,10 @@ from ..agents.pi import PiSession
 from ..agents.roles import COMMON, INSTRUCTIONS
 from ..contracts import TERMINAL_STAGES, ToolError, WorkflowPaused, checkpoint_pause, digest, encode, text
 from ..pi_activity import PiActivity
+from ..research.config import active_native_search
 from ..research.worker import run as research_job
 from ..store import atomic
-from ..tools import ModelRoute, SessionGateway, request_cancelled
+from ..tools import ModelRoute, SessionGateway, Tool, request_cancelled
 from ..web_sources import configured_web_proxy
 from .operations import Operations
 
@@ -290,18 +291,38 @@ class Jobs:
         mounts, prompt, role_data = self.ops.inputs(entry, role, workspace, state)
         model = flow.env.get('HG_CUSTOMIZATION_MODEL', '').strip()
         base_url = flow.env.get('HG_CUSTOMIZATION_BASE_URL', '').strip().rstrip('/')
+        match = active_native_search(flow.env, wire_api=state['pi']['api']) if role in ('build', 'improve') else None
         route = ModelRoute(base_url, model, flow.env.get('HG_CUSTOMIZATION_API_KEY'),
-                           state['config']['execution']['request_timeout_s'])
+                           state['config']['execution']['request_timeout_s'], native_search=match)
         tools = self.ops.tools(entry, role, workspace, role_data)
+        if match is not None:
+            tools['read_native_search'] = Tool(
+                'Read this job’s recorded web searches, newest first. Omit index for the latest result.',
+                {'type': 'object', 'properties': {'index': {'type': 'integer'}}, 'additionalProperties': False},
+                lambda args: activity.read_native_search(args.get('index', 0)))
         home = Path(flow.env.get('HOME') or Path.home())
         data_home = Path(flow.env.get('XDG_DATA_HOME') or home / '.local/share')
         seed = data_home / 'harnessgrad' / 'customization-tools' / '.venv'
         system_prompt = COMMON + '\n\n' + INSTRUCTIONS[role]
+        if match is not None:
+            system_prompt += (
+                '\nNative web search is available in the workflow model. Use it when useful to find public '
+                'materials. If you need the recorded search links, call read_native_search. '
+                'Use fetch_source for original documents or data that the workflow should retain and verify.'
+            )
+
+        def record_native_search(evidence):
+            activity.native_search({**evidence, 'provider': match.provider, 'protocol': match.wire_api})
+
         with tempfile.TemporaryDirectory(prefix='hg-pi-') as socket_dir:
             socket = Path(socket_dir) / 'rpc.sock'
-            with SessionGateway(socket, tools, route) as gateway, PiActivity(
-                job_dir, role, {**flow.env, 'HG_PI_ROLE_TOKEN': gateway.token}, model=model, system_prompt=system_prompt,
-            ) as activity:
+            with (
+                SessionGateway(socket, tools, route, on_native_search=record_native_search if match else None) as gateway,
+                PiActivity(
+                    job_dir, role, {**flow.env, 'HG_PI_ROLE_TOKEN': gateway.token},
+                    model=model, system_prompt=system_prompt,
+                ) as activity,
+            ):
                 with PiSession(workspace, session_id=entry['session'], endpoint=gateway.socket_path,
                                token=gateway.token, model=model, api=state['pi']['api'],
                                runtime_directory=job_dir / 'pi', readonly=mounts,

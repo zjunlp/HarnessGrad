@@ -12,6 +12,7 @@ from .volcengine_baidu import ADDITIONAL_PROVIDER_NAMES, BAIDU_ENGINES
 
 
 SEARCH_PROVIDER_ENV = 'HG_CUSTOMIZATION_SEARCH_PROVIDER'
+NATIVE_PROVIDER = 'native'
 SEARCH_URL_ENV = 'HG_CUSTOMIZATION_SEARCH_URL'
 SEARCH_KEY_ENV = 'HG_CUSTOMIZATION_SEARCH_API_KEY'
 SEARCH_ENGINE_ENV = 'HG_CUSTOMIZATION_SEARCH_ENGINE'
@@ -33,6 +34,7 @@ def _provider(name, *fields, required=None, engines=None, default_engine=None, f
 
 
 _PROVIDERS = {
+    NATIVE_PROVIDER: {**_provider('Use workflow model search'), 'label_zh': '使用流程模型的搜索'},
     'searxng': _provider('SearXNG', 'url', 'api_key', required=('url',),
                          docs='https://docs.searxng.org/dev/search_api.html'),
     'tavily': _provider('Tavily Search', 'api_key',
@@ -137,12 +139,27 @@ def _missing(config, env):
         env.get(SEARCH_KEY_ENV, '').strip() if field == 'api_key' else getattr(config, field)))
 
 
-def search_capability(env):
+def active_native_search(env, *, wire_api=None):
+    if _provider_id(env) != NATIVE_PROVIDER or not env.get('HG_CUSTOMIZATION_API_KEY', '').strip():
+        return None
+    from .native import native_match
+
+    match = native_match(env.get('HG_CUSTOMIZATION_BASE_URL', ''), env.get('HG_CUSTOMIZATION_MODEL', ''),
+                         wire_api if wire_api is not None else env.get('HG_CUSTOMIZATION_PI_WIRE_API',
+                                                                      'openai-completions'))
+    return match if match.state == 'ready' else None
+
+
+def independent_search_capability(env):
     try:
         config = search_config(env)
-        return config.provider != 'disabled' and not _missing(config, env)
+        return config.provider not in ('disabled', NATIVE_PROVIDER) and not _missing(config, env)
     except ToolError:
         return False
+
+
+def search_capability(env):
+    return independent_search_capability(env) or active_native_search(env) is not None
 
 
 def active_search_config(env):
@@ -150,6 +167,8 @@ def active_search_config(env):
     if config.provider == 'disabled':
         raise ToolError(f'web search is unavailable; select a provider with {SEARCH_PROVIDER_ENV} '
                         f'or set {SEARCH_URL_ENV} for SearXNG')
+    if config.provider == NATIVE_PROVIDER:
+        raise ToolError('web search is configured as a tool in the workflow model request')
     if missing := _missing(config, env):
         raise ToolError('web search needs ' + ', '.join(_FIELDS[field] for field in missing))
     return config
@@ -187,7 +206,7 @@ def search_settings(env):
         url = urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
     return {'provider': config.provider, 'label': search_label(config.provider, config.engine),
             'configured': search_capability(env),
-            'api_key_set': config.provider != 'disabled'
+            'api_key_set': config.provider not in ('disabled', NATIVE_PROVIDER)
             and bool(env.get(SEARCH_KEY_ENV, '').strip()),
             **({'url': url} if url else {}), **({'engine': config.engine} if config.engine else {}),
             **({'workspace': config.workspace} if config.workspace else {})}

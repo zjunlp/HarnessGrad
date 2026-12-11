@@ -16,7 +16,7 @@ from .records import block, link, pair, read_json, row, table
 
 _JOB_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
 _ROLES = frozenset({'main', 'build', 'verify', 'solve', 'improve', 'finish'})
-_STATUSES = frozenset({'started', 'retrying', 'completed', 'failed', 'cancelled', 'paused', 'interrupted'})
+_STATUSES = frozenset({'started', 'retrying', 'completed', 'failed', 'cancelled', 'paused', 'interrupted', 'incomplete'})
 _TITLES = {
     'model': pair('模型回复', 'Model response'),
     'tool': pair('工具调用', 'Tool call'),
@@ -24,14 +24,18 @@ _TITLES = {
     'wait_jobs': pair('等待后台任务', 'Waiting for background jobs'),
     'retry': pair('模型重试', 'Model retry'),
     'agent': pair('Agent 任务', 'Agent work'),
+    'native_search': pair('模型联网搜索', 'Model web search'),
 }
 _OPERATION = {
-    'message_end': 'model', 'model_interrupted': 'model',
+    'message_end': 'model', 'model_interrupted': 'model', 'native_search': 'native_search',
     'tool_execution_start': 'tool', 'tool_execution_end': 'tool',
     'wait_jobs': 'wait_jobs', 'auto_retry_start': 'retry', 'auto_retry_end': 'retry',
 }
 _FACTS = {
     'model': pair('模型', 'Model'),
+    'provider': pair('服务商', 'Provider'),
+    'protocol': pair('协议', 'Protocol'),
+    'code': pair('错误类型', 'Error category'),
     'tool': pair('工具', 'Tool'),
     'elapsed_s': pair('耗时（秒）', 'Elapsed (seconds)'),
     'status_code': pair('HTTP 状态', 'HTTP status'),
@@ -96,7 +100,7 @@ def rows(run, state):
         elif fields.get('tool') in ('wait_jobs', 'mcp__harnessgrad__wait_jobs'):
             action = 'wait_jobs'
         yield row(artifact, _TITLES[action], status=entry['status'], at=entry['at'], role=fields.get('role'),
-                  kind=action, tag=fields.get('tool') or fields.get('model'))
+                  kind=action, tag=fields.get('tool') or fields.get('model') or fields.get('provider'))
 
 
 def detail(run, state, record_id):
@@ -171,9 +175,14 @@ def detail(run, state, record_id):
         )))
     if record.get('status') == 'failed' and action == 'model':
         blocks.append(block(pair('异常', 'Failure'), pair('Pi 报告模型请求失败。', 'Pi reported a model failure.')))
+    if record.get('status') == 'failed' and action == 'native_search':
+        message = (pair('带联网搜索工具的模型请求失败。', 'The model request with web search enabled failed.')
+                   if record.get('code') or record.get('status_code') or record.get('request_failed')
+                   else pair('厂商报告了一次联网搜索失败。', 'The provider reported a web search failure.'))
+        blocks.append(block(pair('异常', 'Failure'), message))
     if not blocks:
         blocks.append(block(pair('详情', 'Details'), pair('无更多记录。', 'No additional details were recorded.')))
-    tag = record.get('tool') or record.get('model')
+    tag = record.get('tool') or record.get('model') or record.get('provider')
     status, at = record.get('status'), record.get('at')
     return row(record_id, _TITLES[action], status=status if isinstance(status, str) and status in _STATUSES else None,
                at=at if _at(at) else None, role=role,

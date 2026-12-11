@@ -4,6 +4,7 @@ import shutil
 
 from .. import acceptance, candidates, cases, data, evaluation, research, source_evidence, timeline
 from ..contracts import TASK_BRIEF_SOURCE, ToolError, digest, encode, identifier, number, text
+from ..research.config import independent_search_capability
 from ..store import atomic
 from ..tools import Tool
 from ..web_sources import configured_web_proxy
@@ -615,7 +616,7 @@ class Operations:
                 'Archive a workspace excerpt or analysis file with links to the original sources.',
                 lambda a: self._register_evidence(a, parent, workspace, visible, role),
                 {'path': _STRING, 'source_ids': _STRINGS, 'method': _STRING})
-            if research.search_capability(self.flow.env):
+            if independent_search_capability(self.flow.env):
                 tools['search_web'] = _tool('Search the public web and return ranked results.',
                                             lambda a: self._request_source('search', a, parent),
                                             {'query': _STRING}, {'retry': _BOOLEAN, 'wait_s': wait})

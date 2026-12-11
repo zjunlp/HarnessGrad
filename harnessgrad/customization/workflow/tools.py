@@ -17,13 +17,18 @@ import socket
 from socketserver import ThreadingUnixStreamServer
 import sys
 from threading import Event, Lock, Thread
+from time import monotonic
 from urllib.parse import urlsplit
 
 from .activity import _secret_pattern
+from .research.native import NativeMatch, native_request
+from .research.native_events import NativeEvidence
 
 
 _MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 _MODEL_PATHS = {"/v1/chat/completions": "/chat/completions", "/v1/responses": "/responses"}
+_MODEL_WIRE_APIS = {"/v1/chat/completions": "openai-completions", "/v1/responses": "openai-responses"}
+_HOSTED_SEARCH_OPTIONS = {"web_search_options", "enable_search", "search_options"}
 _request_cancelled: ContextVar[Event | None] = ContextVar("request_cancelled", default=None)
 
 # RFC 9112 chunk extensions can contain quoted semicolons and escaped quotes.
@@ -138,6 +143,7 @@ class ModelRoute:
     model: str
     api_key: str | None = field(default=None, repr=False)
     timeout: float | None = None
+    native_search: NativeMatch | None = None
 
     def __post_init__(self):
         url = urlsplit(self.base_url)
@@ -195,11 +201,12 @@ class SessionGateway:
     """Host-owned services for one Pi role. The Unix socket and token are per launch."""
 
     def __init__(self, socket_path: Path | str, tools: Mapping[str, Tool], model: ModelRoute | None,
-                 *, token: str | None = None):
+                 *, token: str | None = None, on_native_search: Callable[[dict], None] | None = None):
         self.socket_path = Path(socket_path).absolute()
         self.tools = dict(tools)
         self.model = model
         self.token = token or secrets.token_urlsafe(32)
+        self.on_native_search = on_native_search
         self._secrets = _secret_pattern({"ROLE_TOKEN": self.token, "UPSTREAM_KEY": model.api_key if model else ""})
         self.cancelled = Event()
         self._lock = Lock()
@@ -264,6 +271,23 @@ class SessionGateway:
     def redact(self, text: str) -> str:
         return _CREDENTIAL.sub("[redacted]", self._secrets.sub("[redacted]", text))
 
+    def record_native_search(self, result: dict):
+        def redact_values(value):
+            if isinstance(value, str):
+                return self.redact(value)
+            if isinstance(value, list):
+                return [redact_values(item) for item in value]
+            if isinstance(value, dict):
+                return {key: redact_values(item) for key, item in value.items()}
+            return value
+
+        if self.on_native_search is not None:
+            try:
+                self.on_native_search(redact_values(result))
+            except Exception:
+                # Activity recording is a side effect of forwarding the model response.
+                pass
+
     def call_tool(self, request_id: str | int, tool: Tool, arguments: dict) -> dict:
         cancelled = Event()
         with self._lock:
@@ -287,6 +311,116 @@ class SessionGateway:
 
 def _mcp_text(message: str, *, error: bool = False):
     return {"content": [{"type": "text", "text": message}], "isError": error}
+
+
+_SSE_EOL = re.compile(rb"\r\n|\n|\r")
+
+
+class _NativeResponse:
+    """Observe upstream JSON and SSE without changing how bytes reach Pi."""
+
+    def __init__(self, match: NativeMatch, credential: str | None):
+        self.match = match
+        self.evidence = NativeEvidence(match.provider, credential=credential)
+        self.started = monotonic()
+        self.error = None
+        self.status_code = None
+        self.is_sse = False
+        self.terminal = False
+        self.recorded = False
+        self._pending = bytearray()
+        self._event = []
+        self._event_name = None
+        self._first_line = True
+        self._after_cr = False
+
+    def _decode(self, raw: bytes | bytearray, event_name: str | None = None):
+        if raw == b"[DONE]":
+            self.terminal = True
+            return
+        if not raw:
+            return
+        try:
+            payload = json.loads(raw)
+        except (ValueError, RecursionError):
+            # A malformed optional event must never change the Pi response.
+            return
+        if not isinstance(payload, dict):
+            return
+        if event_name and "type" not in payload:
+            payload["type"] = event_name
+        if payload.get("type") in ("response.completed", "response.incomplete", "response.failed", "error"):
+            self.terminal = True
+        error = payload.get("error")
+        if payload.get("type") == "error" and not error:
+            error = payload
+        if payload.get("type") == "response.failed" and isinstance(payload.get("response"), dict):
+            error = payload["response"].get("error") or error
+        if isinstance(error, str) and error:
+            self.error = {"message": error}
+        elif isinstance(error, dict):
+            message, code = error.get("message"), error.get("code")
+            if isinstance(message, str) and message:
+                self.error = {"message": message, "code": code}
+            elif type(code) in (str, int):
+                self.error = {"message": str(code), "code": code}
+        try:
+            self.evidence.feed(payload)
+        except Exception:
+            pass
+
+    def _line(self, line: bytes):
+        if self._first_line:
+            line = line.removeprefix(b"\xef\xbb\xbf")
+            self._first_line = False
+        if not line:
+            self._flush_event()
+        else:
+            field, _, value = line.partition(b":")
+            if field == b"data":
+                self._event.append(value.removeprefix(b" "))
+            elif field == b"event" and value.isascii():
+                self._event_name = value.strip().decode("ascii")
+
+    def _flush_event(self):
+        if self._event:
+            self._decode(b"\n".join(self._event), self._event_name)
+            self._event.clear()
+        self._event_name = None
+
+    def feed(self, chunk: bytes):
+        if not self.is_sse:
+            self._pending.extend(chunk)
+            return
+        start = int(self._after_cr and chunk.startswith(b"\n"))
+        self._after_cr = chunk.endswith(b"\r")
+        for ending in _SSE_EOL.finditer(chunk, start):
+            self._pending.extend(chunk[start:ending.start()])
+            self._line(bytes(self._pending))
+            self._pending.clear()
+            start = ending.end()
+        self._pending.extend(chunk[start:])
+
+    def record(self, callback):
+        if self.recorded:
+            return
+        self.recorded = True
+        if self.is_sse:
+            if self._pending:
+                self._line(bytes(self._pending))
+            self._flush_event()
+        else:
+            self._decode(self._pending)
+        result = self.evidence.result()
+        if self.error:
+            result["error"] = self.error["message"]
+            if type(code := self.error.get("code")) in (str, int):
+                result["code"] = code
+            if self.status_code is not None:
+                result["status_code"] = self.status_code
+        if result["observed"] or result["sources"] or result["actions"] or self.error:
+            callback({**result, "provider": self.match.provider, "protocol": self.match.wire_api,
+                      "elapsed_s": monotonic() - self.started})
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -464,14 +598,25 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict) or data.get("model") != route.model:
             self._reply(403, {"error": {"message": "Request must use the configured model"}})
             return
-        tools = data.get("tools") or []
-        if (not isinstance(tools, list) or any(not isinstance(tool, dict) or tool.get("type") != "function"
-                                               for tool in tools)
+        tools = data.get("tools")
+        if ((tools is not None and (not isinstance(tools, list) or any(
+                not isinstance(tool, dict) or tool.get("type") != "function" for tool in tools)))
+                or _HOSTED_SEARCH_OPTIONS.intersection(data)
                 or data.get("previous_response_id") or data.get("conversation")):
             self._reply(400, {"error": {"message": "Use local function tools and a self-contained model request"}})
             return
         if self.path == "/v1/responses":
             data["store"] = False
+        match = route.native_search
+        observation = None
+        if match is not None and match.state == "ready" and match.wire_api == _MODEL_WIRE_APIS[self.path]:
+            if (self.path == "/v1/responses" and (include := data.get("include")) is not None
+                    and (not isinstance(include, list) or not all(isinstance(item, str) for item in include))):
+                self._reply(400, {"error": {"message": "Responses include must be a list of strings"}})
+                return
+            data = native_request(match, data)
+            if self.gateway.on_native_search is not None:
+                observation = _NativeResponse(match, route.api_key)
         upstream = urlsplit(route.base_url)
         connection_type = HTTPSConnection if upstream.scheme == "https" else HTTPConnection
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
@@ -495,7 +640,11 @@ class _Handler(BaseHTTPRequestHandler):
                                 and self.gateway.redact(value) == value):
                             extra_headers.append((key, value))
                     status = response.status if 400 <= response.status < 600 else 502
-                    self._reply(status, {"error": self._provider_error(response)}, headers=extra_headers)
+                    error = self._provider_error(response)
+                    if observation is not None:
+                        observation.error = error
+                        observation.status_code = response.status
+                    self._reply(status, {"error": error}, headers=extra_headers)
                     return
                 self.close_connection = True
                 self.send_response(response.status)
@@ -505,7 +654,16 @@ class _Handler(BaseHTTPRequestHandler):
                         self.send_header(key, value)
                 self.end_headers()
                 started_response = True
+                inspect_body = observation is not None and response.getheader("Content-Encoding", "identity") == "identity"
+                if inspect_body:
+                    observation.is_sse = response.headers.get_content_type() == "text/event-stream"
                 while chunk := response.read1(65536):
+                    if inspect_body and not observation.recorded:
+                        observation.feed(chunk)
+                        if observation.terminal:
+                            # Pi may immediately call a local tool when the stream ends.
+                            # Commit this turn's receipt before forwarding the terminal event.
+                            observation.record(self.gateway.record_native_search)
                     self.wfile.write(chunk)
                     self.wfile.flush()
         except (OSError, ValueError, HTTPException):
@@ -515,3 +673,5 @@ class _Handler(BaseHTTPRequestHandler):
             if upstream_socket is not None:
                 self.gateway.untrack(upstream_socket)
             connection.close()
+            if observation is not None:
+                observation.record(self.gateway.record_native_search)

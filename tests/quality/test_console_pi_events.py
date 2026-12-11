@@ -72,6 +72,38 @@ def test_pi_only_records_visible_assistant_output_and_measured_usage(tmp_path):
         assert private not in (tmp_path / timeline.FILENAME).read_text()
 
 
+def test_native_search_is_visible_and_readable_only_by_the_job_that_searched(tmp_path):
+    job = 'build-fixture'
+    state = {'work': {job: {'kind': 'build'}}}
+    key = 'native-fixture-secret'
+    metadata = {'provider': 'openai', 'protocol': 'openai-responses', 'elapsed_s': 3}
+    with pi_activity.PiActivity(tmp_path / 'jobs' / job, 'build', {'HG_CUSTOMIZATION_API_KEY': key}) as observer:
+        observer.native_search({**metadata, 'observed': True,
+                                'sources': [{'url': 'https://docs.example/tides', 'title': 'Tides',
+                                             'snippet': f'Public passage {key}'}],
+                                'actions': [{'type': 'search', 'status': 'completed'}]})
+        observer.native_search({**metadata, 'observed': True, 'sources': [],
+                                'actions': [{'type': 'search', 'status': 'failed'}]})
+        observer.native_search({**metadata, 'observed': True, 'sources': [],
+                                'actions': [{'type': 'search', 'status': 'in_progress'}]})
+        assert observer.read_native_search()['status'] == 'incomplete'
+        assert observer.read_native_search(1)['status'] == 'failed'
+        complete = observer.read_native_search(2)
+        assert complete['status'] == 'completed'
+        assert complete['search']['sources'][0]['url'] == 'https://docs.example/tides'
+        assert key not in json.dumps(complete)
+        assert observer.read_native_search(3)['search'] is None
+    with pi_activity.PiActivity(tmp_path / 'jobs' / 'build-other', 'build', {}) as other:
+        assert other.read_native_search()['search'] is None
+
+    partial, failed, completed = pi_events_for(tmp_path, 'native_search')
+    assert [row['status'] for row in (partial, failed, completed)] == ['incomplete', 'failed', 'completed']
+    record = pi_events.detail(tmp_path, state, completed['fields']['artifact_id'])
+    assert any('https://docs.example/tides' in block.get('text', '') for block in record['blocks'])
+    assert completed['fields']['result_count'] == 1
+    assert key not in json.dumps(record)
+
+
 def test_tool_detail_tracks_command_duration_result_and_private_calls(tmp_path):
     job = 'build-fixture'
     state = {'work': {job: {'kind': 'build'}}}

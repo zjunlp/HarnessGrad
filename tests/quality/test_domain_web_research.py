@@ -12,7 +12,9 @@ from eval.service import web_gateway
 from harnessgrad.customization.workflow import research
 from harnessgrad.customization.workflow.contracts import ToolError
 from harnessgrad.customization.workflow.research import worker
-from harnessgrad.customization.workflow.research.config import SEARCH_ENGINE_ENV, SEARCH_PROVIDER_ENV
+from harnessgrad.customization.workflow.research.config import (
+    SEARCH_ENGINE_ENV, SEARCH_PROVIDER_ENV, active_native_search, independent_search_capability,
+)
 from harnessgrad.customization.workflow.store import atomic
 from harnessgrad.customization.workflow.web_sources import ResearchSources, configured_download_root
 
@@ -108,13 +110,37 @@ def test_search_settings_preserve_default_cli_behavior_and_validate_selection():
     assert not research.search_capability({research.SEARCH_URL_ENV: 'https://search.example',
                                            SEARCH_PROVIDER_ENV: 'unknown'})
     assert {entry['id'] for entry in research.search_providers()} == {
-        'searxng', 'tavily', 'brave', 'brave-context', 'zhipu', 'deepseek', 'aliyun', 'tencent', 'kimi',
+        'native', 'searxng', 'tavily', 'brave', 'brave-context', 'zhipu', 'deepseek', 'aliyun', 'tencent', 'kimi',
         'minimax', 'stepfun', 'doubao-custom', 'doubao-global', 'baidu',
     }
     with pytest.raises(ToolError, match='must select an engine'):
         research.search_environment({}, {'provider': 'zhipu', 'engine': 'pro'})
     with pytest.raises(ToolError, match='does not accept'):
         research.search_environment({}, {'provider': 'brave', 'url': 'https://other.example'})
+
+
+def test_native_search_is_not_dispatched_as_an_independent_search(tmp_path, monkeypatch):
+    env = research.search_environment({
+        SEARCH_PROVIDER_ENV: 'brave',
+        research.SEARCH_KEY_ENV: 'independent-secret-fixture',
+        'HG_CUSTOMIZATION_BASE_URL': 'https://api.openai.com/v1',
+        'HG_CUSTOMIZATION_MODEL': 'gpt-6-luna',
+        'HG_CUSTOMIZATION_API_KEY': 'model-secret-fixture',
+        'HG_CUSTOMIZATION_PI_WIRE_API': 'openai-responses',
+    }, {'provider': 'native'})
+    assert research.SEARCH_KEY_ENV not in env
+    assert active_native_search(env).provider == 'openai'
+    assert research.search_capability(env) and not independent_search_capability(env)
+    assert research.search_settings(env)['configured'] is True
+    assert research.search_settings(env)['api_key_set'] is False
+    service = research.Research(tmp_path, env=env, timeout=5)
+    monkeypatch.setattr(research, 'build_opener', lambda *_: pytest.fail('attempted independent search'))
+    with pytest.raises(ToolError, match='workflow model request'):
+        service.search('tides')
+
+    relay = dict(env, HG_CUSTOMIZATION_BASE_URL='https://relay.example/v1')
+    assert active_native_search(relay) is None
+    assert not research.search_capability(relay)
 
 
 def test_brave_context_search_keeps_all_source_passages(tmp_path, monkeypatch):
