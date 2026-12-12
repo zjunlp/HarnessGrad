@@ -1,0 +1,116 @@
+{
+  "id": "water-level-qc",
+  "version": "0.2.0",
+  "replacesVersions": ["0.1.0"],
+  "title": "海洋潮位质控台",
+  "permissions": ["context:read", "draft:insert", "agent-tools:expose", "agent-results:subscribe"],
+  "artifacts": ["water-level-qc-report"],
+  "tools": [
+    {
+      "name": "water_level_qc_inspect",
+      "description": "Inspect the live Marine Tide-Gauge QC workbench in the right sidebar, returning revision, station/unit/vertical-datum metadata, inspect_levels.py-compatible diagnostics, IOOS QARTOD flags, harmonic tide residual summary, clean vs raw statistics, current selected record or gap, and a page of records.",
+      "access": "read",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": ["summary", "selection", "issues", "records"]
+          },
+          "recordIndex": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 40
+          }
+        }
+      }
+    },
+    {
+      "name": "water_level_qc_configure",
+      "description": "Update QC audit settings (station, unit, vertical datum, column mapping, or gapThresholdSeconds) in the live workbench, following session approval mode. Pass expectedRevision from the latest inspection.",
+      "access": "confirm",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": { "type": "integer", "minimum": 0 },
+          "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+          "station": { "type": "string", "maxLength": 120 },
+          "unit": { "type": "string", "maxLength": 40 },
+          "datum": { "type": "string", "maxLength": 40 },
+          "timeColumn": { "type": "string", "maxLength": 80 },
+          "levelColumn": { "type": "string", "maxLength": 80 },
+          "flagColumn": { "type": "string", "maxLength": 80 },
+          "gapThresholdSeconds": {
+            "anyOf": [
+              { "type": "number", "exclusiveMinimum": 0, "maximum": 864000 },
+              { "type": "null" }
+            ]
+          }
+        },
+        "required": ["expectedRevision", "summary"]
+      }
+    },
+    {
+      "name": "water_level_qc_set_exclusions",
+      "description": "Exclude or restore specific 1-based CSV record indices in the QC workbench without altering raw observations, following session approval mode. Always pass expectedRevision and an explicit QC reason.",
+      "access": "confirm",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": { "type": "integer", "minimum": 0 },
+          "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+          "action": { "type": "string", "enum": ["exclude", "restore"] },
+          "records": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 40,
+            "items": { "type": "integer", "minimum": 1 }
+          },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "code": { "type": "string", "maxLength": 64 }
+        },
+        "required": ["expectedRevision", "summary", "action", "records", "reason"]
+      }
+    },
+    {
+      "name": "water_level_qc_load_csv",
+      "description": "Load a UTF-8 water-level CSV dataset into the right-hand QC workbench for interactive visualization and audit, following session approval mode. Pass expectedRevision from inspection.",
+      "access": "confirm",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": { "type": "integer", "minimum": 0 },
+          "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+          "fileName": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "csvText": { "type": "string", "minLength": 1, "maxLength": 36000 },
+          "station": { "type": "string", "maxLength": 120 },
+          "unit": { "type": "string", "maxLength": 40 },
+          "datum": { "type": "string", "maxLength": 40 },
+          "timeColumn": { "type": "string", "maxLength": 80 },
+          "levelColumn": { "type": "string", "maxLength": 80 },
+          "flagColumn": { "type": "string", "maxLength": 80 },
+          "gapThresholdSeconds": {
+            "anyOf": [
+              { "type": "number", "exclusiveMinimum": 0, "maximum": 864000 },
+              { "type": "null" }
+            ]
+          }
+        },
+        "required": ["expectedRevision", "summary", "fileName", "csvText"]
+      }
+    }
+  ],
+  "toolInstructions": "You are paired with the Marine Tide-Gauge QC Workbench built for the `ocean-water-level-qc` skill. Record indices are 1-based after the CSV header. Always inspect the live series, QARTOD flags, tidal harmonic residual, and current revision via `water_level_qc_inspect` before proposing changes. Report missing units or vertical datum explicitly as `unknown`. Never mutate raw observations: use `water_level_qc_set_exclusions` to separate excluded records from clean statistics while keeping raw observations intact. Use `water_level_qc_configure` to update gap thresholds, columns, unit, or datum, and `water_level_qc_load_csv` to load a CSV file into the sidebar."
+}

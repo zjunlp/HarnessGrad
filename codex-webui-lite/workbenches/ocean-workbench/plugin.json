@@ -1,0 +1,405 @@
+{
+  "format": "domain-workbench.v1",
+  "id": "ocean-workbench",
+  "version": "1.0.0",
+  "title": "海洋科学智能工作台",
+  "entry": "dist/index.html",
+  "hostBridgeVersion": 1,
+  "permissions": [
+    "context:read",
+    "draft:insert",
+    "agent-tools:expose",
+    "agent-results:subscribe",
+    "data:read"
+  ],
+  "results": [
+    {
+      "server": "coops-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "ndbc-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "stofs-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "ww3-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "nhc-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "recon-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "goes-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "erddap-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "vdatum-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "rtofs-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "ofs-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "usgs-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "winds-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "adcirc-mcp",
+      "tool": "*"
+    },
+    {
+      "server": "schism-mcp",
+      "tool": "*"
+    }
+  ],
+  "artifacts": [
+    "domain-artifact",
+    "domain-table",
+    "ocean-station-brief",
+    "water-level-qc-report"
+  ],
+  "reads": [
+    "coastal.stations",
+    "coastal.readings",
+    "map.tiles",
+    "satellite.goes"
+  ],
+  "tools": [
+    {
+      "name": "ocean_list_capabilities",
+      "description": "Discover all 5 operational workspaces (map, qc, storm, profile, model), available stations/buoys/cyclones/Argo floats, and supported interactive commands in the live Ocean Workbench.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      },
+      "access": "read"
+    },
+    {
+      "name": "ocean_inspect_workspace",
+      "description": "Inspect the live Ocean Workbench state, revision, active workspace tab, selected station/buoy/cyclone/Argo float/depth, live or baseline telemetry, QARTOD QC diagnostics, VDatum conversion, ADCIRC/SCHISM validation checks, and subscribed MCP results.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "overview",
+              "map",
+              "qc",
+              "storm",
+              "profile",
+              "model"
+            ]
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          }
+        }
+      },
+      "access": "read"
+    },
+    {
+      "name": "ocean_focus_context",
+      "description": "Switch active workspace tab, focus a tide station or buoy, pipe the live station series into the QC Lab, select a cyclone track node or GOES spectral band, scrub Argo depth, convert vertical datums, or switch ADCIRC/SCHISM model view. Pass expectedRevision from ocean_inspect_workspace.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "tab": {
+            "type": "string",
+            "enum": [
+              "map",
+              "qc",
+              "storm",
+              "profile",
+              "model"
+            ]
+          },
+          "stationId": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "hours": {
+            "type": "integer",
+            "enum": [
+              24,
+              48,
+              72
+            ]
+          },
+          "pipeStationToQc": {
+            "type": "boolean"
+          },
+          "stormId": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "nodeId": {
+            "type": "string",
+            "maxLength": 16
+          },
+          "goesBand": {
+            "type": "string",
+            "enum": [
+              "Band13",
+              "GeoColor",
+              "Band08",
+              "Band02"
+            ]
+          },
+          "floatId": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "depthM": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2000
+          },
+          "vdatumStationId": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "vdatumValue": {
+            "type": "number"
+          },
+          "vdatumFrom": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "vdatumTo": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "modelKind": {
+            "type": "string",
+            "enum": [
+              "adcirc",
+              "schism"
+            ]
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "summary"
+        ]
+      },
+      "access": "confirm"
+    },
+    {
+      "name": "ocean_qc_mutate",
+      "description": "Modify Tide-Gauge QC Lab settings (configure), exclude or restore 1-based flagged records without altering raw data (exclude/restore), or load a CSV dataset (load_csv), following session approval mode. Pass expectedRevision from ocean_inspect_workspace.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "configure",
+              "exclude",
+              "restore",
+              "load_csv"
+            ]
+          },
+          "records": {
+            "type": "array",
+            "maxItems": 40,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "fileName": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "csvText": {
+            "type": "string",
+            "maxLength": 36000
+          },
+          "station": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "datum": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "timeColumn": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "levelColumn": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "flagColumn": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "gapThresholdSeconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "summary",
+          "action"
+        ]
+      },
+      "access": "confirm"
+    },
+    {
+      "name": "ocean_update_model_config",
+      "description": "Propose and apply a validated patch to ADCIRC fort.15 or SCHISM param.nml in the Model Studio with a line-by-line Diff preview and automatic CFL/physics re-validation. Pass expectedRevision from ocean_inspect_workspace.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "modelKind": {
+            "type": "string",
+            "enum": [
+              "adcirc",
+              "schism"
+            ]
+          },
+          "configText": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24000
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "summary",
+          "modelKind",
+          "configText"
+        ]
+      },
+      "access": "confirm"
+    },
+    {
+      "name": "ocean_publish_overlay",
+      "description": "Publish Agent-computed overlays directly onto the live Ocean Workbench canvas: map_pin on the basin map, argo_profile on the vertical T-S/depth plotter, or storm_track on the cyclone monitor. Pass expectedRevision.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "map_pin",
+              "argo_profile",
+              "storm_track"
+            ]
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "summary",
+          "target",
+          "payload"
+        ]
+      },
+      "access": "confirm"
+    }
+  ],
+  "toolInstructions": "You are paired with the complete 5-workspace Ocean Workbench covering the full 17-plugin oceanography harness (CO-OPS tides, NDBC buoys, STOFS storm surge, WW3 waves, NHC/Recon tropical cyclones, GOES satellite imagery, ERDDAP, Argo T-S-P profiles, VDatum vertical datums, ocean-water-level-qc, and ADCIRC/SCHISM/RTOFS/OFS models). Always call ocean_list_capabilities or ocean_inspect_workspace before proposing state changes so you have the exact current selection, data freshness (live/cached/baseline), and revision. Use ocean_focus_context to navigate tabs/stations/nodes/datums, ocean_qc_mutate for non-destructive QARTOD exclusions or CSV loading (never alter raw observations; report unknown unit/datum explicitly), ocean_update_model_config to patch fort.15/param.nml with line Diff approval, and ocean_publish_overlay to plot MCP/computed results directly onto the map, storm monitor, or Argo profiler.",
+  "followsSessionApproval": true
+}
