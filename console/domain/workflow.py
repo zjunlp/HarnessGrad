@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile, ZipInfo
 
 from console.common.settings import CUSTOMIZATION_WEB_PROXY_SETTING, SETTINGS_FIELDS, domain_model_mode
+from console.domain.frontend import DomainFrontendManager
 
 
 _ID = re.compile(r'[0-9a-f]{32}')
@@ -704,6 +705,7 @@ class DomainWorkflow:
         self.installation_catalogue = installation_catalogue
         self.load_domain_models = load_domain_models
         self.plugin_catalog_feed = plugin_catalog_feed
+        self._frontend = DomainFrontendManager(self.platform, self.environment)
 
     def _usable_root(self):
         return not (self.root.is_relative_to(self.platform) or self.platform.is_relative_to(self.root))
@@ -1078,6 +1080,12 @@ class DomainWorkflow:
             pass
         return _error(409, 'domain-plugin-bundle-unavailable', 'The plugin bundle is unavailable.')
 
+    def frontend_status(self, run_id):
+        run = self._run(run_id)
+        if run is None:
+            return _error(404, 'domain-run-not-found', 'The domain run was not found.')
+        return self._frontend.status(run_id, run)
+
     def model_environment(self, *, saved_models=None, harness=None, require_complete_actor=False):
         """Resolve one private profile snapshot, using the Codex actor in settings and Codex runs."""
         env = operator_environment(self.environment, platform=self.platform)
@@ -1273,7 +1281,9 @@ class DomainWorkflow:
 
     def action(self, run_id, action, body):
         fields = {'step': set(), 'resume': {'recovery_note', 'workflow_model_change'}, 'pause': set(),
-                  'add-reference': {'source'}, 'retry-reference': {'source_id', 'replacement'}, 'rename': {'title'}}
+                  'add-reference': {'source'}, 'retry-reference': {'source_id', 'replacement'}, 'rename': {'title'},
+                  'frontend-generate': {'mode', 'title', 'version', 'skip_plugin_activation', 'copy_auth'},
+                  'frontend-launch': {'port'}, 'frontend-stop': set()}
         if action not in fields:
             return _error(404, 'domain-action-not-found', 'The domain action was not found.')
         if not isinstance(body, dict) or set(body) - fields[action]:
@@ -1316,6 +1326,12 @@ class DomainWorkflow:
                 return _error(404, 'domain-run-not-found', 'The domain run was not found.')
             if action == 'pause':
                 return self._request_pause(run)
+            if action == 'frontend-generate':
+                return self._frontend.generate(run_id, run, body)
+            if action == 'frontend-launch':
+                return self._frontend.launch(run_id, run, body)
+            if action == 'frontend-stop':
+                return self._frontend.stop(run_id)
             if action == 'rename':
                 return self._rename(run, body.get('title'))
             return self._submit(run, action, body)

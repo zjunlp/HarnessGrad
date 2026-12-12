@@ -46,7 +46,7 @@ EXTRACTED_UNIT_IMPORTS = {
         "harnessgrad.improvement.contracts", "harnessgrad.customization.text_edit.proposals",
         "harnessgrad.customization.text_edit.review", "harnessgrad.customization.text_edit.patch",
         "harnessgrad.entrypoints.domain_customization", "harnessgrad.entrypoints.customization_plugins",
-        "harnessgrad.entrypoints.personal"},
+        "harnessgrad.entrypoints.domain_frontend", "harnessgrad.entrypoints.personal"},
     "harnessgrad/execution/python_runtime/python_artifacts.py": {"__future__", "contextlib", "fcntl", "functools", "hashlib", "json", "os", "pathlib", "shutil", "stat", "tempfile", "time"},
     "harnessgrad/execution/python_runtime/python_harness_runtime.py": {"__future__", "hashlib", "json", "math", "os", "pathlib", "platform", "re", "shutil", "signal", "stat", "subprocess", "sys", "tempfile", "time", "eval.ckpt.source_tree", "harnessgrad.paths", "harnessgrad.execution.bubblewrap", "harnessgrad.execution.python_runtime.python_artifacts"},
     "harnessgrad/execution/python_runtime/python_exec_runtime.py": {"__future__", "contextlib", "hashlib", "json", "os", "pathlib", "re", "shutil", "stat", "subprocess", "tempfile", "time", "eval.containers.container", "harnessgrad.execution.python_runtime.python_harness_runtime", "harnessgrad.execution.python_runtime.python_artifacts"},

@@ -65,6 +65,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] == 'plugins':
         from harnessgrad.entrypoints.customization_plugins import main as plugins_main
         return plugins_main(argv[1:])
+    if argv and argv[0] == 'frontend':
+        from harnessgrad.entrypoints.domain_frontend import main as frontend_main
+        return frontend_main(argv[1:])
 
     from harnessgrad.customization.text_edit.inputs import collect_inputs, read_component_manifest
     from harnessgrad.customization.text_edit.review import input_digest, review_proposal
@@ -74,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser('workflow', help='build and validate a harness for a domain')
     sub.add_parser('test-time', help='review harness changes from personal session feedback')
     sub.add_parser('plugins', help='manage versioned Harness plugin packages')
+    sub.add_parser('frontend', help='generate and serve a domain-specific Codex WebUI sidebar')
     inspect = sub.add_parser('inspect', help='show declared harness components without running it')
     inspect.add_argument('--root', type=Path, required=True, help='trusted harness root')
     collect = sub.add_parser('collect', help='read selected files into a request without a model call')

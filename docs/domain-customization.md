@@ -2,7 +2,10 @@
 
 This guide documents the current commands and implementation contract. For the
 role boundaries, planning rules and lifecycle design, see the
-[domain customization design](domain-customization-design.md).
+[domain customization design](domain-customization-design.md). For Step 2
+(generating a tailored `codex-webui-lite` right-hand domain workbench from a
+frozen Codex candidate), see the
+[domain frontend integration guide](domain-frontend-integration.md).
 
 `harnessgrad customize workflow` runs a persistent, single-candidate customization
 loop on a prepared Base Harness. It prepares and independently verifies

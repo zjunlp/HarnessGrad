@@ -75,6 +75,8 @@ def domain_get(self, parts, query, raw_query, service):
         status, payload = service().detail(parts[2], include_details=False)
     elif len(parts) == 4 and parts[3] == "prompt":
         status, payload = service().prompt(parts[2])
+    elif len(parts) == 4 and parts[3] == "frontend":
+        status, payload = service().frontend_status(parts[2])
     elif len(parts) == 4 and parts[3] == 'plugin-bundle':
         try:
             bundle = TemporaryFile()
@@ -98,7 +100,8 @@ def domain_post(self, route, url, service):
         return self._error("bad-query", 400)
     creating = len(parts) == 2
     previewing = parts == ["api", "domain", "preview"]
-    actions = ("resume", "step", "pause", "add-reference", "retry-reference", "rename")
+    actions = ("resume", "step", "pause", "add-reference", "retry-reference", "rename",
+               "frontend-generate", "frontend-launch", "frontend-stop")
     if not (creating or previewing) and (len(parts) != 4 or parts[3] not in actions):
         return self._error("unknown endpoint", 404)
     body = self._json_body(strict=True)

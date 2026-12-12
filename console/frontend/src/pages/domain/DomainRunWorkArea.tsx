@@ -1,7 +1,7 @@
 import SegmentedControl from "../../components/primitives/SegmentedControl";
 import { useI18n } from "../../core/preferences";
 import DomainRunActivity from "./DomainRunActivity";
-import { FrozenOutcomeCard, PluginBundle } from "./DomainRunDelivery";
+import { DomainFrontendCard, FrozenOutcomeCard, PluginBundle } from "./DomainRunDelivery";
 import { PublishedTasks, RecentComparison } from "./DomainRunEvidence";
 import { formatNumber, type RunDetail } from "./model";
 import "./domain-run-work-area.css";
@@ -66,6 +66,7 @@ export default function DomainRunWorkArea({ runId, detail, busy, disabled, secti
         {section.key === "delivery" && <div className="grid gap-4">
           {bundle && <PluginBundle bundle={bundle} runId={runId}
             busy={busy} disabled={disabled} onRetry={onRetry} onRefresh={onRefresh} />}
+          <DomainFrontendCard runId={runId} />
           {outcome && <FrozenOutcomeCard outcome={outcome} cliVersion={detail?.base_harness_cli_version} />}
         </div>}
       </div>;

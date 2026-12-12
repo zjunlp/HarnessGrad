@@ -176,6 +176,9 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 | `POST /api/domain/<id>/step`、`/resume`、`/pause` | 单步、继续、请求在安全检查点暂停。`resume` 可提交恢复说明或确认切换流程模型。对冻结运行调用 `resume` 可重试打包或入库 |
 | `POST /api/domain/<id>/add-reference` | 在作业边界给未冻结的运行补充资料。在 `source` 中提供一个 `path`、`url` 或 `text` |
 | `POST /api/domain/<id>/retry-reference` | 重试指定 `source_id`。可在 `replacement` 中提供一个 `path`、`url` 或 `text` |
+| `GET /api/domain/<id>/frontend` | 查看冻结运行的 Step 2 领域前端画像、生成状态与本地 `codex-webui-lite` 运行状态 |
+| `POST /api/domain/<id>/frontend-generate` | 为冻结的 Codex 候选生成 `domain-workbench.v1`（`mode: "scaffold" \| "codex"`）并物化隔离 `CODEX_HOME` |
+| `POST /api/domain/<id>/frontend-launch`、`.../frontend-stop` | 在空闲回环端口启动或停止绑定该冻结候选的 `codex-webui-lite` 工作台 |
 
 模型设置使用 `GET /api/settings` 和 `POST /api/settings`。四项定制设置分别使用
 `customization`、`domain_actor`、`domain_judge`、`domain_judge_review`。
