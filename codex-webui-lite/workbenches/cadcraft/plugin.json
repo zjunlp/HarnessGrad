@@ -1,0 +1,245 @@
+{
+  "format": "domain-workbench.v1",
+  "id": "cadcraft",
+  "version": "1.2.1",
+  "replacesVersions": ["1.2.0"],
+  "followsSessionApproval": true,
+  "title": "CAD 图纸",
+  "entry": "dist/index.html",
+  "hostBridgeVersion": 1,
+  "permissions": ["context:read", "draft:insert", "agent-tools:expose"],
+  "tools": [
+    {
+      "name": "cadcraft_inspect_drawing",
+      "description": "Read the live CADCraft drawing in the browser that sent this turn, including revision, model space, layer, INSUNITS, bounds, counts, and up to 20 CAD entities with their handles. Default scope is the current selection. Use drawing scope for a drawing-wide sample. Pass handle for a direct lookup of one known object.",
+      "access": "read",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": ["selection", "drawing"]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "handle": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{1,16}$"
+          }
+        }
+      }
+    },
+    {
+      "name": "cadcraft_add_geometry",
+      "description": "Append geometry to the live browser drawing in model space and current layer, following the session approval mode. Provide actual 2D world coordinates and drawing units. Returns the real outcome. One successful batch is one undo step.",
+      "access": "confirm",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 24,
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "line"
+                    },
+                    "points": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "number",
+                          "minimum": -1000000000,
+                          "maximum": 1000000000
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "required": ["kind", "points"]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "rectangle"
+                    },
+                    "points": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "number",
+                          "minimum": -1000000000,
+                          "maximum": 1000000000
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "required": ["kind", "points"]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "polyline"
+                    },
+                    "points": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "number",
+                          "minimum": -1000000000,
+                          "maximum": 1000000000
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "minItems": 2,
+                      "maxItems": 24
+                    },
+                    "closed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["kind", "points"]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "circle"
+                    },
+                    "center": {
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "minimum": -1000000000,
+                        "maximum": 1000000000
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "radius": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1000000000
+                    }
+                  },
+                  "required": ["kind", "center", "radius"]
+                }
+              ]
+            }
+          }
+        },
+        "required": ["summary", "operations"]
+      }
+    },
+    {
+      "name": "cadcraft_list_commands",
+      "description": "Discover CADCraft commands supported by the active browser editor. Search by command ID, English label, alias, or menu. Returns actual parameter signatures, access mode (read, confirm, or editor), availability, and pagination. Search this catalog before assuming a command is unavailable.",
+      "access": "read",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "access": {
+            "type": "string",
+            "enum": ["read", "confirm", "editor"]
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      }
+    },
+    {
+      "name": "cadcraft_query",
+      "description": "Run a native read-only CAD command against this browser drawing. Find its exact JSON parameter signature with cadcraft_list_commands. Examples include entities, properties, and constraints.inspect.",
+      "access": "read",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": ["command"]
+      }
+    },
+    {
+      "name": "cadcraft_run_command",
+      "description": "Run a native CAD drawing/editing command following the session approval mode. First look up the command and its parameter signature with cadcraft_list_commands. Read the current drawing revision. Prefer explicit object handles. Examples include properties.set to modify an existing circle or line, move, trim, fillet, and layer.set. Returns the live CAD command receipt.",
+      "access": "confirm",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": ["command", "expectedRevision"]
+      }
+    }
+  ],
+  "toolInstructions": "Use the browser CAD tools to inspect or edit the current drawing. For an existing object, read its handle and the current revision via cadcraft_inspect_drawing. Discover native commands with cadcraft_list_commands; use the returned parameter signatures and scopes. Use cadcraft_run_command for edits such as properties.set, move, trim, or fillet. Change an existing circle radius with properties.set (handle + radius) rather than adding a new circle. Use cadcraft_add_geometry for a batch of new simple geometry. Ask about any ambiguous target, dimensions, or units. Report the real output, rejection, stale revision, or timeout. On uncertain writes, inspect again before requesting a retry."
+}
