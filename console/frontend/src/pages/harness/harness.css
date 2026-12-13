@@ -1,3 +1,7 @@
+/* Each splitter changes its grid tracks only. Keep width updates local. */
+@property --harness-files-width { syntax: "<length>"; inherits: false; initial-value: 144px; }
+@property --harness-assistant-width { syntax: "<length>"; inherits: false; initial-value: 272px; }
+
 .harness-page {
   container: harness / inline-size;
   display: flex;

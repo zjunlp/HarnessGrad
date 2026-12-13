@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EmptyState, Skeleton } from "../../components/primitives/Feedback";
 import SearchInput from "../../components/primitives/SearchInput";
 import SegmentedControl from "../../components/primitives/SegmentedControl";
@@ -126,9 +126,6 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
   const refreshLatest = latest.refresh;
   const olderPage = older.data;
   const view = history ?? fresh;
-  const time = useMemo(() => new Intl.DateTimeFormat(language, {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  }), [language]);
 
   useEffect(() => {
     if (fresh && follow.current) setHistory(previous => latestView(previous, fresh));
@@ -171,39 +168,20 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
     setOlderCursor(view.before);
   }
 
-  function clearFilters() {
+  const clearFilters = useCallback(() => {
     setRole("");
     setAnomalies(false);
     setSearch("");
     searchInput.current?.focus();
-  }
+  }, []);
 
   const query = search.trim().toLocaleLowerCase(language);
-  const activity = useMemo(() => activityGroups(view?.events ?? []), [view?.events]);
   const anomalyCount = formatNumber(view?.events.filter(activityIsAnomaly).length ?? 0, language);
-  const matchingGroups = activity.flatMap(group => {
-    const matching = group.entries.filter(row => {
-      const eventRole = row.fields.role ?? group.role;
-      return (!role || eventRole === role) && (!anomalies || activityIsAnomaly(row))
-        && (!query || activityMatches(row, query, language, eventRole, row.id === liveId));
-    });
-    const anchor = mode === "key" ? (matching.find(row => row === group.anchor && activityIsKey(row))
-      ?? matching.find(activityIsKey) ?? (group.job || query ? matching[0] : undefined))
-      : matching.find(row => row === group.anchor) ?? matching[0];
-    if (!anchor) return [];
-    const children = matching.filter(row => row !== anchor);
-    return [{ ...group, anchor, children }];
-  });
-  // Full details preserve the original ordering when jobs run concurrently.
-  const groups = mode === "all" ? matchingGroups.flatMap(group => [group.anchor, ...group.children].map(anchor => ({
-    key: `event:${anchor.id}`, job: undefined, anchor, role: anchor.fields.role ?? group.role, children: [],
-  }))).sort((a, b) => b.anchor.id - a.anchor.id) : matchingGroups;
   const seenRoles = new Set((view?.events ?? []).flatMap(row => row.fields.role ? [row.fields.role] : []));
   if (role) seenRoles.add(role);
   const roles = [{ value: "", label: t("All roles", "全部角色") },
     ...Array.from(seenRoles, value => ({ value, label: activityRole(value, language) ?? value }))
       .sort((a, b) => a.label.localeCompare(b.label, language))];
-  const hasFilters = Boolean(role || anomalies || query);
   const error = latest.error || older.error;
   const loading = latest.loading && !view;
 
@@ -247,39 +225,8 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
       {(detail.activity?.incomplete || view?.incomplete) && <p className="text-sm text-muted">
         {t("Some activity may be missing from the record.", "部分活动可能没有写入记录。")}
       </p>}
-      {!loading && !error && groups.length === 0 && <EmptyState className="domain-activity__empty"
-        title={view?.events.length || hasFilters ? t("No matching activity", "没有匹配的活动")
-          : t("No activity recorded yet", "暂无活动记录")}
-        detail={hasFilters && view?.before != null
-          ? t("Load older records to extend the search.", "可以加载更早的记录，扩大查找范围。") : undefined}
-        actions={hasFilters && <button className="btn btn--sm" type="button" onClick={clearFilters}>
-          {t("Clear filters", "清空筛选")}
-        </button>} />}
-      {groups.length > 0 && <Timeline className="domain-activity__timeline" aria-label={t("Run activities", "运行活动")}>
-        {groups.map(group => {
-          const live = group.anchor.id === liveId && activityInProgress(group.anchor.status);
-          const tone = activityTone(group.anchor.status, live);
-          const childAnomalies = group.children.filter(activityIsAnomaly).length;
-          return <TimelineItem key={group.key} className="domain-activity__entry" tone={tone} data-job={group.job}>
-            <ActivityRow row={group.anchor} role={group.anchor.fields.role ?? group.role} time={time}
-              detailed={mode === "all" || Boolean(query || anomalies) || !activityIsKey(group.anchor)} live={live} />
-            {group.children.length > 0 && <details className="domain-activity__substeps" open={Boolean(query) || anomalies}>
-              <summary>
-                {t(`${group.children.length} ${group.children.length === 1 ? "step" : "steps"}`, `${group.children.length} 条步骤`)}
-                {childAnomalies > 0 && <span className="domain-activity__substep-anomalies">
-                  {t(`${childAnomalies} ${childAnomalies === 1 ? "anomaly" : "anomalies"}`, `${childAnomalies} 条异常`)}
-                </span>}
-              </summary>
-              <Timeline className="domain-activity__steps">
-                {group.children.map(row => <TimelineItem key={row.id} tone={activityTone(row.status, row.id === liveId)}>
-                  <ActivityRow row={row} detailed time={time} live={row.id === liveId}
-                    role={row.fields.role !== group.role ? row.fields.role : undefined} />
-                </TimelineItem>)}
-              </Timeline>
-            </details>}
-          </TimelineItem>;
-        })}
-      </Timeline>}
+      <ActivityEvents view={view} liveId={liveId} mode={mode} role={role} query={query}
+        anomalies={anomalies} showEmpty={!loading && !error} clearFilters={clearFilters} />
       {view?.before != null && <div className="domain-activity__older">
         <button id="domain-activity-older" type="button" className="btn btn--sm" disabled={olderCursor !== null} onClick={loadOlder}>
           {olderCursor !== null && !older.error ? t("Loading…", "正在读取…") : t("Load older activity", "加载更早的记录")}
@@ -288,3 +235,76 @@ export default function DomainRunActivity({ detail, active }: { detail: RunDetai
     </div>
   </section>;
 }
+
+// The detail and activity polls have independent loading states. Rebuild
+// the timeline only when the displayed events or their presentation change.
+const ActivityEvents = memo(function ActivityEvents({ view, liveId, mode, role, query, anomalies, showEmpty, clearFilters }: {
+  view?: ActivityPage;
+  liveId?: number;
+  mode: "key" | "all";
+  role: string;
+  query: string;
+  anomalies: boolean;
+  showEmpty: boolean;
+  clearFilters: () => void;
+}) {
+  const { t, language } = useI18n();
+  const time = useMemo(() => new Intl.DateTimeFormat(language, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }), [language]);
+
+  const activity = useMemo(() => activityGroups(view?.events ?? []), [view?.events]);
+  const matchingGroups = activity.flatMap(group => {
+    const matching = group.entries.filter(row => {
+      const eventRole = row.fields.role ?? group.role;
+      return (!role || eventRole === role) && (!anomalies || activityIsAnomaly(row))
+        && (!query || activityMatches(row, query, language, eventRole, row.id === liveId));
+    });
+    const anchor = mode === "key" ? (matching.find(row => row === group.anchor && activityIsKey(row))
+      ?? matching.find(activityIsKey) ?? (group.job || query ? matching[0] : undefined))
+      : matching.find(row => row === group.anchor) ?? matching[0];
+    if (!anchor) return [];
+    const children = matching.filter(row => row !== anchor);
+    return [{ ...group, anchor, children }];
+  });
+  // Full details preserve the original ordering when jobs run concurrently.
+  const groups = mode === "all" ? matchingGroups.flatMap(group => [group.anchor, ...group.children].map(anchor => ({
+    key: `event:${anchor.id}`, job: undefined, anchor, role: anchor.fields.role ?? group.role, children: [],
+  }))).sort((a, b) => b.anchor.id - a.anchor.id) : matchingGroups;
+  const hasFilters = Boolean(role || anomalies || query);
+  return <>
+    {showEmpty && groups.length === 0 && <EmptyState className="domain-activity__empty"
+      title={view?.events.length || hasFilters ? t("No matching activity", "没有匹配的活动")
+        : t("No activity recorded yet", "暂无活动记录")}
+      detail={hasFilters && view?.before != null
+        ? t("Load older records to extend the search.", "可以加载更早的记录，扩大查找范围。") : undefined}
+      actions={hasFilters && <button className="btn btn--sm" type="button" onClick={clearFilters}>
+        {t("Clear filters", "清空筛选")}
+      </button>} />}
+    {groups.length > 0 && <Timeline className="domain-activity__timeline" aria-label={t("Run activities", "运行活动")}>
+      {groups.map(group => {
+        const live = group.anchor.id === liveId && activityInProgress(group.anchor.status);
+        const tone = activityTone(group.anchor.status, live);
+        const childAnomalies = group.children.filter(activityIsAnomaly).length;
+        return <TimelineItem key={group.key} className="domain-activity__entry" tone={tone} data-job={group.job}>
+          <ActivityRow row={group.anchor} role={group.anchor.fields.role ?? group.role} time={time}
+            detailed={mode === "all" || Boolean(query || anomalies) || !activityIsKey(group.anchor)} live={live} />
+          {group.children.length > 0 && <details className="domain-activity__substeps" open={Boolean(query) || anomalies}>
+            <summary>
+              {t(`${group.children.length} ${group.children.length === 1 ? "step" : "steps"}`, `${group.children.length} 条步骤`)}
+              {childAnomalies > 0 && <span className="domain-activity__substep-anomalies">
+                {t(`${childAnomalies} ${childAnomalies === 1 ? "anomaly" : "anomalies"}`, `${childAnomalies} 条异常`)}
+              </span>}
+            </summary>
+            <Timeline className="domain-activity__steps">
+              {group.children.map(row => <TimelineItem key={row.id} tone={activityTone(row.status, row.id === liveId)}>
+                <ActivityRow row={row} detailed time={time} live={row.id === liveId}
+                  role={row.fields.role !== group.role ? row.fields.role : undefined} />
+              </TimelineItem>)}
+            </Timeline>
+          </details>}
+        </TimelineItem>;
+      })}
+    </Timeline>}
+  </>;
+});

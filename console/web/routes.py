@@ -653,12 +653,22 @@ class SettingsPostEndpoints:
     domain_model_sides: object
     load_settings: Callable
     probe_endpoint: Callable
+    provider_models: Callable
     probe_domain_model: Callable
     save_settings: Callable
     settings_for_ui: Callable
 
 
 def settings_post(self, route, url, ports):
+    if route == "api/settings/providers/models":
+        body = self._json_body()
+        if body is None:
+            return self._error('bad-json', 400)
+        try:
+            return self._send(ports.provider_models(body))
+        except ValueError as exc:
+            return self._error(getattr(exc, 'code', 'invalid-provider'), 400)
+
     if route == "api/settings":
         body = self._json_body()
         if body is None:
@@ -688,6 +698,10 @@ def settings_post(self, route, url, ports):
             if base_url != str(current.get("base_url") or ""):
                 return self._error("api-key-required-for-different-base-url", 400)
             api_key = str(current.get("api_key") or "")
+        if side == "assistant" and "model" in body:
+            if not isinstance(body["model"], str):
+                return self._error("invalid-model", 400)
+            return self._send(ports.probe_endpoint(base_url, api_key, body["model"].strip()))
         return self._send(ports.probe_endpoint(base_url, api_key))
 
     return UNHANDLED

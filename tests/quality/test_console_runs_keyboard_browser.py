@@ -317,10 +317,26 @@ def test_runs_keeps_layout_when_details_kind_and_chart_load_slowly(viewport_widt
             assert parse_qs(urlparse(page.url).query) == {'kind': ['eval']}
             handle = page.get_by_role('separator', name='Resize run details')
             await expect(handle).to_be_visible()
+            # Size changes should reach their panes without cascading style
+            # changes through every table cell. Avoid wall-clock thresholds.
+            async def cell_sizes():
+                return await table.locator('tbody td').first.evaluate("""cell => {
+                    const style = getComputedStyle(cell);
+                    return ['--runs-details-width', '--runs-plot-height', '--sh-side']
+                        .map(name => style.getPropertyValue(name));
+                }""")
+
+            original_sizes = await cell_sizes()
             width = (await rail.bounding_box())['width']
             await handle.press('ArrowLeft')
             await expect(handle).to_have_attribute('aria-valuenow', str(round(width + 16)))
             assert (await rail.bounding_box())['width'] == pytest.approx(width + 16, abs=1)
+            plot = chart.locator('.run-plot-frame')
+            height = (await plot.bounding_box())['height']
+            await page.get_by_role('separator', name='Resize run charts').press('ArrowUp')
+            assert (await plot.bounding_box())['height'] == pytest.approx(height + 16, abs=1)
+            await page.locator('#sh-resize').press('ArrowLeft')
+            assert await cell_sizes() == original_sizes
             assert not errors, errors
             await context.close()
             await browser.close()

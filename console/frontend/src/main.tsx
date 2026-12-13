@@ -1,7 +1,7 @@
 import { Component, type ComponentType, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ToastProvider } from './components/primitives/Toast';
-import { consolePage, useConsoleLocation, type ConsolePage } from './core/navigation';
+import { consolePage, useRouteValue, type ConsolePage } from './core/navigation';
 import { PreferencesProvider, useI18n } from './core/preferences';
 import DomainPage from './pages/domain/DomainPage';
 import EvidencePage from './pages/evidence/EvidencePage';
@@ -52,9 +52,8 @@ class PageBoundary extends Component<{ children: ReactNode; message: string; rel
 }
 
 function Console() {
-  const url = useConsoleLocation();
   const { t } = useI18n();
-  const route = consolePage(url) ?? 'runs';
+  const route = useRouteValue(consolePage) ?? 'runs';
   const Page = pages[route];
   return (
     <Shell page={route}>

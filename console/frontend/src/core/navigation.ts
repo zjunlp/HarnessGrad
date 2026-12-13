@@ -1,6 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { confirmDiscard, settleConfirmation } from './confirmation';
-import { transitionPage } from './motion';
 
 export type ConsolePage = 'runs' | 'trace' | 'version' | 'domain' | 'harness'
   | 'launch' | 'submit' | 'evidence' | 'evolve' | 'plugins';
@@ -32,7 +31,6 @@ const entry = 'hgConsoleNavigation';
 let current = new URL(window.location.href);
 const initialPosition: unknown = history.state?.[entry];
 let position = typeof initialPosition === 'number' && Number.isSafeInteger(initialPosition) ? initialPosition : 0;
-let navigationRevision = 0;
 let restoring: (() => void) | null = null;
 let approvedTraversal: { href: string; position: number } | null = null;
 
@@ -55,17 +53,11 @@ current = canonical(current);
 writeLocation(current, true);
 
 function publish(url: URL, updateHistory: () => void) {
-  const pageChanged = consolePage(current) !== consolePage(url);
-  const revision = ++navigationRevision;
-  const commit = () => {
-    if (revision !== navigationRevision) return;
-    updateHistory();
-    current = url;
-    settleConfirmation(false);
-    listeners.forEach((listener) => listener());
-  };
-  if (pageChanged) return transitionPage(commit);
-  commit();
+  // Commit the route immediately so page reads can start in the click turn.
+  updateHistory();
+  current = url;
+  settleConfirmation(false);
+  listeners.forEach(listener => listener());
 }
 
 function leaveMessage() {
@@ -83,13 +75,13 @@ export async function navigate(href: string, options: { replace?: boolean } = {}
   if (next.href === origin.href) return true;
   const message = leaveMessage();
   if (message && (!await confirmDiscard(message) || current !== origin || restoring || approvedTraversal)) return false;
-  await publish(next, () => writeLocation(next, Boolean(options.replace)));
+  publish(next, () => writeLocation(next, Boolean(options.replace)));
   return current.href === next.href;
 }
 
 function showTraversal(destination: URL, destinationPosition: unknown) {
   const next = canonical(destination);
-  void publish(next, () => {
+  publish(next, () => {
     if (typeof destinationPosition === 'number') position = destinationPosition;
     writeLocation(next, true);
   });
@@ -162,6 +154,12 @@ document.addEventListener('click', (event) => {
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+// Subscribe to just the route for persistent UI. Query and run ID changes
+// still notify the page that reads the full location.
+export function useRouteValue<T extends string | undefined>(select: (url: URL) => T): T {
+  return useSyncExternalStore(subscribe, () => select(current));
 }
 
 export function useConsoleLocation(): URL {

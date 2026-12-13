@@ -8,7 +8,7 @@ import { useI18n } from '../core/preferences'
 import ModelProfileFields, {
   modelFieldId, ModelStatusMessage, ModelSummary, profileDraft,
   type DomainModelSide, type ModelDraft, type ModelField, type ModelFieldErrors, type ModelProfile,
-  type ModelProfileMode, type ProbeReply, type SettingsReply,
+  type ModelProfileMode, type ModelSide, type ProbeReply, type SettingsReply,
 } from './ModelProfileFields'
 
 type Translate = ReturnType<typeof useI18n>['t']
@@ -19,7 +19,7 @@ type Feedback = { side: DomainModelSide; result: Result }
 type EditDraft = { mode: ModelProfileMode; fields: ModelDraft }
 type StatusMessage = { message: string; detail?: string }
 
-const roles: readonly {
+export const roles: readonly {
   side: DomainModelSide
   status: keyof Omit<DomainModelReadiness, 'native_web_search'>
   label: readonly [string, string]
@@ -131,6 +131,9 @@ function ProfileEditor({ side, label, profile, draft, visible, busy, status, ton
           }
         }}>{option.label}</button>)}
     </SegmentedControl>
+    {mode === 'custom' && profile?.provider && <p className="text-xs text-muted">
+      {t('Saving this custom endpoint unlinks this role from its provider.', '保存自定义端点后，此角色将不再跟随服务商更新。')}
+    </p>}
     {mode === 'custom' && <ModelProfileFields side={side} profile={profile} draft={fields} disabled={busy} visible={visible}
       keepSavedKey={!changedAddress} required={required} errors={visibleErrors}
       onBlur={field => setTouched(previous => ({ ...previous, [field]: true }))}
@@ -148,8 +151,9 @@ function ProfileEditor({ side, label, profile, draft, visible, busy, status, ton
   </form>
 }
 
-export default function DomainModelSettings({ settings, visible, loadFailed, reloadPending, focusSide, retry, onSaved }: {
+export default function DomainModelSettings({ settings, applied, visible, loadFailed, reloadPending, focusSide, retry, onSaved }: {
   settings: SettingsReply | undefined
+  applied: ModelSide[]
   visible: boolean
   loadFailed: boolean
   reloadPending: boolean
@@ -169,6 +173,16 @@ export default function DomainModelSettings({ settings, visible, loadFailed, rel
   const current = settings
 
   useEffect(() => () => active.current?.abort(), [])
+  useEffect(() => {
+    setFeedback(null)
+    if (!applied.length) return
+    setEditing(side => side && applied.includes(side) ? null : side)
+    setDrafts(previous => {
+      const next = { ...previous }
+      for (const side of applied) if (side !== 'assistant') delete next[side]
+      return next
+    })
+  }, [applied])
   useEffect(() => {
     if (visible && focusSide && current && !loadFailed && !reloadPending && document.activeElement?.id === 'sh-set-close') {
       editButtons.current[focusSide]?.focus()
@@ -243,7 +257,8 @@ export default function DomainModelSettings({ settings, visible, loadFailed, rel
     const profile = current?.[side]
     const capability = side === 'customization' ? current?.domain_models?.native_web_search : undefined
     const search = capability !== 'unconfigured' ? nativeWebSearchStatus(capability, language) : undefined
-    const origin = effective?.source === 'saved' ? t('Saved in Console', 'Console 配置')
+    const provider = current?.providers?.find(p => p.id === profile?.provider)
+    const origin = effective?.source === 'saved' ? provider?.name ?? t('Saved in Console', 'Console 配置')
       : effective?.source === 'inherited' ? inheritanceLabel(side, t)
         : effective?.source === 'server' ? t('Server configuration', '服务端配置') : undefined
     const state = effective?.ready ? 'ready' : effective?.model || profile?.api_key_set || profile?.base_url ? 'incomplete' : 'unset'
