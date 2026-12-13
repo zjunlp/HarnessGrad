@@ -688,6 +688,10 @@ def settings_post(self, route, url, ports):
             if base_url != str(current.get("base_url") or ""):
                 return self._error("api-key-required-for-different-base-url", 400)
             api_key = str(current.get("api_key") or "")
+        if side == "assistant" and "model" in body:
+            if not isinstance(body["model"], str):
+                return self._error("invalid-model", 400)
+            return self._send(ports.probe_endpoint(base_url, api_key, body["model"].strip()))
         return self._send(ports.probe_endpoint(base_url, api_key))
 
     return UNHANDLED

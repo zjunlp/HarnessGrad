@@ -576,11 +576,51 @@ def test_customization_model_settings_save_and_test_each_role():
             expect(result.locator('[data-model-status-detail]')).to_have_text('3 models')
             expected_posts.append((test_url, {
                 'side': 'assistant', 'base_url': 'http://127.0.0.1:9001/v1', 'api_key': 'synthetic-assistant-draft-key',
+                'model': 'draft-assistant',
             }))
             assert posts == expected_posts
         finally:
             context.close()
             browser.close()
+
+
+@pytest.mark.parametrize('language', ['en', 'zh'])
+def test_assistant_probe_displays_safe_actionable_errors(language):
+    replies = [
+        ('connection_refused', None, 'Connection refused', '连接被拒绝'),
+        ('timeout', None, 'timed out', '超时'),
+        ('authentication', 401, 'Authentication failed', '鉴权失败'),
+        ('models_path_not_found', 404, '/models', '/models'),
+        ('model_not_listed', None, 'model is not listed', '列表中没有该模型'),
+        ('unexpected', None, 'model test failed', '模型测试失败'),
+    ]
+    with playwright.sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        page = browser.new_page(locale=language, reduced_motion='reduce')
+        page.route('**/*', serve_console)
+        page.route('**/api/settings', lambda route: route.fulfill(json={'assistant': {
+            'base_url': 'https://fixture.invalid/v1', 'model': 'fixture', 'api_key_set': True,
+        }}))
+        page.goto(BASE + '/')
+        page.locator('#shell-open-settings').click()
+        page.locator('#sh-set-nav [data-section="models"]').click()
+        page.locator('[aria-controls="sh-model-assistant"]').click()
+        state = page.locator('#sh-assistant-state')
+        for code, status, en, zh in replies:
+            def serve_probe(route):
+                assert route.request.post_data_json['model'] == 'fixture'
+                route.fulfill(json={'ok': False, 'code': code, 'status': status, 'detail': 'private-message'})
+            page.route('**/api/settings/test', serve_probe, times=1)
+            page.locator('[data-probe="assistant"]').click()
+            playwright.expect(state).to_contain_text(zh if language == 'zh' else en)
+            playwright.expect(state).to_have_attribute('data-tone', 'bad')
+            assert 'private-message' not in state.inner_text()
+            if status:
+                playwright.expect(state).to_contain_text(f'HTTP {status}')
+        browser.close()
 
 
 def test_desktop_sidebar_persists_and_keeps_the_current_route():

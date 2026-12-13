@@ -575,8 +575,8 @@ def probe_domain_model(side: str, body: dict) -> tuple[int, dict]:
     return probe_role(_domain_workflow(), load_settings(), side, body)
 
 
-def probe_endpoint(base_url: str, api_key: str) -> dict:
-    return console_settings.probe_endpoint(base_url, api_key)
+def probe_endpoint(base_url: str, api_key: str, model: str = "") -> dict:
+    return console_settings.probe_endpoint(base_url, api_key, model)
 
 def method_catalogue() -> list[dict]:
     return catalogue.method_catalogue(PLATFORM_ROOT)

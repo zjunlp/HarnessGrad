@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import SegmentedControl from '../components/primitives/SegmentedControl'
 import { useToast } from '../components/primitives/Toast'
-import { postJson } from '../core/http'
+import { ApiError, asRecord, postJson } from '../core/http'
+import { modelProbeStatus } from '../core/modelCapabilities'
 import { useI18n } from '../core/preferences'
 import { useResource } from '../core/resources'
 import DomainModelSettings from './DomainModelSettings'
@@ -12,7 +13,8 @@ import ModelProfileFields, {
   type ModelProfile, type ProbeReply, type SettingsReply,
 } from './ModelProfileFields'
 
-type AssistantResult = { kind: 'saved' | 'failed' } | { kind: 'connection'; count: number }
+type AssistantResult = { kind: 'saved' | 'save_failed' } | { kind: 'connection'; count: number }
+  | { kind: 'probe_failed'; reply: ProbeReply }
 type SavedReply<T> = { read: SettingsReply | undefined; value: T }
 
 export default function ModelSettings({ open, visible, view, onNavigate }: {
@@ -66,7 +68,7 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
   loadFailed: boolean
   retry: () => void
 }) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const notify = useToast()
   const [draft, setDraft] = useState<ModelDraft>(() => profileDraft(profile))
   const [busy, setBusy] = useState(false)
@@ -121,10 +123,10 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
     try {
       if (kind === 'test') {
         const reply = await postJson<ProbeReply>('/api/settings/test', {
-          side: 'assistant', base_url, api_key,
+          side: 'assistant', base_url, api_key, model: draft.model.trim(),
         }, { signal: controller.signal })
-        if (!controller.signal.aborted) setResult(reply.ok && typeof reply.count === 'number'
-          ? { kind: 'connection', count: reply.count } : { kind: 'failed' })
+        if (!controller.signal.aborted) setResult(reply.ok === true && typeof reply.count === 'number'
+          ? { kind: 'connection', count: reply.count } : { kind: 'probe_failed', reply: { ...reply, ok: false } })
       } else {
         const reply = await postJson<SettingsReply>('/api/settings', {
           assistant: { base_url, model: draft.model.trim(), api_key },
@@ -136,8 +138,11 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
           notify(t('Assistant endpoint saved', '已保存助手端点'), 'ok')
         }
       }
-    } catch {
-      if (!controller.signal.aborted) setResult({ kind: 'failed' })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      const payload = error instanceof ApiError ? asRecord(error.payload) : undefined
+      const code = payload?.error === 'api-key-required-for-different-base-url' ? payload.error : 'console_error'
+      setResult(kind === 'test' ? { kind: 'probe_failed', reply: { code } } : { kind: 'save_failed' })
     } finally {
       if (active.current === controller) active.current = null
       if (!controller.signal.aborted) setBusy(false)
@@ -145,20 +150,22 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
   }
 
   const disabled = !ready || reloadPending || busy
+  const failure = result?.kind === 'probe_failed' ? modelProbeStatus(result.reply, language) : undefined
   let status = ''
   if (loadFailed) status = t('Could not load model settings.', '无法载入模型设置。')
   else if (!ready) status = t('Loading…', '正在载入…')
   else if (busy) status = t('Working…', '正在处理…')
   else if (result?.kind === 'saved') status = t('Saved', '已保存')
   else if (result?.kind === 'connection') status = t('Connected', '连接成功')
-  else if (result?.kind === 'failed') status = t('Request failed. Check the endpoint and key.', '请求失败，请检查地址和密钥。')
+  else if (result?.kind === 'save_failed') status = t('Could not save the model settings.', '无法保存模型设置。')
+  else if (failure) status = failure.message
 
   const label = t('Assistant endpoint', '助手端点')
   const address = profile?.base_url || profile?.base_url_redacted
   const state = address && profile?.model && profile.api_key_set ? 'ready'
     : address || profile?.model || profile?.api_key_set ? 'incomplete' : 'unset'
   const success = result?.kind === 'saved' || result?.kind === 'connection'
-  const detail = result?.kind === 'connection' ? t(`${result.count} models`, `${result.count} 个模型`) : undefined
+  const detail = result?.kind === 'connection' ? t(`${result.count} models`, `${result.count} 个模型`) : failure?.detail
   const invalid = attempt ? issue(attempt) : keyTouched ? issue('save') : undefined
 
   return <div className="settings__model-row max-w-2xl" role="group" aria-label={label}>
@@ -173,7 +180,7 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
         onBlur={field => { if (field === 'api_key') setKeyTouched(true) }} />
       <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
         <ModelStatusMessage id="sh-assistant-state" message={status} detail={detail} className="mr-auto"
-          tone={success ? 'ok' : result?.kind === 'failed' || loadFailed ? 'bad' : undefined} />
+          tone={success ? 'ok' : failure || result?.kind === 'save_failed' || loadFailed ? 'bad' : undefined} />
         {loadFailed
           ? <button className="btn btn--sm" type="button" onClick={retry}>{t('Retry', '重试')}</button>
           : <div className="flex flex-wrap gap-2">
