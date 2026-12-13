@@ -947,3 +947,105 @@ def test_shell_shortcuts_keep_the_draft_and_sidebar_preference():
         finally:
             context.close()
             browser.close()
+
+
+def test_provider_quick_switch_for_roles_and_assistant(tmp_path):
+    from console.common.settings import DOMAIN_MODEL_SIDES, SettingsStore, redacted
+
+    store = SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {}, validate_proxy_url=str)
+    store.write({'assistant': {'base_url': 'https://editor.invalid/v1', 'api_key': 'editor-key', 'model': 'existing'}})
+    calls = []
+
+    def serve(route):
+        request = route.request
+        path = urlparse(request.url).path
+        if path == '/api/settings/providers/models':
+            calls.append(request.post_data_json)
+            return route.fulfill(json={'ok': True, 'models': ['vendor/base', 'vendor/fast']})
+        if path != '/api/settings':
+            return serve_console(route)
+        if request.method == 'POST':
+            store.write(request.post_data_json)
+        view = redacted(store.read(include_providers=True))
+        view['domain_models'] = {
+            key: {'ready': bool(view[side]['model']), 'source': 'saved', 'model': view[side]['model']}
+            for side, key in zip(DOMAIN_MODEL_SIDES, ('workflow', 'actor', 'judge', 'judge_review'))
+        }
+        return route.fulfill(json=view)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        page = browser.new_page(locale='en-US', viewport={'width': 1280, 'height': 900})
+        page.route('**/*', serve)
+        expect = playwright.expect
+        dialog = page.locator('#sh-set')
+        panel = dialog.get_by_role('region', name='Model providers')
+
+        def open_models():
+            page.goto(BASE + '/')
+            page.locator('#shell-open-settings').click()
+            dialog.locator('[data-section=models]').click()
+
+        def click(label):
+            panel.get_by_role('button', name=label, exact=True).click()
+
+        open_models()
+        click('+ Add provider')
+        expect(panel.get_by_role('button')).to_have_text(['Fetch models', 'Cancel', 'Save provider'])
+        for field in ('Provider name', 'Base URL', 'API key'):
+            expect(panel.get_by_label(field)).to_have_value('')
+        expect(panel.get_by_role('combobox', name='Default model')).to_have_value('')
+        expect(panel.get_by_role('button', name='Fetch models')).to_be_disabled()
+        panel.get_by_label('Provider name').fill('Custom')
+        panel.get_by_label('Base URL').fill('https://custom.invalid/v1')
+        panel.get_by_label('API key').fill('fixture-secret')
+        assert not calls
+        click('Fetch models')
+        expect(panel.locator('#provider-default')).to_have_value('vendor/base')
+        click('Save provider')
+        click('Apply')
+        for side in DOMAIN_MODEL_SIDES:
+            expect(dialog.locator(f'[data-model-side={side}]')).to_contain_text('vendor/base')
+        choose_option(panel.locator('#provider-target'), 'domain_actor')
+        model = panel.locator('#provider-model')
+        model.fill('FAST')
+        model.press('ArrowDown')
+        model.press('Enter')
+        expect(model).to_have_value('vendor/fast')
+        click('Apply')
+        expect(dialog.locator('[data-model-side=domain_actor]')).to_contain_text('vendor/fast')
+        dialog.locator('[aria-controls=sh-model-assistant]').click()
+        click('Apply to editor')
+        expect(dialog.locator('#sh-model-assistant')).to_contain_text('vendor/fast')
+        open_models()
+        expect(dialog.locator('[data-model-side=domain_actor]')).to_contain_text('vendor/fast')
+        expect(dialog.locator('[data-model-side=customization]')).to_contain_text('vendor/base')
+        click('Manage')
+        expect(panel.get_by_label('API key')).to_have_value('')
+        expect(panel.get_by_text('Delete provider')).to_have_count(0)
+        panel.get_by_label('Base URL').fill('https://other.invalid/v1')
+        expect(panel.get_by_role('button', name='Fetch models')).to_be_disabled()
+        click('Cancel')
+        click('+ Add provider')
+        panel.get_by_label('Provider name').fill('Manual')
+        panel.get_by_label('Base URL').fill('https://manual.invalid/v1')
+        panel.get_by_label('API key').fill('second-secret')
+        panel.locator('#provider-default').fill('custom/free-text')
+        click('Save provider')
+        expect(model).to_have_value('custom/free-text')
+        click('Custom')
+        expect(model).to_have_value('vendor/base')
+        click('Manual')
+        click('Manage')
+        click('Delete provider')
+        click('Confirm deletion')
+        expect(panel.get_by_role('button', name='Manual', exact=True)).to_have_count(0)
+        expect(model).to_have_value('vendor/base')
+        page.set_viewport_size({'width': 375, 'height': 780})
+        assert panel.evaluate('el => el.scrollWidth <= el.clientWidth')
+        assert calls == [{'base_url': 'https://custom.invalid/v1', 'api_key': 'fixture-secret'}]
+        assert 'fixture-secret' not in page.evaluate('JSON.stringify(localStorage)')
+        browser.close()

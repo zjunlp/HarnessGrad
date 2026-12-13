@@ -6,11 +6,12 @@ import { modelProbeStatus } from '../core/modelCapabilities'
 import { useI18n } from '../core/preferences'
 import { useResource } from '../core/resources'
 import DomainModelSettings from './DomainModelSettings'
+import ModelProviders from './ModelProviders'
 import NetworkSettings from './NetworkSettings'
 import type { SettingsView } from './settingsNavigation'
 import ModelProfileFields, {
   modelFieldId, ModelStatusMessage, ModelSummary, profileDraft, type ModelDraft, type ModelField,
-  type ModelProfile, type ProbeReply, type SettingsReply,
+  type ModelProfile, type ModelSide, type ProbeReply, type SettingsReply,
 } from './ModelProfileFields'
 
 type AssistantResult = { kind: 'saved' | 'save_failed' } | { kind: 'connection'; count: number }
@@ -29,6 +30,11 @@ export default function ModelSettings({ open, visible, view, onNavigate }: {
   const [savedDomainSettings, setSavedDomainSettings] = useState<SavedReply<SettingsReply>>()
   const [savedAssistantProfile, setSavedAssistantProfile] = useState<SavedReply<ModelProfile>>()
 
+  const [applied, setApplied] = useState<ModelSide[]>([])
+  const current = savedDomainSettings?.read === settings && savedDomainSettings ? savedDomainSettings.value : settings
+  const assistant = savedAssistantProfile?.read === settings && savedAssistantProfile ? savedAssistantProfile.value : settings?.assistant
+  const provider = current?.providers?.find(p => p.id === assistant?.provider)
+
   function selectSide(modelPurpose: SettingsView['modelPurpose']) {
     onNavigate({ ...view, modelPurpose, modelTarget: undefined })
   }
@@ -44,23 +50,33 @@ export default function ModelSettings({ open, visible, view, onNavigate }: {
         {t('Edit Harness', '编辑 Harness')}
       </button>
     </SegmentedControl>
+    {open && current && !error && <ModelProviders settings={{ ...current, assistant }} assistant={side === 'assistant'}
+      disabled={refreshing} focusSide={view.modelTarget} onSaved={(value, sides) => {
+        setSavedDomainSettings({ read: settings, value })
+        if (value.assistant && (sides.includes('assistant') || (assistant?.provider &&
+          (value.assistant.base_url !== assistant.base_url || value.assistant.provider !== assistant.provider)))) {
+          setSavedAssistantProfile({ read: settings, value: value.assistant })
+        }
+        setApplied(sides)
+      }} />}
     <div id="sh-model-customization" className="grid max-w-2xl gap-4" hidden={side !== 'customization'}>
-      {open && <DomainModelSettings settings={savedDomainSettings?.read === settings && savedDomainSettings ? savedDomainSettings.value : settings}
+      {open && <DomainModelSettings settings={current} applied={applied}
         loadFailed={Boolean(error)} reloadPending={refreshing} retry={refresh}
         focusSide={view.modelTarget}
         visible={visible && side === 'customization'} onSaved={value => setSavedDomainSettings({ read: settings, value })} />}
       <NetworkSettings settings={error ? undefined : settings} refreshing={refreshing} />
     </div>
     {open && <div id="sh-model-assistant" hidden={side !== 'assistant'}>
-      <AssistantModelSettings profile={savedAssistantProfile?.read === settings && savedAssistantProfile ? savedAssistantProfile.value : settings?.assistant}
+      <AssistantModelSettings profile={assistant} providerName={provider?.name}
         ready={Boolean(settings)} reloadPending={refreshing} visible={visible && side === 'assistant'}
         onSaved={value => setSavedAssistantProfile({ read: settings, value })} loadFailed={Boolean(error)} retry={refresh} />
     </div>}
   </div>
 }
 
-function AssistantModelSettings({ profile, ready, reloadPending, visible, onSaved, loadFailed, retry }: {
+function AssistantModelSettings({ profile, providerName, ready, reloadPending, visible, onSaved, loadFailed, retry }: {
   profile: ModelProfile | undefined
+  providerName?: string
   ready: boolean
   reloadPending: boolean
   visible: boolean
@@ -75,11 +91,14 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
   const [result, setResult] = useState<AssistantResult | null>(null)
   const [attempt, setAttempt] = useState<'test' | 'save' | null>(null)
   const [keyTouched, setKeyTouched] = useState(false)
+  const [manual, setManual] = useState(false)
   const active = useRef<AbortController | null>(null)
 
   useEffect(() => {
     if (ready) {
       setDraft(profileDraft(profile))
+      setManual(false)
+      if (profile?.provider) setResult(null)
       setAttempt(null)
       setKeyTouched(false)
     }
@@ -169,15 +188,26 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
   const invalid = attempt ? issue(attempt) : keyTouched ? issue('save') : undefined
 
   return <div className="settings__model-row max-w-2xl" role="group" aria-label={label}>
-    <div className="px-3 py-2.5">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
       <ModelSummary label={label} state={state} model={profile?.model}
-        source={state === 'unset' ? undefined : t('Saved in Console', 'Console 配置')} />
+        source={state === 'unset' ? undefined : providerName ?? t('Saved in Console', 'Console 配置')} />
+      {providerName && <button className="btn btn--sm" type="button" disabled={disabled}
+        aria-expanded={manual} onClick={() => {
+          setDraft(profileDraft(profile))
+          setAttempt(null)
+          setKeyTouched(false)
+          setResult(null)
+          setManual(!manual)
+        }}>{manual ? t('Cancel', '取消') : t('Custom endpoint', '自定义端点')}</button>}
     </div>
     <div className="settings__model-editor grid gap-2.5">
-      <ModelProfileFields side="assistant" profile={profile} draft={draft} edit={edit} disabled={disabled} visible={visible}
+      {providerName && manual && <p className="text-xs text-muted">
+        {t('Saving a custom endpoint below unlinks the assistant from its provider.', '保存下方的自定义端点后，助手将不再跟随服务商更新。')}
+      </p>}
+      {(!providerName || manual) && <ModelProfileFields side="assistant" profile={profile} draft={draft} edit={edit} disabled={disabled} visible={visible}
         keepSavedKey={!changedAddress} required={{ api_key: changedAddress && Boolean(profile?.api_key_set) }}
         errors={invalid ? { [invalid.field]: invalid.message } : undefined}
-        onBlur={field => { if (field === 'api_key') setKeyTouched(true) }} />
+        onBlur={field => { if (field === 'api_key') setKeyTouched(true) }} />}
       <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
         <ModelStatusMessage id="sh-assistant-state" message={status} detail={detail} className="mr-auto"
           tone={success ? 'ok' : failure || result?.kind === 'save_failed' || loadFailed ? 'bad' : undefined} />
@@ -186,8 +216,8 @@ function AssistantModelSettings({ profile, ready, reloadPending, visible, onSave
           : <div className="flex flex-wrap gap-2">
             <button className="btn btn--sm" type="button" data-probe="assistant" disabled={disabled}
               onClick={() => void submit('test')}>{t('Test connection', '测试连接')}</button>
-            <button className="btn btn--primary btn--sm" type="button" id="sh-save" disabled={disabled}
-              onClick={() => void submit('save')}>{t('Save', '保存')}</button>
+            {(!providerName || manual) && <button className="btn btn--primary btn--sm" type="button" id="sh-save" disabled={disabled}
+              onClick={() => void submit('save')}>{t('Save', '保存')}</button>}
           </div>}
       </div>
     </div>

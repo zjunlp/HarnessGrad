@@ -495,3 +495,73 @@ def test_concurrent_settings_requests_keep_both_model_cards(http_console, consol
     assert second_merge.is_set()
     assert saved["assistant"]["model"] == "assistant-fixture"
     assert saved["customization"]["model"] == "domain-fixture"
+
+
+def test_shared_providers_are_bound_and_resolved_atomically(http_console, console):
+    server, _ = http_console
+    profile = {"base_url": SAVED, "api_key": "fixture-secret", "model": "before"}
+    console.save_settings({"assistant": profile})
+    draft = {"name": "Fixture", "from_side": "assistant", "models": ["first", "second"]}
+    status, view = post(server, "/api/settings", {"provider": draft})
+    assert status == 200 and "fixture-secret" not in json.dumps(view)
+    provider = view["providers"][0]
+    uid = provider["id"]
+    assert provider["api_key_set"] and provider["base_url"] == SAVED
+    assert post(server, "/api/settings", {"provider": draft})[1]["error"] == "duplicate-provider"
+    link = {"provider": uid, "model": "first"}
+    roles = ("customization", "domain_actor", "domain_judge", "domain_judge_review", "assistant")
+    status, view = post(server, "/api/settings", {role: link for role in roles})
+    assert status == 200 and all(view[role]["provider"] == uid for role in roles)
+    assert all(view["domain_models"][key]["model"] == "first" for key in ("workflow", "actor", "judge", "judge_review"))
+    assert "fixture-secret" not in json.dumps(view)
+    assert console.SETTINGS.read_text().count("fixture-secret") == 1
+    assert console.SETTINGS.stat().st_mode & 0o777 == 0o600
+    pristine = console.SETTINGS.read_bytes()
+    for payload in ({"provider": {"id": uid, "delete": True}},
+                    {"provider": {"id": uid, "name": "Fixture", "base_url": OTHER}},
+                    {"domain_actor": {**link, "base_url": OTHER}},
+                    {"domain_actor": {**link, "model": "invalid\nmodel"}},
+                    {"customization": {"mode": "server"}, "assistant": {**link, "provider": "unknown"}}):
+        assert post(server, "/api/settings", payload)[0] == 400
+        assert console.SETTINGS.read_bytes() == pristine
+    console.save_settings({"domain_judge": {**link, "model": "second"}, "domain_judge_review": {"mode": "inherit"}})
+    console.save_settings({"provider": {"id": uid, "name": "Renamed", "base_url": OTHER, "api_key": "rotated"}})
+    console.save_settings({"customization_web_proxy": {"url": ""}})
+    resolved = console.load_settings()
+    assert "providers" not in resolved
+    assert resolved["domain_judge_review"]["mode"] == "inherit"
+    for role in ("customization", "domain_actor", "domain_judge", "assistant"):
+        assert resolved[role] == {"base_url": OTHER, "api_key": "rotated",
+                                  "model": "second" if role == "domain_judge" else "first"}
+    console.save_settings({**{side: {"mode": "server"} for side in roles[:-1]}, "assistant": profile})
+    status, view = post(server, "/api/settings", {"provider": {"id": uid, "delete": True}})
+    assert status == 200 and not view.get("providers") and "rotated" not in console.SETTINGS.read_text()
+
+
+def test_provider_discovery_is_explicit_bounded_and_redacted(http_console, console, monkeypatch):
+    from io import BytesIO
+
+    server, _ = http_console
+    seen = []
+    secret = "fixture-secret"
+    url = "https://saved.invalid/hidden-path"
+    body = json.dumps({"data": [{"id": value} for value in (
+        "vendor/one:fast", "vendor/one:fast", "two", secret, "echo-" + secret,
+        "https://other.invalid", "<unsafe>", "x" * 201, 3)]}).encode()
+
+    def probe(req, timeout):
+        seen.append((req.full_url, req.get_header("Authorization"), timeout))
+        return BytesIO(body)
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda handler: SimpleNamespace(open=probe))
+    status, view = post(server, "/api/settings", {"provider": {"name": "Fixture", "base_url": url, "api_key": secret}})
+    assert status == 200 and "hidden-path" not in json.dumps(view) and not seen
+    uid = view["providers"][0]["id"]
+    endpoint = "/api/settings/providers/models"
+    for payload in ({"id": uid, "base_url": OTHER}, {"id": "bad"}, {"from_side": "task"}, {"id": uid, "key": secret}):
+        assert post(server, endpoint, payload)[0] == 400
+    assert not seen
+    assert post(server, endpoint, {"id": uid}) == (200, {"ok": True, "models": ["vendor/one:fast", "two"], "count": 2})
+    assert seen == [(url + "/models", "Bearer " + secret, 12)]
+    body = b" " * 2_000_001
+    assert post(server, endpoint, {"id": uid})[1]["code"] == "invalid_response"

@@ -653,12 +653,22 @@ class SettingsPostEndpoints:
     domain_model_sides: object
     load_settings: Callable
     probe_endpoint: Callable
+    provider_models: Callable
     probe_domain_model: Callable
     save_settings: Callable
     settings_for_ui: Callable
 
 
 def settings_post(self, route, url, ports):
+    if route == "api/settings/providers/models":
+        body = self._json_body()
+        if body is None:
+            return self._error('bad-json', 400)
+        try:
+            return self._send(ports.provider_models(body))
+        except ValueError as exc:
+            return self._error(getattr(exc, 'code', 'invalid-provider'), 400)
+
     if route == "api/settings":
         body = self._json_body()
         if body is None:

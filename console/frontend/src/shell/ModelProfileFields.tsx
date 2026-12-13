@@ -4,10 +4,11 @@ import { useI18n } from '../core/preferences'
 import type { DomainModelReadiness, NativeWebSearchCapability } from '../core/modelCapabilities'
 
 export type DomainModelSide = 'customization' | 'domain_actor' | 'domain_judge' | 'domain_judge_review'
-type ModelSide = 'assistant' | DomainModelSide
+export type ModelSide = 'assistant' | DomainModelSide
 export type ModelProfileMode = 'custom' | 'server' | 'inherit'
 
 export interface ModelProfile {
+  provider?: string
   mode?: ModelProfileMode
   base_url?: string
   base_url_redacted?: boolean
@@ -15,7 +16,14 @@ export interface ModelProfile {
   api_key_set?: boolean
 }
 
+export interface ModelProvider extends ModelProfile {
+  id: string
+  name: string
+  models: string[]
+}
+
 export interface SettingsReply extends Partial<Record<ModelSide, ModelProfile>> {
+  providers?: ModelProvider[]
   domain_models?: DomainModelReadiness
   customization_web_proxy?: { url: string }
 }
