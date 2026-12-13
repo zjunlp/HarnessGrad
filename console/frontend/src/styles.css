@@ -32,8 +32,8 @@
   --canvas-grain: 24px 24px;
   --edge-shadow: rgb(23 44 36 / 12%);
 
-  --motion-fast: 140ms;
-  --motion-medium: 200ms;
+  --motion-fast: 60ms;
+  --motion-medium: 85ms;
   --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   --page-inset: 1.25rem;
@@ -90,6 +90,7 @@
   }
   body { font-size: var(--sh-font-size, 13px); line-height: 1.55; }
   button:not(:disabled), summary { cursor: pointer; }
+  button, a, summary, [role="button"] { touch-action: manipulation; }
   :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -122,10 +123,7 @@
     min-height: var(--control-height);
     padding-inline: var(--control-inline);
     transition: background-color var(--motion-fast) var(--ease-ui),
-      border-color var(--motion-fast) var(--ease-ui), scale var(--motion-fast) var(--ease-ui);
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .btn:not(:disabled):active { scale: .985; }
+      border-color var(--motion-fast) var(--ease-ui);
   }
   .btn:not(:disabled):hover { @apply bg-inset no-underline; }
   .btn:disabled { @apply cursor-not-allowed opacity-50; }
@@ -282,55 +280,20 @@
   backdrop-filter: blur(16px) saturate(135%);
 }
 
-.console-shell dialog[open] { animation: surface-in var(--motion-medium) var(--ease-ui); }
-.console-shell .dropdown-popup:popover-open { animation: fade-in var(--motion-fast) var(--ease-ui); }
-
-.console-shell dialog::backdrop {
-  background: var(--backdrop);
-  backdrop-filter: blur(3px);
+/* Give every press feedback before its click handler or request completes. */
+.console-shell :is(button:enabled, .nav-item, summary, [data-clickable="true"]):active {
+  transition: none;
+  opacity: .78;
 }
 
-.console-shell dialog[open]::backdrop { animation: fade-in var(--motion-medium) var(--ease-ui); }
+.console-shell dialog::backdrop { background: var(--backdrop); }
 
+/* Only animate entry. Closing must release the top layer immediately. */
 @supports (transition-behavior: allow-discrete) {
-  .console-shell dialog {
-    opacity: 0;
-    transform: translateY(5px) scale(.98);
-    transition: opacity var(--motion-medium) var(--ease-ui), transform var(--motion-medium) var(--ease-ui),
-      display var(--motion-medium) allow-discrete, overlay var(--motion-medium) allow-discrete;
+  .console-shell dialog[open] {
+    transition: opacity var(--motion-fast) var(--ease-ui), display var(--motion-fast) allow-discrete;
   }
-  .console-shell dialog[open] { opacity: 1; transform: none; animation: none; }
   @starting-style {
-    .console-shell dialog[open] { opacity: 0; transform: translateY(5px) scale(.98); }
+    .console-shell dialog[open] { opacity: .9; }
   }
 }
-
-@media (prefers-reduced-motion: no-preference) {
-  @supports (interpolate-size: allow-keywords) and selector(details::details-content) and (transition-behavior: allow-discrete) {
-    .console-shell details { interpolate-size: allow-keywords; }
-    .console-shell details::details-content {
-      block-size: 0;
-      content-visibility: hidden;
-      opacity: 0;
-      overflow: clip;
-      transition: block-size var(--motion-medium) var(--ease-ui), opacity var(--motion-fast) var(--ease-ui),
-        content-visibility var(--motion-medium) allow-discrete;
-    }
-    .console-shell details[open]::details-content { block-size: auto; content-visibility: visible; opacity: 1; }
-  }
-}
-
-@keyframes surface-in {
-  from { opacity: 0; transform: translateY(5px) scale(.98); }
-}
-@keyframes fade-in { from { opacity: 0; } }
-
-:root[data-view-motion="page"] #console-main { view-transition-name: console-main; }
-:root[data-view-motion]::view-transition { pointer-events: none; }
-:root[data-view-motion]::view-transition-group(root),
-:root[data-view-motion]::view-transition-old(root),
-:root[data-view-motion]::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
-::view-transition-group(console-main) { animation-duration: var(--motion-fast); }
-::view-transition-old(console-main) { animation: fade-in var(--motion-fast) var(--ease-ui) reverse both; }
-::view-transition-new(console-main) { animation: page-in var(--motion-fast) var(--ease-ui) both; }
-@keyframes page-in { from { opacity: 0; transform: translateY(4px); } }

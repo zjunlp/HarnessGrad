@@ -5,6 +5,37 @@ import pytest
 from test_console_ux_browser import BASE, chromium, desktop, playwright
 
 
+def test_navigation_and_controls_respond_without_waiting_for_transitions(desktop):
+    page = desktop
+    page.emulate_media(reduced_motion="no-preference")
+    page.goto(BASE + "/#/runs")
+    page.locator("#view-runs").wait_for()
+
+    # A synchronous URL update lets the next click see the new page even
+    # when the browser has not had an opportunity to take a snapshot.
+    assert page.locator('.nav-item[href="/#/trace"]').evaluate(
+        "link => { link.click(); return location.hash; }"
+    ) == "#/trace"
+    page.locator("#trace-root").wait_for()
+    page.locator('.nav-item[href="/#/runs"]').click()
+    page.locator("#f-status").click()
+    assert page.locator("#f-status-options").evaluate(
+        "menu => menu.matches(':popover-open') && getComputedStyle(menu).animationName === 'none'"
+    )
+    page.keyboard.press("Escape")
+    page.locator("#sidebar-toggle").click()
+    assert page.locator(".console-shell > .app").evaluate(
+        "grid => !grid.getAnimations().some(a => a.transitionProperty === 'grid-template-columns')"
+    )
+    page.locator("#shell-open-settings").click()
+    page.locator("#sh-set[open]").wait_for()
+    assert page.locator("#sh-set-close").evaluate("""button => {
+        const dialog = button.closest('dialog');
+        button.click();
+        return !dialog.open && getComputedStyle(dialog).display === 'none';
+    }""")
+
+
 @pytest.mark.parametrize("reduced_motion", ["no-preference", "reduce"])
 def test_advanced_dialog_preserves_focus_with_or_without_motion(desktop, reduced_motion):
     page = desktop

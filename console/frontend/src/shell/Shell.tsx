@@ -5,7 +5,6 @@ import { Tooltip } from '../components/primitives/Feedback'
 import Popover from '../components/primitives/Popover'
 import { SplitPaneHandle } from '../components/primitives/SplitPane'
 import { pendingConfirmation } from '../core/confirmation'
-import { transitionTheme } from '../core/motion'
 import { useRouteValue, type ConsolePage } from '../core/navigation'
 import { densities, sidebarWidth, useI18n, usePreferences } from '../core/preferences'
 import { usePollingResource } from '../core/resources'
@@ -160,12 +159,8 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
     setFocused(!focused)
   }
 
-  function switchTheme(origin?: HTMLElement) {
-    const next = resolvedTheme === 'dark' ? 'light' : 'dark'
-    if (origin) {
-      const bounds = origin.getBoundingClientRect()
-      transitionTheme(() => setTheme(next), { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 })
-    } else setTheme(next)
+  function switchTheme() {
+    setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')
   }
 
   function switchLanguage() {
@@ -261,7 +256,7 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
           </Tooltip>
           <Tooltip description={themeLabel} align="end">
             <button className="btn btn--ghost sh-icon sh-theme-trigger" id="shell-toggle-theme" type="button"
-              aria-label={themeLabel} onClick={event => switchTheme(event.currentTarget)}>
+              aria-label={themeLabel} onClick={switchTheme}>
               <ShellIcon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} />
             </button>
           </Tooltip>

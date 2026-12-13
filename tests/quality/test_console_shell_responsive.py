@@ -68,7 +68,7 @@ def test_shell_fits_mobile_in_both_languages():
                             playwright.expect(page.get_by_role("button", name=start_label, exact=True)).to_be_visible()
                             playwright.expect(page.locator('#domain-create-form [role="textbox"]:visible')).to_have_count(1)
                             playwright.expect(page.locator('#domain-rules')).to_be_hidden()
-                            playwright.expect(page.locator('#domain-web-research')).to_be_hidden()
+                            playwright.expect(page.locator('#domain-network')).to_be_hidden()
                             sidebar_toggle = page.locator('#sidebar-toggle')
                             playwright.expect(sidebar_toggle).to_have_attribute('aria-expanded', 'false')
                             playwright.expect(page.locator('#sidebar')).to_be_hidden()
@@ -78,9 +78,12 @@ def test_shell_fits_mobile_in_both_languages():
                             sidebar_toggle.click()
                             playwright.expect(sidebar_toggle).to_have_attribute('aria-expanded', 'false')
                             playwright.expect(page.locator('#sidebar')).to_be_hidden()
-                            page.locator('#domain-advanced summary').first.click()
+                            page.locator('#domain-advanced-button').click()
                             playwright.expect(page.locator('#domain-rules')).to_be_visible()
-                            playwright.expect(page.locator('#domain-web-research')).to_be_checked()
+                            playwright.expect(page.locator('#domain-network')).to_be_disabled()
+                            playwright.expect(page.locator('#domain-network')).not_to_be_checked()
+                            page.keyboard.press('Escape')
+                            playwright.expect(page.locator('#domain-advanced')).to_be_hidden()
                     sections = (['Experiments & evaluation', 'Customize Harness'] if language == 'en'
                                 else ['实验与评测', '定制 Harness'])
                     heading = 'Personal workspace' if language == 'en' else '个人工作台'

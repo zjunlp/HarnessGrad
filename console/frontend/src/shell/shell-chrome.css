@@ -24,11 +24,6 @@
   flex: 1;
   min-height: 0;
 }
-@media (min-width: 641px) {
-  .console-shell > .app:not(:has(.sh-resize[data-dragging="true"])) {
-    transition: grid-template-columns var(--motion-medium) var(--ease-ui);
-  }
-}
 .console-shell[data-sidebar="collapsed"] > .app { grid-template-columns: var(--sh-rail-width) minmax(0, 1fr); }
 .console-shell[data-focus-mode="true"] > .app { grid-template-columns: minmax(0, 1fr); }
 .console-shell .main { min-width: 0; min-height: 0; overflow: auto; }
@@ -253,7 +248,6 @@
   border-radius: 7px;
   background: var(--accent-soft);
   transform: translateY(var(--active-y, 0px));
-  transition: transform var(--motion-medium) var(--ease-ui), height var(--motion-fast) var(--ease-ui);
   pointer-events: none;
 }
 .console-shell .sh-nav-indicator::before {
