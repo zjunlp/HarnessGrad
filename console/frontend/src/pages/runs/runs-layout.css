@@ -1,3 +1,10 @@
+/* Dragging the details splitter only changes the grid, not its descendants. */
+@property --runs-details-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 300px;
+}
+
 .runs-workspace {
   display: flex;
   flex: 1;

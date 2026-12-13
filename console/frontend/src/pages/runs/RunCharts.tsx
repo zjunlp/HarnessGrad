@@ -1,6 +1,6 @@
-import { lazy, Suspense, useMemo } from 'react';
+import { memo, lazy, Suspense, useMemo } from 'react';
 import { EmptyState, Skeleton, Tooltip } from '../../components/primitives/Feedback';
-import { usePreferences } from '../../core/preferences';
+import { useI18n } from '../../core/preferences';
 import { finite, rowLabel, type RunDetail, type RunSummary } from './runs-data';
 
 const RunPlot = lazy(() => import('./RunPlot'));
@@ -40,17 +40,18 @@ function pointsFor(run: PlottableRun, metric: RunChartMetric): ChartPoint[] {
 
 export type ChartSeries = { id: string; name: string; points: ChartPoint[] };
 
-export default function RunCharts({ run, pinned, togglePinned, metric, chooseMetric }: {
+function RunCharts({ run, pinned, togglePinned, metric, chooseMetric }: {
   run: PlottableRun;
   pinned: PlottableRun[];
   togglePinned: (run: PlottableRun) => void;
   metric: RunChartMetric;
   chooseMetric: (metric: RunChartMetric) => void;
 }) {
-  const { t } = usePreferences();
+  const { t } = useI18n();
   const scope = comparisonScope(run.row);
   const isPinned = pinned.some(item => item.row.id === run.row.id);
-  const hasScore = pointsFor(run, 'rounds').some(point => point[1] !== null);
+  const hasScore = run.row.has_curve !== false && run.rounds?.some(round =>
+    finite(round.round) !== null && finite(round.score) !== null);
   const canPin = isPinned || Boolean(scope && hasScore && pinned.length < 2);
   const series = useMemo(() => [
     run,
@@ -103,3 +104,5 @@ export default function RunCharts({ run, pinned, togglePinned, metric, chooseMet
     </section>
   );
 }
+
+export default memo(RunCharts);

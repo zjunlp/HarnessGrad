@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import { Timeline, TimelineChip, TimelineItem, type TimelineTone } from '../../components/primitives/Timeline';
 import { commandView } from './command';
 import { display, jsonText, scoreText, type TraceEvent, type TraceRecord, type Translate } from './model';
@@ -152,7 +152,7 @@ export function TraceSummary({ record, t, id }: { record: TraceRecord; t: Transl
   </header>;
 }
 
-export function TraceTimeline({ record, t }: { record: TraceRecord; t: Translate }) {
+export const TraceTimeline = memo(function TraceTimeline({ record, t }: { record: TraceRecord; t: Translate }) {
   const events = record.events ?? [];
   return <div className="space-y-2">
     {(record.truncated || record.note) && <p className="field__hint">
@@ -163,4 +163,4 @@ export function TraceTimeline({ record, t }: { record: TraceRecord; t: Translate
       </Timeline>
       : <p className="field__hint">{t('No events recorded.', '未记录步骤。')}</p>}
   </div>;
-}
+});

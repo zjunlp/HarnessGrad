@@ -18,9 +18,10 @@ export default function SegmentedControl({ label, selection, children, id, class
     if (!group || !marker || !active) return;
 
     const position = () => {
-      marker.style.width = active.offsetWidth + 'px';
-      marker.style.height = active.offsetHeight + 'px';
-      marker.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+      const { offsetWidth, offsetHeight, offsetLeft, offsetTop } = active;
+      marker.style.width = offsetWidth + 'px';
+      marker.style.height = offsetHeight + 'px';
+      marker.style.transform = `translate(${offsetLeft}px, ${offsetTop}px)`;
     };
 
     position();

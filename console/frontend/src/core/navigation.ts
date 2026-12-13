@@ -164,6 +164,12 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+// Subscribe to just the route for persistent UI. Query and run ID changes
+// still notify the page that reads the full location.
+export function useRouteValue<T extends string | undefined>(select: (url: URL) => T): T {
+  return useSyncExternalStore(subscribe, () => select(current));
+}
+
 export function useConsoleLocation(): URL {
   return useSyncExternalStore(subscribe, () => current);
 }

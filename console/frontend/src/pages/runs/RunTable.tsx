@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useRef, useState, type KeyboardEvent } from 'react';
 import { Tooltip } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
 import ScriptedBadge from './ScriptedBadge';
@@ -39,7 +39,7 @@ function nameTail(id: string) {
   return id.length <= 30 ? id : '…' + id.slice(-29);
 }
 
-export default function RunTable({ rows, selected, busy, onSelect }: {
+function RunTable({ rows, selected, busy, onSelect }: {
   rows: RunSummary[];
   selected: string | null;
   busy: boolean;
@@ -57,12 +57,13 @@ export default function RunTable({ rows, selected, busy, onSelect }: {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'j', 'k'].includes(event.key)) return;
     const scroller = panel.current;
     if (!scroller) return;
-    const buttons = Array.from(scroller.querySelectorAll<HTMLButtonElement>('.run-select'));
-    const index = buttons.indexOf(event.target);
-    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-      : index + (event.key === 'ArrowDown' || event.key === 'j' ? 1 : -1);
+    const row = event.target.closest('tr');
+    if (!row) return;
     event.preventDefault();
-    const next = buttons[nextIndex];
+    const target = event.key === 'Home' ? row.parentElement?.firstElementChild
+      : event.key === 'End' ? row.parentElement?.lastElementChild
+      : event.key === 'ArrowDown' || event.key === 'j' ? row.nextElementSibling : row.previousElementSibling;
+    const next = target?.querySelector<HTMLButtonElement>('.run-select');
     if (!next || next === event.target) return;
     next.focus({ preventScroll: true });
     const bounds = next.closest('tr')?.getBoundingClientRect();
@@ -97,70 +98,12 @@ export default function RunTable({ rows, selected, busy, onSelect }: {
           <tbody className="divide-y divide-line">
             {rows.map(row => {
               const active = row.id === selected;
-              const label = rowLabel(row);
-              const model = row.agent_model?.replace(/-local$/, '');
-              const steps = finite(row.steps) === null ? '' : t(`${formatInt(row.steps)} steps`, `${formatInt(row.steps)} 步`);
-              const agent = [model, steps].filter(Boolean).join(', ');
-              const tasks = finite(row.n_tasks);
-              const pool = [row.pool, tasks === null ? null : t(`${formatInt(tasks)} tasks`, `${formatInt(tasks)} 题`)]
-                .filter(Boolean).join(', ');
-              const meta = metaAgentLabel(row) || (row.stamp === 'h0' ? t('Baseline', '基线') : '—');
-              const fullMeta = metaAgentLabel(row, true) || meta;
-              const best = row.status === 'running' ? '—' : formatNumber(row.best);
               return (
                 <tr key={row.id} data-run={row.id} data-active={active} data-clickable="true"
                     onClick={() => { setFocused(row.id); onSelect(row.id); }}
                     className={'cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent '
                       + (active ? 'bg-accent-soft shadow-[inset_2px_0_0_var(--accent)]' : 'hover:bg-inset')}>
-                  <td className="px-2 py-2 [&>.feedback-tooltip]:w-full">
-                    <Tooltip description={row.id}>
-                      <button type="button" className="run-select block w-full min-w-0 cursor-pointer text-start focus-visible:outline-none"
-                              tabIndex={tabId === row.id ? 0 : -1}
-                              aria-label={label === row.id ? row.id : label + ', ' + row.id}
-                              aria-current={active || undefined} aria-keyshortcuts="ArrowUp ArrowDown Home End J K"
-                              onFocus={() => setFocused(row.id)}>
-                        <span className="block truncate text-sm font-semibold text-ink">{label}</span>
-                        <span className="block truncate font-mono text-[0.7rem] text-muted">{nameTail(row.id)}</span>
-                      </button>
-                    </Tooltip>
-                  </td>
-                  <td className="px-2 py-2">
-                    <RunStatus row={row} />
-                  </td>
-                  <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
-                    <span className={best === '—' ? 'text-muted' : 'text-sm font-semibold text-ink'}>{best}</span>
-                    {best !== '—' && finite(row.best_round) !== null && (
-                      <span className="block text-[0.6875rem] text-muted">r{formatInt(row.best_round)}</span>
-                    )}
-                  </td>
-                  <td className="px-2 py-2">
-                    <div className="grid min-w-0 justify-items-start">
-                      <Tooltip description={row.dataset || '—'} whenTruncated><span className="min-w-0 truncate">{row.dataset || '—'}</span></Tooltip>
-                      {pool && <Tooltip description={pool} whenTruncated>
-                        <span className="min-w-0 truncate text-[0.6875rem] text-muted">{pool}</span>
-                      </Tooltip>}
-                    </div>
-                  </td>
-                  <td className="px-2 py-2">
-                    <div className="grid min-w-0 justify-items-start">
-                      <Tooltip description={row.harness || '—'} whenTruncated><span className="min-w-0 truncate">{row.harness || '—'}</span></Tooltip>
-                      {agent && <Tooltip description={agent} whenTruncated>
-                        <span className="min-w-0 truncate text-[0.6875rem] text-muted">{agent}</span>
-                      </Tooltip>}
-                    </div>
-                  </td>
-                  <td className="px-2 py-2">
-                    <Tooltip description={fullMeta} whenTruncated={fullMeta === meta}><span className="min-w-0 truncate">{meta}</span></Tooltip>
-                  </td>
-                  <td className="px-2 py-2 text-right tabular-nums">{row.has_curve === false ? '—' : formatInt(row.rounds)}</td>
-                  <td className="truncate px-2 py-2 text-right tabular-nums">
-                    {row.model_in_loop === false ? <ScriptedBadge latest /> : formatCalls(row.calls_per_task)}
-                  </td>
-                  <td className="px-2 py-2 text-[0.6875rem] text-muted tabular-nums">
-                    {row.mtime ? (
-                      <Tooltip align="end" description={row.mtime} whenTruncated><span className="min-w-0 truncate">{row.mtime}</span></Tooltip>
-                    ) : '—'}
-                  </td>
+                  <RunCells row={row} active={active} tabStop={tabId === row.id} onFocus={setFocused} />
                 </tr>
               );
             })}
@@ -170,3 +113,75 @@ export default function RunTable({ rows, selected, busy, onSelect }: {
     </div>
   );
 }
+
+const RunCells = memo(function RunCells({ row, active, tabStop, onFocus }: {
+  row: RunSummary;
+  active: boolean;
+  tabStop: boolean;
+  onFocus: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const label = rowLabel(row);
+  const model = row.agent_model?.replace(/-local$/, '');
+  const steps = finite(row.steps) === null ? '' : t(`${formatInt(row.steps)} steps`, `${formatInt(row.steps)} 步`);
+  const agent = [model, steps].filter(Boolean).join(', ');
+  const tasks = finite(row.n_tasks);
+  const pool = [row.pool, tasks === null ? null : t(`${formatInt(tasks)} tasks`, `${formatInt(tasks)} 题`)]
+    .filter(Boolean).join(', ');
+  const meta = metaAgentLabel(row) || (row.stamp === 'h0' ? t('Baseline', '基线') : '—');
+  const fullMeta = metaAgentLabel(row, true) || meta;
+  const best = row.status === 'running' ? '—' : formatNumber(row.best);
+  return <>
+    <td className="px-2 py-2 [&>.feedback-tooltip]:w-full">
+      <Tooltip description={row.id}>
+        <button type="button" className="run-select block w-full min-w-0 cursor-pointer text-start focus-visible:outline-none"
+                tabIndex={tabStop ? 0 : -1}
+                aria-label={label === row.id ? row.id : label + ', ' + row.id}
+                aria-current={active || undefined} aria-keyshortcuts="ArrowUp ArrowDown Home End J K"
+                onFocus={() => onFocus(row.id)}>
+          <span className="block truncate text-sm font-semibold text-ink">{label}</span>
+          <span className="block truncate font-mono text-[0.7rem] text-muted">{nameTail(row.id)}</span>
+        </button>
+      </Tooltip>
+    </td>
+    <td className="px-2 py-2">
+      <RunStatus row={row} />
+    </td>
+    <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
+      <span className={best === '—' ? 'text-muted' : 'text-sm font-semibold text-ink'}>{best}</span>
+      {best !== '—' && finite(row.best_round) !== null && (
+        <span className="block text-[0.6875rem] text-muted">r{formatInt(row.best_round)}</span>
+      )}
+    </td>
+    <td className="px-2 py-2">
+      <div className="grid min-w-0 justify-items-start">
+        <Tooltip description={row.dataset || '—'} whenTruncated><span className="min-w-0 truncate">{row.dataset || '—'}</span></Tooltip>
+        {pool && <Tooltip description={pool} whenTruncated>
+          <span className="min-w-0 truncate text-[0.6875rem] text-muted">{pool}</span>
+        </Tooltip>}
+      </div>
+    </td>
+    <td className="px-2 py-2">
+      <div className="grid min-w-0 justify-items-start">
+        <Tooltip description={row.harness || '—'} whenTruncated><span className="min-w-0 truncate">{row.harness || '—'}</span></Tooltip>
+        {agent && <Tooltip description={agent} whenTruncated>
+          <span className="min-w-0 truncate text-[0.6875rem] text-muted">{agent}</span>
+        </Tooltip>}
+      </div>
+    </td>
+    <td className="px-2 py-2">
+      <Tooltip description={fullMeta} whenTruncated={fullMeta === meta}><span className="min-w-0 truncate">{meta}</span></Tooltip>
+    </td>
+    <td className="px-2 py-2 text-right tabular-nums">{row.has_curve === false ? '—' : formatInt(row.rounds)}</td>
+    <td className="truncate px-2 py-2 text-right tabular-nums">
+      {row.model_in_loop === false ? <ScriptedBadge latest /> : formatCalls(row.calls_per_task)}
+    </td>
+    <td className="px-2 py-2 text-[0.6875rem] text-muted tabular-nums">
+      {row.mtime ? (
+        <Tooltip align="end" description={row.mtime} whenTruncated><span className="min-w-0 truncate">{row.mtime}</span></Tooltip>
+      ) : '—'}
+    </td>
+  </>;
+});
+
+export default memo(RunTable);

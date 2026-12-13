@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { FilterBar } from '../../components/patterns/FilterBar';
 import { EmptyState, Skeleton } from '../../components/primitives/Feedback';
 import PageHeader from '../../components/primitives/PageHeader';
@@ -108,7 +108,7 @@ export default function RunsPage() {
     }
   }, [addressedRun, kind, location, runKind]);
 
-  function replaceView(nextKind: RunKind, nextFilters: RunFilters, runId: string | null) {
+  const replaceView = useCallback((nextKind: RunKind, nextFilters: RunFilters, runId: string | null) => {
     const next = new URL(runHref(runId), location);
     next.search = location.search;
     for (const [key, value] of Object.entries({
@@ -122,7 +122,7 @@ export default function RunsPage() {
       else next.searchParams.delete(key);
     }
     void navigate(next.href, { replace: true });
-  }
+  }, [location]);
 
   function setKind(value: RunKind) {
     if (kind !== value) {
@@ -136,15 +136,15 @@ export default function RunsPage() {
     replaceView(kind, next, target && matchesFilters(target, next) ? addressedRun : null);
   }
 
-  function select(id: string) {
+  const select = useCallback((id: string) => {
     if (selected !== id) replaceView(kind, filters, id);
-  }
+  }, [selected, replaceView, kind, filters]);
 
-  function togglePinned(item: PlottableRun) {
+  const togglePinned = useCallback((item: PlottableRun) => {
     setPinned(previous => previous.some(entry => entry.row.id === item.row.id)
       ? previous.filter(entry => entry.row.id !== item.row.id)
       : previous.length < 2 ? [...previous, item] : previous);
-  }
+  }, []);
 
   const statuses = [
     ['running', 'Running', '运行中'], ['done', 'Done', '已完成'], ['failed', 'Failed', '失败'],
@@ -187,7 +187,7 @@ export default function RunsPage() {
       </FilterBar>
 
       <div ref={workspace} className="runs-workspace" data-has-chart={Boolean(run)}
-           style={{ '--runs-details-width': `${detailWidth.size}px`, '--runs-plot-height': `${plotHeight.size}px` } as CSSProperties}>
+           style={{ '--runs-details-width': `${detailWidth.size}px` } as CSSProperties}>
         <div className="runs-list-workspace scroll-edges relative min-w-0 shrink-0">
           {list.data && list.error && (
             <div role="alert" className="error mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -279,6 +279,7 @@ export default function RunsPage() {
           <SplitPaneHandle {...plotHeight} className="runs-chart-divider" direction="vertical"
             label={t('Resize run charts', '调整实验图表高度')} controls="run-chart" reverse />
           <section id="run-chart" className="card min-w-0 shrink-0"
+                   style={{ '--runs-plot-height': `${plotHeight.size}px` } as CSSProperties}
                    aria-label={t('Run charts', '实验图表')} inert={oldDetailVisible} aria-busy={oldDetailVisible}>
             <RunCharts run={run} pinned={pinned} togglePinned={togglePinned} metric={metric} chooseMetric={chooseMetric} />
           </section>

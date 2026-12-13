@@ -1,3 +1,9 @@
+/* Each splitter changes its grid tracks only. Keep width updates local. */
+@property --trace-tasks-width { syntax: "<length>"; inherits: false; initial-value: 224px; }
+@property --trace-record-width { syntax: "<length>"; inherits: false; initial-value: 240px; }
+@property --version-files-width { syntax: "<length>"; inherits: false; initial-value: 160px; }
+@property --version-facts-width { syntax: "<length>"; inherits: false; initial-value: 192px; }
+
 .obs-selector { max-width: min(24rem, 100%); }
 .obs-round-selector { min-width: 10rem; }
 .obs-workspace :where(.chip) {

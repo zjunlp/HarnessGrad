@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Copyable, Skeleton, Tooltip } from "../../components/primitives/Feedback";
 import { navigate } from "../../core/navigation";
 import { useI18n } from "../../core/preferences";
@@ -312,7 +312,7 @@ function RunFacts({ detail, row, rounds, latestRound }: {
   );
 }
 
-export default function RunDetails({ detail }: { detail: RunDetail }) {
+function RunDetails({ detail }: { detail: RunDetail }) {
   const { t } = useI18n();
   const row = detail.row;
   if (!row) return <p className="text-sm text-bad" role="alert">{t("The run record was not returned.", "接口未返回实验记录。")}</p>;
@@ -327,3 +327,5 @@ export default function RunDetails({ detail }: { detail: RunDetail }) {
     </div>
   );
 }
+
+export default memo(RunDetails);

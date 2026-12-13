@@ -1,3 +1,11 @@
+/* Only the sidebar and its divider need the app grid's width setting. */
+@property --sh-side {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 248px;
+}
+.console-shell > .app > :is(.side, .sh-resize) { --sh-side: inherit; }
+
 .console-shell {
   --sh-rail-width: 56px;
   --sh-rail-divider: 1px;

@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import DiscardDialog from '../components/patterns/DiscardDialog'
 import { Tooltip } from '../components/primitives/Feedback'
 import Popover from '../components/primitives/Popover'
 import { SplitPaneHandle } from '../components/primitives/SplitPane'
 import { pendingConfirmation } from '../core/confirmation'
 import { transitionTheme } from '../core/motion'
-import { useConsoleLocation, type ConsolePage } from '../core/navigation'
+import { useRouteValue, type ConsolePage } from '../core/navigation'
 import { densities, sidebarWidth, useI18n, usePreferences } from '../core/preferences'
 import { usePollingResource } from '../core/resources'
 import { RunsSidebarStatus } from '../pages/runs/RunsSidebarStatus'
@@ -57,7 +57,7 @@ function RunningRail({ health, count }: { health?: RunsHealth | null; count: num
 }
 
 export default function Shell({ children, page }: { children: ReactNode; page: ConsolePage }) {
-  const active = activeHref(useConsoleLocation())
+  const active = useRouteValue(activeHref)
   const { language, t, resolvedTheme, setTheme, setLanguage, density, setDensity, font,
     collapsed, setCollapsed, width, setWidth, storageUnavailable } = usePreferences()
   const { data: health, error: healthError } = usePollingResource<Health>('/api/health', 15_000)
@@ -77,6 +77,7 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
   const main = useRef<HTMLElement>(null)
   const modalOrigin = useRef<HTMLElement | null>(null)
 
+  const sidebarStyle = { '--sh-side': `${width}px` } as CSSProperties
   const toggleLabel = collapsed ? t('Open sidebar', '展开侧栏') : t('Close sidebar', '收起侧栏')
   const settingsLabel = t('Settings', '设置')
   const commandsLabel = t('Search pages and commands', '搜索页面和命令')
@@ -100,10 +101,12 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
     if (!nav || !marker) return
     const measure = () => {
       const selected = nav.querySelector<HTMLElement>('[aria-current="page"]')
-      marker.hidden = !selected || !selected.offsetHeight
-      if (!selected || marker.hidden) return
-      marker.style.setProperty('--active-y', `${selected.offsetTop}px`)
-      marker.style.setProperty('--active-height', `${selected.offsetHeight}px`)
+      const height = selected?.offsetHeight
+      const top = selected?.offsetTop
+      marker.hidden = !height
+      if (!height) return
+      marker.style.setProperty('--active-y', `${top}px`)
+      marker.style.setProperty('--active-height', `${height}px`)
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -227,7 +230,7 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
   return (
     <div className="console-shell" data-sidebar={collapsed ? 'collapsed' : 'expanded'} data-focus-mode={focused || undefined}>
       <header className="sh-bar" hidden={focused}>
-        <div className="sh-sidebar-header">
+        <div className="sh-sidebar-header" style={sidebarStyle}>
           <a className="sh-logo" href="/#/runs" aria-label="HarnessGrad">
             <b className="sh-logo-mark" aria-hidden="true">HG</b><span>HarnessGrad</span>
           </a>
@@ -274,7 +277,7 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
           </Tooltip>
         </div>
       </header>
-      <div className="app">
+      <div className="app" style={sidebarStyle}>
         <aside ref={sidebar} className="side" id="sidebar" hidden={focused}>
           <nav ref={navigation} className="nav" aria-label={t('Console navigation', '控制台导航')}
             onScroll={() => setRailLabel(null)}>

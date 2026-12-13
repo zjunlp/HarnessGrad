@@ -152,9 +152,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.theme = theme === 'ink' ? 'ink' : resolvedTheme
     document.documentElement.dataset.density = density
     document.documentElement.style.setProperty('--sh-font-size', `${font}px`)
-    document.documentElement.style.setProperty('--sh-side', `${width}px`)
     document.body.dataset.sidebar = collapsed ? 'collapsed' : 'expanded'
-  }, [language, theme, resolvedTheme, density, font, width, collapsed])
+  }, [language, theme, resolvedTheme, density, font, collapsed])
 
   useEffect(() => {
     const systemTheme = matchMedia(darkQuery)
