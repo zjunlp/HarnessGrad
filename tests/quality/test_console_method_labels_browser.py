@@ -38,6 +38,11 @@ def test_launch_method_options(language, default):
             path = urlparse(request.url).path
             if path == '/api/launch/form':
                 return route.fulfill(json=fixture)
+            if path == '/api/runs/console-fixture/baseline':
+                return route.fulfill(json={'status': 'ready', 'score': 0, 'version': 'authored',
+                    'tasks': {'t1': 0}, 'config': {'dataset': 'fixture', 'harness': 'loop', 'harness_mode': '',
+                    'harness_version': '', 'task_backend': 'mock', 'task_model': 'mock', 'task_base_url': '',
+                    'jobs': 1, 'trials': 2, 'sampling': 'all'}})
             if path == '/api/launch/preview':
                 assert request.method == 'POST' and not urlparse(request.url).query
                 previews.append(request.post_data_json)
@@ -53,42 +58,64 @@ def test_launch_method_options(language, default):
 
         context.route('**/*', serve)
         page = context.new_page()
-        page.goto('http://console.test/launch.html')
+        page.goto('http://console.test/launch.html?baseline=console-fixture')
+        evaluate = page.get_by_role('radio', name='Evaluate only' if language == 'en' else '只评测')
+        improve = page.get_by_role('radio', name='Multi-round improvement' if language == 'en' else '多轮改进')
+        playwright.expect(evaluate).to_be_checked()
+        solver = page.get_by_role('region', name='Solver configuration' if language == 'en' else '求解配置')
+        budget = page.get_by_role('region', name='Execution budget' if language == 'en' else '执行预算')
+        picker = page.get_by_role('region', name='Choose a Harness' if language == 'en' else '选择 Harness')
+        playwright.expect(picker.locator('#f-harness')).to_be_visible()
+        playwright.expect(solver.locator('#f-task-model')).to_be_visible()
+        playwright.expect(budget.locator('#f-jobs')).to_be_visible()
+        assert not page.locator('#f-method, #f-improver, #f-improver-model, #f-rounds, #f-trials').count()
+        page.locator('#improve-baseline').click()
         method = page.locator('#f-method')
         method.wait_for()
-        playwright.expect(page.locator('#go')).to_be_enabled()
+        playwright.expect(improve).to_be_checked()
+        for field in ('#f-method', '#f-improver', '#f-improver-model', '#f-rounds'):
+            playwright.expect(budget.locator(field)).to_be_visible()
+        assert not page.locator('#f-trials').count()
+        playwright.expect(page.locator('#go')).to_be_disabled()
         options = dropdown_popup(method).locator('[role="option"]').evaluate_all(
             '(elements) => elements.map(e => [e.dataset.value, e.textContent])'
         )
         assert options[1:] == [['gepa', 'GEPA'], ['noop', 'No-op'], ['A', 'A'], ['future_<"&', 'future_<"&']]
         assert options[0][0] == 'none'
-        assert options[0][1] == ('No method (baseline only)' if language == 'en' else '无改进方法（只测量基线）')
+        assert options[0][1] == ('Choose a method' if language == 'en' else '请选择改进方法')
         playwright.expect(method).to_have_attribute('value', 'none')
         assert page.locator('#f-rounds').input_value() == '0'
-        assert previews[-1]['rounds'] == 0
         with page.expect_response(lambda response: urlparse(response.url).path == '/api/launch/preview'
                                   and response.request.post_data_json['method'] == 'future_<"&'):
             choose_option(method, 'future_<"&')
+        assert previews[-1]['baseline_run'] == 'console-fixture' and previews[-1]['trials'] == 2
         picker = page.locator('#f-improver')
         playwright.expect(picker).to_have_attribute('value', 'dsh')
+        assert previews[-1]['improver_model'] == 'deepseek-flash'
         assert dropdown_popup(picker).locator('[role="option"]').evaluate_all(
             '(elements) => elements.map(e => e.dataset.value)'
         ) == ['dsh', 'other-cli']
-        assert page.locator('#f-improver-model').get_attribute('placeholder') == 'deepseek-flash'
+        editor_model = page.locator('#f-improver-model')
+        playwright.expect(editor_model).to_have_value('deepseek-flash')
         assert not page.locator('#f-meta-base-url, #f-meta-api-key').count()
         choose_option(picker, 'other-cli')
-        page.wait_for_function("() => document.querySelector('#f-improver-model').placeholder === 'other-model'")
+        playwright.expect(editor_model).to_have_value('other-model')
         choose_option(method, 'noop')
-        choose_option(picker, 'none')
+        playwright.expect(picker).to_have_attribute('value', 'none')
         assert page.locator('#f-improver-model').is_disabled()
         choose_option(method, 'gepa')
         playwright.expect(picker).to_have_attribute('value', 'dsh')
+        playwright.expect(editor_model).to_have_value('deepseek-flash')
         assert page.locator('#f-task-base-url, #f-task-api-key').count() == 0
         choose_option(page.locator('#f-task-backend'), 'openai')
+        playwright.expect(improve).to_be_checked()
+        playwright.expect(method).to_have_attribute('value', 'gepa')
+        playwright.expect(page.locator('#improve-baseline')).to_have_count(0)
         endpoint = 'https://user:secret@host.invalid/pathsecret?token=querysecret'
         with page.expect_response(lambda response: urlparse(response.url).path == '/api/launch/preview'
                                   and response.request.post_data_json['task_base_url'] == endpoint):
             page.locator('#f-task-base-url').fill(endpoint)
+        assert previews[-1]['record_baseline'] is False and 'baseline_run' not in previews[-1]
         assert all('secret' not in url for _, url in requests)
         assert all(method == ('POST' if urlparse(url).path == '/api/launch/preview' else 'GET') for method, url in requests)
         context.close()

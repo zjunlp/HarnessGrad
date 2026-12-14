@@ -8,6 +8,7 @@
 }
 
 .runs-workspace > .split-pane-handle { display: none; }
+#run-round.drawer { inline-size: min(48rem, 100%); }
 
 @container (min-width: 60rem) {
   .runs-workspace {

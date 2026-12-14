@@ -1,33 +1,111 @@
+import LaunchVersionPicker, { type LaunchVersion } from "./LaunchVersionPicker";
 import { useState, type ReactNode } from "react";
 import { FieldError, FieldLabel } from "../../components/primitives/Feedback";
 import { ModelSuggestions } from "../../components/primitives/ModelSuggestions";
+import { DiscoveryStatus, LocalModel, useModelDiscovery } from "./SolverServices";
 import Select from "../../components/primitives/Select";
 import type { useI18n } from "../../core/preferences";
-import { counts, editorOptions, invalidCounts, labelMethod, listedMethods } from "./launch";
+import { apiSolver, cliConnection, counts, editorConnection, editorOptions, invalidCounts, labelMethod, listedMethods, mockSolver } from "./launch";
 import type { Catalogue, LaunchConfig } from "./launch";
 
 type Translator = ReturnType<typeof useI18n>["t"];
 export type LaunchFieldIssue = { fieldId: string; message: string };
 
-export function Field({ label, note, children, required = false, issue, id }: {
+function Field({ label, note, children, required = false, issue, id }: {
   label: string; note?: string; children: ReactNode; required?: boolean; issue?: LaunchFieldIssue; id?: string;
 }) {
-  return <label className="grid min-w-0 gap-1.5 text-sm">
+  return <label className="grid min-w-0 content-start gap-1.5 text-sm">
     <FieldLabel required={required}>{label}</FieldLabel>{children}
     {id && issue?.fieldId === id ? <FieldError id={id + "-error"}>{issue.message}</FieldError>
       : note && <small className="field__hint">{note}</small>}
   </label>;
 }
 
-export default function LaunchFields({ catalogue, config, disabled, changes, selectMethod, fieldIssue, t }: {
-  catalogue: Catalogue; config: LaunchConfig; disabled: boolean;
+export type HarnessSource = "builtin" | "import" | "library";
+
+export function HarnessFields({ catalogue, config, source, disabled, selectSource, selectHarness, changes, fieldIssue, children, t }: {
+  catalogue: Catalogue; config: LaunchConfig; source: HarnessSource; disabled: boolean; t: Translator;
+  selectSource: (source: HarnessSource) => void; selectHarness: (ref: string, version?: LaunchVersion) => void;
+  changes: (patch: Partial<LaunchConfig>) => void; fieldIssue?: LaunchFieldIssue; children: ReactNode;
+}) {
+  const versions = catalogue.installations?.[config.harness];
+  const modes = Object.keys(versions?.modes ?? {});
+  const installed = versions?.modes[config.harness_mode] ?? [];
+  const sources = [
+    { value: "builtin", label: t("Built-in", "内置 Harness") },
+    { value: "import", label: t("Import your own", "自己导入") },
+    { value: "library", label: t("From library", "从版本库选择") },
+  ] as const;
+  const placeholder = { value: "", label: t("Choose a Harness", "请选择 Harness") };
+  const options = catalogue.harnesses.map(name => ({ value: name, label: name }));
+  const missing = config.harness && !options.some(o => o.value === config.harness);
+  return <section className="card grid gap-4 p-5" aria-labelledby="launch-harness">
+    <h2 id="launch-harness" className="font-semibold">{t("Choose a Harness", "选择 Harness")}</h2>
+    <fieldset disabled={disabled} className="grid min-w-0 gap-4">
+      <legend className="sr-only">{t("Harness source", "Harness 来源")}</legend>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {sources.map(item => <label key={item.value} className="flex cursor-pointer items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm has-checked:border-accent has-checked:bg-accent-soft">
+          <input type="radio" name="harness-source" value={item.value} className="accent-accent"
+            checked={source === item.value} onChange={() => selectSource(item.value)} />{item.label}
+        </label>)}
+      </div>
+      {source === "import" && children}
+      {source === "builtin" && <Field label={t("Built-in Harness", "内置 Harness")} required id="f-harness" issue={fieldIssue}>
+        <Select className="input" id="f-harness" aria-label={t("Built-in Harness", "内置 Harness")} value={config.harness}
+          aria-invalid={fieldIssue?.fieldId === "f-harness" || undefined}
+          aria-describedby={fieldIssue?.fieldId === "f-harness" ? "f-harness-error" : undefined}
+          onValueChange={selectHarness} options={[
+            ...(!config.harness ? [placeholder] : []), ...options,
+            ...(missing ? [{ value: config.harness, label: t("Unavailable Harness", "此 Harness 暂不可用"), disabled: true }] : []),
+          ]} />
+      </Field>}
+      {source === "library" && <div className="grid min-w-0 gap-2">
+        <LaunchVersionPicker catalogue={catalogue} value={config.harness} disabled={disabled} select={selectHarness} />
+        <a className="justify-self-start text-sm underline" href="/#/version">{t("Manage libraries", "管理版本库")}</a>
+      </div>}
+      {source !== "builtin" && fieldIssue?.fieldId === "f-harness" &&
+        <FieldError id="f-harness-error">{fieldIssue.message}</FieldError>}
+      {modes.length > 1 && <Field label={t("Installation mode", "安装模式")}>
+        <Select className="input" id="f-harness-mode" aria-label={t("Installation mode", "安装模式")} value={config.harness_mode}
+          onValueChange={(harness_mode) => changes({harness_mode, harness_version: ""})}
+          options={modes.map((mode) => ({ value: mode, label: mode + (versions?.modes[mode]?.length ? "" : t(" (not installed)", "（未安装）")) }))} />
+      </Field>}
+      {versions && <Field label={t("Installation version", "安装版本")}>
+        <Select className="input" id="f-harness-version" aria-label={t("Installation version", "安装版本")} value={config.harness_version}
+          disabled={!installed.length} onValueChange={(harness_version) => changes({harness_version})} options={[
+            { value: "", label: installed.length ? t("Automatic, highest verified version", "自动选择最高已验证版本")
+              : t("No installed version available", "当前环境未找到可用的安装版本") },
+            ...installed.map(({ version, verified }) =>
+              ({ value: version, label: version + (verified ? "" : t(" (unverified)", "（未验证）")) })),
+          ]} />
+      </Field>}
+    </fieldset>
+  </section>;
+}
+
+export default function LaunchFields({ catalogue, config, disabled, improving, changes, selectMethod, fieldIssue, t }: {
+  catalogue: Catalogue; config: LaunchConfig; disabled: boolean; improving: boolean;
   changes: (patch: Partial<LaunchConfig>) => void; selectMethod: (method: string) => void;
   fieldIssue?: LaunchFieldIssue; t: Translator;
 }) {
   const base = catalogue.defaults ?? {};
-  const versions = catalogue.installations?.[config.harness];
-  const modes = Object.keys(versions?.modes ?? {});
+  const source = config.task_source ?? config.task_backend;
+  const usesSavedEndpoint = config.task_base_url === (base.task_base_url ?? "");
   const editor = editorOptions(catalogue, config);
+  const canConnect = editor.selected === "dsh" || editor.selected === "codex";
+  const connection = canConnect ? config.meta_source : undefined;
+  const cliModels = editor.choices.find(choice => choice.name === editor.selected)?.models;
+  const solverList = useModelDiscovery(source === "openai" ? "api" : source === "url" ? source : undefined,
+    config.task_base_url, config.task_api_key, config.task_model, task_model => changes({task_model}), t);
+  const editorList = useModelDiscovery(connection === "vllm" ? undefined : connection,
+    config.meta_base_url ?? "", config.meta_api_key ?? "", editor.model,
+    improver_model => changes({improver_model}), t);
+  const editorInput = {
+    id: "f-improver-model", disabled: editor.single || editor.selected === "none", value: editor.model,
+    placeholder: connection ? t("Select or enter a model ID", "选择或输入模型 ID") : editor.defaultModel ||
+      (editor.selected === "codex" ? t("Use the Codex CLI default", "使用 Codex CLI 默认模型") : undefined),
+    ...fieldAttributes("f-improver-model"),
+  };
   const [touched, setTouched] = useState<Partial<Record<typeof counts[number]["key"], boolean>>>({});
   const invalid = invalidCounts(config);
   const serverField = (id: string) => ({ id, issue: fieldIssue });
@@ -35,9 +113,9 @@ export default function LaunchFields({ catalogue, config, disabled, changes, sel
     return fieldIssue?.fieldId === id ? { "aria-invalid": true as const, "aria-describedby": id + "-error" } : {};
   }
   return <>
-    <section className="card grid gap-4 p-5" aria-labelledby="launch-target">
-      <h2 id="launch-target" className="font-semibold">{t("Evaluation target", "评测目标")}</h2>
-      <fieldset id="fields" disabled={disabled} className="grid min-w-0 gap-4 sm:grid-cols-2">
+    <section className="card grid gap-4 p-5" aria-labelledby="launch-solver">
+      <h2 id="launch-solver" className="font-semibold">{t("Solver configuration", "求解配置")}</h2>
+      <fieldset id="fields" disabled={disabled} className="grid min-w-0">
         <Field label={t("Dataset", "数据集")} required {...serverField("f-dataset")}>
           <Select className="input" id="f-dataset" aria-label={t("Dataset", "数据集")}
             {...fieldAttributes("f-dataset")}
@@ -45,90 +123,117 @@ export default function LaunchFields({ catalogue, config, disabled, changes, sel
             options={[...catalogue.datasets].sort((a, b) => Number(b.name.startsWith("authored_")) - Number(a.name.startsWith("authored_")))
               .map(({ name, kind }) => ({ value: name, label: name + (kind === "fixture" ? t(" (test fixture)", "（测试夹具）") : "") }))} />
         </Field>
-        <Field label="Harness" required {...serverField("f-harness")}>
-          <Select className="input" id="f-harness" aria-label="Harness" value={config.harness} onValueChange={(harness) => {
-            changes({harness, harness_mode: catalogue.installations?.[harness]?.default_mode || "", harness_version: ""});
-          }} {...fieldAttributes("f-harness")} options={[
-            ...catalogue.harnesses.map((name) => ({ value: name, label: name })),
-            ...(catalogue.candidates ?? []).map(({ name }) => ({ value: `candidate:${name}`, label: name + t(" (candidate)", "（候选）") })),
+      </fieldset>
+      <fieldset disabled={disabled} className="grid min-w-0 gap-4 sm:grid-cols-2">
+        <Field label={t("Model source", "求解模型来源")} {...serverField("f-task-backend")}>
+          <Select className="input" id="f-task-backend" aria-label={t("Model source", "求解模型来源")} value={source} onValueChange={value => {
+            if (value === source) return;
+            if (value === "url" || value === "vllm") {
+              changes({ ...mockSolver, task_source: value, task_backend: "openai", task_model: "" });
+            } else {
+              changes(value === "mock" ? mockSolver : apiSolver(catalogue, config.harness));
+            }
+          }} {...fieldAttributes("f-task-backend")} options={[
+            {value: "mock", label: "mock"}, {value: "openai", label: t("Model API", "模型 API")},
+            {value: "url", label: t("Existing service URL", "已有服务 URL")}, {value: "vllm", label: t("Local directory · vLLM", "本地模型目录 · vLLM")},
           ]} />
         </Field>
-        {modes.length > 1 && <Field label={t("Installation mode", "安装模式")}>
-          <Select className="input" id="f-harness-mode" aria-label={t("Installation mode", "安装模式")} value={config.harness_mode}
-            onValueChange={(harness_mode) => changes({harness_mode, harness_version: ""})}
-            options={modes.map((mode) => ({ value: mode, label: mode + (versions?.modes[mode]?.length ? "" : t(" (not installed)", "（未安装）")) }))} />
-        </Field>}
-        {versions && <Field label={t("Installation version", "安装版本")}>
-          <Select className="input" id="f-harness-version" aria-label={t("Installation version", "安装版本")} value={config.harness_version}
-            onValueChange={(harness_version) => changes({harness_version})} options={[
-              { value: "", label: t("Automatic, highest verified version", "自动选择最高已验证版本") },
-              ...(versions.modes[config.harness_mode] ?? []).map(({ version, verified }) =>
-                ({ value: version, label: version + (verified ? "" : t(" (unverified)", "（未验证）")) })),
-            ]} />
-        </Field>}
-      </fieldset>
-    </section>
-
-    <section className="card grid gap-4 p-5" aria-labelledby="launch-strategy">
-      <h2 id="launch-strategy" className="font-semibold">{t("Solver and improvement strategy", "求解与改进策略")}</h2>
-      <fieldset disabled={disabled} className="grid min-w-0 gap-4 sm:grid-cols-2">
-        <Field label={t("Solver backend", "求解后端")} {...serverField("f-task-backend")}>
-          <Select className="input" id="f-task-backend" aria-label={t("Solver backend", "求解后端")} value={config.task_backend} onValueChange={(value) => {
-            const task_backend = value === "openai" ? "openai" : "mock";
-            changes({ task_backend, task_model: config.task_model === "mock" ? "" : config.task_model });
-          }} {...fieldAttributes("f-task-backend")} options={[{ value: "mock", label: "mock" }, { value: "openai", label: "openai" }]} />
-        </Field>
-        <Field label={t("Solver model", "求解模型")} required={config.task_backend === "openai"} {...serverField("f-task-model")}>
-          <ModelSuggestions id="f-task-model" label={t("Solver model", "求解模型")} options={catalogue.task_models}
+        {source === "vllm" ? <LocalModel {...{config, changes, disabled, t}} />
+          : <Field label={t("Solver model", "求解模型")} required={config.task_backend === "openai"} {...serverField("f-task-model")}>
+          <ModelSuggestions id="f-task-model" label={t("Solver model", "求解模型")} options={solverList.models ?? (source === "openai" && usesSavedEndpoint
+              ? catalogue.task_models?.filter(name => name !== "mock") : [])}
             value={config.task_backend === "mock" ? "mock" : config.task_model}
             disabled={config.task_backend === "mock"} {...fieldAttributes("f-task-model")}
             onValueChange={(task_model) => changes({task_model})} />
-        </Field>
-        {config.task_backend === "openai" && <>
-          <Field label={t("Solver base URL", "求解端点 URL")} {...serverField("f-task-base-url")} note={base.task_base_url_reenter ?
+        </Field>}
+        {(source === "openai" || source === "url") && <>
+          <Field label={source === "url" ? t("Service URL", "服务 URL") : t("Solver base URL", "求解端点 URL")} {...serverField("f-task-base-url")} note={source === "url" || !usesSavedEndpoint ? undefined : base.task_base_url_reenter ?
             t("Reenter the endpoint and API key.", "请重新填写端点和密钥。") : base.task_base_url_redacted ?
             t("Configured URL is hidden.", "已隐藏配置的端点。") : undefined}>
-            <input className="input" id="f-task-base-url" value={config.task_base_url} placeholder="https://…/v1"
+            <input className="input" id="f-task-base-url" value={config.task_base_url} placeholder={source === "url" ? "http://127.0.0.1:8000/v1" : "https://…/v1"}
               {...fieldAttributes("f-task-base-url")}
-              onChange={(event) => changes({task_base_url: event.target.value})} />
+              onChange={(event) => changes({task_base_url: event.target.value, task_api_key: "", task_model: ""})} />
           </Field>
-          <Field label={t("Solver API key", "求解 API 密钥")} {...serverField("f-task-api-key")}>
+          <Field label={source === "url" ? t("Service API key (optional)", "服务密钥（可选）") : t("Solver API key", "求解 API 密钥")} {...serverField("f-task-api-key")}>
             <input className="input" id="f-task-api-key" type="password" autoComplete="new-password" value={config.task_api_key}
-              placeholder={base.task_api_key_set ? t("Configured; leave blank to keep", "已配置，留空使用已保存的密钥") : undefined}
+              placeholder={source === "openai" && base.task_api_key_set && usesSavedEndpoint ? t("Configured; leave blank to keep", "已配置，留空使用已保存的密钥") : undefined}
               {...fieldAttributes("f-task-api-key")}
               onChange={(event) => changes({task_api_key: event.target.value})} />
           </Field>
+          <DiscoveryStatus result={solverList} {...{disabled, t}} />
         </>}
-        <Field label={t("Improvement method", "改进方法")}>
-          <Select className="input" id="f-method" aria-label={t("Improvement method", "改进方法")} value={config.method} onValueChange={selectMethod}
-            options={[
-              { value: "none", label: t("No method (baseline only)", "无改进方法（只测量基线）") },
-              ...listedMethods(catalogue).map(({ name }) => ({ value: name,
-                label: labelMethod(name) + (name.startsWith("custom:") ? t(" (custom)", "（自定义）") : "") })),
-            ]} />
-        </Field>
-        <Field label={t("Editor Harness", "改进器 Harness")} {...serverField("f-improver")}>
-          <Select className="input" id="f-improver" aria-label={t("Editor Harness", "改进器 Harness")} value={editor.selected} disabled={editor.single}
-            onValueChange={(improver) => changes({improver, improver_model: ""})} {...fieldAttributes("f-improver")} options={[
-              ...(editor.allowNone ? [{ value: "none", label: "none" }]
-                : editor.choices.length ? [] : [{ value: "", label: t("No CLI configured", "未配置 CLI") }]),
-              ...editor.choices.map(({ name, label }) => ({ value: name, label: label || name })),
-            ]} />
-        </Field>
-        <Field label={t("Editor model", "改进模型")} {...serverField("f-improver-model")}>
-          <ModelSuggestions id="f-improver-model" label={t("Editor model", "改进模型")} options={catalogue.meta_models}
-            disabled={editor.single || editor.selected === "none"}
-            value={config.improver_model} placeholder={editor.choices.find(({name}) => name === editor.selected)?.model}
-            {...fieldAttributes("f-improver-model")}
-            onValueChange={(improver_model) => changes({improver_model})} />
-        </Field>
       </fieldset>
     </section>
 
     <section className="card grid gap-4 p-5" aria-labelledby="launch-budget">
       <h2 id="launch-budget" className="font-semibold">{t("Execution budget", "执行预算")}</h2>
-      <fieldset disabled={disabled} className="grid min-w-0 gap-4 sm:grid-cols-3">
-        {counts.map(({key, en, zh, min, max}) => {
+      <fieldset disabled={disabled} className="grid min-w-0 gap-4 sm:grid-cols-2">
+        {improving && <>
+          <div className="sm:col-span-2">
+            <Field label={t("Improvement method", "改进方法")}>
+              <Select className="input" id="f-method" aria-label={t("Improvement method", "改进方法")} value={config.method} onValueChange={selectMethod}
+                options={[
+                  { value: "none", label: t("Choose a method", "请选择改进方法") },
+                  ...listedMethods(catalogue).map(({ name }) => ({ value: name, label: labelMethod(name, t) })),
+                ]} />
+            </Field>
+          </div>
+          <Field label={t("Editor Harness", "改进 Harness")} {...serverField("f-improver")}>
+            <Select className="input" id="f-improver" aria-label={t("Editor Harness", "改进 Harness")} value={editor.selected} disabled={editor.single}
+              onValueChange={(improver) => improver !== editor.selected && changes({improver, ...cliConnection})} {...fieldAttributes("f-improver")} options={[
+                ...(editor.allowNone ? [{ value: "none", label: "none" }]
+                  : editor.choices.length ? [] : [{ value: "", label: t("No CLI configured", "未配置 CLI") }]),
+                ...editor.choices.map(({ name, label }) => ({ value: name, label: label || name })),
+              ]} />
+          </Field>
+          {canConnect && <Field label={t("Editor model source", "改进模型来源")} {...serverField("f-meta-source")}>
+            <Select className="input" id="f-meta-source" aria-label={t("Editor model source", "改进模型来源")}
+              value={config.meta_source || "cli"} {...fieldAttributes("f-meta-source")}
+              onValueChange={value => {
+                if (value !== (config.meta_source || "cli")) changes(editorConnection(value, editor.selected));
+              }} options={[
+                {value: "cli", label: t("Use CLI settings", "跟随 CLI 配置")},
+                {value: "api", label: t("Model API", "模型 API")},
+                {value: "url", label: t("Existing service URL", "已有服务 URL")},
+                {value: "vllm", label: t("Local directory · vLLM", "本地模型目录 · vLLM")},
+              ]} />
+          </Field>}
+          {connection && <p className="text-sm text-muted sm:col-span-2">
+            {editor.selected === "codex"
+              ? t("Codex requires the Responses API with tool calling.", "Codex 需要支持工具调用的 Responses 接口。")
+              : t("DSH requires Chat Completions with tool calling.", "DSH 需要支持工具调用的 Chat Completions 接口。")}
+          </p>}
+          {connection === "vllm" ? <LocalModel editor {...{config, changes, disabled, t}} /> : <>
+            {connection && <>
+              <Field label={connection === "api" ? t("Editor base URL", "改进端点 URL") : t("Editor service URL", "改进服务 URL")}
+                required {...serverField("f-meta-base-url")}>
+                <input className="input" id="f-meta-base-url" value={config.meta_base_url ?? ""}
+                  placeholder={connection === "api" ? "https://…/v1" : "http://127.0.0.1:8000/v1"}
+                  {...fieldAttributes("f-meta-base-url")}
+                  onChange={event => changes({meta_base_url:event.target.value, meta_api_key:"", improver_model:""})} />
+              </Field>
+              <Field label={connection === "api" ? t("Editor API key", "改进 API 密钥") : t("Editor key (optional)", "改进服务密钥（可选）")}
+                required={connection === "api"} {...serverField("f-meta-api-key")}>
+                <input className="input" id="f-meta-api-key" type="password" autoComplete="new-password"
+                  value={config.meta_api_key ?? ""} {...fieldAttributes("f-meta-api-key")}
+                  onChange={event => changes({meta_api_key:event.target.value})} />
+              </Field>
+            </>}
+            <Field label={t("Editor model", "改进模型")} required={!!connection}
+              note={canConnect && !connection && !cliModels?.length
+                ? t("No local model list. Leave blank for the CLI default.", "未找到本地模型列表，留空使用 CLI 默认模型。") : undefined}
+              {...serverField("f-improver-model")}>
+              {connection || cliModels?.length ?
+                <ModelSuggestions {...editorInput} label={t("Editor model", "改进模型")} options={connection ? editorList.models : cliModels}
+                  onValueChange={value => changes({improver_model:value.trimStart()})} /> :
+                <input className="input" {...editorInput} aria-label={t("Editor model", "改进模型")}
+                  autoComplete="off" autoCapitalize="none" spellCheck={false}
+                  onChange={event => changes({ improver_model: event.currentTarget.value.trimStart() })} />}
+            </Field>
+            {connection && <DiscoveryStatus editor result={editorList} {...{disabled, t}} />}
+          </>}
+        </>}
+        {counts.filter(({ key }) => key === "jobs" || (improving && key === "rounds")).map(({key, en, zh, min, max}) => {
           const id = `f-${key}`;
           const inactive = key === "rounds" && config.method === "none";
           const issue = !inactive && touched[key] && invalid.some(row => row.key === key)

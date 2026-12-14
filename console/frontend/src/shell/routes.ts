@@ -20,7 +20,6 @@ export const navSections: readonly NavSection[] = [
       { label: ['Launch experiment', '启动实验'], href: '/launch.html', icon: 'launch' },
       { label: ['Trace', '轨迹'], href: '/#/trace', icon: 'trace' },
       { label: ['Version', '版本'], href: '/#/version', icon: 'version' },
-      { label: ['Evaluate', '评测'], href: '/submit.html', icon: 'evaluate' },
       { label: ['Evidence export', '证据导出'], href: '/evidence.html', icon: 'evidence' },
     ],
   },
@@ -48,5 +47,6 @@ export function activeHref(url: URL): string {
     return '/#/runs'
   }
   if (pathname === '/trace.html') return '/#/trace'
+  if (pathname === '/submit.html') return '/launch.html'
   return pathname
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { FilterBar } from '../../components/patterns/FilterBar';
 import { EmptyState, Skeleton, Tooltip } from '../../components/primitives/Feedback';
 import PageHeader from '../../components/primitives/PageHeader';
@@ -73,7 +73,6 @@ export default function PluginLibraryPage() {
     void setQuery(params => { if (value) params.set('ref', value); else params.delete('ref'); }, { replace });
   }
 
-  useEffect(() => { document.title = 'HarnessGrad · ' + title; }, [title]);
   const backgroundRefreshing = listing.data?.refreshing === true && !listing.error;
   const busy = listing.loading || (listing.refreshing && (explicit || !backgroundRefreshing));
   const failed = Boolean(listing.error && (explicit || !listing.data));

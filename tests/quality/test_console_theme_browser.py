@@ -52,10 +52,13 @@ def serve_console(route):
             return route.fulfill(json={'row': row, 'rounds': rounds})
     if url.path == '/api/scenarios':
         return route.fulfill(json={'items': []})
+    if url.path == '/api/runs/console-measured/baseline':
+        return route.fulfill(json={'status': 'ready', 'score': 0, 'version': 'fixture', 'tasks': {'a': 0},
+            'config': {'dataset': 'fixture', 'harness': 'loop', 'harness_mode': '', 'harness_version': '',
+                       'task_backend': 'mock', 'task_model': 'mock', 'task_base_url': '',
+                       'jobs': 1, 'trials': 1, 'sampling': 'all'}})
     if url.path == '/api/launch/form':
         return route.fulfill(json={'datasets': [{'name': 'fixture'}], 'harnesses': ['loop']})
-    if url.path == '/api/custom-methods/template':
-        return route.fulfill(json={'source': PYTHON_SOURCE})
     if url.path == '/api/harness/candidates':
         return route.fulfill(json={'rows': [{'dir': 'theme-copy', 'files': list(HARNESS_FILES)}]})
     if url.path == '/api/harness/file':
@@ -244,20 +247,6 @@ def test_harness_code_and_diff_follow_live_theme_changes(themed_page):
     page.get_by_role('alertdialog').get_by_role('button', name='Leave', exact=True).click()
     expect(editor.get_by_text('"limit"', exact=True)).to_have_css('color', colors['code-name'])
     expect(editor.get_by_text('42', exact=True)).to_have_css('color', colors['code-number'])
-
-
-def test_method_source_follows_live_theme_changes(themed_page):
-    page, theme = themed_page
-    page.goto(BASE + '/launch.html')
-    page.get_by_text('Create a custom RSI method', exact=True).click()
-    page.get_by_role('button', name='Load no-op template').click()
-
-    editor = page.get_by_label('Python method source')
-    playwright.expect(editor).to_contain_text('example')
-    expect_python_palette(editor, palette(page, theme), "'example'")
-    colors = switch_theme(page, 'dark' if theme == 'light' else 'light')
-    expect_python_palette(editor, colors, "'example'")
-    playwright.expect(page.locator('#custom-method-source .cm-gutters')).to_have_css('border-right-color', colors['n-200'])
 
 
 def test_runs_colors_follow_the_selected_theme(themed_page):

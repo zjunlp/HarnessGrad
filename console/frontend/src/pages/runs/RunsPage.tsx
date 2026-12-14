@@ -192,7 +192,7 @@ export default function RunsPage() {
             : listData ? filtered.length + ' / ' + rows.length + ' ' + t('runs', '条实验') : '—'}
         </span>
         <SearchInput id="f-q" className="ms-auto w-full sm:w-52"
-          label={t('Search by run ID or method', '按实验 ID 或方法搜索')}
+          label={t('Search by name, run ID or method', '按实验名称、ID 或方法搜索')}
           placeholder={t('Search runs…', '搜索实验…')} value={filters.search} disabled={loadingList}
           onChange={search => applyFilters({ search })} />
       </FilterBar>

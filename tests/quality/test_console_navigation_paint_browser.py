@@ -60,7 +60,7 @@ def test_navigation_keeps_one_document_and_sidebar():
         expect(sidebar).to_have_css("width", "56px")
         links = sidebar.locator(".nav-item")
         expected_links = [
-            "/#/runs", "/launch.html", "/#/trace", "/#/version", "/submit.html", "/evidence.html",
+            "/#/runs", "/launch.html", "/#/trace", "/#/version", "/evidence.html",
             "/domain.html", "/plugins.html", "/harness.html", "/evolve.html",
         ]
         assert links.evaluate_all("nodes => nodes.map(node => node.getAttribute('href'))") == expected_links
@@ -93,5 +93,43 @@ def test_navigation_keeps_one_document_and_sidebar():
         expect(bar).to_have_attribute("data-test-continuity", "persistent")
         page.go_back()
         expect(page.locator("#domain-goal")).to_be_visible()
+        # Let the history traversal settle before checking a fresh sidebar click.
+        page.wait_for_function("!document.documentElement.dataset.viewMotion && !document.querySelector('dialog[open]')")
+        first_paint = page.evaluate("""async () => {
+            const main = document.querySelector('#console-main');
+            const open = href => document.querySelector('#sidebar a[href="' + href + '"]').click();
+            open('/#/runs');
+            await new Promise(requestAnimationFrame);
+            return {
+                runs: Boolean(main.querySelector('#view-runs')),
+                previous: Boolean(main.querySelector('#domain-goal')),
+                transition: document.documentElement.dataset.viewMotion ?? null,
+            };
+        }""")
+        assert first_paint == {"runs": True, "previous": False, "transition": None}
+        page.evaluate("""() => {
+            for (const href of ['/domain.html', '/#/runs', '/domain.html']) {
+                document.querySelector('#sidebar a[href="' + href + '"]').click();
+            }
+        }""")
+        expect(active).to_have_attribute("href", "/domain.html")
+        expect(page.locator("#domain-goal")).to_be_visible()
+        expect(page.locator("#view-runs")).to_have_count(0)
+        page.go_back()
+        expect(active).to_have_attribute("href", "/#/runs")
+        page.go_forward()
+        expect(page.locator("#domain-goal")).to_be_visible()
+        expect(bar).to_have_attribute("data-test-continuity", "persistent")
+        expect(page).to_have_title("HarnessGrad · 领域定制")
+        # Same-document navigation, including a locale change on the current page.
+        for language in ("zh", "en"):
+            if language == "en":
+                page.click("#shell-toggle-language")
+                expect(page).to_have_title("HarnessGrad · Personal workspace")
+            for href in expected_links:
+                link = sidebar.locator(f'.nav-item[href="{href}"]')
+                link.click()
+                expect(active).to_have_attribute("href", href)
+                expect(page).to_have_title("HarnessGrad · " + link.get_attribute("aria-label"))
         assert len(visits) == 1, visits
         browser.close()

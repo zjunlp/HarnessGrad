@@ -1,14 +1,34 @@
 import { ApiError, getJson } from "../../core/http";
+import type { RunRow, Translate } from "../observability/model";
+import type { Version } from "../observability/LibraryDetails";
+import { versionTitle } from "../observability/versionLabels";
 
 export type Source = {
   id: string;
   label: string;
-  kind: "candidate" | "loop" | "builtin";
+  kind: "candidate" | "loop" | "builtin" | "library";
+  version?: Version;
+  library?: string;
+  endpoint?: string;
   files: string[];
   name: string;
   snapshot?: string;
 };
-export type RunSource = { id: string; kind?: string; rounds: number };
+export type RunSource = RunRow;
+
+export function sourceName(source: Source, t: Translate) {
+  return source.version ? source.library + " / " + versionTitle(source.version, t) : source.label;
+}
+
+export async function openLibrary(source: Source, signal: AbortSignal): Promise<Source> {
+  if (!source.endpoint || !source.version) throw new Error("Invalid version");
+  const snapshot = await getJson<{ files: BaseFile[]; manifest?: { entrypoint?: string; name?: string } }>(source.endpoint, { signal });
+  const entry = snapshot.manifest?.entrypoint;
+  const files = snapshot.files.map(f => f.path).filter(path => /\.(py|json|md|txt|lock|toml|ya?ml|[cm]?[jt]sx?|sh)$/i.test(path));
+  if (entry && files.includes(entry)) files.unshift(...files.splice(files.indexOf(entry), 1));
+  const stem = snapshot.manifest?.name?.replace(/[^A-Za-z0-9._-]+/g, "-") || "harness";
+  return { ...source, files, name: stem + "-" + source.version?.number };
+}
 export type Catalogue = { candidates: Source[]; builtins: Source[]; runs: RunSource[] };
 
 type CandidateRow = {
@@ -49,7 +69,7 @@ export async function loadCatalogue(signal?: AbortSignal): Promise<Catalogue> {
           files: (row.files ?? []).map(({ path }) => path),
         })),
     ],
-    runs: (runs.rows ?? []).filter((run) => run.rounds > 0).slice(0, 200),
+    runs: (runs.rows ?? []).filter((run) => (run.rounds ?? 0) > 0),
   };
 }
 
@@ -71,6 +91,13 @@ export type Document = {
 export async function readFile(source: Source, path: string, signal?: AbortSignal) {
   const params = new URLSearchParams({ path });
   let endpoint = "/api/base/file";
+  if (source.kind === "library") {
+    if (!source.endpoint) throw new Error("Invalid version");
+    const preview = await getJson<{ text: string; unavailable?: string }>(
+      source.endpoint + "?" + new URLSearchParams({ file: path }), { signal });
+    if (preview.unavailable || typeof preview.text !== "string") throw new Error("Preview unavailable: " + path);
+    return { text: preview.text, truncated: false };
+  }
   if (source.kind === "candidate") {
     endpoint = "/api/harness/file";
     params.set("candidate", source.name);

@@ -1,7 +1,10 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import Popover from "../../components/primitives/Popover";
 import { useI18n } from "../../core/preferences";
 import { useResource } from "../../core/resources";
+import { LibraryGroup } from "../observability/LibraryGroup";
+import { matches, RunGroups, useLibraries } from "../observability/RunPicker";
+import { versionTitle } from "../observability/versionLabels";
 import { errorText, type Catalogue, type Source } from "./model";
 
 type Props = {
@@ -12,66 +15,95 @@ type Props = {
   onCopy: (run: string, round: number) => Promise<boolean>;
 };
 
+function SourceGroup({ label, count, children }: { label: string; count: number; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(true);
+  return <section className="picker-group">
+    <button type="button" className="picker-heading" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      <span>{label}</span><span>{count}</span>
+    </button>
+    {expanded && children}
+  </section>;
+}
+
 export function SourcePicker({ catalogue, current, copying, onSource, onCopy }: Props) {
   const { t } = useI18n();
   const search = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
   const [run, setRun] = useState<string | null>(null);
+  const resource = useLibraries(open);
+  const libraries = resource.data?.libraries ?? [];
   const roundResource = useResource<{ rounds?: { round: number }[]; curve?: { round: number }[] }>(
-    run ? `/api/runs/${encodeURIComponent(run)}` : null,
+    open && run ? "/api/runs/" + encodeURIComponent(run) : null,
   );
   const result = roundResource.data;
-  const rounds = [...new Set((result?.rounds ?? result?.curve ?? []).map((entry) => entry.round).filter(Number.isInteger))];
-  const term = query.trim().toLowerCase();
-  const sources = [...(catalogue?.candidates ?? []), ...(catalogue?.builtins ?? [])]
-    .filter((entry) => entry.label.toLowerCase().includes(term));
-  const runs = (catalogue?.runs ?? []).filter((entry) => entry.id.toLowerCase().includes(term));
+  const rounds = [...new Set((result?.rounds ?? result?.curve ?? []).map(entry => entry.round).filter(Number.isInteger))];
+  const term = query.trim();
+  const groups = [
+    { key: "candidate", label: t("Candidates", "候选"), items: catalogue?.candidates ?? [] },
+    { key: "builtin", label: t("Built-in", "内置"), items: catalogue?.builtins ?? [] },
+  ];
+  const filters = [
+    { key: "all", label: t("All", "全部"), count: null },
+    { key: "library", label: t("Library", "版本库"), count: libraries.reduce((n, lib) => n + lib.versions.length, 0) },
+    ...groups.map(g => ({ ...g, count: g.items.length })),
+    { key: "run", label: t("Runs", "实验"), count: catalogue?.runs.length ?? 0 },
+  ];
+  const show = (key: string) => filter === "all" || filter === key;
   return (
     <Popover anchorId="source-picker-button" id="source-picker-options" containerClassName="harness-source-picker min-w-0"
-      panelClassName="harness-source-menu flex flex-col gap-3 p-3" label={t("Switch version", "切换版本")}
-      open={open} onOpenChange={setOpen} initialFocus={search} width={512} maxHeight={400} align="end">
-      {close => <>
+      panelClassName="harness-source-menu version-chooser" label={t("Switch version", "切换版本")}
+      open={open} onOpenChange={setOpen} initialFocus={search} width={560} maxHeight={565} align="end">
+      {close => open && <>
         <input ref={search} className="input w-full" type="search" id="source-search"
-          aria-label={t("Search versions", "搜索版本")} placeholder={t("Candidate, run or baseline", "候选名、实验或基线")}
-          value={query} onChange={(event) => setQuery(event.target.value)} />
-        <div id="source-list" aria-label={t("Harness versions", "Harness 版本")} className="grid min-h-0 gap-1 overflow-y-auto">
-          {sources.map((source) =>
-            <button key={source.id} type="button" data-source={source.id} data-kind={source.kind} disabled={copying}
-              className="harness-list-item" aria-pressed={current?.id === source.id}
-              onClick={async () => { if (await onSource(source)) close(); }}>
-              <span className="break-all font-mono">{source.label}</span>
-              <span className="text-xs text-muted">{source.kind === "candidate" ? t("Candidate", "候选") : t("Baseline", "基线")}</span>
-            </button>,
-          )}
-          {runs.map((entry) => (
-            <div key={entry.id}>
-              <button type="button" className="harness-list-item w-full" data-source={`run:${entry.id}`} data-kind="run"
-                aria-expanded={run === entry.id} disabled={copying} onClick={() => {
-                  setRun(run === entry.id ? null : entry.id);
-                  if (run !== entry.id) roundResource.refresh();
-                }}>
-                <span className="break-all font-mono">{entry.id}</span>
-                <span className="text-xs text-muted">{t("Run", "实验")}</span>
-              </button>
-              {run === entry.id && (
-                <div className="flex min-h-11 flex-wrap items-center gap-2 px-2 py-2">
-                  {roundResource.loading || roundResource.refreshing
-                    ? <p role="status" className="text-sm text-muted">{t("Loading rounds…", "读取轮次…")}</p>
-                    : roundResource.error
-                      ? <p role="status" className="text-sm text-muted">{errorText(roundResource.error)}</p>
-                      : rounds.length
-                        ? rounds.map((round) => <button key={round} type="button" className="btn btn--sm" data-copy={entry.id} data-round={round}
-                            disabled={copying} aria-label={t(`Copy round ${round}`, `复制第 ${round} 轮`)}
-                            onClick={async () => { if (await onCopy(entry.id, round)) close(); }}>r{round}</button>)
-                        : <p className="text-sm text-muted">{t("No recorded rounds", "没有记录轮次")}</p>}
-                </div>
-              )}
-            </div>
-          ))}
-          {!sources.length && !runs.length && (
-            <p className="p-2 text-sm text-muted">{catalogue ? t("No matching versions", "没有匹配的版本") : t("Loading versions…", "读取版本…")}</p>
-          )}
+          aria-label={t("Search versions", "搜索版本")} placeholder={t("Search library, version, method or run ID", "搜索库名、版本号、改进方法或实验 ID")}
+          value={query} onChange={event => setQuery(event.target.value)} />
+        <div className="picker-filters" role="group" aria-label={t("Version source", "版本来源")}>
+          {filters.map(g => <button type="button" key={g.key} data-filter={g.key} aria-pressed={filter === g.key}
+            onClick={() => { setFilter(g.key); setRun(null); }}>{g.label} {g.count != null && <small>{g.count}</small>}</button>)}
+        </div>
+        <div id="source-list" key={filter + ":" + term} className="picker-results" aria-label={t("Harness versions", "Harness 版本")}>
+          {show("library") && <>
+            {resource.loading && <p className="picker-empty" role="status">{t("Loading libraries…", "正在读取版本库…")}</p>}
+            {resource.error && <p className="picker-empty">{t("Library unavailable.", "版本库暂不可用。")} <button
+              className="underline" type="button" onClick={resource.refresh}>{t("Retry", "重试")}</button></p>}
+            {libraries.map((lib, index) => <LibraryGroup key={lib.id} library={lib} query={term} current={current?.id}
+              initial={current?.kind === "library" ? lib.versions.some(v => v.ref === current.id) : index === 0}
+              disabled={copying} select={async v => {
+                if (await onSource({ id: v.ref, name: v.id, label: versionTitle(v, t), version: v, library: lib.name,
+                  endpoint: "/api/harness/libraries/" + lib.id + "/" + v.id, kind: "library", files: [] })) close();
+              }} />)}
+          </>}
+          {groups.map(group => {
+            if (!show(group.key)) return null;
+            const items = group.items.filter(item => matches(term, item.name, item.label, item.snapshot));
+            return items.length > 0 && <SourceGroup key={group.key} label={group.label} count={items.length}>
+              {items.map(item => <button key={item.id} type="button" data-source={item.id} data-kind={item.kind} disabled={copying}
+                className="picker-option" title={item.label} aria-pressed={current?.id === item.id}
+                onClick={async () => { if (await onSource(item)) close(); }}>
+                <span className="min-w-0 flex-1 truncate font-mono">{item.label}</span>
+                {current?.id === item.id && <span className="picker-tag">{t("Current", "当前")}</span>}
+                <span className="text-xs text-muted">{item.kind === "builtin" ? t("Read-only", "只读")
+                  : t(item.files.length + " files", item.files.length + " 个文件")}</span>
+              </button>)}
+            </SourceGroup>;
+          })}
+          {show("run") && !!catalogue?.runs.length && <RunGroups runs={catalogue.runs} libraries={libraries} query={term}
+            selected={run} disabled={copying} select={id => setRun(id === run ? null : id)}
+            rounds={id => <div className="flex min-h-11 flex-wrap items-center gap-2 px-2 py-2">
+              {roundResource.loading || roundResource.refreshing
+                ? <p role="status" className="text-sm text-muted">{t("Loading rounds…", "读取轮次…")}</p>
+                : roundResource.error
+                  ? <p role="status" className="text-sm text-muted">{errorText(roundResource.error)}</p>
+                  : rounds.length
+                    ? <><span className="text-xs text-muted">{t("Copy as candidate", "复制为候选")}</span>
+                      {rounds.map(round => <button key={round} type="button" className="btn btn--sm" data-copy={id} data-round={round}
+                        disabled={copying} aria-label={t("Copy round " + round, "复制第 " + round + " 轮")}
+                        onClick={async () => { if (await onCopy(id, round)) close(); }}>r{round}</button>)}</>
+                    : <p className="text-sm text-muted">{t("No recorded rounds", "没有记录轮次")}</p>}
+            </div>} />}
+          <p className="picker-empty picker-no-matches">{catalogue ? t("No matching versions", "没有匹配的版本") : t("Loading versions…", "读取版本…")}</p>
         </div>
       </>}
     </Popover>

@@ -890,24 +890,22 @@ def c6_3(t: UAT):
     sha = (row.get("harness_sha") or "")[:8]
     if not sha:
         raise Fail(f"该轮没有 harness_sha（接口为空）| url={p.url}")
-    link = p.locator(f'#run-rail tr[data-round="{rnd}"] td.row-id a')
-    link.wait_for()
-    if link.inner_text().strip() != sha:
-        raise Fail(f"分数旁的链接未显示接口中的 harness sha {sha} | {t.where(p, '#run-rail')}")
-    t.obs["rail_sha_link"] = True
-    link.click()
-    t.wait(p, "() => location.hash.startsWith('#/harness')", "跳到改 harness")
-    # hash 变了不等于编辑器已经画到这一轮：显式等 diff 头出现且写着 round-N
-    ed = t.wait(p, f"() => {{ const h = document.querySelector('#h-editor .diff-head');"
-                   f" const v = h ? h.innerText.replace(/\\s+/g,' ').trim() : '';"
-                   f" return v.includes('round-{rnd}') ? v : ''; }}", f"r{rnd} 的 diff 头")
-    _wait_version_round(t, p, tgt["id"], rnd)
-    h = t.harness(p)
-    if h["run"] != tgt["id"] or h["roundVal"] != rnd:
-        raise Fail(f"点 r{rnd} 后落到的不是同一 run/轮：run={h['run']} round={h['roundVal']} | url={p.url} dom={trunc(ed)}")
-    if sha not in ed:
-        raise Fail(f"diff 头没有出现该轮 harness sha {sha} | url={p.url} sel=#h-editor .diff-head dom={trunc(ed)}")
-    return f"点 r{rnd} 的 {sha} 链接后打开同一实验和轮次，diff 头也显示该 sha"
+    button = p.locator(f'#run-rail tr[data-round="{rnd}"] td.row-id button')
+    button.wait_for()
+    if button.inner_text().strip() != sha:
+        raise Fail(f"分数旁的按钮未显示接口中的 harness sha {sha} | {t.where(p, '#run-rail')}")
+    before = p.url
+    button.click()
+    panel = p.locator('#run-round[open] [data-recorded-run]')
+    head = panel.locator('.diff-head')
+    head.wait_for()
+    if (p.url != before or panel.get_attribute("data-recorded-run") != tgt["id"]
+            or panel.get_attribute("data-recorded-round") != str(rnd)):
+        raise Fail(f"未在当前页面打开指定实验的 r{rnd} | {t.where(p, '#run-round')}")
+    if sha not in head.inner_text():
+        raise Fail(f"diff 头没有出现该轮 harness sha {sha} | {t.where(p, '#run-round .diff-head')}")
+    t.obs["rail_sha_button"] = True
+    return f"点 r{rnd} 的 {sha} 按钮后在当前页打开同一实验和轮次，diff 头也显示该 sha"
 
 
 @check("6-4", "6 实验详情", "running 的 run 不显示分数（列表只显示进度）", "S2")
@@ -2211,9 +2209,7 @@ def write_record(t: UAT, auto, passed, blocked: int, partial: str = "",
         "",
         "## 手工补充（自动检查之外，本次观察）",
         "",
-        *(["- 分数旁的 harness sha " + ("是可点的 `<a>`。" if t.obs.get("rail_sha_link")
-            else "是纯文本（`td.row-id`），没有 `<a>`；能点的是整行，点下去会跳到该轮的 diff"
-                 "（可点路径在，但 sha 本身不可聚焦）。")] if "rail_sha_link" in t.obs else []),
+        *(["- 点击分数旁的 Harness 摘要可在当前页面查看该轮改动。"] if t.obs.get("rail_sha_button") else []),
         *([f"- 在改 harness 里选中 run + 轮次后，URL 是 `{t.obs['harness_hash']}`"
            + ("：run/轮次只存在内存里，刷新会回到默认 run 的最后一轮，"
               "所以没法把“某一轮的 diff”发给别人。" if t.obs.get("harness_hash") == "#/harness"

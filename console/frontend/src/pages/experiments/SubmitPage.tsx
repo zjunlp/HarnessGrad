@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { FieldError, FieldLabel } from "../../components/primitives/Feedback";
-import PageHeader from "../../components/primitives/PageHeader";
 import Select from "../../components/primitives/Select";
 import { ApiError } from "../../core/http";
 import { navigate, useConsoleLocation } from "../../core/navigation";
 import { useI18n } from "../../core/preferences";
 import { usePollingResource, useResource } from "../../core/resources";
 import { useDialog } from "../../shell/useDialog";
+import ArchiveInput, { ArchiveRequirements } from "./ArchiveInput";
 import SubmissionResults from "./SubmissionResults";
 import {
   archiveIssue, demoSubmission, enrichSubmission, problemFrom, problemText, scenarioReason,
@@ -52,13 +52,11 @@ export default function SubmitPage() {
   const [finishedCandidate, setFinishedCandidate] = useState<string | null>(null);
   const [fileIssue, setFileIssue] = useState<"format" | "size" | null>(null);
   const [prefillProblem, setPrefillProblem] = useState<SubmissionProblem | null>(null);
-  const [dragging, setDragging] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [uploading, setUploading] = useState(false);
   const [acknowledgement, setAcknowledgement] = useState<Receipt | null>(null);
   const [local, setLocal] = useState<Receipt | null>(null);
   const [demo, setDemo] = useState<(typeof demoStates)[number] | null>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
   const submitButton = useRef<HTMLButtonElement>(null);
   const uploadLocked = useRef(false);
   const mounted = useRef(false);
@@ -143,7 +141,6 @@ export default function SubmitPage() {
     setSelection(null);
     setPrefillProblem(null);
     setFileIssue(null);
-    if (fileInput.current) fileInput.current.value = "";
   }
 
   function receiptHref(id: string) {
@@ -219,8 +216,7 @@ export default function SubmitPage() {
     : "";
   const demoLabels = [t("Rejected", "被拒"), t("Queued", "排队"), t("Scored", "出分"), t("Failed", "失败")];
 
-  return <div className="page page--centered">
-    <PageHeader title={t("Evaluate", "评测")} />
+  return <>
     <div id="submit-global-error" className="error break-words" role="alert" data-visible={Boolean(error)} hidden={!error}>
       {error && <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <div className="flex-[1_1_14rem]">
@@ -233,25 +229,7 @@ export default function SubmitPage() {
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
       <form className="card grid gap-4" onSubmit={review} aria-labelledby="submit-form-title">
         <h2 id="submit-form-title">{t("New submission", "新提交")}</h2>
-        <input id="archive" ref={fileInput} type="file" accept=".tar,.gz,.tgz,.zip,application/gzip,application/x-tar,application/zip"
-          hidden onChange={(event) => { chooseFile(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
-        <button id="dropzone" type="button" aria-describedby={fileError ? "upload-help submit-file-error" : "upload-help"}
-          aria-invalid={Boolean(fileError) || undefined} disabled={uploading}
-          className={`grid gap-1 rounded-lg border border-dashed px-5 py-6 text-center hover:border-accent hover:bg-accent-soft ${dragging ? "border-accent bg-accent-soft" : "border-line bg-inset"}`}
-          onClick={() => fileInput.current?.click()}
-          onDragOver={(event) => { event.preventDefault(); if (!uploading) setDragging(true); }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(event) => {
-            event.preventDefault();
-            setDragging(false);
-            if (!uploading) chooseFile(event.dataTransfer.files[0]);
-          }}>
-          <strong className="font-semibold">{t("Choose or drop a Harness archive", "选择或拖入 Harness 归档")}</strong>
-          <span id="upload-help" className="flex flex-wrap items-baseline justify-center gap-x-2 text-sm text-muted">
-            <span>tar.gz / tar / zip</span>
-            <span className="text-xs">{t("Up to 20 MiB", "最大 20 MiB")}</span>
-          </span>
-        </button>
+        <ArchiveInput chooseFile={chooseFile} disabled={uploading} error={fileError} />
         {fileError && <FieldError id="submit-file-error" className="-mt-2">{fileError}</FieldError>}
         {(prefillPending || selection || prefillProblem) && <div id="file-row" data-prefilled={selection?.candidate ? true : undefined}
           className="flex min-h-11 flex-wrap items-center gap-2 rounded-lg bg-inset px-3 py-2">
@@ -309,13 +287,7 @@ export default function SubmitPage() {
           {demo && <button type="button" className="btn btn--sm" onClick={() => setDemo(null)}>{t("Close demo", "退出演示")}</button>}
         </div>}
       </form>
-      <aside className="grid min-w-0 gap-3 rounded-lg bg-inset p-4" aria-labelledby="submit-boundary-title">
-        <h2 id="submit-boundary-title" className="font-medium">{t("Archive requirements", "归档要求")}</h2>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
-          <dt className="text-muted">{t("Extracted", "解包上限")}</dt><dd>200 MiB</dd>
-          <dt className="text-muted">{t("Entrypoint", "入口")}</dt><dd className="break-words"><code>entrypoint --task task.json --workdir dir</code></dd>
-        </dl>
-      </aside>
+      <ArchiveRequirements />
     </div>
     <SubmissionResults data={data} pendingId={!data && !error ? submissionId : null} log={log} t={t} openReceipt={openReceipt} />
     <dialog id="submit-confirm-dialog" className="dialog" ref={dialog} aria-labelledby="submit-confirm-title" aria-describedby="submit-confirm-description"
@@ -337,5 +309,5 @@ export default function SubmitPage() {
         </div>
       </form>
     </dialog>
-  </div>;
+  </>;
 }

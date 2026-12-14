@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { confirmDiscard, settleConfirmation } from './confirmation';
-import { transitionPage } from './motion';
+import { cancelThemeTransition } from './motion';
 
 export type ConsolePage = 'runs' | 'trace' | 'version' | 'domain' | 'harness'
   | 'launch' | 'submit' | 'evidence' | 'evolve' | 'plugins';
@@ -32,7 +32,6 @@ const entry = 'hgConsoleNavigation';
 let current = new URL(window.location.href);
 const initialPosition: unknown = history.state?.[entry];
 let position = typeof initialPosition === 'number' && Number.isSafeInteger(initialPosition) ? initialPosition : 0;
-let navigationRevision = 0;
 let restoring: (() => void) | null = null;
 let approvedTraversal: { href: string; position: number } | null = null;
 
@@ -55,17 +54,12 @@ current = canonical(current);
 writeLocation(current, true);
 
 function publish(url: URL, updateHistory: () => void) {
-  const pageChanged = consolePage(current) !== consolePage(url);
-  const revision = ++navigationRevision;
-  const commit = () => {
-    if (revision !== navigationRevision) return;
-    updateHistory();
-    current = url;
-    settleConfirmation(false);
-    listeners.forEach((listener) => listener());
-  };
-  if (pageChanged) return transitionPage(commit);
-  commit();
+  // Publish the new route before the next paint, without an outgoing page snapshot.
+  if (consolePage(current) !== consolePage(url)) cancelThemeTransition();
+  updateHistory();
+  current = url;
+  settleConfirmation(false);
+  listeners.forEach((listener) => listener());
 }
 
 function leaveMessage() {
@@ -83,13 +77,13 @@ export async function navigate(href: string, options: { replace?: boolean } = {}
   if (next.href === origin.href) return true;
   const message = leaveMessage();
   if (message && (!await confirmDiscard(message) || current !== origin || restoring || approvedTraversal)) return false;
-  await publish(next, () => writeLocation(next, Boolean(options.replace)));
+  publish(next, () => writeLocation(next, Boolean(options.replace)));
   return current.href === next.href;
 }
 
 function showTraversal(destination: URL, destinationPosition: unknown) {
   const next = canonical(destination);
-  void publish(next, () => {
+  publish(next, () => {
     if (typeof destinationPosition === 'number') position = destinationPosition;
     writeLocation(next, true);
   });

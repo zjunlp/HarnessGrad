@@ -115,6 +115,43 @@ def browser_page(held_responses):
         browser.close()
 
 
+def test_trace_live_round_follows_saved_tasks_without_moving_selection(browser_page):
+    page, _, posts = browser_page
+    expect = playwright.expect
+    tasks = []
+    row = {**RUN, 'status': 'running', 'progress': {'phase': 'evaluating', 'round': '3'}}
+    def detail(route):
+        current = {'round': 3, 'traces': len(tasks)}
+        if row['status'] == 'running':
+            return route.fulfill(json={'row': row, 'rounds': POINTS, 'pending_trace_rounds': [{**current, 'live': True}]})
+        return route.fulfill(json={'row': row, 'rounds': [*POINTS, {**current, 'score': 0.5}]})
+
+    page.route(BASE + '/api/runs/sample', detail)
+    page.route(BASE + '/api/runs/sample/rounds/3/traces', lambda route: route.fulfill(json={'tasks': tasks}))
+    page.goto(BASE + '/trace.html?run=sample&round=2')
+    expect(page.locator('#vhead .detail')).to_have_text('fixture r2')
+    page.get_by_role('button', name='View live round').click()
+    expect(page.locator('#round')).to_have_attribute('value', '3')
+    expect(page.locator('#tasks')).to_contain_text('Waiting for the first saved trace')
+    tasks.append({'name': 'task-3-2.jsonl', 'task_id': 'synthetic-task', 'trial': 2, 'score': 0})
+    expect(page.locator('#vhead .detail')).to_have_text('fixture r3 trial 2', timeout=8000)
+    choose_option(page.locator('#trace-compare'), '0')
+    expect(page.get_by_text('fixture r0 trial 2', exact=True)).to_be_visible()
+    tasks.insert(0, {'name': 'task-3-1.jsonl', 'task_id': 'synthetic-task', 'trial': 1, 'score': None})
+    expect(page.locator('#tasks [data-name]')).to_have_count(2, timeout=8000)
+    expect(page.locator('#tasks [data-name="task-3-1.jsonl"]')).to_contain_text('Trial 1')
+    expect(page.locator('#tasks [data-name="task-3-2.jsonl"]')).to_contain_text('Trial 2')
+    expect(page.locator('#tasks [aria-current=true]')).to_have_attribute('data-name', 'task-3-2.jsonl')
+    expect(page.locator('#tasks [data-name="task-3-1.jsonl"]')).to_contain_text('—')
+    expect(page.locator('#vhead .detail')).to_have_text('fixture r3 trial 2')
+    row['status'] = 'done'
+    tasks[1]['name'] = 'archived-3-2.jsonl'
+    expect(page.locator('#tasks [aria-current=true]')).to_have_attribute('data-name', 'archived-3-2.jsonl', timeout=8000)
+    expect(page.locator('#vhead .detail')).to_have_text('fixture r3 trial 2')
+    expect(page.get_by_text('fixture r0 trial 2', exact=True)).to_be_visible()
+    assert not posts
+
+
 def test_trace_deep_link_preserves_raw_events_and_compares_the_same_trial(browser_page):
     page, requests, posts = browser_page
     expect = playwright.expect
@@ -186,6 +223,76 @@ def test_trace_deep_link_preserves_raw_events_and_compares_the_same_trial(browse
     choose_option(page.get_by_label("Compare this task with"), "0")
     expect(record_divider).to_have_attribute("aria-valuenow", str(int(initial_record_width - 16)))
     assert record.bounding_box()["width"] == initial_record_width - 16
+    assert not posts
+
+
+def test_library_source_opens_original_round_in_place(browser_page):
+    page, requests, posts = browser_page
+    expect = playwright.expect
+    version = {"id": "seed", "ref": "library:loop:seed", "number": "v1.0", "label": "Seed",
+               "parent": None, "files": 0, "created": 0, "origin": {"kind": "round", "run": "sample", "round": 0}}
+    page.route(BASE + "/api/harness/libraries", lambda route: route.fulfill(json={
+        "libraries": [{"id": "loop", "name": "Loop", "versions": [version]}]}))
+    page.route(BASE + "/api/harness/libraries/loop/seed", lambda route: route.fulfill(json={"files": []}))
+    url = BASE + "/#/version?library=loop&node=seed"
+    page.goto(url)
+    expect(page.get_by_role("button", name="Source files")).to_have_attribute("aria-pressed", "true")
+    page.get_by_role("button", name="sample · r0").click()
+    expect(page.get_by_role("button", name="Original round")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".diff-head")).to_contain_text("Recorded patch")
+    expect(page.locator('.library-workspace a[aria-current="true"]')).to_contain_text("Seed")
+    expect(page).to_have_url(url)
+    assert ("/api/runs/sample/rounds/0", {}) in requests
+    assert not posts
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_library_measurement_uses_exact_run_and_round_without_leaving_tree(browser_page, manual):
+    page, _, posts = browser_page
+    expect = playwright.expect
+    origin = {"kind": "base", "name": "loop"} if manual else {"kind": "round", "run": "sample", "round": 0}
+    measurements = [{"run": run, "round": 2, "at": 0, "tasks": 2, "dataset": "demo"}
+                    for run in ("sample", "other")]
+    node = {"id": "seed", "ref": "library:loop:seed", "number": "v1.0", "label": "Seed", "parent": None,
+            "files": 0, "created": 0, "origin": origin, "measurements": measurements}
+    page.route(BASE + "/api/harness/libraries", lambda route: route.fulfill(json={
+        "libraries": [{"id": "loop", "name": "Loop", "versions": [node]}]}))
+    page.route(BASE + "/api/harness/libraries/loop/seed", lambda route: route.fulfill(json={"files": []}))
+    page.route(BASE + "/api/runs/other/rounds/2", lambda route: route.fulfill(json={
+        "round": 2, "has_patch": False, "traces": 1, "verdicts": 1}))
+    url = BASE + "/#/version?library=loop&node=seed"
+    page.goto(url)
+    for run in ("sample", "other"):
+        page.get_by_role("button", name="Measurements", exact=True).click()
+        page.locator("#library-measurements").get_by_role("button", name=run + " · r2").click()
+        expect(page.get_by_role("button", name="Original round")).to_have_attribute("aria-pressed", "true")
+        expect(page.get_by_role("link", name="Open trace")).to_have_attribute("href", f"/trace.html?run={run}&round=2")
+        expect(page.locator(".ln.add")).to_have_count(1 if run == "sample" else 0)
+        expect(page.locator('.library-workspace a[aria-current="true"]')).to_contain_text("Seed")
+        expect(page).to_have_url(url)
+    if not manual:
+        page.get_by_role("button", name="sample · r0").click()
+        expect(page.locator('[data-recorded-run="sample"][data-recorded-round="0"] .diff-head')).to_be_visible()
+        expect(page).to_have_url(url)
+    assert not posts
+
+
+def test_runs_show_changes_and_rounds_in_place(browser_page):
+    page, _, posts = browser_page
+    expect = playwright.expect
+    rounds = [*POINTS[:-1], {**POINTS[-1], "harness_sha": "abcdefgh"}]
+    page.route(BASE + "/api/runs/sample", lambda route: route.fulfill(json={"row": RUN, "rounds": rounds}))
+    url = BASE + "/#/runs/sample"
+    page.goto(url)
+    drawer = page.get_by_role("dialog", name="Original round")
+    for selector, rnd in [("#go-harness", 2), ('tr[data-round="0"] button', 0),
+                          ('tr[data-round="1"] td:nth-child(2)', 1), ('tr[data-round="2"] .row-id button', 2)]:
+        page.locator("#run-rail " + selector).click()
+        expect(drawer.locator(f'[data-recorded-run="sample"][data-recorded-round="{rnd}"] .diff-head')).to_be_visible()
+        expect(drawer.locator(".ln.add")).to_have_count(1 if rnd == 2 else 0)
+        expect(page).to_have_url(url)
+        page.keyboard.press("Escape")
+        expect(drawer).to_be_hidden()
     assert not posts
 
 
@@ -418,4 +525,94 @@ def test_version_switches_preserve_preview_and_open_picker_layout(browser_page, 
     expect(picker).to_be_hidden()
     expect(picker_button).to_be_focused()
     expect(pane.locator(".diff-head")).to_contain_text("round-7.patch")
+    assert not posts
+
+
+def test_trace_run_picker_groups_searches_and_selects_correct_run(browser_page):
+    page, _, posts = browser_page
+    expect = playwright.expect
+    rows = [{**RUN, "dataset": "demo", "kind": "study", "agent_model": "mock", "harness": "loop"},
+            {**OTHER_RUN, "dataset": "second", "kind": "eval", "agent_model": "fixture-model"}]
+    page.route(BASE + "/api/runs", lambda route: route.fulfill(json={"rows": rows}))
+    page.goto(BASE + "/trace.html?run=sample&round=2")
+    expect(page.locator("#round")).to_have_attribute("value", "2")
+    for selector in ("#run", "#round"):
+        trigger = page.locator(selector)
+        icon = trigger.locator("[data-chevron]")
+        expect(icon).to_be_visible()
+        box, arrow = trigger.bounding_box(), icon.bounding_box()
+        assert abs(arrow["y"] + arrow["height"] / 2 - box["y"] - box["height"] / 2) < 1
+    page.click("#run")
+    popup = page.locator("#trace-run-options")
+    search = popup.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    expect(popup.locator("[data-dataset]")).to_have_count(2)
+    popup.locator('[data-dataset="second"]').click()
+    expect(popup.locator('[data-source="run:other"]')).to_have_count(0)
+    search.fill("second fixture-model")
+    expect(popup.locator('[data-source="run:other"]')).to_be_visible()
+    expect(popup.locator('[data-source="run:sample"]')).to_have_count(0)
+    search.press("Escape")
+    expect(page.locator("#run")).to_be_focused()
+    page.click("#run")
+    search.fill("")
+    popup.get_by_role("button", name="Evaluation 1").click()
+    expect(popup.locator("[data-kind=run]")).to_have_count(1)
+    popup.locator('[data-source="run:other"]').click()
+    expect(page.locator("#run")).to_have_attribute("value", "other")
+    expect(page).to_have_url(BASE + "/trace.html?run=other")
+    assert not posts
+
+
+def test_trace_tree_keeps_branches_retests_and_unlinked_runs_distinct(browser_page):
+    page, _, posts = browser_page
+    expect = playwright.expect
+    versions = [
+        {"id": "seed", "number": "v1.0", "label": "Seed", "parent": None},
+        {"id": "first", "number": "v1.1", "label": "First", "parent": "seed"},
+        {"id": "deep", "number": "v1.2", "label": "Deep", "parent": "first"},
+        {"id": "alt", "number": "v1.1-b", "label": "Alternative", "parent": "seed"},
+    ]
+    libraries = [{"id": "loop", "name": "Loop library", "versions": versions},
+                 {"id": "fork", "name": "Another library", "versions": versions[:1]}]
+
+    def linked(run, version, kind="study", library="loop"):
+        return {**run, "dataset": "demo", "kind": kind, "versioning": {
+            "status": "saved", "library": library, "version": version}}
+
+    rows = [linked(RUN, "deep"), linked(OTHER_RUN, "deep", "eval"),
+            linked({**RUN, "id": "branch"}, "alt"), linked({**RUN, "id": "separate"}, "seed", library="fork"),
+            linked({**RUN, "id": "legacy"}, "missing")]
+    page.route(BASE + "/api/runs", lambda route: route.fulfill(json={"rows": rows}))
+    page.route(BASE + "/api/harness/libraries", lambda route: route.fulfill(json={"libraries": libraries}))
+    page.goto(BASE + "/trace.html?run=sample&round=2")
+    expect(page.locator("#run")).to_contain_text("v1.2 Deep")
+    page.click("#run")
+    popup = page.locator("#trace-run-options")
+    search = popup.get_by_role("searchbox")
+    tree = popup.locator('[data-library="loop"]')
+    seed = tree.locator('[data-version="seed"]')
+    first = seed.locator('[data-version="first"]')
+    deep = first.locator('[data-version="deep"]')
+    expect(deep.locator("[data-kind=run]")).to_have_count(2)
+    expect(deep.locator('[aria-current="true"]')).to_have_attribute("data-source", "run:sample")
+    expect(popup.locator("[data-kind=run]")).to_have_count(5)
+    expect(popup.locator('[data-library="fork"] [data-source="run:separate"]')).to_be_visible()
+    expect(popup.locator('[data-source="run:legacy"]')).to_be_visible()
+    expect(popup.locator('.picker-run-tree [data-source="run:legacy"]')).to_have_count(0)
+    first.locator(":scope > button").click()
+    expect(deep).to_have_count(0)
+    expect(seed.locator('[data-version="alt"] [data-source="run:branch"]')).to_be_visible()
+    expect(page.locator("#run")).to_have_attribute("value", "sample")
+    search.fill("loop v1.2 other")
+    expect(popup.locator("[data-kind=run]")).to_have_count(1)
+    expect(deep.locator('[data-source="run:other"]')).to_be_visible()
+    expect(tree.locator('[data-version="alt"]')).to_have_count(0)
+    search.fill("")
+    popup.get_by_role("button", name="Evaluation 1").click()
+    expect(tree.locator("[data-version]")).to_have_count(3)
+    expect(deep.locator("[data-kind=run]")).to_have_count(1)
+    deep.locator('[data-source="run:other"]').click()
+    expect(page.locator("#run")).to_have_attribute("value", "other")
+    expect(page.locator("#trace-run-options")).to_be_hidden()
     assert not posts

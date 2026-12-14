@@ -91,10 +91,6 @@ export default function EvidencePage() {
     : null);
 
   useEffect(() => {
-    document.title = `HarnessGrad · ${t.title}`;
-  }, [t.title]);
-
-  useEffect(() => {
     if (catalog.state !== "ready") return;
     setForm((previous) => ({ ...previous, submission: selection }));
     setConcerns((current) => current.map((concern, index) => index === 0 ? { ...concern, result: selection } : concern));

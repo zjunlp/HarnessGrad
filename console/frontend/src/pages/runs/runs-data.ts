@@ -8,7 +8,9 @@ export interface RunMetrics {
 }
 
 export interface RunSummary extends RunMetrics {
+  versioning?: import("../observability/LibraryLink").Versioning;
   id: string;
+  experiment_name?: string;
   kind?: RunKind;
   pretty?: string | null;
   tail?: string | null;
@@ -32,11 +34,37 @@ export interface RunSummary extends RunMetrics {
   invalid?: Numeric;
   launch_exit_code?: Numeric;
   mtime?: string | null;
+  snapshot_rounds?: number[];
   mtime_s?: number | null;
   has_curve?: boolean;
   curve_state?: string | null;
   curve_errors?: Numeric;
-  progress?: { round?: Numeric; done?: Numeric; recorded?: boolean; reused_from?: Numeric } | null;
+  progress?: {
+    round?: Numeric;
+    phase?: 'improving' | 'evaluating';
+    rounds_total?: Numeric;
+    tasks_done?: Numeric;
+    tasks_total?: Numeric;
+    done?: Numeric; // Trace count in historical and legacy records.
+    recorded?: boolean;
+    reused_from?: Numeric;
+  } | null;
+}
+
+export function activeProgress(row: RunSummary) {
+  const progress = row.progress;
+  const round = finite(progress?.round);
+  if (row.status !== 'running' || progress?.recorded || round === null ||
+      (progress?.phase !== 'improving' && progress?.phase !== 'evaluating')) return null;
+  const planned = finite(progress.rounds_total);
+  const done = finite(progress.tasks_done);
+  const total = finite(progress.tasks_total);
+  return {
+    improving: progress.phase === 'improving',
+    round,
+    roundLabel: round > 0 && planned !== null && planned >= round ? `${round} / ${planned}` : String(round),
+    done, total,
+  };
 }
 
 export interface RunRound extends RunMetrics {
@@ -48,6 +76,8 @@ export interface RunRound extends RunMetrics {
 }
 
 export interface RunDetail {
+  baseline_evaluation?: boolean;
+  dsh_truncation?: { round: number; limit: number };
   row?: RunSummary;
   rounds?: RunRound[];
   method?: string | null;
@@ -97,12 +127,6 @@ export function runHref(id?: string | null): string {
   return id ? '/#/runs/' + encodeURIComponent(id) : '/#/runs';
 }
 
-export function versionHref(id: string, round?: Numeric): string {
-  const path = '/#/harness/' + encodeURIComponent(id);
-  const number = finite(round);
-  return number === null ? path : path + '/' + encodeURIComponent(number);
-}
-
 export function apiRunPath(id: string): string {
   return '/api/runs/' + encodeURIComponent(id);
 }
@@ -118,6 +142,7 @@ export function runFromHash(hash: string): string | null {
 }
 
 export function rowLabel(row: RunSummary): string {
+  if (row.experiment_name) return row.experiment_name;
   const label = row.pretty || row.id;
   const prefix = row.dataset ? row.dataset + ' · ' : '';
   return prefix && label.startsWith(prefix) ? label.slice(prefix.length) : label;
@@ -134,6 +159,6 @@ export function matchesFilters(row: RunSummary, filters: RunFilters): boolean {
   return (!filters.dataset || row.dataset === filters.dataset)
     && (!filters.harness || row.harness === filters.harness)
     && (!filters.status || row.status === filters.status)
-    && (!search || [row.id, row.tail, row.pretty, row.improver, row.improver_harness, row.harness, row.dataset]
+    && (!search || [row.id, row.experiment_name, row.tail, row.pretty, row.improver, row.improver_harness, row.harness, row.dataset]
       .some(value => String(value ?? '').toLowerCase().includes(search)));
 }

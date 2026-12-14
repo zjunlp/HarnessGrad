@@ -22,6 +22,8 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         }
         for i in range(24)
     }
+    failed_id = "fixture/experiment-01"
+    rows[failed_id].update(status="failed", improver_harness="dsh")
     eval_id = 'fixture/eval <1>'
     eval_row = {**next(iter(rows.values())), 'id': eval_id, 'kind': 'eval'}
     details = []
@@ -40,6 +42,9 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
             run_id = unquote(url.path.removeprefix('/api/runs/'))
             details.append(run_id)
             row = eval_row if run_id == eval_id else rows.get(run_id)
+            if run_id == failed_id:
+                return route.fulfill(json={'row': row, 'rounds': [{'round': 1, 'score': .4}],
+                                           'dsh_truncation': {'round': 2, 'limit': 32768}})
             return route.fulfill(json={'row': row, 'rounds': []}) if row else route.fulfill(status=404, json={})
         if url.path.startswith('/api/'):
             return route.fulfill(json={})
@@ -94,6 +99,7 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         assert page.url == BASE + '/#/runs'
         page.keyboard.press('Enter')
         expect_selection(1)
+        expect(page.locator('#dsh-output-limit')).to_contain_text("round 2 (requested 32768 tokens)")
         expect_focus(1)
 
         horizontal = panel.evaluate('(panel) => { panel.scrollLeft = 300; return panel.scrollLeft; }')
@@ -106,6 +112,7 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         assert vertical > 0
         page.keyboard.press('Space')
         expect_selection(len(rows) - 1)
+        expect(page.locator('#dsh-output-limit')).to_have_count(0)
         expect_focus(len(rows) - 1)
         assert panel.evaluate('(panel) => [panel.scrollLeft, panel.scrollTop]') == [horizontal, vertical]
 
@@ -144,6 +151,55 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         expect(page.locator('#runs-table [data-illustrated="true"]')).to_contain_text('No runs in this view.')
         page.get_by_role('button', name='Show all runs').click()
         expect(buttons).to_have_count(len(rows) + 1)
+        context.close()
+        browser.close()
+
+
+def test_live_progress_updates_phase_and_task_count_without_reload():
+    progress = dict(phase="improving", round="2", rounds_total=3, tasks_done=0, tasks_total=100)
+    row = dict(id="fixture-progress", kind="study", status="running", rounds=2, progress=progress)
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.netloc != "console.test" or route.request.method != "GET":
+            return route.abort()
+        if url.path == "/api/runs":
+            return route.fulfill(json={"rows": [row]})
+        if url.path == "/api/runs/fixture-progress":
+            return route.fulfill(json={"row": row, "rounds": [{"round": 1, "score": .4}]})
+        if url.path.startswith("/api/"):
+            return route.fulfill(json={})
+        file = static_path(url.path, root=STATIC)
+        return route.fulfill(path=file) if file else route.fulfill(status=404)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        context = browser.new_context(locale="zh-CN", viewport={"width": 1280, "height": 800})
+        context.route("**/*", serve)
+        page = context.new_page()
+        page.goto(BASE + "/#/runs/fixture-progress")
+        rail = page.locator("#run-rail")
+        table = page.locator("#runs-table")
+        expect = playwright.expect
+        expect(rail).to_contain_text("正在改进 Harness")
+        expect(rail).to_contain_text("第 2 / 3 轮")
+        expect(rail).to_contain_text("0 / 100 题")
+        expect(table).to_contain_text("改进中")
+        expect(table).to_contain_text("R2")
+        expect(rail.get_by_role("progressbar")).to_have_count(0)
+        progress.update(phase="evaluating", tasks_done=17)
+        expect(rail).to_contain_text("正在评测", timeout=8000)
+        expect(table).to_contain_text("17 / 100 题", timeout=8000)
+        expect(rail.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "17")
+        page.locator("#shell-toggle-language").click()
+        expect(rail).to_contain_text("Evaluating")
+        expect(rail).to_contain_text("17 / 100 tasks")
+        row.update(status="done", progress=dict(recorded=True, round="3", done=100))
+        expect(rail).to_contain_text("Last recorded round: r3", timeout=8000)
+        expect(rail.get_by_role("progressbar")).to_have_count(0)
         context.close()
         browser.close()
 
