@@ -1,4 +1,14 @@
+import type { Variant, ContrastReport } from './src/contrast-contract.ts'
 import type { ComponentFields } from './src/component-contract.ts'
+
+import type { PluginSource } from './src/plugin-contract.ts'
+import type {
+  ImprovementHypothesis,
+  TrialDiagnosis,
+  DiagnosticProbe,
+  ImplementationReview,
+} from './src/diagnosis-contract.ts'
+import type { RequirementCoverage, EvaluationPlan } from './src/evaluation-contract.ts'
 
 // Data crossing the service/Console boundary. Secrets and local installation paths stay on the host.
 export type Stage =
@@ -18,9 +28,23 @@ export type Stage =
   | 'failed'
   | 'cancelled'
 export type Harness = 'codex' | 'pi'
+export type FileEvaluator =
+  | { kind: 'text' | 'bytes' }
+  | { kind: 'csv' | 'json'; absoluteTolerance?: number; relativeTolerance?: number; key?: string }
 export interface FileTask {
+  evaluators?: Record<string, FileEvaluator>
+  encodings?: Record<string, 'base64'>
   inputs: Record<string, string>
   outputs: Record<string, string>
+}
+export interface ResearchFinding {
+  id: string
+  at: number
+  claim: string
+  rationale: string
+  relation: 'supports' | 'contradicts' | 'gap'
+  evidenceId?: string
+  supersedes?: string
 }
 export interface ResearchEvidence {
   id: string
@@ -80,20 +104,33 @@ export interface Origin {
   source?: string
 }
 export interface CatalogEntry extends Origin {
+  // Local catalog lineage only. Never forwarded to the portable bundle.
+  catalogGroup?: string
+  plugin?: PluginSource
   componentSha256?: string
   component?: ComponentFields
   name: string
   description: string
   tags?: string[]
 }
-export interface Skill extends ComponentFields {
+export interface Component extends ComponentFields {
   name: string
   markdown: string
   summary: string
   files?: Record<string, string>
   origin?: Origin
 }
+// Installer-facing name for components materialized with a Skill entry point.
+export type Skill = Component
+
 export interface Answer {
+  executions?: {
+    kind: 'python' | 'mcp'
+    component: string
+    entry: string
+    status: 'succeeded' | 'failed' | 'unknown'
+  }[]
+  artifactEncodings?: Record<string, 'base64'>
   extraArtifactCount?: number
   artifacts?: Record<string, string>
   output: string
@@ -115,6 +152,7 @@ export interface Verdict {
   reason: string
 }
 export interface TaskReview {
+  covers?: string[]
   status: 'accept' | 'revise' | 'clarify' | 'overlap'
   reason: string
 }
@@ -130,6 +168,8 @@ export interface Comparison {
   error?: string
 }
 export interface Attempt {
+  hypothesis?: ImprovementHypothesis
+  diagnostics?: TrialDiagnosis[]
   citations?: { component: string; evidenceId: string; claim: string }[]
   comparisons?: Comparison[]
   reason: string
@@ -159,6 +199,7 @@ export interface AcceptanceCase {
 }
 export type EvaluationPolicy = 'trial' | 'specified' | 'repair' | 'independent'
 export interface ReviewRound {
+  evaluationPlan?: EvaluationPlan
   candidate: number
   comparisons: Comparison[]
   feedback: string
@@ -182,6 +223,7 @@ export interface Inputs {
   reuseSkill?: boolean
   // Omit one component of a previous combination while keeping everything else fixed.
   omitSkill?: string
+  variant?: Variant
 }
 export type StartRequest = Inputs & { operationId?: string }
 export interface AgentStep {
@@ -194,11 +236,19 @@ export interface AgentStep {
   result?: string
 }
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion'> {
+  contrasts?: { candidate: number; report: ContrastReport }[]
+  baselineDiagnostics?: TrialDiagnosis[]
+  diagnosticProbes?: DiagnosticProbe[]
+  implementationReviews?: ImplementationReview[]
+  coverage?: RequirementCoverage[]
+  evaluationPlan?: EvaluationPlan
+  findings?: ResearchFinding[]
   rounds?: ReviewRound[]
   delivery?: {
     install?: Verdict['status']
     smoke?: Verdict['status']
     remove?: Verdict['status']
+    trials?: Comparison[]
     trial?: Comparison
   }
   planner: string
@@ -219,6 +269,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   evidence?: ResearchEvidence[]
   researchJobs?: ResearchJob[]
   phase?: 'agent' | 'evaluation' | 'packaging'
+  probeDraft?: { purpose: string; check: Check }
   pendingSelection?: number
   reservedChecks?: Comparison[]
   resumable?: boolean

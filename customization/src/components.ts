@@ -1,8 +1,10 @@
+import { removedComponents } from './component-selection.ts'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { Harness, Skill } from '../contract.ts'
 import { componentKinds, type ComponentRequirement, type ComponentRuntime } from './component-contract.ts'
+import { pluginPlan, validatePlugin } from './plugins.ts'
 import { projectInstructions } from './project-instructions.ts'
 import { skillBody, validateBundle, validateSkillPath } from './bundle-files.ts'
 
@@ -53,7 +55,10 @@ function checkRuntime(label: string, runtime: ComponentRuntime, harness?: Harnes
     if (runtime.packages.length)
       throw new Error(label + ' 需要第三方包，当前隔离环境仅支持 Python 标准库，不会自动安装外部依赖。')
   }
-  if (runtime.python !== undefined && (typeof runtime.python !== 'string' || !pythonSpec.test(runtime.python)))
+  if (
+    runtime.python !== undefined &&
+    (typeof runtime.python !== 'string' || !pythonSpec.test(runtime.python))
+  )
     throw new Error(label + ' 的 Python 版本需写成 3、3.10 或 >=3.10 等格式。')
 }
 
@@ -114,6 +119,7 @@ export function validateDeclaration(
 
 function checkFields(skill: Skill, harness?: Harness) {
   validateDeclaration(skill, harness)
+  if (skill.plugin !== undefined) validatePlugin(skill.plugin)
   if (skill.runtime?.python) checkPython(skill.name, skill.runtime.python)
   const { kind, entry, history = [], derivedFrom } = skill
   if (kind === 'instruction' || kind === 'reference' || kind === 'template') {
@@ -161,7 +167,8 @@ export function validateComponent(skill: Skill, harness?: Harness): void {
 // into another component's implementation. Only inspect literal bundle paths.
 function checkLinks(skill: Skill, installed: Map<string, Skill>) {
   const dependencies = new Set(skill.requires?.map((edge) => edge.name))
-  const paths = /\.agents\/skills\/([a-z0-9-]+)\/((?:scripts|references|assets)\/[\p{L}\p{M}\p{N}_.\/-]+\.[a-zA-Z0-9]+)\b/gu
+  const paths =
+    /\.agents\/skills\/([a-z0-9-]+)\/((?:scripts|references|assets)\/[\p{L}\p{M}\p{N}_.\/-]+\.[a-zA-Z0-9]+)\b/gu
   const scripts = Object.entries(skill.files ?? {}).filter(([key]) => key.startsWith('scripts/'))
   for (const text of [skill.markdown, ...scripts.map(([, source]) => source)]) {
     for (const [, target, path] of text.matchAll(paths)) {
@@ -202,10 +209,14 @@ export function assembleComponents(
       }
     }
   }
-  const targets = new Set(Array.from(installed.values(), (skill) =>
-    skill.kind === 'mcp' ? 'codex' : skill.runtime?.harness,
-  ).filter(Boolean))
+  const targets = new Set(
+    Array.from(installed.values(), (skill) =>
+      skill.kind === 'mcp' ? 'codex' : skill.runtime?.harness,
+    ).filter(Boolean),
+  )
   if (targets.size > 1) throw new Error('底座要求冲突，组合中有仅支持 Pi 和仅支持 Codex 的组件。')
+  if (Array.from(installed.values()).some((item) => item.plugin))
+    pluginPlan(Array.from(installed.values()), harness ?? 'codex')
   const visiting = new Set<string>()
   const resolved = new Map<string, Skill>()
   const hashes = new Map<string, string>()
@@ -248,29 +259,15 @@ export function validateComponents(skills: Skill[], harness?: Harness): void {
 
 export function withoutComponent(
   skills: Skill[],
-  name: string,
+  name: string | string[],
   harness?: Harness,
   pruneUnusedTools = false,
 ): Skill[] {
   const original = assembleComponents(skills, harness)
   const installed = new Map(original.map((skill) => [skill.name, skill]))
-  if (!installed.has(name)) throw new Error('找不到要移除的组件。')
-  const removed = new Set([name])
-  if (pruneUnusedTools) {
-    const users = new Map<string, number>()
-    for (const skill of original)
-      for (const edge of skill.requires ?? []) users.set(edge.name, (users.get(edge.name) ?? 0) + 1)
-    // Visit only newly orphaned tools. An independent tool may be useful on
-    // its own even if no other component in this combination calls it.
-    for (const item of removed) {
-      for (const edge of installed.get(item)!.requires ?? []) {
-        const count = users.get(edge.name)! - 1
-        users.set(edge.name, count)
-        const kind = installed.get(edge.name)?.kind
-        if (!count && (kind === 'tool' || kind === 'mcp')) removed.add(edge.name)
-      }
-    }
-  }
+  const removed = removedComponents(original, Array.isArray(name) ? name : [name], pruneUnusedTools)
+  if (!removed.size || [...removed].some((item) => !installed.has(item)))
+    throw new Error('找不到要移除的组件。')
   const remaining = original.filter((skill) => !removed.has(skill.name))
   if (!remaining.length) throw new Error('移除后没有可试用的组件，请直接比较原版。')
   // Removing an optional provider preserves its lock for later reattachment.

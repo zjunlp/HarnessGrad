@@ -7,6 +7,7 @@ import { strFromU8, unzipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import { installations } from '../src/codex.ts'
 import { componentDigest } from '../src/components.ts'
+import { pluginPlan } from '../src/plugins.ts'
 import { deliver, deliverBundle, exportSkill, portableOrigin, type Reinstall } from '../src/delivery.ts'
 import { verifyInstall } from '../src/verify-install.ts'
 
@@ -102,6 +103,7 @@ test('the selected bundle restores every file and publishes only portable metada
   assert.deepEqual(manifest, {
     harness: 'codex',
     harnessVersion: '1.2.3',
+    plugins: pluginPlan([base, extra], 'codex'),
     components: [
       {
         name: 'review',
@@ -188,7 +190,7 @@ test('locks dependencies and repeats a task using only the restored component co
   assert.equal(inspect.origin.license, 'MIT')
   assert.equal(strFromU8(files[inspect.path + '/LICENSE']), helpers.LICENSE)
   assert.equal(review.sha256, componentDigest({ ...consumer, markdown: original, requires: review.requires }))
-  assert.match(strFromU8(files['README.md']), /复跑了一项公开任务/)
+  assert.match(strFromU8(files['README.md']), /复跑了公开任务/)
   for (const content of Object.values(files)) assert.doesNotMatch(strFromU8(content), /private/)
 })
 

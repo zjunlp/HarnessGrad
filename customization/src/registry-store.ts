@@ -27,7 +27,7 @@ function roots() {
 function sourceId(
   row: Pick<
     RegistryEntry,
-    'kind' | 'name' | 'scope' | 'source' | 'projectId' | 'subdir' | 'ref' | 'upstream'
+    'kind' | 'name' | 'scope' | 'source' | 'projectId' | 'subdir' | 'ref' | 'upstream' | 'plugin'
   >,
   sourceProject?: string,
 ) {
@@ -36,6 +36,7 @@ function sourceId(
   if (row.kind === 'run' && sourceProject)
     source = JSON.stringify([sourceProject, row.upstream?.id.replace(/@[^/@]+$/, '')])
   const fields = [row.scope, row.projectId, row.kind, source, row.ref, row.subdir, row.name]
+  if (row.plugin) fields.push(row.plugin.id)
   return createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 24)
 }
 
@@ -66,6 +67,7 @@ function publicEntry(entry: RegistryEntry): CatalogEntry {
     description,
     componentSha256: entry.componentSha256,
     tags: [entry.scope],
+    ...(entry.plugin && { plugin: entry.plugin, catalogGroup: entry.catalogGroup }),
     component,
   }
 }
@@ -207,11 +209,29 @@ export class Registry {
     const projectId = scope === 'project' ? project : undefined
     if (scope === 'project' && !projectId) throw new Error('项目共享需要指定本次定制所属项目。')
     const created: string[] = []
+    let catalogGroup: string | undefined
+    // The same manifest can be republished from different projects or feeds.
+    // Keep this selection key local, even when they use the same version label.
+    const origin = items.find((row) => row.skill.plugin)
+    if (origin) {
+      const source = input.kind === 'github' ? origin.source.toLowerCase() : (sourceProject ?? origin.source)
+      catalogGroup = createHash('sha256')
+        .update(JSON.stringify([scope, projectId, input.kind, source, origin.ref]))
+        .digest('hex')
+        .slice(0, 24)
+    }
     this.transaction(() => {
       for (const { skill, ...origin } of items) {
         const { name, summary, kind, entry: command, requires, runtime, derivedFrom, history } = skill
         const component = { kind: kind ?? 'skill', entry: command, requires, runtime, derivedFrom, history }
-        const base = { ...origin, name, scope, kind: input.kind, projectId }
+        const base = {
+          ...origin,
+          name,
+          scope,
+          kind: input.kind,
+          projectId,
+          ...(skill.plugin && { plugin: skill.plugin, catalogGroup }),
+        }
         const series = sourceId({ ...base, upstream: origin.upstream ?? derivedFrom }, sourceProject)
         const prior = this.last(series, name, projectId)
         if (prior?.skill.kind && prior.skill.kind !== 'skill' && kind === undefined)

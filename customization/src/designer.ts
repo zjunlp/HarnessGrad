@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Answer, CatalogEntry, Check, Harness, Skill, Verdict } from '../contract.ts'
+import { packageChoices, projectPlugin } from './plugins.ts'
 import { readSkill, searchSkills } from './catalog.ts'
 import type { Model } from './config.ts'
 import { privateContent } from './planner-data.ts'
@@ -102,6 +103,7 @@ type ToolInput = {
   model: Model
   previous: Skill[]
   examples: Check[]
+  catalog?: CatalogEntry[]
   selected?: string[]
   rules?: string[]
   signal?: AbortSignal
@@ -124,6 +126,7 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
       )
       .map(({ id }) => id),
   )
+  const packages = packageChoices(entries)
   const reserved = new Set(entries.map((entry) => entry.name))
   const author = createSubmissionTool(false, model.apiKey).tool.parameters
   const { handler, ...common } = componentSchema
@@ -152,6 +155,18 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
       uniqueItems: true,
       description: '按名称原样保留已有技能，包括上一次提交新建的技能。',
     },
+    pluginIds: references(
+      [...packages.keys()].filter((key) => !packages.get(key)!.some((entry) => incompatible.has(entry.id))),
+      '选用同一插件版本在目录中已发布的整组组件。先核对可用成员和缺口。仅需其中一项时改用 catalogIds。',
+    ),
+    authoredPlugin: {
+      type: 'object',
+      description:
+        '将本次 author 中的相关组件编为一个项目插件。只填写项目插件名与发行版本，不得冒充第三方来源。',
+      additionalProperties: false,
+      required: ['name', 'version'],
+      properties: { name: { type: 'string' }, version: { type: 'string' } },
+    },
     catalogIds: references(
       [...ids].filter((id) => !incompatible.has(id)),
       '用完整版本 id 选择目录中的任意兼容组件，保留原类型、附件、来源和依赖。',
@@ -178,11 +193,29 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
     const retain = list(result.retain)
     const selected = list(result.catalogIds)
     const drafts = list(result.author)
+    let group
+    if (result.authoredPlugin !== undefined) {
+      const plugin = result.authoredPlugin as { name: string; version: string }
+      if (!drafts.length || !plugin || Object.keys(plugin).some((key) => key !== 'name' && key !== 'version'))
+        throw new Error('请为新编组件提供项目插件的名称和版本。')
+      group = projectPlugin(plugin.name, plugin.version)
+    }
     const selectedSkills: Skill[] = []
     for (const name of retain) {
       const prior = available.get(text(name))
       if (!prior) throw new Error('找不到要保留的技能。')
       selectedSkills.push(prior)
+    }
+    for (const key of list(result.pluginIds)) {
+      const entries = packages.get(text(key))
+      if (!entries?.length) throw new Error('请选择目录中的完整插件版本。')
+      for (const entry of entries) {
+        if (incompatible.has(entry.id)) throw new Error('插件中有不兼容的组件，请按需选择兼容的组件。')
+        const component = load(entry.id)
+        if (!isDeepStrictEqual(entry.plugin ?? entry.component?.plugin, component.plugin))
+          throw new Error('插件版本或来源已变更，请重新查阅目录。')
+        selectedSkills.push(component)
+      }
     }
     for (const id of selected) selectedSkills.push(load(text(id)))
     for (const item of drafts) {
@@ -213,6 +246,8 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
         available,
         load,
       )
+      const plugin = group ?? available.get(name)?.plugin
+      if (plugin) skill.plugin = plugin
       checkForCopies(draft, input.examples, rules, skill.files)
       selectedSkills.push(skill)
     }
@@ -235,13 +270,21 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
       const prior = before.get(name)
       const same =
         prior?.markdown === markdown &&
+        isDeepStrictEqual(prior.plugin, skill.plugin) &&
         prior.origin?.id === origin?.id &&
         prior.kind === kind &&
         prior.entry === entry &&
         isDeepStrictEqual(prior.runtime, runtime) &&
         isDeepStrictEqual(prior.requires, requires) &&
         isDeepStrictEqual(prior.files, files)
-      const operation = same ? '保留' : prior ? '更新' : '新增'
+      const switched = prior?.origin && origin && prior.origin.id.split('@')[0] !== origin.id.split('@')[0]
+      const operation = same
+        ? '保留'
+        : switched
+          ? '替换来源 ' + prior.origin!.id + ' →'
+          : prior
+            ? '更新'
+            : '新增'
       const source = derivedFrom ? '（派生自 ' + derivedFrom.id + '）' : ''
       const labels = {
         tool: '共享工具',
@@ -278,11 +321,16 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
 export function designTool(input: ToolInput): DecisionInput['tool'] & {
   parse: (args: Record<string, unknown>) => Promise<Design>
 } {
-  const { properties, parse } = proposal(input, searchSkills('', input.projectId), undefined, input.rules)
+  const { properties, parse } = proposal(
+    input,
+    input.catalog ?? searchSkills('', input.projectId),
+    undefined,
+    input.rules,
+  )
   return {
     name: 'propose_candidate',
     description:
-      '提交完整组合。retain 按名称保留，catalogIds 原样选用目录包。author 新增、同名修订或用 deriveFrom 改名派生。按需分别选项目指令、资料、模板、技能、共享工具或 Codex MCP。必需依赖自动补齐，其余未选组件移除。禁止复制案例、答案或私有原始文件。',
+      '提交完整组合。retain 按名称保留，catalogIds 选单项，pluginIds 选已发布的整组组件，authoredPlugin 可为多项自编组件命名和版本化。author 新增、同名修订或用 deriveFrom 改名派生。按需分别选项目指令、资料、模板、技能、共享工具或 Codex MCP。必需依赖自动补齐，其余未选组件移除。禁止复制案例、答案或私有原始文件。',
     parameters: { type: 'object', properties, required: ['reason'], additionalProperties: false },
     parse,
   }
@@ -325,7 +373,8 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
     original: original.answer,
     verdict: original.verdict,
     publicExamples: input.publicExamples?.map(({ prompt, expected, match }) => ({ prompt, expected, match })),
-    catalog: entries.map(({ id, name, description, version, tags, component }) => ({
+    catalog: entries.map(({ id, name, description, version, tags, component, plugin }) => ({
+      plugin,
       id,
       name,
       description,

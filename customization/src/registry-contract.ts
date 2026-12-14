@@ -1,4 +1,5 @@
 import type { CatalogEntry, Skill, Origin } from '../contract.ts'
+import type { PluginSource } from './plugin-contract.ts'
 
 export type ImportInput = {
   kind: 'github' | 'local' | 'run' | 'zip' | 'index'
@@ -6,10 +7,20 @@ export type ImportInput = {
   source: string
   ref?: string
   subdir?: string
+  subdirs?: string[]
+  expectedCommit?: string
   batch?: boolean
   zipSource?: string
   name?: string
   sha256?: string
+}
+
+export type RegistryInspection = {
+  source: string
+  commit?: string
+  ref?: string
+  plugins: PluginSource[]
+  components: { subdir: string; name: string; description: string; pluginId?: string; problem?: string }[]
 }
 
 export type RegistryEntry = CatalogEntry & {
@@ -41,6 +52,7 @@ export type ComponentDeclaration = Pick<Skill, 'entry' | 'requires' | 'runtime'>
 export type ReleasedSkill = Omit<ReleaseSelection, 'key'> & {
   name: string
   description: string
+  plugin?: PluginSource
   component?: ComponentDeclaration
   version: string
   file: string

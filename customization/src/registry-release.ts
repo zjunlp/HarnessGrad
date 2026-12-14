@@ -14,7 +14,7 @@ import type {
   ReleaseIndex,
   ImportInput,
 } from './registry-contract.ts'
-import { componentInfo, declaration, parseMetadata } from './registry-manifest.ts'
+import { checkedPlugin, componentInfo, declaration, parseMetadata } from './registry-manifest.ts'
 import { checkBytes, importSkills, type Imported } from './registry-source.ts'
 
 const format = 'harnessgrad-skill-index-v1'
@@ -134,6 +134,7 @@ function checked(item: ReleasedSkill): ReleasedSkill {
     license,
     file,
     sha256,
+    ...(item.plugin !== undefined && { plugin: checkedPlugin(item.plugin) }),
     ...(item.component !== undefined && { component: declaration(item.component, name) }),
   }
 }
@@ -188,6 +189,7 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
         license,
         file,
         sha256: digest(blob),
+        plugin: skill.plugin,
         component: componentInfo(skill),
       }),
     )
@@ -222,6 +224,7 @@ export async function fromIndex(input: ImportInput, updating: boolean, download 
   const [item] = await importSkills({ kind: 'zip', source: '' }, '', blob, undefined, row)
   if (
     item.skill.name !== row.name ||
+    !isDeepStrictEqual(row.plugin, item.skill.plugin) ||
     (row.component && !isDeepStrictEqual(row.component, componentInfo(item.skill))) ||
     item.skill.summary !== row.description ||
     (item.license && item.license !== row.license)

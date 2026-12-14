@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { lstat, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { codexMcpConfig, mcpServerId } from './codex-mcp.ts'
+import { mcpServerId, portableMcpConfig } from './codex-mcp.ts'
 import { bubblewrap } from './codex.ts'
 import type { Reinstall } from './delivery.ts'
 import { projectInstructions } from './project-instructions.ts'
@@ -46,11 +46,11 @@ function sandbox(project: string, codex: string, bwrap: string, instructions: bo
     bwrap,
     '/bin/bwrap',
     ...(config ? [
-      '--ro-bind', bwrap, '/codex-resources/bwrap',
       '--ro-bind', '/usr/bin/python3', '/bin/python3',
       '--ro-bind', '/usr/lib', '/usr/lib',
       '--ro-bind', '/usr/lib64', '/usr/lib64',
-      '--ro-bind', config, home + '/config.toml',
+      '--ro-bind', join(config, 'trust.toml'), home + '/config.toml',
+      '--ro-bind', join(config, 'config.toml'), cwd + '/.codex/config.toml',
     ] : []),
     '--ro-bind',
     join(project, '.agents'),
@@ -108,12 +108,20 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
       throw new Error('重装后的 AGENTS.md 与项目指令不一致。')
     }
   }
-  const toml = phase === 'installed' ? codexMcpConfig(skills, cwd) : ''
-  const root = toml ? await mkdtemp('/tmp/hg-probe-') : undefined
+  // A direct probe can target an unpackaged set of Skills. Delivery always
+  // supplies the actual ZIP bytes. Compare before allowing Codex to read them.
+  const expected = portableMcpConfig(skills)
+  const toml = input.mcpConfig ?? Buffer.from(expected)
+  if (!Buffer.from(expected).equals(toml)) throw new Error('交付包的 MCP 配置与组件清单不一致。')
+  const root = phase === 'installed' && toml.byteLength ? await mkdtemp('/tmp/hg-probe-') : undefined
   try {
-    const config = root && join(root, 'config.toml')
-    if (config) await writeFile(config, toml, { flag: 'wx', mode: 0o400 })
-    await list(input, phase, Boolean(rules && phase === 'installed'), config)
+    if (root) {
+      // Only trust the synthetic project in the disposable probing home.
+      const trust = '[projects."/project"]\ntrust_level = "trusted"\n'
+      await writeFile(join(root, 'trust.toml'), trust, { flag: 'wx', mode: 0o400 })
+      await writeFile(join(root, 'config.toml'), toml, { flag: 'wx', mode: 0o400 })
+    }
+    await list(input, phase, Boolean(rules && phase === 'installed'), root)
   } finally {
     if (root) await rm(root, { recursive: true, force: true })
   }
@@ -142,8 +150,10 @@ async function list(input: Install, phase: 'installed' | 'removed', instructions
   child.stdin.once('error', stop)
   const lines = createInterface({ input: child.stdout })
   const send = (message: object) => child.stdin.write(JSON.stringify(message) + '\n')
+  let threadId: string | undefined
+  let stopped = false
   const listTools = (cursor?: string) => send({
-    id: 3, method: 'mcpServerStatus/list', params: { detail: 'toolsAndAuthOnly', cursor },
+    id: 4, method: 'mcpServerStatus/list', params: { threadId, detail: 'toolsAndAuthOnly', cursor },
   })
   let initialized = false
   let found: boolean | undefined
@@ -166,8 +176,17 @@ async function list(input: Install, phase: 'installed' | 'removed', instructions
         found = Array.isArray(rows[0].errors) && rows[0].errors.length === 0 &&
           enabledExactly(rows[0].skills, expected, phase)
         if (toolsChecked) child.stdin.end()
-        else listTools()
-      } else if (message.id === 3 && found !== undefined && !toolsChecked) {
+        else {
+          // An unscoped status request only sees user configuration. A fresh
+          // ephemeral thread loads the trusted project's own TOML. Never start a turn.
+          send({ id: 3, method: 'thread/start',
+            params: { cwd, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only' } })
+        }
+      } else if (message.id === 3 && found !== undefined && !toolsChecked && !threadId) {
+        threadId = message.result.thread.id
+        if (!threadId || typeof threadId !== 'string') throw new Error(mcpFailed)
+        listTools()
+      } else if (message.id === 4 && threadId && !toolsChecked) {
         for (const server of message.result.data) {
           if (!remaining.delete(server.name) || server.toolsError || !Object.keys(server.tools ?? {}).length)
             throw new Error(mcpFailed)
@@ -175,6 +194,9 @@ async function list(input: Install, phase: 'installed' | 'removed', instructions
         if (message.result.nextCursor) listTools(message.result.nextCursor)
         else {
           toolsChecked = remaining.size === 0
+          // Codex keeps the thread and its servers alive on stdin EOF.
+          // End this disposable PID namespace only after the final reply.
+          stopped = child.kill('SIGTERM')
           child.stdin.end()
         }
       } else {
@@ -188,7 +210,7 @@ async function list(input: Install, phase: 'installed' | 'removed', instructions
   const code = await closed
   signal.throwIfAborted()
   if (!toolsChecked) throw new Error(mcpFailed)
-  if (code !== 0 || found === undefined) throw new Error(failed)
+  if ((code !== 0 && !(stopped && child.signalCode === 'SIGTERM')) || found === undefined) throw new Error(failed)
   if (phase === 'removed') {
     if (!found || (await readdir(join(project, '.agents/skills'))).length)
       throw new Error('Codex 未能确认技能已卸载，请检查项目技能目录是否有残留文件。')

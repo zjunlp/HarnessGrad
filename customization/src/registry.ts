@@ -3,8 +3,8 @@ import { searchSkills } from './catalog.ts'
 import { exportSkill } from './delivery.ts'
 import { Registry, importsRoot } from './registry-store.ts'
 import { fromIndex, release, readIndex, type ReleaseReader } from './registry-release.ts'
-import type { ImportInput, ReleaseInput } from './registry-contract.ts'
-import { importSkills, type GitReader } from './registry-source.ts'
+import type { ImportInput, ReleaseInput, RegistryEntry } from './registry-contract.ts'
+import { importSkills, inspectSource, type GitReader } from './registry-source.ts'
 import { RequestError, type Workflow } from './workflow.ts'
 
 type ByKey = { Params: { key: string } }
@@ -36,7 +36,7 @@ export function registerRegistry(
     if (!item) throw new RequestError(404, '没有找到该组件版本。')
     return item
   }
-  async function load(input: ImportInput, projectId?: string, name?: string) {
+  async function load(input: ImportInput, projectId?: string, prior?: RegistryEntry) {
     if (input.scope === 'project' && !projectId)
       throw new RequestError(400, '请先打开项目，再导入项目共享版本。')
     let sourceProject: string | undefined
@@ -51,10 +51,15 @@ export function registerRegistry(
     try {
       const items =
         input.kind === 'index'
-          ? await fromIndex(input, !!name, remote)
+          ? await fromIndex(input, !!prior, remote)
           : await importSkills(input, importsRoot(), archive, github)
-      if (name && (items.length !== 1 || items[0].skill.name !== name))
-        throw new RequestError(409, '上游组件名发生变化，请重新导入。')
+      if (
+        prior &&
+        (items.length !== 1 ||
+          items[0].skill.name !== prior.name ||
+          items[0].skill.plugin?.id !== prior.plugin?.id)
+      )
+        throw new RequestError(409, '上游插件来源或组件名发生变化，请重新导入。')
       const created = registry().draft(input, items, projectId, sourceProject)
       return { ...list(projectId), created }
     } catch (error) {
@@ -103,37 +108,47 @@ export function registerRegistry(
     }
   })
   app.get<ByKey>(byKey, async (req) => get(req.params.key, project(req)))
-  app.post<{ Body: ImportInput }>(
-    root + '/import',
-    {
-      schema: {
-        body: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['kind', 'source'],
-          properties: {
-            kind: { enum: ['github', 'zip', 'local', 'run', 'index'] },
-            scope: { enum: ['private', 'project'] },
-            source: { type: 'string', minLength: 1 },
-            zipSource: { type: 'string' },
-            name: { type: 'string' },
-            sha256: { type: 'string' },
-            ref: { type: 'string' },
-            subdir: { type: 'string' },
-            batch: { type: 'boolean' },
-          },
-        },
+  const schema = {
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'source'],
+      properties: {
+        kind: { enum: ['github', 'zip', 'local', 'run', 'index'] },
+        scope: { enum: ['private', 'project'] },
+        source: { type: 'string', minLength: 1 },
+        zipSource: { type: 'string' },
+        name: { type: 'string' },
+        sha256: { type: 'string' },
+        ref: { type: 'string' },
+        subdir: { type: 'string' },
+        subdirs: { type: 'array', items: { type: 'string' }, minItems: 1, uniqueItems: true },
+        expectedCommit: { type: 'string', pattern: '^[a-f0-9]{40}$' },
+        batch: { type: 'boolean' },
       },
     },
-    async (req) => load(req.body, project(req)),
-  )
+  }
+  app.post<{ Body: ImportInput }>(root + '/inspect', { schema }, async (req) => {
+    project(req)
+    try {
+      return await inspectSource(req.body, importsRoot(), github)
+    } catch (error) {
+      throw new RequestError(
+        400,
+        error instanceof Error && /^[\p{Script=Han}]/u.test(error.message)
+          ? error.message
+          : '请核对目录、ZIP 或公开 GitHub 仓库和版本。',
+      )
+    }
+  })
+  app.post<{ Body: ImportInput }>(root + '/import', { schema }, async (req) => load(req.body, project(req)))
   app.post<ByKey>(byKey + '/update', async (req) => {
     const projectId = project(req)
     const { entry } = get(req.params.key, projectId)
     const { kind, source, scope, ref, subdir } = entry
     if (kind !== 'github' && kind !== 'local' && kind !== 'index')
       throw new RequestError(409, '该来源不支持自动更新，请导入新的交付包或 ZIP。')
-    return load({ kind, source, scope, ref, subdir, name: entry.name }, projectId, entry.name)
+    return load({ kind, source, scope, ref, subdir, name: entry.name }, projectId, entry)
   })
   for (const action of ['publish', 'withdraw'] as const) {
     app.post<ByKey & { Body: { reviewed?: boolean } }>(byKey + '/' + action, async (req) => {

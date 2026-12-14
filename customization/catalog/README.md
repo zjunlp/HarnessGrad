@@ -73,6 +73,16 @@ Open **插件管理** in quick customization. Each import creates a private draf
 
 Each Skill needs a UTF-8 `SKILL.md` with a lowercase hyphenated name, description and body. The importer includes UTF-8 text under `references/` and `assets/`, Python source under `scripts/` and license or attribution files. It also looks for notices above the Skill directory. Other repository files stay outside the package. Check that referenced resources are present. Review scripts as untrusted code. Registry import and export do not run them. A later trial or delivery replay can run selected helpers inside the actor sandbox. An unrecognized license requires manual verification before distribution.
 
+### Preview native plugins and select components
+
+Choose **预览插件并选择组件** for GitHub, a local directory or a ZIP. Include the plugin root in the source. Use the subfolder field to narrow a large repository. Preview reads the plugin declarations, Skill headers and file names. It leaves the registry unchanged. Select the listed components of a plugin together or pick individual directories. Check each resulting draft before publication. Header and file-path errors block selection. Import also validates the file contents, declared entries and delivery receipts.
+
+The preview recognizes `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json` and root `plugin.json` at any depth. It associates the nearest plugin with its `skills/` tree, any explicitly declared relative Skill directories and a root Skill. Several host manifests in the same directory describe one group. Codex takes precedence for the displayed name and version, followed by Claude and the root declaration. Conflicting licenses stop import. Different source directories with the same display name retain distinct identities.
+
+Native configuration stays outside the installed files. The preview reports unsupported native MCP servers, Hooks, dependency declarations, commands and extensions as gaps. For example, an IoWarp Skill can be read while its CLIO connections still need a separate integration. A service-only package can appear in preview with no selectable components. Selecting the entire group imports the supported Skill directories. It never grants access to upstream services, runs setup commands or installs host extensions. Retain the original archive if you need the complete native package.
+
+A component carries its plugin ID, name, upstream version, manifest type, revision and gaps. GitHub uses the commit as its revision. Local and ZIP sources use a digest of the native manifests and detected gaps. Component content has its own SHA-256. When the upstream version is absent, the preview uses a revision prefix. **检查更新** creates a new draft even for an upstream declaration change. If the parent identity changes or disappears, import the source again. Grouped delivery, a single component download and a public release preserve the source association. Existing standalone Skills still work without a parent declaration.
+
 ### Declare a component type
 
 The bundled catalog keeps the same declaration in the index for search and next to each typed source for direct imports. For a local folder, plain ZIP or GitHub repository, place an optional `component.json` beside each `SKILL.md`. A plain directory without a declaration is a regular `skill`. The declaration may contain only `kind` (required), `entry`, `requires` and `runtime`. Use paths relative to that directory.
@@ -120,15 +130,18 @@ Each source has its own version series, for example `hg-private-8b03042f0a135381
 
 The index has format `harnessgrad-skill-index-v1`. Each entry includes a name, version, description, author, license, public source, sibling ZIP filename and SHA-256. New exports also include the portable `component` declaration. Imports verify it against the package manifest when present. Older indexes without this field remain readable. Public downloads require direct HTTPS URLs without user credentials, query parameters, custom ports or IP literals. The client checks DNS at connection time. Static hosts must serve the files directly. GitHub Release links may redirect to GitHub's own release asset host.
 
+When selecting a plugin as a group, the agent sees the components published from the same source, scope, plugin and revision at the start of its session. Names alone cannot merge two repositories, and duplicate destinations disable grouped selection. An unpublished component stays out of the group. Review the preview's unsupported capabilities before deciding whether to import a subset.
+
 The same actions are available under `/api/preview/library` through the local Console. Append `?runId=<run-id>` to every project operation, including downloads and version changes. You may pass `projectId` for the project root or include both IDs to check they match. The service looks up the run and resolves the project. A run import must match that project. Without project context only the service owner's private library is visible. For planning, `searchSkills(query, projectId?)` and `readSkill(id, projectId?)` use the project from the current run.
 
 | Method and suffix | Purpose |
 | --- | --- |
 | `GET /` (omit trailing slash) and `GET /{key}` | List versions and inspect one snapshot |
-| `POST /import` | Submit `kind`, `source`, optional `scope`, `subdir`, `ref` and `batch`. For `zip`, supply base64 data as `source` and an optional `zipSource` label. For `index`, include the chosen `name` and `sha256`. |
+| `POST /inspect` | Preview `github`, `local` or `zip` with the same source fields as import. Returns `plugins`, `components`, the source label and the resolved GitHub commit where applicable. Each component contains its repository-relative `subdir`, a name, description, optional `pluginId` and any blocking `problem`. |
+| `POST /import` | Submit `kind`, `source`, optional `scope`, `subdir`, `ref` and `batch`. To import a subset, send `subdirs` with the exact relative paths returned by preview, including the selected subfolder prefix. The root path is an empty string. Supply `expectedCommit` to reject a changed GitHub commit. For `zip`, supply base64 data as `source` and an optional `zipSource` label. For `index`, include the chosen `name` and `sha256`. |
 | `POST /{key}/publish`, `POST /{key}/update`, `POST /{key}/withdraw` | Publish with `{"reviewed":true}`, check for changes or withdraw |
 | `GET /{key}/download` | Download an individual published version |
 | `POST /release` | Send `{"confirmedPublic":true,"selected":[{"key":"…","author":"…","license":"…","source":"https://example.org/source"}]}` for an explicitly approved local export |
 | `POST /index` | Preview a public index with `{"source":"https://example.org/skills/index.json"}` |
 
-Run `node --test /absolute/path/to/HarnessGrad/customization/test/{registry,delivery,catalog,local-library}.test.ts` from a temporary directory. Registry tests use temporary SQLite files and synthetic GitHub and index responses. The optional native Codex test requires `HG_CODEX_BIN`.
+Run `node --test /absolute/path/to/HarnessGrad/customization/test/{registry,registry-native,delivery,catalog,local-library}.test.ts` from a temporary directory. Registry tests use temporary SQLite files and synthetic GitHub and index responses. The optional native Codex test requires `HG_CODEX_BIN`.

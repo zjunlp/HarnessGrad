@@ -1,0 +1,123 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { CatalogEntry, Component, Harness } from '../contract.ts'
+import type { PluginPlan, PluginSource } from './plugin-contract.ts'
+import { privateContent } from './planner-data.ts'
+
+const fields = new Set(['id', 'name', 'version', 'format', 'manifest', 'revision', 'gaps'])
+const manifests = new Set([
+  '.codex-plugin/plugin.json',
+  '.claude-plugin/plugin.json',
+  'plugin.json',
+  'harnessgrad-plugin.json',
+  'apm.yml',
+])
+const clean = (x: unknown): x is string =>
+  typeof x === 'string' && x.isWellFormed() && x.trim() === x && x !== '' && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(x)
+const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const sensitive =
+  /(?:https?|file):|hg-(?:private|project)[-/]|(?:token|api[_-]?key|password|authorization|secret)\s*[:=：]|bearer\s+\S/i
+const keys = ['HG_CUSTOMIZATION_API_KEY', 'HG_CUSTOMIZATION_ACTOR_API_KEY', 'HG_CUSTOMIZATION_SEARCH_API_KEY']
+
+export function validatePlugin(value: unknown): asserts value is PluginSource {
+  const p = value as PluginSource
+  if (
+    !p ||
+    typeof p !== 'object' ||
+    Array.isArray(p) ||
+    Object.keys(p).some((key) => !fields.has(key)) ||
+    !clean(p.id) ||
+    !slug.test(p.id) ||
+    !clean(p.name) ||
+    !clean(p.version) ||
+    /[\\/]/.test(p.name + p.version) ||
+    !['codex', 'claude', 'native', 'catalog', 'project'].includes(p.format) ||
+    (p.manifest !== undefined && !manifests.has(p.manifest)) ||
+    (p.revision !== undefined && (!clean(p.revision) || !/^[a-f0-9]{7,64}$/.test(p.revision))) ||
+    (p.gaps !== undefined &&
+      (!Array.isArray(p.gaps) ||
+        p.gaps.some(
+          (s) => !clean(s) || /\\|(?:^|[\s:：])(?:~?\/|[A-Za-z]:\/)|\/(?:mnt|home|tmp|root|Users)\//u.test(s),
+        )))
+  )
+    throw new Error('请核对插件来源、名称、版本、清单类型和未适配能力。')
+  if (
+    [p.id, p.name, p.version, ...(p.gaps ?? [])].some((label) => sensitive.test(label)) ||
+    keys.some((key) => privateContent(p, process.env[key]))
+  )
+    throw new Error('请移除插件来源中疑似敏感的内容。')
+}
+
+type Selection = Pick<Component, 'name' | 'kind' | 'entry' | 'origin' | 'plugin' | 'requires' | 'derivedFrom'>
+
+export function projectPlugin(name: string, version: string): PluginSource {
+  if (!clean(name) || !slug.test(name) || !clean(version) || !/^\d+\.\d+\.\d+$/.test(version))
+    throw new Error('自编插件需要小写短横线名称和版本，例如 station-log、1.0.0。')
+  const source = { id: 'project-' + name, name, version, format: 'project' as const }
+  validatePlugin(source)
+  return source
+}
+
+// Standalone components remain independently selectable without an extra manifest.
+function owner(component: Selection): PluginSource {
+  if (component.plugin) return component.plugin
+  const source = component.origin
+  return source
+    ? { id: 'catalog-' + component.name, name: component.name, version: source.version, format: 'catalog' }
+    : { id: 'project-' + component.name, name: component.name, version: 'local', format: 'project' }
+}
+
+export function pluginPlan(components: readonly Selection[], harness: Harness): PluginPlan[] {
+  const plans = new Map<string, PluginPlan>()
+  for (const component of components) {
+    const plugin = owner(component)
+    validatePlugin(plugin)
+    const plan: PluginPlan = plans.get(plugin.id) ?? { plugin, harness, components: [] }
+    if (!isDeepStrictEqual(plan.plugin, plugin))
+      throw new Error('同一插件不能混用不同版本或来源。请核对 ' + plugin.name + ' 的全部组件。')
+    const { name, kind = 'skill', entry, origin, requires } = component
+    if (kind === 'mcp' && harness !== 'codex') throw new Error(name + ' 需要 Codex 才能启动本地 MCP 服务。')
+    const originId = origin?.id ?? component.derivedFrom?.id
+    const nativeFile = kind === 'instruction' ? 'AGENTS.md' : kind === 'mcp' ? 'codex-mcp.toml' : undefined
+    plan.components.push({
+      name,
+      kind,
+      installPath: '.agents/skills/' + name,
+      ...(originId && { originId }),
+      ...(entry && { entry }),
+      ...(nativeFile && { nativeFile }),
+      requires: (requires ?? []).filter((edge) => !edge.optional).map((edge) => edge.name),
+    })
+    plans.set(plugin.id, plan)
+  }
+  return [...plans.values()]
+}
+
+// Group only the released entries of one source snapshot. Never silently
+// combine revisions, or load a component whose release is ambiguous.
+export function packageChoices(entries: CatalogEntry[]) {
+  const options = new Map<string, CatalogEntry[]>()
+  for (const entry of entries) {
+    const plugin = entry.plugin ?? entry.component?.plugin
+    if (!plugin) continue
+    validatePlugin(plugin)
+    const key = [
+      entry.catalogGroup ?? '',
+      plugin.format,
+      plugin.id,
+      encodeURIComponent(plugin.version),
+      plugin.revision,
+      plugin.manifest,
+    ]
+      .filter(Boolean)
+      .join(':')
+    const group = options.get(key) ?? []
+    group.push(entry)
+    options.set(key, group)
+  }
+  // A package with two producers for one path is not an atomic choice.
+  // Its individual catalog IDs are still available to the planner.
+  for (const [key, group] of options) {
+    if (new Set(group.map((e) => e.name)).size !== group.length) options.delete(key)
+  }
+  return options
+}

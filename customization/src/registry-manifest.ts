@@ -4,11 +4,17 @@ import type { ComponentDeclaration } from './registry-contract.ts'
 import type { Origin, Skill } from '../contract.ts'
 import { portableOrigin } from './delivery.ts'
 import { validateComponent, validateDeclaration } from './components.ts'
+import { pluginPlan, validatePlugin } from './plugins.ts'
 import { privateContent } from './planner-data.ts'
 
 // Only copy portable, component-level fields. A delivery may include an
 // evaluation summary but it must never become part of a registry record.
-type Receipt = Omit<Partial<Skill>, 'files'> & { files: string[]; path: string; sha256?: string }
+type Receipt = Omit<Partial<Skill>, 'files'> & {
+  name: string
+  files: string[]
+  path: string
+  sha256?: string
+}
 
 const declaredFields = ['kind', 'entry', 'requires', 'runtime']
 const receiptFields = [
@@ -16,6 +22,7 @@ const receiptFields = [
   'name',
   'files',
   'path',
+  'plugin',
   'origin',
   'derivedFrom',
   'history',
@@ -69,6 +76,11 @@ export function componentInfo(
   }
 }
 
+export function checkedPlugin(raw: unknown) {
+  validatePlugin(raw)
+  return raw
+}
+
 function cleanOrigin(raw: Origin): Origin {
   const origin = portableOrigin(raw)
   if (
@@ -96,8 +108,15 @@ export function receipts(text: string | undefined) {
       rows.has(row.path)
     )
       throw new Error('组件清单路径或文件列表不符。')
+    if (row.plugin !== undefined) checkedPlugin(row.plugin)
     rows.set(row.path, row)
   }
+  if (
+    value.plugins !== undefined &&
+    (!['codex', 'pi'].includes(value.harness) ||
+      !isDeepStrictEqual(pluginPlan([...rows.values()], value.harness), value.plugins))
+  )
+    throw new Error('插件与组件的分组、版本或安装清单不一致。')
   return rows
 }
 
@@ -115,6 +134,7 @@ export function restoreReceipt(skill: Skill, row?: Receipt, sidecar?: string) {
     JSON.stringify([...row.files].sort()) !== JSON.stringify(files)
   )
     throw new Error('组件与交付清单中的文件不一致。')
+  if (row.plugin !== undefined) skill.plugin = checkedPlugin(row.plugin)
   if (row.kind !== undefined) skill.kind = row.kind
   if (row.entry !== undefined) skill.entry = row.entry
   if (row.requires !== undefined) skill.requires = row.requires

@@ -63,7 +63,15 @@ function index() {
         : root === bundled
           ? 'customization/catalog/' + name
           : undefined
-      const entry: CatalogEntry = { id, name, version, author, description, tags, license: 'MIT', source,
+      const entry: CatalogEntry = {
+        id,
+        name,
+        version,
+        author,
+        description,
+        tags,
+        license: 'MIT',
+        source,
         ...(component && { component }),
       }
       return { entry, root, plugin, files: files as string[] }
@@ -78,9 +86,12 @@ export function catalog(): CatalogEntry[] {
 }
 
 export function searchSkills(query: string, projectId?: string): CatalogEntry[] {
+  return matchSkills(query, [...catalog(), ...localCatalog(), ...registryCatalog(projectId)])
+}
+
+export function matchSkills(query: string, entries: CatalogEntry[]): CatalogEntry[] {
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase()
   const text = normalize(query).trim()
-  const entries = [...catalog(), ...localCatalog(), ...registryCatalog(projectId)]
   if (!text) return entries
   // Match tags inside unsegmented Chinese requests as well as individual search terms.
   const words = new Set(text.match(/[a-z][a-z0-9]*|\p{Script=Han}+/gu))
@@ -88,10 +99,19 @@ export function searchSkills(query: string, projectId?: string): CatalogEntry[] 
     .map((entry) => {
       const tags = (entry.tags ?? []).map(normalize)
       const component = entry.component
-      const fields = normalize([
-        entry.name, entry.description, component?.kind ?? 'skill', component?.entry,
-        component?.runtime?.harness, ...(component?.requires ?? []).map(edge => edge.name), ...tags,
-      ].join(' '))
+      const fields = normalize(
+        [
+          entry.name,
+          entry.description,
+          entry.plugin?.id,
+          entry.plugin?.name,
+          component?.kind ?? 'skill',
+          component?.entry,
+          component?.runtime?.harness,
+          ...(component?.requires ?? []).map((edge) => edge.name),
+          ...tags,
+        ].join(' '),
+      )
       const terms = new Set(fields.match(/[a-z][a-z0-9]*/g))
       const hits = [...words].filter(
         (word) => terms.has(word) || (/^\p{Script=Han}/u.test(word) && fields.includes(word)),
