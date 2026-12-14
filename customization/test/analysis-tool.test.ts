@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { test, type TestContext } from 'node:test'
 import { analysisTool } from '../src/analysis-tool.ts'
 
@@ -143,3 +143,50 @@ test('a cut through a multibyte character keeps a readable prefix within the byt
   assert.equal(result.truncated, true)
   assert.equal(result.stdout, '甲')
 })
+
+test(
+  'operator-prepared imports are read-only, isolated and ignore site and .pth startup hooks',
+  native,
+  async (t) => {
+    const packages = await mkdtemp('/tmp/hg-science-packages-')
+    t.after(() => rm(packages, { recursive: true, force: true }))
+    await writeFile(packages + '/tide.py', 'def height(n): return n * 2\n')
+    await writeFile(packages + '/activate.pth', 'import sys; sys.exit(23)\n')
+    await writeFile(packages + '/sitecustomize.py', 'import sys; sys.exit(42)\n')
+    setEnv(t, 'HG_PREVIEW_ANALYSIS_PACKAGES', packages)
+    setEnv(t, 'HG_PREVIEW_ANALYSIS_PYTHON', '/usr/bin/python3')
+    const { tool } = analysis()
+    const code = `from pathlib import Path
+import tide, os, socket
+assert os.environ['OPENBLAS_NUM_THREADS']=='1'
+assert tide.__file__=='/opt/packages/tide.py'
+for action in (lambda: Path(tide.__file__).write_text('modified'), lambda: socket.socket()):
+    try: action()
+    except OSError: pass
+    else: raise AssertionError('isolation')
+print(tide.height(9))`
+    assert.deepEqual(await tool.execute({ code }), { ok: true, stdout: '18\n', stderr: '' })
+    const portable = analysisTool({ signal: t.signal, onActivity: () => {}, systemPython: true })
+    setEnv(t, 'HG_PREVIEW_ANALYSIS_PYTHON', '/unavailable/custom')
+    assert.deepEqual(
+      await portable.execute({
+        code: `import importlib.util
+from pathlib import Path
+assert not Path('/opt/packages').exists()
+assert importlib.util.find_spec('tide') is None
+print('portable')`,
+      }),
+      { ok: true, stdout: 'portable\n', stderr: '' },
+    )
+    const invalid = (await tool.execute({ code: 'print(1)' })) as { ok: boolean }
+    assert.equal(invalid.ok, false)
+    process.env.HG_PREVIEW_ANALYSIS_PYTHON = '/usr/bin/python3'
+    for (const path of ['/', '/etc', '/proc/self', 'relative', '/absent/private-fixture']) {
+      process.env.HG_PREVIEW_ANALYSIS_PACKAGES = path
+      const answer = (await tool.execute({ code: 'print(1)' })) as { ok: boolean; error: string }
+      assert.equal(answer.ok, false)
+      assert.match(answer.error, /配置无效/)
+      assert.doesNotMatch(answer.error, /private-fixture/)
+    }
+  },
+)

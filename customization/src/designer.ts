@@ -1,15 +1,18 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { Answer, Check, Skill, Verdict } from '../contract.ts'
+import type { Answer, Check, Harness, Skill, Verdict } from '../contract.ts'
 import { catalog, readSkill, searchSkills } from './catalog.ts'
 import type { Model } from './config.ts'
 import { privateContent } from './planner-data.ts'
-import { validateBundle } from './delivery.ts'
-import { checkScripts, readScripts, scriptChanges, scriptSchema } from './designer-scripts.ts'
+import { assembleComponents } from './components.ts'
+import { authorComponent, componentSchema, dependencyResolver } from './designer-components.ts'
+import { checkScripts, scriptChanges, scriptSchema } from './designer-scripts.ts'
 import { requestDecision, type DecisionInput } from './planner.ts'
 import { createSubmissionTool } from './planner-skill.ts'
 
 export interface DesignerInput extends Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> {
   goal: string
+  projectId?: string
+  harness?: Harness
   reference?: string
   check: Check
   original: Answer
@@ -71,7 +74,9 @@ function checkForCopies(
 ) {
   const normalize = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g, ' ')
   const rules = sources.map(normalize)
-  const scripts = Object.values(files ?? {}).flatMap((source) => [source, source.replace(/\\[rnt]/g, ' ')])
+  const scripts = Object.entries(files ?? {})
+    .filter(([path]) => path.startsWith('scripts/'))
+    .flatMap(([, source]) => [source, source.replace(/\\[rnt]/g, ' ')])
   const fields = [draft.description, draft.body, draft.summary, ...scripts].map(normalize)
   for (const value of examples.flatMap(({ prompt, expected, fileTask }) =>
     // File prompts and names are reusable invocation instructions. Only the
@@ -99,6 +104,8 @@ type ToolInput = {
   rules?: string[]
   signal?: AbortSignal
   codexBin?: string
+  projectId?: string
+  harness?: Harness
 }
 
 // Catalog IDs are fixed when the session starts. A candidate submitted later
@@ -108,7 +115,11 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
   const ids = new Set([...entries.map((entry) => entry.id), ...(input.selected ?? [])])
   const reserved = new Set(entries.map((entry) => entry.name))
   const author = createSubmissionTool(false, model.apiKey).tool.parameters
-  const authorFields = { ...author.properties, files: scriptSchema }
+  const authorFields = { ...author.properties, files: scriptSchema, ...componentSchema }
+  function load(id: string) {
+    if (typeof id !== 'string' || !ids.has(id)) throw new Error('技能不在可用目录中。')
+    return readSkill(id, input.projectId)
+  }
   const properties = {
     action: { type: 'string', enum: ['candidate'] },
     reason: {
@@ -126,7 +137,8 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
     author: {
       type: 'array',
       items: { ...author, properties: authorFields },
-      description: '新增或同名替换自定义技能，逐项提供完整的正文及所需脚本。',
+      description:
+        '新增或同名替换自定义组件。共享 Python 工具用 kind=tool，调用方列出 requires。改写上游时另取名称并写 deriveFrom，禁止覆盖来源或许可。',
     },
   }
 
@@ -144,16 +156,13 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
     const retain = list(result.retain)
     const selected = list(result.catalogIds)
     const drafts = list(result.author)
-    const skills: Skill[] = []
+    const selectedSkills: Skill[] = []
     for (const name of retain) {
       const prior = available.get(text(name))
       if (!prior) throw new Error('找不到要保留的技能。')
-      skills.push(prior)
+      selectedSkills.push(prior)
     }
-    for (const id of selected) {
-      if (typeof id !== 'string' || !ids.has(id)) throw new Error('技能不在可用目录中。')
-      skills.push(readSkill(id))
-    }
+    for (const id of selected) selectedSkills.push(load(text(id)))
     for (const item of drafts) {
       if (
         !item ||
@@ -161,37 +170,59 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
         Array.isArray(item) ||
         Object.keys(item).some((k) => !Object.hasOwn(authorFields, k))
       )
-        throw new Error('自定义技能仅接受名称、描述、正文、摘要及可选脚本。')
-      const { files: attachments, ...fields } = item as Record<string, unknown>
-      const draft = fields as Record<string, string>
+        throw new Error('自定义组件字段无效，请检查工具参数，来源和历史由系统维护。')
+      const draft = item as Record<string, string>
       if (
         available.get(draft.name)?.origin ||
         reserved.has(draft.name) ||
-        skills.some((skill) => skill.name === draft.name && skill.origin)
+        selectedSkills.some((skill) => skill.name === draft.name && skill.origin)
       )
         throw new Error('不能覆盖目录技能，请为补充规则使用独立名称。')
       const submission = createSubmissionTool(false, model.apiKey)
       await submission.tool.execute('author', draft)
       const { name, markdown, summary } = submission.plan!
-      const files = readScripts(attachments, draft.body, available.get(name))
-      checkForCopies(draft, input.examples, rules, files)
-      skills.push({ name, markdown, summary, ...(files && { files }) })
+      const skill = authorComponent({ name, markdown, summary }, draft.body, item, available, load)
+      checkForCopies(draft, input.examples, rules, skill.files)
+      selectedSkills.push(skill)
     }
-    validateBundle(skills)
+    const skills = assembleComponents(
+      selectedSkills,
+      input.harness,
+      dependencyResolver(available, entries, load),
+    )
     await checkScripts(skills, input.signal, input.codexBin)
     input.signal?.throwIfAborted()
 
     // Derive the visible changes from the resolved bundle.
     const before = baseline ? new Map(baseline.map((skill) => [skill.name, skill])) : available
     const changes = skills.map((skill) => {
-      const { name, origin, markdown, summary, files } = skill
+      const { name, origin, markdown, summary, files, derivedFrom, kind, entry, requires, runtime } = skill
       const prior = before.get(name)
       const same =
         prior?.markdown === markdown &&
         prior.origin?.id === origin?.id &&
+        prior.kind === kind &&
+        prior.entry === entry &&
+        isDeepStrictEqual(prior.runtime, runtime) &&
+        isDeepStrictEqual(prior.requires, requires) &&
         isDeepStrictEqual(prior.files, files)
       const operation = same ? '保留' : prior ? '更新' : '新增'
-      return operation + ' ' + (origin?.id ?? name) + '，' + summary + scriptChanges(prior, skill)
+      const source = derivedFrom ? '（派生自 ' + derivedFrom.id + '）' : ''
+      const tool = kind === 'tool' ? '（共享工具 ' + entry + '）' : ''
+      const deps = requires?.length
+        ? '（依赖 ' + requires.map((edge) => edge.name + (edge.optional ? ' 可选' : '')).join('、') + '）'
+        : ''
+      return (
+        operation +
+        ' ' +
+        (origin?.id ?? name) +
+        source +
+        tool +
+        deps +
+        '，' +
+        summary +
+        scriptChanges(prior, skill)
+      )
     })
     for (const name of before.keys())
       if (!skills.some((skill) => skill.name === name))
@@ -205,11 +236,11 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
 export function designTool(input: ToolInput): DecisionInput['tool'] & {
   parse: (args: Record<string, unknown>) => Promise<Design>
 } {
-  const { properties, parse } = proposal(input, searchSkills(''), undefined, input.rules)
+  const { properties, parse } = proposal(input, searchSkills('', input.projectId), undefined, input.rules)
   return {
     name: 'propose_candidate',
     description:
-      '提交一版完整的候选技能组合。retain 按名称保留，catalogIds 原样选用目录包，author 编写或同名替换自定义技能，可按需在 files 附带 Python 3 脚本。未选择的旧技能将移除。请写全可复用的业务规则，不得复制案例。',
+      '提交完整组合。retain 按名称保留，catalogIds 原样选用目录包。author 编写或同名替换自定义组件，用 deriveFrom 另名派生。可附 Python 3 脚本，共享时单独编写 tool 并声明 requires。必需依赖会自动补齐，其余未选旧组件移除。不得复制案例。',
     parameters: { type: 'object', properties, required: ['reason'], additionalProperties: false },
     parse,
   }
@@ -218,12 +249,19 @@ export function designTool(input: ToolInput): DecisionInput['tool'] & {
 export async function design(input: DesignerInput, ask = requestDecision): Promise<Design> {
   const { model, signal, onUsage, goal, reference, check, attempt, previous = [] } = input
   signal.throwIfAborted()
-  const entries = catalog()
+  const entries = input.projectId ? searchSkills('', input.projectId) : catalog()
   const current = attempt?.skills ?? previous
   const known = [...previous, ...(attempt?.skills ?? [])]
   const available = new Map(known.map((skill) => [skill.name, skill]))
   const { properties, parse } = proposal(
-    { model, signal, previous: known, examples: [check, ...(input.publicExamples ?? [])] },
+    {
+      model,
+      signal,
+      projectId: input.projectId,
+      harness: input.harness,
+      previous: known,
+      examples: [check, ...(input.publicExamples ?? [])],
+    },
     entries,
     current,
     [goal, reference ?? ''],
@@ -244,21 +282,30 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
     original: original.answer,
     verdict: original.verdict,
     publicExamples: input.publicExamples?.map(({ prompt, expected, match }) => ({ prompt, expected, match })),
-    catalog: entries.map(({ id, name, description, version, tags }) => ({
+    catalog: entries.map(({ id, name, description, version, tags, component }) => ({
       id,
       name,
       description,
       version,
       tags,
+      component,
     })),
-    available: Array.from(available.values(), ({ name, summary, markdown, files, origin }) => ({
-      name,
-      summary,
-      markdown,
-      attachments: Object.keys(files ?? {}),
-      files: origin ? undefined : files,
-      catalogId: origin?.id,
-    })),
+    available: Array.from(
+      available.values(),
+      ({ name, summary, markdown, files, origin, kind, entry, requires, runtime, derivedFrom }) => ({
+        name,
+        summary,
+        markdown,
+        attachments: Object.keys(files ?? {}),
+        files: origin ? undefined : files,
+        catalogId: origin?.id,
+        kind,
+        entry,
+        requires,
+        runtime,
+        derivedFrom,
+      }),
+    ),
     attempt: attempt && {
       skills: current.map((skill) => skill.name),
       ...evidence(attempt.answer, attempt.verdict),

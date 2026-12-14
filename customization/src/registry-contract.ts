@@ -1,4 +1,4 @@
-import type { CatalogEntry, Skill } from '../contract.ts'
+import type { CatalogEntry, Skill, Origin } from '../contract.ts'
 
 export type ImportInput = {
   kind: 'github' | 'local' | 'run' | 'zip' | 'index'
@@ -7,11 +7,15 @@ export type ImportInput = {
   ref?: string
   subdir?: string
   batch?: boolean
+  zipSource?: string
   name?: string
   sha256?: string
 }
 
 export type RegistryEntry = CatalogEntry & {
+  sourceId: string
+  projectId?: string
+  upstream?: Origin
   key: string
   state: 'draft' | 'published' | 'withdrawn'
   scope: 'private' | 'project'
@@ -27,7 +31,7 @@ export type RegistryEntry = CatalogEntry & {
 }
 
 export type RegistryDetail = { entry: RegistryEntry; skill: Skill }
-export type RegistryList = { entries: RegistryEntry[]; created?: string[] }
+export type RegistryList = { projectId?: string; entries: RegistryEntry[]; created?: string[] }
 
 export type ReleaseSelection = { key: string; source: string; author: string; license: string }
 export type ReleaseInput = { confirmedPublic: boolean; selected: ReleaseSelection[] }

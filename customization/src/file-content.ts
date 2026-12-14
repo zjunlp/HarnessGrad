@@ -1,3 +1,4 @@
+import { createHash, type Hash } from 'node:crypto'
 import { extname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -97,6 +98,51 @@ function compareJson(expected: string, actual: string) {
   } else if (!isDeepStrictEqual(left, right)) {
     return 'JSON 的字段、类型或值不同。'
   }
+}
+
+// Keep identity and grading on the same parser. Object order and the spelling
+// of decimal numbers do not create new evidence. Delimiters preserve types,
+// array order and the boundary between adjacent values.
+function hashJson(hash: Hash, value: unknown) {
+  if (value instanceof Decimal) {
+    hash.update(value.coefficient + 'e' + value.exponent)
+  } else if (Array.isArray(value)) {
+    hash.update('[')
+    for (const element of value) {
+      hashJson(hash, element)
+      hash.update(',')
+    }
+    hash.update(']')
+  } else if (value && typeof value === 'object') {
+    hash.update('{')
+    for (const key of Object.keys(value).sort()) {
+      hash.update(JSON.stringify(key)).update(':')
+      hashJson(hash, (value as Record<string, unknown>)[key])
+      hash.update(',')
+    }
+    hash.update('}')
+  } else {
+    hash.update(JSON.stringify(value))
+  }
+}
+
+export function inputDigest(path: string, body: string): string {
+  const extension = extname(path).toLowerCase()
+  try {
+    if (extension === '.csv') {
+      const hash = createHash('sha256').update('csv:')
+      for (const row of csv(body)) hash.update(JSON.stringify(row)).update('\n')
+      return hash.digest('hex')
+    }
+    if (extension === '.json') {
+      const hash = createHash('sha256').update('json:')
+      hashJson(hash, json(body))
+      return hash.digest('hex')
+    }
+  } catch {
+    // Malformed input can itself be the subject of a repair task.
+  }
+  return createHash('sha256').update('text:').update(body).digest('hex')
 }
 
 // Native JSON parser errors can contain snippets of the private reference.

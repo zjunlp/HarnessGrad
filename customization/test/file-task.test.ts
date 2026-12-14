@@ -5,7 +5,7 @@ import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import type { Answer, Check, FileTask } from '../contract.ts'
 import { runActor } from '../src/actor.ts'
-import { filePrompt, gradeFiles, publicFiles, validateFileTask } from '../src/file-task.ts'
+import { artifactReport, filePrompt, gradeFiles, publicFiles, validateFileTask } from '../src/file-task.ts'
 
 const fileTask = {
   inputs: { '数据/rows.csv': 'id,n\n001,5\n001,7\n' },
@@ -144,6 +144,34 @@ test('claiming completion does not deliver files', native, async t => {
   const result = await (await fixture(t)).run()
   assert.deepEqual(result.artifacts, {})
   assert.equal(gradeFiles(check, { ...result, durationMs: 0 }).status, 'fail')
+})
+
+test('sandbox reports cannot inject extra artifacts or a negative count', () => {
+  const files = publicFiles(check)!
+  assert.equal(artifactReport(files, { artifacts: { secret: 'unrequested' }, extraArtifactCount: 0 }), undefined)
+  for (const extraArtifactCount of [-1, undefined, '2', Infinity, 2.5]) {
+    assert.equal(artifactReport(files, { artifacts: {}, extraArtifactCount }), undefined)
+  }
+  const report = artifactReport(files, { artifacts: fileTask.outputs, extraArtifactCount: 2 })
+  assert.ok(report)
+  const score = gradeFiles(check, { ...answer(), ...report })
+  assert.equal(score.status, 'fail')
+  assert.match(score.reason, /多交了 2 个/)
+})
+
+test('Codex counts unrequested files without reading or exporting their names and contents', native, async t => {
+  const { run, activities } = await fixture(t, [
+    'from pathlib import Path',
+    'Path("说明.txt").write_text("完成\\n")',
+    'Path("scratch").mkdir()',
+    'Path("scratch/hidden.dat").write_bytes(bytes([255]))',
+    'Path("scratch/unrequested").write_text("<think>sensitive-work</think>")',
+  ].join('\n'))
+  const result = await run()
+  assert.deepEqual(result.artifacts, { '说明.txt': '完成\n' })
+  assert.equal(result.extraArtifactCount, 2)
+  assert.doesNotMatch(JSON.stringify([result, activities]), /scratch|hidden|unrequested|sensitive-work/)
+  assert.match(gradeFiles(check, { ...result, durationMs: 0 }).reason, /缺少 2 个.*多交了 2 个/)
 })
 
 test('native output collection rejects unsafe file types, invalid UTF-8 and sparse files', native, async t => {

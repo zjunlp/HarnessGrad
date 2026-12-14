@@ -85,11 +85,14 @@ export function gradeFiles(check: Check, answer: Answer): Verdict {
   const actual = answer.artifacts
   if (!record(actual)) return { status: 'fail', reason: '未收到可核对的交付文件。' }
   const missing = Object.keys(outputs).filter((name) => !Object.hasOwn(actual, name))
-  const extra = Object.keys(actual).filter((name) => !Object.hasOwn(outputs, name))
-  if (missing.length || extra.length) {
+  // Count legacy answers which included extra files as well as the current
+  // sandbox report, which deliberately omits their names and contents.
+  const extra = (answer.extraArtifactCount ?? 0) +
+    Object.keys(actual).filter((name) => !Object.hasOwn(outputs, name)).length
+  if (missing.length || extra) {
     const reasons = []
     if (missing.length) reasons.push('缺少 ' + missing.length + ' 个文件，首个为「' + missing[0] + '」。')
-    if (extra.length) reasons.push('多交了 ' + extra.length + ' 个未要求的文件。')
+    if (extra) reasons.push('多交了 ' + extra + ' 个未要求的文件。')
     return { status: 'fail', reason: reasons.join('') }
   }
   for (const [name, expected] of Object.entries(outputs)) {
@@ -134,7 +137,7 @@ export async function stageInputFiles(root: string, files?: ActorFiles): Promise
     '/run/input-manifest.json',
   ]
   const config = { flag: 'wx', mode: 0o400 }
-  await writeFile(manifest, JSON.stringify(names), config)
+  await writeFile(manifest, JSON.stringify({ inputs: names, outputs: files.outputs }), config)
   for (const [i, path] of names.entries()) {
     const local = join(root, 'input-' + i)
     await writeFile(local, files.inputs[path], config)
@@ -145,4 +148,15 @@ export async function stageInputFiles(root: string, files?: ActorFiles): Promise
 
 export function fileCommand(command: string[], files?: ActorFiles): string[] {
   return files ? ['/bin/node', '--experimental-strip-types', '/run/file-runner.ts', ...command] : command
+}
+
+// Validate the sandbox protocol before data is persisted or sent to another model.
+export function artifactReport(files: ActorFiles, event: Record<string, unknown>) {
+  const { artifacts, extraArtifactCount } = event
+  const expected = new Set(files.outputs)
+  if (!record(artifacts) || Object.entries(artifacts).some(([name, body]) => !expected.has(name) || !text(body)) ||
+      typeof extraArtifactCount !== 'number' || !Number.isSafeInteger(extraArtifactCount) || extraArtifactCount < 0) {
+    return undefined
+  }
+  return { artifacts, ...(extraArtifactCount && { extraArtifactCount }) }
 }

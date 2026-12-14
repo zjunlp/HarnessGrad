@@ -1,11 +1,13 @@
+import { validateBundle } from '../src/bundle-files.ts'
 import assert from 'node:assert/strict'
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { strFromU8, unzipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import { installations } from '../src/codex.ts'
-import { deliver, deliverBundle, validateBundle } from '../src/delivery.ts'
+import { componentDigest } from '../src/components.ts'
+import { deliver, deliverBundle, exportSkill, portableOrigin, type Reinstall } from '../src/delivery.ts'
 import { verifyInstall } from '../src/verify-install.ts'
 
 const info = {
@@ -40,35 +42,93 @@ const helpers = {
 }
 const extra = { ...skill('inspect'), files: helpers, origin, goal: 'private-goal', trial: 'private-trial' }
 
-test('the selected bundle restores every file and publishes only portable metadata', async t => {
+function combination(): Skill[] {
+  const entry = 'scripts/inspect.py'
+  return [
+    {
+      ...base,
+      markdown: base.markdown + 'Read .agents/skills/inspect/' + entry + '\n',
+      requires: [{ name: 'inspect' }, { name: 'examples', optional: true }],
+      derivedFrom: {
+        id: 'public/review@1.0.0',
+        version: '1.0.0',
+        source: 'https://example.org/review',
+        upstreamId: 'demo/source@0.1.0',
+        license: 'MIT',
+      },
+      history: [{ name: 'review', sha256: 'ab'.repeat(32), summary: 'private-history' }],
+    },
+    {
+      ...extra,
+      files: { ...helpers },
+      kind: 'tool',
+      entry,
+      markdown: extra.markdown + 'Run ' + entry + '\n',
+      runtime: { harness: 'codex', python: '3', packages: [] },
+    },
+  ]
+}
+
+type Install = Parameters<Reinstall>[0]
+async function assertEmptyProject({ project }: Install) {
+  assert.deepEqual(await readdir(join(project, '.agents/skills')), [])
+}
+
+test('the selected bundle restores every file and publishes only portable metadata', async (t) => {
   let staged = ''
-  const archive = await deliverBundle([base, extra], '1.2.3', t.signal, async input => {
-    staged = input.project
-    assert.equal(input.harnessBin, info.harnessBin)
-    assert.equal(input.version, '1.2.3')
-    assert.equal(input.name, base.name)
-    assert.deepEqual(input.names, ['review', 'inspect'])
-    assert.deepEqual(await readdir(staged), ['.agents'])
-    const directory = join(staged, '.agents', 'skills')
-    assert.deepEqual((await readdir(directory)).sort(), ['inspect', 'review'])
-    assert.equal(await readFile(join(directory, 'review', 'SKILL.md'), 'utf8'), base.markdown)
-    assert.equal(await readFile(join(directory, 'inspect', 'SKILL.md'), 'utf8'), extra.markdown)
-    for (const [path, body] of Object.entries(helpers))
-      assert.equal(await readFile(join(directory, 'inspect', path), 'utf8'), body)
-  }, info)
+  const archive = await deliverBundle(
+    [base, extra],
+    '1.2.3',
+    t.signal,
+    async (input) => {
+      staged = input.project
+      assert.equal(input.harnessBin, info.harnessBin)
+      assert.equal(input.version, '1.2.3')
+      assert.equal(input.name, base.name)
+      assert.deepEqual(input.names, ['review', 'inspect'])
+      assert.deepEqual(await readdir(staged), ['.agents'])
+      const directory = join(staged, '.agents', 'skills')
+      assert.deepEqual((await readdir(directory)).sort(), ['inspect', 'review'])
+      assert.equal(await readFile(join(directory, 'review', 'SKILL.md'), 'utf8'), base.markdown)
+      assert.equal(await readFile(join(directory, 'inspect', 'SKILL.md'), 'utf8'), extra.markdown)
+      for (const [path, body] of Object.entries(helpers))
+        assert.equal(await readFile(join(directory, 'inspect', path), 'utf8'), body)
+    },
+    info,
+  )
   await assert.rejects(stat(staged), { code: 'ENOENT' })
   const files = unzipSync(archive)
   const manifest = JSON.parse(strFromU8(files['manifest.json']))
   assert.deepEqual(manifest, {
-    harness:'codex',harnessVersion: '1.2.3',
+    harness: 'codex',
+    harnessVersion: '1.2.3',
     components: [
-      { name: 'review', path: 'skills/review', files: ['SKILL.md'] },
       {
-        name: 'inspect', path: 'skills/inspect', files: ['SKILL.md', ...Object.keys(helpers).sort()],
-        origin: { id: origin.id, version: origin.version, author: 'Example', license: 'MIT', source: 'examples/inspect' },
+        name: 'review',
+        kind: 'skill',
+        sha256: componentDigest(base),
+        path: 'skills/review',
+        files: ['SKILL.md'],
+      },
+      {
+        name: 'inspect',
+        kind: 'skill',
+        sha256: componentDigest(extra),
+        path: 'skills/inspect',
+        files: ['SKILL.md', ...Object.keys(helpers).sort()],
+        origin: {
+          id: origin.id,
+          version: origin.version,
+          author: 'Example',
+          license: 'MIT',
+          source: 'examples/inspect',
+        },
       },
     ],
-    decision: 'review', checked: 2, passed: 1, limitations: info.limitations,
+    decision: 'review',
+    checked: 2,
+    passed: 1,
+    limitations: info.limitations,
   })
   const paths = ['README.md', 'manifest.json']
   for (const component of manifest.components) {
@@ -77,10 +137,179 @@ test('the selected bundle restores every file and publishes only portable metada
   }
   assert.deepEqual(Object.keys(files).sort(), paths.sort())
   assert.match(strFromU8(files['README.md']), /卸载/)
+  assert.match(strFromU8(files['README.md']), /未单独复跑/)
   for (const content of Object.values(files)) assert.doesNotMatch(strFromU8(content), /private/)
 })
 
-test('legacy delivery retains its two-file archive and single-name probe', async t => {
+test('locks dependencies and repeats a task using only the restored component contract and bytes', async (t) => {
+  const [consumer, provider] = combination()
+  const original = consumer.markdown
+  const digest = componentDigest(provider)
+  const checks: string[] = []
+  const verify = Object.assign(
+    async ({ names }: Install) => {
+      // Mutating the original planner objects must not change what the task sees.
+      consumer.markdown = 'private-change'
+      provider.files!['scripts/inspect.py'] = 'private-code'
+      names!.pop()
+    },
+    { verifyRemoved: assertEmptyProject },
+  )
+  const archive = await deliverBundle([consumer, provider], '1.2.3', t.signal, verify, {
+    ...info,
+    policy: 'repair',
+    onCheck: (step, status) => checks.push(step + ':' + status),
+    async smoke(restored) {
+      const [review, inspect] = restored
+      assert.deepEqual(review.requires, [
+        { name: 'inspect', sha256: digest },
+        { name: 'examples', optional: true },
+      ])
+      assert.equal(review.markdown, original)
+      assert.deepEqual(review.derivedFrom, consumer.derivedFrom)
+      assert.deepEqual(review.history, [{ name: 'review', sha256: 'ab'.repeat(32) }])
+      assert.deepEqual(inspect.runtime, provider.runtime)
+      assert.deepEqual(inspect.files, helpers)
+      assert.equal(componentDigest(inspect), digest)
+      assert.doesNotMatch(JSON.stringify(restored), /private/)
+      return { status: 'pass', reason: 'private-grade' }
+    },
+  })
+  assert.deepEqual(checks, ['install:pass', 'smoke:pass', 'remove:pass'])
+  const files = unzipSync(archive)
+  const manifest = JSON.parse(strFromU8(files['manifest.json']))
+  assert.equal(manifest.policy, 'repair')
+  const [review, inspect] = manifest.components
+  assert.equal(review.derivedFrom.source, 'https://example.org/review')
+  assert.equal(inspect.kind, 'tool')
+  assert.equal(inspect.entry, 'scripts/inspect.py')
+  assert.equal(review.requires[0].sha256, inspect.sha256)
+  assert.equal(inspect.sha256, digest)
+  assert.equal(inspect.origin.license, 'MIT')
+  assert.equal(strFromU8(files[inspect.path + '/LICENSE']), helpers.LICENSE)
+  assert.equal(review.sha256, componentDigest({ ...consumer, markdown: original, requires: review.requires }))
+  assert.match(strFromU8(files['README.md']), /复跑了一项公开任务/)
+  for (const content of Object.values(files)) assert.doesNotMatch(strFromU8(content), /private/)
+})
+
+test('a standalone export declares missing dependencies while a complete bundle must resolve them', async (t) => {
+  const [consumer, provider] = combination()
+  const files = unzipSync(exportSkill(consumer))
+  const [entry] = JSON.parse(strFromU8(files['manifest.json'])).components
+  assert.deepEqual(entry.requires, consumer.requires)
+  assert.deepEqual(entry.derivedFrom, consumer.derivedFrom)
+  assert.equal(entry.sha256, componentDigest(consumer))
+  assert.doesNotMatch(strFromU8(files['manifest.json']), /private/)
+  const verify = async () => assert.fail('invalid bundle must fail before installation')
+  await assert.rejects(deliverBundle([consumer], '1.2.3', t.signal, verify, info), /缺少必需组件/)
+  await assert.rejects(
+    deliverBundle([consumer, provider], '1.2.3', t.signal, verify, {
+      ...info,
+      harness: 'pi',
+    }),
+    /需要 codex/,
+  )
+  consumer.requires![0].sha256 = '0'.repeat(64)
+  await assert.rejects(deliverBundle([consumer, provider], '1.2.3', t.signal, verify, info), /版本.*冲突/)
+})
+
+test('tampered bytes, symlinks or unexpected files fail before any task is repeated', async (t) => {
+  for (const change of ['corrupt', 'link', 'add']) {
+    const checks: string[] = []
+    await assert.rejects(
+      deliverBundle(
+        [extra],
+        '1.2.3',
+        t.signal,
+        async ({ project }) => {
+          const dir = join(project, '.agents/skills/inspect')
+          const file = join(dir, 'scripts/inspect.py')
+          if (change === 'add') return writeFile(join(dir, 'other.py'), '')
+          await unlink(file)
+          if (change === 'link') await symlink('../LICENSE', file)
+          else await writeFile(file, 'different')
+        },
+        {
+          ...info,
+          onCheck: (step, status) => checks.push(step + ':' + status),
+          smoke: async () => assert.fail('no task should have run'),
+        },
+      ),
+      /不一致/,
+    )
+    assert.deepEqual(checks, ['install:fail'])
+  }
+})
+
+test('a failed or inconclusive repeat blocks release but still checks removal', async (t) => {
+  for (const status of ['fail', 'uncertain', 'error'] as const) {
+    const checks: string[] = []
+    const verify = Object.assign(async () => {}, { verifyRemoved: assertEmptyProject })
+    await assert.rejects(
+      deliverBundle([base], '1.2.3', t.signal, verify, {
+        ...info,
+        onCheck: (step, result) => checks.push(step + ':' + result),
+        smoke: async () => {
+          if (status === 'error') throw new Error('私有输出 private-answer')
+          return { status, reason: 'private-grade' }
+        },
+      }),
+      (error: Error) => /代表性任务/.test(error.message) && !/private/.test(error.message),
+    )
+    assert.deepEqual(checks, [
+      'install:pass',
+      status === 'uncertain' ? 'smoke:uncertain' : 'smoke:fail',
+      'remove:pass',
+    ])
+  }
+})
+
+test('a cancelled repeat discards the project and cannot turn incomplete checks into passes', async () => {
+  let staged = ''
+  const checks: string[] = []
+  const controller = new AbortController()
+  const verify = Object.assign(
+    async ({ project }: Install) => {
+      staged = project
+    },
+    {
+      verifyRemoved: async () => assert.fail('no new native process should start'),
+    },
+  )
+  await assert.rejects(
+    deliverBundle([base], '1.2.3', controller.signal, verify, {
+      ...info,
+      onCheck: (step, status) => checks.push(step + ':' + status),
+      async smoke() {
+        controller.abort()
+        return { status: 'pass', reason: 'cancelled before verdict' }
+      },
+    }),
+    { name: 'AbortError' },
+  )
+  assert.deepEqual(checks, ['install:pass'])
+  await assert.rejects(stat(staged), { code: 'ENOENT' })
+})
+
+test('missing repeat is marked unverified and native removal failure blocks release', async (t) => {
+  const checks: string[] = []
+  const verify = Object.assign(async () => {}, {
+    async verifyRemoved(input: Install) {
+      await assertEmptyProject(input)
+      throw new Error('unexpected project skill')
+    },
+  })
+  await assert.rejects(
+    deliverBundle([base], '1.2.3', t.signal, verify, {
+      ...info,
+      onCheck: (step, status) => checks.push(step + ':' + status),
+    }),
+    /unexpected project skill/,
+  )
+  assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:fail'])
+})
+
+test('legacy delivery retains its two-file archive and single-name probe', async (t) => {
   const archive = await deliver(base, 'fixture', t.signal, async ({ name, names }) => {
     assert.equal(name, 'review')
     assert.equal(names, undefined)
@@ -88,51 +317,113 @@ test('legacy delivery retains its two-file archive and single-name probe', async
   assert.deepEqual(Object.keys(unzipSync(archive)).sort(), ['README.md', 'skills/review/SKILL.md'])
 })
 
-test('local and credential-bearing origin references never enter a download', async t => {
-  for (const source of ['/private/plugins', 'https://user:secret@example.invalid/x', 'https://example.invalid/x?token=y']) {
+test('local and credential-bearing origin references never enter a download', async (t) => {
+  const minimal = { id: origin.id, version: origin.version }
+  assert.deepEqual(portableOrigin({ ...minimal, author: undefined }), minimal)
+  for (const value of ['../private', '/home/user', 'secret?api=key', 'private\nname']) {
+    assert.throws(() => portableOrigin({ ...origin, id: value }), /来源/)
+    assert.throws(() => portableOrigin({ ...origin, upstreamId: value }), /来源/)
+  }
+  for (const source of [
+    '/private/plugins',
+    'docs/../../private',
+    'http://example.invalid/',
+    'https://user:secret@example.invalid/x',
+    'https://example.invalid/x?token=y',
+    'https://example.invalid/x#token',
+    'docs/file?token',
+  ]) {
     const selected = { ...extra, origin: { ...origin, source } }
-    await assert.rejects(deliverBundle([selected], '1.2.3', t.signal, async () => assert.fail(), info), /来源/)
+    await assert.rejects(
+      deliverBundle([selected], '1.2.3', t.signal, async () => assert.fail(), info),
+      /来源/,
+    )
+    const [consumer] = combination()
+    assert.throws(() => exportSkill({ ...consumer, derivedFrom: { ...minimal, source } }), /来源/)
   }
 })
 
-test('the selected native version discovers every component restored from the real ZIP', {
-  skip: !process.env.HG_CODEX_BIN && 'set HG_CODEX_BIN to the native Codex executable',
-}, async t => {
-  const choices = installations()
-  assert.ok(choices.length)
-  const { bin, version } = choices[1] ?? choices[0]
-  const archive = await deliverBundle([base, extra], version, t.signal, verifyInstall, { ...info, harnessBin: bin })
-  assert.equal(JSON.parse(strFromU8(unzipSync(archive)['manifest.json'])).harnessVersion, version)
-})
+test(
+  'the selected native version discovers every component restored from the real ZIP',
+  {
+    skip: !process.env.HG_CODEX_BIN && 'set HG_CODEX_BIN to the native Codex executable',
+  },
+  async (t) => {
+    const choices = installations()
+    assert.ok(choices.length)
+    const { bin, version } = choices[1] ?? choices[0]
+    const checks: string[] = []
+    const archive = await deliverBundle(combination(), version, t.signal, verifyInstall, {
+      ...info,
+      harnessBin: bin,
+      onCheck: (step, status) => checks.push(step + ':' + status),
+    })
+    assert.equal(JSON.parse(strFromU8(unzipSync(archive)['manifest.json'])).harnessVersion, version)
+    assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:pass'])
+  },
+)
 
 test('the bundle validator rejects ambiguous names, metadata and helper paths before staging', () => {
   assert.throws(() => validateBundle([]))
   assert.throws(() => validateBundle([base, base]))
   assert.throws(() => validateBundle([{ ...base, name: '../review' }]))
   assert.throws(() => validateBundle([{ ...base, name: 'different' }]))
-  assert.throws(() => validateBundle([{ ...base, markdown: base.markdown.replace('description:', 'other:') }]))
+  assert.throws(() =>
+    validateBundle([{ ...base, markdown: base.markdown.replace('description:', 'other:') }]),
+  )
   for (const path of [
-    'SKILL.md', '../escape', '/references/file.md', 'references/../../escape.md',
-    'references//x.md', 'references/./x.md', 'references/SKILL.md', 'references/.env.txt',
-    'references/a\\b.txt', 'references/CON.txt', 'scripts/a.sh', 'scripts/.git/hook.py',
-    'C:/scripts/a.py', '.codex/config.toml',
-  ]) assert.throws(() => validateBundle([{ ...base, files: { [path]: 'example' } }]), /路径/, path)
+    'SKILL.md',
+    '../escape',
+    '/references/file.md',
+    'references/../../escape.md',
+    'references//x.md',
+    'references/./x.md',
+    'references/SKILL.md',
+    'references/.env.txt',
+    'references/a\\b.txt',
+    'references/CON.txt',
+    'scripts/a.sh',
+    'scripts/.git/hook.py',
+    'C:/scripts/a.py',
+    '.codex/config.toml',
+  ])
+    assert.throws(() => validateBundle([{ ...base, files: { [path]: 'example' } }]), /路径/, path)
   assert.throws(() => validateBundle([{ ...base, files: { 'references/a.txt': 'x\0y' } }]))
-  assert.throws(() => validateBundle([{ ...base, files: { 'references/A.md': 'a', 'references/a.md': 'b' } }]))
+  assert.throws(() =>
+    validateBundle([{ ...base, files: { 'references/A.md': 'a', 'references/a.md': 'b' } }]),
+  )
   assert.throws(() => validateBundle([{ ...base, files: { 'scripts/a.py': 'a', 'scripts/a.py/b.py': 'b' } }]))
 })
 
-test('verification failure and cancellation discard the staging project', async t => {
+test('verification failure and cancellation discard the staging project', async (t) => {
   let staged = ''
-  await assert.rejects(deliverBundle([base], '1.2.3', t.signal, async ({ project }) => {
-    staged = project
-    throw new Error('verification failed')
-  }, info), /verification failed/)
+  await assert.rejects(
+    deliverBundle(
+      [base],
+      '1.2.3',
+      t.signal,
+      async ({ project }) => {
+        staged = project
+        throw new Error('verification failed')
+      },
+      info,
+    ),
+    /verification failed/,
+  )
   await assert.rejects(stat(staged), { code: 'ENOENT' })
   const controller = new AbortController()
-  await assert.rejects(deliverBundle([base], '1.2.3', controller.signal, async ({ project }) => {
-    staged = project
-    controller.abort()
-  }, info), { name: 'AbortError' })
+  await assert.rejects(
+    deliverBundle(
+      [base],
+      '1.2.3',
+      controller.signal,
+      async ({ project }) => {
+        staged = project
+        controller.abort()
+      },
+      info,
+    ),
+    { name: 'AbortError' },
+  )
   await assert.rejects(stat(staged), { code: 'ENOENT' })
 })

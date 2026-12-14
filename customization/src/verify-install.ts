@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { isAbsolute } from 'node:path'
+import { readdir } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { bubblewrap } from './codex.ts'
 import type { Reinstall } from './delivery.ts'
@@ -70,10 +71,10 @@ function sandbox(project: string, codex: string, bwrap: string) {
   ]
 }
 
-function enabledExactly(skills: Skill[], expected: Set<string>) {
+function enabledExactly(skills: Skill[], manifest: Set<string>, phase: 'installed' | 'removed') {
   // Ignore bundled system skills, except collisions with a selected name.
-  const visible = skills.filter(skill => skill.scope === 'repo' || expected.has(skill.name))
-  const remaining = new Set(expected)
+  const visible = skills.filter(skill => skill.scope === 'repo' || manifest.has(skill.name))
+  const remaining = phase === 'installed' ? new Set(manifest) : new Set<string>()
   for (const skill of visible) {
     if (skill.scope !== 'repo' || skill.enabled !== true || !remaining.delete(skill.name) ||
         skill.path !== `${cwd}/.agents/skills/${skill.name}/SKILL.md`) return false
@@ -81,7 +82,8 @@ function enabledExactly(skills: Skill[], expected: Set<string>) {
   return remaining.size === 0
 }
 
-export async function verifyInstall({ project, name, names = [name], version, harnessBin, signal }: Install): Promise<void> {
+async function inspect(input: Install, phase: 'installed' | 'removed') {
+  const { project, name, names = [name], version, harnessBin, signal } = input
   signal.throwIfAborted()
   const expected = new Set(names)
   if (!expected.has(name) || expected.size !== names.length) throw new Error('请检查重装清单中的技能名称。')
@@ -119,7 +121,7 @@ export async function verifyInstall({ project, name, names = [name], version, ha
         const rows = message.result.data
         if (rows.length !== 1 || rows[0].cwd !== cwd) throw new Error(failed)
         found = Array.isArray(rows[0].errors) && rows[0].errors.length === 0 &&
-          enabledExactly(rows[0].skills, expected)
+          enabledExactly(rows[0].skills, expected, phase)
         child.stdin.end()
       } else {
         throw new Error(failed)
@@ -132,5 +134,14 @@ export async function verifyInstall({ project, name, names = [name], version, ha
   const code = await closed
   signal.throwIfAborted()
   if (code !== 0 || found === undefined) throw new Error(failed)
-  if (!found) throw new Error('Codex 重装后的技能与清单不符，请检查所有 SKILL.md 的名称、描述和安装目录。')
+  if (phase === 'removed') {
+    if (!found || (await readdir(join(project, '.agents/skills'))).length)
+      throw new Error('Codex 未能确认技能已卸载，请检查项目技能目录是否有残留文件。')
+    signal.throwIfAborted()
+  } else if (!found) throw new Error('Codex 重装后的技能与清单不符，请检查所有 SKILL.md 的名称、描述和安装目录。')
 }
+
+export const verifyInstall = Object.assign(
+  (input: Install) => inspect(input, 'installed'),
+  { verifyRemoved: (input: Install) => inspect(input, 'removed') },
+) satisfies Reinstall

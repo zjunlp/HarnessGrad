@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { unzipSync } from 'fflate'
 import type { CatalogEntry, Skill } from '../contract.ts'
-import { validateBundle, validateSkillPath } from './delivery.ts'
+import { validateBundle, validateSkillPath } from './bundle-files.ts'
 
 const defaults = resolve(import.meta.dirname, '../catalog/local-library.json')
 const digest = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')

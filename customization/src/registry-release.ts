@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import https from 'node:https'
 import type { IncomingMessage } from 'node:http'
 import { strToU8, zipSync } from 'fflate'
+import type { Skill } from '../contract.ts'
 import { exportSkill } from './delivery.ts'
 import { privateContent } from './planner-data.ts'
 import { publicAddress, publicUrl } from './research-client.ts'
@@ -125,6 +126,20 @@ function checked(item: ReleasedSkill): ReleasedSkill {
   return { name, version, description, source, author, license, file, sha256 }
 }
 
+// A derivative can refer to an internal registry version. Preserve its
+// attribution and content history without exposing a private catalog ID.
+const internal = (id?: string) => id && /^hg-(?:private|project)(?:-|\/)/.test(id)
+function publicParent(skill: Skill) {
+  const parent = skill.derivedFrom
+  if (!parent) return
+  if (sensitive(parent)) throw new Error('请核对派生组件的公开来源。')
+  const { version, author, license } = parent
+  const source = parent.source?.startsWith('library/') ? undefined : parent.source
+  const upstreamId = internal(parent.upstreamId) ? undefined : parent.upstreamId
+  const id = internal(parent.id) ? 'public/' + skill.history![0].name + '@' + version : parent.id
+  return { id, version, author, license, source, ...(upstreamId && upstreamId !== id && { upstreamId }) }
+}
+
 export function release(input: ReleaseInput, get: (key: string) => RegistryDetail) {
   if (input?.confirmedPublic !== true || !Array.isArray(input.selected) || !input.selected.length)
     throw new Error('请逐项选择并确认有权公开发布所选版本。')
@@ -140,8 +155,16 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
     const { name, version, description } = entry
     const file = name + '-' + version + '.zip'
     if (sensitive([skill.markdown, skill.files])) throw new Error('请先移除疑似敏感内容。')
-    const origin = { id: 'public/' + name + '@' + version, version, source, author, license }
-    const blob = exportSkill({ ...skill, origin })
+    const ancestor = entry.upstream?.upstreamId ?? entry.upstream?.id
+    const origin = {
+      id: 'public/' + name + '@' + version,
+      version,
+      source,
+      author,
+      license,
+      ...(ancestor && !internal(ancestor) && { upstreamId: ancestor }),
+    }
+    const blob = exportSkill({ ...skill, origin, derivedFrom: publicParent(skill) })
     archive[file] = blob
     entries.push(checked({ name, version, description, source, author, license, file, sha256: digest(blob) }))
   }
@@ -182,6 +205,8 @@ export async function fromIndex(input: ImportInput, updating: boolean, download 
   return [
     {
       skill: item.skill,
+      upstream: item.upstream,
+      componentSha256: item.componentSha256,
       source: input.source,
       author: row.author,
       license: row.license,

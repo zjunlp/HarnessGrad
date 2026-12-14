@@ -213,6 +213,19 @@ test('Pi rejects an unsafe output path before exposing it', native, async (t) =>
   await assert.rejects(runPiActor({ ...input, files: { inputs: {}, outputs: ['out'] } }), /交付文件不安全/)
 })
 
+test('Pi exports only requested artifacts and the count of other files', native, async (t) => {
+  const { input, activities } = await fixture(t, (res, n) =>
+    reply(res, n, n === 1 ? {
+      name: 'bash',
+      args: { command: "echo done > out; echo '<think>sensitive-work</think>' > hidden" },
+    } : undefined),
+  )
+  const result = await runPiActor({ ...input, files: { inputs: {}, outputs: ['out'] } })
+  assert.deepEqual(result.artifacts, { out: 'done\n' })
+  assert.equal(result.extraArtifactCount, 1)
+  assert.doesNotMatch(JSON.stringify([activities, result]), /hidden|sensitive-work/)
+})
+
 test('Pi refuses sensitive text in model output or file content', native, async (t) => {
   const { input, activities } = await fixture(t, (res, n) => {
     if (n === 1) reply(res, n, undefined, apiKey)

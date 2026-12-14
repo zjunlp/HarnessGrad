@@ -1,0 +1,84 @@
+import { dirname } from 'node:path'
+import type { Skill } from '../contract.ts'
+
+const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const reference = /^(?:references|assets)\/.+\.(?:md|txt|csv|tsv|json|jsonl|ya?ml|rst|toml)$/i
+const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
+
+// Paths are relative to one Skill. Keep nested references and Python helpers
+// portable across case-insensitive filesystems and out of Codex's config paths.
+export function validateSkillPath(path: string): void {
+  const parts = path.split('/')
+  if (
+    !(reference.test(path) || /^scripts\/.+\.py$/.test(path) || notice.test(path)) ||
+    parts.some(
+      (part) =>
+        !/^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*$/u.test(part) ||
+        part.endsWith('.') ||
+        reserved.test(part) ||
+        part.toLowerCase() === 'skill.md',
+    )
+  )
+    throw new Error('技能附件路径无效，请检查 references、assets、scripts 和许可文件。')
+}
+
+export function validText(value: string) {
+  return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
+}
+
+function validateMarkdown(name: string, markdown: string) {
+  const lines = validText(markdown) ? markdown.replace(/^\uFEFF/, '').split(/\r?\n/) : []
+  const end = lines.indexOf('---', 1)
+  const header = lines.slice(1, end)
+  const field = (key: string) =>
+    header
+      .filter((line) => line.startsWith(key + ':'))
+      .map((line) =>
+        line
+          .slice(key.length + 1)
+          .trim()
+          .replace(/^(['"])(.*)\1$/, '$2'),
+      )
+  const declared = field('name')
+  const descriptions = field('description')
+  if (
+    lines[0] !== '---' ||
+    end < 1 ||
+    declared.length !== 1 ||
+    declared[0] !== name ||
+    descriptions.length !== 1 ||
+    !descriptions[0].trim() ||
+    !lines
+      .slice(end + 1)
+      .join('\n')
+      .trim()
+  )
+    throw new Error('请检查 SKILL.md 的名称、描述和正文。')
+}
+
+export function validateBundle(skills: Skill[]): void {
+  if (!Array.isArray(skills) || !skills.length) throw new Error('请至少选择一个技能。')
+  const names = new Set<string>()
+  for (const { name, markdown, files = {} } of skills) {
+    if (typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || reserved.test(name))
+      throw new Error('技能名称不能作为目录名。')
+    if (names.has(name)) throw new Error('技能名称重复，请为每个组件使用独立的名称。')
+    names.add(name)
+    validateMarkdown(name, markdown)
+
+    if (!files || typeof files !== 'object' || Array.isArray(files))
+      throw new Error('技能附件必须按路径提供文本。')
+    const paths = new Set<string>()
+    for (const [path, content] of Object.entries(files)) {
+      validateSkillPath(path)
+      if (!validText(content)) throw new Error('技能附件必须是有效文本。')
+      const key = path.normalize().toLowerCase()
+      if (paths.has(key)) throw new Error('技能附件路径重复。')
+      paths.add(key)
+    }
+    for (const path of paths) {
+      for (let parent = dirname(path); parent !== '.'; parent = dirname(parent))
+        if (paths.has(parent)) throw new Error('技能附件与目录同名。')
+    }
+  }
+}

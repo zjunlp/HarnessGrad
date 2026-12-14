@@ -6,8 +6,11 @@ import {
 } from 'node:fs'
 
 function collectArtifacts() {
-  const inputs = new Set<string>(JSON.parse(readFileSync('/run/input-manifest.json', 'utf8')))
+  const manifest = JSON.parse(readFileSync('/run/input-manifest.json', 'utf8'))
+  const inputs = new Set<string>(manifest.inputs)
+  const outputs = new Set<string>(manifest.outputs)
   const artifacts: Record<string, string> = Object.create(null)
+  let extraArtifactCount = 0
   const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const fs = statfsSync('/work')
   // Reject sparse output that would exceed the workspace capacity when read.
@@ -32,6 +35,12 @@ function collectArtifacts() {
             continue
           }
           if (!entry.isFile()) throw new Error()
+          // Unrequested scratch files may contain sensitive intermediates.
+          // Count them for grading without opening them or exporting names.
+          if (!outputs.has(relative)) {
+            extraArtifactCount++
+            continue
+          }
           const fd = openSync(child, flags)
           try {
             const info = fstatSync(fd)
@@ -52,7 +61,7 @@ function collectArtifacts() {
     } finally { closeSync(directory) }
   }
   visit('/work', '')
-  return artifacts
+  return { artifacts, extraArtifactCount }
 }
 
 const [command, ...args] = process.argv.slice(2)
@@ -64,7 +73,7 @@ const code = await new Promise<number | null>(resolve => {
 if (code !== 0) process.exitCode = code ?? 1
 else {
   try {
-    process.stdout.write(JSON.stringify({ type: 'file.artifacts', artifacts: collectArtifacts() }) + '\n')
+    process.stdout.write(JSON.stringify({ type: 'file.artifacts', ...collectArtifacts() }) + '\n')
   } catch {
     process.stdout.write('{"type":"file.invalid"}\n')
     process.exitCode = 1

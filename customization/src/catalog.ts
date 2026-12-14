@@ -3,7 +3,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { unzipSync } from 'fflate'
 import type { CatalogEntry, Skill } from '../contract.ts'
-import { validateBundle, validateSkillPath } from './delivery.ts'
+import { validateBundle, validateSkillPath } from './bundle-files.ts'
 import { checkMit, libraryRoot, localCatalog, readLocalSkill, readRegular as read } from './local-library.ts'
 import { registryCatalog, readPublished } from './registry-store.ts'
 
@@ -67,10 +67,10 @@ export function catalog(): CatalogEntry[] {
   return index().map((row) => row.entry)
 }
 
-export function searchSkills(query: string): CatalogEntry[] {
+export function searchSkills(query: string, projectId?: string): CatalogEntry[] {
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase()
   const text = normalize(query).trim()
-  const entries = [...catalog(), ...localCatalog(), ...registryCatalog()]
+  const entries = [...catalog(), ...localCatalog(), ...registryCatalog(projectId)]
   if (!text) return entries
   // Match tags inside unsegmented Chinese requests as well as individual search terms.
   const words = new Set(text.match(/[a-z][a-z0-9]*|\p{Script=Han}+/gu))
@@ -123,10 +123,12 @@ function installedWater() {
   }
 }
 
-export function readSkill(id: string): Skill {
+export function readSkill(id: string, projectId?: string): Skill {
   const row = index().find((item) => item.entry.id === id)
   if (!row) {
-    const installed = readPublished(id) ?? readLocalSkill(id)
+    const installed = /^hg-(?:private|project)(?:-|\/)/.test(id)
+      ? readPublished(id, projectId)
+      : readLocalSkill(id)
     if (!installed) throw new Error('技能不在可用目录中。')
     return installed
   }

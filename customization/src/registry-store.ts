@@ -1,13 +1,13 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type { CatalogEntry, Skill } from '../contract.ts'
+import { isDeepStrictEqual } from 'node:util'
+import type { CatalogEntry, Skill, Origin } from '../contract.ts'
 import type { Imported } from './registry-source.ts'
-import { validateBundle } from './delivery.ts'
-
-import type { RegistryEntry, ImportInput } from './registry-contract.ts'
+import { validateComponent } from './components.ts'
+import type { RegistryEntry, ImportInput, RegistryDetail } from './registry-contract.ts'
 
 export const previewHome = () =>
   resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
@@ -20,8 +20,33 @@ function roots() {
   }
 }
 
-function publicEntry(entry: RegistryEntry): CatalogEntry {
-  const { id, name, version, author, license, description } = entry
+// A name controls the installation path, not the identity of its publisher.
+// Include the project in the ID so a stale reference cannot cross projects.
+// Updates to a tracked ref keep the same series even as the commit changes.
+function sourceId(
+  row: Pick<
+    RegistryEntry,
+    'kind' | 'name' | 'scope' | 'source' | 'projectId' | 'subdir' | 'ref' | 'upstream'
+  >,
+  sourceProject?: string,
+) {
+  let source = row.source
+  if (row.kind === 'github') source = source.toLowerCase()
+  if (row.kind === 'run' && sourceProject)
+    source = JSON.stringify([sourceProject, row.upstream?.id.replace(/@[^/@]+$/, '')])
+  const fields = [row.scope, row.projectId, row.kind, source, row.ref, row.subdir, row.name]
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 24)
+}
+
+function metadata(value: unknown): RegistryEntry {
+  const entry: RegistryEntry = JSON.parse(value as string)
+  // Old private snapshots retain their exact id, version and original files.
+  entry.sourceId ??= sourceId(entry)
+  return entry
+}
+
+function portable(entry: RegistryEntry): Origin {
+  const { id, version, author, license } = entry
   const source =
     entry.kind === 'github'
       ? entry.source +
@@ -29,49 +54,74 @@ function publicEntry(entry: RegistryEntry): CatalogEntry {
         entry.commit +
         (entry.subdir ? '/' + entry.subdir.split('/').map(encodeURIComponent).join('/') : '')
       : (entry.upstreamSource ?? 'library/' + id)
-  return { id, name, description, version, source, author, license, tags: [entry.scope] }
+  return { id, version, source, author, license, upstreamId: entry.upstream?.id }
 }
 
-function published<T>(query: (db: DatabaseSync) => T[]): T[] {
-  return Object.values(roots()).flatMap((root) => {
-    const file = join(root, 'library.sqlite')
+function publicEntry(entry: RegistryEntry): CatalogEntry {
+  const { name, description, component } = entry
+  return {
+    ...portable(entry),
+    name,
+    description,
+    componentSha256: entry.componentSha256,
+    tags: [entry.scope],
+    component,
+  }
+}
+
+function published<T>(
+  projectId: string | undefined,
+  query: (db: DatabaseSync, scope: string, project: string | null) => T[],
+): T[] {
+  const paths = roots()
+  return (projectId ? (['private', 'project'] as const) : (['private'] as const)).flatMap((scope) => {
+    const file = join(paths[scope], 'library.sqlite')
     if (!existsSync(file)) return []
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      return query(db)
+      return query(db, scope, scope === 'private' ? null : projectId!)
     } finally {
       db.close()
     }
   })
 }
 
-export function registryCatalog() {
-  // Only the latest live release per name in each scope enters discovery.
-  return published((db) =>
-    db
-      .prepare(
-        `
-    SELECT metadata FROM entries WHERE state='published'
-    AND revision=(SELECT max(revision) FROM entries e WHERE e.name=entries.name AND e.state='published')
-    ORDER BY name`,
-      )
-      .all()
-      .map((row) => publicEntry(JSON.parse(row.metadata as string))),
-  )
+const live = "state='published' AND metadata->>'scope'=? AND metadata->>'projectId' IS ?"
+
+export function registryCatalog(projectId?: string) {
+  return published(projectId, (db, scope, project) => {
+    // Only metadata is read. Distinct sources may offer the same Skill.
+    const seen = new Set<string>()
+    const entries: CatalogEntry[] = []
+    const rows = db
+      .prepare('SELECT metadata FROM entries WHERE ' + live + ' ORDER BY name, revision DESC')
+      .iterate(scope, project)
+    for (const row of rows) {
+      const entry = metadata(row.metadata)
+      if (seen.has(entry.sourceId)) continue
+      seen.add(entry.sourceId)
+      entries.push(publicEntry(entry))
+    }
+    return entries
+  })
 }
 
-export function readPublished(id: string): Skill | undefined {
-  if (!/^hg-(?:private|project)\//.test(id)) return
-  return published<Skill>((db) => {
-    const row = db.prepare("SELECT skill FROM entries WHERE id=? AND state='published'").get(id)
+export function readPublished(id: string, projectId?: string): Skill | undefined {
+  return published<Skill>(projectId, (db, scope, project) => {
+    const row = db.prepare('SELECT skill FROM entries WHERE id=? AND ' + live).get(id, scope, project)
     if (!row) return []
     const skill: Skill = JSON.parse(row.skill as string)
-    validateBundle([skill])
+    validateComponent(skill)
     return [skill]
   })[0]
 }
 
-type Snapshot = { entry: RegistryEntry; skill: Skill }
+// Only the owner sees private drafts. Pre-project shared receipts remain in
+// SQLite, but without a project binding they cannot be assigned automatically.
+const visible =
+  "(metadata->>'scope'='private' OR (metadata->>'scope'='project' AND metadata->>'projectId'=?))"
+const versionId = (scope: string, sourceId: string, name: string, version: string) =>
+  'hg-' + scope + '-' + sourceId + '/' + name + '@' + version
 
 export class Registry {
   private db: DatabaseSync
@@ -88,25 +138,31 @@ export class Registry {
         key TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL,
         state TEXT NOT NULL, metadata TEXT NOT NULL, skill TEXT NOT NULL
       ) STRICT;
-      CREATE INDEX IF NOT EXISTS ${schema}.live ON entries(name,state,revision)`)
-    this.db.exec(
-      'CREATE TEMP VIEW history AS SELECT * FROM main.entries UNION ALL SELECT * FROM shared.entries',
-    )
+      CREATE INDEX IF NOT EXISTS ${schema}.live ON entries(name,state,revision);
+      CREATE INDEX IF NOT EXISTS ${schema}.series ON entries((metadata->>'sourceId'),revision)`)
+    this.db.exec(`CREATE TEMP VIEW history AS SELECT * FROM main.entries UNION ALL
+      SELECT * FROM shared.entries WHERE metadata->>'scope'='project' AND state!='draft'`)
   }
   close() {
     this.db.close()
   }
 
-  list(): RegistryEntry[] {
+  list(projectId?: string): RegistryEntry[] {
     return this.db
-      .prepare("SELECT metadata FROM history ORDER BY metadata->>'createdAt' DESC, revision DESC")
-      .all()
-      .map((row) => JSON.parse(row.metadata as string))
+      .prepare(
+        'SELECT metadata FROM history WHERE ' +
+          visible +
+          " ORDER BY metadata->>'createdAt' DESC, revision DESC",
+      )
+      .all(projectId ?? null)
+      .map((row) => metadata(row.metadata))
   }
 
-  get(key: string): Snapshot | undefined {
-    const row = this.db.prepare('SELECT metadata,skill FROM history WHERE key=?').get(key)
-    if (row) return { entry: JSON.parse(row.metadata as string), skill: JSON.parse(row.skill as string) }
+  get(key: string, projectId?: string): RegistryDetail | undefined {
+    const row = this.db
+      .prepare('SELECT metadata,skill FROM history WHERE key=? AND ' + visible)
+      .get(key, projectId ?? null)
+    if (row) return { entry: metadata(row.metadata), skill: JSON.parse(row.skill as string) }
   }
 
   private transaction(fn: () => void) {
@@ -120,49 +176,55 @@ export class Registry {
     }
   }
 
-  draft(input: ImportInput, items: Imported[]) {
+  private last(series: string, name: string, projectId?: string) {
+    const prior = this.db
+      .prepare(
+        `SELECT revision,metadata,skill FROM history WHERE name=? AND ${visible}
+      AND (metadata->>'sourceId'=? OR metadata->>'sourceId' IS NULL) ORDER BY revision DESC`,
+      )
+      .iterate(name, projectId ?? null, series)
+    for (const row of prior) {
+      const entry = metadata(row.metadata)
+      if (entry.sourceId === series)
+        return { entry, skill: JSON.parse(row.skill as string) as Skill, revision: Number(row.revision) }
+    }
+  }
+
+  draft(input: ImportInput, items: Imported[], project?: string, sourceProject?: string) {
     const scope = input.scope ?? 'private'
+    const projectId = scope === 'project' ? project : undefined
+    if (scope === 'project' && !projectId) throw new Error('项目共享需要指定本次定制所属项目。')
     const created: string[] = []
     this.transaction(() => {
       for (const { skill, ...origin } of items) {
-        const { name, summary } = skill
-        const prior = this.db
-          .prepare(
-            `SELECT revision,metadata,skill FROM history WHERE name=?
-          AND metadata->>'scope'=? ORDER BY revision DESC LIMIT 1`,
-          )
-          .get(name, scope)
-        if (prior) {
-          const entry: RegistryEntry = JSON.parse(prior.metadata as string)
-          const old: Skill = JSON.parse(prior.skill as string)
-          if (
-            entry.state !== 'withdrawn' &&
-            entry.kind === input.kind &&
-            entry.source === origin.source &&
-            entry.subdir === origin.subdir &&
-            entry.ref === origin.ref &&
-            entry.sha256 === origin.sha256 &&
-            old.markdown === skill.markdown &&
-            JSON.stringify(old.files) === JSON.stringify(skill.files)
-          )
-            continue
-        }
-        const revision = Number(prior?.revision ?? -1) + 1
+        const { name, summary, kind, entry: command, requires, runtime, derivedFrom, history } = skill
+        const component = { kind: kind ?? 'skill', entry: command, requires, runtime, derivedFrom, history }
+        const base = { ...origin, name, scope, kind: input.kind, projectId }
+        const series = sourceId({ ...base, upstream: origin.upstream ?? derivedFrom }, sourceProject)
+        const prior = this.last(series, name, projectId)
+        if (
+          prior &&
+          prior.entry.state !== 'withdrawn' &&
+          prior.entry.sha256 === origin.sha256 &&
+          prior.entry.upstreamVersion === origin.upstreamVersion &&
+          isDeepStrictEqual(prior.entry.upstream, origin.upstream) &&
+          isDeepStrictEqual({ ...prior.skill, origin: undefined }, { ...skill, origin: undefined })
+        )
+          continue
+        const revision = (prior?.revision ?? -1) + 1
         const version = '1.0.' + revision
         const entry: RegistryEntry = {
-          ...origin,
+          ...base,
           key: randomUUID(),
-          name,
+          sourceId: series,
+          component,
           description: summary,
           createdAt: Date.now(),
-          scope,
-          kind: input.kind,
           state: 'draft',
           version,
-          id: 'hg-' + scope + '/' + name + '@' + version,
+          id: versionId(scope, series, name, version),
         }
-        const { description, tags, name: _, ...portable } = publicEntry(entry)
-        const payload = { ...skill, origin: portable }
+        const payload = { ...skill, origin: portable(entry) }
         // All drafts, including proposed project releases, are private.
         this.db
           .prepare('INSERT INTO main.entries VALUES(?,?,?,?,?,?,?)')
@@ -181,30 +243,24 @@ export class Registry {
     return created
   }
 
-  change(key: string, state: 'published' | 'withdrawn') {
+  change(key: string, state: 'published' | 'withdrawn', projectId?: string) {
     let changed = false
     this.transaction(() => {
-      const current = this.get(key)
+      const current = this.get(key, projectId)
       if (!current) return
       const { entry } = current
       if (entry.state === 'withdrawn' || (state === 'published' && entry.state !== 'draft')) return
       const shared = entry.scope === 'project' && entry.state === 'published'
       entry.state = state
       if (entry.scope === 'project' && state === 'published') {
-        // Other operators can review a draft for this name concurrently in
-        // their own private library. Allocate a free version under this lock.
+        // Concurrent peer drafts can claim the same version. Allocate under the write lock.
         if (this.db.prepare('SELECT 1 FROM shared.entries WHERE id=?').get(entry.id)) {
-          const next = this.db
-            .prepare(
-              "SELECT max(revision)+1 AS next FROM history WHERE name=? AND metadata->>'scope'='project'",
-            )
-            .get(entry.name)
-          entry.version = '1.0.' + next!.next
-          entry.id = 'hg-project/' + entry.name + '@' + entry.version
-          const { description, tags, name: _, ...portable } = publicEntry(entry)
+          const next = this.last(entry.sourceId, entry.name, projectId)!.revision + 1
+          entry.version = '1.0.' + next
+          entry.id = versionId(entry.scope, entry.sourceId, entry.name, entry.version)
           this.db
             .prepare('UPDATE main.entries SET revision=?, id=?, skill=? WHERE key=?')
-            .run(Number(next!.next), entry.id, JSON.stringify({ ...current.skill, origin: portable }), key)
+            .run(next, entry.id, JSON.stringify({ ...current.skill, origin: portable(entry) }), key)
         }
         this.db
           .prepare(

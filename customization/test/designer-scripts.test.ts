@@ -7,6 +7,7 @@ import { strFromU8, unzipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import { runActor } from '../src/actor.ts'
 import { installations } from '../src/codex.ts'
+import { componentDigest } from '../src/components.ts'
 import { deliverBundle } from '../src/delivery.ts'
 import { designTool } from '../src/designer.ts'
 import { requestDecision } from '../src/planner.ts'
@@ -29,6 +30,25 @@ const draft = {
   summary: '支持按批次累加整数。',
 }
 const proposal = { reason, author: [{ ...draft, files: { [path]: source } }] }
+const sharedProposal = {
+  reason,
+  author: [
+    {
+      ...draft,
+      name: 'batch-report',
+      description: '生成批次汇总报告。',
+      requires: [{ name: draft.name }],
+    },
+    {
+      ...draft,
+      name: 'batch-review',
+      description: '复核批次汇总结果。',
+      body: draft.body + '工具不可用时，逐项手工相加。',
+      requires: [{ name: draft.name, optional: true }],
+    },
+    { ...proposal.author[0], kind: 'tool', entry: path, runtime: { python: '3' } },
+  ],
+}
 function context(previous: Skill[] = []) {
   return {
     model,
@@ -79,7 +99,10 @@ test('authored files are optional, confined to script paths and checked for priv
     ].map((key) => ({ [path]: source, [key]: source })),
   ])
     await assert.rejects(submit(invalid), /附件|源码|路径|同名|重复/)
-  await assert.rejects(submit({ [path]: source }, '没有入口脚本信息。'), /入口脚本/)
+  await assert.rejects(
+    submit({ [path]: source, 'scripts/alt.py': source }, '没有入口脚本信息。'),
+    /入口脚本.*scripts\/add.py.*scripts\/alt.py/,
+  )
   for (const content of ['计算 12 34 的和', '结果\\n46']) {
     await assert.rejects(submit({ [path]: 'print("' + content + '")' }), /样例/)
   }
@@ -105,6 +128,34 @@ test('script proposals cannot bypass a missing sandbox or a cancellation', async
     name: 'AbortError',
   })
 })
+
+test(
+  'unique or explicit entries get their exact installed command prefix without guessing arguments',
+  sandbox,
+  async () => {
+    const writer = designTool(context())
+    for (const body of ['逐项相加。', '运行 add.py。', 'Run scripts\\add.py.', 'Run scripts/add.py.']) {
+      const result = await writer.parse({ reason, author: [{ ...proposal.author[0], body }] })
+      assert.ok(result.skills[0].markdown.includes(body))
+      assert.match(result.skills[0].markdown, /\x60python3 \.agents\/skills\/batch-add\/scripts\/add\.py\x60/)
+    }
+    const inferred = await writer.parse({
+      reason,
+      author: [{ ...proposal.author[0], kind: 'tool', body: '按参数累加。' }],
+    })
+    assert.equal(inferred.skills[0].entry, path)
+    const author = {
+      ...draft,
+      kind: 'tool',
+      body: 'Sum all integer arguments.',
+      entry: path,
+      files: { [path]: source, 'scripts/private.py': 'pass' },
+    }
+    const result = await writer.parse({ reason, author: [author] })
+    assert.match(result.skills[0].markdown, /batch-add\/scripts\/add\.py/)
+    assert.doesNotMatch(result.skills[0].markdown, /private\.py/)
+  },
+)
 
 test(
   'isolated compilation checks each file without running it and reports only the bad file and line',
@@ -180,7 +231,7 @@ async function loopback(t: TestContext, handler: RequestListener) {
 }
 
 test(
-  'Pi accepts the proposal schema and passes a dynamic script map intact',
+  'Pi preserves the shared tool, consumers, dependency declarations and dynamic script map',
   {
     skip: process.env.HG_CUSTOMIZATION_PI_BIN ? false : 'Set HG_CUSTOMIZATION_PI_BIN for Pi 1.10.0',
   },
@@ -209,7 +260,7 @@ test(
             index: 0,
             id: 'call_1',
             type: 'function',
-            function: { name: tool.name, arguments: JSON.stringify(proposal) },
+            function: { name: tool.name, arguments: JSON.stringify(sharedProposal) },
           },
         ],
       })
@@ -223,20 +274,20 @@ test(
       instructions: '提交候选。',
       context: { goal: '批量求和' },
     })
-    assert.deepEqual(result, proposal)
+    assert.deepEqual(result, sharedProposal)
   },
 )
 
 test(
-  'native Codex runs the authored helper in isolation and reinstalls exactly those bytes from the ZIP',
+  'native Codex reads the consumer, executes its shared tool and reinstalls the pinned combination',
   {
     skip: process.env.HG_CODEX_BIN ? false : 'Set HG_CODEX_BIN to native Codex',
   },
   async (t) => {
     const state = context()
-    const { skills } = await designTool(state).parse(proposal)
+    const { skills } = await designTool(state).parse(sharedProposal)
     const commands = [
-      'cat .agents/skills/batch-add/SKILL.md',
+      'cat .agents/skills/batch-report/SKILL.md .agents/skills/batch-add/SKILL.md',
       'python3 .agents/skills/batch-add/scripts/add.py 17 25',
     ]
     const baseUrl = await loopback(t, async (req, res) => {
@@ -282,17 +333,20 @@ test(
       res.end()
     })
     const { bin, version } = installations()[0]
-    const result = await runActor({
-      model: { ...model, baseUrl },
-      harnessBin: bin,
-      signal: state.signal,
-      skills,
-      prompt: '计算 17 与 25 的总和',
-      onActivity: () => {},
-    })
+    const answerWith = (installed: Skill[]) =>
+      runActor({
+        model: { ...model, baseUrl },
+        harnessBin: bin,
+        signal: state.signal,
+        skills: installed,
+        prompt: '计算 17 与 25 的总和',
+        onActivity: () => {},
+      })
+    const result = await answerWith(skills)
     assert.equal(result.output, '42')
-    assert.deepEqual(result.skillReads, [draft.name])
+    assert.deepEqual(result.skillReads, ['batch-report', draft.name])
     assert.deepEqual(result.commands?.[1], { command: 'python3 batch-add/scripts/add.py', exitCode: 0 })
+    const checks: string[] = []
     const files = unzipSync(
       await deliverBundle(skills, version, state.signal, verifyInstall, {
         harnessBin: bin,
@@ -300,11 +354,25 @@ test(
         checked: 1,
         passed: 1,
         limitations: ['合成输入。'],
+        onCheck: (step, status) => checks.push(step + ' ' + status),
+        smoke: async (restored) => {
+          const replay = await answerWith(restored)
+          assert.deepEqual(replay.commands, result.commands)
+          return { status: replay.output === '42' ? 'pass' : 'fail', reason: '合成任务复测。' }
+        },
       }),
     )
+    assert.deepEqual(checks, ['install pass', 'smoke pass', 'remove pass'])
     assert.equal(strFromU8(files['skills/batch-add/' + path]), source)
     const manifest = JSON.parse(strFromU8(files['manifest.json']))
-    assert.deepEqual(manifest.components[0].files, ['SKILL.md', path])
-    assert.equal(manifest.components[0].origin, undefined)
+    const [report, review, tool] = manifest.components
+    assert.deepEqual(tool.files, ['SKILL.md', path])
+    assert.equal(tool.origin, undefined)
+    assert.equal(tool.kind, 'tool')
+    assert.equal(tool.entry, path)
+    assert.equal(tool.sha256, componentDigest(skills[2]))
+    assert.deepEqual(report.requires, [{ name: draft.name, sha256: tool.sha256 }])
+    assert.deepEqual(review.requires, [{ name: draft.name, optional: true, sha256: tool.sha256 }])
+    assert.equal(Object.keys(files).filter((key) => key.endsWith('.py')).length, 1)
   },
 )

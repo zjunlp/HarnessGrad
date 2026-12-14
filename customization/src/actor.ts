@@ -11,8 +11,8 @@ import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
 import { bubblewrap, installations } from './codex.ts'
 import type { Model } from './config.ts'
-import { validateBundle } from './delivery.ts'
-import { fileCommand, filePrompt, stageInputFiles, type ActorFiles } from './file-task.ts'
+import { validateBundle } from './bundle-files.ts'
+import { artifactReport, fileCommand, filePrompt, stageInputFiles, type ActorFiles } from './file-task.ts'
 import { privateContent } from './planner-data.ts'
 
 export type ActorInput = {
@@ -192,7 +192,7 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   child.stdin.on('error', () => child.kill('SIGKILL')).end(task)
   let output = ''
   let completed = false
-  let artifacts: Answer['artifacts']
+  let report: ReturnType<typeof artifactReport>
   let invalid = false
   const commands: NonNullable<Answer['commands']> = []
   for await (const line of createInterface({ input: child.stdout })) {
@@ -201,7 +201,7 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
     try {
       const event = JSON.parse(line)
       const { type, item } = event
-      if (files && type === 'file.artifacts') artifacts = event.artifacts
+      if (files && type === 'file.artifacts') report = artifactReport(files, event)
       if (files && type === 'file.invalid') invalid = true
       if (type === 'turn.completed') completed = true
       if (type === 'item.completed' && item.type === 'command_execution') {
@@ -222,9 +222,9 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   if (state.failure) throw new Error(state.failure)
   if (!state.started) throw new Error('Codex 隔离环境启动失败，请检查 Codex、Bubblewrap 和系统权限。')
   if (!completed) throw new Error('答题模型未返回完整答复，Responses 连接在确认完成前结束。请重新试用。')
-  if (files && (invalid || !artifacts)) throw new Error('无法回收交付文件，请仅提交普通 UTF-8 文件，不要使用链接。')
+  if (files && (invalid || !report)) throw new Error('无法回收交付文件，请仅提交普通 UTF-8 文件，不要使用链接。')
   if (code !== 0 || (!files && !output?.trim())) throw new Error('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
-  return { output, commands, artifacts }
+  return { output, commands, ...report }
 }
 
 export async function runActor(input: ActorInput): Promise<ActorResult> {
@@ -282,14 +282,14 @@ stream_max_retries = 0
     relay.listen(join(root, 'model.sock'))
     await once(relay, 'listening')
     onActivity('已创建独立工作目录。')
-    const { output, commands, artifacts } = await invoke(root, codex, bwrap, input, state)
-    if (artifacts && privateContent(artifacts, model.apiKey)) throw new Error('交付文件含敏感信息，未展示。')
+    const { output, commands, ...report } = await invoke(root, codex, bwrap, input, state)
+    if (privateContent(report.artifacts, model.apiKey)) throw new Error('交付文件含敏感信息，未展示。')
     if (output.includes(model.apiKey) || /<\/?(?:think|thinking|reasoning)\b|["']reasoning_content["']\s*:/i.test(output)) {
       throw new Error('模型答复含敏感信息，未展示。')
     }
     const skillRead = skills.length ? state.reads.size > 0 : null
     if (input.skills || input.harnessBin || input.files) {
-      return { output, skillRead, skillReads: [...state.reads], commands, ...(artifacts && { artifacts }) }
+      return { output, skillRead, skillReads: [...state.reads], commands, ...report }
     }
     return { output, skillRead }
   } finally {

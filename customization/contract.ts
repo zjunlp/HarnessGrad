@@ -1,3 +1,5 @@
+import type { ComponentFields } from './src/component-contract.ts'
+
 // Data crossing the service/Console boundary. Secrets and local installation paths stay on the host.
 export type Stage =
   | 'queued'
@@ -20,7 +22,31 @@ export interface FileTask {
   inputs: Record<string, string>
   outputs: Record<string, string>
 }
+export interface ResearchEvidence {
+  id: string
+  kind: 'abstract' | 'document' | 'passage' | 'analysis'
+  title: string
+  excerpt: string
+  sourceId?: string
+  url?: string
+  offset?: number
+  length?: number
+  sha256?: string
+  sourceIds?: string[]
+  at: number
+}
+export interface ResearchJob {
+  id: string
+  tool: string
+  status: 'running' | 'done' | 'error' | 'cancelled'
+  startedAt: number
+  endedAt?: number
+}
 export interface Source {
+  sha256?: string
+  textSha256?: string
+  passages?: { offset: number; length: number; excerpt: string }[]
+  accessedAt?: number
   title: string
   url: string
   excerpt: string
@@ -45,6 +71,7 @@ export interface Activity {
   text: string
 }
 export interface Origin {
+  upstreamId?: string
   id: string
   version: string
   author?: string
@@ -52,11 +79,13 @@ export interface Origin {
   source?: string
 }
 export interface CatalogEntry extends Origin {
+  componentSha256?: string
+  component?: ComponentFields
   name: string
   description: string
   tags?: string[]
 }
-export interface Skill {
+export interface Skill extends ComponentFields {
   name: string
   markdown: string
   summary: string
@@ -64,6 +93,7 @@ export interface Skill {
   origin?: Origin
 }
 export interface Answer {
+  extraArtifactCount?: number
   artifacts?: Record<string, string>
   output: string
   skillRead: boolean | null
@@ -107,6 +137,8 @@ export interface Attempt {
   verdict?: Verdict
 }
 export interface RunSummary {
+  harness?: Harness
+  harnessVersion?: string
   id: string
   title: string
   parentId?: string
@@ -123,7 +155,17 @@ export interface AcceptanceCase {
   expected: string
   exact?: boolean
 }
+export type EvaluationPolicy = 'trial' | 'specified' | 'repair' | 'independent'
+export interface ReviewRound {
+  candidate: number
+  comparisons: Comparison[]
+  feedback: string
+  at: number
+}
 export interface Inputs {
+  policy?: EvaluationPolicy
+  baselineId?: string
+  pruneUnusedTools?: boolean
   harness?: Harness
   fileTask?: FileTask
   goal: string
@@ -139,7 +181,7 @@ export interface Inputs {
   // Omit one component of a previous combination while keeping everything else fixed.
   omitSkill?: string
 }
-export type StartRequest = Inputs
+export type StartRequest = Inputs & { operationId?: string }
 export interface AgentStep {
   tool: string
   summary: string
@@ -150,6 +192,13 @@ export interface AgentStep {
   result?: string
 }
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion'> {
+  rounds?: ReviewRound[]
+  delivery?: {
+    install?: Verdict['status']
+    smoke?: Verdict['status']
+    remove?: Verdict['status']
+    trial?: Comparison
+  }
   planner: string
   actor: string
   harnessVersion: string
@@ -165,6 +214,8 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   comparisons?: Comparison[]
   steps?: AgentStep[]
   sources?: Source[]
+  evidence?: ResearchEvidence[]
+  researchJobs?: ResearchJob[]
   phase?: 'agent' | 'evaluation' | 'packaging'
   pendingSelection?: number
   reservedChecks?: Comparison[]

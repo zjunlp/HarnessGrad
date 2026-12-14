@@ -8,6 +8,7 @@ import { verifyInstall } from '../src/verify-install.ts'
 test('a cancelled check never starts Codex', async () => {
   const signal = AbortSignal.abort()
   await assert.rejects(verifyInstall({ project: '/unused', name: 'sample', signal }), { name: 'AbortError' })
+  await assert.rejects(verifyInstall.verifyRemoved({ project: '/unused', name: 'sample', signal }), { name: 'AbortError' })
 })
 
 test('a fresh offline Codex must enable the exported skill at the exact path', {
@@ -54,9 +55,16 @@ test('the selected Codex must report exactly the expected component set and vers
   await assert.rejects(verifyInstall({ ...input, names }), /SKILL\.md/)
   await write(names[1])
   await verifyInstall({ ...input, names })
+  await assert.rejects(verifyInstall.verifyRemoved({ ...input, names }), /卸载/)
   await assert.rejects(verifyInstall(input), /SKILL\.md/)
   await assert.rejects(verifyInstall({ ...input, names, version: 'wrong-version' }), /Codex/)
   await assert.rejects(verifyInstall({ ...input, names, harnessBin: '/missing/codex' }), /Codex/)
   await write('broken-skill', 'other: no description')
   await assert.rejects(verifyInstall({ ...input, names }), /SKILL\.md/)
+  const root = join(project, '.agents/skills')
+  for (const id of [...names, 'broken-skill']) await rm(join(root, id), { recursive: true })
+  await writeFile(join(root, 'unlisted-helper.py'), '')
+  await assert.rejects(verifyInstall.verifyRemoved({ ...input, names }), /卸载/)
+  await rm(join(root, 'unlisted-helper.py'))
+  await verifyInstall.verifyRemoved({ ...input, names })
 })

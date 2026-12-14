@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { catalog, readSkill, searchSkills } from '../src/catalog.ts'
-import { validateBundle } from '../src/delivery.ts'
+import { validateBundle } from '../src/bundle-files.ts'
 
 const repo = resolve(import.meta.dirname, '../..')
 const water = 'harnessgrad/ocean-water-level-qc@0.1.0'

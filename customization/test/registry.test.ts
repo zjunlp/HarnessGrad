@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import Fastify from 'fastify'
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
@@ -11,6 +12,7 @@ import type { ReleaseReader } from '../src/registry-release.ts'
 import type { GitReader } from '../src/registry-source.ts'
 import { registerRegistry } from '../src/registry.ts'
 import { readSkill, searchSkills } from '../src/catalog.ts'
+import { componentDigest } from '../src/components.ts'
 import { deliverBundle } from '../src/delivery.ts'
 
 const base = '/api/preview/library'
@@ -20,7 +22,7 @@ const md = (name: string, content = 'Sort the records.') =>
 const zip = (files: Record<string, string>) =>
   Buffer.from(zipSync(Object.fromEntries(Object.entries(files).map(([key, value]) => [key, strToU8(value)]))))
 
-function fixture(t: TestContext, github?: GitReader, remote?: ReleaseReader) {
+function fixture(t: TestContext, github?: GitReader, remote?: ReleaseReader, archive?: Buffer) {
   const root = mkdtempSync(join(tmpdir(), 'hg-registry-'))
   const env = process.env
   process.env = {
@@ -37,13 +39,28 @@ function fixture(t: TestContext, github?: GitReader, remote?: ReleaseReader) {
     const app = Fastify()
     const records = {
       get: (id: string) =>
-        id === 'completed' ? { id, stage: 'ready', restored: true, goal: 'private-goal' } : undefined,
+        ['completed', 'child', 'another'].includes(id)
+          ? {
+              id,
+              projectId: id === 'child' ? 'completed' : id,
+              stage: 'ready',
+              restored: true,
+              goal: 'private-goal',
+            }
+          : undefined,
       archive: () =>
+        archive ??
         zip({
           'skills/one/SKILL.md': md('one'),
           'skills/two/SKILL.md': md('two'),
           'skills/one/scripts/math.py': 'raise Exception("not executed")',
-          'manifest.json': 'private-manifest',
+          'manifest.json': JSON.stringify({
+            privateNote: 'private-manifest',
+            components: [
+              { name: 'one', path: 'skills/one', files: ['SKILL.md', 'scripts/math.py'] },
+              { name: 'two', path: 'skills/two', files: ['SKILL.md'] },
+            ],
+          }),
         }),
     }
     registerRegistry(
@@ -62,7 +79,8 @@ function fixture(t: TestContext, github?: GitReader, remote?: ReleaseReader) {
   })
   const post = (path: string, payload: object = {}) =>
     app.inject({ method: 'POST', url: base + '/' + path, payload })
-  return { app, post, root, start }
+  const projectPost = (path: string, payload: object = {}) => post(path + '?runId=completed', payload)
+  return { app, post, projectPost, root, start }
 }
 
 test('a private draft enters discovery after review, preserves historical revisions and rolls back on withdrawal', async (t) => {
@@ -118,7 +136,7 @@ test('a private draft enters discovery after review, preserves historical revisi
 })
 
 test('project drafts stay private, published versions are shared and never include run evidence', async (t) => {
-  const { post, root, start } = fixture(t)
+  const { projectPost: post, root, start } = fixture(t)
   assert.equal((await post('import', { kind: 'run', source: 'pending' })).statusCode, 409)
   const response = await post('import', { kind: 'run', source: 'completed', scope: 'project', batch: true })
   const { entries } = response.json()
@@ -127,11 +145,11 @@ test('project drafts stay private, published versions are shared and never inclu
   process.env.HG_PREVIEW_DIR = join(root, 'second-user')
   const peer = start()
   try {
-    assert.deepEqual((await peer.inject(base)).json().entries, [])
+    assert.deepEqual((await peer.inject(base + '?runId=completed')).json().entries, [])
     assert.equal((await post(one.key + '/publish', { reviewed: true })).statusCode, 200)
-    assert.equal((await peer.inject(base)).json().entries.length, 1)
-    assert.equal(readSkill(one.id).files!['scripts/math.py'], 'raise Exception("not executed")')
-    const detail = await peer.inject(base + '/' + one.key)
+    assert.equal((await peer.inject(base + '?runId=completed')).json().entries.length, 1)
+    assert.equal(readSkill(one.id, 'completed').files!['scripts/math.py'], 'raise Exception("not executed")')
+    const detail = await peer.inject(base + '/' + one.key + '?runId=completed')
     assert.doesNotMatch(detail.body, /private-goal|private-manifest/)
   } finally {
     await peer.close()
@@ -227,28 +245,30 @@ test('Pi and generated Python helpers round-trip without running the helper', as
 })
 
 test('project peers can review matching versions concurrently without replacing another operator’s release', async (t) => {
-  const { post, root, start } = fixture(t)
+  const { projectPost: post, root, start } = fixture(t)
   const draft = { kind: 'run', source: 'completed', scope: 'project', subdir: 'skills/one' }
   const [first] = (await post('import', draft)).json().entries
   process.env.HG_PREVIEW_DIR = join(root, 'peer')
   const peer = start()
   try {
-    const [other] = (await peer.inject({ method: 'POST', url: base + '/import', payload: draft })).json()
-      .entries
+    const [other] = (
+      await peer.inject({ method: 'POST', url: base + '/import?runId=completed', payload: draft })
+    ).json().entries
     assert.equal(other.id, first.id)
     assert.equal((await post(first.key + '/publish', { reviewed: true })).statusCode, 200)
     assert.equal(
       (
         await peer.inject({
           method: 'POST',
-          url: base + '/' + other.key + '/publish',
+          url: base + '/' + other.key + '/publish?runId=completed',
           payload: { reviewed: true },
         })
       ).statusCode,
       200,
     )
-    assert.equal(readSkill('hg-project/one@1.0.1').origin!.id, 'hg-project/one@1.0.1')
-    assert.equal(readSkill(first.id).origin!.id, first.id)
+    const secondId = first.id.replace('@1.0.0', '@1.0.1')
+    assert.equal(readSkill(secondId, 'completed').origin!.id, secondId)
+    assert.equal(readSkill(first.id, 'completed').origin!.id, first.id)
   } finally {
     await peer.close()
   }
@@ -258,12 +278,21 @@ test('release requires explicit public permission and metadata, strips private p
   const source = 'https://downloads.example.org/catalog/index.json'
   const calls: string[] = []
   let files: Record<string, Uint8Array> = {}
-  const { post, app } = fixture(t, undefined, async (url) => {
+  const { projectPost: post, app } = fixture(t, undefined, async (url) => {
     calls.push(url.href)
     assert.equal(url.origin, 'https://downloads.example.org')
     return files[url.pathname.slice('/catalog/'.length)]
   })
-  const manual = { kind: 'run', source: 'completed', batch: true }
+  const manual = {
+    kind: 'zip',
+    zipSource: 'publisher',
+    source: zip({
+      'one/SKILL.md': md('one'),
+      'one/scripts/math.py': 'raise Exception("not executed")',
+      'two/SKILL.md': md('two'),
+    }).toString('base64'),
+    batch: true,
+  }
   const drafts = (await post('import', manual)).json().entries
   const selected = drafts.map(({ key }: { key: string }) => ({
     key,
@@ -333,7 +362,7 @@ test('release requires explicit public permission and metadata, strips private p
   const imported = await post('import', input)
   assert.equal(imported.statusCode, 200, imported.body)
   const [key] = imported.json().created
-  const detail = (await app.inject(base + '/' + key)).json()
+  const detail = (await app.inject(base + '/' + key + '?runId=completed')).json()
   assert.equal(detail.entry.state, 'draft')
   assert.equal(detail.entry.sha256, row.sha256)
   assert.equal(detail.skill.origin.source, row.source)
@@ -346,7 +375,8 @@ test('release requires explicit public permission and metadata, strips private p
   const fresh = (
     await post('import', {
       kind: 'zip',
-      source: zip({ 'SKILL.md': md('one', 'Updated instructions') }).toString('base64'),
+      zipSource: 'publisher',
+      source: zip({ 'one/SKILL.md': md('one', 'Updated instructions') }).toString('base64'),
     })
   ).json()
   const [updated] = fresh.created
@@ -356,8 +386,272 @@ test('release requires explicit public permission and metadata, strips private p
   )
   const newer = (await post(key + '/update')).json()
   assert.equal(newer.created.length, 1)
-  const snapshot = (await app.inject(base + '/' + newer.created[0])).json()
+  const snapshot = (await app.inject(base + '/' + newer.created[0] + '?runId=completed')).json()
   assert.equal(snapshot.entry.upstreamVersion, '1.0.1')
   assert.equal(snapshot.entry.state, 'draft')
   assert.match(snapshot.skill.markdown, /Updated instructions/)
+})
+
+test('project context is mandatory for every project operation, including direct lookups and releases', async (t) => {
+  const { app, post, projectPost } = fixture(t)
+  const input = { kind: 'run', source: 'completed', scope: 'project', subdir: 'skills/one' }
+  assert.equal((await post('import', input)).statusCode, 400)
+  assert.equal((await post('import?runId=another', input)).statusCode, 404)
+  assert.equal((await post('import?runId=child&projectId=another', input)).statusCode, 404)
+  assert.equal((await app.inject(base + '?runId=absent')).statusCode, 404)
+  const {
+    entries: [entry],
+  } = (await projectPost('import', input)).json()
+  assert.equal(entry.projectId, 'completed')
+  assert.deepEqual((await app.inject(base)).json().entries, [])
+  assert.equal((await post(entry.key + '/publish?runId=another', { reviewed: true })).statusCode, 404)
+  assert.equal(
+    (await post(entry.key + '/publish?runId=child&projectId=completed', { reviewed: true })).statusCode,
+    200,
+  )
+  assert.equal((await app.inject(base + '?projectId=completed')).json().entries[0].key, entry.key)
+  assert.equal((await app.inject(base + '?runId=child')).json().entries[0].key, entry.key)
+  assert.equal((await app.inject(base + '/' + entry.key + '/download?runId=child')).statusCode, 200)
+  for (const query of ['', '?runId=another', '?projectId=another']) {
+    assert.deepEqual((await app.inject(base + query)).json().entries, [])
+    for (const suffix of ['', '/download'])
+      assert.equal((await app.inject(base + '/' + entry.key + suffix + query)).statusCode, 404)
+    for (const action of ['update', 'withdraw', 'publish'])
+      assert.equal((await post(entry.key + '/' + action + query, { reviewed: true })).statusCode, 404)
+    assert.equal(
+      (
+        await post('release' + query, {
+          confirmedPublic: true,
+          selected: [
+            {
+              key: entry.key,
+              author: 'Example',
+              source: 'https://example.org/one',
+              license: 'MIT',
+            },
+          ],
+        })
+      ).statusCode,
+      404,
+    )
+  }
+  for (const project of [undefined, 'another']) {
+    assert(!searchSkills('', project).some((r) => r.id === entry.id))
+    assert.throws(() => readSkill(entry.id, project))
+  }
+  assert.equal(readSkill(entry.id, 'completed').name, 'one')
+  assert(searchSkills('one', 'completed').some((r) => r.id === entry.id))
+  assert.equal((await projectPost(entry.key + '/withdraw')).statusCode, 200)
+  assert.throws(() => readSkill(entry.id, 'completed'))
+})
+
+test('one name can have several reviewed sources, independent upgrades and rollback', async (t) => {
+  const { root, post } = fixture(t)
+  for (const publisher of ['first', 'second']) {
+    const path = join(root, 'imports', publisher)
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'SKILL.md'), md('same-name'))
+  }
+  const result = (await post('import', { kind: 'local', source: '.', batch: true })).json()
+  assert.equal(result.entries.length, 2)
+  const [first, second] = result.entries
+  assert.notEqual(first.sourceId, second.sourceId)
+  assert.notEqual(first.id, second.id)
+  assert.equal(first.version, '1.0.0')
+  assert.equal(second.version, '1.0.0')
+  for (const key of result.created)
+    assert.equal((await post(key + '/publish', { reviewed: true })).statusCode, 200)
+  const live = () =>
+    searchSkills('same-name')
+      .filter((r) => r.name === 'same-name')
+      .map((r) => r.id)
+      .sort()
+  assert.deepEqual(live(), [first.id, second.id].sort())
+  writeFileSync(join(root, 'imports', first.subdir, 'SKILL.md'), md('same-name', 'New version'))
+  const [updated] = (await post(first.key + '/update')).json().entries
+  assert.equal(updated.sourceId, first.sourceId)
+  assert.equal(updated.version, '1.0.1')
+  assert.deepEqual(live(), [first.id, second.id].sort())
+  assert.equal((await post(updated.key + '/publish', { reviewed: true })).statusCode, 200)
+  assert.deepEqual(live(), [updated.id, second.id].sort())
+  assert.match(readSkill(updated.id).markdown, /New version/)
+  assert.equal(readSkill(first.id).markdown, md('same-name'))
+  assert.equal((await post(updated.key + '/withdraw')).statusCode, 200)
+  assert.deepEqual(live(), [first.id, second.id].sort())
+})
+
+test('delivery import retains upstream origin, derivation, dependency pins and tool metadata', async (t) => {
+  const upstream = {
+    id: 'fixture/order@2.0.0',
+    version: '2.0.0',
+    author: 'Author',
+    license: 'MIT',
+    source: 'https://example.org/order',
+  }
+  const tool = {
+    name: 'sort-helper',
+    kind: 'tool' as const,
+    entry: 'scripts/sort.py',
+    summary: 'Sort tools',
+    markdown: md('sort-helper', 'Use scripts/sort.py'),
+    runtime: { python: '3' },
+    origin: upstream,
+    files: { 'scripts/sort.py': 'raise RuntimeError("never run")', LICENSE: notice },
+  }
+  const derivedFrom = { ...upstream, id: 'fixture/report@3.0.0', version: '3.0.0' }
+  const history = [{ name: 'report', sha256: 'a'.repeat(64), summary: 'private revision note' }]
+  const skill = {
+    name: 'sort-report',
+    markdown: md('sort-report'),
+    summary: 'Sort report',
+    requires: [{ name: 'sort-helper' }],
+    derivedFrom,
+    history,
+  }
+  const archive = await deliverBundle([skill, tool], 'fixture', t.signal, async () => {}, {
+    harness: 'codex',
+    decision: 'review',
+    checked: 1,
+    passed: 1,
+    limitations: ['private material'],
+  })
+  const { app, projectPost, post } = fixture(t, undefined, undefined, Buffer.from(archive))
+  const result = await projectPost('import', {
+    kind: 'run',
+    source: 'completed',
+    batch: true,
+    scope: 'project',
+  })
+  assert.equal(result.statusCode, 200, result.body)
+  const { entries } = result.json()
+  for (const { key } of entries)
+    assert.equal((await projectPost(key + '/publish', { reviewed: true })).statusCode, 200)
+  const [consumer, provider] = ['sort-report', 'sort-helper'].map((name) =>
+    entries.find((e: { name: string }) => e.name === name),
+  )
+  assert.deepEqual(provider.upstream, upstream)
+  const restored = readSkill(provider.id, 'completed')
+  assert.equal(restored.origin?.upstreamId, upstream.id)
+  assert.equal(restored.origin?.author, upstream.author)
+  assert.equal(restored.origin?.license, upstream.license)
+  assert.equal(restored.origin?.source, upstream.source)
+  assert.equal(restored.kind, 'tool')
+  assert.equal(restored.entry, tool.entry)
+  assert.deepEqual(restored.runtime, tool.runtime)
+  assert.equal(provider.componentSha256, componentDigest(tool))
+  const report = readSkill(consumer.id, 'completed')
+  assert.deepEqual(report.requires, [{ name: tool.name, sha256: componentDigest(tool) }])
+  assert.deepEqual(report.derivedFrom, derivedFrom)
+  assert.deepEqual(report.history, [{ name: 'report', sha256: 'a'.repeat(64) }])
+  assert.deepEqual(
+    searchSkills('sort-report', 'completed').find((r) => r.id === consumer.id)?.component?.requires,
+    report.requires,
+  )
+  const download = await app.inject(base + '/' + consumer.key + '/download?runId=completed')
+  assert.equal(download.statusCode, 200)
+  const manifest = strFromU8(unzipSync(download.rawPayload)['manifest.json'])
+  assert.doesNotMatch(manifest, /private revision note|private material/)
+  assert.deepEqual(JSON.parse(manifest).components[0].requires, report.requires)
+  const bad = unzipSync(download.rawPayload)
+  bad['skills/sort-report/SKILL.md'] = strToU8(md('sort-report', 'tampered'))
+  const attempt = await post('import', { kind: 'zip', source: Buffer.from(zipSync(bad)).toString('base64') })
+  assert.equal(attempt.statusCode, 400)
+  assert.match(attempt.body, /摘要/)
+})
+
+test('old private receipts stay readable, shared versions without an owner are never exposed', async (t) => {
+  const { app, root } = fixture(t)
+  for (const scope of ['private', 'project']) {
+    const folder = join(root, scope === 'private' ? 'library' : 'shared')
+    mkdirSync(folder, { recursive: true })
+    const db = new DatabaseSync(join(folder, 'library.sqlite'))
+    try {
+      db.exec(
+        'CREATE TABLE entries(key TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL,name TEXT NOT NULL,revision INTEGER NOT NULL,state TEXT NOT NULL,metadata TEXT NOT NULL,skill TEXT NOT NULL) STRICT',
+      )
+      const id = 'hg-' + scope + '/legacy@1.0.0'
+      const entry = {
+        id,
+        name: 'legacy',
+        scope,
+        version: '1.0.0',
+        state: 'published',
+        key: scope,
+        kind: 'local',
+        source: 'fixture',
+        description: 'Sort records',
+      }
+      const skill = {
+        name: entry.name,
+        markdown: md('legacy'),
+        summary: entry.description,
+        origin: { id, version: entry.version },
+      }
+      db.prepare('INSERT INTO entries VALUES(?,?,?,?,?,?,?)').run(
+        entry.key,
+        id,
+        entry.name,
+        0,
+        'published',
+        JSON.stringify(entry),
+        JSON.stringify(skill),
+      )
+    } finally {
+      db.close()
+    }
+  }
+  assert.equal(readSkill('hg-private/legacy@1.0.0').name, 'legacy')
+  for (const project of [undefined, 'completed', 'another']) {
+    assert.throws(() => readSkill('hg-project/legacy@1.0.0', project))
+    assert.deepEqual(
+      searchSkills('legacy', project)
+        .filter((r) => r.name === 'legacy')
+        .map((r) => r.id),
+      ['hg-private/legacy@1.0.0'],
+    )
+  }
+  assert.equal((await app.inject(base + '/project?runId=another')).statusCode, 404)
+  assert.equal((await app.inject(base + '?runId=completed')).json().entries.length, 1)
+})
+
+test('public archives keep attribution and revision hashes without private identifiers', async (t) => {
+  const original = {
+    id: 'hg-private-aaaaaaaa/private-provider@1.0.0',
+    source: 'library/hg-private-aaaaaaaa/private-provider@1.0.0',
+    upstreamId: 'maintainers/original@3.0.0',
+    version: '1.0.0',
+    author: 'Upstream author',
+    license: 'MIT',
+  }
+  const skill = {
+    name: 'derived',
+    markdown: md('derived'),
+    summary: 'Order',
+    derivedFrom: original,
+    history: [{ name: 'private-provider', sha256: 'a'.repeat(64) }],
+  }
+  const archive = await deliverBundle([skill], 'fixture', t.signal, async () => {}, {
+    harness: 'codex',
+    decision: 'review',
+    checked: 1,
+    passed: 1,
+    limitations: [],
+  })
+  const { projectPost } = fixture(t, undefined, undefined, Buffer.from(archive))
+  const {
+    created: [key],
+  } = (await projectPost('import', { kind: 'run', source: 'completed' })).json()
+  await projectPost(key + '/publish', { reviewed: true })
+  const exported = await projectPost('release', {
+    confirmedPublic: true,
+    selected: [{ key, source: 'https://example.org/derived', author: 'New author', license: 'MIT' }],
+  })
+  assert.equal(exported.statusCode, 200)
+  const released = unzipSync(exported.rawPayload)
+  const text = strFromU8(unzipSync(released['derived-1.0.0.zip'])['manifest.json'])
+  assert.doesNotMatch(text, /hg-private|library\//)
+  const [item] = JSON.parse(text).components
+  assert.equal(item.derivedFrom.author, original.author)
+  assert.equal(item.derivedFrom.upstreamId, original.upstreamId)
+  assert.deepEqual(item.history, skill.history)
 })

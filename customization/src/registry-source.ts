@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import https from 'node:https'
 import { basename, join, posix, relative, resolve } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { unzipSync } from 'fflate'
-import type { Skill } from '../contract.ts'
-import { validateBundle, validateSkillPath } from './delivery.ts'
+import { componentDigest } from './components.ts'
+import { receipts, restoreReceipt } from './registry-manifest.ts'
+import type { Skill, Origin } from '../contract.ts'
+import { validateBundle, validateSkillPath } from './bundle-files.ts'
 import { checkMit, readRegular } from './local-library.ts'
 
 import type { ImportInput, ReleasedSkill } from './registry-contract.ts'
@@ -13,6 +16,8 @@ import { privateContent } from './planner-data.ts'
 
 export type Imported = {
   skill: Skill
+  upstream?: Origin
+  componentSha256?: string
   source: string
   subdir?: string
   commit?: string
@@ -153,7 +158,7 @@ function zipFiles(bytes: Uint8Array) {
 
 const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
 function frontmatter(text: string, field: string) {
-  const header = text.split(/^---[ \t]*\r?$/m)[1] ?? ''
+  const header = text.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
   const lines = header.split(/\r?\n/)
   const index = lines.findIndex((s) => s.startsWith(field + ':'))
   if (index === -1) return
@@ -199,12 +204,14 @@ async function assemble(files: FileMap, subdir: string, decode: (path: string) =
   const prefix = subdir ? subdir + '/' : ''
   const markdown = await decode(prefix + 'SKILL.md')
   if (
-    /^(?:hooks|mcp-servers|allowed-tools|context|agent):/im.test(markdown.split(/^---[ \t]*\r?$/m)[1] ?? '')
+    /^(?:hooks|mcp-servers|allowed-tools|context|agent):/im.test(
+      markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? '',
+    )
   )
     throw new Error('技能头部声明了不支持的工具或运行时能力。')
   const name = frontmatter(markdown, 'name') ?? ''
   const summary = frontmatter(markdown, 'description') ?? ''
-  const header = markdown.split(/^---[ \t]*\r?$/m)[1] ?? ''
+  const header = markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
   const upstreamVersion = header.match(/^[ \t]*version:[ \t]*['"]?([\w.+-]+)/m)?.[1]
   const attachments: Record<string, string> = {}
   for (const path of files.keys()) {
@@ -251,16 +258,29 @@ export async function importSkills(
   if (input.kind === 'index') throw new Error('请使用公开索引导入。')
   const dir = input.subdir?.replace(/^\.\//, '').replace(/\/$/, '') || ''
   if (dir && !safePath(dir)) throw new Error('请填写有效的技能子目录。')
+  const bytes =
+    input.kind === 'zip' || input.kind === 'run'
+      ? (archive ?? Buffer.from(input.source, 'base64'))
+      : undefined
+  const label = input.zipSource?.trim()
+  if (label && (!/^[\p{L}\p{N}_.-]+$/u.test(label) || !safePath(label)))
+    throw new Error('ZIP 来源名只支持字母、数字、点、横线和下划线。')
   const { files, ...origin } =
     input.kind === 'github'
       ? await fromGitHub(input, get)
       : input.kind === 'local'
         ? localFiles(input.source, root)
         : {
-            files: zipFiles(archive ?? Buffer.from(input.source, 'base64')),
-            source: archive ? input.source : 'ZIP',
+            files: zipFiles(bytes!),
+            source: archive
+              ? input.source
+              : label
+                ? 'ZIP · ' + label
+                : 'ZIP SHA-256 · ' + createHash('sha256').update(bytes!).digest('hex'),
           }
   if (release) await checkRelease(files, release)
+  const manifest = bytes && files.get('manifest.json')
+  const components = receipts(manifest && (await manifest()))
   const roots = [...files.keys()]
     .filter((path) => basename(path) === 'SKILL.md' && safePath(path) && (!dir || path.startsWith(dir + '/')))
     .map((path) => path.slice(0, -'SKILL.md'.length).replace(/\/$/, ''))
@@ -273,12 +293,32 @@ export async function importSkills(
     const bytes = await files.get(path)!()
     size += bytes.byteLength
     checkBytes(size)
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   }
   for (const path of selected) {
     const item = await assemble(files, path, decode)
-    items.push({ ...origin, ...item })
+    const receipt = components.get(path)
+    if (components.size && !receipt) throw new Error('交付清单中缺少所选组件。')
+    const upstream = restoreReceipt(item.skill, receipt)
+    const componentSha256 = componentDigest(item.skill)
+    if (receipt?.sha256 !== undefined && componentSha256 !== receipt.sha256)
+      throw new Error('组件摘要与交付清单不一致。')
+    const attribution = upstream ?? item.skill.derivedFrom
+    if (item.license && attribution?.license && item.license !== attribution.license)
+      throw new Error('组件清单与所附许可不一致。')
+    items.push({
+      ...origin,
+      ...item,
+      upstream,
+      componentSha256,
+      upstreamVersion: attribution?.version ?? item.upstreamVersion,
+      upstreamSource: attribution?.source,
+      license: attribution?.license ?? item.license,
+      author:
+        attribution?.author ??
+        ('author' in origin && typeof origin.author === 'string' ? origin.author : undefined),
+    })
   }
-  validateBundle(items.map((item) => item.skill))
+  // Different subdirectories can supply alternatives with the same install name.
   return items
 }

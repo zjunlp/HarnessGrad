@@ -1,6 +1,6 @@
 import type { Skill } from '../contract.ts'
 import { analysisTool } from './analysis-tool.ts'
-import { validateSkillPath } from './delivery.ts'
+import { validateSkillPath } from './bundle-files.ts'
 
 export const scriptSchema = {
   type: 'object',
@@ -8,10 +8,10 @@ export const scriptSchema = {
   description:
     '可选。批量计算、解析或校验需要可重复执行时，按相对路径提交完整 Python 3 源码，如 {"scripts/check.py":"..."}。' +
     '只用标准库和当前输入，禁止联网、启动子进程或依赖本机文件。正文写明输入、输出、异常处理和调用命令，例如 python3 .agents/skills/技能名/scripts/check.py input.csv。' +
-    '同名重写时 files 整体替换，省略会移除旧脚本。不得硬编码样例或答案。',
+    '同名重写时 files 整体替换，省略会移除旧脚本。指定 deriveFrom 时省略则沿用来源脚本。不得硬编码样例或答案。',
 }
 
-export function readScripts(value: unknown, body: string, previous?: Skill): Skill['files'] {
+export function readScripts(value: unknown, body: string, owner: string, previous?: Skill, entry?: string) {
   const files: Record<string, string> = {}
   if (value !== undefined) {
     if (
@@ -28,15 +28,42 @@ export function readScripts(value: unknown, body: string, previous?: Skill): Ski
       files[path] = source
     }
   }
+  // An author may extract a previously local script to a separate component
+  // without renaming the script itself. Ignore calls to that new owner here.
+  const local = body
+    .replaceAll('\\', '/')
+    .replace(/\.agents\/skills\/([a-z0-9-]+)\/scripts\//g, (prefix, name) => (name === owner ? prefix : ''))
   for (const path of Object.keys(previous?.files ?? {})) {
-    if (path.startsWith('scripts/') && !Object.hasOwn(files, path) && body.includes(path))
+    if (path.startsWith('scripts/') && !Object.hasOwn(files, path) && local.includes(path))
       throw new Error('正文仍引用已移除的脚本，请补上文件或修订调用方法。')
   }
   const paths = Object.keys(files)
-  if (!paths.length) return
-  if (!paths.some((path) => body.includes(path)))
-    throw new Error('请在技能正文中写出入口脚本的相对路径和调用方法。')
-  return files
+  if (!paths.length) return { files, note: '' }
+  const root = '.agents/skills/' + owner + '/'
+  if (entry !== undefined && (typeof entry !== 'string' || !Object.hasOwn(files, entry)))
+    throw new Error('工具 entry 必须与随附脚本路径一致，可用路径为 ' + paths.join('、') + '。')
+  // Supply the real install path for an unambiguous script. Never invent its
+  // CLI parameters or select one of several unspecified scripts as the entry.
+  let selected = entry ? [entry] : paths.filter((path) => local.includes(path))
+  if (!selected.length) {
+    const named = paths.filter((path) => local.includes(path.split('/').at(-1)!))
+    if (paths.length > 1 && named.length !== 1)
+      throw new Error(
+        '多个附件中无法确定入口脚本。请在 body 中写明 python3 ' +
+          root +
+          ' 后的确切路径与实际参数，可选脚本为 ' +
+          paths.join('、') +
+          '。',
+      )
+    selected = paths.length === 1 ? paths : named
+  }
+  const missing = selected.filter((path) => !body.includes(root + path))
+  if (!missing.length) return { files, note: '' }
+  const start = /\p{Script=Han}/u.test(body)
+    ? '从项目根目录调用时，请使用以下命令前缀并按脚本要求传参。'
+    : 'From the project root, use the following command prefix with the arguments required by the script.'
+  const commands = missing.map((path) => '- `python3 ' + root + path + '`')
+  return { files, note: '\n' + start + '\n\n' + commands.join('\n') + '\n' }
 }
 
 // Only this fixed checker runs. Source files travel as data over stdin and
@@ -65,6 +92,7 @@ export async function checkScripts(skills: Skill[], signal?: AbortSignal, codexB
   const tool = analysisTool({
     signal: signal ?? new AbortController().signal,
     codexBin,
+    systemPython: true,
     reference: JSON.stringify(scripts.map(({ source }) => source)),
     onActivity: () => {},
   })

@@ -8,8 +8,8 @@ import { json } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import type { Answer, Skill } from '../contract.ts'
 import { commandLabel, type ActorInput } from './actor.ts'
-import { validateBundle } from './delivery.ts'
-import { fileCommand, filePrompt, stageInputFiles } from './file-task.ts'
+import { validateBundle } from './bundle-files.ts'
+import { artifactReport, fileCommand, filePrompt, stageInputFiles } from './file-task.ts'
 import { piBubblewrap, piFlags, piInstallation, piSandbox } from './pi-runtime.ts'
 import { privateContent } from './planner-data.ts'
 
@@ -275,7 +275,7 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   const commands: NonNullable<Answer['commands']> = []
   let output = ''
   let settled = false
-  let artifacts: Answer['artifacts']
+  let report: ReturnType<typeof artifactReport>
   let invalid = false
   // Split on LF only. Pi JSONL may contain Unicode line separators in strings.
   let pending = ''
@@ -305,7 +305,7 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
           if (!signal.aborted)
             onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
         } else if (event.type === 'agent_settled') settled = !event.aborted
-        else if (files && event.type === 'file.artifacts') artifacts = event.artifacts
+        else if (files && event.type === 'file.artifacts') report = artifactReport(files, event)
         else if (files && event.type === 'file.invalid') invalid = true
       }
     }
@@ -320,9 +320,9 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   if (invalid) throw new Error('交付文件不安全或格式无效，请仅交付普通 UTF-8 文件。')
   if (!settled || code !== 0 || pending || !output.trim())
     throw new Error('Pi 未返回完整答复，请检查答题模型的 Chat Completions 接口。')
-  if (files && !artifacts) throw new Error('未收到 Pi 的交付文件清单。')
-  if (privateContent([output, artifacts], input.model.apiKey)) throw new Error('模型答复含敏感信息，未展示。')
-  return { output, commands, ...(artifacts ? { artifacts } : {}) }
+  if (files && !report) throw new Error('未收到 Pi 的交付文件清单。')
+  if (privateContent([output, report?.artifacts], input.model.apiKey)) throw new Error('模型答复含敏感信息，未展示。')
+  return { output, commands, ...report }
 }
 
 export async function runPiActor(input: ActorInput): Promise<Omit<Answer, 'durationMs'>> {

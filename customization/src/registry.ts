@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { searchSkills } from './catalog.ts'
 import { exportSkill } from './delivery.ts'
 import { Registry, importsRoot } from './registry-store.ts'
@@ -21,18 +21,32 @@ export function registerRegistry(
   let store: Registry | undefined
   const registry = () => (store ??= new Registry())
   app.addHook('onClose', async () => store?.close())
-  const list = () => ({ entries: registry().list() })
-  function get(key: string) {
-    const item = registry().get(key)
+  function project(req: FastifyRequest) {
+    const { runId, projectId } = req.query as { runId?: string; projectId?: string }
+    if (runId === undefined && projectId === undefined) return
+    const id = runId ?? projectId
+    const run = typeof id === 'string' && id && flow.records.get(id)
+    if (!run || (projectId !== undefined && (run.projectId ?? run.id) !== projectId))
+      throw new RequestError(404, '未找到对应的项目。')
+    return run.projectId ?? run.id
+  }
+  const list = (projectId?: string) => ({ projectId, entries: registry().list(projectId) })
+  function get(key: string, projectId?: string) {
+    const item = registry().get(key, projectId)
     if (!item) throw new RequestError(404, '没有找到该技能版本。')
     return item
   }
-  async function load(input: ImportInput, name?: string) {
+  async function load(input: ImportInput, projectId?: string, name?: string) {
+    if (input.scope === 'project' && !projectId)
+      throw new RequestError(400, '请先打开项目，再导入项目共享版本。')
+    let sourceProject: string | undefined
     let archive: Buffer | undefined
     if (input.kind === 'run') {
       const run = flow.records.get(input.source)
       if (run?.stage !== 'ready' || !run.restored || !(archive = flow.records.archive(run.id)))
         throw new RequestError(409, '请选择已通过重装检查的交付版本。')
+      sourceProject = run.projectId ?? run.id
+      if (sourceProject !== projectId) throw new RequestError(404, '未找到本项目中的交付版本。')
     }
     try {
       const items =
@@ -41,8 +55,8 @@ export function registerRegistry(
           : await importSkills(input, importsRoot(), archive, github)
       if (name && (items.length !== 1 || items[0].skill.name !== name))
         throw new RequestError(409, '上游技能名发生变化，请重新导入。')
-      const created = registry().draft(input, items)
-      return { ...list(), created }
+      const created = registry().draft(input, items, projectId, sourceProject)
+      return { ...list(projectId), created }
     } catch (error) {
       if (error instanceof RequestError) throw error
       const message =
@@ -57,7 +71,7 @@ export function registerRegistry(
     }
   }
 
-  app.get(root, async () => list())
+  app.get(root, async (req) => list(project(req)))
   app.post<{ Body: { source: string } }>(root + '/index', async (req) => {
     try {
       return await readIndex(req.body.source, remote)
@@ -72,7 +86,8 @@ export function registerRegistry(
   })
   app.post<{ Body: ReleaseInput }>(root + '/release', async (req, reply) => {
     try {
-      const zip = release(req.body, get)
+      const projectId = project(req)
+      const zip = release(req.body, (key) => get(key, projectId))
       return reply
         .type('application/zip')
         .header('Content-Disposition', 'attachment; filename="harnessgrad-release.zip"')
@@ -87,7 +102,7 @@ export function registerRegistry(
       )
     }
   })
-  app.get<ByKey>(byKey, async (req) => get(req.params.key))
+  app.get<ByKey>(byKey, async (req) => get(req.params.key, project(req)))
   app.post<{ Body: ImportInput }>(
     root + '/import',
     {
@@ -100,6 +115,7 @@ export function registerRegistry(
             kind: { enum: ['github', 'zip', 'local', 'run', 'index'] },
             scope: { enum: ['private', 'project'] },
             source: { type: 'string', minLength: 1 },
+            zipSource: { type: 'string' },
             name: { type: 'string' },
             sha256: { type: 'string' },
             ref: { type: 'string' },
@@ -109,28 +125,30 @@ export function registerRegistry(
         },
       },
     },
-    async (req) => load(req.body),
+    async (req) => load(req.body, project(req)),
   )
   app.post<ByKey>(byKey + '/update', async (req) => {
-    const { entry } = get(req.params.key)
+    const projectId = project(req)
+    const { entry } = get(req.params.key, projectId)
     const { kind, source, scope, ref, subdir } = entry
     if (kind !== 'github' && kind !== 'local' && kind !== 'index')
       throw new RequestError(409, '该来源不支持自动更新，请导入新的交付包或 ZIP。')
-    return load({ kind, source, scope, ref, subdir, name: entry.name }, entry.name)
+    return load({ kind, source, scope, ref, subdir, name: entry.name }, projectId, entry.name)
   })
   for (const action of ['publish', 'withdraw'] as const) {
     app.post<ByKey & { Body: { reviewed?: boolean } }>(byKey + '/' + action, async (req) => {
-      const { entry } = get(req.params.key)
+      const projectId = project(req)
+      const { entry } = get(req.params.key, projectId)
       if (action === 'publish' && req.body?.reviewed !== true)
         throw new RequestError(400, '请先审核完整内容、脚本和分发许可。')
-      if (!registry().change(entry.key, action === 'publish' ? 'published' : 'withdrawn'))
+      if (!registry().change(entry.key, action === 'publish' ? 'published' : 'withdrawn', projectId))
         throw new RequestError(409, '当前版本状态已改变，请刷新后重试。')
       flow.runtime.status.catalog = searchSkills('')
-      return list()
+      return list(projectId)
     })
   }
   app.get<ByKey>(byKey + '/download', async (req, reply) => {
-    const { entry, skill } = get(req.params.key)
+    const { entry, skill } = get(req.params.key, project(req))
     if (entry.state !== 'published') throw new RequestError(409, '只能下载已发布的版本。')
     return reply
       .type('application/zip')
