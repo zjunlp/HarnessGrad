@@ -5,13 +5,13 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { json } from 'node:stream/consumers'
-import { pipeline } from 'node:stream/promises'
+import { requestProgress } from './actor-stream.ts'
 import type { Answer, Skill } from '../contract.ts'
-import type { ActorInput } from './actor.ts'
+import { scriptExecution, type ActorInput } from './actor.ts'
 import { commandLabel } from './command-label.ts'
 import { validateComponents } from './components.ts'
 import { observedResource, projectInstructions } from './project-instructions.ts'
-import { artifactReport, fileCommand, filePrompt, stageInputFiles } from './file-task.ts'
+import { artifactReport, fileCommand, filePrompt, privateArtifacts, stageInputFiles } from './file-task.ts'
 import { piBubblewrap, piFlags, piInstallation, piProjectFiles, piSandbox } from './pi-runtime.ts'
 import { privateContent } from './planner-data.ts'
 
@@ -136,8 +136,10 @@ function observed(messages: Message[], skill: Skill, prompt: string, projectLoad
 // credentials, HTTP headers or a destination chosen inside the sandbox.
 function relay(input: ActorInput, state: State, endpoint: URL) {
   const { signal, model, onActivity } = input
+  const request = requestProgress(signal, onActivity)
   return createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return res.writeHead(404).end()
+    let progress
     try {
       const body = (await json(req)) as { model: string; stream: boolean; messages: Message[] }
       if (body.model !== model.model || body.stream !== true || !Array.isArray(body.messages))
@@ -156,6 +158,7 @@ function relay(input: ActorInput, state: State, endpoint: URL) {
           }
         }
       }
+      progress = request()
       const response = await fetch(endpoint, {
         method: 'POST',
         signal,
@@ -173,7 +176,7 @@ function relay(input: ActorInput, state: State, endpoint: URL) {
         return res.writeHead(502).end()
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      await pipeline(response.body, res, { signal })
+      await progress.stream(response.body, res)
     } catch {
       if (signal.aborted || res.destroyed) return
       if (!res.headersSent) {
@@ -181,6 +184,8 @@ function relay(input: ActorInput, state: State, endpoint: URL) {
         res.writeHead(502)
       }
       res.end()
+    } finally {
+      progress?.end()
     }
   })
 }
@@ -348,6 +353,7 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   child.stdin.once('error', stop).end(prompt)
   const labels = new Map<string, string>()
   const commands: NonNullable<Answer['commands']> = []
+  const executions: NonNullable<Answer['executions']> = []
   let output = ''
   let settled = false
   let report: ReturnType<typeof artifactReport>
@@ -377,6 +383,8 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
           const code = event.result?.structuredContent?.exit_code
           const exitCode = Number.isInteger(code) ? code : null
           commands.push({ command, exitCode })
+          const script = scriptExecution(command, exitCode, event.isError === true)
+          if (script) executions.push(script)
           if (!signal.aborted)
             onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
         } else if (event.type === 'agent_settled') settled = !event.aborted
@@ -392,13 +400,13 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   signal.throwIfAborted()
   if (state.failure) throw new Error(state.failure)
   if (!state.started) throw new Error('Pi 隔离环境或终端启动检查失败，请检查 Pi、Bubblewrap 和系统权限。')
-  if (invalid) throw new Error('交付文件不安全或格式无效，请仅交付普通 UTF-8 文件。')
+  if (invalid) throw new Error('交付文件不安全或格式无效，请核对文件编码并仅提交普通文件。')
   if (!settled || code !== 0 || pending || !output.trim())
     throw new Error('Pi 未返回完整答复，请检查答题模型的 Chat Completions 接口。')
   if (files && !report) throw new Error('未收到 Pi 的交付文件清单。')
-  if (privateContent([output, report?.artifacts], input.model.apiKey))
+  if (privateContent(output, input.model.apiKey) || privateArtifacts(report, input.model.apiKey))
     throw new Error('模型答复含敏感信息，未展示。')
-  return { output, commands, ...report }
+  return { output, commands, ...(executions.length && { executions }), ...report }
 }
 
 export async function runPiActor(input: ActorInput): Promise<Omit<Answer, 'durationMs'>> {

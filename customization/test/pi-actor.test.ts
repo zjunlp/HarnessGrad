@@ -128,6 +128,7 @@ test('Pi uses native Skill discovery, a private terminal and read-only file inpu
     output: '已完成。',
     skillRead: true,
     skillReads: ['sum-report'],
+    executions: [{ kind: 'python', component: 'sum-report', entry: 'scripts/sum.py', status: 'succeeded' }],
     commands: [
       { command: 'python3 sum-report/scripts/sum.py', exitCode: 0 },
       { command: 'shell', exitCode: 13 },
@@ -365,6 +366,8 @@ test(
     assert.equal(requests.length, 5)
     assert.equal(result.skillRead, true)
     assert.deepEqual(result.skillReads, ['report-guide', 'report-form'])
+    assert.ok(activities.some((message) => message.includes('答题模型请求 1，等待响应')))
+    assert.ok(activities.some((message) => message.includes('答题模型请求 1，已开始接收数据')))
     assert.ok(activities.some((message) => message.includes('report-guide/references/rules.md')))
     assert.ok(activities.some((message) => message.includes('report-form/assets/form.txt')))
     assert.doesNotMatch(JSON.stringify(activities), /copy-form|前导零|17 号仓/)

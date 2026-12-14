@@ -1,9 +1,12 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash, type Hash } from 'node:crypto'
 import { extname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import type { FileEvaluator } from '../contract.ts'
+import { Decimal, equalCell, equalNumber, fileEvaluator, isBase64, type Structured } from './file-evaluator.ts'
 
 // Read one logical record at a time. A quoted newline belongs to its cell.
-function* csv(source: string) {
+export function* csv(source: string) {
   const text = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   if (!text) throw new Error('CSV 为空。')
   let i = 0
@@ -34,35 +37,59 @@ function* csv(source: string) {
   }
 }
 
-function compareCsv(expected: string, actual: string) {
+class KeyError extends Error {}
+
+function keyed<T>(rows: Iterable<T>, key: (row: T) => string | undefined, label: string) {
+  const result = new Map<string, T>()
+  for (const row of rows) {
+    const id = key(row)
+    if (!id?.trim()) throw new KeyError(label + ' 主键缺失、为空或类型无效。')
+    if (result.has(id)) throw new KeyError(label + ' 主键重复。')
+    result.set(id, row)
+  }
+  return result
+}
+
+function csvTable(body: string, key: string) {
+  const rows = csv(body)
+  const header = rows.next().value!
+  const column = header.indexOf(key)
+  if (column < 0 || header.lastIndexOf(key) !== column)
+    throw new KeyError('CSV 表头必须恰好包含一个指定的主键列。')
+  return { header, records: keyed(rows, row => row[column], 'CSV') }
+}
+
+function compareCsv(expected: string, actual: string, rule: Structured) {
+  const different = (reference: string[], row: string[], position: number) => {
+    if (reference.length !== row.length) return 'CSV 第 ' + position + ' 行的列数不同。'
+    const column = reference.findIndex((cell, i) =>
+      position === 1 ? cell !== row[i] : !equalCell(cell, row[i], rule))
+    if (column !== -1) return 'CSV 第 ' + position + ' 行第 ' + (column + 1) + ' 列的内容不同。'
+  }
+  if (rule.key) {
+    const left = csvTable(expected, rule.key)
+    const right = csvTable(actual, rule.key)
+    if (!isDeepStrictEqual(left.header, right.header)) return 'CSV 表头或列顺序不同。'
+    if (left.records.size !== right.records.size) return 'CSV 数据行数不同。'
+    let position = 1
+    for (const [id, row] of left.records) {
+      const found = right.records.get(id)
+      if (!found) return 'CSV 主键集合不同。'
+      const reason = different(row, found, ++position)
+      if (reason) return reason
+    }
+    return
+  }
   const rows = csv(actual)
   let position = 0
   for (const reference of csv(expected)) {
     position++
     const row = rows.next()
-    if (row.done) return `CSV 缺少第 ${position} 行。`
-    if (reference.length !== row.value.length) return `CSV 第 ${position} 行的列数不同。`
-    const column = reference.findIndex((cell, i) => cell !== row.value[i])
-    if (column !== -1) return `CSV 第 ${position} 行第 ${column + 1} 列的内容不同。`
+    if (row.done) return 'CSV 缺少第 ' + position + ' 行。'
+    const reason = different(reference, row.value, position)
+    if (reason) return reason
   }
-  if (!rows.next().done) return `CSV 多出第 ${position + 1} 行。`
-}
-
-// Use the token spelling exposed by Node's JSON reviver, since converting both
-// values to IEEE-754 first can make distinct identifiers compare equal.
-class Decimal {
-  coefficient: string
-  exponent: bigint
-
-  constructor(source: string) {
-    const [base, power = '0'] = source.split(/[eE]/)
-    const [whole, fraction = ''] = base.replace(/^-/, '').split('.')
-    const digits = (whole + fraction).replace(/^0+/, '')
-    let end = digits.length
-    while (digits[end - 1] === '0') end--
-    this.coefficient = end === 0 ? '0' : (base.startsWith('-') ? '-' : '') + digits.slice(0, end)
-    this.exponent = end === 0 ? 0n : BigInt(power) + BigInt(digits.length - end - fraction.length)
-  }
+  if (!rows.next().done) return 'CSV 多出第 ' + (position + 1) + ' 行。'
 }
 
 function json(source: string): unknown {
@@ -88,14 +115,45 @@ function json(source: string): unknown {
   return parsed
 }
 
-function compareJson(expected: string, actual: string) {
+function jsonTable(value: unknown, key: string) {
+  if (!Array.isArray(value)) throw new KeyError('JSON 主键比对需要顶层对象数组。')
+  return keyed(value, row => {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || row instanceof Decimal || !Object.hasOwn(row, key)) return
+    const field = row[key]
+    if (typeof field === 'string' && field.trim()) return 's:' + field
+    if (field instanceof Decimal) return 'n:' + field.coefficient + 'e' + field.exponent
+  }, 'JSON')
+}
+
+function equalJson(a: unknown, b: unknown, rule: Structured): boolean {
+  if (a === b) return true
+  if (a instanceof Decimal || b instanceof Decimal)
+    return a instanceof Decimal && b instanceof Decimal && equalNumber(a, b, rule)
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) &&
+    a.length === b.length && a.every((item, i) => equalJson(item, b[i], rule))
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  return Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([name, item]) =>
+    Object.hasOwn(b, name) && equalJson(item, (b as Record<string, unknown>)[name], rule))
+}
+
+function compareJson(expected: string, actual: string, rule: Structured) {
   const left = json(expected)
   const right = json(actual)
-  if (Array.isArray(left) && Array.isArray(right)) {
+  if (rule.key) {
+    const a = jsonTable(left, rule.key)
+    const b = jsonTable(right, rule.key)
+    if (a.size !== b.size) return 'JSON 数组长度不同。'
+    let index = 0
+    for (const [id, value] of a) {
+      index++
+      if (!b.has(id)) return 'JSON 主键集合不同。'
+      if (!equalJson(value, b.get(id), rule)) return 'JSON 主键匹配后第 ' + index + ' 项的类型或内容不同。'
+    }
+  } else if (Array.isArray(left) && Array.isArray(right)) {
     if (left.length !== right.length) return 'JSON 数组长度不同。'
-    const index = left.findIndex((item, i) => !isDeepStrictEqual(item, right[i]))
-    if (index !== -1) return `JSON 数组第 ${index + 1} 项的类型或内容不同。`
-  } else if (!isDeepStrictEqual(left, right)) {
+    const index = left.findIndex((item, i) => !equalJson(item, right[i], rule))
+    if (index !== -1) return 'JSON 数组第 ' + (index + 1) + ' 项的类型或内容不同。'
+  } else if (!equalJson(left, right, rule)) {
     return 'JSON 的字段、类型或值不同。'
   }
 }
@@ -126,7 +184,13 @@ function hashJson(hash: Hash, value: unknown) {
   }
 }
 
-export function inputDigest(path: string, body: string): string {
+export function inputDigest(path: string, body: string, encoding?: 'base64'): string {
+  if (encoding === 'base64') {
+    const bytes = Buffer.from(body, 'base64')
+    if (!isUtf8(bytes) || bytes.includes(0)) return createHash('sha256').update('bytes:').update(bytes).digest('hex')
+    // Relabelling the same input as binary must not create new evidence.
+    body = bytes.toString('utf8')
+  }
   const extension = extname(path).toLowerCase()
   try {
     if (extension === '.csv') {
@@ -146,28 +210,39 @@ export function inputDigest(path: string, body: string): string {
 }
 
 // Native JSON parser errors can contain snippets of the private reference.
-function formatError(extension: string, error: unknown) {
-  if (extension === '.json') return 'JSON 格式无效或包含重复字段。'
+function formatError(kind: FileEvaluator['kind'], error: unknown) {
+  if (error instanceof KeyError) return error.message
+  if (kind === 'json') return 'JSON 格式无效或包含重复字段。'
   return error instanceof Error && error.message.startsWith('CSV ') ? error.message : 'CSV 格式无效。'
 }
 
-export function validateExpectedFile(path: string, expected: string): void {
-  const extension = extname(path).toLowerCase()
+export function validateExpectedFile(path: string, expected: string, rule = fileEvaluator(path)): void {
+  if (rule.kind === 'bytes' && !isBase64(expected)) throw new Error('期望文件必须使用规范的 Base64 编码。')
   try {
-    if (extension === '.json') json(expected)
-    if (extension === '.csv') for (const _ of csv(expected)) { /* validate every record */ }
+    if (rule.kind === 'json') {
+      const value = json(expected)
+      if (rule.key) jsonTable(value, rule.key)
+    }
+    if (rule.kind === 'csv') {
+      if (rule.key) csvTable(expected, rule.key)
+      else for (const _ of csv(expected)) { /* validate every record */ }
+    }
   } catch (error) {
-    throw new Error('期望文件中的 ' + formatError(extension, error))
+    throw new Error('期望文件中的 ' + formatError(rule.kind, error))
   }
 }
 
-export function compareFile(path: string, expected: string, actual: string): string | undefined {
-  const extension = extname(path).toLowerCase()
+export function compareFile(path: string, expected: string, actual: string, rule = fileEvaluator(path)): string | undefined {
   try {
-    if (extension === '.csv') return compareCsv(expected, actual)
-    if (extension === '.json') return compareJson(expected, actual)
+    if (rule.kind === 'csv') return compareCsv(expected, actual, rule)
+    if (rule.kind === 'json') return compareJson(expected, actual, rule)
+    if (rule.kind === 'bytes') {
+      if (!isBase64(actual)) return '二进制文件编码无效。'
+      // A canonical Base64 spelling is a one-to-one encoding of its bytes.
+      return expected === actual ? undefined : '二进制文件的字节内容不同。'
+    }
   } catch (error) {
-    return formatError(extension, error)
+    return formatError(rule.kind, error)
   }
   const received = actual[Symbol.iterator]()
   let position = 1

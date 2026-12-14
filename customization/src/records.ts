@@ -249,7 +249,7 @@ export function caseKey(prompt: string, files?: FileTask) {
     normalize(prompt),
     Object.keys(files?.inputs ?? {})
       .sort()
-      .map((path) => [path, inputDigest(path, files!.inputs[path])]),
+      .map((path) => [path, inputDigest(path, files!.inputs[path], files?.encodings?.[path])]),
   ])
 }
 

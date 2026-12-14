@@ -13,7 +13,25 @@ const fileTask = {
   type: 'object',
   required: ['inputs', 'outputs'],
   additionalProperties: false,
-  properties: { inputs: files, outputs: files },
+  properties: {
+    inputs: files,
+    outputs: files,
+    encodings: { type: 'object', additionalProperties: { enum: ['base64'] } },
+    evaluators: {
+      type: 'object',
+      additionalProperties: {
+        type: 'object',
+        required: ['kind'],
+        additionalProperties: false,
+        properties: {
+          kind: { enum: ['text', 'csv', 'json', 'bytes'] },
+          key: { type: 'string', minLength: 1 },
+          absoluteTolerance: { type: 'number', minimum: 0 },
+          relativeTolerance: { type: 'number', minimum: 0 },
+        },
+      },
+    },
+  },
 }
 const acceptanceCase = {
   type: 'object',

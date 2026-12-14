@@ -9,6 +9,7 @@ function collectArtifacts() {
   const manifest = JSON.parse(readFileSync('/run/input-manifest.json', 'utf8'))
   const inputs = new Set<string>(manifest.inputs)
   const outputs = new Set<string>(manifest.outputs)
+  const binary = new Set<string>(manifest.binary)
   const artifacts: Record<string, string> = Object.create(null)
   let extraArtifactCount = 0
   const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -52,7 +53,7 @@ function collectArtifacts() {
               if (!length) throw new Error()
               offset += length
             }
-            const value = utf8.decode(bytes)
+            const value = binary.has(relative) ? bytes.toString('base64') : utf8.decode(bytes)
             if (value.includes('\0')) throw new Error()
             artifacts[relative] = value
           } finally { closeSync(fd) }

@@ -123,6 +123,8 @@ test('concurrent native Codex runs isolate the same prompt, exposing only the in
       assert.match(result.output, /no-skill|琥珀色/)
     }
   }
+  assert.ok(activities.some(row => row.includes('答题模型请求 2，等待响应')))
+  assert.ok(activities.some(row => row.includes('答题模型请求 1，已开始接收数据')))
   assert.doesNotMatch(activities.join(''), /琥珀色|secret-on-host|EPERM|local-model-fixture-key/)
 })
 

@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { json } from 'node:stream/consumers'
-import { pipeline } from 'node:stream/promises'
+import { requestProgress } from './actor-stream.ts'
 import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
 import { commandLabel } from './command-label.ts'
@@ -14,7 +14,7 @@ import { bubblewrap, installations } from './codex.ts'
 import { codexMcpConfig, mcpServerId } from './codex-mcp.ts'
 import type { Model } from './config.ts'
 import { validateComponents } from './components.ts'
-import { artifactReport, fileCommand, filePrompt, stageInputFiles, type ActorFiles } from './file-task.ts'
+import { artifactReport, fileCommand, filePrompt, privateArtifacts, stageInputFiles, type ActorFiles } from './file-task.ts'
 import { privateContent } from './planner-data.ts'
 import { observedResource, projectInstructions } from './project-instructions.ts'
 
@@ -30,6 +30,16 @@ export type ActorInput = {
 }
 
 type ActorResult = Omit<Answer, 'durationMs'>
+type Execution = NonNullable<Answer['executions']>[number]
+
+// commandLabel has already reduced the command to an installed, literal
+// script operand. Never include argv, tool output or the original command.
+export function scriptExecution(label: string, code: number | null, failed: boolean): Execution | undefined {
+  const match = label.match(/^python3 ([a-z0-9-]+)\/(scripts\/.+\.py)$/)
+  if (!match) return
+  const status = failed ? 'failed' : code === null ? 'unknown' : code === 0 ? 'succeeded' : 'failed'
+  return { kind: 'python', component: match[1], entry: match[2], status }
+}
 
 function responsesUrl(baseUrl: string) {
   let url: URL
@@ -105,21 +115,33 @@ function observedSkill(items: InputItem[], skill: Skill) {
   })
 }
 
-type RelayState = { started: boolean, skills: Skill[], reads: Set<string>, failure?: string }
+type AdvertisedTool = { type: string, name: string, tools?: AdvertisedTool[] }
+type RelayState = { started: boolean, skills: Skill[], reads: Set<string>, tools: Set<string>, failure?: string }
 
 // Only the host knows the provider URL and credentials. The nested
 // command sandbox cannot open sockets. Never forward a guest header or redirect.
 function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState) {
   const url = responsesUrl(model.baseUrl)
+  const request = requestProgress(signal, onActivity)
   return createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/responses') return res.writeHead(404).end()
+    let progress
     try {
-      const body = await json(req) as { model: string, stream: boolean, input: InputItem[] }
+      const body = await json(req) as { model: string, stream: boolean, input: InputItem[], tools?: AdvertisedTool[] }
       if (body.model !== model.model || body.stream !== true || !Array.isArray(body.input)) {
         return res.writeHead(400).end()
       }
       if (!state.started) onActivity('正在处理试用任务。')
       state.started = true
+      // Never use a model-supplied tool name as a label unless Codex itself
+      // advertised that tool in this session's native MCP namespace.
+      for (const tool of body.tools ?? []) {
+        if (tool.type !== 'namespace' || !tool.name.startsWith('mcp__hg_')) continue
+        for (const fn of tool.tools ?? []) {
+          if (fn.type === 'function' && /^[a-zA-Z0-9_.-]+$/.test(fn.name) && !privateContent(fn.name, model.apiKey))
+            state.tools.add(tool.name + '/' + fn.name)
+        }
+      }
       for (const skill of state.skills) {
         if (!state.reads.has(skill.name) && observedSkill(body.input, skill)) {
           state.reads.add(skill.name)
@@ -130,6 +152,7 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
           }
         }
       }
+      progress = request()
       const response = await fetch(url, {
         method: 'POST', signal, redirect: 'error',
         headers: {
@@ -149,7 +172,7 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
         return
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      await pipeline(response.body, res, { signal })
+      await progress.stream(response.body, res)
     } catch {
       if (signal.aborted) return
       // Codex closes a response stream as soon as it sees response.completed.
@@ -158,6 +181,8 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
       if (res.destroyed || res.writableEnded) return
       if (!res.headersSent) res.writeHead(502)
       res.end()
+    } finally {
+      progress?.end()
     }
   })
 }
@@ -224,6 +249,7 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   let report: ReturnType<typeof artifactReport>
   let invalid = false
   const commands: NonNullable<Answer['commands']> = []
+  const executions: Execution[] = []
   for await (const line of createInterface({ input: child.stdout })) {
     // Consume only completed answer events. Never return stderr, raw command
     // output, intermediate messages, or provider reasoning to the preview.
@@ -233,10 +259,13 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
       if (files && type === 'file.artifacts') report = artifactReport(files, event)
       if (files && type === 'file.invalid') invalid = true
       if (type === 'turn.completed') completed = true
-      if (type === 'item.completed' && item.type === 'mcp_tool_call' && item.status === 'completed' &&
-          !item.error && item.result && !item.result.isError && !item.result.is_error) {
+      if (type === 'item.completed' && item.type === 'mcp_tool_call') {
         const service = state.skills.find(s => s.kind === 'mcp' && mcpServerId(s.name) === item.server)
-        if (service && !state.reads.has(service.name)) {
+        const failed = item.status === 'failed' || item.error || item.result?.isError || item.result?.is_error
+        const status = failed ? 'failed' : item.status === 'completed' && item.result ? 'succeeded' : 'unknown'
+        if (service && state.tools.has('mcp__' + item.server + '/' + item.tool))
+          executions.push({ kind: 'mcp', component: service.name, entry: item.tool, status })
+        if (service && status === 'succeeded' && !state.reads.has(service.name)) {
           state.reads.add(service.name)
           if (!signal.aborted) onActivity('已成功调用 MCP 服务 ' + service.name + '。')
         }
@@ -245,6 +274,8 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
         const command = commandLabel(item.command, state.skills)
         const exitCode = Number.isInteger(item.exit_code) ? item.exit_code : null
         commands.push({ command, exitCode })
+        const script = scriptExecution(command, exitCode, item.status === 'failed')
+        if (script) executions.push(script)
         if (!signal.aborted) onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
       }
       if (type === 'item.completed' && item.type === 'agent_message' && item.phase !== 'commentary') {
@@ -263,9 +294,9 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
     throw new Error('Codex 隔离环境启动失败，请检查 Codex、Bubblewrap 和系统权限。')
   }
   if (!completed) throw new Error('答题模型未返回完整答复，Responses 连接在确认完成前结束。请重新试用。')
-  if (files && (invalid || !report)) throw new Error('无法回收交付文件，请仅提交普通 UTF-8 文件，不要使用链接。')
+  if (files && (invalid || !report)) throw new Error('无法回收交付文件，请核对文件编码并仅提交普通文件，不要使用链接。')
   if (code !== 0 || (!files && !output?.trim())) throw new Error('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
-  return { output, commands, ...report }
+  return { output, commands, ...(executions.length && { executions }), report }
 }
 
 export async function runActor(input: ActorInput): Promise<ActorResult> {
@@ -285,7 +316,7 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
   const done = new AbortController()
   const signal = AbortSignal.any([input.signal, done.signal])
   const skills = input.skills ?? (skill ? [{ name: skill.name, markdown: skill.markdown, summary: '' }] : [])
-  const state: RelayState = { started: false, skills, reads: new Set() }
+  const state: RelayState = { started: false, skills, reads: new Set(), tools: new Set() }
   const relay = modelRelay({ ...input, signal }, state)
   const root = await mkdtemp('/tmp/hg-actor-')
   try {
@@ -324,14 +355,14 @@ ${codexMcpConfig(skills, '/work')}
     relay.listen(join(root, 'model.sock'))
     await once(relay, 'listening')
     onActivity('已创建独立工作目录。')
-    const { output, commands, ...report } = await invoke(root, codex, bwrap, input, state)
-    if (privateContent(report.artifacts, model.apiKey)) throw new Error('交付文件含敏感信息，未展示。')
+    const { output, report, ...evidence } = await invoke(root, codex, bwrap, input, state)
+    if (privateArtifacts(report, model.apiKey)) throw new Error('交付文件含敏感信息，未展示。')
     if (output.includes(model.apiKey) || /<\/?(?:think|thinking|reasoning)\b|["']reasoning_content["']\s*:/i.test(output)) {
       throw new Error('模型答复含敏感信息，未展示。')
     }
     const skillRead = skills.length ? state.reads.size > 0 : null
     if (input.skills || input.harnessBin || input.files) {
-      return { output, skillRead, skillReads: [...state.reads], commands, ...report }
+      return { output, skillRead, skillReads: [...state.reads], ...evidence, ...report }
     }
     return { output, skillRead }
   } finally {

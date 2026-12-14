@@ -1,5 +1,5 @@
 import type { DecisionInput, DecisionUsage } from './planner.ts'
-import { privateContent } from './planner-data.ts'
+import { modelJSON, privateContent } from './planner-data.ts'
 
 export type AgentTool = DecisionInput['tool'] & {
   execute: (args: Record<string, unknown>) => Promise<unknown>
@@ -31,7 +31,7 @@ export async function dispatchTool(
   input.signal.throwIfAborted()
   if (input.isDone()) return { done: true, output: 'null' }
   try {
-    const output = JSON.stringify(result ?? null)
+    const output = modelJSON(result ?? null)
     if (privateContent(JSON.parse(output), input.model.apiKey)) throw new Error()
     return { done: false, output }
   } catch {

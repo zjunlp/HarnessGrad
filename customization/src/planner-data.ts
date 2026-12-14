@@ -11,6 +11,29 @@ function hasCredential(text: string, key?: string) {
   return false
 }
 
+// The actor reads binary files from its isolated project. Planner and review
+// sessions need the evidence and file sizes, not a Base64 dump in the prompt.
+export function modelJSON(data: unknown): string {
+  return JSON.stringify(data, function (key, value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    const encodings =
+      key === 'artifacts'
+        ? this.artifactEncodings
+        : key === 'inputs' || key === 'outputs'
+          ? this.encodings
+          : undefined
+    if (!encodings || typeof encodings !== 'object') return value
+    return Object.fromEntries(
+      Object.entries(value).map(([name, content]) => [
+        name,
+        encodings[name] === 'base64' && typeof content === 'string'
+          ? { binary: true, bytes: Buffer.byteLength(content, 'base64'), contentOmitted: true }
+          : content,
+      ]),
+    )
+  })
+}
+
 export function privateContent(value: unknown, apiKey?: string): boolean {
   if (typeof value === 'string') {
     return (

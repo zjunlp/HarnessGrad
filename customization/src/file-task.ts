@@ -4,9 +4,11 @@ import { readFileSync } from 'node:fs'
 import type { Answer, Check, FileTask, Verdict } from '../contract.ts'
 import type { ActorInput } from './actor.ts'
 import { compareFile, validateExpectedFile } from './file-content.ts'
+import { fileEvaluator, isBase64 } from './file-evaluator.ts'
+import { privateContent } from './planner-data.ts'
 
 const runnerSource = readFileSync(new URL('./file-runner.ts', import.meta.url))
-export type ActorFiles = { inputs: Record<string, string>; outputs: string[] }
+export type ActorFiles = Pick<FileTask, 'inputs' | 'encodings'> & { outputs: string[] }
 
 function record(value: unknown): value is Record<string, string> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -52,26 +54,45 @@ function validatePaths(paths: string[]) {
   }
 }
 
+function own<T>(map: Record<string, T> | undefined, path: string) {
+  return map && Object.hasOwn(map, path) ? map[path] : undefined
+}
+
 function validatePublic(files: ActorFiles) {
   if (!record(files.inputs) || !Array.isArray(files.outputs) || !files.outputs.length)
     throw new Error('请提供输入文件清单和至少一个交付文件名。')
-  validatePaths([...Object.keys(files.inputs), ...files.outputs])
-  if (!Object.values(files.inputs).every(text)) throw new Error('输入文件必须是有效的 UTF-8 文本。')
+  const paths = [...Object.keys(files.inputs), ...files.outputs]
+  validatePaths(paths)
+  if (files.encodings !== undefined) {
+    const known = new Set(paths)
+    if (!record(files.encodings) || Object.entries(files.encodings).some(([name, encoding]) =>
+      !known.has(name) || encoding !== 'base64')) throw new Error('仅可为已声明的二进制输入或输出文件指定 base64 编码。')
+  }
+  for (const [path, content] of Object.entries(files.inputs)) {
+    if (own(files.encodings, path)) {
+      if (!isBase64(content)) throw new Error('二进制输入文件必须使用规范的 Base64 编码。')
+    } else if (!text(content)) throw new Error('输入文件必须是有效的 UTF-8 文本。')
+  }
 }
 
 export function validateFileTask(task: FileTask): void {
   if (!task || !record(task.outputs)) throw new Error('请提供交付文件名与期望内容。')
-  validatePublic({ inputs: task.inputs, outputs: Object.keys(task.outputs) })
+  validatePublic({ inputs: task.inputs, outputs: Object.keys(task.outputs), encodings: task.encodings })
+  if (task.evaluators !== undefined && (!record(task.evaluators) ||
+      Object.keys(task.evaluators).some(name => !Object.hasOwn(task.outputs, name)))) {
+    throw new Error('只能为已声明的交付文件指定判定方式。')
+  }
   for (const [path, expected] of Object.entries(task.outputs)) {
     if (!text(expected)) throw new Error('期望文件必须是有效的 UTF-8 文本。')
-    validateExpectedFile(path, expected)
+    validateExpectedFile(path, expected, fileEvaluator(path, own(task.evaluators, path), own(task.encodings, path)))
   }
 }
 
 export function publicFiles(check: Check): ActorInput['files'] {
   if (!check.fileTask) return undefined
   validateFileTask(check.fileTask)
-  return { inputs: { ...check.fileTask.inputs }, outputs: Object.keys(check.fileTask.outputs) }
+  const { inputs, outputs, encodings } = check.fileTask
+  return { inputs: { ...inputs }, outputs: Object.keys(outputs), ...(encodings && { encodings: { ...encodings } }) }
 }
 
 export function gradeFiles(check: Check, answer: Answer): Verdict {
@@ -81,7 +102,7 @@ export function gradeFiles(check: Check, answer: Answer): Verdict {
   } catch {
     return { status: 'uncertain', reason: '期望文件或交付路径无效，请修正文件验收条件。' }
   }
-  const { outputs } = check.fileTask
+  const { outputs, encodings, evaluators } = check.fileTask
   const actual = answer.artifacts
   if (!record(actual)) return { status: 'fail', reason: '未收到可核对的交付文件。' }
   const missing = Object.keys(outputs).filter((name) => !Object.hasOwn(actual, name))
@@ -97,7 +118,11 @@ export function gradeFiles(check: Check, answer: Answer): Verdict {
   }
   for (const [name, expected] of Object.entries(outputs)) {
     if (!text(actual[name])) return { status: 'fail', reason: '「' + name + '」不是有效的 UTF-8 文本。' }
-    const difference = compareFile(name, expected, actual[name])
+    const encoding = own(encodings, name)
+    if (answer.artifactEncodings && own(answer.artifactEncodings, name) !== encoding)
+      return { status: 'fail', reason: '「' + name + '」的文件编码不符。' }
+    const rule = fileEvaluator(name, own(evaluators, name), encoding)
+    const difference = compareFile(name, expected, actual[name], rule)
     if (difference) return { status: 'fail', reason: '「' + name + '」' + difference }
   }
   return {
@@ -109,12 +134,17 @@ export function gradeFiles(check: Check, answer: Answer): Verdict {
 export function filePrompt(prompt: string, files?: ActorFiles): string {
   if (!files) return prompt
   validatePublic(files)
+  const binary = Object.keys(files.encodings ?? {})
   return [
     prompt,
     '',
     '请在 /work 中用实际文件交付，以下路径均相对 /work。',
     '只读输入文件 ' + JSON.stringify(Object.keys(files.inputs)),
-    '请仅生成以下 UTF-8 文件 ' + JSON.stringify(files.outputs),
+    '请仅生成以下' + (binary.length ? '' : ' UTF-8 ') + '文件 ' + JSON.stringify(files.outputs),
+    ...(binary.length ? [
+      '这些路径使用原始二进制字节，请用脚本读写，不要向模型打印或回传文件内容 ' + JSON.stringify(binary),
+      '其他文件均为 UTF-8 文本。',
+    ] : []),
     '按需创建子目录。中间文件放到 /tmp。完成后简短说明交付情况。',
   ].join('\n')
 }
@@ -139,10 +169,12 @@ export async function stageInputFiles(root: string, files?: ActorFiles, hasInstr
   const config = { flag: 'wx', mode: 0o400 }
   // Only the optional read-only mount is exempt from output grading.
   const inputs = hasInstructions ? [...names, 'AGENTS.md'] : names
-  await writeFile(manifest, JSON.stringify({ inputs, outputs: files.outputs }), config)
+  const binary = files.outputs.filter(path => own(files.encodings, path) === 'base64')
+  await writeFile(manifest, JSON.stringify({ inputs, outputs: files.outputs, binary }), config)
   for (const [i, path] of names.entries()) {
     const local = join(root, 'input-' + i)
-    await writeFile(local, files.inputs[path], config)
+    const value = files.inputs[path]
+    await writeFile(local, own(files.encodings, path) ? Buffer.from(value, 'base64') : value, config)
     options.push('--ro-bind', local, '/work/' + path)
   }
   return options
@@ -156,9 +188,21 @@ export function fileCommand(command: string[], files?: ActorFiles): string[] {
 export function artifactReport(files: ActorFiles, event: Record<string, unknown>) {
   const { artifacts, extraArtifactCount } = event
   const expected = new Set(files.outputs)
-  if (!record(artifacts) || Object.entries(artifacts).some(([name, body]) => !expected.has(name) || !text(body)) ||
+  if (!record(artifacts) || Object.entries(artifacts).some(([name, body]) =>
+      !expected.has(name) || !(own(files.encodings, name) ? isBase64(body) : text(body))) ||
       typeof extraArtifactCount !== 'number' || !Number.isSafeInteger(extraArtifactCount) || extraArtifactCount < 0) {
     return undefined
   }
-  return { artifacts, ...(extraArtifactCount && { extraArtifactCount }) }
+  const binary = Object.keys(artifacts).filter(path => own(files.encodings, path))
+  const artifactEncodings: Record<string, 'base64'> = Object.fromEntries(binary.map(path => [path, 'base64']))
+  return { artifacts, ...(binary.length && { artifactEncodings }), ...(extraArtifactCount && { extraArtifactCount }) }
+}
+
+// Encoded artifacts must pass the same credential/reasoning check as text.
+// Binary data can legitimately contain zero bytes, including UTF-16 padding.
+export function privateArtifacts(report: ReturnType<typeof artifactReport>, key: string) {
+  if (!report) return false
+  if (privateContent(report.artifacts, key)) return true
+  return Object.keys(report.artifactEncodings ?? {}).some(name =>
+    privateContent(Buffer.from(report.artifacts[name], 'base64').toString('utf8').replaceAll('\0', ''), key))
 }

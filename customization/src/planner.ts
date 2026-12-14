@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Model } from './config.ts'
 import { dispatchTool, type SessionInput, type WorkerEvent } from './session-tools.ts'
-import { privateContent } from './planner-data.ts'
+import { modelJSON, privateContent } from './planner-data.ts'
 import { modelEndpoint, openRelay } from './planner-relay.ts'
 import { createSubmissionTool, instructions } from './planner-skill.ts'
 
@@ -141,7 +141,7 @@ function prepare(input: Omit<DecisionInput, 'tool'>, definitions: DecisionInput[
         definitions.map(({ name, description, parameters }) => ({ name, description, parameters })),
       ),
     )
-    const prompt = JSON.stringify(context)
+    const prompt = modelJSON(context)
     if (
       !tools.length ||
       new Set(tools.map((t) => t.name)).size !== tools.length ||
