@@ -383,6 +383,34 @@ test('rule-bound entries require a per-project review, while unrelated methods r
   assert.equal((await next('apply_method', scoped)).method.state, 'active')
 })
 
+test('a generic activity label does not hide a method, but command details and actual answers still do', async (t) => {
+  directory(t)
+  const { a, b, first, http, records } = fixture(t)
+  const body = '使用 python3 调用脚本，先用 cat 读说明并用 ls 确认输入。'
+  const saved = await a('save_knowledge', { ...method, body })
+  const candidate = {
+    output: '私有回复',
+    skillRead: true,
+    durationMs: 2,
+    commands: ['python3', 'cat', 'ls', 'python3 order/scripts/private.py'].map(
+      (command) => ({ command, exitCode: 0 }),
+    ),
+  }
+  const trial = {
+    kind: 'development' as const,
+    source: 'user' as const,
+    check: { prompt: '交付回放', expected: '所需结果', purpose: '验证回放', label: '记录', match: 'exact' as const },
+    candidate,
+  }
+  records.put({ ...first, delivery: { trial } })
+  assert.equal((await b('read_knowledge', { id: saved.id })).body, body)
+  assert.equal((await http('/project/original-task')).items[0].title, method.title)
+  assert.ok((await b('save_knowledge', { ...method, body: '尝试 python3 order/scripts/private.py' })).error)
+  records.put({ ...first, validation: { prompt: '仅写解释器名称', expected: 'python3' } })
+  assert.ok((await b('read_knowledge', { id: saved.id })).error)
+  assert.doesNotMatch(JSON.stringify(await http('/project/original-task')), /python3/)
+})
+
 test('an existing note cannot be used as an alias for later reserved data', async (t) => {
   directory(t)
   const { a, first, http, records, agent } = fixture(t)

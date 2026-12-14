@@ -1,5 +1,6 @@
 import type { Answer, Comparison, FileTask, Run } from '../contract.ts'
 import type { KnowledgeText } from './knowledge-contract.ts'
+import { isGenericCommandLabel } from './command-label.ts'
 import { privateContent } from './planner-data.ts'
 import { normalize, type Records } from './records.ts'
 
@@ -33,7 +34,9 @@ function answer(input?: Answer) {
   return [
     input?.output,
     ...Object.entries(input?.artifacts ?? {}).flat(),
-    ...(input?.commands ?? []).map((item) => item.command),
+    ...(input?.commands ?? [])
+      .filter(({ command }) => !isGenericCommandLabel(command))
+      .map(({ command }) => command),
   ]
 }
 

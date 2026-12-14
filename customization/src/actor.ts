@@ -9,6 +9,7 @@ import { json } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
+import { commandLabel } from './command-label.ts'
 import { bubblewrap, installations } from './codex.ts'
 import type { Model } from './config.ts'
 import { validateBundle } from './bundle-files.ts'
@@ -153,28 +154,6 @@ async function sandbox(root: string, codex: string, bwrap: string, files?: Actor
     '--', '/bin/prlimit', '--nproc=2048',
     ...fileCommand(['/bin/node', '--experimental-strip-types', '/run/actor-bridge.ts', '--scratch'], files),
   ]
-}
-
-// Codex renders a shell invocation as e.g. /bin/bash -lc 'python3 …'.
-// Only attribute a script to Python when it is the literal first operand.
-// Never copy arguments, inline code or output into the public activity log.
-export function commandLabel(raw: string, skills: InstalledSkill[]) {
-  const wrapper = raw.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -l?c (['"])([\s\S]*)\1$/)
-  const inner = (wrapper?.[2] ?? raw).replace(/^[ \t]+/, '')
-  const tool = inner.match(/^(?:\/bin\/)?(python3|cat|sed|grep|rg|ls|head|tail|wc|pwd|node)(?=[ \t]|$)/)?.[1]
-  if (!tool) return 'shell'
-  if (tool !== 'python3' && tool !== 'cat') return tool
-  // Shell operators, expansions and ambiguous quoting only get the tool name.
-  if ((wrapper && inner.includes(wrapper[1])) || /[^\p{L}\p{M}\p{N}._/+=:@%,'"\t -]/u.test(inner)) return tool
-  const operand = inner.split(/[ \t]+/, 2)[1]?.replace(/^(['"])(.+)\1$/, '$2')
-  const match = operand?.match(/^(?:\/work\/|\.\/)?\.agents\/skills\/([a-z0-9-]+)\/(.+)$/)
-  if (!match) return tool
-  const [, name, file] = match
-  const skill = skills.find(item => item.name === name)
-  if (!skill) return tool
-  if (tool === 'cat') return file === 'SKILL.md' ? 'cat ' + skill.name + '/SKILL.md' : tool
-  if (!/^scripts\/.+\.py$/.test(file) || !Object.hasOwn(skill.files ?? {}, file)) return tool
-  return 'python3 ' + skill.name + '/' + file
 }
 
 async function invoke(root: string, codex: string, bwrap: string, { prompt, signal, onActivity, files }: ActorInput, state: RelayState) {
