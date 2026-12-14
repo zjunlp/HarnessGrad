@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Run } from '../contract.ts'
-import { visibleText } from './knowledge-filter.ts'
-import type { Records } from './records.ts'
-import type { KnowledgeItem, MethodObservation, MethodResult } from './knowledge-contract.ts'
+import type { Comparison, Run } from '../contract.ts'
+import { caseKey } from './records.ts'
+import type { KnowledgeItem, MethodObservation, MethodResult, PublicPairs } from './knowledge-contract.ts'
 
 // Separate tables make upgrades additive. An existing text-only revision is
 // interpreted as bound to the original project's rules, with no executable.
@@ -50,43 +49,63 @@ export function rules(run: Run) {
     .digest('hex')
 }
 
-// An association with a run is not a causal attribution. Only public pairs
-// with two measured, determinate verdicts are eligible for this display.
-export function publicResult(db: DatabaseSync, records: Records, item: KnowledgeItem, scope: Run) {
-  const project = scope.projectId ?? scope.id
-  const ids = new Set(
-    db
-      .prepare('SELECT run FROM applications WHERE id=? AND version=?')
-      .all(item.id, item.version)
-      .map((row) => row.run),
-  )
-  if (!ids.size) return
-  const summary = records
-    .list()
-    .find(
-      (row) =>
-        row.projectId === project && ids.has(row.id) && (row.stage === 'ready' || row.stage === 'unchanged'),
+// Preserve the previous last-test gate while retaining different outcomes of
+// a retry. Copy in rowid order to preserve ordering when timestamps are tied.
+export function evidenceTables(db: DatabaseSync) {
+  db.exec(`
+    ALTER TABLE method_observations RENAME TO previous_observations;
+    CREATE TABLE method_observations(
+      id TEXT NOT NULL, version INTEGER NOT NULL, project TEXT NOT NULL, run TEXT NOT NULL, operation TEXT NOT NULL,
+      fingerprint TEXT NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL,
+      PRIMARY KEY(id,version,project,run,operation,fingerprint,result),
+      FOREIGN KEY(id,version) REFERENCES revisions(id,version) ON DELETE CASCADE
+    ) STRICT;
+    INSERT INTO method_observations SELECT * FROM previous_observations ORDER BY rowid;
+    DROP TABLE previous_observations;
+    CREATE TABLE method_feedback(
+      id TEXT NOT NULL, version INTEGER NOT NULL, project TEXT NOT NULL, run TEXT NOT NULL,
+      result TEXT NOT NULL CHECK(result IN ('effective','not_applicable')),
+      PRIMARY KEY(id,version,project,run),
+      FOREIGN KEY(id,version) REFERENCES revisions(id,version) ON DELETE CASCADE
+    ) STRICT;
+  `)
+}
+
+// Count only complete public pairs. Repeated checks on identical inputs within
+// one result are not independent cases. Disagreeing repeats stay unmeasured.
+export function publicPairs(rows: Comparison[], visible: (value: unknown) => string | undefined) {
+  const pairs = new Map<string, { original: boolean; candidate: boolean } | null>()
+  for (const row of rows) {
+    const original = row.originalVerdict?.status
+    const candidate = row.candidateVerdict?.status
+    if (
+      (row.kind !== 'development' && row.kind !== 'regression') ||
+      row.error ||
+      (row.review && row.review.status !== 'accept') ||
+      !row.original ||
+      !row.candidate ||
+      (original !== 'pass' && original !== 'fail') ||
+      (candidate !== 'pass' && candidate !== 'fail') ||
+      !visible(row.check.prompt)
     )
-  const used = summary && records.get(summary.id)
-  if (!used || (used.projectId ?? used.id) !== project) return
-  const visible = visibleText([scope, used], records)
-  const rows = (used.comparisons ?? []).filter(
-    (row) =>
-      (row.kind === 'development' || row.kind === 'regression') &&
-      visible(row.check.prompt) &&
-      (!row.review || row.review.status === 'accept') &&
-      row.original &&
-      row.candidate &&
-      (row.originalVerdict?.status === 'pass' || row.originalVerdict?.status === 'fail') &&
-      (row.candidateVerdict?.status === 'pass' || row.candidateVerdict?.status === 'fail'),
-  )
-  if (!rows.length) return
-  return {
-    runId: used.id,
-    total: rows.length,
-    original: rows.filter((row) => row.originalVerdict?.status === 'pass').length,
-    candidate: rows.filter((row) => row.candidateVerdict?.status === 'pass').length,
+      continue
+    const key = caseKey(row.check.prompt, row.check.fileTask)
+    const prior = pairs.get(key)
+    const pair = { original: original === 'pass', candidate: candidate === 'pass' }
+    if (prior === undefined) pairs.set(key, pair)
+    else if (prior && (prior.original !== pair.original || prior.candidate !== pair.candidate))
+      pairs.set(key, null)
   }
+  const result: PublicPairs = { total: 0, original: 0, candidate: 0, improved: 0, regressed: 0 }
+  for (const pair of pairs.values()) {
+    if (!pair) continue
+    result.total++
+    if (pair.original) result.original++
+    if (pair.candidate) result.candidate++
+    if (!pair.original && pair.candidate) result.improved++
+    if (pair.original && !pair.candidate) result.regressed++
+  }
+  return result
 }
 
 export function state(db: DatabaseSync, item: KnowledgeItem, scope?: Run, original?: Run): KnowledgeItem {
@@ -134,7 +153,7 @@ export interface Observation {
 }
 export function observe(db: DatabaseSync, run: Run, item: KnowledgeItem, observation: Observation) {
   // Retain neither script inputs nor printed values. Identical attempts in a
-  // resumed run have a single receipt and cannot inflate the number of uses.
+  // resumed run share a receipt per outcome, preserving failures on retry.
   db.prepare('INSERT OR REPLACE INTO method_observations VALUES(?,?,?,?,?,?,?,?)').run(
     item.id,
     item.version,

@@ -1,10 +1,11 @@
 import type { AgentTool } from './planner.ts'
 import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
 import { brave, publicUrl, search, work } from './research-client.ts'
-import type { ResearchEvidence, ResearchJob, Source } from '../contract.ts'
+import type { ResearchEvidence, ResearchFinding, ResearchJob, Source } from '../contract.ts'
 import { analysisTool } from './analysis-tool.ts'
 import { researchJobs, type CancellableTool } from './research-jobs.ts'
 import { researchEvidence } from './research-evidence.ts'
+import { researchFindings } from './research-findings.ts'
 import { download, passage } from './research-files.ts'
 export { openResearchFile } from './research-files.ts'
 
@@ -19,6 +20,7 @@ type ResearchInput = {
 }
 
 const unavailable = { error: 'Crossref 暂时无法提供文献记录，请注明资料缺口，不要编造引用。' }
+const refreshOption = { type: 'boolean', description: '设为 true 重新获取，保留旧记录以供比对。' }
 const entities: Record<string, string> = { amp: '&', apos: "'", gt: '>', lt: '<', quot: '"', nbsp: ' ' }
 
 // Many deposited abstracts use JATS tags. Extract text without an XML renderer,
@@ -102,14 +104,18 @@ function literature(input: ResearchInput): CancellableTool[] {
         type: 'object',
         additionalProperties: false,
         required: ['url'],
-        properties: { url: { type: 'string', description: '原样复制 search_web 返回的 DOI 链接。' } },
+        properties: {
+          url: { type: 'string', description: '原样复制 search_web 返回的 DOI 链接。' },
+          refresh: refreshOption,
+        },
       },
-      async execute({ url }, signal = input.signal) {
+      async execute({ url, refresh = false }, signal = input.signal) {
         signal.throwIfAborted()
+        if (typeof refresh !== 'boolean') return { error: 'refresh 只能是布尔值。' }
         if (typeof url !== 'string' || !discovered.has(url))
           return { error: '请使用本次 search_web 返回的 DOI 链接。' }
         const cached = retained.get(url)
-        if (cached) return cached
+        if (cached && !refresh) return cached
         onActivity('正在核对文献标识并读取 Crossref 登记的摘要。')
         const doi = discovered.get(url)!
         let record
@@ -130,7 +136,8 @@ function literature(input: ResearchInput): CancellableTool[] {
         )
           return { error: '此记录缺少可核对的题名、DOI 或摘要，未保留来源。' }
         const source = { title, url, excerpt }
-        if (!retained.has(url)) {
+        const last = retained.get(url)
+        if (!last || last.title !== title || last.excerpt !== excerpt) {
           retained.set(url, source)
           onSource({ ...source })
         }
@@ -203,17 +210,21 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
         type: 'object',
         required: ['url'],
         additionalProperties: false,
-        properties: { url: { type: 'string', description: '公开的 HTTPS 原文或数据链接。' } },
+        properties: {
+          url: { type: 'string', description: '公开的 HTTPS 原文或数据链接。' },
+          refresh: refreshOption,
+        },
       },
-      async execute({ url }, signal = input.signal) {
+      async execute({ url, refresh = false }, signal = input.signal) {
         signal.throwIfAborted()
+        if (typeof refresh !== 'boolean') return { error: 'refresh 只能是布尔值。' }
         if (typeof url !== 'string') return { error: '请提供公开的 HTTPS 链接。' }
         let source: Source
         let active: string | undefined
         try {
           const target = publicUrl(url, undefined, input.privateInput)
-          const existing = Array.from(files.values()).find((item) => item.url === target.href)
-          if (existing) return existing
+          const existing = Array.from(files.values()).findLast((item) => item.url === target.href)
+          if (existing && !refresh) return existing
           if (downloading.has(target.href)) return { error: '此资料已在下载，请等待该任务完成。' }
           active = target.href
           downloading.add(active)
@@ -295,6 +306,8 @@ type SessionInput = ResearchInput & {
   reference?: string
   trial?: string
   evidence?: ResearchEvidence[]
+  findings?: ResearchFinding[]
+  onFinding?: (entry: ResearchFinding) => void
   onJob?: (job: ResearchJob) => void
   onEvidence?: (entry: ResearchEvidence) => void
 }
@@ -305,6 +318,14 @@ export function researchSession(input: SessionInput) {
   const jobs = researchJobs(input)
   const evidence = researchEvidence(input)
   const sources = [...(input.sources ?? [])]
+  const findings = researchFindings({
+    signal: jobs.signal,
+    runId: input.runId,
+    sources,
+    evidence: evidence.records,
+    findings: input.findings,
+    onFinding: input.onFinding,
+  })
   const research = researchTools({
     ...input,
     signal: jobs.signal,
@@ -317,26 +338,42 @@ export function researchSession(input: SessionInput) {
       input.onSource(src)
     },
   })
-  const operations: CancellableTool[] = [analysisTool(input), ...research, evidence.list]
+  const analysis = analysisTool(input)
+  analysis.description += ' 可传 sourceIds 只挂载指定版本，空数组不挂载文件，省略则挂载本次全部下载。'
+  analysis.parameters.properties = {
+    ...(analysis.parameters.properties as object),
+    sourceIds: { type: 'array', items: { type: 'string' }, uniqueItems: true },
+  }
+  const operations: CancellableTool[] = [analysis, ...research, evidence.list]
   const tools = operations.map((tool): AgentTool => {
     const tracked: CancellableTool = {
       ...tool,
       async execute(args, signal = jobs.signal) {
         signal.throwIfAborted()
-        const snapshot = [...sources]
-        const executor =
-          tool.name === 'analyze_python'
-            ? analysisTool({
-                signal,
-                sources: snapshot,
-                runId: input.runId,
-                codexBin: input.codexBin,
-                reference: input.reference,
-                trial: input.trial,
-                onActivity: input.onActivity,
-              })
-            : tool
-        const result = await executor.execute(args, signal)
+        let snapshot = [...sources]
+        let result: unknown
+        if (tool === analysis) {
+          const { sourceIds, ...request } = args
+          if (sourceIds !== undefined) {
+            const byId = new Map(snapshot.filter((s) => s.id).map((s) => [s.id, s]))
+            if (
+              !Array.isArray(sourceIds) ||
+              sourceIds.some((id) => !byId.has(id)) ||
+              new Set(sourceIds).size !== sourceIds.length
+            )
+              return { error: '请用 list_sources 中不重复的下载编号指定 sourceIds。' }
+            snapshot = sourceIds.map((id) => byId.get(id)!)
+          }
+          result = await analysisTool({
+            signal,
+            sources: snapshot,
+            runId: input.runId,
+            codexBin: input.codexBin,
+            reference: input.reference,
+            trial: input.trial,
+            onActivity: input.onActivity,
+          }).execute(request)
+        } else result = await tool.execute(args, signal)
         signal.throwIfAborted()
         return evidence.record(tool.name, args, result, snapshot)
       },
@@ -345,5 +382,9 @@ export function researchSession(input: SessionInput) {
       ? tracked
       : jobs.schedule(tracked)
   })
-  return { tools: [...tools, ...jobs.controls], close: jobs.close }
+  return {
+    tools: [...tools, ...jobs.controls, ...findings.tools],
+    checkCitation: findings.checkCitation,
+    close: jobs.close,
+  }
 }

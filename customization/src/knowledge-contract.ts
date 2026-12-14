@@ -13,6 +13,36 @@ export interface MethodObservation {
   at: number
   runId: string
 }
+export type KnowledgeFeedback = 'effective' | 'not_applicable'
+export const knowledgeFindings = [
+  'duplicate',
+  'conflict',
+  'stale',
+  'inactive',
+  'failure',
+  'mixed',
+  'not_applicable',
+] as const
+export type KnowledgeFinding = (typeof knowledgeFindings)[number]
+
+// Public pairs describe the complete task. They are never method ratings.
+export interface PublicPairs {
+  total: number
+  original: number
+  candidate: number
+  improved: number
+  regressed: number
+}
+
+export interface KnowledgeEffectiveness {
+  reasons: string[]
+  findings: KnowledgeFinding[]
+  tests: { pass: number; mismatch: number; error: number }
+  uses: { referenced: number; completed: number; error: number }
+  tasks: PublicPairs & { runs: number }
+  feedback: { effective: number; notApplicable: number; current?: KnowledgeFeedback }
+  related: { id: string; version: number; title: string; relation: 'duplicate' | 'conflict' }[]
+}
 export interface KnowledgeItem extends KnowledgeText {
   id: string
   kind: KnowledgeKind
@@ -31,4 +61,5 @@ export interface KnowledgeItem extends KnowledgeText {
   lastTest?: MethodObservation
   lastUse?: MethodObservation
   publicResult?: { runId: string; total: number; original: number; candidate: number }
+  effectiveness?: KnowledgeEffectiveness
 }

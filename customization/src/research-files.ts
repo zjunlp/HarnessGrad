@@ -84,6 +84,16 @@ export async function openResearchFile(runId: string, source: Source) {
   return file.createReadStream()
 }
 
+// Reuse the same descriptor, identity and digest checks as a download, without
+// streaming file contents to the caller or mounting a whole set at once.
+export async function checkResearchFile(runId: string, source: Source, signal: AbortSignal) {
+  for (const part of ['original', 'text.txt'] as const) {
+    signal.throwIfAborted()
+    const { file } = await openPart(runId, source, part, signal)
+    await file.close()
+  }
+}
+
 export async function sourceMounts(runId: string, sources: Source[], signal?: AbortSignal) {
   const args: string[] = []
   const handles: FileHandle[] = []

@@ -4,9 +4,10 @@ import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../contract.ts'
-import type { KnowledgeItem, KnowledgeKind, KnowledgeText } from './knowledge-contract.ts'
+import type { KnowledgeFeedback, KnowledgeItem, KnowledgeKind, KnowledgeText } from './knowledge-contract.ts'
 import { cleanText, safeSummary, visibleText } from './knowledge-filter.ts'
-import { methodTables, observe, publicResult, rules, state, type Observation } from './knowledge-state.ts'
+import { evaluator } from './knowledge-evidence.ts'
+import { evidenceTables, methodTables, observe, rules, state, type Observation } from './knowledge-state.ts'
 import type { Records } from './records.ts'
 
 export class KnowledgeError extends Error {
@@ -59,6 +60,7 @@ function open() {
       FROM entries e JOIN revisions r ON e.id=r.id;
   `,
       methodTables,
+      evidenceTables,
     ])
   } catch (error) {
     db.close()
@@ -153,10 +155,37 @@ class KnowledgeStore {
     }
   }
 
-  evidence(item: KnowledgeItem, scope?: Run) {
-    const target = scope ?? this.records.get(item.scopeRunId)
-    if (item.kind !== 'method' || !item.applications || !target) return
-    return publicResult(this.db, this.records, item, target)
+  // Relations use only the latest visible items, never archived or masked text.
+  // The Console retains masked rows for management. Agent tools omit them.
+  catalog(scope?: Run, id?: string, history = false): KnowledgeItem[] {
+    const latest = this.list(scope)
+    const visible = this.visibility(scope)
+    const allowed = new Set(latest.filter(visible))
+    const summarize = evaluator(this.db, this.records, [...allowed], scope)
+    const rows = history ? this.list(scope, id, true) : id ? latest.filter((row) => row.id === id) : latest
+    return rows.map((item) =>
+      (history ? visible(item) : allowed.has(item))
+        ? summarize(item)
+        : { ...item, title: '已隐藏敏感内容', body: '', basis: '', script: undefined },
+    )
+  }
+
+  feedback(run: Run, id: string, version: number, result: KnowledgeFeedback | 'clear') {
+    this.transaction(() => {
+      const item = this.read(id, run)
+      latest(item, version)
+      if (!this.visibility(run)(item)) missing()
+      const project = run.projectId ?? run.id
+      if (result === 'clear') {
+        this.db
+          .prepare('DELETE FROM method_feedback WHERE id=? AND version=? AND project=? AND run=?')
+          .run(id, version, project, run.id)
+      } else {
+        this.db
+          .prepare('INSERT OR REPLACE INTO method_feedback VALUES(?,?,?,?,?)')
+          .run(id, version, project, run.id, result)
+      }
+    })
   }
 
   ready(run: Run, id: string, version: number, testing = false) {

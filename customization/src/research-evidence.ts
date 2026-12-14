@@ -83,6 +83,7 @@ export function researchEvidence(input: Options) {
     let item = records.find(
       (r) =>
         r.kind === entry.kind &&
+        r.title === entry.title &&
         r.url === entry.url &&
         r.sourceId === entry.sourceId &&
         r.offset === entry.offset &&
@@ -110,7 +111,7 @@ export function researchEvidence(input: Options) {
   const list: AgentTool = {
     name: 'list_evidence',
     description:
-      '列出已核对的摘要、下载原件、读取片段和成功计算。用 evidenceId 引用，区分摘要与全文。分析记录的 sha256 是代码哈希，sourceIds 是当时挂载的资料，不表示全部用过。',
+      '列出本次运行保存的摘要、下载原件、读取片段和成功计算。引用前用 check_evidence 核对材料。区分摘要与全文。分析记录的 sha256 是代码哈希，sourceIds 是当时挂载的资料，不表示全部用过。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -120,5 +121,5 @@ export function researchEvidence(input: Options) {
       return { evidence: records.filter((r) => (id === undefined || r.id === id) && !researchSecret(r)) }
     },
   }
-  return { list, record }
+  return { list, record, records }
 }
