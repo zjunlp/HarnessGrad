@@ -137,6 +137,9 @@ export function LaunchPreflight({ config, preview, installing, preflightStatus, 
         </div>
         {retry && <button type="button" className="btn btn--sm btn--ghost" onClick={retry}>{t("Retry", "重试")}</button>}
       </div>
+      {preview?.preflight?.warning === "loop-runtime-unprepared" &&
+        <p className="text-sm text-muted">{t("Loop will need to prepare its Python runtime on first use. Make the locked wheels and interpreter available locally.",
+          "Loop 首次运行时需要准备 Python 环境，请确认本机备有锁定版本的依赖包和解释器。")}</p>}
       <div id="scope"><PreviewScope config={config} preview={preview} installing={installing} t={t} /></div>
       <details className="pt-1">
         <summary className="cursor-pointer text-sm text-muted">{t("Show generated command", "查看生成的命令")}</summary>

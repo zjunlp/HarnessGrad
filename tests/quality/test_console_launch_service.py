@@ -508,7 +508,7 @@ def test_custom_method_is_copied_into_a_dedicated_run_directory(ready, tmp_path)
     code, result = launch.start(request, paths=paths, catalogue=ready.catalogue, plan=plan,
         make_run_id=lambda _: 'console-test', spawn=lambda argv, **kw: calls.append(argv), base_environment={})
     assert code == 202 and len(calls) == 1
-    staged = paths.launch_dir / 'method-sources/console-test/run.py'
+    staged = paths.launch_dir / 'method-sources/console-test' / f'my_method.{digest}.py'
     assert staged.read_text() == source
     assert list(staged.parent.iterdir()) == [staged]
     assert str(staged) in result['argv'][result['argv'].index('--method-entrypoint') + 1]
@@ -554,7 +554,13 @@ def test_none_is_limited_to_self_contained_methods_and_measurements(ready):
                    sandbox_supported=lambda: SimpleNamespace(ok=True), budget_capacity=lambda: 1,
                    launch_env=ready.plan.environment)
     assert launch.validate_launch_request(form(method="dgm", improver="none"), **options)[0] == 400
-    assert launch.validate_launch_request(form(method="noop", improver="none"), **options) == (200, {})
+    request = form(method="noop", improver="none")
+    assert launch.validate_launch_request(request, **options) == (200, {})
+    argv = launch.build_argv(request, "control", paths=ready.paths, budget_capacity=lambda: 1)
+    import shlex
+    import sys
+    assert shlex.split(argv[argv.index("--method-entrypoint") + 1]) == [
+        sys.executable, str(ready.paths.methods_root / "noop/run.py")]
 
 
 def test_endpoint_selection_cannot_spawn_or_create_override(ready):

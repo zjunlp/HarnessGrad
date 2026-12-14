@@ -227,7 +227,7 @@ EXTRACTED_UNIT_IMPORTS = {
         "__future__", "dataclasses", "json", "urllib.parse", "eval.run.outcomes", "eval.run.trial_evidence"},
     "eval/run/task_verification.py": {"__future__", "dataclasses", "eval.containers.immutable_runtime"},
     "console/runs/run_query.py": {
-        "__future__", "json", "os", "pathlib", "re", "threading", "time", "subprocess",
+        "__future__", "json", "os", "pathlib", "re", "shlex", "threading", "time", "subprocess",
         "console.runs.record_reader", "console.common.path_policy", "console.common.serialization"},
     "console/runs/comparison.py": {
         "__future__", "pathlib", "re", "console.runs.record_reader", "console.common.serialization"},
@@ -244,7 +244,8 @@ EXTRACTED_UNIT_IMPORTS = {
         "__future__", "dataclasses", "json", "math", "os", "pathlib", "platform", "re", "shlex", "subprocess",
         "sys", "time", "typing", "urllib.parse", "uuid", "harnessgrad.config",
         "harnessgrad.execution.slots", "console.common.settings",
-        "console.experiments.custom_methods", "harnessgrad.execution.harness_validation"},
+        "console.experiments.custom_methods", "harnessgrad.execution.harness_validation",
+        "harnessgrad.experiment.config", "harnessgrad.execution.method_runner"},
     "console/harness/candidates.py": {
         "__future__", "dataclasses", "hashlib", "importlib.util", "io", "json", "os",
         "pathlib", "re", "secrets", "shlex", "shutil", "stat", "sys", "tarfile", "time",

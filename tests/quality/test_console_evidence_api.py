@@ -16,6 +16,7 @@ def test_http_catalog_export_and_guards(tmp_path, monkeypatch):
     root = tmp_path / 'runs'
     save_run(root, 'base')
     save_run(root, 'sub', 1, tree='b')
+    (root / '.driver-locks').mkdir(mode=0o700)
     spec = importlib.util.spec_from_file_location('evidence_server', ROOT / 'console/server.py')
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
@@ -64,6 +65,11 @@ def test_http_catalog_export_and_guards(tmp_path, monkeypatch):
         httpd.shutdown()
         httpd.server_close()
         thread.join()
+
+
+def test_lock_name_cannot_hide_a_symlink(tmp_path):
+    (tmp_path / '.driver-locks').symlink_to(tmp_path, target_is_directory=True)
+    assert evidence_service.execute(tmp_path)[0] == 503
 
 
 def test_receipt_budget_counts_actual_growth_and_recheck(tmp_path, monkeypatch):

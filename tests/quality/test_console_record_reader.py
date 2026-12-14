@@ -63,6 +63,24 @@ def test_record_projection_retains_unknown_and_zero(tmp_path):
     assert row['calls_per_task'] is row['model_in_loop'] is None
 
 
+def test_train_baseline_and_recorded_progress(tmp_path):
+    meta = tmp_path / 'run_meta.json'
+    meta.write_text(json.dumps({'config': {'run': {'rounds': 0}}}))
+    point = {'round': 0, 'side': 'train', 'score': 0}
+    assert reader.run_row(tmp_path, {}, [point], 'ok', 0)['kind'] == 'eval'
+    meta.write_text(json.dumps({'config': {'run': {'rounds': 2}}}))
+    live_traces = tmp_path / 'progress/round-0/traces'
+    live_traces.mkdir(parents=True)
+    (live_traces / 'task.jsonl').touch()
+    points = [point, {**point, 'round': 1, 'reused_from': 0}]
+    row = reader.run_row(tmp_path, {tmp_path.name: {}}, points[:1], 'ok', 0)
+    assert row['kind'] == 'study' and row['progress'] == {'round': '0', 'done': 1}
+    (tmp_path / 'round1_traces/group').mkdir(parents=True)
+    (tmp_path / 'round1_traces/group/task.jsonl').touch()
+    assert reader.run_row(tmp_path, {}, points, 'ok', 0)['progress'] == {
+        'round': '1', 'recorded': True, 'done': 1, 'reused_from': 0}
+
+
 def test_projection_reads_from_canonical_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(reader, 'read_curve', lambda path: ([{'round': 4, 'score': 0.5}], 'ok', 0))
     monkeypatch.setattr(reader, 'read_json', lambda path: {'dataset': 'injected'})

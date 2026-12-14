@@ -25,7 +25,9 @@ until they choose to share it. `--max-receipt-bytes` sets the per-file input lim
 large exports. There are no additional runtime dependencies.
 
 Use a dedicated, quiescent study directory. Every immediate directory or non-regular entry
-is inventoried, including recording-only, malformed and unreadable attempts. Regular files
+is inventoried, including recording-only, malformed and unreadable attempts, except for the
+driver’s private, owner-controlled `.driver-locks` directory. A link or an incorrectly
+owned or permissioned lock directory is rejected. Regular files
 at the root are not runs; nested campaign directories are not recursively searched. Source
 files and the entry list are checked again before returning the pack. This detects observed
 changes but does not provide a transactional snapshot of a running experiment.

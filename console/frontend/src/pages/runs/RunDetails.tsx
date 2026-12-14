@@ -42,7 +42,8 @@ function EvalPools({ detail, row, latestRound }: {
 }) {
   const { t } = useI18n();
   const method = detail.method;
-  const query = method ? new URLSearchParams({ method }) : null;
+  const custom = method?.startsWith("custom:");
+  const query = method && method !== "none" && !custom ? new URLSearchParams({ method }) : null;
   if (query && row.dataset) query.set("dataset", row.dataset);
   const result = useResource<Comparison>(query ? `/api/compare?${query}` : null, { cache: true, timeoutMs: 20_000 });
   const comparison = result.data;
@@ -62,6 +63,10 @@ function EvalPools({ detail, row, latestRound }: {
       <div className="space-y-3 px-4 py-3">
         {!method ? (
           <p className={note}>{t("This run has no recorded method for matching evaluations.", "这次实验没有可用于匹配评测的已记录方法。")}</p>
+        ) : method === "none" ? (
+          <p className={note}>{t("Baseline measurement without an improvement method.", "本次仅测量基线。")}</p>
+        ) : custom ? (
+          <p className={note}>{t("There are no linked checkpoint evaluations for this custom method.", "该自定义方法尚无关联的检查点评测。")}</p>
         ) : result.loading ? (
           <Skeleton label={t("Loading evaluation pools…", "正在读取评测池…")} />
         ) : result.error ? (
@@ -214,6 +219,23 @@ function RunFacts({ detail, row, rounds, latestRound }: {
   const steps = finite(row.steps);
   const best = finite(row.best);
   const meta = metaAgentLabel(row, true);
+  const progress = row.progress;
+  let progressLabel = "—";
+  if (progress) {
+    const round = formatInt(progress.round);
+    progressLabel = progress.recorded ? t(`Last recorded round: r${round}`, `最后记录：第 ${round} 轮`)
+      : t(`Round ${round}`, `第 ${round} 轮`);
+    if (finite(progress.done) !== null) {
+      progressLabel += t(`, ${formatInt(progress.done)} traces`, `，共 ${formatInt(progress.done)} 条轨迹`);
+    }
+    if (finite(progress.reused_from) !== null) {
+      progressLabel += t(` (reused r${progress.reused_from})`, `（复用第 ${progress.reused_from} 轮）`);
+    }
+  }
+  const method = detail.method;
+  const methodLabel = method === "none" ? t("None (baseline only)", "无方法（只测基线）")
+    : method?.startsWith("custom:") ? t(`${method.slice(7)} (custom)`, `${method.slice(7)}（自定义）`)
+    : method === "noop" ? "No-op" : method || "—";
   const facts: [string, ReactNode][] = [
     [t("Benchmark", "基准"), <>
       <span>{row.dataset || "—"}</span>
@@ -227,11 +249,12 @@ function RunFacts({ detail, row, rounds, latestRound }: {
         {[row.agent_model, steps === null ? null : t(`${steps} steps`, `${steps} 步`)].filter(Boolean).join(", ")}
       </span>}
     </>],
+    [t("Improvement method", "改进方法"), methodLabel],
     [t("Meta agent", "元智能体"), meta || (row.stamp === "h0" ? t("Baseline", "基线") : "—")],
     ["Harness SHA", row.harness_sha ? <Copyable value={row.harness_sha} label={t("Copy Harness SHA", "复制 Harness SHA")} /> : "—"],
     [t("Jobs / trials", "并发 / 试验"), `${formatInt(row.jobs)} / ${formatInt(row.trials)}`],
     [t("Invalid", "无效"), formatInt(row.invalid)],
-    [t("Progress", "进度"), row.progress ? t(`Round ${formatInt(row.progress.round)}, ${formatInt(row.progress.done)} traces`, `第 ${formatInt(row.progress.round)} 轮，共 ${formatInt(row.progress.done)} 条轨迹`) : "—"],
+    [t("Progress", "进度"), progressLabel],
     [t("Updated", "更新"), row.mtime || "—"],
   ];
 

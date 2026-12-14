@@ -288,6 +288,11 @@ def _as_int(value: Any, key: str) -> int:
     raise ExperimentError(f"{key} must be an integer, got {value!r}")
 
 
+def python_method_command(script: Path) -> str:
+    """A driver entrypoint is a shell-quoted argv, including the interpreter."""
+    return shlex.join([sys.executable, str(script)])
+
+
 def _method(value: Any, key: str) -> str:
     """What `--method-entrypoint` receives: a name, an absolute path, or a command.
 
@@ -314,8 +319,7 @@ def _method(value: Any, key: str) -> str:
         raise ExperimentError(
             f"{key}: {text!r} is neither a method name, an absolute path, nor a "
             "command line")
-    return shlex.join([sys.executable,
-                       str(PLATFORM_ROOT / "methods" / text / "run.py")])
+    return python_method_command(PLATFORM_ROOT / "methods" / text / "run.py")
 
 
 def _expand(text: str, key: str) -> str:

@@ -13,6 +13,21 @@ from console.runs import comparison, record_reader, snapshots
 from console.runs.run_query import RunQueryService
 
 
+def test_method_identity_uses_the_recorded_run_snapshot():
+    import shlex
+    run_id = "console-example"
+    root = Path("/state with spaces/.launch/method-sources") / run_id
+    def identify(script, run=run_id):
+        entry = shlex.join(["/usr/bin/python3", str(script)])
+        return server.method_of_run(run, {"config": {"run": {"method_entrypoint": entry}}})
+    named = root / ("my-control." + "a" * 64 + ".py")
+    assert identify(named) == "custom:my-control"
+    assert identify(named, run="other-run") is None
+    assert identify(root / "run.py") is None  # legacy snapshot never recorded its chosen name
+    assert identify("/checkout with spaces/methods/noop/run.py") == "noop"
+    assert server.method_of_run(run_id, {"config": {"run": {"rounds": 0}}}) == "none"
+
+
 def test_list_cache_keeps_original_ttl_force_root_and_live_refresh(tmp_path):
     roots = [tmp_path / name for name in ('first', 'second')]
     for root in roots:

@@ -681,6 +681,11 @@ def _harness_runtime_check(args) -> Check | None:
         # A pinned run admits its recorded instance without following ready.json.
         return None
 
+    return native_harness_runtime_check(path)
+
+
+def native_harness_runtime_check(path: Path) -> Check | None:
+    """Inspect the selected publication without installing dependencies."""
     from eval.ckpt.source_tree import runtime_spec
     from harnessgrad.execution.python_runtime import python_exec_runtime, python_harness_runtime
 
