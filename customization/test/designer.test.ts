@@ -187,9 +187,9 @@ test('a supported keep or focused clarification never produces a candidate', asy
   await assert.rejects(design(input, async () => ({ ...clarify, author: [routing] })), /矛盾/)
 })
 
-test('an untrusted decision cannot inject files, overwrite a catalog skill or copy the case into a skill', async () => {
+test('an untrusted decision cannot inject arbitrary files, overwrite a catalog skill or copy a case', async () => {
   for (const author of [
-    { ...routing, files: { 'scripts/test.py': 'pass' } },
+    { ...routing, files: { 'scripts/test.sh': 'exit 0' } },
     { ...routing, origin: { id: libraryId, license: 'fake' } },
     { ...routing, name: readSkill(libraryId).name },
     { ...routing, name: '../unsafe' },
@@ -204,7 +204,7 @@ test('an untrusted decision cannot inject files, overwrite a catalog skill or co
   await assert.rejects(design(input, async () => candidate), /至少/)
 })
 
-test('only library selection can supply a runnable helper, including on retention', async () => {
+test('catalog helpers and licenses survive retention and cannot be replaced by authored files', async () => {
   const id = 'harnessgrad/ocean-water-level-qc@0.1.0'
   const { skills } = await design(input, async () => ({ ...candidate, catalogIds: [id] }))
   assert.ok(skills[0].files?.['scripts/inspect_levels.py'])
@@ -212,10 +212,28 @@ test('only library selection can supply a runnable helper, including on retentio
     ...candidate, retain: [skills[0].name],
   }))
   assert.deepEqual(second.skills, [readSkill(id)])
-  const custom = { name: routing.name, summary: routing.summary, files: skills[0].files,
-    markdown: '---\nname: bookshop-r8\ndescription: Test\n---\n' + routing.body }
-  await assert.rejects(design({ ...input, previous: [custom] },
-    async () => ({ ...candidate, retain: [routing.name] })), /脚本/)
+  await assert.rejects(design({ ...input, previous: skills }, async () => ({
+    ...candidate, author: [{
+      ...routing, name: skills[0].name, body: '使用 scripts/inspect_levels.py',
+      files: { 'scripts/inspect_levels.py': 'pass' },
+    }],
+  })), /不能覆盖目录技能/)
+})
+
+test('revision exposes editable script source and only the attachment names of catalog packages', async () => {
+  const installed = readSkill('harnessgrad/ocean-water-level-qc@0.1.0')
+  const [base] = (await design(input, async () => ({ ...candidate, author: [routing] }))).skills
+  const files = { 'scripts/route.py': 'print("retired interface")\n' }
+  const editable = { ...base, markdown: base.markdown + '使用 scripts/route.py。\n', files }
+  const revised = await design({ ...input, previous: [installed, editable] }, async ({ context }) => {
+    const { available } = JSON.parse(JSON.stringify(context))
+    assert.ok(available[0].attachments.includes('scripts/inspect_levels.py'))
+    assert.equal(available[0].files, undefined)
+    assert.deepEqual(available[1].files, files)
+    return { ...candidate, retain: [installed.name], author: [routing] }
+  })
+  assert.deepEqual(revised.skills, [installed, base])
+  assert.match(revised.changes[1], /移除脚本 scripts\/route\.py/)
 })
 
 test('early and late cancellations cannot publish a decision', async () => {

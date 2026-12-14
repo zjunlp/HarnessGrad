@@ -4,6 +4,7 @@ import { catalog, readSkill, searchSkills } from './catalog.ts'
 import type { Model } from './config.ts'
 import { privateContent } from './planner-data.ts'
 import { validateBundle } from './delivery.ts'
+import { checkScripts, readScripts, scriptChanges, scriptSchema } from './designer-scripts.ts'
 import { requestDecision, type DecisionInput } from './planner.ts'
 import { createSubmissionTool } from './planner-skill.ts'
 
@@ -31,11 +32,11 @@ const instructions = `你是定制 Codex 的主设计师。只调用一次 submi
 根据证据选择一种行动。
 • keep 仅当原版通过且已经满足需求，说明哪些表现支持保留原版及证据的局限。不要为了产出插件而改动。
 • clarify 仅当缺失或矛盾的关键业务规则会改变结果，且无法从现有需求或资料确定时，question 只问这个决定。不要追问技术选型或可自行处理的细节。
-• candidate 提交完整的候选组合。只选能解决具体问题的组件。用 retain 按名称原样保留已有技能，catalogIds 按完整 id 选用目录技能，author 编写确有必要的纯文本技能。三者可组合，名称不能重复。目录技能连同附件和许可原样使用，勿同名改写。同名重写自定义技能会替换旧版，未选中的旧技能会移除。
+• candidate 提交完整的候选组合。只选能解决具体问题的组件。用 retain 按名称原样保留已有技能，catalogIds 按完整 id 选用目录技能，author 编写自定义技能，可按需附带可复用的 Python 3 脚本。三者可组合，名称不能重复。目录技能连同附件和许可原样使用，勿同名改写。同名重写自定义技能会替换旧版及其全部附件，未选中的旧技能会移除。
 答题的 Codex 看不到 goal 和 reference。通用目录技能不含用户的专属规则，需要时另写适用范围明确的技能，写全用户给出的规则、映射和例外，包括本次样例没覆盖的分支。目录已有合适的专用方法或脚本时直接选用，避免重复编写。
 publicExamples 是本项目已经由用户给出判据的公开试用案例。保留它们覆盖的共性规则，不能复制这些案例或仅针对其答案作特判。
 有 attempt 时，依据上次实际回答、判定和技能读取记录定位剩余问题。未确认读取不能证明没用。若触发不清晰，改进名称、描述与用户措辞的匹配；若已读仍答错，修正规则、优先级或检查步骤。保留有效部分，避免重复提交无变化的失败方案。
-description 使用任务本身的关键词明确何时使用。body 写出可独立执行的规则、冲突和缺失处理、输出格式及可核对的步骤，覆盖同类新输入。summary 说清这项技能做了什么具体改动。不要生成脚本、命令、虚构阈值或依赖未提供的文件。禁止把样例输入、特定记录、样例答案、评分标准或针对样例特判的分支写入技能。只将用户明确给出的通用常量、映射和模板作为规则。`
+description 使用任务本身的关键词明确何时使用。body 写出可独立执行的规则、冲突和缺失处理、输出格式及可核对的步骤，覆盖同类新输入。summary 说清这项技能做了什么具体改动。不要虚构阈值或依赖未提供的文件。禁止把样例输入、特定记录、样例答案、评分标准或针对样例特判的分支写入技能或脚本。只将用户明确给出的通用常量、映射和模板作为规则。`
 
 function evidence({ output, skillRead, skillReads, commands }: Answer, { status, reason }: Verdict) {
   return {
@@ -62,11 +63,21 @@ function text(value: unknown): string {
 
 // Catch literal copies of a development case. Single labels and business constants
 // can legitimately occur in a rule, so this is no substitute for independent checks.
-function checkForCopies(draft: Record<string, string>, examples: Check[], sources: string[]) {
+function checkForCopies(
+  draft: Record<string, string>,
+  examples: Check[],
+  sources: string[],
+  files?: Skill['files'],
+) {
   const normalize = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g, ' ')
   const rules = sources.map(normalize)
-  const fields = [draft.description, draft.body, draft.summary].map(normalize)
-  for (const value of examples.flatMap(({ prompt, expected }) => [prompt, expected])) {
+  const scripts = Object.values(files ?? {}).flatMap((source) => [source, source.replace(/\\[rnt]/g, ' ')])
+  const fields = [draft.description, draft.body, draft.summary, ...scripts].map(normalize)
+  for (const value of examples.flatMap(({ prompt, expected, fileTask }) =>
+    // File prompts and names are reusable invocation instructions. Only the
+    // actual input and expected output payloads are case-specific.
+    fileTask ? [...Object.values(fileTask.inputs), ...Object.values(fileTask.outputs)] : [prompt, expected],
+  )) {
     const sample = normalize(value)
     if (!sample || rules.some((rule) => rule.includes(sample))) continue
     const record = /[\p{L}\p{N}][\s\p{P}]+[\p{L}\p{N}]/u.test(sample)
@@ -86,6 +97,8 @@ type ToolInput = {
   examples: Check[]
   selected?: string[]
   rules?: string[]
+  signal?: AbortSignal
+  codexBin?: string
 }
 
 // Catalog IDs are fixed when the session starts. A candidate submitted later
@@ -94,6 +107,8 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
   const { model } = input
   const ids = new Set([...entries.map((entry) => entry.id), ...(input.selected ?? [])])
   const reserved = new Set(entries.map((entry) => entry.name))
+  const author = createSubmissionTool(false, model.apiKey).tool.parameters
+  const authorFields = { ...author.properties, files: scriptSchema }
   const properties = {
     action: { type: 'string', enum: ['candidate'] },
     reason: {
@@ -110,12 +125,13 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
     catalogIds: references([...ids], '从目录选择的完整 id，包含版本。'),
     author: {
       type: 'array',
-      items: createSubmissionTool(false, model.apiKey).tool.parameters,
-      description: '新增或替换的纯文本技能，逐项提供完整内容。',
+      items: { ...author, properties: authorFields },
+      description: '新增或同名替换自定义技能，逐项提供完整的正文及所需脚本。',
     },
   }
 
   async function parse(result: Record<string, unknown>): Promise<Design> {
+    input.signal?.throwIfAborted()
     if (result.action !== undefined && result.action !== 'candidate')
       throw new Error('此工具只能提交候选方案。')
     if (
@@ -132,8 +148,6 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
     for (const name of retain) {
       const prior = available.get(text(name))
       if (!prior) throw new Error('找不到要保留的技能。')
-      if (!prior.origin && Object.keys(prior.files ?? {}).some((path) => path.startsWith('scripts/')))
-        throw new Error('只有目录技能可以携带脚本。')
       skills.push(prior)
     }
     for (const id of selected) {
@@ -145,10 +159,11 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
         !item ||
         typeof item !== 'object' ||
         Array.isArray(item) ||
-        Object.keys(item).some((k) => !['name', 'description', 'body', 'summary'].includes(k))
+        Object.keys(item).some((k) => !Object.hasOwn(authorFields, k))
       )
-        throw new Error('只能编写纯文本技能。')
-      const draft = item as Record<string, string>
+        throw new Error('自定义技能仅接受名称、描述、正文、摘要及可选脚本。')
+      const { files: attachments, ...fields } = item as Record<string, unknown>
+      const draft = fields as Record<string, string>
       if (
         available.get(draft.name)?.origin ||
         reserved.has(draft.name) ||
@@ -157,25 +172,30 @@ function proposal(input: ToolInput, entries = catalog(), baseline?: Skill[], rul
         throw new Error('不能覆盖目录技能，请为补充规则使用独立名称。')
       const submission = createSubmissionTool(false, model.apiKey)
       await submission.tool.execute('author', draft)
-      checkForCopies(draft, input.examples, rules)
       const { name, markdown, summary } = submission.plan!
-      skills.push({ name, markdown, summary })
+      const files = readScripts(attachments, draft.body, available.get(name))
+      checkForCopies(draft, input.examples, rules, files)
+      skills.push({ name, markdown, summary, ...(files && { files }) })
     }
     validateBundle(skills)
+    await checkScripts(skills, input.signal, input.codexBin)
+    input.signal?.throwIfAborted()
 
     // Derive the visible changes from the resolved bundle.
     const before = baseline ? new Map(baseline.map((skill) => [skill.name, skill])) : available
-    const changes = skills.map(({ name, origin, markdown, summary, files }) => {
+    const changes = skills.map((skill) => {
+      const { name, origin, markdown, summary, files } = skill
       const prior = before.get(name)
       const same =
         prior?.markdown === markdown &&
         prior.origin?.id === origin?.id &&
         isDeepStrictEqual(prior.files, files)
       const operation = same ? '保留' : prior ? '更新' : '新增'
-      return operation + ' ' + (origin?.id ?? name) + '，' + summary
+      return operation + ' ' + (origin?.id ?? name) + '，' + summary + scriptChanges(prior, skill)
     })
     for (const name of before.keys())
-      if (!skills.some((skill) => skill.name === name)) changes.push('移除 ' + name)
+      if (!skills.some((skill) => skill.name === name))
+        changes.push('移除 ' + name + scriptChanges(before.get(name)))
     return { action: 'candidate', reason, skills, changes }
   }
 
@@ -189,7 +209,7 @@ export function designTool(input: ToolInput): DecisionInput['tool'] & {
   return {
     name: 'propose_candidate',
     description:
-      '提交一版完整的候选技能组合。retain 按名称保留，catalogIds 原样选用目录包，author 编写或同名替换自定义技能。未选择的旧技能将移除。请写全可复用的业务规则，不得复制案例或生成脚本。',
+      '提交一版完整的候选技能组合。retain 按名称保留，catalogIds 原样选用目录包，author 编写或同名替换自定义技能，可按需在 files 附带 Python 3 脚本。未选择的旧技能将移除。请写全可复用的业务规则，不得复制案例。',
     parameters: { type: 'object', properties, required: ['reason'], additionalProperties: false },
     parse,
   }
@@ -203,7 +223,7 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
   const known = [...previous, ...(attempt?.skills ?? [])]
   const available = new Map(known.map((skill) => [skill.name, skill]))
   const { properties, parse } = proposal(
-    { model, previous: known, examples: [check, ...(input.publicExamples ?? [])] },
+    { model, signal, previous: known, examples: [check, ...(input.publicExamples ?? [])] },
     entries,
     current,
     [goal, reference ?? ''],
@@ -236,6 +256,7 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
       summary,
       markdown,
       attachments: Object.keys(files ?? {}),
+      files: origin ? undefined : files,
       catalogId: origin?.id,
     })),
     attempt: attempt && {

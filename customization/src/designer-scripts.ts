@@ -1,0 +1,94 @@
+import type { Skill } from '../contract.ts'
+import { analysisTool } from './analysis-tool.ts'
+import { validateSkillPath } from './delivery.ts'
+
+export const scriptSchema = {
+  type: 'object',
+  additionalProperties: { type: 'string', minLength: 1 },
+  description:
+    '可选。批量计算、解析或校验需要可重复执行时，按相对路径提交完整 Python 3 源码，如 {"scripts/check.py":"..."}。' +
+    '只用标准库和当前输入，禁止联网、启动子进程或依赖本机文件。正文写明输入、输出、异常处理和调用命令，例如 python3 .agents/skills/技能名/scripts/check.py input.csv。' +
+    '同名重写时 files 整体替换，省略会移除旧脚本。不得硬编码样例或答案。',
+}
+
+export function readScripts(value: unknown, body: string, previous?: Skill): Skill['files'] {
+  const files: Record<string, string> = {}
+  if (value !== undefined) {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      Array.isArray(value) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value))
+    )
+      throw new Error('files 应按 scripts/ 下的相对路径提供 Python 3 源码。')
+    for (const [path, source] of Object.entries(value)) {
+      validateSkillPath(path)
+      if (!path.startsWith('scripts/') || typeof source !== 'string' || !source.trim())
+        throw new Error('自编附件只接受 scripts/ 下的非空 .py 源码。')
+      files[path] = source
+    }
+  }
+  for (const path of Object.keys(previous?.files ?? {})) {
+    if (path.startsWith('scripts/') && !Object.hasOwn(files, path) && body.includes(path))
+      throw new Error('正文仍引用已移除的脚本，请补上文件或修订调用方法。')
+  }
+  const paths = Object.keys(files)
+  if (!paths.length) return
+  if (!paths.some((path) => body.includes(path)))
+    throw new Error('请在技能正文中写出入口脚本的相对路径和调用方法。')
+  return files
+}
+
+// Only this fixed checker runs. Source files travel as data over stdin and
+// never appear in command lines, interpreter diagnostics or host files.
+const checker = `
+import json
+for index, source in enumerate(json.loads(reference)):
+    try:
+        compile(source.encode("utf-8"), "<skill>", "exec", dont_inherit=True)
+    except SyntaxError as error:
+        print(index, error.lineno or 0)
+        break
+else:
+    print("ok")
+`
+
+export async function checkScripts(skills: Skill[], signal?: AbortSignal, codexBin?: string) {
+  const scripts = skills.flatMap(({ name, files, origin }) =>
+    origin
+      ? []
+      : Object.entries(files ?? {})
+          .filter(([path]) => path.startsWith('scripts/'))
+          .map(([path, source]) => ({ path: name + '/' + path, source })),
+  )
+  if (!scripts.length) return
+  const tool = analysisTool({
+    signal: signal ?? new AbortController().signal,
+    codexBin,
+    reference: JSON.stringify(scripts.map(({ source }) => source)),
+    onActivity: () => {},
+  })
+  const result = (await tool.execute({ code: checker })) as { ok: boolean; stdout?: string }
+  if (result.ok && result.stdout === 'ok\n') return
+  const match = result.ok && result.stdout?.match(/^(\d+) (\d+)\n$/)
+  if (match && scripts[Number(match[1])]) {
+    throw new Error(`${scripts[Number(match[1])].path} 第 ${match[2]} 行未通过 Python 语法检查。`)
+  }
+  throw new Error('未能完成脚本的隔离编译检查，请检查 Python 隔离环境或改用纯文本技能。')
+}
+
+export function scriptChanges(before?: Skill, after?: Skill) {
+  if (before?.origin || after?.origin) return ''
+  const old = before?.files ?? {}
+  const next = after?.files ?? {}
+  const changes: string[] = []
+  for (const path of new Set([...Object.keys(old), ...Object.keys(next)])) {
+    if (!path.startsWith('scripts/')) continue
+    if (!Object.hasOwn(next, path)) changes.push('移除脚本 ' + path)
+    else if (!Object.hasOwn(old, path)) changes.push('新增脚本 ' + path)
+    else changes.push((old[path] === next[path] ? '保留脚本 ' : '更新脚本 ') + path)
+  }
+  if (!changes.length) return ''
+  if (Object.keys(next).some((path) => path.startsWith('scripts/'))) changes.push('已通过隔离编译检查')
+  return '（' + changes.join('，') + '）'
+}
