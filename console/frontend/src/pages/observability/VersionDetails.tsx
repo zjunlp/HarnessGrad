@@ -1,7 +1,9 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { Copyable, EmptyState, Tooltip } from '../../components/primitives/Feedback';
 import Select from '../../components/primitives/Select';
-import type { Baseline, ChangeStats, Explanation, FileContents, RoundState, RunRow, Translate } from './model';
+import { useI18n } from '../../core/preferences';
+import { roundPath, runPath, traceHref, useGet, type Baseline, type ChangeStats, type Explanation, type FileContents,
+  type RoundState, type RunDetail, type RunRow, type Translate } from './model';
 import { parsePatch } from './patch';
 
 function bytes(size?: number | null) {
@@ -140,10 +142,29 @@ export function BaselineFacts({ data, t }: { data: Baseline; t: Translate }) {
   ]} />;
 }
 
+type RoundContext = { mtime?: string | null; snapshot_rounds?: number[] };
+
+export function RecordedRound({ run, round, row }: { run: string; round: number; row?: RoundContext }) {
+  const { t } = useI18n();
+  const state = useGet<RoundState>(roundPath(run, round));
+  const detail = useGet<RunDetail>(row ? null : runPath(run));
+  const context = row ?? detail.data?.row;
+  const data = state.data;
+  return <div className="obs-workspace min-w-0 overflow-hidden rounded-lg border border-line bg-panel"
+    data-recorded-run={run} data-recorded-round={round}>
+    <div className="break-all border-b border-line bg-inset px-4 py-2 font-mono text-xs">{run} · r{round}</div>
+    {data && context ? <>
+      <RoundFacts data={data} row={context} round={round} traceLink={traceHref(run, round)} t={t}/>
+      <DiffPane data={{ patch: data.patch ?? '', hasPatch: !!data.has_patch, stat: data.stat }}
+        label={t('Recorded patch', '原始轮次补丁')} t={t}/>
+    </> : <p className="p-4" role="status">{state.error || detail.error || t('Loading round…','读取轮次中…')}</p>}
+  </div>;
+}
+
 export function RoundFacts({ data, round, row, traceLink, t }: {
   data: RoundState;
   round: number;
-  row: RunRow;
+  row: RoundContext;
   traceLink: string;
   t: Translate;
 }) {

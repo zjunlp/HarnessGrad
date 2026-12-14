@@ -12,7 +12,7 @@ import pytest
 from base_harness.opencode import opencode_runtime
 from console import server
 from console.common import settings
-from console.experiments import catalogue, custom_methods, launch
+from console.experiments import baselines, catalogue, custom_methods, launch
 from eval.service.web_gateway import validate_proxy_url
 from tools import install_harness
 from tools.harness_setup import installation_store
@@ -32,7 +32,7 @@ def ready(tmp_path):
     budget = tmp_path / 'budget'; budget.mkdir()
     state = tmp_path / 'state'; state.mkdir()
     paths = launch.LaunchPaths(driver, platform, platform / 'methods', runs, state,
-                              state / '.launch', state / '.launch-log.jsonl', budget, True, platform)
+                              state / '.launch', state / '.launch-log.jsonl', budget, True, Path(server.__file__).resolve().parents[1])
     catalog = catalogue.LaunchCatalogue(lambda: [{'name': 'demo'}], lambda: ['loop'],
         lambda: [{'name': 'authored-cli', 'kind': 'cli', 'model': ''},
                  {'name': 'endpoint', 'kind': 'openai', 'model': 'suggested'}],
@@ -49,6 +49,101 @@ def ready(tmp_path):
         lambda data, run_id: launch.build_argv(data, run_id, paths=paths, budget_capacity=lambda: 3),
         environment)
     return SimpleNamespace(paths=paths, catalogue=catalog, store=store, plan=plan)
+
+
+@pytest.mark.parametrize('name', ['  demo · 首次评测  ', '', '   '])
+def test_experiment_name_is_display_only_and_survives_reload(ready, monkeypatch, name):
+    run_id = 'console-fixture-123abc'
+    expected = name.strip() or 'demo · loop · 123abc'
+    calls = []
+    code, result = launch.start(form(experiment_name=name), paths=ready.paths, catalogue=ready.catalogue,
+        plan=ready.plan, make_run_id=lambda _: run_id, spawn=lambda argv, **kw: calls.append((argv, kw['env'])),
+        base_environment={})
+    assert code == 202 and result['run_id'] == run_id and result['experiment_name'] == expected
+    assert expected not in str(calls)
+    monkeypatch.setattr(server, 'RUNS', ready.paths.runs)
+    monkeypatch.setattr(server, 'LAUNCH_DIR', ready.paths.launch_dir)
+    monkeypatch.setattr(server, 'live_drivers', lambda: {})
+    for created in (False, True):
+        if created:
+            (ready.paths.runs / run_id).mkdir()
+        assert server.all_rows(force=True)[0]['experiment_name'] == expected
+        assert server.api_run(run_id)['row']['experiment_name'] == expected
+
+
+@pytest.mark.parametrize('name', [False, None, 'x' * 81, 'line\nbreak', 'bad\x00name'])
+def test_invalid_experiment_name_is_rejected_before_spawn(ready, name):
+    code, error = ready.plan.validate(form(experiment_name=name))
+    assert code == 400 and error['error'] == 'bad-experiment-name'
+
+
+def test_baseline_receipt_gates_manual_improvement(ready):
+    paths = ready.paths
+    harness = paths.platform / 'base_harness/loop'
+    harness.mkdir(parents=True)
+    source = harness / 'agent.py'
+    source.write_text('pass\n')
+    method = paths.methods_root / 'noop'
+    method.mkdir(parents=True)
+    (method / 'run.py').write_text('pass\n')
+    cat = replace(ready.catalogue, method_catalogue=lambda: [{'name': 'noop', 'self_contained': True}])
+    validate = lambda form, **kw: launch.validate_launch_request(
+        form, paths=paths, catalogue=cat, python_supported=lambda: True, budget_capacity=lambda: 3,
+        sandbox_supported=lambda: SimpleNamespace(ok=True), launch_env=ready.plan.environment, **kw)
+    plan = replace(ready.plan, validate=validate)
+    spawned = []
+
+    def start(request, name):
+        return launch.start(request, paths=paths, catalogue=cat, plan=plan, make_run_id=lambda _: name,
+                            spawn=lambda argv, **_: spawned.append(argv), base_environment={})
+
+    baseline = 'console-first'
+    fields = form(rounds=0, method='none', record_baseline=True, task_backend='openai', task_model='fixture',
+                  task_base_url='https://example.invalid/private-route', task_api_key='synthetic-key')
+    assert start(dict(fields, experiment_name='评测 A'), baseline)[0] == 202
+    assert len(spawned) == 1 and '--h0-from' not in spawned[0]
+    assert baselines.result(paths, baseline)['status'] == 'running'
+    receipt = (paths.launch_dir / (baseline + '.baseline.json')).read_text()
+    assert 'synthetic-key' not in receipt and 'private-route' not in receipt and 'experiment_name' not in receipt
+
+    continuation = dict(fields, rounds=1, method='noop', record_baseline=False, baseline_run=baseline)
+    assert start(continuation, 'console-downstream')[0] == 409
+    assert start(dict(continuation, method=''), 'console-empty')[0] == 400
+    assert start(dict(fields, rounds=1), 'console-wrong-stage')[0] == 400
+    assert start(dict(continuation, baseline_run='console-other'), 'console-wrong-id')[0] == 409
+    run = paths.runs / baseline
+    run.mkdir()
+    curve = run / 'curve.jsonl'
+    point = dict(round=0, score=0, measured_by_platform=True, sampling={'task_ids': ['a', 'b']},
+                 per_task={'a': 0, 'b': 0}, n_scored=2, n_invalid=0, n_timeout=0)
+    stamp = paths.launch_dir / (baseline + '.exit.json')
+    def finish(code):
+        stamp.write_text(json.dumps(dict(schema=1, run_id=baseline, exit_code=code)))
+    finish(0)
+    for partial in [dict(per_task={'a': 0}, n_scored=1), dict(n_invalid=1), dict(n_timeout=1),
+                    dict(measured_by_platform=False), dict(score=None), dict(sampling={'task_ids': ['a', 'a']})]:
+        curve.write_text(json.dumps({**point, **partial}))
+        result = baselines.result(paths, baseline)
+        assert result['status'] == 'incomplete' and start(continuation, 'console-incomplete')[0] == 409
+        assert result['score'] is None
+        if partial.get('n_scored') == 1:
+            assert result['tasks'] == {'a': 0, 'b': None}
+    curve.write_text(json.dumps(point))
+    finish(1)
+    assert baselines.result(paths, baseline)['status'] == 'failed' and start(continuation, 'console-failed')[0] == 409
+    finish(0)
+    assert baselines.result(paths, baseline)['score'] == 0
+    assert baselines.result(paths, baseline)['status'] == 'ready'
+    for patch in [dict(task_model='other'), dict(task_base_url='https://example.invalid/other'), dict(trials=2)]:
+        changed = dict(continuation, **patch)
+        assert launch.preview(dict(changed, task_key_present=True), plan=plan, catalogue=cat,
+                              paths=paths)['preflight']['error'] == 'baseline-unavailable'
+        assert start(changed, 'console-stale')[0] == 409
+    assert len(spawned) == 1
+    assert start(dict(continuation, experiment_name='改进 B'), 'console-downstream')[0] == 202
+    assert spawned[-1][spawned[-1].index('--h0-from') + 1] == baseline
+    source.write_text('# new version\n')
+    assert start(continuation, 'console-changed')[0] == 409 and len(spawned) == 2
 
 
 def test_external_installation_selection_and_preview_binding(ready, tmp_path, monkeypatch):

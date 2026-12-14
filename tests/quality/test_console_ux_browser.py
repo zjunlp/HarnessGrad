@@ -479,7 +479,7 @@ def test_flow_pages_align_the_header_and_content_when_the_sidebar_collapses(desk
         expect(sidebar).to_have_attribute('aria-expanded', 'false')
         assert_edges(header, content)
         if route == '/launch.html':
-            fields = page.locator('section[aria-labelledby="launch-target"]')
+            fields = page.locator('section[aria-labelledby="launch-solver"]')
             preflight = page.locator('section[aria-labelledby="launch-preflight"]')
             for property_name in ('background-color', 'border-top-color', 'box-shadow', 'padding-inline-start'):
                 expect(preflight).to_have_css(property_name, fields.evaluate(
@@ -709,9 +709,10 @@ def test_domain_arrow_geometry_and_single_primary_action(desktop):
 def test_launch_keeps_preflight_visible_while_editing_a_long_form(desktop):
     page = desktop
     page.set_viewport_size({'width': 1440, 'height': 700})
-    page.goto(BASE + '/launch.html')
+    page.goto(BASE + '/launch.html?baseline=console-measured')
     expect = playwright.expect
-    page.get_by_text('Create a custom RSI method', exact=True).click()
+    page.locator('#improve-baseline').click()
+    expect(page.locator('#f-method')).to_be_visible()
     panel = page.get_by_role('complementary', name='Preflight')
     expect(panel).to_have_css('position', 'sticky')
     main = page.locator('#console-main')

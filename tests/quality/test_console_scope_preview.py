@@ -89,3 +89,10 @@ def test_launch_preview_http_preserves_installation_fields_and_drops_keys(invali
     else:
         assert result == (200, {'preflight': {'ok': True}})
         assert captured == [fields]
+
+
+def test_demo_preview_counts_only_the_declared_training_fixture():
+    from data.demo import SPLIT
+    module = console()
+    assert module.launch_scope_preview({'dataset': 'demo', 'sampling': 'all'}, {})['task_count'] == len(SPLIT['train'])
+    assert module.launch_scope_preview({'dataset': 'demo', 'sampling': 'subset'}, {})['task_count'] is None

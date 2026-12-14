@@ -1,13 +1,16 @@
 import { useState, type ReactNode } from "react";
+import { Drawer } from "../../components/patterns/Drawer";
 import { Copyable, Skeleton, Tooltip } from "../../components/primitives/Feedback";
-import { navigate } from "../../core/navigation";
 import { useI18n } from "../../core/preferences";
 import { useResource } from "../../core/resources";
+import { labelMethod } from "../experiments/launch";
 import { RunStatus } from "./RunTable";
 import ScriptedBadge from "./ScriptedBadge";
+import { LibraryLink } from "../observability/LibraryLink";
+import { RecordedRound } from "../observability/VersionDetails";
 import {
-  apiRunPath, finite, formatCalls, formatCount, formatInt, formatNumber,
-  metaAgentLabel, runHref, versionHref,
+  activeProgress, apiRunPath, finite, formatCalls, formatCount, formatInt, formatNumber,
+  metaAgentLabel, runHref,
   type Numeric, type RunDetail, type RunRound, type RunSummary,
 } from "./runs-data";
 
@@ -120,13 +123,13 @@ function EvalPools({ detail, row, latestRound }: {
   );
 }
 
-function RoundHistory({ runId, rounds }: { runId: string; rounds: RunRound[] }) {
+function RoundHistory({ showRound, rounds }: { showRound: (round: number) => void; rounds: RunRound[] }) {
   const { t } = useI18n();
   return (
     <section className="card overflow-hidden p-0">
       <div className={panelHead}>
         <h3 className="font-semibold">{t("Rounds", "每轮")}</h3>
-        <p className={note}>{t("Select a round to open its Harness version.", "选择轮次可查看对应的 Harness 版本。")}</p>
+        <p className={note}>{t("Select a round to see its recorded changes and traces.", "选择轮次查看该轮的改动和轨迹。")}</p>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full table-auto text-sm">
@@ -147,30 +150,30 @@ function RoundHistory({ runId, rounds }: { runId: string; rounds: RunRound[] }) 
           <tbody className="divide-y divide-line">
             {rounds.map((point, index) => {
               const round = finite(point.round);
-              const href = round == null ? null : versionHref(runId, round);
-              const openRound = t(`Open Harness for round ${round}`, `打开第 ${round} 轮的 Harness`);
+              const openRound = t(`Show original round ${round}`, `查看第 ${round} 轮的原始记录`);
               const scripted = point.model_in_loop === false;
               const calls = finite(point.calls_per_task);
               const totalCalls = finite(point.calls);
               const callTitle = totalCalls == null ? undefined : t(`${formatInt(totalCalls)} model calls in this round`, `本轮调用模型 ${formatInt(totalCalls)} 次`);
               return (
                 <tr key={`${round ?? "unknown"}:${index}`} data-round={round ?? undefined} data-scripted={scripted}
-                  className={href ? "cursor-pointer hover:bg-inset" : ""}
-                  onClick={href ? event => {
-                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                    if (event.target instanceof Element && event.target.closest("a")) return;
-                    navigate(href);
+                  className={round != null ? "cursor-pointer hover:bg-inset" : ""}
+                  onClick={round != null ? event => {
+                    if (event.target instanceof Element && event.target.closest("button")) return;
+                    showRound(round);
                   } : undefined}>
                   <td className="whitespace-nowrap px-3 py-2 font-mono">
-                    {href ? (
-                      <a href={href} aria-label={openRound} className="underline">r{round}</a>
+                    {round != null ? (
+                      <button type="button" aria-label={openRound} aria-haspopup="dialog" className="underline"
+                        onClick={() => showRound(round)}>r{round}</button>
                     ) : "—"}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatNumber(point.score)}</td>
                   <td className="row-id px-3 py-2 font-mono">
-                    {href && point.harness_sha ? (
+                    {round != null && point.harness_sha ? (
                       <Tooltip description={openRound}>
-                        <a href={href} tabIndex={-1} className="underline">{point.harness_sha}</a>
+                        <button type="button" tabIndex={-1} className="underline" aria-haspopup="dialog"
+                          onClick={() => showRound(round)}>{point.harness_sha}</button>
                       </Tooltip>
                     ) : point.harness_sha || "—"}
                   </td>
@@ -193,11 +196,12 @@ function RoundHistory({ runId, rounds }: { runId: string; rounds: RunRound[] }) 
   );
 }
 
-function RunFacts({ detail, row, rounds, latestRound }: {
+function RunFacts({ detail, row, rounds, latestRound, showRound }: {
   detail: RunDetail;
   row: RunSummary;
   rounds: RunRound[];
   latestRound: number | null;
+  showRound: (round: number) => void;
 }) {
   const { t } = useI18n();
   const [showLog, setShowLog] = useState(false);
@@ -214,14 +218,19 @@ function RunFacts({ detail, row, rounds, latestRound }: {
     unparseable: t("The measurements could not be parsed.", "无法解析测量数据。"),
     unreadable: t("The measurement file could not be read.", "无法读取测量文件。"),
   };
-  const noCurve = noCurveMessages[curveState ?? ""];
-  const count = finite(row.n_tasks);
+  const waiting = row.status === "running" && (!curveState || curveState === "missing" || curveState === "empty");
+  const noCurve = waiting
+    ? t("Waiting for the first measurement…", "等待首轮评测结果…")
+    : noCurveMessages[curveState ?? ""];
+  const truncation = row.status === "failed" ? detail.dsh_truncation : undefined;
+  const active = activeProgress(row);
+  const count = active ? active.total : finite(row.n_tasks);
   const steps = finite(row.steps);
   const best = finite(row.best);
   const meta = metaAgentLabel(row, true);
   const progress = row.progress;
   let progressLabel = "—";
-  if (progress) {
+  if (!active && progress) {
     const round = formatInt(progress.round);
     progressLabel = progress.recorded ? t(`Last recorded round: r${round}`, `最后记录：第 ${round} 轮`)
       : t(`Round ${round}`, `第 ${round} 轮`);
@@ -234,8 +243,7 @@ function RunFacts({ detail, row, rounds, latestRound }: {
   }
   const method = detail.method;
   const methodLabel = method === "none" ? t("None (baseline only)", "无方法（只测基线）")
-    : method?.startsWith("custom:") ? t(`${method.slice(7)} (custom)`, `${method.slice(7)}（自定义）`)
-    : method === "noop" ? "No-op" : method || "—";
+    : method ? labelMethod(method, t) : "—";
   const facts: [string, ReactNode][] = [
     [t("Benchmark", "基准"), <>
       <span>{row.dataset || "—"}</span>
@@ -254,15 +262,15 @@ function RunFacts({ detail, row, rounds, latestRound }: {
     ["Harness SHA", row.harness_sha ? <Copyable value={row.harness_sha} label={t("Copy Harness SHA", "复制 Harness SHA")} /> : "—"],
     [t("Jobs / trials", "并发 / 试验"), `${formatInt(row.jobs)} / ${formatInt(row.trials)}`],
     [t("Invalid", "无效"), formatInt(row.invalid)],
-    [t("Progress", "进度"), progressLabel],
-    [t("Updated", "更新"), row.mtime || "—"],
   ];
+  if (!active) facts.push([t("Progress", "进度"), progressLabel]);
+  facts.push([t("Updated", "更新"), row.mtime || "—"]);
 
   return (
     <section className="card overflow-hidden p-0">
       <header className={panelHead}>
         <div className="card-title">
-          <h3 className="break-words font-semibold">{row.pretty || row.id}</h3>
+          <h3 className="break-words font-semibold">{row.experiment_name || row.pretty || row.id}</h3>
           <p className="sub break-all pt-1 font-mono text-xs text-muted">
             <Copyable value={row.id} label={t("Copy run ID", "复制实验 ID")} />
           </p>
@@ -276,9 +284,25 @@ function RunFacts({ detail, row, rounds, latestRound }: {
         </div>
       </header>
       <div className="space-y-3 px-4 py-3">
-        {!hasCurve ? (
+        {row.status === "done" && detail.early_stop && (
+          <p className={note} id="early-stop">
+            {t(
+              `The method stopped early after ${detail.early_stop.completed} of ${detail.early_stop.requested} improvement rounds.`,
+              `改进方法主动提前结束，已完成 ${detail.early_stop.completed}/${detail.early_stop.requested} 轮改进。`,
+            )}
+          </p>
+        )}
+        {truncation && (
+          <p className="error text-sm" role="alert" id="dsh-output-limit">
+            {t(
+              `DSH hit the output limit during round ${truncation.round} (requested ${truncation.limit} tokens). Shorten the edit or raise the limit if the model supports it.`,
+              `第 ${truncation.round} 轮的 DSH 输出被截断。本次请求的上限为 ${truncation.limit} 个 token。请缩小单次改动范围，或确认模型支持后提高输出上限。`,
+            )}
+          </p>
+        )}
+        {!hasCurve && !active ? (
           <p className={note}>{noCurve || t("There are no recorded measurements for this run.", "这次实验没有可用的测量记录。")}</p>
-        ) : scored === 0 && (
+        ) : hasCurve && scored === 0 && (
           <p className={note}>{t("No recorded round has a score.", "已记录的轮次都没有分数。")}</p>
         )}
         {curveErrors != null && curveErrors > 0 && (
@@ -291,12 +315,16 @@ function RunFacts({ detail, row, rounds, latestRound }: {
           <p className={note}>{t("The latest round used a scripted Harness and made zero model calls.", "最新一轮使用了脚本化 Harness，模型调用次数为零。")}</p>
         )}
         <div className="flex flex-wrap gap-2">
+          <LibraryLink result={row.versioning} />
+          {detail.baseline_evaluation && <a className="btn" href={"/launch.html?baseline=" + encodeURIComponent(row.id)}>
+            {t("Open baseline evaluation", "打开基线评测")}</a>}
           {latestRound == null ? (
             <Tooltip description={t("This run has no round to open.", "这次实验没有可查看的轮次。")}>
               <button className="btn" id="go-harness" type="button" disabled>{t("View changes", "查看改动")}</button>
             </Tooltip>
           ) : (
-            <a className="btn btn--primary" id="go-harness" href={versionHref(row.id, latestRound)}>{t("View changes", "查看改动")}</a>
+            <button type="button" className="btn btn--primary" id="go-harness" aria-haspopup="dialog"
+              onClick={() => showRound(latestRound)}>{t("View changes", "查看改动")}</button>
           )}
           {row.id.startsWith("console-") && (
             <button id="show-launch-log" className="btn btn--ghost" type="button" aria-expanded={showLog} aria-controls="launch-log"
@@ -337,6 +365,7 @@ function RunFacts({ detail, row, rounds, latestRound }: {
 
 export default function RunDetails({ detail }: { detail: RunDetail }) {
   const { t } = useI18n();
+  const [round, showRound] = useState<number | null>(null);
   const row = detail.row;
   if (!row) return <p className="text-sm text-bad" role="alert">{t("The run record was not returned.", "接口未返回实验记录。")}</p>;
 
@@ -344,9 +373,14 @@ export default function RunDetails({ detail }: { detail: RunDetail }) {
   const latestRound = finite(rounds[rounds.length - 1]?.round);
   return (
     <div className="grid min-w-0 gap-3">
-      <RunFacts key={row.id} detail={detail} row={row} rounds={rounds} latestRound={latestRound} />
+      <RunFacts key={row.id} detail={detail} row={row} rounds={rounds} latestRound={latestRound} showRound={showRound} />
       <EvalPools detail={detail} row={row} latestRound={latestRound} />
-      {rounds.length > 0 && <RoundHistory runId={row.id} rounds={rounds} />}
+      {rounds.length > 0 && <RoundHistory showRound={showRound} rounds={rounds} />}
+      <Drawer id="run-round" open={round != null} onClose={() => showRound(null)} labelledBy="run-round-title"
+        header={<h2 className="text-lg font-semibold" id="run-round-title">{t("Original round", "原始轮次")}</h2>}
+        closeLabel={t("Close", "关闭")} bodyKey={round ?? "closed"}>
+        {round != null && <RecordedRound run={row.id} round={round} row={row} />}
+      </Drawer>
     </div>
   );
 }

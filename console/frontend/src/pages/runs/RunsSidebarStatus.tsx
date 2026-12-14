@@ -1,6 +1,9 @@
+import { createContext } from 'react';
 import { Tooltip } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
 import { finite, runHref, type Numeric } from './runs-data';
+
+export const RefreshRunsHealth = createContext<((reason?: 'launch') => void) | null>(null);
 
 export interface RunsHealth {
   running?: { run_id?: string; elapsed_s?: Numeric }[];

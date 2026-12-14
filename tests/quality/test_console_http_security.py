@@ -205,3 +205,19 @@ def test_settings_probe_is_not_a_get_side_effect(console):
     status, _ = request(console, "GET", "/api/settings/test")
     assert 400 <= status < 500
     assert not console.calls
+
+
+def test_editor_defaults_only_checks_named_local_profiles(console, monkeypatch):
+    calls = []
+
+    def check(editor):
+        calls.append(editor)
+        return {"ok": True}
+
+    monkeypatch.setattr(console.module, "editor_defaults", check)
+    for editor in ("codex", "dsh"):
+        status, body = request(console, "GET", "/api/launch/editor-defaults/" + editor)
+        assert status == 200 and json.loads(body) == {"ok": True}
+    for suffix in ("other", "codex?key=unused", "codex/extra"):
+        assert request(console, "GET", "/api/launch/editor-defaults/" + suffix)[0] == 400
+    assert calls == ["codex", "dsh"] and console.calls == []

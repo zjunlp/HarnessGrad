@@ -83,6 +83,13 @@ def test_missing_or_in_checkout_budget_is_refused(tmp_path, monkeypatch):
     assert module.guard_launch(_form())[1]['error'] == 'no-budget-dir'
 
 
+def test_console_defaults_to_one_shared_slot_unless_configured(monkeypatch):
+    monkeypatch.delenv("HG_CONSOLE_BUDGET_CAPACITY", raising=False)
+    assert _console().budget_capacity() == 1
+    monkeypatch.setenv("HG_CONSOLE_BUDGET_CAPACITY", "4")
+    assert _console().budget_capacity() == 4
+
+
 def test_shared_budget_capacity_is_independent_of_jobs(tmp_path, monkeypatch):
     module = _console()
     budget = tmp_path / 'budget'
@@ -122,6 +129,9 @@ def test_loop_preflight_reports_missing_and_invalid_publications(monkeypatch):
     monkeypatch.setattr(module.shutil, "which", lambda tool: "/fixture/uv")
     assert check(False, False) == (200, {"warning": "loop-runtime-unprepared"})
     assert check(True, False) == (400, {"error": "loop-runtime-invalid", "detail": "fixture detail"})
+    assert check(False, True) == (200, {})
+    monkeypatch.setattr(module, "REQUIRE_PREPARED_LOOP", True)
+    assert check(False, False)[1]["error"] == "loop-runtime-not-ready"
     assert check(False, True) == (200, {})
 
 
@@ -218,3 +228,47 @@ def test_the_task_model_list_follows_the_configured_endpoint(tmp_path, monkeypat
     listed = module.task_models()
     assert "served-model-name" in listed
     assert "mock" in listed, "demo 不需要 endpoint，必须始终可选"
+
+
+def test_preview_shares_only_loop_inspection_and_launch_always_rechecks(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    module = _console()
+    budget = tmp_path / 'budget'
+    budget.mkdir()
+    _prepare(module, monkeypatch, budget)
+    checks = []
+
+    def inspect_loop():
+        checks.append(1)
+        return 200, {}
+
+    monkeypatch.setattr(module, 'loop_runtime_preflight', inspect_loop)
+    with ThreadPoolExecutor(max_workers=5) as clients:
+        results = list(clients.map(lambda _: module.launch_preview(_form()), range(5)))
+    assert all(result['preflight']['ok'] for result in results)
+    assert len(checks) == 1
+    assert not module.launch_preview(_form(jobs=0))['preflight']['ok']
+    monkeypatch.setattr(module, 'loop_runtime_preflight', lambda: (400, {'error': 'changed'}))
+    assert module.guard_launch(_form())[1] == {'error': 'changed'}
+    monkeypatch.setattr(module, '_loop_preview_until', 0)
+    assert module.launch_preview(_form())['preflight']['error'] == 'changed'
+    monkeypatch.setattr(module, 'loop_runtime_preflight', lambda: (200, {}))
+    assert module.launch_preview(_form())['preflight']['ok']
+
+
+def test_quickstart_creates_only_private_defaults_and_respects_shared_budget(tmp_path, monkeypatch):
+    import os
+    from console import quickstart
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    for key in ('HG_CONSOLE_RUNS', 'HG_CONSOLE_STATE_ROOT', 'HG_CONSOLE_BUDGET_DIR'):
+        monkeypatch.delenv(key, raising=False)
+    quickstart.configure()
+    for key in ('HG_CONSOLE_RUNS', 'HG_CONSOLE_STATE_ROOT', 'HG_CONSOLE_BUDGET_DIR'):
+        path = Path(os.environ[key])
+        assert path.is_relative_to(tmp_path) and path.is_dir()
+        assert path.stat().st_mode & 0o077 == 0
+    explicit = tmp_path / 'operator'
+    monkeypatch.setenv('HG_CONSOLE_BUDGET_DIR', str(explicit))
+    quickstart.configure()
+    assert os.environ['HG_CONSOLE_BUDGET_DIR'] == str(explicit)
+    assert not explicit.exists()

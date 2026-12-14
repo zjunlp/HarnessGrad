@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { FilterBar } from '../../components/patterns/FilterBar';
 import { EmptyState, Skeleton } from '../../components/primitives/Feedback';
 import PageHeader from '../../components/primitives/PageHeader';
@@ -15,6 +15,7 @@ import '../../components/scroll-edges.css';
 import RunCharts, { type PlottableRun, type RunChartMetric } from './RunCharts';
 import RunDetails from './RunDetails';
 import RunTable from './RunTable';
+import { RefreshRunsHealth } from './RunsSidebarStatus';
 import {
   apiRunPath, EMPTY_FILTERS, matchesFilters, rowLabel, runFromHash, runHref,
   type RunDetail, type RunFilters, type RunKind, type RunSummary,
@@ -31,9 +32,14 @@ const KINDS = [
 
 function awaitingResult(row?: RunSummary) {
   if (row?.status === 'running') return true;
+  if (finished(row)) return false;
   // A fresh Console launch can be visible before the driver has a PID or exit receipt.
   return Boolean(row?.id.startsWith('console-') && row.launch_exit_code == null &&
     row.mtime_s != null && Date.now() / 1000 - row.mtime_s < 30);
+}
+
+function finished(row?: RunSummary) {
+  return row?.status === 'done' || row?.status === 'failed';
 }
 
 function listPath(kind: RunKind) {
@@ -41,9 +47,7 @@ function listPath(kind: RunKind) {
 }
 
 function queryKind(value: string | null): RunKind {
-  if (value === 'all') return '';
-  if (value === 'eval' || value === 'unknown') return value;
-  return 'study';
+  return value === 'study' || value === 'eval' || value === 'unknown' ? value : '';
 }
 
 function queryFilters(query: URLSearchParams): RunFilters {
@@ -76,8 +80,22 @@ export default function RunsPage() {
   const [pinned, setPinned] = useState<PlottableRun[]>([]);
   const [metric, chooseMetric] = useState<RunChartMetric>('rounds');
   const list = usePollingResource<{ rows?: RunSummary[] }>(listPath(kind), 2500, {
-    cache: true, timeoutMs: 20_000, shouldPoll: data => Boolean(data?.rows?.some(awaitingResult)),
+    // Other windows can launch work even when this list is empty or fully settled.
+    cache: true, timeoutMs: 20_000, idleIntervalMs: 6000,
+    shouldPoll: data => Boolean(data?.rows?.some(awaitingResult)),
   });
+  // The shell normally polls every 15s. Refresh it on membership or activity
+  // changes, without treating filtered rows as the global list of live drivers.
+  const refreshHealth = useContext(RefreshRunsHealth);
+  const previousActivity = useRef<{ kind: RunKind; value: string } | null>(null);
+  useEffect(() => {
+    const rows = list.data?.rows;
+    if (!Array.isArray(rows)) return;
+    const value = JSON.stringify([rows.length, rows.filter(row => row.status === 'running').map(row => row.id).sort()]);
+    const previous = previousActivity.current;
+    previousActivity.current = { kind, value };
+    if (previous?.kind === kind && previous.value !== value) refreshHealth?.();
+  }, [kind, list.data, refreshHealth]);
   const oldList = list.loading ? list.previous?.data : undefined;
   const displayedKind = oldList ? KINDS.find(([value]) => listPath(value) === list.previous?.url)?.[0] ?? kind : kind;
   const loadingList = Boolean(oldList);
@@ -87,11 +105,31 @@ export default function RunsPage() {
   const rows = Array.isArray(listData?.rows) ? listData.rows : NO_RUNS;
   const datasets = useMemo(() => uniqueValues(rows, 'dataset'), [rows]);
   const harnesses = useMemo(() => uniqueValues(rows, 'harness'), [rows]);
-  const filtered = useMemo(() => rows.filter(row => matchesFilters(row, filters)), [rows, filters]);
-  const selected = addressedRun ?? (list.data ? filtered[0]?.id : undefined) ?? null;
+  const selected = addressedRun ?? (list.data ? rows.find(row => matchesFilters(row, filters))?.id : undefined) ?? null;
   const detail = usePollingResource<RunDetail>(selected ? apiRunPath(selected) : null, 2500, {
     cache: true, timeoutMs: 20_000, shouldPoll: data => awaitingResult(data?.row),
   });
+  // The list has a server-side TTL. Prefer a confirmed result over an older
+  // in-flight row, and immediately fetch final rounds if the list finishes first.
+  const detailTarget = rows.find(row => row.id === selected);
+  const current = detail.data?.row;
+  const sameRun = !loadingList && current?.id === detailTarget?.id;
+  const finalRow = sameRun && finished(current) && awaitingResult(detailTarget) ? current : null;
+  const needsRounds = sameRun && finished(detailTarget) && awaitingResult(current);
+  const { refresh: refreshDetail } = detail;
+  const { refresh: refreshList } = list;
+  const needsList = Boolean(finalRow);
+  useEffect(() => {
+    if (needsRounds) refreshDetail();
+    if (needsList) {
+      refreshList();
+      refreshHealth?.();
+    }
+  }, [selected, needsRounds, needsList, refreshDetail, refreshList, refreshHealth]);
+  const filtered = useMemo(() => {
+    const visible = finalRow ? rows.map(row => row.id === finalRow.id ? finalRow : row) : rows;
+    return visible.filter(row => matchesFilters(row, filters));
+  }, [rows, finalRow, filters]);
   const waitingForDetail = detail.loading;
   const oldDetail = waitingForDetail || (loadingList && !selected) ? detail.previous?.data : undefined;
   const error = detail.error;
@@ -100,7 +138,6 @@ export default function RunsPage() {
   const run = useMemo(() => runData?.row ? { ...runData, row: runData.row } : null, [runData]);
   const runKind = missing ? undefined : detail.data?.row?.kind;
   const oldDetailVisible = Boolean(oldDetail?.row);
-  const detailTarget = rows.find(row => row.id === selected);
   const detailProgress = selected
     ? t('Loading details for', '正在读取详情') + ' ' + (detailTarget ? rowLabel(detailTarget) : selected) + '…'
     : t('Loading run details…', '正在读取实验详情…');
@@ -113,8 +150,7 @@ export default function RunsPage() {
     // A URL from a different run kind should bring its row into view.
     if (addressedRun && kind && runKind && runKind !== kind) {
       const next = new URL(location);
-      if (runKind === 'study') next.searchParams.delete('kind');
-      else next.searchParams.set('kind', runKind);
+      next.searchParams.set('kind', runKind);
       void navigate(next.href, { replace: true });
     }
   }, [addressedRun, kind, location, runKind]);
@@ -123,7 +159,7 @@ export default function RunsPage() {
     const next = new URL(runHref(runId), location);
     next.search = location.search;
     for (const [key, value] of Object.entries({
-      kind: nextKind === 'study' ? '' : nextKind || 'all',
+      kind: nextKind,
       dataset: nextFilters.dataset,
       harness: nextFilters.harness,
       status: nextFilters.status,
@@ -192,7 +228,7 @@ export default function RunsPage() {
             : listData ? filtered.length + ' / ' + rows.length + ' ' + t('runs', '条实验') : '—'}
         </span>
         <SearchInput id="f-q" className="ms-auto w-full sm:w-52"
-          label={t('Search by run ID or method', '按实验 ID 或方法搜索')}
+          label={t('Search by name, run ID or method', '按实验名称、ID 或方法搜索')}
           placeholder={t('Search runs…', '搜索实验…')} value={filters.search} disabled={loadingList}
           onChange={search => applyFilters({ search })} />
       </FilterBar>
@@ -233,7 +269,7 @@ export default function RunsPage() {
                     </button>
                   } />
                 ) : (
-                  <EmptyState illustrated title={t('No runs in this view.', '当前没有实验。')} actions={displayedKind && (
+                  <EmptyState illustrated title={t('No runs in this view.', '当前筛选下没有实验。')} actions={displayedKind && (
                       <button id="show-all" type="button" className="btn" onClick={() => setKind('')}>
                         {t('Show all runs', '查看全部实验')}
                       </button>

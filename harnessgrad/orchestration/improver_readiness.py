@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 from harnessgrad import config as platform_config
 from eval.run.integrity import PLATFORM_ROOT
 
@@ -113,6 +114,7 @@ class ImproverRequest:
     name: str | None
     model: str | None
     effort: str | None
+    connection: str = "cli"
 
     @property
     def carries_its_own(self) -> bool:
@@ -137,6 +139,41 @@ class ImproverReadiness:
     tool_calls: bool | None
     detail: str
     refused: bool = False
+
+
+def _route_editor(request, improver):
+    """Bind the explicit launch endpoint to this CLI's measured identity."""
+    method = platform_config.current().method
+    url = (method.base_url or "").rstrip("/")
+    parsed = urlsplit(url)
+    if (request.name not in ("codex", "dsh") or not request.model
+            or not improver.get("ok") or improver.get("kind") != "cli"
+            or (improver.get("argv_style") or "codex") != request.name
+            or not method.api_key or parsed.scheme not in ("http", "https") or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or any(c in url for c in ("?", "#", "\\")) or any(c.isspace() for c in url)):
+        raise ValueError("Invalid editor connection")
+    # The DSH adapter uses an explicitly configured model limit as a request
+    # default. Keep the previous budget for other APIs and local servers.
+    limits = {}
+    if request.name == "dsh":
+        flash_api = request.connection == "api" and request.model == "deepseek-flash"
+        limits["max_output_tokens"] = 262144 if flash_api else 8192
+    return {**improver, **limits, "model": request.model, "connection": request.connection,
+            "base_url": url, "api_key_env": "HG_METHOD_API_KEY", "provider": "harnessgrad-console",
+            "wire": "responses" if request.name == "codex" else "openai-completions"}
+
+
+def _probe_editor(improver):
+    from harnessgrad.execution import tool_call_probe
+    wire = improver["wire"]
+    probe = tool_call_probe.probe_responses if wire == "responses" else tool_call_probe.probe_chat
+    # Never retain provider output or headers in a receipt, including on HTTP errors.
+    try:
+        ok, _ = probe(improver["base_url"], improver["model"], platform_config.current().method.api_key, 120.0)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        ok = False
+    return ok, f"{wire}: structured tool call " + ("confirmed" if ok else "not confirmed")
 
 
 def resolve_readiness(request: ImproverRequest, *, reporter, load_config,
@@ -188,7 +225,16 @@ def resolve_readiness(request: ImproverRequest, *, reporter, load_config,
     # tool support better than a one-shot probe does.
     improver_tool_calls: bool | None = None
     improver_tool_calls_detail = ""
-    base_url = provider_url(improver) if improver.get("ok") and improver.get("kind") == "cli" else ""
+    if request.connection != "cli":
+        try:
+            improver = _route_editor(request, improver)
+        except ValueError:
+            reason = "Check the selected DSH/Codex installation, editor URL, credential and model."
+            reporter.note(reason, level="error")
+            return ImproverReadiness({}, None, reason, refused=True)
+        base_url = improver["base_url"]
+    else:
+        base_url = provider_url(improver) if improver.get("ok") and improver.get("kind") == "cli" else ""
     if before_probe is not None:
         before_probe(improver, base_url)
     if improver.get("ok") and improver.get("kind") == "cli":
@@ -197,8 +243,9 @@ def resolve_readiness(request: ImproverRequest, *, reporter, load_config,
                 improver_tool_calls_detail = "gate skipped by HG_IMPROVER_SKIP_TOOL_GATE"
                 reporter.note("improver tool-call gate skipped by request", level="warn")
             else:
-                improver_tool_calls, improver_tool_calls_detail = probe(
-                    base_url, improver.get("model") or "")
+                improver_tool_calls, improver_tool_calls_detail = (
+                    _probe_editor(improver) if request.connection != "cli"
+                    else probe(base_url, improver.get("model") or ""))
                 if improver_tool_calls is None:
                     reporter.note(
                         f"refusing to run: improver {improver.get('name')!r} tool-call "

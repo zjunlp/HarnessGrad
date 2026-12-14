@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import pathlib
 import re
+import stat
 import time
 
 def read_json(path: pathlib.Path) -> dict:
@@ -94,6 +96,31 @@ def dir_count(path: pathlib.Path, pattern: str) -> int | None:
     except OSError:
         return None
 
+_TRIAL = re.compile(r"\.trial([1-9][0-9]{0,8})$")
+
+
+def trace_trial(stem: str) -> tuple[str, int | None]:
+    match = _TRIAL.search(stem)
+    return (stem[:match.start()], int(match[1])) if match else (stem, None)
+
+
+def trace_paths(folder: pathlib.Path | None) -> list[pathlib.Path] | None:
+    """The unsuffixed archive file repeats the last trial. Keep it only for legacy/single runs."""
+    if not folder or folder.is_symlink() or not folder.is_dir():
+        return None
+    try:
+        files = [p for p in folder.rglob("*.jsonl") if not p.is_symlink() and p.is_file()]
+    except OSError:
+        return None
+    aliases = {p.with_name(p.stem[:m.start()] + ".jsonl") for p in files if (m := _TRIAL.search(p.stem))}
+    return [p for p in files if p not in aliases]
+
+
+def trace_count(folder: pathlib.Path | None) -> int | None:
+    files = trace_paths(folder)
+    return len(files) if files is not None else None
+
+
 _H0 = re.compile(r"^(?P<stamp>h0)-(?P<ts>[0-9TZ]+)-(?P<tail>.*)$")
 
 _RSI = re.compile(r"^(?P<stamp>rsi\d+)-(?P<ts>[0-9TZ]+)-(?P<tail>.*)$")
@@ -122,6 +149,103 @@ def pool_of(point: dict, tail: str) -> str | None:
         if name in tail:
             return name
     return side or None
+
+def _recent_events(run_dir: pathlib.Path):
+    """Newest first. Read a bounded tail, skipping incomplete writes and non-files."""
+    path = run_dir / "events.jsonl"
+    limit = 64 * 1024
+    try:
+        if path.is_symlink() or not path.is_file():
+            return
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(path, flags), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return
+            start = max(0, info.st_size - limit)
+            stream.seek(start)
+            rows = stream.read(limit).split(b'\n')
+    except OSError:
+        return
+    for line in reversed(rows[1:] if start else rows):
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _live_progress(run_dir: pathlib.Path, planned_rounds: int | None, last: dict) -> dict | None:
+    # Both the editor and the solver emit "agent" heartbeats. Only the
+    # editor uses the "method" marker, and it runs before any new traces.
+    recorded = last.get("round")
+    current = phase = total = None
+    for event in _recent_events(run_dir):
+        kind, number = event.get("kind"), event.get("round")
+        if kind == "header":
+            break  # A resume appends a new header after the previous session.
+        if type(number) is not int or number < 0:
+            continue
+        if (type(recorded) is int and number <= recorded) or (current is not None and number != current):
+            break
+        if kind == "task":
+            current, phase, total = number, "evaluating", event.get("total")
+            break
+        if kind not in ("beat", "phase"):
+            continue
+        if event.get("phase") == "agent" and event.get("task") == "method":
+            if current is None and (kind == "beat" or event.get("status") == "start"):
+                current, phase = number, "improving"
+            break
+        if event.get("task"):
+            current, phase = number, "evaluating"
+
+    root = run_dir / "progress"
+    if root.is_symlink():
+        return None
+    if current is None:
+        # Older runs can have progress files without a usable event stream.
+        try:
+            current = max((int(p.name[6:]) for p in root.iterdir()
+                           if re.fullmatch(r"round-[0-9]{1,10}", p.name)
+                           and not p.is_symlink() and p.is_dir()), default=None)
+        except OSError:
+            return None
+        if current is None:
+            return None
+        if type(recorded) is int and current <= recorded and (run_dir / "events.jsonl").exists():
+            # Between rounds or during resume admission, the completed round
+            # is not evidence that another evaluation is in progress.
+            return None
+
+    folder = root / f"round-{current}"
+    if folder.is_symlink():
+        return None
+    # The driver writes one JSON result per task, even for multiple trials.
+    # Traces may be absent, nested, or already present before verification.
+    done = 0
+    if phase != "improving" and folder.is_dir():
+        try:
+            done = sum(1 for p in folder.rglob("*.json") if not p.is_symlink() and p.is_file())
+        except OSError:
+            return None
+    if phase is None:
+        if not done:
+            traces = trace_count(folder / "traces")
+            if traces is not None:
+                return {"round": str(current), "done": traces}
+        phase = "evaluating"
+    sampling = last.get("sampling")
+    if type(total) is not int or total <= 0:
+        ids = sampling.get("task_ids") if isinstance(sampling, dict) and sampling.get("policy") == "all" else None
+        total = len(ids) if isinstance(ids, list) and ids else None
+    return {"round": str(current), "phase": phase, "tasks_done": done,
+            "tasks_total": total if total is not None and total >= done else None,
+            "rounds_total": planned_rounds if planned_rounds is not None and planned_rounds >= current else None}
+
 
 def run_row(run_dir: pathlib.Path, live: dict[str, dict],
             points: list[dict] | None = None,
@@ -164,25 +288,22 @@ def run_row(run_dir: pathlib.Path, live: dict[str, dict],
     last_cost = last.get("cost") if isinstance(last.get("cost"), dict) else {}
     last_calls = as_int(last_cost.get("harness_model_calls"))
 
-    # 进度：progress/round-N/ 里已写了几条轨迹（正在跑的 run 唯一能显示的"进展"）
+    config = meta.get("config")
+    plan = config.get("run") if isinstance(config, dict) else None
+    planned_rounds = plan.get("rounds") if isinstance(plan, dict) else None
+    if type(planned_rounds) is not int or planned_rounds < 0:
+        planned_rounds = None
     progress = None
-    prog_root = run_dir / "progress"
     recorded_round = last.get("round")
-    if run_dir.name not in live and type(recorded_round) is int and recorded_round >= 0:
+    if run_dir.name in live:
+        progress = _live_progress(run_dir, planned_rounds, last)
+    elif type(recorded_round) is int and recorded_round >= 0:
         traces = run_dir / f"round{recorded_round}_traces"
-        progress = {"round": str(recorded_round), "done": dir_count(traces, "**/*.jsonl"),
+        progress = {"round": str(recorded_round), "done": trace_count(traces),
                     "recorded": True}
         reused = last.get("reused_from")
         if type(reused) is int and 0 <= reused < recorded_round:
             progress["reused_from"] = reused
-    elif prog_root.is_dir():
-        rounds = sorted((p for p in prog_root.iterdir() if p.is_dir()),
-                        key=lambda p: int(re.sub(r"\D", "", p.name) or 0))
-        if rounds:
-            traces = rounds[-1] / "traces"
-            if traces.is_dir():
-                progress = {"round": re.sub(r"\D", "", rounds[-1].name) or "0",
-                            "done": dir_count(traces, "**/*.jsonl")}
 
     stamp, tail, ts = split_id(run_dir.name)
     try:
@@ -192,13 +313,12 @@ def run_row(run_dir: pathlib.Path, live: dict[str, dict],
         mtime_s, mtime = None, None
 
     if not points:
-        kind = "unknown"
         status = "running" if run_dir.name in live else "empty"
+        kind = "unknown"
+        if status == "running" and planned_rounds is not None:
+            kind = "study" if planned_rounds else "eval"
     else:
-        config = meta.get("config")
-        plan = config.get("run") if isinstance(config, dict) else None
-        planned_rounds = plan.get("rounds") if isinstance(plan, dict) else None
-        if type(planned_rounds) is int and planned_rounds >= 0:
+        if planned_rounds is not None:
             kind = "study" if planned_rounds > 0 or len(points) > 1 else "eval"
         else:
             kind = "study" if len(points) > 1 or last.get("side") == "train" else "eval"

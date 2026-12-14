@@ -22,6 +22,8 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         }
         for i in range(24)
     }
+    failed_id = "fixture/experiment-01"
+    rows[failed_id].update(status="failed", improver_harness="dsh")
     eval_id = 'fixture/eval <1>'
     eval_row = {**next(iter(rows.values())), 'id': eval_id, 'kind': 'eval'}
     details = []
@@ -40,6 +42,9 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
             run_id = unquote(url.path.removeprefix('/api/runs/'))
             details.append(run_id)
             row = eval_row if run_id == eval_id else rows.get(run_id)
+            if run_id == failed_id:
+                return route.fulfill(json={'row': row, 'rounds': [{'round': 1, 'score': .4}],
+                                           'dsh_truncation': {'round': 2, 'limit': 32768}})
             return route.fulfill(json={'row': row, 'rounds': []}) if row else route.fulfill(status=404, json={})
         if url.path.startswith('/api/'):
             return route.fulfill(json={})
@@ -56,7 +61,7 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         context = browser.new_context(locale='en-US', viewport={'width': 1024, 'height': 800})
         context.route('**/*', serve)
         page = context.new_page()
-        page.goto(BASE + '/#/runs')
+        page.goto(BASE + '/?kind=study#/runs')
 
         expect = playwright.expect
         run_ids = list(rows)
@@ -78,7 +83,7 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
             expect(buttons.nth(index)).to_have_attribute('aria-current', 'true')
             expect(panel.locator('.run-select[aria-current="true"]')).to_have_count(1)
             expect(panel.locator('tr[data-active="true"]')).to_have_attribute('data-run', run_id)
-            assert page.url == BASE + '/#/runs/' + quote(run_id, safe='')
+            assert page.url == BASE + '/?kind=study#/runs/' + quote(run_id, safe='')
 
         page.keyboard.press('/')
         expect(page.locator('#f-q')).to_be_focused()
@@ -91,9 +96,10 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         page.keyboard.press('ArrowDown')
         expect_focus(1)
         assert details == [run_ids[0]]
-        assert page.url == BASE + '/#/runs'
+        assert page.url == BASE + '/?kind=study#/runs'
         page.keyboard.press('Enter')
         expect_selection(1)
+        expect(page.locator('#dsh-output-limit')).to_contain_text("round 2 (requested 32768 tokens)")
         expect_focus(1)
 
         horizontal = panel.evaluate('(panel) => { panel.scrollLeft = 300; return panel.scrollLeft; }')
@@ -106,6 +112,7 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         assert vertical > 0
         page.keyboard.press('Space')
         expect_selection(len(rows) - 1)
+        expect(page.locator('#dsh-output-limit')).to_have_count(0)
         expect_focus(len(rows) - 1)
         assert panel.evaluate('(panel) => [panel.scrollLeft, panel.scrollTop]') == [horizontal, vertical]
 
@@ -121,7 +128,7 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         expect_selection(3)
         expect_focus(2)
 
-        page.goto(BASE + '/#/runs/' + quote(eval_id, safe=''))
+        page.goto(BASE + '/?kind=study#/runs/' + quote(eval_id, safe=''))
         expect(rail_id).to_have_text(eval_id)
         expect(page.locator('.runs-kinds [data-kind="eval"]')).to_have_attribute('aria-pressed', 'true')
         expect(panel.locator('tr[data-active="true"]')).to_have_attribute('data-run', eval_id)
@@ -137,13 +144,73 @@ def test_runs_keyboard_selection_preserves_focus_and_scroll():
         page.get_by_role('button', name='Clear search').click()
         expect(search).to_be_empty()
         expect(search).to_be_focused()
-        expect(buttons).to_have_count(len(rows))
+        expect(buttons).to_have_count(len(rows) + 1)
+        expect(page.locator('.runs-kinds [data-kind=""]')).to_have_attribute('aria-pressed', 'true')
         assert 'q' not in parse_qs(urlparse(page.url).query)
 
         page.locator('.runs-kinds [data-kind="unknown"]').click()
         expect(page.locator('#runs-table [data-illustrated="true"]')).to_contain_text('No runs in this view.')
         page.get_by_role('button', name='Show all runs').click()
         expect(buttons).to_have_count(len(rows) + 1)
+        context.close()
+        browser.close()
+
+
+def test_live_progress_updates_phase_and_task_count_without_reload():
+    progress = dict(phase="improving", round="2", rounds_total=3, tasks_done=0, tasks_total=100)
+    row = dict(id="fixture-progress", kind="study", status="running", curve_state="missing")
+    rounds = []
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.netloc != "console.test" or route.request.method != "GET":
+            return route.abort()
+        if url.path == "/api/health":
+            live = [{"run_id": row["id"]}] if row["status"] == "running" else []
+            return route.fulfill(json={"running": live})
+        if url.path == "/api/runs":
+            return route.fulfill(json={"rows": [row]})
+        if url.path == "/api/runs/fixture-progress":
+            return route.fulfill(json={"row": row, "rounds": rounds})
+        if url.path.startswith("/api/"):
+            return route.fulfill(json={})
+        file = static_path(url.path, root=STATIC)
+        return route.fulfill(path=file) if file else route.fulfill(status=404)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        context = browser.new_context(locale="zh-CN", viewport={"width": 1280, "height": 800})
+        context.route("**/*", serve)
+        page = context.new_page()
+        page.goto(BASE + "/#/runs/fixture-progress")
+        rail = page.locator("#run-rail")
+        table = page.locator("#runs-table")
+        expect = playwright.expect
+        expect(page.locator("#live")).to_contain_text("fixture-progress")
+        expect(rail).to_contain_text("等待首轮评测结果")
+        expect(rail).not_to_contain_text("测量文件不存在")
+        row.update(rounds=2, progress=progress, curve_state="ok")
+        rounds.append({"round": 1, "score": .4})
+        expect(rail).to_contain_text("正在改进 Harness", timeout=8000)
+        expect(rail).to_contain_text("第 2 / 3 轮")
+        expect(rail).to_contain_text("0 / 100 题")
+        expect(table).to_contain_text("改进中")
+        expect(table).to_contain_text("R2")
+        expect(rail.get_by_role("progressbar")).to_have_count(0)
+        progress.update(phase="evaluating", tasks_done=17)
+        expect(rail).to_contain_text("正在评测", timeout=8000)
+        expect(table).to_contain_text("17 / 100 题", timeout=8000)
+        expect(rail.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "17")
+        page.locator("#shell-toggle-language").click()
+        expect(rail).to_contain_text("Evaluating")
+        expect(rail).to_contain_text("17 / 100 tasks")
+        row.update(status="done", progress=dict(recorded=True, round="3", done=100))
+        expect(rail).to_contain_text("Last recorded round: r3", timeout=8000)
+        expect(page.locator("#live")).to_contain_text("No active drivers")
+        expect(rail.get_by_role("progressbar")).to_have_count(0)
         context.close()
         browser.close()
 
@@ -179,7 +246,7 @@ def test_runs_keeps_layout_when_details_kind_and_chart_load_slowly(viewport_widt
                 url = urlparse(request.url)
                 if url.netloc != 'console.test' or request.method != 'GET':
                     return await route.abort()
-                kind = parse_qs(url.query).get('kind', [''])[0]
+                kind = parse_qs(url.query).get('kind', [''])[0] if url.path == '/api/runs' else ''
                 key = 'chart' if 'RunPlot-' in url.path else kind or url.path
                 if key in gates:
                     started, release = gates[key]
@@ -224,7 +291,7 @@ def test_runs_keeps_layout_when_details_kind_and_chart_load_slowly(viewport_widt
             list_started, release_list = hold('study')
             started, release = hold('chart')
             try:
-                await page.goto(BASE + '/#/runs', wait_until='domcontentloaded')
+                await page.goto(BASE + '/?kind=study#/runs', wait_until='domcontentloaded')
                 await asyncio.wait_for(list_started.wait(), timeout=5)
                 await expect(page.locator('#runs-table .feedback-skeleton')).to_have_text('Loading runs…')
                 await expect(rail.locator('.feedback-skeleton')).to_have_text('Loading run details…')
@@ -283,7 +350,7 @@ def test_runs_keeps_layout_when_details_kind_and_chart_load_slowly(viewport_widt
             started, release = hold('/api/runs/study-2')
             try:
                 await search.fill('Study 2')
-                assert parse_qs(urlparse(page.url).query) == {'q': ['Study 2']}
+                assert parse_qs(urlparse(page.url).query) == {'kind': ['study'], 'q': ['Study 2']}
                 await asyncio.wait_for(started.wait(), timeout=5)
                 await expect(rail.get_by_text('Loading details for Study 2…')).to_be_visible()
                 await expect(rail_id).to_have_text('study-1')
@@ -326,3 +393,94 @@ def test_runs_keeps_layout_when_details_kind_and_chart_load_slowly(viewport_widt
             await browser.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('first', ['list', 'detail'])
+def test_finished_run_reconciles_independent_list_and_detail_polls(first):
+    running = dict(id='fixture', status='running', kind='study')
+    done = dict(running, status='done', best=0.25, rounds=1)
+    finish = False
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if path == '/api/health':
+            return route.fulfill(json={'running': [] if finish else [{'run_id': 'fixture'}]})
+        if path == '/api/runs':
+            # Simulate a cached list that is still running after detail has settled.
+            return route.fulfill(json={'rows': [done if finish and first == 'list' else running]})
+        if path == '/api/runs/fixture':
+            return route.fulfill(json={'row': done if finish else running,
+                                       'rounds': [{'round': 0, 'score': 0.25}] if finish else []})
+        if path.startswith('/api/'):
+            return route.fulfill(json={})
+        file = static_path(path, root=STATIC)
+        return route.fulfill(path=file) if file else route.fulfill(status=404)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        page = browser.new_page(locale='en-US')
+        page.route('**/*', serve)
+        page.goto(BASE + '/#/runs/fixture')
+        table, rail = page.locator('#runs-table'), page.locator('#run-rail')
+        playwright.expect(table).to_contain_text('Running')
+        playwright.expect(rail).to_contain_text('Running')
+        finish = True
+        if first == 'list':
+            # Resume only the list before the next scheduled detail poll.
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            playwright.expect(rail).to_contain_text('0.250', timeout=1500)
+        else:
+            playwright.expect(rail).to_contain_text('0.250')
+        playwright.expect(table).to_contain_text('0.250', timeout=1000)
+        playwright.expect(page.locator('#live')).not_to_contain_text('fixture', timeout=1000)
+        browser.close()
+
+
+def test_idle_runs_discover_other_window_launch_and_keep_selected_filter():
+    rows = []
+    requests = []
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.netloc != 'console.test' or route.request.method != 'GET':
+            return route.abort()
+        if url.path == '/api/health':
+            return route.fulfill(json={'runs_count': len(rows)})
+        if url.path == '/api/runs':
+            requests.append(url.query)
+            return route.fulfill(json={'rows': rows})
+        if url.path.startswith('/api/runs/'):
+            return route.fulfill(json={'row': rows[0], 'rounds': [{'round': 1, 'score': 0.0}],
+                                       'early_stop': {'completed': 1, 'requested': 3}})
+        if url.path.startswith('/api/'):
+            return route.fulfill(json={})
+        file = static_path(url.path, root=STATIC)
+        return route.fulfill(path=file) if file else route.fulfill(status=404)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        page = browser.new_page(locale='en-US')
+        page.route('**/*', serve)
+        page.goto(BASE + '/#/runs')
+        expect = playwright.expect
+        expect(page.locator('#show-all')).to_have_count(0)
+        expect(page.locator('#runs-table')).to_contain_text('No runs in this view.')
+        assert requests == ['']
+        rows.append(dict(id='first', status='done', kind='study', rounds=2))
+        expect(page.locator('.run-select')).to_have_count(1, timeout=12000)
+        expect(page.locator('#early-stop')).to_contain_text('1 of 3')
+        expect(page.locator('#sh-env')).to_contain_text('1 runs')
+        page.locator('.runs-kinds [data-kind="study"]').click()
+        expect(page.locator('.runs-kinds [data-kind="study"]')).to_have_attribute('aria-pressed', 'true')
+        rows.append(dict(id='second', status='done', kind='study', rounds=2))
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator('.run-select')).to_have_count(2)
+        expect(page.locator('#sh-env')).to_contain_text('2 runs')
+        assert requests[-2:] == ['kind=study', 'kind=study']
+        browser.close()

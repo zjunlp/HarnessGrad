@@ -42,9 +42,6 @@ export default function DomainPage() {
   const relative = useMemo(() => new Intl.RelativeTimeFormat(language, { numeric: 'auto' }), [language]);
   const heading = language === 'zh' ? '领域定制流程' : 'Domain workflow';
 
-  useEffect(() => {
-    document.title = 'HarnessGrad · ' + heading;
-  }, [heading]);
   useLayoutEffect(() => {
     setHistoryOpen(false);
     setEditingId(null);

@@ -15,10 +15,6 @@ export default function EvolvePage() {
   const title = t("Personal workspace", "个人工作台");
 
   useEffect(() => {
-    document.title = `HarnessGrad · ${title}`;
-  }, [title]);
-
-  useEffect(() => {
     if (hash !== `#${QUICK_START}`) return;
     const frame = window.requestAnimationFrame(() => document.getElementById(QUICK_START)?.scrollIntoView());
     return () => window.cancelAnimationFrame(frame);

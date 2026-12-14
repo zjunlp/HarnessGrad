@@ -1,3 +1,4 @@
+.console-shell .main:has(.library-workspace) { scrollbar-gutter: stable; }
 .obs-selector { max-width: min(24rem, 100%); }
 .obs-round-selector { min-width: 10rem; }
 .obs-workspace :where(.chip) {

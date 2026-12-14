@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import DiscardDialog from '../components/patterns/DiscardDialog'
 import { Tooltip } from '../components/primitives/Feedback'
@@ -9,7 +9,7 @@ import { transitionTheme } from '../core/motion'
 import { useConsoleLocation, type ConsolePage } from '../core/navigation'
 import { densities, sidebarWidth, useI18n, usePreferences } from '../core/preferences'
 import { usePollingResource } from '../core/resources'
-import { RunsSidebarStatus } from '../pages/runs/RunsSidebarStatus'
+import { RefreshRunsHealth, RunsSidebarStatus } from '../pages/runs/RunsSidebarStatus'
 import type { RunsHealth } from '../pages/runs/RunsSidebarStatus'
 import { CommandDialog, type ShellAction } from './CommandDialog'
 import { SettingsDialog } from './SettingsDialog'
@@ -60,7 +60,16 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
   const active = activeHref(useConsoleLocation())
   const { language, t, resolvedTheme, setTheme, setLanguage, density, setDensity, font,
     collapsed, setCollapsed, width, setWidth, storageUnavailable } = usePreferences()
-  const { data: health, error: healthError } = usePollingResource<Health>('/api/health', 15_000)
+  // Launch acceptance can precede the driver's appearance in /api/health.
+  // Keep watching briefly, including when the user immediately opens the run.
+  const watchUntil = useRef(0)
+  const { data: health, error: healthError, refresh } = usePollingResource<Health>('/api/health', 2500, {
+    idleIntervalMs: 15_000, shouldPoll: data => Boolean(data?.running?.length) || Date.now() < watchUntil.current,
+  })
+  const refreshHealth = useCallback((reason?: 'launch') => {
+    if (reason === 'launch') watchUntil.current = Date.now() + 5000
+    refresh()
+  }, [refresh])
   const unavailable = Boolean(healthError)
   const activeRunCount = health?.running?.filter(run => run.run_id).length ?? 0
   const [modal, setModal] = useState<ShellModal | null>(null)
@@ -89,6 +98,11 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
     ? t(`${count} runs`, `${count} 次运行`)
     : '…'
   const revision = !unavailable && shortRevision
+
+  useLayoutEffect(() => {
+    const item = navSections.flatMap(section => section.items).find(item => item.href === active)
+    document.title = item ? 'HarnessGrad · ' + t(...item.label) : 'HarnessGrad Console'
+  }, [active, t])
 
   useLayoutEffect(() => {
     if (main.current) main.current.scrollTop = 0
@@ -317,7 +331,9 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
           min={sidebarWidth.min} max={sidebarWidth.max} size={width} onResize={setWidth}
           onReset={() => setWidth(sidebarWidth.default)} />
         <main ref={main} className="main" id="console-main">
-          <OpenDomainModelSettings.Provider value={openDomainModelSettings}>{children}</OpenDomainModelSettings.Provider>
+          <OpenDomainModelSettings.Provider value={openDomainModelSettings}>
+            <RefreshRunsHealth.Provider value={refreshHealth}>{children}</RefreshRunsHealth.Provider>
+          </OpenDomainModelSettings.Provider>
         </main>
       </div>
       {collapsed && railLabel && !focused && <div className="sh-rail-label" aria-hidden="true"

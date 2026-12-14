@@ -17,8 +17,8 @@ import sys
 import time
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import urlparse
-from console.common.settings import display_base_url
+from console.common.settings import display_base_url, solver_service_url, valid_base_url
+from console.experiments import baselines, launch_logs
 from harnessgrad.experiment.config import python_method_command
 
 
@@ -36,6 +36,7 @@ class LaunchPaths:
     console_parent: pathlib.Path
     candidates_root: pathlib.Path | None = None
     custom_methods_root: pathlib.Path | None = None
+    library_resolver: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -126,7 +127,8 @@ def live_drivers_by_run() -> dict[str, dict]:
 def describe(catalogue, *, load_settings, pools) -> dict:
     """选择器的取值全部来自平台自己，不写死。"""
     names = catalogue.adapters()
-    improver_rows = [row for row in catalogue.improvers() if row.get("kind") == "cli"]
+    from console.experiments.editor_preflight import cli_models
+    improver_rows = [dict(row, models=cli_models(row)) for row in catalogue.improvers() if row.get("kind") == "cli"]
     settings = load_settings()
     task = settings["task"]
     try:
@@ -166,21 +168,28 @@ def _single_measurement(form: dict) -> bool:
 
 def _candidate_spec(form, paths):
     name = str(form.get('harness') or '')
-    if not name.startswith('candidate:'):
+    version = None
+    if name.startswith('library:'):
+        if paths.library_resolver is None:
+            raise ValueError('version library unavailable')
+        target, version = paths.library_resolver(name)
+    elif name.startswith('candidate:'):
+        name = name.removeprefix('candidate:')
+        if not re.fullmatch(r'[A-Za-z0-9._-]{1,48}', name) or name in ('.', '..') or paths.candidates_root is None:
+            raise ValueError('invalid candidate name')
+        target = paths.candidates_root.resolve(strict=True) / name
+        if target.is_symlink() or target.resolve(strict=True) != target or not target.is_dir():
+            raise ValueError('candidate is not an ordinary directory')
+    else:
         return None
-    name = name.removeprefix('candidate:')
-    if not re.fullmatch(r'[A-Za-z0-9._-]{1,48}', name) or name in ('.', '..') or paths.candidates_root is None:
-        raise ValueError('invalid candidate name')
-    root = paths.candidates_root.resolve(strict=True)
-    target = root / name
-    if target.is_symlink() or target.resolve(strict=True) != target or not target.is_dir():
-        raise ValueError('candidate is not an ordinary directory')
     from harnessgrad.execution.harness_validation import check, source_identity, filesystem_identity
     problems = check(target)
     if problems:
         raise ValueError('candidate manifest or source is invalid')
     sha = source_identity(target)['submission_sha256']
     fs_sha = filesystem_identity(target)['sha256']
+    if version and (sha != version['source_sha'] or fs_sha != version['filesystem_sha']):
+        raise ValueError('registered Harness changed since capture')
     for field, actual in (('candidate_sha256', sha), ('candidate_filesystem_sha256', fs_sha)):
         expected = form.get(field)
         if expected and expected != actual:
@@ -243,8 +252,11 @@ def build_argv(form: dict, run_id: str, *, paths, budget_capacity, installation=
             "--jobs", str(jobs),
             "--fail-on-incomplete",
             *method_args,
+            *(['--h0-from', form['baseline_run']] if form.get('baseline_run') else []),
             "--improver", improver,
             *(["--improver-model", improver_model] if improver_model and improver != "none" else []),
+            *(["--improver-connection", form["meta_source"]]
+              if improver != "none" and form.get("meta_source") in ("api", "url", "vllm") else []),
             "--run-id", run_id,
             "--runs-root", str(paths.runs),
             *(["--work-root", str(paths.state_root / "work")] if paths.external_state else []),
@@ -260,10 +272,21 @@ def build_environment(form: dict, *, load_settings) -> dict:
     env = {"HG_AGENT_BACKEND": backend,
            "HG_AGENT_MODEL": str(form.get("task_model") or ""),
            "HG_AGENT_BASE_URL": "", "HG_AGENT_API_KEY": ""}
-    if backend == "openai":
+    if backend == "openai" and form.get('task_source') in ('url', 'vllm'):
+        env['HG_AGENT_BASE_URL'] = solver_service_url(form.get('task_base_url'))
+        # Clients require a nonempty key even for an unauthenticated service.
+        if form['task_source'] == 'url':
+            env['HG_AGENT_API_KEY'] = str(form.get('task_api_key') or 'local-no-auth')
+    elif backend == "openai":
         env["HG_AGENT_BASE_URL"] = str(form.get("task_base_url") or task.get("base_url") or "")
         env["HG_AGENT_API_KEY"] = str(form.get("task_api_key") or
             (task.get("api_key") if env["HG_AGENT_BASE_URL"] == str(task.get("base_url") or "") else "") or "")
+    if not _single_measurement(form) and form.get('meta_source') in ('api', 'url', 'vllm'):
+        url = str(form.get('meta_base_url') or '')
+        env['HG_METHOD_BASE_URL'] = solver_service_url(url) if form['meta_source'] != 'api' else url.rstrip('/')
+        env['HG_METHOD_MODEL'] = str(form.get('improver_model') or '')
+        env['HG_METHOD_API_KEY'] = str(form.get('meta_api_key') or (
+            'local-no-auth' if form['meta_source'] == 'url' else ''))
     return env
 
 
@@ -275,11 +298,23 @@ def new_run_id(form: dict) -> str:
     return f"console-{stamp}-{tag}-{actor}-{uuid.uuid4().hex[:8]}"
 
 
+def _experiment_name(form, run_id):
+    name = form.get('experiment_name', '').strip()
+    if name:
+        return name
+    harness = form['harness'].removeprefix('candidate:').removeprefix('library:')
+    return f"{form['dataset'][:30]} · {harness[:30]} · {run_id[-6:]}"
+
+
 def _field_types(form):
-    for field in ('dataset', 'harness', 'candidate_sha256', 'candidate_filesystem_sha256', 'custom_method_sha256', 'sampling', 'improver', 'improver_model', 'method',
+    if not launch_logs.valid_name(form.get('experiment_name', '')):
+        return 400, {'error': 'bad-experiment-name', 'detail': 'Use a single line of up to 80 printable characters.'}
+    if 'record_baseline' in form and type(form['record_baseline']) is not bool:
+        return 400, {'error': 'bad-value', 'detail': 'Invalid baseline evaluation flag.'}
+    for field in ('baseline_run', 'dataset', 'harness', 'candidate_sha256', 'candidate_filesystem_sha256', 'custom_method_sha256', 'sampling', 'improver', 'improver_model', 'method',
                   'harness_mode', 'harness_version', 'installation_sha256',
-                  'task_backend', 'task_model', 'task_base_url', 'meta_base_url',
-                  'task_api_key', 'meta_api_key'):
+                  'task_source', 'task_service_id', 'task_backend', 'task_model', 'task_base_url', 'meta_base_url',
+                  'task_api_key', 'meta_api_key', 'meta_source', 'meta_service_id'):
         if field in form and not isinstance(form[field], str):
             return 400, {"error": "bad-value", "detail": "Invalid launch field type"}
     return None
@@ -356,10 +391,12 @@ def _catalogue_selection(form, catalogue, paths):
     if form.get("dataset") not in known:
         return 400, {"error": "unknown-dataset",
                      "detail": f"{form.get('dataset')!r} 不是 KIND=dataset 的适配器"}
-    if str(form.get('harness') or '').startswith('candidate:'):
+    if str(form.get('harness') or '').startswith(('candidate:', 'library:')):
         try:
             _candidate_spec(form, paths)
         except (OSError, ValueError, RuntimeError):
+            if form['harness'].startswith('library:'):
+                return 400, {"error": "version-unavailable", "detail": "无法核验库中版本，请重新选择求解 Harness。"}
             return 400, {"error": "candidate-unavailable", "detail": "候选不存在、不安全或在预览后发生变化；请重新选择并预览。"}
     elif form.get("harness") not in set(catalogue.base_harnesses()):
         return 400, {"error": "unknown-harness",
@@ -371,15 +408,8 @@ def _solver_credentials(form, env, backend, model, preview_key_pending):
     if backend == "openai" and not env["HG_AGENT_BASE_URL"]:
         return 400, {"error": "no-task-url", "detail": "实时 task 模型需要填写 endpoint URL"}
     value = str(env["HG_AGENT_BASE_URL"] or "") if backend == "openai" else ""
-    if value:
-        try:
-            if any(ord(c) < 32 or ord(c) == 127 for c in value):
-                raise ValueError('unsafe endpoint')
-            parsed = urlparse(value)
-            if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-                raise ValueError('unsafe endpoint')
-        except ValueError:
-            return 400, {"error": "bad-endpoint", "detail": "task_base_url 必须是无凭据、无查询参数的 HTTP(S) endpoint URL"}
+    if value and not valid_base_url(value):
+        return 400, {"error": "bad-endpoint", "detail": "task_base_url 必须是无凭据、无查询参数的 HTTP(S) endpoint URL"}
     if any(ord(c) < 32 or ord(c) == 127 for c in model):
         return 400, {"error": "bad-task-model", "detail": "task-model 不能包含控制字符"}
     if backend == "openai" and not env["HG_AGENT_API_KEY"] and not preview_key_pending:
@@ -387,25 +417,49 @@ def _solver_credentials(form, env, backend, model, preview_key_pending):
     return None
 
 
-def _editor_selection(form, catalogue, preview_meta_key_pending):
+def _editor_selection(form, catalogue, preview_meta_key_pending, driver, env):
     if _single_measurement(form):
         return None
-    if form.get("meta_base_url") or form.get("meta_api_key") or preview_meta_key_pending:
+    source = form.get("meta_source", "cli")
+    if source not in ("cli", "api", "url", "vllm"):
+        return 400, {"error": "editor-source", "detail": "Unknown editor connection."}
+    if source == "cli" and (form.get("meta_base_url") or form.get("meta_api_key") or preview_meta_key_pending):
         return 400, {"error": "editor-endpoint-removed",
                      "detail": "Configure the provider with the selected CLI Meta-Harness."}
     chosen = form.get("improver")
-    method = str(form.get("method") or "")
-    if chosen == "none":
-        if method.startswith("custom:") or any(row["name"] == method and row.get("self_contained")
-                                               for row in catalogue.method_catalogue()):
-            return None
+    method = str(form.get("method") or "").strip()
+    control = any(row["name"] == method and row.get("self_contained")
+                  for row in catalogue.method_catalogue())
+    if source != "cli" and (not method or chosen not in ("codex", "dsh")):
+        return 400, {"error": "editor-source", "detail": "Choose Codex or DSH for an editor connection."}
+    if chosen == "none" and (control or method.startswith("custom:")):
+        return None
     if not any(row["name"] == chosen and row.get("kind") == "cli"
                for row in catalogue.improvers()) or chosen in {"none", "noop", "null"}:
         return 400, {"error": "unknown-improver",
                      "detail": "Choose a declared CLI Meta-Harness for model-driven experiment rounds."}
-    if any(ord(c) < 32 or ord(c) == 127 for c in str(form.get("improver_model") or "")):
+    model = str(form.get("improver_model") or "")
+    if any(ord(c) < 32 or ord(c) == 127 for c in model):
         return 400, {"error": "bad-meta-model", "detail": "meta-model 不能包含控制字符"}
-    return None
+    if source == "cli" and (not method or control):
+        return None
+    if source != "cli":
+        url = form.get("meta_base_url", "")
+        key = form.get("meta_api_key", "")
+        if not valid_base_url(url) or len(url) > 2048:
+            return 400, {"error": "editor-url-invalid", "detail": "Enter a valid editor base URL."}
+        if source == "vllm" and (key or preview_meta_key_pending or not env.get('HG_METHOD_API_KEY')):
+            return 409, {"error": "editor-service-not-ready", "detail": "Use the running editor service."}
+        if ((source == "api" and not key and not preview_meta_key_pending)
+                or (key and (not key.isascii() or not key.isprintable() or len(key) > 4096
+                             or key != key.strip() or (len(key) >= 8 and (key in url or key in model))))):
+            return 400, {"error": "editor-key-invalid", "detail": "Check the editor API key."}
+        if not model.strip() or len(model) > 256:
+            return 400, {"error": "editor-model-missing", "detail": "Choose an editor model."}
+    if chosen in {"codex", "dsh"} and re.search(r"""[\s"'“”‘’\x60\\]|^(-|model=)|://""", model, re.I):
+        return 400, {"error": "bad-meta-model", "detail": "Enter only the editor model ID."}
+    from console.experiments import editor_preflight
+    return editor_preflight.check(chosen, model, driver, override=source != "cli")
 
 
 def _count_bounds(form):
@@ -435,6 +489,10 @@ def validate_launch_request(form: dict, *, paths, catalogue, python_supported, s
     problem = _field_types(form)
     if problem:
         return problem
+    if form.get('record_baseline') and (form.get('baseline_run') or str(form.get('rounds')) != '0'):
+        return 400, {'error': 'bad-baseline-stage', 'detail': 'Record a baseline with zero improvement rounds.'}
+    if form.get('baseline_run') and (_single_measurement(form) or not str(form.get('method') or '').strip()):
+        return 400, {'error': 'bad-baseline-stage', 'detail': 'Choose a method and at least one round to improve a baseline.'}
     problem = _count_bounds(form)
     if problem:
         return problem
@@ -448,6 +506,9 @@ def validate_launch_request(form: dict, *, paths, catalogue, python_supported, s
     if problem:
         return problem
     backend = str(form.get("task_backend") or ("mock" if form.get("task_model") == "mock" else "openai"))
+    source = form.get('task_source')
+    if source not in (None, 'api', 'mock', 'url', 'vllm') or (source and (source == 'mock') != (backend == 'mock')):
+        return 400, {"error": "bad-task-source", "detail": "Invalid solver model source."}
     if backend not in ("mock", "openai"):
         return 400, {"error": "bad-task-backend", "detail": "task backend 只能是 mock 或 openai"}
     if form.get("harness") == "opencode" and backend == "mock":
@@ -466,7 +527,7 @@ def validate_launch_request(form: dict, *, paths, catalogue, python_supported, s
     problem = _solver_credentials(form, env, backend, model, preview_key_pending)
     if problem:
         return problem
-    problem = _editor_selection(form, catalogue, preview_meta_key_pending)
+    problem = _editor_selection(form, catalogue, preview_meta_key_pending, paths.driver, env)
     if problem:
         return problem
     return 200, {}
@@ -475,7 +536,7 @@ def validate_launch_request(form: dict, *, paths, catalogue, python_supported, s
 def start(form: dict, *, paths, catalogue, plan, make_run_id, spawn, base_environment) -> tuple[int, dict]:
     if not isinstance(form, dict):
         return 400, {'error': 'bad-value', 'detail': 'Launch parameters must be a JSON object.'}
-    if str(form.get('harness') or '').startswith('candidate:'):
+    if str(form.get('harness') or '').startswith(('candidate:', 'library:')):
         if not all(re.fullmatch(r'[0-9a-f]{64}', str(form.get(key) or ''))
                    for key in ('candidate_sha256', 'candidate_filesystem_sha256')):
             return 400, {'error': 'candidate-preview-required', 'detail': '请先预览候选并确认其版本。'}
@@ -486,13 +547,23 @@ def start(form: dict, *, paths, catalogue, plan, make_run_id, spawn, base_enviro
     if code != 200:
         return code, err
     run_id = make_run_id(form)
+    experiment_name = _experiment_name(form, run_id)
     try:
-        argv, _ = _invocation(form, run_id, plan, launch=True)
+        argv, installation = _invocation(form, run_id, plan, launch=True)
     except InstallationRefused as exc:
         return 400, {'error': 'installation-unavailable', 'detail': str(exc)}
     except (OSError, ValueError, RuntimeError):
         return 400, {'error': 'source-changed', 'detail': '候选或方法不可用；请重新预览。'}
-    environment = {**base_environment, **plan.environment(form)}
+    overrides = plan.environment(form)
+    environment = {**base_environment, **overrides}
+    baseline_record = None
+    if form.get('record_baseline') or form.get('baseline_run'):
+        try:
+            baseline_record = baselines.binding(form, overrides, paths, argv, installation)
+            if form.get('baseline_run'):
+                baselines.require_compatible(paths, form['baseline_run'], baseline_record)
+        except (OSError, ValueError) as exc:
+            return 409, {'error': 'baseline-unavailable', 'detail': str(exc)}
     if str(form.get('method') or '').startswith('custom:') and not _single_measurement(form):
         try:
             data, digest = _custom_method(form, paths)
@@ -533,6 +604,15 @@ def start(form: dict, *, paths, catalogue, plan, make_run_id, spawn, base_enviro
     except FileExistsError:
         return 409, {'error': 'launch-id-exists', 'detail': '运行标识已存在，请重新启动以获取新标识。'}
     with handle:
+        # Keep the display name out of driver arguments and baseline identity.
+        with (paths.launch_dir / f"{run_id}.name.json").open("x", encoding="utf-8") as receipt:
+            # Persist only the selection needed by the detached worker, never model credentials.
+            selection = {key: form.get(key) for key in ('harness', 'dataset', 'method', 'improver', 'baseline_run')}
+            selection['rounds'] = 0 if _single_measurement(form) else int(form['rounds'])
+            json.dump({"schema": 1, "run_id": run_id, "experiment_name": experiment_name,
+                       "versioning": selection}, receipt, ensure_ascii=False)
+        if form.get('record_baseline'):
+            baselines.save(paths, run_id, baseline_record)
         spawn([sys.executable, str(worker), str(paths.launch_dir), run_id, '--', *argv],
                          stdout=handle, stderr=subprocess.STDOUT,
                          start_new_session=True, cwd=str(paths.platform), env=environment)
@@ -541,7 +621,8 @@ def start(form: dict, *, paths, catalogue, plan, make_run_id, spawn, base_enviro
                                  "run_id": run_id, "argv": argv, "by": "console /launch.html",
                                  "custom_method_sha256": form.get('custom_method_sha256') or None},
                                 ensure_ascii=False) + "\n")
-    return 202, {"run_id": run_id, "argv": argv, "log": str(log_path.relative_to(paths.state_root))}
+    return 202, {"run_id": run_id, "experiment_name": experiment_name, "argv": argv,
+                 "log": str(log_path.relative_to(paths.state_root))}
 
 
 def scope_preview(form: dict, effective_env: dict, *, catalogue) -> dict:
@@ -551,11 +632,16 @@ def scope_preview(form: dict, effective_env: dict, *, catalogue) -> dict:
     selected = next((row for row in catalogue.improvers()
                      if row.get("name") == editor_name and row.get("kind") == "cli"), {})
     kind = selected.get("kind")
-    model = (form.get("improver_model") or selected.get("model") or None) if selected else None
+    default_model = None if form.get("meta_source", "cli") != "cli" else selected.get("model")
+    model = (form.get("improver_model") or default_model or None) if selected else None
     wire = effective_env.get("HG_AGENT_OPENCODE_WIRE")
+    task_count = None
+    if form.get("dataset") == "demo" and (form.get("sampling") or "all") == "all":
+        task_count = next((row.get("train_count") for row in catalogue.adapters()
+                           if row.get("name") == "demo" and row.get("kind") == "fixture"), None)
     return {
         "dataset": form.get("dataset"), "side": "train", "split": "declared",
-        "sampling": form.get("sampling") or "all", "task_count": None,
+        "sampling": form.get("sampling") or "all", "task_count": task_count,
         "rounds": 0 if single else form.get("rounds"), "trials_per_task": form.get("trials"),
         "jobs": form.get("jobs"),
         "solver": {"backend": effective_env.get("HG_AGENT_BACKEND"),
@@ -569,7 +655,7 @@ def scope_preview(form: dict, effective_env: dict, *, catalogue) -> dict:
     }
 
 
-def preview(form: dict, *, plan, catalogue) -> dict:
+def preview(form: dict, *, plan, catalogue, paths=None) -> dict:
     """Preview without receiving credentials in the URL; POST revalidates actual keys."""
     form = {k: v for k, v in form.items() if k not in ("task_api_key", "meta_api_key")}
     code, err = plan.validate(form,
@@ -580,6 +666,11 @@ def preview(form: dict, *, plan, catalogue) -> dict:
         try:
             effective_env = plan.environment(form)
             argv, installation = _invocation(form, "rsi10-<UTC>-<dataset>-<improver>-train", plan)
+            if code == 200 and form.get('baseline_run'):
+                current = baselines.binding(form, effective_env, paths, argv, installation)
+                baselines.require_compatible(paths, form['baseline_run'], current)
+        except baselines.BaselineRefused as exc:
+            code, err = 409, {'error': 'baseline-unavailable', 'detail': str(exc)}
         except LaunchEnvironmentRefused as exc:
             if code == 200:
                 code, err = 400, {"error": "bad-task-wire", "detail": str(exc)}

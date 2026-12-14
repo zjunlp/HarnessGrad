@@ -66,7 +66,7 @@ def _candidate_record_source(record: dict) -> str:
     副本都来自 `state_after_roundN/`（那时还没有快照这一路），所以按 `state` 读。
     """
     source = record.get("source")
-    if source in ("state", "snapshot", "replay"):
+    if source in ("state", "snapshot", "replay", "archive"):
         return str(source)
     return "replay" if record.get("via") == "replay" else "state"
 

@@ -4,7 +4,7 @@ import { postJson } from "../../core/http";
 import { navigate, useConsoleLocation, useNavigationGuard } from "../../core/navigation";
 import { useI18n } from "../../core/preferences";
 import { useResource } from "../../core/resources";
-import { errorText, initialSource, loadCatalogue, readFile, sourceRound,
+import { errorText, initialSource, loadCatalogue, openLibrary, readFile, sourceRound,
   type Catalogue, type Document, type FileSelection, type HistoryRound, type Source } from "./model";
 
 export function isEditable(document: Document | null) {
@@ -98,6 +98,10 @@ export function useHarnessWorkspace() {
     setLoading(true);
     setError("");
     try {
+      if (source.kind === "library" && !source.files.length) {
+        source = await openLibrary(source, request.signal);
+        path = source.files[0] ?? null;
+      }
       const result = path ? await readFile(source, path, request.signal) : { text: "", truncated: false };
       if (request.signal.aborted || !alive.current || id !== revision.current) return false;
       publish({ id, source, path, initial: result.text, text: result.text, clean: result.text, truncated: result.truncated });
@@ -139,7 +143,8 @@ export function useHarnessWorkspace() {
   function chooseSource(source: Source) {
     if (copyInFlight.current) return Promise.resolve(false);
     const document = current.current;
-    const path = document?.source.id === source.id ? document.path : source.files[0] ?? null;
+    if (document?.source.id === source.id) return openFile(document.source, document.path);
+    const path = source.files[0] ?? null;
     return openFile(source, path);
   }
 
@@ -158,7 +163,8 @@ export function useHarnessWorkspace() {
     try {
       const saved = await postJson<Receipt>("/api/harness/save", {
         name,
-        from: document.source.kind === "candidate" ? document.source.name : "",
+        from: document.source.kind === "library" ? document.source.id
+          : document.source.kind === "candidate" ? document.source.name : "",
         files: { [document.path]: document.text },
       });
       if (!alive.current) return;

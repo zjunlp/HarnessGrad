@@ -605,7 +605,7 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             ('/trace.html?run=example&round=1', '/#/trace'),
             ('/harness.html', '/harness.html'),
             ('/launch.html', '/launch.html'),
-            ('/submit.html', '/submit.html'),
+            ('/submit.html', '/launch.html'),
             ('/evidence.html', '/evidence.html'),
             ('/domain.html', '/domain.html'),
             ('/harness.html?mode=build&candidate=fixture', '/harness.html'),
@@ -804,7 +804,7 @@ def test_desktop_sidebar_persists_and_keeps_the_current_route():
             search.fill('.html')
             expect(palette.get_by_role('button', name='Launch experiment', exact=True)).to_have_attribute('data-active', 'true')
             search.press('ArrowDown')
-            expect(palette.get_by_role('button', name='Evaluate', exact=True)).to_have_attribute('data-active', 'true')
+            expect(palette.get_by_role('button', name='Evidence export', exact=True)).to_have_attribute('data-active', 'true')
             search.fill('Personal workspace')
             expect(palette.get_by_role('button', name='Personal workspace', exact=True)).to_be_visible()
             search.fill('Edit Harness')

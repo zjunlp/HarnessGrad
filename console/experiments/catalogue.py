@@ -21,7 +21,8 @@ def adapters(platform) -> list[dict]:
     The fallback reads complete source text without importing dataset adapters.
     """
     try:
-        sys.path.insert(0, str(platform))
+        if str(platform) not in sys.path:
+            sys.path.insert(0, str(platform))
         from data.scaffolds.registry import published  # noqa: PLC0415
         rows = [{"name": name, "path": f"data/datasets/{name}.py"} for name in published()]
         if (platform / 'data' / 'demo.py').is_file():
@@ -62,7 +63,8 @@ def task_models(platform, *, load_settings) -> list[str]:
     if settings["task"].get("model"):
         names.append(settings["task"]["model"])
     try:
-        sys.path.insert(0, str(platform))
+        if str(platform) not in sys.path:
+            sys.path.insert(0, str(platform))
         from harnessgrad.config import current
         configured = current().agent.model
         if configured:

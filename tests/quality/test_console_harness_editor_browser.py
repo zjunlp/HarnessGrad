@@ -80,7 +80,8 @@ def editor(request):
                 return route.fulfill(status=404)
             mime = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}.get(file.suffix)
             result = {"content_type": mime or "text/plain", "body": file.read_bytes()}
-            if file.name.startswith("CodeEditor-"):
+            # A separate CodeEditor stylesheet can load alongside the JS chunk.
+            if file.suffix == ".js" and file.name.startswith("CodeEditor-"):
                 path = "editor-module"
         if path in held_paths:
             delayed[path] = (route, result)
@@ -202,6 +203,40 @@ def test_cancelled_switches_and_navigation_keep_save_provenance(editor):
     expect(page.locator("#candidate-launch-link")).to_have_attribute("href", f"/launch.html?candidate={original_name}")
     expect(page.locator("#source-current")).to_have_text(original_name)
     assert ("/api/harness/save", {"name": original_name, "from": "base-copy", "files": {"first.py": "my unsaved code"}}) in requests
+
+
+def test_source_picker_collapses_candidates_and_builtins_independently(editor):
+    page, _, _, _, _ = editor
+    expect = playwright.expect
+    page.click("#source-picker-button")
+    results = page.locator("#source-list")
+    candidates = results.get_by_role("button", name="Candidates 5")
+    builtins = results.get_by_role("button", name="Built-in 1")
+    current = results.locator('[data-source="base-copy"]')
+    loop = results.locator('[data-source="base:loop"]')
+    expect(current).to_have_attribute("aria-pressed", "true")
+    candidates.click()
+    expect(candidates).to_have_attribute("aria-expanded", "false")
+    expect(current).to_be_hidden()
+    expect(loop).to_be_visible()
+    builtins.press("Space")
+    expect(builtins).to_have_attribute("aria-expanded", "false")
+    expect(loop).to_be_hidden()
+    candidates.press("Enter")
+    expect(current).to_have_attribute("aria-pressed", "true")
+    expect(loop).to_be_hidden()
+    page.fill("#source-search", "loop")
+    expect(loop).to_be_visible()
+    expect(candidates).to_be_hidden()
+    page.fill("#source-search", "")
+    for kind, heading, option in (("candidate", candidates, current), ("builtin", builtins, loop)):
+        page.locator(f'#source-picker-options [data-filter="{kind}"]').click()
+        heading.click()
+        expect(option).to_be_hidden()
+        expect(results.locator(".picker-no-matches")).to_be_hidden()
+        heading.click()
+        expect(option).to_be_visible()
+    expect(page.locator("#source-current")).to_have_text("base-copy")
 
 
 def test_source_picker_uses_viewport_and_keyboard_dismissal(editor):
@@ -369,3 +404,43 @@ def test_pending_history_and_comparison_keep_meaningful_content(editor):
     release(comparison_path)
     expect(patch).to_contain_text("+replacement preview")
     assert patch.bounding_box()["height"] == pytest.approx(patch_height, abs=1)
+
+
+def test_editor_filters_library_without_mutating_the_source(editor):
+    page, requests, _, _, _ = editor
+    expect = playwright.expect
+    library = "a" * 32
+
+    def node(index, parent, number, label):
+        key = str(index) * 32
+        return {"id": key, "ref": f"library:{library}:{key}", "number": number,
+                "parent": str(parent) * 32 if parent else None, "label": label,
+                "display_name": label, "origin": {"kind": "base", "name": "loop"}}
+
+    versions = [node(1, None, "v1.0", "Seed"), node(2, 1, "v1.1", "First"),
+                node(3, 1, "v1.1-b", "Alternative"), node(4, 3, "v1.2-b", "Deep version")]
+    page.route("**/api/harness/libraries", lambda route: route.fulfill(json={
+        "libraries": [{"id": library, "name": "Study", "versions": versions}]}))
+    path = BASE + "/api/harness/libraries/" + library + "/" + versions[-1]["id"]
+    page.route(path, lambda route: route.fulfill(json={
+        "manifest": {"entrypoint": "entry.py", "name": "fixture"},
+        "files": [{"path": "README.md"}, {"path": "entry.py"}]}))
+    page.route(path + "?file=entry.py", lambda route: route.fulfill(json={"text": "pinned edit source"}))
+    page.click("#source-picker-button")
+    page.locator('#source-picker-options [data-filter="library"]').click()
+    page.fill("#source-search", "study deep")
+    tree = page.locator("#source-list")
+    expect(tree.get_by_text("Seed", exact=True)).to_be_visible()
+    expect(tree.get_by_text("Alternative", exact=True)).to_be_visible()
+    expect(tree.get_by_text("First", exact=True)).to_have_count(0)
+    tree.get_by_text("Deep version", exact=True).click()
+    expect(page.locator("#source-current")).to_have_text("Study / v1.2-b Deep version")
+    expect(page.locator("#editor")).to_have_text("pinned edit source")
+    assert not any(req[0] in ("/api/harness/save", "/api/harness/from-round") for req in requests)
+    page.locator("#editor").fill("unsaved edits")
+    page.click("#source-picker-button")
+    page.fill("#source-search", "")
+    page.locator('#source-picker-options [data-filter="candidate"]').click()
+    page.locator('[data-source="fast"]').click()
+    answer_discard(page, accept=False)
+    expect(page.locator("#editor")).to_have_text("unsaved edits")

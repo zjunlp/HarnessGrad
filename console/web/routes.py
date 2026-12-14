@@ -223,6 +223,66 @@ def query_collection_get(self, parts, query, raw_query, ports):
     return UNHANDLED
 
 
+def model_service_get(self, parts, query, raw_query, ports):
+    if parts[1:] not in (['model-service'], ['model-service', 'status'],
+                          ['editor-model-service'], ['editor-model-service', 'status']):
+        return UNHANDLED
+    if raw_query:
+        return self._error('bad-query', 400)
+    services = self.server.model_services
+    if parts[1] == 'editor-model-service':
+        services = services.editor
+    return self._send(services.status() if parts[-1] == 'status' else services.catalogue())
+
+
+def model_service_post(self, route, url, discover):
+    if route not in ('api/model-service/start', 'api/model-service/stop', 'api/model-service/discover',
+                     'api/editor-model-service/start', 'api/editor-model-service/stop'):
+        return UNHANDLED
+    if url.query:
+        self.close_connection = True
+        return self._error('bad-query', 400)
+    body = self._json_body(strict=True)
+    if not isinstance(body, dict):
+        return self._error('bad-json', 400)
+    try:
+        if route.endswith('/discover'):
+            return self._send({'models': discover(body.get('url'), body.get('key', ''),
+                                                  api=body.get('source') == 'api')})
+        services = self.server.model_services
+        if route.startswith('api/editor-model-service/'):
+            services = services.editor
+        if route.endswith('/start'):
+            return self._send(services.start(body.get('directory')), 202)
+        return self._send(services.stop(body.get('id')))
+    except ValueError as exc:
+        return self._send({'error': 'model-service', 'detail': str(exc)}, 409)
+    except OSError:
+        return self._error('model-service-unavailable', 503)
+
+
+def library_get(self, parts, query, raw_query, read):
+    if parts[1:3] != ['harness', 'libraries']:
+        return UNHANDLED
+    ids = parts[3:]
+    if (len(ids) not in (0, 2) or (not ids and query) or len(query) > 1
+            or set(query) - {'file', 'compare'} or any(len(v) != 1 for v in query.values())):
+        return self._error('invalid-version-request', 400)
+    try:
+        return self._send(read(*ids, **{k: v[0] for k, v in query.items()}))
+    except ValueError:
+        return self._error('version-unavailable' if ids else 'harness-library-unavailable', 404 if ids else 503)
+    except (OSError, KeyError, TypeError):
+        return self._error('harness-library-unavailable', 503)
+
+
+def library_post(self, route, url, register):
+    if route != 'api/harness/libraries':
+        return UNHANDLED
+    code, result = register(self._json_body(strict=True))
+    return self._send(result, code)
+
+
 @dataclass(frozen=True)
 class CandidateGetEndpoints:
     CANDIDATE_NAME: object
@@ -271,9 +331,13 @@ class RunHistoryGetEndpoints:
 @dataclass(frozen=True)
 class LaunchLogGetEndpoints:
     read_log: Callable
+    read_baseline: Callable
 
 
 def launch_log_get(self, parts, query, raw_query, ports):
+    if len(parts) == 4 and parts[1] == 'runs' and parts[3] == 'baseline':
+        result = ports.read_baseline(parts[2])
+        return self._send(result) if result is not None else self._error('baseline not found', 404)
     if len(parts) == 4 and parts[1] == 'runs' and parts[3] == 'launch-log':
         result = ports.read_log(parts[2])
         return self._send(result) if result is not None else self._error('launch log not found', 404)
@@ -355,10 +419,9 @@ def round_get(self, parts, query, raw_query, ports):
     if len(parts) == 6 and parts[1] == "runs" and parts[3] == "rounds" and parts[5] == "traces":
         if not re.fullmatch(r"\d{1,9}", parts[4]):
             return self._error("round must be a non-negative integer", 400)
-        run_path = ports.find_run(parts[2])
-        if run_path and not ports.round_exists(run_path, int(parts[4])):
-            return self._error(f"round {parts[4]} is not in this run", 400)
         data = ports.api_traces(parts[2], int(parts[4]))
+        if data is None and ports.find_run(parts[2]):
+            return self._error(f"round {parts[4]} is not in this run", 400)
         return self._send(data) if data else self._send({"error": "not found"}, 404)
 
     if len(parts) == 6 and parts[1] == "runs" and parts[3] == "rounds" and parts[5] == "trace":
@@ -377,12 +440,18 @@ def round_get(self, parts, query, raw_query, ports):
 class ConfigurationGetEndpoints:
     launch_form: Callable
     settings_for_ui: Callable
+    editor_defaults: Callable
     custom_method_template: Callable | None = None
 
 
 def configuration_get(self, parts, query, raw_query, ports):
     if parts[1:] == ["launch", "form"]:
         return self._send(ports.launch_form())
+
+    if parts[1:3] == ["launch", "editor-defaults"]:
+        if len(parts) != 4 or parts[3] not in ("dsh", "codex") or raw_query:
+            return self._error("bad-editor", 400)
+        return self._send(ports.editor_defaults(parts[3]))
 
     if parts[1:] == ["settings"]:
         return self._send(ports.settings_for_ui())
@@ -502,8 +571,9 @@ def launch_preview_post(self, route, url, ports):
             return self._error('bad-json', 400)
         fields = ('dataset', 'harness', 'harness_mode', 'harness_version', 'installation_sha256',
                   'rounds', 'jobs', 'trials', 'sampling',
-                  'improver', 'improver_model', 'method', 'task_backend', 'task_model',
-                  'task_base_url', 'meta_base_url', 'task_key_present', 'meta_key_present')
+                  'improver', 'improver_model', 'method', 'task_source', 'task_service_id', 'task_backend', 'task_model',
+                  'task_base_url', 'meta_base_url', 'task_key_present', 'meta_key_present',
+                  'meta_source', 'meta_service_id')
         form = {key: body[key] for key in fields if key in body}
         for key, value in form.items():
             if key in ('task_key_present', 'meta_key_present'):

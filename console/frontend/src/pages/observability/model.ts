@@ -16,11 +16,17 @@ export interface FileContents extends SavedFile {
 export interface RunRow {
   id: string;
   pretty?: string;
+  experiment_name?: string;
+  kind?: string;
+  best?: number | null;
+  versioning?: { status: string; library?: string; version?: string };
   dataset?: string;
   pool?: string;
   harness?: string;
   agent_model?: string;
   status?: string;
+  has_pending_traces?: boolean;
+  progress?: { round?: string | number; phase?: 'improving' | 'evaluating'; tasks_done?: number; tasks_total?: number | null } | null;
   curve_state?: string;
   curve_errors?: number;
   has_curve?: boolean;
@@ -39,7 +45,8 @@ export interface RoundPoint {
 }
 
 export interface RunList { rows?: RunRow[] }
-export interface RunDetail { row: RunRow; rounds?: RoundPoint[] }
+export interface PendingTraceRound { round: number; traces: number; live: boolean }
+export interface RunDetail { row: RunRow; rounds?: RoundPoint[]; pending_trace_rounds?: PendingTraceRound[] }
 export interface Baseline {
   files?: SavedFile[];
   manifest?: { name?: string; version?: string; entrypoint?: string };

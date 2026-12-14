@@ -79,7 +79,7 @@ def desktop_checks(base, evidence_dir, checks, screenshots, errors):
         def open_page(query=""):
             page = context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(f"{base}/submit.html{query}")
+            page.goto(f"{base}/launch.html?view=archive" + ("&" + query[1:] if query else ""))
             expect(dropdown_popup(page.locator("#scenario")).locator('[role="option"]')).to_have_count(4)
             return page
 
@@ -130,6 +130,10 @@ def desktop_checks(base, evidence_dir, checks, screenshots, errors):
         expect(page.locator("#state-line")).to_contain_text(receipt)
         assert uploads == [f"{base}/api/submissions"]
         checks.append("restore-receipt")
+        page.goto(f"{base}/submit.html?submission={receipt}")
+        expect(page.locator("#state-line")).to_contain_text(receipt)
+        expect(page.locator("#state-card")).to_have_attribute("data-status", "scored")
+        checks.append("legacy-receipt")
 
         page = open_page()
         prepare(page, archive("demo-invalid.tar.gz", b"invalid"), "demo-invalid")
@@ -155,12 +159,12 @@ def desktop_checks(base, evidence_dir, checks, screenshots, errors):
         checks.append("unavailable")
 
         for filename, data, message in [
-            ("bad.txt", b"bad", "格式不支持"),
+            ("bad.txt", b"bad", "请选择 tar.gz、tar 或 zip 归档。"),
             ("too-big.tar.gz", b"x" * (21 * 1024 * 1024), "20 MiB"),
         ]:
             page = open_page()
             prepare(page, archive(filename, data))
-            expect(page.locator("#submit-global-error")).to_contain_text(message)
+            expect(page.locator("#submit-file-error")).to_contain_text(message)
             expect(page.locator("#submit")).to_be_disabled()
             checks.append(f"client-{filename}")
 
