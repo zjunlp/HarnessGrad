@@ -5,13 +5,14 @@ import { useI18n } from '../../core/preferences';
 import type { CatalogEntry, Harness, Origin } from '../../../../../customization/contract';
 import { componentKinds } from '../../../../../customization/src/component-contract';
 import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent, requiredHarness } from './componentTypes';
+import { Dependencies } from './ImportInventoryView';
 import PluginHeading from './PluginHeading';
 
 export function SourceLabel({ origin }: { origin: Origin }) {
   const { t } = useI18n();
   if (/^hg-project(?:-[a-f0-9]{24})?\//.test(origin.id)) return t('Project library', '项目库');
   if (/^hg-private(?:-[a-f0-9]{24})?\//.test(origin.id)) return t('Private library', '私人库');
-  return t('Catalog', '组件目录');
+  return origin.source?.startsWith('customization/catalog/') ? t('Built in', '内置') : t('Catalog', '组件目录');
 }
 
 export function SourcePath({ origin }: { origin: Origin }) {
@@ -76,10 +77,7 @@ export default function PreviewCatalog({ entries, harness }: { entries: CatalogE
                 </span>}
                 <p>{entry.description}</p>
                 {entry.component?.entry && <p className="text-xs text-muted">{t('Entry file', '入口文件')} <code>{entry.component.entry}</code></p>}
-                {!!entry.component?.requires?.length && <p className="text-xs text-muted">
-                  {t('Requires', '依赖')} {entry.component.requires.map(item =>
-                    item.name + (item.optional ? t(' (optional)', '（可选）') : '')).join(t(', ', '、'))}
-                </p>}
+                {entry.component && <Dependencies component={entry.component} />}
                 {entry.upstreamId && <p className="text-xs text-muted">{t('Upstream component', '上游组件')} {entry.upstreamId}</p>}
                 {entry.component?.derivedFrom && <p className="text-xs text-muted">
                   {t('Derived from', '改编自')} <SourcePath origin={entry.component.derivedFrom} />

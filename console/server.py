@@ -816,8 +816,10 @@ def baseline_result(run_id):
 def api_health() -> dict:
     live, rows = live_drivers(), all_rows()
     _base, _model, _key, missing = explain_config()
-    return health.describe(live, rows, runs=RUNS, explain_missing=missing,
-                           lookup=find_run, read_json=read_json)
+    result = health.describe(live, rows, runs=RUNS, explain_missing=missing,
+                             lookup=find_run, read_json=read_json)
+    result['quick_customization'] = bool(os.environ.get('HG_PREVIEW_SOCKET'))
+    return result
 
 
 def api_run(run_id: str) -> dict | None:

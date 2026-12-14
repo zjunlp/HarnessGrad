@@ -1,0 +1,150 @@
+import { FieldLabel } from '../../components/primitives/Feedback';
+import Select from '../../components/primitives/Select';
+import { useI18n } from '../../core/preferences';
+import type { PreviewSettings, Protocol } from '../../../../../customization/src/settings-contract';
+import type { Harness } from '../../../../../customization/contract';
+import { describeSearch } from './searchStatus';
+import { editions, providerNames } from './settingsMessages';
+import { editSearch, keepKey, searchDraft, searchEndpoint, type Section, type SettingsDraft } from './settingsInput';
+
+type Fields = {
+  saved: PreviewSettings;
+  draft: SettingsDraft;
+  change: (patch: Partial<SettingsDraft>) => void;
+  busy: boolean;
+};
+
+function Input({ name, label, value, onChange, placeholder, secret, optional }: {
+  name: string; label: string; value: string; onChange: (value: string) => void; placeholder?: string;
+  secret?: boolean; optional?: boolean;
+}) {
+  return <label className="field">
+    <FieldLabel required={!optional}>{label}</FieldLabel>
+    <input className="input" id={'preview-settings-' + name} type={secret ? 'password' : 'text'}
+      autoComplete={secret ? 'new-password' : 'off'} autoCapitalize="none" spellCheck={false}
+      value={value} placeholder={placeholder} onChange={e => onChange(e.currentTarget.value)} />
+  </label>;
+}
+
+function Credential({ section, saved, draft, change }: Fields & { section: Exclude<Section, 'network'> }) {
+  const { t } = useI18n();
+  const keep = keepKey(saved, draft, section);
+  const optional = section === 'search' && draft.search.provider === 'searxng';
+  const removing = optional && draft.search.clearKey;
+  return <div className="field">
+    <Input name={section + '-key'} label={t('API key', 'API 密钥')} secret value={draft[section].apiKey}
+      optional={keep || optional}
+      placeholder={removing ? t('Will be removed on save', '保存后移除密钥')
+        : keep ? t('Configured, leave blank to keep', '已配置，留空沿用')
+          : optional ? t('Optional', '选填') : t('Enter an API key', '请填写 API 密钥')}
+      onChange={apiKey => change(section === 'search' ? { search: editSearch(draft.search, { apiKey }) }
+        : { [section]: { ...draft[section], apiKey } })} />
+    {optional && keep && <label className="flex items-center gap-1.5 text-xs text-muted">
+      <input type="checkbox" checked={removing} onChange={e => change({ search: editSearch(draft.search, { clearKey: e.currentTarget.checked }) })} />
+      {t('Remove the saved key', '移除已保存的密钥')}
+    </label>}
+  </div>;
+}
+
+export function ModelSettingsFields(props: Fields & { section: 'planner' | 'actor'; harness: Harness; chooseHarness: (h: Harness) => void }) {
+  const { t } = useI18n();
+  const { section, draft, change, busy, harness, chooseHarness } = props;
+  const data = draft[section];
+  return <>
+    <Input name={section + '-url'} label={t('Base URL', '服务地址')} value={data.baseUrl} placeholder="https://api.example.com/v1"
+      onChange={baseUrl => change({ [section]: { ...data, baseUrl, apiKey: '' } })} />
+    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+      <Input name={section + '-model'} label={t('Model name', '模型名称')} value={data.model}
+        onChange={model => change({ [section]: { ...data, model } })} />
+      {section === 'planner'
+        ? <div className="field">
+          <label htmlFor="preview-settings-protocol"><FieldLabel>{t('API protocol', 'API 协议')}</FieldLabel></label>
+          <Select id="preview-settings-protocol" disabled={busy} value={draft.planner.wireApi}
+            options={[
+              ...(!draft.planner.wireApi ? [{ value: '', label: t('Choose protocol', '请选择协议'), disabled: true }] : []),
+              { value: 'openai-completions', label: 'Chat Completions' }, { value: 'openai-responses', label: 'Responses' },
+            ]}
+            onValueChange={value => change({ planner: { ...draft.planner, wireApi: value as Protocol } })} />
+        </div>
+        : <div className="field">
+          <label htmlFor="preview-settings-harness"><FieldLabel>{t('Test protocol', '测试所用协议')}</FieldLabel></label>
+          <Select id="preview-settings-harness" disabled={busy} value={harness}
+            options={[{ value: 'codex', label: 'Codex (Responses)' }, { value: 'pi', label: 'Pi (Chat Completions)' }]}
+            onValueChange={value => chooseHarness(value as Harness)} />
+        </div>}
+    </div>
+    <Credential {...props} />
+  </>;
+}
+
+export function SearchSettingsFields(props: Fields & { current: boolean; showNetwork: () => void }) {
+  const { t } = useI18n();
+  const { saved, draft, busy, change, current, showNetwork } = props;
+  const { search } = draft;
+  const { provider } = search;
+  const options = [{ value: 'disabled', label: t('No web search', '不使用通用网页搜索') },
+    { value: 'native', label: t('Model-native search', '模型原生搜索') },
+    ...saved.services.map(item => ({ value: item.id, label: t(providerNames[item.id] || item.label, item.label) }))];
+  const service = saved.services.find(item => item.id === provider);
+  const status = current ? describeSearch(saved.search.status, t) : undefined;
+  return <>
+    <div className="preview-file-columns">
+      <div className="field">
+        <label htmlFor="preview-settings-provider"><FieldLabel>{t('Search service', '搜索服务')}</FieldLabel></label>
+        <Select id="preview-settings-provider" disabled={busy} value={provider} options={options.some(option => option.value === provider)
+          ? options : [{ value: provider, label: t('Unknown provider', '未知搜索服务'), disabled: true }, ...options]}
+          onValueChange={value => change({ search: searchDraft(saved, value) })} />
+      </div>
+      {!!service?.engines.length && <div className="field">
+        <label htmlFor="preview-settings-engine"><FieldLabel>{provider === 'minimax' ? t('Region', '地区') : t('Edition', '搜索版本')}</FieldLabel></label>
+        <Select id="preview-settings-engine" value={search.engine} disabled={busy}
+          options={service.engines.map(row => ({ value: row.id, label: t(editions[row.id] || row.label, row.label) }))}
+          onValueChange={engine => change({ search: editSearch(search, { engine }) })} />
+      </div>}
+    </div>
+    {provider === 'native' && <p className="text-sm text-muted [overflow-wrap:anywhere]">
+      {t('Uses the customization model and its API key.', '使用定制模型及其 API 密钥。')}
+      {!draft.reset.planner && <span className="ms-1 font-medium text-ink">{draft.planner.model}</span>}
+    </p>}
+    {searchEndpoint(provider) && <Input name="search-url" label={t('Service URL', '服务地址')} value={search.url}
+      placeholder={provider === 'aliyun' ? 'https://example.opensearch.aliyuncs.com' : 'https://search.example.com/search'}
+      onChange={url => change({ search: editSearch(search, { url }) })} />}
+    {provider === 'aliyun' && <Input name="search-workspace" label={t('Workspace', '工作空间')} value={search.workspace}
+      optional placeholder="default" onChange={workspace => change({ search: editSearch(search, { workspace }) })} />}
+    {service && <Credential {...props} section="search" />}
+    {!draft.reset.network && !draft.network.enabled
+      ? <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+        {t('All online research is off.', '联网研究已全部关闭。')}
+        <button type="button" className="btn btn--sm" onClick={showNetwork}>{t('Network settings', '前往联网设置')}</button>
+      </div>
+      : provider === 'disabled'
+        ? <p className="field__hint">{t('Crossref and public pages are still available when online research is on.',
+          '联网研究开启时，仍可检索 Crossref 文献和读取公开网页。')}</p>
+        : status && <p className="flex flex-wrap items-center gap-2 text-xs text-muted">
+          <span className="badge">{status.status}</span>
+          {provider === 'native' && <span>{status.label}</span>}
+          {saved.search.status.state !== 'ready' && status.detail}
+        </p>}
+  </>;
+}
+
+export function NetworkSettingsFields({ draft, change }: Fields) {
+  const { t } = useI18n();
+  const { network } = draft;
+  return <>
+    <label className="flex items-center gap-2 font-medium">
+      <input type="checkbox" id="preview-settings-enabled" checked={network.enabled}
+        onChange={e => change({ network: { ...network, enabled: e.currentTarget.checked } })} />
+      {t('Allow online research', '启用联网研究')}
+    </label>
+    <p className="-mt-1.5 text-xs text-muted">
+      {t('This switch controls web search, Crossref and public page reading.', '此开关控制网页搜索、Crossref 文献检索和公开网页读取。')}
+    </p>
+    <Input name="proxy" label={t('Proxy for public downloads', '网页读取代理')} value={network.proxy} optional
+      placeholder="http://proxy.example.com:8080" onChange={proxy => change({ network: { ...network, proxy } })} />
+    <p className="-mt-1.5 text-xs text-muted">
+      {t('Direct by default. The agent can use this proxy for individual public downloads. Search and model requests are unaffected.',
+        '默认直连。配置后，定制 Agent 可按次选择用它下载公开资料。搜索和模型请求不受影响。')}
+    </p>
+  </>;
+}

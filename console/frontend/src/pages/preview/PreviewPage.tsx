@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Skeleton } from '../../components/primitives/Feedback';
 import { Drawer } from '../../components/patterns/Drawer';
 import PageHeader from '../../components/primitives/PageHeader';
@@ -74,9 +74,6 @@ function Header({ runId, projectId, offline, onRegistryClose }: {
     if (panel === 'library') onRegistryClose?.();
     setPanel(undefined);
   }
-  useEffect(() => {
-    document.title = 'HarnessGrad | ' + title;
-  }, [title]);
   return <><PageHeader title={title} badge={offline &&
     <span className="badge badge--warn">{t('Offline simulation', '离线模拟')}</span>}
     actions={<>

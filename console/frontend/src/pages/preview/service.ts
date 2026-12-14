@@ -9,6 +9,8 @@ export { finished };
 export const previewHref = '/domain.html?preview=1';
 export const runHref = (id: string) => previewHref + '&run=' + encodeURIComponent(id);
 export const statusPath = '/api/preview/status';
+export const settingsPath = '/api/preview/settings';
+export const settingsSaved = 'preview-settings-saved';
 export const projectStatusPath = (runId: string) => statusPath + '?runId=' + encodeURIComponent(runId);
 export const runsPath = '/api/preview/runs';
 export type RunControl = 'pause' | 'resume' | 'cancel';

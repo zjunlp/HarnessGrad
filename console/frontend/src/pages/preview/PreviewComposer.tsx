@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Tooltip } from '../../components/primitives/Feedback';
-import Popover from '../../components/primitives/Popover';
-import Select, { SelectChevron } from '../../components/primitives/Select';
+import Select from '../../components/primitives/Select';
 import { ApiError, postJson } from '../../core/http';
-import { navigate, useNavigationGuard } from '../../core/navigation';
+import { navigate, updateConsoleQuery, useConsoleLocation, useNavigationGuard } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
@@ -13,8 +12,8 @@ import { components, harnessName, incompatibleWith, requiredHarness } from './co
 import { CaseFields, ReferenceField } from './PreviewFields';
 import { baselines, changeTrial, checkIssue, harnessOptions, initialInput, startRequest, unusedTools, type Draft, type Edit } from './previewInput';
 import { beginSubmission, completeSubmission, receipts, type Submission } from './previewOperations';
-import { describeSearch } from './searchStatus';
-import { problem, projectStatusPath, runHref, runsPath } from './service';
+import PreviewSettingsDialog from './PreviewSettingsDialog';
+import { problem, projectStatusPath, runHref, runsPath, settingsSaved } from './service';
 
 type ComposerProps = Edit & {
   status: ReturnType<typeof useResource<Status>>;
@@ -42,28 +41,6 @@ export function Models({ config }: { config: Status | Run }) {
     {config.planner && <span>{t('Customization', '定制')} {config.planner}</span>}
     {config.actor && <span>{t('Answers', '答题')} {config.actor}</span>}
   </>;
-}
-
-function Environment({ config }: { config: Status }) {
-  const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-  const { label, status, detail } = describeSearch(config.search, t);
-  return <Popover id="preview-environment" open={open} onOpenChange={setOpen}
-    width={336} align="end" anchorClassName="btn btn--ghost btn--sm gap-1 rounded-full text-muted"
-    panelClassName="text-sm [overflow-wrap:anywhere]"
-    label={<>{t('Web search', '联网搜索')} <SelectChevron /></>}>
-    {() => <div className="grid gap-2 p-4 text-start">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-medium">{label}</span>
-        <span className="badge">{status}</span>
-      </div>
-      <p>{detail}</p>
-      {config.mode === 'live' && <p className="border-t border-line pt-2 text-xs leading-relaxed text-muted">
-        {t('The customization service sets both models at startup. Legacy settings do not affect them.',
-          '定制模型和答题模型由定制服务的启动配置指定，旧版设置不影响这两个模型。')}
-      </p>}
-    </div>}
-  </Popover>;
 }
 
 const receiptChanged = 'preview-submission-change';
@@ -104,6 +81,8 @@ export default function PreviewComposer(props: ComposerProps) {
   const { status, onCreated, parent, reuseSkill, omitSkill, clarify = false, onClose } = props;
   const edit = { parent, reuseSkill, omitSkill, clarify };
   const { t } = useI18n();
+  const settingsLink = useConsoleLocation().searchParams.get('settings') === '1' && !parent;
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [original] = useState(() => initialInput(edit));
   const [draft, setDraft] = useState(original);
   const [withTrial, setWithTrial] = useState(Boolean(reuseSkill || original.trial || original.expected));
@@ -172,12 +151,16 @@ export default function PreviewComposer(props: ComposerProps) {
     : unavailable || invalid || (!draft.goal.trim() ? t('Enter a goal', '请填写定制需求')
       : clarify && !draft.reply.trim() ? t('Reply to the question', '请补充问题的答案')
         : reuseSkill && !draft.trial.trim() ? t('Enter a test input', '请填写试用输入') : '');
-  const disabled = !config?.available || busy || Boolean(requirement);
+  const disabled = !config?.available || busy || status.refreshing || Boolean(requirement);
 
   useNavigationGuard(dirty || busy ? () => leaving.current ? null : pending
     ? t('Submission in progress. Leave this page?', '正在提交，确定离开此页吗？')
     : t('Discard your edits?', '要放弃尚未提交的修改吗？') : null);
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    window.addEventListener(settingsSaved, status.refresh);
+    return () => window.removeEventListener(settingsSaved, status.refresh);
+  }, [status.refresh]);
 
   function update(patch: Partial<Draft>) {
     setDraft(value => ({ ...value, ...patch }));
@@ -381,8 +364,8 @@ export default function PreviewComposer(props: ComposerProps) {
         </div>
       </div>
     </div>
-    {config && <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted [overflow-wrap:anywhere]">
-      {!parent && !draft.goal && !draft.trial && !draft.expected && !draft.reference && !draft.files && !withCheck && config.example &&
+    <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted [overflow-wrap:anywhere]">
+      {!parent && !draft.goal && !draft.trial && !draft.expected && !draft.reference && !draft.files && !withCheck && config?.example &&
         <button type="button" id="preview-example" className="btn btn--ghost btn--sm rounded-full text-accent-ink"
           disabled={busy} onClick={fillExample}>
           <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none"
@@ -391,16 +374,27 @@ export default function PreviewComposer(props: ComposerProps) {
           </svg>
           {t('Try an example', '填入示例')}
         </button>}
-      <Models config={config} />
-      <Environment config={config} />
-      {!reuseSkill && config.catalog && <PreviewCatalog entries={config.catalog} harness={harness} />}
-    </div>}
+      {config && <Models config={config} />}
+      <button type="button" id="preview-environment-trigger" aria-haspopup="dialog" disabled={busy}
+        className="btn btn--ghost btn--sm rounded-full text-muted" onClick={() => setSettingsOpen(true)}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+          <path d="M2 5h2m4 0h6M2 11h6m4 0h2" /><circle cx="6" cy="5" r="2" /><circle cx="10" cy="11" r="2" />
+        </svg>
+        {t('Models & network', '模型与联网设置')}
+      </button>
+      {!reuseSkill && config?.catalog && <PreviewCatalog entries={config.catalog} harness={harness} />}
+    </div>
   </form>;
-  if (!parent) return form;
+  const settings = (settingsOpen || settingsLink) && <PreviewSettingsDialog harness={harness}
+    onClose={() => {
+      setSettingsOpen(false);
+      if (settingsLink) void updateConsoleQuery(params => params.delete('settings'), { replace: true });
+    }} />;
+  if (!parent) return <>{form}{settings}</>;
   function dismiss() {
     if (!busy) onClose?.();
   }
-  return <dialog ref={dialog} className="dialog preview-edit" aria-labelledby="preview-edit-heading"
+  return <><dialog ref={dialog} className="dialog preview-edit" aria-labelledby="preview-edit-heading"
     onCancel={event => { event.preventDefault(); dismiss(); }} onClick={event => closeOnBackdrop(event, dismiss)}>
     <h2 className="text-lg font-semibold" id="preview-edit-heading">
       {clarify ? t('Answer a question', '补充信息') : omitSkill ? t('Check one component', '核对单个组件的作用')
@@ -413,7 +407,7 @@ export default function PreviewComposer(props: ComposerProps) {
         : reuseSkill ? t('Compare this version on a new input using the same components.', '沿用这个版本的组件，换一条输入做对比。')
           : t('Revise this version. Earlier runs stay in project history.', '在这个版本上继续修改，原记录会保留在项目历史里。')}</p>
     {form}
-  </dialog>;
+  </dialog>{settings}</>;
 }
 
 export function EditDialog(props: Edit & { parent: Run; onCreated: (run: Run) => void; onClose: () => void }) {

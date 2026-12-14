@@ -1,0 +1,47 @@
+// Service names, editions and fixed probe diagnostics are returned in Chinese.
+export const providerNames: Record<string, string> = {
+  zhipu: 'Zhipu Web Search', aliyun: 'Alibaba Cloud OpenSearch', tencent: 'Tencent Yuanbao', kimi: 'Kimi Web Search',
+  minimax: 'MiniMax M Plan', stepfun: 'StepFun Web Search', 'doubao-custom': 'Doubao Custom', 'doubao-global': 'Doubao Global',
+  baidu: 'Baidu Search',
+};
+export const editions: Record<string, string> = { cn: 'Mainland China', global: 'Global', standard: 'Standard', turbo: 'Turbo', pro: 'Pro' };
+
+const messages: Record<string, string> = {
+  '已确认原生搜索完成。': 'Confirmed that native search completed.',
+  '搜索服务已返回可解析的结果。': 'The search service returned usable results.',
+  '搜索服务连接正常，本次查询无结果。': 'Connected to the search service. This query returned no results.',
+  'Chat Completions 已返回完整的流式回复。': 'Chat Completions returned a complete streamed reply.',
+  'Responses 已返回完整的流式回复。': 'Responses returned a complete streamed reply.',
+  '模型已响应，但未收到可确认的检索记录。': 'The model replied without confirming a search.',
+  '模型服务报告原生搜索失败。': 'The model reported a native search failure.',
+  '尚未适配该模型的原生搜索。': 'Native search is not integrated for this model.',
+  '尚未适配该模型请求协议。': 'Native search is not integrated for this protocol.',
+  '尚未适配该模型服务地址或区域。': 'Native search is not integrated for this endpoint or region.',
+  '未适配每次请求必定搜索的专用模型。': 'Models that always search are not integrated.',
+  '该模型不支持原生搜索。': 'This model does not support native search.',
+  '该模型不支持所选协议下的原生搜索。': 'This model does not support native search with the selected protocol.',
+  '搜索测试未完成，请检查服务配置、访问权限和网络连接。': 'Search test failed. Check the settings, permissions and network.',
+  '模型未返回完整的流式回复，请检查请求协议。': 'The streamed reply was incomplete. Check the protocol.',
+  '模型测试已取消或超时。': 'The model test was cancelled or timed out.',
+  '模型认证失败，请检查密钥和权限。': 'Authentication failed. Check the API key and permissions.',
+  '未找到模型或接口，请检查模型名称和地址。': 'Model or endpoint not found. Check the name and URL.',
+  '模型服务限流或额度不足，请稍后重试。': 'The model service reached a rate or quota limit. Try again later.',
+  '模型接口返回重定向，请直接填写最终地址。': 'The model endpoint redirected the request. Enter the final URL.',
+  '模型接口拒绝该请求，请检查协议和模型配置。': 'The model rejected the request. Check the protocol and model settings.',
+  '模型服务暂时不可用，请稍后重试。': 'The model service is temporarily unavailable.',
+  '无法连接模型服务，请检查地址和网络。': 'Could not reach the model. Check the URL and network.',
+  '请检查模型服务地址和请求协议，非本机地址需要 HTTPS。': 'Check the model URL and protocol. Remote addresses require HTTPS.',
+  '请使用公网 HTTPS 地址或明确指定本机回环地址。': 'Use a public HTTPS URL or specify a loopback address.',
+  '请检查模型地址和请求协议。': 'Check the model URL and protocol.',
+  '请检查模型名称和密钥。': 'Check the model name and API key.',
+  '请勿将 API 密钥填入其他字段。': 'Enter the API key only in its dedicated field.',
+  '请检查模型名称，密钥应填入单独的密钥栏。': 'Check the model name and enter the key in its dedicated field.',
+  '请检查 API 密钥，不可包含空白。': 'Check the API key. Spaces are not allowed.',
+  '请检查 HG_CUSTOMIZATION_SEARCH_URL': 'Check the search service address.',
+  '请检查 HG_CUSTOMIZATION_SEARCH_WORKSPACE': 'Check the search workspace.',
+  '请检查搜索服务和密钥。': 'Check the search provider and API key.',
+};
+
+export function settingsMessage(message: string, t: (en: string, zh: string) => string) {
+  return t(Object.hasOwn(messages, message) ? messages[message] : message, message);
+}

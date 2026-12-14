@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { navigate } from '../core/navigation'
 import { useI18n } from '../core/preferences'
-import { navSections } from './routes'
-import type { Label, NavItem } from './routes'
+import type { Label, NavItem, NavSection } from './routes'
 import { ShellIcon, type ShellIconName } from './ShellIcon'
 import { closeOnBackdrop, useDialog } from './useDialog'
 
@@ -27,11 +26,6 @@ const actions: readonly ActionItem[] = [
 type Item = NavItem | ActionItem
 type Group = { title: Label; items: readonly Item[] }
 
-const groups: readonly Group[] = [
-  ...navSections.map(({ title, items }) => ({ title: title ?? ['Workspaces', '工作区'] as const, items })),
-  { title: ['Appearance and navigation', '外观与导航'], items: actions },
-]
-
 function Highlight({ text, query }: { text: string; query: string }) {
   const index = query ? text.toLocaleLowerCase().indexOf(query) : -1
   return index < 0 ? <>{text}</> : <>{text.slice(0, index)}
@@ -39,7 +33,8 @@ function Highlight({ text, query }: { text: string; query: string }) {
   </>
 }
 
-export function CommandDialog({ open, onClose, onAction }: {
+export function CommandDialog({ sections, open, onClose, onAction }: {
+  sections: readonly NavSection[]
   open: boolean
   onClose: () => void
   onAction: (action: ShellAction) => void
@@ -51,7 +46,10 @@ export function CommandDialog({ open, onClose, onAction }: {
   const lastPointer = useRef<{ x: number; y: number } | null>(null)
   const [query, setQuery] = useState('')
   const [selection, setSelection] = useState({ index: 0, pointer: false })
-  const index = selection.index
+  const groups: readonly Group[] = [
+    ...sections.map(({ title, items }) => ({ title: title ?? ['Workspaces', '工作区'] as const, items })),
+    { title: ['Appearance and navigation', '外观与导航'], items: actions },
+  ]
   const normalized = query.trim().toLocaleLowerCase()
   const results = groups.map(({ title, items }) => ({
     title,
@@ -60,6 +58,7 @@ export function CommandDialog({ open, onClose, onAction }: {
         .join(' ').toLocaleLowerCase().includes(normalized)),
   })).filter(group => group.items.length)
   const matches = results.flatMap(group => group.items)
+  const index = selection.index < matches.length ? selection.index : 0
 
   useLayoutEffect(() => {
     if (open) search.current?.focus()

@@ -17,7 +17,10 @@ export default function DiscardDialog() {
     <dialog ref={dialog} className="dialog max-w-md" role="alertdialog"
       aria-labelledby="discard-heading" aria-describedby="discard-message"
       onPointerDown={(event) => event.stopPropagation()}
-      onClick={closeOnBackdrop} onClose={() => settleConfirmation(false, request)}>
+      onClick={closeOnBackdrop} onClose={event => {
+        // A delayed close from the previous prompt can arrive after this dialog reopened.
+        if (!event.currentTarget.open) settleConfirmation(false, request);
+      }}>
       <form className="grid gap-4" method="dialog" onSubmit={(event) => {
         event.preventDefault();
         settleConfirmation(true, request);

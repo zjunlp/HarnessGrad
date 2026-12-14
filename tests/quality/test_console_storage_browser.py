@@ -69,6 +69,7 @@ def test_storage_boundary(blocked):
             playwright.expect(page.get_by_role('dialog', name='Settings')).to_be_visible()
             playwright.expect(page.locator('#sh-set-close')).to_be_focused()
             assert page.locator('#sh-language').is_visible()
+            playwright.expect(page.locator('#sh-set-quick')).to_have_count(0)
             page.locator('#sh-theme [data-theme="dark"]').click()
             playwright.expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
             playwright.expect(page.locator('#sh-env')).to_have_attribute('data-state', 'ok')
@@ -125,6 +126,142 @@ def test_storage_boundary(blocked):
         assert all(method == 'GET' for method, _ in requests)
         context.close()
         browser.close()
+
+
+@pytest.mark.parametrize('quick', [True, False])
+def test_quick_navigation_uses_the_same_routes_for_sidebar_and_commands(quick):
+    expect = playwright.expect
+    suffix = '?preview=1' if quick else ''
+    domain, plugins = '/domain.html' + suffix, '/plugins.html' + suffix
+    label = '快速定制' if quick else '领域定制'
+
+    def serve(route):
+        if route.request.url == BASE + '/api/health':
+            return route.fulfill(json={'running': [], 'quick_customization': quick})
+        if route.request.url == BASE + '/api/preview/runs':
+            return route.fulfill(json=[])
+        if route.request.url == BASE + '/api/preview/catalog':
+            return route.fulfill(json=[{
+                'id': 'demo/record@1.0.0', 'version': '1.0.0', 'name': 'record',
+                'source': 'customization/catalog/record', 'description': 'Keep identifiers.',
+            }])
+        if route.request.url == BASE + '/api/preview/catalog?id=demo%2Frecord%401.0.0':
+            return route.fulfill(json={'markdown': 'Review the sample.', 'files': {'example.csv': 'id,weight'}})
+        if route.request.url == BASE + '/api/preview/status':
+            return route.fulfill(json={'mode': 'offline', 'available': True, 'planner': 'fixture',
+                                       'actor': 'fixture', 'catalog': [], 'harnesses': [{'id': 'codex', 'versions': ['1']}],
+                                       'example': {'goal': 'fixture', 'trial': 'fixture'}})
+        return serve_console(route)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        try:
+            page = browser.new_page(locale='zh-CN', reduced_motion='reduce')
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.route('**/*', serve)
+            sidebar = page.locator('#sidebar')
+            active = sidebar.locator('.nav-item[aria-current="page"]')
+            commands = page.locator('#sh-commands')
+
+            def check(path):
+                expect(page).to_have_url(BASE + path)
+                expect(active).to_have_attribute('href', path)
+                expect(sidebar.locator('.sh-nav-indicator')).to_be_visible()
+
+            # A legacy bookmark stays put even when the service enables quick customization.
+            page.goto(BASE + '/plugins.html')
+            expect(active).to_have_attribute('href', plugins)
+            expect(page).to_have_url(BASE + '/plugins.html')
+            sidebar.get_by_role('link', name=label, exact=True).click()
+            check(domain)
+            sidebar.get_by_role('link', name='插件库', exact=True).click()
+            check(plugins)
+            if quick:
+                page.locator('#preview-library-search').fill('record')
+                page.locator('[data-component="demo/record@1.0.0"]').click()
+                details = page.locator('#preview-library-panel')
+                expect(details.locator('pre')).to_have_text('Review the sample.')
+                page.locator('#preview-component-file').click()
+                page.get_by_role('option', name='example.csv').click()
+                expect(details.locator('pre')).to_have_text('id,weight')
+                page.keyboard.press('Escape')
+                expect(details).not_to_be_visible()
+            for chord, name, path in [('Meta+k', label, domain), ('Control+k', '插件库', plugins)]:
+                page.keyboard.press(chord)
+                commands.get_by_role('searchbox').fill(name)
+                expect(commands.locator('.command-result')).to_have_count(1)
+                page.keyboard.press('Enter')
+                check(path)
+            page.go_back()
+            check(domain)
+            assert not errors
+        finally:
+            browser.close()
+
+
+def test_quick_customization_settings_are_global_and_separate_from_legacy_edits():
+    expect = playwright.expect
+    settings = {
+        'revision': 'r1',
+        'planner': {'baseUrl': 'https://example.test/v1', 'model': 'fixture', 'wireApi': 'openai-completions',
+                    'hasKey': True, 'overridden': False},
+        'actor': {'baseUrl': '', 'model': '', 'hasKey': False, 'overridden': False},
+        'network': {'enabled': False, 'proxy': '', 'overridden': False},
+        'search': {'provider': 'disabled', 'hasKey': False, 'overridden': False,
+                   'status': {'provider': 'disabled', 'state': 'off', 'label': 'Off'}},
+        'services': [],
+    }
+    writes = []
+
+    def serve(route):
+        request = route.request
+        if request.url == BASE + '/api/health':
+            return route.fulfill(json={'running': [], 'quick_customization': True})
+        if request.url == BASE + '/api/preview/settings':
+            if request.method == 'POST':
+                writes.append(request.post_data_json)
+            return route.fulfill(json=settings)
+        return serve_console(route)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f'Chromium unavailable: {exc}')
+        try:
+            page = browser.new_page(locale='en-US')
+            page.route('**/*', serve)
+            for path in ['/', '/plugins.html']:
+                page.goto(BASE + path)
+                page.locator('#shell-open-settings').click()
+                quick = page.locator('#sh-set-quick')
+                expect(quick).to_have_accessible_name('Quick customization')
+                page.locator('[data-section="models"]').click()
+                expect(page.locator('[aria-controls="sh-model-customization"]')).to_have_text('Legacy customization')
+                page.get_by_role('button', name='Legacy network').click()
+                proxy = page.locator('#sh-customization-web-proxy-url')
+                proxy.fill('http://pending.test:8000')
+                previous = page.url
+                page.evaluate("window.addEventListener('preview-settings-saved', () => window.wasSaved = true)")
+                quick.click()
+                expect(page.locator('#sh-set')).not_to_be_visible()
+                expect(page.locator('#preview-settings-planner-model')).to_have_value('fixture')
+                page.locator('#preview-settings-tab-network').click()
+                page.locator('#preview-settings-enabled').check()
+                page.locator('#preview-settings-save').click()
+                expect(page.locator('#preview-settings-message')).to_have_text('Settings saved.')
+                page.keyboard.press('Escape')
+                expect(quick).to_be_focused()
+                expect(proxy).to_have_value('http://pending.test:8000')
+                assert page.evaluate('window.wasSaved')
+                assert page.url == previous
+            assert writes == [{'revision': 'r1', 'network': {'enabled': True, 'proxy': ''}}] * 2
+        finally:
+            browser.close()
 
 
 def test_settings_tabs_are_stable_while_models_load_and_preserve_drafts():

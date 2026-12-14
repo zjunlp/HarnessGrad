@@ -6,6 +6,8 @@ import type { ImportInput, RegistryDetail, RegistryInspection, RegistryList, Rel
 import { componentKinds } from '../../../../../customization/src/component-contract';
 import { ComponentFilters, SourcePath } from './PreviewCatalog';
 import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent } from './componentTypes';
+import ImportInventoryView, { AvailabilityBadge, AvailabilityReasons, Dependencies } from './ImportInventoryView';
+import { availabilityLabel, canDistribute, importSummary } from './importInventory';
 import PluginHeading from './PluginHeading';
 import RegistryInspectionView from './RegistryInspectionView';
 import { selectedImport } from './registryInspection';
@@ -59,14 +61,15 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const state = {
-    published: t('Published', '已发布'), draft: t('Review', '待审核'), withdrawn: t('Withdrawn', '已撤回'),
+    published: t('Published', '已发布'), draft: t('Draft', '草稿'), withdrawn: t('Withdrawn', '已撤回'),
   };
   const scopes = { private: t('Private to this service', '本服务私人目录'), project: t('Current project', '本项目共享目录') };
   const sources = { github: 'GitHub', zip: 'ZIP', index: t('Public index', '公开索引'),
     local: t('Local folder', '本机文件夹'), run: t('Delivery', '运行交付包') };
   const loading = busy || !list;
   const entries = list?.entries.filter(item => matchesComponent(item, filterKind, filter, t,
-    [item.kind, sources[item.kind], item.subdir, item.upstream?.id, item.upstreamSource, scopes[item.scope]])) ?? [];
+    [item.kind, sources[item.kind], item.subdir, item.upstream?.id, item.upstreamSource, scopes[item.scope],
+      state[item.state], availabilityLabel(item.availability, t, item.state), ...(item.availability?.reasons ?? [])])) ?? [];
   const groups = groupComponents<RegistryEntry>(entries, catalogPlugin, item => item.scope);
 
   function clearInspection() {
@@ -130,6 +133,12 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
       }
       if (action === 'inspect') {
         const next = await getJson<RegistryDetail>(endpoint('/' + key));
+        setList(current => current && {
+          ...current, entries: current.entries.map(item => item.key === next.entry.key ? next.entry : item),
+        });
+        if (selected[next.entry.key] && (next.entry.state !== 'published' || !canDistribute(next.entry))) {
+          editRelease(next.entry);
+        }
         setReviewed(false);
         setDetail(next);
         return;
@@ -169,12 +178,8 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
       setReviewed(false);
       setFilter('');
       setFilterKind('');
-      if (result.created) {
-        const count = result.created.length;
-        setMessage(count ? t('Drafts ready for review', '新增待审核版本') + ' ' + count
-          : t('The source files have not changed.', '来源文件没有变化。'));
-      }
-      if (action === 'publish') setMessage(t('Available for new runs.', '新定制可以选用此版本。'));
+      if (result.created) setMessage(importSummary(result.created, result.entries, t));
+      if (action === 'publish') setMessage(t('Version published.', '版本已发布。'));
       if (action === 'withdraw') setMessage(t('Withdrawn. The record remains in history.', '已撤回，历史记录仍保留。'));
     } catch (e) {
       setError(problem(e, t('Could not complete the library action.', '插件库操作未完成。')));
@@ -188,6 +193,8 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
     const type = skill.kind ?? entry.component?.kind;
     const path = skill.entry ?? entry.component?.entry;
     const plugin = catalogPlugin(entry) ?? skill.plugin;
+    const distribute = canDistribute(entry);
+    const pendingReview = distribute && entry.state === 'draft';
     return <section className="grid min-w-0 gap-4 text-sm [overflow-wrap:anywhere]">
       <button className="btn btn--sm justify-self-start" type="button" disabled={busy}
         onClick={() => { setDetail(undefined); setError(''); }}>← {t('All versions', '全部版本')}</button>
@@ -196,8 +203,15 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
         <h3 className="flex flex-wrap items-center gap-2 text-base font-semibold">
           {entry.name} <span className="text-xs font-normal text-muted">{t('Component version', '组件版本')} {entry.version}</span>
           <span className="badge">{componentLabel(type, t)}</span>
+          {harnessLimit(skill, t) && <span className="text-xs font-normal text-muted">{harnessLimit(skill, t)}</span>}
+          <AvailabilityBadge availability={entry.availability} state={entry.state} />
         </h3>
-        <p>{componentUsage(type, t)}</p>
+        <p>{entry.description}</p>
+        {!distribute ? <div className="grid gap-1 rounded-lg bg-inset p-3">
+          <p className="text-xs font-medium">{t('Unavailable for runs or distribution. Refresh the library to recheck dependencies.',
+            '暂不能用于定制或发版。刷新插件库可重新检查依赖。')}</p>
+          <AvailabilityReasons availability={entry.availability} />
+        </div> : <p>{componentUsage(type, t)}</p>}
         {path && <p>{t('Entry file', '入口文件')} <code>{path}</code></p>}
         <p className="flex flex-wrap gap-x-3 text-xs text-muted">
           <span>{scopes[entry.scope]}</span><span>{state[entry.state]}</span>
@@ -217,6 +231,8 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
           {entry.sha256 && <><dt>SHA-256</dt><dd><code>{entry.sha256}</code></dd></>}
         </dl>
       </div>
+      <ImportInventoryView component={skill} inventory={entry.inventory}
+        originals={entry.hasOriginals ? endpoint('/' + entry.key + '/originals') : undefined} />
       {(entry.componentSha256 || entry.upstream || skill.derivedFrom || skill.entry || skill.runtime || skill.requires?.length || skill.history?.length) &&
         <details className="min-w-0 rounded-lg border border-line p-3">
           <summary className="cursor-pointer font-medium">{t('Provenance and requirements', '上游来源、派生历史和依赖')}</summary>
@@ -224,22 +240,23 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
             {JSON.stringify({ upstream: entry.upstream, ...entry.component, componentSha256: entry.componentSha256 }, null, 2)}
           </pre>
         </details>}
+      <h4 className="font-medium">{t('Component contents', '组件内容')}</h4>
       {Object.entries({ 'SKILL.md': skill.markdown, ...skill.files }).map(([file, content]) =>
         <details key={file} open={file === 'SKILL.md' || file === path} className="min-w-0 rounded-lg border border-line p-3">
           <summary className="cursor-pointer font-mono font-medium">{file}</summary>
           <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-inset p-3 text-xs/5 whitespace-pre-wrap">{content}</pre>
         </details>)}
-      {entry.state === 'draft' && <label className="flex items-start gap-2">
+      {pendingReview && <label className="flex items-start gap-2">
         <input type="checkbox" className="mt-1" checked={reviewed} onChange={e => setReviewed(e.currentTarget.checked)} />
         {t('I reviewed all files and the license. I have permission to use and distribute this version in the selected scope.',
           '我已检查全部文件及许可，有权在所选范围内使用和分发此版本。')}
       </label>}
       {error && <p role="alert" className="error">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        {entry.state === 'draft' && <button type="button" className="btn btn--primary" disabled={!reviewed || busy}
+        {pendingReview && <button type="button" className="btn btn--primary" disabled={!reviewed || busy}
           onClick={() => act('publish', entry.key)}>{t('Publish to ', '发布至') + scopes[entry.scope]}</button>}
-        {entry.state === 'published' && <a className="btn" href={endpoint('/' + entry.key + '/download')} download>
-          {t('Download ZIP', '下载 ZIP')}</a>}
+        {distribute && entry.state === 'published' && <a className="btn" href={endpoint('/' + entry.key + '/download')} download>
+          {t('Download component ZIP', '下载组件 ZIP')}</a>}
         {(entry.kind === 'github' || entry.kind === 'local' || entry.kind === 'index') &&
           <button type="button" className="btn" disabled={busy} onClick={() => act('update', entry.key)}>
             {t('Check for updates', '检查更新')}</button>}
@@ -291,17 +308,20 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
           onClick={() => act('index')}>{t('View index', '查看索引')}</button>
         {index && groupComponents(index.entries, row => row.plugin).map(({ plugin, items }) => <div key={items[0].name} className="grid gap-2">
           {plugin && <PluginHeading plugin={plugin} />}
-          {items.map(row => <label className="flex items-start gap-2" key={row.name}>
-            <input type="radio" className="mt-1" name="index-item" value={row.name} required checked={choice === row.name}
-              onChange={() => setChoice(row.name)} />
-            <span className="grid min-w-0 gap-1 text-xs">
-              <strong>{row.name} {row.version} {row.component && <span className="badge">{componentLabel(row.component.kind, t)}</span>}</strong>
-              <span>{row.description}</span>
-              {row.component?.entry && <span>{harnessLimit(row.component, t)} <code>{row.component.entry}</code></span>}
-              <span>{row.author} {row.license} {row.source}</span>
-              <span className="font-mono text-muted">SHA-256 {row.sha256}</span>
-            </span>
-          </label>)}
+          {items.map(row => <div key={row.name} className="grid min-w-0 gap-1">
+            <label className="flex items-start gap-2">
+              <input type="radio" className="mt-1" name="index-item" value={row.name} required checked={choice === row.name}
+                onChange={() => setChoice(row.name)} />
+              <span className="grid min-w-0 gap-1 text-xs">
+                <strong>{row.name} {row.version} {row.component && <span className="badge">{componentLabel(row.component.kind, t)}</span>}</strong>
+                <span>{row.description}</span>
+                {row.component?.entry && <span>{harnessLimit(row.component, t)} <code>{row.component.entry}</code></span>}
+                <span>{row.author} {row.license} {row.source}</span>
+                <span className="font-mono text-muted">SHA-256 {row.sha256}</span>
+              </span>
+            </label>
+            {row.component && <div className="ms-5"><Dependencies component={row.component} /></div>}
+          </div>)}
         </div>)}
       </>}
       {kind !== 'run' && kind !== 'index' && <>
@@ -338,10 +358,10 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
         </details>
       </>}
       <p className="text-xs text-muted">{scope === 'project'
-        ? t('After review, only this project can discover the version. Drafts stay on this service.',
-          '草稿保留在本服务，审核发布后仅本项目可以选用。')
-        : t('After review, all projects on this service can use your private version. No public upload.',
-          '审核发布后，本服务的所有项目均可使用私人版本。不会上传到公开平台。')}</p>
+        ? t('Only this project can use published versions that pass the checks.',
+          '通过检查并发布的版本仅本项目可以选用。')
+        : t('All projects on this service can use published versions that pass the checks. No public upload.',
+          '通过检查并发布的私人版本可供本服务的所有项目使用，不会上传到公开平台。')}</p>
       <button className="btn btn--primary justify-self-start" disabled={loading || (kind === 'zip' && !file) ||
         (kind === 'index' && !choice) || (!!inspection && !picked.size)} type="submit">
         {busy ? t('Working…', '正在处理…') : inspection
@@ -367,7 +387,8 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
                 <span className="flex flex-wrap items-center gap-2">
                   <strong>{entry.name}</strong> <span className="text-xs text-muted">{plugin && t('Component version ', '组件版本 ')}{entry.version}</span>
                   <span className="badge">{componentLabel(entry.component?.kind, t)}</span>
-                  <span className={'badge ms-auto ' + (entry.state === 'published' ? 'badge--ok' : '')}>{state[entry.state]}</span>
+                  <span className="ms-auto text-xs text-muted">{state[entry.state]}</span>
+                  <AvailabilityBadge availability={entry.availability} state={entry.state} />
                 </span>
                 <span className="line-clamp-2 text-sm text-muted">{entry.description}</span>
                 <span className="flex flex-wrap gap-x-2 text-xs text-muted">
@@ -378,7 +399,7 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
                 </span>
                 <span className="text-xs text-muted">{[entry.source, entry.subdir, entry.ref, entry.upstreamVersion].filter(Boolean).join('  ')}</span>
               </button>
-              {entry.state === 'published' && <label className="flex items-center gap-2 px-2 text-xs">
+              {entry.state === 'published' && canDistribute(entry) && <label className="flex items-center gap-2 px-2 text-xs">
                 <input type="checkbox" disabled={busy} checked={!!selected[entry.key]}
                   onChange={e => editRelease(entry, e.currentTarget.checked ? {} : undefined)} />
                 {t('Include in public release', '选入公开发版包')}

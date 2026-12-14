@@ -4,6 +4,7 @@ import { ToastProvider } from './components/primitives/Toast';
 import { consolePage, useConsoleLocation, type ConsolePage } from './core/navigation';
 import { PreferencesProvider, useI18n } from './core/preferences';
 import PreviewPage from './pages/preview/PreviewPage';
+import PreviewLibraryPage from './pages/preview/PreviewLibraryPage';
 import DomainPage from './pages/domain/DomainPage';
 import EvidencePage from './pages/evidence/EvidencePage';
 import LaunchWorkspace from './pages/experiments/LaunchWorkspace';
@@ -55,7 +56,9 @@ function Console() {
   const url = useConsoleLocation();
   const { t } = useI18n();
   const route = consolePage(url) ?? 'runs';
-  const Page = route === 'domain' && url.searchParams.get('preview') === '1' ? PreviewPage : pages[route];
+  const preview = url.searchParams.get('preview') === '1';
+  const Page = preview && route === 'domain' ? PreviewPage
+    : preview && route === 'plugins' ? PreviewLibraryPage : pages[route];
   return (
     <Shell page={route}>
       <PageBoundary key={route} message={t('This page couldn’t load.', '此页面加载失败。')}

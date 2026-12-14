@@ -14,10 +14,11 @@ import ModelProfileFields, {
 type AssistantResult = { kind: 'saved' | 'failed' } | { kind: 'connection'; count: number }
 type SavedReply<T> = { read: SettingsReply | undefined; value: T }
 
-export default function ModelSettings({ open, visible, view, onNavigate }: {
+export default function ModelSettings({ open, visible, view, quickCustomization, onNavigate }: {
   open: boolean
   visible: boolean
   view: SettingsView
+  quickCustomization: boolean
   onNavigate: (view: SettingsView) => void
 }) {
   const { t } = useI18n()
@@ -34,7 +35,7 @@ export default function ModelSettings({ open, visible, view, onNavigate }: {
     <SegmentedControl label={t('Model purpose', '模型用途')} selection={side}>
       <button type="button" className="btn btn--sm" aria-pressed={side === 'customization'}
         aria-controls="sh-model-customization" onClick={() => selectSide('customization')}>
-        {t('Customize Harness', '定制 Harness')}
+        {quickCustomization ? t('Legacy customization', '旧版定制') : t('Customize Harness', '定制 Harness')}
       </button>
       <button type="button" className="btn btn--sm" aria-pressed={side === 'assistant'}
         aria-controls="sh-model-assistant" onClick={() => selectSide('assistant')}>

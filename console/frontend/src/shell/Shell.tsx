@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import DiscardDialog from '../components/patterns/DiscardDialog'
 import { Tooltip } from '../components/primitives/Feedback'
@@ -24,6 +24,7 @@ import './command-dialog.css'
 interface Health extends RunsHealth {
   platform_content_sha?: string
   runs_count?: number
+  quick_customization?: boolean
 }
 
 type ShellModal = 'settings' | 'commands' | 'shortcuts'
@@ -57,7 +58,9 @@ function RunningRail({ health, count }: { health?: RunsHealth | null; count: num
 }
 
 export default function Shell({ children, page }: { children: ReactNode; page: ConsolePage }) {
-  const active = activeHref(useConsoleLocation())
+  const url = useConsoleLocation()
+  const active = activeHref(url)
+  const preview = url.searchParams.get('preview') === '1'
   const { language, t, resolvedTheme, setTheme, setLanguage, density, setDensity, font,
     collapsed, setCollapsed, width, setWidth, storageUnavailable } = usePreferences()
   // Launch acceptance can precede the driver's appearance in /api/health.
@@ -70,6 +73,8 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
     if (reason === 'launch') watchUntil.current = Date.now() + 5000
     refresh()
   }, [refresh])
+  const quickCustomization = health?.quick_customization === true
+  const sections = useMemo(() => navSections(quickCustomization), [quickCustomization])
   const unavailable = Boolean(healthError)
   const activeRunCount = health?.running?.filter(run => run.run_id).length ?? 0
   const [modal, setModal] = useState<ShellModal | null>(null)
@@ -100,9 +105,10 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
   const revision = !unavailable && shortRevision
 
   useLayoutEffect(() => {
-    const item = navSections.flatMap(section => section.items).find(item => item.href === active)
+    // The sidebar follows service availability. The title follows the open page.
+    const item = navSections(preview).flatMap(section => section.items).find(item => item.href.split('?')[0] === active)
     document.title = item ? 'HarnessGrad · ' + t(...item.label) : 'HarnessGrad Console'
-  }, [active, t])
+  }, [active, preview, t])
 
   useLayoutEffect(() => {
     if (main.current) main.current.scrollTop = 0
@@ -293,12 +299,12 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
           <nav ref={navigation} className="nav" aria-label={t('Console navigation', '控制台导航')}
             onScroll={() => setRailLabel(null)}>
             <span ref={indicator} className="sh-nav-indicator" hidden aria-hidden="true" />
-            {navSections.map(section => (
-              <div className="sh-nav-group" data-independent={!section.title || undefined} key={section.items[0].href}>
+            {sections.map(section => (
+              <div className="sh-nav-group" data-independent={!section.title || undefined} key={section.items[0].icon}>
                 {section.title && <div className="sh-section">{t(...section.title)}</div>}
                 {section.items.map(item => (
-                  <a className="nav-item" href={item.href} key={item.href} aria-label={t(...item.label)}
-                    aria-current={active === item.href ? 'page' : undefined}
+                  <a className="nav-item" href={item.href} key={item.icon} aria-label={t(...item.label)}
+                    aria-current={active === item.href.split('?')[0] ? 'page' : undefined}
                     onPointerEnter={event => showRailLabel(event.currentTarget, t(...item.label))}
                     onPointerLeave={() => setRailLabel(null)}
                     onFocus={event => showRailLabel(event.currentTarget, t(...item.label))}
@@ -342,8 +348,9 @@ export default function Shell({ children, page }: { children: ReactNode; page: C
         ref={focusExit} onClick={toggleFocus} aria-keyshortcuts="Escape">
         <ShellIcon name="focus" />{t('Exit focus mode', '退出聚焦模式')}<kbd>Esc</kbd>
       </button>}
-      <SettingsDialog open={modal === 'settings'} view={settingsView} onNavigate={setSettingsView} onClose={closeModal} />
-      <CommandDialog open={modal === 'commands'} onClose={closeModal} onAction={runAction} />
+      <SettingsDialog open={modal === 'settings'} view={settingsView} onNavigate={setSettingsView}
+        quickCustomization={quickCustomization} onClose={closeModal} />
+      <CommandDialog sections={sections} open={modal === 'commands'} onClose={closeModal} onAction={runAction} />
       <ShortcutsDialog open={modal === 'shortcuts'} onClose={closeModal} page={page} />
       <DiscardDialog />
       {storageUnavailable && modal !== 'settings' && <p role="status" className="sh-storage-warning" id="hg-storage-warning">
