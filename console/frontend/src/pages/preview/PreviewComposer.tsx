@@ -38,7 +38,7 @@ export default function PreviewComposer(props: ComposerProps) {
   const nextCheck = useRef(original.checks.length);
   const withCheck = draft.checks.length > 0;
   const issue = checkIssue(draft);
-  const [version, setVersion] = useState(parent?.codexVersion || '');
+  const [version, setVersion] = useState(parent?.harnessVersion || '');
   const [choice, setChoice] = useState<Harness | undefined>(parent ? parent.harness ?? 'codex' : undefined);
   const [pending, setPending] = useState(false);
   const [reading, setReading] = useState(false);
@@ -53,8 +53,7 @@ export default function PreviewComposer(props: ComposerProps) {
   const harness = choice ?? defaultHarness;
   const label = harness === 'pi' ? 'Pi' : 'Codex';
   const versions = options.find(row => row.id === harness)?.versions ?? [];
-  const selected = version || (harness === 'codex' && versions.includes(config?.codexVersion ?? '') && config?.codexVersion)
-    || versions[0] || '';
+  const selected = version || versions[0] || '';
   const missing = Boolean(config && !versions.includes(selected));
   const busy = pending || reading;
   const dirty = (Object.keys(draft) as (keyof Draft)[]).some(key => key === 'checks'
@@ -63,7 +62,7 @@ export default function PreviewComposer(props: ComposerProps) {
       || row.exact !== original.checks[i].exact || row.files !== original.checks[i].files)
     : draft[key] !== original[key])
     || harness !== (parent ? parent.harness ?? 'codex' : defaultHarness)
-    || (!!version && version !== (parent?.codexVersion || config?.codexVersion));
+    || (!!version && version !== (parent?.harnessVersion || versions[0]));
   const startLabel = clarify ? t('Continue customization', '继续定制')
     : reuseSkill ? t('Compare answers', '开始对比') : t('Start customization', '开始定制');
   const unavailable = status.error ? problem(status.error, t('Could not check service status.', '无法获取服务状态。'))
@@ -222,7 +221,7 @@ export default function PreviewComposer(props: ComposerProps) {
             className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
             value={harness} onValueChange={value => {
               setChoice(value as Harness);
-              setVersion(value === (parent?.harness ?? 'codex') ? parent?.codexVersion ?? '' : '');
+              setVersion(value === (parent?.harness ?? 'codex') ? parent?.harnessVersion ?? '' : '');
               setError('');
             }}
             options={[...(!options.some(row => row.id === harness) ? [{ value: harness, label, disabled: true }] : []),

@@ -44,7 +44,7 @@ test('the selected Codex must report exactly the expected component set and vers
   t.after(() => rm(project, { recursive: true, force: true }))
   const names = ['first-skill', 'second-skill']
   const name = names[0]
-  const input = { project, name, signal: t.signal, codexBin: process.env.HG_CODEX_BIN }
+  const input = { project, name, signal: t.signal, harnessBin: process.env.HG_CODEX_BIN }
   const write = async (id: string, body = 'description: Inspect this example.') => {
     const directory = join(project, '.agents', 'skills', id)
     await mkdir(directory, { recursive: true })
@@ -56,7 +56,7 @@ test('the selected Codex must report exactly the expected component set and vers
   await verifyInstall({ ...input, names })
   await assert.rejects(verifyInstall(input), /SKILL\.md/)
   await assert.rejects(verifyInstall({ ...input, names, version: 'wrong-version' }), /Codex/)
-  await assert.rejects(verifyInstall({ ...input, names, codexBin: '/missing/codex' }), /Codex/)
+  await assert.rejects(verifyInstall({ ...input, names, harnessBin: '/missing/codex' }), /Codex/)
   await write('broken-skill', 'other: no description')
   await assert.rejects(verifyInstall({ ...input, names }), /SKILL\.md/)
 })

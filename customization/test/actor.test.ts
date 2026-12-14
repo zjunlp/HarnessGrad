@@ -188,7 +188,7 @@ test('reject ambiguous bundles, unsafe attachments and arbitrary binary override
   const full = { ...skill, summary: '颜色' }
   await assert.rejects(runActor({ ...input, skill, skills: [] }), /一组技能/)
   await assert.rejects(runActor({ ...input, skills: [full, full] }), /重复/)
-  await assert.rejects(runActor({ ...input, codexBin: '/unregistered/bin/codex' }), /未安装/)
+  await assert.rejects(runActor({ ...input, harnessBin: '/unregistered/bin/codex' }), /未安装/)
   for (const name of ['../unsafe', 'scripts/../runner.py', 'references/.env', 'SKILL.md']) {
     await assert.rejects(runActor({ ...input, skills: [{ ...full, files: { [name]: 'fixture' } }] }), /附件/)
   }
@@ -258,7 +258,7 @@ with data.open(encoding='utf-8') as f:
     if (outputs.length < commands.length) return reply(res, '', commands[outputs.length], false, outputs.length + 1)
     reply(res, outputs[1].output?.includes('private-output 9') ? '琥珀色 9' : '执行失败')
   })
-  const result = await runActor({ ...input, skills, codexBin: chosen.bin })
+  const result = await runActor({ ...input, skills, harnessBin: chosen.bin })
   assert.deepEqual(await readdir(host), [])
   assert.equal(result.output, '琥珀色 9')
   assert.equal(result.skillRead, true)

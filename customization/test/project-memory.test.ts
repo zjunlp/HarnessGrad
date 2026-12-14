@@ -8,7 +8,7 @@ function run(id: string, extras: Partial<Run> = {}): Run {
   return {
     id, projectId: 'project-A', stage: 'unchanged', mode: 'offline',
     createdAt: 1, updatedAt: 2, title: 'PRIVATE title', goal: '工单按顺序分流',
-    reference: 'A -> 01', codexVersion: 'fixture', actor: 'PRIVATE actor', planner: 'PRIVATE planner',
+    reference: 'A -> 01', harnessVersion: 'fixture', actor: 'PRIVATE actor', planner: 'PRIVATE planner',
     activities: [{ at: 1, role: 'reviewer', text: 'PRIVATE activity' }],
     ...extras,
   }

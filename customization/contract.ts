@@ -30,12 +30,10 @@ export interface Source {
   bytes?: number
 }
 export interface Status {
-  harnesses?: { id: Harness; versions: string[] }[]
+  harnesses: { id: Harness; versions: string[] }[]
   mode: 'live' | 'offline'
   planner: string
   actor: string
-  codexVersion: string
-  codexVersions?: string[]
   catalog?: CatalogEntry[]
   available: boolean
   problem?: string
@@ -135,7 +133,7 @@ export interface Inputs {
   reference?: string
   validation?: AcceptanceCase
   additionalValidations?: AcceptanceCase[]
-  codexVersion?: string
+  harnessVersion?: string
   parentId?: string
   reuseSkill?: boolean
   // Omit one component of a previous combination while keeping everything else fixed.
@@ -151,10 +149,10 @@ export interface AgentStep {
   detail?: string
   result?: string
 }
-export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'codexVersion'> {
+export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion'> {
   planner: string
   actor: string
-  codexVersion: string
+  harnessVersion: string
   activities: Activity[]
   skill?: Skill
   skills?: Skill[]

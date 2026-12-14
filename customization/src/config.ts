@@ -2,7 +2,7 @@ import { piVersions } from './pi-actor.ts'
 import { installations } from './codex.ts'
 import { accessSync, constants } from 'node:fs'
 import { searchSkills } from './catalog.ts'
-import type { Status } from '../contract.ts'
+import type { Status, Harness } from '../contract.ts'
 
 export type Model = { model: string; baseUrl: string; apiKey: string }
 export type Runtime = {
@@ -10,8 +10,7 @@ export type Runtime = {
   actor: Model
   status: Status
   timeoutMs?: number
-  piBinaries?: Map<string, string>
-  binaries?: Map<string, string>
+  binaries?: Record<Harness, Map<string, string>>
 }
 export const example = {
   goal: '给青岚书店定制一个 R8 客服工单分流助手。\n收到补寄、自取、转寄工单时，分别给出店内代码 E4、L2、J7。凡标有“需复核”的工单，优先分到 Z9。其他情况回复“待确认”。\n按输入顺序每行输出“工单号 分流码”，保留前导零，别加说明。',
@@ -35,11 +34,14 @@ export function configuration(): Runtime {
   ] as const) {
     if (!cfg.model || !cfg.baseUrl || !cfg.apiKey) missing.push(label)
   }
-  const binaries = new Map(installations().map((item) => [item.version, item.bin]))
-  const codexVersions = [...binaries.keys()]
-  const codexVersion = codexVersions[0] ?? ''
-  const piBinaries = new Map(piVersions().map((item) => [item.version, item.bin]))
-  if (!codexVersion && !piBinaries.size) missing.push('可用的答题底座和 Bubblewrap')
+  const binaries = {
+    codex: new Map(installations().map((item) => [item.version, item.bin])),
+    pi: new Map(piVersions().map((item) => [item.version, item.bin])),
+  }
+  const harnesses = (Object.keys(binaries) as Harness[])
+    .filter((id) => binaries[id].size)
+    .map((id) => ({ id, versions: [...binaries[id].keys()] }))
+  if (!harnesses.length) missing.push('可用的答题底座和 Bubblewrap')
   try {
     accessSync(process.env.HG_CUSTOMIZATION_PI_BIN!, constants.X_OK)
   } catch {
@@ -49,12 +51,7 @@ export function configuration(): Runtime {
     mode: 'live',
     available: !missing.length,
     example,
-    codexVersion,
-    codexVersions,
-    harnesses: [
-      ...(codexVersions.length ? [{ id: 'codex' as const, versions: codexVersions }] : []),
-      ...(piBinaries.size ? [{ id: 'pi' as const, versions: [...piBinaries.keys()] }] : []),
-    ],
+    harnesses,
     catalog: searchSkills(''),
     planner: planner.model,
     actor: actor.model,
@@ -68,5 +65,5 @@ export function configuration(): Runtime {
     (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1)
   )
     throw new Error('HG_PREVIEW_TIMEOUT_SECONDS 超出 Node 定时器的有效范围')
-  return { planner, actor, status, timeoutMs, binaries, piBinaries }
+  return { planner, actor, status, timeoutMs, binaries }
 }

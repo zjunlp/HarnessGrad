@@ -81,11 +81,11 @@ function enabledExactly(skills: Skill[], expected: Set<string>) {
   return remaining.size === 0
 }
 
-export async function verifyInstall({ project, name, names = [name], version, codexBin, signal }: Install): Promise<void> {
+export async function verifyInstall({ project, name, names = [name], version, harnessBin, signal }: Install): Promise<void> {
   signal.throwIfAborted()
   const expected = new Set(names)
   if (!expected.has(name) || expected.size !== names.length) throw new Error('请检查重装清单中的技能名称。')
-  const codex = codexBin ?? process.env.HG_CODEX_BIN
+  const codex = harnessBin ?? process.env.HG_CODEX_BIN
   if (!codex || !isAbsolute(codex)) throw new Error('请设置 HG_CODEX_BIN 的绝对路径。')
   const bwrap = bubblewrap(codex)
   const child = spawn(bwrap, sandbox(project, codex, bwrap), {

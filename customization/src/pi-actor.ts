@@ -331,7 +331,7 @@ export async function runPiActor(input: ActorInput): Promise<Omit<Answer, 'durat
   const skills = input.skills ?? (input.skill ? [{ ...input.skill, summary: '' }] : [])
   if (skills.length) validateBundle(skills)
   const endpoint = chatEndpoint(input.model.baseUrl)
-  const { bin } = piInstallation(input.codexBin)
+  const { bin } = piInstallation(input.harnessBin)
   const done = new AbortController()
   const signal = AbortSignal.any([input.signal, done.signal])
   const state: State = { started: false, skills, reads: new Set() }

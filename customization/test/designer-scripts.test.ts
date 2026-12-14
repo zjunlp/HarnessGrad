@@ -284,7 +284,7 @@ test(
     const { bin, version } = installations()[0]
     const result = await runActor({
       model: { ...model, baseUrl },
-      codexBin: bin,
+      harnessBin: bin,
       signal: state.signal,
       skills,
       prompt: '计算 17 与 25 的总和',
@@ -295,7 +295,7 @@ test(
     assert.deepEqual(result.commands?.[1], { command: 'python3 batch-add/scripts/add.py', exitCode: 0 })
     const files = unzipSync(
       await deliverBundle(skills, version, state.signal, verifyInstall, {
-        codexBin: bin,
+        harnessBin: bin,
         decision: 'review',
         checked: 1,
         passed: 1,

@@ -8,14 +8,14 @@ export type Reinstall = (input: {
   project: string
   name: string
   names?: string[]
-  codexBin?: string
+  harnessBin?: string
   version?: string
   signal: AbortSignal
 }) => Promise<void>
 
 type DeliveryInfo = {
   harness?: 'codex' | 'pi'
-  codexBin?: string
+  harnessBin?: string
   decision: string
   checked: number
   passed: number
@@ -132,7 +132,7 @@ async function publish(
     // Include only public component metadata and aggregate results. Never
     // serialize a run, planner submission, model output or local binary path.
     const { decision, checked, passed, limitations } = info
-    const manifest = { harness: info.harness, codexVersion: version, components: skills.map(component), decision, checked, passed, limitations }
+    const manifest = { harness: info.harness??'codex', harnessVersion: version, components: skills.map(component), decision, checked, passed, limitations }
     files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2) + '\n')
   }
   for (const { name, markdown, files: helpers } of skills) {
@@ -166,7 +166,7 @@ async function publish(
       await writeFile(target, restored[path], { flag: 'wx', mode: 0o400, signal })
     }
     signal.throwIfAborted()
-    const selected = info ? { names, codexBin: info.codexBin, version } : {}
+    const selected = info ? { names, harnessBin: info.harnessBin, version } : {}
     await verify({ project, name: names[0], signal, ...selected })
     signal.throwIfAborted()
     return archive

@@ -212,18 +212,18 @@ test('Pi and generated Python helpers round-trip without running the helper', as
     'fixture',
     t.signal,
     async (input) => {
-      assert.equal(input.codexBin, '/test/pi')
+      assert.equal(input.harnessBin, '/test/pi')
       assert.equal(
         readFileSync(join(input.project, '.agents/skills/brief/scripts/x.py'), 'utf8'),
         skill.files['scripts/x.py'],
       )
     },
-    { harness: 'pi', codexBin: '/test/pi', decision: 'review', checked: 1, passed: 1, limitations: [] },
+    { harness: 'pi', harnessBin: '/test/pi', decision: 'review', checked: 1, passed: 1, limitations: [] },
   )
   const files = unzipSync(output)
   assert.match(strFromU8(files['README.md']), /Pi/)
   assert.doesNotMatch(strFromU8(files['README.md']), /Codex/)
-  assert.equal(JSON.parse(strFromU8(files['manifest.json'])).codexVersion, 'fixture')
+  assert.equal(JSON.parse(strFromU8(files['manifest.json'])).harnessVersion, 'fixture')
 })
 
 test('project peers can review matching versions concurrently without replacing another operator’s release', async (t) => {

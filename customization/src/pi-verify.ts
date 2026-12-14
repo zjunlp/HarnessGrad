@@ -8,14 +8,14 @@ export const verifyPiInstall: Reinstall = async ({
   project,
   name,
   names = [name],
-  codexBin,
+  harnessBin,
   version,
   signal,
 }) => {
   signal.throwIfAborted()
   const remaining = new Set(names)
   if (!remaining.has(name) || remaining.size !== names.length) throw new Error('请检查重装清单中的技能名称。')
-  const { bin } = piInstallation(codexBin, version)
+  const { bin } = piInstallation(harnessBin, version)
   const child = spawn(
     piBubblewrap(),
     [

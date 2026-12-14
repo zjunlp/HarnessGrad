@@ -65,7 +65,16 @@ export class Records {
         'SELECT data, EXISTS(SELECT 1 FROM selections WHERE selected = runs.id) AS active FROM runs WHERE id=?',
       )
       .get(id)
-    if (row) return { ...JSON.parse(row.data as string), active: !!row.active }
+    if (row) {
+      // Read pre-multi-harness receipts without rewriting their tested ZIPs.
+      const { codexVersion, ...saved } = JSON.parse(row.data as string)
+      return {
+        ...saved,
+        harness: saved.harness ?? 'codex',
+        harnessVersion: saved.harnessVersion ?? codexVersion,
+        active: !!row.active,
+      }
+    }
   }
   select(run: Run) {
     if (run.stage !== 'unchanged' && (run.stage !== 'ready' || !run.restored || !this.archive(run.id)))

@@ -164,7 +164,7 @@ test('Pi verifies freshly installed project Skills without a provider or a task'
   const folder = join(project, '.agents/skills', skill.name)
   await mkdir(folder, { recursive: true })
   await writeFile(join(folder, 'SKILL.md'), skill.markdown)
-  const options = { name: skill.name, project, version, codexBin: bin, signal: AbortSignal.timeout(20_000) }
+  const options = { name: skill.name, project, version, harnessBin: bin, signal: AbortSignal.timeout(20_000) }
   await verifyPiInstall(options)
   const also = {
     ...skill,
@@ -173,7 +173,7 @@ test('Pi verifies freshly installed project Skills without a provider or a task'
   }
   const archive = await deliverBundle([skill, also], version, options.signal, verifyPiInstall, {
     harness: 'pi',
-    codexBin: bin,
+    harnessBin: bin,
     decision: '重装自检',
     checked: 0,
     passed: 0,
@@ -184,7 +184,7 @@ test('Pi verifies freshly installed project Skills without a provider or a task'
     verifyPiInstall({ ...options, names: [skill.name, 'absent'] }),
     /重装后的技能与清单不符/,
   )
-  await assert.rejects(verifyPiInstall({ ...options, codexBin: '/bin/sh' }), /未安装/)
+  await assert.rejects(verifyPiInstall({ ...options, harnessBin: '/bin/sh' }), /未安装/)
   await assert.rejects(verifyPiInstall({ ...options, version: 'not-installed' }), /未安装/)
 })
 

@@ -122,7 +122,7 @@ async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: 
       mode: 'offline',
       available: true,
       example,
-      codexVersion: 'fixture',
+      harnesses:[{id:'codex',versions:['fixture']}],
       planner: model.model,
       actor: model.model,
     },
@@ -630,7 +630,7 @@ test('a previous validation is history, a new trial retains user regression cove
     reopened.close()
   }
   for (const payload of [
-    { ...privateCheck, codexVersion: '../../binary' },
+    { ...privateCheck, harnessVersion: '../../binary' },
     { ...privateCheck, validation: { prompt: ' ' + example.trial + ' ', expected: 'x' } },
     {
       ...privateCheck,
@@ -901,7 +901,7 @@ test('file trial and private acceptance can share instructions, never expected a
   assert.equal(reply.statusCode, 202)
   const done = await completed(reply.json().id)
   assert.equal(done.stage, 'ready', done.error)
-  assert.equal(done.codexVersion, '1.10.0')
+  assert.equal(done.harnessVersion, '1.10.0')
   assert.deepEqual(
     done.comparisons!.map((c) => [c.originalVerdict?.status, c.candidateVerdict?.status]),
     [
@@ -921,7 +921,7 @@ test('file trial and private acceptance can share instructions, never expected a
     (await submit({ ...payload, fileTask: { inputs: {}, outputs: { '../pwn': 'no' } } })).statusCode,
     400,
   )
-  assert.equal((await submit({ ...payload, codexVersion: 'wrong' })).statusCode, 400)
+  assert.equal((await submit({ ...payload, harnessVersion: 'wrong' })).statusCode, 400)
 })
 
 test('resume after pausing during a private answer keeps the frozen candidate, completed side and grade work', async (t) => {

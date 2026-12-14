@@ -20,7 +20,7 @@ export type ActorInput = {
   files?: ActorFiles
   skill?: { name: string, markdown: string }
   skills?: Skill[]
-  codexBin?: string
+  harnessBin?: string
   signal: AbortSignal
   model: Model
   onActivity: (text: string) => void
@@ -229,7 +229,7 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
 
 export async function runActor(input: ActorInput): Promise<ActorResult> {
   input.signal.throwIfAborted()
-  const codex = input.codexBin ?? process.env.HG_CODEX_BIN
+  const codex = input.harnessBin ?? process.env.HG_CODEX_BIN
   if (process.platform !== 'linux' || !codex || !isAbsolute(codex)) throw new Error('需要 Linux 和 HG_CODEX_BIN 绝对路径。')
   if (codex !== process.env.HG_CODEX_BIN && !installations().some(item => item.bin === codex)) {
     throw new Error('所选 Codex 版本未安装。')
@@ -288,7 +288,7 @@ stream_max_retries = 0
       throw new Error('模型答复含敏感信息，未展示。')
     }
     const skillRead = skills.length ? state.reads.size > 0 : null
-    if (input.skills || input.codexBin || input.files) {
+    if (input.skills || input.harnessBin || input.files) {
       return { output, skillRead, skillReads: [...state.reads], commands, ...(artifacts && { artifacts }) }
     }
     return { output, skillRead }

@@ -375,7 +375,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
         </div>
       </header>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted">
-        {run.codexVersion && <span>{run.harness === 'pi' ? 'Pi' : 'Codex'} {run.codexVersion}</span>}
+        {run.harnessVersion && <span>{run.harness === 'pi' ? 'Pi' : 'Codex'} {run.harnessVersion}</span>}
         <Models config={run} />
         <Requirements run={run} />
         {!!run.sources?.length && <Sources sources={run.sources} runId={run.id} />}

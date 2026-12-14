@@ -15,10 +15,7 @@ export class RequestError extends Error {
 }
 
 function versions(status: Status, harness: Harness) {
-  return (
-    status.harnesses?.find((h) => h.id === harness)?.versions ??
-    (harness === 'codex' ? (status.codexVersions ?? [status.codexVersion]) : [])
-  )
+  return status.harnesses.find((h) => h.id === harness)?.versions ?? []
 }
 function validate(input: StartRequest, previous: Run | undefined, runtime: Runtime, records: Records) {
   const { status } = runtime
@@ -62,8 +59,8 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
   const harness = input.harness ?? previous?.harness ?? status.harnesses?.[0]?.id ?? 'codex'
   const choices = versions(status, harness)
   const version =
-    input.codexVersion ??
-    (previous && (previous.harness ?? 'codex') === harness ? previous.codexVersion : choices[0])
+    input.harnessVersion ??
+    (previous && (previous.harness ?? 'codex') === harness ? previous.harnessVersion : choices[0])
   if (!version || !choices.includes(version))
     throw new RequestError(400, '请选择本机已安装的 ' + (harness === 'codex' ? 'Codex' : 'Pi') + ' 版本')
   if (input.omitSkill !== undefined) {
@@ -78,7 +75,7 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
     if (
       harness !== (previous.harness ?? 'codex') ||
       caseKey(input.trial ?? '', input.fileTask) !== caseKey(previous.trial ?? '', previous.fileTask) ||
-      version !== previous.codexVersion ||
+      version !== previous.harnessVersion ||
       previous.actor !== status.actor ||
       input.trial !== previous.trial
     )
@@ -133,7 +130,7 @@ export class Workflow {
       mode: status.mode,
       planner: status.planner,
       actor: status.actor,
-      codexVersion: version,
+      harnessVersion: version,
       createdAt: now,
       updatedAt: now,
       stage: 'queued',
@@ -174,7 +171,7 @@ export class Workflow {
       status.mode !== run.mode ||
       status.actor !== run.actor ||
       status.planner !== run.planner ||
-      !versions(status, run.harness ?? 'codex').includes(run.codexVersion)
+      !versions(status, run.harness ?? 'codex').includes(run.harnessVersion)
     )
       throw new RequestError(409, '请恢复本次使用的模型及答题底座版本后继续')
     const previous = run.parentId ? this.records.get(run.parentId) : undefined

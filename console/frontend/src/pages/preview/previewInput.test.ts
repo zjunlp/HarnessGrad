@@ -8,14 +8,14 @@ const { initialInput, startRequest, changeTrial, checkIssue, harnessOptions } =
 const version = 'test-codex';
 const parent: Run = {
   id: 'prior', title: 'Fixture', goal: 'Sort by code', stage: 'ready', mode: 'offline',
-  createdAt: 1, updatedAt: 1, codexVersion: version, planner: 'fake', actor: 'fake', activities: [],
+  createdAt: 1, updatedAt: 1, harnessVersion: version, planner: 'fake', actor: 'fake', activities: [],
   reference: 'A,1\nB,2', trial: 'B A', expected: 'A B', exact: true,
   validation: { prompt: 'held-out-42', expected: 'private-answer-23', exact: true },
 };
 
 test('minimal request contains no implicit test, verdict, reference or private example', () => {
   const input = { ...initialInput({}), goal: parent.goal };
-  assert.deepEqual(startRequest(input, {}, version, 'Answer'), { goal: input.goal, codexVersion: version });
+  assert.deepEqual(startRequest(input, {}, version, 'Answer'), { goal: input.goal, harnessVersion: version });
 });
 
 test('the private check never becomes development input or part of a clarification', () => {
@@ -38,7 +38,7 @@ test('reusing a version keeps the reference and drops a stale answer when the ta
   const next = { ...original, ...changeTrial(original, original, 'C B') };
   assert.deepEqual(startRequest(next, edit, version, 'Answer'), {
     parentId: parent.id, goal: parent.goal, trial: 'C B', reference: parent.reference,
-    codexVersion: version, reuseSkill: true,
+    harnessVersion: version, reuseSkill: true,
   });
   const user = { ...next, expected: 'B C\n', exact: true };
   assert.equal(startRequest(user, edit, version, 'Answer').expected, 'B C\n');
@@ -49,7 +49,7 @@ test('omitting a component preserves the comparison inputs and lets the server r
   const request = startRequest(initialInput(edit), edit, version, 'Answer');
   assert.deepEqual(request, {
     parentId: parent.id, goal: parent.goal, trial: parent.trial, expected: parent.expected,
-    exact: true, reference: parent.reference, codexVersion: version, reuseSkill: true, omitSkill: 'one',
+    exact: true, reference: parent.reference, harnessVersion: version, reuseSkill: true, omitSkill: 'one',
   });
 });
 
@@ -88,12 +88,12 @@ test('rejects incomplete private rows and overlap with the trial or another priv
 const { canResume, finished, newest, elapsedTime } =
   await import(new URL('./previewState.ts', import.meta.url).href) as typeof import('./previewState');
 
-test('harness installations come from service status, with a Codex fallback for older services', () => {
+test('harness installations come from service status, with only installed versions selectable', () => {
   const status: Status = {
-    codexVersion: version, mode: 'offline', actor: '', planner: '', available: true, example: { goal: '', trial: '' },
+    harnesses: [], mode: 'offline', actor: '', planner: '', available: true, example: { goal: '', trial: '' },
   };
   const codex = { id: 'codex' as const, versions: [version] };
-  assert.deepEqual(harnessOptions(status), [codex]);
+  assert.deepEqual(harnessOptions(status), []);
   const pi = { id: 'pi' as const, versions: ['1.0', '2.0'] };
   assert.deepEqual(harnessOptions({ ...status, harnesses: [pi] }), [pi]);
   assert.deepEqual(harnessOptions({ ...status, harnesses: [codex, pi] }), [codex, pi]);
@@ -121,7 +121,7 @@ test('file tasks preserve names and line endings and isolate private files from 
   assert.deepEqual(validation, prior.validation);
   assert.deepEqual(rest.fileTask, trialFiles);
   assert.equal(rest.harness, 'pi');
-  assert.equal(rest.codexVersion, '1.0');
+  assert.equal(rest.harnessVersion, '1.0');
   assert.ok(!('expected' in rest || 'exact' in rest));
   assert.doesNotMatch(JSON.stringify(rest), /private/);
   const omit = { parent: prior, omitSkill: 'sample', reuseSkill: true };

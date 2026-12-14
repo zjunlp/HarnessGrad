@@ -25,7 +25,7 @@ function run(id: string, projectId: string, extra: Partial<Run> = {}): Run {
     createdAt: 1,
     updatedAt: 2,
     goal: '工单按顺序分流',
-    codexVersion: 'fixture',
+    harnessVersion: 'fixture',
     actor: 'mock',
     planner: 'mock',
     activities: [],

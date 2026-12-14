@@ -26,9 +26,7 @@ function fileIssue(files: FileDraft) {
 }
 
 export function harnessOptions(config?: Status) {
-  if (config?.harnesses?.length) return config.harnesses;
-  const versions = config?.codexVersions?.length ? config.codexVersions : config?.codexVersion ? [config.codexVersion] : [];
-  return [{ id: 'codex' as const, versions }];
+  return config?.harnesses ?? [];
 }
 
 export type Edit = {
@@ -90,7 +88,7 @@ export function changeTrial(original: Draft, current: Draft, trial: string): Par
 }
 
 export function startRequest(input: Draft, { parent, reuseSkill, omitSkill, clarify }: Edit,
-  codexVersion: string, replyLabel: string, harness: Harness | undefined = parent?.harness): StartRequest {
+  harnessVersion: string, replyLabel: string, harness: Harness | undefined = parent?.harness): StartRequest {
   const { goal, reply, trial, expected, exact, reference, checks, files } = input;
   const [validation, ...additionalValidations] = omitSkill ? []
     : checks.map(({ prompt, expected, exact, files }) => files
@@ -100,7 +98,7 @@ export function startRequest(input: Draft, { parent, reuseSkill, omitSkill, clar
     ...(parent && { parentId: parent.id }),
     ...(reuseSkill && { reuseSkill: true }),
     ...(omitSkill && { omitSkill }),
-    ...(codexVersion && { codexVersion }),
+    ...(harnessVersion && { harnessVersion }),
     ...(harness && { harness }),
     ...(trial.trim() && { trial }),
     ...(files && { fileTask: fileTask(files) }),

@@ -9,7 +9,7 @@ import { deliver, deliverBundle, validateBundle } from '../src/delivery.ts'
 import { verifyInstall } from '../src/verify-install.ts'
 
 const info = {
-  codexBin: '/private/vendor/codex',
+  harnessBin: '/private/vendor/codex',
   decision: 'review',
   checked: 2,
   passed: 1,
@@ -44,7 +44,7 @@ test('the selected bundle restores every file and publishes only portable metada
   let staged = ''
   const archive = await deliverBundle([base, extra], '1.2.3', t.signal, async input => {
     staged = input.project
-    assert.equal(input.codexBin, info.codexBin)
+    assert.equal(input.harnessBin, info.harnessBin)
     assert.equal(input.version, '1.2.3')
     assert.equal(input.name, base.name)
     assert.deepEqual(input.names, ['review', 'inspect'])
@@ -60,7 +60,7 @@ test('the selected bundle restores every file and publishes only portable metada
   const files = unzipSync(archive)
   const manifest = JSON.parse(strFromU8(files['manifest.json']))
   assert.deepEqual(manifest, {
-    codexVersion: '1.2.3',
+    harness:'codex',harnessVersion: '1.2.3',
     components: [
       { name: 'review', path: 'skills/review', files: ['SKILL.md'] },
       {
@@ -101,8 +101,8 @@ test('the selected native version discovers every component restored from the re
   const choices = installations()
   assert.ok(choices.length)
   const { bin, version } = choices[1] ?? choices[0]
-  const archive = await deliverBundle([base, extra], version, t.signal, verifyInstall, { ...info, codexBin: bin })
-  assert.equal(JSON.parse(strFromU8(unzipSync(archive)['manifest.json'])).codexVersion, version)
+  const archive = await deliverBundle([base, extra], version, t.signal, verifyInstall, { ...info, harnessBin: bin })
+  assert.equal(JSON.parse(strFromU8(unzipSync(archive)['manifest.json'])).harnessVersion, version)
 })
 
 test('the bundle validator rejects ambiguous names, metadata and helper paths before staging', () => {

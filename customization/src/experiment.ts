@@ -46,7 +46,7 @@ export async function runExperiment(
   signal: AbortSignal,
 ) {
   const pi = run.harness === 'pi'
-  const codexBin = (pi ? runtime.piBinaries : runtime.binaries)?.get(run.codexVersion)
+  const harnessBin = runtime.binaries?.[run.harness ?? 'codex'].get(run.harnessVersion)
   const answerWith = pi ? engines.piAnswer : engines.answer
   const verifyWith = pi ? engines.piVerify : engines.verify
   const label = pi ? 'Pi' : 'Codex'
@@ -89,7 +89,7 @@ export async function runExperiment(
       model: runtime.actor,
       prompt: c.check.prompt,
       skills,
-      codexBin,
+      harnessBin,
       signal,
       onActivity: progress(side),
     })
@@ -197,7 +197,7 @@ export async function runExperiment(
           engines,
           request,
           records,
-          codexBin: pi ? runtime.binaries?.values().next().value : codexBin,
+          codexBin: runtime.binaries?.codex.values().next().value,
           tasks,
           original,
           candidate,
@@ -260,10 +260,10 @@ export async function runExperiment(
     run.stage = 'packaging'
     run.phase = 'packaging'
     log('service', '从 ZIP 重装全部组件，核对 ' + label + ' 版本和启用位置')
-    const archive = await deliverBundle(run.skills!, run.codexVersion, signal, verifyWith, {
+    const archive = await deliverBundle(run.skills!, run.harnessVersion, signal, verifyWith, {
       harness: run.harness,
       ...summary,
-      codexBin,
+      harnessBin,
     })
     signal.throwIfAborted()
     run.decision = summary.decision

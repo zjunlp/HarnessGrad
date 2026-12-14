@@ -66,7 +66,7 @@ export function api(flow: Workflow) {
             exact: { type: 'boolean' },
             validation: acceptanceCase,
             additionalValidations: { type: 'array', items: acceptanceCase },
-            codexVersion: { type: 'string', minLength: 1 },
+            harnessVersion: { type: 'string', minLength: 1 },
             omitSkill: { type: 'string', minLength: 1 },
             trial: { type: 'string' },
             parentId: { type: 'string', minLength: 1 },
