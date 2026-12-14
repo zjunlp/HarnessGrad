@@ -1,3 +1,4 @@
+import { migrate } from './migrations.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
@@ -26,10 +27,13 @@ function open() {
     chmodSync(file, 0o600)
   }
   const db = new DatabaseSync(file)
-  db.exec(`
+  try {
+    db.exec(`
     PRAGMA foreign_keys=ON;
     PRAGMA secure_delete=ON;
-    PRAGMA busy_timeout=5000;
+    PRAGMA busy_timeout=5000;`)
+    migrate(db, [
+      `
     CREATE TABLE IF NOT EXISTS entries(
       id TEXT PRIMARY KEY, project TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL,
       version INTEGER NOT NULL, shared INTEGER NOT NULL DEFAULT 0
@@ -53,8 +57,13 @@ function open() {
         e.created AS createdAt, r.updated AS updatedAt, r.author, r.title, r.body, r.basis,
         (SELECT COUNT(*) FROM applications a WHERE a.id=r.id AND a.version=r.version) AS applications
       FROM entries e JOIN revisions r ON e.id=r.id;
-  `)
-  methodTables(db)
+  `,
+      methodTables,
+    ])
+  } catch (error) {
+    db.close()
+    throw error
+  }
   return db
 }
 

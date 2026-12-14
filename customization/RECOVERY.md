@@ -7,11 +7,17 @@ Generate a UUID for each intended run. Include it as `operationId` in `POST /api
 - Use a fresh UUID for a deliberate repeat or a changed request. Omitting the UUID creates a separate run on every accepted submission. Rejected submissions reserve no UUID.
 - The association lasts in the same SQLite database. A short transaction saves the request digest, run ID and queued snapshot together before dispatch. The service uses SQLite WAL with full synchronization on local storage. Each data directory has a single service owner.
 
+Console stores an unconfirmed request ID and an input fingerprint in tab-local storage. A reload can recover an accepted run without saving the user's answers or source files in the browser receipt. A lookup that returns 404 does not automatically send another request. Use the same inputs for a manual retry.
+
 ## Waiting for a slot
 
 Set `HG_PREVIEW_CONCURRENCY` to a positive integer to limit simultaneous runs. Leave it blank or unset to run without an extra limit. The limit applies to runs, so the two sides of a comparison can still execute in parallel within one run.
 
 New and resumed runs join the same FIFO queue. SQLite stores the complete queued snapshot. The service keeps only pending IDs in memory and wakes the next run when an active job finishes, fails or pauses. The elapsed clock and `HG_PREVIEW_TIMEOUT_SECONDS` start when a slot is granted. Pausing a queued run removes it from the queue. An explicit resume places it at the end. Cancelling it prevents dispatch.
+
+## Schema upgrades
+
+The run database, method database and each library have their own SQLite schema version. Each database upgrades in a transaction on open. A failed step leaves that database at its prior version. A service cannot write a schema newer than the one it understands. Take an [offline backup](BACKUP.md) before upgrading.
 
 ## After an interruption
 

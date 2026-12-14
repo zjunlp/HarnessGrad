@@ -1,3 +1,4 @@
+import { migrate } from './migrations.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { EventEmitter } from 'node:events'
 import type { Run, RunSummary, Stage, FileTask } from '../contract.ts'
@@ -21,17 +22,26 @@ export class Records {
   private updates = new EventEmitter()
   constructor(path: string) {
     this.db = new DatabaseSync(path)
-    this.db.exec(`PRAGMA journal_mode=WAL;
-      PRAGMA synchronous=FULL;
+    try {
+      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;')
+      migrate(this.db, [
+        `
       CREATE TABLE IF NOT EXISTS runs(
         id TEXT PRIMARY KEY, data TEXT NOT NULL, archive BLOB
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS selections(
+        project TEXT PRIMARY KEY, selected TEXT NOT NULL REFERENCES runs(id)
+      ) STRICT;`,
+        `
       CREATE TABLE IF NOT EXISTS start_requests(
         operation_id TEXT PRIMARY KEY, digest TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE REFERENCES runs(id)
       ) STRICT;
-      CREATE TABLE IF NOT EXISTS selections(
-        project TEXT PRIMARY KEY, selected TEXT NOT NULL REFERENCES runs(id)
-      ) STRICT;`)
+      CREATE INDEX IF NOT EXISTS project_runs ON runs(coalesce(data->>'projectId',id));`,
+      ])
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
     for (const row of this.list()) {
       if (!terminal(row.stage)) {
         const run = this.get(row.id)!
@@ -247,6 +257,11 @@ export function stopClock(run: Run, at: number) {
   const start = run.resumedAt ?? (run.stage === 'queued' ? at : run.createdAt)
   run.elapsedMs = (run.elapsedMs ?? 0) + Math.max(0, at - start)
   delete run.resumedAt
+  for (const job of run.researchJobs ?? [])
+    if (job.status === 'running') {
+      job.status = 'cancelled'
+      job.endedAt = at
+    }
   for (const step of run.steps ?? [])
     if (!step.endedAt) {
       step.endedAt = at

@@ -1,0 +1,357 @@
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs'
+import { createRequire } from 'node:module'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { parseArgs } from 'node:util'
+import { analysisTool } from './analysis-tool.ts'
+import { privateDirectory } from './cli-client.ts'
+import { installations } from './codex.ts'
+import { piVersions } from './pi-runtime.ts'
+
+export type DeploymentCheck = {
+  id: string
+  status: 'pass' | 'fail' | 'warning' | 'skip'
+  message: string
+  fix?: string
+}
+
+const executable = (file: string) => {
+  if (!isAbsolute(file) || !statSync(file).isFile()) throw new Error()
+  accessSync(file, constants.X_OK)
+}
+
+function dependencies() {
+  const require = createRequire(import.meta.url)
+  const { dependencies } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const installed = []
+  for (const [name, version] of Object.entries(dependencies)) {
+    let dir = dirname(require.resolve(name))
+    while (true) {
+      const file = join(dir, 'package.json')
+      if (statSync(file, { throwIfNoEntry: false })?.isFile()) {
+        const pkg = JSON.parse(readFileSync(file, 'utf8'))
+        if (pkg.name === name) {
+          if (pkg.version !== version) throw new Error()
+          installed.push(name + ' ' + version)
+          break
+        }
+      }
+      if (dir === dirname(dir)) throw new Error()
+      dir = dirname(dir)
+    }
+  }
+  return installed.join('、')
+}
+
+// Match the planner's package and executable layout without importing the SDK,
+// executing a package initializer or opening a user session.
+function plannerSdk() {
+  const bin = process.env.HG_CUSTOMIZATION_PI_BIN
+  if (!bin || !isAbsolute(bin)) throw new Error()
+  const cli = realpathSync(bin)
+  executable(cli)
+  const root = resolve(dirname(cli), '../..')
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  if (
+    pkg.name !== '@earendil-works/pi-coding-agent' ||
+    pkg.version !== '1.10.0' ||
+    join(root, pkg.bin.pi) !== cli
+  )
+    throw new Error()
+  const sdk = join(root, 'dist/index.js')
+  if (!statSync(sdk).isFile()) throw new Error()
+  accessSync(sdk, constants.R_OK)
+  return '定制端 Pi 1.10.0 包、入口文件和执行权限已核对'
+}
+
+async function stateDirectory(home: string) {
+  let parent = home
+  while (!lstatSync(parent, { throwIfNoEntry: false })) parent = dirname(parent)
+  if (!statSync(parent).isDirectory()) throw new Error()
+  accessSync(parent, constants.R_OK | constants.W_OK | constants.X_OK)
+  if (parent === home) {
+    await privateDirectory(home)
+    // Never open the database, its WAL or the service descriptor.
+    const db = join(home, 'preview.sqlite')
+    const info = lstatSync(db, { throwIfNoEntry: false })
+    if (info) {
+      if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 || info.mode & 0o077)
+        throw new Error()
+      accessSync(db, constants.R_OK | constants.W_OK)
+    }
+  }
+  return { parent, exists: parent === home }
+}
+
+function sqliteProbe(home: string, parent: string) {
+  const temp = realpathSync(tmpdir())
+  // Resolve existing parents before comparing paths, including symlinked TMPDIRs.
+  const state = parent === home ? realpathSync(home) : home
+  if (temp === state || temp.startsWith(state + '/')) throw new Error()
+  const probe = mkdtempSync(join(temp, 'hg-preview-sqlite-check-'))
+  try {
+    const file = join(probe, 'probe.sqlite')
+    const writer = new DatabaseSync(file)
+    try {
+      const mode = writer.prepare('PRAGMA journal_mode=WAL').get()
+      if (mode?.journal_mode !== 'wal') throw new Error()
+      writer.exec('CREATE TABLE probe(value INTEGER) STRICT; INSERT INTO probe VALUES(1)')
+      const reader = new DatabaseSync(file, { readOnly: true })
+      try {
+        const query = reader.prepare('SELECT value FROM probe')
+        writer.exec('BEGIN IMMEDIATE; UPDATE probe SET value=2')
+        if (query.get()?.value !== 1) throw new Error()
+        writer.exec('COMMIT')
+        if (query.get()?.value !== 2) throw new Error()
+      } finally {
+        reader.close()
+      }
+    } finally {
+      writer.close()
+    }
+    return statSync(parent).dev === statSync(probe).dev
+  } finally {
+    rmSync(probe, { recursive: true, force: true })
+  }
+}
+
+const standardTest = `
+import csv, io, json, os, pathlib, statistics, sys
+assert os.uname().nodename == 'analysis' and sys.flags.isolated
+rows = list(csv.reader(io.StringIO("1,3")))
+assert statistics.mean(map(int, rows[0])) == 2
+p = pathlib.Path("/tmp/synthetic.json")
+p.write_text(json.dumps(rows))
+assert json.loads(p.read_text()) == rows
+`
+
+async function python(codexBin: string | undefined, systemPython: boolean) {
+  const packages = !systemPython && !!process.env.HG_PREVIEW_ANALYSIS_PACKAGES?.trim()
+  const code =
+    standardTest + (packages ? 'assert "/opt/packages" in sys.path and os.path.isdir("/opt/packages")\n' : '')
+  const tool = analysisTool({
+    systemPython,
+    signal: new AbortController().signal,
+    codexBin,
+    onActivity: () => {},
+  })
+  const result = (await tool.execute({ code })) as { ok: boolean }
+  if (!result.ok) throw new Error()
+  return systemPython
+    ? 'Bubblewrap 用户、网络与进程隔离，libseccomp、Python 标准库和临时读写通过'
+    : packages
+      ? '分析解释器通过，受控依赖目录已挂载，未加载第三方包'
+      : '分析解释器通过标准库检查'
+}
+
+function consoleFiles() {
+  const python = process.env.HG_PREVIEW_PYTHON || 'python3'
+  const options = python.includes('/')
+    ? [python]
+    : (process.env.PATH ?? '').split(':').map((dir) => join(dir, python))
+  if (
+    !options.some((file) => {
+      try {
+        executable(file)
+        return true
+      } catch {
+        return false
+      }
+    })
+  )
+    throw new Error()
+  accessSync(new URL('../../console/server.py', import.meta.url), constants.R_OK)
+  accessSync(new URL('../../console/static/dist/index.html', import.meta.url), constants.R_OK)
+  return 'Console Python 可执行，服务脚本和前端入口可读，未启动服务'
+}
+
+function limits() {
+  const seconds = process.env.HG_PREVIEW_TIMEOUT_SECONDS?.trim()
+  const ms = Number(seconds) * 1000
+  if (seconds && (!Number.isSafeInteger(ms) || ms < 1 || ms > 2 ** 31 - 1)) throw new Error()
+  for (const key of ['HG_PREVIEW_IMPORT_BYTES', 'HG_PREVIEW_DOWNLOAD_BYTES']) {
+    const value = process.env[key]
+    if (value && (!Number.isSafeInteger(Number(value)) || Number(value) < 1)) throw new Error()
+  }
+  return '运行时限、导入与下载容量设置格式有效'
+}
+
+export async function checkDeployment({ headless = false }: { headless?: boolean } = {}) {
+  const checks: DeploymentCheck[] = []
+  const pass = (id: string, message: string) => checks.push({ id, status: 'pass', message })
+  const fail = (id: string, message: string, fix: string) => checks.push({ id, status: 'fail', message, fix })
+  const skip = (id: string, message: string) => checks.push({ id, status: 'skip', message })
+  async function probe(id: string, message: string, fix: string, check: () => string | Promise<string>) {
+    // Never include raw subprocess diagnostics, user paths, URLs or keys.
+    try {
+      pass(id, await check())
+    } catch {
+      fail(id, message, fix)
+    }
+  }
+
+  if (process.platform === 'linux' && Number(process.versions.node.split('.')[0]) >= 26)
+    pass('host', 'Linux / Node.js ' + process.versions.node)
+  else fail('host', '系统或 Node.js 版本不符合要求', '请使用 Linux 和 Node.js 26 或更新版本。')
+  await probe(
+    'dependencies',
+    '服务依赖缺失或版号不匹配',
+    '在仓库根目录运行 pnpm --dir customization install --frozen-lockfile --ignore-scripts。',
+    dependencies,
+  )
+  await probe(
+    'planner',
+    '定制端 Pi SDK 不可用',
+    '将 HG_CUSTOMIZATION_PI_BIN 设为 Pi 1.10.0 npm 安装的 node_modules/.bin/pi 绝对路径。',
+    plannerSdk,
+  )
+  if (headless) skip('console', '无界面模式不需要 Console')
+  else
+    await probe(
+      'console',
+      'Console 入口或解释器不可用',
+      '核对 HG_PREVIEW_PYTHON，检查 console/static/dist/index.html 并按需构建前端。',
+      consoleFiles,
+    )
+
+  const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
+  let parent: string | undefined
+  await probe(
+    'storage',
+    '状态目录或数据库权限不合适',
+    '核对 HG_PREVIEW_DIR，目录由服务用户独占且权限为 0700，已有 preview.sqlite 应为 0600 普通文件。',
+    async () => {
+      const state = await stateDirectory(home)
+      parent = state.parent
+      return state.exists ? '状态目录及已有数据库权限符合要求' : '状态目录尚未创建，现有上级目录可写'
+    },
+  )
+  if (!parent) skip('sqlite', '请先修复状态目录权限')
+  else {
+    try {
+      if (sqliteProbe(home, parent)) pass('sqlite', '同一文件系统的独立临时库通过 SQLite WAL 并发读写检查')
+      else
+        checks.push({
+          id: 'sqlite',
+          status: 'warning',
+          message: '临时 SQLite WAL 检查通过，状态目录位于另一文件系统',
+          fix: '将 TMPDIR 指向与 HG_PREVIEW_DIR 同一文件系统上的独立目录后重试。',
+        })
+    } catch {
+      fail(
+        'sqlite',
+        '临时 SQLite WAL 检查失败',
+        '请检查 Node SQLite 支持，将 TMPDIR 放在可写且支持 WAL 的本地文件系统上，位于状态目录之外。',
+      )
+    }
+  }
+
+  await probe(
+    'utilities',
+    '基础命令或运行库不可用',
+    '检查 /usr/lib、/usr/lib64 以及 /usr/bin 下的 Python 3、prlimit、Bash 和常用命令。',
+    () => {
+      for (const path of ['/usr/lib', '/usr/lib64']) if (!statSync(path).isDirectory()) throw new Error()
+      for (const cmd of [
+        'bash',
+        'sh',
+        'prlimit',
+        'env',
+        'cat',
+        'grep',
+        'sed',
+        'ls',
+        'head',
+        'tail',
+        'wc',
+        'mkdir',
+        'python3',
+      ])
+        executable('/usr/bin/' + cmd)
+      return '答题隔离环境所需系统路径与工具可访问'
+    },
+  )
+
+  const codex = installations()
+  const pi = piVersions()
+  for (const [name, targets] of [
+    ['Codex', codex],
+    ['Pi', pi],
+  ] as const) {
+    if (targets.length)
+      pass(name.toLowerCase(), name + ' 隔离启动版本 ' + targets.map((row) => row.version).join('、'))
+    else skip(name.toLowerCase(), name + ' 未发现可隔离启动的答题版本')
+  }
+  if (!codex.length && !pi.length)
+    fail(
+      'harness',
+      '没有可启动的答题底座',
+      '设置 HG_CONSOLE_HARNESS_INSTALL_ROOT 或 HG_CODEX_BIN，检查安装回执、原生二进制及 Bubblewrap。',
+    )
+
+  const analysisBin = process.env.HG_CODEX_BIN || codex[0]?.bin
+  await probe(
+    'sandbox',
+    '系统 Python 隔离实测失败',
+    '检查 HG_BWRAP_BIN、用户命名空间、/usr/bin/python3、libseccomp.so.2 和 HG_PREVIEW_ANALYSIS_* 资源设置。',
+    () => python(analysisBin, true),
+  )
+  if (process.env.HG_PREVIEW_ANALYSIS_PACKAGES?.trim() || process.env.HG_PREVIEW_ANALYSIS_PYTHON?.trim())
+    await probe(
+      'analysis',
+      '可选分析环境实测失败',
+      '检查 HG_PREVIEW_ANALYSIS_PYTHON、HG_PREVIEW_ANALYSIS_PACKAGES 的绝对路径和资源设置。',
+      () => python(analysisBin, false),
+    )
+  else skip('analysis', '分析环境沿用已检查的系统 Python')
+  await probe(
+    'limits',
+    '运行时限或容量设置无效',
+    '检查 HG_PREVIEW_TIMEOUT_SECONDS、HG_PREVIEW_IMPORT_BYTES 和 HG_PREVIEW_DOWNLOAD_BYTES。',
+    limits,
+  )
+  const complete = ['HG_CUSTOMIZATION_', 'HG_CUSTOMIZATION_ACTOR_'].every((prefix) =>
+    ['MODEL', 'BASE_URL', 'API_KEY'].every((name) => process.env[prefix + name]?.trim()),
+  )
+  if (complete) pass('models', '已提供定制和答题模型配置，未检查可用性')
+  else
+    checks.push({
+      id: 'models',
+      status: 'warning',
+      message: '模型配置未齐，离线检查不调用模型',
+      fix: '正式运行前为 HG_CUSTOMIZATION_ 和 HG_CUSTOMIZATION_ACTOR_ 配置 MODEL、BASE_URL 和 API_KEY。',
+    })
+  return { ok: checks.every((row) => row.status !== 'fail'), checks }
+}
+
+if (import.meta.main) {
+  try {
+    const { values } = parseArgs({
+      options: { headless: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean' } },
+    })
+    if (values.help) console.log('node customization/src/deployment-check.ts [--headless] [--json]')
+    else {
+      const result = await checkDeployment({ headless: values.headless })
+      if (values.json) console.log(JSON.stringify(result))
+      else
+        for (const row of result.checks)
+          console.log(
+            '[' + row.status + '] ' + row.id + '  ' + row.message + (row.fix ? '\n  ' + row.fix : ''),
+          )
+      if (!result.ok) process.exitCode = 1
+    }
+  } catch {
+    console.error('请检查命令选项及本机安装，使用 --help 查看用法。')
+    process.exitCode = 2
+  }
+}

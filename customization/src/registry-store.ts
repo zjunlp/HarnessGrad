@@ -1,3 +1,4 @@
+import { migrate } from './migrations.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -131,17 +132,28 @@ export class Registry {
     if (realpathSync(paths.private) === realpathSync(paths.project))
       throw new Error('项目目录和私人目录不能相同。')
     this.db = new DatabaseSync(join(paths.private, 'library.sqlite'))
-    this.db.prepare('ATTACH DATABASE ? AS shared').run(join(paths.project, 'library.sqlite'))
-    for (const schema of ['main', 'shared'])
-      this.db.exec(`
+    try {
+      this.db.prepare('ATTACH DATABASE ? AS shared').run(join(paths.project, 'library.sqlite'))
+      for (const schema of ['main', 'shared'] as const)
+        migrate(
+          this.db,
+          [
+            `
       CREATE TABLE IF NOT EXISTS ${schema}.entries(
         key TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL,
         state TEXT NOT NULL, metadata TEXT NOT NULL, skill TEXT NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS ${schema}.live ON entries(name,state,revision);
-      CREATE INDEX IF NOT EXISTS ${schema}.series ON entries((metadata->>'sourceId'),revision)`)
-    this.db.exec(`CREATE TEMP VIEW history AS SELECT * FROM main.entries UNION ALL
+      CREATE INDEX IF NOT EXISTS ${schema}.series ON entries((metadata->>'sourceId'),revision)`,
+          ],
+          schema,
+        )
+      this.db.exec(`CREATE TEMP VIEW history AS SELECT * FROM main.entries UNION ALL
       SELECT * FROM shared.entries WHERE metadata->>'scope'='project' AND state!='draft'`)
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
   }
   close() {
     this.db.close()

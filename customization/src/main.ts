@@ -1,10 +1,12 @@
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { randomUUID } from 'node:crypto'
+import { privateDirectory } from './cli-client.ts'
 import { configuration } from './config.ts'
 import { Records } from './records.ts'
 import { Workflow } from './workflow.ts'
@@ -23,11 +25,13 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
 process.env.HG_PREVIEW_DIR = home
 if (process.env.HG_CODEX_BIN) process.env.HG_BWRAP_BIN ??= bubblewrap(process.env.HG_CODEX_BIN)
-const port = Number(process.argv[2] || 4460)
+const headless = process.argv[2] === '--headless'
+const port = headless ? 4460 : Number(process.argv[2] || 4460)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('请指定有效的 Console 端口')
 const runs = process.env.HG_CONSOLE_RUNS || join(home, 'runs')
 mkdirSync(home, { recursive: true })
-if (!process.env.HG_CONSOLE_RUNS) mkdirSync(runs, { recursive: true })
+await privateDirectory(home)
+if (!headless && !process.env.HG_CONSOLE_RUNS) mkdirSync(runs, { recursive: true })
 // Linux abstract sockets disappear on process exit. Take ownership before
 // recovering interrupted jobs, even when another port was requested.
 const { dev, ino } = statSync(home, { bigint: true })
@@ -59,29 +63,39 @@ const flow = new Workflow(runtime, records, {
 const app = api(flow)
 await app.listen({ path: socket })
 
+// Publish the CLI endpoint only when ready. Atomic replacement also clears
+// a stale descriptor from a previous process killed before shutdown.
+const descriptor = join(home, 'service.json')
+const temp = descriptor + '.' + randomUUID()
+try {
+  writeFileSync(temp, JSON.stringify({ socket, pid: process.pid }), { mode: 0o600, flag: 'wx' })
+  renameSync(temp, descriptor)
+} finally {
+  rmSync(temp, { force: true })
+}
+
 const publicEnv: NodeJS.ProcessEnv = {}
 for (const key of ['PATH', 'LANG', 'HOME', 'HG_CONSOLE_HARNESS_INSTALL_ROOT', 'HG_PLUGIN_CATALOG_OFFLINE']) {
   publicEnv[key] = process.env[key]
 }
-const server = spawn(
-  process.env.HG_PREVIEW_PYTHON || 'python3',
-  ['console/server.py', '--port', String(port)],
-  {
-    cwd: root,
-    stdio: 'inherit',
-    env: {
-      ...publicEnv,
-      HG_CONSOLE_RUNS: runs,
-      HG_CONSOLE_STATE_ROOT: join(home, 'console'),
-      HG_PREVIEW_SOCKET: socket,
-      HG_PREVIEW_BODY_BYTES: String(app.initialConfig.bodyLimit),
-    },
-  },
-)
+const server = headless
+  ? undefined
+  : spawn(process.env.HG_PREVIEW_PYTHON || 'python3', ['console/server.py', '--port', String(port)], {
+      cwd: root,
+      stdio: 'inherit',
+      env: {
+        ...publicEnv,
+        HG_CONSOLE_RUNS: runs,
+        HG_CONSOLE_STATE_ROOT: join(home, 'console'),
+        HG_PREVIEW_SOCKET: socket,
+        HG_PREVIEW_BODY_BYTES: String(app.initialConfig.bodyLimit),
+      },
+    })
 let shutdown: Promise<void> | undefined
 function stop(code: number) {
   shutdown ??= (async () => {
-    if (server.exitCode === null && !server.killed) server.kill('SIGTERM')
+    rmSync(descriptor, { force: true })
+    if (server && server.exitCode === null && !server.killed) server.kill('SIGTERM')
     await flow.close()
     await app.close()
     records.close()
@@ -89,12 +103,13 @@ function stop(code: number) {
     process.exitCode = code
   })()
 }
-server.once('error', () => {
+server?.once('error', () => {
   console.error('无法启动 Console，请检查 HG_PREVIEW_PYTHON')
   stop(1)
 })
-server.once('close', (code) => stop(code ?? 1))
+server?.once('close', (code) => stop(code ?? 1))
 process.once('SIGINT', () => stop(0))
 process.once('SIGTERM', () => stop(0))
-console.log(`快速定制 http://127.0.0.1:${port}/domain.html?preview=1`)
+if (headless) console.log('定制服务已就绪，可通过本机 CLI 访问')
+else console.log(`快速定制 http://127.0.0.1:${port}/domain.html?preview=1`)
 if (runtime.status.problem) console.warn(runtime.status.problem)
