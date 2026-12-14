@@ -7,6 +7,10 @@ import { EditDialog, Models, policyOptions } from './PreviewComposer';
 import type { AgentStep, Comparison, Run } from '../../../../../customization/contract';
 import { finished, problem, runHref, runsPath, stageLabel, type RunControl } from './service';
 import { canResume, elapsedTime } from './previewState';
+import { PreviewCoverage } from './PreviewCoverage';
+import { PreviewAnalysis } from './PreviewAnalysis';
+import { PreviewFindings } from './PreviewFindings';
+import { PreviewContrasts } from './PreviewContrasts';
 import PreviewCases, { DeliveryChecks, ReviewRounds } from './PreviewCases';
 import PreviewSkills, { selectedRevision } from './PreviewSkills';
 import { componentLabel, components } from './componentTypes';
@@ -45,7 +49,7 @@ function stepNotes(step: AgentStep) {
   const detail = step.detail?.trim();
   const clean = (text?: string) => text?.replace(/\s+/g, ' ').replace(/[。.！!]+$/u, '');
   const showDetail = detail && clean(detail) !== clean(summary) && clean(detail) !== clean(result);
-  const reason = ['propose_candidate', 'compare_without', 'add_probe', 'finish', 'ask_user'].includes(step.tool);
+  const reason = ['propose_candidate', 'compare_without', 'compare_variant', 'add_probe', 'finish', 'ask_user'].includes(step.tool);
   return {
     summary: result && clean(result) === clean(summary) ? '' : summary,
     result,
@@ -74,6 +78,9 @@ function AgentActions({ steps, active, time }: {
 }) {
   const { t, language } = useI18n();
   const labels: Record<string, string> = {
+    list_plugins: t('List plugin releases', '查看插件版本'),
+    compare_variant: t('Compare component sets', '比较组件组合'),
+    review_implementation: t('Review implementation', '独立审查实现'),
     prepare_trial: t('Prepare a trial', '准备试用'),
     propose_candidate: t('Propose a revision', '提出改动'),
     inspect_skill: t('Inspect a component', '查看组件'),
@@ -96,6 +103,9 @@ function AgentActions({ steps, active, time }: {
     cancel_research_job: t('Cancel a task', '取消后台任务'),
     list_sources: t('List sources', '查看资料清单'),
     read_source: t('Read source', '阅读资料'),
+    check_evidence: t('Check evidence', '核对研究依据'),
+    record_finding: t('Record a finding', '记录研究判断'),
+    review_findings: t('Check conflicting findings', '核对矛盾与更正'),
     fetch_source: t('Read an abstract', '查阅摘要'),
     compare_without: t('Test without a component', '移除组件做对照'),
     finish: t('Select a version', '确定版本'),
@@ -147,14 +157,18 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
   const steps = run.steps ?? [];
   const latest = steps.at(-1);
   const notes = latest && stepNotes(latest);
-  const highlight = latest?.outcome === 'error' ? notes?.result : notes?.reason || notes?.result || notes?.summary;
+  const completed = run.stage === 'ready' || run.stage === 'unchanged';
+  const highlight = latest?.outcome === 'error'
+    ? completed ? undefined : notes?.result
+    : notes?.reason || notes?.result || notes?.summary;
   const [panel, setPanel] = useState<'steps' | 'activity' | 'closed'>();
   const expanded = panel ?? (active ? latest ? 'steps' : 'activity' : 'closed');
   const time = new Intl.DateTimeFormat(language, { timeStyle: 'medium', hour12: false });
+  const activity = run.activities.at(-1);
   const roles = {
     service: t('Service', '系统'), planner: t('Planner', '定制'), reviewer: t('Reviewer', '核对'),
-    original: run.omitSkill ? t('Full set', '完整组合') : run.baselineId ? t('Baseline', '对照版') : t('Before', '定制前'),
-    candidate: run.omitSkill ? t('Reduced set', '移除组件后') : t('After', '定制后'),
+    original: run.omitSkill || run.variant ? t('Full set', '完整组合') : run.baselineId ? t('Baseline', '对照版') : t('Before', '定制前'),
+    candidate: run.variant ? t('Modified set','调整后') : run.omitSkill ? t('Reduced set', '移除组件后') : t('After', '定制后'),
   };
   return <>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -199,6 +213,12 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
         {pending === 'resume' ? t('Resuming…', '正在继续…') : t('Resume from checkpoint', '从断点继续')}
       </button>}
     </div>
+    {active && expanded !== 'activity' && activity && activity.role !== 'planner' &&
+      <div id="preview-current-activity" className="flex min-w-0 items-baseline gap-2 text-sm">
+        <time className="text-xs tabular-nums text-muted">{time.format(activity.at)}</time>
+        <span className="text-muted">{roles[activity.role]}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{activity.text}</span>
+      </div>}
     {latest && <div id="preview-agent-steps" hidden={expanded !== 'steps'}
       className="max-h-60 overflow-auto rounded-xl bg-inset p-3">
       {expanded === 'steps' && <AgentActions steps={steps} time={time} active={active} />}
@@ -421,7 +441,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
       </header>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted">
         {run.harnessVersion && <span>{run.harness === 'pi' ? 'Pi' : 'Codex'} {run.harnessVersion}</span>}
-        {policy && !run.omitSkill && <Tooltip description={policy.detail}>
+        {policy && !run.omitSkill && !run.variant && <Tooltip description={policy.detail}>
           <span id="preview-policy-result" tabIndex={0}>{t('Goal', '验收目标')} {policy.label}</span>
         </Tooltip>}
         {run.baselineId && <a id="preview-baseline-result" href={runHref(run.baselineId)}>
@@ -438,11 +458,15 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
         {run.parentId && run.parentId !== run.baselineId && <a className="ms-auto" href={runHref(run.parentId)}>{t('Previous run', '上一次运行')}</a>}
       </div>
       <Decision run={run} />
-      {(run.delivery || !!run.rounds?.length || !!chosen && count > 1) && <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2">
+      <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2">
+        <PreviewCoverage run={run} />
+        <PreviewAnalysis run={run} />
+        <PreviewFindings run={run} />
+        <PreviewContrasts run={run} onCreated={onCreated} />
         <RevisionEvidence run={run} />
         <ReviewRounds run={run} />
         <DeliveryChecks run={run} />
-      </div>}
+      </div>
       {activationError && <p role="alert" className="error">
         {problem(activationError, t('Could not select this version.', '未能选用此版本。'))}
       </p>}

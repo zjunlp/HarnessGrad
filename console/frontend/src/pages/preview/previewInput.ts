@@ -1,26 +1,45 @@
+import { removedComponents } from '../../../../../customization/src/component-selection.ts';
 import type { EvaluationPolicy, FileTask, Harness, Run, RunSummary, Skill, StartRequest, Status } from '../../../../../customization/contract';
 
-export type FileRow = { name: string; content: string };
+type FileEvaluator = NonNullable<FileTask['evaluators']>[string];
+export type FileRow = { name: string; content: string; encoding?: 'base64'; evaluator?: FileEvaluator };
 export type FileDraft = { inputs: FileRow[]; outputs: FileRow[] };
 
 function editable(task?: FileTask): FileDraft | undefined {
-  const rows = (files: Record<string, string>) => Object.entries(files).map(([name, content]) => ({ name, content }));
+  const rows = (files: Record<string, string>) => Object.entries(files).map(([name, content]) => ({
+    name, content,
+    ...(task?.encodings && Object.hasOwn(task.encodings, name) && { encoding: task.encodings[name] }),
+    ...(task?.evaluators && Object.hasOwn(task.evaluators, name) && { evaluator: task.evaluators[name] }),
+  }));
   return task && { inputs: rows(task.inputs), outputs: rows(task.outputs) };
 }
 
-function fileTask(files: FileDraft) {
+function fileTask(files: FileDraft): FileTask {
   const record = (rows: FileRow[]) => Object.fromEntries(rows.map(row => [row.name, row.content]));
-  return { inputs: record(files.inputs), outputs: record(files.outputs) };
+  const encodings = Object.fromEntries([...files.inputs, ...files.outputs]
+    .filter(row => row.encoding).map(row => [row.name, row.encoding!]));
+  const evaluators = Object.fromEntries(files.outputs.filter(row => row.evaluator).map(row => [row.name, row.evaluator!]));
+  return {
+    inputs: record(files.inputs), outputs: record(files.outputs),
+    ...(Object.keys(encodings).length && { encodings }),
+    ...(Object.keys(evaluators).length && { evaluators }),
+  };
 }
 
 function fileIssue(files: FileDraft) {
   if (!files.outputs.length) return 'output';
   const names = new Set<string>();
-  for (const { name, content } of [...files.inputs, ...files.outputs]) {
+  for (const { name, content, evaluator, encoding } of [...files.inputs, ...files.outputs]) {
     if (name.split('/').some(part => !part.trim() || part.startsWith('.') || /[\\:\p{Cc}\p{Cf}]/u.test(part))) return 'path';
     const key = name.normalize().toLowerCase();
     if (names.has(key)) return 'collision';
     if (content.includes('\0')) return 'binary';
+    if (evaluator && (evaluator.kind === 'bytes') !== (encoding === 'base64')) return 'evaluator';
+    if (evaluator?.kind === 'csv' || evaluator?.kind === 'json') {
+      if (evaluator.key !== undefined && !evaluator.key.trim()) return 'evaluator';
+      if ([evaluator.absoluteTolerance, evaluator.relativeTolerance].some(n => n !== undefined && (!Number.isFinite(n) || n < 0)))
+        return 'evaluator';
+    }
     names.add(key);
   }
 }
@@ -41,18 +60,7 @@ export function requiredBy(skills: Skill[], name: string) {
 }
 
 export function unusedTools(skills: Skill[], omit: string) {
-  const removed = new Set([omit]);
-  // Only follow edges from the removed component. A standalone tool stays.
-  for (const name of removed) {
-    const deps = skills.find(skill => skill.name === name)?.requires ?? [];
-    for (const dep of deps) {
-      if (!skills.some(skill => skill.name === dep.name && (skill.kind === 'tool' || skill.kind === 'mcp'))) continue;
-      if (!skills.some(skill => !removed.has(skill.name) && skill.requires?.some(row => row.name === dep.name))) {
-        removed.add(dep.name);
-      }
-    }
-  }
-  return [...removed].slice(1);
+  return [...removedComponents(skills, [omit], true)].slice(1);
 }
 
 export type Edit = {
@@ -100,7 +108,7 @@ export function checkIssue({ checks, trial, files, policy, expected }: Draft) {
   }
   const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/gu, ' ').trim();
   const identity = (prompt: string, files?: FileDraft) => JSON.stringify([normalize(prompt),
-    (files?.inputs ?? []).map(({ name, content }) => [name, content])
+    (files?.inputs ?? []).map(({ name, content, encoding }) => [name, content, encoding ?? 'utf8'])
       .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
   const seen = new Set([identity(trial, files)]);
   for (const check of checks) {

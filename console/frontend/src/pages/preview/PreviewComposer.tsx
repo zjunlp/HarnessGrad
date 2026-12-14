@@ -141,7 +141,8 @@ export default function PreviewComposer(props: ComposerProps) {
         output: t('Add an expected output file.', '请添加预期文件。'),
         path: t('Use a relative file name with no hidden paths.', '请填写文件名或相对路径，不能使用隐藏路径。'),
         collision: t('Use a different path for each input and output file.', '输入文件和预期文件的路径不能重复。'),
-        binary: t('Use UTF-8 text files.', '请使用 UTF-8 文本文件。'),
+        binary: t('Check the uploaded file encoding.', '请检查上传文件的编码。'),
+        evaluator: t('Use a valid file rule and non-negative tolerances.', '请检查文件比对方式，容差需要是非负数。'),
       }[issue] : '');
   const requirement = status.loading ? t('Checking service…', '正在检查服务…')
     : unavailable || invalid || (!draft.goal.trim() ? t('Enter a goal', '请填写定制需求')

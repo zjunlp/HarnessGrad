@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import { ApiError, getJson, postJson } from '../../core/http';
 import { useI18n } from '../../core/preferences';
 import Select from '../../components/primitives/Select';
-import type { ImportInput, RegistryDetail, RegistryList, ReleaseSelection, ReleaseIndex, RegistryEntry } from '../../../../../customization/src/registry-contract';
+import type { ImportInput, RegistryDetail, RegistryInspection, RegistryList, ReleaseSelection, ReleaseIndex, RegistryEntry } from '../../../../../customization/src/registry-contract';
 import { componentKinds } from '../../../../../customization/src/component-contract';
 import { ComponentFilters, SourcePath } from './PreviewCatalog';
-import { componentLabel, componentUsage, harnessLimit, matchesComponent } from './componentTypes';
+import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent } from './componentTypes';
+import PluginHeading from './PluginHeading';
+import RegistryInspectionView from './RegistryInspectionView';
+import { selectedImport } from './registryInspection';
 import { problem } from './service';
 
 const root = '/api/preview/library';
@@ -35,7 +38,7 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
   const { t, language } = useI18n();
   const [list, setList] = useState<RegistryList>();
   const [kind, setKind] = useState<ImportInput['kind']>(runId ? 'run' : 'github');
-  const [scope, setScope] = useState(query ? 'project' : 'private');
+  const [scope, setScope] = useState<'project' | 'private'>(query ? 'project' : 'private');
   const [source, setSource] = useState('');
   const [ref, setRef] = useState('');
   const [subdir, setSubdir] = useState('');
@@ -44,6 +47,8 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
   const [file, setFile] = useState<File>();
   const [index, setIndex] = useState<ReleaseIndex>();
   const [choice, setChoice] = useState('');
+  const [inspection, setInspection] = useState<RegistryInspection>();
+  const [picked, setPicked] = useState(new Set<string>());
   const [selected, setSelected] = useState<Record<string, ReleaseSelection>>({});
   const [confirmedPublic, setConfirmedPublic] = useState(false);
   const [filter, setFilter] = useState('');
@@ -62,6 +67,12 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
   const loading = busy || !list;
   const entries = list?.entries.filter(item => matchesComponent(item, filterKind, filter, t,
     [item.kind, sources[item.kind], item.subdir, item.upstream?.id, item.upstreamSource, scopes[item.scope]])) ?? [];
+  const groups = groupComponents<RegistryEntry>(entries, catalogPlugin, item => item.scope);
+
+  function clearInspection() {
+    setInspection(undefined);
+    setPicked(new Set());
+  }
 
   useEffect(() => {
     const abort = new AbortController();
@@ -88,7 +99,7 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
     });
   }
 
-  async function act(action: 'index' | 'release' | 'import' | 'inspect' | 'update' | 'withdraw' | 'publish' | 'refresh', key?: string) {
+  async function act(action: 'index' | 'release' | 'preview' | 'import' | 'inspect' | 'update' | 'withdraw' | 'publish' | 'refresh', key?: string) {
     if (busy) return;
     setError('');
     setMessage('');
@@ -125,14 +136,28 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
       }
       let result: RegistryList;
       if (action === 'refresh') result = await getJson<RegistryList>(endpoint());
-      else if (action === 'import') {
-        const value = kind === 'zip' ? await zipContent(file!) : kind === 'run' ? runId : source.trim();
-        result = await postJson<RegistryList>(endpoint('/import'), {
+      else if (action === 'import' || action === 'preview') {
+        const value = kind === 'zip' ? await zipContent(file!) : kind === 'run' ? runId! : source.trim();
+        const input: ImportInput = {
           kind, scope, source: value, zipSource: kind === 'zip' ? zipSource.trim() : undefined, ref: kind === 'github' ? ref.trim() : undefined,
-          subdir: kind === 'run' || kind === 'index' ? undefined : subdir.trim(), batch: kind === 'run' || batch,
+          subdir: kind === 'run' || kind === 'index' ? undefined : subdir.trim(),
+          batch: action === 'preview' ? undefined : kind === 'run' || batch,
           name: kind === 'index' ? choice : undefined,
           sha256: kind === 'index' ? index?.entries.find(row => row.name === choice)?.sha256 : undefined,
-        });
+        };
+        if (action === 'preview') {
+          const preview = await postJson<RegistryInspection>(endpoint('/inspect'), input);
+          setInspection(preview);
+          setPicked(new Set());
+          return;
+        }
+        const body = inspection ? selectedImport(input, inspection, picked) : input;
+        if (!body) {
+          setError(t('Select at least one component from the preview.', '请从预览中选择至少一个组件。'));
+          return;
+        }
+        result = await postJson<RegistryList>(endpoint('/import'), body);
+        clearInspection();
       } else {
         result = await postJson<RegistryList>(endpoint('/' + key + '/' + action),
           action === 'publish' ? { reviewed } : {});
@@ -162,12 +187,15 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
     const { entry, skill } = detail;
     const type = skill.kind ?? entry.component?.kind;
     const path = skill.entry ?? entry.component?.entry;
+    const plugin = catalogPlugin(entry) ?? skill.plugin;
     return <section className="grid min-w-0 gap-4 text-sm [overflow-wrap:anywhere]">
       <button className="btn btn--sm justify-self-start" type="button" disabled={busy}
         onClick={() => { setDetail(undefined); setError(''); }}>← {t('All versions', '全部版本')}</button>
+      {plugin && <PluginHeading plugin={plugin} expandGaps />}
       <div className="grid gap-1">
         <h3 className="flex flex-wrap items-center gap-2 text-base font-semibold">
-          {entry.name} {entry.version} <span className="badge">{componentLabel(type, t)}</span>
+          {entry.name} <span className="text-xs font-normal text-muted">{t('Component version', '组件版本')} {entry.version}</span>
+          <span className="badge">{componentLabel(type, t)}</span>
         </h3>
         <p>{componentUsage(type, t)}</p>
         {path && <p>{t('Entry file', '入口文件')} <code>{path}</code></p>}
@@ -175,10 +203,19 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
           <span>{scopes[entry.scope]}</span><span>{state[entry.state]}</span>
           <span>{entry.license ?? t('Verify usage rights', '需核实使用授权')}</span>
         </p>
-        <p className="font-mono text-xs text-muted">{entry.id}</p>
-        <p className="text-xs text-muted">{sources[entry.kind]} <SourcePath origin={entry} /></p>
-        {skill.derivedFrom && <p className="text-xs text-muted">{t('Derived from', '改编自')} <SourcePath origin={skill.derivedFrom} /></p>}
-        <p className="font-mono text-xs text-muted">{[entry.subdir, entry.ref, entry.upstreamVersion, entry.commit, entry.upstreamSource, entry.author, entry.sha256 && 'SHA-256 ' + entry.sha256].filter(Boolean).join('  ')}</p>
+        <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs text-muted">
+          <dt>{t('Component ID', '组件标识')}</dt><dd><code>{entry.id}</code></dd>
+          <dt>{sources[entry.kind]}</dt><dd><SourcePath origin={entry} /></dd>
+          {entry.author && <><dt>{t('Author', '作者')}</dt><dd>{entry.author}</dd></>}
+          {entry.subdir && <><dt>{t('Subfolder', '子目录')}</dt><dd><code>{entry.subdir}</code></dd></>}
+          {entry.ref && <><dt>{t('Git ref', 'Git 引用')}</dt><dd><code>{entry.ref}</code></dd></>}
+          {entry.commit && <><dt>{t('Commit', '提交号')}</dt><dd><code>{entry.commit}</code></dd></>}
+          {entry.upstreamVersion && <><dt>{t('Upstream component version', '上游组件版本')}</dt><dd>{entry.upstreamVersion}</dd></>}
+          {entry.upstreamSource && <><dt>{t('Upstream source', '上游来源')}</dt>
+            <dd><SourcePath origin={{ ...entry, source: entry.upstreamSource }} /></dd></>}
+          {skill.derivedFrom && <><dt>{t('Derived from', '改编自')}</dt><dd><SourcePath origin={skill.derivedFrom} /></dd></>}
+          {entry.sha256 && <><dt>SHA-256</dt><dd><code>{entry.sha256}</code></dd></>}
+        </dl>
       </div>
       {(entry.componentSha256 || entry.upstream || skill.derivedFrom || skill.entry || skill.runtime || skill.requires?.length || skill.history?.length) &&
         <details className="min-w-0 rounded-lg border border-line p-3">
@@ -216,28 +253,34 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
     <form className="grid min-w-0 gap-3 rounded-xl border border-line p-4" onSubmit={e => { e.preventDefault(); void act('import'); }}>
       <h3 className="font-semibold">{t('Import for review', '导入待审核版本')}</h3>
       <div className="flex flex-wrap items-center gap-2">
-        <Select value={kind} disabled={busy} aria-label={t('Source', '来源')} options={[
+        <Select id="preview-library-source" value={kind} disabled={busy} aria-label={t('Source', '来源')} options={[
           { value: 'github', label: sources.github }, { value: 'zip', label: sources.zip },
           { value: 'index', label: sources.index }, { value: 'local', label: sources.local },
           ...(runId ? [{ value: 'run', label: t('Current delivery', '本次交付') }] : []),
-        ]} onValueChange={value => { setKind(value as ImportInput['kind']); setSource(''); setSubdir(''); setFile(undefined); setZipSource(''); setChoice(''); setIndex(undefined); }} />
+        ]} onValueChange={value => {
+          setKind(value as ImportInput['kind']);
+          setSource(''); setSubdir(''); setFile(undefined); setZipSource(''); setChoice(''); setIndex(undefined);
+          setRef(''); setBatch(false); clearInspection();
+        }} />
         <Select value={scope} disabled={busy} aria-label={t('Publication scope', '发布范围')}
-          options={Object.entries(scopes).filter(([value]) => value === 'private' || list?.projectId).map(([value, label]) => ({ value, label }))} onValueChange={setScope} />
+          options={Object.entries(scopes).filter(([value]) => value === 'private' || list?.projectId).map(([value, label]) => ({ value, label }))}
+          onValueChange={value => setScope(value === 'project' ? 'project' : 'private')} />
       </div>
       {kind === 'zip' && <input type="file" accept=".zip" required aria-label={t('ZIP file', 'ZIP 文件')}
-        className="w-full" onChange={e => setFile(e.currentTarget.files?.[0])} />}
+        className="w-full" disabled={busy} onChange={e => { clearInspection(); setFile(e.currentTarget.files?.[0]); }} />}
       {kind === 'zip' && <label className="grid gap-1 text-xs text-muted">
         {t('Stable source label for future updates (optional)', 'ZIP 来源标识（选填，更新时复用同一标识）')}
-        <input className="input w-full" placeholder="team-docs" value={zipSource} onChange={e => setZipSource(e.currentTarget.value)} />
+        <input className="input w-full" placeholder="team-docs" disabled={busy} value={zipSource}
+          onChange={e => { clearInspection(); setZipSource(e.currentTarget.value); }} />
       </label>}
       {(kind === 'github' || kind === 'local') && <label className="grid gap-1 text-xs text-muted">
         {kind === 'github' ? t('Public repository', '公开仓库') : t('Folder inside HG_PREVIEW_IMPORT_DIR', 'HG_PREVIEW_IMPORT_DIR 下的目录')}
-        <input required className="input w-full" value={source} onChange={e => setSource(e.currentTarget.value)}
+        <input required className="input w-full" disabled={busy} value={source} onChange={e => { clearInspection(); setSource(e.currentTarget.value); }}
           placeholder={kind === 'github' ? 'https://github.com/owner/repo' : 'my-components'} />
       </label>}
       {kind === 'github' && <label className="grid gap-1 text-xs text-muted">
         {t('Branch, tag or commit (optional)', '分支、标签或提交号（选填）')}
-        <input className="input w-full" value={ref} placeholder="HEAD" onChange={e => setRef(e.currentTarget.value)} />
+        <input className="input w-full" disabled={busy} value={ref} placeholder="HEAD" onChange={e => { clearInspection(); setRef(e.currentTarget.value); }} />
       </label>}
       {kind === 'index' && <>
         <label className="grid gap-1 text-xs text-muted">{t('Public index URL', '公开索引地址')}
@@ -246,24 +289,39 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
         </label>
         <button className="btn btn--sm justify-self-start" type="button" disabled={busy || !source.trim()}
           onClick={() => act('index')}>{t('View index', '查看索引')}</button>
-        {index?.entries.map(row => <label className="flex items-start gap-2" key={row.name}>
-          <input type="radio" className="mt-1" name="index-item" value={row.name} required checked={choice === row.name}
-            onChange={() => setChoice(row.name)} />
-          <span className="grid min-w-0 gap-1 text-xs">
-            <strong>{row.name} {row.version} {row.component && <span className="badge">{componentLabel(row.component.kind, t)}</span>}</strong>
-            <span>{row.description}</span>
-            {row.component?.entry && <span>{harnessLimit(row.component, t)} <code>{row.component.entry}</code></span>}
-            <span>{row.author} {row.license} {row.source}</span>
-            <span className="font-mono text-muted">SHA-256 {row.sha256}</span>
-          </span>
-        </label>)}
+        {index && groupComponents(index.entries, row => row.plugin).map(({ plugin, items }) => <div key={items[0].name} className="grid gap-2">
+          {plugin && <PluginHeading plugin={plugin} />}
+          {items.map(row => <label className="flex items-start gap-2" key={row.name}>
+            <input type="radio" className="mt-1" name="index-item" value={row.name} required checked={choice === row.name}
+              onChange={() => setChoice(row.name)} />
+            <span className="grid min-w-0 gap-1 text-xs">
+              <strong>{row.name} {row.version} {row.component && <span className="badge">{componentLabel(row.component.kind, t)}</span>}</strong>
+              <span>{row.description}</span>
+              {row.component?.entry && <span>{harnessLimit(row.component, t)} <code>{row.component.entry}</code></span>}
+              <span>{row.author} {row.license} {row.source}</span>
+              <span className="font-mono text-muted">SHA-256 {row.sha256}</span>
+            </span>
+          </label>)}
+        </div>)}
       </>}
       {kind !== 'run' && kind !== 'index' && <>
         <label className="grid gap-1 text-xs text-muted">{t('Subfolder (optional)', '子目录（选填）')}
-          <input className="input w-full" value={subdir} placeholder="components/example" onChange={e => setSubdir(e.currentTarget.value)} />
+          <input className="input w-full" disabled={busy} value={subdir} placeholder="components/example"
+            onChange={e => { clearInspection(); setSubdir(e.currentTarget.value); }} />
         </label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={batch} onChange={e => setBatch(e.currentTarget.checked)} />
-          {t('Import all components in this folder', '批量导入目录内所有组件')}</label>
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="btn btn--sm" id="preview-inspect-source" type="button"
+            disabled={loading || (kind === 'zip' ? !file : !source.trim())} onClick={() => act('preview')}>
+            {inspection ? t('Refresh preview', '刷新预览') : t('Preview and choose components', '预览插件并选择组件')}
+          </button>
+          {inspection ? <button className="btn btn--ghost btn--sm" type="button" disabled={busy} onClick={clearInspection}>
+            {t('Close preview', '关闭预览')}
+          </button> : <label className="flex items-center gap-2 text-xs text-muted">
+            <input type="checkbox" disabled={busy} checked={batch} onChange={e => setBatch(e.currentTarget.checked)} />
+            {t('Import all components in this folder', '批量导入目录内所有组件')}
+          </label>}
+        </div>
+        {inspection && <RegistryInspectionView inspection={inspection} picked={picked} onPick={setPicked} busy={busy} />}
         <details className="text-xs text-muted">
           <summary className="cursor-pointer text-accent-ink">{t('Component types and files', '组件类型与文件结构')}</summary>
           <p className="mt-2">{t('Declare the type in component.json next to SKILL.md. Without a declaration, the component is a Skill.',
@@ -284,8 +342,11 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
           '草稿保留在本服务，审核发布后仅本项目可以选用。')
         : t('After review, all projects on this service can use your private version. No public upload.',
           '审核发布后，本服务的所有项目均可使用私人版本。不会上传到公开平台。')}</p>
-      <button className="btn btn--primary justify-self-start" disabled={loading || (kind === 'zip' && !file) || (kind === 'index' && !choice)} type="submit">
-        {busy ? t('Working…', '正在处理…') : t('Import drafts', '导入草稿')}</button>
+      <button className="btn btn--primary justify-self-start" disabled={loading || (kind === 'zip' && !file) ||
+        (kind === 'index' && !choice) || (!!inspection && !picked.size)} type="submit">
+        {busy ? t('Working…', '正在处理…') : inspection
+          ? t(`Import ${picked.size} selected as drafts`, `导入选中的 ${picked.size} 个组件为草稿`)
+          : t('Import drafts', '导入草稿')}</button>
     </form>
     {message && <p role="status" className="text-accent-ink">{message}</p>}
     {error && <p role="alert" className="error">{error}</p>}
@@ -296,31 +357,36 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
       </div>
       {!!list?.entries.length && <ComponentFilters id="preview-library" filter={filter} onFilter={setFilter}
         kind={filterKind} onKind={setFilterKind} />}
-      <ul className="min-w-0 divide-y divide-line">
-        {entries.map(entry => <li key={entry.key} className="grid gap-1 pb-2" data-kind={entry.component?.kind ?? 'skill'}>
-          <button type="button" disabled={busy} onClick={() => act('inspect', entry.key)}
-            className="grid w-full min-w-0 gap-1 rounded-lg px-2 py-3 text-start hover:bg-inset">
-            <span className="flex flex-wrap items-center gap-2">
-              <strong>{entry.name}</strong> <span className="text-xs text-muted">{entry.version}</span>
-              <span className="badge">{componentLabel(entry.component?.kind, t)}</span>
-              <span className={'badge ms-auto ' + (entry.state === 'published' ? 'badge--ok' : '')}>{state[entry.state]}</span>
-            </span>
-            <span className="line-clamp-2 text-sm text-muted">{entry.description}</span>
-            <span className="flex flex-wrap gap-x-2 text-xs text-muted">
-              <span>{scopes[entry.scope]}</span>
-              <span>{sources[entry.kind]}</span>
-              {harnessLimit(entry.component, t)}
-              <time>{new Date(entry.createdAt).toLocaleString(language)}</time>
-            </span>
-            <span className="text-xs text-muted">{[entry.source, entry.subdir, entry.ref, entry.upstreamVersion].filter(Boolean).join('  ')}</span>
-          </button>
-          {entry.state === 'published' && <label className="flex items-center gap-2 px-2 text-xs">
-            <input type="checkbox" disabled={busy} checked={!!selected[entry.key]}
-              onChange={e => editRelease(entry, e.currentTarget.checked ? {} : undefined)} />
-            {t('Include in public release', '选入公开发版包')}
-          </label>}
-        </li>)}
-      </ul>
+      <div className="min-w-0 divide-y divide-line">
+        {groups.map(({ plugin, items }) => <div key={items[0].key}>
+          {plugin && <div className="pt-3"><PluginHeading plugin={plugin} /></div>}
+          <ul className="min-w-0 divide-y divide-line">
+            {items.map(entry => <li key={entry.key} className="grid gap-1 pb-2" data-kind={entry.component?.kind ?? 'skill'}>
+              <button type="button" disabled={busy} onClick={() => act('inspect', entry.key)}
+                className="grid w-full min-w-0 gap-1 rounded-lg px-2 py-3 text-start hover:bg-inset">
+                <span className="flex flex-wrap items-center gap-2">
+                  <strong>{entry.name}</strong> <span className="text-xs text-muted">{plugin && t('Component version ', '组件版本 ')}{entry.version}</span>
+                  <span className="badge">{componentLabel(entry.component?.kind, t)}</span>
+                  <span className={'badge ms-auto ' + (entry.state === 'published' ? 'badge--ok' : '')}>{state[entry.state]}</span>
+                </span>
+                <span className="line-clamp-2 text-sm text-muted">{entry.description}</span>
+                <span className="flex flex-wrap gap-x-2 text-xs text-muted">
+                  <span>{scopes[entry.scope]}</span>
+                  <span>{sources[entry.kind]}</span>
+                  {harnessLimit(entry.component, t)}
+                  <time>{new Date(entry.createdAt).toLocaleString(language)}</time>
+                </span>
+                <span className="text-xs text-muted">{[entry.source, entry.subdir, entry.ref, entry.upstreamVersion].filter(Boolean).join('  ')}</span>
+              </button>
+              {entry.state === 'published' && <label className="flex items-center gap-2 px-2 text-xs">
+                <input type="checkbox" disabled={busy} checked={!!selected[entry.key]}
+                  onChange={e => editRelease(entry, e.currentTarget.checked ? {} : undefined)} />
+                {t('Include in public release', '选入公开发版包')}
+              </label>}
+            </li>)}
+          </ul>
+        </div>)}
+      </div>
       {list && !entries.length && <p className="py-4 text-center text-muted">{filter || filterKind
         ? t('No matching versions.', '没有匹配的版本。')
         : t('No imported components yet.', '尚未导入组件。')}</p>}

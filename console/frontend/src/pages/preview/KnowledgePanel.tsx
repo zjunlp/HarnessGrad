@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import type { RunSummary } from '../../../../../customization/contract';
 import type { KnowledgeItem, KnowledgeKind } from '../../../../../customization/src/knowledge-contract';
+import { knowledgeFindings } from '../../../../../customization/src/knowledge-contract';
+import Select from '../../components/primitives/Select';
 import { postJson } from '../../core/http';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import { problem, runHref, runsPath } from './service';
+import { KnowledgeAssessment, KnowledgeFlags, findingLabel } from './KnowledgeAssessment';
 
 const path = '/api/preview/knowledge';
 const itemPath = (item: KnowledgeItem) => path + '/' + encodeURIComponent(item.id);
@@ -94,7 +97,7 @@ function Content({ item }: { item: KnowledgeItem }) {
     <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
       <span>{item.author === 'agent' ? t('By agent', '定制 Agent 编写') : t('By you', '你编写')}</span>
       <a className="text-accent-ink" href={runHref(item.runId)}>{t('Source run', '来源记录')} #{item.runId.slice(0, 7)}</a>
-      {item.kind === 'method' && <span>{t('Runs referencing this version', '引用该版本的运行次数')} {item.applications}</span>}
+      {!item.effectiveness && item.kind === 'method' && <span>{t('Runs referencing this version', '引用该版本的运行次数')} {item.applications}</span>}
     </div>
     <p className="whitespace-pre-wrap">{item.body}</p>
     <p className="text-xs text-muted">{item.appliesTo === 'general'
@@ -113,7 +116,7 @@ function Content({ item }: { item: KnowledgeItem }) {
         {item.lastUse && <span>{t('Completion does not establish an improvement.', '运行成功仅说明脚本已执行，仍需对照任务结果。')}</span>}
       </div>
     </section>}
-    {item.publicResult && <p className="text-xs text-muted">
+    {!item.effectiveness && item.publicResult && <p className="text-xs text-muted">
       <a href={runHref(item.publicResult.runId)} className="text-accent-ink">{t('Related public trials', '关联公开试用')}</a>
       {' / '}{t('Original', '原版')} {item.publicResult.original}/{item.publicResult.total}
       {' / '}{t('Candidate', '候选')} {item.publicResult.candidate}/{item.publicResult.total}
@@ -137,6 +140,7 @@ function Versions({ item }: { item: KnowledgeItem }) {
       <section className="grid gap-2 border-t border-line pt-3" key={row.version}>
         <h4 className="font-medium [overflow-wrap:anywhere]">v{row.version} {row.title}</h4>
         <Content item={row} />
+        <KnowledgeAssessment item={row} />
       </section>)}
   </div>;
 }
@@ -173,6 +177,7 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
   const { t } = useI18n();
   const [all, setAll] = useState(false);
   const [query, setQuery] = useState('');
+  const [finding, setFinding] = useState('');
   const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<{ id: string; name: Action }>();
   const [busy, setBusy] = useState(false);
@@ -182,7 +187,9 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
   const result = useResource<{ projectId?: string; items: KnowledgeItem[] }>(url);
   const needle = query.trim().toLowerCase();
   const items = (result.data?.items ?? []).filter(item =>
-    [item.title, item.body, item.basis].some(value => value.toLowerCase().includes(needle)));
+    [item.title, item.body, item.basis].some(value => value.toLowerCase().includes(needle)) &&
+    (!finding || (finding === 'effective' ? item.effectiveness?.feedback.effective :
+      item.effectiveness?.findings.some(value => value === finding))));
 
   function reset() {
     setAction(undefined);
@@ -201,7 +208,7 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
         return;
       }
       reset();
-      if (creating) setQuery('');
+      if (creating) { setQuery(''); setFinding(''); }
       setNotice(response.result === 'pass' ? t('The example passed.', '示例试用通过。') : t('Changes saved.', '更改已保存。'));
       result.refresh();
     } catch (reason) {
@@ -227,13 +234,20 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
     </div>
     {notice && <p role="status" className="text-accent-ink">{notice}</p>}
     {creating && <Editor runId={all ? undefined : runId} save={save} cancel={reset} busy={busy} />}
-    {creating && error && <p className="text-bad" role="alert">{error}</p>}
-    <input type="search" className="input" aria-label={t('Search knowledge', '搜索方法与经验')}
-      placeholder={t('Search titles, text and evidence', '搜索名称、正文和依据')} value={query}
-      onChange={event => setQuery(event.target.value)} />
+    {!action && error && <p className="text-bad" role="alert">{error}</p>}
+    <div className="flex min-w-0 items-center gap-2">
+      <input type="search" className="input min-w-0 flex-1" aria-label={t('Search knowledge', '搜索方法与经验')}
+        placeholder={t('Search titles, text and evidence', '搜索名称、正文和依据')} value={query}
+        onChange={event => setQuery(event.target.value)} />
+      {(finding || result.data?.items.some(item => item.effectiveness)) && <Select id="preview-knowledge-filter"
+        aria-label={t('Filter by evidence', '按使用情况筛选')} value={finding} onValueChange={setFinding}
+        options={[{ value: '', label: t('All entries', '全部条目') },
+          { value: 'effective', label: t('Reported effective', '用户认为有效') },
+          ...knowledgeFindings.map(value => ({ value, label: findingLabel(value, t) }))]} />}
+    </div>
     {result.error ? <p role="alert">{t('Could not read entries. Try refreshing.', '无法读取条目，请刷新重试。')}</p>
-      : result.loading || result.refreshing ? <p role="status">{t('Loading…', '正在读取…')}</p>
-      : !items.length ? <p className="rounded-xl bg-inset p-5 text-center text-muted">{needle
+      : result.loading ? <p role="status">{t('Loading…', '正在读取…')}</p>
+      : !items.length ? <p className="rounded-xl bg-inset p-5 text-center text-muted">{needle || finding
         ? t('No matches.', '没有匹配的条目。') : t('Methods and lessons will appear here.', '你和定制 Agent 保存的方法与经验会出现在这里。')}</p>
       : items.map(item => {
         const foreign = result.data?.projectId && item.projectId !== result.data.projectId;
@@ -274,12 +288,15 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
               {item.script && <span>Python</span>}
               {item.state !== 'active' && <span className="badge badge--warn">{item.state === 'review'
                 ? t('Review needed', '待复核') : t('Inactive', '已失效')}</span>}
+              <KnowledgeFlags item={item} />
               <span className={item.shared ? 'text-accent-ink' : ''}>{foreign ? t('From another project', '其他项目共享')
                 : item.shared ? t('Shared across projects', '已跨项目共享') : t('Project only', '仅本项目')}</span>
             </span>
           </summary>
           <div className="mt-3 grid min-w-0 gap-3">
             <Content item={item} />
+            <KnowledgeAssessment item={item} busy={busy || result.refreshing || creating || !!action}
+              feedback={item.body ? value => save(url + '/feedback', { ...scope, result: value }) : undefined} />
             <p className="text-xs text-muted">{t('Review and authorization apply to', '复核与授权对应')}
               {' '}<a className="text-accent-ink" href={runHref(item.scopeRunId)}>{t('run', '运行')} #{item.scopeRunId.slice(0, 7)}</a></p>
             {foreign && <p className="text-xs text-muted">{t('Manage the original in All projects.', '在“全部项目”中管理原条目。')}</p>}

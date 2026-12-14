@@ -1,5 +1,6 @@
 import type { CatalogEntry, Harness, Run, Skill } from '../../../../../customization/contract';
 import type { ComponentKind } from '../../../../../customization/src/component-contract';
+import type { PluginSource } from '../../../../../customization/src/plugin-contract';
 
 type Translate = (en: string, zh: string) => string;
 
@@ -75,8 +76,40 @@ export function matchesComponent(entry: CatalogEntry, kind: string, search: stri
   if (kind && type !== kind) return false;
   const term = search.trim().toLowerCase();
   if (!term) return true;
+  const plugin = catalogPlugin(entry);
   return [entry.id, entry.name, entry.description, entry.source, entry.author, entry.license,
+    plugin?.id, plugin?.name, plugin?.version, plugin?.format, plugin?.revision, plugin?.manifest,
     entry.upstreamId, entry.component?.derivedFrom?.id, entry.component?.derivedFrom?.source, entry.component?.entry,
     type, componentLabel(type, t), requiredHarness(entry.component), ...(entry.tags ?? []), ...extra]
     .join(' ').toLowerCase().includes(term);
+}
+
+export function catalogPlugin(entry: CatalogEntry) {
+  return entry.plugin ?? entry.component?.plugin;
+}
+
+export type ComponentGroup<T> = { plugin?: PluginSource; items: T[] };
+
+// Keep independent entries in place. Package names alone are not unique, and a
+// publisher can move the same version to a different revision.
+export function groupComponents<T>(items: T[], source: (item: T) => PluginSource | undefined,
+  scope?: (item: T) => string): ComponentGroup<T>[] {
+  const groups: ComponentGroup<T>[] = [];
+  const packages = new Map<string, ComponentGroup<T>>();
+  for (const item of items) {
+    const plugin = source(item);
+    if (!plugin) {
+      groups.push({ items: [item] });
+      continue;
+    }
+    const key = JSON.stringify([scope?.(item), plugin.format, plugin.id, plugin.version, plugin.revision, plugin.manifest]);
+    const existing = packages.get(key);
+    if (existing) existing.items.push(item);
+    else {
+      const group = { plugin, items: [item] };
+      packages.set(key, group);
+      groups.push(group);
+    }
+  }
+  return groups;
 }

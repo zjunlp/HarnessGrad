@@ -7,7 +7,8 @@ import type { Run, Skill } from '../../../../../customization/contract';
 import { AnswerBody, RevisionCases } from './PreviewCases';
 import { SourceLabel, SourcePath } from './PreviewCatalog';
 import { requiredBy } from './previewInput';
-import { componentLabel, components, componentUsage } from './componentTypes';
+import { componentLabel, components, componentUsage, groupComponents } from './componentTypes';
+import PluginHeading from './PluginHeading';
 
 export function selectedRevision(run: Run) {
   // The coordinator also moves this pointer during trials. Only a completed
@@ -43,7 +44,7 @@ function SkillFiles({ skill, dependencies, omit }: { skill: Skill; dependencies:
       {derivedFrom && skill.origin && <><dt>{t('Derived from', '改编自')}</dt><dd>{derivedFrom.id} <SourcePath origin={derivedFrom} /></dd></>}
       {origin?.author && <><dt>{t('Author', '作者')}</dt><dd>{origin.author}</dd></>}
       {origin?.license && <><dt>{t('License', '许可')}</dt><dd>{origin.license}</dd></>}
-      {origin?.upstreamId && <><dt>{t('Upstream', '上游版本')}</dt><dd>{origin.upstreamId}</dd></>}
+      {origin?.upstreamId && <><dt>{t('Upstream component', '上游组件')}</dt><dd>{origin.upstreamId}</dd></>}
       {entry && <><dt>{t('Entry file', '入口文件')}</dt><dd>
         <button type="button" className="font-mono text-accent-ink" disabled={!Object.hasOwn(files, entry)}
           onClick={() => setPath(entry)}>{entry}</button>
@@ -88,6 +89,7 @@ export default function PreviewSkills({ run, onClose, onOmit }: {
   const index = revision ?? current - 1;
   const attempt = attempts[index];
   const skills = attempt?.skills ?? components(run);
+  const groups = groupComponents(skills, item => item.plugin);
   const selected = skills.find(item => item.name === component) ?? skills[0];
   const delivered = chosen ?? (run.selectedAttempt == null ? attempts.length : undefined);
   const canOmit = run.stage === 'ready' && (!attempts.length || index + 1 === delivered) && components(run).length > 1;
@@ -132,12 +134,17 @@ export default function PreviewSkills({ run, onClose, onOmit }: {
         </details>}
       </section>}
       {!!attempt?.comparisons?.length && <RevisionCases run={run} rows={attempt.comparisons} skills={skills} />}
-      {skills.length > 1 && <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('Components', '组件')}>
-        {skills.map(item => <button key={item.name} type="button" onClick={() => setComponent(item.name)}
-          data-kind={item.kind ?? 'skill'} aria-pressed={item === selected}
-          className="btn min-w-0 text-sm aria-pressed:bg-accent-soft aria-pressed:text-accent-ink">
-          {item.name}<span className="ms-1 text-xs text-muted">{componentLabel(item.kind, t)}</span>
-        </button>)}
+      {(skills.length > 1 || selected?.plugin) && <div className="flex flex-wrap gap-2" role="group" aria-label={t('Components', '组件')}>
+        {groups.map(({ plugin, items }) => <div key={items[0].name} className={plugin ? 'grid w-full min-w-0 gap-2' : 'contents'}>
+          {plugin && <PluginHeading plugin={plugin} />}
+          {skills.length > 1 && <div className={plugin ? 'flex min-w-0 flex-wrap gap-2' : 'contents'}>
+            {items.map(item => <button key={item.name} type="button" onClick={() => setComponent(item.name)}
+              data-kind={item.kind ?? 'skill'} aria-pressed={item === selected}
+              className="btn min-w-0 text-sm aria-pressed:bg-accent-soft aria-pressed:text-accent-ink">
+              {item.name}<span className="ms-1 text-xs text-muted">{componentLabel(item.kind, t)}</span>
+            </button>)}
+          </div>}
+        </div>)}
       </div>}
       {!selected && <p className="text-sm text-muted">{t('No component files in this revision.', '此版本没有组件文件。')}</p>}
       {selected && <SkillFiles key={index + '/' + selected.name} skill={selected} dependencies={requiredBy(skills, selected.name)}

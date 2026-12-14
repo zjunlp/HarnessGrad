@@ -47,8 +47,8 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
         '验收题不参与定制，答题模型看不到预期结果。')
         : draft.policy === 'repair' ? t('Enter a failing task. Add a different passing case to check for regressions.',
           '填写出错的任务，再用另一条原先通过的验收题检查有无退步。')
-        : files ? t('The designer sees the expected files. The answering model gets the task, inputs and output paths.',
-          '定制 Agent 可查看预期文件。答题模型只收到任务、输入文件和交付路径。')
+        : files ? t('The answering environment gets the task, inputs and output paths. Expected contents and comparison rules stay private.',
+          '答题环境只收到任务、输入文件和交付路径。预期内容与判定规则对答题模型保密。')
         : required ? t('Both versions get this input. The example can be used for development. Components stay fixed.',
           '试用题可用于定制。两版收到同一条输入，本次不改组件。')
           : t('The customization agent sees this example and expected result. Leave the input blank to generate one.',

@@ -7,7 +7,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/pages/observability/command.test.ts src/pages/preview/previewInput.test.ts",
+    "test": "node --experimental-strip-types --test src/pages/observability/command.test.ts src/pages/preview/*.test.ts",
     "build": "npm run typecheck && vite build",
     "dev": "vite build --watch"
   },
