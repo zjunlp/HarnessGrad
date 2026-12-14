@@ -204,7 +204,12 @@ def _method_env(work: Path, improver: dict | None = None) -> dict:
         env["HG_IMPROVER_MODEL"] = str(improver["model"])
     if (improver or {}).get("home"):
         env["HG_IMPROVER_DSH_HOME"] = str(improver["home"])
+    # On resume the previous point's identity predates the active request.
+    # Pass the active limit separately without rewriting measured evidence.
+    env.pop("HG_IMPROVER_MAX_OUTPUT_TOKENS", None)
     if (improver or {}).get("argv_style") == "dsh":
+        if improver.get("provider") == "harnessgrad-console" and "max_output_tokens" in improver:
+            env["HG_IMPROVER_MAX_OUTPUT_TOKENS"] = str(improver["max_output_tokens"])
         for field in ("model", "provider", "profile"):
             value = str((improver or {}).get(field) or "").strip()
             if not value:

@@ -405,6 +405,35 @@ def test_a_crashed_cli_improver_raises_instead_of_reporting_no_change(tmp_path, 
     assert "index files" in str(exc.value), "原因必须留在异常里,不能丢掉"
 
 
+@pytest.mark.parametrize("limit", [32768, 262144])
+def test_dsh_truncation_uses_private_turn_status_and_not_stderr(tmp_path, monkeypatch, limit):
+    import editor
+    base = _cli_harness(tmp_path, monkeypatch)
+    monkeypatch.setenv("HG_METHOD_API_KEY", "synthetic")
+    monkeypatch.setenv("HG_IMPROVER_DSH_HOME", str(tmp_path / "empty-profile"))
+    monkeypatch.delenv("HG_IMPROVER_MAX_OUTPUT_TOKENS", raising=False)
+    cli = tmp_path / "dsh"
+    cli.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+session = Path(os.environ["DSH_HOME"]) / "sessions/project/session-123"
+session.mkdir(parents=True)
+event = {"type": "turn/end", "data": {"reason": {"kind": "max-tokens"}}}
+(session / "session.v3.jsonl").write_text("x"*70000 + "\\n" + json.dumps(event) + "\\n")
+print("dsh: reasoning:", file=sys.stderr)
+print("Private output should never be included in a public error message.", file=sys.stderr)
+sys.exit(1)
+""")
+    cli.chmod(0o700)
+    identity = dict(name="dsh", kind="cli", path=str(cli), argv_style="dsh", profile="headless",
+                    provider="harnessgrad-console", model="deepseek-flash", api_key_env="HG_METHOD_API_KEY",
+                    base_url="https://fixture.invalid/v1", max_output_tokens=limit)
+    with pytest.raises(editor.UnparseableReply, match=f"DSH output truncated.*{limit}") as exc:
+        editor._ask_cli("synthetic task", base, base, identity)
+    assert "Private output" not in str(exc.value)
+    assert editor.improver_run()["dsh_output_limit"] == limit
+
+
 def test_a_cli_improver_that_declines_is_still_a_no_change(tmp_path, monkeypatch):
     """**不要修过头。** 干净退出、没改文件 = improver 真的决定不改,这是合法答案。
 

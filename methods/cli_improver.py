@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import os
 import base64
+import json
 import re
 import signal
 import shlex
@@ -257,7 +258,9 @@ def _cli_argv(req: dict, candidate: Path, task: str) -> list[str]:
     """
     style = str((req.get("improver") or {}).get("argv_style") or "codex")
     command = _improver_command(req)
-    extra = shlex.split(os.environ.get("HG_IMPROVER_ARGS", ""))
+    # Ambient provider flags must never override a connection selected for one run.
+    extra = ([] if (req.get("improver") or {}).get("provider") == "harnessgrad-console"
+             else shlex.split(os.environ.get("HG_IMPROVER_ARGS", "")))
     if style == "codex":
         argv = command + ["exec", "--skip-git-repo-check",
                           "--sandbox", "danger-full-access",
@@ -347,7 +350,7 @@ def _seed_codex_home(workspace: Path, env: dict) -> Path:
     return home
 
 
-def _seed_dsh_home(workspace: Path, env: dict) -> Path:
+def _seed_dsh_home(workspace: Path, env: dict, *, inherit=True) -> Path:
     """Give dsh a home of its own, inside the workspace.
 
     Two reasons, and the second is the one that bites. The method sandbox binds the
@@ -377,7 +380,7 @@ def _seed_dsh_home(workspace: Path, env: dict) -> Path:
     be overridden by ambient state.
     """
     home = workspace / ".dsh-home"
-    home.mkdir(exist_ok=True)
+    home.mkdir(mode=0o700, exist_ok=True)
     # **The declared home wins over the ambient one.** `DSH_HOME` is exported by this tool
     # environment, so the driver and every method inherit it -- which meant the improver read
     # the operator's settings file (complete with third-party `llm-pi-ai` providers nobody
@@ -387,7 +390,7 @@ def _seed_dsh_home(workspace: Path, env: dict) -> Path:
     source = Path(os.environ.get("HG_IMPROVER_DSH_HOME")
                   or os.environ.get("DSH_HOME")
                   or (Path.home() / ".dsh")).expanduser()
-    for name in ("settings.yaml", ".credentials.yaml"):
+    for name in (("settings.yaml", ".credentials.yaml") if inherit else ()):
         if (source / name).is_file():
             shutil.copy2(source / name, home / name)
     if (source / "profiles").is_dir():
@@ -395,6 +398,54 @@ def _seed_dsh_home(workspace: Path, env: dict) -> Path:
                         dirs_exist_ok=True)
     env["DSH_HOME"] = str(home)
     return home
+
+
+def _dsh_request_limit(improver):
+    # editor.ask reads the last measured point, which may lack a limit or
+    # describe a previous launch. The driver owns the current invocation.
+    active = os.environ.get("HG_IMPROVER_MAX_OUTPUT_TOKENS")
+    return int(active) if active in ("8192", "32768", "262144") else improver.get("max_output_tokens", 8192)
+
+
+def _configure_editor(workspace, env, improver, argv):
+    """Create a per-round provider with only a credential variable name on disk."""
+    key = "HG_METHOD_API_KEY"
+    if improver.get("api_key_env") != key or not env.get(key):
+        raise ValueError("Missing editor credential")
+    url = improver["base_url"]
+    provider = improver["provider"]
+    if improver.get("argv_style") == "dsh":
+        home = _seed_dsh_home(workspace, env, inherit=False)
+        model = improver["model"]
+        limit = _dsh_request_limit(improver)
+        # Match DSH's built-in Flash context for the 256K output budget.
+        # Older requests and other endpoints keep their original window.
+        context_window = 1_000_000 if model == "deepseek-flash" and limit == 262144 else 128000
+        patch = workspace / ".dsh-provider.json"
+        # The bundled launcher pins the model. DSH applies this second --patch
+        # to register that model on the explicit provider.
+        with patch.open("x", encoding="utf-8") as stream:
+            json.dump([{"id": "llm-pi-ai", "config": {"providers": {provider: {
+                "displayName": "HarnessGrad", "apiKeyEnv": key, "api": "openai-completions",
+                "baseURL": url, "models": [{"id": model, "name": model,
+                    "contextWindow": context_window, "maxTokens": limit}]}}}},
+                # The headless CLI only prints a reason for hard errors. Read
+                # its final turn event in private scratch before it is removed.
+                {"id": "session-persistence-jsonl",
+                 "config": {"compression": "none", "root": str(home / "sessions")}}], stream)
+        argv[-1:-1] = ["--patch", str(patch)]
+    else:
+        home = workspace / ".codex-home"
+        home.mkdir(mode=0o700)
+        # No auth.json or user profile is copied into an explicit endpoint run.
+        (home / "config.toml").write_text(
+            'model_provider = "harnessgrad-console"\n'
+            'responses_experimental_transport = "https"\n'
+            '[model_providers.harnessgrad-console]\n'
+            'name = "HarnessGrad"\nwire_api = "responses"\n'
+            f'base_url = {json.dumps(url, ensure_ascii=False)}\nenv_key = "{key}"\n',
+            encoding="utf-8")
+        env["CODEX_HOME"] = str(home)
 
 
 #: What a CLI subprocess may keep, besides the one credential its entry names. An allowlist
@@ -571,6 +622,42 @@ def candidate_edits(candidate: Path, pristine: Path, files=None) -> list[dict]:
     return edits
 
 
+def _dsh_output_truncated(workspace: Path) -> bool:
+    """Check the final headless turn. Never infer truncation from model prose."""
+    home = workspace / ".dsh-home"
+    root = home / "sessions"
+    try:
+        if home.is_symlink() or root.is_symlink():
+            return False
+        # A fresh invocation owns one session. Do not guess between subagents.
+        paths = root.glob("*/session-*/session.v*.jsonl")
+        path = next(paths, None)
+        if path is None or next(paths, None) or path.parent.is_symlink() or path.parent.parent.is_symlink():
+            return False
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return False
+            # Only the small turn/end row is needed. A stream can be many MB.
+            offset = max(0, info.st_size - 65536)
+            stream.seek(offset)
+            rows = stream.read(65536).splitlines()
+        for row in reversed(rows[1:] if offset else rows):
+            if b'"turn/' not in row:
+                continue
+            event = json.loads(row)
+            if isinstance(event, dict) and event.get("type") == "turn/start":
+                return False  # A later, unfinished turn supersedes an earlier stop.
+            if isinstance(event, dict) and event.get("type") == "turn/end":
+                data = event.get("data")
+                reason = data.get("reason") if isinstance(data, dict) else None
+                return isinstance(reason, dict) and reason.get("kind") == "max-tokens"
+    except (OSError, ValueError, RecursionError):
+        pass  # Missing or unreadable diagnostic data cannot replace the CLI outcome.
+    return False
+
+
 def _summary_of(transcript: str) -> str:
     """Return the last substantial prose line from the improver transcript.
 
@@ -684,6 +771,9 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
     if style == "dsh":
         restored = _set_dsh_identity(env, req.get("improver") or {})
         withheld = [name for name in withheld if name not in restored]
+    if (req.get("improver") or {}).get("provider") == "harnessgrad-console":
+        _configure_editor(workspace, env, req["improver"], argv)
+    elif style == "dsh":
         _seed_dsh_home(workspace, env)
     else:
         _seed_codex_home(workspace, env)
@@ -772,7 +862,16 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
         changed = (sorted(entry.name for entry in candidate.iterdir()) if req.get("structured_role")
                    else _changed_files(candidate, parent))
         protected = [f for f in changed if Path(f).name == "harness.json"]
-        summary = _summary_of(transcript)
+        # DSH sends private reasoning to stderr after the collected stdout.
+        # Keep raw receipts intact, but never use that stream as a public error.
+        summary = _summary_of(transcript.partition("dsh: reasoning:")[0] if style == "dsh" else transcript)
+        improver = req.get("improver") or {}
+        limit = None
+        if (style == "dsh" and code == 1 and improver.get("provider") == "harnessgrad-console"
+                and _dsh_output_truncated(workspace)):
+            limit = _dsh_request_limit(improver)
+            summary = (f"DSH output truncated (max-tokens, request limit {limit}). "
+                       "Shorten the edit or increase the supported output limit.")
         reported = {
             "improver": (req.get("improver") or {}).get("name") or "cli (resolved)",
             "improver_path": (req.get("improver") or {}).get("path") or "",
@@ -780,6 +879,7 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
             "seconds": round(time.time() - started, 1),
             "files_changed": changed,
             "note": summary,
+            **({"dsh_output_limit": limit} if limit is not None else {}),
             # What the boundary withheld, so a reader can tell two improvers apart by what they
             # *could* reach and not only by what they did. Generic entries retain
             # credentials/configuration; only ambient loader names are withheld there.
@@ -836,7 +936,8 @@ def run(req: dict, base: Path, *, method: str) -> int:
     protected, reported = result["protected"], result["reported"]
     code, summary = result["exit_code"], result["note"]
     if code != 0 and not changed:
-        reported["error"] = (f"the improver exited {code} and changed nothing; see "
+        reported["error"] = (summary if "dsh_output_limit" in reported else
+                             f"the improver exited {code} and changed nothing; see "
                              f"improver.log in the run's method logs")
     elif protected:
         # Recorded, not raised: the platform's own `candidate.validate` decides whether the

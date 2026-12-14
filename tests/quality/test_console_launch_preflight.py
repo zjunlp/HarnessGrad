@@ -83,6 +83,13 @@ def test_missing_or_in_checkout_budget_is_refused(tmp_path, monkeypatch):
     assert module.guard_launch(_form())[1]['error'] == 'no-budget-dir'
 
 
+def test_console_defaults_to_one_shared_slot_unless_configured(monkeypatch):
+    monkeypatch.delenv("HG_CONSOLE_BUDGET_CAPACITY", raising=False)
+    assert _console().budget_capacity() == 1
+    monkeypatch.setenv("HG_CONSOLE_BUDGET_CAPACITY", "4")
+    assert _console().budget_capacity() == 4
+
+
 def test_shared_budget_capacity_is_independent_of_jobs(tmp_path, monkeypatch):
     module = _console()
     budget = tmp_path / 'budget'

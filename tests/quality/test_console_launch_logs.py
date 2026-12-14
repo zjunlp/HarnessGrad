@@ -40,6 +40,19 @@ def test_start_without_run_directory_is_listed_without_inventing_a_score(tmp_pat
     assert server.api_run('console-absent') is None
 
 
+def test_unreadable_or_unrelated_name_leaves_old_display_intact(tmp_path):
+    row = {'id': 'console-test', 'pretty': 'legacy', 'status': 'running'}
+    receipt = tmp_path / 'console-test.name.json'
+    for content in ['{', 'x' * 4097, '{"schema":1,"run_id":"console-other","experiment_name":"wrong"}']:
+        receipt.write_text(content)
+        assert launch_logs.with_launch_info(row, tmp_path) == row
+    other = tmp_path / 'other.json'
+    other.write_text('{"schema":1,"run_id":"console-test","experiment_name":"not trusted"}')
+    receipt.unlink()
+    receipt.symlink_to(other)
+    assert launch_logs.with_launch_info(row, tmp_path) == row
+
+
 def test_log_route_exposes_only_the_selected_console_record(tmp_path, monkeypatch):
     from types import SimpleNamespace
     logs = tmp_path / 'logs'; logs.mkdir()
@@ -48,7 +61,7 @@ def test_log_route_exposes_only_the_selected_console_record(tmp_path, monkeypatc
     monkeypatch.setattr(server, 'load_settings', lambda: {})
     handler = SimpleNamespace(_send=lambda data: (200, data),
                               _error=lambda text, code: (code, text))
-    ports = http_routes.LaunchLogGetEndpoints(read_log=server.launch_log)
+    ports = http_routes.LaunchLogGetEndpoints(read_log=server.launch_log, read_baseline=server.baseline_result)
     assert http_routes.launch_log_get(handler, ['', 'runs', 'console-one', 'launch-log'], {}, '', ports) == (
         200, {'text': 'result\n', 'truncated': False})
     assert http_routes.launch_log_get(handler, ['', 'runs', '../console-one', 'launch-log'], {}, '', ports)[0] == 404

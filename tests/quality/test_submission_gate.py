@@ -69,6 +69,28 @@ def codes(path):
     return {p['code'] for p in problems}
 
 
+@pytest.mark.parametrize('kind', ['tar', 'tar.gz', 'zip'])
+def test_import_preserves_uploaded_version_and_previous_candidate(tmp_path, kind):
+    members = {**files(), 'model/data.bin': bytes(range(256))}
+    path = archive(tmp_path, members, kind=kind, wrapper='submission/', modes={'agent.py': 0o755})
+    root = tmp_path / 'candidates'
+    first = gate.import_candidate(path.read_bytes(), root)
+    second = gate.import_candidate(path.read_bytes(), root)
+    assert first['candidate'] != second['candidate']
+    for name in (first['candidate'], second['candidate']):
+        for rel, data in members.items():
+            assert (root / name / rel).read_bytes() == data
+        assert (root / name / 'agent.py').stat().st_mode & 0o111
+        record = json.loads((root / '.sources.json').read_text())[name]
+        assert record['source'] == 'archive' and record['archive_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+    broken = archive(tmp_path, {'harness.json': b'{}'}, kind=kind)
+    with pytest.raises(gate.SubmissionRejected):
+        gate.import_candidate(broken.read_bytes(), root)
+    assert sorted(p.name for p in root.iterdir() if not p.name.startswith('.')) == sorted(
+        [first['candidate'], second['candidate']])
+
+
 def test_archive_rejects_bad_format(tmp_path):
     path = tmp_path / 'upload.tar.gz'
     path.write_bytes(b'not an archive')

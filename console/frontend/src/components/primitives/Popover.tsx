@@ -6,6 +6,8 @@ import './popover.css';
 interface PopoverProps {
   id?: string;
   anchorId?: string;
+  anchorValue?: string;
+  anchorLabel?: string;
   containerId?: string;
   containerClassName?: string;
   anchorClassName?: string;
@@ -23,7 +25,7 @@ interface PopoverProps {
 const nativePopover = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function';
 
 export default function Popover({
-  id, anchorId, containerId, containerClassName, anchorClassName = 'btn', panelClassName = '',
+  id, anchorId, anchorValue, anchorLabel, containerId, containerClassName, anchorClassName = 'btn', panelClassName = '',
   label, open, onOpenChange, initialFocus, width, maxHeight = 480, align = 'start', children,
 }: PopoverProps) {
   const generatedId = useId();
@@ -79,7 +81,7 @@ export default function Popover({
     {children(close)}
   </div>;
   return <div id={containerId} className={containerClassName}>
-    <button id={triggerId} ref={trigger} type="button" className={anchorClassName}
+    <button id={triggerId} ref={trigger} type="button" value={anchorValue} aria-label={anchorLabel} className={anchorClassName}
       aria-expanded={open} aria-controls={panelId} onKeyDown={escape}
       popoverTarget={nativePopover ? panelId : undefined} onClick={event => {
         event.preventDefault();

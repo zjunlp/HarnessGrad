@@ -84,7 +84,7 @@ EXTRACTED_UNIT_IMPORTS = {
     "harnessgrad/entrypoints/method_catalogue.py": {"__future__", "argparse", "json", "pathlib", "re", "sys", "harnessgrad", "harnessgrad.core.methods"},
     "eval/service/web_gateway.py": {"__future__", "argparse", "asyncio", "contextlib", "crawl4ai", "dataclasses", "http.client", "http.server", "ipaddress", "json", "os", "socket", "ssl", "subprocess", "sys", "threading", "time", "typing", "urllib.error", "urllib.parse", "urllib.request", "pathlib"},
     "eval/run/outcomes.py": {"__future__", "eval.observe.tracing", "eval.run.model_failure"},
-    "console/runs/record_reader.py": {"__future__", "json", "math", "pathlib", "re", "time"},
+    "console/runs/record_reader.py": {"__future__", "json", "math", "os", "pathlib", "re", "stat", "time"},
     "harnessgrad/execution/method_runner.py": {
         "__future__", "contextlib", "pathlib", "json", "os", "shutil", "subprocess", "sys",
         "eval.ckpt.git_state",
@@ -186,7 +186,7 @@ EXTRACTED_UNIT_IMPORTS = {
         "eval.containers.sandbox", "eval.run.integrity", "harnessgrad.orchestration.environments"},
     "harnessgrad/orchestration/improver_readiness.py": {
         "__future__", "dataclasses", "os", "pathlib", "sys", "eval.run.integrity",
-        "harnessgrad.config", "harnessgrad.execution.tool_call_probe"},
+        "harnessgrad.config", "harnessgrad.execution.tool_call_probe", "urllib.parse"},
     "harnessgrad/orchestration/run_configuration.py": {"__future__", "harnessgrad.config"},
     "harnessgrad/orchestration/scenario_config.py": {
         "__future__", "dataclasses", "json", "pathlib", "eval.run.metrics"},
@@ -244,8 +244,17 @@ EXTRACTED_UNIT_IMPORTS = {
         "__future__", "dataclasses", "json", "math", "os", "pathlib", "platform", "re", "shlex", "subprocess",
         "sys", "time", "typing", "urllib.parse", "uuid", "harnessgrad.config",
         "harnessgrad.execution.slots", "console.common.settings",
-        "console.experiments.custom_methods", "harnessgrad.execution.harness_validation",
+        "console.experiments.baselines", "console.experiments.launch_logs", "console.experiments.custom_methods",
+        "console.experiments.editor_preflight",
+        "harnessgrad.execution.harness_validation",
         "harnessgrad.experiment.config", "harnessgrad.execution.method_runner"},
+    "console/experiments/editor_preflight.py": {
+        "__future__", "json", "os", "pathlib", "shlex", "shutil", "tomllib",
+        "harnessgrad.env_file", "harnessgrad.improvers.resolver"},
+    "console/harness/version_library.py": {
+        "__future__", "errno", "hashlib", "json", "os", "pathlib", "re", "sys", "tempfile", "time",
+        "console.harness.round_recovery", "console.harness.round_snapshot", "harnessgrad.core.snapshot",
+        "harnessgrad.execution.harness_validation"},
     "console/harness/candidates.py": {
         "__future__", "dataclasses", "hashlib", "importlib.util", "io", "json", "os",
         "pathlib", "re", "secrets", "shlex", "shutil", "stat", "sys", "tarfile", "time",

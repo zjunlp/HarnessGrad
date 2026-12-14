@@ -319,7 +319,7 @@ def load_config(path: Path | None = None) -> dict:
     return json.loads(path.read_text())
 
 
-def _dsh_installation(entry: dict, launcher: Path) -> tuple[dict, dict, dict]:
+def _dsh_installation(entry: dict, launcher: Path, *, environment=None, fingerprint=True) -> tuple[dict, dict, dict]:
     """Resolve the bundled DSH launcher before probing or binding its installation.
 
     Opaque third-party launchers keep their declared behavior. A local registry can
@@ -331,7 +331,11 @@ def _dsh_installation(entry: dict, launcher: Path) -> tuple[dict, dict, dict]:
         return entry, {}, {}
     if entry.get('argv_style') != 'dsh':
         raise ValueError('the bundled DSH launcher requires argv_style=dsh')
-    cfg = current_config().improver
+    if environment is None:
+        cfg = current_config().improver
+    else:
+        from harnessgrad.config import load
+        cfg = load(environment).improver
     build = entry.get('build_command') or []
     declared_root = str(entry.get('root') or '')
     # Local registries written before `root` existed name it in git's -C argument.
@@ -345,7 +349,8 @@ def _dsh_installation(entry: dict, launcher: Path) -> tuple[dict, dict, dict]:
     if not cli.is_file() or not cli.resolve().is_relative_to(root):
         raise ValueError(f'no built DSH CLI inside configured root: {cli}')
     raw_node = cfg.dsh_node or str(entry.get('interpreter') or 'node')
-    found = shutil.which(str(Path(raw_node).expanduser()))
+    found = shutil.which(str(Path(raw_node).expanduser()),
+                         path=environment.get('PATH', os.defpath) if environment is not None else None)
     if not found:
         raise ValueError(f'DSH Node executable is unavailable: {raw_node}; set HG_DSH_NODE')
     node = Path(found).resolve()
@@ -389,6 +394,8 @@ def _dsh_installation(entry: dict, launcher: Path) -> tuple[dict, dict, dict]:
                                                 *(expand(p) for p in entry.get('runtime') or [])])),
                  'build_command': [expand(p) for p in build]}
     execution_env = {'HG_DSH_ROOT': str(root), 'HG_DSH_NODE': str(node)}
+    if not fingerprint:
+        return effective, execution_env, {}
     identity = {'root': str(root), 'node': str(node), 'entrypoint': str(cli),
                 'sha256': Candidate(cli).sha256(), 'node_sha256': Candidate(node).sha256()}
     if not identity['sha256'] or not identity['node_sha256']:
@@ -397,12 +404,13 @@ def _dsh_installation(entry: dict, launcher: Path) -> tuple[dict, dict, dict]:
 
 
 def declared_editor_binding(requested: str, *, model_override: str = "", config: dict | None = None,
-                            environment: dict | None = None) -> dict:
+                            environment: dict | None = None, fingerprint: bool = True) -> dict:
     """Read an existing CLI editor declaration without probes, builds or downloads.
 
     Unlike resolve(), this does not claim a verified version or select the highest
     executable version. The Console driver admits the selected command's actual
-    content; authentication/model availability is not probed here.
+    content; authentication/model availability is not probed here. Interactive
+    previews may omit fingerprints to avoid hashing binaries on each keystroke.
     """
     config = load_config() if config is None else config
     env = os.environ if environment is None else environment
@@ -416,7 +424,8 @@ def declared_editor_binding(requested: str, *, model_override: str = "", config:
             path = (ROOT / launcher).expanduser()
             if not path.is_file() or not os.access(path, os.X_OK):
                 raise ValueError('declared editor launcher is missing or not executable')
-            effective, _, runtime = _dsh_installation(entry, path)
+            effective, _, runtime = _dsh_installation(entry, path, environment=environment,
+                                                      fingerprint=fingerprint)
         else:
             selected = str(entry.get('path') or 'codex')
             found = shutil.which(str(Path(selected).expanduser()), path=env.get('PATH', os.defpath))
@@ -426,7 +435,7 @@ def declared_editor_binding(requested: str, *, model_override: str = "", config:
         if not path.is_file():
             raise ValueError('declared editor executable must be a regular file')
         return {'ok': True, 'name': requested, 'kind': 'cli', 'path': str(path),
-                'argv_style': style, 'sha256': Candidate(path).sha256(),
+                'argv_style': style, **({'sha256': Candidate(path).sha256()} if fingerprint else {}),
                 'model': model_override or declared_model(config, source=config_home(), entry=effective),
                 **{key: str(effective.get(key) or '') for key in
                    ('home', 'api_key_env', 'provider', 'profile', 'base_url', 'wire')},

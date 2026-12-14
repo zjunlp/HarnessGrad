@@ -6,7 +6,7 @@ import { SplitPaneHandle, usePaneSize, usePaneWorkspace } from "../../components
 import { useI18n } from "../../core/preferences";
 import "../../components/scroll-edges.css";
 import { closeOnBackdrop, useDialog } from "../../shell/useDialog";
-import { candidateNamePattern, sourceRound, suggestedName, type Document, type Patch, type Source } from "./model";
+import { candidateNamePattern, sourceName, sourceRound, suggestedName, type Document, type Patch, type Source } from "./model";
 import { SourcePicker } from "./SourcePicker";
 import { AssistantPanel, HistoryPanel } from "./WorkbenchPanels";
 import { isEditable, useHarnessWorkspace } from "./useHarnessWorkspace";
@@ -54,7 +54,7 @@ function SaveCandidateDialog({ document, candidates, onDismiss, onSave }: SavePr
         <dl className="grid gap-1 rounded-lg border border-line bg-inset px-3 py-2 text-sm">
           <div className="flex flex-wrap gap-x-2">
             <dt className="text-muted">{t("Source", "来源")}</dt>
-            <dd className="break-all font-mono">{document.source.label}</dd>
+            <dd className="break-all font-mono">{sourceName(document.source, t)}</dd>
           </div>
           <div className="flex flex-wrap gap-x-2">
             <dt className="text-muted">{t("File", "文件")}</dt>
@@ -123,7 +123,7 @@ export function HarnessPage() {
         badge={source?.kind === "builtin" && <span className="badge">{t("Read-only", "只读")}</span>}
         subtitle={<div className="flex flex-wrap items-center gap-2">
           <span>{t("Version", "版本")}</span>
-          <span id="source-current" className="break-all font-mono">{source?.label ?? "—"}</span>
+          <span id="source-current" className="break-all font-mono">{source ? sourceName(source, t) : "—"}</span>
           {source?.snapshot && <span id="source-hint" className="text-xs">
             {t("Restored from", "来自快照")} <code>{source.snapshot}</code>
           </span>}

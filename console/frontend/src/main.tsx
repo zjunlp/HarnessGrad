@@ -5,8 +5,7 @@ import { consolePage, useConsoleLocation, type ConsolePage } from './core/naviga
 import { PreferencesProvider, useI18n } from './core/preferences';
 import DomainPage from './pages/domain/DomainPage';
 import EvidencePage from './pages/evidence/EvidencePage';
-import LaunchPage from './pages/experiments/LaunchPage';
-import SubmitPage from './pages/experiments/SubmitPage';
+import LaunchWorkspace from './pages/experiments/LaunchWorkspace';
 import HarnessPage from './pages/harness/HarnessPage';
 import TracePage from './pages/observability/TracePage';
 import VersionPage from './pages/observability/VersionPage';
@@ -23,10 +22,10 @@ const pages: Record<ConsolePage, ComponentType> = {
   evidence: EvidencePage,
   evolve: EvolvePage,
   harness: HarnessPage,
-  launch: LaunchPage,
+  launch: LaunchWorkspace,
   plugins: PluginLibraryPage,
   runs: RunsPage,
-  submit: SubmitPage,
+  submit: LaunchWorkspace,
   trace: TracePage,
   version: VersionPage,
 };

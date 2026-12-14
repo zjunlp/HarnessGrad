@@ -1,0 +1,99 @@
+.console-popover.version-chooser {
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+  padding: .8rem;
+  overflow: hidden;
+  font-size: .875rem;
+  background-color: var(--surface-sheet);
+}
+.version-chooser[hidden], .version-chooser[popover]:not(:popover-open) { display: none; }
+.version-chooser > input { flex: none; }
+.picker-trigger {
+  width: min(24rem, 100%);
+  max-width: 100%;
+}
+.picker-filters { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
+.picker-filters button, .picker-more {
+  border-radius: .45rem;
+  padding: .35rem .6rem;
+  color: var(--n-600);
+  white-space: nowrap;
+  font-size: .8125rem;
+}
+.picker-filters small { margin-inline-start: .15rem; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.picker-results {
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+.picker-group + .picker-group { margin-top: .45rem; }
+.picker-heading, .picker-option, .picker-run {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: .55rem;
+  padding: .48rem .6rem;
+  border-radius: .45rem;
+  text-align: start;
+}
+.picker-heading {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--surface-well);
+  color: var(--n-700);
+  font-size: .8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.picker-heading span:last-child { margin-inline-start: auto; font-weight: 400; font-variant-numeric: tabular-nums; }
+.picker-run { justify-content: space-between; padding-block: .6rem; }
+.picker-run-meta { display: flex; min-width: 0; align-items: center; }
+.picker-run-meta > span + span::before { content: " · "; white-space: pre; }
+.picker-run[aria-current="true"], .picker-run[aria-expanded="true"],
+.picker-option[aria-pressed="true"], .picker-filters button[aria-pressed="true"] {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.version-chooser button:hover:not(:disabled):not([aria-pressed="true"]):not([aria-current="true"]) { background: var(--n-100); }
+.picker-branch { display: flex; align-items: center; min-width: 0; }
+.picker-toggle, .picker-leaf { display: grid; place-items: center; flex: none; width: 1.55rem; height: 1.75rem; border-radius: .4rem; }
+.picker-heading[aria-expanded]::before, .picker-toggle::before, .picker-version::before {
+  content: "";
+  display: block;
+  flex: none;
+  width: .42rem;
+  height: .42rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+:is(.picker-heading, .picker-toggle, .picker-version)[aria-expanded="true"]::before { transform: rotate(45deg); }
+.picker-leaf::before { content: ""; width: .38rem; height: .38rem; border: 1px solid currentColor; border-radius: 50%; }
+.picker-tree ul { margin-inline-start: .75rem; padding-inline-start: .4rem; border-inline-start: 1px solid var(--n-200); }
+.picker-version { padding-block: .4rem; font-weight: 500; }
+.picker-run-tree .picker-run { min-height: 2.15rem; padding-block: .35rem; }
+.picker-run-tree .picker-run-score { display: flex; align-items: center; gap: .75rem; }
+.picker-run-tree [data-version] { container: run-branch / inline-size; }
+.picker-branch .picker-option { padding-inline-start: .25rem; }
+.picker-tag { font-size: .75rem; color: var(--accent-ink); }
+.picker-empty { text-align: center; padding: 1.25rem .5rem; color: var(--n-600); }
+.picker-no-matches:not(:only-child) { display: none; }
+@container run-branch (max-width: 24rem) {
+  .picker-run-tree .picker-run-meta { display: grid; gap: .15rem; }
+  .picker-run-tree .picker-run-meta > span + span::before { content: none; }
+  .picker-run-tree .picker-run-score { display: grid; gap: .15rem; }
+  .picker-run-tree ul { margin-inline-start: .5rem; padding-inline-start: .25rem; }
+}
+@container run-branch (max-width: 16rem) {
+  .picker-run-tree ul { margin-inline-start: 0; padding-inline-start: 0; border-inline-start: 0; }
+}
+@media (max-width: 540px) {
+  .picker-filters button { padding-inline: .4rem; }
+  .picker-filters small { display: none; }
+  .picker-trigger { max-width: calc(100vw - 4rem); }
+}

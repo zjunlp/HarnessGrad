@@ -17,21 +17,20 @@ _RUN_ID = re.compile(r"console-[A-Za-z0-9._-]{1,180}\Z")
 MAX_BYTES = 32_768
 
 
-def exit_code(run_id, directory):
-    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+def receipt(run_id, directory, kind):
+    if kind not in ('name', 'exit') or not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
         return None
     root = fd = None
     try:
         root = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        fd = os.open(run_id + '.exit.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+        fd = os.open(f'{run_id}.{kind}.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
             return None
         record = json.loads(os.read(fd, 4097))
-        code = record.get('exit_code')
-        if record.get('schema') == 1 and record.get('run_id') == run_id and type(code) is int:
-            return code
-    except (OSError, ValueError, TypeError, AttributeError):
+        if isinstance(record, dict) and record.get('schema') == 1 and record.get('run_id') == run_id:
+            return record
+    except (OSError, ValueError, TypeError, RecursionError):
         return None
     finally:
         if fd is not None:
@@ -41,15 +40,35 @@ def exit_code(run_id, directory):
     return None
 
 
+def exit_code(run_id, directory):
+    code = (receipt(run_id, directory, 'exit') or {}).get('exit_code')
+    return code if type(code) is int else None
+
+
+def valid_name(name):
+    return isinstance(name, str) and len(name) <= 80 and name.isprintable()
+
+
+def with_launch_info(row, directory):
+    row = with_exit(row, directory)
+    name = (receipt(row.get('id'), directory, 'name') or {}).get('experiment_name')
+    if valid_name(name) and name.strip():
+        return dict(row, experiment_name=name.strip())
+    return row
+
+
 def with_exit(row, directory):
-    code = exit_code(row.get('id'), directory)
-    if code is None:
+    record = receipt(row.get('id'), directory, 'exit') or {}
+    code = record.get('exit_code')
+    if type(code) is not int:
         # A stopped process and a curve do not prove successful completion.
         # Older Console starts and interrupted workers have no exit receipt.
         if str(row.get('id') or '').startswith('console-') and row.get('status') == 'done':
             return dict(row, status='unknown')
         return row
     result = dict(row, launch_exit_code=code)
+    if 'versioning' in record:
+        result['versioning'] = record['versioning']
     if code != 0:
         result['status'] = 'failed'
     return result

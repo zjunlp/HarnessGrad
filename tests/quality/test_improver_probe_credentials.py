@@ -23,9 +23,18 @@ class ProbeHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        self.server.requests.append((self.path, self.headers.get('Authorization'), None))
+        self.send_error(403)
+
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.requests.append((self.path, self.headers.get('Authorization'), payload['model']))
+        if getattr(self.server, 'redirect', None):
+            self.send_response(302)
+            self.send_header('Location', self.server.redirect)
+            self.end_headers()
+            return
         if self.path.endswith('/responses'):
             body = {'output': ([{'type': 'function_call', 'name': 'write_note'}]
                                if self.server.responses_support_tools else [])}
@@ -120,3 +129,13 @@ def test_successful_chat_cannot_override_failed_responses_tool_gate(control):
     assert result.declaration is control.declaration
     assert len(control.improver.requests) == 2 and not control.agent.requests
     assert all(header == 'Bearer fake-improver-B' for _, header, _ in control.improver.requests)
+
+
+def test_editor_probe_never_forwards_key_on_redirect(control):
+    from harnessgrad.execution.tool_call_probe import probe_chat
+
+    control.improver.redirect = control.agent.url
+    ok, _ = probe_chat(control.improver.url, "editor", "editor-only", 5)
+    assert not ok
+    assert control.improver.requests == [("/v1/chat/completions", "Bearer editor-only", "editor")]
+    assert all(header is None for _, header, _ in control.agent.requests)

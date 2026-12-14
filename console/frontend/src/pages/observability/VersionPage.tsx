@@ -13,6 +13,7 @@ import {
   type RunDetail, type RunList,
 } from './model';
 import { BaselineFacts, DiffPane, EmptyState, ExplanationPanel, NoRoundFacts, RoundFacts, SourcePane, versionHref } from './VersionDetails';
+import HarnessLibrary from './HarnessLibrary';
 import VersionPicker, { BASE } from './VersionPicker';
 import './observability.css';
 
@@ -36,6 +37,14 @@ const previewMinWidth = 320;
 const dividerWidth = 12;
 
 export default function VersionPage() {
+  const location = useConsoleLocation();
+  const [route, query] = location.hash.split('?');
+  const params = new URLSearchParams(query);
+  if (route === '#/version' && !params.has('start') && params.get('view') !== 'history') return <HarnessLibrary />;
+  return <VersionHistory />;
+}
+
+function VersionHistory() {
   const { t } = useI18n();
   const url = useConsoleLocation();
   const requested = routeSelection(url);
@@ -167,7 +176,8 @@ export default function VersionPage() {
   } : undefined;
 
   return <section className="page obs-workspace" id="view-harness">
-    <PageHeader title={t('Versions', '版本')} subtitle={
+    <PageHeader title={t('Versions', '版本')} actions={<a className="btn" href={run && round !== null && !baseline
+      ? '/#/version?' + new URLSearchParams({fromRun:run,round:String(round)}) : '/#/version'}>{t('Harness library','Harness 库')}</a>} subtitle={
       <p className={copying?.error ? 'error' : 'flex flex-wrap items-baseline gap-x-2'} id="h-start-hint" aria-live="polite">
         {copying?.error || (baseline ? <code>base_harness/loop</code> : run && <>
           <span className="font-medium text-ink">{row?.pretty || run}</span>

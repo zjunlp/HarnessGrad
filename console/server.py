@@ -52,8 +52,8 @@ if not __package__:
 from console.common import settings as console_settings
 from console.common.path_policy import within
 from console.common.serialization import human_bytes, json_safe
-from console.experiments import artifact_catalogue, catalogue, custom_methods, launch, launch_logs
-from console.harness import assistant_drivers, candidate_trial, candidates, snapshot_restore, workbench
+from console.experiments import artifact_catalogue, baselines, catalogue, custom_methods, launch, launch_logs, model_services
+from console.harness import assistant_drivers, candidate_trial, candidates, snapshot_restore, version_library, version_view, workbench
 from console.runs import comparison, explanation, health, run_query, snapshots
 from console.runs.record_reader import (
     as_int, as_num, calls_per_task, dir_count, model_in_loop, pool_of, pretty, read_curve, read_json,
@@ -111,10 +111,15 @@ def _launch_catalogue():
 def _launch_paths():
     return launch.LaunchPaths(DRIVER, PLATFORM, PLATFORM_ROOT / 'methods', RUNS, STATE_ROOT,
                              LAUNCH_DIR, LAUNCH_LOG, BUDGET_DIR, EXTERNAL_STATE, ROOT.parent, CANDIDATES,
-                             STATE_ROOT / 'methods')
+                             STATE_ROOT / 'methods', lambda ref: version_library.resolve(STATE_ROOT, ref))
 
 
-def _invocation_port(*, preview=False):
+def _managed_launch(form):
+    return isinstance(form, dict) and (form.get('task_source') == 'vllm' or
+        (form.get('meta_source') == 'vllm' and not launch._single_measurement(form)))
+
+
+def _invocation_port(*, preview=False, services=None):
     effective_env = None
 
     def environment(form):
@@ -122,10 +127,28 @@ def _invocation_port(*, preview=False):
         # used in the installation fingerprint and passed to the driver.
         nonlocal effective_env
         if effective_env is None:
-            effective_env = launch_env(form)
+            result = launch_env(form)
+            if form.get('task_source') == 'vllm':
+                if services is None:
+                    raise model_services.ServiceError('Local model service is unavailable.')
+                result['HG_AGENT_API_KEY'] = services.credentials(form)
+            if form.get('meta_source') == 'vllm' and not launch._single_measurement(form):
+                if services is None:
+                    raise model_services.EditorServiceError('Local editor service is unavailable.')
+                result['HG_METHOD_API_KEY'] = services.editor.credentials(form)
+            effective_env = result
         return effective_env
 
     def validate(form, **kwargs):
+        if _managed_launch(form):
+            if problem := launch._field_types(form):
+                return problem
+            try:
+                environment(form)
+            except model_services.ServiceError as exc:
+                editor = isinstance(exc, model_services.EditorServiceError)
+                return 409, {'error': 'editor-service-not-ready' if editor else 'service-not-ready', 'detail': str(exc)}
+            return guard_launch(form, resolve_environment=environment, **kwargs)
         if form.get("harness") == "opencode":
             return guard_launch(form, resolve_environment=environment, **kwargs)
         return guard_launch(form, **kwargs)
@@ -343,6 +366,7 @@ def _plugin_detail(ref):
 
 def _read_endpoints():
     return (
+        (http_routes.model_service_get, None),
         (http_routes.domain_get, _domain_workflow),
         (http_routes.plugins_get, _plugins),
         (http_routes.plugin_detail_get,
@@ -352,13 +376,14 @@ def _read_endpoints():
         (http_routes.query_collection_get,
          http_routes.QueryCollectionGetEndpoints(all_rows=all_rows, api_compare=api_compare,
                                                  api_coverage=api_coverage, api_health=api_health)),
+        (http_routes.library_get, lambda *ids, **options: version_view.read(STATE_ROOT, *ids, **options)),
         (http_routes.candidate_get,
          http_routes.CandidateGetEndpoints(CANDIDATE_NAME=CANDIDATE_NAME,
                                            harness_candidate_archive=harness_candidate_archive,
                                            harness_candidate_file=harness_candidate_file,
                                            harness_candidates=harness_candidates)),
         (http_routes.launch_log_get,
-         http_routes.LaunchLogGetEndpoints(read_log=launch_log)),
+         http_routes.LaunchLogGetEndpoints(read_log=launch_log, read_baseline=baseline_result)),
         (http_routes.run_history_get,
          http_routes.RunHistoryGetEndpoints(_valid_history_range=_valid_history_range, api_run=api_run,
                                             run_compare=run_compare, run_history=run_history,
@@ -380,17 +405,21 @@ def _read_endpoints():
     )
 
 
-def _write_endpoints():
+def _write_endpoints(services=None):
     return (
+        (http_routes.model_service_post, model_services.model_ids),
         (http_routes.domain_post, _domain_workflow),
         (http_routes.evidence_post,
          http_routes.EvidencePostEndpoints(evidence_export=_evidence_export)),
         (http_routes.launch_preview_post,
-         http_routes.LaunchPreviewPostEndpoints(launch_preview=launch_preview)),
+         http_routes.LaunchPreviewPostEndpoints(launch_preview=lambda f: launch_preview(f, services=services)
+                                                   if _managed_launch(f) else launch_preview(f))),
         (http_routes.custom_method_post,
          http_routes.CustomMethodPostEndpoints(create=create_custom_method)),
         (http_routes.explain_post,
          http_routes.ExplainPostEndpoints(api_explain=api_explain, api_explain_range=api_explain_range)),
+        (http_routes.library_post, lambda body: version_library.register(STATE_ROOT, body, find_run=find_run,
+             bases=BASE_HARNESSES, candidates=CANDIDATES, allowed_bases=base_harnesses)),
         (http_routes.candidate_post,
          http_routes.CandidatePostEndpoints(harness_candidate_from_round=harness_candidate_from_round,
                                             harness_candidate_save=harness_candidate_save,
@@ -405,7 +434,8 @@ def _write_endpoints():
                                            save_settings=save_settings,
                                            settings_for_ui=settings_for_ui)),
         (http_routes.launch_start_post,
-         http_routes.LaunchStartPostEndpoints(api_launch=api_launch)),
+         http_routes.LaunchStartPostEndpoints(api_launch=lambda f: api_launch(f, services=services)
+                                               if _managed_launch(f) else api_launch(f))),
     )
 
 
@@ -469,7 +499,7 @@ def all_rows(force: bool = False) -> list[dict]:
     rows = _run_queries.all_rows(RUNS, live_drivers=live_drivers, force=force,
                                  ttl=LIST_TTL_S, clock=time.time)
     extra = launch_logs.orphan_rows(LAUNCH_DIR, {row['id'] for row in rows}, live_drivers())
-    return sorted((launch_logs.with_exit(row, LAUNCH_DIR) for row in [*rows, *extra]),
+    return sorted((launch_logs.with_launch_info(row, LAUNCH_DIR) for row in [*rows, *extra]),
                   key=lambda row: row.get('mtime_s') or 0, reverse=True)
 
 
@@ -487,15 +517,15 @@ def find_run(run_id: str) -> pathlib.Path | None:
 
 # Launch configuration and compatibility delegates.
 #: The launcher generates a unique run ID and appends a launch record. Shared
-#: resource coordination uses the deployment's explicit slot directory/capacity.
+#: resource coordination uses the deployment's shared slot directory.
 LAUNCH_DIR = STATE_ROOT / ".launch"
 LAUNCH_LOG = STATE_ROOT / ".launch-log.jsonl"
 # One explicitly configured external lease directory coordinates direct launches
 # and submissions. No machine-specific path is silently selected.
 BUDGET_DIR = pathlib.Path(os.environ['HG_CONSOLE_BUDGET_DIR']).expanduser() if os.environ.get('HG_CONSOLE_BUDGET_DIR') else None
-# Deployment-wide endpoint capacity, not per-run worker count. Invalid or absent
-# configuration is rejected before launch; every sharing process must agree.
-BUDGET_CAPACITY = os.environ.get('HG_CONSOLE_BUDGET_CAPACITY', '')
+# Default to one shared evaluation slot. Explicit settings must still agree
+# with every process using the same directory.
+BUDGET_CAPACITY = os.environ.get('HG_CONSOLE_BUDGET_CAPACITY', '1')
 DRIVER = PLATFORM / "driver.py"
 
 
@@ -590,6 +620,10 @@ def launch_form() -> dict:
     result["installations"] = installation_store.catalogue(
         root, result["harnesses"], install_harness.verified_versions, install_harness._version_key)
     result['candidates'] = [{'name': row['dir']} for row in harness_candidates().get('rows', [])]
+    try:
+        result['library_versions'] = version_library.launch_choices(STATE_ROOT)
+    except (OSError, ValueError, KeyError, TypeError):
+        result.update(library_versions=[], library_unavailable=True)
     result['methods'] += [{**row, 'name': 'custom:' + row['name']} for row in
                           custom_methods.list_methods(STATE_ROOT / 'methods')]
     return result
@@ -685,17 +719,34 @@ def sandbox_supported():
     return sandbox_check(required=True)
 
 
-def api_launch(form: dict) -> tuple[int, dict]:
-    return launch.start(form, paths=_launch_paths(), catalogue=_launch_catalogue(), plan=_invocation_port(),
-                        make_run_id=new_run_id, spawn=subprocess.Popen, base_environment=os.environ)
+def api_launch(form: dict, *, services=None) -> tuple[int, dict]:
+    def start(spawn):
+        return launch.start(form, paths=_launch_paths(), catalogue=_launch_catalogue(),
+                            plan=_invocation_port(services=services), make_run_id=new_run_id,
+                            spawn=spawn, base_environment=os.environ)
+    if services is not None and _managed_launch(form):
+        with services.lock:
+            try:
+                return start(lambda *args, **kwargs: services.spawn_run(form, *args, **kwargs))
+            except model_services.ServiceError as exc:
+                editor = isinstance(exc, model_services.EditorServiceError)
+                return 409, {'error': 'editor-service-not-ready' if editor else 'service-not-ready', 'detail': str(exc)}
+    return start(subprocess.Popen)
 
 
 def launch_scope_preview(form: dict, effective_env: dict) -> dict:
     return launch.scope_preview(form, effective_env, catalogue=_launch_catalogue())
 
 
-def launch_preview(form: dict) -> dict:
-    return launch.preview(form, plan=_invocation_port(preview=True), catalogue=_launch_catalogue())
+def launch_preview(form: dict, *, services=None) -> dict:
+    return launch.preview(form, plan=_invocation_port(preview=True, services=services), catalogue=_launch_catalogue(), paths=_launch_paths())
+
+
+def baseline_result(run_id):
+    try:
+        return baselines.result(_launch_paths(), run_id)
+    except baselines.BaselineRefused:
+        return None
 
 
 def api_health() -> dict:
@@ -708,11 +759,13 @@ def api_health() -> dict:
 def api_run(run_id: str) -> dict | None:
     result = _run_queries.api_run(run_id, lookup=find_run, live_drivers=live_drivers)
     if result is not None:
-        result['row'] = launch_logs.with_exit(result['row'], LAUNCH_DIR)
+        if baselines.recorded(LAUNCH_DIR, run_id):
+            result['baseline_evaluation'] = True
+        result['row'] = launch_logs.with_launch_info(result['row'], LAUNCH_DIR)
         return result
     row = next((row for row in launch_logs.orphan_rows(LAUNCH_DIR, set(), live_drivers())
                 if row['id'] == run_id), None)
-    return ({'row': launch_logs.with_exit(row, LAUNCH_DIR), 'rounds': [], 'bad_points': 0, 'curve_state': 'missing',
+    return ({'row': launch_logs.with_launch_info(row, LAUNCH_DIR), 'rounds': [], 'bad_points': 0, 'curve_state': 'missing',
              'curve_errors': 0, 'method': None, 'meta': {}} if row else None)
 
 
@@ -728,16 +781,12 @@ def _verdict(path: pathlib.Path, task_id: str, n: int) -> dict:
     return _run_queries._verdict(path, task_id, n)
 
 
-def _trace_files(path: pathlib.Path, n: int) -> list[pathlib.Path]:
-    return _run_queries._trace_files(path, n)
-
-
 def round_exists(path: pathlib.Path, n: int) -> bool:
     return _run_queries.round_exists(path, n)
 
 
 def api_traces(run_id: str, n: int) -> dict | None:
-    return _run_queries.api_traces(run_id, n, lookup=find_run)
+    return _run_queries.api_traces(run_id, n, lookup=find_run, live_drivers=live_drivers)
 
 
 def api_trace(run_id: str, n: int, name: str) -> dict | None:
@@ -985,7 +1034,16 @@ CANDIDATE_SAVE_MAX_OVERLAY_BYTES = 2 * 1024 * 1024
 
 def harness_candidate_save(name: str, files: dict, from_base: bool = True,
                            source: str = "") -> tuple[int, dict]:
-    return _candidate_store().save(name, files, from_base, source)
+    store = _candidate_store()
+    if source.startswith('library:'):
+        try:
+            # This store is private to the request. Never substitute the default
+            # baseline when the requested library version is unavailable.
+            store.base_harness = version_library.edit_source(STATE_ROOT, source)
+        except (ValueError, KeyError, OSError):
+            return 409, {'error': 'version-unavailable', 'detail': 'The library version cannot be verified.'}
+        return store.save(name, files, from_base=True)
+    return store.save(name, files, from_base, source)
 
 
 def harness_candidate_trial(name: str, dataset: str, run_id: str = "") -> tuple[int, dict]:
@@ -1141,6 +1199,8 @@ class Handler(http_transport.HttpTransport):
         parts = [unquote(p) for p in url.path.strip('/').split('/') if p]
         if parts and parts[0] == 'api' and not self._api_guard():
             return
+        if route == 'api/harness/import':
+            return submission_http.import_candidate(self, url, candidates_root=CANDIDATES, ports=_submission_endpoints())
         if route == 'api/submissions':
             if url.query:
                 self.close_connection = True
@@ -1149,7 +1209,8 @@ class Handler(http_transport.HttpTransport):
             return self._submission_post()
         if not http_transport.post_framing(self):
             return
-        return http_routes.dispatch_post(self, route, url, _write_endpoints())
+        server = getattr(self, 'server', None)
+        return http_routes.dispatch_post(self, route, url, _write_endpoints(getattr(server, 'model_services', None)))
 
 
 class ConsoleServer(ThreadingHTTPServer):
@@ -1158,6 +1219,7 @@ class ConsoleServer(ThreadingHTTPServer):
     def __init__(self, *args, **kwargs):
         self._console_close_lock = threading.Lock()
         self._console_closed = False
+        self.model_services = model_services.ModelServices(STATE_ROOT, os.environ)
         super().__init__(*args, **kwargs)
 
     def server_close(self):
@@ -1166,12 +1228,14 @@ class ConsoleServer(ThreadingHTTPServer):
                 return
             self._console_closed = True
             try:
+                self.model_services.close()
                 _submission_controller.close(self)
             finally:
                 super().server_close()
 
 
 def main() -> int:
+    import signal
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=4460)
     ap.add_argument("--host", default="127.0.0.1")
@@ -1186,6 +1250,8 @@ def main() -> int:
             "receipt directory; the default is not created automatically)"
         )
     httpd = ConsoleServer((args.host, args.port), Handler)
+    # Route normal service-manager shutdown through server_close(), just like Ctrl+C.
+    previous_term = signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         print(f"hg-console on http://{args.host}:{args.port}  (runs={RUNS})", flush=True)
         if os.environ.get('HG_CONSOLE_SUBMISSIONS_ROOT'):
@@ -1194,6 +1260,7 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        signal.signal(signal.SIGTERM, previous_term)
         httpd.server_close()
     return 0
 

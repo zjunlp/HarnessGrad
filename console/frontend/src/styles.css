@@ -325,12 +325,7 @@
 }
 @keyframes fade-in { from { opacity: 0; } }
 
-:root[data-view-motion="page"] #console-main { view-transition-name: console-main; }
 :root[data-view-motion]::view-transition { pointer-events: none; }
 :root[data-view-motion]::view-transition-group(root),
 :root[data-view-motion]::view-transition-old(root),
 :root[data-view-motion]::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
-::view-transition-group(console-main) { animation-duration: var(--motion-fast); }
-::view-transition-old(console-main) { animation: fade-in var(--motion-fast) var(--ease-ui) reverse both; }
-::view-transition-new(console-main) { animation: page-in var(--motion-fast) var(--ease-ui) both; }
-@keyframes page-in { from { opacity: 0; transform: translateY(4px); } }
