@@ -1,0 +1,138 @@
+import { useRef, useState } from 'react';
+import { FieldError } from '../../components/primitives/Feedback';
+import { useI18n } from '../../core/preferences';
+import type { Draft } from './previewInput';
+
+type Props = {
+  draft: Draft;
+  update: (patch: Partial<Draft>) => void;
+  busy: boolean;
+  remove?: () => void;
+  autoFocus?: boolean;
+};
+
+function Remove({ onClick, label, disabled }: { onClick: () => void; label: string; disabled: boolean }) {
+  const { t } = useI18n();
+  return <button type="button" disabled={disabled} aria-label={label} className="btn btn--sm btn--ghost ms-auto text-muted"
+    onClick={onClick}>{t('Remove', '移除')}</button>;
+}
+
+export function CaseFields({ draft, update, busy, remove, autoFocus, validationIndex, required, onTrial }:
+  Props & { validationIndex?: number; required?: boolean; onTrial?: (value: string) => void }) {
+  const { t } = useI18n();
+  const check = validationIndex === undefined ? undefined : draft.checks[validationIndex];
+  const validation = Boolean(check);
+  const ordinal = (validationIndex ?? 0) + 1;
+  const suffix = ordinal > 1 ? '-' + ordinal : '';
+  const label = draft.checks.length > 1 ? ' ' + ordinal : '';
+  const questionId = validation ? 'preview-validation-prompt' + suffix : 'preview-trial';
+  const answerId = validation ? 'preview-validation-expected' + suffix : 'preview-expected';
+  const expected = check?.expected ?? draft.expected;
+  const exact = check?.exact ?? draft.exact;
+  function updateCheck(patch: Partial<Draft['checks'][number]>) {
+    update({ checks: draft.checks.map((row, index) => index === validationIndex ? { ...row, ...patch } : row) });
+  }
+  return <section className="preview-fields" aria-labelledby={questionId + '-label'}>
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="field__label" id={questionId + '-label'} htmlFor={questionId}>
+        {validation ? t('Private validation input', '独立验收输入') + label : t('Test input', '试用输入')}
+      </label>
+      {remove && <Remove onClick={remove} disabled={busy} label={validation
+        ? t('Remove private check', '移除独立验收') + label : t('Remove test input', '移除试用输入')} />}
+    </div>
+    {ordinal === 1 && <p className="field__hint" id={questionId + '-hint'}>
+      {validation ? t('Every check must pass. The designer sees none of these cases. Codex gets each question, and only the evaluator gets its expected result.',
+        '每条都需通过。验收题不参与定制，答题模型只收到题目，预期结果仅交给评分方。')
+        : required ? t('Both versions get this input. The example can be used for development. Skills stay fixed.',
+          '试用题可用于定制。两版收到同一条输入，本次不改 Skill。')
+          : t('The customization agent sees this example and expected result. Leave the input blank to generate one.',
+            '定制 Agent 能看到试用题和预期结果。留空时自动出题。')}
+    </p>}
+    <textarea id={questionId} className="preview-trial textarea bg-inset text-sm" rows={3}
+      aria-describedby={validation ? 'preview-validation-prompt-hint' : 'preview-trial-hint'} required={required || validation} autoFocus={autoFocus}
+      autoComplete="off" readOnly={busy} value={check?.prompt ?? draft.trial}
+      onChange={event => validation ? updateCheck({ prompt: event.currentTarget.value }) : onTrial?.(event.currentTarget.value)}
+      placeholder={validation ? t('A different input reserved for the final check', '另写一条留给验收的新任务')
+        : t('Paste a task you would normally give Codex', '粘贴一条平时会交给 Codex 的任务')} />
+    <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
+      <label htmlFor={answerId} className="field__label">{validation ? t('Expected result for validation', '验收预期结果') + label
+        : t('Expected result (optional)', '试用预期结果（选填）')}</label>
+      <label className="inline-flex items-center gap-1.5 text-xs text-muted">
+        <input type="checkbox" id={validation ? 'preview-validation-exact' + suffix : 'preview-exact'}
+          disabled={busy || !expected.trim()} checked={exact}
+          onChange={event => (validation ? updateCheck : update)({ exact: event.currentTarget.checked })} />
+        {t('Exact match', '完全匹配')}
+      </label>
+    </div>
+    <textarea className="textarea text-sm" id={answerId} rows={2} value={expected} readOnly={busy}
+      required={validation} autoComplete="off" onChange={event => {
+        const value = event.currentTarget.value;
+        (validation ? updateCheck : update)({ expected: value, exact: !!value.trim() && exact });
+      }} placeholder={t('Describe what counts as correct, or give the exact text to match.',
+        '写下判断标准。需要完全匹配时，填入完整的正确输出。')} />
+    {exact && <p className="field__hint">
+      {t('Spaces and line breaks must also match.', '空格和换行也需要完全一致。')}
+    </p>}
+  </section>;
+}
+
+export function ReferenceField({ draft, update, busy, remove, autoFocus, onReading }:
+  Props & { onReading: (value: boolean) => void }) {
+  const { t } = useI18n();
+  const picker = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState('');
+  const [fileName, setFileName] = useState('');
+
+  async function read(file: File) {
+    setError('');
+    if (!/\.(txt|md|markdown|csv)$/i.test(file.name)) {
+      setError(t('Choose a TXT, Markdown or CSV file.', '请使用 TXT、Markdown 或 CSV 文件。'));
+      return;
+    }
+    onReading(true);
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      if (text.includes('\0')) throw new Error();
+      if (!text.trim()) {
+        setError(t('The file has no text.', '文件没有文字内容。'));
+        return;
+      }
+      update({ reference: draft.reference ? draft.reference + '\n\n' + text : text });
+      setFileName(file.name);
+    } catch {
+      setError(t('Could not read this file as UTF-8. Paste the text instead.', '无法按 UTF-8 读取文件，可以直接粘贴文字。'));
+    } finally {
+      onReading(false);
+    }
+  }
+
+  return <section className="preview-fields" aria-labelledby="preview-reference-label">
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="field__label" id="preview-reference-label" htmlFor="preview-reference">
+        {t('Reference for the customization agent', '给定制 Agent 的参考资料')}
+      </label>
+      <input type="file" hidden id="preview-reference-file" ref={picker} accept=".txt,.md,.markdown,.csv" disabled={busy}
+        onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file) void read(file);
+        }} />
+      <button type="button" className="btn btn--sm" id="preview-choose-file" disabled={busy} onClick={() => picker.current?.click()}>
+        {draft.reference ? t('Append a file', '追加文件') : t('Choose a file', '选择文件')}
+      </button>
+      {remove && <Remove onClick={remove} disabled={busy} label={t('Remove reference', '移除参考资料')} />}
+    </div>
+    <p className="field__hint" id="preview-reference-hint">
+      {t('TXT, Markdown or CSV. The agent can write these rules into Skills. The source text is not sent directly to the answering model.',
+        '支持 TXT、Markdown 和 CSV。定制 Agent 可将规则写进 Skill，资料原文不直接发给答题模型。')}
+    </p>
+    <textarea className="textarea bg-inset text-sm" id="preview-reference" rows={4} value={draft.reference}
+      readOnly={busy} autoFocus={autoFocus} aria-describedby="preview-reference-hint" onChange={event => {
+        update({ reference: event.currentTarget.value });
+        setFileName('');
+        setError('');
+      }} placeholder={t('Paste rules or review the imported text here', '在此粘贴规则，或检查导入的文字')} />
+    {fileName && <span role="status" className="field__hint [overflow-wrap:anywhere]">{t('Added ', '已加入 ')}{fileName}</span>}
+    <FieldError>{error}</FieldError>
+  </section>;
+}

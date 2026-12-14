@@ -1,0 +1,231 @@
+import { useState } from 'react';
+import { Copyable } from '../../components/primitives/Feedback';
+import { useI18n } from '../../core/preferences';
+import type { Answer, Comparison, Run, TaskReview, Verdict } from '../../../../../customization/contract';
+import { finished } from './service';
+
+type Translate = ReturnType<typeof useI18n>['t'];
+
+function caseKind(row: Comparison, t: Translate, index: number) {
+  if (index > 0 && row.kind === 'development') return t('Additional trial', '补充试用');
+  if (row.kind === 'validation' && row.review?.status === 'overlap') return t('Specified recheck', '指定复测');
+  if (row.kind === 'validation' && row.source === 'history') return t('Replayed validation', '验证复测');
+  return {
+    development: t('Development', '开发试用'),
+    validation: t('Independent validation', '独立验证'),
+    regression: t('Regression check', '历史复测'),
+    ablation: t('Component test', '组件对照'),
+  }[row.kind];
+}
+
+function verdictLabel(verdict: Verdict, t: Translate) {
+  return {
+    pass: t('Pass', '通过'),
+    fail: t('Fail', '未通过'),
+    uncertain: t('Uncertain', '待确认'),
+  }[verdict.status];
+}
+
+function ReviewNote({ review }: { review: TaskReview }) {
+  const { t } = useI18n();
+  const label = {
+    accept: t('Case review passed', '审题通过'),
+    revise: t('Case needs revision', '审题要求修改'),
+    overlap: t('Scenario already covered', '场景已覆盖'),
+    clarify: t('Clarification requested', '审题待澄清'),
+  }[review.status];
+  return <details className="preview-review text-xs" data-status={review.status} open={review.status !== 'accept'}>
+    <summary>{label}</summary>
+    <p className="mt-1 text-sm/6 whitespace-pre-wrap text-muted">{review.reason}</p>
+  </details>;
+}
+
+// Unavailable answers and uncertain judgments cannot establish a gain or loss.
+function change(row: Comparison) {
+  if (row.error || !row.original || !row.candidate) return;
+  const before = row.originalVerdict?.status;
+  const after = row.candidateVerdict?.status;
+  if (before === 'fail' && after === 'pass') return 'improved';
+  if (before === 'pass' && after === 'fail') return 'regressed';
+  if (before === 'pass' && after === 'pass') return 'pass';
+  if (before === 'fail' && after === 'fail') return 'fail';
+}
+
+function checkingOriginal(run: Run) {
+  return run.stage === 'unchanged' || (run.stage === 'validating' && !run.skill && !run.skills?.length);
+}
+
+function Outcome({ row, active, originalOnly }: { row: Comparison; active: boolean; originalOnly: boolean }) {
+  const { t } = useI18n();
+  const outcome = change(row);
+  if (row.error) return <span className="text-bad">{t('Error', '执行出错')}</span>;
+  if (outcome === 'improved') return <span className="text-ok">{t('Improved', '改善')}</span>;
+  if (outcome === 'regressed') return <span className="text-bad">{t('Regressed', '退步')}</span>;
+  if (outcome === 'pass') return <span>{t('Both pass', '均通过')}</span>;
+  if (outcome === 'fail') return <span className="text-bad">{t('Both fail', '均未通过')}</span>;
+  if (active && (!row.original || (!row.candidate && !originalOnly))) return <span>{t('Pending', '等待结果')}</span>;
+  if (!row.original && !row.candidate) return <span>{t('Not run', '未测')}</span>;
+  if (!row.candidate && row.originalVerdict) return <span>{t('Original', '原版')} {verdictLabel(row.originalVerdict, t)}</span>;
+  return <span>{t('Unverified', '未判定')}</span>;
+}
+
+function Execution({ answer }: { answer: Answer }) {
+  const { t } = useI18n();
+  const commands = answer.commands ?? [];
+  const failed = commands.filter(command => command.exitCode !== null && command.exitCode !== 0);
+  return <div className="mt-3 grid gap-1 text-xs text-muted">
+    {answer.skillReads?.length ? <span>{t('Read', '已读取')} {answer.skillReads.join(t(', ', '、'))}</span>
+      : answer.skillRead === true ? <span>{t('Read SKILL.md', '已读取 SKILL.md')}</span>
+      : answer.skillRead === false && <span>{t('No confirmed read of SKILL.md', '未确认读取 SKILL.md')}</span>}
+    {commands.length > 0 && <details>
+      <summary className="w-fit hover:text-accent-ink">
+        {t('Commands', '执行命令')} {commands.length}
+        {!!failed.length && <span className="ms-2 text-bad">{t('Failed', '失败')} {failed.length}</span>}
+      </summary>
+      <ol className="mt-2 grid gap-2 rounded-lg bg-inset p-2">
+        {commands.map(({ command, exitCode }, index) => <li key={index} className="flex flex-wrap items-baseline gap-2">
+          <code className="min-w-0 flex-[1_1_12rem] whitespace-pre-wrap text-ink">{command}</code>
+          <span className={exitCode ? 'text-bad' : undefined}>
+            {exitCode === null ? t('No exit code', '无退出码') : t('Exit', '退出码') + ' ' + exitCode}
+          </span>
+        </li>)}
+      </ol>
+    </details>}
+  </div>;
+}
+
+export function AnswerBody({ answer, verdict, id, original = false }: {
+  answer: Answer; verdict?: Verdict; id?: string; original?: boolean;
+}) {
+  const { t, language } = useI18n();
+  return <>
+    <div className="text-sm/6 whitespace-pre-wrap" id={id}>{answer.output}</div>
+    {verdict && <div className="mt-3 flex items-baseline gap-2 border-t border-line pt-3">
+      <span className={'badge shrink-0 ' + ({ pass: 'badge--ok', fail: 'badge--bad', uncertain: 'badge--warn' })[verdict.status]}>
+        {verdictLabel(verdict, t)}
+      </span>
+      <p className="whitespace-pre-wrap text-muted">{verdict.reason}</p>
+    </div>}
+    <div className="flex flex-wrap items-start justify-between gap-x-2">
+      <Execution answer={answer} />
+      <span className="mt-2 ms-auto text-xs text-muted tabular-nums">
+        <Copyable value={answer.output} label={original ? t('Copy original answer', '复制原版回答') : t('Copy candidate answer', '复制候选回答')}>
+          {(answer.durationMs / 1000).toLocaleString(language, { maximumFractionDigits: 1 })}{t('s', ' 秒')}
+        </Copyable>
+      </span>
+    </div>
+  </>;
+}
+
+function Pair({ run, row, archived = false }: { run: Run; row?: Comparison; archived?: boolean }) {
+  const { t } = useI18n();
+  const ablation = row?.kind === 'ablation' || Boolean(run.omitSkill);
+  const prompt = row ? row.check.prompt : run.trial;
+  const expected = row ? row.check.expected : run.expected;
+  const exact = row ? row.check.match === 'exact' : run.exact;
+  const active = !archived && !finished(run.stage);
+  const original = row ? row.original : run.original;
+  const candidate = row ? row.candidate : run.candidate;
+  const before = ablation ? t('Full combination', '完整组合') : t('Before customization', '定制前');
+  const originalOnly = !archived && checkingOriginal(run) && !candidate;
+  const after = ablation ? t('Without', '移除') + ' ' + (run.omitSkill || t('one component', '一个组件'))
+    : archived || run.stage === 'unchanged' ? t('Candidate', '候选版本') : t('After customization', '定制后');
+  return <div className="grid min-w-0 gap-3">
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h3 className="text-sm font-semibold">{originalOnly ? t('Input', '输入') : t('Shared input', '同一条输入')}</h3>
+      {row && <span className="text-xs text-muted">{{
+        user: t('Supplied by you', '用户提供'),
+        agent: t('Model-generated criteria', '判据由模型拟定'),
+        history: t('From project history', '来自项目历史'),
+      }[row.source]}</span>}
+      {row?.check.purpose && <span className="text-xs text-muted">{row.check.purpose}</span>}
+      {row?.review && <ReviewNote review={row.review} />}
+    </div>
+    <div className={expected ? 'preview-check' : undefined}>
+      <div className="max-h-52 overflow-auto border-s-2 border-[var(--accent-line)] ps-3 text-sm/6 whitespace-pre-wrap" id={archived ? undefined : 'preview-input'}>
+        {prompt}
+      </div>
+      {expected && <div className="rounded-lg border border-line bg-inset px-3 py-2">
+        <h4 className="mb-1 text-xs font-medium text-muted">{exact ? t('Expected output (exact match)', '期望输出（精确匹配）')
+          : t('Evaluation criteria', '判定标准')}</h4>
+        <div className="max-h-44 overflow-auto text-sm/6 whitespace-pre-wrap" id={archived ? undefined : 'preview-expected-result'}>{expected}</div>
+      </div>}
+    </div>
+    {row?.error && <p role="alert" className="error">{row.error}</p>}
+    <div className={originalOnly ? undefined : 'preview-comparison'}>
+      {(originalOnly ? [original] : [original, candidate]).map((answer, index) => {
+        const heading = originalOnly ? t('Original answer', '原版回答') : index ? after : before;
+        const verdict = index ? row?.candidateVerdict : row?.originalVerdict;
+        return <article key={index} data-verdict={verdict?.status} className={'card preview-output ' + (index ? 'preview-output--candidate' : '')}>
+          <h3 className="mb-3 border-b border-line pb-3 text-base font-semibold">{heading}</h3>
+          {answer ? <AnswerBody id={archived ? undefined : index ? 'preview-candidate' : 'preview-original'} answer={answer} original={!index}
+            verdict={verdict} />
+            : <p className="py-6 text-center text-sm text-muted" role="status">
+              {active && !row?.error ? t('Waiting for an answer…', '等待回答…') : t('No answer recorded.', '没有收到回答。')}
+            </p>}
+        </article>;
+      })}
+    </div>
+  </div>;
+}
+
+export function RevisionCases({ run, rows }: { run: Run; rows: Comparison[] }) {
+  const { t } = useI18n();
+  return <div id="preview-revision-cases" className="grid min-w-0 gap-2">
+    <h3 className="font-semibold">{t('Public trials for this revision', '本版公开试用')}</h3>
+    {rows.map((row, i) => <details key={i} className="preview-revision-case">
+      <summary>
+        <span>{caseKind(row, t, i)}</span>
+        <strong className="min-w-0 font-medium text-ink">{row.check.label || row.check.prompt}</strong>
+        <span className="ms-auto shrink-0">
+          {row.error ? t('Error', '执行出错') : row.candidateVerdict ? verdictLabel(row.candidateVerdict, t)
+            : t('Unverified', '未判定')}
+        </span>
+      </summary>
+      <Pair run={run} row={row} archived />
+    </details>)}
+  </div>;
+}
+
+export default function PreviewCases({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const [selected, setSelected] = useState('');
+  const rows = run.comparisons ?? [];
+  // Inserting a public trial before validation must not change the visible case.
+  // A replay can legitimately use the same prompt as another case.
+  const counts = { development: 0, validation: 0, regression: 0, ablation: 0 };
+  const keys = rows.map(item => item.kind + '-' + counts[item.kind]++);
+  const explicit = keys.indexOf(selected);
+  const attention = run.stage === 'ready' ? rows.findIndex(item => item.error ||
+    item.candidateVerdict?.status !== 'pass' || (item.review && item.review.status !== 'accept')) : -1;
+  const current = explicit >= 0 ? explicit : Math.max(0, attention);
+  const row = rows[current];
+  const active = !finished(run.stage);
+  if (!row && (!run.trial || run.stage === 'waiting' && !run.original && !run.candidate)) return null;
+  const improvements = rows.filter(item => change(item) === 'improved').length;
+  const regressions = rows.filter(item => change(item) === 'regressed').length;
+  return <section className="grid min-w-0 gap-3" id="preview-cases" aria-labelledby="preview-cases-heading">
+    <div className="flex flex-wrap items-center gap-3">
+      <h2 className="text-base font-semibold" id="preview-cases-heading">
+        {rows.length ? t('Case results', '用例结果') : t('Answer comparison', '回答对比')}
+      </h2>
+      {!!improvements && <span className="text-ok">{t('Improved', '改善')} {improvements}</span>}
+      {!!regressions && <span className="text-bad">{t('Regressed', '退步')} {regressions}</span>}
+      {!active && !rows.some(item => item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap' && item.originalVerdict) && <span className="text-xs text-muted">
+        {t('No independent validation', '未独立验证')}
+      </span>}
+    </div>
+    <div className={rows.length ? 'preview-case-grid' : undefined}>
+      {!!rows.length && <div className="grid min-w-0 content-start gap-2" role="group" aria-label={t('Select a case', '选择用例')}>
+        {rows.map((item, index) => <button key={keys[index]} type="button" data-kind={item.kind}
+          className="preview-case" aria-pressed={current === index} onClick={() => setSelected(keys[index])}>
+          <span className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted">
+            {caseKind(item, t, index)} <Outcome row={item} active={active} originalOnly={checkingOriginal(run)} />
+          </span>
+          <span className="line-clamp-2 text-sm font-medium">{item.check.label || item.check.prompt}</span>
+        </button>)}
+      </div>}
+      <Pair key={keys[current]} run={run} row={row} />
+    </div>
+  </section>;
+}

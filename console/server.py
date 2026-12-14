@@ -24,6 +24,7 @@ import importlib.metadata
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import re
@@ -1239,6 +1240,9 @@ class Handler(http_transport.HttpTransport):
             return self._submission_get(parts, parse_qs(url.query, keep_blank_values=True))
         if not parts or parts[0] != 'api':
             return self._static(url.path)
+        if parts[:2] == ['api', 'preview']:
+            from console.customization.preview import dispatch
+            return dispatch(self, url.path)
         if parts == ['api', 'evidence', 'catalog']:
             if url.query:
                 return self._error('bad-query', 400)
@@ -1268,6 +1272,9 @@ class Handler(http_transport.HttpTransport):
             return self._submission_post()
         if not http_transport.post_framing(self):
             return
+        if parts[:2] == ['api', 'preview']:
+            from console.customization.preview import dispatch
+            return dispatch(self, url.path)
         server = getattr(self, 'server', None)
         return http_routes.dispatch_post(self, route, url, _write_endpoints(getattr(server, 'model_services', None)))
 

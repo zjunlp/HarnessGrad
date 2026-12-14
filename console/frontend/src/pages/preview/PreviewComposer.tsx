@@ -1,0 +1,265 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Tooltip } from '../../components/primitives/Feedback';
+import Select from '../../components/primitives/Select';
+import { ApiError, postJson } from '../../core/http';
+import { navigate, useNavigationGuard } from '../../core/navigation';
+import { useI18n } from '../../core/preferences';
+import { useResource } from '../../core/resources';
+import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
+import type { Run, Status } from '../../../../../customization/contract';
+import PreviewCatalog from './PreviewCatalog';
+import { CaseFields, ReferenceField } from './PreviewFields';
+import { changeTrial, checkIssue, initialInput, startRequest, type Draft, type Edit } from './previewInput';
+import { problem, runHref, runsPath, statusPath } from './service';
+
+type ComposerProps = Edit & {
+  status: ReturnType<typeof useResource<Status>>;
+  onCreated: (run: Run) => void;
+  onClose?: () => void;
+};
+
+export function Models({ config }: { config: Status | Run }) {
+  const { t } = useI18n();
+  if (config.mode === 'offline') return <span>{t('Offline simulation, no live model calls', '离线模拟，未调用真实模型')}</span>;
+  return <>
+    {config.planner && <span>{t('Customization', '定制')} {config.planner}</span>}
+    {config.actor && <span>{t('Answers', '答题')} {config.actor}</span>}
+  </>;
+}
+
+export default function PreviewComposer(props: ComposerProps) {
+  const { status, onCreated, parent, reuseSkill, omitSkill, clarify = false, onClose } = props;
+  const edit = { parent, reuseSkill, omitSkill, clarify };
+  const { t } = useI18n();
+  const [original] = useState(() => initialInput(edit));
+  const [draft, setDraft] = useState(original);
+  const [withTrial, setWithTrial] = useState(Boolean(reuseSkill || original.trial || original.expected));
+  const [withReference, setWithReference] = useState(Boolean(original.reference));
+  const nextCheck = useRef(original.checks.length);
+  const withCheck = draft.checks.length > 0;
+  const issue = checkIssue(draft);
+  const [version, setVersion] = useState(parent?.codexVersion || '');
+  const [pending, setPending] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [error, setError] = useState('');
+  const goalField = useRef<HTMLTextAreaElement>(null);
+  const request = useRef<AbortController | null>(null);
+  const leaving = useRef(false);
+  const config = status.data;
+  const versions = config?.codexVersions?.length ? config.codexVersions : config?.codexVersion ? [config.codexVersion] : [];
+  const selected = version || config?.codexVersion || versions[0] || '';
+  const missing = Boolean(config && selected && !versions.includes(selected));
+  const busy = pending || reading;
+  const dirty = (Object.keys(draft) as (keyof Draft)[]).some(key => key === 'checks'
+    ? draft.checks.length !== original.checks.length || draft.checks.some((row, i) =>
+      row.prompt !== original.checks[i].prompt || row.expected !== original.checks[i].expected || row.exact !== original.checks[i].exact)
+    : draft[key] !== original[key])
+    || (!!version && version !== (parent?.codexVersion || config?.codexVersion));
+  const startLabel = clarify ? t('Continue customization', '继续定制')
+    : reuseSkill ? t('Compare answers', '开始对比') : t('Start customization', '开始定制');
+  const unavailable = status.error ? problem(status.error, t('Could not check service status.', '无法获取服务状态。'))
+    : config && !config.available ? config.problem || t('Customization unavailable.', '定制服务暂不可用。') : '';
+  const invalid = missing ? t('This Codex version is no longer installed.', '这个 Codex 版本已不在安装列表中。')
+    : draft.expected.trim() && !draft.trial.trim() ? t('Add the input for this expected result.', '请补充这份预期结果对应的试用输入。')
+      : issue === 'incomplete'
+        ? t('Enter both parts of the private check, or remove it.', '请填写独立验收的输入和预期结果，或移除此项。')
+        : issue === 'duplicate'
+          ? t('Use a different input for each check and the test case.', '每条验收输入都应与试用题和其他验收题不同。') : '';
+  const requirement = status.loading ? t('Checking service…', '正在检查服务…')
+    : unavailable || invalid || (!draft.goal.trim() ? t('Enter a goal', '请填写定制需求')
+      : clarify && !draft.reply.trim() ? t('Reply to the question', '请补充问题的答案')
+        : reuseSkill && !draft.trial.trim() ? t('Enter a test input', '请填写试用输入') : '');
+  const disabled = !config?.available || busy || Boolean(requirement);
+
+  useNavigationGuard(dirty || busy ? () => leaving.current ? null : pending
+    ? t('Submission in progress. Leave this page?', '正在提交，确定离开此页吗？')
+    : t('Discard your edits?', '要放弃尚未提交的修改吗？') : null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  function update(patch: Partial<Draft>) {
+    setDraft(value => ({ ...value, ...patch }));
+    setError('');
+  }
+
+  function addCheck() {
+    update({ checks: [...draft.checks, { key: nextCheck.current++, prompt: '', expected: '', exact: false }] });
+  }
+
+  async function start(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (request.current || disabled) return;
+    const body = startRequest(draft, edit, selected, t('My answer', '补充说明'));
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(true);
+    setError('');
+    try {
+      const run = await postJson<Run>(runsPath, body, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!run?.id) throw new Error();
+      leaving.current = true;
+      onCreated(run);
+      if (!await navigate(runHref(run.id))) setError(t('Run created. Open it from history.', '已创建运行，可从运行历史打开。'));
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(reason instanceof ApiError && reason.status === 413
+        ? t('Request too large. Shorten the reference or inputs.', '提交内容过大，请缩短参考资料或输入。')
+        : problem(reason, t('Could not start the run.', '无法启动运行。')));
+    } finally {
+      leaving.current = false;
+      request.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  }
+
+  function fillExample() {
+    if (!config?.example) return;
+    update({ goal: config.example.goal, trial: config.example.trial });
+    setWithTrial(true);
+    goalField.current?.focus();
+  }
+
+  const fields = { draft, update, busy };
+  const dialog = useDialog(Boolean(parent));
+  const form = <form aria-busy={busy} onSubmit={start} onKeyDown={event => {
+    if (event.key !== 'Enter' || (!event.metaKey && !event.ctrlKey) || event.altKey || event.shiftKey ||
+        event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat && !disabled) event.currentTarget.requestSubmit();
+  }}>
+    <div className={parent ? 'grid gap-4' : 'preview-composer card grid gap-3 rounded-3xl p-4'}>
+      {!reuseSkill && <label className="grid min-w-0 gap-1.5">
+        <span className={parent ? 'field__label' : 'sr-only'}>{t('Customization goal', '定制需求')}</span>
+        <textarea id="preview-goal" className={parent ? 'textarea text-sm' : 'preview-goal'} rows={clarify ? 2 : 4}
+          ref={goalField} autoFocus={Boolean(parent && !clarify)} required readOnly={busy} value={draft.goal}
+          placeholder={t('Describe a task, the rules Codex should follow and the result you want.',
+            '写下你希望 Codex 做的事、要遵守的规则和期望的输出格式…')}
+          onChange={event => update({ goal: event.currentTarget.value })} />
+      </label>}
+      {clarify && <label className="field">
+        <span className="field__label [overflow-wrap:anywhere]">{parent?.question || t('What else should we know?', '还需要补充哪些信息？')}</span>
+        <textarea id="preview-reply" className="textarea text-sm" autoFocus rows={3} required value={draft.reply}
+          readOnly={busy} onChange={event => update({ reply: event.currentTarget.value })}
+          placeholder={t('Your answer becomes part of the goal. Use the private check fields for validation.',
+            '回答会写入需求。验收题和答案请单独填在“独立验收”中。')} />
+      </label>}
+      {reuseSkill && draft.reference && !omitSkill && <details className="text-sm text-muted">
+        <summary>{t('Keep the reference from this version', '沿用此版本的参考资料')}</summary>
+        <p className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap rounded-lg bg-inset p-2 [overflow-wrap:anywhere]">{draft.reference}</p>
+      </details>}
+      {omitSkill && <div className="grid gap-1">
+        <p className="text-sm font-medium [overflow-wrap:anywhere]">{t('Omit ', '暂时移除 ')}{omitSkill}</p>
+        <p className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-inset p-3">{draft.trial}</p>
+      </div>}
+      {withTrial && !omitSkill && <>
+        <CaseFields {...fields} required={reuseSkill} autoFocus={Boolean(reuseSkill || !parent && !draft.trial)}
+          onTrial={value => update(changeTrial(original, draft, value))} remove={reuseSkill ? undefined : () => {
+            setWithTrial(false);
+            update({ trial: '', expected: '', exact: false });
+          }} />
+        {original.expected && draft.trial !== original.trial && !draft.expected && <p className="field__hint">
+          {t('The previous expected result was cleared for this input.', '换题后已清空上次的预期结果。')}{' '}
+          <button type="button" className="text-accent-ink" disabled={busy}
+            onClick={() => update({ trial: original.trial, expected: original.expected, exact: original.exact })}>
+            {t('Restore previous case', '恢复原试用题')}</button>
+        </p>}
+      </>}
+      {withReference && !reuseSkill && <ReferenceField {...fields} autoFocus={!original.reference}
+        onReading={setReading} remove={() => { setWithReference(false); update({ reference: '' }); }} />}
+      {!omitSkill && draft.checks.map((check, index) => <CaseFields {...fields}
+        key={check.key} validationIndex={index} autoFocus={check.key >= original.checks.length}
+        remove={() => update({ checks: draft.checks.filter(item => item.key !== check.key) })} />)}
+      {withCheck && !omitSkill && <button type="button" className="btn btn--ghost btn--sm justify-self-start text-accent-ink"
+        id="preview-add-another-validation" disabled={busy} onClick={addCheck}>
+        <span aria-hidden="true">+</span>{t('Add another check', '再加一条验收')}
+      </button>}
+      {(error || unavailable) && <div className="error flex flex-wrap items-center justify-between gap-2" role="alert">
+        {error || unavailable}
+        {unavailable && <button type="button" className="btn btn--sm" onClick={status.refresh}>{t('Retry', '重试')}</button>}
+      </div>}
+      {invalid && <span role="status" className="field__hint">{invalid}</span>}
+      <div className="preview-toolbar">
+        {!withTrial && !omitSkill && <button type="button" id="preview-add-trial"
+          className="btn btn--ghost" disabled={busy} onClick={() => setWithTrial(true)}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
+            strokeWidth="1.5" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
+          {t('Test input', '试用输入')}
+        </button>}
+        {!withReference && !reuseSkill && <button type="button" id="preview-add-reference" className="btn btn--ghost"
+          disabled={busy} onClick={() => setWithReference(true)}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
+            strokeLinecap="round" strokeWidth="1.3">
+            <path d="m5.5 8.5 4.6-4.6a2 2 0 0 1 2.9 2.8l-6.2 6.2a3 3 0 0 1-4.2-4.2l6.3-6.3a4 4 0 0 1 5.6 5.7l-5.4 5.4"/>
+          </svg>
+          {t('Reference', '参考资料')}
+        </button>}
+        {!withCheck && !omitSkill && <button type="button" id="preview-add-validation" className="btn btn--ghost"
+          disabled={busy} onClick={addCheck}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
+            strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.3">
+            <rect x="2.5" y="6.5" width="11" height="7.5" rx="2" /><path d="M5 6.5V4.8a3 3 0 0 1 6 0v1.7M8 9.5v1.8" />
+          </svg>
+          {t('Private check', '独立验收')}
+        </button>}
+        <div className="ms-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
+          {busy && <span className="text-sm text-muted" role="status">
+            {reading ? t('Reading file…', '正在读文件…') : t('Starting…', '正在启动…')}
+          </span>}
+          {selected && <Select id="preview-version" aria-label={t('Installed Codex version', '已安装的 Codex 版本')}
+            className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
+            value={selected} onValueChange={value => { setVersion(value); setError(''); }}
+            options={[...(missing ? [{ value: selected, label: 'Codex ' + selected, disabled: true }] : []),
+              ...versions.map(value => ({ value, label: 'Codex ' + value }))]} />}
+          {parent && <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
+            {t('Cancel', '取消')}
+          </button>}
+          <Tooltip align="end" description={requirement || startLabel + ' (Ctrl/⌘ + Enter)'}>
+            <button id="preview-start" type="submit" className={parent ? 'btn btn--primary'
+              : 'btn btn--primary size-10 rounded-full p-0 disabled:pointer-events-none disabled:border-transparent disabled:bg-accent-soft disabled:text-muted disabled:opacity-100'}
+              aria-label={startLabel} aria-keyshortcuts="Control+Enter Meta+Enter" disabled={disabled}>
+              {parent ? startLabel : <svg viewBox="0 0 20 20" width="20" height="20" fill="none" aria-hidden="true">
+                <path d="M10 15.2V4.8m-4.75 4.75L10 4.8l4.75 4.75" stroke="currentColor" strokeWidth="2.35"
+                  strokeLinecap="round" strokeLinejoin="round" />
+              </svg>}
+            </button>
+          </Tooltip>
+        </div>
+      </div>
+    </div>
+    {config && <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted [overflow-wrap:anywhere]">
+      {!parent && !draft.goal && !draft.trial && !draft.expected && !draft.reference && !withCheck && config.example &&
+        <button type="button" id="preview-example" className="btn btn--ghost btn--sm rounded-full text-accent-ink"
+          disabled={busy} onClick={fillExample}>
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none"
+            stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8 13c-1.4-1.2-3-1.5-6-1.5V3c3 0 4.6.3 6 1.5C9.4 3.3 11 3 14 3v8.5c-3 0-4.6.3-6 1.5ZM8 4.5V13" />
+          </svg>
+          {t('Try an example', '填入示例')}
+        </button>}
+      <Models config={config} />
+      {!parent && config.catalog && <PreviewCatalog entries={config.catalog} />}
+    </div>}
+  </form>;
+  if (!parent) return form;
+  function dismiss() {
+    if (!busy) onClose?.();
+  }
+  return <dialog ref={dialog} className="dialog preview-edit" aria-labelledby="preview-edit-heading"
+    onCancel={event => { event.preventDefault(); dismiss(); }} onClick={event => closeOnBackdrop(event, dismiss)}>
+    <h2 className="text-lg font-semibold" id="preview-edit-heading">
+      {clarify ? t('Answer a question', '补充信息') : omitSkill ? t('Check one component', '核对单个组件的作用')
+        : reuseSkill ? parent.stage === 'ready' ? t('Try another input', '换个输入') : t('Retry comparison', '重新对比')
+          : t('Refine requirements', '修改需求')}
+    </h2>
+    <p className="mt-1 mb-4 text-sm text-muted">{clarify
+      ? t('Add your answer to continue this project.', '回答下面的问题，继续本项目。')
+      : omitSkill ? t('Keep the original input and other components unchanged.', '保持原试用输入和其余组件不变。')
+        : reuseSkill ? t('Compare this version on a new input without regenerating Skills.', '沿用这个版本的 Skill，换一条输入做对比。')
+          : t('Revise this version. Earlier runs stay in project history.', '在这个版本上继续修改，原记录会保留在项目历史里。')}</p>
+    {form}
+  </dialog>;
+}
+
+export function EditDialog(props: Edit & { parent: Run; onCreated: (run: Run) => void; onClose: () => void }) {
+  const status = useResource<Status>(statusPath, { timeoutMs: 12000 });
+  return <PreviewComposer status={status} {...props} />;
+}

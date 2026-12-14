@@ -1,0 +1,377 @@
+import { useEffect, useState } from 'react';
+import { Tooltip } from '../../components/primitives/Feedback';
+import { SelectChevron } from '../../components/primitives/Select';
+import { Timeline, TimelineItem, TimelineMarker } from '../../components/primitives/Timeline';
+import { useI18n } from '../../core/preferences';
+import { EditDialog, Models } from './PreviewComposer';
+import type { AgentStep, Run } from '../../../../../customization/contract';
+import { finished, problem, runHref, stageLabel } from './service';
+import PreviewCases from './PreviewCases';
+import PreviewSkills, { components, selectedRevision } from './PreviewSkills';
+import './results.css';
+
+type RunProps = {
+  run: Run;
+  cancel: () => void;
+  cancelling: boolean;
+  cancelError?: Error;
+  activate: () => void;
+  activating: boolean;
+  activationError?: Error;
+  onCreated: (run: Run) => void;
+};
+
+function Elapsed({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const active = !finished(run.stage);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  const seconds = Math.max(0, Math.floor(((active ? Math.max(now, run.updatedAt) : run.updatedAt) - run.createdAt) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return <span className="text-sm text-muted tabular-nums">
+    {minutes > 0 && minutes + t('m ', ' 分 ')}{seconds % 60}{t('s', ' 秒')}
+  </span>;
+}
+
+function stepNotes(step: AgentStep) {
+  const summary = step.summary.trim();
+  const result = step.result?.trim();
+  const detail = step.detail?.trim();
+  const clean = (text?: string) => text?.replace(/\s+/g, ' ').replace(/[。.！!]+$/u, '');
+  const showDetail = detail && clean(detail) !== clean(summary) && clean(detail) !== clean(result);
+  const reason = ['propose_candidate', 'compare_without', 'add_probe', 'finish', 'ask_user'].includes(step.tool);
+  return {
+    summary: result && clean(result) === clean(summary) ? '' : summary,
+    result,
+    reason: showDetail && reason ? detail : undefined,
+    detail: showDetail && !reason ? detail : undefined,
+  };
+}
+
+function ToolResult({ text, failed }: { text: string; failed: boolean }) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const long = text.length > 220 || text.split('\n', 4).length > 3;
+  return <div className={'preview-step-result ' + (failed ? 'text-bad' : 'text-ink')}>
+    <p className={long && !expanded ? 'line-clamp-3' : undefined}>
+      <span className="me-2 text-xs text-muted">{t('Result', '结果')}</span>{text}
+    </p>
+    {long && <button type="button" className="text-xs text-accent-ink hover:underline"
+      aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? t('Collapse', '收起结果') : t('Show full result', '展开完整结果')}
+    </button>}
+  </div>;
+}
+
+function AgentActions({ steps, active, time }: {
+  steps: AgentStep[]; active: boolean; time: Intl.DateTimeFormat;
+}) {
+  const { t, language } = useI18n();
+  const labels: Record<string, string> = {
+    prepare_trial: t('Prepare a trial', '准备试用'),
+    propose_candidate: t('Propose a revision', '提出改动'),
+    inspect_skill: t('Inspect a Skill', '查看组件'),
+    search_skills: t('Search Skills', '查找组件'),
+    recall_project: t('Review project history', '查阅项目经验'),
+    add_probe: t('Add a public case', '补充公开试用'),
+    analyze_python: t('Analyze data', '分析数据'),
+    search_web: t('Search literature', '检索文献'),
+    fetch_source: t('Read an abstract', '查阅摘要'),
+    compare_without: t('Test without a component', '移除组件做对照'),
+    finish: t('Select a version', '确定版本'),
+    ask_user: t('Ask for clarification', '请求补充'),
+    check_candidate: t('Retest a candidate', '复测已有版本'),
+  };
+  return <Timeline className="preview-timeline">
+    {steps.slice().reverse().map((step, index) => {
+      const running = active && !step.outcome && step.endedAt == null;
+      const duration = step.endedAt == null ? null : (step.endedAt - step.startedAt) / 1000;
+      const status = running ? t('Running', '进行中') : step.outcome === 'done' ? t('Done', '已完成')
+        : step.outcome === 'waiting' ? t('Waiting', '等待补充') : step.outcome === 'error' ? t('Failed', '失败') : t('Incomplete', '未完成');
+      const label = Object.hasOwn(labels, step.tool) ? labels[step.tool] : step.tool;
+      const { summary, result, reason, detail } = stepNotes(step);
+      return <TimelineItem key={steps.length - index} data-tool={step.tool}
+        tone={running ? 'live' : step.outcome === 'error' ? 'bad' : 'muted'}>
+        <div className="preview-step">
+          <time className="text-xs text-muted tabular-nums">{time.format(step.startedAt)}</time>
+          <strong className="font-medium">{label}</strong>
+          <div className="grid min-w-0 gap-1">
+            {summary && summary !== label && <span className="whitespace-pre-wrap">{summary}</span>}
+            {reason && <p className="whitespace-pre-wrap text-muted">{reason}</p>}
+            {result && result !== label && <ToolResult text={result} failed={step.outcome === 'error'} />}
+            {detail && <details className="text-xs text-muted">
+              {step.tool === 'analyze_python' ? <>
+                <summary>{t('Python code', '查看 Python 代码')}</summary>
+                <pre className="mt-1 whitespace-pre-wrap font-mono leading-relaxed">{detail}</pre>
+              </> : <>
+                <summary>{t('Details', '查看详情')}</summary>
+                <p className="mt-1 whitespace-pre-wrap leading-relaxed">{detail}</p>
+              </>}
+            </details>}
+          </div>
+          <span className={'text-xs tabular-nums ' + (step.outcome === 'error' ? 'text-bad' : 'text-muted')}>
+            {status}
+            {duration !== null && <span className="ms-2">
+              {duration.toLocaleString(language, { maximumFractionDigits: 2 })}{t('s', ' 秒')}
+            </span>}
+          </span>
+        </div>
+      </TimelineItem>;
+    })}
+  </Timeline>;
+}
+
+function Progress({ run, cancel, cancelling, cancelError }: Pick<RunProps, 'run' | 'cancel' | 'cancelling' | 'cancelError'>) {
+  const { language, t } = useI18n();
+  const active = !finished(run.stage);
+  const steps = run.steps ?? [];
+  const latest = steps.at(-1);
+  const notes = latest && stepNotes(latest);
+  const highlight = latest?.outcome === 'error' ? notes?.result : notes?.reason || notes?.result || notes?.summary;
+  const [panel, setPanel] = useState<'steps' | 'activity' | 'closed'>();
+  const expanded = panel ?? (active ? latest ? 'steps' : 'activity' : 'closed');
+  const time = new Intl.DateTimeFormat(language, { timeStyle: 'medium', hour12: false });
+  const roles = {
+    service: t('Service', '系统'), planner: t('Planner', '定制'), reviewer: t('Reviewer', '核对'),
+    original: run.omitSkill ? t('Full set', '完整组合') : t('Before', '定制前'),
+    candidate: run.omitSkill ? t('Reduced set', '移除组件后') : t('After', '定制后'),
+  };
+  return <>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="flex items-center gap-2" role="status" id="preview-stage" data-stage={run.stage}>
+        <TimelineMarker tone={active ? 'live' : run.stage === 'failed' ? 'bad' : run.stage === 'waiting' ? 'warn' : run.stage === 'cancelled' ? 'muted' : 'ok'} />
+        <span className="text-sm font-semibold">{stageLabel(run.stage, t)}</span>
+      </div>
+      <Elapsed run={run} />
+      {latest && <button type="button" id="preview-agent-toggle" className="btn btn--ghost btn--sm text-accent-ink"
+        aria-expanded={expanded === 'steps'} aria-controls="preview-agent-steps"
+        onClick={() => setPanel(expanded === 'steps' ? 'closed' : 'steps')}>
+        {t('Agent actions', '主 Agent 操作')} {steps.length} <SelectChevron />
+      </button>}
+      {run.activities.length > 0 && <button type="button" className="btn btn--ghost btn--sm text-muted"
+        aria-expanded={expanded === 'activity'} aria-controls="preview-activities"
+        onClick={() => setPanel(expanded === 'activity' ? 'closed' : 'activity')}>
+        {t('Activity', '运行记录')} <SelectChevron />
+      </button>}
+      {run.usage && <span className="text-xs text-muted tabular-nums">
+        {t('Pi calls', 'Pi 调用')} {run.usage.calls.toLocaleString(language)}
+        <span className="ms-3">{t('Input', '输入')} {run.usage.input.toLocaleString(language)} tokens</span>
+        <span className="ms-3">{t('Output', '输出')} {run.usage.output.toLocaleString(language)} tokens</span>
+      </span>}
+      {run.restored !== undefined && run.mode === 'live' && <span className="ms-auto text-xs text-muted">
+        {run.restored ? t('Fresh install verified', '已通过新项目重装检查') : t('Fresh install not verified', '新项目重装未通过检查')}
+      </span>}
+      {active && <button type="button" className="btn btn--sm ms-auto" id="preview-cancel" onClick={cancel} disabled={cancelling}>
+        {cancelling ? t('Cancelling…', '正在取消…') : t('Cancel run', '取消运行')}
+      </button>}
+    </div>
+    {latest && <div id="preview-agent-steps" hidden={expanded !== 'steps'}
+      className="max-h-60 overflow-auto rounded-xl bg-inset p-3">
+      {expanded === 'steps' && <AgentActions steps={steps} time={time} active={active} />}
+    </div>}
+    {expanded === 'closed' && highlight && highlight !== run.conclusion && highlight !== run.question &&
+      <p className="line-clamp-3 border-s-2 border-[var(--accent-line)] ps-3 text-sm/6 whitespace-pre-wrap">
+        <span className="me-2 font-medium text-accent-ink">{t('Agent', '主 Agent')}</span>{highlight}
+      </p>}
+    {run.activities.length > 0 && <div hidden={expanded !== 'activity'} id="preview-activities"
+      className="max-h-40 overflow-auto rounded-xl bg-inset p-3">
+      <Timeline className="preview-timeline">
+        {run.activities.slice().reverse().map((activity, index) => <TimelineItem key={run.activities.length - index}
+          tone={index === 0 && active ? 'live' : 'muted'}>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+            <time className="text-xs text-muted tabular-nums">{time.format(activity.at)}</time>
+            <span className="min-w-16 text-xs font-medium text-muted">{roles[activity.role]}</span>
+            <span className="flex-[1_1_16rem] whitespace-pre-wrap">{activity.text}</span>
+          </div>
+        </TimelineItem>)}
+      </Timeline>
+    </div>}
+    {run.error && <p role="alert" className="error">{run.error}</p>}
+    {active && cancelError && <p role="alert" className="error">{problem(cancelError, t('Could not cancel.', '无法取消运行。'))}</p>}
+  </>;
+}
+
+function sourceLink(url: string) {
+  try {
+    const parsed = new URL(url);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) return parsed.href;
+  } catch {
+    // The stored excerpt is still useful if the source cannot be opened.
+  }
+}
+
+function Sources({ sources }: { sources: NonNullable<Run['sources']> }) {
+  const { t } = useI18n();
+  return <details className="preview-goal-details" id="preview-sources">
+    <summary>{t('Sources', '查阅来源')} {sources.length}</summary>
+    <ul className="mt-2 grid max-h-60 gap-3 overflow-auto rounded-lg bg-inset p-3 text-sm">
+      {sources.map(({ url, title, excerpt }, index) => {
+        const href = sourceLink(url);
+        return <li key={index}>
+          {href ? <a href={href} target="_blank" rel="noopener noreferrer">{title || href}</a>
+            : <span className="font-medium">{title || url}</span>}
+          {title && <p className="text-xs text-muted">{url}</p>}
+          <p className="mt-1 whitespace-pre-wrap text-ink">{excerpt}</p>
+        </li>;
+      })}
+    </ul>
+  </details>;
+}
+
+function Requirements({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const materials = [
+    [t('Goal', '定制需求'), run.goal],
+    [t('Reference', '参考资料'), run.reference],
+    [t('Criteria', '检查项'), run.criteria?.join('\n')],
+  ];
+  return <details className="preview-goal-details">
+    <summary>{t('Requirements and references', '需求与资料')}</summary>
+    <dl className="mt-2 grid max-h-60 grid-cols-[auto_1fr] gap-x-4 gap-y-2 overflow-auto rounded-lg bg-inset p-3 text-sm">
+      {materials.map(([name, value]) => value && <div key={name} className="contents">
+        <dt>{name}</dt><dd className="whitespace-pre-wrap text-ink">{value}</dd>
+      </div>)}
+    </dl>
+  </details>;
+}
+
+function RevisionEvidence({ run }: {run: Run}) {
+  const { t } = useI18n();
+  const chosen = selectedRevision(run);
+  const attempts = run.attempts ?? [];
+  if (!chosen || attempts.length < 2 || !attempts.some(item => item.comparisons?.length)) return null;
+  const held = (run.comparisons ?? []).filter(item =>
+    item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap');
+  const score = (cases: typeof held) => {
+    if (!cases.length) return t('Not tested', '未测');
+    if (cases.some(c => c.error || !c.candidateVerdict || c.candidateVerdict.status === 'uncertain')) {
+      return t('Inconclusive', '待确认');
+    }
+    return cases.filter(c => c.candidateVerdict?.status === 'pass').length + ' / ' + cases.length;
+  };
+  return <details id="preview-evidence" className="text-sm">
+    <summary className="cursor-pointer text-accent-ink">{t('Compare revisions', '对比各版结果')}</summary>
+    <table className="mt-2 w-full text-start text-sm">
+      <thead className="text-muted"><tr>
+        <th className="text-start">{t('Revision', '版本')}</th>
+        <th className="text-start">{t('Skills', '插件')}</th>
+        <th>{t('Trials passed', '公开试用通过')}</th>
+        <th>{t('New cases passed', '独立验证通过')}</th>
+      </tr></thead>
+      <tbody>{attempts.map((attempt, i) => <tr key={i} data-revision={i + 1} className="border-t border-line">
+        <td className="py-2">{t(`Revision ${i + 1}`, `第 ${i + 1} 版`)}
+          {chosen === i + 1 && <span className="ms-2 text-accent-ink">{t('Selected', '选中')}</span>}</td>
+        <td>{attempt.skills.map(skill => skill.name).join(', ')}</td>
+        <td className="text-center tabular-nums">{score(attempt.comparisons ?? [])}</td>
+        <td className="text-center tabular-nums">{score(chosen === i + 1 ? held : [])}</td>
+      </tr>)}</tbody>
+    </table>
+  </details>;
+}
+
+function Decision({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const decision = run.decision && {
+    recommend: t('Recommended for trial', '建议试用候选版本'),
+    keep: t('Keep the original', '建议保留原版'),
+    review: t('Review before adopting', '需要你复核'),
+    clarify: t('Clarification needed', '需要你确认'),
+  }[run.decision];
+  if (!decision && !run.question && !run.conclusion && !run.limitations?.length) return null;
+  return <section id="preview-decision" className="grid gap-2 border-t border-line pt-3">
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      {decision && <h3 className={'text-base font-semibold ' + (run.decision === 'review' ? 'text-warn' : 'text-accent-ink')}>
+        {decision}
+      </h3>}
+      {(run.question || run.conclusion) && <p className="flex-[1_1_20rem] text-sm/6 whitespace-pre-wrap">
+        {run.question || run.conclusion}
+      </p>}
+    </div>
+    <RevisionEvidence run={run} />
+    {run.question && run.conclusion && run.conclusion !== run.question && <p className="text-muted">{run.conclusion}</p>}
+    {!!run.limitations?.length && <ul className="grid list-disc gap-1 ps-5 text-muted">
+      {run.limitations.map((item, i) => <li key={i}>{item}</li>)}
+    </ul>}
+  </section>;
+}
+
+type FollowUp = { reuseSkill: boolean; clarify?: boolean; omitSkill?: string };
+
+export default function PreviewRun({ run, onCreated, activate, activating, activationError, ...progress }: RunProps) {
+  const { t } = useI18n();
+  const [dialog, setDialog] = useState<'skill' | FollowUp>();
+  const close = () => setDialog(undefined);
+  const done = finished(run.stage);
+  const skills = components(run);
+  const retained = run.stage === 'unchanged';
+  const count = run.attempts?.length ?? 0;
+  const chosen = selectedRevision(run);
+  const maySelect = run.stage === 'unchanged' || (run.stage === 'ready' && run.restored);
+  const download = run.stage === 'ready' && run.downloadUrl?.startsWith('/api/preview/') ? run.downloadUrl : null;
+  const versionHint = t('Select a version in project history to switch back. Your local installation stays unchanged.',
+    '可在项目历史中重新选用早期版本。本地安装保持不变。');
+  return <section className="preview-run mx-auto grid w-full min-w-0 max-w-[80rem] gap-4 [overflow-wrap:anywhere]">
+    <div className="card grid gap-3">
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h2 className="line-clamp-2 min-w-0 flex-[1_1_18rem]">{run.title}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          {done && run.stage !== 'waiting' && <button className="btn btn--ghost" id="preview-refine" type="button" aria-haspopup="dialog"
+            onClick={() => setDialog({ reuseSkill: false })}>{t('Refine requirements', '修改需求')}</button>}
+          {done && !retained && !!skills.length && run.stage !== 'waiting' && <button id="preview-retry" type="button"
+            className="btn" aria-haspopup="dialog" onClick={() => setDialog({ reuseSkill: true })}>
+            {run.stage === 'failed' || run.stage === 'cancelled' ? t('Retry comparison', '重新对比') : t('Try another input', '换个输入')}
+          </button>}
+          {(!!skills.length || !!count) && <button className="btn" id="preview-skill" type="button" aria-haspopup="dialog"
+            onClick={() => setDialog('skill')}>
+            {retained && count ? t(`View ${count} trial candidate${count === 1 ? '' : 's'}`, `查看 ${count} 个候选版本`)
+              : count ? t('Changes and files', '改动与文件') : t('View Skill', '查看 Skill')}
+          </button>}
+          {run.stage === 'waiting' && <button type="button" className="btn btn--primary" id="preview-clarify" aria-haspopup="dialog"
+            onClick={() => setDialog({ reuseSkill: false, clarify: true })}>{t('Reply', '补充信息')}</button>}
+          {maySelect && <Tooltip description={versionHint} align="end">
+            {run.active ? <span tabIndex={0} role="status" className="badge badge--accent" id="preview-active">
+              {retained ? t('Project uses the original', '项目当前使用原版') : t('Current project version', '项目当前版本')}
+            </span> : <button className="btn" type="button" id="preview-activate" disabled={activating} onClick={activate}>
+              {activating ? t('Selecting…', '正在选用…') : run.stage === 'unchanged' ? t('Use original', '选用原版') : t('Adopt version', '选用此版')}
+            </button>}
+          </Tooltip>}
+          {download && <a className="btn btn--primary" id="preview-download" href={download} download>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+              strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 2v8m-3-3 3 3 3-3M2.5 10.5v2A1 1 0 0 0 3.5 13.5h9a1 1 0 0 0 1-1v-2" />
+            </svg>
+            {t('Download ZIP', '下载 ZIP')}
+          </a>}
+        </div>
+      </header>
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted">
+        {run.codexVersion && <span>Codex {run.codexVersion}</span>}
+        <Models config={run} />
+        <Requirements run={run} />
+        {!!run.sources?.length && <Sources sources={run.sources} />}
+        {chosen && !run.reuseSkill &&
+          <button type="button" id="preview-selected-attempt" className="font-medium text-accent-ink hover:underline"
+            onClick={() => setDialog('skill')} aria-haspopup="dialog">
+            {t(`Agent selected revision ${chosen} of ${count}`, `主 Agent 选中第 ${chosen} 版，共 ${count} 版`)}
+          </button>}
+        {run.parentId && <a className="ms-auto" href={runHref(run.parentId)}>{t('Previous run', '上一次运行')}</a>}
+      </div>
+      <Decision run={run} />
+      {activationError && <p role="alert" className="error">
+        {problem(activationError, t('Could not select this version.', '未能选用此版本。'))}
+      </p>}
+      <div className="grid gap-3 border-t border-line pt-3">
+        <Progress run={run} {...progress} />
+      </div>
+    </div>
+
+    <PreviewCases run={run} />
+    {dialog === 'skill' && <PreviewSkills run={run} onClose={close}
+      onOmit={omitSkill => setDialog({ reuseSkill: true, omitSkill })} />}
+    {dialog && dialog !== 'skill' && <EditDialog parent={run} {...dialog} onClose={close} onCreated={onCreated} />}
+  </section>;
+}

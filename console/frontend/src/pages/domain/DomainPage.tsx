@@ -149,6 +149,7 @@ export default function DomainPage() {
   return (
     <div className="page page--centered flex min-h-full flex-col" ref={page}>
       <PageHeader title={heading} actions={<>
+        <a className="btn" href="/domain.html?preview=1">{t('Quick customization', '快速定制')}</a>
         <a className="text-sm" href="https://github.com/zjunlp/HarnessGrad/blob/main/docs/domain-customization.md">
           {t('Customization guide', '定制指南')}
         </a>

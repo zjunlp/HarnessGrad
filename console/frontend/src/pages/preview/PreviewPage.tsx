@@ -1,0 +1,125 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Skeleton } from '../../components/primitives/Feedback';
+import PageHeader from '../../components/primitives/PageHeader';
+import Popover from '../../components/primitives/Popover';
+import { SelectChevron } from '../../components/primitives/Select';
+import { useConsoleLocation } from '../../core/navigation';
+import { useI18n } from '../../core/preferences';
+import { useResource } from '../../core/resources';
+import PreviewComposer from './PreviewComposer';
+import PreviewRun from './PreviewRun';
+import type { Run, RunSummary, Status } from '../../../../../customization/contract';
+import { previewHref, problem, runHref, runsPath, stageLabel, statusPath, usePreviewRun } from './service';
+import './preview.css';
+
+function History({ current }: { current?: string }) {
+  const { language, t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
+  const history = useResource<RunSummary[]>(runsPath, { enabled: open });
+  const date = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' });
+  const rows = history.data ?? [];
+  const project = rows.find(run => run.id === current)?.projectId;
+  const runs = !project || all ? rows : rows.filter(run => run.projectId === project);
+  return <Popover id="preview-history" width={416} align="end" panelClassName="p-2"
+    label={<>{current ? t('Project history', '项目历史') : t('Run history', '运行历史')} <SelectChevron /></>}
+    open={open} onOpenChange={value => { setOpen(value); if (!value) setAll(false); }}>
+    {close => <>
+      {project && <div className="mb-1 flex items-center gap-1 border-b border-line pb-2" role="group"
+        aria-label={t('History scope', '历史范围')}>
+        <button type="button" id="preview-history-project" className="btn btn--sm btn--ghost aria-pressed:bg-accent-soft aria-pressed:text-accent-ink"
+          aria-pressed={!all} onClick={() => setAll(false)}>{t('This project', '本项目')}</button>
+        <button type="button" id="preview-history-all" className="btn btn--sm btn--ghost aria-pressed:bg-accent-soft aria-pressed:text-accent-ink"
+          aria-pressed={all} onClick={() => setAll(true)}>{t('All projects', '全部项目')}</button>
+      </div>}
+      {history.loading || history.refreshing ? <Skeleton label={t('Loading runs…', '正在读取运行历史…')} />
+        : history.error ? <div className="flex items-center justify-between gap-2 p-2" role="alert">
+          {t('Could not load history.', '无法读取运行历史。')}
+          <button type="button" className="btn btn--sm" onClick={history.refresh}>{t('Retry', '重试')}</button>
+        </div>
+        : !runs.length ? <p className="p-3 text-center text-muted">{t('No runs yet.', '还没有运行记录。')}</p>
+        : <ul>
+          {runs.map(run => <li key={run.id}>
+            <a href={runHref(run.id)} onClick={close} aria-current={current === run.id ? 'page' : undefined}
+              data-active={run.active || undefined} className="grid min-w-0 grid-cols-1 gap-1 rounded-lg px-3 py-2 text-ink hover:bg-inset hover:no-underline aria-[current=page]:bg-accent-soft">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="me-auto truncate text-sm font-medium">{run.title}</span>
+                {current === run.id && <span className="shrink-0 text-xs text-accent-ink">{t('Viewing', '正在查看')}</span>}
+                {run.active && <span className="badge badge--ok shrink-0">{t('Selected', '当前采用')}</span>}
+              </span>
+              <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                <time className="me-auto">{date.format(run.createdAt)}</time>
+                <span className="font-mono">#{run.id.slice(0, 7)}</span>
+                {run.mode === 'offline' && <span className="text-warn">{t('Simulation', '离线模拟')}</span>}
+                <span>{stageLabel(run.stage, t)}</span>
+              </span>
+            </a>
+          </li>)}
+        </ul>}
+    </>}
+  </Popover>;
+}
+
+function Header({ runId, offline }: { runId?: string; offline?: boolean }) {
+  const { t } = useI18n();
+  const title = t('Quick customization', '快速定制');
+  useEffect(() => {
+    document.title = 'HarnessGrad | ' + title;
+  }, [title]);
+  return <PageHeader title={title} badge={offline &&
+    <span className="badge badge--warn">{t('Offline simulation', '离线模拟')}</span>}
+    actions={<>
+      <a className="btn btn--ghost text-muted" href="/domain.html">{t('Legacy workflow', '旧版定制流程')}</a>
+      {runId && <a className="btn" href={previewHref}>{t('New customization', '新建定制')}</a>}
+      <History current={runId} />
+    </>} />;
+}
+
+function Session({ id, initial, onCreated }: { id: string; initial?: Run; onCreated: (run: Run) => void }) {
+  const { t } = useI18n();
+  const session = usePreviewRun(id, initial);
+  return <>
+    <Header runId={id} offline={session.run?.mode === 'offline'} />
+    {session.error && <div role="alert" className="error flex items-center justify-between gap-2">
+      {problem(session.error, session.run
+        ? t('Updates interrupted. Showing the last received result.', '更新中断，当前展示上次收到的结果。')
+        : t('Could not load this run.', '无法读取此运行。'))}
+      <button className="btn btn--sm" type="button" onClick={session.refresh}>{t('Retry', '重试')}</button>
+    </div>}
+    {session.run ? <PreviewRun {...session} run={session.run} onCreated={onCreated} />
+      : !session.error && <Skeleton label={t('Opening this run…', '正在读取运行详情…')} className="card" />}
+  </>;
+}
+
+function Landing({ onCreated }: { onCreated: (run: Run) => void }) {
+  const { t } = useI18n();
+  const status = useResource<Status>(statusPath, { timeoutMs: 12000 });
+  return <>
+    <Header offline={status.data?.mode === 'offline'} />
+    <section id="preview-create" className="m-auto w-full max-w-[760px] py-6">
+      <h2 className="text-center text-2xl font-semibold tracking-tight text-balance">
+        {t('What would you like Codex to do?', '你想让 Codex 学会什么？')}
+      </h2>
+      <p className="mt-2 mb-5 text-center text-sm text-balance text-muted">
+        {t('Start with a goal. Try the original first, then compare the results before keeping a change.',
+          '说说你的目标。先试原版，再看哪些改动值得保留。')}
+      </p>
+      <PreviewComposer status={status} onCreated={onCreated} />
+    </section>
+  </>;
+}
+
+export default function PreviewPage() {
+  const id = useConsoleLocation().searchParams.get('run');
+  const page = useRef<HTMLDivElement>(null);
+  const [created, setCreated] = useState<Run>();
+  useLayoutEffect(() => {
+    const main = page.current?.closest('main');
+    if (main) main.scrollTop = 0;
+    if (id !== created?.id) setCreated(undefined);
+  }, [id, created?.id]);
+  return <div ref={page} className="page page--centered flex min-h-full flex-col">
+    {id ? <Session key={id} id={id} initial={id === created?.id ? created : undefined} onCreated={setCreated} />
+      : <Landing onCreated={setCreated} />}
+  </div>;
+}
