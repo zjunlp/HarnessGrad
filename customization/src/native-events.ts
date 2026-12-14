@@ -51,7 +51,7 @@ export function nativeTranscript(provider: NativeProvider) {
       if (item.type === 'url_citation') sources([item.url_citation ?? item])
   }
   function call(item: Item, phase: unknown) {
-    observed(item.status ?? phase)
+    observed(item.error ? 'failed' : (item.status ?? phase))
     const action = record(item.action)
     sources(action.sources)
     sources(item.sources)
@@ -73,7 +73,12 @@ export function nativeTranscript(provider: NativeProvider) {
   }
   function feed(value: unknown) {
     const ev = record(value)
-    if (typeof ev.type === 'string' && ev.type.startsWith('response.web_search_call.'))
+    if (
+      typeof ev.type === 'string' &&
+      ev.type.startsWith('response.web_search_call.') &&
+      ((typeof ev.item_id === 'string' && ev.item_id) ||
+        (Number.isSafeInteger(ev.output_index) && Number(ev.output_index) >= 0))
+    )
       observed(ev.type.slice('response.web_search_call.'.length))
     if (ev.type === 'response.output_item.done' || ev.type === 'response.output_item.added')
       output(ev.item, ev.output_index, ev.type.endsWith('.done') ? 'completed' : 'reported')

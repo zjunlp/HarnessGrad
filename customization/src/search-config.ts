@@ -37,6 +37,14 @@ const services: Record<string, Service> = {
   baidu: { label: '百度搜索', engines: { standard: '标准版', turbo: '增强版 (Turbo)', pro: '旗舰版 (Pro)' } },
 }
 
+export function searchServices() {
+  return Object.entries(services).map(([id, { label, engines }]) => ({
+    id,
+    label,
+    engines: Object.entries(engines ?? {}).map(([id, label]) => ({ id, label })),
+  }))
+}
+
 function searchEndpoint(value: string, provider: string) {
   if (provider === 'aliyun') {
     // Require the workspace origin itself, never a URL with a path or credentials.

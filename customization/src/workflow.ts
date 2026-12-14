@@ -141,6 +141,7 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
       version !== previous.harnessVersion ||
       previous.actor !== status.actor ||
       previous.planner !== status.planner ||
+      (previous.modelRoute && previous.modelRoute !== runtime.modelRoute) ||
       !isDeepStrictEqual(input.fileTask, previous.fileTask) ||
       input.trial !== previous.trial
     )
@@ -182,6 +183,9 @@ export class Workflow {
     this.records = records
     this.engines = engines
     this.wake()
+  }
+  get busy() {
+    return this.closing || this.jobs.size > 0
   }
   start(input: StartRequest) {
     const entry = this.records.enqueue(startOperation(input), () => {
@@ -227,6 +231,7 @@ export class Workflow {
       mode: status.mode,
       planner: status.planner,
       actor: status.actor,
+      modelRoute: this.runtime.modelRoute,
       harnessVersion: version,
       createdAt: now,
       updatedAt: now,
@@ -281,9 +286,10 @@ export class Workflow {
       status.mode !== run.mode ||
       status.actor !== run.actor ||
       status.planner !== run.planner ||
+      (run.modelRoute && run.modelRoute !== this.runtime.modelRoute) ||
       !versions(status, run.harness ?? 'codex').includes(run.harnessVersion)
     )
-      return '请恢复本次使用的模型及答题底座版本后继续'
+      return '请恢复本次使用的模型、服务地址、协议及答题底座版本后继续'
     if (run.baselineId && !this.records.get(run.baselineId)?.skills?.length) return '无法找到已选定的对照版本'
     if (run.parentId && !previous) return '无法找到本次依赖的历史版本'
   }

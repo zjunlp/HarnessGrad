@@ -261,6 +261,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   }
   planner: string
   actor: string
+  modelRoute?: string
   harnessVersion: string
   activities: Activity[]
   skill?: Skill

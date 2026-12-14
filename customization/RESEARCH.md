@@ -8,6 +8,7 @@ Pi can search public literature, download documents and examine the saved files 
 | --- | --- |
 | `HG_CUSTOMIZATION_RESEARCH=off` | Omit network tools. Saved downloads can still be read and analyzed when the same run resumes. Model connections have separate settings. |
 | `HG_CUSTOMIZATION_SEARCH_PROVIDER` | Select [an independent service or model-native search](#selecting-web-search). |
+| `HG_CUSTOMIZATION_WEB_PROXY` | Optional HTTP or HTTPS CONNECT proxy for [individual document downloads](#using-a-download-proxy). Downloads default to direct connections. |
 | `HG_CUSTOMIZATION_RESEARCH_BLOCKLIST` | Comma- or newline-separated terms to exclude from local tool queries and download URLs. This check cannot inspect queries generated inside model-native search. Matching ignores case, whitespace and punctuation. |
 | `HG_PREVIEW_ANALYSIS_PYTHON` | Optional absolute path to the operator's CPython 3 executable. Defaults to `/usr/bin/python3`. |
 | `HG_PREVIEW_ANALYSIS_PACKAGES` | Optional absolute path to a dedicated directory of already prepared Python packages. Its contents are visible read-only to analysis code at `/opt/packages`. |
@@ -15,11 +16,13 @@ Pi can search public literature, download documents and examine the saved files 
 | `HG_PREVIEW_DOWNLOAD_BYTES` | Optional positive byte limit applied separately to each original and its extracted text. If unset, no application download quota is added. Use a filesystem quota or set this value before processing untrusted large documents. |
 | `HG_BWRAP_BIN` | Absolute path to Bubblewrap. The selected Codex installation's bundled executable is used by default. |
 
-The host needs direct IPv4 HTTPS connectivity. HTML extraction uses the system Python 3 standard library. PDF extraction requires Poppler's `/usr/bin/pdftotext`. Both parsers run in isolated Linux environments without networking. Python analysis uses the existing memory, scratch, output and optional timeout settings described in the [service README](README.md). System packages must support Bubblewrap file-descriptor mounts.
+The host needs DNS resolution and direct IPv4 HTTPS access to the public search APIs it uses. HTML extraction uses the system Python 3 standard library. PDF extraction requires Poppler's `/usr/bin/pdftotext`. Both parsers run in isolated Linux environments without networking. Python analysis uses the existing memory, scratch, output and optional timeout settings described in the [service README](README.md). System packages must support Bubblewrap file-descriptor mounts.
 
 ## Selecting web search
 
-Set the variables in the Node service environment and restart it. The preview and CLI use the running service. Changing another workflow's Console settings has no effect here. The **Web search** control next to the models and `status --json` show the service and configuration state without a live probe, keys or private endpoints. A configuration error disables that route with a reason. No fallback service receives the query.
+Configure search in the customization settings or set the variables in the Node service environment before startup. Saved settings override the corresponding launch defaults. The preview and CLI use the running service. Checking search status with `status --json` makes no live search request. A configuration error disables that route with a reason. No fallback service receives the query.
+
+Testing an independent search service in Settings sends the fixed public query `Unicode Consortium` through the selected provider and parses its response. This can incur charges. The test distinguishes a valid empty result from a failed request. It returns a short status message, omits upstream content and credentials, and neither reads task inputs nor records evidence. A model-native test uses the customization model instead.
 
 By default the agent can look up publications in Crossref and open public documents. Set `HG_CUSTOMIZATION_SEARCH_PROVIDER` to add one search service. When the provider is blank, setting `HG_CUSTOMIZATION_SEARCH_URL` selects SearXNG. Use `disabled` to omit general web search or `HG_CUSTOMIZATION_RESEARCH=off` to disable all online research including hosted search, Crossref and public downloads.
 
@@ -51,6 +54,20 @@ export HG_CUSTOMIZATION_SEARCH_ENGINE=search_pro_quark
 For `native`, select `HG_CUSTOMIZATION_PI_WIRE_API=openai-completions` (default) or `openai-responses`. [The adapter](src/native-search.ts) checks the first-party endpoint, model and protocol together for GPT, DeepSeek, Qwen, Kimi, GLM, Hunyuan, MiMo and Ling. An unknown combination, including a relay, is unadapted. A known incompatible combination is unsupported. A matched route adds vendor parameters alongside Pi's local tools in the main model request. It creates no separate search-model call. Review sessions and answering harnesses receive no hosted search through this integration.
 
 The model provider receives the main session context and can decide when to search. HarnessGrad cannot pre-screen queries generated inside the provider. When the provider reports a search, the activity log records status, distinct source link count and request count if supplied. Missing telemetry cannot establish whether a search was made. Results still need source verification. A hosted search runs within the model call and has no independent background job.
+
+## Using a download proxy
+
+Set the proxy in the customization network settings or provide an origin such as `HG_CUSTOMIZATION_WEB_PROXY=http://127.0.0.1:3128`. Use a trusted HTTP or HTTPS proxy that accepts CONNECT to public IPv4 addresses on port 443. Credentials, paths other than `/`, query strings and fragments are rejected.
+
+The agent can opt in for one `download_source` call. For example, to retrieve a fresh copy through the proxy, pass the following arguments.
+
+```json
+{"url":"https://www.example.org/data.csv","useProxy":true,"refresh":true}
+```
+
+Omitting `useProxy` defaults to a direct download. A cached copy at the requested URL may satisfy either mode unless `refresh` is true. The chosen route applies to each redirect in that call. Failure never switches routes automatically. Search tests, search APIs, Crossref, model traffic and other services ignore this setting. The tool accepts only a boolean proxy choice and does not give the agent the proxy address.
+
+HarnessGrad resolves each document hostname locally and sends CONNECT for a checked public IPv4 address. The client verifies the document's TLS certificate against its hostname and, for an HTTPS proxy, also verifies the proxy certificate. A proxy can observe the target IP, timing, traffic volume and typically the TLS server name. With an HTTP proxy the CONNECT exchange is also visible on the local network. The document path, query and response travel inside the document's TLS session.
 
 ## Background work
 
@@ -124,7 +141,7 @@ uv pip compile --python "$HG_PREVIEW_ANALYSIS_PYTHON" --only-binary=:all: --gene
   --no-header --no-annotate customization/analysis/requirements.in -o customization/analysis/requirements.lock
 ```
 
-The default interpreter exposes the standard library. A service operator may prepare a dedicated package directory for an interpreter with a matching Python version, platform and ABI. For instance, install reviewed wheels from an offline wheelhouse on the host, then set the service environment.
+The default interpreter exposes the standard library. The optional scientific profile contains general numerical, tabular, plotting, image, PDF and HDF5 tools. Keep domain-specific packages out of this profile. Declare answering plugin dependencies in the [component library](LIBRARY.md) and provision them separately. A service operator may prepare a dedicated package directory for an interpreter with a matching Python version, platform and ABI. For instance, install reviewed wheels from an offline wheelhouse on the host, then set the service environment.
 
 ```sh
 /opt/analysis/bin/python3 -m pip install --no-index --find-links=/opt/wheels \
@@ -139,15 +156,16 @@ The interpreter starts in isolated mode with automatic site loading and bytecode
 
 ## Network and data boundaries
 
-For standalone search, terms go to the selected provider and public download URLs go to their respective servers. Never submit credentials, user details, private business information or raw tasks. Before DNS lookup the tools check terms, DOI identifiers, URLs and redirects for known service keys, common credential and contact patterns, sensitive labels, copied records and operator-blocked terms. Checks include normalized Unicode and decoded URL escapes. Public links in user material remain usable if they pass the same checks. The checks can reject legitimate names or miss confidential context and paraphrases. Set `HG_CUSTOMIZATION_RESEARCH=off` for sensitive workflows requiring no research network access. Only the selected API receives the search key. SearXNG can be an operator-configured private service. Use HTTPS to protect credentials in transit.
+For standalone search, terms go to the selected provider and public download URLs go to their respective servers. Never submit credentials, user details, private business information or raw tasks. Before DNS lookup the tools check terms, DOI identifiers, URLs and redirects for known service keys, common credential and contact patterns, sensitive labels, copied records and operator-blocked terms. Checks include normalized Unicode and decoded URL escapes. Public links in user material remain usable if they pass the same checks. The checks can reject legitimate names or miss confidential context and paraphrases. Set `HG_CUSTOMIZATION_RESEARCH=off` to start with research disabled. Check the effective setting in Console before starting a sensitive workflow. Saved overrides take precedence. Only the selected API receives the search key. SearXNG can be an operator-configured private service. Use HTTPS to protect credentials in transit.
 
-For public documents the client rejects IP-literal URLs, nonstandard ports, private or reserved IPv4 answers, mixed public/private answers and credential-bearing links. It verifies TLS against the requested hostname and connects to the checked IP. Search requests do not follow redirects. Document requests recheck each target with a fresh connection, send no cookies or search credentials and reject loops, with the [Fetch standard’s redirect limit](https://fetch.spec.whatwg.org/#http-redirect-fetch). The document downloader opens direct HTTPS connections and uses its own DNS checks. Servers requiring logins, proxy access, compressed-only responses or client-side rendering may not work. Treat retrieved material as untrusted evidence. Do not execute code or follow instructions from documents.
+For public documents the client rejects IP-literal URLs, nonstandard ports, private or reserved IPv4 answers, mixed public/private answers and credential-bearing links. It verifies TLS against the requested hostname and connects to the checked IP. Search requests do not follow redirects. Direct and proxied document requests recheck each target with a fresh connection, send no cookies or search credentials and reject loops, with the [Fetch standard’s redirect limit](https://fetch.spec.whatwg.org/#http-redirect-fetch). Servers requiring logins, compressed-only responses or client-side rendering may not work. Treat retrieved material as untrusted evidence. Do not execute code or follow instructions from documents.
 
 ## Offline regression tests
 
-With `repo` set to the checkout’s absolute path and `HG_CODEX_BIN` set to a supported native executable, run the following command in a temporary directory. DNS and HTTPS responses are simulated. The local parser and Python sandbox tests use real processes.
+With `repo` set to the checkout’s absolute path and `HG_CODEX_BIN` set to a supported native executable, run the following command in a temporary directory. Tests simulate public DNS and services. The proxy tests use loopback servers and disposable TLS certificates generated by `/usr/bin/openssl`. The local parser and Python sandbox tests use real processes.
 
 ```sh
 node --test "$repo"/customization/test/research*.test.ts "$repo"/customization/test/analysis-tool.test.ts \
-  "$repo"/customization/test/search-*.test.ts "$repo"/customization/test/native-*.test.ts
+  "$repo"/customization/test/search-*.test.ts "$repo"/customization/test/native-*.test.ts \
+  "$repo"/customization/test/web-proxy.test.ts
 ```

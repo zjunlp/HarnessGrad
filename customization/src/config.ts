@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { privateContent } from './planner-data.ts'
 import { searchStatus } from './search-config.ts'
 import { wireApi, type WireApi } from './native-search.ts'
 import { piVersions } from './pi-actor.ts'
@@ -11,6 +13,7 @@ export type Runtime = {
   planner: Model
   actor: Model
   status: Status
+  modelRoute?: string
   timeoutMs?: number
   binaries?: Record<Harness, Map<string, string>>
 }
@@ -20,22 +23,37 @@ export const example = {
     '请按青岚书店 R8 规则分流下面的工单，每行输出“工单号 分流码”。如果找不到本店规则，分流码填“未知”。\n0042 补寄\n1035 转寄，需复核\n8016 自取',
 }
 
-function model(prefix: string): Model {
-  const val = (key: string) => process.env[prefix + key]?.trim() ?? ''
+function model(prefix: string, env: NodeJS.ProcessEnv): Model {
+  const val = (key: string) => env[prefix + key]?.trim() ?? ''
   return { model: val('MODEL'), baseUrl: val('BASE_URL').replace(/\/+$/, ''), apiKey: val('API_KEY') }
 }
 
-export function configuration(): Runtime {
-  const planner = model('HG_CUSTOMIZATION_')
-  planner.wireApi = wireApi(process.env.HG_CUSTOMIZATION_PI_WIRE_API)
-  const actor = model('HG_CUSTOMIZATION_ACTOR_')
+export function configuredModels(env: NodeJS.ProcessEnv) {
+  const planner = model('HG_CUSTOMIZATION_', env)
+  planner.wireApi = wireApi(env.HG_CUSTOMIZATION_PI_WIRE_API)
+  return { planner, actor: model('HG_CUSTOMIZATION_ACTOR_', env) }
+}
+
+export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
+  const { planner, actor } = configuredModels(env)
   const missing: string[] = []
   if (!planner.wireApi) missing.push('定制模型请求协议（openai-completions 或 openai-responses）')
   for (const [label, cfg] of [
     ['定制模型', planner],
     ['答题模型', actor],
   ] as const) {
-    if (!cfg.model || !cfg.baseUrl || !cfg.apiKey) missing.push(label)
+    if (
+      !cfg.model ||
+      !cfg.baseUrl ||
+      !cfg.apiKey ||
+      [planner.apiKey, actor.apiKey, env.HG_CUSTOMIZATION_SEARCH_API_KEY].some((key) =>
+        privateContent(cfg.model, key),
+      ) ||
+      /^(?:sk-|github_pat_|gh[pousr]_|Bearer\s+)/i.test(cfg.model)
+    ) {
+      missing.push(label)
+      cfg.model = ''
+    }
   }
   const binaries = {
     codex: new Map(installations().map((item) => [item.version, item.bin])),
@@ -52,7 +70,7 @@ export function configuration(): Runtime {
   }
   const status: Status = {
     mode: 'live',
-    search: searchStatus(process.env),
+    search: searchStatus(env),
     available: !missing.length,
     example,
     harnesses,
@@ -69,5 +87,10 @@ export function configuration(): Runtime {
     (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1)
   )
     throw new Error('HG_PREVIEW_TIMEOUT_SECONDS 超出 Node 定时器的有效范围')
-  return { planner, actor, status, timeoutMs, binaries }
+  // Model names alone do not identify an endpoint. Keep private addresses and
+  // rotatable credentials out of run records and calculate this once per config.
+  const modelRoute = createHash('sha256')
+    .update(JSON.stringify([planner.baseUrl, planner.wireApi, actor.baseUrl]))
+    .digest('hex')
+  return { planner, actor, status, timeoutMs, binaries, modelRoute }
 }

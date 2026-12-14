@@ -25,6 +25,7 @@ export function researchSecret(value: unknown) {
     privateContent(value) ||
     [
       process.env.HG_CUSTOMIZATION_SEARCH_API_KEY,
+      process.env.HG_CUSTOMIZATION_WEB_PROXY,
       process.env.HG_CUSTOMIZATION_API_KEY,
       process.env.HG_CUSTOMIZATION_ACTOR_API_KEY,
     ].some((key) => key?.trim() && privateContent(value, key.trim()))

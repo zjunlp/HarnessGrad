@@ -1072,6 +1072,7 @@ test('resume after pausing during a private answer keeps the frozen candidate, c
       return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
     },
   })
+  flow.runtime.modelRoute = 'original'
   const id = flow.start(example).id
   await waiting.promise
   const action = (method: string) =>
@@ -1086,6 +1087,9 @@ test('resume after pausing during a private answer keeps the frozen candidate, c
   flow.runtime.status.actor = 'different'
   assert.equal((await action('resume')).statusCode, 409)
   flow.runtime.status.actor = model.model
+  flow.runtime.modelRoute = 'another service'
+  assert.equal((await action('resume')).statusCode, 409)
+  flow.runtime.modelRoute = 'original'
   assert.equal((await action('resume')).statusCode, 202)
   const ready = await completed(id)
   assert.equal(ready.stage, 'ready', ready.error)

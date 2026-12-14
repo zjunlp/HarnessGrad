@@ -5,7 +5,7 @@ Pi runs the customization session. Choose **Codex or Pi** separately as the answ
 - [Methods and experience](MEMORY.md) for the customization agent
 - [Public research, downloads and offline analysis](RESEARCH.md)
 - [Authoring components](SCRIPTS.md) for the answering harness
-- [Component import, updates and release](catalog/README.md)
+- [Component import, updates and release](catalog/README.md) and [file inventory and dependencies](LIBRARY.md)
 - [Acceptance policies and the review loop](#what-a-run-means)
 - [Installation, smoke check and removal](DELIVERY.md)
 - [Offline deployment checks](DEPLOYMENT.md), [CLI and headless service](CLI.md)
@@ -15,15 +15,16 @@ Pi runs the customization session. Choose **Codex or Pi** separately as the answ
 
 Use a Linux host with unprivileged user namespaces, Bubblewrap, a working Console Python environment, Node.js 26 and pnpm 12. The tested combination is Node.js 26.15.0, pnpm 12.29.0, the Pi 1.10.0 npm SDK for customization, and native Pi 1.10.0 and Codex CLI 0.177.3 installations for answering. Keep the Codex vendor directory intact. The isolated runner expects the Linux layout with `/usr/lib`, `/usr/lib64` and common utilities under `/usr/bin`.
 
-From the repository root, set the following environment variables through your process manager or local shell. Credentials belong only on the host. The preview reads its process environment on startup, independently of the full workflow's Console settings.
+Set deployment paths and optional defaults through your process manager or local shell. Quick customization has its own model and network settings. Console and CLI runs on the same service share this configuration.
 
 | Variable | Purpose |
 |---|---|
 | `HG_CUSTOMIZATION_PI_BIN` | Absolute path to the installed Pi 1.10.0 executable, e.g. the npm prefix's `node_modules/.bin/pi` |
 | `HG_CODEX_BIN` | Optional preferred Codex installation. Set the absolute path to the native Linux executable under `vendor/<target>/bin/codex` |
 | `HG_CONSOLE_HARNESS_INSTALL_ROOT` | Absolute installation root for Codex and native Pi, with installation receipts. Configure this or `HG_CODEX_BIN` so at least one answering harness is available. The npm SDK alone does not register an answering installation. |
-| `HG_PLUGIN_LIBRARY`, `HG_PREVIEW_CATALOG_DIR`, `HG_PREVIEW_LOCAL_CATALOG` | Optional local library and reviewed catalog override. See [catalog configuration](catalog/README.md). |
-| `HG_BWRAP_BIN` | Absolute path to Bubblewrap. The launcher uses the bundled `codex-resources/bwrap` when `HG_CODEX_BIN` is set. Set this explicitly for research and analysis on a Pi-only host. |
+| `HG_PREVIEW_CATALOG_DIR` | Optional trusted replacement for the [built-in catalog](catalog/README.md). The ten bundled components and the new registry work on a clean installation. |
+| `HG_PREVIEW_SKILL_PACKAGES` | Optional absolute path to a dedicated, trusted directory of dependencies for answering plugins. See [library and runtime checks](LIBRARY.md). |
+| `HG_BWRAP_BIN` | Absolute path to Bubblewrap. By default each Codex installation uses its own bundled `codex-resources/bwrap`. Set this explicitly for research and analysis on a Pi-only host. |
 | `HG_CUSTOMIZATION_MODEL`, `HG_CUSTOMIZATION_BASE_URL`, `HG_CUSTOMIZATION_API_KEY` | Pi uses the configured customization model. The default DeepSeek profile enables high thinking. |
 | `HG_CUSTOMIZATION_PI_WIRE_API` | Use `openai-completions` (default) or `openai-responses` for customization and review sessions. This setting has no effect on the answering harness. |
 | `HG_CUSTOMIZATION_ACTOR_MODEL`, `HG_CUSTOMIZATION_ACTOR_BASE_URL`, `HG_CUSTOMIZATION_ACTOR_API_KEY` | Use the same model for the original and customized versions. Codex uses streaming Responses. Pi uses streaming Chat Completions. The official GLM service's `/api/paas/v4` root maps to `/api/v1/responses` for Codex. |
@@ -32,6 +33,7 @@ From the repository root, set the following environment variables through your p
 | `HG_PREVIEW_CONCURRENCY` | Optional positive number of concurrent runs. Waiting in the queue consumes no execution time. |
 | `HG_PREVIEW_TIMEOUT_SECONDS` | Optional time budget for each start or explicit resume, including model calls, trials, verification and installation. Unset by default. |
 | `HG_CUSTOMIZATION_RESEARCH` | By default Pi can query Crossref and download public HTTPS sources over IPv4. Set to `off` to disable network research. The [research guide](RESEARCH.md) covers `HG_PREVIEW_DOWNLOAD_BYTES`. |
+| `HG_CUSTOMIZATION_WEB_PROXY` | Optional HTTP(S) proxy origin for public downloads. The agent chooses direct or proxied access per download. |
 | `HG_CUSTOMIZATION_SEARCH_PROVIDER` | Choose a [standalone API or model-native search](RESEARCH.md#selecting-web-search). Inspect the selection in the preview under **Web search** or with `status` in the CLI. |
 | `HG_PREVIEW_ANALYSIS_PYTHON`, `HG_PREVIEW_ANALYSIS_PACKAGES` | Optional read-only analysis interpreter and installed wheels. See the [scientific profile](RESEARCH.md#preparing-a-scientific-python-environment). |
 | `HG_PREVIEW_ANALYSIS_MEMORY_MIB`, `HG_PREVIEW_ANALYSIS_SCRATCH_MIB` | Address space and scratch space for each isolated Python analysis. Defaults are 256 MiB and 64 MiB. |
@@ -45,7 +47,20 @@ node customization/src/main.ts 4460
 
 The launcher starts the local Console and connects it to the TypeScript service over a private Unix socket. Open [Quick customization](http://127.0.0.1:4460/domain.html?preview=1). Starting only `console/server.py` leaves the preview service unavailable. After editing the frontend, rebuild the checked-in assets in `console/frontend` with `npm ci` and `npm run build`.
 
+## Configure models and network
+
+Open [Quick customization settings](http://127.0.0.1:4460/domain.html?preview=1&settings=1) through **Settings → Quick customization** or **Models & network** in the composer. Each tab can be restored to the service startup values. Save applies the edited tabs together. Active or queued runs must finish or pause before saving. A stale tab must reload the settings before saving.
+
+- The customization model uses the selected Chat Completions or Responses protocol. The answer model uses Codex's Responses endpoint or Pi's Chat Completions endpoint. Select the intended harness for the test.
+- **Test** sends a small request with the current draft. It can incur charges. Testing a model checks for a complete streamed response. Testing search uses the selected search API or checks for native search activity in a model response. No task content goes into these probes. Testing does not save changes or guarantee that an entire harness run will succeed.
+- **Network & proxy** controls online research. Turning off web search alone leaves public downloads and literature lookup available. The proxy field checks syntax only. A blank value selects direct access. Model calls and independent search APIs keep their own connections.
+- Saved overrides live in `HG_PREVIEW_DIR/settings.json` (owner only, `0600`). The service stores explicitly entered keys in plaintext in this file, keeps inherited keys in the launch environment and returns only key presence to the browser. Changing service addresses requires providing the appropriate key. A service restart reapplies the overrides. The [backup](BACKUP.md) excludes this file.
+
+Treat the Console as a trusted single-user interface. Anyone able to use this service can configure it and make billable calls. Keep it private.
+
 ## Choosing components
+
+The sidebar and command palette open the [quick plugin library](http://127.0.0.1:4460/plugins.html?preview=1) when the quick service is running. Browse files and notices, or choose **Import & manage** to inspect a source, check dependencies, import drafts and publish reviewed versions. Pick a run to include components shared with that project. The legacy library has its own link.
 
 Open **Available components** below the prompt to filter the catalog by type. The answering harness determines which components the agent can use. The agent can select a published version, adapt it or create a component for the task. Console shows the version, entry file, dependencies and observed use. Use **Compare without this component** for a separate check when no other component requires it.
 
@@ -93,7 +108,7 @@ When generating a follow-up text file task the service separates input variation
 
 ## Continuity and sharing
 
-- **Pause** preserves the run. **Continue** requires the same model names and installed harness version. After an unexpected exit, [queued work](QUEUE.md) that was never claimed resumes in order. Claimed work waits for an explicit resume. A normal shutdown pauses both. A user can also resume recoverable failed runs. **Stop** ends the run.
+- **Pause** preserves the run. **Continue** checks model names, service endpoints, customization protocol and installed harness version. After an unexpected exit, [queued work](QUEUE.md) that was never claimed resumes in order. Claimed work waits for an explicit resume. A normal shutdown pauses both. A user can also resume recoverable failed runs. **Stop** ends the run.
 - A checkpoint can contain downloaded sources, public comparisons, candidate files, selection, independent checks and completed answers and grades. Resuming planning starts a new Pi session with the saved public context. A pending validation or reinstall can proceed directly. A request interrupted before its result was saved may be issued and billed again. Time spent paused is excluded from elapsed time.
 - The customization agent can save, revise, find and apply methods with instructions or optional offline Python scripts, or record experience. Scripts require a successful example on each approved version and project. Changed requirements trigger review of rule-dependent entries. These stay in the project unless a user approves sharing a specific revision. Updating a shared item makes the new revision private. The separate component library stores installable components for answering. Importing a verified delivery creates a draft. Review it before publishing privately or to a project library. Public release export prepares an index and archives for manual hosting.
 

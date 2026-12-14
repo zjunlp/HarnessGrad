@@ -4,6 +4,8 @@ import { terminal } from './records.ts'
 import { RequestError, type Workflow } from './workflow.ts'
 import type { Run, StartRequest } from '../contract.ts'
 
+import { registerSettings } from './settings-api.ts'
+import type { Settings } from './settings.ts'
 import { registerRegistry } from './registry.ts'
 import { registerKnowledge } from './knowledge.ts'
 import { searchSkills } from './catalog.ts'
@@ -49,7 +51,7 @@ const acceptanceCase = {
 
 type ById = { Params: { id: string } }
 
-export function api(flow: Workflow) {
+export function api(flow: Workflow, settings?: Settings) {
   const app = Fastify({
     logger: false,
     // Console's default JSON budget, with room for a base64-encoded upload.
@@ -64,6 +66,7 @@ export function api(flow: Workflow) {
       return reply.code(Number(err.statusCode)).send({ message: '请检查定制需求和试用输入' })
     return reply.code(500).send({ message: '无法处理请求，请检查定制服务状态' })
   })
+  if (settings) registerSettings(app, flow, settings)
   registerRegistry(app, flow)
   registerKnowledge(app, flow)
   app.get<{ Querystring: { runId?: string } }>(root + '/status', async (req) => {

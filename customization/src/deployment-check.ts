@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { analysisTool } from './analysis-tool.ts'
+import { Settings } from './settings.ts'
 import { privateDirectory } from './cli-client.ts'
 import { installations } from './codex.ts'
 import { piVersions } from './pi-runtime.ts'
@@ -226,12 +227,14 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
 
   const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
   let parent: string | undefined
+  let models = process.env
   await probe(
     'storage',
-    '状态目录或数据库权限不合适',
-    '核对 HG_PREVIEW_DIR，目录由服务用户独占且权限为 0700，已有 preview.sqlite 应为 0600 普通文件。',
+    '状态目录、数据库或定制设置检查失败',
+    '核对 HG_PREVIEW_DIR，目录由服务用户独占且权限为 0700，已有 preview.sqlite 和 settings.json 应为 0600 普通文件，设置格式需有效。',
     async () => {
       const state = await stateDirectory(home)
+      if (state.exists) models = new Settings(home).current
       parent = state.parent
       return state.exists ? '状态目录及已有数据库权限符合要求' : '状态目录尚未创建，现有上级目录可写'
     },
@@ -321,7 +324,7 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
     limits,
   )
   const complete = ['HG_CUSTOMIZATION_', 'HG_CUSTOMIZATION_ACTOR_'].every((prefix) =>
-    ['MODEL', 'BASE_URL', 'API_KEY'].every((name) => process.env[prefix + name]?.trim()),
+    ['MODEL', 'BASE_URL', 'API_KEY'].every((name) => models[prefix + name]?.trim()),
   )
   if (complete) pass('models', '已提供定制和答题模型配置，未检查可用性')
   else

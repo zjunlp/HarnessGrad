@@ -1,0 +1,227 @@
+import http, { type IncomingMessage } from 'node:http'
+import https from 'node:https'
+import { isIP, type LookupFunction } from 'node:net'
+import { createInterface } from 'node:readline'
+import { responsesUrl } from './actor.ts'
+import type { Model } from './config.ts'
+import { nativeTranscript } from './native-events.ts'
+import { nativeRequest, nativeRoute, type ModelBody } from './native-search.ts'
+import { chatEndpoint } from './pi-actor.ts'
+import { modelEndpoint, plannerWire } from './planner-relay.ts'
+import { publicAddress } from './research-client.ts'
+
+type Target = 'planner' | 'codex' | 'pi' | 'native'
+class ProbeError extends Error {}
+const invalid = '模型未返回完整的流式回复，请检查请求协议。'
+const noSearch = '模型已响应，但未收到可确认的检索记录。'
+const searchPrompt =
+  'Use web search once to find the official World Meteorological Organization website. ' +
+  'Do not call the local test function. Reply with the link only.'
+
+function prepare(model: Model, target: Target) {
+  const { baseUrl, apiKey } = model
+  if (!model.model?.trim() || /\p{Cc}/u.test(model.model) || !apiKey?.trim() || /\p{Cc}/u.test(apiKey))
+    throw new ProbeError('请检查模型名称和密钥。')
+  const wire =
+    target === 'codex' ? 'openai-responses' : target === 'pi' ? 'openai-completions' : plannerWire(model)
+  const responses = wire === 'openai-responses'
+  const url =
+    target === 'codex'
+      ? responsesUrl(baseUrl)
+      : target === 'pi'
+        ? chatEndpoint(baseUrl)
+        : modelEndpoint(baseUrl, wire)
+  const route = target === 'native' ? nativeRoute(baseUrl, model.model, wire) : undefined
+  if (route && route.state !== 'ready') throw new ProbeError(route.reason ?? '尚未适配该模型的原生搜索。')
+  const prompt = route ? searchPrompt : 'Reply with just OK.'
+  const body: ModelBody = {
+    model: model.model,
+    stream: true,
+    ...(responses ? { store: false, input: prompt } : { messages: [{ role: 'user', content: prompt }] }),
+  }
+  if (route) {
+    // Check coexistence with local functions as in a coordinator turn. This
+    // request has no user context, executable functions or follow-up calls.
+    const fn = {
+      name: 'local_test_function',
+      description: 'A local test function. Do not call it.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    }
+    body.tools = [responses ? { type: 'function', ...fn } : { type: 'function', function: fn }]
+  }
+  return {
+    url,
+    responses,
+    provider: route?.provider,
+    body: JSON.stringify(route ? nativeRequest(route, body, { probe: true }) : body),
+  }
+}
+
+const loopback: LookupFunction = (_host, _options, done) => done(null, '127.0.0.1', 4)
+
+export function checkModelAddress(baseUrl: string, url: URL) {
+  // A local endpoint must be explicit. Reject IPv4 aliases canonicalized by
+  // URL and prevent arbitrary DNS names from resolving into the local network.
+  const local = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl)
+  if (
+    !local &&
+    (url.protocol !== 'https:' ||
+      isIP(url.hostname) ||
+      url.hostname.startsWith('[') ||
+      !url.hostname.includes('.') ||
+      /\.(localhost|local|internal|lan|home\.arpa)\.?$/i.test(url.hostname))
+  )
+    throw new ProbeError('请使用公网 HTTPS 地址或明确指定本机回环地址。')
+  return local
+}
+
+function post(url: URL, model: Model, body: string, signal: AbortSignal) {
+  const local = checkModelAddress(model.baseUrl, url)
+  const client = url.protocol === 'https:' ? https : http
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    // Validate DNS on the one socket that will carry the credential. No
+    // redirected request, alternate protocol or shared connection is used.
+    client
+      .request(
+        url,
+        {
+          method: 'POST',
+          agent: false,
+          signal,
+          rejectUnauthorized: true,
+          ...(url.hostname === '[::1]' ? {} : { family: 4, lookup: local ? loopback : publicAddress }),
+          headers: {
+            Authorization: 'Bearer ' + model.apiKey,
+            Accept: 'text/event-stream',
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body),
+          },
+        },
+        resolve,
+      )
+      .on('error', reject)
+      .end(body)
+  })
+}
+
+function httpFailure(status: number) {
+  if (status === 401 || status === 403) return '模型认证失败，请检查密钥和权限。'
+  if (status === 404) return '未找到模型或接口，请检查模型名称和地址。'
+  if (status === 429) return '模型服务限流或额度不足，请稍后重试。'
+  if (status >= 300 && status < 400) return '模型接口返回重定向，请直接填写最终地址。'
+  if ([400, 405, 415, 422, 501].includes(status)) return '模型接口拒绝该请求，请检查协议和模型配置。'
+  return '模型服务暂时不可用，请稍后重试。'
+}
+
+type Item = Record<string, unknown>
+function object(value: unknown): Item {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Item) : {}
+}
+function hasText(value: unknown) {
+  return typeof value === 'string' && !!value.trim()
+}
+function outputText(value: unknown) {
+  const item = object(value)
+  return (
+    item.type === 'message' &&
+    (item.role === undefined || item.role === 'assistant') &&
+    Array.isArray(item.content) &&
+    item.content.some((part) => part?.type === 'output_text' && hasText(part.text))
+  )
+}
+
+async function* events(response: IncomingMessage) {
+  const lines = createInterface({ input: response, crlfDelay: Infinity, terminal: false })
+  let event = ''
+  let data: string[] = []
+  for await (const line of lines) {
+    if (line.startsWith('event:')) event = line.slice(6).trim()
+    else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+    else if (!line) {
+      if (data.length) {
+        const raw = data.join('\n').trim()
+        if (raw === '[DONE]') return
+        const frame = JSON.parse(raw)
+        if (!frame || typeof frame !== 'object' || Array.isArray(frame)) throw new ProbeError(invalid)
+        if (!frame.type && event) frame.type = event
+        yield frame as Item
+      }
+      event = ''
+      data = []
+    }
+  }
+  if (data.length) throw new ProbeError(invalid)
+}
+
+async function inspect(response: IncomingMessage, { responses, provider }: ReturnType<typeof prepare>) {
+  if (response.statusCode !== 200) throw new ProbeError(httpFailure(response.statusCode ?? 0))
+  if (response.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'text/event-stream')
+    throw new ProbeError(invalid)
+  const search = provider && nativeTranscript(provider)
+  let completed = false
+  let text = false
+  for await (const frame of events(response)) {
+    if (
+      frame.error ||
+      frame.type === 'error' ||
+      frame.type === 'response.failed' ||
+      frame.type === 'response.incomplete'
+    )
+      throw new ProbeError(invalid)
+    if (responses) {
+      if (frame.type === 'response.output_text.delta') text ||= hasText(frame.delta)
+      if (frame.type === 'response.output_item.done') text ||= outputText(frame.item)
+      if (frame.type === 'response.completed') {
+        const result = object(frame.response)
+        if (
+          result.error ||
+          (result.status !== undefined && result.status !== 'completed') ||
+          !Array.isArray(result.output)
+        )
+          throw new ProbeError(invalid)
+        text ||= result.output.some(outputText)
+        completed = true
+      }
+    } else if (Array.isArray(frame.choices) && frame.choices.length) {
+      const choice = object(frame.choices[0])
+      text ||= hasText(object(choice.delta).content)
+      if (choice.finish_reason != null) {
+        if (choice.finish_reason !== 'stop') throw new ProbeError(invalid)
+        completed = true
+      }
+    }
+    search?.feed(frame)
+  }
+  if (!completed) throw new ProbeError(invalid)
+  if (search) {
+    const evidence = search.finish()
+    if (evidence?.status === 'failed') throw new ProbeError('模型服务报告原生搜索失败。')
+    if (!evidence || (evidence.status !== 'completed' && !evidence.sourceCount && !evidence.requests))
+      throw new ProbeError(noSearch)
+    return '已确认原生搜索完成。'
+  }
+  if (!text) throw new ProbeError(invalid)
+  return responses ? 'Responses 已返回完整的流式回复。' : 'Chat Completions 已返回完整的流式回复。'
+}
+
+export async function probeModel(model: Model, target: Target, signal: AbortSignal): Promise<string> {
+  let response: IncomingMessage | undefined
+  let failure = '请检查模型地址和请求协议。'
+  try {
+    signal.throwIfAborted()
+    const request = prepare(model, target)
+    failure = '无法连接模型服务，请检查地址和网络。'
+    response = await post(request.url, model, request.body, signal)
+    failure = invalid
+    const result = await inspect(response, request)
+    signal.throwIfAborted()
+    return result
+  } catch (error) {
+    // Never expose the server body, endpoint, abort reason, API key or a raw
+    // transport exception to the settings UI.
+    if (signal.aborted) throw new Error('模型测试已取消或超时。')
+    throw new Error(error instanceof ProbeError ? error.message : failure)
+  } finally {
+    response?.destroy()
+  }
+}

@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { privateDirectory } from './cli-client.ts'
+import { Settings } from './settings.ts'
 import { configuration } from './config.ts'
 import { Records } from './records.ts'
 import { Workflow } from './workflow.ts'
@@ -18,14 +19,12 @@ import { designChecks, grade } from './checks.ts'
 import { runActor } from './actor.ts'
 import { verifyInstall } from './verify-install.ts'
 import { runPiActor, verifyPiInstall } from './pi-actor.ts'
-import { bubblewrap } from './codex.ts'
 import { api } from './api.ts'
 
 process.umask(0o077)
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
 process.env.HG_PREVIEW_DIR = home
-if (process.env.HG_CODEX_BIN) process.env.HG_BWRAP_BIN ??= bubblewrap(process.env.HG_CODEX_BIN)
 const headless = process.argv[2] === '--headless'
 const port = headless ? 4460 : Number(process.argv[2] || 4460)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('请指定有效的 Console 端口')
@@ -47,6 +46,8 @@ try {
 const runtimeDir = mkdtempSync(join(tmpdir(), 'hg-quick-'))
 const socket = join(runtimeDir, 'service.sock')
 process.on('exit', () => rmSync(runtimeDir, { recursive: true, force: true }))
+const settings = new Settings(home)
+settings.install()
 const runtime = configuration()
 const records = new Records(join(home, 'preview.sqlite'))
 const flow = new Workflow(runtime, records, {
@@ -62,7 +63,7 @@ const flow = new Workflow(runtime, records, {
   piVerify: verifyPiInstall,
   verify: verifyInstall,
 })
-const app = api(flow)
+const app = api(flow, settings)
 await app.listen({ path: socket })
 
 // Publish the CLI endpoint only when ready. Atomic replacement also clears

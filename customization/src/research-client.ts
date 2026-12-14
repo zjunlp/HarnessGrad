@@ -7,6 +7,9 @@ import { BlockList, isIP, isIPv4, type LookupFunction } from 'node:net'
 import { json } from 'node:stream/consumers'
 import { domainToUnicode } from 'node:url'
 import { publicTerms, safeOutbound } from './research-privacy.ts'
+import { proxyDocument } from './web-proxy.ts'
+
+const userAgent = 'HarnessGrad/1.0 (public research)'
 
 type Work = {
   DOI?: unknown
@@ -105,7 +108,7 @@ async function request(
     ...(!configuredServer && { family: 4, lookup: publicAddress }),
     headers: {
       ...headers,
-      'User-Agent': 'HarnessGrad/1.0 (public research)',
+      'User-Agent': userAgent,
       ...(body !== undefined && { 'Content-Length': String(Buffer.byteLength(body)) }),
     },
   }
@@ -119,15 +122,38 @@ async function request(
   })
 }
 
+// CONNECT needs the checked address before opening the proxy connection.
+// A late system DNS callback after cancellation must never initiate a request.
+function publicDestination(host: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  return new Promise<string>((resolve, reject) => {
+    const abort = () => reject(new Error())
+    signal.addEventListener('abort', abort, { once: true })
+    publicAddress(host, { family: 4 }, (error, address) => {
+      signal.removeEventListener('abort', abort)
+      if (error || typeof address !== 'string') reject(new Error())
+      else resolve(address)
+    })
+  })
+}
+
 // Every redirect gets a fresh URL check, DNS check and TLS connection. Neither
 // cookies nor search credentials are ever attached to document requests.
-export async function documentResponse(value: string, signal: AbortSignal, privateInput?: unknown) {
+export async function documentResponse(
+  value: string,
+  signal: AbortSignal,
+  privateInput?: unknown,
+  proxy?: URL,
+) {
   let url = publicUrl(value, undefined, privateInput)
   const visited = new Set<string>()
   // Same redirect limit as the Fetch standard, including changing redirect loops.
   while (!visited.has(url.href) && visited.size <= 20) {
     visited.add(url.href)
-    const response = await request(url, signal, { Accept: '*/*', 'Accept-Encoding': 'identity' })
+    const headers = { Accept: '*/*', 'Accept-Encoding': 'identity', 'User-Agent': userAgent }
+    const response = proxy
+      ? await proxyDocument(proxy, url, await publicDestination(url.hostname, signal), signal, headers)
+      : await request(url, signal, headers)
     if (response.statusCode === 200 && (response.headers['content-encoding'] ?? 'identity') === 'identity')
       return { response, url }
     response.destroy()

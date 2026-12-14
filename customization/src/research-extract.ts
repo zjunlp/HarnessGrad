@@ -152,6 +152,7 @@ async function parse(input: Extraction, raw: FileHandle, output: FileHandle, mim
   if (!isAbsolute(bwrap)) throw new Error()
   // Pass the already-open, read-only input on stdin. No download directory,
   // host configuration, model credentials or writable host mounts are visible.
+  signal.throwIfAborted()
   const child = spawn(bwrap, sandbox(pdf, decoder.encoding), {
     cwd: '/',
     env: {},
@@ -159,10 +160,16 @@ async function parse(input: Extraction, raw: FileHandle, output: FileHandle, mim
     signal,
     killSignal: 'SIGKILL',
   })
-  const closed = new Promise<number | null>((resolve) => {
-    child.once('error', () => child.kill('SIGKILL'))
-    child.once('close', resolve)
-  })
+  const closed = new Promise<number | null>((resolve) => child.once('close', resolve))
+  // A sandbox descendant can still own a pipe after its launcher exits.
+  // Do not wait for the descendant to close stderr when cancelling extraction.
+  const stop = () => {
+    child.stdout!.destroy()
+    child.stderr!.destroy()
+    if (child.exitCode === null && !child.killed) child.kill('SIGKILL')
+  }
+  child.once('error', stop)
+  signal.addEventListener('abort', stop, { once: true })
   let metadata = ''
   child.stderr!.setEncoding('utf8').on('data', (data) => {
     if (!pdf) metadata += data
@@ -176,7 +183,8 @@ async function parse(input: Extraction, raw: FileHandle, output: FileHandle, mim
     const title = JSON.parse(metadata)
     return typeof title === 'string' && title && !privateContent(title) ? { title } : {}
   } finally {
-    if (child.exitCode === null) child.kill('SIGKILL')
+    signal.removeEventListener('abort', stop)
+    stop()
     await closed
   }
 }

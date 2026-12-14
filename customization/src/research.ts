@@ -8,6 +8,7 @@ import { researchJobs, type CancellableTool } from './research-jobs.ts'
 import { researchEvidence } from './research-evidence.ts'
 import { researchFindings } from './research-findings.ts'
 import { download, passage } from './research-files.ts'
+import { parseWebProxy } from './web-proxy.ts'
 export { openResearchFile } from './research-files.ts'
 
 type ResearchInput = {
@@ -234,6 +235,13 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
   if (config) tools.push(publicSearch(input, config))
 
   if (!runId) return tools
+  let configuredProxy: URL | undefined
+  let proxyError = '未配置下载代理。'
+  try {
+    configuredProxy = parseWebProxy(process.env.HG_CUSTOMIZATION_WEB_PROXY ?? '')
+  } catch {
+    proxyError = '代理配置无效，请检查网络设置。'
+  }
   const files = new Map<string, Source>()
   const downloading = new Set<string>()
   for (const source of sources) if (source.id) files.set(source.id, source)
@@ -249,11 +257,22 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
         properties: {
           url: { type: 'string', description: '公开的 HTTPS 原文或数据链接。' },
           refresh: refreshOption,
+          ...(configuredProxy && {
+            useProxy: {
+              type: 'boolean',
+              description:
+                '仅本次下载可选用已配置的代理。默认直连。不要传代理地址或凭据。已有缓存时如需新下载同时设 refresh=true。',
+            },
+          }),
         },
       },
-      async execute({ url, refresh = false }, signal = input.signal) {
+      async execute({ url, refresh = false, useProxy = false, ...extra }, signal = input.signal) {
         signal.throwIfAborted()
         if (typeof refresh !== 'boolean') return { error: 'refresh 只能是布尔值。' }
+        if (typeof useProxy !== 'boolean' || Object.keys(extra).length)
+          return { error: '仅可用布尔值 useProxy 选择下载方式。' }
+        const proxy = useProxy ? configuredProxy : undefined
+        if (useProxy && !proxy) return { error: proxyError }
         if (typeof url !== 'string') return { error: '请提供公开的 HTTPS 链接。' }
         let source: Source
         let active: string | undefined
@@ -264,8 +283,8 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
           if (downloading.has(target.href)) return { error: '此资料已在下载，请等待该任务完成。' }
           active = target.href
           downloading.add(active)
-          onActivity('正在下载公开资料并提取正文。')
-          source = await download(runId, target.href, signal, codexBin, input.privateInput)
+          onActivity(proxy ? '正在通过代理下载公开资料并提取正文。' : '正在下载公开资料并提取正文。')
+          source = await download(runId, target.href, signal, codexBin, input.privateInput, proxy)
         } catch {
           signal.throwIfAborted()
           return { error: '未能保存公开资料，请检查 HTTPS 地址、文件类型、下载配额和文本提取环境。' }

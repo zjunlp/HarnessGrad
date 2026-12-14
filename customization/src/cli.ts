@@ -213,7 +213,8 @@ async function doctor(json?: boolean) {
       // The service already probes native versions in a networkless sandbox.
       // Keep the credential-bearing Runtime out of the command's output.
       const { configuration } = await import('./config.ts')
-      status = configuration().status
+      const { Settings } = await import('./settings.ts')
+      status = configuration(new Settings(home).current).status
     } catch {
       throw new CliError('本机预检失败，请检查依赖、技能目录和服务环境配置。')
     }

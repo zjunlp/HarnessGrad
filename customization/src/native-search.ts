@@ -201,19 +201,29 @@ export type ModelBody = {
   [key: string]: unknown
 }
 
-export function nativeRequest(route: NativeRoute, body: ModelBody): ModelBody {
+// Force retrieval only for the explicit, fixed public test. Regular agent
+// turns keep their choice of local tools and hosted search.
+export function nativeRequest(route: NativeRoute, body: ModelBody, { probe = false } = {}): ModelBody {
   if (route.state !== 'ready') return body
   const { variant } = route
-  if (variant === 'qwen') return { ...body, enable_search: true, include_tool_usage: true }
-  if (variant === 'ling') return { ...body, enable_search: true }
+  if (variant === 'qwen' || variant === 'ling')
+    return {
+      ...body,
+      enable_search: true,
+      ...(variant === 'qwen' && { include_tool_usage: true }),
+      ...(probe && { search_options: { ...(body.search_options as object), forced_search: true } }),
+    }
   if (variant === 'hy')
     return { ...body, web_search_options: { ...(body.web_search_options as object), enable: true } }
   const definition = {
     type: variant === 'deepseek' ? 'deepseek_web_search' : 'web_search',
+    ...(probe && route.provider === 'mimo' && { force_search: true }),
     ...((variant === 'glm-cn' || variant === 'glm-global') && {
       web_search: {
         enable: true,
         search_result: true,
+        ...(probe && { require_search: true }),
+        ...(probe && variant === 'glm-cn' && { search_intent: false }),
         search_engine: variant === 'glm-cn' ? 'search_std' : 'search_pro_jina',
       },
     }),
@@ -225,6 +235,7 @@ export function nativeRequest(route: NativeRoute, body: ModelBody): ModelBody {
   return {
     ...body,
     tools,
+    ...(probe && route.provider === 'openai' && { tool_choice: { type: 'web_search' } }),
     ...(variant === 'sources' && {
       include: [...new Set([...(body.include ?? []), 'web_search_call.action.sources'])],
     }),

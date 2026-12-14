@@ -205,10 +205,11 @@ export async function download(
   signal: AbortSignal,
   codexBin?: string,
   privateInput?: unknown,
+  proxy?: URL,
 ): Promise<Source> {
   const limit = Number(process.env.HG_PREVIEW_DOWNLOAD_BYTES?.trim() || Number.MAX_SAFE_INTEGER)
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error()
-  const { response, url } = await documentResponse(value, signal, privateInput)
+  const { response, url } = await documentResponse(value, signal, privateInput, proxy)
   const id = randomUUID()
   let dir: string | undefined
   try {
