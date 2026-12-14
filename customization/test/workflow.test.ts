@@ -1,0 +1,853 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'node:test'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { strFromU8, unzipSync } from 'fflate'
+import { Records, terminal } from '../src/records.ts'
+import { Workflow, type Engines } from '../src/workflow.ts'
+import { api } from '../src/api.ts'
+import { example, type Runtime } from '../src/config.ts'
+import { designTool, type design, type Design, type DesignerInput } from '../src/designer.ts'
+import { dispatchTool, type SessionInput } from '../src/session-tools.ts'
+import { SubmissionIssue } from '../src/planner.ts'
+import type { Run, Answer, Check, Skill, Verdict } from '../contract.ts'
+
+const runs = '/api/preview/runs'
+const model = { model: 'fixture', baseUrl: 'https://example.invalid', apiKey: 'secret-fixture-key' }
+const plan = {
+  name: 'sort-tickets',
+  summary: '按规则分流',
+  markdown: '---\nname: sort-tickets\ndescription: sort tickets\n---\nUse code A.\n',
+  trial: 'Generated input',
+}
+
+const change = (skill: Skill) => ({
+  action: 'candidate' as const,
+  reason: '试用缺少代码表',
+  skills: [skill],
+  changes: ['新增'],
+})
+function task(prompt: string): Check {
+  return { label: 'test', prompt, expected: prompt + ' A', purpose: 'check', match: 'exact' }
+}
+
+function agentCalls(session: SessionInput, visible: string[]) {
+  const { context, instructions, tools } = session
+  visible.push(JSON.stringify({ context, instructions, tools }))
+  return async (name: string, args: Record<string, unknown>) => {
+    const reply = await dispatchTool(session, { kind: 'tool', name, args })
+    visible.push(reply.output)
+    return JSON.parse(reply.output)
+  }
+}
+
+// Script the agent's decisions while exercising the workflow's actual session tools.
+// Fixtures can supply deliberately malformed components to probe the publication boundary.
+function scriptedAgent(decide: typeof design, visible: string[]): Pick<Engines, 'session' | 'designTool'> {
+  let pending: Design | undefined
+  return {
+    designTool: (input) => ({
+      ...designTool(input),
+      parse: async ({ reason }) => {
+        assert.ok(pending)
+        assert.equal(reason, pending.reason)
+        const proposal = pending
+        pending = undefined
+        return proposal
+      },
+    }),
+    session: async (session) => {
+      const { context, signal, model } = session
+      const call = agentCalls(session, visible)
+      const { goal, reference, previous } = context as Pick<DesignerInput, 'goal' | 'reference' | 'previous'>
+      const trial = (await call('prepare_trial', {})) as Pick<
+        DesignerInput,
+        'check' | 'original' | 'verdict' | 'publicExamples'
+      >
+      let attempt: DesignerInput['attempt']
+      for (;;) {
+        const proposal = await decide({
+          model,
+          signal,
+          goal,
+          reference,
+          ...trial,
+          previous: previous?.length ? previous : undefined,
+          attempt,
+        })
+        const { action, reason } = proposal
+        if (action === 'clarify') {
+          await call('ask_user', { question: proposal.question })
+          break
+        }
+        if (action === 'keep') {
+          await call('finish', { candidate: 0, reason })
+          break
+        }
+        pending = proposal
+        const result = (await call('propose_candidate', { reason })) as {
+          candidate: number
+          answer: Answer
+          verdict: Verdict
+          error?: string
+        }
+        if (result.error) throw new Error(result.error)
+        if (!attempt && result.verdict.status === 'fail') {
+          attempt = { skills: proposal.skills, answer: result.answer, verdict: result.verdict }
+          continue
+        }
+        await call('finish', { candidate: result.candidate, reason })
+        break
+      }
+      assert.ok(session.isDone())
+    },
+  }
+}
+
+async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: typeof design } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'hg-quick-test-'))
+  const library = process.env.HG_PLUGIN_LIBRARY
+  process.env.HG_PLUGIN_LIBRARY = join(dir, 'empty-library')
+  t.after(() => {
+    if (library === undefined) delete process.env.HG_PLUGIN_LIBRARY
+    else process.env.HG_PLUGIN_LIBRARY = library
+  })
+  const db = join(dir, 'preview.db')
+  const records = new Records(db)
+  const runtime: Runtime = {
+    planner: model,
+    actor: model,
+    status: {
+      mode: 'offline',
+      available: true,
+      example,
+      codexVersion: 'fixture',
+      planner: model.model,
+      actor: model.model,
+    },
+  }
+  const { design: decide = async () => change(plan), ...custom } = overrides
+  const visible: string[] = []
+  const engines: Engines = {
+    ...scriptedAgent(decide, visible),
+    designChecks: async ({ trial }) => ({
+      development: task(trial ?? plan.trial),
+      criteria: ['A'],
+    }),
+    createTask: async () => task('new task'),
+    reviewTask: async () => ({ status: 'accept', reason: 'checked' }),
+    grade: async ({ outputs, check }) =>
+      outputs.map((o) => ({ status: o === check.expected ? 'pass' : 'fail', reason: 'checked' })),
+    answer: async ({ prompt, skills }) => ({
+      output: prompt + (skills?.length ? ' A' : ' ?'),
+      skillRead: skills?.length ? true : null,
+    }),
+    verify: async () => {},
+    ...custom,
+  }
+  const flow = new Workflow(runtime, records, engines)
+  const app = api(flow)
+  t.after(async () => {
+    await flow.close()
+    await app.close()
+    records.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  function completed(id: string): Promise<Run> {
+    const start = records.get(id)!
+    if (terminal(start.stage)) return Promise.resolve(start)
+    return new Promise((resolve) => {
+      const off = records.watch(id, (run) => {
+        if (terminal(run.stage)) {
+          off()
+          resolve(run)
+        }
+      })
+    })
+  }
+  return { app, db, flow, completed, records, visible }
+}
+
+test('answers stay separate, both actors receive the same input, export is verified and survives restart', async (t) => {
+  let authorCalls = 0
+  let installed = ''
+  const { app, completed, db, records, visible } = await fixture(t, {
+    design: async () => {
+      authorCalls++
+      return change(plan)
+    },
+    verify: async ({ project, name }) => {
+      installed = join(project, '.agents/skills', name, 'SKILL.md')
+      assert.equal(await readFile(installed, 'utf8'), plan.markdown)
+    },
+  })
+  const posted = await app.inject({ method: 'POST', url: runs, payload: example })
+  assert.equal(posted.statusCode, 202)
+  const id = posted.json().id
+  const run = await completed(id)
+  assert.equal(run.stage, 'ready')
+  assert.equal(run.original?.output, example.trial + ' ?')
+  assert.equal(run.candidate?.output, example.trial + ' A')
+  assert.deepEqual(
+    run.comparisons?.map((c) => [c.kind, c.source, c.check.prompt]),
+    [
+      ['development', 'agent', example.trial],
+      ['validation', 'agent', 'new task'],
+    ],
+  )
+  assert.doesNotMatch(visible.join(''), /new task/)
+  assert.equal(run.restored, true)
+  await assert.rejects(stat(installed), { code: 'ENOENT' })
+  const archive = await app.inject({ url: run.downloadUrl! })
+  assert.equal(archive.statusCode, 200)
+  const files = unzipSync(archive.rawPayload)
+  const path = 'skills/' + plan.name + '/SKILL.md'
+  assert.deepEqual(Object.keys(files).sort(), ['README.md', 'manifest.json', path])
+  assert.equal(strFromU8(files[path]), plan.markdown)
+  assert.ok(!strFromU8(files[path]).includes(example.trial))
+  const events = await app.inject({ url: runs + '/' + id + '/events' })
+  assert.equal(JSON.parse(events.body.slice(6)).stage, 'ready')
+  for (const result of [events, posted, await app.inject({ url: '/api/preview/status' })]) {
+    assert.ok(!result.body.includes(model.apiKey))
+  }
+  const next = await app.inject({
+    method: 'POST',
+    url: runs,
+    payload: { ...example, parentId: id, trial: 'B', reuseSkill: true },
+  })
+  const retry = await completed(next.json().id)
+  assert.equal(retry.candidate?.output, 'B A')
+  assert.deepEqual(run.skill, retry.skill)
+  assert.equal(authorCalls, 1)
+  assert.equal(records.list()[0].parentId, id)
+  assert.equal(records.get(id)?.trial, example.trial)
+  const reopened = new Records(db)
+  try {
+    assert.deepEqual(reopened.archive(id), archive.rawPayload)
+    assert.deepEqual(reopened.get(id), records.get(id))
+  } finally {
+    reopened.close()
+  }
+})
+
+test('a revised goal uses the previous Skill, preserving the original and generating a trial if needed', async (t) => {
+  const { flow, completed } = await fixture(t, {
+    design: async ({ previous }) =>
+      change(previous ? { ...plan, summary: 'revised ' + previous[0].name } : plan),
+  })
+  const original = await completed(flow.start({ goal: 'first' }).id)
+  assert.equal(original.trial, plan.trial)
+  const result = await completed(flow.start({ goal: 'revise', parentId: original.id }).id)
+  assert.equal(result.skill?.summary, 'revised ' + plan.name)
+  assert.equal(original.skill?.summary, plan.summary)
+})
+
+test('a partial comparison remains inspectable, never ready, and hides provider diagnostics', async (t) => {
+  const { flow, completed, app, records } = await fixture(t, {
+    answer: async ({ skills }) => {
+      if (skills?.length) throw new Error(model.apiKey)
+      return { output: 'original', skillRead: null }
+    },
+  })
+  const run = await completed(flow.start(example).id)
+  assert.equal(run.stage, 'failed')
+  assert.equal(run.original?.output, 'original')
+  assert.ok(!JSON.stringify(run).includes(model.apiKey))
+  assert.equal(records.archive(run.id), undefined)
+  assert.equal((await app.inject({ url: runs + '/' + run.id + '/download' })).statusCode, 409)
+})
+
+test('failed reinstallation and unsafe paths block publication', async (t) => {
+  let component = plan
+  const { flow, completed, records } = await fixture(t, {
+    design: async () => change(component),
+    verify: async () => {
+      throw new Error('技能未启用')
+    },
+  })
+  const failed = await completed(flow.start(example).id)
+  assert.equal(failed.error, '技能未启用')
+  assert.equal(failed.restored, undefined)
+  assert.equal(failed.downloadUrl, undefined)
+  assert.equal(records.archive(failed.id), undefined)
+  component = { ...plan, name: '../bad' }
+  assert.match((await completed(flow.start(example).id)).error!, /目录/)
+})
+
+test('invalid inputs, missing parents and changed reuse requests fail before dispatch', async (t) => {
+  const { app, flow, completed } = await fixture(t)
+  const prev = await completed(flow.start(example).id)
+  for (const payload of [
+    { goal: ' ' },
+    { ...example, model: 'other' },
+    { ...example, reuseSkill: true },
+    { ...example, goal: 'changed', parentId: prev.id, reuseSkill: true },
+  ]) {
+    assert.equal((await app.inject({ method: 'POST', url: runs, payload })).statusCode, 400)
+  }
+  assert.equal(
+    (await app.inject({ method: 'POST', url: runs, payload: { ...example, parentId: 'missing' } }))
+      .statusCode,
+    404,
+  )
+  flow.runtime.status.available = false
+  assert.equal((await app.inject({ method: 'POST', url: runs, payload: example })).statusCode, 503)
+  assert.equal((await app.inject({ url: runs })).json().length, 1)
+})
+
+test('cancellation aborts workers and a configured deadline is distinguished from user cancellation', async (t) => {
+  const { app, flow, completed } = await fixture(t, {
+    designChecks: ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }),
+  })
+  const id = flow.start(example).id
+  const result = await app.inject({ method: 'POST', url: runs + '/' + id + '/cancel', payload: {} })
+  assert.equal(result.json().stage, 'cancelled')
+  flow.runtime.timeoutMs = 10
+  const failed = await completed(flow.start(example).id)
+  assert.equal(failed.stage, 'failed')
+  assert.match(failed.error!, /时限/)
+})
+
+test('a restart marks an interrupted job as failed without replaying it', async (t) => {
+  const { flow, records, db, completed } = await fixture(t)
+  const ready = await completed(flow.start(example).id)
+  const { downloadUrl, restored, ...copy } = ready
+  records.put({ ...copy, stage: 'comparing', id: 'interrupted' })
+  const reopened = new Records(db)
+  try {
+    assert.equal(reopened.get('interrupted')?.stage, 'failed')
+    assert.equal(reopened.get('interrupted')?.skill?.markdown, plan.markdown)
+    assert.equal(reopened.get(ready.id)?.stage, 'ready')
+    assert.ok(reopened.archive(ready.id))
+  } finally {
+    reopened.close()
+  }
+})
+const privateCheck = {
+  ...example,
+  expected: example.trial + ' A',
+  exact: true,
+  validation: { prompt: 'held-out', expected: 'held-out A', exact: true },
+}
+
+test('explicit checks never go to the writer or into the package, even when a private case fails', async (t) => {
+  const designs: string[] = [],
+    prompts: string[] = []
+  const reviewed: string[] = []
+  const { flow, completed, records, visible } = await fixture(t, {
+    designChecks: async () => {
+      throw new Error('no check generation expected')
+    },
+    createTask: async () => assert.fail('user-provided validation takes precedence'),
+    reviewTask: async ({ check, userProvided }) => {
+      assert.equal(userProvided, true)
+      reviewed.push(check.expected)
+      return { status: 'accept', reason: 'confirmed' }
+    },
+    design: async (input) => {
+      designs.push(JSON.stringify(input))
+      return change(plan)
+    },
+    answer: async ({ prompt, skills }) => {
+      prompts.push(prompt)
+      return {
+        output: prompt + (skills?.length && prompt !== privateCheck.validation.prompt ? ' A' : ' ?'),
+        skillRead: !!skills?.length,
+      }
+    },
+  })
+  const r = await completed(flow.start(privateCheck).id)
+  assert.equal(r.stage, 'ready')
+  assert.equal(r.decision, 'review')
+  assert.deepEqual(reviewed, [privateCheck.expected, privateCheck.validation.expected])
+  assert.equal(designs.length, 1)
+  assert.ok(!designs[0].includes('held-out'))
+  assert.doesNotMatch(visible.join(''), /held-out|secret-fixture-key/)
+  assert.deepEqual(prompts, [example.trial, example.trial, 'held-out', 'held-out'])
+  assert.equal(r.comparisons?.[1].candidateVerdict?.status, 'fail')
+  assert.ok(!Object.values(unzipSync(records.archive(r.id)!)).some((f) => strFromU8(f).includes('held-out')))
+})
+
+test('a failed development attempt can be repaired before verification and only the final files ship', async (t) => {
+  const second = {
+    ...plan,
+    name: 'fixed-version',
+    markdown: plan.markdown.replace(plan.name, 'fixed-version'),
+  }
+  const attempts: string[] = []
+  const { flow, completed, records } = await fixture(t, {
+    design: async (input) => {
+      attempts.push(input.attempt?.answer.output ?? 'first')
+      return change(input.attempt ? second : plan)
+    },
+    answer: async ({ prompt, skills }) => ({
+      output: prompt + (skills?.[0]?.name === second.name ? ' A' : ' ?'),
+      skillRead: !!skills?.length,
+    }),
+  })
+  const r = await completed(flow.start(privateCheck).id)
+  assert.equal(r.stage, 'ready')
+  assert.equal(r.decision, 'recommend')
+  assert.deepEqual(attempts, ['first', example.trial + ' ?'])
+  assert.deepEqual(
+    r.attempts?.map((a) => a.verdict?.status),
+    ['fail', 'pass'],
+  )
+  const files = unzipSync(records.archive(r.id)!)
+  assert.ok(files['skills/fixed-version/SKILL.md'])
+  assert.ok(!files['skills/sort-tickets/SKILL.md'])
+})
+
+test('selecting the earlier candidate validates, reinstalls and publishes that exact version', async (t) => {
+  const visible: string[] = []
+  const validated: string[] = []
+  let installed = ''
+  const { flow, completed, records } = await fixture(t, {
+    designTool,
+    session: async (session) => {
+      const call = agentCalls(session, visible)
+      await call('prepare_trial', {})
+      const propose = (body: string) =>
+        call('propose_candidate', {
+          reason: '补充店内规则',
+          author: [{ name: plan.name, description: '处理青岚书店工单时使用。', body, summary: body }],
+        })
+      const earlier = await propose('先检查需复核标记，再判断常规工单。')
+      const later = await propose('仅检查常规类型。')
+      assert.deepEqual([earlier.candidate, later.candidate], [1, 2])
+      assert.deepEqual([earlier.verdict.status, later.verdict.status], ['pass', 'fail'])
+      assert.deepEqual(validated, [])
+      await call('finish', { candidate: earlier.candidate, reason: '保留复核规则。' })
+      assert.ok(session.isDone())
+    },
+    answer: async ({ prompt, skills }) => {
+      const markdown = skills?.[0]?.markdown
+      if (prompt === privateCheck.validation.prompt && markdown) validated.push(markdown)
+      return { output: prompt + (markdown?.includes('需复核') ? ' A' : ' ?'), skillRead: !!markdown }
+    },
+    verify: async ({ project, name }) => {
+      installed = await readFile(join(project, '.agents', 'skills', name, 'SKILL.md'), 'utf8')
+    },
+  })
+  const run = await completed(flow.start(privateCheck).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.decision, 'recommend')
+  assert.equal(run.selectedAttempt, 1)
+  assert.deepEqual(
+    run.steps?.map((step) => step.tool),
+    ['prepare_trial', 'propose_candidate', 'propose_candidate', 'finish'],
+  )
+  const [earlier, later] = run.attempts!
+  assert.notEqual(earlier.skills[0].markdown, later.skills[0].markdown)
+  assert.deepEqual(run.skills, earlier.skills)
+  assert.deepEqual(run.candidate, earlier.answer)
+  assert.deepEqual(validated, [earlier.skills[0].markdown])
+  assert.equal(installed, earlier.skills[0].markdown)
+  const files = unzipSync(records.archive(run.id)!)
+  assert.equal(strFromU8(files['skills/' + plan.name + '/SKILL.md']), earlier.skills[0].markdown)
+  assert.doesNotMatch(visible.join(''), /held-out/)
+})
+
+test('removing a component and adding a probe requires rechecking an earlier version before selection', async (t) => {
+  const visible: string[] = []
+  const answered: [string, number][] = []
+  const probe = task('priority case')
+  const purpose = '检查需复核优先级'
+  const { flow, completed } = await fixture(t, {
+    designTool,
+    createTask: async (input) => {
+      assert.equal(input.purpose, purpose)
+      assert.deepEqual(input.previous, [example.trial])
+      return probe
+    },
+    session: async (session) => {
+      const call = agentCalls(session, visible)
+      await call('prepare_trial', {})
+      const full = await call('propose_candidate', {
+        reason: '分别处理常规类型和优先级。',
+        author: [
+          { name: 'routing', description: '青岚书店分流。', body: '逐条按类型分流。', summary: '常规分流' },
+          {
+            name: 'priority',
+            description: '青岚书店复核。',
+            body: '需复核时优先使用 Z9。',
+            summary: '复核优先',
+          },
+        ],
+      })
+      const reduced = await call('compare_without', {
+        candidate: full.candidate,
+        name: 'priority',
+        reason: '检查常规分流是否已足够。',
+      })
+      assert.deepEqual(full.skills, ['routing', 'priority'])
+      assert.deepEqual(reduced.skills, ['routing'])
+      assert.deepEqual([full.verdict.status, reduced.verdict.status], ['pass', 'pass'])
+      const added = await call('add_probe', { purpose })
+      assert.equal(added.check.prompt, probe.prompt)
+      assert.equal(added.candidate, reduced.candidate)
+      assert.equal(added.assessment.status, 'fail')
+      const choice = { candidate: full.candidate, reason: '需要保留优先级规则。' }
+      const blocked = await call('finish', choice)
+      assert.match(blocked.error, /check_candidate/)
+      assert.equal(session.isDone(), false)
+      const checked = await call('check_candidate', { candidate: full.candidate })
+      assert.equal(checked.extra[0].check.prompt, probe.prompt)
+      assert.equal(checked.extra[0].assessment.status, 'pass')
+      await call('finish', choice)
+      assert.ok(session.isDone())
+    },
+    answer: async ({ prompt, skills = [] }) => {
+      answered.push([prompt, skills.length])
+      const pass = skills.some((s) => s.name === (prompt === probe.prompt ? 'priority' : 'routing'))
+      return { output: prompt + (pass ? ' A' : ' ?'), skillRead: !!skills.length }
+    },
+  })
+  const run = await completed(flow.start(privateCheck).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.selectedAttempt, 1)
+  assert.deepEqual(
+    run.skills?.map((s) => s.name),
+    ['routing', 'priority'],
+  )
+  assert.deepEqual(
+    run.comparisons?.map((c) => [c.kind, c.check.prompt]),
+    [
+      ['development', example.trial],
+      ['development', probe.prompt],
+      ['validation', privateCheck.validation.prompt],
+    ],
+  )
+  assert.deepEqual(
+    run.attempts?.map((a) => a.comparisons?.map((c) => c.candidateVerdict?.status)),
+    [
+      ['pass', 'pass'],
+      ['pass', 'fail'],
+    ],
+  )
+  // Only the missing case runs when selecting the first version again.
+  assert.deepEqual(answered, [
+    [example.trial, 0],
+    [example.trial, 2],
+    [example.trial, 1],
+    [probe.prompt, 0],
+    [probe.prompt, 1],
+    [probe.prompt, 2],
+    [privateCheck.validation.prompt, 0],
+    [privateCheck.validation.prompt, 2],
+  ])
+  assert.doesNotMatch(visible.join(''), /held-out/)
+})
+
+test('all public probes remain excluded from later user and generated holdouts in this project', async (t) => {
+  const probes = ['first probe', 'second probe']
+  const repeated = '  ｓｅｃｏｎｄ\tprobe  '
+  const generated = [...probes, repeated, 'fresh case']
+  const { flow, completed, records, app } = await fixture(t, {
+    createTask: async () => task(generated.shift()!),
+    session: async (session) => {
+      const call = agentCalls(session, [])
+      const { check } = await call('prepare_trial', {})
+      if (check.prompt === example.trial) {
+        for (const purpose of probes) await call('add_probe', { purpose })
+        await call('ask_user', { question: '哪条规则优先？' })
+        return
+      }
+      const choice = { candidate: 0, reason: '检查原版表现。' }
+      const blocked = await call('finish', choice)
+      assert.ok(blocked.error)
+      assert.equal(session.isDone(), false)
+      await call('finish', choice)
+      assert.ok(session.isDone())
+    },
+  })
+  const first = await completed(flow.start(privateCheck).id)
+  assert.equal(first.stage, 'waiting', first.error)
+  assert.deepEqual(
+    first.comparisons?.map((c) => c.check.prompt),
+    [example.trial, ...probes],
+  )
+  assert.equal(records.usedForDevelopment(first.id, repeated), true)
+  assert.equal(records.usedForDevelopment('other-project', repeated), false)
+  const next = { parentId: first.id, goal: example.goal, trial: 'next', expected: 'next A' }
+  const copy = { prompt: repeated, expected: 'any answer' }
+  for (const cases of [
+    { validation: { ...copy, prompt: probes[0] } },
+    { validation: privateCheck.validation, additionalValidations: [copy] },
+  ]) {
+    const result = await app.inject({ method: 'POST', url: runs, payload: { ...next, ...cases } })
+    assert.equal(result.statusCode, 400)
+    assert.match(result.json().message, /试用/)
+  }
+  assert.equal(records.list().length, 1)
+  const followUp = await completed(flow.start(next).id)
+  assert.equal(followUp.stage, 'unchanged', followUp.error)
+  assert.deepEqual(
+    followUp.comparisons?.filter((c) => c.kind === 'validation').map((c) => c.check.prompt),
+    ['fresh case'],
+  )
+  assert.equal(records.usedForDevelopment(first.id, 'fresh case'), false)
+  assert.deepEqual(generated, [])
+})
+
+test('a previous validation is history, a new trial retains user regression coverage, and selection is reversible', async (t) => {
+  const { app, flow, completed, db, records } = await fixture(t)
+  const first = await completed(flow.start(privateCheck).id)
+  const activate = (id: string) => app.inject({ method: 'POST', url: runs + '/' + id + '/activate' })
+  assert.equal((await activate(first.id)).statusCode, 200)
+  const next = await completed(
+    flow.start({
+      ...privateCheck,
+      parentId: first.id,
+      trial: 'changed',
+      expected: 'changed A',
+      reuseSkill: true,
+    }).id,
+  )
+  assert.equal(next.stage, 'ready')
+  assert.deepEqual(
+    next.comparisons?.map((c) => [c.kind, c.source]),
+    [
+      ['development', 'user'],
+      ['validation', 'history'],
+      ['regression', 'history'],
+    ],
+  )
+  assert.equal(next.decision, 'review')
+  assert.equal(records.get(first.id)?.active, true)
+  assert.equal((await activate(next.id)).json().active, true)
+  assert.equal(records.get(first.id)?.active, false)
+  assert.equal((await activate(first.id)).statusCode, 200)
+  const reopened = new Records(db)
+  try {
+    assert.equal(reopened.get(first.id)?.active, true)
+    assert.equal(reopened.get(next.id)?.active, false)
+  } finally {
+    reopened.close()
+  }
+  for (const payload of [
+    { ...privateCheck, codexVersion: '../../binary' },
+    { ...privateCheck, validation: { prompt: ' ' + example.trial + ' ', expected: 'x' } },
+    {
+      ...privateCheck,
+      parentId: first.id,
+      trial: 'different',
+      validation: { prompt: example.trial, expected: 'x' },
+    },
+  ])
+    assert.equal((await app.inject({ method: 'POST', url: runs, payload })).statusCode, 400)
+})
+
+test('asking for missing context and keeping an already adequate original do not manufacture a package', async (t) => {
+  const { app, flow, completed, records } = await fixture(t, {
+    design: async ({ goal }) =>
+      goal.includes('rule supplied')
+        ? { action: 'keep', reason: '原版已通过', changes: [], skills: [] }
+        : { action: 'clarify', question: '缺失哪条规则？', reason: '需要说明', changes: [], skills: [] },
+    answer: async ({ prompt }) => ({ output: prompt + ' A', skillRead: null }),
+  })
+  const first = await completed(flow.start(example).id)
+  assert.equal(first.stage, 'waiting')
+  assert.equal(first.question, '缺失哪条规则？')
+  assert.equal(
+    (await app.inject({ method: 'POST', url: runs + '/' + first.id + '/activate' })).statusCode,
+    409,
+  )
+  const next = await completed(flow.start({ ...example, parentId: first.id, goal: 'rule supplied' }).id)
+  assert.equal(next.projectId, first.id)
+  assert.equal(next.stage, 'unchanged')
+  assert.equal(next.decision, 'keep')
+  assert.equal(next.comparisons?.length, 2)
+  assert.equal(records.archive(next.id), undefined)
+  assert.equal(records.get(first.id)?.stage, 'waiting')
+})
+
+test('component removal compares the full combination against the remainder, without rewriting or changing the checks', async (t) => {
+  let decisions = 0
+  const counts: number[] = []
+  const extra = { ...plan, name: 'extra', markdown: plan.markdown.replace(plan.name, 'extra') }
+  const { flow, completed, records } = await fixture(t, {
+    design: async () => {
+      decisions++
+      return { ...change(plan), skills: [plan, extra] }
+    },
+    answer: async ({ prompt, skills }) => {
+      counts.push(skills?.length ?? 0)
+      return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
+    },
+  })
+  const first = await completed(flow.start(privateCheck).id)
+  counts.length = 0
+  const next = await completed(
+    flow.start({ ...example, parentId: first.id, reuseSkill: true, omitSkill: extra.name }).id,
+  )
+  assert.equal(next.stage, 'ready')
+  assert.equal(next.decision, 'review')
+  assert.equal(decisions, 1)
+  assert.deepEqual(counts, [2, 1, 2, 1])
+  assert.deepEqual(
+    next.comparisons?.map((c) => c.check),
+    first.comparisons?.map((c) => c.check),
+  )
+  assert.deepEqual(next.skills, [plan])
+  assert.equal(records.get(first.id)?.skills?.length, 2)
+  assert.throws(
+    () =>
+      flow.start({
+        ...example,
+        parentId: first.id,
+        trial: 'changed',
+        reuseSkill: true,
+        omitSkill: extra.name,
+      }),
+    /相同/,
+  )
+})
+
+test('all requested acceptance checks run with separate expectations, and one miss blocks recommendation', async (t) => {
+  const view: string[] = []
+  const { app, completed, visible } = await fixture(t, {
+    design: async (input) => {
+      view.push(JSON.stringify(input))
+      return change(plan)
+    },
+  })
+  const extra = { prompt: 'reserved-02', expected: 'must not leak', exact: true }
+  const payload = { ...privateCheck, additionalValidations: [extra] }
+  const r = await completed((await app.inject({ method: 'POST', url: runs, payload })).json().id)
+  assert.equal(r.stage, 'ready')
+  assert.equal(r.decision, 'review')
+  assert.deepEqual(
+    r.comparisons?.map((c) => c.candidateVerdict?.status),
+    ['pass', 'pass', 'fail'],
+  )
+  assert.doesNotMatch(view.join(''), /held-out|reserved-02|must not leak/)
+  assert.doesNotMatch(visible.join(''), /held-out|reserved-02|must not leak/)
+  for (const data of [
+    { ...payload, validation: undefined },
+    { ...payload, additionalValidations: [privateCheck.validation] },
+    { ...payload, additionalValidations: [{ prompt: 'x' }] },
+  ])
+    assert.equal((await app.inject({ method: 'POST', url: runs, payload: data })).statusCode, 400)
+})
+
+test('only confirmed public examples carry forward while project rules stay unchanged', async (t) => {
+  const views: string[][] = []
+  const { flow, completed, visible } = await fixture(t, {
+    design: async ({ publicExamples }) => {
+      views.push(publicExamples?.map((c) => c.prompt) ?? [])
+      return change(plan)
+    },
+  })
+  const run = async (trial: string, parentId?: string, goal = 'same') =>
+    completed(flow.start({ ...privateCheck, goal, trial, parentId, expected: trial + ' A' }).id)
+  const first = await run('first')
+  const second = await run('second', first.id)
+  const third = await run('third', second.id)
+  assert.deepEqual(
+    third.comparisons?.map((c) => c.check.prompt),
+    ['third', 'held-out', 'second', 'first'],
+  )
+  const changed = await run('fourth', third.id, 'new requirements')
+  assert.equal(changed.comparisons?.length, 2)
+  assert.deepEqual(views, [[], ['first'], ['second', 'first'], []])
+  assert.doesNotMatch(visible.join(''), /held-out/)
+})
+
+test('a rejected submission returns control to Pi and retains completed work without exposing reserved tasks', async (t) => {
+  const trace: string[] = []
+  let trials = 0,
+    validations = 0,
+    executions = 0
+  const { flow, completed } = await fixture(t, {
+    designChecks: async ({ feedback }) => {
+      ++trials
+      if (trials === 1) throw new SubmissionIssue('出题结果缺少完整题目。')
+      assert.match(feedback!, /缺少完整题目/)
+      return { development: task('trial'), criteria: ['A'] }
+    },
+    createTask: async ({ feedback }) => {
+      ++validations
+      if (validations === 2) assert.match(feedback!, /参数未通过/)
+      return task('reserved-data')
+    },
+    reviewTask: async ({ check }) => {
+      if (check.prompt === 'reserved-data' && validations === 1)
+        throw new SubmissionIssue('参数未通过格式检查。')
+      return { status: 'accept', reason: 'OK' }
+    },
+    answer: async ({ prompt }) => {
+      executions++
+      return { output: prompt + ' A', skillRead: null }
+    },
+    session: async (session) => {
+      const call = agentCalls(session, trace)
+      assert.match((await call('prepare_trial', {})).error, /缺少完整题目/)
+      assert.equal((await call('prepare_trial', {})).verdict.status, 'pass')
+      const decision = { candidate: 0, reason: '已核对' }
+      assert.match((await call('finish', decision)).error, /参数未通过/)
+      assert.equal(session.isDone(), false)
+      await call('finish', decision)
+    },
+  })
+  const run = await completed(flow.start({ goal: 'test' }).id)
+  assert.equal(run.stage, 'unchanged')
+  assert.equal(executions, 2)
+  assert.deepEqual(
+    run.steps?.map((s) => s.outcome),
+    ['error', 'done', 'error', 'done'],
+  )
+  assert.doesNotMatch(trace.join(''), /reserved-data/)
+})
+
+test('a disputed user example is tried as given, marked for review and never silently endorsed', async (t) => {
+  const { flow, completed, visible } = await fixture(t, {
+    reviewTask: async ({ kind }) =>
+      kind === 'development'
+        ? { status: 'clarify', reason: '请确认题面' }
+        : { status: 'accept', reason: '已核对' },
+  })
+  const run = await completed(flow.start(privateCheck).id)
+  assert.equal(run.stage, 'ready')
+  assert.equal(run.decision, 'review')
+  assert.match(run.conclusion!, /疑问/)
+  assert.equal(run.comparisons?.[0].review?.status, 'clarify')
+  assert.equal(run.comparisons?.[0].candidateVerdict?.status, 'pass')
+  assert.match(visible.join(''), /请确认题面/)
+  assert.doesNotMatch(visible.join(''), /held-out/)
+})
+
+test('a conflict in an explicit private requirement waits for clarification and never reaches the author', async (t) => {
+  const { flow, completed, visible } = await fixture(t, {
+    reviewTask: async ({ kind }) =>
+      kind === 'validation'
+        ? { status: 'clarify', question: 'held-out', reason: '请确认优先级' }
+        : { status: 'accept', reason: '已核对' },
+  })
+  const run = await completed(flow.start(privateCheck).id)
+  assert.equal(run.stage, 'waiting')
+  assert.equal(run.steps?.at(-1)?.outcome, 'waiting')
+  assert.match(run.question!, /优先级/)
+  assert.doesNotMatch(JSON.stringify([visible, run.question, run.steps]), /held-out/)
+  assert.equal(run.downloadUrl, undefined)
+})
+
+test('a specified overlapping case is executed privately without recommending the result', async (t) => {
+  const { flow, completed, visible } = await fixture(t, {
+    reviewTask: async ({ kind }) =>
+      kind === 'validation'
+        ? { status: 'overlap', reason: '规则已覆盖' }
+        : { status: 'accept', reason: '已核对' },
+  })
+  const run = await completed(flow.start(privateCheck).id)
+  assert.equal(run.stage, 'ready')
+  assert.equal(run.comparisons?.[1].candidateVerdict?.status, 'pass')
+  assert.equal(run.comparisons?.[1].review?.status, 'overlap')
+  assert.equal(run.decision, 'review')
+  assert.match(run.limitations!.join(''), /未用新任务验证/)
+  assert.doesNotMatch(visible.join(''), /held-out/)
+})

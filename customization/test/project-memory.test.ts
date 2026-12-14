@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'node:test'
+import type { Answer, Comparison, Run, Skill } from '../contract.ts'
+import { memoryTool } from '../src/project-memory.ts'
+import { Records } from '../src/records.ts'
+
+function run(id: string, extras: Partial<Run> = {}): Run {
+  return {
+    id, projectId: 'project-A', stage: 'unchanged', mode: 'offline',
+    createdAt: 1, updatedAt: 2, title: 'PRIVATE title', goal: '工单按顺序分流',
+    reference: 'A -> 01', codexVersion: 'fixture', actor: 'PRIVATE actor', planner: 'PRIVATE planner',
+    activities: [{ at: 1, role: 'reviewer', text: 'PRIVATE activity' }],
+    ...extras,
+  }
+}
+
+function skill(name: string): Skill {
+  return { name, summary: 'PRIVATE summary', markdown: 'PRIVATE body', files: { 'sample': 'PRIVATE file' } }
+}
+
+function answer(output: string): Answer {
+  return { output, skillRead: true, durationMs: 3, commands: [{ command: 'PRIVATE command', exitCode: 0 }] }
+}
+
+function comparison(kind: Comparison['kind'], prompt: string): Comparison {
+  return {
+    kind, source: kind === 'development' ? 'user' : 'history',
+    check: { label: 'PRIVATE label', prompt, expected: prompt + ' expected', purpose: 'PRIVATE purpose', match: 'exact' },
+    original: answer(prompt + ' before'),
+    candidate: answer(prompt + ' after'),
+    originalVerdict: { status: 'fail', reason: 'PRIVATE grade' },
+    candidateVerdict: { status: 'pass', reason: 'PRIVATE grade' },
+    review: { status: 'accept', reason: 'PRIVATE review' },
+  }
+}
+
+function fixture(t: TestContext, current = run('current', { stage: 'designing' })) {
+  const db = new Records(':memory:')
+  t.after(() => db.close())
+  const tool = memoryTool(current, db)
+  assert.equal(tool.name, 'recall_project')
+  async function query(args: Record<string, unknown> = {}) {
+    const result = await tool.execute(args)
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/)
+    return result as { records: Record<string, unknown>[]; nextOffset?: number }
+  }
+  return { db, query }
+}
+
+test('host scope gates all lookups before a record body is fetched, including guessed IDs', async t => {
+  const { db, query } = fixture(t)
+  db.put(run('current'))
+  db.put(run('foreign', { projectId: 'B', goal: 'PRIVATE foreign' }))
+  db.put(run('unfinished', { stage: 'comparing' }))
+  const read = t.mock.method(db, 'get')
+  assert.deepEqual(await query(), { records: [] })
+  assert.deepEqual(await query({ runId: 'foreign' }), await query({ runId: 'absent' }))
+  assert.deepEqual(await query({ projectId: 'B' }), { records: [] })
+  assert.equal(read.mock.callCount(), 0)
+})
+
+test('index omits original text, search excludes all private fields, detail projects only public evidence', async t => {
+  const { db, query } = fixture(t)
+  const hidden = comparison('validation', 'PRIVATE holdout')
+  const prior = run('prior', {
+    trial: '公开工单', decision: 'recommend', question: 'PRIVATE question',
+    conclusion: 'PRIVATE conclusion', limitations: ['PRIVATE limitation'], criteria: ['PRIVATE rubric'],
+    error: 'PRIVATE diagnostic', original: answer('PRIVATE alias'), candidate: answer('PRIVATE alias'),
+    validation: { prompt: 'PRIVATE question', expected: 'PRIVATE key' },
+    additionalValidations: [{ prompt: 'PRIVATE second', expected: 'PRIVATE second key' }],
+    skills: [skill('route')], attempts: [{ reason: 'PRIVATE reason', changes: ['PRIVATE change'],
+      answer: answer('PRIVATE prior attempt'), comparisons: [hidden], skills: [skill('old'), skill('route')] }],
+    comparisons: [comparison('development', '公开工单'), hidden, comparison('regression', '另一道公开工单')],
+  })
+  db.put(prior)
+  db.select(prior)
+  const index = await query({ query: 'ROUTE' })
+  assert.equal(index.records.length, 1)
+  assert.equal(index.records[0].active, true)
+  assert.equal(index.records[0].decision, 'recommend')
+  assert.equal(index.records[0].candidateStatus, 'pass')
+  assert.deepEqual(index.records[0].skills, ['route', 'old'])
+  assert.doesNotMatch(JSON.stringify(index), /工单|A ->|after|expected/)
+  assert.deepEqual((await query({ query: 'PRIVATE' })).records, [])
+  assert.deepEqual((await query({ query: '另一道' })).records, index.records)
+  const [detail] = (await query({ runId: 'prior' })).records
+  assert.equal(detail.goal, prior.goal)
+  assert.equal(detail.reference, prior.reference)
+  const examples = detail.examples as Record<string, unknown>[]
+  assert.equal(examples.length, 2)
+  assert.equal(examples[0].candidate, '公开工单 after')
+  assert.equal(examples[0].expected, '公开工单 expected')
+  assert.equal(examples[1].kind, 'regression')
+  assert.equal(examples[1].candidate, '另一道公开工单 after')
+})
+
+test('a change in either rule source blocks old examples, grades and trial search', async t => {
+  const { db, query } = fixture(t)
+  for (const [id, changed] of [['goal', { goal: '新规则' }], ['reference', { reference: 'A -> 02' }]] as const) {
+    db.put(run(id, { ...changed, comparisons: [comparison('development', 'PRIVATE obsolete')] }))
+    const [detail] = (await query({ runId: id })).records
+    assert.equal(detail.sameRules, false)
+    assert.equal(detail[id + 'Changed'], true)
+    assert.match(String(detail.warning), /不可直接套用/)
+    assert.ok(!('examples' in detail || 'candidateStatus' in detail))
+  }
+  assert.deepEqual((await query({ query: 'obsolete' })).records, [])
+})
+
+test('ablation distinguishes full and reduced combinations without exposing validation answers', async t => {
+  const { db, query } = fixture(t)
+  db.put(run('smaller', { trial: 'AB', omitSkill: 'route', skills: [skill('format')],
+    comparisons: [comparison('ablation', 'AB'), comparison('validation', 'PRIVATE future')] }))
+  const [detail] = (await query({ runId: 'smaller', query: 'route' })).records
+  assert.equal(detail.comparison, 'ablation')
+  assert.equal(detail.omitted, 'route')
+  assert.equal(detail.originalStatus, 'fail')
+  assert.equal(detail.candidateStatus, 'pass')
+  assert.equal((detail.examples as unknown[]).length, 1)
+})
+
+test('credential and model-reasoning markers are not searchable or visible in allowed fields', async t => {
+  const reference = 'Authorization: Bearer PRIVATE-token'
+  const { db, query } = fixture(t, run('current', { reference }))
+  const trial = comparison('development', 'safe')
+  trial.candidate = answer('api_key=PRIVATE')
+  trial.original = answer('<thinking>PRIVATE</thinking>')
+  db.put(run('masked', { reference, comparisons: [trial] }))
+  assert.deepEqual((await query({ query: 'token' })).records, [])
+  const [detail] = (await query({ runId: 'masked' })).records
+  assert.equal(detail.reference, undefined)
+  const [row] = detail.examples as Record<string, unknown>[]
+  assert.equal(row.candidate, undefined)
+  assert.equal(row.original, undefined)
+})
+
+test('paginate within scope, preserve access to a legacy project root, reject malformed selectors', async t => {
+  const { db, query } = fixture(t)
+  db.put(run('project-A', { projectId: undefined }))
+  for (let i = 0; i < 6; i++) db.put(run('past-' + i))
+  const first = await query()
+  const second = await query({ offset: first.nextOffset })
+  assert.equal(first.nextOffset, first.records.length)
+  assert.equal(second.nextOffset, undefined)
+  assert.equal(new Set([...first.records, ...second.records].map(r => r.runId)).size, 7)
+  assert.equal(second.records.at(-1)?.runId, 'project-A')
+  for (const args of [{ offset: -1 }, { runId: '' }, { query: [] }, { fields: ['validation'] }]) {
+    assert.deepEqual(await query(args), { records: [] })
+  }
+})
+
+test('changed source snapshots invalidate earlier cases without exposing the external material', async t => {
+  const { db, query } = fixture(t)
+  db.put(run('past', {
+    sources: [{ title: 'PRIVATE title', url: 'PRIVATE link', excerpt: 'PRIVATE source' }],
+    comparisons: [comparison('development', 'PRIVATE outdated')],
+  }))
+  const [detail] = (await query({ runId: 'past' })).records
+  assert.equal(detail.sameRules, false)
+  assert.equal(detail.referenceChanged, true)
+  assert.ok(!('examples' in detail))
+})
+
+test('normalization prevents a stale public label from disclosing a reserved prompt', async t => {
+  const { db, query } = fixture(t, run('current', {
+    validation: { prompt: 'PRIVATE B', expected: 'unpublished' },
+    additionalValidations: [{ prompt: 'PRIVATE C', expected: 'unpublished' }],
+  }))
+  db.put(run('past', {
+    comparisons: [
+      comparison('development', 'PRIVATE  Ｂ'),
+      comparison('regression', 'PRIVATE\nC'),
+      comparison('ablation', 'PRIVATE old'),
+      comparison('validation', 'PRIVATE old'),
+      comparison('development', 'ordinary development example'),
+    ],
+  }))
+  assert.deepEqual((await query({ query: 'PRIVATE' })).records, [])
+  const [detail] = (await query({ runId: 'past' })).records
+  const rows = detail.examples as Record<string, unknown>[]
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].prompt, 'ordinary development example')
+})
+
+test('specific candidate numbers select their own public comparisons without exposing hidden or final answers', async t => {
+  const { db, query } = fixture(t)
+  const chosen = comparison('development', 'case')
+  const first = { ...chosen, candidate: answer('first answer') }
+  db.put(run('multi', {
+    decision: 'recommend', selectedAttempt: 2, comparisons: [chosen], skills: [skill('format')],
+    attempts: [
+      { reason: 'PRIVATE first', changes: [], skills: [skill('format'), skill('route')],
+        comparisons: [first, comparison('validation', 'PRIVATE holdout')] },
+      { reason: 'PRIVATE second', changes: [], skills: [skill('format')], comparisons: [chosen] },
+      { reason: 'PRIVATE incomplete', changes: [], skills: [skill('route')] },
+    ],
+  }))
+  const [summary] = (await query()).records
+  assert.ok(!('candidates' in summary))
+  const [detail] = (await query({ runId: 'multi' })).records
+  assert.equal((detail.examples as Record<string, unknown>[])[0].candidate, 'case after')
+  assert.deepEqual((detail.candidates as unknown[])[0], { candidate: 1, selected: false, skills: ['format', 'route'] })
+  const [earlier] = (await query({ runId: 'multi', candidate: 1 })).records
+  const examples = earlier.examples as Record<string, unknown>[]
+  assert.equal(examples.length, 1)
+  assert.equal(examples[0].candidate, 'first answer')
+  assert.equal(earlier.decision, undefined)
+  assert.deepEqual((await query({ runId: 'multi', candidate: 3 })).records[0].examples, [])
+  for (const args of [{ candidate: 1 }, { runId: 'multi', candidate: 4 }, { runId: 'multi', candidate: 1.2 }]) {
+    assert.deepEqual(await query(args), { records: [] })
+  }
+})

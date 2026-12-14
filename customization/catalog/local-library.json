@@ -1,0 +1,9 @@
+[
+  {
+    "id": "k-dense/consciousness-council@0.1.0",
+    "sha256": "c68882dde5422a414ad647ead96b93bb55c07cb9bad03dd5681b78d2e928aa2e",
+    "author": "AHK Strategies (ashrafkahoush-ux)",
+    "description": "对多个可行方案做多视角决策分析，区分证据、假设和价值判断。各视角为模拟观点，无法充当独立专家证据。",
+    "tags": ["决策", "取舍", "多视角", "方案比较", "反方", "council", "perspectives", "decision", "tradeoffs"]
+  }
+]

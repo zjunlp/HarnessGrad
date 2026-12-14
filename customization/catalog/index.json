@@ -1,0 +1,30 @@
+[
+  {
+    "id": "harnessgrad/ocean-water-level-qc@0.1.0",
+    "description": "检查单站潮位或水位 CSV 的时间戳、缺值、重复记录冲突和采样间隔。附 Python 标准库检查脚本。",
+    "author": "Genius_XBQ",
+    "tags": ["海洋", "潮位", "水位", "验潮站", "质控", "缺测", "采样", "tide", "water level", "csv", "qc"],
+    "files": ["scripts/inspect_levels.py"]
+  },
+  {
+    "id": "harnessgrad/ocean-series-comparison@1.0.0",
+    "description": "对齐两组海洋观测或预报与实测数据，检查站点、深度、单位和时区，按配对样本计算偏差和误差。",
+    "author": "Genius_XBQ",
+    "tags": ["海洋", "海温", "盐度", "浮标", "站点", "观测", "预报", "对齐", "偏差", "误差", "ocean", "forecast", "buoy", "rmse", "mae"],
+    "files": ["references/pairing.md"]
+  },
+  {
+    "id": "harnessgrad/ordered-routing@1.0.0",
+    "description": "按用户给出的规则和优先级逐条分流、分类或编码。处理例外、冲突和未匹配项，保留原始编号和顺序。",
+    "author": "Genius_XBQ",
+    "tags": ["工单", "分流", "客服", "分类", "编码", "优先级", "例外", "路由", "ticket", "routing", "classification"],
+    "files": ["references/decision-table.md"]
+  },
+  {
+    "id": "harnessgrad/record-extraction@1.0.0",
+    "description": "从多段原始材料按字段提取结构化记录，区分缺失、空值和冲突，校验 JSON、CSV 或表格输出。",
+    "author": "Genius_XBQ",
+    "tags": ["结构化", "字段", "提取", "抽取", "表格", "清洗", "发票", "json", "csv", "extraction", "schema"],
+    "files": ["references/serialization.md"]
+  }
+]

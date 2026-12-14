@@ -530,3 +530,5 @@ data/candidates/
 # Personal foundation architecture and scoped validation; working notes remain local.
 !/docs/personal-evolution.md
 !/docs/validation/personal-foundation.md
+
+/customization/node_modules/

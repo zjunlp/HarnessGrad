@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { json } from 'node:stream/consumers'
+import { setTimeout } from 'node:timers/promises'
+import { test, type TestContext } from 'node:test'
+import { runSession, type AgentTool, type DecisionUsage } from '../src/planner.ts'
+
+const realPi = {
+  skip: process.env.HG_CUSTOMIZATION_PI_BIN ? false : 'Set HG_CUSTOMIZATION_PI_BIN to Pi 1.10.0',
+}
+type Payload = {
+  messages: { role: string; content: string; reasoning_content?: string; tool_call_id?: string }[]
+  model: string
+  thinking: { type: string }
+  tools: { function: { name: string } }[]
+}
+
+async function simulation(t: TestContext, turns: string[][]) {
+  const requests: Payload[] = []
+  const events: number[] = []
+  const usage: DecisionUsage[] = []
+  const token = 'local-fake-secret'
+  const server = createServer(async (req, res) => {
+    const payload = (await json(req)) as Payload
+    const index = requests.length
+    requests.push(payload)
+    if (req.headers.authorization !== 'Bearer ' + token || !turns[index]) return res.writeHead(403).end()
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    function send(delta: object, finish_reason: string | null = null) {
+      res.write(
+        'data: ' +
+          JSON.stringify({
+            id: 'session-' + index,
+            object: 'chat.completion.chunk',
+            model: payload.model,
+            created: 1,
+            choices: [{ index: 0, delta, finish_reason }],
+          }) +
+          '\n\n',
+      )
+    }
+    send({ role: 'assistant', reasoning_content: 'synthetic-private-' + index })
+    if (turns[index].length) {
+      send({
+        tool_calls: turns[index].map((name, i) => ({
+          index: i,
+          type: 'function',
+          id: `call_${index}_${i}`,
+          function: { name, arguments: JSON.stringify({ item: i + 1 }) },
+        })),
+      })
+      send({}, 'tool_calls')
+    } else {
+      send({ content: '还有一步。' })
+      send({}, 'stop')
+    }
+    const counters = { prompt_tokens: 16 + index, completion_tokens: 7 }
+    res.end('data: ' + JSON.stringify({ choices: [], usage: counters }) + '\n\ndata: [DONE]\n\n')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  let done = false
+  const tool = (name: string, execute: AgentTool['execute']): AgentTool => ({
+    name,
+    description: name,
+    parameters: {
+      type: 'object',
+      properties: { item: { type: 'integer' } },
+      required: ['item'],
+      additionalProperties: false,
+    },
+    execute,
+  })
+  const input = {
+    signal: AbortSignal.timeout(20000),
+    instructions: '先处理记录，再收尾。',
+    context: { goal: '核对两项记录' },
+    model: {
+      apiKey: token,
+      model: 'deepseek-v4.1-flash-1017',
+      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    },
+    finish: 'finish',
+    isDone: () => done,
+    onUsage: (u: DecisionUsage) => usage.push(u),
+    tools: [
+      tool('inspect_item', async ({ item }) => {
+        events.push(Number(item))
+        await setTimeout(10)
+        events.push(-Number(item))
+        return { item, found: [{ status: '已读取' }] }
+      }),
+      tool('finish', async () => {
+        done = true
+        events.push(10)
+        return { ok: true }
+      }),
+      tool('other', async () => {
+        done = true
+        events.push(20)
+        return null
+      }),
+    ],
+  }
+  return { input, requests, events, usage }
+}
+
+test(
+  'one real Pi session replays DeepSeek reasoning and serial tools to the same model',
+  realPi,
+  async (t) => {
+    const { input, requests, events, usage } = await simulation(t, [
+      ['inspect_item', 'inspect_item'],
+      ['finish', 'inspect_item'],
+    ])
+    await runSession(input)
+    assert.deepEqual(events, [1, -1, 2, -2, 10])
+    assert.equal(requests.length, 2)
+    assert.deepEqual(usage, [
+      { input: 16, output: 7 },
+      { input: 17, output: 7 },
+    ])
+    assert.deepEqual(
+      requests[0].tools.map((t) => t.function.name),
+      ['inspect_item', 'finish', 'other'],
+    )
+    for (const body of requests) {
+      assert.equal(body.thinking.type, 'enabled')
+      assert.equal(body.messages[0].content, input.instructions)
+      assert.doesNotMatch(JSON.stringify(body), /<cwd>|hg-session-|local-fake-secret/)
+    }
+    const second = requests[1].messages
+    assert.deepEqual(
+      second.map((m) => m.role),
+      ['system', 'user', 'assistant', 'tool', 'tool'],
+    )
+    assert.equal(second[2].reasoning_content, 'synthetic-private-0')
+    assert.equal(second[3].tool_call_id, 'call_0_0')
+    assert.deepEqual(JSON.parse(second[3].content), { item: 1, found: [{ status: '已读取' }] })
+    assert.equal(second[4].tool_call_id, 'call_0_1')
+    assert.doesNotMatch(JSON.stringify(usage), /synthetic-private/)
+  },
+)
+
+test('a plain message gets one reminder and any host tool can finish', realPi, async (t) => {
+  const { input, requests, events } = await simulation(t, [[], ['other', 'finish']])
+  await runSession(input)
+  assert.deepEqual(events, [20])
+  assert.equal(requests.length, 2)
+  assert.match(JSON.stringify(requests[1].messages.at(-1)), /finish/)
+  await runSession(input)
+  assert.equal(requests.length, 2)
+})
+
+test('two consecutive plain messages fail without a third request', realPi, async (t) => {
+  const { input, requests } = await simulation(t, [[], []])
+  await assert.rejects(runSession(input), /连续两次/)
+  assert.equal(requests.length, 2)
+})
+
+test('a fatal host exception is propagated by identity and never sent to Pi', realPi, async (t) => {
+  const { input, requests, events } = await simulation(t, [['inspect_item', 'finish']])
+  const failure = new Error('private host stack')
+  input.tools[0].execute = async () => {
+    throw failure
+  }
+  await assert.rejects(runSession(input), (error) => error === failure)
+  assert.deepEqual(events, [])
+  assert.equal(requests.length, 1)
+})
+
+test('cancellation can stop a worker waiting for a pending host tool', realPi, async (t) => {
+  const { input, requests, events } = await simulation(t, [['inspect_item', 'finish']])
+  const controller = new AbortController()
+  const waiting = Promise.withResolvers<void>()
+  input.signal = AbortSignal.any([controller.signal, input.signal])
+  input.tools[0].execute = async () => {
+    controller.abort()
+    await waiting.promise
+  }
+  await assert.rejects(runSession(input), { name: 'AbortError' })
+  waiting.resolve()
+  assert.deepEqual(events, [])
+  assert.equal(requests.length, 1)
+})
+
+test('private runtime fields in a tool result cannot reach the model', realPi, async (t) => {
+  const { input, requests } = await simulation(t, [['inspect_item']])
+  input.tools[0].execute = async () => ({ debug: { apiKey: input.model.apiKey } })
+  await assert.rejects(runSession(input), /不适合发送/)
+  assert.equal(requests.length, 1)
+})
+
+test('invalid tools get a safe hint and returned business errors remain structured', realPi, async (t) => {
+  const { input, requests, usage } = await simulation(t, [['read'], ['inspect_item'], ['finish']])
+  const error = { error: '请先提交约定的输入格式。' }
+  input.tools[0].execute = async () => {
+    assert.equal(usage.length, 2)
+    return error
+  }
+  await runSession(input)
+  assert.equal(requests.length, 3)
+  assert.match(requests[1].messages.at(-1)!.content, /工具名或调用参数无效/)
+  assert.deepEqual(JSON.parse(requests[2].messages.at(-1)!.content), error)
+  assert.equal(usage.length, 3)
+})
+
+test('Pi must observe pending tool results before choosing a version', realPi, async (t) => {
+  const { input, events, requests } = await simulation(t, [['inspect_item', 'finish'], ['finish']])
+  await runSession(input)
+  assert.deepEqual(events, [1, -1, 10])
+  assert.equal(requests.length, 2)
+  assert.match(requests[1].messages.at(-1)!.content, /读取本轮工具结果/)
+})

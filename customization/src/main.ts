@@ -1,0 +1,93 @@
+import { createServer } from 'node:net'
+import { once } from 'node:events'
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { configuration } from './config.ts'
+import { Records } from './records.ts'
+import { Workflow } from './workflow.ts'
+import { runSession } from './planner.ts'
+import { createTask, reviewTask } from './task-review.ts'
+import { designTool } from './designer.ts'
+import { designChecks, grade } from './checks.ts'
+import { runActor } from './actor.ts'
+import { verifyInstall } from './verify-install.ts'
+import { api } from './api.ts'
+
+process.umask(0o077)
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
+const port = Number(process.argv[2] || 4460)
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('请指定有效的 Console 端口')
+const runs = process.env.HG_CONSOLE_RUNS || join(home, 'runs')
+mkdirSync(home, { recursive: true })
+if (!process.env.HG_CONSOLE_RUNS) mkdirSync(runs, { recursive: true })
+// Linux abstract sockets disappear on process exit. Take ownership before
+// recovering interrupted jobs, even when another port was requested.
+const { dev, ino } = statSync(home, { bigint: true })
+const lock = createServer((client) => client.destroy())
+lock.listen('\0hg-quick-' + dev + '-' + ino)
+try {
+  await once(lock, 'listening')
+} catch {
+  console.error('快速定制已在运行。请使用已有服务或另选 HG_PREVIEW_DIR。')
+  process.exit(1)
+}
+const runtimeDir = mkdtempSync(join(tmpdir(), 'hg-quick-'))
+const socket = join(runtimeDir, 'service.sock')
+process.on('exit', () => rmSync(runtimeDir, { recursive: true, force: true }))
+const runtime = configuration()
+const records = new Records(join(home, 'preview.sqlite'))
+const flow = new Workflow(runtime, records, {
+  designTool,
+  session: runSession,
+  createTask,
+  reviewTask,
+  designChecks,
+  grade,
+  answer: runActor,
+  verify: verifyInstall,
+})
+const app = api(flow)
+await app.listen({ path: socket })
+
+const publicEnv: NodeJS.ProcessEnv = {}
+for (const key of ['PATH', 'LANG', 'HOME', 'HG_CONSOLE_HARNESS_INSTALL_ROOT', 'HG_PLUGIN_CATALOG_OFFLINE']) {
+  publicEnv[key] = process.env[key]
+}
+const server = spawn(
+  process.env.HG_PREVIEW_PYTHON || 'python3',
+  ['console/server.py', '--port', String(port)],
+  {
+    cwd: root,
+    stdio: 'inherit',
+    env: {
+      ...publicEnv,
+      HG_CONSOLE_RUNS: runs,
+      HG_CONSOLE_STATE_ROOT: join(home, 'console'),
+      HG_PREVIEW_SOCKET: socket,
+    },
+  },
+)
+let shutdown: Promise<void> | undefined
+function stop(code: number) {
+  shutdown ??= (async () => {
+    if (server.exitCode === null && !server.killed) server.kill('SIGTERM')
+    await flow.close()
+    await app.close()
+    records.close()
+    lock.close()
+    process.exitCode = code
+  })()
+}
+server.once('error', () => {
+  console.error('无法启动 Console，请检查 HG_PREVIEW_PYTHON')
+  stop(1)
+})
+server.once('close', (code) => stop(code ?? 1))
+process.once('SIGINT', () => stop(0))
+process.once('SIGTERM', () => stop(0))
+console.log(`快速定制 http://127.0.0.1:${port}/domain.html?preview=1`)
+if (runtime.status.problem) console.warn(runtime.status.problem)

@@ -1,0 +1,255 @@
+import { coordinate } from './coordinator.ts'
+import { trials } from './trials.ts'
+import type { runSession } from './planner.ts'
+import type { createTask, reviewTask } from './task-review.ts'
+import type { Run, Activity, Answer, Comparison, Skill, Verdict } from '../contract.ts'
+import { normalize, terminal, type Records } from './records.ts'
+import type { Runtime } from './config.ts'
+import { deliverBundle, validateBundle, type Reinstall } from './delivery.ts'
+import { NeedsClarification, type designChecks, type grade } from './checks.ts'
+import type { designTool } from './designer.ts'
+import type { runActor } from './actor.ts'
+import { components, resultSummary } from './decision.ts'
+
+export type Engines = {
+  designChecks: typeof designChecks
+  grade: typeof grade
+  designTool: typeof designTool
+  session: typeof runSession
+  createTask: typeof createTask
+  reviewTask: typeof reviewTask
+  answer: typeof runActor
+  verify: Reinstall
+}
+
+function safeError(error: unknown, runtime: Runtime) {
+  if (
+    error instanceof Error &&
+    /[\u4e00-\u9fff]/.test(error.message) &&
+    !('code' in error) &&
+    !error.message.includes('\n') &&
+    ![runtime.planner.apiKey, runtime.actor.apiKey].some((key) => key && error.message.includes(key))
+  )
+    return error.message
+  return '该步骤未完成，请检查模型和运行环境后重试'
+}
+
+export async function runExperiment(
+  run: Run,
+  previous: Run | undefined,
+  runtime: Runtime,
+  engines: Engines,
+  records: Records,
+  signal: AbortSignal,
+) {
+  const codexBin = runtime.binaries?.get(run.codexVersion)
+  const log = (role: Activity['role'], text: string, zip?: Uint8Array) => {
+    run.updatedAt = Date.now()
+    run.activities.push({ at: run.updatedAt, role, text })
+    records.put(run, zip)
+  }
+  const progress = (role: Activity['role']) => (text: string) => {
+    if (!terminal(run.stage) && !signal.aborted) log(role, text)
+  }
+  const request = {
+    model: runtime.planner,
+    signal,
+    onUsage: ({ input, output }: { input: number; output: number }) => {
+      const usage = (run.usage ??= { calls: 0, input: 0, output: 0 })
+      usage.calls++
+      usage.input += input
+      usage.output += output
+    },
+  }
+  const prior = components(previous)
+  const baseline = run.omitSkill ? prior : []
+  const ask = async (c: Comparison, side: 'original' | 'candidate', skills: Skill[]) => {
+    signal.throwIfAborted()
+    const start = Date.now()
+    // The answering process only sees the public task, never the expected answer or project notes.
+    const answer = await engines.answer({
+      model: runtime.actor,
+      prompt: c.check.prompt,
+      skills,
+      codexBin,
+      signal,
+      onActivity: progress(side),
+    })
+    signal.throwIfAborted()
+    if (!answer.output.trim()) throw new Error('没有收到完整答复')
+    const result: Answer = { ...answer, durationMs: Date.now() - start }
+    c[side] = result
+    if (c === run.comparisons?.[0]) run[side] = result
+    log(side, '已收到「' + c.check.label + '」的回答')
+    return result
+  }
+  const evaluate = async (c: Comparison, sides: ('candidate' | 'original')[]) => {
+    signal.throwIfAborted()
+    log(
+      'reviewer',
+      c.check.match === 'exact'
+        ? '按预先给出的答案逐字核对'
+        : '独立评审正在核对「' + c.check.label + '」的匿名回答',
+    )
+    const grades = await engines.grade({
+      ...request,
+      check: c.check,
+      outputs: sides.map((side) => c[side]!.output),
+    })
+    signal.throwIfAborted()
+    for (const [i, side] of sides.entries()) {
+      const verdict = grades[i]
+      if (!verdict) throw new Error('未收到完整的检查结果')
+      c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] = verdict
+    }
+    log('reviewer', '已核对「' + c.check.label + '」')
+  }
+  const compare = async (c: Comparison, skills: Skill[]) => {
+    const results = await Promise.allSettled([ask(c, 'original', baseline), ask(c, 'candidate', skills)])
+    signal.throwIfAborted()
+    const errors = results.flatMap((r, i) =>
+      r.status === 'rejected' ? [(i ? '定制版' : '原版') + '试用失败。' + safeError(r.reason, runtime)] : [],
+    )
+    if (errors.length) {
+      c.error = errors.join(' ')
+      throw new Error(c.error)
+    }
+    await evaluate(c, ['original', 'candidate'])
+  }
+  const assign = (skills: Skill[]) => {
+    validateBundle(skills)
+    run.skills = skills
+    run.skill = skills[0]
+  }
+  try {
+    signal.throwIfAborted()
+    run.stage = 'planning'
+    const tasks = trials(run, previous, records, engines, request, (text) => log('reviewer', text))
+    const original = async (c: Comparison) => {
+      await ask(c, 'original', [])
+      await evaluate(c, ['original'])
+    }
+    const candidate = async (c: Comparison, skills: Skill[]) => {
+      const result = await ask(c, 'candidate', skills)
+      if (c.original?.output === result.output) c.candidateVerdict = c.originalVerdict
+      else await evaluate(c, ['candidate'])
+    }
+    // A direct replay has no author and cannot silently change the combination.
+    if (run.reuseSkill) {
+      assign(prior.filter((s) => s.name !== run.omitSkill))
+      const reason = run.omitSkill
+        ? '对照完整组合和移除 ' + run.omitSkill + ' 后的表现'
+        : '沿用上次的插件，使用本次输入重新对照'
+      log('service', reason)
+      if (run.omitSkill) {
+        if (!previous?.comparisons?.length) throw new Error('没有可复测的案例')
+        run.comparisons = previous.comparisons.map(({ check, kind, review }, i) => ({
+          kind: i === 0 ? 'ablation' : kind,
+          check,
+          review,
+          source: 'history',
+        }))
+      } else {
+        const first = await tasks.trial()
+        run.comparisons = [first, ...(await tasks.validation([first.check, ...tasks.history]))]
+      }
+      run.stage = 'comparing'
+      const dev = run.comparisons[0]
+      run.attempts!.push({
+        reason,
+        changes: run.omitSkill ? ['移除 ' + run.omitSkill] : [],
+        skills: run.skills!,
+      })
+      run.selectedAttempt = 1
+      await compare(dev, run.skills!)
+      Object.assign(run.attempts![0], { answer: dev.candidate, verdict: dev.candidateVerdict })
+    } else {
+      log('planner', '主 Agent 正在分析需求并选择下一步')
+      run.comparisons = await coordinate({
+        run,
+        previous,
+        engines,
+        request,
+        records,
+        codexBin,
+        tasks,
+        original,
+        candidate,
+        log: (text) => log('planner', text),
+        deadline: runtime.timeoutMs ? run.createdAt + runtime.timeoutMs : undefined,
+      })
+    }
+    if (!run.omitSkill) {
+      const prompts = new Set(run.comparisons.map((c) => normalize(c.check.prompt)))
+      for (const check of tasks.history) {
+        if (prompts.has(normalize(check.prompt))) continue
+        run.comparisons.push({ kind: 'regression', source: 'history', check })
+      }
+    }
+    run.stage = 'validating'
+    for (const c of run.comparisons) {
+      if (c.originalVerdict && (!run.skills || c.candidateVerdict)) continue
+      log(
+        'reviewer',
+        (c.kind === 'regression' ? '复测之前的试用案例' : '执行独立核对') + '，结果不交给编写插件的 Agent',
+      )
+      if (run.skills) await compare(c, run.skills)
+      else await original(c)
+    }
+    if (!run.skills) {
+      const passed = run.comparisons.every((c) => c.originalVerdict?.status === 'pass')
+      const disputed = run.comparisons.some(
+        (c) => c.review && c.review.status !== 'accept' && c.review.status !== 'overlap',
+      )
+      const ok =
+        passed &&
+        !disputed &&
+        run.comparisons.some(
+          (c) => c.kind === 'validation' && c.source !== 'history' && c.review?.status !== 'overlap',
+        )
+      run.decision = ok ? 'keep' : 'review'
+      run.conclusion = disputed
+        ? '已按指定输入试用原版，请核对验题意见。'
+        : ok
+          ? '原版通过本次检查，建议保留原版。'
+          : passed
+            ? '原版通过已有任务，仍需用新任务确认。'
+            : '本轮未改动原版，仍有未满足的要求。请查看实际结果。'
+      run.stage = 'unchanged'
+      log('service', run.conclusion)
+      return
+    }
+    const summary = resultSummary(run.comparisons)
+    run.limitations = summary.limitations
+    run.stage = 'packaging'
+    log('service', '从 ZIP 重装全部组件，核对 Codex 版本和启用位置')
+    const archive = await deliverBundle(run.skills!, run.codexVersion, signal, engines.verify, {
+      ...summary,
+      codexBin,
+    })
+    signal.throwIfAborted()
+    run.decision = summary.decision
+    run.conclusion = summary.conclusion
+    run.stage = 'ready'
+    run.downloadUrl = '/api/preview/runs/' + run.id + '/download'
+    run.restored = true
+    log('service', '重装检查通过，已保存本次对照与交付包', archive)
+  } catch (error) {
+    if (!signal.aborted && error instanceof NeedsClarification) {
+      run.stage = 'waiting'
+      run.question = error.message
+      run.decision = 'clarify'
+      log('planner', run.question)
+      return
+    }
+    const timedOut = signal.aborted && signal.reason?.name === 'TimeoutError'
+    run.stage = signal.aborted && !timedOut ? 'cancelled' : 'failed'
+    if (timedOut) run.error = '已达到本次定制的总时限，已保留完成的步骤。'
+    if (!signal.aborted) run.error = safeError(error, runtime)
+    delete run.downloadUrl
+    delete run.restored
+    delete run.decision
+    delete run.conclusion
+    log('service', run.error || '本次定制已停止，已保留完成的步骤')
+  }
+}
