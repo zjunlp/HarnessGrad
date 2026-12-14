@@ -157,6 +157,7 @@ test(
         await call('prepare_trial')
         const result = await call('propose_candidate', {
           reason: 'Missing tier mapping and label format',
+          hypothesis:{candidate:0,examples:[1],cause:'Missing tier mapping',prediction:'Return the matching tier label.'},
           author,
         })
         assert.equal(result.candidate, 1)

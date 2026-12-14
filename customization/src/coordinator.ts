@@ -1,10 +1,15 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentStep, Attempt, Comparison, Run, Skill } from '../contract.ts'
-import { withoutComponent } from './components.ts'
-import { searchSkills, readSkill } from './catalog.ts'
+import { packageChoices } from './plugins.ts'
+import { makeVariant, variantFields, contrastReport } from './contrast.ts'
+import type { Variant } from './contrast-contract.ts'
+import { searchSkills, readSkill, matchSkills } from './catalog.ts'
 import { NeedsClarification } from './checks.ts'
 import { components } from './decision.ts'
 import { validateBundle } from './bundle-files.ts'
+import { contrastSchema, diagnose, diagnosticProbe, hypothesis, hypothesisSchema } from './diagnosis.ts'
+import type { ImprovementHypothesis } from './diagnosis-contract.ts'
+import { reviewImplementation } from './diagnosis-review.ts'
 import type { Design } from './designer.ts'
 import type { Engines } from './experiment.ts'
 import { privateContent } from './planner-data.ts'
@@ -19,7 +24,11 @@ const instructions = `你负责把用户日常要反复执行的工作交给答�
 自己选择需要哪些动作。缺内部制度时 ask_user，只问会改变结果的事。公开科学事实可查原始文献；严禁将用户材料、专属标识、试用内容或内部规则放入检索。必要时用 analyze_python 核算公开材料。检索、目录和历史是线索，不可编造或擅改要求。
 先用 prepare_trial 取得原版实际表现再决定改什么。若用户给的试用有审题疑问，判断是否需向用户澄清或补充其他案例，禁止把有争议的分数当可靠结论，调用后等结果。答题底座只能看到日常任务、输入文件、交付文件名和装好的技能，读不到 goal、reference、判据。若原版已能胜任，可 finish 选 0。若插件解决不了也可如实结束并说明缺口。
 propose_candidate 提交一套可复用的改动并实测。可选目录现成组件，增删、保留或重写自编组件。仅为能力缺口选组件，目录通用技能不能代替内部规则。用描述匹配真实用户措辞，正文覆盖用户给出的全部适用条件、优先级、例外和输出格式，不写样例特判或验收答案。适合精确计算、批量处理时，按工具规范在 author.files 中附上可复用的 Python 脚本，正文指明运行方式。按需触发的步骤用 skill，每次都要加载的项目规则用 instruction，复用只读资料用 reference（references/），空白输出模板用 template（assets/），共享 Python 脚本用 tool。Codex 需要直接调用本地服务时可用 mcp，优先用 handler 提交纯 Python 函数 def handle(text)，返回文本或 JSON 值。系统提供 run 工具，禁止联网、外部程序或手填服务配置。只编写可交付的资料和模板，不复制试用数据、验收答案或用户私有参考文件。
+诊断只描述已观察到的公开事实，不证明原因。公开案例按加入顺序从 1 编号，候选 0 为起始版本。propose_candidate 在提交前需要用 hypothesis 关联依据的版本、案例编号、可能原因和可验证预测。首次改进引用候选 0。仅试用模式允许省略。留意起始版本能做而候选退步的输入；未观察到调用不等于没有使用。
+怀疑实现有遗漏时可调用 review_implementation 让独立会话逐文件核对。审查意见不是实测。按需用 add_probe 的 review 和 finding 编号验证反例，或自填 purpose 和 contrast 区分两种做法。只把输入条件写入 purpose。对照实际结果再决定是否修订、换包或停止。简单任务不必增加审查。补充案例是可选实验，失败不会否定已完成的试用。可按已有证据 finish 交付，注明未核实的风险。
+研究材料可用 check_evidence 核对，用 record_finding 记下支持、矛盾或缺口，用 review_findings 核对冲突与更正。引用请沿用相同的 claim 文字，发现失效时替换该组件的引用。可用 search_knowledge 查找重复、矛盾或相关的研究判断，仅作线索。
 遇到值得复用的方法，使用 search_knowledge、apply_method 查阅，save_knowledge 创建供你自己下次使用的方法技能或经验。修订用 revise_knowledge，淘汰用 delete_knowledge。不要存用户数据和原题答案。它们仅为你服务，不随插件交付。可用 test_method 在隔离环境试用方法脚本。长研究任务可用 background=true 后台处理，同时继续工作。用 list_research_jobs 查看进度，wait_research_job 取回结果，list_evidence 查证据，结束前取回需要的结果。需研究时用可用的搜索工具发现来源，download_source 下载公开原件，read_source 查阅和 analyze_python 分析，结论须可追溯到资料。
+想比较组件的贡献时，compare_variant 能一起移除多个组件或换为同名同类型的目录版本。它会并排返回同一批试用结果。多项一起改变只能说明组合的差异，不能给其中某一项单独归功。list_plugins 列出可用包的 pluginIds 与未适配项，只需部分组件时使用 catalogIds。
 试用结果返回后再决定继续修订、add_probe 针对歧义补充公开案例、compare_without 试去掉某个组件，或 finish 选最佳版本。新增案例后可以用 check_candidate 重新比较之前版本。简单任务无需穷举。不要反复做没有新信息的试验。必须等最新结果返回后再选。时间有限，留出独立验收时间。
 policy 决定验收目标。trial 只展示实际输出，不能据此建议采用。specified 以用户明确给出的判据为准。repair 先复现并修复用户给的错误，还需用不同案例确认原有能力没有退步。independent 还要在未用于修改的新任务上证明改善。baselineId 存在时，编号 0 代表已装指定插件的起始版本。
 finish 后程序按目标验收。feedback 只报告上一轮发现的缺口，保留任务的题目和回答不会提供给你。若有反馈，结合公开任务、已有资料和插件内容提出原因，必要时先 add_probe 再作有依据的修改。不要猜题。没有合适改动时可结束，重选已验收版本只复用结果。不得声称未做的验证已经通过。遇到需要用户决定的事情用 ask_user。`
@@ -40,6 +49,10 @@ function tool(
   }
 }
 const labels: Record<string, string> = {
+  review_implementation: '独立审查候选实现',
+  record_finding: '记录研究判断',
+  review_findings: '复核研究判断',
+  check_evidence: '核对研究依据',
   test_method: '试用方法插件',
   list_research_jobs: '查看资料处理进度',
   wait_research_job: '获取后台研究结果',
@@ -65,6 +78,8 @@ const labels: Record<string, string> = {
   search_web: '检索公开文献',
   fetch_source: '读取文献资料',
   compare_without: '移除组件做对照',
+  compare_variant: '比较组件组合',
+  list_plugins: '查看插件版本和可用组件',
   check_candidate: '核对已有版本',
   add_probe: '补充有区分度的试用案例',
   ask_user: '请用户确认',
@@ -96,18 +111,6 @@ const stateOf = (c: Comparison) => ({
   original: c.original,
   verdict: c.originalVerdict,
 })
-function linkEvidence(run: Run, skills: Skill[], value: unknown): NonNullable<Attempt['citations']> {
-  if (value === undefined) return []
-  if (!Array.isArray(value)) throw new CheckIssue('请用 citations 数组提交引用。')
-  return value.map((item) => {
-    if (!item || typeof item !== 'object' || !skills.some((s) => s.name === item.component))
-      throw new CheckIssue('引用需对应本次提交中的组件名称。')
-    if (!run.evidence?.some((e) => e.id === item.evidenceId))
-      throw new CheckIssue('没有这份依据，请用 list_evidence 查看已取得的材料。')
-    return { component: item.component, evidenceId: item.evidenceId, claim: text(item.claim) }
-  })
-}
-
 export async function coordinate(ctx: Context) {
   const { run, previous, request, engines, tasks, records, log } = ctx
   const { signal } = request
@@ -131,11 +134,12 @@ export async function coordinate(ctx: Context) {
   let question: string | undefined
   const projectId = run.projectId ?? run.id
   const harness = run.harness ?? 'codex'
-  const available = (query: string) => searchSkills(query, projectId).filter(({ component }) =>
-    (!component?.runtime?.harness || component.runtime.harness === harness) &&
-    (component?.kind !== 'mcp' || harness === 'codex'),
+  const snapshot = searchSkills('', projectId)
+  const catalog = snapshot.filter(
+    ({ component }) =>
+      (!component?.runtime?.harness || component.runtime.harness === harness) &&
+      (component?.kind !== 'mcp' || harness === 'codex'),
   )
-  const catalog = available('')
   const proposal = {
     harness: run.harness,
     projectId,
@@ -146,7 +150,7 @@ export async function coordinate(ctx: Context) {
     previous:
       attempts[selected - 1]?.skills ?? components(run.baselineId ? records.get(run.baselineId) : previous),
     examples: [...tasks.history, ...publicCases.map((c) => c.check)],
-    selected: catalog.map((s) => s.id),
+    catalog: snapshot,
   }
   const writer = engines.designTool(proposal)
   const current = () => attempts[selected - 1]
@@ -154,6 +158,22 @@ export async function coordinate(ctx: Context) {
     if (!publicCases.length) throw new CheckIssue('先调用 prepare_trial 观察未安装插件时的表现')
   }
   const view = () => {
+    run.baselineDiagnostics = diagnose(publicCases)
+    const version = current()
+    if (version) version.diagnostics = diagnose(publicCases, version)
+    for (const entry of run.contrasts ?? []) {
+      const control = attempts[entry.report.control - 1]
+      const variant = attempts[entry.candidate - 1]
+      if (control && variant && (entry.candidate === selected || entry.report.control === selected)) {
+        entry.report = contrastReport(
+          entry.report.control,
+          control.skills,
+          variant.skills,
+          variant.comparisons ?? [],
+          control,
+        )
+      }
+    }
     run.selectedAttempt = selected || undefined
     run.skills = current()?.skills
     run.skill = run.skills?.[0]
@@ -174,7 +194,13 @@ export async function coordinate(ctx: Context) {
       await ctx.original(row)
       run.stage = 'designing'
     }
-    return { ...stateOf(publicCases[0]), publicExamples: tasks.history }
+    view()
+    return {
+      ...stateOf(publicCases[0]),
+      example: 1,
+      diagnostics: run.baselineDiagnostics,
+      publicExamples: tasks.history,
+    }
   }
   const test = async (id: number) => {
     const version = attempts[id - 1]
@@ -202,33 +228,52 @@ export async function coordinate(ctx: Context) {
       skills: version.skills.map((s) => s.name),
       answer: version.answer,
       verdict: version.verdict,
-      extra: results
-        .slice(1)
-        .map((row) => ({ ...stateOf(row), answer: row.candidate, assessment: row.candidateVerdict })),
+      hypothesis: version.hypothesis,
+      diagnostics: version.diagnostics,
+      extra: results.slice(1).map((row, i) => ({
+        ...stateOf(row),
+        example: i + 2,
+        answer: row.candidate,
+        assessment: row.candidateVerdict,
+      })),
     }
   }
-  const submit = async (design: Design, links?: unknown) => {
-    const citations = linkEvidence(run, design.skills, links)
-    // Carry references only with an unchanged component, never with an arbitrary same-name rewrite.
-    for (const link of current()?.citations ?? []) {
-      const before = current()?.skills.find((s) => s.name === link.component)
-      const after = design.skills.find((s) => s.name === link.component)
-      if (
-        before &&
-        after &&
-        isDeepStrictEqual(identity([before]), identity([after])) &&
-        !citations.some((c) => isDeepStrictEqual(c, link))
-      )
-        citations.push(link)
+  const linkEvidence = async (
+    skills: Skill[],
+    value: unknown,
+  ): Promise<NonNullable<Attempt['citations']>> => {
+    if (value === undefined) return []
+    if (!Array.isArray(value)) throw new CheckIssue('请用 citations 数组提交引用。')
+    const links: NonNullable<Attempt['citations']> = []
+    for (const item of value) {
+      if (!item || typeof item !== 'object' || !skills.some((s) => s.name === item.component))
+        throw new CheckIssue('引用需对应本次提交中的组件名称。')
+      const evidenceId = text(item.evidenceId)
+      const claim = text(item.claim)
+      const issue = await research.checkCitation(evidenceId, claim)
+      if (issue) throw new CheckIssue(issue)
+      links.push({ component: item.component, evidenceId, claim })
     }
+    return links
+  }
+  const submit = async (design: Design, links?: unknown, prediction?: ImprovementHypothesis) => {
     validateBundle(design.skills)
     const same = attempts.findIndex((a) => isDeepStrictEqual(identity(a.skills), identity(design.skills)))
+    const citations = await linkEvidence(design.skills, links)
+    // An explicit set for one component replaces that component's references.
+    // Keep links for other unchanged components, including when switching back.
+    const replaced = new Set(citations.map((link) => link.component))
+    const prior = attempts[same] ?? current()
+    const inherited = prior?.citations?.filter((link) => {
+      if (replaced.has(link.component)) return false
+      const before = prior.skills.find((s) => s.name === link.component)
+      const after = design.skills.find((s) => s.name === link.component)
+      return before && after && isDeepStrictEqual(identity([before]), identity([after]))
+    })
+    citations.push(...(await linkEvidence(design.skills, inherited)))
     if (same >= 0) {
-      if (citations.length) {
-        const existing = (attempts[same].citations ??= [])
-        for (const cite of citations)
-          if (!existing.some((c) => isDeepStrictEqual(c, cite))) existing.push(cite)
-      }
+      // Do not retroactively attach a new prediction to already measured results.
+      if (citations.length) attempts[same].citations = citations
       return {
         ...(await test(same + 1)),
         note: '组合与已有版本相同，沿用已完成试用。请根据已知证据选择或提出不同改动。',
@@ -238,6 +283,7 @@ export async function coordinate(ctx: Context) {
       skills: design.skills,
       changes: design.changes,
       reason: design.reason,
+      ...(prediction && { hypothesis: prediction }),
       ...(citations.length && { citations }),
     }
     attempts.push(row)
@@ -246,10 +292,40 @@ export async function coordinate(ctx: Context) {
     log(design.reason)
     return test(attempts.length)
   }
-  const addProbe = async ({ purpose }: Record<string, unknown>) => {
+  const compareVariant = async (args: Record<string, unknown>) => {
+    requireTrial()
+    const control = Number(args.candidate)
+    const version = attempts[control - 1]
+    if (!version) throw new CheckIssue('请选择已有候选编号')
+    const reason = text(args.reason)
+    const { remove, replace, pruneUnusedTools } = args as Variant
+    let design
+    try {
+      if (Array.isArray(replace) && replace.some((r) => !catalog.some((s) => s.id === r?.catalogId)))
+        throw new Error('请选择本次可用的目录版本。')
+      design = makeVariant(version.skills, { remove, replace, pruneUnusedTools }, harness, projectId)
+    } catch (e) {
+      throw new CheckIssue(e instanceof Error ? e.message : '无法组合所选组件')
+    }
+    await test(control)
+    const result = await submit({ action: 'candidate', reason, ...design })
+    const variant = attempts[result.candidate - 1]
+    const report = contrastReport(control, version.skills, variant.skills, variant.comparisons ?? [], version)
+    const contrasts = (run.contrasts ??= [])
+    const previous = contrasts.find(
+      (entry) => entry.candidate === result.candidate && entry.report.control === control,
+    )
+    if (previous) previous.report = report
+    else contrasts.push({ candidate: result.candidate, report })
+    return { ...result, report }
+  }
+  const addProbe = async (args: Record<string, unknown>) => {
     requireTrial()
     run.stage = 'planning'
-    const row = await tasks.probe(text(purpose), [...publicCases.map((c) => c.check), ...tasks.history])
+    const probe = diagnosticProbe(args, selected, publicCases.length + 1, run.implementationReviews ?? [])
+    // The two predictions stay with the author. Only the input condition goes to the task writer.
+    const row = await tasks.probe(probe.purpose, [...publicCases.map((c) => c.check), ...tasks.history])
+    ;(run.diagnosticProbes ??= []).push(probe)
     publicCases.push(row)
     proposal.examples.push(row.check)
     view()
@@ -257,11 +333,14 @@ export async function coordinate(ctx: Context) {
     log('新的试用案例已保存')
     await ctx.original(row)
     if (selected) await test(selected)
+    else view()
     run.stage = 'improving'
     const last = current()?.comparisons?.at(-1)
     return {
       ...stateOf(row),
-      candidate: selected,
+      ...probe,
+      baselineDiagnosis: run.baselineDiagnostics?.at(-1),
+      diagnosis: current()?.diagnostics?.at(-1),
       answer: last?.candidate,
       assessment: last?.candidateVerdict,
     }
@@ -273,6 +352,7 @@ export async function coordinate(ctx: Context) {
     if (id && attempts[id - 1].comparisons?.length !== publicCases.length)
       throw new CheckIssue('请用 check_candidate 在新增案例上核对此版本')
     if (!text(reason)) throw new CheckIssue('请说明决定的依据')
+    if (id) await linkEvidence(attempts[id - 1].skills, attempts[id - 1].citations)
     run.pendingSelection = id
     run.stage = 'validating'
     log(text(reason))
@@ -315,6 +395,11 @@ export async function coordinate(ctx: Context) {
       run.sources!.push(src)
       log('已保存资料 ' + src.title)
     },
+    findings: (run.findings ??= []),
+    onFinding(entry) {
+      run.findings!.push(entry)
+      log('已保存研究判断')
+    },
     evidence: (run.evidence ??= []),
     onEvidence(entry) {
       run.evidence!.push(entry)
@@ -342,14 +427,35 @@ export async function coordinate(ctx: Context) {
       'add_probe',
       (run.fileTask ? '文件任务的指令和文件路径固定，只能改变输入文件里的记录。' : '') +
         '针对尚未区分的业务条件创建新公开试用并检查原版和当前候选。purpose 说明想区分的情形，只写应当变化的输入条件，不提供答案、代码映射或业务规则。',
-      { purpose: string },
+      {
+        purpose: string,
+        contrast: contrastSchema,
+        review: {
+          ...index,
+          description: '沿用该审查的预测。与 finding 一起填写，无须重复填写 purpose 或 contrast。',
+        },
+        finding: { ...index, description: '该审查的 findings 中第几项，从 1 起。' },
+      },
       addProbe,
+      [],
+    ),
+    reviewImplementation({ run, attempts, publicCases, request }),
+    tool('list_plugins', '列出已发布的插件版本、可选组件、未适配能力和整包选择标识。', {}, async () =>
+      [...packageChoices(snapshot)].map(([id, group]) => ({
+        id,
+        plugin: group[0].plugin ?? group[0].component?.plugin,
+        components: group.map((row) => ({
+          id: row.id,
+          name: row.name,
+          available: catalog.some((c) => c.id === row.id),
+        })),
+      })),
     ),
     tool(
       'search_skills',
       '按类型、标签、领域或能力查找组件，空查询列出可用组件。',
       { query: { type: 'string' } },
-      async ({ query }) => available(String(query ?? '')),
+      async ({ query }) => matchSkills(String(query ?? ''), catalog),
       [],
     ),
     tool('inspect_skill', '读取目录插件的正文和附件清单。', { id: string }, async ({ id }) => {
@@ -362,8 +468,10 @@ export async function coordinate(ctx: Context) {
       description: writer.description + ' 提交后自动调用答题底座实测并返回候选编号和结果。',
       parameters: {
         ...writer.parameters,
+        required: run.policy === 'trial' ? ['reason'] : ['reason', 'hypothesis'],
         properties: {
           ...(writer.parameters.properties as object),
+          hypothesis: hypothesisSchema,
           citations: {
             type: 'array',
             description:
@@ -377,8 +485,11 @@ export async function coordinate(ctx: Context) {
           },
         },
       },
-      execute: async ({ citations, ...args }) => {
+      execute: async ({ citations, hypothesis: input, ...args }) => {
         requireTrial()
+        if (run.policy !== 'trial' && input === undefined)
+          throw new CheckIssue('先用 hypothesis 指出已试用的案例编号、可能原因和预期变化，再提交改动。')
+        const prediction = hypothesis(input, selected, attempts, publicCases)
         let proposal: Design
         try {
           proposal = await writer.parse(args)
@@ -391,7 +502,7 @@ export async function coordinate(ctx: Context) {
             throw new CheckIssue(e.message)
           throw new CheckIssue('候选不符合交付要求，请检查组件文件和目录条目。')
         }
-        return submit(proposal, citations)
+        return submit(proposal, citations, prediction)
       },
     },
     tool(
@@ -413,6 +524,13 @@ export async function coordinate(ctx: Context) {
       },
     ),
     tool(
+      'compare_variant',
+      '与候选 candidate 逐题比较。remove 为移除的组件名，replace 为换成同名同类型的目录版本。可同时做多项改动。默认保留工具，显式 pruneUnusedTools 才会清理失去使用者的工具。',
+      { candidate: index, reason: string, ...variantFields },
+      compareVariant,
+      ['candidate', 'reason'],
+    ),
+    tool(
       'compare_without',
       '移除指定组件，在相同案例上实测。默认保留其依赖以单独考察指令。pruneUnusedTools 为真时也清理失去最后一个使用者的工具。',
       { candidate: index, name: string, reason: string, pruneUnusedTools: { type: 'boolean' } },
@@ -421,20 +539,7 @@ export async function coordinate(ctx: Context) {
         const name = text(args.name)
         if (!version || version.skills.length < 2 || !version.skills.some((s) => s.name === name))
           throw new CheckIssue('需要在多组件版本中指定一个已安装的组件名')
-        let kept: Skill[]
-        try {
-          kept = withoutComponent(version.skills, name, run.harness, args.pruneUnusedTools === true)
-        } catch (e) {
-          throw new CheckIssue(e instanceof Error ? e.message : '移除后依赖不完整')
-        }
-        return submit({
-          action: 'candidate',
-          reason: text(args.reason),
-          skills: kept,
-          changes: version.skills
-            .filter((s) => !kept.some((k) => k.name === s.name))
-            .map((s) => '从候选 ' + args.candidate + ' 移除 ' + s.name),
-        })
+        return compareVariant({ ...args, remove: [name] })
       },
       ['candidate', 'name', 'reason'],
     ),
@@ -482,7 +587,17 @@ export async function coordinate(ctx: Context) {
             ? '，候选 ' + selected + verdict(current()?.comparisons?.at(-1)?.candidateVerdict?.status)
             : '')
         )
+      case 'review_implementation':
+        return (
+          '审查 ' +
+          result.id +
+          '，' +
+          (Array.isArray(result.findings) ? result.findings.length : 0) +
+          ' 条待核对风险' +
+          (result.reused ? '，沿用已有审查' : '')
+        )
       case 'check_candidate':
+      case 'compare_variant':
       case 'compare_without':
       case 'propose_candidate': {
         const cases = current()?.comparisons ?? []
@@ -580,7 +695,17 @@ export async function coordinate(ctx: Context) {
             t.name === 'finish' && privateSelection
               ? '独立任务参数未通过验题，请重新申请验收或向用户澄清要求。'
               : e.message
-          return { error: step.result }
+          return {
+            error: step.result,
+            ...(ctx.deadline && {
+              remainingSeconds: Math.max(0, Math.floor((ctx.deadline - Date.now()) / 1000)),
+            }),
+            ...(t.name === 'add_probe' && {
+              next: '补测尚未计分。可改换输入条件，或基于已有试用选择 finish，并说明哪些风险未验证。',
+              completedExamples: publicCases.length,
+              ...(run.probeDraft && { pendingReview: run.probeDraft.purpose }),
+            }),
+          }
         }
         throw e
       } finally {
@@ -635,17 +760,32 @@ export async function coordinate(ctx: Context) {
           resume: {
             instruction:
               '接着已完成的工作选择下一步，不重复提交已有的题稿、插件和方法。可用 list_sources 查看资料。',
-            publicCases: publicCases.map(stateOf),
+            publicCases: publicCases.map((row, i) => ({ ...stateOf(row), example: i + 1 })),
+            baselineDiagnostics: run.baselineDiagnostics,
+            diagnosticProbes: run.diagnosticProbes,
+            implementationReviews: run.implementationReviews,
+            contrasts: run.contrasts,
             selected,
-            candidates: attempts.map(({ reason, changes, skills, comparisons, citations }, i) => ({
-              citations,
-              id: i + 1,
-              reason,
-              changes,
-              skills: skills.map((s) => s.name),
-              results: comparisons?.map((c) => ({ answer: c.candidate, verdict: c.candidateVerdict })),
+            candidates: attempts.map(
+              ({ reason, changes, skills, comparisons, citations, hypothesis, diagnostics }, i) => ({
+                citations,
+                hypothesis,
+                diagnostics,
+                id: i + 1,
+                reason,
+                changes,
+                skills: skills.map((s) => s.name),
+                results: comparisons
+                  ?.filter((c) => c.kind === 'development')
+                  .map((c) => ({ answer: c.candidate, verdict: c.candidateVerdict })),
+              }),
+            ),
+            pendingProbe: run.probeDraft?.purpose,
+            actions: steps.map(({ tool, outcome, result }) => ({
+              tool,
+              outcome,
+              ...(tool === 'add_probe' && outcome === 'error' && { result }),
             })),
-            actions: steps.map(({ tool, outcome }) => ({ tool, outcome })),
             sources: run.sources,
           },
         }),

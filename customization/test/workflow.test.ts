@@ -32,6 +32,13 @@ function task(prompt: string): Check {
   return { label: 'test', prompt, expected: prompt + ' A', purpose: 'check', match: 'exact' }
 }
 
+const prediction = {
+  candidate: 0,
+  examples: [1],
+  cause: '缺少店内分流规则',
+  prediction: '按店内规则输出分流码。',
+}
+
 function agentCalls(session: SessionInput, visible: string[]) {
   const { context, instructions, tools } = session
   visible.push(JSON.stringify({ context, instructions, tools }))
@@ -86,7 +93,7 @@ function scriptedAgent(decide: typeof design, visible: string[]): Pick<Engines, 
           break
         }
         pending = proposal
-        const result = (await call('propose_candidate', { reason })) as {
+        const result = (await call('propose_candidate', { reason, hypothesis: prediction })) as {
           candidate: number
           answer: Answer
           verdict: Verdict
@@ -416,6 +423,7 @@ test('selecting the earlier candidate validates, reinstalls and publishes that e
       const propose = (body: string) =>
         call('propose_candidate', {
           reason: '补充店内规则',
+          hypothesis: prediction,
           author: [{ name: plan.name, description: '处理青岚书店工单时使用。', body, summary: body }],
         })
       const earlier = await propose('先检查需复核标记，再判断常规工单。')
@@ -459,18 +467,26 @@ test('removing a component and adding a probe requires rechecking an earlier ver
   const answered: [string, number][] = []
   const probe = task('priority case')
   const purpose = '检查需复核优先级'
+  let writes = 0,
+    reviews = 0
   const { flow, completed } = await fixture(t, {
     designTool,
     createTask: async (input) => {
       assert.equal(input.purpose, purpose)
       assert.deepEqual(input.previous, [example.trial])
+      writes++
       return probe
+    },
+    reviewTask: async ({ check }) => {
+      if (check.prompt === probe.prompt && ++reviews === 1) throw new SubmissionIssue('missing decision')
+      return { status: 'accept', reason: 'checked' }
     },
     session: async (session) => {
       const call = agentCalls(session, visible)
       await call('prepare_trial', {})
       const full = await call('propose_candidate', {
         reason: '分别处理常规类型和优先级。',
+        hypothesis: prediction,
         author: [
           { name: 'routing', description: '青岚书店分流。', body: '逐条按类型分流。', summary: '常规分流' },
           {
@@ -489,7 +505,14 @@ test('removing a component and adding a probe requires rechecking an earlier ver
       assert.deepEqual(full.skills, ['routing', 'priority'])
       assert.deepEqual(reduced.skills, ['routing'])
       assert.deepEqual([full.verdict.status, reduced.verdict.status], ['pass', 'pass'])
+      const pending = await call('add_probe', { purpose })
+      assert.equal(pending.pendingReview, purpose)
+      assert.equal(pending.completedExamples, 1)
+      assert.match(pending.error, /只重试验题/)
+      assert.match(pending.next, /finish/)
       const added = await call('add_probe', { purpose })
+      assert.equal(writes, 1)
+      assert.equal(reviews, 2)
       assert.equal(added.check.prompt, probe.prompt)
       assert.equal(added.candidate, reduced.candidate)
       assert.equal(added.assessment.status, 'fail')
@@ -512,6 +535,7 @@ test('removing a component and adding a probe requires rechecking an earlier ver
   const run = await completed(flow.start(privateCheck).id)
   assert.equal(run.stage, 'ready', run.error)
   assert.equal(run.selectedAttempt, 1)
+  assert.equal(run.probeDraft, undefined)
   assert.deepEqual(
     run.skills?.map((s) => s.name),
     ['routing', 'priority'],
@@ -541,8 +565,17 @@ test('removing a component and adding a probe requires rechecking an earlier ver
     [probe.prompt, 2],
     [privateCheck.validation.prompt, 0],
     [privateCheck.validation.prompt, 2],
-    [example.trial, 2], // Public smoke check from the actual ZIP
+    [example.trial, 2], // Public smoke checks from the actual ZIP
+    [probe.prompt, 2],
   ])
+  assert.deepEqual(
+    run.contrasts?.[0].report.checks.map((row) => row.outcome),
+    ['bothPass', 'loss'],
+  )
+  assert.deepEqual(
+    run.delivery?.trials?.map((c) => c.check.prompt),
+    [example.trial, probe.prompt],
+  )
   assert.doesNotMatch(visible.join(''), /held-out/)
 })
 
@@ -695,7 +728,11 @@ test('component removal compares the full combination against the remainder, wit
   assert.equal(next.stage, 'ready')
   assert.equal(next.decision, 'review')
   assert.equal(decisions, 1)
-  assert.deepEqual(counts, [2, 1, 2, 1])
+  assert.deepEqual(counts, [2, 1, 2, 1, 1]) // Final call is the reinstalled public trial.
+  assert.deepEqual(
+    next.contrasts?.[0].report.changes.map((c) => c.name),
+    [extra.name],
+  )
   assert.deepEqual(
     next.comparisons?.map((c) => c.check),
     first.comparisons?.map((c) => c.check),
@@ -713,6 +750,73 @@ test('component removal compares the full combination against the remainder, wit
       }),
     /相同/,
   )
+})
+
+test('the planner and HTTP route use the same grouped changes without revealing private checks', async (t) => {
+  const observed: string[] = []
+  const { app, flow, completed } = await fixture(t, {
+    designTool,
+    session: async (session) => {
+      const call = agentCalls(session, observed)
+      await call('prepare_trial', {})
+      const author = ['router', 'audit', 'rules'].map((name) => ({
+        name,
+        description: 'Process store orders',
+        summary: 'Run ' + name,
+        body: 'Follow store policy for ' + name + '.',
+      }))
+      const attempt = {
+        reason: 'Add routing rules',
+        author,
+        authoredPlugin: { name: 'bookshop', version: '2.1.0' },
+      }
+      assert.match((await call('propose_candidate', attempt)).error, /hypothesis/)
+      const full = await call('propose_candidate', { ...attempt, hypothesis: prediction })
+      assert.equal(full.candidate, 1)
+      const diff = await call('compare_variant', {
+        candidate: 1,
+        reason: 'Test in isolation',
+        remove: ['audit', 'rules'],
+      })
+      assert.deepEqual(diff.skills, ['router'])
+      assert.equal(diff.report.checks.length, 1)
+      await call('finish', { candidate: 1, reason: 'Keep original combination' })
+    },
+  })
+  const first = await completed(flow.start(privateCheck).id)
+  assert.equal(first.stage, 'ready', first.error)
+  assert.deepEqual(
+    first.skills?.map((c) => c.plugin?.name),
+    ['bookshop', 'bookshop', 'bookshop'],
+  )
+  assert.doesNotMatch(observed.join(''), /held-out/)
+  const payload = {
+    goal: first.goal,
+    trial: first.trial,
+    reuseSkill: true,
+    parentId: first.id,
+    variant: { remove: ['audit', 'rules'] },
+  }
+  const post = (request: object) => app.inject({ method: 'POST', url: runs, payload: request })
+  for (const invalid of [
+    { ...payload, variant: {} },
+    { ...payload, expected: 'different' },
+    { ...payload, exact: false },
+    { ...payload, reference: 'different' },
+    { ...payload, policy: 'trial' },
+    { ...payload, validation: privateCheck.validation },
+    { ...payload, omitSkill: 'rules' },
+  ])
+    assert.equal((await post(invalid)).statusCode, 400)
+  const accepted = await post(payload)
+  assert.equal(accepted.statusCode, 202, accepted.body)
+  const replay = await completed(accepted.json().id)
+  assert.equal(replay.stage, 'ready', replay.error)
+  assert.equal(replay.decision, 'review')
+  assert.equal(replay.expected, first.expected)
+  assert.equal(replay.exact, first.exact)
+  assert.equal(replay.contrasts?.[0].report.checks.length, first.comparisons?.length)
+  assert.deepEqual(replay.contrasts?.[0].report.changes, first.contrasts?.[0].report.changes)
 })
 
 test('all requested acceptance checks run with separate expectations, and one miss blocks recommendation', async (t) => {
@@ -841,6 +945,31 @@ test('a conflict in an explicit private requirement waits for clarification and 
   assert.match(run.question!, /优先级/)
   assert.doesNotMatch(JSON.stringify([visible, run.question, run.steps]), /held-out/)
   assert.equal(run.downloadUrl, undefined)
+})
+
+test('explicit exact examples are executable requirements in specified mode only', async (t) => {
+  const calls: string[] = []
+  const { flow, completed, visible } = await fixture(t, {
+    reviewTask: async ({ kind }) => {
+      calls.push(String(kind))
+      return { status: 'accept', reason: 'reviewed' }
+    },
+  })
+  const specified = await completed(flow.start({ ...privateCheck, policy: 'specified' }).id)
+  assert.equal(specified.stage, 'ready', specified.error)
+  assert.equal(specified.decision, 'recommend')
+  assert.deepEqual(calls, [])
+  assert.ok(specified.comparisons?.every((row) => !row.review))
+  assert.deepEqual(
+    specified.comparisons?.map((c) => c.candidateVerdict?.status),
+    ['pass', 'pass'],
+  )
+  assert.doesNotMatch(visible.join(''), /held-out/)
+  await completed(flow.start({ ...privateCheck, policy: 'specified', exact: false }).id)
+  assert.deepEqual(calls, ['development'])
+  calls.length = 0
+  await completed(flow.start({ ...privateCheck, policy: 'independent' }).id)
+  assert.deepEqual(calls, ['development', 'validation'])
 })
 
 test('a specified overlapping case is executed privately without recommending the result', async (t) => {
@@ -1194,6 +1323,7 @@ test(
         const { result } = await call('wait_research_job', { id: job.id })
         const proposal = {
           reason: '按核算结果处理',
+          hypothesis: prediction,
           citations: [{ component: plan.name, evidenceId: 'made-up', claim: '用于分流的公开阈值核算' }],
         }
         const rejected = await call('propose_candidate', proposal)

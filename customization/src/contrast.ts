@@ -1,0 +1,156 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { Answer, Attempt, Comparison, Component, Harness, Verdict } from '../contract.ts'
+import { removedComponents } from './component-selection.ts'
+import { assembleComponents } from './components.ts'
+import { readSkill } from './catalog.ts'
+import type { ContrastReport, Variant } from './contrast-contract.ts'
+
+export const variantFields = {
+  remove: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 } },
+  replace: {
+    type: 'array',
+    items: {
+      type: 'object',
+      required: ['name', 'catalogId'],
+      additionalProperties: false,
+      properties: { name: { type: 'string', minLength: 1 }, catalogId: { type: 'string', minLength: 1 } },
+    },
+  },
+  pruneUnusedTools: { type: 'boolean' },
+}
+
+// Assemble once before running the comparison. Never silently update a dependency
+// pin or fetch unrequested dependencies as doing so changes the experiment.
+export function makeVariant(
+  baseline: Component[],
+  variant: Variant,
+  harness: Harness,
+  projectId?: string,
+  load: typeof readSkill = readSkill,
+) {
+  const { remove = [], replace = [], pruneUnusedTools } = variant
+  if (
+    !Array.isArray(remove) ||
+    !Array.isArray(replace) ||
+    !replace.every((r) => r && typeof r.catalogId === 'string')
+  )
+    throw new Error('请用组件名和目录版本标识指定对照。')
+  const names = [...remove, ...replace.map((r) => r.name)]
+  if (
+    !names.length ||
+    new Set(names).size !== names.length ||
+    names.some((name) => !baseline.some((c) => c.name === name))
+  )
+    throw new Error('请指定已有组件，每个组件只能替换或移除一次。')
+  if (pruneUnusedTools && !remove.length) throw new Error('只在移除组件时清理工具。')
+  const next = [...baseline]
+  const changes: string[] = []
+  for (const { name, catalogId } of replace) {
+    const i = next.findIndex((c) => c.name === name)
+    const prior = next[i]
+    const replacement = load(catalogId, projectId)
+    if (
+      !replacement?.origin ||
+      replacement.origin.id !== catalogId ||
+      replacement.name !== name ||
+      (replacement.kind ?? 'skill') !== (prior.kind ?? 'skill')
+    )
+      throw new Error('替换对照需要同名、同类型的目录版本，其他变更请另提方案。')
+    if (prior.origin?.id === replacement.origin.id) throw new Error('该版本已安装，请选择不同来源或版本。')
+    changes.push('替换 ' + (prior.origin?.id ?? prior.name) + ' → ' + catalogId)
+    next[i] = replacement
+  }
+  const removed = removedComponents(next, remove, !!pruneUnusedTools)
+  if (replace.some((c) => removed.has(c.name))) throw new Error('不能替换将被清理的工具。')
+  const kept = next.filter((item) => !removed.has(item.name))
+  if (!kept.length) throw new Error('移除后没有可试用的组件，请直接比较原版。')
+  changes.push(...Array.from(removed, (name) => '移除 ' + name))
+  return { skills: assembleComponents(kept, harness), changes }
+}
+
+export function componentChanges(before: Component[], after: Component[]) {
+  const lookup = (items: Component[]) => new Map(items.map((c) => [c.name, c]))
+  const a = lookup(before),
+    b = lookup(after)
+  const changes: ContrastReport['changes'] = []
+  for (const name of new Set([...a.keys(), ...b.keys()])) {
+    const left = a.get(name),
+      right = b.get(name)
+    const parts: string[] = []
+    if (left && right) {
+      if (left.origin?.id !== right.origin?.id || !isDeepStrictEqual(left.plugin, right.plugin))
+        parts.push('source')
+      if (left.markdown !== right.markdown) parts.push('instructions')
+      if (left.entry !== right.entry || (left.kind ?? 'skill') !== (right.kind ?? 'skill'))
+        parts.push('entry')
+      if (!isDeepStrictEqual(left.files ?? {}, right.files ?? {})) parts.push('files')
+      if (!isDeepStrictEqual(left.requires ?? [], right.requires ?? [])) parts.push('dependencies')
+      if (!isDeepStrictEqual(left.runtime, right.runtime)) parts.push('runtime')
+      if (!parts.length) continue
+    }
+    changes.push({
+      name,
+      action: !left ? 'add' : !right ? 'remove' : parts.includes('source') ? 'replace' : 'edit',
+      parts,
+      before: left?.origin?.id,
+      after: right?.origin?.id,
+    })
+  }
+  // Order is observable for project instructions even when every file is identical.
+  const commonRules = (items: Component[], other: Map<string, Component>) =>
+    items
+      .filter((s) => s.kind === 'instruction' && other.get(s.name)?.kind === 'instruction')
+      .map((s) => s.name)
+  const one = commonRules(before, b),
+    two = commonRules(after, a)
+  one.forEach((name, i) => {
+    if (two[i] === name) return
+    const row = changes.find((c) => c.name === name)
+    if (row) row.parts.push('order')
+    else changes.push({ name, action: 'edit', parts: ['order'] })
+  })
+  return changes
+}
+
+function outcome(a?: Verdict, b?: Verdict): ContrastReport['checks'][number]['outcome'] {
+  if (!a || !b || a.status === 'uncertain' || b.status === 'uncertain') return 'unresolved'
+  if (a.status === b.status) return a.status === 'pass' ? 'bothPass' : 'bothFail'
+  return b.status === 'pass' ? 'gain' : 'loss'
+}
+
+function usage(answer: Answer | undefined, changed: Set<string>) {
+  return [
+    ...new Set(
+      [...(answer?.skillReads ?? []), ...(answer?.executions ?? []).map((call) => call.component)].filter(
+        (name) => changed.has(name),
+      ),
+    ),
+  ]
+}
+
+// For an in-session comparison use public observations only. Pair by the
+// complete check, including grading rules, never by a display label alone.
+export function contrastReport(
+  control: number,
+  baseline: Component[],
+  variant: Component[],
+  rows: Comparison[],
+  reference?: Attempt,
+): ContrastReport {
+  const changes = componentChanges(baseline, variant)
+  const touched = new Set(changes.map((c) => c.name))
+  const checks = rows.map((row, i) => {
+    const matched = reference?.comparisons?.find((c) => isDeepStrictEqual(row.check, c.check))
+    const before = reference ? matched?.candidate : row.original
+    const verdict = reference ? matched?.candidateVerdict : row.originalVerdict
+    return {
+      example: i + 1,
+      outcome: outcome(verdict, row.candidateVerdict),
+      before: usage(before, touched),
+      after: usage(row.candidate, touched),
+      beforeMs: before?.durationMs,
+      afterMs: row.candidate?.durationMs,
+    }
+  })
+  return { control, changes, checks }
+}

@@ -12,6 +12,7 @@ import { Records } from './records.ts'
 import { Workflow } from './workflow.ts'
 import { runSession } from './planner.ts'
 import { createTask, reviewTask } from './task-review.ts'
+import { planEvidence } from './evidence.ts'
 import { designTool } from './designer.ts'
 import { designChecks, grade } from './checks.ts'
 import { runActor } from './actor.ts'
@@ -53,6 +54,7 @@ const flow = new Workflow(runtime, records, {
   session: runSession,
   createTask,
   reviewTask,
+  planEvidence,
   designChecks,
   grade,
   answer: runActor,

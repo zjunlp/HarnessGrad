@@ -1,3 +1,5 @@
+import { componentChanges, contrastReport } from './contrast.ts'
+import { assessCoverage } from './evidence.ts'
 import { coordinate } from './coordinator.ts'
 import { trials } from './trials.ts'
 import type { runSession } from './planner.ts'
@@ -15,6 +17,7 @@ import { withoutComponent, validateComponents } from './components.ts'
 import { components, originalSummary, resultSummary } from './decision.ts'
 
 export type Engines = {
+  planEvidence?: typeof import('./evidence.ts').planEvidence
   designChecks: typeof designChecks
   grade: typeof grade
   designTool: typeof designTool
@@ -78,9 +81,8 @@ export async function runExperiment(
     },
   }
   const prior = components(previous)
-  const baseline = run.omitSkill
-    ? prior
-    : components(run.baselineId ? records.get(run.baselineId) : undefined)
+  const contrast = !!(run.variant || run.omitSkill)
+  const baseline = contrast ? prior : components(run.baselineId ? records.get(run.baselineId) : undefined)
   const ask = async (c: Comparison, side: 'original' | 'candidate', skills: Skill[]) => {
     signal.throwIfAborted()
     const start = Date.now()
@@ -183,14 +185,18 @@ export async function runExperiment(
       // A direct replay has no author and cannot silently change the combination.
       if (run.phase !== 'evaluation' && run.phase !== 'packaging') {
         if (run.reuseSkill) {
+          if (run.variant && !run.skills?.length) throw new Error('缺少已锁定的组件版本')
           assign(
-            run.omitSkill ? withoutComponent(prior, run.omitSkill, run.harness, run.pruneUnusedTools) : prior,
+            run.skills ??
+              (run.omitSkill
+                ? withoutComponent(prior, run.omitSkill, run.harness, run.pruneUnusedTools)
+                : prior),
           )
-          const reason = run.omitSkill
-            ? '对照完整组合和移除 ' + run.omitSkill + ' 后的表现'
+          const reason = contrast
+            ? '使用相同的底座和案例对照组件调整前后的表现'
             : '沿用上次的插件，使用本次输入重新对照'
           log('service', reason)
-          if (run.omitSkill) {
+          if (contrast) {
             if (!previous?.comparisons?.length) throw new Error('没有可复测的案例')
             run.comparisons = previous.comparisons.map(({ check, kind, review }, i) => ({
               kind: i === 0 ? 'ablation' : kind,
@@ -206,9 +212,9 @@ export async function runExperiment(
           run.stage = 'comparing'
           run.attempts!.push({
             reason,
-            changes: prior
-              .filter((s) => !run.skills!.some((k) => k.name === s.name))
-              .map((s) => '移除 ' + s.name),
+            changes: componentChanges(prior, run.skills!).map(
+              (change) => (change.action === 'remove' ? '移除 ' : '替换 ') + change.name,
+            ),
             skills: run.skills!,
           })
           run.selectedAttempt = 1
@@ -234,7 +240,7 @@ export async function runExperiment(
       signal.throwIfAborted()
       if (!run.comparisons?.length) throw new Error('未找到本次锁定的验收案例')
       delete run.reservedChecks
-      if (!run.omitSkill) {
+      if (!contrast) {
         const prompts = new Set(run.comparisons.map((c) => caseKey(c.check.prompt, c.check.fileTask)))
         for (const check of tasks.history) {
           if (prompts.has(caseKey(check.prompt, check.fileTask))) continue
@@ -258,11 +264,14 @@ export async function runExperiment(
       log('planner', run.rounds!.at(-1)!.feedback + '主 Agent 正在结合公开案例重新判断。')
     }
     if (run.reuseSkill && run.attempts?.[0]) {
+      if (contrast)
+        run.contrasts = [{ candidate: 1, report: contrastReport(0, prior, run.skills!, run.comparisons) }]
       const dev = run.comparisons[0]
       Object.assign(run.attempts[0], { answer: dev.candidate, verdict: dev.candidateVerdict })
     }
+    run.coverage = assessCoverage(run)
     if (!run.skills) {
-      const summary = originalSummary(run.comparisons, run.policy)
+      const summary = originalSummary(run.comparisons, run.policy, run.coverage)
       run.decision = summary.decision
       run.limitations = summary.limitations
       run.conclusion = summary.conclusion
@@ -270,13 +279,13 @@ export async function runExperiment(
       log('service', run.conclusion)
       return
     }
-    const summary = resultSummary(run.comparisons, run.policy)
+    const summary = resultSummary(run.comparisons, run.policy, run.coverage)
     run.limitations = summary.limitations
     run.stage = 'packaging'
     run.phase = 'packaging'
     log('service', '从 ZIP 重装全部组件，核对 ' + label + ' 版本和启用位置')
-    const sample = run.comparisons.find(
-      (c) => c.kind === 'development' && c.candidateVerdict?.status === 'pass',
+    const samples = run.comparisons.filter(
+      (c) => (c.kind === 'development' || c.kind === 'ablation') && c.candidateVerdict?.status === 'pass',
     )
     const delivery = (run.delivery ??= {})
     // An interrupted check may have an answer already. Never reuse a failed check.
@@ -287,17 +296,27 @@ export async function runExperiment(
     const archive = await deliverBundle(run.skills!, run.harnessVersion, signal, verifyWith, {
       harness: run.harness,
       policy: run.policy,
-      smoke: sample
+      smoke: samples.length
         ? async (restored) => {
-            const trial = (delivery.trial ??= {
-              kind: 'development',
-              source: sample.source,
-              check: sample.check,
-            })
-            log('service', '用重装后的插件重新执行通过的公开试用案例')
-            await ask(trial, 'candidate', restored)
-            await evaluate(trial, ['candidate'])
-            return trial.candidateVerdict!
+            const trials = (delivery.trials ??= delivery.trial ? [delivery.trial] : [])
+            for (const [i, sample] of samples.entries()) {
+              if (trials[i]?.candidateVerdict?.status === 'pass') continue
+              if (trials[i]?.candidateVerdict) trials.splice(i)
+              const trial = (trials[i] ??= {
+                kind: 'development',
+                source: sample.source,
+                check: sample.check,
+              })
+              delivery.trial = trials[0]
+              log(
+                'service',
+                '重装后复测试用案例 ' + (i + 1) + '/' + samples.length + '「' + sample.check.label + '」',
+              )
+              await ask(trial, 'candidate', restored)
+              await evaluate(trial, ['candidate'])
+              if (trial.candidateVerdict!.status !== 'pass') return trial.candidateVerdict!
+            }
+            return trials.at(-1)!.candidateVerdict!
           }
         : undefined,
       onCheck(step, status) {

@@ -34,7 +34,7 @@ node customization/src/cli.ts start --input - --follow <<'JSON'
 JSON
 ```
 
-也可以把上面的对象保存为仅自己可读的 UTF-8 文件，再用 `start --input request.json` 提交。完整字段见 [StartRequest](contract.ts)，支持 `fileTask`、`additionalValidations`、`baselineId`、`reuseSkill`、`omitSkill`、`pruneUnusedTools` 等。验收策略可选 `trial`、`specified`、`repair`、`independent`。用 `status` 查看本机底座版本，再通过 `--harness pi --version 1.10.0` 或 JSON 的 `harness` 和 `harnessVersion` 指定已安装的版本。
+也可以把上面的对象保存为仅自己可读的 UTF-8 文件，再用 `start --input request.json` 提交。完整字段见 [StartRequest](contract.ts)，支持 `fileTask`、`additionalValidations`、`baselineId`、`reuseSkill`、`variant`、`omitSkill`、`pruneUnusedTools` 等。验收策略可选 `trial`、`specified`、`repair`、`independent`。用 `status` 查看本机底座版本，再通过 `--harness pi --version 1.10.0` 或 JSON 的 `harness` 和 `harnessVersion` 指定已安装的版本。
 
 简短的公开内容可直接使用 `--goal`、`--trial`、`--expected`、`--exact`、`--reference`、`--policy`。命令行参数可能进入 shell 历史和进程列表。私有材料请通过文件或标准输入提交。不要在任务中填写凭据。
 
@@ -98,4 +98,4 @@ systemctl --user status harnessgrad-preview.service
 node customization/src/cli.ts doctor
 ```
 
-使用 `journalctl --user -u harnessgrad-preview.service` 排查启动问题。用 `systemctl --user stop harnessgrad-preview.service` 停止服务。用户服务的可用时间由该主机的登录会话策略决定。服务重启后，查看 `list` 并对已暂停的运行显式执行 `resume`。
+使用 `journalctl --user -u harnessgrad-preview.service` 排查启动问题。用 `systemctl --user stop harnessgrad-preview.service` 停止服务。用户服务的可用时间由该主机的登录会话策略决定。服务重启后，查看 `list` 并对已暂停的运行显式执行 `resume`。异常退出时尚未领取的[排队任务](QUEUE.md)会自动继续，可能调用模型并计费。用 [组件对照](CONTRASTS.md) 在相同案例上试验其他组合。实际安装和卸载使用[部署命令](DELIVERY.md)。

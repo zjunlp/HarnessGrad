@@ -24,7 +24,17 @@ export function requestRevision(run: Run): boolean {
       ? '之前通过审核的公开案例仍有未满足项。'
       : '保留的验收要求未全部通过。'
   const rounds = (run.rounds ??= [])
-  rounds.push({ at: Date.now(), candidate, feedback, comparisons })
+  rounds.push({
+    at: Date.now(),
+    candidate,
+    feedback,
+    comparisons,
+    ...(run.evaluationPlan && { evaluationPlan: run.evaluationPlan }),
+  })
+  // A new candidate must not inherit the previous suite's completed
+  // targets. The previous validation rows remain private regressions.
+  delete run.evaluationPlan
+  delete run.coverage
   run.comparisons = comparisons.filter((c) => c.kind === 'development')
   run.phase = 'agent'
   run.stage = 'improving'

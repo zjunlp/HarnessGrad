@@ -1,3 +1,4 @@
+import { variantFields } from './contrast.ts'
 import Fastify from 'fastify'
 import { terminal } from './records.ts'
 import { RequestError, type Workflow } from './workflow.ts'
@@ -100,6 +101,7 @@ export function api(flow: Workflow) {
             validation: acceptanceCase,
             additionalValidations: { type: 'array', items: acceptanceCase },
             harnessVersion: { type: 'string', minLength: 1 },
+            variant: { type: 'object', additionalProperties: false, properties: variantFields },
             omitSkill: { type: 'string', minLength: 1 },
             trial: { type: 'string' },
             parentId: { type: 'string', minLength: 1 },

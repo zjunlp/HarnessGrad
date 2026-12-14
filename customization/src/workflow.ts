@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { withoutComponent, validateComponents } from './components.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { makeVariant } from './contrast.ts'
+import { validateComponents } from './components.ts'
 import { Records, terminal, caseKey } from './records.ts'
 import type { Runtime } from './config.ts'
 import { validateFileTask } from './file-task.ts'
@@ -68,10 +70,19 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
     throw new RequestError(400, '请先填写第一条验收')
   if (input.policy === 'trial' && input.validation)
     throw new RequestError(400, '仅试用不执行独立验收，请更改验收目标或移除保留案例')
-  if (input.policy === 'specified' && !input.validation && !input.expected?.trim() && !input.fileTask)
+  if (
+    !input.variant &&
+    !input.omitSkill &&
+    input.policy === 'specified' &&
+    !input.validation &&
+    !input.expected?.trim() &&
+    !input.fileTask
+  )
     throw new RequestError(400, '请提供需要核对的期望结果或指定验收案例')
   if (input.policy === 'repair' && !input.trial?.trim())
     throw new RequestError(400, '请提供需要修复的原始任务')
+  if (input.variant && input.omitSkill !== undefined)
+    throw new RequestError(400, '请在同一组对照中指定全部改动。')
   if (input.pruneUnusedTools && !input.omitSkill)
     throw new RequestError(400, '只有移除组件时能清理不再使用的工具')
   const unique = new Set<string>()
@@ -104,6 +115,7 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
     if (
       !project ||
       input.omitSkill ||
+      input.variant ||
       !base ||
       (base.projectId ?? base.id) !== project ||
       base.stage !== 'ready' ||
@@ -114,13 +126,13 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
     )
       throw new RequestError(400, '请选择本项目中已重装通过且底座版本相同的对照版本')
   }
-  if (input.omitSkill !== undefined) {
+  let variantSkills
+  if (input.omitSkill !== undefined || input.variant) {
     if (
       !input.reuseSkill ||
       !previous ||
       previous.stage !== 'ready' ||
-      skills.length < 2 ||
-      !skills.some((s) => s.name === input.omitSkill)
+      (!input.variant && (skills.length < 2 || !skills.some((s) => s.name === input.omitSkill)))
     )
       throw new RequestError(400, '移除对照需要在已完成的多组件版本中指定一个插件')
     if (
@@ -128,20 +140,34 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
       caseKey(input.trial ?? '', input.fileTask) !== caseKey(previous.trial ?? '', previous.fileTask) ||
       version !== previous.harnessVersion ||
       previous.actor !== status.actor ||
+      previous.planner !== status.planner ||
+      !isDeepStrictEqual(input.fileTask, previous.fileTask) ||
       input.trial !== previous.trial
     )
-      throw new RequestError(400, '移除对照需保持相同底座、答题模型和试用输入')
+      throw new RequestError(400, '组件对照需保持相同底座、答题模型和试用输入')
     if (input.validation) throw new RequestError(400, '移除对照沿用已有检查，请勿新增验证输入')
+    if (
+      (input.policy !== undefined && input.policy !== previous.policy) ||
+      (input.reference !== undefined && input.reference !== previous.reference) ||
+      (input.expected !== undefined && input.expected !== previous.expected) ||
+      (input.exact !== undefined && input.exact !== previous.exact)
+    )
+      throw new RequestError(400, '组件对照沿用原有资料、验收方式和评分要求。')
   }
   if (input.reuseSkill) {
     try {
-      validateComponents(skills, harness)
-      if (input.omitSkill) withoutComponent(skills, input.omitSkill, harness, input.pruneUnusedTools)
+      const variant =
+        input.variant ??
+        (input.omitSkill
+          ? { remove: [input.omitSkill], pruneUnusedTools: input.pruneUnusedTools }
+          : undefined)
+      if (variant) variantSkills = makeVariant(skills, variant, harness, project).skills
+      else validateComponents(skills, harness)
     } catch (err) {
       throw new RequestError(400, err instanceof Error ? err.message : '所选组件不满足安装要求')
     }
   }
-  return { version, project, harness }
+  return { version, project, harness, variantSkills }
 }
 
 export class Workflow {
@@ -168,13 +194,14 @@ export class Workflow {
   }
   private prepare(input: StartRequest, previous?: Run): Run {
     const { status } = this.runtime
-    const { version, project, harness } = validate(input, previous, this.runtime, this.records)
+    const { version, project, harness, variantSkills } = validate(input, previous, this.runtime, this.records)
     const now = Date.now(),
       id = randomUUID()
     return {
       id,
       projectId: project ?? id,
-      policy: input.policy ?? 'independent',
+      policy: variantSkills ? previous!.policy : (input.policy ?? 'independent'),
+      ...(variantSkills && { skills: variantSkills, variant: input.variant }),
       baselineId: input.baselineId,
       pruneUnusedTools: input.pruneUnusedTools,
       title: input.goal.trim().split('\n')[0]!,
@@ -186,8 +213,8 @@ export class Workflow {
       elapsedMs: 0,
       parentId: input.parentId,
       trial: input.trial?.trim() ? input.trial : undefined,
-      expected: input.expected?.trim() ? input.expected : undefined,
-      exact: input.exact,
+      expected: variantSkills ? previous!.expected : input.expected?.trim() ? input.expected : undefined,
+      exact: variantSkills ? previous!.exact : input.exact,
       reference: input.reuseSkill
         ? previous?.reference
         : input.reference?.trim()

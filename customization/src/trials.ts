@@ -1,9 +1,12 @@
 import type { Check, Comparison, Run } from '../contract.ts'
-import { createFileProbe, reviewFileProbe } from './file-probes.ts'
+import { createHash } from 'node:crypto'
+import { fileExamples } from './file-probes.ts'
+import { binary, relabeled } from './evidence-overlap.ts'
 import { caseKey, type Records } from './records.ts'
 import { NeedsClarification } from './checks.ts'
 import { SubmissionIssue, type DecisionInput } from './planner.ts'
 import type { Engines } from './experiment.ts'
+import type { EvaluationPlan } from './evaluation-contract.ts'
 
 export type Request = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
 
@@ -74,42 +77,68 @@ export function trials(
     source: Comparison['source'],
     prior: Check[],
     kind: Comparison['kind'],
-  ) => {
+  ): Promise<Comparison> => {
     signal.throwIfAborted()
     const userProvided = source === 'user'
-    if (check.fileTask && userProvided) {
-      report('按用户指定的文件和期望内容核对交付')
-      return {
-        check,
-        source,
-        kind,
-        review: { status: 'accept', reason: '已检查路径和文件格式，使用用户提供的参考文件。' },
-      } as Comparison
+    const validation = kind === 'validation'
+    // A fixed, user-owned acceptance contract needs no interpretation. Keep
+    // semantic review for generated checks, rubrics and independent claims.
+    const fixed = userProvided && run.policy === 'specified' && check.match === 'exact'
+    if (fixed || (check.fileTask && userProvided && !validation)) {
+      report(
+        check.fileTask ? '按用户指定的文件和期望内容核对交付' : '按用户指定答案逐字核对，不推断新场景表现',
+      )
+      return { check, source, kind }
     }
-    report(
-      kind === 'validation'
-        ? '独立验题，核对验收题的依据、答案和场景差异'
-        : '独立验题，核对试用案例与业务要求',
-    )
-    const review = check.fileTask
-      ? await reviewFileProbe({ ...inputs(), check, previous: prior })
-      : await engines.reviewTask({
-          ...inputs(),
-          check,
-          userProvided,
-          previous: prior.map((c) => c.prompt),
-          kind,
-        })
+    const overlap = (reason: string): Comparison => {
+      if (!userProvided) throw new CheckIssue(reason)
+      report(reason)
+      return { check, source, kind, review: { status: 'overlap', reason } }
+    }
+    if (binary(check.fileTask) || (check.fileTask && prior.some((p) => binary(p.fileTask)))) {
+      return overlap('二进制文件不交给验题模型。仍按指定文件核对，未确认独立性。')
+    }
+    if (check.fileTask && prior.some((p) => relabeled(p, check))) {
+      return overlap('输入中的值发生替换，但结果只沿用对应替换，未体现新的业务情形。')
+    }
+    report(validation ? '独立验题，核对验收题的依据、答案和场景差异' : '独立验题，核对试用案例与业务要求')
+    const requirements =
+      validation && !run.evaluationPlan?.unavailable
+        ? run.evaluationPlan?.requirements.map((r) => r.requirement)
+        : undefined
+    const review = await engines.reviewTask({
+      ...inputs(),
+      check,
+      userProvided,
+      previous: prior.map((c) => c.prompt),
+      ...(check.fileTask && { files: fileExamples(prior) }),
+      ...(requirements && { requirements }),
+      kind,
+    })
     signal.throwIfAborted()
+    const result: Comparison = {
+      check,
+      source,
+      kind,
+      review: {
+        status: review.status,
+        reason: review.reason,
+        ...(requirements && { covers: requirements.filter((r) => review.covers?.includes(r)) }),
+      },
+    }
     // An explicit public example can be tried even when its coverage is in
     // dispute. Keep its warning visible and prevent automatic endorsement.
-    if (kind === 'validation' && userProvided && review.status === 'overlap') {
+    if (
+      validation &&
+      userProvided &&
+      (review.status === 'overlap' || (check.fileTask && review.status !== 'accept'))
+    ) {
       report(review.reason)
-      return { check, source, kind, review: { status: review.status, reason: review.reason } } as Comparison
+      return result
     }
     if (kind === 'development' && userProvided && review.status !== 'accept') {
       report('按用户给出的案例试用，验题意见待核对。' + review.reason)
-      return { check, source, kind, review: { status: review.status, reason: review.reason } } as Comparison
+      return result
     }
     if (review.status === 'clarify' || (userProvided && review.status !== 'accept')) {
       // Never copy a hidden case or a generated answer into the next public goal.
@@ -123,7 +152,7 @@ export function trials(
       report('验题未通过。' + review.reason)
       throw new CheckIssue(review.reason)
     }
-    return { check, source, kind, review: { status: review.status, reason: review.reason } } as Comparison
+    return result
   }
   const makeTrial = async (): Promise<Comparison> => {
     const { trial, expected } = run
@@ -167,25 +196,70 @@ export function trials(
       throw error
     }
   }
+  const generateCheck = async (purpose: string, prior: Check[], feedback?: string) => {
+    if (run.fileTask && prior.some((c) => binary(c.fileTask)))
+      throw new CheckIssue('二进制文件不自动出题，请给出独立的验收输入和期望文件。')
+    return engines.createTask({
+      ...inputs(),
+      purpose,
+      previous: prior.map((c) => c.prompt),
+      ...(run.fileTask && { files: fileExamples(prior) }),
+      ...(feedback && { feedback }),
+    })
+  }
   const probe = async (purpose: string, prior: Check[]) => {
-    const check = run.fileTask
-      ? await createFileProbe({ ...inputs(), purpose, previous: prior })
-      : await engines.createTask({ ...inputs(), purpose, previous: prior.map((c) => c.prompt) })
+    // This is a public, unscored draft. Re-run the review with the current
+    // reference and history. A transport or submission failure is not a verdict.
+    const draft = run.probeDraft
+    const check = draft?.purpose === purpose ? draft.check : await generateCheck(purpose, prior)
     if (
       reserved.some((c) => key(c) === key(check)) ||
       records.previouslyChecked(run.projectId!, check.prompt, check.fileTask)
-    )
+    ) {
+      if (draft?.check === check) delete run.probeDraft
       throw new CheckIssue('请改用其他任务场景。')
-    return inspect(check, 'agent', prior, 'development')
+    }
+    run.probeDraft = { purpose, check }
+    report(draft?.check === check ? '继续核对已保存的补测题稿' : '补测题稿已保存，等待验题')
+    try {
+      const accepted = await inspect(check, 'agent', prior, 'development')
+      delete run.probeDraft
+      return accepted
+    } catch (error) {
+      if (error instanceof CheckIssue || error instanceof NeedsClarification) delete run.probeDraft
+      if (error instanceof SubmissionIssue)
+        throw new SubmissionIssue('验题未提交有效结论。保留了未计分的题稿，沿用同一目的可以只重试验题。')
+      throw error
+    }
   }
   const validation = async (publicChecks: Check[], candidate = 0): Promise<Comparison[]> => {
     if (run.policy === 'trial') return []
+    // Keep the same public order as the final comparison list, which appends
+    // prior regressions only if they are not already present in development.
+    const unique = new Map<string, Check>()
+    for (const c of publicChecks) if (!unique.has(key(c))) unique.set(key(c), c)
+    publicChecks = [...unique.values()]
     // A decision exposed to the author, even just "did not pass", retires the
     // corresponding evidence. Keep it as a private regression check.
     const retired = new Map<string, Comparison>()
     for (const round of run.rounds ?? []) {
       const locked = round.comparisons.filter((c) => c.kind === 'validation')
-      if (round.candidate === candidate) return locked
+      if (round.candidate === candidate) {
+        // The writer may have added public probes before returning to the
+        // earlier candidate. Match the old evidence by content, not position.
+        if (round.evaluationPlan) {
+          const old = round.comparisons.filter((c) => c.kind !== 'validation').map((c) => key(c.check))
+          const current = publicChecks.map(key)
+          const plan = structuredClone(round.evaluationPlan)
+          for (const requirement of plan.requirements) {
+            requirement.publicChecks = requirement.publicChecks
+              .map((id) => current.indexOf(old[id - 1]) + 1)
+              .filter((id) => id > 0)
+          }
+          run.evaluationPlan = plan
+        } else delete run.evaluationPlan
+        return locked
+      }
       for (const old of locked)
         retired.set(key(old.check), {
           kind: 'validation',
@@ -196,10 +270,39 @@ export function trials(
           originalVerdict: old.originalVerdict,
         })
     }
+    const supplied = reserved.length > 0 && !retired.size
+    const independent = (run.policy ?? 'independent') === 'independent'
+    const noInput = run.fileTask && !Object.keys(run.fileTask.inputs).length
+    const noAutomaticFiles = noInput || publicChecks.some((c) => binary(c.fileTask))
+    if (independent && engines.planEvidence && !noAutomaticFiles) {
+      const assessment = { ...inputs(), publicChecks, generate: !supplied }
+      const contextDigest = createHash('sha256')
+        .update(JSON.stringify([run.goal, assessment.reference, publicChecks, assessment.generate]))
+        .digest('hex')
+      if (contextDigest !== run.evaluationPlan?.contextDigest) {
+        try {
+          const plan = await engines.planEvidence(assessment)
+          signal.throwIfAborted()
+          run.evaluationPlan = { ...plan, contextDigest }
+          report('已按需求和公开案例整理验收要求。')
+        } catch (e) {
+          signal.throwIfAborted()
+          if (!(e instanceof SubmissionIssue)) throw e
+          run.evaluationPlan = {
+            contextDigest,
+            unavailable: true,
+            requirements: [{ source: 'goal', requirement: run.goal, publicChecks: [] }],
+            targets: [],
+          }
+          report('未能核实需求与案例的对应关系。会继续检查已指定的用例，不据此推断独立改善。')
+        }
+      }
+    }
     const rows: Comparison[] = (run.reservedChecks ??= [])
-    const add = async (check: Check, userProvided: boolean) => {
+    const add = async (check: Check, userProvided: boolean, target?: EvaluationPlan['targets'][number]) => {
       const duplicate =
         publicChecks.some((c) => key(c) === key(check)) ||
+        rows.some((c) => key(c.check) === key(check)) ||
         records.usedForDevelopment(run.projectId!, check.prompt, check.fileTask)
       if (duplicate) throw new CheckIssue('验证场景与已用于改进的案例重合，需要另一条独立任务。')
       const c = await inspect(
@@ -209,10 +312,16 @@ export function trials(
         'validation',
       )
       if (records.previouslyChecked(run.projectId!, check.prompt, check.fileTask)) c.source = 'history'
+      if (target) {
+        target.status =
+          c.source !== 'history' && target.requirements.every((r) => c.review?.covers?.includes(r))
+            ? 'verified'
+            : 'unverified'
+      }
       rows.push(c)
       report('已保存独立验题结果')
     }
-    if (reserved.length && !retired.size) {
+    if (supplied) {
       for (const [i, c] of reserved.entries()) {
         if (i < rows.length) continue
         await add(
@@ -228,29 +337,45 @@ export function trials(
       }
     } else if (run.policy === 'repair' || run.policy === 'specified') {
       return [...retired.values()]
-    } else if (run.fileTask && !Object.keys(run.fileTask.inputs).length) {
-      report('当前任务只指定交付文件。若要独立验收，请补充一组不同的任务输入与期望文件。')
-    } else if (!rows.length) {
+    } else if (noAutomaticFiles) {
+      report(
+        noInput
+          ? '没有可变的输入文件，请另提供一组验收输入及期望。'
+          : '二进制文件不自动出题，请提供不同情形的验收输入及期望。',
+      )
+    } else {
       publicChecks = [...publicChecks, ...Array.from(retired.values(), (c) => c.check)]
-      report('独立会话依据用户要求准备未用于改进的新任务')
-      try {
-        const check = run.fileTask
-          ? await createFileProbe({
-              ...inputs(),
-              previous: publicChecks,
-              feedback,
-              purpose: '独立检验新数据中的不同业务条件组合或边界，保留文件结构。',
-            })
-          : await engines.createTask({
-              ...inputs(),
-              purpose: '选择对业务结果有影响、已有试用没有检验的实际情况。',
-              previous: publicChecks.map((c) => c.prompt),
-              feedback,
-            })
-        await add(check, false)
-      } catch (e) {
-        if (e instanceof CheckIssue || e instanceof SubmissionIssue) feedback = e.message
-        throw e
+      // Older embedders may supply task creation without a planning engine.
+      // In that case use their own criteria, never a fixed-size suite.
+      const targets: EvaluationPlan['targets'] =
+        run.evaluationPlan?.targets ??
+        [...new Set(run.criteria)].map((purpose) => ({ purpose, requirements: [] })).slice(rows.length)
+      if (!targets.length && !rows.length) report('没有找到可独立判定的新情形，请核对验收覆盖范围。')
+      for (const target of targets) {
+        if (target.status) continue
+        report('独立会话依据尚需检验的业务条件设计新任务。')
+        try {
+          const check = await generateCheck(
+            target.purpose,
+            [...publicChecks, ...rows.map((c) => c.check)],
+            feedback,
+          )
+          await add(check, false, target)
+          feedback = undefined
+        } catch (e) {
+          signal.throwIfAborted()
+          if (e instanceof NeedsClarification)
+            throw new NeedsClarification('请确认验收所依据的规则、例外及优先级，现有材料不足以确定结果。')
+          if (!(e instanceof CheckIssue || e instanceof SubmissionIssue)) throw e
+          if (!run.evaluationPlan) {
+            feedback = e.message
+            throw e
+          }
+          // Invalid generated cases are not evidence. Preserve already locked
+          // tasks and expose only the unmet public requirement to the user.
+          target.status = 'unverified'
+          report('有一项独立验收未通过验题，已标为未核实。')
+        }
       }
     }
     return [...retired.values(), ...rows]
