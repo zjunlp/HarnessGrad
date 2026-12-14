@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { ApiError, asRecord, postJson } from '../../core/http';
 import { usePollingResource } from '../../core/resources';
 import type { Run, Stage } from '../../../../../customization/contract';
+import { canResume, finished, newest } from './previewState';
+export { finished };
 
 export const previewHref = '/domain.html?preview=1';
 export const runHref = (id: string) => previewHref + '&run=' + encodeURIComponent(id);
 export const statusPath = '/api/preview/status';
 export const runsPath = '/api/preview/runs';
-export const finished = (stage: Stage) => stage === 'ready' || stage === 'unchanged' || stage === 'waiting'
-  || stage === 'failed' || stage === 'cancelled';
+export type RunControl = 'pause' | 'resume' | 'cancel';
 
 export function problem(reason: unknown, fallback: string) {
   const message = reason instanceof ApiError && asRecord(reason.payload)?.message;
@@ -18,6 +19,8 @@ export function problem(reason: unknown, fallback: string) {
 export function stageLabel(stage: Stage, t: (en: string, zh: string) => string) {
   return {
     queued: t('Queued', '排队中'),
+    pausing: t('Pausing', '正在暂停'),
+    paused: t('Paused', '已暂停'),
     planning: t('Reviewing requirements', '正在梳理需求'),
     baseline: t('Trying the original version', '正在试用原版'),
     designing: t('Preparing changes', '正在准备改动'),
@@ -33,63 +36,76 @@ export function stageLabel(stage: Stage, t: (en: string, zh: string) => string) 
   }[stage];
 }
 
-// A cancel response, the event stream and a fallback read can cross in flight.
-function newest(current?: Run, next?: Run) {
-  if (!current || !next) return current ?? next;
-  if (finished(current.stage) !== finished(next.stage)) return finished(current.stage) ? current : next;
-  if (next.updatedAt === current.updatedAt) return next.activities.length >= current.activities.length ? next : current;
-  return next.updatedAt >= current.updatedAt ? next : current;
-}
-
 export function usePreviewRun(id: string, initial?: Run) {
   const path = runsPath + '/' + encodeURIComponent(id);
   const [snapshot, setSnapshot] = useState(initial);
   const [pollOnly, setPollOnly] = useState(typeof EventSource === 'undefined');
-  const [cancelling, setCancelling] = useState(false);
-  const [cancelError, setCancelError] = useState<Error>();
+  const [pending, setPending] = useState<RunControl>();
+  const [controlError, setControlError] = useState<Error>();
   const [activating, setActivating] = useState(false);
   const [activationError, setActivationError] = useState<Error>();
   const query = usePollingResource<Run>(path, pollOnly ? 1800 : 0, {
-    enabled: !snapshot || pollOnly && !finished(snapshot.stage),
+    enabled: !snapshot || pollOnly,
     timeoutMs: 12000,
-    shouldPoll: (run, error) => (!run || !finished(run.stage))
-      && !(error instanceof ApiError && error.status === 404),
+    shouldPoll: (data, error) => {
+      const current = newest(data, snapshot);
+      return (!current || !finished(current.stage)) && !(error instanceof ApiError && error.status === 404);
+    },
   });
   const run = newest(query.data, snapshot);
   const follow = Boolean(run && !finished(run.stage) && !pollOnly);
+  const stale = useEffectEvent((update: Run) => newest(run, update) !== update);
   useEffect(() => {
     if (!follow) return;
     const events = new EventSource(path + '/events');
+    let closed = false;
     const fallback = () => {
+      if (closed) return;
+      closed = true;
       events.close();
       setPollOnly(true);
     };
     events.onerror = fallback;
     events.onmessage = event => {
+      if (closed) return;
       try {
         const update: Run = JSON.parse(event.data);
         if (update.id !== id) return fallback();
-        if (finished(update.stage)) events.close();
+        if (stale(update)) {
+          if (finished(update.stage)) fallback();
+          return;
+        }
+        if (finished(update.stage)) {
+          closed = true;
+          events.close();
+        }
         setSnapshot(previous => newest(previous, update));
       } catch {
         fallback();
       }
     };
-    return () => events.close();
+    return () => { closed = true; events.close(); };
   }, [follow, path, id]);
 
-  async function cancel() {
-    if (cancelling || !run || finished(run.stage)) return;
-    setCancelling(true);
-    setCancelError(undefined);
+  async function control(action: RunControl) {
+    if (pending || !run || run.stage === 'pausing') return;
+    if (action === 'resume' ? !canResume(run) : finished(run.stage)) return;
+    setPending(action);
+    setControlError(undefined);
     try {
-      const update = await postJson<Run>(path + '/cancel', {});
+      const update = await postJson<Run>(path + '/' + action, {});
+      if (update.id !== id) throw new Error();
       setSnapshot(previous => newest(previous, update));
+      if (action === 'resume') {
+        setPollOnly(typeof EventSource === 'undefined');
+        query.refresh();
+      }
     } catch (error) {
-      setCancelError(error instanceof Error ? error : new Error());
+      setControlError(error instanceof Error ? error : new Error());
       setPollOnly(true);
+      query.refresh();
     } finally {
-      setCancelling(false);
+      setPending(undefined);
     }
   }
 
@@ -108,5 +124,5 @@ export function usePreviewRun(id: string, initial?: Run) {
     }
   }
 
-  return { run, cancel, cancelling, cancelError, activate, activating, activationError, error: query.error, refresh: query.refresh };
+  return { run, control, pending, controlError, activate, activating, activationError, error: query.error, refresh: query.refresh };
 }

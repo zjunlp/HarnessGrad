@@ -5,16 +5,17 @@ import { Timeline, TimelineItem, TimelineMarker } from '../../components/primiti
 import { useI18n } from '../../core/preferences';
 import { EditDialog, Models } from './PreviewComposer';
 import type { AgentStep, Run } from '../../../../../customization/contract';
-import { finished, problem, runHref, stageLabel } from './service';
+import { finished, problem, runHref, runsPath, stageLabel, type RunControl } from './service';
+import { canResume, elapsedTime } from './previewState';
 import PreviewCases from './PreviewCases';
 import PreviewSkills, { components, selectedRevision } from './PreviewSkills';
 import './results.css';
 
 type RunProps = {
   run: Run;
-  cancel: () => void;
-  cancelling: boolean;
-  cancelError?: Error;
+  control: (action: RunControl) => void;
+  pending?: RunControl;
+  controlError?: Error;
   activate: () => void;
   activating: boolean;
   activationError?: Error;
@@ -30,7 +31,7 @@ function Elapsed({ run }: { run: Run }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [active]);
-  const seconds = Math.max(0, Math.floor(((active ? Math.max(now, run.updatedAt) : run.updatedAt) - run.createdAt) / 1000));
+  const seconds = Math.floor(elapsedTime(run, now) / 1000);
   const minutes = Math.floor(seconds / 60);
   return <span className="text-sm text-muted tabular-nums">
     {minutes > 0 && minutes + t('m ', ' 分 ')}{seconds % 60}{t('s', ' 秒')}
@@ -77,9 +78,19 @@ function AgentActions({ steps, active, time }: {
     inspect_skill: t('Inspect a Skill', '查看组件'),
     search_skills: t('Search Skills', '查找组件'),
     recall_project: t('Review project history', '查阅项目经验'),
+    search_knowledge: t('Find methods and experience', '检索方法与经验'),
+    read_knowledge: t('Read an entry', '查看知识条目'),
+    apply_method: t('Use a method', '引用方法'),
+    save_knowledge: t('Save an entry', '保存知识条目'),
+    revise_knowledge: t('Revise an entry', '修订知识条目'),
+    delete_knowledge: t('Delete an entry', '删除知识条目'),
     add_probe: t('Add a public case', '补充公开试用'),
     analyze_python: t('Analyze data', '分析数据'),
     search_web: t('Search literature', '检索文献'),
+    search_public_web: t('Search the web', '搜索公开网页'),
+    download_source: t('Download source', '下载资料'),
+    list_sources: t('List sources', '查看资料清单'),
+    read_source: t('Read source', '阅读资料'),
     fetch_source: t('Read an abstract', '查阅摘要'),
     compare_without: t('Test without a component', '移除组件做对照'),
     finish: t('Select a version', '确定版本'),
@@ -125,7 +136,7 @@ function AgentActions({ steps, active, time }: {
   </Timeline>;
 }
 
-function Progress({ run, cancel, cancelling, cancelError }: Pick<RunProps, 'run' | 'cancel' | 'cancelling' | 'cancelError'>) {
+function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' | 'control' | 'pending' | 'controlError'>) {
   const { language, t } = useI18n();
   const active = !finished(run.stage);
   const steps = run.steps ?? [];
@@ -143,7 +154,7 @@ function Progress({ run, cancel, cancelling, cancelError }: Pick<RunProps, 'run'
   return <>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <div className="flex items-center gap-2" role="status" id="preview-stage" data-stage={run.stage}>
-        <TimelineMarker tone={active ? 'live' : run.stage === 'failed' ? 'bad' : run.stage === 'waiting' ? 'warn' : run.stage === 'cancelled' ? 'muted' : 'ok'} />
+        <TimelineMarker tone={active ? 'live' : run.stage === 'failed' ? 'bad' : run.stage === 'waiting' || run.stage === 'paused' ? 'warn' : run.stage === 'cancelled' ? 'muted' : 'ok'} />
         <span className="text-sm font-semibold">{stageLabel(run.stage, t)}</span>
       </div>
       <Elapsed run={run} />
@@ -165,8 +176,19 @@ function Progress({ run, cancel, cancelling, cancelError }: Pick<RunProps, 'run'
       {run.restored !== undefined && run.mode === 'live' && <span className="ms-auto text-xs text-muted">
         {run.restored ? t('Fresh install verified', '已通过新项目重装检查') : t('Fresh install not verified', '新项目重装未通过检查')}
       </span>}
-      {active && <button type="button" className="btn btn--sm ms-auto" id="preview-cancel" onClick={cancel} disabled={cancelling}>
-        {cancelling ? t('Cancelling…', '正在取消…') : t('Cancel run', '取消运行')}
+      {active && <div className="ms-auto flex items-center gap-2">
+        <button type="button" className="btn btn--sm" id="preview-pause" onClick={() => control('pause')}
+          disabled={!!pending || run.stage === 'pausing'}>
+          {pending === 'pause' || run.stage === 'pausing' ? t('Pausing…', '正在暂停…') : t('Pause', '暂停')}
+        </button>
+        <button type="button" className="btn btn--ghost btn--sm" id="preview-cancel" onClick={() => control('cancel')}
+          disabled={!!pending || run.stage === 'pausing'}>
+          {pending === 'cancel' ? t('Cancelling…', '正在取消…') : t('Cancel run', '取消运行')}
+        </button>
+      </div>}
+      {canResume(run) && <button type="button" className="btn btn--primary ms-auto" id="preview-resume"
+        onClick={() => control('resume')} disabled={!!pending}>
+        {pending === 'resume' ? t('Resuming…', '正在继续…') : t('Resume from checkpoint', '从断点继续')}
       </button>}
     </div>
     {latest && <div id="preview-agent-steps" hidden={expanded !== 'steps'}
@@ -191,7 +213,7 @@ function Progress({ run, cancel, cancelling, cancelError }: Pick<RunProps, 'run'
       </Timeline>
     </div>}
     {run.error && <p role="alert" className="error">{run.error}</p>}
-    {active && cancelError && <p role="alert" className="error">{problem(cancelError, t('Could not cancel.', '无法取消运行。'))}</p>}
+    {controlError && <p role="alert" className="error">{problem(controlError, t('Could not update this run.', '未能更改运行状态。'))}</p>}
   </>;
 }
 
@@ -204,17 +226,21 @@ function sourceLink(url: string) {
   }
 }
 
-function Sources({ sources }: { sources: NonNullable<Run['sources']> }) {
+function Sources({ sources, runId }: { sources: NonNullable<Run['sources']>; runId: string }) {
   const { t } = useI18n();
   return <details className="preview-goal-details" id="preview-sources">
     <summary>{t('Sources', '查阅来源')} {sources.length}</summary>
     <ul className="mt-2 grid max-h-60 gap-3 overflow-auto rounded-lg bg-inset p-3 text-sm">
-      {sources.map(({ url, title, excerpt }, index) => {
+      {sources.map(({ url, title, excerpt, id, filename }, index) => {
         const href = sourceLink(url);
         return <li key={index}>
           {href ? <a href={href} target="_blank" rel="noopener noreferrer">{title || href}</a>
             : <span className="font-medium">{title || url}</span>}
           {title && <p className="text-xs text-muted">{url}</p>}
+          {id && filename && <a className="mt-1 inline-block text-xs" data-source-download={id}
+            href={runsPath + '/' + encodeURIComponent(runId) + '/sources/' + encodeURIComponent(id)} download={filename}>
+            {t('Download ', '下载 ')}{filename}
+          </a>}
           <p className="mt-1 whitespace-pre-wrap text-ink">{excerpt}</p>
         </li>;
       })}
@@ -305,7 +331,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
   const { t } = useI18n();
   const [dialog, setDialog] = useState<'skill' | FollowUp>();
   const close = () => setDialog(undefined);
-  const done = finished(run.stage);
+  const done = finished(run.stage) && run.stage !== 'paused';
   const skills = components(run);
   const retained = run.stage === 'unchanged';
   const count = run.attempts?.length ?? 0;
@@ -349,10 +375,10 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
         </div>
       </header>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted">
-        {run.codexVersion && <span>Codex {run.codexVersion}</span>}
+        {run.codexVersion && <span>{run.harness === 'pi' ? 'Pi' : 'Codex'} {run.codexVersion}</span>}
         <Models config={run} />
         <Requirements run={run} />
-        {!!run.sources?.length && <Sources sources={run.sources} />}
+        {!!run.sources?.length && <Sources sources={run.sources} runId={run.id} />}
         {chosen && !run.reuseSkill &&
           <button type="button" id="preview-selected-attempt" className="font-medium text-accent-ink hover:underline"
             onClick={() => setDialog('skill')} aria-haspopup="dialog">

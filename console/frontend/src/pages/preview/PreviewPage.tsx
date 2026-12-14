@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Skeleton } from '../../components/primitives/Feedback';
+import { Drawer } from '../../components/patterns/Drawer';
 import PageHeader from '../../components/primitives/PageHeader';
 import Popover from '../../components/primitives/Popover';
 import { SelectChevron } from '../../components/primitives/Select';
@@ -8,6 +9,8 @@ import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import PreviewComposer from './PreviewComposer';
 import PreviewRun from './PreviewRun';
+import RegistryPanel from './RegistryPanel';
+import KnowledgePanel from './KnowledgePanel';
 import type { Run, RunSummary, Status } from '../../../../../customization/contract';
 import { previewHref, problem, runHref, runsPath, stageLabel, statusPath, usePreviewRun } from './service';
 import './preview.css';
@@ -60,19 +63,32 @@ function History({ current }: { current?: string }) {
   </Popover>;
 }
 
-function Header({ runId, offline }: { runId?: string; offline?: boolean }) {
+function Header({ runId, offline, onRegistryClose }: { runId?: string; offline?: boolean; onRegistryClose?: () => void }) {
   const { t } = useI18n();
   const title = t('Quick customization', '快速定制');
+  const [panel, setPanel] = useState<'library' | 'knowledge'>();
+  const titles = { library: t('Skill library', '技能管理'), knowledge: t('Methods and experience', '方法与经验') };
+  function close() {
+    if (panel === 'library') onRegistryClose?.();
+    setPanel(undefined);
+  }
   useEffect(() => {
     document.title = 'HarnessGrad | ' + title;
   }, [title]);
-  return <PageHeader title={title} badge={offline &&
+  return <><PageHeader title={title} badge={offline &&
     <span className="badge badge--warn">{t('Offline simulation', '离线模拟')}</span>}
     actions={<>
       <a className="btn btn--ghost text-muted" href="/domain.html">{t('Legacy workflow', '旧版定制流程')}</a>
+      {(['library', 'knowledge'] as const).map(name => <button key={name} type="button" className="btn btn--ghost"
+        id={'preview-' + name} aria-haspopup="dialog" onClick={() => setPanel(name)}>{titles[name]}</button>)}
       {runId && <a className="btn" href={previewHref}>{t('New customization', '新建定制')}</a>}
       <History current={runId} />
-    </>} />;
+    </>} />
+    {panel && <Drawer open id={'preview-' + panel + '-view'} onClose={close} closeLabel={t('Close', '关闭')}
+      labelledBy="preview-manager-heading" header={<h2 id="preview-manager-heading" className="text-lg font-semibold">{titles[panel]}</h2>}>
+      {panel === 'library' ? <RegistryPanel runId={runId} /> : <KnowledgePanel runId={runId} />}
+    </Drawer>}
+  </>;
 }
 
 function Session({ id, initial, onCreated }: { id: string; initial?: Run; onCreated: (run: Run) => void }) {
@@ -95,10 +111,10 @@ function Landing({ onCreated }: { onCreated: (run: Run) => void }) {
   const { t } = useI18n();
   const status = useResource<Status>(statusPath, { timeoutMs: 12000 });
   return <>
-    <Header offline={status.data?.mode === 'offline'} />
+    <Header offline={status.data?.mode === 'offline'} onRegistryClose={status.refresh} />
     <section id="preview-create" className="m-auto w-full max-w-[760px] py-6">
       <h2 className="text-center text-2xl font-semibold tracking-tight text-balance">
-        {t('What would you like Codex to do?', '你想让 Codex 学会什么？')}
+        {t('What would you like your agent to do?', '你想让 Agent 学会什么？')}
       </h2>
       <p className="mt-2 mb-5 text-center text-sm text-balance text-muted">
         {t('Start with a goal. Try the original first, then compare the results before keeping a change.',

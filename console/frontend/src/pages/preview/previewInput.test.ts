@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Run } from '../../../../../customization/contract';
+import type { Run, Status } from '../../../../../customization/contract';
 
-const { initialInput, startRequest, changeTrial, checkIssue } =
+const { initialInput, startRequest, changeTrial, checkIssue, harnessOptions } =
   await import(new URL('./previewInput.ts', import.meta.url).href) as typeof import('./previewInput');
 
 const version = 'test-codex';
@@ -83,4 +83,91 @@ test('rejects incomplete private rows and overlap with the trial or another priv
   assert.equal(checkIssue({ ...draft, checks: [check, { ...check, prompt: 'other', expected: ' ' }] }), 'incomplete');
   assert.equal(checkIssue({ ...draft, checks: [check, { ...check, prompt: '  held-out-42  ' }] }), 'duplicate');
   assert.equal(checkIssue({ ...draft, checks: [check, { ...check, prompt: 'Ｂ\n   A' }] }), 'duplicate');
+});
+
+const { canResume, finished, newest, elapsedTime } =
+  await import(new URL('./previewState.ts', import.meta.url).href) as typeof import('./previewState');
+
+test('harness installations come from service status, with a Codex fallback for older services', () => {
+  const status: Status = {
+    codexVersion: version, mode: 'offline', actor: '', planner: '', available: true, example: { goal: '', trial: '' },
+  };
+  const codex = { id: 'codex' as const, versions: [version] };
+  assert.deepEqual(harnessOptions(status), [codex]);
+  const pi = { id: 'pi' as const, versions: ['1.0', '2.0'] };
+  assert.deepEqual(harnessOptions({ ...status, harnesses: [pi] }), [pi]);
+  assert.deepEqual(harnessOptions({ ...status, harnesses: [codex, pi] }), [codex, pi]);
+  const edit = { parent: { ...parent, harness: pi.id } };
+  const input = initialInput(edit);
+  assert.equal(startRequest(input, edit, '2.0', '').harness, 'pi');
+  assert.equal(startRequest(input, edit, version, '', 'codex').harness, 'codex');
+});
+
+const trialFiles = {
+  inputs: { 'data/events.csv': 'code,year\r\nA,2024\r\n', 'order.txt': 'asc' },
+  outputs: { 'counts.json': '{"A":1}\n', 'codes.txt': 'A\n' },
+};
+const privateFiles = {
+  inputs: { 'data/events.csv': 'code,year\r\nprivate,2025\r\n', 'order.txt': 'asc' },
+  outputs: { 'counts.json': '{"private":1}\n', 'codes.txt': 'private\n' },
+};
+
+test('file tasks preserve names and line endings and isolate private files from the public task', () => {
+  const prior = { ...parent, fileTask: trialFiles, validation: { prompt: parent.trial!, expected: '', fileTask: privateFiles } };
+  const edit = { parent: prior, clarify: true };
+  const input = initialInput(edit);
+  assert.equal(checkIssue(input), undefined);
+  const { validation, ...rest } = startRequest(input, edit, '1.0', 'Answer', 'pi');
+  assert.deepEqual(validation, prior.validation);
+  assert.deepEqual(rest.fileTask, trialFiles);
+  assert.equal(rest.harness, 'pi');
+  assert.equal(rest.codexVersion, '1.0');
+  assert.ok(!('expected' in rest || 'exact' in rest));
+  assert.doesNotMatch(JSON.stringify(rest), /private/);
+  const omit = { parent: prior, omitSkill: 'sample', reuseSkill: true };
+  const replay = startRequest(initialInput(omit), omit, version, '');
+  assert.deepEqual(replay.fileTask, trialFiles);
+  assert.ok(!('validation' in replay));
+});
+
+test('duplicate detection ignores output changes and input order but allows different file contents', () => {
+  const prior = { ...parent, fileTask: trialFiles, validation: { prompt: ' Ｂ  A ', expected: '', fileTask: privateFiles } };
+  const draft = initialInput({ parent: prior, clarify: true });
+  assert.equal(checkIssue(draft), undefined);
+  draft.checks[0].files!.inputs = draft.files!.inputs.slice().reverse();
+  assert.equal(checkIssue(draft), 'duplicate');
+});
+
+test('file tasks require a prompt and unique output paths, with optional inputs', () => {
+  const draft = initialInput({ parent: { ...parent, fileTask: trialFiles } });
+  const empty = { inputs: [], outputs: [] };
+  assert.equal(checkIssue({ ...draft, trial: '' }), 'trial');
+  assert.equal(checkIssue({ ...draft, files: empty }), 'output');
+  const row = { name: 'result.txt', content: '' };
+  assert.equal(checkIssue({ ...draft, files: { ...empty, outputs: [row] } }), undefined);
+  assert.equal(checkIssue({ ...draft, files: { inputs: [row], outputs: [{ ...row, name: 'Result.TXT' }] } }), 'collision');
+  assert.equal(checkIssue({ ...draft, files: { ...empty, outputs: [{ ...row, name: '../result.txt' }] } }), 'path');
+  assert.equal(checkIssue({ ...draft, files: { ...empty, outputs: [{ ...row, content: '\0' }] } }), 'binary');
+});
+
+test('a resumed run supersedes a delayed pause without counting time spent paused', () => {
+  const paused: Run = { ...parent, stage: 'paused', updatedAt: 30, elapsedMs: 20, resumable: true };
+  const resumed: Run = { ...paused, stage: 'queued', resumedAt: 100, updatedAt: 100 };
+  const pausing: Run = { ...resumed, stage: 'pausing' };
+  assert.equal(finished(paused.stage), true);
+  assert.equal(finished(pausing.stage), false);
+  assert.equal(canResume(paused), true);
+  assert.equal(canResume(resumed), false);
+  assert.equal(canResume({ ...paused, stage: 'failed' }), true);
+  assert.equal(canResume({ ...paused, resumable: false }), false);
+  assert.equal(newest(paused, resumed), resumed);
+  assert.equal(newest(resumed, paused), resumed);
+  assert.equal(newest(pausing, resumed), pausing);
+  assert.equal(newest(resumed, pausing), pausing);
+  assert.equal(elapsedTime(paused, 150), 20);
+  assert.equal(elapsedTime(resumed, 150), 70);
+  const sameTick = { ...resumed, updatedAt: paused.updatedAt, activities: [{ at: 30, role: 'service' as const, text: 'Resumed' }] };
+  assert.equal(newest(paused, sameTick), sameTick);
+  assert.equal(newest(sameTick, paused), sameTick);
+  assert.equal(elapsedTime({ ...parent, createdAt: 4, updatedAt: 13 }, 20), 9);
 });

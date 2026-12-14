@@ -6,10 +6,10 @@ import { navigate, useNavigationGuard } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
-import type { Run, Status } from '../../../../../customization/contract';
+import type { Harness, Run, Status } from '../../../../../customization/contract';
 import PreviewCatalog from './PreviewCatalog';
 import { CaseFields, ReferenceField } from './PreviewFields';
-import { changeTrial, checkIssue, initialInput, startRequest, type Draft, type Edit } from './previewInput';
+import { changeTrial, checkIssue, harnessOptions, initialInput, startRequest, type Draft, type Edit } from './previewInput';
 import { problem, runHref, runsPath, statusPath } from './service';
 
 type ComposerProps = Edit & {
@@ -39,6 +39,7 @@ export default function PreviewComposer(props: ComposerProps) {
   const withCheck = draft.checks.length > 0;
   const issue = checkIssue(draft);
   const [version, setVersion] = useState(parent?.codexVersion || '');
+  const [choice, setChoice] = useState<Harness | undefined>(parent ? parent.harness ?? 'codex' : undefined);
   const [pending, setPending] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
@@ -46,25 +47,38 @@ export default function PreviewComposer(props: ComposerProps) {
   const request = useRef<AbortController | null>(null);
   const leaving = useRef(false);
   const config = status.data;
-  const versions = config?.codexVersions?.length ? config.codexVersions : config?.codexVersion ? [config.codexVersion] : [];
-  const selected = version || config?.codexVersion || versions[0] || '';
-  const missing = Boolean(config && selected && !versions.includes(selected));
+  const options = harnessOptions(config);
+  const defaultHarness = options.find(row => row.id === 'codex' && row.versions.length)?.id
+    ?? options.find(row => row.versions.length)?.id ?? 'codex';
+  const harness = choice ?? defaultHarness;
+  const label = harness === 'pi' ? 'Pi' : 'Codex';
+  const versions = options.find(row => row.id === harness)?.versions ?? [];
+  const selected = version || (harness === 'codex' && versions.includes(config?.codexVersion ?? '') && config?.codexVersion)
+    || versions[0] || '';
+  const missing = Boolean(config && !versions.includes(selected));
   const busy = pending || reading;
   const dirty = (Object.keys(draft) as (keyof Draft)[]).some(key => key === 'checks'
     ? draft.checks.length !== original.checks.length || draft.checks.some((row, i) =>
-      row.prompt !== original.checks[i].prompt || row.expected !== original.checks[i].expected || row.exact !== original.checks[i].exact)
+      row.prompt !== original.checks[i].prompt || row.expected !== original.checks[i].expected
+      || row.exact !== original.checks[i].exact || row.files !== original.checks[i].files)
     : draft[key] !== original[key])
+    || harness !== (parent ? parent.harness ?? 'codex' : defaultHarness)
     || (!!version && version !== (parent?.codexVersion || config?.codexVersion));
   const startLabel = clarify ? t('Continue customization', '继续定制')
     : reuseSkill ? t('Compare answers', '开始对比') : t('Start customization', '开始定制');
   const unavailable = status.error ? problem(status.error, t('Could not check service status.', '无法获取服务状态。'))
     : config && !config.available ? config.problem || t('Customization unavailable.', '定制服务暂不可用。') : '';
-  const invalid = missing ? t('This Codex version is no longer installed.', '这个 Codex 版本已不在安装列表中。')
-    : draft.expected.trim() && !draft.trial.trim() ? t('Add the input for this expected result.', '请补充这份预期结果对应的试用输入。')
-      : issue === 'incomplete'
-        ? t('Enter both parts of the private check, or remove it.', '请填写独立验收的输入和预期结果，或移除此项。')
-        : issue === 'duplicate'
-          ? t('Use a different input for each check and the test case.', '每条验收输入都应与试用题和其他验收题不同。') : '';
+  const invalid = missing ? t(`This ${label} version is no longer installed.`, `这个 ${label} 版本已不在安装列表中。`)
+    : !draft.files && draft.expected.trim() && !draft.trial.trim() ? t('Add the input for this expected result.', '请补充这份预期结果对应的试用输入。')
+      : issue ? {
+        incomplete: t('Fill in the private input and expected result.', '请填写独立验收的输入和预期结果。'),
+        duplicate: t('Use a different task or input files for each check.', '请为每条验收更换题目或输入文件。'),
+        trial: t('Describe the file task.', '请在试用输入中说明要完成的文件任务。'),
+        output: t('Add an expected output file.', '请添加预期文件。'),
+        path: t('Use a relative file name with no hidden paths.', '请填写文件名或相对路径，不能使用隐藏路径。'),
+        collision: t('Use a different path for each input and output file.', '输入文件和预期文件的路径不能重复。'),
+        binary: t('Use UTF-8 text files.', '请使用 UTF-8 文本文件。'),
+      }[issue] : '';
   const requirement = status.loading ? t('Checking service…', '正在检查服务…')
     : unavailable || invalid || (!draft.goal.trim() ? t('Enter a goal', '请填写定制需求')
       : clarify && !draft.reply.trim() ? t('Reply to the question', '请补充问题的答案')
@@ -82,13 +96,13 @@ export default function PreviewComposer(props: ComposerProps) {
   }
 
   function addCheck() {
-    update({ checks: [...draft.checks, { key: nextCheck.current++, prompt: '', expected: '', exact: false }] });
+    update({ checks: [...draft.checks, { key: nextCheck.current++, prompt: '', expected: '', exact: false, files: undefined }] });
   }
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (request.current || disabled) return;
-    const body = startRequest(draft, edit, selected, t('My answer', '补充说明'));
+    const body = startRequest(draft, edit, selected, t('My answer', '补充说明'), harness);
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
@@ -118,7 +132,7 @@ export default function PreviewComposer(props: ComposerProps) {
     goalField.current?.focus();
   }
 
-  const fields = { draft, update, busy };
+  const fields = { draft, update, busy, onReading: setReading };
   const dialog = useDialog(Boolean(parent));
   const form = <form aria-busy={busy} onSubmit={start} onKeyDown={event => {
     if (event.key !== 'Enter' || (!event.metaKey && !event.ctrlKey) || event.altKey || event.shiftKey ||
@@ -131,8 +145,8 @@ export default function PreviewComposer(props: ComposerProps) {
         <span className={parent ? 'field__label' : 'sr-only'}>{t('Customization goal', '定制需求')}</span>
         <textarea id="preview-goal" className={parent ? 'textarea text-sm' : 'preview-goal'} rows={clarify ? 2 : 4}
           ref={goalField} autoFocus={Boolean(parent && !clarify)} required readOnly={busy} value={draft.goal}
-          placeholder={t('Describe a task, the rules Codex should follow and the result you want.',
-            '写下你希望 Codex 做的事、要遵守的规则和期望的输出格式…')}
+          placeholder={t(`Describe the task, the rules ${label} should follow and the result you want.`,
+            `写下你希望 ${label} 做的事、要遵守的规则和期望的输出格式…`)}
           onChange={event => update({ goal: event.currentTarget.value })} />
       </label>}
       {clarify && <label className="field">
@@ -154,17 +168,17 @@ export default function PreviewComposer(props: ComposerProps) {
         <CaseFields {...fields} required={reuseSkill} autoFocus={Boolean(reuseSkill || !parent && !draft.trial)}
           onTrial={value => update(changeTrial(original, draft, value))} remove={reuseSkill ? undefined : () => {
             setWithTrial(false);
-            update({ trial: '', expected: '', exact: false });
+            update({ trial: '', expected: '', exact: false, files: undefined });
           }} />
-        {original.expected && draft.trial !== original.trial && !draft.expected && <p className="field__hint">
+        {!draft.files && original.expected && draft.trial !== original.trial && !draft.expected && <p className="field__hint">
           {t('The previous expected result was cleared for this input.', '换题后已清空上次的预期结果。')}{' '}
           <button type="button" className="text-accent-ink" disabled={busy}
-            onClick={() => update({ trial: original.trial, expected: original.expected, exact: original.exact })}>
+            onClick={() => update({ trial: original.trial, expected: original.expected, exact: original.exact, files: original.files })}>
             {t('Restore previous case', '恢复原试用题')}</button>
         </p>}
       </>}
       {withReference && !reuseSkill && <ReferenceField {...fields} autoFocus={!original.reference}
-        onReading={setReading} remove={() => { setWithReference(false); update({ reference: '' }); }} />}
+        remove={() => { setWithReference(false); update({ reference: '' }); }} />}
       {!omitSkill && draft.checks.map((check, index) => <CaseFields {...fields}
         key={check.key} validationIndex={index} autoFocus={check.key >= original.checks.length}
         remove={() => update({ checks: draft.checks.filter(item => item.key !== check.key) })} />)}
@@ -204,11 +218,20 @@ export default function PreviewComposer(props: ComposerProps) {
           {busy && <span className="text-sm text-muted" role="status">
             {reading ? t('Reading file…', '正在读文件…') : t('Starting…', '正在启动…')}
           </span>}
-          {selected && <Select id="preview-version" aria-label={t('Installed Codex version', '已安装的 Codex 版本')}
+          {config && <Select id="preview-harness" aria-label={t('Harness', '底座')}
+            className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
+            value={harness} onValueChange={value => {
+              setChoice(value as Harness);
+              setVersion(value === (parent?.harness ?? 'codex') ? parent?.codexVersion ?? '' : '');
+              setError('');
+            }}
+            options={[...(!options.some(row => row.id === harness) ? [{ value: harness, label, disabled: true }] : []),
+              ...options.map(({ id, versions }) => ({ value: id, label: id === 'pi' ? 'Pi' : 'Codex', disabled: !versions.length }))]} />}
+          {selected && <Select id="preview-version" aria-label={t(`Installed ${label} version`, `已安装的 ${label} 版本`)}
             className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
             value={selected} onValueChange={value => { setVersion(value); setError(''); }}
-            options={[...(missing ? [{ value: selected, label: 'Codex ' + selected, disabled: true }] : []),
-              ...versions.map(value => ({ value, label: 'Codex ' + value }))]} />}
+            options={[...(missing ? [{ value: selected, label: selected, disabled: true }] : []),
+              ...versions.map(value => ({ value, label: value }))]} />}
           {parent && <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
             {t('Cancel', '取消')}
           </button>}
@@ -226,7 +249,7 @@ export default function PreviewComposer(props: ComposerProps) {
       </div>
     </div>
     {config && <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted [overflow-wrap:anywhere]">
-      {!parent && !draft.goal && !draft.trial && !draft.expected && !draft.reference && !withCheck && config.example &&
+      {!parent && !draft.goal && !draft.trial && !draft.expected && !draft.reference && !draft.files && !withCheck && config.example &&
         <button type="button" id="preview-example" className="btn btn--ghost btn--sm rounded-full text-accent-ink"
           disabled={busy} onClick={fillExample}>
           <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none"

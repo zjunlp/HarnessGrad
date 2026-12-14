@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { FieldError } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
 import type { Draft } from './previewInput';
+import { FileFields } from './PreviewFiles';
 
 type Props = {
   draft: Draft;
@@ -17,8 +18,8 @@ function Remove({ onClick, label, disabled }: { onClick: () => void; label: stri
     onClick={onClick}>{t('Remove', '移除')}</button>;
 }
 
-export function CaseFields({ draft, update, busy, remove, autoFocus, validationIndex, required, onTrial }:
-  Props & { validationIndex?: number; required?: boolean; onTrial?: (value: string) => void }) {
+export function CaseFields({ draft, update, busy, remove, autoFocus, validationIndex, required, onTrial, onReading }:
+  Props & { validationIndex?: number; required?: boolean; onTrial?: (value: string) => void; onReading: (value: boolean) => void }) {
   const { t } = useI18n();
   const check = validationIndex === undefined ? undefined : draft.checks[validationIndex];
   const validation = Boolean(check);
@@ -28,6 +29,7 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
   const questionId = validation ? 'preview-validation-prompt' + suffix : 'preview-trial';
   const answerId = validation ? 'preview-validation-expected' + suffix : 'preview-expected';
   const expected = check?.expected ?? draft.expected;
+  const files = check ? check.files : draft.files;
   const exact = check?.exact ?? draft.exact;
   function updateCheck(patch: Partial<Draft['checks'][number]>) {
     update({ checks: draft.checks.map((row, index) => index === validationIndex ? { ...row, ...patch } : row) });
@@ -41,38 +43,44 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
         ? t('Remove private check', '移除独立验收') + label : t('Remove test input', '移除试用输入')} />}
     </div>
     {ordinal === 1 && <p className="field__hint" id={questionId + '-hint'}>
-      {validation ? t('Every check must pass. The designer sees none of these cases. Codex gets each question, and only the evaluator gets its expected result.',
-        '每条都需通过。验收题不参与定制，答题模型只收到题目，预期结果仅交给评分方。')
+      {validation ? t('These checks are withheld during customization. The answering model cannot see the expected results.',
+        '验收题不参与定制，答题模型看不到预期结果。')
+        : files ? t('The designer sees the expected files. The answering model gets the task, inputs and output paths.',
+          '定制 Agent 可查看预期文件。答题模型只收到任务、输入文件和交付路径。')
         : required ? t('Both versions get this input. The example can be used for development. Skills stay fixed.',
           '试用题可用于定制。两版收到同一条输入，本次不改 Skill。')
           : t('The customization agent sees this example and expected result. Leave the input blank to generate one.',
             '定制 Agent 能看到试用题和预期结果。留空时自动出题。')}
     </p>}
     <textarea id={questionId} className="preview-trial textarea bg-inset text-sm" rows={3}
-      aria-describedby={validation ? 'preview-validation-prompt-hint' : 'preview-trial-hint'} required={required || validation} autoFocus={autoFocus}
+      aria-describedby={validation ? 'preview-validation-prompt-hint' : 'preview-trial-hint'} required={required || validation || !!files} autoFocus={autoFocus}
       autoComplete="off" readOnly={busy} value={check?.prompt ?? draft.trial}
       onChange={event => validation ? updateCheck({ prompt: event.currentTarget.value }) : onTrial?.(event.currentTarget.value)}
       placeholder={validation ? t('A different input reserved for the final check', '另写一条留给验收的新任务')
-        : t('Paste a task you would normally give Codex', '粘贴一条平时会交给 Codex 的任务')} />
-    <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
-      <label htmlFor={answerId} className="field__label">{validation ? t('Expected result for validation', '验收预期结果') + label
-        : t('Expected result (optional)', '试用预期结果（选填）')}</label>
-      <label className="inline-flex items-center gap-1.5 text-xs text-muted">
-        <input type="checkbox" id={validation ? 'preview-validation-exact' + suffix : 'preview-exact'}
-          disabled={busy || !expected.trim()} checked={exact}
-          onChange={event => (validation ? updateCheck : update)({ exact: event.currentTarget.checked })} />
-        {t('Exact match', '完全匹配')}
-      </label>
-    </div>
-    <textarea className="textarea text-sm" id={answerId} rows={2} value={expected} readOnly={busy}
-      required={validation} autoComplete="off" onChange={event => {
-        const value = event.currentTarget.value;
-        (validation ? updateCheck : update)({ expected: value, exact: !!value.trim() && exact });
-      }} placeholder={t('Describe what counts as correct, or give the exact text to match.',
-        '写下判断标准。需要完全匹配时，填入完整的正确输出。')} />
-    {exact && <p className="field__hint">
-      {t('Spaces and line breaks must also match.', '空格和换行也需要完全一致。')}
-    </p>}
+        : t('Paste a task you would normally give the agent', '粘贴一条平时会交给 Agent 的任务')} />
+    <FileFields id={questionId} busy={busy} files={files} onReading={onReading}
+      onChange={files => (validation ? updateCheck : update)({ files })} />
+    {!files && <>
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
+        <label htmlFor={answerId} className="field__label">{validation ? t('Expected result for validation', '验收预期结果') + label
+          : t('Expected result (optional)', '试用预期结果（选填）')}</label>
+        <label className="inline-flex items-center gap-1.5 text-xs text-muted">
+          <input type="checkbox" id={validation ? 'preview-validation-exact' + suffix : 'preview-exact'}
+            disabled={busy || !expected.trim()} checked={exact}
+            onChange={event => (validation ? updateCheck : update)({ exact: event.currentTarget.checked })} />
+          {t('Exact match', '完全匹配')}
+        </label>
+      </div>
+      <textarea className="textarea text-sm" id={answerId} rows={2} value={expected} readOnly={busy}
+        required={validation} autoComplete="off" onChange={event => {
+          const value = event.currentTarget.value;
+          (validation ? updateCheck : update)({ expected: value, exact: !!value.trim() && exact });
+        }} placeholder={t('Describe what counts as correct, or give the exact text to match.',
+          '写下判断标准。需要完全匹配时，填入完整的正确输出。')} />
+      {exact && <p className="field__hint">
+        {t('Spaces and line breaks must also match.', '空格和换行也需要完全一致。')}
+      </p>}
+    </>}
   </section>;
 }
 

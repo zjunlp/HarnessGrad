@@ -3,6 +3,7 @@ import { Copyable } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
 import type { Answer, Comparison, Run, TaskReview, Verdict } from '../../../../../customization/contract';
 import { finished } from './service';
+import { FileContents } from './PreviewFiles';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -100,6 +101,7 @@ export function AnswerBody({ answer, verdict, id, original = false }: {
   const { t, language } = useI18n();
   return <>
     <div className="text-sm/6 whitespace-pre-wrap" id={id}>{answer.output}</div>
+    <FileContents files={answer.artifacts} label={t('Actual output files', '实际交付文件')} actual />
     {verdict && <div className="mt-3 flex items-baseline gap-2 border-t border-line pt-3">
       <span className={'badge shrink-0 ' + ({ pass: 'badge--ok', fail: 'badge--bad', uncertain: 'badge--warn' })[verdict.status]}>
         {verdictLabel(verdict, t)}
@@ -121,7 +123,8 @@ function Pair({ run, row, archived = false }: { run: Run; row?: Comparison; arch
   const { t } = useI18n();
   const ablation = row?.kind === 'ablation' || Boolean(run.omitSkill);
   const prompt = row ? row.check.prompt : run.trial;
-  const expected = row ? row.check.expected : run.expected;
+  const files = row ? row.check.fileTask : run.fileTask;
+  const expected = !files && (row ? row.check.expected : run.expected);
   const exact = row ? row.check.match === 'exact' : run.exact;
   const active = !archived && !finished(run.stage);
   const original = row ? row.original : run.original;
@@ -151,6 +154,10 @@ function Pair({ run, row, archived = false }: { run: Run; row?: Comparison; arch
         <div className="max-h-44 overflow-auto text-sm/6 whitespace-pre-wrap" id={archived ? undefined : 'preview-expected-result'}>{expected}</div>
       </div>}
     </div>
+    {files && <div className={Object.keys(files.inputs).length ? 'preview-file-columns' : undefined}>
+      <FileContents files={files.inputs} label={t('Input files', '输入文件')} />
+      <FileContents files={files.outputs} label={t('Expected output files', '预期交付文件')} />
+    </div>}
     {row?.error && <p role="alert" className="error">{row.error}</p>}
     <div className={originalOnly ? undefined : 'preview-comparison'}>
       {(originalOnly ? [original] : [original, candidate]).map((answer, index) => {
@@ -161,7 +168,8 @@ function Pair({ run, row, archived = false }: { run: Run; row?: Comparison; arch
           {answer ? <AnswerBody id={archived ? undefined : index ? 'preview-candidate' : 'preview-original'} answer={answer} original={!index}
             verdict={verdict} />
             : <p className="py-6 text-center text-sm text-muted" role="status">
-              {active && !row?.error ? t('Waiting for an answer…', '等待回答…') : t('No answer recorded.', '没有收到回答。')}
+              {run.stage === 'paused' ? t('Paused', '已暂停')
+                : active && !row?.error ? t('Waiting for an answer…', '等待回答…') : t('No answer recorded.', '没有收到回答。')}
             </p>}
         </article>;
       })}
@@ -211,7 +219,7 @@ export default function PreviewCases({ run }: { run: Run }) {
       </h2>
       {!!improvements && <span className="text-ok">{t('Improved', '改善')} {improvements}</span>}
       {!!regressions && <span className="text-bad">{t('Regressed', '退步')} {regressions}</span>}
-      {!active && !rows.some(item => item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap' && item.originalVerdict) && <span className="text-xs text-muted">
+      {!active && run.stage !== 'paused' && !rows.some(item => item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap' && item.originalVerdict) && <span className="text-xs text-muted">
         {t('No independent validation', '未独立验证')}
       </span>}
     </div>
