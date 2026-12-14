@@ -1,10 +1,11 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 import type { Answer, Check, FileTask, Verdict } from '../contract.ts'
 import type { ActorInput } from './actor.ts'
 import { compareFile, validateExpectedFile } from './file-content.ts'
 
+const runnerSource = readFileSync(new URL('./file-runner.ts', import.meta.url))
 export type ActorFiles = { inputs: Record<string, string>; outputs: string[] }
 
 function record(value: unknown): value is Record<string, string> {
@@ -22,9 +23,20 @@ function text(value: unknown): value is string {
 function validatePaths(paths: string[]) {
   const seen = new Set<string>()
   for (const path of paths) {
-    if (!text(path) || Buffer.byteLength('/work/' + path) >= 4096 ||
-        path.split('/').some(part => !part.trim() || part.startsWith('.') || Buffer.byteLength(part) > 255 ||
-          /[\\:\p{Cc}\p{Cf}]/u.test(part) || /^(?:agents(?:\.override)?\.md|__proto__|prototype|constructor)$/i.test(part))) {
+    if (
+      !text(path) ||
+      Buffer.byteLength('/work/' + path) >= 4096 ||
+      path
+        .split('/')
+        .some(
+          (part) =>
+            !part.trim() ||
+            part.startsWith('.') ||
+            Buffer.byteLength(part) > 255 ||
+            /[\\:\p{Cc}\p{Cf}]/u.test(part) ||
+            /^(?:agents(?:\.override)?\.md|__proto__|prototype|constructor)$/i.test(part),
+        )
+    ) {
       throw new Error('文件名必须是 /work 内的相对路径，不能使用隐藏目录、配置文件或上级目录。')
     }
     const key = path.normalize().toLowerCase()
@@ -72,8 +84,8 @@ export function gradeFiles(check: Check, answer: Answer): Verdict {
   const { outputs } = check.fileTask
   const actual = answer.artifacts
   if (!record(actual)) return { status: 'fail', reason: '未收到可核对的交付文件。' }
-  const missing = Object.keys(outputs).filter(name => !Object.hasOwn(actual, name))
-  const extra = Object.keys(actual).filter(name => !Object.hasOwn(outputs, name))
+  const missing = Object.keys(outputs).filter((name) => !Object.hasOwn(actual, name))
+  const extra = Object.keys(actual).filter((name) => !Object.hasOwn(outputs, name))
   if (missing.length || extra.length) {
     const reasons = []
     if (missing.length) reasons.push('缺少 ' + missing.length + ' 个文件，首个为「' + missing[0] + '」。')
@@ -85,14 +97,19 @@ export function gradeFiles(check: Check, answer: Answer): Verdict {
     const difference = compareFile(name, expected, actual[name])
     if (difference) return { status: 'fail', reason: '「' + name + '」' + difference }
   }
-  return { status: 'pass', reason: '已核对全部 ' + Object.keys(outputs).length + ' 个文件，文件名和内容均符合要求。' }
+  return {
+    status: 'pass',
+    reason: '已核对全部 ' + Object.keys(outputs).length + ' 个文件，文件名和内容均符合要求。',
+  }
 }
 
 export function filePrompt(prompt: string, files?: ActorFiles): string {
   if (!files) return prompt
   validatePublic(files)
   return [
-    prompt, '', '请在 /work 中用实际文件交付，以下路径均相对 /work。',
+    prompt,
+    '',
+    '请在 /work 中用实际文件交付，以下路径均相对 /work。',
     '只读输入文件 ' + JSON.stringify(Object.keys(files.inputs)),
     '请仅生成以下 UTF-8 文件 ' + JSON.stringify(files.outputs),
     '按需创建子目录。中间文件放到 /tmp。完成后简短说明交付情况。',
@@ -104,10 +121,18 @@ export function filePrompt(prompt: string, files?: ActorFiles): string {
 export async function stageInputFiles(root: string, files?: ActorFiles): Promise<string[]> {
   if (!files) return []
   validatePublic(files)
-  const runner = fileURLToPath(new URL('./file-runner.ts', import.meta.url))
+  const runner = join(root, 'file-runner.ts')
+  await writeFile(runner, runnerSource, { flag: 'wx', mode: 0o400 })
   const manifest = join(root, 'input-manifest.json')
   const names = Object.keys(files.inputs)
-  const options = ['--ro-bind', runner, '/run/file-runner.ts', '--ro-bind', manifest, '/run/input-manifest.json']
+  const options = [
+    '--ro-bind',
+    runner,
+    '/run/file-runner.ts',
+    '--ro-bind',
+    manifest,
+    '/run/input-manifest.json',
+  ]
   const config = { flag: 'wx', mode: 0o400 }
   await writeFile(manifest, JSON.stringify(names), config)
   for (const [i, path] of names.entries()) {

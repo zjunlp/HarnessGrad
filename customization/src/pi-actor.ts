@@ -1,12 +1,11 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
-import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
 import { commandLabel, type ActorInput } from './actor.ts'
 import { validateBundle } from './delivery.ts'
@@ -16,6 +15,11 @@ import { privateContent } from './planner-data.ts'
 
 export { piVersions } from './pi-runtime.ts'
 export { verifyPiInstall } from './pi-verify.ts'
+
+// Read helpers with the module. A running service must never pair its sandbox
+// layout with scripts from an upgrade that has not been restarted yet.
+const shell = readFileSync(new URL('./pi-shell.sh', import.meta.url))
+const bridge = readFileSync(new URL('./pi-bridge.ts', import.meta.url))
 
 type Message = { role: string; content: string | { type: string; text?: string }[] }
 type State = { skills: Skill[]; reads: Set<string>; started: boolean; failure?: string }
@@ -153,35 +157,100 @@ async function stage(root: string, input: ActorInput, skills: Skill[], bin: stri
   }
   await writeFile(join(root, 'models.json'), JSON.stringify(models))
   await writeFile(join(root, 'settings.json'), JSON.stringify(settings))
-  const here = (file: string) => fileURLToPath(new URL(file, import.meta.url))
+  await writeFile(join(root, 'pi-shell'), shell, { flag: 'wx', mode: 0o500 })
+  await writeFile(join(root, 'pi-bridge.ts'), bridge, { flag: 'wx', mode: 0o400 })
   const command = [
-    '/bin/prlimit', '--nproc=2048', '/bin/node', '--experimental-strip-types', '/run/pi-bridge.ts',
-    ...piFlags, '--mode', 'json', '--print', '--provider', 'preview', '--model', model, '--thinking', 'high',
-    '--tools', 'read,bash,edit,write', '--append-system-prompt',
+    '/bin/prlimit',
+    '--nproc=2048',
+    '/bin/node',
+    '--experimental-strip-types',
+    '/run/pi-bridge.ts',
+    ...piFlags,
+    '--mode',
+    'json',
+    '--print',
+    '--provider',
+    'preview',
+    '--model',
+    model,
+    '--thinking',
+    'high',
+    '--tools',
+    'read,bash,edit,write',
+    '--append-system-prompt',
     'All task materials are in the prompt or /work. Look only there. Use /work for deliverables.',
   ]
   const options = execFileSync(bwrap, ['--help'], { env: {}, encoding: 'utf8' })
   const size = options.includes('--size') ? ['--size', '67108864'] : []
   return [
     ...piSandbox(bin),
-    ...size, '--tmpfs', '/home', ...size, '--tmpfs', '/tmp',
+    ...size,
+    '--tmpfs',
+    '/home',
+    ...size,
+    '--tmpfs',
+    '/tmp',
     // Keep terminal scratch files across commands, separate from Pi's home and /tmp.
-    ...size, '--tmpfs', '/scratch', '--dir', '/scratch/home', '--dir', '/scratch/tmp',
+    ...size,
+    '--tmpfs',
+    '/scratch',
+    '--dir',
+    '/scratch/home',
+    '--dir',
+    '/scratch/tmp',
     ...(options.includes('--disable-userns') ? ['--setenv', 'PI_DISABLE_USERNS', '1'] : []),
     ...(existsSync('/usr/lib/python3/dist-packages')
       ? ['--ro-bind', join(root, 'empty'), '/usr/lib/python3/dist-packages']
       : []),
-    ...['prlimit', 'bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'mkdir', 'python3']
-      .flatMap(name => ['--ro-bind', '/usr/bin/' + name, '/bin/' + name]),
-    '--ro-bind', process.execPath, '/bin/node', '--ro-bind', bwrap, '/run/bwrap',
-    '--ro-bind', here('./pi-shell.sh'), '/run/pi-shell',
-    '--ro-bind', here('./pi-bridge.ts'), '/run/pi-bridge.ts',
-    '--ro-bind', join(root, 'model.sock'), '/run/model.sock',
-    '--ro-bind', join(root, 'settings.json'), '/home/actor/.pi/agent/settings.json',
-    '--ro-bind', join(root, 'models.json'), '/home/actor/.pi/agent/models.json',
-    ...size, '--tmpfs', '/work', '--ro-bind', join(root, 'agents'), '/work/.agents',
-    ...await stageInputFiles(root, input.files),
-    '--remount-ro', '/', '--chdir', '/work', '--', ...fileCommand(command, input.files),
+    ...[
+      'prlimit',
+      'bash',
+      'sh',
+      'ls',
+      'cat',
+      'sed',
+      'grep',
+      'wc',
+      'head',
+      'tail',
+      'env',
+      'mkdir',
+      'python3',
+    ].flatMap((name) => ['--ro-bind', '/usr/bin/' + name, '/bin/' + name]),
+    '--ro-bind',
+    process.execPath,
+    '/bin/node',
+    '--ro-bind',
+    bwrap,
+    '/run/bwrap',
+    '--ro-bind',
+    join(root, 'pi-shell'),
+    '/run/pi-shell',
+    '--ro-bind',
+    join(root, 'pi-bridge.ts'),
+    '/run/pi-bridge.ts',
+    '--ro-bind',
+    join(root, 'model.sock'),
+    '/run/model.sock',
+    '--ro-bind',
+    join(root, 'settings.json'),
+    '/home/actor/.pi/agent/settings.json',
+    '--ro-bind',
+    join(root, 'models.json'),
+    '/home/actor/.pi/agent/models.json',
+    ...size,
+    '--tmpfs',
+    '/work',
+    '--ro-bind',
+    join(root, 'agents'),
+    '/work/.agents',
+    ...(await stageInputFiles(root, input.files)),
+    '--remount-ro',
+    '/',
+    '--chdir',
+    '/work',
+    '--',
+    ...fileCommand(command, input.files),
   ]
 }
 
@@ -247,7 +316,7 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   const code = await closed
   signal.throwIfAborted()
   if (state.failure) throw new Error(state.failure)
-  if (!state.started) throw new Error('Pi 隔离环境启动失败，请检查 Pi、Bubblewrap 和系统权限。')
+  if (!state.started) throw new Error('Pi 隔离环境或终端启动检查失败，请检查 Pi、Bubblewrap 和系统权限。')
   if (invalid) throw new Error('交付文件不安全或格式无效，请仅交付普通 UTF-8 文件。')
   if (!settled || code !== 0 || pending || !output.trim())
     throw new Error('Pi 未返回完整答复，请检查答题模型的 Chat Completions 接口。')
