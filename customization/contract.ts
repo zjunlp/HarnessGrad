@@ -1,6 +1,8 @@
 // Data crossing the service/Console boundary. Secrets and local installation paths stay on the host.
 export type Stage =
   | 'queued'
+  | 'pausing'
+  | 'paused'
   | 'planning'
   | 'baseline'
   | 'designing'
@@ -13,7 +15,22 @@ export type Stage =
   | 'waiting'
   | 'failed'
   | 'cancelled'
+export type Harness = 'codex' | 'pi'
+export interface FileTask {
+  inputs: Record<string, string>
+  outputs: Record<string, string>
+}
+export interface Source {
+  title: string
+  url: string
+  excerpt: string
+  id?: string
+  filename?: string
+  mediaType?: string
+  bytes?: number
+}
 export interface Status {
+  harnesses?: { id: Harness; versions: string[] }[]
   mode: 'live' | 'offline'
   planner: string
   actor: string
@@ -49,6 +66,7 @@ export interface Skill {
   origin?: Origin
 }
 export interface Answer {
+  artifacts?: Record<string, string>
   output: string
   skillRead: boolean | null
   durationMs: number
@@ -56,6 +74,7 @@ export interface Answer {
   commands?: { command: string; exitCode: number | null }[]
 }
 export interface Check {
+  fileTask?: FileTask
   label: string
   prompt: string
   expected: string
@@ -101,11 +120,14 @@ export interface RunSummary {
   mode: Status['mode']
 }
 export interface AcceptanceCase {
+  fileTask?: FileTask
   prompt: string
   expected: string
   exact?: boolean
 }
 export interface Inputs {
+  harness?: Harness
+  fileTask?: FileTask
   goal: string
   trial?: string
   expected?: string
@@ -144,7 +166,13 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'codexVersion
   criteria?: string[]
   comparisons?: Comparison[]
   steps?: AgentStep[]
-  sources?: { title: string; url: string; excerpt: string }[]
+  sources?: Source[]
+  phase?: 'agent' | 'evaluation' | 'packaging'
+  pendingSelection?: number
+  reservedChecks?: Comparison[]
+  resumable?: boolean
+  elapsedMs?: number
+  resumedAt?: number
   selectedAttempt?: number
   attempts?: Attempt[]
   question?: string

@@ -12,9 +12,12 @@ import type { Answer, Skill } from '../contract.ts'
 import { bubblewrap, installations } from './codex.ts'
 import type { Model } from './config.ts'
 import { validateBundle } from './delivery.ts'
+import { fileCommand, filePrompt, stageInputFiles, type ActorFiles } from './file-task.ts'
+import { privateContent } from './planner-data.ts'
 
 export type ActorInput = {
   prompt: string
+  files?: ActorFiles
   skill?: { name: string, markdown: string }
   skills?: Skill[]
   codexBin?: string
@@ -111,7 +114,7 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
   })
 }
 
-function sandbox(root: string, codex: string, bwrap: string) {
+async function sandbox(root: string, codex: string, bwrap: string, files?: ActorFiles) {
   const vendor = dirname(dirname(codex))
   const bridge = fileURLToPath(new URL('./actor-bridge.ts', import.meta.url))
   // Bind only the runtime and the disposable inputs. The empty skills mount
@@ -141,19 +144,21 @@ function sandbox(root: string, codex: string, bwrap: string) {
     // workspace mount points at the host, and the Skill bundle stays immutable.
     '--size', '67108864', '--tmpfs', '/work',
     '--ro-bind', join(root, 'agents'), '/work/.agents',
+    ...await stageInputFiles(root, files),
     '--remount-ro', '/', '--chdir', '/work',
     '--setenv', 'PATH', '/bin', '--setenv', 'SHELL', '/bin/bash',
     '--setenv', 'HOME', '/home/actor', '--setenv', 'CODEX_HOME', '/home/actor/.codex',
     '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'TOKIO_WORKER_THREADS', '2',
     '--setenv', 'PYTHONDONTWRITEBYTECODE', '1', '--setenv', 'PYTHONNOUSERSITE', '1',
-    '--', '/bin/prlimit', '--nproc=2048', '/bin/node', '--experimental-strip-types', '/run/actor-bridge.ts', '--scratch',
+    '--', '/bin/prlimit', '--nproc=2048',
+    ...fileCommand(['/bin/node', '--experimental-strip-types', '/run/actor-bridge.ts', '--scratch'], files),
   ]
 }
 
 // Codex renders a shell invocation as e.g. /bin/bash -lc 'python3 …'.
 // Only attribute a script to Python when it is the literal first operand.
 // Never copy arguments, inline code or output into the public activity log.
-function commandLabel(raw: string, skills: InstalledSkill[]) {
+export function commandLabel(raw: string, skills: InstalledSkill[]) {
   const wrapper = raw.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -l?c (['"])([\s\S]*)\1$/)
   const inner = (wrapper?.[2] ?? raw).replace(/^[ \t]+/, '')
   const tool = inner.match(/^(?:\/bin\/)?(python3|cat|sed|grep|rg|ls|head|tail|wc|pwd|node)(?=[ \t]|$)/)?.[1]
@@ -172,24 +177,32 @@ function commandLabel(raw: string, skills: InstalledSkill[]) {
   return 'python3 ' + skill.name + '/' + file
 }
 
-async function invoke(root: string, codex: string, bwrap: string, { prompt, signal, onActivity }: ActorInput, state: RelayState) {
+async function invoke(root: string, codex: string, bwrap: string, { prompt, signal, onActivity, files }: ActorInput, state: RelayState) {
   signal.throwIfAborted()
-  const child = spawn(bwrap, sandbox(root, codex, bwrap), {
+  const task = filePrompt(prompt, files)
+  const args = await sandbox(root, codex, bwrap, files)
+  signal.throwIfAborted()
+  const child = spawn(bwrap, args, {
     env: {}, cwd: root, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'],
   })
   const closed = new Promise<number | null>(resolve => {
     child.once('error', () => child.kill('SIGKILL'))
     child.once('close', resolve)
   })
-  child.stdin.on('error', () => child.kill('SIGKILL')).end(prompt)
+  child.stdin.on('error', () => child.kill('SIGKILL')).end(task)
   let output = ''
   let completed = false
+  let artifacts: Answer['artifacts']
+  let invalid = false
   const commands: NonNullable<Answer['commands']> = []
   for await (const line of createInterface({ input: child.stdout })) {
     // Consume only completed answer events. Never return stderr, raw command
     // output, intermediate messages, or provider reasoning to the preview.
     try {
-      const { type, item } = JSON.parse(line)
+      const event = JSON.parse(line)
+      const { type, item } = event
+      if (files && type === 'file.artifacts') artifacts = event.artifacts
+      if (files && type === 'file.invalid') invalid = true
       if (type === 'turn.completed') completed = true
       if (type === 'item.completed' && item.type === 'command_execution') {
         const command = commandLabel(item.command, state.skills)
@@ -209,8 +222,9 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   if (state.failure) throw new Error(state.failure)
   if (!state.started) throw new Error('Codex 隔离环境启动失败，请检查 Codex、Bubblewrap 和系统权限。')
   if (!completed) throw new Error('答题模型未返回完整答复，Responses 连接在确认完成前结束。请重新试用。')
-  if (code !== 0 || !output?.trim()) throw new Error('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
-  return { output, commands }
+  if (files && (invalid || !artifacts)) throw new Error('无法回收交付文件，请仅提交普通 UTF-8 文件，不要使用链接。')
+  if (code !== 0 || (!files && !output?.trim())) throw new Error('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
+  return { output, commands, artifacts }
 }
 
 export async function runActor(input: ActorInput): Promise<ActorResult> {
@@ -268,13 +282,14 @@ stream_max_retries = 0
     relay.listen(join(root, 'model.sock'))
     await once(relay, 'listening')
     onActivity('已创建独立工作目录。')
-    const { output, commands } = await invoke(root, codex, bwrap, input, state)
+    const { output, commands, artifacts } = await invoke(root, codex, bwrap, input, state)
+    if (artifacts && privateContent(artifacts, model.apiKey)) throw new Error('交付文件含敏感信息，未展示。')
     if (output.includes(model.apiKey) || /<\/?(?:think|thinking|reasoning)\b|["']reasoning_content["']\s*:/i.test(output)) {
       throw new Error('模型答复含敏感信息，未展示。')
     }
     const skillRead = skills.length ? state.reads.size > 0 : null
-    if (input.skills || input.codexBin) {
-      return { output, skillRead, skillReads: [...state.reads], commands }
+    if (input.skills || input.codexBin || input.files) {
+      return { output, skillRead, skillReads: [...state.reads], commands, ...(artifacts && { artifacts }) }
     }
     return { output, skillRead }
   } finally {

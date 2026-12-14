@@ -14,6 +14,7 @@ export type Reinstall = (input: {
 }) => Promise<void>
 
 type DeliveryInfo = {
+  harness?: 'codex' | 'pi'
   codexBin?: string
   decision: string
   checked: number
@@ -22,7 +23,7 @@ type DeliveryInfo = {
 }
 
 const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
-const reference = /^references\/.+\.(?:md|txt|csv|tsv|json|jsonl|ya?ml|rst|toml)$/i
+const reference = /^(?:references|assets)\/.+\.(?:md|txt|csv|tsv|json|jsonl|ya?ml|rst|toml)$/i
 const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
 
 // Paths are relative to one Skill. Keep nested references and Python helpers
@@ -33,7 +34,7 @@ export function validateSkillPath(path: string): void {
     !(reference.test(path) || /^scripts\/.+\.py$/.test(path) || notice.test(path)) ||
     parts.some(part => !/^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*$/u.test(part) ||
       part.endsWith('.') || reserved.test(part) || part.toLowerCase() === 'skill.md')
-  ) throw new Error('技能附件路径无效，请检查 references、scripts 和许可文件。')
+  ) throw new Error('技能附件路径无效，请检查 references、assets、scripts 和许可文件。')
 }
 
 function text(value: string) {
@@ -80,16 +81,17 @@ export function validateBundle(skills: Skill[]): void {
   }
 }
 
-function instructions(names: string[], version: string) {
+function instructions(names: string[], version: string, harness: 'codex' | 'pi' = 'codex') {
+  const app = harness === 'pi' ? 'Pi' : 'Codex'
   return [
-    '# Codex 项目技能安装说明',
+    '# ' + app + ' 项目技能安装说明',
     '',
-    '本包已用 Codex CLI ' + version + ' 在空项目中检查技能识别和启用状态。使用前请审阅技能、附件和许可。重装检查不运行脚本，也不能保证实际答题效果。',
+    '本包已用 ' + app + ' CLI ' + version + ' 在空项目中检查技能识别和启用状态。使用前请审阅技能、附件和许可。重装检查不运行脚本，也不能保证实际答题效果。',
     '',
     '1. 在目标项目根目录创建 `.agents/skills/`。',
     '2. 按下表复制每个完整目录，保留所有子目录和文件。若有同名目录，请先备份并移走旧版，不要合并目录，以免残留旧附件。',
-    '3. 在该项目重新打开 Codex，检查技能列表，再用自己的输入试用。',
-    '4. 卸载时只移除下列本次新增的目标目录。如有旧版备份，请还原并重新打开 Codex。',
+    '3. 在该项目重新打开 ' + app + '，检查技能列表，再用自己的输入试用。',
+    '4. 卸载时只移除下列本次新增的目标目录。如有旧版备份，请还原并重新打开 ' + app + '。',
     '',
     '| 解压后的目录 | 项目内的目标目录 |',
     '| --- | --- |',
@@ -125,12 +127,12 @@ async function publish(
   signal.throwIfAborted()
   validateBundle(skills)
   const names = skills.map(skill => skill.name)
-  const files: Record<string, Uint8Array> = { 'README.md': strToU8(instructions(names, version)) }
+  const files: Record<string, Uint8Array> = { 'README.md': strToU8(instructions(names, version, info?.harness)) }
   if (info) {
     // Include only public component metadata and aggregate results. Never
     // serialize a run, planner submission, model output or local binary path.
     const { decision, checked, passed, limitations } = info
-    const manifest = { codexVersion: version, components: skills.map(component), decision, checked, passed, limitations }
+    const manifest = { harness: info.harness, codexVersion: version, components: skills.map(component), decision, checked, passed, limitations }
     files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2) + '\n')
   }
   for (const { name, markdown, files: helpers } of skills) {
@@ -181,4 +183,18 @@ export function deliverBundle(
   skills: Skill[], version: string, signal: AbortSignal, verify: Reinstall, info: DeliveryInfo,
 ): Promise<Uint8Array> {
   return publish(skills, version, signal, verify, info)
+}
+
+
+// Registry exports carry provenance and files, without implying a harness test.
+export function exportSkill(skill: Skill): Uint8Array {
+  validateBundle([skill])
+  const prefix = 'skills/' + skill.name + '/'
+  const files: Record<string, Uint8Array> = {
+    [prefix + 'SKILL.md']: strToU8(skill.markdown),
+    'manifest.json': strToU8(JSON.stringify({ components: [component(skill)] }, null, 2) + '\n'),
+    'README.md': strToU8('将 ' + prefix + ' 整个目录复制到目标项目的 .agents/skills/ 下。安装前请检查所有附件与许可。\n'),
+  }
+  for (const [path, body] of Object.entries(skill.files ?? {})) files[prefix + path] = strToU8(body)
+  return zipSync(files)
 }

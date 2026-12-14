@@ -1,0 +1,283 @@
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { dirname, join } from 'node:path'
+import { json } from 'node:stream/consumers'
+import { pipeline } from 'node:stream/promises'
+import { fileURLToPath } from 'node:url'
+import type { Answer, Skill } from '../contract.ts'
+import { commandLabel, type ActorInput } from './actor.ts'
+import { validateBundle } from './delivery.ts'
+import { fileCommand, filePrompt, stageInputFiles } from './file-task.ts'
+import { piBubblewrap, piFlags, piInstallation, piSandbox } from './pi-runtime.ts'
+import { privateContent } from './planner-data.ts'
+
+export { piVersions } from './pi-runtime.ts'
+export { verifyPiInstall } from './pi-verify.ts'
+
+type Message = { role: string; content: string | { type: string; text?: string }[] }
+type State = { skills: Skill[]; reads: Set<string>; started: boolean; failure?: string }
+
+function chatEndpoint(base: string) {
+  const url = URL.parse(base)
+  if (
+    !url ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.search ||
+    (url.protocol !== 'https:' &&
+      !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)))
+  ) {
+    throw new Error('答题模型地址需使用 HTTPS 或本地回环地址，不能包含凭证或查询参数。')
+  }
+  const path = url.pathname.replace(/\/+$/, '').replace(/\/(?:responses|chat\/completions)$/, '')
+  const glm = url.origin === 'https://open.bigmodel.cn' && path === '/api/v1'
+  url.pathname = (glm ? '/api/paas/v4' : path) + '/chat/completions'
+  return url
+}
+
+function observed(messages: Message[], skill: Skill, prompt: string) {
+  // Pi's read returns the complete file. Explicit /skill:name expands only
+  // its body and a native header. Discovery metadata alone is insufficient.
+  const full = skill.markdown.trim().replaceAll('\r\n', '\n')
+  const body = full.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim()
+  const marker = `<skill name="${skill.name}" location="/work/.agents/skills/${skill.name}/SKILL.md">`
+  return messages.some((message) => {
+    const content =
+      typeof message.content === 'string'
+        ? message.content
+        : (message.content?.map((part) => part.text).join('') ?? '')
+    const text = content.replaceAll('\r\n', '\n')
+    if (message.role === 'tool') return text.includes(full)
+    return (
+      message.role === 'user' &&
+      prompt.startsWith('/skill:' + skill.name) &&
+      text.startsWith(marker) &&
+      text.includes(body)
+    )
+  })
+}
+
+// The answering CLI has a disposable provider configuration. Never forward
+// credentials, HTTP headers or a destination chosen inside the sandbox.
+function relay(input: ActorInput, state: State, endpoint: URL) {
+  const { signal, model, onActivity } = input
+  return createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return res.writeHead(404).end()
+    try {
+      const body = (await json(req)) as { model: string; stream: boolean; messages: Message[] }
+      if (body.model !== model.model || body.stream !== true || !Array.isArray(body.messages))
+        return res.writeHead(400).end()
+      if (signal.aborted) return res.destroy()
+      if (!state.started) onActivity('Pi 正在处理试用任务。')
+      state.started = true
+      for (const skill of state.skills) {
+        if (!state.reads.has(skill.name) && observed(body.messages, skill, input.prompt)) {
+          state.reads.add(skill.name)
+          onActivity('已读取 ' + skill.name + '/SKILL.md。')
+        }
+      }
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        signal,
+        redirect: 'error',
+        headers: {
+          Authorization: 'Bearer ' + model.apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify(body),
+      })
+      if (!response.ok || !response.body) {
+        state.failure = '答题模型接口返回 HTTP ' + response.status + '，请检查模型配置。'
+        await response.body?.cancel()
+        return res.writeHead(502).end()
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      await pipeline(response.body, res, { signal })
+    } catch {
+      if (signal.aborted || res.destroyed) return
+      if (!res.headersSent) {
+        state.failure ??= '答题模型连接中断，请检查模型地址和网络。'
+        res.writeHead(502)
+      }
+      res.end()
+    }
+  })
+}
+
+async function stage(root: string, input: ActorInput, skills: Skill[], bin: string, bwrap: string) {
+  await mkdir(join(root, 'empty'))
+  await mkdir(join(root, 'agents'))
+  for (const skill of skills) {
+    const dir = join(root, 'agents/skills', skill.name)
+    for (const [name, content] of Object.entries({ 'SKILL.md': skill.markdown, ...skill.files })) {
+      const path = join(dir, name)
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, content, { flag: 'wx', mode: name.startsWith('scripts/') ? 0o500 : 0o400 })
+    }
+  }
+  const model = input.model.model
+  const models = {
+    providers: {
+      preview: {
+        api: 'openai-completions',
+        baseUrl: 'http://127.0.0.1:7240/v1',
+        apiKey: 'local-bridge',
+        models: [
+          {
+            id: model,
+            name: model,
+            reasoning: true,
+            compat: {
+              supportsStore: false,
+              supportsDeveloperRole: false,
+              thinkingFormat: 'zai',
+              supportsReasoningEffort: false,
+              maxTokensField: 'max_tokens',
+            },
+          },
+        ],
+      },
+    },
+  }
+  const settings = {
+    shellPath: '/run/pi-shell',
+    retry: { enabled: false, provider: { maxRetries: 0 } },
+    cacheWarming: 'off',
+    compaction: { enabled: false },
+    enableAnalytics: false,
+  }
+  await writeFile(join(root, 'models.json'), JSON.stringify(models))
+  await writeFile(join(root, 'settings.json'), JSON.stringify(settings))
+  const here = (file: string) => fileURLToPath(new URL(file, import.meta.url))
+  const command = [
+    '/bin/prlimit', '--nproc=2048', '/bin/node', '--experimental-strip-types', '/run/pi-bridge.ts',
+    ...piFlags, '--mode', 'json', '--print', '--provider', 'preview', '--model', model, '--thinking', 'high',
+    '--tools', 'read,bash,edit,write', '--append-system-prompt',
+    'All task materials are in the prompt or /work. Look only there. Use /work for deliverables.',
+  ]
+  const options = execFileSync(bwrap, ['--help'], { env: {}, encoding: 'utf8' })
+  const size = options.includes('--size') ? ['--size', '67108864'] : []
+  return [
+    ...piSandbox(bin),
+    ...size, '--tmpfs', '/home', ...size, '--tmpfs', '/tmp',
+    // Keep terminal scratch files across commands, separate from Pi's home and /tmp.
+    ...size, '--tmpfs', '/scratch', '--dir', '/scratch/home', '--dir', '/scratch/tmp',
+    ...(options.includes('--disable-userns') ? ['--setenv', 'PI_DISABLE_USERNS', '1'] : []),
+    ...(existsSync('/usr/lib/python3/dist-packages')
+      ? ['--ro-bind', join(root, 'empty'), '/usr/lib/python3/dist-packages']
+      : []),
+    ...['prlimit', 'bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'mkdir', 'python3']
+      .flatMap(name => ['--ro-bind', '/usr/bin/' + name, '/bin/' + name]),
+    '--ro-bind', process.execPath, '/bin/node', '--ro-bind', bwrap, '/run/bwrap',
+    '--ro-bind', here('./pi-shell.sh'), '/run/pi-shell',
+    '--ro-bind', here('./pi-bridge.ts'), '/run/pi-bridge.ts',
+    '--ro-bind', join(root, 'model.sock'), '/run/model.sock',
+    '--ro-bind', join(root, 'settings.json'), '/home/actor/.pi/agent/settings.json',
+    '--ro-bind', join(root, 'models.json'), '/home/actor/.pi/agent/models.json',
+    ...size, '--tmpfs', '/work', '--ro-bind', join(root, 'agents'), '/work/.agents',
+    ...await stageInputFiles(root, input.files),
+    '--remount-ro', '/', '--chdir', '/work', '--', ...fileCommand(command, input.files),
+  ]
+}
+
+async function invoke(root: string, input: ActorInput, state: State, bin: string) {
+  const { signal, files, onActivity } = input
+  const bwrap = piBubblewrap()
+  const prompt = filePrompt(input.prompt, files)
+  const args = await stage(root, input, state.skills, bin, bwrap)
+  signal.throwIfAborted()
+  const child = spawn(bwrap, args, {
+    env: {},
+    cwd: root,
+    signal,
+    killSignal: 'SIGKILL',
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  const closed = new Promise<number | null>((resolve) => child.once('close', resolve))
+  const stop = () => child.kill('SIGKILL')
+  child.once('error', stop)
+  child.stdin.once('error', stop).end(prompt)
+  const labels = new Map<string, string>()
+  const commands: NonNullable<Answer['commands']> = []
+  let output = ''
+  let settled = false
+  let artifacts: Answer['artifacts']
+  let invalid = false
+  // Split on LF only. Pi JSONL may contain Unicode line separators in strings.
+  let pending = ''
+  try {
+    for await (const part of child.stdout.setEncoding('utf8')) {
+      const lines = (pending + part).split('\n')
+      pending = lines.pop()!
+      for (const line of lines) {
+        if (!line) continue
+        const event = JSON.parse(line)
+        if (event.type === 'message_end' && event.message.role === 'assistant') {
+          output =
+            event.message.stopReason === 'stop'
+              ? event.message.content
+                  .filter((block: { type: string }) => block.type === 'text')
+                  .map((block: { text: string }) => block.text)
+                  .join('')
+              : ''
+        } else if (event.type === 'tool_execution_start' && event.toolName === 'bash') {
+          labels.set(event.toolCallId, commandLabel(event.args.command ?? '', state.skills))
+        } else if (event.type === 'tool_execution_end' && labels.has(event.toolCallId)) {
+          const command = labels.get(event.toolCallId)!
+          labels.delete(event.toolCallId)
+          const code = event.result?.structuredContent?.exit_code
+          const exitCode = Number.isInteger(code) ? code : null
+          commands.push({ command, exitCode })
+          if (!signal.aborted)
+            onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
+        } else if (event.type === 'agent_settled') settled = !event.aborted
+        else if (files && event.type === 'file.artifacts') artifacts = event.artifacts
+        else if (files && event.type === 'file.invalid') invalid = true
+      }
+    }
+  } catch {
+    stop()
+    settled = false
+  }
+  const code = await closed
+  signal.throwIfAborted()
+  if (state.failure) throw new Error(state.failure)
+  if (!state.started) throw new Error('Pi 隔离环境启动失败，请检查 Pi、Bubblewrap 和系统权限。')
+  if (invalid) throw new Error('交付文件不安全或格式无效，请仅交付普通 UTF-8 文件。')
+  if (!settled || code !== 0 || pending || !output.trim())
+    throw new Error('Pi 未返回完整答复，请检查答题模型的 Chat Completions 接口。')
+  if (files && !artifacts) throw new Error('未收到 Pi 的交付文件清单。')
+  if (privateContent([output, artifacts], input.model.apiKey)) throw new Error('模型答复含敏感信息，未展示。')
+  return { output, commands, ...(artifacts ? { artifacts } : {}) }
+}
+
+export async function runPiActor(input: ActorInput): Promise<Omit<Answer, 'durationMs'>> {
+  input.signal.throwIfAborted()
+  if (input.skill && input.skills) throw new Error('请只提供一组技能。')
+  const skills = input.skills ?? (input.skill ? [{ ...input.skill, summary: '' }] : [])
+  if (skills.length) validateBundle(skills)
+  const endpoint = chatEndpoint(input.model.baseUrl)
+  const { bin } = piInstallation(input.codexBin)
+  const done = new AbortController()
+  const signal = AbortSignal.any([input.signal, done.signal])
+  const state: State = { started: false, skills, reads: new Set() }
+  const server = relay({ ...input, signal }, state, endpoint)
+  const root = await mkdtemp('/tmp/hg-pi-answer-')
+  try {
+    server.listen(join(root, 'model.sock'))
+    await once(server, 'listening')
+    input.onActivity('已创建 Pi 独立工作目录。')
+    const result = await invoke(root, input, state, bin)
+    return { ...result, skillRead: skills.length ? state.reads.size > 0 : null, skillReads: [...state.reads] }
+  } finally {
+    done.abort()
+    server.close()
+    server.closeAllConnections()
+    await rm(root, { recursive: true, force: true })
+  }
+}
