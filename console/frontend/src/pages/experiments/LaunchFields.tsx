@@ -5,6 +5,7 @@ import { ModelSuggestions } from "../../components/primitives/ModelSuggestions";
 import { DiscoveryStatus, LocalModel, useModelDiscovery } from "./SolverServices";
 import Select from "../../components/primitives/Select";
 import type { useI18n } from "../../core/preferences";
+import { useResource } from "../../core/resources";
 import { apiSolver, cliConnection, counts, editorConnection, editorOptions, invalidCounts, labelMethod, listedMethods, mockSolver } from "./launch";
 import type { Catalogue, LaunchConfig } from "./launch";
 
@@ -83,9 +84,34 @@ export function HarnessFields({ catalogue, config, source, disabled, selectSourc
   </section>;
 }
 
-export default function LaunchFields({ catalogue, config, disabled, improving, changes, selectMethod, fieldIssue, t }: {
+function DefaultEditorStatus({ editor, launchError, retryPreview, t }: {
+  editor: string; launchError?: string; retryPreview: () => void; t: Translator;
+}) {
+  const check = useResource<{ ok: boolean; error?: string }>(`/api/launch/editor-defaults/${editor}`, { timeoutMs: 8000 });
+  const checking = check.loading || check.refreshing;
+  const name = editor === "dsh" ? "DSH" : "Codex";
+  const ok = !check.error && check.data?.ok === true && !launchError;
+  const error = check.data?.error;
+  const message = checking ? t(`Checking ${name} settings…`, `正在检测 ${name} 默认配置…`)
+    : ok ? t(`${name} settings found. Connection not tested.`, `已检测到 ${name} 默认配置，尚未验证连接。`)
+    : check.error || !check.data ? t("Could not check local settings. Try again.", "无法检测本地配置，请重试。")
+    : error === "editor-cli-unavailable" ? t("Codex CLI was not found on the Console host.", "Console 所在环境未找到 Codex CLI，请先安装。")
+    : error === "editor-dsh-unavailable" ? t("DSH is not ready. Check its installation and configuration.", "DSH 未就绪，请检查安装和本地配置。")
+    : error === "editor-codex-login" || error === "editor-key-missing"
+      ? t(`No ${name} credentials found. Configure credentials or switch sources.`, `未检测到 ${name} 凭据，请配置凭据或切换模型来源。`)
+      : launchError || t(`Check the local ${name} settings.`, `请检查 ${name} 的本地配置。`);
+  return <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
+    <span role="status" id="editor-default-status" className={checking ? "text-muted" : ok ? "text-ok" : "text-bad"}>
+      <span aria-hidden="true">{checking ? "" : ok ? "✓ " : "! "}</span>{message}
+    </span>
+    <button type="button" disabled={checking} className="text-accent hover:underline disabled:opacity-50"
+      onClick={() => { check.refresh(); retryPreview(); }}>{t("Check again", "重新检测")}</button>
+  </div>;
+}
+
+export default function LaunchFields({ catalogue, config, disabled, improving, changes, selectMethod, fieldIssue, retryPreview, t }: {
   catalogue: Catalogue; config: LaunchConfig; disabled: boolean; improving: boolean;
-  changes: (patch: Partial<LaunchConfig>) => void; selectMethod: (method: string) => void;
+  changes: (patch: Partial<LaunchConfig>) => void; selectMethod: (method: string) => void; retryPreview: () => void;
   fieldIssue?: LaunchFieldIssue; t: Translator;
 }) {
   const base = catalogue.defaults ?? {};
@@ -94,6 +120,7 @@ export default function LaunchFields({ catalogue, config, disabled, improving, c
   const editor = editorOptions(catalogue, config);
   const canConnect = editor.selected === "dsh" || editor.selected === "codex";
   const connection = canConnect ? config.meta_source : undefined;
+  const defaultIssue = canConnect && !connection && fieldIssue?.fieldId === "f-improver" ? fieldIssue.message : undefined;
   const cliModels = editor.choices.find(choice => choice.name === editor.selected)?.models;
   const solverList = useModelDiscovery(source === "openai" ? "api" : source === "url" ? source : undefined,
     config.task_base_url, config.task_api_key, config.task_model, task_model => changes({task_model}), t);
@@ -110,7 +137,8 @@ export default function LaunchFields({ catalogue, config, disabled, improving, c
   const invalid = invalidCounts(config);
   const serverField = (id: string) => ({ id, issue: fieldIssue });
   function fieldAttributes(id: string) {
-    return fieldIssue?.fieldId === id ? { "aria-invalid": true as const, "aria-describedby": id + "-error" } : {};
+    if (fieldIssue?.fieldId !== id) return {};
+    return { "aria-invalid": true as const, "aria-describedby": defaultIssue ? "editor-default-status" : id + "-error" };
   }
   return <>
     <section className="card grid gap-4 p-5" aria-labelledby="launch-solver">
@@ -178,26 +206,33 @@ export default function LaunchFields({ catalogue, config, disabled, improving, c
                 ]} />
             </Field>
           </div>
-          <Field label={t("Editor Harness", "改进 Harness")} {...serverField("f-improver")}>
+          <Field label={t("Editor Harness", "改进 Harness")} id="f-improver" issue={defaultIssue ? undefined : fieldIssue}>
             <Select className="input" id="f-improver" aria-label={t("Editor Harness", "改进 Harness")} value={editor.selected} disabled={editor.single}
-              onValueChange={(improver) => improver !== editor.selected && changes({improver, ...cliConnection})} {...fieldAttributes("f-improver")} options={[
+              onValueChange={(improver) => improver !== editor.selected && changes({improver, ...cliConnection})}
+              {...fieldAttributes("f-improver")} options={[
                 ...(editor.allowNone ? [{ value: "none", label: "none" }]
                   : editor.choices.length ? [] : [{ value: "", label: t("No CLI configured", "未配置 CLI") }]),
                 ...editor.choices.map(({ name, label }) => ({ value: name, label: label || name })),
               ]} />
           </Field>
-          {canConnect && <Field label={t("Editor model source", "改进模型来源")} {...serverField("f-meta-source")}>
-            <Select className="input" id="f-meta-source" aria-label={t("Editor model source", "改进模型来源")}
-              value={config.meta_source || "cli"} {...fieldAttributes("f-meta-source")}
-              onValueChange={value => {
-                if (value !== (config.meta_source || "cli")) changes(editorConnection(value, editor.selected));
-              }} options={[
-                {value: "cli", label: t("Use CLI settings", "跟随 CLI 配置")},
-                {value: "api", label: t("Model API", "模型 API")},
-                {value: "url", label: t("Existing service URL", "已有服务 URL")},
-                {value: "vllm", label: t("Local directory · vLLM", "本地模型目录 · vLLM")},
-              ]} />
-          </Field>}
+          {canConnect && <div className="grid min-w-0 content-start gap-1.5">
+            <Field label={t("Editor model source", "改进模型来源")} {...serverField("f-meta-source")}
+              note={!connection ? t("Use the model service and login credentials of the selected editor Harness.",
+                "沿用所选改进 Harness 的模型服务和登录凭据。") : undefined}>
+              <Select className="input" id="f-meta-source" aria-label={t("Editor model source", "改进模型来源")}
+                aria-describedby={!connection ? "editor-default-status" : undefined}
+                value={config.meta_source || "cli"} {...fieldAttributes("f-meta-source")}
+                onValueChange={value => {
+                  if (value !== (config.meta_source || "cli")) changes(editorConnection(value, editor.selected));
+                }} options={[
+                  {value: "cli", label: t("Use default settings", "使用默认配置")},
+                  {value: "api", label: t("Model API", "模型 API")},
+                  {value: "url", label: t("Existing service URL", "已有服务 URL")},
+                  {value: "vllm", label: t("Local directory · vLLM", "本地模型目录 · vLLM")},
+                ]} />
+            </Field>
+            {!connection && <DefaultEditorStatus key={editor.selected} editor={editor.selected} launchError={defaultIssue} {...{ retryPreview, t }} />}
+          </div>}
           {connection && <p className="text-sm text-muted sm:col-span-2">
             {editor.selected === "codex"
               ? t("Codex requires the Responses API with tool calling.", "Codex 需要支持工具调用的 Responses 接口。")

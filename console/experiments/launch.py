@@ -635,9 +635,13 @@ def scope_preview(form: dict, effective_env: dict, *, catalogue) -> dict:
     default_model = None if form.get("meta_source", "cli") != "cli" else selected.get("model")
     model = (form.get("improver_model") or default_model or None) if selected else None
     wire = effective_env.get("HG_AGENT_OPENCODE_WIRE")
+    task_count = None
+    if form.get("dataset") == "demo" and (form.get("sampling") or "all") == "all":
+        task_count = next((row.get("train_count") for row in catalogue.adapters()
+                           if row.get("name") == "demo" and row.get("kind") == "fixture"), None)
     return {
         "dataset": form.get("dataset"), "side": "train", "split": "declared",
-        "sampling": form.get("sampling") or "all", "task_count": None,
+        "sampling": form.get("sampling") or "all", "task_count": task_count,
         "rounds": 0 if single else form.get("rounds"), "trials_per_task": form.get("trials"),
         "jobs": form.get("jobs"),
         "solver": {"backend": effective_env.get("HG_AGENT_BACKEND"),

@@ -79,9 +79,11 @@ def test_dsh_preflight_checks_driver_environment_without_borrowing_solver_key(ed
     assert editors.guard_launch(f)[1]["error"] == "editor-dsh-unavailable"
     executable(root / "apps/cli/lib/bin.js")
     assert editors.guard_launch(f)[1]["error"] == "editor-key-missing"
+    assert editors.editor_defaults("dsh") == {"ok": False, "error": "editor-key-missing"}
     (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=synthetic-editor-only\n")
     preview = editors.launch_preview(dict(f, task_key_present=True))
     assert preview["preflight"]["ok"] and "synthetic-editor-only" not in repr(preview)
+    assert editors.editor_defaults("dsh") == {"ok": True}
     monkeypatch.setenv("HG_REVIEWED_ENVIRONMENT_ONLY", "1")
     assert editors.api_launch(f)[1]["error"] == "editor-key-missing"
     monkeypatch.setenv("DEEPSEEK_API_KEY", "from-process")
@@ -94,8 +96,10 @@ def test_codex_preflight_rechecks_executable_and_provider_on_post(editors, tmp_p
     f = form(method="harnessx", improver="codex")
     cli = tmp_path / "bin/codex"
     assert editors.launch_preview(f)["preflight"]["error"] == "editor-cli-unavailable"
+    assert editors.editor_defaults("codex") == {"ok": False, "error": "editor-cli-unavailable"}
     executable(cli)
     assert editors.guard_launch(f)[1]["error"] == "editor-codex-login"
+    assert editors.editor_defaults("codex") == {"ok": False, "error": "editor-codex-login"}
     home = tmp_path / ".codex"
     home.mkdir()
     (home / "auth.json").write_text('{"OPENAI_API_KEY":"synthetic-login"}')
@@ -107,6 +111,7 @@ def test_codex_preflight_rechecks_executable_and_provider_on_post(editors, tmp_p
     monkeypatch.setenv("FIXTURE_EDITOR_KEY", "synthetic-key")
     result = editors.launch_preview(f)
     assert result["preflight"]["ok"] and "synthetic-key" not in repr(result)
+    assert editors.editor_defaults("codex") == {"ok": True}
     cli.chmod(0o600)
     assert editors.api_launch(f)[1]["error"] == "editor-cli-unavailable"
 

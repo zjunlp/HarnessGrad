@@ -104,7 +104,10 @@ export default function TracePage() {
 
   const path = run && activeRound !== null ? roundPath(run, activeRound) : null;
   const provisional = pending.find(item => item.round === activeRound);
-  const list = useTraceResource<TraceList>(path && path + '/traces', provisional?.traces);
+  // The editor may finish between the detail poll and the first trace write.
+  // Wait for a reported file before requesting a live list. Historical errors stay visible.
+  const waitForTrace = provisional?.live && provisional.traces === 0;
+  const list = useTraceResource<TraceList>(path && !waitForTrace ? path + '/traces' : null, provisional?.traces);
   const tasks = list.data?.tasks ?? [];
   const repeated = new Set(tasks.filter(task => Number(task.trial) > 1).map(task => task.task_id));
   const search = query.trim().toLowerCase();
@@ -159,6 +162,8 @@ export default function TracePage() {
   const taskProgress = improving || progress?.tasks_done == null ? '' : progress.tasks_total != null
     ? t(`${progress.tasks_done}/${progress.tasks_total} tasks`, `${progress.tasks_done}/${progress.tasks_total} 题`)
     : t(`${progress.tasks_done} tasks completed`, `已完成 ${progress.tasks_done} 题`);
+  const transitioning = detail.data?.row?.status === 'running' && activeRound === null
+    && requestedRound !== null && requestedRound === (rounds.at(-1)?.round ?? -1) + 1;
   const waiting = provisional?.live && !tasks.length && !listPending
     ? improving ? t('Improving Harness. Traces will appear once evaluation starts.', '正在改进 Harness，开始评测后会自动显示轨迹。')
       : t('Evaluating. Waiting for the first saved trace…', '正在评测，等待第一条轨迹写入…') : null;
@@ -214,6 +219,7 @@ export default function TracePage() {
         {listError ? <p className="obs-error" role="alert">{listError}</p>
           : listPending ? <p className="load" role="status">{t('Loading list…', '读清单…')}</p>
           : !run ? <p className="load">{t('No runs with traces.', '没有带轨迹的 run。')}</p>
+          : transitioning ? <p className="load" role="status">{t('Waiting for the next round…', '等待下一轮轨迹…')}</p>
           : activeRound === null ? <p className="load">{requestedRound === null
             ? t('This run has no retained traces.', '这个 run 没有保留轨迹。')
             : t('This round has no retained traces.', '此轮没有保存轨迹。')}</p>

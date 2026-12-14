@@ -9,6 +9,7 @@ interface ResourceOptions<T> {
 }
 
 interface PollingOptions<T> extends ResourceOptions<T> {
+  idleIntervalMs?: number;
   shouldPoll?: (data: T | undefined, error: Error | null) => boolean;
 }
 
@@ -38,7 +39,7 @@ function cacheValue(url: string, data: unknown) {
 }
 
 function useReadResource<T>(url: string | null, intervalMs: number, options: PollingOptions<T>) {
-  const { cache: useCache = false, enabled = true, timeoutMs } = options;
+  const { cache: useCache = false, enabled = true, timeoutMs, idleIntervalMs = 0 } = options;
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot<T>>();
   const [latest, setLatest] = useState<LastValue<T>>();
@@ -65,9 +66,15 @@ function useReadResource<T>(url: string | null, intervalMs: number, options: Pol
     let error: Error | null = null;
 
     function poll() {
-      if (!shouldPoll(data, error)) return;
-      if (document.hidden) nextPoll = setTimeout(poll, intervalMs);
+      if (request || (!idleIntervalMs && !shouldPoll(data, error))) return;
+      if (document.hidden) nextPoll = setTimeout(poll, idleIntervalMs || intervalMs);
       else read(true);
+    }
+
+    function resume() {
+      if (document.hidden || request) return;
+      clearTimeout(nextPoll);
+      poll();
     }
 
     function read(polling = false) {
@@ -89,7 +96,8 @@ function useReadResource<T>(url: string | null, intervalMs: number, options: Pol
           }
         }
         setSnapshot({ url: path, revision, data, error, pending: false });
-        if (intervalMs > 0 && shouldPoll(data, error)) nextPoll = setTimeout(poll, intervalMs);
+        const delay = shouldPoll(data, error) ? intervalMs : idleIntervalMs;
+        if (delay > 0) nextPoll = setTimeout(poll, delay);
       }
 
       if (timeoutMs) {
@@ -105,13 +113,15 @@ function useReadResource<T>(url: string | null, intervalMs: number, options: Pol
     }
 
     read();
+    if (idleIntervalMs) document.addEventListener('visibilitychange', resume);
     return () => {
+      if (idleIntervalMs) document.removeEventListener('visibilitychange', resume);
       request?.abort();
       request = undefined;
       clearTimeout(deadline);
       clearTimeout(nextPoll);
     };
-  }, [enabled, intervalMs, revision, timeoutMs, url, useCache]);
+  }, [enabled, idleIntervalMs, intervalMs, revision, timeoutMs, url, useCache]);
 
   return {
     data,

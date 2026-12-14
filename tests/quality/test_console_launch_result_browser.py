@@ -178,6 +178,44 @@ def test_successful_launch_links_run_and_bounded_log_without_server_path(languag
         browser.close()
 
 
+def test_baseline_result_refreshes_active_drivers_without_clearing_other_runs():
+    config = dict(dataset="demo", harness="loop", harness_version="", harness_mode="", sampling="all",
+                  task_backend="mock", task_model="mock", jobs=1, trials=1)
+    status = "running"
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if path == "/api/health":
+            live = [{"run_id": "other"}]
+            if status == "running":
+                live.append({"run_id": "console-measured"})
+            return route.fulfill(json={"running": live})
+        if path == "/api/launch/form":
+            return route.fulfill(json={"datasets": [{"name": "demo"}], "harnesses": ["loop"], "defaults": config})
+        if path == "/api/runs/console-measured/baseline":
+            return route.fulfill(json={"config": config, "status": status, "version": "fixture",
+                                       "score": 0 if status == "ready" else None, "tasks": {}})
+        if path.startswith("/api/"):
+            return route.fulfill(json={})
+        return serve_static(route, path)
+
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f"Chromium unavailable: {exc}")
+        page = browser.new_page()
+        page.route("**/*", serve)
+        page.goto("http://console.test/launch.html?baseline=console-measured")
+        live = page.locator("#live")
+        playwright.expect(live).to_contain_text("console-measured")
+        status = "ready"
+        playwright.expect(page.locator('section[aria-labelledby="baseline-title"] strong')).to_have_text("0.000")
+        playwright.expect(live).not_to_contain_text("console-measured", timeout=1000)
+        playwright.expect(live).to_contain_text("other")
+        browser.close()
+
+
 def test_edit_during_installation_preview_reuses_check_and_refusal_refreshes_it():
     sha = "a" * 64
     fixture = {

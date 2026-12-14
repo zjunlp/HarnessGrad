@@ -152,3 +152,26 @@ def test_projection_reads_from_canonical_owner(tmp_path, monkeypatch):
     assert row['dataset'] == 'injected'
     assert row['best_round'] == 4
     assert row['last'] == 0.5
+
+
+@pytest.mark.parametrize('rounds,expected', [(0, 'eval'), (2, 'study'), (None, 'unknown')])
+def test_before_first_score_only_live_runs_with_a_plan_have_a_kind(tmp_path, rounds, expected):
+    (tmp_path / 'run_meta.json').write_text(json.dumps({'config': {'run': {'rounds': rounds}}}))
+    row = reader.run_row(tmp_path, {tmp_path.name: {'pid': 1}})
+    assert row['kind'] == expected and row['best'] is None
+    assert reader.run_row(tmp_path, {})['kind'] == 'unknown'
+
+
+def test_early_stop_requires_explicit_matching_completion(tmp_path, monkeypatch):
+    run = tmp_path / 'small'
+    run.mkdir()
+    monkeypatch.setattr(server, 'RUNS', tmp_path)
+    monkeypatch.setattr(server, 'live_drivers', lambda: {})
+    (run / 'curve.jsonl').write_text('{"round": 0}\n{"round": 1}\n')
+    assert 'early_stop' not in server.api_run('small')
+    completion = {'status': 'early_stop', 'requested_rounds': 3, 'completed_rounds': 1}
+    (run / 'run_meta.json').write_text(json.dumps({'completion': completion}))
+    assert server.api_run('small')['early_stop'] == {'completed': 1, 'requested': 3}
+    completion['completed_rounds'] = 2
+    (run / 'run_meta.json').write_text(json.dumps({'completion': completion}))
+    assert 'early_stop' not in server.api_run('small')

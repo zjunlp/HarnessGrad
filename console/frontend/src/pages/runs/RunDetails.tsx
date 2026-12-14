@@ -218,7 +218,10 @@ function RunFacts({ detail, row, rounds, latestRound, showRound }: {
     unparseable: t("The measurements could not be parsed.", "无法解析测量数据。"),
     unreadable: t("The measurement file could not be read.", "无法读取测量文件。"),
   };
-  const noCurve = noCurveMessages[curveState ?? ""];
+  const waiting = row.status === "running" && (!curveState || curveState === "missing" || curveState === "empty");
+  const noCurve = waiting
+    ? t("Waiting for the first measurement…", "等待首轮评测结果…")
+    : noCurveMessages[curveState ?? ""];
   const truncation = row.status === "failed" ? detail.dsh_truncation : undefined;
   const active = activeProgress(row);
   const count = active ? active.total : finite(row.n_tasks);
@@ -281,6 +284,14 @@ function RunFacts({ detail, row, rounds, latestRound, showRound }: {
         </div>
       </header>
       <div className="space-y-3 px-4 py-3">
+        {row.status === "done" && detail.early_stop && (
+          <p className={note} id="early-stop">
+            {t(
+              `The method stopped early after ${detail.early_stop.completed} of ${detail.early_stop.requested} improvement rounds.`,
+              `改进方法主动提前结束，已完成 ${detail.early_stop.completed}/${detail.early_stop.requested} 轮改进。`,
+            )}
+          </p>
+        )}
         {truncation && (
           <p className="error text-sm" role="alert" id="dsh-output-limit">
             {t(

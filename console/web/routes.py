@@ -440,12 +440,18 @@ def round_get(self, parts, query, raw_query, ports):
 class ConfigurationGetEndpoints:
     launch_form: Callable
     settings_for_ui: Callable
+    editor_defaults: Callable
     custom_method_template: Callable | None = None
 
 
 def configuration_get(self, parts, query, raw_query, ports):
     if parts[1:] == ["launch", "form"]:
         return self._send(ports.launch_form())
+
+    if parts[1:3] == ["launch", "editor-defaults"]:
+        if len(parts) != 4 or parts[3] not in ("dsh", "codex") or raw_query:
+            return self._error("bad-editor", 400)
+        return self._send(ports.editor_defaults(parts[3]))
 
     if parts[1:] == ["settings"]:
         return self._send(ports.settings_for_ui())

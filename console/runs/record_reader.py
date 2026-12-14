@@ -313,8 +313,10 @@ def run_row(run_dir: pathlib.Path, live: dict[str, dict],
         mtime_s, mtime = None, None
 
     if not points:
-        kind = "unknown"
         status = "running" if run_dir.name in live else "empty"
+        kind = "unknown"
+        if status == "running" and planned_rounds is not None:
+            kind = "study" if planned_rounds else "eval"
     else:
         if planned_rounds is not None:
             kind = "study" if planned_rounds > 0 or len(points) > 1 else "eval"

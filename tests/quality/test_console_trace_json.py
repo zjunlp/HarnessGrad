@@ -97,15 +97,24 @@ def test_trace_source_switches_once_at_publication(tmp_path, monkeypatch):
     final = run / 'round0_traces'
     partial.mkdir(parents=True)
     final.mkdir()
-    (partial / 'a.trial1.jsonl').write_text('{"step":0}\n')
-    (final / 'a.jsonl').write_text('{"step":0}\n')
+    (run / 'run_meta.json').write_text('{"trials":1}')
+    (partial / 'a.trial1.jsonl').write_text('{"step":0,"reply":"live"}\n')
+    (final / 'a.jsonl').write_text('{"step":0,"reply":"archived"}\n')
     assert [t['name'] for t in server.api_traces('demo', 0)['tasks']] == ['a.trial1.jsonl']
     (run / 'curve.jsonl').write_text('{"round":0,"score":1,"per_task":{"a":1}}\n')
     result = server.api_run('demo')
     assert result['pending_trace_rounds'] == []
     assert result['rounds'][0]['traces'] == 1
     assert [t['name'] for t in server.api_traces('demo', 0)['tasks']] == ['a.jsonl']
-    assert server.api_trace('demo', 0, 'a.jsonl')['score'] == 1
+    archived = server.api_trace('demo', 0, 'a.jsonl')
+    assert archived['score'] == 1
+    # The browser can still hold the live picker while the archive is published.
+    assert server.api_trace('demo', 0, 'a.trial1.jsonl') == archived
+    assert server.api_trace('demo', 0, 'a.trial2.jsonl') is None
+    assert server.api_trace('demo', 0, '../a.trial1.jsonl') is None
+    assert server.api_trace('demo', 1, 'a.trial1.jsonl') is None
+    (run / 'run_meta.json').write_text('{"trials":2}')
+    assert server.api_trace('demo', 0, 'a.trial1.jsonl') is None
 
 
 def test_archived_trials_keep_individual_scores_and_count_the_last_trace_once(tmp_path, monkeypatch):
@@ -139,6 +148,10 @@ def test_archived_trials_keep_individual_scores_and_count_the_last_trace_once(tm
     compat = server.api_trace('demo', 0, 'group/q.jsonl')
     assert (compat['trial'], compat['score']) == (2, 1)
     assert result['rounds'][0]['score'] == 0.5
+    # Even with inconsistent metadata a missing trial 1 cannot use trial 2.
+    (run / 'run_meta.json').write_text('{"trials":1}')
+    (traces / 'q.trial1.jsonl').unlink()
+    assert server.api_trace('demo', 0, 'group/q.trial1.jsonl') is None
 
 
 def test_missing_trial_scores_never_use_the_task_average(tmp_path, monkeypatch):

@@ -32,18 +32,18 @@ diff 和轨迹。改 harness 走**编辑**屏（左：文件树与代码；右�
 
 | 改进模型来源 | 选择模型与鉴权 |
 | --- | --- |
-| 跟随 CLI 配置（默认） | 沿用对应 CLI 的服务和鉴权。DSH 默认使用注册表中的 `deepseek-flash`。Codex 未指定模型时沿用 CLI 默认值。下拉建议来自本机配置和 Codex 可见的模型缓存，使用自定义 Codex 提供方时只显示对应配置。清空模型名可恢复默认值。 |
+| 使用默认配置 | 沿用对应 CLI 的服务和鉴权。DSH 默认使用注册表中的 `deepseek-flash`。Codex 未指定模型时沿用 CLI 默认值。下拉建议来自本机配置和 Codex 可见的模型缓存，使用自定义 Codex 提供方时只显示对应配置。清空模型名可恢复默认值。 |
 | 模型 API | 填写改进端的 API 基址和独立密钥，从返回的列表选择模型。地址应含服务所需的路径前缀，例如 `/v1`。 |
 | 已有服务 URL | 填写地址，按需填写服务密钥。仅提供主机及端口时会补上 `/v1`。 |
 | 本地模型目录 · vLLM | 选择改进模型目录，单独启动该服务。就绪后自动绑定模型，核对配置后再启动实验。 |
 
 「模型 API」和「已有服务 URL」在填写连接信息后自动请求 `GET <基址>/models`。列表可搜索，只有一个模型且输入框为空时自动填入。可点击「刷新模型列表」重试，服务不提供列表时可手填完整模型 ID。请只向可信端点发送密钥，地址中不要包含凭据。识别到模型不代表支持工具调用。
 
-改进始终由所选 CLI 执行。DSH 需要已构建的 `HG_DSH_ROOT`、可执行的 Node（可设 `HG_DSH_NODE`）和 `HG_IMPROVER_DSH_HOME`，Codex 需要可执行的 CLI。跟随 CLI 配置时，DSH 还需 `DEEPSEEK_API_KEY` 或已准备好的凭据文件，Codex 需登录或服务商配置。若配置声明了 `env_key`，应设置对应变量。
+改进始终由所选 CLI 执行。DSH 需要已构建的 `HG_DSH_ROOT`、可执行的 Node（可设 `HG_DSH_NODE`）和 `HG_IMPROVER_DSH_HOME`，Codex 需要可执行的 CLI。选择「使用默认配置」时，DSH 还需 `DEEPSEEK_API_KEY` 或已准备好的凭据文件，Codex 需登录或服务商配置。若配置声明了 `env_key`，应设置对应变量。
 
 明确选择其他连接时，Console 为本次运行设置 `--improver-connection` 和 `HG_METHOD_BASE_URL`、`HG_METHOD_MODEL`、`HG_METHOD_API_KEY`。密钥不进入命令行或预检请求。DSH 使用 Chat Completions，Codex 使用 Responses。预检只检查本机条件。确认启动后，驱动默认先用所选接口验证结构化工具调用，这一步会请求一次改进模型，可能产生费用。只评测、No-op 和提高步数上限均可离线使用，选择后两种方法时默认将改进 Harness 设为 `none`。
 
-DSH 选「模型 API」且模型 ID 为 `deepseek-flash` 时，每次请求默认最多输出 256K（262144）个 token，包含推理用量。临时适配器采用 DSH 内置 Flash 的 100 万 token 上下文窗口配置。较长的输出可能增加耗时和费用。其他模型 API、已有服务 URL 和本地 vLLM 仍请求 8192，跟随 CLI 配置时保留其自身设置。实际可用上限取决于服务端。
+DSH 选「模型 API」且模型 ID 为 `deepseek-flash` 时，每次请求默认最多输出 256K（262144）个 token，包含推理用量。临时适配器采用 DSH 内置 Flash 的 100 万 token 上下文窗口配置。较长的输出可能增加耗时和费用。其他模型 API、已有服务 URL 和本地 vLLM 仍请求 8192，选择「使用默认配置」时保留 CLI 自身设置。实际可用上限取决于服务端。
 
 使用独立连接时，DSH 在本次运行的临时目录中写入未压缩的 JSONL 会话。若退出时会话末尾明确记录 `max-tokens`，实验详情会提示尚未完成的改进轮次与请求上限。已完成的评测分数保留。缺少该记录的历史实验仍显示原来的状态。
 
@@ -56,7 +56,31 @@ DSH 选「模型 API」且模型 ID 为 `deepseek-flash` 时，每次请求默�
 
 ## 运行
 
-Console 随源码和 Python wheel 提供已构建的前端文件。部署服务器只需 Python：
+### 本机首次试用
+
+从项目根目录在 Linux（含 WSL 2）、Python 3.12 及以上和可用的 bubblewrap 用户命名空间中运行以下命令。
+
+```bash
+python -m console.quickstart --port 4460
+```
+
+打开 `http://127.0.0.1:4460/launch.html`。快速启动会在用户状态目录（默认 `~/.local/state/harnessgrad`）下创建私有的 `console`、`runs` 和 `budget` 子目录，分别用于状态、结果和预算。设置 `XDG_STATE_HOME` 可切换状态目录。已指定的 `HG_CONSOLE_STATE_ROOT`、`HG_CONSOLE_RUNS` 或 `HG_CONSOLE_BUDGET_DIR` 优先使用，需由部署方准备。快速启动不会改已有目录的权限，不会自动下载模型、联网安装依赖或发起实验。
+
+Quickstart 会检查内置 Loop 的 Python 环境。首次使用时如有 uv 和本地缓存，会尝试离线准备。缺少缓存时，先确认本机有 uv 和所需 Python，允许下载依赖后在项目根目录执行以下命令，再在预检处点“重试”。
+
+```bash
+python tools/configure_harness.py --harness base_harness/loop --fetch
+```
+
+已有运行环境请通过 `HG_HARNESS_RUNTIME_ROOT` 指向原位置。不要直接搬动已生成的虚拟环境。更多信息见[运行环境准备](../docs/getting-started.md#prepare-the-components-you-will-use)。
+
+选择内置 loop、只评测、demo、mock，核对 4 道训练题后确认启动。实验列表默认显示全部，单独筛选多轮实验可访问 `/?kind=study#/runs`。列表有运行中的实验时每 2.5 秒检查，空闲时每 6 秒检查，回到前台会立即刷新。没有任务判定时不显示分数。改进轮数为上限，方法主动停止会显示实际完成轮数。多个窗口短时间内可共享同一服务的 Loop 预检成功结果，最多 2 秒，实际启动仍单独校验。
+
+**共享资源**：同一计算资源上的所有实例、旧提交服务和 CLI 必须使用同一预算目录和容量。快速启动的默认预算只在同一用户状态目录下共享。多人在不同主机上试用可分别启动各自的本机实例。Console 没有多用户鉴权，不要公开端口或共用私有凭据。
+
+### 观察已有运行或手动配置部署
+
+Console 随源码和 Python wheel 提供已构建的前端文件。以下最小命令仅用于观察结果。要启动实验还需要在服务启动前配置下表中的共享预算目录并准备 Harness 运行环境。
 
 ```bash
 # From the HarnessGrad checkout
@@ -99,7 +123,7 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 
 可选环境变量：
 
-| 变量 | 默认值 | 说明 |
+| 变量 | 手动启动默认值 | 说明 |
 | --- | --- | --- |
 | `HG_CONSOLE_RUNS` | `~/.local/share/harnessgrad/runs` | 已存在的 run 根目录；观察视图只读 |
 | `HG_CONSOLE_PLATFORM` | 当前 console 所在 checkout | 平台代码根目录 |
@@ -290,6 +314,10 @@ Console 启动的实验即使在建立 run 目录前失败，也会在 Runs 中�
 
 `GET /api/harness/libraries` 列出库和版本。向同一路径 POST `{name, label, source}` 建库，或 POST `{library, parent, label, source}` 添加子版本。来源为 `{kind: "base"|"candidate", name}` 或 `{kind: "round", run, round}`。启动 API 的 `harness` 支持返回的完整 `library:<库 ID>:<版本 ID>` 引用。
 
+### `GET /api/launch/editor-defaults/{editor}`
+
+选择「使用默认配置」或切换改进 Harness 时，启动页单独检查 Console 主机上的工具、配置和所需凭据。即使求解端尚未填完，也可以点「重新检测」。仅支持 `dsh` 和 `codex`，不接收查询参数。只返回 `ok` 和失败时的 `error` 代码，不执行 CLI，不向模型发送请求。通过表示本地配置检查通过，模型连通性和凭据有效性在实际调用时验证。提交时仍按完整配置重新预检。
+
 ### `GET /api/launch/form`、`POST /api/launch/preview`
 
 `form` 返回平台当前可选的数据集、基线 Harness、改进器和默认参数。`preview` 生成与真正
@@ -336,6 +364,7 @@ Console 启动同时使用 `--fail-on-incomplete`，以便 driver 对不完整�
 ```
 
 `running` 只包含本 `runs_root` 下存在目录的 driver，读 `/proc`，不 sudo、不启停。
+侧栏空闲时约每 15 秒刷新一次。刚启动实验的前 5 秒和有任务运行时，约每 2.5 秒刷新一次。基线返回结果或实验列表检测到运行状态变化时，页面会立即重新查询。
 `disk_free_gb` 读不到时为 `null`。`explain_*` 只说明解释功能的 env 是否齐全，
 不返回 base URL、模型名或 key。
 
@@ -364,7 +393,7 @@ Console 启动同时使用 `--fail-on-incomplete`，以便 driver 对不完整�
 }], "count": 62}
 ```
 
-- `has_curve=false`（`kind=unknown`）表示 `curve.jsonl` 缺失、为空或没有可解析的测点。
+- `has_curve=false` 表示 `curve.jsonl` 缺失、为空或没有可解析的测点。
   这时 `best`/`last`/`n_tasks`/`invalid` 是 `null`，界面上显示 `—`；不会出现“0 轮 / 0 分”。
 - `invalid` 只有在**每个**测点都写了 `n_invalid` 时才求和，否则是 `null`。
 - `status=empty` 是“没有测点”（未完成/已中止），不是 `done`；仍在跑的未知 run 是 `running`。
@@ -443,8 +472,8 @@ Console 启动同时使用 `--fail-on-incomplete`，以便 driver 对不完整�
 ### `GET /api/runs/<id>/rounds/<n>/trace?name=<file.jsonl>`
 
 返回按步解析的事件（`reply` / `command` / `env` / `identity` / `meta`）。长输出裁剪并标注
-`truncated`/`output_chars`，不静默截断。`name` 不允许包含 `/`，路径必须在
-`round<n>_traces/` 内。
+`truncated`/`output_chars`，不静默截断。`name` 使用轨迹清单返回的相对路径，支持分组任务，禁止路径穿越和符号链接。
+当运行记录确认每题只试跑一次时，轮次发布后仍可用实时清单中的 `<task>.trial1.jsonl` 读取同题的归档文件 `<task>.jsonl`。响应中的 `name` 为实际文件名。多次试跑的请求必须匹配相应的文件。
 
 ### `GET /api/adapters`（保留，未在屏上使用）
 
@@ -667,8 +696,7 @@ JSON 请求使用 `{"run":"<id>","round":1,"force":false}`，或用 `from` / `to
 
 ## 界面上的边界语义
 
-- **空曲线 / 缺失曲线**：`kind=unknown`、`curve_state=missing|empty|...`，列表显示 `—`，
-  详情说明原因；不补 0、不画假曲线。
+- **空曲线 / 缺失曲线**　首个测点写入前，正在运行且已知改进轮数的实验按启动配置归入单点测量或多轮研究。其他无测点的实验归入 `kind=unknown`。列表显示 `—`，详情说明原因。
 - **没有 diff**：`has_patch=false`，编辑区写“这一轮没有 diff”；基线轮通常如此。
   空 patch（0 字节）单独说明“没有改动”，不会用原始文本冒充 hunk。
 - **没有 state**：`has_state=false`，文件视图禁用并说明“没有该轮状态快照”；diff 仍可看。

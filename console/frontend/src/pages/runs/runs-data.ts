@@ -77,6 +77,7 @@ export interface RunRound extends RunMetrics {
 
 export interface RunDetail {
   baseline_evaluation?: boolean;
+  early_stop?: { completed: number; requested: number };
   dsh_truncation?: { round: number; limit: number };
   row?: RunSummary;
   rounds?: RunRound[];

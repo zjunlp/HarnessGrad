@@ -685,7 +685,7 @@ def c1_6(t: UAT):
 # ═══════════════════════════════════════════════════════ 场景 5：实验列表
 @check("5-1", "5 实验列表", "study 筛选行数 = /api/runs?kind=study count", "S1")
 def c5_1(t: UAT):
-    p = t.open("/#/runs")
+    p = t.open("/?kind=study#/runs")
     t.wait(p, "() => !!document.querySelector('#runs-table tbody tr[data-run]')", "study 行")
     got, want = t.agree(p, "() => document.querySelectorAll('#runs-table tbody tr[data-run]').length",
                         lambda: t.api("/api/runs?kind=study")["count"])
@@ -740,7 +740,7 @@ def c5_3(t: UAT):
 
 @check("5-4", "5 实验列表", "benchmark / harness / status 下拉与手算一致", "S2")
 def c5_4(t: UAT):
-    p = t.open("/#/runs")
+    p = t.open("/?kind=study#/runs")
     ds = t.wait(p, f"() => ({OPTION_VALUES})('#f-dataset').find(Boolean)", "筛选项")
     study = t.api("/api/runs?kind=study")["rows"]
 
@@ -813,7 +813,7 @@ def c5_6(t: UAT):
 
 @check("5-7", "5 实验列表", "按 run id 过滤与手算一致", "S2")
 def c5_7(t: UAT):
-    p = t.open("/#/runs")
+    p = t.open("/?kind=study#/runs")
     t.wait(p, "() => !!document.querySelector('#runs-table tbody tr[data-run]')", "study 行")
     study = t.api("/api/runs?kind=study")["rows"]
     tok = study[0]["id"].split("-")[-1].replace("train", "") or study[0]["id"][:6]

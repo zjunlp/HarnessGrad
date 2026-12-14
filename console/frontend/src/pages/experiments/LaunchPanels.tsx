@@ -42,7 +42,7 @@ export function PreviewScope({ config, preview, installing, harnessLabel, t }: {
       [t("Editor model source", "改进模型来源"), editor?.active === false ? "—" :
         config.meta_source === "vllm" ? t("Local vLLM", "本地 vLLM") :
         config.meta_source === "url" ? t("Existing service URL", "已有服务 URL") :
-        config.meta_source === "api" ? t("Model API", "模型 API") : t("CLI settings", "跟随 CLI 配置")],
+        config.meta_source === "api" ? t("Model API", "模型 API") : t("Use default settings", "使用默认配置")],
       [t("Editor model", "改进模型"), editor?.active === false ? "—" : editor?.model ||
         (editor?.improver === "codex" ? t("Codex CLI default", "Codex CLI 默认模型") : unknown)],
     );
@@ -148,6 +148,21 @@ export function LaunchPreflight({ config, preview, installing, harnessLabel, pre
         </div>
         {retry && <button type="button" className="btn btn--sm btn--ghost" onClick={retry}>{t("Retry", "重试")}</button>}
       </div>
+      {preview?.preflight?.error === "no-budget-dir" &&
+        <div id="budget-help" className="grid gap-2 text-sm">
+          <p>{t("For local use, start a private Console from the checkout on a free port.",
+            "本机试用可在项目根目录用空闲端口启动独立的 Console。")}</p>
+          <code className="break-words">python -m console.quickstart --port 4461</code>
+          <p>{t("For shared resources, set HG_CONSOLE_BUDGET_DIR to the same writable directory outside the checkout on every instance and restart.",
+            "共享资源时，请为各实例配置同一个项目外可写目录 HG_CONSOLE_BUDGET_DIR，然后重启。")}</p>
+        </div>}
+      {preview?.preflight?.error?.startsWith("loop-runtime-") &&
+        <div id="loop-help" className="grid gap-2 text-sm">
+          <p>{t("Check uv and the original HG_HARNESS_RUNTIME_ROOT path. To install Loop from the checkout with downloads enabled, run",
+            "请检查 uv 和原来的 HG_HARNESS_RUNTIME_ROOT 路径。如需联网准备 Loop，在项目根目录运行")}</p>
+          <code className="break-words">python tools/configure_harness.py --harness base_harness/loop --fetch</code>
+          <p>{t("Omit --fetch to use cached wheels. Retry after setup.", "使用本地缓存时去掉 --fetch。准备完成后点重试。")}</p>
+        </div>}
       {preview?.preflight?.warning === "loop-runtime-unprepared" &&
         <p className="text-sm text-muted">{t("Loop will need to prepare its Python runtime on first use. Make the locked wheels and interpreter available locally.",
           "Loop 首次运行时需要准备 Python 环境，请确认本机备有锁定版本的依赖包和解释器。")}</p>}

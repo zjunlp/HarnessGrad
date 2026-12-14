@@ -152,7 +152,8 @@ def main():
         assert page.locator('#f-task-backend').get_attribute('value') == 'mock'
         assert page.locator('#f-dataset').get_attribute('value') == 'demo'
         assert page.locator('#f-improver').get_attribute('value') == 'none'
-        assert page.locator('#scope').get_by_text(method, exact=True).is_visible()
+        suffix = '（自定义）' if page.locator('html').get_attribute('lang').startswith('zh') else ' (custom)'
+        assert page.locator('#scope').get_by_text(method + suffix, exact=True).is_visible()
         page.click('#go')
         page.click('#launch-confirm')
         run_id, rounds = completed_improvement(page, base)

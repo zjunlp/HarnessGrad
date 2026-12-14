@@ -1,5 +1,5 @@
 import { launchVersionTitle } from "../observability/versionLabels";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { EmptyState, Skeleton } from "../../components/primitives/Feedback";
 import ArchiveInput, { ArchiveRequirements } from "./ArchiveInput";
@@ -11,6 +11,7 @@ import { updateConsoleQuery, useConsoleLocation, useNavigationGuard } from "../.
 import { useI18n } from "../../core/preferences";
 import { usePollingResource, useResource } from "../../core/resources";
 import { useDialog } from "../../shell/useDialog";
+import { RefreshRunsHealth } from "../runs/RunsSidebarStatus";
 import {
   cliConnection, confirmedFields, harnessSolver, initialConfig, invalidCounts, invalidEditorModel, launchError, launchFields,
 } from "./launch";
@@ -63,6 +64,11 @@ export default function LaunchPage() {
   const baseline = usePollingResource<Baseline>(baselineId ? `/api/runs/${encodeURIComponent(baselineId)}/baseline` : null, 1250, {
     shouldPoll: (data, error) => !error && (!data || data.status === "running"),
   });
+  const refreshHealth = useContext(RefreshRunsHealth);
+  const baselineStatus = baseline.data?.status;
+  useEffect(() => {
+    if (baselineStatus && baselineStatus !== "running") refreshHealth?.();
+  }, [baselineId, baselineStatus, refreshHealth]);
   const catalogueResource = useResource<Catalogue>("/api/launch/form");
   const [imports, setImports] = useState<string[]>([]);
   const [pickedVersion, setPickedVersion] = useState<LaunchVersion>();
@@ -291,6 +297,7 @@ export default function LaunchPage() {
     requestAnimationFrame(() => result.current?.focus({ preventScroll: true }));
     try {
       const data = await postJson<LaunchResponse>("/api/runs", snapshot);
+      refreshHealth?.("launch");
       savedConfig.current = reviewed.config;
       setOutcome({ data, evaluation: snapshot.record_baseline });
       if (snapshot.record_baseline && data.run_id && window.location.href === submittedUrl) {
@@ -316,6 +323,11 @@ export default function LaunchPage() {
     const version = catalogue.library_versions?.find(v => v.ref === ref);
     return version && launchVersionTitle(version, t);
   }
+  function retryPreview() {
+    setChecked(null);
+    refreshPreview(value => value + 1);
+  }
+
   const installing = Boolean(catalogue.installations?.[config.harness]);
   const invalid = loadedConfig && invalidCounts(loadedConfig).length > 0;
   const preview = activeCheck?.preview;
@@ -330,7 +342,9 @@ export default function LaunchPage() {
     fieldIssue = { fieldId, message: t(en, zh) };
   }
   const previewError = activeCheck?.error || (preview && !preview.preflight?.ok
-    ? preview.preflight?.detail || preview.preflight?.error || t("Preflight failed.", "预检未通过。")
+    ? issueCode === "no-budget-dir" ? t("The shared budget directory is not ready.", "共享预算目录尚未就绪。")
+      : issueCode === "loop-runtime-unavailable" ? t("Loop is not prepared and uv is missing.", "Loop 运行环境尚未准备，且缺少 uv。")
+      : preview.preflight?.detail || preview.preflight?.error || t("Preflight failed.", "预检未通过。")
     : preview && !activeCheck?.payload ? t("Preflight could not bind the selected version. Check the selection and preflight again.",
       "预检未能核对所选版本。请检查所选配置后重试。") : "");
   const starting = improving ? t("Starting improvement…", "正在启动改进实验…") : t("Starting baseline evaluation…", "正在启动基线评测…");
@@ -354,10 +368,7 @@ export default function LaunchPage() {
   return <>
     <StickyFormLayout sidebarLabel="launch-preflight" sidebar={<>
       <LaunchPreflight harnessLabel={versionLabel(config.harness)} {...{ config, preview, installing, preflightStatus, command, openReview, t }}
-        canLaunch={canLaunch} retry={activeCheck?.error ? () => {
-          setChecked(null);
-          refreshPreview(value => value + 1);
-        } : undefined} />
+        canLaunch={canLaunch} retry={activeCheck?.error || issueCode?.startsWith("loop-runtime-") || issueCode === "no-budget-dir" ? retryPreview : undefined} />
       <section id="result" ref={result} tabIndex={-1} aria-live="polite" hidden={!outcome && !busy} className="card p-5">
         {busy && starting}
         {outcome && "error" in outcome && <div role="alert" className="error grid gap-0.5">
@@ -409,7 +420,7 @@ export default function LaunchPage() {
       {loadError ? <EmptyState className="card" title={t("Could not load the launch catalogue.", "无法读取启动目录。")}
         actions={<button type="button" className="btn" onClick={catalogueResource.refresh}>{t("Retry", "重试")}</button>} />
         : !loadedConfig ? <Skeleton className="card" label={t("Loading launch catalogue…", "正在读取启动目录…")} />
-        : <LaunchFields {...{ catalogue, config, changes, selectMethod, fieldIssue, improving, t }} disabled={!loadedConfig || importing} />}
+        : <LaunchFields {...{ catalogue, config, changes, selectMethod, fieldIssue, improving, retryPreview, t }} disabled={!loadedConfig || importing} />}
     </StickyFormLayout>
 
     <dialog ref={dialog} id="launch-confirm-dialog" aria-labelledby="launch-confirm-title" aria-describedby="launch-confirm-description"

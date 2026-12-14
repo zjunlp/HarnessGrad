@@ -140,6 +140,8 @@ def _invocation_port(*, preview=False, services=None):
         return effective_env
 
     def validate(form, **kwargs):
+        if preview:
+            kwargs["preview"] = True
         if _managed_launch(form):
             if problem := launch._field_types(form):
                 return problem
@@ -393,7 +395,7 @@ def _read_endpoints():
                                        api_traces=api_traces, find_run=find_run, round_exists=round_exists)),
         (http_routes.configuration_get,
          http_routes.ConfigurationGetEndpoints(launch_form=launch_form, settings_for_ui=settings_for_ui,
-                                               custom_method_template=custom_method_template)),
+                                               editor_defaults=editor_defaults, custom_method_template=custom_method_template)),
         (http_routes.artifact_get,
          http_routes.ArtifactGetEndpoints(api_adapters=api_adapters, api_base=api_base,
                                           api_base_file=api_base_file,
@@ -538,7 +540,15 @@ def python_supported() -> bool:
 
 
 def adapters() -> list[dict]:
-    return catalogue.adapters(PLATFORM)
+    rows = catalogue.adapters(PLATFORM)
+    # Only the bundled offline fixture publishes a static count here. Do not
+    # import a user-supplied dataset or call an adapter to generate a preview.
+    if PLATFORM.resolve() == PLATFORM_ROOT.resolve():
+        for row in rows:
+            if row.get("name") == "demo" and row.get("kind") == "fixture":
+                from data.demo import SPLIT
+                row["train_count"] = len(SPLIT["train"])
+    return rows
 
 
 def base_harnesses() -> list[str]:
@@ -610,6 +620,14 @@ def probe_endpoint(base_url: str, api_key: str) -> dict:
 
 def method_catalogue() -> list[dict]:
     return catalogue.method_catalogue(PLATFORM_ROOT)
+
+
+def editor_defaults(editor: str) -> dict:
+    """Inspect the host's CLI defaults independently of the solver, without contacting a model."""
+    from console.experiments import editor_preflight
+
+    problem = editor_preflight.check(editor, "", DRIVER)
+    return {"ok": False, "error": problem[1]["error"]} if problem else {"ok": True}
 
 
 def launch_form() -> dict:
@@ -691,14 +709,35 @@ def new_run_id(form: dict) -> str:
 
 
 def guard_launch(form: dict, *, preview_key_pending: bool = False, preview_meta_key_pending: bool = False,
-                 resolve_environment=None) -> tuple[int, dict]:
+                 resolve_environment=None, preview=False) -> tuple[int, dict]:
     code, fields = launch.validate_launch_request(form, paths=_launch_paths(), catalogue=_launch_catalogue(),
         python_supported=python_supported, sandbox_supported=sandbox_supported,
         budget_capacity=budget_capacity, launch_env=resolve_environment or launch_env,
         preview_key_pending=preview_key_pending, preview_meta_key_pending=preview_meta_key_pending)
     if code == 200 and form.get("harness") == "loop":
-        return loop_runtime_preflight()
+        return _preview_loop_runtime() if preview else loop_runtime_preflight()
     return code, fields
+
+
+# Only share the expensive read-only inspection of this server's built-in Loop.
+# A launch always revalidates. Configuration, credentials and budgets are per request.
+_loop_preview_lock = threading.Lock()
+_loop_preview_until = 0.0
+
+
+def _preview_loop_runtime():
+    global _loop_preview_until
+    with _loop_preview_lock:
+        if time.monotonic() < _loop_preview_until:
+            return 200, {}
+        code, fields = loop_runtime_preflight()
+        if code == 200 and not fields:
+            _loop_preview_until = time.monotonic() + 2.0
+        return code, fields
+
+
+# Quickstart can detect an offline installation failure before serving requests.
+REQUIRE_PREPARED_LOOP = False
 
 
 def loop_runtime_preflight():
@@ -708,6 +747,8 @@ def loop_runtime_preflight():
         return 200, {}
     if check.required:
         return 400, {"error": "loop-runtime-invalid", "detail": check.detail}
+    if REQUIRE_PREPARED_LOOP:
+        return 400, {"error": "loop-runtime-not-ready", "detail": "Loop offline setup failed. Prepare the runtime and retry."}
     if not shutil.which("uv"):
         return 400, {"error": "loop-runtime-unavailable",
                      "detail": "Loop 运行环境尚未准备，且缺少 uv。Install uv and prepare the Loop runtime."}

@@ -291,6 +291,12 @@ class RunQueryService:
         # A failed attempt can be followed by a successful retry. Show only
         # an outstanding round and expose no provider or task text to the UI.
         measured = max((point["round"] for point in rounds), default=-1)
+        completion = meta.get("completion")
+        early_stop = None
+        if isinstance(completion, dict) and completion.get("status") == "early_stop":
+            done, budget = completion.get("completed_rounds"), completion.get("requested_rounds")
+            if type(done) is int and type(budget) is int and 0 <= done < budget and done == measured:
+                early_stop = {"completed": done, "requested": budget}
         failures = meta.get("failed_steps")
         truncation = None
         if row.get("improver_harness") == "dsh" and isinstance(failures, list):
@@ -306,6 +312,7 @@ class RunQueryService:
             "rounds": rounds,
             "pending_trace_rounds": _pending_rounds(path, row, {point["round"] for point in rounds}),
             **({"dsh_truncation": truncation} if truncation else {}),
+            **({"early_stop": early_stop} if early_stop else {}),
             "bad_points": bad_points,
             "curve_state": curve_state,
             "curve_errors": curve_errors,
@@ -485,9 +492,25 @@ class RunQueryService:
         point = next((p for p in self.reader.read_curve(path)[0] if p.get("round") == n), None)
         base, partial = _trace_root(path, n, point is not None)
         target = _run_child(base, name) if base else None
-        if not target or not target.is_file():
+        if not target:
             return None
+        # A live picker can outlast publication. Only single-trial runs rename
+        # trial 1 this way; in multi-trial archives the bare name means *last*.
+        renamed = not target.is_file()
+        if renamed:
+            if partial or point is None or not name.endswith(".trial1.jsonl"):
+                return None
+            meta = _run_child(path, "run_meta.json")
+            trials = self.reader.read_json(meta).get("trials") if meta else None
+            if type(trials) is not int or trials != 1:
+                return None
+            name = name.removesuffix(".trial1.jsonl") + ".jsonl"
+            target = _run_child(base, name)
+            if not target or not target.is_file():
+                return None
         verdict = self._trace_verdict(path, name, n, partial, point)
+        if renamed and (verdict["trial"] != 1 or verdict["task_id"] + ".jsonl" != name):
+            return None
         try:
             body = target.read_text(encoding="utf-8", errors="replace")
         except OSError:

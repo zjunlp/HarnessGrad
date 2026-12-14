@@ -127,7 +127,12 @@ def test_trace_live_round_follows_saved_tasks_without_moving_selection(browser_p
         return route.fulfill(json={'row': row, 'rounds': [*POINTS, {**current, 'score': 0.5}]})
 
     page.route(BASE + '/api/runs/sample', detail)
-    page.route(BASE + '/api/runs/sample/rounds/3/traces', lambda route: route.fulfill(json={'tasks': tasks}))
+    def traces(route):
+        if not tasks:
+            return route.fulfill(status=400, json={'error': 'round 3 is not in this run'})
+        return route.fulfill(json={'tasks': tasks})
+
+    page.route(BASE + '/api/runs/sample/rounds/3/traces', traces)
     page.goto(BASE + '/trace.html?run=sample&round=2')
     expect(page.locator('#vhead .detail')).to_have_text('fixture r2')
     page.get_by_role('button', name='View live round').click()

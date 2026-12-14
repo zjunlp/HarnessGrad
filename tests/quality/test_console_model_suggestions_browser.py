@@ -232,6 +232,7 @@ def test_editor_and_solver_discover_select_and_submit_separate_models():
         "defaults": {"dataset": "demo"},
     }
     previews, reads, submissions = [], [], []
+    checks = []
     local = {"state": "idle", "active_runs": 0}
 
     def serve(route):
@@ -239,6 +240,12 @@ def test_editor_and_solver_discover_select_and_submit_separate_models():
         path = urlsplit(request.url).path
         if path == "/api/launch/form":
             return route.fulfill(json=catalogue)
+        if path.startswith("/api/launch/editor-defaults/"):
+            editor = path.rsplit("/", 1)[-1]
+            checks.append(editor)
+            if editor == "dsh" and checks.count(editor) == 1:
+                return route.fulfill(json={"ok": False, "error": "editor-key-missing"})
+            return route.fulfill(json={"ok": True})
         if path == "/api/launch/preview":
             previews.append(request.post_data_json)
             return route.fulfill(json={"argv": [], "preflight": {"ok": True}})
@@ -282,12 +289,27 @@ def test_editor_and_solver_discover_select_and_submit_separate_models():
         source = field("#f-meta-source")
         model = field("#f-improver-model")
         expect(source).to_have_attribute("value", "cli")
+        expect(source).to_contain_text("使用默认配置")
+        note = page.get_by_text("沿用所选改进 Harness 的模型服务和登录凭据。", exact=True)
+        expect(note).to_be_visible()
+        status = field("#editor-default-status")
+        expect(status).to_contain_text("未检测到 DSH 凭据")
+        page.get_by_role("button", name="重新检测").click()
+        expect(status).to_contain_text("已检测到 DSH 默认配置，尚未验证连接")
         expect(model).to_have_value("cli-default")
         choose_option(field("#f-improver"), "codex")
+        expect(status).to_contain_text("已检测到 Codex 默认配置")
+        assert checks == ["dsh", "dsh", "codex"]
         model.click()
         field("#f-improver-model-options [role=option]").click()
         expect(model).to_have_value("from-cache")
         assert all("solver" in r["url"] for r in reads)
+        choose_option(source, "url")
+        expect(note).to_have_count(0)
+        expect(status).to_have_count(0)
+        choose_option(source, "cli")
+        expect(status).to_contain_text("已检测到 Codex 默认配置")
+        assert checks[-2:] == ["codex", "codex"]
         choose_option(source, "url")
         field("#f-meta-base-url").fill("http://unlisted.test/v1")
         expect(page.get_by_text("未读到模型", exact=False)).to_be_visible()
