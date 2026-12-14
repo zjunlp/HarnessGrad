@@ -338,7 +338,7 @@ def _curve_point(*, run_id, round_index, identity, sampling, scores, task_ids,
                  tests_passed=0, tests_total=0,
                  per_task_test_rate_trials=None, per_level=None, scoring_identity=None,
                  dataset_runtime_identity=None, harness_runtime_identity=None, verification_context=None,
-                 measurement_components=None) -> dict:
+                 measurement_components=None, benchmark_evaluation=None) -> dict:
     isolation_by_task = {tid: (per_task_scorer_isolation or {}).get(tid, "unknown")
                          for tid in task_ids}
     isolation = common_class(isolation_by_task.values())
@@ -394,7 +394,10 @@ def _curve_point(*, run_id, round_index, identity, sampling, scores, task_ids,
         # which is why the field is recorded here rather than asked for in a
         # template.
         "edit_kind": None,
-        "score": mean(scores, dataset=sampling.get("dataset")), "score_ci95": [lo, hi],
+        "score": (benchmark_evaluation['aggregate']['value'] if benchmark_evaluation is not None
+                  else mean(scores, dataset=sampling.get("dataset"))),
+        "score_ci95": ([None, None] if benchmark_evaluation is not None else [lo, hi]),
+        **({'benchmark_evaluation': benchmark_evaluation} if benchmark_evaluation is not None else {}),
         "scorer_isolation_class": isolation,
         "scorer_isolation_comparable": isolation != "unknown",
         "per_task_scorer_isolation": isolation_by_task,
@@ -524,7 +527,7 @@ def _curve_point(*, run_id, round_index, identity, sampling, scores, task_ids,
         # separate-sides design no point does. Kept in the schema rather than deleted
         # because curves recorded before the split exist and a reader must be able to
         # tell "no second side" from "this field was never written".
-        "train_score": None if (side != "eval" or train_scores is None)
+        "train_score": None if (side != "eval" or train_scores is None or benchmark_evaluation is not None)
                        else mean(train_scores, dataset=sampling.get("dataset")),
         "train_per_task": (dict(zip(train_ids or [], train_scores or []))
                            if side == "eval" else {}),

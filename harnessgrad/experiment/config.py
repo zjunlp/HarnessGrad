@@ -65,6 +65,8 @@ _FLAGS: dict[str, str] = {
     "split": "--split",
     "rounds": "--rounds",
     "jobs": "--jobs",
+    "evaluation_provider": "--evaluation-provider",
+    "evaluation_config": "--evaluation-config",
     "trials": "--trials",
     "seed": "--seed",
     "run_id": "--run-id",

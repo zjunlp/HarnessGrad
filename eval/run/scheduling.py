@@ -17,7 +17,7 @@ def _held(measure, index: int, task: dict) -> dict:
         return measure(index, task)
 
 
-def _in_parallel(tasks: list[dict], measure, jobs: int) -> dict[str, dict]:
+def _in_parallel(tasks: list[dict], measure, jobs: int, *, cancel=None) -> dict[str, dict]:
     """Measure every task, up to `jobs` at a time, and collect the outcomes by task id.
 
     `jobs=1` stays a plain sequential loop, because the platform's default record must not
@@ -29,10 +29,10 @@ def _in_parallel(tasks: list[dict], measure, jobs: int) -> dict[str, dict]:
     own cache key), so this is the cheap parallelism. Splitting *inside* a task is not
     available: the harness is a process the platform does not control.
 
-    The first exception is re-raised after cancelling what has not started. A task already
-    running is left to finish: `run_one` tears its own containers down in a `finally`, and
-    abandoning a thread mid-teardown is how a leaked network gets inherited by whatever runs
-    next (§2.5.7).
+    The first exception is re-raised after cancelling what has not started. An external
+    executor can cancel its tasks before threads are joined. Native running tasks finish:
+    `run_one` tears its own containers down in a `finally`, and abandoning a thread
+    mid-teardown is how a leaked network gets inherited by whatever runs next (§2.5.7).
     """
     if jobs <= 1:
         # Computed in task order, which is what makes the merge reproducible at one
@@ -55,7 +55,11 @@ def _in_parallel(tasks: list[dict], measure, jobs: int) -> dict[str, dict]:
                     fut.cancel()
                 break
     except BaseException:
-        pool.shutdown(wait=True, cancel_futures=True)
+        try:
+            if cancel is not None:
+                cancel()
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
         raise
     pool.shutdown(wait=True)
     # **A cancelled task is not a task that scored nothing.** The merge indexes `outcomes`
