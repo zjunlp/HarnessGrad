@@ -1,12 +1,12 @@
 """Owned local use cases for feedback and read-only proposals."""
 from __future__ import annotations
 
-from collections.abc import Callable
-from pathlib import Path
-from dataclasses import asdict
 import os
 import stat
 import sys
+from collections.abc import Callable
+from dataclasses import asdict
+from pathlib import Path
 
 from harnessgrad.personal.adapters.codex import CodexAdapter
 from harnessgrad.personal.adapters.contracts import HostBinding
@@ -22,11 +22,19 @@ from harnessgrad.personal.learning.reflection import ReflectionService
 from harnessgrad.personal.learning.reflection_contracts import ExistingExperience
 from harnessgrad.personal.learning.service import LearningService
 from harnessgrad.personal.learning.store import LearningStore
-from harnessgrad.personal.learning.submissions import LearningSubmissions, ReviewReader, SCENARIO_ID
-from harnessgrad.personal.learning_artifacts import ProjectLearningArtifacts, LearningEvolutionQueue
+from harnessgrad.personal.learning.submissions import (
+    SCENARIO_ID,
+    LearningSubmissions,
+    ReviewReader,
+)
+from harnessgrad.personal.learning_artifacts import (
+    LearningEvolutionQueue,
+    ProjectLearningArtifacts,
+)
 from harnessgrad.personal.profile import ModelSettings
 from harnessgrad.personal.proposal_jobs import INSTRUCTION, ProposalWorker
 from harnessgrad.personal.proposal_run_store import ProposalUnavailable
+from harnessgrad.personal.version_service import PersonalVersionService
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 
@@ -39,7 +47,8 @@ def plain_directory(path: Path) -> Path:
     return absolute.resolve()
 
 
-def state_directory(path: Path, *, databases: tuple[str, ...] = ('personal.sqlite3', 'evolution.sqlite3')) -> Path:
+def state_directory(path: Path, *, databases: tuple[str, ...] = (
+        'personal.sqlite3', 'evolution.sqlite3', 'versions.sqlite3')) -> Path:
     root = plain_directory(path)
     if root.is_relative_to(REPOSITORY):
         raise ValueError('personal state must be outside the checkout')
@@ -81,6 +90,7 @@ class PersonalService:
         self.managed_hooks = managed_hooks
         self.adapter = CodexAdapter()
         self.evolution = PersonalEvolution(self.root, self.store.feedback, self.adapter)
+        self.versions = PersonalVersionService(self.root, self.evolution, self.adapter)
         self.capabilities = self.adapter.probe(None, managed_hooks=managed_hooks).as_dict()
         if proposal_settings is None and proposal_client is not None:
             raise ValueError('proposal fixtures need explicit model settings')
@@ -125,7 +135,8 @@ class PersonalService:
             scenario_available=lambda owner, scenario: owner == scope and scenario == SCENARIO_ID)
         reflection = ReflectionService(store, artifacts, queue, ask=ask, read_existing=read_existing,
                                        resume_candidate=queue.resume_candidate)
-        maintenance = MaintenanceService(store, artifacts, queue, versions, accepted_candidate=queue.accepted_candidate,
+        maintenance = MaintenanceService(store, artifacts, queue, versions,
+                                         accepted_candidate=queue.accepted_candidate,
                                          resume_candidate=queue.resume_candidate)
         return LearningSubmissions(scope, intake, reflection, artifacts, queue, reports,
                                    local_comparison=self.evolution.read_comparison, maintenance=maintenance)
@@ -177,10 +188,12 @@ class PersonalService:
         usage = self.store.models.totals()
         feedback_count = self.store.feedback.count()
         evolution_jobs = self.evolution.store.job_count()
-        stage = 'C2' if evolution_jobs else ('B2' if feedback_count else ('B1' if usage['jobs'] else 'A'))
+        harness_changes = self.versions.applied_count()
+        stage = ('C3' if harness_changes else 'C2' if evolution_jobs else
+                 ('B2' if feedback_count else ('B1' if usage['jobs'] else 'A')))
         return {'schema': 'harnessgrad.personal.stage-a.v1', 'stage': stage,
-                'read_only': True, 'model_calls': usage['logical_calls'], 'model_usage': usage,
+                'read_only': not harness_changes, 'model_calls': usage['logical_calls'], 'model_usage': usage,
                 'feedback_count': feedback_count, 'fts_available': self.store.evidence.fts,
-                'harness_changes': 0, 'projects': self.store.projects(),
+                'harness_changes': harness_changes, 'projects': self.store.projects(),
                 'evolution_jobs': evolution_jobs, 'capabilities': self.capabilities,
                 'proposal_generation': self.proposal_capability()}

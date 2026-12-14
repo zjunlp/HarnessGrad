@@ -1,17 +1,18 @@
 """Explicit Codex probing and read-only, project-scoped surface mapping."""
 from __future__ import annotations
 
-from collections.abc import Mapping
-from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass
 import hashlib
-from pathlib import Path
 import os
 import re
+import secrets
 import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 
 from harnessgrad.core.readiness import Readiness
 from harnessgrad.improvement.contracts import text_diff
@@ -55,7 +56,7 @@ def version_output(executable: Path) -> str:
         env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR', 'PATH') if key in os.environ}
         env.update(HOME=directory, USERPROFILE=directory, CODEX_HOME=directory,
                    APPDATA=directory, LOCALAPPDATA=directory, TMP=directory, TEMP=directory)
-        result = subprocess.run([str(executable), '--version'], env=env, cwd=directory,
+        result = subprocess.run([str(executable), '--version'], check=False, env=env, cwd=directory,
                                 capture_output=True, timeout=5,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if result.returncode != 0 or len(result.stdout) > 4096 or len(result.stderr) > 4096:
@@ -279,6 +280,37 @@ class CodexAdapter:
             raise SurfaceError('stale_snapshot',
                                'A selected file, directory, mode, or identity changed.')
 
+    def apply_prepared(
+        self,
+        snapshot: SelectedSnapshot,
+        prepared: PreparedExtension,
+    ) -> SelectedSnapshot:
+        """Atomically replace one verified selected file and return its new snapshot.
+
+        C3 intentionally admits one changed file.  A sequence of replacements would
+        not be an atomic multi-file operation and therefore must not be presented as
+        one version transition.
+        """
+        if (not _snapshot_intact(snapshot) or not isinstance(prepared, PreparedExtension)
+                or prepared.profile_id != snapshot.binding.profile_id
+                or prepared.project_id != snapshot.binding.project_id
+                or prepared.binding_sha256 != snapshot.binding_sha256
+                or prepared.snapshot_sha256 != snapshot.snapshot_sha256):
+            raise SurfaceError('invalid_candidate', 'Prepared change does not match the selected snapshot.')
+        if len(prepared.changes) != 1:
+            raise SurfaceError('unsupported_surface', 'C3 apply requires exactly one changed file.')
+        change = prepared.changes[0]
+        if change.after_text is None or change.before_sha256 is None or change.after_mode is None:
+            raise SurfaceError('unsupported_surface', 'C3 apply only supports replacing an existing text file.')
+        baseline = next((row for row in snapshot.files if row.surface == change.surface), None)
+        if (baseline is None or baseline.sha256 != change.before_sha256
+                or baseline.mode != change.before_mode):
+            raise SurfaceError('stale_snapshot', 'Prepared change no longer matches the selected file.')
+        self.verify_selected(snapshot.binding, snapshot)
+        _replace_relative(snapshot.binding, baseline, change.after_text, change.after_mode,
+                          change.resource_ids[0])
+        return self.collect_selected(snapshot.binding, snapshot.targets)
+
 
 def _binding(binding: HostBinding) -> HostBinding:
     if not isinstance(binding, HostBinding):
@@ -472,10 +504,63 @@ def _read_relative(root_fd: int, surface: SurfaceRef, remaining: int,
                         stat.S_IMODE(before.st_mode), _identity(before)), len(raw)
 
 
+def _replace_relative(binding: HostBinding, baseline: FileSnapshot, text: str, mode: int,
+                      resource_id: str) -> None:
+    """Replace a verified regular file through its already-authorized directory."""
+    if os.name == 'nt' or os.rename not in os.supports_dir_fd:
+        raise SurfaceError('unavailable', 'Atomic descriptor-relative replacement is unavailable on this platform.',
+                           resource_id)
+    raw = text.encode('utf-8')
+    parts = tuple(baseline.surface.path.split('/'))
+    with _root(binding) as (root_fd, _), ExitStack() as stack:
+        directory = _open_directory(root_fd, parts[:-1], stack, resource_id)
+        try:
+            current = surface_fs.open_file(parts[-1], directory)
+            stack.callback(os.close, current)
+            metadata = os.fstat(current)
+            body = bytearray()
+            while len(body) <= MAX_FILE_BYTES:
+                chunk = os.read(current, min(65536, MAX_FILE_BYTES + 1 - len(body)))
+                if not chunk:
+                    break
+                body.extend(chunk)
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
+                    or _identity(metadata) != baseline.file_identity
+                    or stat.S_IMODE(metadata.st_mode) != baseline.mode
+                    or hashlib.sha256(body).hexdigest() != baseline.sha256):
+                raise SurfaceError('stale_snapshot', 'The selected file changed before replacement.', resource_id)
+            temporary = '.harnessgrad-' + secrets.token_hex(16)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+            pending = os.open(temporary, flags, mode, dir_fd=directory)
+            try:
+                os.fchmod(pending, mode)
+                with os.fdopen(pending, 'wb', closefd=False) as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.close(pending)
+                pending = -1
+                os.rename(temporary, parts[-1], src_dir_fd=directory, dst_dir_fd=directory)
+                os.fsync(directory)
+            finally:
+                if pending >= 0:
+                    os.close(pending)
+                try:
+                    os.unlink(temporary, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+        except PermissionError:
+            raise SurfaceError('refused', 'Permission denied while replacing the selected file.', resource_id) from None
+        except SurfaceError:
+            raise
+        except OSError:
+            raise SurfaceError('unavailable', 'The selected file could not be replaced atomically.', resource_id) from None
+
+
 def _skill_frontmatter(text: str, resource_id: str) -> str:
     offset = 1 if text.startswith('\ufeff') else 0
     rest = text[offset:]
-    if not (rest.startswith('---\n') or rest.startswith('---\r\n')):
+    if not rest.startswith(('---\n', '---\r\n')):
         raise SurfaceError('unsupported_surface',
                            'A selected Skill needs explicit frontmatter.', resource_id)
     position = offset
