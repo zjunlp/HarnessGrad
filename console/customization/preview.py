@@ -11,7 +11,7 @@ class _PreviewConnection(http.client.HTTPConnection):
         self.sock.connect(os.environ["HG_PREVIEW_SOCKET"])
 
 
-def dispatch(handler, path: str):
+def dispatch(handler, path: str, query: str = ""):
     if not os.environ.get("HG_PREVIEW_SOCKET"):
         return handler._send({"message": "请启动快速定制服务"}, 503)
     if not path.startswith("/api/preview/") or "%" in path:
@@ -24,7 +24,8 @@ def dispatch(handler, path: str):
         if handler.command == "POST":
             data = handler.rfile.read(int(handler.headers["Content-Length"]))
             headers["Content-Type"] = "application/json"
-        connection.request(handler.command, path, body=data, headers=headers)
+        target = f"{path}?{query}" if query else path
+        connection.request(handler.command, target, body=data, headers=headers)
         with connection.getresponse() as response:
             kind = response.getheader("Content-Type", "application/json")
             if kind.startswith(("application/octet-stream", "application/zip")):

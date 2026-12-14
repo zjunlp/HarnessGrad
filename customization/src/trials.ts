@@ -55,8 +55,15 @@ export function trials(
 ) {
   const { signal } = request
   const reference = () =>
-    [run.reference, ...(run.sources ?? []).map((s) => JSON.stringify(s))].filter(Boolean).join('\n\n') ||
-    undefined
+    [
+      run.reference,
+      ...(run.sources ?? []).map((s) => JSON.stringify(s)),
+      ...(run.evidence ?? [])
+        .filter((e) => e.kind === 'passage' || e.kind === 'analysis')
+        .map(({ code: _, ...entry }) => JSON.stringify(entry)),
+    ]
+      .filter(Boolean)
+      .join('\n\n') || undefined
   const inputs = () => ({ ...request, goal: run.goal, reference: reference() })
   const reserved = run.validation ? [run.validation, ...(run.additionalValidations ?? [])] : []
   const history = previousExamples(run, previous)
@@ -120,6 +127,14 @@ export function trials(
   }
   const makeTrial = async (): Promise<Comparison> => {
     const { trial, expected } = run
+    if (run.policy === 'trial' && trial && !expected && !run.fileTask) {
+      run.criteria = ['只展示两版实际输出，未指定评分依据']
+      return {
+        kind: 'development',
+        source: 'user',
+        check: { label: '用户试用', purpose: '查看输出', prompt: trial, expected: '', match: 'rubric' },
+      }
+    }
     const result =
       trial && (expected || run.fileTask)
         ? {
@@ -156,10 +171,31 @@ export function trials(
     const check = run.fileTask
       ? await createFileProbe({ ...inputs(), purpose, previous: prior })
       : await engines.createTask({ ...inputs(), purpose, previous: prior.map((c) => c.prompt) })
-    if (reserved.some((c) => key(c) === key(check))) throw new CheckIssue('请改用其他任务场景。')
+    if (
+      reserved.some((c) => key(c) === key(check)) ||
+      records.previouslyChecked(run.projectId!, check.prompt, check.fileTask)
+    )
+      throw new CheckIssue('请改用其他任务场景。')
     return inspect(check, 'agent', prior, 'development')
   }
-  const validation = async (publicChecks: Check[]): Promise<Comparison[]> => {
+  const validation = async (publicChecks: Check[], candidate = 0): Promise<Comparison[]> => {
+    if (run.policy === 'trial') return []
+    // A decision exposed to the author, even just "did not pass", retires the
+    // corresponding evidence. Keep it as a private regression check.
+    const retired = new Map<string, Comparison>()
+    for (const round of run.rounds ?? []) {
+      const locked = round.comparisons.filter((c) => c.kind === 'validation')
+      if (round.candidate === candidate) return locked
+      for (const old of locked)
+        retired.set(key(old.check), {
+          kind: 'validation',
+          source: 'history',
+          check: old.check,
+          review: old.review,
+          original: old.original,
+          originalVerdict: old.originalVerdict,
+        })
+    }
     const rows: Comparison[] = (run.reservedChecks ??= [])
     const add = async (check: Check, userProvided: boolean) => {
       const duplicate =
@@ -176,7 +212,7 @@ export function trials(
       rows.push(c)
       report('已保存独立验题结果')
     }
-    if (reserved.length) {
+    if (reserved.length && !retired.size) {
       for (const [i, c] of reserved.entries()) {
         if (i < rows.length) continue
         await add(
@@ -190,9 +226,12 @@ export function trials(
           true,
         )
       }
+    } else if (run.policy === 'repair' || run.policy === 'specified') {
+      return [...retired.values()]
     } else if (run.fileTask && !Object.keys(run.fileTask.inputs).length) {
       report('当前任务只指定交付文件。若要独立验收，请补充一组不同的任务输入与期望文件。')
     } else if (!rows.length) {
+      publicChecks = [...publicChecks, ...Array.from(retired.values(), (c) => c.check)]
       report('独立会话依据用户要求准备未用于改进的新任务')
       try {
         const check = run.fileTask
@@ -214,7 +253,7 @@ export function trials(
         throw e
       }
     }
-    return rows
+    return [...retired.values(), ...rows]
   }
   return { trial, probe, validation, history }
 }

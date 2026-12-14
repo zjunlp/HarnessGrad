@@ -122,7 +122,7 @@ async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: 
       mode: 'offline',
       available: true,
       example,
-      harnesses:[{id:'codex',versions:['fixture']}],
+      harnesses: [{ id: 'codex', versions: ['fixture'] }],
       planner: model.model,
       actor: model.model,
     },
@@ -364,10 +364,12 @@ test('explicit checks never go to the writer or into the package, even when a pr
   assert.equal(r.stage, 'ready')
   assert.equal(r.decision, 'review')
   assert.deepEqual(reviewed, [privateCheck.expected, privateCheck.validation.expected])
-  assert.equal(designs.length, 1)
-  assert.ok(!designs[0].includes('held-out'))
+  assert.equal(designs.length, 2)
+  assert.equal(r.rounds?.length, 1)
+  assert.equal(r.attempts?.length, 1)
+  assert.ok(!designs.join('').includes('held-out'))
   assert.doesNotMatch(visible.join(''), /held-out|secret-fixture-key/)
-  assert.deepEqual(prompts, [example.trial, example.trial, 'held-out', 'held-out'])
+  assert.deepEqual(prompts, [example.trial, example.trial, 'held-out', 'held-out', example.trial])
   assert.equal(r.comparisons?.[1].candidateVerdict?.status, 'fail')
   assert.ok(!Object.values(unzipSync(records.archive(r.id)!)).some((f) => strFromU8(f).includes('held-out')))
 })
@@ -539,6 +541,7 @@ test('removing a component and adding a probe requires rechecking an earlier ver
     [probe.prompt, 2],
     [privateCheck.validation.prompt, 0],
     [privateCheck.validation.prompt, 2],
+    [example.trial, 2], // Public smoke check from the actual ZIP
   ])
   assert.doesNotMatch(visible.join(''), /held-out/)
 })
@@ -558,6 +561,10 @@ test('all public probes remain excluded from later user and generated holdouts i
         return
       }
       const choice = { candidate: 0, reason: '检查原版表现。' }
+      if ((session.context as { feedback?: unknown }).feedback) {
+        await call('finish', choice)
+        return
+      }
       const blocked = await call('finish', choice)
       assert.ok(blocked.error)
       assert.equal(session.isDone(), false)
@@ -777,7 +784,7 @@ test('a rejected submission returns control to Pi and retains completed work wit
     },
     reviewTask: async ({ check }) => {
       if (check.prompt === 'reserved-data' && validations === 1)
-        throw new SubmissionIssue('参数未通过格式检查。')
+        throw new SubmissionIssue('reserved-data 参数未通过格式检查。')
       return { status: 'accept', reason: 'OK' }
     },
     answer: async ({ prompt }) => {
@@ -911,7 +918,9 @@ test('file trial and private acceptance can share instructions, never expected a
   )
   assert.doesNotMatch(visible.join(''), /HIDDEN_ROW|PRIVATE_RESULT/)
   assert.doesNotMatch(seen.join(''), /PRIVATE_RESULT|PUBLIC_RESULT/)
-  assert.equal(seen.length, 4)
+  assert.equal(seen.length, 5)
+  assert.doesNotMatch(seen.at(-1)!, /HIDDEN_ROW/)
+  assert.equal(done.delivery?.smoke, 'pass')
   assert.equal(
     (await submit({ ...payload, validation: { ...payload.validation, fileTask: file('x', 'different') } }))
       .statusCode,
@@ -961,7 +970,8 @@ test('resume after pausing during a private answer keeps the frozen candidate, c
   assert.equal((await action('resume')).statusCode, 409)
   assert.equal(visible.length, before)
   assert.equal(calls.filter((x) => x === 'new task original').length, 1)
-  assert.equal(calls.length, 5)
+  assert.equal(calls.length, 6)
+  assert.equal(ready.delivery?.trial?.check.prompt, example.trial)
   assert.ok(ready.elapsedMs! >= paused.elapsedMs)
 })
 
@@ -1013,7 +1023,7 @@ test('resume a public trial in another service process from the saved candidate 
   }
 })
 
-test('retry after installer failure only repeats installation', async (t) => {
+test('retry after installer failure resumes at installation and runs only the public smoke check', async (t) => {
   let n = 0
   const { flow, completed } = await fixture(t, {
     verify: async () => {
@@ -1028,10 +1038,178 @@ test('retry after installer failure only repeats installation', async (t) => {
   flow.engines.session = async () => {
     throw new Error('must not restart')
   }
-  flow.engines.answer = async () => {
-    throw new Error('must not replay')
+  const answer = flow.engines.answer
+  const calls: string[] = []
+  flow.engines.answer = async (input) => {
+    calls.push(input.prompt)
+    assert.equal(input.skills?.length, 1)
+    return answer(input)
   }
   const run = await completed(flow.resume(failed.id).id)
   assert.equal(n, 2)
+  assert.deepEqual(calls, [example.trial])
   assert.equal(run.stage, 'ready', run.error)
 })
+
+test('private failure reopens design, keeps the failed check and requires fresh evidence', async (t) => {
+  let authors = 0
+  const generated: string[] = []
+  const observations: string[] = []
+  const { flow, completed, visible, records } = await fixture(t, {
+    design: async () => {
+      authors++
+      return change(authors === 1 ? plan : { ...plan, markdown: plan.markdown + 'Preserve exceptions.\n' })
+    },
+    createTask: async ({ previous }) => {
+      assert.ok(previous?.includes('held-out'))
+      generated.push('private boundary')
+      return task('private boundary')
+    },
+    answer: async ({ prompt, skills = [] }) => {
+      const version = skills[0]?.markdown.includes('exceptions')
+        ? 'patched'
+        : skills.length
+          ? 'first'
+          : 'original'
+      observations.push(prompt + ' ' + version)
+      const pass = version === 'patched' || (version === 'first' && prompt === example.trial)
+      return { output: pass ? prompt + ' A' : prompt + ' ?', skillRead: !!skills.length }
+    },
+    verify: Object.assign(async () => {}, { verifyRemoved: async () => {} }),
+  })
+  const r = await completed(flow.start(privateCheck).id)
+  assert.equal(r.stage, 'ready', r.error)
+  assert.equal(r.rounds?.length, 1)
+  assert.equal(r.rounds?.[0].comparisons[1].candidateVerdict?.status, 'fail')
+  assert.equal(r.attempts?.length, 2)
+  assert.equal(r.selectedAttempt, 2)
+  assert.equal(r.decision, 'recommend')
+  assert.equal(r.delivery?.smoke, 'pass')
+  assert.equal(r.delivery?.remove, 'pass')
+  assert.deepEqual(
+    r.comparisons?.map((c) => c.source),
+    ['user', 'history', 'agent'],
+  )
+  assert.equal(observations.filter((x) => x === 'held-out original').length, 1)
+  assert.equal(observations.filter((x) => x === 'held-out patched').length, 1)
+  assert.deepEqual(generated, ['private boundary'])
+  assert.doesNotMatch(visible.join(''), /held-out|private boundary/)
+  assert.match(visible.join(''), /保留的验收要求未全部通过/)
+  assert.ok(records.previouslyChecked(r.id, 'held-out'))
+  assert.ok(
+    !Object.values(unzipSync(records.archive(r.id)!)).some((f) =>
+      /held-out|private boundary/.test(strFromU8(f)),
+    ),
+  )
+})
+
+test('ungraded preview makes no request for a grader, reviewer or independent task', async (t) => {
+  const forbidden = async (): Promise<never> => {
+    throw new Error('unexpected model call')
+  }
+  const { flow, completed } = await fixture(t, {
+    grade: forbidden,
+    reviewTask: forbidden,
+    designChecks: forbidden,
+    createTask: forbidden,
+  })
+  const run = await completed(flow.start({ ...example, policy: 'trial' }).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.decision, 'review')
+  assert.equal(run.comparisons?.length, 1)
+  assert.equal(run.comparisons![0].candidateVerdict?.status, 'uncertain')
+  assert.ok(run.candidate?.output)
+  assert.equal(run.delivery?.smoke, 'uncertain')
+})
+
+test('specified and repair check distinct business requirements, baseline choice remains project local', async (t) => {
+  const { flow, completed, records } = await fixture(t, {
+    answer: async ({ skills = [], prompt }) => ({
+      output: prompt + (skills.length || prompt === 'held-out' ? ' A' : ' ?'),
+      skillRead: !!skills.length,
+    }),
+    createTask: async () => assert.fail('no invented holdouts for explicit requirements'),
+  })
+  const base = await completed(flow.start({ ...privateCheck, policy: 'repair' }).id)
+  assert.equal(base.decision, 'recommend', base.error)
+  assert.throws(() => flow.start({ ...privateCheck, baselineId: base.id }), /本项目/)
+  const other = await completed(flow.start({ ...privateCheck, policy: 'specified' }).id)
+  assert.throws(() => flow.start({ ...privateCheck, parentId: other.id, baselineId: base.id }), /本项目/)
+  flow.engines.session = async (session) => {
+    const call = agentCalls(session, [])
+    const trial = await call('prepare_trial', {})
+    assert.equal(trial.verdict.status, 'pass')
+    assert.equal(trial.original.skillRead, true)
+    await call('finish', { candidate: 0, reason: '保留起始版本' })
+  }
+  const keep = await completed(
+    flow.start({ ...privateCheck, policy: 'specified', parentId: base.id, baselineId: base.id }).id,
+  )
+  assert.equal(keep.stage, 'unchanged', keep.error)
+  assert.equal(keep.decision, 'keep')
+  assert.equal(records.select(keep)?.id, base.id)
+  assert.equal(records.archive(keep.id), undefined)
+})
+
+test('a failed public task after reinstallation blocks publication but still checks removal', async (t) => {
+  let replay = false
+  let removed = 0
+  const { flow, completed, records } = await fixture(t, {
+    verify: Object.assign(
+      async () => {
+        replay = true
+      },
+      {
+        verifyRemoved: async () => {
+          removed++
+        },
+      },
+    ),
+    answer: async ({ prompt, skills = [] }) => ({
+      output: prompt + (skills.length && !replay ? ' A' : ' ?'),
+      skillRead: !!skills.length,
+    }),
+  })
+  const r = await completed(flow.start(privateCheck).id)
+  assert.equal(r.stage, 'failed')
+  assert.equal(r.delivery?.smoke, 'fail')
+  assert.equal(r.delivery?.remove, 'pass')
+  assert.equal(removed, 1)
+  assert.equal(r.decision, undefined)
+  assert.equal(records.archive(r.id), undefined)
+})
+
+test(
+  'a background calculation can support a component without shipping the research transcript',
+  {
+    skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'set HG_BWRAP_BIN or HG_CODEX_BIN',
+  },
+  async (t) => {
+    const { flow, completed, records } = await fixture(t, {
+      designTool: (input) => ({ ...designTool(input), parse: async () => change(plan) }),
+      session: async (session) => {
+        const call = agentCalls(session, [])
+        await call('prepare_trial', {})
+        const { job } = await call('analyze_python', { code: 'print(93 * 7)', background: true })
+        const { result } = await call('wait_research_job', { id: job.id })
+        const proposal = {
+          reason: '按核算结果处理',
+          citations: [{ component: plan.name, evidenceId: 'made-up', claim: '用于分流的公开阈值核算' }],
+        }
+        const rejected = await call('propose_candidate', proposal)
+        assert.match(rejected.error, /list_evidence/)
+        proposal.citations[0].evidenceId = result.evidenceId
+        const { candidate } = await call('propose_candidate', proposal)
+        await call('finish', { candidate, reason: '完成公开试用' })
+      },
+    })
+    const run = await completed(flow.start({ ...privateCheck, policy: 'specified' }).id)
+    assert.equal(run.stage, 'ready', run.error)
+    assert.equal(run.evidence?.[0].excerpt, '651')
+    assert.equal(run.researchJobs?.[0].status, 'done')
+    assert.equal(run.attempts?.length, 1)
+    assert.equal(run.attempts![0].citations![0].evidenceId, run.evidence![0].id)
+    const archive = unzipSync(records.archive(run.id)!)
+    assert.ok(!Object.values(archive).some((f) => strFromU8(f).includes('93 * 7')))
+  },
+)

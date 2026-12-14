@@ -6,12 +6,13 @@ import type { Run, Activity, Answer, Comparison, Skill, Verdict } from '../contr
 import { gradeFiles, publicFiles } from './file-task.ts'
 import { caseKey, stopClock, terminal, type Records } from './records.ts'
 import type { Runtime } from './config.ts'
-import { validateBundle } from './bundle-files.ts'
 import { deliverBundle, type Reinstall } from './delivery.ts'
 import { NeedsClarification, type designChecks, type grade } from './checks.ts'
 import type { designTool } from './designer.ts'
 import type { runActor } from './actor.ts'
-import { components, resultSummary } from './decision.ts'
+import { requestRevision } from './review-round.ts'
+import { withoutComponent, validateComponents } from './components.ts'
+import { components, originalSummary, resultSummary } from './decision.ts'
 
 export type Engines = {
   designChecks: typeof designChecks
@@ -77,7 +78,9 @@ export async function runExperiment(
     },
   }
   const prior = components(previous)
-  const baseline = run.omitSkill ? prior : []
+  const baseline = run.omitSkill
+    ? prior
+    : components(run.baselineId ? records.get(run.baselineId) : undefined)
   const ask = async (c: Comparison, side: 'original' | 'candidate', skills: Skill[]) => {
     signal.throwIfAborted()
     const start = Date.now()
@@ -106,6 +109,15 @@ export async function runExperiment(
     signal.throwIfAborted()
     sides = sides.filter((side) => !c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'])
     if (!sides.length) return
+    if (run.policy === 'trial' && !c.check.expected && !c.check.fileTask) {
+      for (const side of sides)
+        c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] = {
+          status: 'uncertain',
+          reason: '未提供判据，仅展示实际输出。',
+        }
+      log('reviewer', '仅展示实际输出，跳过评分')
+      return
+    }
     log(
       'reviewer',
       c.check.fileTask
@@ -142,17 +154,24 @@ export async function runExperiment(
     await evaluate(c, ['original', 'candidate'])
   }
   const assign = (skills: Skill[]) => {
-    validateBundle(skills)
+    validateComponents(skills, run.harness)
     run.skills = skills
     run.skill = skills[0]
   }
   try {
     signal.throwIfAborted()
     if (!verifyWith || !answerWith) throw new Error('答题底座不可用')
+    if (run.baselineId && !baseline.length) throw new Error('起始版本已不可用')
+    if (baseline.length) validateComponents(baseline, run.harness)
+    for (const job of run.researchJobs ?? [])
+      if (job.status === 'running') {
+        job.status = 'cancelled'
+        job.endedAt = Date.now()
+      }
     run.stage = 'planning'
     const tasks = trials(run, previous, records, engines, request, (text) => log('reviewer', text))
     const original = async (c: Comparison) => {
-      await ask(c, 'original', [])
+      await ask(c, 'original', baseline)
       await evaluate(c, ['original'])
     }
     const candidate = async (c: Comparison, skills: Skill[]) => {
@@ -160,109 +179,132 @@ export async function runExperiment(
       if (!c.check.fileTask && c.original?.output === result.output) c.candidateVerdict = c.originalVerdict
       else await evaluate(c, ['candidate'])
     }
-    // A direct replay has no author and cannot silently change the combination.
-    if (run.phase !== 'evaluation' && run.phase !== 'packaging') {
-      if (run.reuseSkill) {
-        assign(prior.filter((s) => s.name !== run.omitSkill))
-        const reason = run.omitSkill
-          ? '对照完整组合和移除 ' + run.omitSkill + ' 后的表现'
-          : '沿用上次的插件，使用本次输入重新对照'
-        log('service', reason)
-        if (run.omitSkill) {
-          if (!previous?.comparisons?.length) throw new Error('没有可复测的案例')
-          run.comparisons = previous.comparisons.map(({ check, kind, review }, i) => ({
-            kind: i === 0 ? 'ablation' : kind,
-            check,
-            review,
-            source: 'history',
-          }))
+    for (;;) {
+      // A direct replay has no author and cannot silently change the combination.
+      if (run.phase !== 'evaluation' && run.phase !== 'packaging') {
+        if (run.reuseSkill) {
+          assign(
+            run.omitSkill ? withoutComponent(prior, run.omitSkill, run.harness, run.pruneUnusedTools) : prior,
+          )
+          const reason = run.omitSkill
+            ? '对照完整组合和移除 ' + run.omitSkill + ' 后的表现'
+            : '沿用上次的插件，使用本次输入重新对照'
+          log('service', reason)
+          if (run.omitSkill) {
+            if (!previous?.comparisons?.length) throw new Error('没有可复测的案例')
+            run.comparisons = previous.comparisons.map(({ check, kind, review }, i) => ({
+              kind: i === 0 ? 'ablation' : kind,
+              check,
+              review,
+              source: 'history',
+            }))
+          } else {
+            const first = run.comparisons?.[0] ?? (await tasks.trial())
+            run.comparisons = [first]
+            run.comparisons = [first, ...(await tasks.validation([first.check, ...tasks.history]))]
+          }
+          run.stage = 'comparing'
+          run.attempts!.push({
+            reason,
+            changes: prior
+              .filter((s) => !run.skills!.some((k) => k.name === s.name))
+              .map((s) => '移除 ' + s.name),
+            skills: run.skills!,
+          })
+          run.selectedAttempt = 1
+          run.phase = 'evaluation'
+          log('service', '已锁定对照组合及案例')
         } else {
-          const first = run.comparisons?.[0] ?? (await tasks.trial())
-          run.comparisons = [first]
-          run.comparisons = [first, ...(await tasks.validation([first.check, ...tasks.history]))]
+          log('planner', '主 Agent 正在分析需求并选择下一步')
+          run.comparisons = await coordinate({
+            run,
+            previous,
+            engines,
+            request,
+            records,
+            codexBin: runtime.binaries?.codex.values().next().value,
+            tasks,
+            original,
+            candidate,
+            log: (text) => log('planner', text),
+            deadline: runtime.timeoutMs ? (run.resumedAt ?? run.createdAt) + runtime.timeoutMs : undefined,
+          })
         }
-        run.stage = 'comparing'
-        run.attempts!.push({
-          reason,
-          changes: run.omitSkill ? ['移除 ' + run.omitSkill] : [],
-          skills: run.skills!,
-        })
-        run.selectedAttempt = 1
-        run.phase = 'evaluation'
-        log('service', '已锁定对照组合及案例')
-      } else {
-        log('planner', '主 Agent 正在分析需求并选择下一步')
-        run.comparisons = await coordinate({
-          run,
-          previous,
-          engines,
-          request,
-          records,
-          codexBin: runtime.binaries?.codex.values().next().value,
-          tasks,
-          original,
-          candidate,
-          log: (text) => log('planner', text),
-          deadline: runtime.timeoutMs ? (run.resumedAt ?? run.createdAt) + runtime.timeoutMs : undefined,
-        })
       }
-    }
-    signal.throwIfAborted()
-    if (!run.comparisons?.length) throw new Error('未找到本次锁定的验收案例')
-    delete run.reservedChecks
-    if (!run.omitSkill) {
-      const prompts = new Set(run.comparisons.map((c) => caseKey(c.check.prompt, c.check.fileTask)))
-      for (const check of tasks.history) {
-        if (prompts.has(caseKey(check.prompt, check.fileTask))) continue
-        run.comparisons.push({ kind: 'regression', source: 'history', check })
+      signal.throwIfAborted()
+      if (!run.comparisons?.length) throw new Error('未找到本次锁定的验收案例')
+      delete run.reservedChecks
+      if (!run.omitSkill) {
+        const prompts = new Set(run.comparisons.map((c) => caseKey(c.check.prompt, c.check.fileTask)))
+        for (const check of tasks.history) {
+          if (prompts.has(caseKey(check.prompt, check.fileTask))) continue
+          run.comparisons.push({ kind: 'regression', source: 'history', check })
+        }
       }
-    }
-    run.stage = 'validating'
-    run.phase = 'evaluation'
-    log('service', '已锁定方案，独立核对剩余案例')
-    for (const c of run.comparisons) {
-      if (c.originalVerdict && (!run.skills || c.candidateVerdict)) continue
-      log(
-        'reviewer',
-        (c.kind === 'regression' ? '复测之前的试用案例' : '执行独立核对') + '，结果不交给编写插件的 Agent',
-      )
-      if (run.skills) await compare(c, run.skills)
-      else await original(c)
+      if (run.phase === 'packaging') break
+      run.stage = 'validating'
+      run.phase = 'evaluation'
+      log('service', run.policy === 'trial' ? '已锁定试用结果' : '已锁定方案，核对剩余案例')
+      for (const c of run.comparisons) {
+        if (c.originalVerdict && (!run.skills || c.candidateVerdict)) continue
+        log(
+          'reviewer',
+          (c.kind === 'regression' ? '复测之前的试用案例' : '执行独立核对') + '，结果不交给编写插件的 Agent',
+        )
+        if (run.skills) await compare(c, run.skills)
+        else await original(c)
+      }
+      if (!requestRevision(run)) break
+      log('planner', run.rounds!.at(-1)!.feedback + '主 Agent 正在结合公开案例重新判断。')
     }
     if (run.reuseSkill && run.attempts?.[0]) {
       const dev = run.comparisons[0]
       Object.assign(run.attempts[0], { answer: dev.candidate, verdict: dev.candidateVerdict })
     }
     if (!run.skills) {
-      const passed = run.comparisons.every((c) => c.originalVerdict?.status === 'pass')
-      const disputed = run.comparisons.some(
-        (c) => c.review && c.review.status !== 'accept' && c.review.status !== 'overlap',
-      )
-      const ok =
-        passed &&
-        !disputed &&
-        run.comparisons.some(
-          (c) => c.kind === 'validation' && c.source !== 'history' && c.review?.status !== 'overlap',
-        )
-      run.decision = ok ? 'keep' : 'review'
-      run.conclusion = disputed
-        ? '已按指定输入试用原版，请核对验题意见。'
-        : ok
-          ? '原版通过本次检查，建议保留原版。'
-          : passed
-            ? '原版通过已有任务，仍需用新任务确认。'
-            : '本轮未改动原版，仍有未满足的要求。请查看实际结果。'
+      const summary = originalSummary(run.comparisons, run.policy)
+      run.decision = summary.decision
+      run.limitations = summary.limitations
+      run.conclusion = summary.conclusion
       run.stage = 'unchanged'
       log('service', run.conclusion)
       return
     }
-    const summary = resultSummary(run.comparisons)
+    const summary = resultSummary(run.comparisons, run.policy)
     run.limitations = summary.limitations
     run.stage = 'packaging'
     run.phase = 'packaging'
     log('service', '从 ZIP 重装全部组件，核对 ' + label + ' 版本和启用位置')
+    const sample = run.comparisons.find(
+      (c) => c.kind === 'development' && c.candidateVerdict?.status === 'pass',
+    )
+    const delivery = (run.delivery ??= {})
+    // An interrupted check may have an answer already. Never reuse a failed check.
+    if (delivery.smoke === 'fail' || delivery.smoke === 'uncertain') delete delivery.trial
+    delete delivery.install
+    delete delivery.remove
+    delete delivery.smoke
     const archive = await deliverBundle(run.skills!, run.harnessVersion, signal, verifyWith, {
       harness: run.harness,
+      policy: run.policy,
+      smoke: sample
+        ? async (restored) => {
+            const trial = (delivery.trial ??= {
+              kind: 'development',
+              source: sample.source,
+              check: sample.check,
+            })
+            log('service', '用重装后的插件重新执行通过的公开试用案例')
+            await ask(trial, 'candidate', restored)
+            await evaluate(trial, ['candidate'])
+            return trial.candidateVerdict!
+          }
+        : undefined,
+      onCheck(step, status) {
+        delivery[step] = status
+        const name = { install: '安装识别', smoke: '重装试用', remove: '卸载核对' }[step]
+        log('service', name + { pass: '通过', fail: '失败', uncertain: '未确认' }[status])
+      },
       ...summary,
       harnessBin,
     })

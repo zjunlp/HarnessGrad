@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { EventEmitter } from 'node:events'
 import type { Run, RunSummary, Stage, FileTask } from '../contract.ts'
+import { inputDigest } from './file-content.ts'
 
 export function terminal(stage: Stage) {
   return (
@@ -21,8 +22,12 @@ export class Records {
   constructor(path: string) {
     this.db = new DatabaseSync(path)
     this.db.exec(`PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS runs(
         id TEXT PRIMARY KEY, data TEXT NOT NULL, archive BLOB
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS start_requests(
+        operation_id TEXT PRIMARY KEY, digest TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE REFERENCES runs(id)
       ) STRICT;
       CREATE TABLE IF NOT EXISTS selections(
         project TEXT PRIMARY KEY, selected TEXT NOT NULL REFERENCES runs(id)
@@ -30,11 +35,23 @@ export class Records {
     for (const row of this.list()) {
       if (!terminal(row.stage)) {
         const run = this.get(row.id)!
+        if (run.stage === 'pausing' && run.resumable === false) {
+          stopClock(run, run.updatedAt)
+          run.stage = 'cancelled'
+          run.updatedAt = Date.now()
+          run.activities.push({ role: 'service', at: run.updatedAt, text: '已按停止请求取消后续工作' })
+          this.put(run)
+          continue
+        }
         if (run.resumable) {
           stopClock(run, run.updatedAt)
           run.stage = 'paused'
           run.updatedAt = Date.now()
-          run.activities.push({ role: 'service', at: run.updatedAt, text: '服务重启，已保留进度，等待继续' })
+          run.activities.push({
+            role: 'service',
+            at: run.updatedAt,
+            text: '服务重启，已保留进度。没有自动重试。继续时未保存结果的请求可能再次计费。',
+          })
           this.put(run)
           continue
         }
@@ -47,10 +64,61 @@ export class Records {
       }
     }
   }
+  // The queued snapshot is the durable work item. Reserve a client request
+  // and create its run together, before the first asynchronous action.
+  enqueue(operation: { id: string; digest: string } | undefined, prepare: () => Run) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (operation) {
+        const saved = this.db
+          .prepare('SELECT digest, run_id FROM start_requests WHERE operation_id=?')
+          .get(operation.id)
+        if (saved) {
+          const run = saved.digest === operation.digest ? this.get(String(saved.run_id)) : undefined
+          this.db.exec('COMMIT')
+          return run ? { run, created: false } : undefined
+        }
+      }
+      const run = prepare()
+      this.db.prepare('INSERT INTO runs(id, data) VALUES (?, ?)').run(run.id, JSON.stringify(run))
+      if (operation) {
+        this.db
+          .prepare('INSERT INTO start_requests(operation_id, digest, run_id) VALUES (?, ?, ?)')
+          .run(operation.id, operation.digest, run.id)
+      }
+      this.db.exec('COMMIT')
+      return { run, created: true }
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  operationRunId(operationId: string): string | undefined {
+    const row = this.db
+      .prepare('SELECT run_id FROM start_requests WHERE operation_id=?')
+      .get(operationId.toLowerCase())
+    if (row) return String(row.run_id)
+  }
+  // An explicit resume must claim the same paused / failed snapshot the
+  // caller checked. Never overwrite a newer attempt or its completed ZIP.
+  claimResume(run: Run, stage: Stage, updatedAt: number) {
+    if (run.stage !== 'queued' || (stage !== 'paused' && stage !== 'failed')) return false
+    const result = this.db
+      .prepare(
+        `UPDATE runs SET data=? WHERE id=? AND archive IS NULL
+       AND data->>'stage'=? AND data->>'updatedAt'=? AND data->>'resumable'=1`,
+      )
+      .run(JSON.stringify(run), run.id, stage, updatedAt)
+    if (!result.changes) return false
+    this.updates.emit(run.id, run)
+    return true
+  }
   list(): RunSummary[] {
     return this.db
       .prepare(
         `SELECT id, coalesce(data->>'projectId',id) AS projectId,
+      coalesce(data->>'harness','codex') AS harness,
+      coalesce(data->>'harnessVersion',data->>'codexVersion') AS harnessVersion,
       EXISTS(SELECT 1 FROM selections WHERE selected = runs.id) AS active,
       data->>'title' AS title, data->>'parentId' AS parentId, data->>'stage' AS stage, data->>'mode' AS mode,
       data->>'createdAt' AS createdAt, data->>'updatedAt' AS updatedAt
@@ -77,14 +145,23 @@ export class Records {
     }
   }
   select(run: Run) {
-    if (run.stage !== 'unchanged' && (run.stage !== 'ready' || !run.restored || !this.archive(run.id)))
+    const project = run.projectId ?? run.id
+    // Keeping an installed baseline refers to its existing tested bundle.
+    // The unchanged comparison itself has no ZIP and must not replace it.
+    const baseline = run.stage === 'unchanged' && run.baselineId !== undefined
+    const selected = baseline ? this.get(run.baselineId!) : run
+    if (!selected || (selected.projectId ?? selected.id) !== project) return undefined
+    if (
+      (baseline || selected.stage !== 'unchanged') &&
+      (selected.stage !== 'ready' || !selected.restored || !this.archive(selected.id))
+    )
       return undefined
     this.db
       .prepare(
         'INSERT INTO selections VALUES(?,?) ON CONFLICT(project) DO UPDATE SET selected=excluded.selected',
       )
-      .run(run.projectId ?? run.id, run.id)
-    return this.get(run.id)!
+      .run(project, selected.id)
+    return this.get(selected.id)!
   }
   usedForDevelopment(projectId: string, prompt: string, files?: FileTask) {
     // A run can expose several probes before it finishes or pauses. Keep the
@@ -105,16 +182,28 @@ export class Records {
     return false
   }
   previouslyChecked(projectId: string, prompt: string, files?: FileTask) {
+    const key = caseKey(prompt, files)
+    // A failed independent round may have informed the choice of a later
+    // candidate. Preserve that exposure when the final comparisons change.
     const rows = this.db
       .prepare(
-        `SELECT c.value->'check'->>'prompt' AS prompt, c.value->'check'->'fileTask' AS files
-         FROM runs AS r, json_each(r.data,'$.comparisons') AS c
-         WHERE coalesce(r.data->>'projectId',r.id)=?
-         AND c.value->>'kind'='validation'
-         AND (c.value->'original' IS NOT NULL OR c.value->'candidate' IS NOT NULL)`,
+        `WITH project AS (SELECT data FROM runs WHERE coalesce(data->>'projectId',id)=?),
+         phases AS (
+           SELECT data FROM project
+           UNION ALL
+           SELECT round.value FROM project, json_each(project.data,'$.rounds') AS round
+         )
+         SELECT c.value->'check'->>'prompt' AS prompt, c.value->'check'->'fileTask' AS files
+         FROM phases, json_each(phases.data,'$.comparisons') AS c
+         WHERE c.value->>'kind'='validation'
+         AND (c.value->>'original' IS NOT NULL OR c.value->>'candidate' IS NOT NULL
+           OR c.value->>'originalVerdict' IS NOT NULL OR c.value->>'candidateVerdict' IS NOT NULL)`,
       )
-      .all(projectId)
-    return rows.some((row) => caseKey(String(row.prompt), parseFiles(row.files)) === caseKey(prompt, files))
+      .iterate(projectId)
+    for (const row of rows) {
+      if (typeof row.prompt === 'string' && caseKey(row.prompt, parseFiles(row.files)) === key) return true
+    }
+    return false
   }
   archive(id: string): Buffer | undefined {
     const b = this.db.prepare('SELECT archive FROM runs WHERE id=?').get(id)?.archive
@@ -150,12 +239,13 @@ export function caseKey(prompt: string, files?: FileTask) {
     normalize(prompt),
     Object.keys(files?.inputs ?? {})
       .sort()
-      .map((path) => [path, files!.inputs[path]]),
+      .map((path) => [path, inputDigest(path, files!.inputs[path])]),
   ])
 }
 
 export function stopClock(run: Run, at: number) {
-  run.elapsedMs = (run.elapsedMs ?? 0) + Math.max(0, at - (run.resumedAt ?? run.createdAt))
+  const start = run.resumedAt ?? (run.stage === 'queued' ? at : run.createdAt)
+  run.elapsedMs = (run.elapsedMs ?? 0) + Math.max(0, at - start)
   delete run.resumedAt
   for (const step of run.steps ?? [])
     if (!step.endedAt) {

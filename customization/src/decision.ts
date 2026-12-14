@@ -1,74 +1,138 @@
-import type { Comparison, Run, Skill } from '../contract.ts'
+import type { Comparison, EvaluationPolicy, Run, Skill } from '../contract.ts'
+import { caseKey } from './records.ts'
 
 export function components(run?: Run): Skill[] {
   return run?.skills ?? (run?.skill ? [run.skill] : [])
 }
 
-export function resultSummary(comparisons: Comparison[]) {
-  const passed = comparisons.filter((c) => c.candidateVerdict?.status === 'pass').length
-  const gained = comparisons.filter(
-    (c) => c.originalVerdict?.status === 'fail' && c.candidateVerdict?.status === 'pass',
+function specified(c: Comparison) {
+  // A user may deliberately rerun an old private check. It can still attest
+  // to a specified result, even though it is not fresh evidence.
+  return (
+    (c.kind === 'development' && c.source === 'user') || (c.kind === 'validation' && c.source !== 'agent')
   )
-  const lost = comparisons.filter(
-    (c) => c.originalVerdict?.status === 'pass' && c.candidateVerdict?.status === 'fail',
-  )
-  const uncertain = comparisons.some(
-    (c) =>
-      !c.originalVerdict ||
-      !c.candidateVerdict ||
-      c.originalVerdict.status === 'uncertain' ||
-      c.candidateVerdict.status === 'uncertain',
-  )
-  const checked = comparisons.length
-  const hasNew = comparisons.some(
-    (c) => c.kind === 'validation' && c.source !== 'history' && c.review?.status !== 'overlap',
-  )
+}
+
+function key(c: Comparison) {
+  return caseKey(c.check.prompt, c.check.fileTask)
+}
+
+function evidence(comparisons: Comparison[], policy: EvaluationPolicy, candidate: boolean) {
   const ablation = comparisons.some((c) => c.kind === 'ablation')
-  const read = comparisons.some((c) => c.candidate?.skillRead)
-  const readOnGain = gained.some((c) => c.candidate?.skillRead)
-  const limitations: string[] = []
-  if (!hasNew) limitations.push('本次只复查已有任务，未用新任务验证。')
-  if (!read) limitations.push('未确认作答时读取了完整 Skill，不能把差异归因于插件。')
-  if (read && gained.length && !readOnGain)
-    limitations.push('发生改善的任务未确认读取插件，请复测后再判断原因。')
-  if (uncertain) limitations.push('有回答尚无法判断，不能据此确认改善。')
-  if (lost.length) limitations.push('有原来通过的任务在本版未通过，建议保留原来的版本。')
-  if (ablation) limitations.push('移除对照只反映本次任务，不能证明该组件在其他任务中无用。')
-  if (comparisons.some((c) => c.source === 'agent'))
-    limitations.push('部分任务或判据由模型拟定，请核对它们是否符合你的实际要求。')
-  const disputed = comparisons.some(
+  const cases = policy === 'specified' && !ablation ? comparisons.filter(specified) : comparisons
+  const verdict = (c: Comparison) => (candidate ? c.candidateVerdict : c.originalVerdict)
+  const checked = cases.filter((c) => verdict(c)?.status === 'pass' || verdict(c)?.status === 'fail').length
+  const passed = cases.filter((c) => verdict(c)?.status === 'pass').length
+  const uncertain = cases.some(
+    (c) =>
+      c.error ||
+      !c.originalVerdict ||
+      c.originalVerdict.status === 'uncertain' ||
+      !verdict(c) ||
+      verdict(c)?.status === 'uncertain',
+  )
+  const disputed = cases.some(
     (c) => c.review && c.review.status !== 'accept' && c.review.status !== 'overlap',
   )
-  if (disputed) limitations.push('用户指定的试用案例存在验题疑问，需核对后再决定。')
-  const recommend = !disputed && hasNew && readOnGain && passed === checked && !uncertain
-  const summary = ablation ? '移除组件后' : '定制版'
-  const conclusion =
-    summary +
-    '通过 ' +
-    passed +
-    ' / ' +
-    checked +
-    ' 项。' +
-    (disputed
-      ? '试用案例仍有疑问，请核对验题意见。'
-      : lost.length
-        ? '有 ' + lost.length + ' 项出现退步，建议保留原方案。'
-        : recommend
-          ? '修复了 ' + gained.length + ' 项，独立任务也通过，建议试用此版本。'
-          : uncertain
-            ? '证据不足，请检查未能判断的回答。'
-            : passed < checked
-              ? '仍有未满足的要求，请核对差异后再决定。'
-              : ablation
-                ? '请对照移除前后的回答，再决定是否精简。'
-                : !gained.length
-                  ? '未观察到从不通过变为通过的项目，暂不能确认提升。'
-                  : '请结合更多任务确认改善。')
+  const prior = new Set(
+    cases
+      .filter((c) => c.kind !== 'validation' || c.source === 'history' || c.review?.status === 'overlap')
+      .map(key),
+  )
+  const fresh = cases.filter(
+    (c) =>
+      c.kind === 'validation' &&
+      c.source !== 'history' &&
+      c.review?.status === 'accept' &&
+      !prior.has(key(c)),
+  )
+  const limitations: string[] = []
+  if (policy === 'trial') limitations.push('仅供试用，不据此判断是否达标或建议采用。')
+  if (policy === 'specified') limitations.push('仅核对用户指定的要求，不能推断在其他输入上的表现。')
+  if (policy === 'repair') limitations.push('修复和退步只按本次两版都执行过的任务判断。')
+  if (policy === 'independent') {
+    if (!fresh.length) limitations.push('未用新任务验证，已有案例和重复场景不能作为独立证据。')
+    else limitations.push('结果仅覆盖本次任务，不能推断其他场景的平均提升。')
+  }
+  if (uncertain && policy !== 'trial') limitations.push('有任务未完成或无法判断，不能据此确认改善。')
+  if (ablation) limitations.push('移除对照只反映本次任务，不能证明该组件在其他任务中无用。')
+  if (cases.some((c) => c.source === 'agent'))
+    limitations.push('部分任务或判据由模型拟定，请核对它们是否符合你的实际要求。')
+  if (disputed) limitations.push('指定的案例存在验题疑问，需核对后再决定。')
+  const subject = ablation ? '移除组件后' : candidate ? '定制版' : '起始版本'
+  const prefix = checked ? subject + '通过 ' + passed + ' / ' + checked + ' 项。' : ''
+  const summary = { checked, passed, limitations }
+  let issue: string | undefined
+  if (policy === 'trial') issue = '本次仅试用，请核对实际交付结果。'
+  else if (ablation) issue = '请对照移除前后的回答，再决定是否精简。'
+  else if (!cases.length)
+    issue = policy === 'specified' ? '尚无用户指定的可核对要求。' : '尚无可用于判断的任务。'
+  else if (disputed) issue = '案例仍有疑问，请核对验题意见。'
+  else if (uncertain) issue = '证据不足，请检查未完成或尚未判定的任务。'
+  else if (passed < checked) issue = '仍有未满足的要求，请核对差异后再决定。'
+  else if (policy === 'independent' && !fresh.length) issue = '仍需未参与改进的新场景验证。'
+  return { summary, cases, fresh, prefix, issue }
+}
+
+export function originalSummary(comparisons: Comparison[], policy: EvaluationPolicy = 'independent') {
+  const { summary, prefix, issue } = evidence(comparisons, policy, false)
+  const reason = issue ?? (policy === 'repair' ? '尚未复现需要修复的错误，请补充可复现的输入。' : undefined)
   return {
-    checked,
-    passed,
-    limitations,
-    decision: recommend ? ('recommend' as const) : ('review' as const),
-    conclusion,
+    ...summary,
+    decision: reason ? ('review' as const) : ('keep' as const),
+    conclusion:
+      prefix +
+      (reason ??
+        (policy === 'specified'
+          ? '起始版本已满足本次指定要求，建议保留。'
+          : '起始版本通过本次独立核对，建议保留。')),
+  }
+}
+
+export function resultSummary(comparisons: Comparison[], policy: EvaluationPolicy = 'independent') {
+  const { summary, cases, fresh, prefix, issue } = evidence(comparisons, policy, true)
+  const gained = (c: Comparison) =>
+    c.originalVerdict?.status === 'fail' && c.candidateVerdict?.status === 'pass'
+  const lost = cases.filter(
+    (c) => c.originalVerdict?.status === 'pass' && c.candidateVerdict?.status === 'fail',
+  )
+  const { limitations } = summary
+  if (!cases.some((c) => c.candidate?.skillRead))
+    limitations.push('未确认作答时读取了完整 Skill，不能把差异归因于插件。')
+  if (lost.length) limitations.push('有 ' + lost.length + ' 项出现退步，建议保留起始版本。')
+
+  function assess() {
+    if (issue) return issue
+    if (policy === 'repair') {
+      const target = cases.find((c) => c.kind === 'development')
+      if (!target || !gained(target)) return '首个已知错误尚未复现并修复。'
+      const targetKey = key(target)
+      const preserved = cases.some(
+        (c) =>
+          c.originalVerdict?.status === 'pass' &&
+          c.candidateVerdict?.status === 'pass' &&
+          c.review?.status !== 'overlap' &&
+          key(c) !== targetKey,
+      )
+      if (!preserved) return '已知错误已修复。请另提供起始版本已通过的不同案例，核对有无退步。'
+    }
+    if (policy === 'independent') {
+      if (!fresh.some(gained)) return '未在独立新场景观察到从未通过变为通过的改善。'
+      if (!fresh.some((c) => gained(c) && c.candidate?.skillRead))
+        return '新场景中有改善，但未确认这些任务读取了 Skill，请复测。'
+    }
+  }
+  const reason = assess()
+  const conclusion =
+    reason ??
+    (policy === 'specified'
+      ? '已满足本次指定要求，可按这些要求试用。'
+      : policy === 'repair'
+        ? '已修复首个已知错误，所测对照未见退步，建议试用。'
+        : '在独立新场景中观察到改善，建议试用此版本。')
+  return {
+    ...summary,
+    decision: reason ? ('review' as const) : ('recommend' as const),
+    conclusion: prefix + conclusion,
   }
 }

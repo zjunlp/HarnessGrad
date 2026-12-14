@@ -47,8 +47,19 @@ export function api(flow: Workflow) {
   })
   registerRegistry(app, flow)
   registerKnowledge(app, flow)
-  app.get(root + '/status', async () => ({ ...flow.runtime.status, catalog: searchSkills('') }))
+  app.get<{ Querystring: { runId?: string } }>(root + '/status', async (req) => {
+    const id = req.query.runId
+    if (id !== undefined && typeof id !== 'string') throw new RequestError(400, '运行编号无效')
+    const run = id !== undefined ? get(id) : undefined
+    return { ...flow.runtime.status, catalog: searchSkills('', run?.projectId ?? run?.id) }
+  })
   app.get(root + '/runs', async () => records.list())
+  app.get<{ Params: { operationId: string } }>(root + '/operations/:operationId', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store')
+    const id = records.operationRunId(req.params.operationId)
+    if (!id) throw new RequestError(404, '未找到该请求对应的运行')
+    return { id }
+  })
   app.post<{ Body: StartRequest }>(
     root + '/runs',
     {
@@ -58,6 +69,10 @@ export function api(flow: Workflow) {
           required: ['goal'],
           additionalProperties: false,
           properties: {
+            operationId: { type: 'string', format: 'uuid' },
+            policy: { enum: ['trial', 'specified', 'repair', 'independent'] },
+            baselineId: { type: 'string', minLength: 1 },
+            pruneUnusedTools: { type: 'boolean' },
             harness: { enum: ['codex', 'pi'] },
             fileTask,
             goal: { type: 'string' },

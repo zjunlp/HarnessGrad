@@ -1242,7 +1242,7 @@ class Handler(http_transport.HttpTransport):
             return self._static(url.path)
         if parts[:2] == ['api', 'preview']:
             from console.customization.preview import dispatch
-            return dispatch(self, url.path)
+            return dispatch(self, url.path, url.query)
         if parts == ['api', 'evidence', 'catalog']:
             if url.query:
                 return self._error('bad-query', 400)
@@ -1274,7 +1274,7 @@ class Handler(http_transport.HttpTransport):
             return
         if parts[:2] == ['api', 'preview']:
             from console.customization.preview import dispatch
-            return dispatch(self, url.path)
+            return dispatch(self, url.path, url.query)
         server = getattr(self, 'server', None)
         return http_routes.dispatch_post(self, route, url, _write_endpoints(getattr(server, 'model_services', None)))
 

@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { withoutComponent, validateComponents } from './components.ts'
 import { Records, terminal, caseKey } from './records.ts'
 import type { Runtime } from './config.ts'
 import { validateFileTask } from './file-task.ts'
@@ -17,6 +18,33 @@ export class RequestError extends Error {
 function versions(status: Status, harness: Harness) {
   return status.harnesses.find((h) => h.id === harness)?.versions ?? []
 }
+
+function startOperation({ operationId, ...payload }: StartRequest) {
+  if (operationId === undefined) return
+  if (typeof operationId !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(operationId))
+    throw new RequestError(400, '请求编号必须是 UUID')
+  // Compare the entire original request, including private acceptance cases.
+  // Only object key order is immaterial. Keep strings, arrays and omissions exact.
+  const canonical = JSON.stringify(payload, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, value[key]]),
+    )
+  })
+  return { id: operationId.toLowerCase(), digest: createHash('sha256').update(canonical).digest('hex') }
+}
+
+function concurrency() {
+  const raw = process.env.HG_PREVIEW_CONCURRENCY?.trim()
+  if (!raw) return Infinity
+  const value = Number(raw)
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1)
+    throw new Error('HG_PREVIEW_CONCURRENCY 需要正整数，留空表示不限同时运行的任务数')
+  return value
+}
+
 function validate(input: StartRequest, previous: Run | undefined, runtime: Runtime, records: Records) {
   const { status } = runtime
   if (!status.available) throw new RequestError(503, status.problem || '模型服务未就绪')
@@ -38,6 +66,14 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
   const project = previous?.projectId ?? previous?.id
   if (input.additionalValidations?.length && !input.validation)
     throw new RequestError(400, '请先填写第一条验收')
+  if (input.policy === 'trial' && input.validation)
+    throw new RequestError(400, '仅试用不执行独立验收，请更改验收目标或移除保留案例')
+  if (input.policy === 'specified' && !input.validation && !input.expected?.trim() && !input.fileTask)
+    throw new RequestError(400, '请提供需要核对的期望结果或指定验收案例')
+  if (input.policy === 'repair' && !input.trial?.trim())
+    throw new RequestError(400, '请提供需要修复的原始任务')
+  if (input.pruneUnusedTools && !input.omitSkill)
+    throw new RequestError(400, '只有移除组件时能清理不再使用的工具')
   const unique = new Set<string>()
   for (const { prompt, expected, fileTask } of input.validation
     ? [input.validation, ...(input.additionalValidations ?? [])]
@@ -63,6 +99,21 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
     (previous && (previous.harness ?? 'codex') === harness ? previous.harnessVersion : choices[0])
   if (!version || !choices.includes(version))
     throw new RequestError(400, '请选择本机已安装的 ' + (harness === 'codex' ? 'Codex' : 'Pi') + ' 版本')
+  if (input.baselineId !== undefined) {
+    const base = records.get(input.baselineId)
+    if (
+      !project ||
+      input.omitSkill ||
+      !base ||
+      (base.projectId ?? base.id) !== project ||
+      base.stage !== 'ready' ||
+      !base.restored ||
+      !base.skills?.length ||
+      base.harness !== harness ||
+      base.harnessVersion !== version
+    )
+      throw new RequestError(400, '请选择本项目中已重装通过且底座版本相同的对照版本')
+  }
   if (input.omitSkill !== undefined) {
     if (
       !input.reuseSkill ||
@@ -82,6 +133,14 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
       throw new RequestError(400, '移除对照需保持相同底座、答题模型和试用输入')
     if (input.validation) throw new RequestError(400, '移除对照沿用已有检查，请勿新增验证输入')
   }
+  if (input.reuseSkill) {
+    try {
+      validateComponents(skills, harness)
+      if (input.omitSkill) withoutComponent(skills, input.omitSkill, harness, input.pruneUnusedTools)
+    } catch (err) {
+      throw new RequestError(400, err instanceof Error ? err.message : '所选组件不满足安装要求')
+    }
+  }
   return { version, project, harness }
 }
 
@@ -90,6 +149,8 @@ export class Workflow {
   records: Records
   engines: Engines
   private jobs = new Map<string, { controller: AbortController; done: Promise<void> }>()
+  private readonly capacity = concurrency()
+  private readonly queue = new Set<string>()
   private closing = false
   constructor(runtime: Runtime, records: Records, engines: Engines) {
     this.runtime = runtime
@@ -97,22 +158,31 @@ export class Workflow {
     this.engines = engines
   }
   start(input: StartRequest) {
-    if (this.closing) throw new RequestError(503, '服务即将停止')
+    const entry = this.records.enqueue(startOperation(input), () => {
+      if (this.closing) throw new RequestError(503, '服务即将停止')
+      const previous = input.parentId ? this.records.get(input.parentId) : undefined
+      return this.prepare(input, previous)
+    })
+    if (!entry) throw new RequestError(409, '该请求编号已用于其他输入，请核对原请求或使用新的编号')
+    return entry.created ? this.schedule(entry.run) : entry.run
+  }
+  private prepare(input: StartRequest, previous?: Run): Run {
     const { status } = this.runtime
-    const previous = input.parentId ? this.records.get(input.parentId) : undefined
     const { version, project, harness } = validate(input, previous, this.runtime, this.records)
     const now = Date.now(),
       id = randomUUID()
-    const run: Run = {
+    return {
       id,
       projectId: project ?? id,
+      policy: input.policy ?? 'independent',
+      baselineId: input.baselineId,
+      pruneUnusedTools: input.pruneUnusedTools,
       title: input.goal.trim().split('\n')[0]!,
       goal: input.goal,
       harness,
       fileTask: input.fileTask,
       phase: 'agent',
       resumable: true,
-      resumedAt: now,
       elapsedMs: 0,
       parentId: input.parentId,
       trial: input.trial?.trim() ? input.trial : undefined,
@@ -139,11 +209,25 @@ export class Workflow {
       comparisons: [],
       limitations: [],
     }
-    return this.schedule(run, previous)
   }
-  private schedule(run: Run, previous?: Run) {
+  private schedule(run: Run) {
+    // SQLite holds the complete queued job. Keep only its FIFO position here.
+    this.queue.add(run.id)
+    this.wake()
+    return run
+  }
+  private wake() {
+    while (!this.closing && this.queue.size && this.jobs.size < this.capacity) {
+      const id = this.queue.values().next().value!
+      this.queue.delete(id)
+      const run = this.records.get(id)
+      if (!run || run.stage !== 'queued') continue
+      this.launch(run, run.parentId ? this.records.get(run.parentId) : undefined)
+    }
+  }
+  private launch(run: Run, previous?: Run) {
     const { id } = run
-    this.records.put(run)
+    run.resumedAt = Date.now()
     const controller = new AbortController()
     const timeout = this.runtime.timeoutMs
     const timer =
@@ -155,15 +239,20 @@ export class Workflow {
       .finally(() => {
         clearTimeout(timer)
         this.jobs.delete(id)
+        this.wake()
       })
     this.jobs.set(id, { controller, done })
-    return run
   }
   resume(id: string) {
     if (this.closing) throw new RequestError(503, '服务即将停止')
     const run = this.records.get(id)
     if (!run) throw new RequestError(404, '运行不存在')
-    if (!run.resumable || !['paused', 'failed'].includes(run.stage) || this.jobs.has(id))
+    if (
+      !run.resumable ||
+      !['paused', 'failed'].includes(run.stage) ||
+      this.jobs.has(id) ||
+      this.queue.has(id)
+    )
       throw new RequestError(409, '只能继续已暂停或中断的任务')
     const { status } = this.runtime
     if (
@@ -174,26 +263,46 @@ export class Workflow {
       !versions(status, run.harness ?? 'codex').includes(run.harnessVersion)
     )
       throw new RequestError(409, '请恢复本次使用的模型及答题底座版本后继续')
+    if (run.baselineId && !this.records.get(run.baselineId)?.skills?.length)
+      throw new RequestError(409, '无法找到已选定的对照版本')
     const previous = run.parentId ? this.records.get(run.parentId) : undefined
     if (run.parentId && !previous) throw new RequestError(409, '无法找到本次依赖的历史版本')
+    const { stage, updatedAt } = run
     run.stage = 'queued'
-    run.resumedAt = run.updatedAt = Date.now()
+    run.updatedAt = Date.now()
+    delete run.resumedAt
     delete run.error
     run.activities.push({
       role: 'service',
-      text: '从保存的进度继续，复用已完成的回答和评分',
+      text: '已排队等待继续，复用已完成的回答和评分',
       at: run.updatedAt,
     })
-    return this.schedule(run, previous)
+    if (!this.records.claimResume(run, stage, updatedAt))
+      throw new RequestError(409, '运行状态已经变更，请刷新后核对进度')
+    return this.schedule(run)
+  }
+  private stopQueued(run: Run, stage: 'paused' | 'cancelled') {
+    this.queue.delete(run.id)
+    run.stage = stage
+    run.resumable = stage === 'paused'
+    run.updatedAt = Date.now()
+    run.activities.push({
+      role: 'service',
+      at: run.updatedAt,
+      text: stage === 'paused' ? '已在排队时暂停，等待继续' : '已取消排队',
+    })
+    this.records.put(run)
+    return run
   }
   async pause(id: string) {
     const job = this.jobs.get(id)
     const run = this.records.get(id)
     if (!run) throw new RequestError(404, '运行不存在')
+    if (!job && run.stage === 'queued') return this.stopQueued(run, 'paused')
     if (job && !terminal(run.stage) && !job.controller.signal.aborted) {
-      job.controller.abort(new DOMException('Pause', 'PauseError'))
       run.stage = 'pausing'
       this.records.put(run)
+      job.controller.abort(new DOMException('Pause', 'PauseError'))
     }
     if (job) await job.done
     return this.records.get(id)!
@@ -201,11 +310,18 @@ export class Workflow {
   async cancel(id: string) {
     const job = this.jobs.get(id)
     if (job) {
+      const pending = this.records.get(id)
+      if (pending && !terminal(pending.stage)) {
+        pending.stage = 'pausing'
+        pending.resumable = false
+        this.records.put(pending)
+      }
       job.controller.abort()
       await job.done
     }
     const run = this.records.get(id)
     if (!run) throw new RequestError(404, '运行不存在')
+    if (!job && run.stage === 'queued') return this.stopQueued(run, 'cancelled')
     if (run.stage === 'paused') {
       run.stage = 'cancelled'
       run.resumable = false
@@ -217,6 +333,6 @@ export class Workflow {
   }
   async close() {
     this.closing = true
-    await Promise.all([...this.jobs.keys()].map((id) => this.pause(id)))
+    await Promise.all([...this.queue, ...this.jobs.keys()].map((id) => this.pause(id)))
   }
 }

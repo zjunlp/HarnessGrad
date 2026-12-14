@@ -1,0 +1,362 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test, type TestContext } from 'node:test'
+import type { Run, StartRequest } from '../contract.ts'
+import { api } from '../src/api.ts'
+import { example, type Runtime } from '../src/config.ts'
+import { designTool } from '../src/designer.ts'
+import { Records, terminal } from '../src/records.ts'
+import { Workflow, type Engines } from '../src/workflow.ts'
+
+const model = { model: 'fixture', apiKey: 'local-test-key', baseUrl: 'https://example.invalid' }
+const runtime: Runtime = {
+  planner: model,
+  actor: model,
+  status: {
+    example,
+    mode: 'offline',
+    planner: model.model,
+    actor: model.model,
+    available: true,
+    harnesses: [{ id: 'codex', versions: ['fixture'] }],
+  },
+}
+const route = '/api/preview/runs'
+const start: StartRequest = {
+  operationId: randomUUID(),
+  goal: '整理业务记录',
+  trial: '汇总数据',
+  fileTask: { inputs: { 'a.txt': '01', 'b.txt': '02' }, outputs: { 'sum.txt': '3' } },
+  validation: { prompt: '独立输入', expected: 'PRIVATE' },
+}
+
+async function directory(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'hg-recovery-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return join(dir, 'preview.sqlite')
+}
+
+function service(t: TestContext, path = ':memory:', block = false) {
+  const db = new Records(path)
+  const started = Promise.withResolvers<void>()
+  let calls = 0
+  const unexpected = async () => assert.fail('unexpected engine call')
+  const engines: Engines = {
+    designTool,
+    designChecks: unexpected,
+    createTask: unexpected,
+    reviewTask: unexpected,
+    answer: unexpected,
+    verify: unexpected,
+    grade: unexpected,
+    session: async ({ tools, signal }) => {
+      calls++
+      started.resolve()
+      if (block)
+        await new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+        )
+      await tools.find((tool) => tool.name === 'ask_user')!.execute({ question: '请确认适用规则' })
+    },
+  }
+  const flow = new Workflow(structuredClone(runtime), db, engines)
+  const app = api(flow)
+  const post = (payload: object, url = route) => app.inject({ method: 'POST', url, payload })
+  const lookup = (id: string) => app.inject({ method: 'GET', url: '/api/preview/operations/' + id })
+  const completed = (id: string): Promise<Run> => {
+    const current = db.get(id)!
+    if (terminal(current.stage)) return Promise.resolve(current)
+    return new Promise((resolve) => {
+      const off = db.watch(id, (run) => {
+        if (terminal(run.stage)) {
+          off()
+          resolve(run)
+        }
+      })
+    })
+  }
+  let closed = false
+  async function close() {
+    if (closed) return
+    closed = true
+    await flow.close()
+    await app.close()
+    db.close()
+  }
+  t.after(close)
+  return { db, flow, post, lookup, close, completed, started: started.promise, calls: () => calls }
+}
+
+test('concurrent starts with the same UUID and reordered JSON execute just once', async (t) => {
+  const { post, db, calls, started } = service(t, ':memory:', true)
+  const copy = {
+    validation: { expected: 'PRIVATE', prompt: '独立输入' },
+    fileTask: { outputs: { 'sum.txt': '3' }, inputs: { 'b.txt': '02', 'a.txt': '01' } },
+    operationId: start.operationId!.toUpperCase(),
+    trial: start.trial,
+    goal: start.goal,
+  }
+  const [a, b] = await Promise.all([post(start), post(copy)])
+  assert.equal(a.statusCode, 202, a.payload)
+  assert.equal(b.statusCode, 202, b.payload)
+  const id = a.json().id
+  assert.equal(id, b.json().id)
+  assert.equal(db.list().length, 1)
+  await started
+  for (const change of [
+    { goal: start.goal + ' ' },
+    { parentId: 'different-project' },
+    { policy: 'repair' },
+    { validation: { ...start.validation, expected: 'PRIVATE-CHANGED' } },
+    { fileTask: { ...start.fileTask, inputs: { 'a.txt': '1', 'b.txt': '02' } } },
+  ]) {
+    const conflict = await post({ ...start, ...change })
+    assert.equal(conflict.statusCode, 409)
+    assert.doesNotMatch(conflict.payload, /PRIVATE|独立输入|整理业务记录/)
+  }
+  assert.equal((await post({}, route + '/' + id + '/pause')).json().stage, 'paused')
+  const retry = await post(copy)
+  assert.equal(retry.json().stage, 'paused')
+  assert.equal(retry.json().id, id)
+  assert.equal(retry.json().operationId, undefined)
+  assert.equal(calls(), 1)
+})
+
+test('a failed validation reserves nothing, while fresh or omitted UUIDs allow intentional repeats', async (t) => {
+  const { post, db, calls, completed } = service(t)
+  for (const operationId of [null, 42, '', 'not-a-uuid', randomUUID() + 'x'])
+    assert.equal((await post({ ...start, operationId })).statusCode, 400)
+  assert.equal((await post({ ...start, goal: ' ' })).statusCode, 400)
+  assert.equal(db.list().length, 0)
+  const initial = await post(start)
+  const parent = await completed(initial.json().id)
+  assert.equal(parent.stage, 'waiting', parent.error)
+  const repeat = { goal: '补充', parentId: parent.id }
+  const responses = await Promise.all([
+    post(repeat),
+    post(repeat),
+    post({ ...repeat, operationId: randomUUID() }),
+  ])
+  for (const res of responses) {
+    const run = await completed(res.json().id)
+    assert.equal(run.projectId, parent.id)
+  }
+  assert.equal(db.list().length, 4)
+  assert.equal(calls(), 4)
+})
+
+test('a waiting question survives restart and identical retries retrieve it even when the model is unavailable', async (t) => {
+  const path = await directory(t)
+  const before = service(t, path)
+  const waiting = await before.completed(before.flow.start(start).id)
+  await before.close()
+  const after = service(t, path)
+  after.flow.runtime.status.available = false
+  const lookup = await after.lookup(start.operationId!.toUpperCase())
+  assert.equal(lookup.statusCode, 200)
+  assert.deepEqual(lookup.json(), { id: waiting.id })
+  assert.equal(lookup.headers['cache-control'], 'no-store')
+  assert.equal((await after.lookup(randomUUID())).statusCode, 404)
+  assert.equal((await after.lookup('bad-id')).statusCode, 404)
+  const res = await after.post(start)
+  assert.equal(res.statusCode, 202)
+  assert.equal(res.json().id, waiting.id)
+  assert.equal(res.json().question, '请确认适用规则')
+  assert.equal((await after.post({ ...start, goal: '另一项工作' })).statusCode, 409)
+  assert.equal((await after.post({ ...start, operationId: randomUUID() })).statusCode, 503)
+  assert.equal(after.calls(), 0)
+})
+
+test('failure between snapshot and UUID writes rolls back both and schedules nothing', async (t) => {
+  const path = await directory(t)
+  const { db, post, calls, completed } = service(t, path)
+  const faults = new DatabaseSync(path)
+  try {
+    faults.exec(
+      "CREATE TRIGGER reject_request BEFORE INSERT ON start_requests BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+    )
+    assert.equal((await post(start)).statusCode, 500)
+    assert.equal(db.list().length, 0)
+    assert.equal(calls(), 0)
+    faults.exec('DROP TRIGGER reject_request')
+    const retry = await post(start)
+    assert.equal(retry.statusCode, 202)
+    await completed(retry.json().id)
+    assert.equal(calls(), 1)
+  } finally {
+    faults.close()
+  }
+})
+
+test('exit after enqueue but before dispatch leaves a recoverable snapshot without automatic replay', async (t) => {
+  const path = await directory(t)
+  // Synchronous exit deliberately prevents the scheduled promise from running.
+  const child = spawnSync(
+    process.execPath,
+    [
+      '--experimental-strip-types',
+      '--input-type=module',
+      '-e',
+      [
+        'import { Records } from ' + JSON.stringify(new URL('../src/records.ts', import.meta.url).href),
+        'import { Workflow } from ' + JSON.stringify(new URL('../src/workflow.ts', import.meta.url).href),
+        'const records = new Records(' + JSON.stringify(path) + ')',
+        'const flow = new Workflow(' + JSON.stringify(runtime) + ', records, {})',
+        'flow.start(' + JSON.stringify(start) + ')',
+        'process.exit(17)',
+      ].join('\n'),
+    ],
+    { encoding: 'utf8', env: { HOME: tmpdir() } },
+  )
+  assert.equal(child.status, 17, child.stderr)
+  const { post, db, started, calls } = service(t, path, true)
+  const paused = (await post(start)).json()
+  assert.equal(paused.stage, 'paused')
+  assert.equal(paused.resumable, true)
+  assert.equal(calls(), 0)
+  assert.equal(db.list().length, 1)
+  const action = (name: string) => post({}, route + '/' + paused.id + '/' + name)
+  const attempts = await Promise.all([action('resume'), action('resume')])
+  assert.deepEqual(attempts.map((r) => r.statusCode).sort(), [202, 409])
+  await started
+  assert.equal(db.claimResume({ ...paused, stage: 'queued' }, 'paused', paused.updatedAt), false)
+  assert.equal(calls(), 1)
+  assert.equal((await action('cancel')).json().stage, 'cancelled')
+  assert.equal((await post(start)).json().stage, 'cancelled')
+  assert.equal((await action('resume')).statusCode, 409)
+  assert.equal(calls(), 1)
+})
+
+test('a recorded stop request between cancellation and shutdown cannot be resumed', async (t) => {
+  const path = await directory(t)
+  const before = service(t, path, true)
+  const { id } = before.flow.start(start)
+  await before.started
+  let requested: Run | undefined
+  before.db.watch(id, (run) => {
+    if (run.stage === 'pausing') requested = structuredClone(run)
+  })
+  await before.flow.cancel(id)
+  assert.ok(requested)
+  before.db.put(requested)
+  await before.close()
+  const after = service(t, path)
+  assert.equal((await after.post(start)).json().stage, 'cancelled')
+  assert.equal((await after.post({}, route + '/' + id + '/resume')).statusCode, 409)
+  assert.equal(after.calls(), 0)
+})
+
+function withCapacity<T>(limit: string, create: () => T): T {
+  const previous = process.env.HG_PREVIEW_CONCURRENCY
+  try {
+    process.env.HG_PREVIEW_CONCURRENCY = limit
+    return create()
+  } finally {
+    if (previous === undefined) delete process.env.HG_PREVIEW_CONCURRENCY
+    else process.env.HG_PREVIEW_CONCURRENCY = previous
+  }
+}
+
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+test('the oldest queued run gets a slot after a failure, and retries do not move it or add work', async (t) => {
+  const { flow, db, calls, completed } = withCapacity('1', () => service(t, ':memory:', true))
+  const order: string[] = []
+  const session = flow.engines.session
+  flow.engines.session = async (input) => {
+    const { goal } = input.context as StartRequest
+    order.push(goal)
+    if (goal === 'broken') throw new Error('模拟错误')
+    return session(input)
+  }
+  const first = flow.start({ goal: 'first' })
+  const broken = flow.start({ goal: 'broken' })
+  const third = flow.start(start)
+  const last = flow.start({ goal: 'last' })
+  await nextTurn()
+  assert.deepEqual(order, ['first'])
+  assert.equal(db.get(third.id)?.resumedAt, undefined)
+  assert.equal(flow.start(start).id, third.id)
+  assert.equal(db.list().length, 4)
+  await flow.pause(first.id)
+  assert.equal((await completed(broken.id)).stage, 'failed')
+  await nextTurn()
+  assert.deepEqual(order, ['first', 'broken', start.goal])
+  assert.equal(db.get(last.id)?.stage, 'queued')
+  assert.equal(flow.resume(first.id).stage, 'queued')
+  assert.throws(() => flow.resume(first.id), /只能继续/)
+  await flow.cancel(third.id)
+  await nextTurn()
+  assert.deepEqual(order, ['first', 'broken', start.goal, 'last'])
+  assert.equal(db.get(first.id)?.stage, 'queued')
+  await flow.cancel(last.id)
+  await nextTurn()
+  assert.deepEqual(order, ['first', 'broken', start.goal, 'last', 'first'])
+  assert.equal(calls(), 4)
+})
+
+test('pause, cancel and shutdown drain pending jobs without dispatch, even after reopening', async (t) => {
+  const path = await directory(t)
+  const before = withCapacity('2', () => service(t, path, true))
+  const active = [before.flow.start({ goal: 'a' }), before.flow.start({ goal: 'b' })]
+  const waiting = before.flow.start(start)
+  const removed = before.flow.start({ goal: 'removed' })
+  const waitingAgain = before.flow.start({ goal: 'later' })
+  await nextTurn()
+  assert.equal(before.calls(), 2)
+  const pause = await before.flow.pause(waiting.id)
+  assert.equal(pause.stage, 'paused')
+  assert.equal(pause.elapsedMs, 0)
+  assert.equal(before.flow.resume(waiting.id).stage, 'queued')
+  assert.equal((await before.flow.cancel(removed.id)).stage, 'cancelled')
+  await before.close()
+  assert.equal(before.calls(), 2)
+  const after = service(t, path)
+  assert.equal(after.calls(), 0)
+  for (const row of [...active, waiting, waitingAgain]) assert.equal(after.db.get(row.id)?.stage, 'paused')
+  assert.equal(after.flow.start(start).stage, 'paused')
+  assert.equal(after.db.get(removed.id)?.stage, 'cancelled')
+  assert.throws(() => after.flow.resume(removed.id), /只能继续/)
+  assert.equal((await after.completed(after.flow.resume(waiting.id).id)).stage, 'waiting')
+  assert.equal(after.calls(), 1)
+})
+
+test('time spent waiting does not consume the configured running deadline or elapsed time', async (t) => {
+  const { flow, db, completed } = withCapacity('1', () => service(t, ':memory:', true))
+  const first = flow.start({ goal: 'occupied' })
+  await nextTurn()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  flow.runtime.timeoutMs = 100
+  const pending = flow.start({ goal: 'queued' })
+  t.mock.timers.tick(1000)
+  assert.equal(db.get(pending.id)?.stage, 'queued')
+  await flow.cancel(first.id)
+  await nextTurn()
+  assert.equal(db.get(pending.id)?.resumedAt, Date.now())
+  t.mock.timers.tick(99)
+  await nextTurn()
+  assert.notEqual(db.get(pending.id)?.stage, 'failed')
+  t.mock.timers.tick(1)
+  const failed = await completed(pending.id)
+  assert.equal(failed.stage, 'failed')
+  assert.equal(failed.elapsedMs, 100)
+  assert.match(failed.error!, /总时限/)
+})
+
+test('an empty limit preserves concurrent starts and malformed limits fail at startup', async (t) => {
+  const { flow, calls, db } = withCapacity(' ', () => service(t, ':memory:', true))
+  for (const value of ['0', '-1', '1.5', 'Infinity', 'NaN']) {
+    assert.throws(
+      () => withCapacity(value, () => new Workflow(runtime, db, flow.engines)),
+      /HG_PREVIEW_CONCURRENCY/,
+    )
+  }
+  for (const goal of ['a', 'b', 'c']) flow.start({ goal })
+  await nextTurn()
+  assert.equal(calls(), 3)
+})
