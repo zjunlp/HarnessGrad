@@ -1,6 +1,7 @@
 import type { AgentTool } from './planner.ts'
 import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
-import { brave, publicUrl, search, work } from './research-client.ts'
+import { webSearch, publicUrl, search, work } from './research-client.ts'
+import { searchSelection, type SearchConfig } from './search-config.ts'
 import type { ResearchEvidence, ResearchFinding, ResearchJob, Source } from '../contract.ts'
 import { analysisTool } from './analysis-tool.ts'
 import { researchJobs, type CancellableTool } from './research-jobs.ts'
@@ -147,19 +148,44 @@ function literature(input: ResearchInput): CancellableTool[] {
   ]
 }
 
-function publicSearch(input: ResearchInput, key: string): CancellableTool {
+// Apply the same URL policy to optional images, icons and deep links as to
+// primary results. Search metadata never registers a source on its own.
+function metadata(value: unknown, privateInput: unknown): unknown {
+  if (Array.isArray(value)) return value.map((v) => metadata(v, privateInput)).filter((v) => v !== undefined)
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([k, v]) => {
+        const clean = metadata(v, privateInput)
+        return clean === undefined ? [] : [[k, clean]]
+      }),
+    )
+  if (typeof value === 'string' && /^(?:https?:)?\/\//i.test(value.trim())) {
+    try {
+      return publicUrl(value, undefined, privateInput).href
+    } catch {
+      return
+    }
+  }
+  return value
+}
+
+function publicSearch(input: ResearchInput, config: SearchConfig): CancellableTool {
   const { onActivity } = input
+  const { label, provider } = config
+  const paged = provider === 'brave' || provider === 'searxng'
   return {
     name: 'search_public_web',
     description:
-      '用 Brave 搜索公开网页、文档和数据集。仅提交公开关键词，严禁提交内部资料、用户信息或密钥。结果是线索，请用 download_source 查看原文。',
+      '用 ' +
+      label +
+      ' 搜索公开网页、文档和数据集。仅提交公开关键词，严禁提交内部资料、用户信息或密钥。结果是线索，请用 download_source 查看原文。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['query'],
       properties: {
-        query: { type: 'string', description: '公开关键词，可含 site: 域名或 filetype:pdf。' },
-        offset: { type: 'integer', minimum: 0, description: '从 0 开始的结果页编号。' },
+        query: { type: 'string', description: '公开关键词。' },
+        ...(paged && { offset: { type: 'integer', minimum: 0, description: '从 0 开始的结果页编号。' } }),
       },
     },
     async execute({ query, offset = 0 }, signal = input.signal) {
@@ -167,23 +193,34 @@ function publicSearch(input: ResearchInput, key: string): CancellableTool {
       const terms = publicTerms(query, input.privateInput)
       if (!terms || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
         return { error: '请提供公开关键词和有效的页码。' }
-      onActivity('正在用 Brave 检索公开网页。')
+      if (offset && !paged) return { error: '当前搜索服务不支持翻页，请调整关键词。' }
+      onActivity('正在用 ' + label + ' 检索公开网页。')
       try {
-        const rows = await brave(terms, offset, key, signal)
+        const { hits, related } = await webSearch(config, terms, offset, signal)
         const results = []
-        for (const row of rows) {
-          if (typeof row?.url !== 'string' || researchSecret(row)) continue
+        const seen = new Set<string>()
+        for (const row of hits) {
+          if (typeof row.url !== 'string' || researchSecret(row)) continue
           try {
-            const url = publicUrl(row.url, undefined, input.privateInput).href
-            results.push({ url, title: plain(row.title) || url, snippet: plain(row.description) })
+            const { url: link, title, snippet, ...extra } = row
+            const url = publicUrl(link, undefined, input.privateInput).href
+            if (seen.has(url)) continue
+            seen.add(url)
+            results.push({
+              url,
+              title: title === link ? url : plain(title) || url,
+              snippet: plain(snippet),
+              ...(metadata(extra, input.privateInput) as object),
+            })
           } catch {
             /* Unsupported or credential-bearing search result. */
           }
         }
-        return { provider: 'Brave', results }
+        const suggestions = related?.map((term) => publicTerms(term, input.privateInput)).filter(Boolean)
+        return { provider: label, results, ...(suggestions?.length && { related: suggestions }) }
       } catch {
         signal.throwIfAborted()
-        return { error: 'Brave 搜索未完成，请核对搜索配置或改用已知的公开链接。' }
+        return { error: label + ' 搜索未完成，请核对搜索配置或改用已知的公开链接。' }
       }
     },
   }
@@ -193,9 +230,8 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
   const { runId, sources = [], codexBin, signal, onSource, onActivity } = input
   const online = process.env.HG_CUSTOMIZATION_RESEARCH?.trim().toLowerCase() !== 'off'
   const tools = online ? literature(input) : []
-  const key = process.env.HG_CUSTOMIZATION_SEARCH_API_KEY?.trim()
-  if (online && key && process.env.HG_CUSTOMIZATION_SEARCH_PROVIDER?.trim().toLowerCase() === 'brave')
-    tools.push(publicSearch(input, key))
+  const { config } = searchSelection()
+  if (config) tools.push(publicSearch(input, config))
 
   if (!runId) return tools
   const files = new Map<string, Source>()

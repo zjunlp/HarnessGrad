@@ -4,8 +4,19 @@ import { createServer } from 'node:http'
 import { json } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import type { Model } from './config.ts'
+import { nativeRequest, nativeRoute, wireApi, type ModelBody, type WireApi } from './native-search.ts'
 
-export function modelEndpoint(baseUrl: string): URL {
+export function plannerWire(model: Model) {
+  const api = wireApi(model.wireApi ?? process.env.HG_CUSTOMIZATION_PI_WIRE_API)
+  if (!api) throw new Error('HG_CUSTOMIZATION_PI_WIRE_API 必须是 openai-completions 或 openai-responses。')
+  return api
+}
+
+function suffix(wire: WireApi) {
+  return wire === 'openai-responses' ? '/responses' : '/chat/completions'
+}
+
+export function modelEndpoint(baseUrl: string, wire: WireApi = 'openai-completions'): URL {
   const url = URL.parse(baseUrl)
   if (
     !url ||
@@ -18,13 +29,28 @@ export function modelEndpoint(baseUrl: string): URL {
   ) {
     throw new Error('定制模型地址需使用 HTTPS 或本地回环地址，不可包含凭据或查询参数。')
   }
-  url.pathname = url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/, '') + '/chat/completions'
+  const path = url.pathname.replace(/\/+$/, '')
+  const route = suffix(wire)
+  if (/\/(chat\/completions|responses)$/.test(path) && !path.endsWith(route))
+    throw new Error('定制模型地址与所选请求协议不匹配。')
+  url.pathname = path.endsWith(route) ? path : path + route
   return url
 }
 
 // The SDK receives only a per-session loopback token. Neither the upstream address
 // nor the real API key enters the child process, its files, or any Pi messages.
 export async function openRelay(model: Model, endpoint: URL, signal: AbortSignal, isDone?: () => boolean) {
+  const wire = plannerWire(model)
+  if (endpoint.href !== modelEndpoint(model.baseUrl, wire).href)
+    throw new Error('定制模型地址与所选请求协议不匹配。')
+  const native =
+    process.env.HG_CUSTOMIZATION_SEARCH_PROVIDER?.trim().toLowerCase() === 'native' &&
+    process.env.HG_CUSTOMIZATION_RESEARCH?.trim().toLowerCase() !== 'off'
+      ? nativeRoute(model.baseUrl, model.model, wire)
+      : undefined
+  // Only the multi-turn coordinator supplies isDone. A single-shot reviewer
+  // can use the same vendor protocol and key but never receives hosted tools.
+  const hosted = isDone && native?.state === 'ready' ? native : undefined
   const token = randomUUID()
   const done = new AbortController()
   const active = AbortSignal.any([signal, done.signal])
@@ -33,14 +59,28 @@ export async function openRelay(model: Model, endpoint: URL, signal: AbortSignal
     if (
       (used && !isDone) ||
       req.method !== 'POST' ||
-      req.url !== '/v1/chat/completions' ||
+      req.url !== '/v1' + suffix(wire) ||
       req.headers.authorization !== 'Bearer ' + token
     )
       return res.writeHead(403).end()
     used = true
     try {
-      const body = (await json(req)) as { model: string; stream: boolean }
-      if (body.model !== model.model || body.stream !== true) return res.writeHead(400).end()
+      const body = (await json(req)) as ModelBody
+      if (
+        body.model !== model.model ||
+        body.stream !== true ||
+        !Array.isArray(body.tools) ||
+        body.tools.some((t) => t?.type !== 'function') ||
+        [
+          'previous_response_id',
+          'conversation',
+          'enable_search',
+          'web_search_options',
+          'search_options',
+        ].some((k) => Object.hasOwn(body, k))
+      )
+        return res.writeHead(400).end()
+      if (wire === 'openai-responses') body.store = false
       if (isDone?.()) return res.writeHead(409).end()
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -51,7 +91,7 @@ export async function openRelay(model: Model, endpoint: URL, signal: AbortSignal
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(hosted ? nativeRequest(hosted, body) : body),
       })
       if (!response.ok || !response.body) {
         await response.body?.cancel()
@@ -69,6 +109,9 @@ export async function openRelay(model: Model, endpoint: URL, signal: AbortSignal
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('无法启动本地模型服务。')
   return {
+    wire,
+    profile: native?.state === 'ready' ? native.provider : undefined,
+    hosted: hosted?.provider,
     model: { model: model.model, baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: token },
     close() {
       done.abort()

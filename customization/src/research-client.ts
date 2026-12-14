@@ -1,5 +1,7 @@
 import dns from 'node:dns'
-import type { IncomingMessage } from 'node:http'
+import http, { type IncomingMessage } from 'node:http'
+import { searchRequest, parseSearch } from './search-providers.ts'
+import type { SearchConfig } from './search-config.ts'
 import https from 'node:https'
 import { BlockList, isIP, isIPv4, type LookupFunction } from 'node:net'
 import { json } from 'node:stream/consumers'
@@ -81,24 +83,39 @@ export function publicUrl(value: string, base?: URL, privateInput?: unknown) {
   return url
 }
 
-async function get(url: URL, signal: AbortSignal, headers: Record<string, string>) {
+async function request(
+  url: URL,
+  signal: AbortSignal,
+  headers: Record<string, string>,
+  body?: string,
+  configuredServer = false,
+) {
   signal.throwIfAborted()
+  const client = url.protocol === 'https:' ? https : http
+  if (client === http && !configuredServer) throw new Error()
+  const options = {
+    hostname: url.hostname.replace(/^\[|\]$/g, ''),
+    port: url.port || undefined,
+    path: url.pathname + url.search,
+    signal,
+    agent: false as const,
+    rejectUnauthorized: true,
+    // Only a server-configured SearXNG instance can be private. A URL from
+    // the model or a search result never opts into this exception.
+    ...(!configuredServer && { family: 4, lookup: publicAddress }),
+    headers: {
+      ...headers,
+      'User-Agent': 'HarnessGrad/1.0 (public research)',
+      ...(body !== undefined && { 'Content-Length': String(Buffer.byteLength(body)) }),
+    },
+  }
   return new Promise<IncomingMessage>((resolve, reject) => {
-    https
-      .get(
-        {
-          hostname: url.hostname,
-          path: url.pathname + url.search,
-          signal,
-          agent: false,
-          rejectUnauthorized: true,
-          family: 4,
-          lookup: publicAddress,
-          headers: { ...headers, 'User-Agent': 'HarnessGrad/1.0 (public research)' },
-        },
-        resolve,
-      )
-      .on('error', reject)
+    if (body === undefined) client.get(options, resolve).on('error', reject)
+    else
+      client
+        .request({ ...options, method: 'POST' }, resolve)
+        .on('error', reject)
+        .end(body)
   })
 }
 
@@ -110,7 +127,7 @@ export async function documentResponse(value: string, signal: AbortSignal, priva
   // Same redirect limit as the Fetch standard, including changing redirect loops.
   while (!visited.has(url.href) && visited.size <= 20) {
     visited.add(url.href)
-    const response = await get(url, signal, { Accept: '*/*', 'Accept-Encoding': 'identity' })
+    const response = await request(url, signal, { Accept: '*/*', 'Accept-Encoding': 'identity' })
     if (response.statusCode === 200 && (response.headers['content-encoding'] ?? 'identity') === 'identity')
       return { response, url }
     response.destroy()
@@ -121,10 +138,21 @@ export async function documentResponse(value: string, signal: AbortSignal, priva
   throw new Error()
 }
 
-// Only fixed search endpoints may receive provider credentials. Do not follow
-// redirects, forward HTTP diagnostics or expose unrelated provider metadata.
-async function read<T>(url: URL, signal: AbortSignal, headers: Record<string, string> = {}) {
-  const response = await get(url, signal, { Accept: 'application/json', ...headers })
+// Never follow redirects from a search API or forward HTTP diagnostics.
+async function read<T>(
+  url: URL,
+  signal: AbortSignal,
+  headers: Record<string, string> = {},
+  payload?: string,
+  configuredServer = false,
+) {
+  const response = await request(
+    url,
+    signal,
+    { Accept: 'application/json', ...headers },
+    payload,
+    configuredServer,
+  )
   try {
     const mime = response.headers['content-type']?.split(';')[0].trim() ?? ''
     if (response.statusCode !== 200 || !/^application\/(?:[\w.-]+\+)?json$/i.test(mime)) throw new Error()
@@ -159,12 +187,8 @@ export function work(doi: string, signal: AbortSignal) {
   return crossref<Work>('/' + encodeURIComponent(doi), signal)
 }
 
-export async function brave(query: string, offset: number, key: string, signal: AbortSignal) {
+export async function webSearch(config: SearchConfig, query: string, offset: number, signal: AbortSignal) {
   if (!publicTerms(query)) throw new Error()
-  const url = new URL('https://api.search.brave.com/res/v1/web/search')
-  url.search = new URLSearchParams({ q: query, offset: String(offset), text_decorations: 'false' }).toString()
-  type SearchResult = { web?: { results?: { title?: unknown; url?: unknown; description?: unknown }[] } }
-  const body = await read<SearchResult>(url, signal, { 'X-Subscription-Token': key })
-  if (body?.web && !Array.isArray(body.web.results)) throw new Error()
-  return body?.web?.results ?? []
+  const { url, headers, body } = searchRequest(config, query, offset)
+  return parseSearch(config, await read(url, signal, headers, body, config.provider === 'searxng'))
 }

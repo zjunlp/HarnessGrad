@@ -5,12 +5,18 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Model } from './config.ts'
-import { dispatchTool, type SessionInput, type WorkerEvent } from './session-tools.ts'
+import { dispatchTool, type SessionInput as BaseSession, type WorkerEvent } from './session-tools.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
-import { modelEndpoint, openRelay } from './planner-relay.ts'
+import { modelEndpoint, openRelay, plannerWire } from './planner-relay.ts'
 import { createSubmissionTool, instructions } from './planner-skill.ts'
+import type { NativeProvider, WireApi } from './native-search.ts'
+import type { NativeSearchEvent } from './native-events.ts'
 
-export type { AgentTool, SessionInput } from './session-tools.ts'
+export type { AgentTool } from './session-tools.ts'
+export type { NativeSearchEvent } from './native-events.ts'
+export type SessionInput = BaseSession & {
+  onNativeSearch?: (event: NativeSearchEvent) => void
+}
 
 export type SkillPlan = { name: string; markdown: string; trial: string; summary: string }
 export type PlannerInput = {
@@ -35,6 +41,9 @@ export type DecisionInput = {
 export type PlannerRequest = Pick<DecisionInput, 'instructions' | 'model'> & {
   tools: DecisionInput['tool'][]
   finish?: string
+  wire: WireApi
+  profile?: NativeProvider
+  hosted?: NativeProvider
   sdk: string
   prompt: string
 }
@@ -53,7 +62,8 @@ const failures = {
 export class SubmissionIssue extends Error {}
 
 export type PlannerReply = { usage?: DecisionUsage } & (
-  { result: Record<string, unknown> } | { failure: keyof typeof failures }
+  | { result: Record<string, unknown> }
+  | { failure: keyof typeof failures }
 )
 
 async function resolveSdk(): Promise<string> {
@@ -97,26 +107,30 @@ async function runWorker(
   const code = await new Promise<number | null>((done) => {
     // Pi is configured for sequential calls and awaits each reply. A host
     // exception must stop the worker before it can make another model request.
-    worker.on('message', async (message: PlannerReply | WorkerEvent) => {
-      if (fatal || signal.aborted) return
-      try {
-        if (!('kind' in message)) reply = message
-        else if (!session) throw new Error(failures.startup)
-        else if (message.kind === 'usage') session.onUsage?.(message.usage)
-        else {
-          const flight = dispatchTool(session, message)
-          hosts.add(flight)
-          const response = await flight.finally(() => hosts.delete(flight))
-          if (worker.connected && !signal.aborted)
-            worker.send(response, (error) => {
-              if (error) worker.kill('SIGKILL')
-            })
+    worker.on(
+      'message',
+      async (message: PlannerReply | WorkerEvent | { kind: 'native'; event: NativeSearchEvent }) => {
+        if (fatal || signal.aborted) return
+        try {
+          if (!('kind' in message)) reply = message
+          else if (!session) throw new Error(failures.startup)
+          else if (message.kind === 'native') session.onNativeSearch?.(message.event)
+          else if (message.kind === 'usage') session.onUsage?.(message.usage)
+          else {
+            const flight = dispatchTool(session, message)
+            hosts.add(flight)
+            const response = await flight.finally(() => hosts.delete(flight))
+            if (worker.connected && !signal.aborted)
+              worker.send(response, (error) => {
+                if (error) worker.kill('SIGKILL')
+              })
+          }
+        } catch (error) {
+          fatal = { error }
+          worker.kill('SIGKILL')
         }
-      } catch (error) {
-        fatal = { error }
-        worker.kill('SIGKILL')
-      }
-    })
+      },
+    )
     worker.once('error', () => worker.kill('SIGKILL'))
     worker.once('close', done)
     worker.send(request, (error) => {
@@ -166,7 +180,7 @@ export async function runSession(input: SessionInput): Promise<void> {
   const { model, signal, instructions, finish, isDone } = input
   signal.throwIfAborted()
   if (isDone()) return
-  const endpoint = modelEndpoint(model.baseUrl)
+  const endpoint = modelEndpoint(model.baseUrl, plannerWire(model))
   const { tools, prompt } = prepare(input, input.tools)
   if (!tools.some((t) => t.name === finish)) throw new Error('请指定可用的收尾工具。')
   const sdk = await resolveSdk()
@@ -181,6 +195,9 @@ export async function runSession(input: SessionInput): Promise<void> {
           tools,
           finish,
           prompt,
+          wire: relay.wire,
+          profile: relay.profile,
+          hosted: relay.hosted,
           model: relay.model,
           instructions,
         },
@@ -201,7 +218,7 @@ export async function runSession(input: SessionInput): Promise<void> {
 export async function requestDecision(input: DecisionInput): Promise<Record<string, unknown>> {
   const { model, signal, instructions, onUsage } = input
   signal.throwIfAborted()
-  const endpoint = modelEndpoint(model.baseUrl)
+  const endpoint = modelEndpoint(model.baseUrl, plannerWire(model))
   const { tools, prompt } = prepare(input, [input.tool])
   const sdk = await resolveSdk()
   const cwd = await mkdtemp(join(tmpdir(), 'hg-planner-'))
@@ -209,7 +226,19 @@ export async function requestDecision(input: DecisionInput): Promise<Record<stri
     signal.throwIfAborted()
     const relay = await openRelay(model, endpoint, signal)
     try {
-      return await runWorker(cwd, { sdk, tools, prompt, model: relay.model, instructions: role }, signal)
+      return await runWorker(
+        cwd,
+        {
+          sdk,
+          tools,
+          prompt,
+          wire: relay.wire,
+          profile: relay.profile,
+          model: relay.model,
+          instructions: role,
+        },
+        signal,
+      )
     } finally {
       relay.close()
     }
@@ -242,7 +271,7 @@ export async function requestDecision(input: DecisionInput): Promise<Record<stri
 export async function planSkill(input: PlannerInput): Promise<SkillPlan> {
   const { goal, previous, model, trial, signal, onActivity } = input
   signal.throwIfAborted()
-  modelEndpoint(model.baseUrl)
+  modelEndpoint(model.baseUrl, plannerWire(model))
   onActivity(previous ? 'Pi 正在根据你的更正修改技能。' : 'Pi 正在根据需求编写技能。')
   // Keep supplied trial data out of the planner and the resulting reusable skill.
   const supplied = trial?.trim() ? trial : undefined

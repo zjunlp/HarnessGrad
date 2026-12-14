@@ -1,5 +1,6 @@
 import type { PlannerReply, PlannerRequest } from './planner.ts'
 import type { ToolResponse, WorkerEvent } from './session-tools.ts'
+import { nativeTranscript, type NativeSearchEvent } from './native-events.ts'
 import { privateContent } from './planner-data.ts'
 
 type Turn = {
@@ -10,7 +11,7 @@ type Turn = {
   toolResults: { isError: boolean; toolName: string; content: { type: string; text: string }[] }[]
 }
 
-function send(event: WorkerEvent) {
+function send(event: WorkerEvent | { kind: 'native'; event: NativeSearchEvent }) {
   process.send!(event)
 }
 
@@ -57,21 +58,39 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
   // Keep Pi's DeepSeek thinking and token settings even when a relay uses a model alias.
   const flash = modelRuntime.getModel('deepseek', 'deepseek-flash')
   const provider = 'customization'
+  const { wire, profile, hosted } = request
+  const responses = wire === 'openai-responses'
+  const transcript = hosted && nativeTranscript(hosted)
+  const chatFormats: Partial<Record<NonNullable<PlannerRequest['profile']>, string>> = {
+    qwen: 'qwen',
+    glm: 'zai',
+    ling: 'deepseek',
+  }
+  const compat = responses
+    ? { promptCacheKeyMode: 'disabled', supportsMaxOutputTokens: false }
+    : !profile || profile === 'deepseek'
+      ? { ...flash.compat, requiresReasoningContentOnAssistantMessages: true }
+      : {
+          supportsStore: false,
+          supportsReasoningEffort: false,
+          thinkingFormat: chatFormats[profile] ?? 'openai',
+        }
   modelRuntime.registerProvider(provider, {
-    api: 'openai-completions',
+    api: wire,
     baseUrl: config.baseUrl,
     authHeader: true,
     models: [
       {
         ...flash,
+        api: wire,
         id: config.model,
         name: config.model,
         baseUrl: config.baseUrl,
         input: ['text'],
         compat: {
-          ...flash.compat,
+          ...compat,
+          supportsDeveloperRole: false,
           supportsStrictMode: false,
-          requiresReasoningContentOnAssistantMessages: true,
         },
       },
     ],
@@ -129,23 +148,31 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
     if (active.length !== tools.length || !tools.every((tool) => active.includes(tool.name)))
       return { failure: 'startup' }
     session.agent.toolExecution = 'sequential'
-    // The SDK adds process information such as <cwd> to custom system prompts.
-    // Replace only the role. Pi preserves prior assistant reasoning_content and
-    // matching tool results for the same DeepSeek session.
-    session.agent.onPayload = (payload: { messages: { role: string; content: unknown }[] }) => {
-      const [system, user] = payload.messages
-      if (system.role !== 'system' || user.role !== 'user' || (!finish && payload.messages.length !== 2)) {
+    // Replace the SDK-generated role, which can contain the worker's cwd.
+    // Preserve Pi's native function calls, tool results, and reasoning replay.
+    session.agent.onPayload = (payload: Record<string, unknown>) => {
+      const key = responses ? 'input' : 'messages'
+      const items = payload[key] as Record<string, unknown>[]
+      const [system, user] = items
+      if (
+        !['system', 'developer'].includes(String(system?.role)) ||
+        user?.role !== 'user' ||
+        (!finish && items.length !== 2)
+      )
         throw new Error('会话上下文异常。')
+      const sanitized = [{ role: system.role, content: instructions }, ...items.slice(1)]
+      // Pi's DeepSeek-specific output budget does not apply to other vendors.
+      if (profile && profile !== 'deepseek') {
+        delete payload.max_tokens
+        delete payload.max_completion_tokens
       }
-      return {
-        ...payload,
-        messages: [{ role: 'system', content: instructions }, ...payload.messages.slice(1)],
-      }
+      return { ...payload, [key]: transcript ? transcript.restore(sanitized) : sanitized }
     }
     const stream = session.agent.streamFunction
     session.agent.streamFunction = (model: object, context: object, options: object) =>
       stream(model, context, {
         ...options,
+        ...(transcript && { onProviderStreamEvent: transcript.feed }),
         fetch: (input: string | URL | Request, init?: RequestInit) =>
           fetch(input, { ...init, redirect: 'error' }),
       })
@@ -155,6 +182,8 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
       // Usage is known before a tool runs, including a tool that closes the run.
       session.agent.subscribe((event: { type: string; message: Turn['message'] & { role: string } }) => {
         if (event.type !== 'message_end' || event.message.role !== 'assistant') return
+        const search = transcript?.finish()
+        if (search) send({ kind: 'native', event: search })
         const usage = usageFor(event.message)
         if (usage) send({ kind: 'usage', usage })
       })

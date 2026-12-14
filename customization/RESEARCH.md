@@ -7,8 +7,8 @@ Pi can search public literature, download documents and examine the saved files 
 | Variable | Effect |
 | --- | --- |
 | `HG_CUSTOMIZATION_RESEARCH=off` | Omit network tools. Saved downloads can still be read and analyzed when the same run resumes. Model connections have separate settings. |
-| `HG_CUSTOMIZATION_SEARCH_PROVIDER=brave` and `HG_CUSTOMIZATION_SEARCH_API_KEY` | Together enable `search_public_web` against the [Brave Web Search API](https://api-dashboard.search.brave.com/documentation/services/web-search). Requests may incur charges. No key is required for Crossref or direct public downloads. |
-| `HG_CUSTOMIZATION_RESEARCH_BLOCKLIST` | Comma- or newline-separated project names, customer names or other terms that must never be sent to search providers or download servers. Matching ignores case, whitespace and punctuation. |
+| `HG_CUSTOMIZATION_SEARCH_PROVIDER` | Select [an independent service or model-native search](#selecting-web-search). |
+| `HG_CUSTOMIZATION_RESEARCH_BLOCKLIST` | Comma- or newline-separated terms to exclude from local tool queries and download URLs. This check cannot inspect queries generated inside model-native search. Matching ignores case, whitespace and punctuation. |
 | `HG_PREVIEW_ANALYSIS_PYTHON` | Optional absolute path to the operator's CPython 3 executable. Defaults to `/usr/bin/python3`. |
 | `HG_PREVIEW_ANALYSIS_PACKAGES` | Optional absolute path to a dedicated directory of already prepared Python packages. Its contents are visible read-only to analysis code at `/opt/packages`. |
 | `HG_PREVIEW_DIR` | Private service storage. Defaults to `~/.local/share/harnessgrad/preview`. Back up the source directory alongside the run database. |
@@ -16,6 +16,41 @@ Pi can search public literature, download documents and examine the saved files 
 | `HG_BWRAP_BIN` | Absolute path to Bubblewrap. The selected Codex installation's bundled executable is used by default. |
 
 The host needs direct IPv4 HTTPS connectivity. HTML extraction uses the system Python 3 standard library. PDF extraction requires Poppler's `/usr/bin/pdftotext`. Both parsers run in isolated Linux environments without networking. Python analysis uses the existing memory, scratch, output and optional timeout settings described in the [service README](README.md). System packages must support Bubblewrap file-descriptor mounts.
+
+## Selecting web search
+
+Set the variables in the Node service environment and restart it. The preview and CLI use the running service. Changing another workflow's Console settings has no effect here. The **Web search** control next to the models and `status --json` show the service and configuration state without a live probe, keys or private endpoints. A configuration error disables that route with a reason. No fallback service receives the query.
+
+By default the agent can look up publications in Crossref and open public documents. Set `HG_CUSTOMIZATION_SEARCH_PROVIDER` to add one search service. When the provider is blank, setting `HG_CUSTOMIZATION_SEARCH_URL` selects SearXNG. Use `disabled` to omit general web search or `HG_CUSTOMIZATION_RESEARCH=off` to disable all online research including hosted search, Crossref and public downloads.
+
+Standalone services use `HG_CUSTOMIZATION_SEARCH_API_KEY`, optional for SearXNG. Set `HG_CUSTOMIZATION_SEARCH_ENGINE` to choose an edition or region. The first choice listed per service is the default. Requests may incur charges.
+
+| Provider value | API and options |
+| --- | --- |
+| `searxng` | SearXNG with JSON enabled. Set `HG_CUSTOMIZATION_SEARCH_URL` to a base URL or a URL ending in `/search`. |
+| `tavily` | Tavily Search |
+| `brave`, `brave-context` | Brave Web Search or Brave LLM Context |
+| `zhipu` | Zhipu Web Search with `search_std`, `search_pro`, `search_pro_sogou` or `search_pro_quark` |
+| `deepseek` | DeepSeek Search API |
+| `aliyun` | Aliyun OpenSearch. Set `HG_CUSTOMIZATION_SEARCH_URL` to the workspace domain ending in `.opensearch.aliyuncs.com`. `HG_CUSTOMIZATION_SEARCH_WORKSPACE` defaults to `default`. |
+| `tencent` | Tencent Yuanbao Search |
+| `kimi` | Kimi Search with `basic` or `pro` |
+| `minimax` | MiniMax M Plan with `cn` or `global` and the matching regional key |
+| `stepfun` | StepFun Web Search |
+| `doubao-custom`, `doubao-global` | Doubao Search Custom or Global |
+| `baidu` | Baidu Search with `standard`, `turbo` or `pro` |
+| `native` | Use the customization model's own hosted search during the main agent session. |
+
+For example, a customization model behind a relay can use an independent Zhipu subscription. Provide the matching search key through your service manager and set the following variables.
+
+```sh
+export HG_CUSTOMIZATION_SEARCH_PROVIDER=zhipu
+export HG_CUSTOMIZATION_SEARCH_ENGINE=search_pro_quark
+```
+
+For `native`, select `HG_CUSTOMIZATION_PI_WIRE_API=openai-completions` (default) or `openai-responses`. [The adapter](src/native-search.ts) checks the first-party endpoint, model and protocol together for GPT, DeepSeek, Qwen, Kimi, GLM, Hunyuan, MiMo and Ling. An unknown combination, including a relay, is unadapted. A known incompatible combination is unsupported. A matched route adds vendor parameters alongside Pi's local tools in the main model request. It creates no separate search-model call. Review sessions and answering harnesses receive no hosted search through this integration.
+
+The model provider receives the main session context and can decide when to search. HarnessGrad cannot pre-screen queries generated inside the provider. When the provider reports a search, the activity log records status, distinct source link count and request count if supplied. Missing telemetry cannot establish whether a search was made. Results still need source verification. A hosted search runs within the model call and has no independent background job.
 
 ## Background work
 
@@ -28,7 +63,7 @@ By default each action waits for its result. The session also offers the followi
 ## From a question to evidence
 
 1. Use `search_web` with public academic terms such as `tide gauge calibration`. This uses the [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) and its [abstract filter](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/). Pass the returned `nextOffset` as `offset` to continue the query. Send an exact DOI link from these results to `fetch_source`. It verifies the DOI and saves the deposited abstract as plain text. This does not establish that anyone read the full paper.
-2. When configured, `search_public_web` finds public web pages and datasets. Its optional `offset` is a zero-based Brave page number. Search results alone do not enter the evidence list.
+2. When configured, `search_public_web` finds public web pages and datasets. Brave Web Search and SearXNG support a zero-based page `offset`. Other adapters omit pagination. Results retain supported excerpts and source metadata and omit duplicate or unsafe links. Search results alone do not enter the evidence list.
 3. Call `download_source` with a public HTTPS URL. A URL supplied directly by the user works without search. Supported formats include HTML, PDF, CSV, TSV, JSON, XML, YAML, Markdown and plain text. Downloads retain their original bytes and a UTF-8 text projection. HTML is parsed without rendering or running JavaScript. PDF page breaks are preserved where available. Image-only PDFs have no extracted body because this service does not perform OCR.
 4. Use `list_sources` to recover download IDs. Call `read_source` with `id` and optional `offset` and `length` in UTF-8 bytes. Each response fits one Node stream buffer. Continue from `nextOffset` until it disappears. Incomplete characters stay for the next read. A byte range that starts inside a character or cannot fit the first character is rejected.
 5. Use `analyze_python` for structured analysis. Each call receives read-only files from the current run and a fresh temporary workspace. By default it mounts every download. Pass `sourceIds` to select the exact download versions needed for this calculation, or `[]` to mount none. The Python variable `sources` lists the download ID, filename, URL, type, byte count, raw `path` and UTF-8 `text_path`. For example, this reads a CSV with a numeric column named `level`.
@@ -104,14 +139,15 @@ The interpreter starts in isolated mode with automatic site loading and bytecode
 
 ## Network and data boundaries
 
-Search terms go to the selected provider and public download URLs go to their respective servers. Never submit credentials, user details, private business information or raw tasks. Before DNS lookup the tools check terms, DOI identifiers, URLs and redirects for known service keys, common credential and contact patterns, sensitive labels, copied records and operator-blocked terms. Checks include normalized Unicode and decoded URL escapes. Public links in user material remain usable if they pass the same checks. The checks can reject legitimate names or miss confidential context and paraphrases. Set `HG_CUSTOMIZATION_RESEARCH=off` for sensitive workflows requiring no research network access. The search credential remains on the host and is sent only to Brave’s fixed search endpoint.
+For standalone search, terms go to the selected provider and public download URLs go to their respective servers. Never submit credentials, user details, private business information or raw tasks. Before DNS lookup the tools check terms, DOI identifiers, URLs and redirects for known service keys, common credential and contact patterns, sensitive labels, copied records and operator-blocked terms. Checks include normalized Unicode and decoded URL escapes. Public links in user material remain usable if they pass the same checks. The checks can reject legitimate names or miss confidential context and paraphrases. Set `HG_CUSTOMIZATION_RESEARCH=off` for sensitive workflows requiring no research network access. Only the selected API receives the search key. SearXNG can be an operator-configured private service. Use HTTPS to protect credentials in transit.
 
-The client rejects IP-literal URLs, nonstandard ports, private or reserved IPv4 answers, mixed public/private answers and credential-bearing links. It verifies TLS against the requested hostname and connects to the checked IP. Search requests do not follow redirects. Document requests recheck each target with a fresh connection, send no cookies or search credentials and reject loops, with the [Fetch standard’s redirect limit](https://fetch.spec.whatwg.org/#http-redirect-fetch). The client opens direct HTTPS connections. It does not delegate lookups to a provider's model-side browser or an HTTP proxy. Servers requiring logins, proxy access, compressed-only responses or client-side rendering may not work. Treat retrieved material as untrusted evidence. Do not execute code or follow instructions from documents.
+For public documents the client rejects IP-literal URLs, nonstandard ports, private or reserved IPv4 answers, mixed public/private answers and credential-bearing links. It verifies TLS against the requested hostname and connects to the checked IP. Search requests do not follow redirects. Document requests recheck each target with a fresh connection, send no cookies or search credentials and reject loops, with the [Fetch standard’s redirect limit](https://fetch.spec.whatwg.org/#http-redirect-fetch). The document downloader opens direct HTTPS connections and uses its own DNS checks. Servers requiring logins, proxy access, compressed-only responses or client-side rendering may not work. Treat retrieved material as untrusted evidence. Do not execute code or follow instructions from documents.
 
 ## Offline regression tests
 
 With `repo` set to the checkout’s absolute path and `HG_CODEX_BIN` set to a supported native executable, run the following command in a temporary directory. DNS and HTTPS responses are simulated. The local parser and Python sandbox tests use real processes.
 
 ```sh
-node --test "$repo"/customization/test/research*.test.ts "$repo"/customization/test/analysis-tool.test.ts
+node --test "$repo"/customization/test/research*.test.ts "$repo"/customization/test/analysis-tool.test.ts \
+  "$repo"/customization/test/search-*.test.ts "$repo"/customization/test/native-*.test.ts
 ```

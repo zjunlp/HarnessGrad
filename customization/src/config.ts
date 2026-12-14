@@ -1,10 +1,12 @@
+import { searchStatus } from './search-config.ts'
+import { wireApi, type WireApi } from './native-search.ts'
 import { piVersions } from './pi-actor.ts'
 import { installations } from './codex.ts'
 import { accessSync, constants } from 'node:fs'
 import { searchSkills } from './catalog.ts'
 import type { Status, Harness } from '../contract.ts'
 
-export type Model = { model: string; baseUrl: string; apiKey: string }
+export type Model = { wireApi?: WireApi; model: string; baseUrl: string; apiKey: string }
 export type Runtime = {
   planner: Model
   actor: Model
@@ -25,9 +27,10 @@ function model(prefix: string): Model {
 
 export function configuration(): Runtime {
   const planner = model('HG_CUSTOMIZATION_')
-  planner.baseUrl = planner.baseUrl.replace(/\/chat\/completions$/, '')
+  planner.wireApi = wireApi(process.env.HG_CUSTOMIZATION_PI_WIRE_API)
   const actor = model('HG_CUSTOMIZATION_ACTOR_')
   const missing: string[] = []
+  if (!planner.wireApi) missing.push('定制模型请求协议（openai-completions 或 openai-responses）')
   for (const [label, cfg] of [
     ['定制模型', planner],
     ['答题模型', actor],
@@ -49,6 +52,7 @@ export function configuration(): Runtime {
   }
   const status: Status = {
     mode: 'live',
+    search: searchStatus(process.env),
     available: !missing.length,
     example,
     harnesses,

@@ -16,6 +16,7 @@ import { privateContent } from './planner-data.ts'
 import { SubmissionIssue, type AgentTool } from './planner.ts'
 import { knowledgeTools } from './knowledge.ts'
 import { memoryTool } from './project-memory.ts'
+import { searchStatus } from './search-config.ts'
 import { researchSession } from './research.ts'
 import type { Records } from './records.ts'
 import { CheckIssue, type Request, type trials } from './trials.ts'
@@ -741,7 +742,20 @@ export async function coordinate(ctx: Context) {
       tools,
       finish: 'finish',
       isDone: () => done,
+      onNativeSearch({ label, status, sourceCount, requests }) {
+        const action = { reported: '返回检索记录', completed: '检索完成', failed: '检索失败' }[status]
+        log(
+          label +
+            ' ' +
+            action +
+            (requests !== undefined ? '，报告 ' + requests + ' 次请求' : '') +
+            '，返回 ' +
+            sourceCount +
+            ' 个来源链接',
+        )
+      },
       context: {
+        search: searchStatus(),
         policy: run.policy ?? 'independent',
         baselineId: run.baselineId,
         feedback: run.rounds?.map(({ candidate, feedback }) => ({ candidate, feedback })),

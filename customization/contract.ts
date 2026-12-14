@@ -80,7 +80,15 @@ export interface Source {
   mediaType?: string
   bytes?: number
 }
+export interface SearchStatus {
+  state: 'off' | 'disabled' | 'ready' | 'incomplete' | 'unadapted' | 'unsupported'
+  provider: string
+  label: string
+  engine?: string
+  reason?: string
+}
 export interface Status {
+  search?: SearchStatus
   harnesses: { id: Harness; versions: string[] }[]
   mode: 'live' | 'offline'
   planner: string

@@ -181,6 +181,14 @@ async function submit(options: Options, parentId?: string) {
 function statusText(status: Status) {
   return [
     status.available ? '环境就绪' : (status.problem ?? '服务未就绪'),
+    ...(status.search
+      ? [
+          '联网搜索  ' +
+            status.search.label +
+            '  ' +
+            (status.search.reason ?? (status.search.state === 'ready' ? '已配置' : '未启用')),
+        ]
+      : []),
     ...status.harnesses.map(({ id, versions }) => id + '  ' + versions.join(', ')),
   ].join('\n')
 }
@@ -212,7 +220,7 @@ async function doctor(json?: boolean) {
   }
   const { available, harnesses, problem } = status
   print(
-    { running, available, harnesses, problem, node: process.versions.node },
+    { running, available, harnesses, problem, search: status.search, node: process.versions.node },
     (running ? '已连接本地服务' : '服务未启动，使用当前进程环境预检') + '\n' + statusText(status),
     json,
   )

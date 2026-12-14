@@ -24,13 +24,15 @@ From the repository root, set the following environment variables through your p
 | `HG_CONSOLE_HARNESS_INSTALL_ROOT` | Absolute installation root for Codex and native Pi, with installation receipts. Configure this or `HG_CODEX_BIN` so at least one answering harness is available. The npm SDK alone does not register an answering installation. |
 | `HG_PLUGIN_LIBRARY`, `HG_PREVIEW_CATALOG_DIR`, `HG_PREVIEW_LOCAL_CATALOG` | Optional local library and reviewed catalog override. See [catalog configuration](catalog/README.md). |
 | `HG_BWRAP_BIN` | Absolute path to Bubblewrap. The launcher uses the bundled `codex-resources/bwrap` when `HG_CODEX_BIN` is set. Set this explicitly for research and analysis on a Pi-only host. |
-| `HG_CUSTOMIZATION_MODEL`, `HG_CUSTOMIZATION_BASE_URL`, `HG_CUSTOMIZATION_API_KEY` | Pi uses the DeepSeek Flash Chat Completions profile with high thinking. Use a compatible endpoint. |
+| `HG_CUSTOMIZATION_MODEL`, `HG_CUSTOMIZATION_BASE_URL`, `HG_CUSTOMIZATION_API_KEY` | Pi uses the configured customization model. The default DeepSeek profile enables high thinking. |
+| `HG_CUSTOMIZATION_PI_WIRE_API` | Use `openai-completions` (default) or `openai-responses` for customization and review sessions. This setting has no effect on the answering harness. |
 | `HG_CUSTOMIZATION_ACTOR_MODEL`, `HG_CUSTOMIZATION_ACTOR_BASE_URL`, `HG_CUSTOMIZATION_ACTOR_API_KEY` | Use the same model for the original and customized versions. Codex uses streaming Responses. Pi uses streaming Chat Completions. The official GLM service's `/api/paas/v4` root maps to `/api/v1/responses` for Codex. |
 | `HG_PREVIEW_PYTHON` | Python executable for Console. Defaults to `python3`. |
 | `HG_PREVIEW_DIR` | Private state directory, owned by the service account with permissions 0700. Defaults to `~/.local/share/harnessgrad/preview`. Use a local filesystem that supports SQLite WAL. |
 | `HG_PREVIEW_CONCURRENCY` | Optional positive number of concurrent runs. Waiting in the queue consumes no execution time. |
 | `HG_PREVIEW_TIMEOUT_SECONDS` | Optional time budget for each start or explicit resume, including model calls, trials, verification and installation. Unset by default. |
-| `HG_CUSTOMIZATION_RESEARCH` | By default Pi can query Crossref and download public HTTPS sources over IPv4. Set to `off` to disable network research. The [research guide](RESEARCH.md) covers the optional Brave Web Search API and `HG_PREVIEW_DOWNLOAD_BYTES`. |
+| `HG_CUSTOMIZATION_RESEARCH` | By default Pi can query Crossref and download public HTTPS sources over IPv4. Set to `off` to disable network research. The [research guide](RESEARCH.md) covers `HG_PREVIEW_DOWNLOAD_BYTES`. |
+| `HG_CUSTOMIZATION_SEARCH_PROVIDER` | Choose a [standalone API or model-native search](RESEARCH.md#selecting-web-search). Inspect the selection in the preview under **Web search** or with `status` in the CLI. |
 | `HG_PREVIEW_ANALYSIS_PYTHON`, `HG_PREVIEW_ANALYSIS_PACKAGES` | Optional read-only analysis interpreter and installed wheels. See the [scientific profile](RESEARCH.md#preparing-a-scientific-python-environment). |
 | `HG_PREVIEW_ANALYSIS_MEMORY_MIB`, `HG_PREVIEW_ANALYSIS_SCRATCH_MIB` | Address space and scratch space for each isolated Python analysis. Defaults are 256 MiB and 64 MiB. |
 | `HG_PREVIEW_ANALYSIS_TIMEOUT_MS`, `HG_PREVIEW_ANALYSIS_OUTPUT_BYTES` | Optional single analysis deadline and combined stdout and stderr limit. Defaults are the remaining workflow time and Node’s binary stream high-water mark. |
