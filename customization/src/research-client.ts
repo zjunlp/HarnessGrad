@@ -1,10 +1,10 @@
 import dns from 'node:dns'
 import type { IncomingMessage } from 'node:http'
 import https from 'node:https'
-import { BlockList, isIPv4, type LookupFunction } from 'node:net'
+import { BlockList, isIP, isIPv4, type LookupFunction } from 'node:net'
 import { json } from 'node:stream/consumers'
+import { privateContent } from './planner-data.ts'
 
-const hostname = 'api.crossref.org'
 type Work = {
   DOI?: unknown
   title?: unknown[]
@@ -33,10 +33,9 @@ for (const [network, prefix] of [
   excluded.addSubnet(network, prefix)
 excluded.addAddress('168.63.129.16') // Azure host services
 
-// Validate the addresses in the socket lookup itself. The socket receives
-// exactly the IP we checked, while TLS still verifies the Crossref hostname.
-const publicAddress: LookupFunction = (host, _options, done) => {
-  if (host !== hostname) return done(new Error(), '')
+// Validate within socket lookup, avoiding a second resolution before connect.
+// Force IPv4 so IPv6 aliases and non-public IPv6 ranges cannot bypass the check.
+export const publicAddress: LookupFunction = (host, _options, done) => {
   dns.lookup(host, { family: 4, all: true }, (error, addresses) => {
     if (
       error ||
@@ -49,40 +48,101 @@ const publicAddress: LookupFunction = (host, _options, done) => {
   })
 }
 
-async function read<T>(path: string, signal: AbortSignal): Promise<T> {
+export function publicUrl(value: string, base?: URL) {
+  const url = new URL(value, base)
+  // IP literals bypass https.request's lookup hook. The URL parser has
+  // already normalized decimal, octal and hexadecimal IPv4 spellings.
+  if (
+    url.protocol !== 'https:' ||
+    url.port ||
+    url.username ||
+    url.password ||
+    isIP(url.hostname) ||
+    !url.hostname.includes('.') ||
+    url.hostname.startsWith('[') ||
+    /\.(localhost|local|internal|lan|home\.arpa)\.?$/i.test(url.hostname)
+  )
+    throw new Error()
+  url.hash = ''
+  const decoded = decodeURIComponent(url.href)
+  if (
+    privateContent(decoded, process.env.HG_CUSTOMIZATION_SEARCH_API_KEY) ||
+    /[\r\n@]|\bbearer\s|\bsk-[a-z0-9_-]+/i.test(decoded)
+  )
+    throw new Error()
+  for (const name of url.searchParams.keys()) {
+    const field = name.replace(/[-_.]/g, '')
+    if (
+      /(token|secret|authorization|cookie|password|signature|credential|sessionid|apikey|accesskey|bearer)/i.test(
+        field,
+      ) ||
+      /^(auth|key|sig|session|jwt|pwd)$/i.test(field)
+    )
+      throw new Error()
+  }
+  return url
+}
+
+async function get(url: URL, signal: AbortSignal, headers: Record<string, string>) {
   signal.throwIfAborted()
-  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+  return new Promise<IncomingMessage>((resolve, reject) => {
     https
       .get(
         {
-          hostname,
-          path,
+          hostname: url.hostname,
+          path: url.pathname + url.search,
           signal,
           agent: false,
           rejectUnauthorized: true,
           family: 4,
           lookup: publicAddress,
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'HarnessGrad/1.0 (Crossref literature search)',
-          },
+          headers: { ...headers, 'User-Agent': 'HarnessGrad/1.0 (public research)' },
         },
         resolve,
       )
       .on('error', reject)
   })
+}
+
+// Every redirect gets a fresh URL check, DNS check and TLS connection. Neither
+// cookies nor search credentials are ever attached to document requests.
+export async function documentResponse(value: string, signal: AbortSignal) {
+  let url = publicUrl(value)
+  const visited = new Set<string>()
+  // Same redirect limit as the Fetch standard, including changing redirect loops.
+  while (!visited.has(url.href) && visited.size <= 20) {
+    visited.add(url.href)
+    const response = await get(url, signal, { Accept: '*/*', 'Accept-Encoding': 'identity' })
+    if (response.statusCode === 200 && (response.headers['content-encoding'] ?? 'identity') === 'identity')
+      return { response, url }
+    response.destroy()
+    if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0) || !response.headers.location)
+      throw new Error()
+    url = publicUrl(response.headers.location, url)
+  }
+  throw new Error()
+}
+
+// Only fixed search endpoints may receive provider credentials. Do not follow
+// redirects, forward HTTP diagnostics or expose unrelated provider metadata.
+async function read<T>(url: URL, signal: AbortSignal, headers: Record<string, string> = {}) {
+  const response = await get(url, signal, { Accept: 'application/json', ...headers })
   try {
-    // node:https never follows Location. Do not return HTTP diagnostics,
-    // response headers or unrelated metadata to the model.
     const mime = response.headers['content-type']?.split(';')[0].trim() ?? ''
     if (response.statusCode !== 200 || !/^application\/(?:[\w.-]+\+)?json$/i.test(mime)) throw new Error()
-    const body = (await json(response)) as { status?: unknown; message?: T }
+    const body = await json(response)
     signal.throwIfAborted()
-    if (body?.status !== 'ok' || !body.message) throw new Error()
-    return body.message
+    return body as T
   } finally {
     response.destroy()
   }
+}
+
+async function crossref<T>(path: string, signal: AbortSignal): Promise<T> {
+  const url = new URL('https://api.crossref.org/works' + path)
+  const body = await read<{ status?: unknown; message?: T }>(url, signal)
+  if (body?.status !== 'ok' || !body.message) throw new Error()
+  return body.message
 }
 
 export function search(query: string, offset: number, signal: AbortSignal) {
@@ -92,9 +152,18 @@ export function search(query: string, offset: number, signal: AbortSignal) {
     select: 'DOI,title,published',
     offset: String(offset),
   })
-  return read<Page>('/works?' + params, signal)
+  return crossref<Page>('?' + params, signal)
 }
 
 export function work(doi: string, signal: AbortSignal) {
-  return read<Work>('/works/' + encodeURIComponent(doi), signal)
+  return crossref<Work>('/' + encodeURIComponent(doi), signal)
+}
+
+export async function brave(query: string, offset: number, key: string, signal: AbortSignal) {
+  const url = new URL('https://api.search.brave.com/res/v1/web/search')
+  url.search = new URLSearchParams({ q: query, offset: String(offset), text_decorations: 'false' }).toString()
+  type SearchResult = { web?: { results?: { title?: unknown; url?: unknown; description?: unknown }[] } }
+  const body = await read<SearchResult>(url, signal, { 'X-Subscription-Token': key })
+  if (body?.web && !Array.isArray(body.web.results)) throw new Error()
+  return body?.web?.results ?? []
 }
