@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Tooltip } from '../../components/primitives/Feedback';
-import Select from '../../components/primitives/Select';
+import Popover from '../../components/primitives/Popover';
+import Select, { SelectChevron } from '../../components/primitives/Select';
 import { ApiError, postJson } from '../../core/http';
 import { navigate, useNavigationGuard } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
@@ -12,6 +13,7 @@ import { components, harnessName, incompatibleWith, requiredHarness } from './co
 import { CaseFields, ReferenceField } from './PreviewFields';
 import { baselines, changeTrial, checkIssue, harnessOptions, initialInput, startRequest, unusedTools, type Draft, type Edit } from './previewInput';
 import { beginSubmission, completeSubmission, receipts, type Submission } from './previewOperations';
+import { describeSearch } from './searchStatus';
 import { problem, projectStatusPath, runHref, runsPath } from './service';
 
 type ComposerProps = Edit & {
@@ -40,6 +42,28 @@ export function Models({ config }: { config: Status | Run }) {
     {config.planner && <span>{t('Customization', '定制')} {config.planner}</span>}
     {config.actor && <span>{t('Answers', '答题')} {config.actor}</span>}
   </>;
+}
+
+function Environment({ config }: { config: Status }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const { label, status, detail } = describeSearch(config.search, t);
+  return <Popover id="preview-environment" open={open} onOpenChange={setOpen}
+    width={336} align="end" anchorClassName="btn btn--ghost btn--sm gap-1 rounded-full text-muted"
+    panelClassName="text-sm [overflow-wrap:anywhere]"
+    label={<>{t('Web search', '联网搜索')} <SelectChevron /></>}>
+    {() => <div className="grid gap-2 p-4 text-start">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium">{label}</span>
+        <span className="badge">{status}</span>
+      </div>
+      <p>{detail}</p>
+      {config.mode === 'live' && <p className="border-t border-line pt-2 text-xs leading-relaxed text-muted">
+        {t('The customization service sets both models at startup. Legacy settings do not affect them.',
+          '定制模型和答题模型由定制服务的启动配置指定，旧版设置不影响这两个模型。')}
+      </p>}
+    </div>}
+  </Popover>;
 }
 
 const receiptChanged = 'preview-submission-change';
@@ -368,6 +392,7 @@ export default function PreviewComposer(props: ComposerProps) {
           {t('Try an example', '填入示例')}
         </button>}
       <Models config={config} />
+      <Environment config={config} />
       {!reuseSkill && config.catalog && <PreviewCatalog entries={config.catalog} harness={harness} />}
     </div>}
   </form>;
