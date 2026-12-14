@@ -31,6 +31,13 @@ export function validText(value: string) {
   return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
 }
 
+// Never turn a source repository's tool permissions into local permissions.
+export function skillRuntimeFields(markdown: string) {
+  const header = markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
+  const fields = /^[ \t]*["']?(hooks|mcp-servers|allowed-tools|context|agent|<<)["']?[ \t]*:/gim
+  return [...header.matchAll(fields)].map((match) => match[1].toLowerCase())
+}
+
 export function skillBody(markdown: string) {
   const lines = markdown.replace(/^\uFEFF/, '').split(/\r?\n/)
   const end = lines.indexOf('---', 1)

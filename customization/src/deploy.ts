@@ -13,7 +13,7 @@ import {
 import { join, resolve } from 'node:path'
 import { parseArgs, stripVTControlCharacters } from 'node:util'
 import type { Harness, Skill } from '../contract.ts'
-import { validateSkillPath } from './bundle-files.ts'
+import { skillRuntimeFields, validateSkillPath } from './bundle-files.ts'
 import { mcpServerId } from './codex-mcp.ts'
 import { componentDigest, validateComponents } from './components.ts'
 import { projectFiles } from './delivery.ts'
@@ -74,8 +74,7 @@ function inspectZip(bytes: Uint8Array) {
   for (const row of receipts(text).values()) {
     const bodies = Object.fromEntries(row.files.map((path) => [path, read(row.path + '/' + path)]))
     const { 'SKILL.md': markdown, ...files } = bodies
-    const header = markdown?.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
-    if (/^[ \t]*["']?(?:hooks|mcp-servers|allowed-tools|context|agent|<<)["']?[ \t]*:/im.test(header))
+    if (skillRuntimeFields(markdown ?? '').length)
       throw new Error('组件的 SKILL.md 头部声明了不支持的工具或运行时能力。')
     const skill: Skill = { name: row.name, summary: row.name, markdown, files }
     skill.origin = restoreReceipt(skill, row)

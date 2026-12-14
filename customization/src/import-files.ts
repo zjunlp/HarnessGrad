@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
-import { validateSkillPath, validText } from './bundle-files.ts'
+import { skillRuntimeFields, validateSkillPath, validText } from './bundle-files.ts'
 import { testSource, unsupportedScript } from './import-dependencies.ts'
 import type { ImportFile } from './import-contract.ts'
 import { privateContent } from './planner-data.ts'
@@ -21,6 +21,45 @@ function privateValue(text: string) {
       (key) => privateContent(text, process.env[key]),
     )
   )
+}
+
+// An authorization object can describe permissions in a JSON data template.
+// Only a structured checklist can qualify. Check both the original text and
+// the decoded values, including credentials nested inside that object.
+export function sensitiveAttachment(path: string, text: string) {
+  if (!/\.json$/i.test(path)) return privateValue(text)
+  const group = /"authorization"\s*:\s*(?=\{)/gi
+  if (privateValue(text.replace(group, ''))) return true
+  try {
+    const decoded = JSON.parse(text, (key, value) => {
+      if (
+        /^(?:token|secret|bearer|credentials?|password|api[_-]?key|(?:access|refresh|auth)[_-]?token)$/i.test(
+          key,
+        )
+      )
+        throw new Error()
+      if (/^authorization$/i.test(key)) {
+        if (
+          !value ||
+          typeof value !== 'object' ||
+          Array.isArray(value) ||
+          !Object.values(value).some((v) => typeof v === 'boolean') ||
+          Object.keys(value).some((name) => /key|token|secret|password|cookie|header/i.test(name))
+        )
+          throw new Error()
+      }
+      if (typeof value === 'string' && (privateValue(value) || /^(?:Bearer|Basic)\s+/i.test(value)))
+        throw new Error()
+      return value
+    })
+    return privateValue(JSON.stringify(decoded).replace(group, ''))
+  } catch (error) {
+    return (
+      !(error instanceof SyntaxError) ||
+      privateValue(text) ||
+      /"(?:token|secret|bearer|credentials?|password|(?:access|refresh|auth)[_-]?token)"\s*:/i.test(text)
+    )
+  }
 }
 
 function classify(path: string): ImportFile {
@@ -86,8 +125,7 @@ export function planFiles(files: ReadonlyMap<string, unknown>, dir: string) {
 }
 
 export function checkPlan(files: PlannedFile[], markdown: string) {
-  const header = markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
-  if (/^(?:hooks|mcp-servers|allowed-tools|context|agent):/im.test(header))
+  if (skillRuntimeFields(markdown).some((field) => field !== 'allowed-tools'))
     throw new Error('组件的 SKILL.md 头部声明了不支持的工具或运行时能力。')
   for (const file of files) {
     if (/^component\.json$/i.test(file.path) && file.path !== 'component.json')
@@ -115,7 +153,7 @@ export async function collectFiles(plan: PlannedFile[], read: (source: string) =
     }
     // Scan a lossy, NUL-stripped view too. A bad UTF-8 byte must not move
     // recognizable secrets into the private archive.
-    if (privateValue((text ?? Buffer.from(bytes).toString('utf8')).replaceAll('\0', ''))) {
+    if (sensitiveAttachment(file.path, (text ?? Buffer.from(bytes).toString('utf8')).replaceAll('\0', ''))) {
       if (file.path === 'SKILL.md' || file.path === 'component.json')
         throw new Error('组件声明疑似包含凭证。')
       file.action = 'exclude'

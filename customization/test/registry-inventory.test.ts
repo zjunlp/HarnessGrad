@@ -94,6 +94,26 @@ function fixture(t: TestContext) {
 
 const published = { reviewed: true }
 
+test('declared tool permissions stay intact in drafts and cannot be activated', async (t) => {
+  const fx = fixture(t)
+  const markdown = sample.replace('name: sample', 'name: sample\nallowed-tools: Read Write Edit')
+  writeFileSync(join(fx.folder, 'SKILL.md'), markdown)
+  const preview = (await fx.post('inspect', local)).json().components[0]
+  assert.equal(preview.problem, undefined)
+  assert.match(preview.inventory.dependencies.notes.join(' '), /allowed-tools/)
+  const response = await fx.post('import', local)
+  assert.equal(response.statusCode, 200, response.body)
+  const [entry] = response.json().entries
+  assert.equal(entry.availability.status, 'blocked')
+  assert.match(entry.availability.reasons.join(' '), /allowed-tools/)
+  const skill = (await fx.get('/' + entry.key)).json().skill
+  assert.equal(skill.markdown, markdown)
+  assert.throws(() => validateComponent(skill), /allowed-tools/)
+  assert.throws(() => validateComponent({ ...skill, dependencies: undefined }), /头部/)
+  assert.equal((await fx.post(entry.key + '/publish', published)).statusCode, 409)
+  assert.equal((await fx.get('/' + entry.key + '/download')).statusCode, 409)
+})
+
 test('personal originals survive sharing and revision changes without entering the install tree', async (t) => {
   const fx = fixture(t)
   const initial = await fx.post('inspect', local)

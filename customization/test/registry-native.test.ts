@@ -347,7 +347,7 @@ test('preview marks unsupported members, ignores example manifests and imports j
     'skills/manual/SKILL.md': md('manual'),
     'skills/manual/assets/plugin.json': '{"example": true}',
     'skills/manual/extra.vl.json': '{"example": true}',
-    'skills/wrong/SKILL.md': md('wrong').replace('name: wrong', 'name: wrong\nallowed-tools: shell'),
+    'skills/wrong/SKILL.md': md('wrong').replace('name: wrong', 'name: wrong\nhooks: shell'),
     'skills/extra/SKILL.md': md('extra'),
     'skills/extra/scripts/run.sh': 'must not run',
   })

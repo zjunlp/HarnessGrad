@@ -5,6 +5,7 @@ import type { IncomingMessage } from 'node:http'
 import { strToU8, zipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import { exportSkill } from './delivery.ts'
+import { sensitiveAttachment } from './import-files.ts'
 import { privateContent } from './planner-data.ts'
 import { publicAddress, publicUrl } from './research-client.ts'
 import type {
@@ -169,7 +170,12 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
     if (entry.license && entry.license !== license) throw new Error('公开许可与原始许可不符。')
     const { name, version, description } = entry
     const file = name + '-' + version + '.zip'
-    if (sensitive([skill.markdown, skill.files, skill.runtime, skill.dependencies]))
+    if (
+      sensitive([skill.markdown, skill.runtime, skill.dependencies]) ||
+      Object.entries(skill.files ?? {}).some(
+        ([path, text]) => sensitive(path) || sensitiveAttachment(path, text),
+      )
+    )
       throw new Error('请先移除疑似敏感内容。')
     const ancestor = entry.upstream?.upstreamId ?? entry.upstream?.id
     const origin = {

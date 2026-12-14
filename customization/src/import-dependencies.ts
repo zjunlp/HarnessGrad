@@ -1,5 +1,6 @@
 import type { Skill } from '../contract.ts'
 import type { ImportDependencies, ImportFile } from './import-contract.ts'
+import { skillRuntimeFields } from './bundle-files.ts'
 import { privateContent } from './planner-data.ts'
 
 const version = String.raw`(?:~=|==|!=|<=|>=|<|>)\d[\w.+!*-]*`
@@ -52,8 +53,10 @@ const unsupportedReasons = unsupportedScripts.map(
   ([, language]) => '无法安装 ' + language + ' 脚本，当前仅支持 scripts 目录中的 Python 脚本。',
 )
 
-export function isUnsupportedScript(note: string) {
-  return unsupportedReasons.includes(note)
+const permissions = '未适配 SKILL.md 的 allowed-tools 工具权限声明，仅可保存草稿。'
+
+export function blocksInstallation(note: string) {
+  return note === permissions || unsupportedReasons.includes(note)
 }
 
 export function unsupportedScript(path: string) {
@@ -139,6 +142,7 @@ export function detectDependencies(
     notes: [...(declared?.notes ?? []), ...notes],
   }
   const text = skill.markdown
+  if (skillRuntimeFields(text).includes('allowed-tools')) deps.notes.push(permissions)
   // Only check explicit attachment references. A plain output filename in
   // prose need not exist before the helper runs. Never follow a link here.
   const installed = new Set(inventory.filter((f) => f.action === 'install').map((f) => f.path))
@@ -180,7 +184,12 @@ export function detectDependencies(
   ))
     deps.services.push(match[1])
   if (/\buv\s+run\b/.test(text)) deps.commands.push('uv')
-  if (/\b(?:public\s+)?(?:https?|internet|network) access\b/i.test(text)) deps.network = true
+  // Distinguish explicitly conditional online steps from required access.
+  const conditional =
+    /\b(?:when|if)\s+(?:public\s+)?(?:https?|internet|network)\s+access\s+is\s+(?:un)?available\b/gi
+  const required = text.replace(conditional, '')
+  if (/\b(?:public\s+)?(?:https?|internet|network) access\b/i.test(required)) deps.network = true
+  else if (required !== text) deps.notes.push('说明提到有条件的联网操作，请核对离线使用条件。')
 
   for (const [path, content] of Object.entries(skill.files ?? {})) {
     if (requirementsFile.test(path)) {

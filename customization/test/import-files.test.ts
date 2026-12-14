@@ -155,6 +155,26 @@ test('standalone Skill shows file and network requirements without manufacturing
   assert.deepEqual(Object.keys(item.skill.files!), ['requirements.txt', 'scripts/read.py'])
 })
 
+test('JSON permission checklists survive import, credential values do not', async () => {
+  const template = '{"authorization":{"approved":false,"basis":"operator_approval"}}'
+  const [item] = await importSkills(
+    zip({
+      'SKILL.md': doc('When network access is\navailable, optionally check an updated reference.'),
+      'form.json': template,
+      'a.json': '{"authorization":"Bearer never-return"}',
+      'b.json': '{"authorization":{"approved":true,"token":"never-return"}}',
+      'c.json': '{"authorization":{"key":"never-return"}}',
+      'd.json': '{"authorization":{"approved":false,"note":"Bearer never-return"}}',
+      'e.json': '{"authori\\u007aation":"never-return"}',
+    }),
+    '',
+  )
+  assert.deepEqual(item.skill.files, { 'form.json': template })
+  assert.equal(item.skill.dependencies?.network, false)
+  assert.match(item.skill.dependencies!.notes.join(' '), /有条件的联网/)
+  assert.doesNotMatch(JSON.stringify(item), /never-return/)
+})
+
 test('unsafe originals stay excluded, unresolvable requirement syntax is represented by a review note', async () => {
   const [item] = await importSkills(
     zip({

@@ -208,8 +208,11 @@ test('single-component checks identify required companions and avoid inferring a
 
 test('forged native config, unexpected files, damaged scripts and project symlinks fail closed', (t) => {
   const { project, root, check } = fixture(t)
-  const hooks = exportSkill({ ...policy, markdown: policy.markdown.replace('name:', '"hooks" : []\nname:') })
-  assert.match(check(hooks, false).errors.join(' '), /头部/)
+  const unsafe = policy.markdown.replace('name:', '"hooks" : []\nname:')
+  assert.throws(() => exportSkill({ ...policy, markdown: unsafe }), /头部/)
+  const hooks = unzipSync(exportSkill(policy))
+  hooks['skills/' + policy.name + '/SKILL.md'] = strToU8(unsafe)
+  assert.match(check(zipSync(hooks), false).errors.join(' '), /头部/)
   const archive = exportSkill(service)
   const entries = unzipSync(archive)
   for (const key of [

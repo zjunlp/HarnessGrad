@@ -3,7 +3,8 @@ import { basename } from 'node:path'
 import type { Skill } from '../contract.ts'
 import type { Availability } from './registry-contract.ts'
 import { inspectPackages, matchesVersion, skillPackages } from './dependency-runtime.ts'
-import { isUnsupportedScript, validateDependencies } from './import-dependencies.ts'
+import { skillRuntimeFields } from './bundle-files.ts'
+import { blocksInstallation, validateDependencies } from './import-dependencies.ts'
 
 type Declaration = Pick<Skill, 'kind' | 'runtime' | 'dependencies'>
 
@@ -54,8 +55,8 @@ export function dependencyStatus(component: Declaration, inspect = inspectPackag
     if (dependencies.services.length)
       errors.push('隔离环境未接入服务 ' + dependencies.services.join('、') + '。')
     if (dependencies.network) errors.push('组件需要联网，试用环境禁止外网访问。')
-    errors.push(...dependencies.notes.filter(isUnsupportedScript))
-    if (dependencies.notes.some((note) => !isUnsupportedScript(note)))
+    errors.push(...dependencies.notes.filter(blocksInstallation))
+    if (dependencies.notes.some((note) => !blocksInstallation(note)))
       pending.push('请先核实未能解析的依赖说明。')
   }
   if (errors.length || pending.length)
@@ -68,7 +69,9 @@ export function dependencyStatus(component: Declaration, inspect = inspectPackag
   }
 }
 
-export function requireDependencies(skill: Declaration & { name: string }) {
+export function requireDependencies(skill: Declaration & Pick<Skill, 'name' | 'markdown'>) {
   const status = dependencyStatus(skill)
   if (status.status !== 'ready') throw new Error(skill.name + ' ' + status.reasons.join(' '))
+  if (skillRuntimeFields(skill.markdown).length)
+    throw new Error('组件的 SKILL.md 头部声明了不支持的工具或运行时能力。')
 }
