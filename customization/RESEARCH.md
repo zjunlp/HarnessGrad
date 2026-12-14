@@ -50,6 +50,21 @@ The service keeps the original and text files under `sources/<runId>/<sourceId>/
 
 ## Preparing a scientific Python environment
 
+For the tested Linux x86-64 profile, use uv 0.13.15 and the same Node and Bubblewrap paths as the service. Run from the repository root. Choose a new absolute destination.
+
+```sh
+bash customization/analysis/prepare.sh "$HOME/.local/share/harnessgrad/runtimes/analysis-3.14.11"
+```
+
+The installer places CPython 3.14.11 and the locked binary wheels under that directory. It does not change the default Python installation. It runs a CSV, HDF5, PDF, PNG and network isolation check, then prints two export commands. Set those variables in the service environment and restart the service. Repeat the offline check with `node customization/analysis/check.ts`. Only the research environment receives the scientific packages. The answering harness and method scripts use their own environments.
+
+To refresh the dependency lock after reviewing a version change in `requirements.in`, use the target interpreter and inspect the diff before installing in a new destination.
+
+```sh
+uv pip compile --python "$HG_PREVIEW_ANALYSIS_PYTHON" --only-binary=:all: --generate-hashes \
+  --no-header --no-annotate customization/analysis/requirements.in -o customization/analysis/requirements.lock
+```
+
 The default interpreter exposes the standard library. A service operator may prepare a dedicated package directory for an interpreter with a matching Python version, platform and ABI. For instance, install reviewed wheels from an offline wheelhouse on the host, then set the service environment.
 
 ```sh
