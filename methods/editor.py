@@ -1763,6 +1763,7 @@ def _ask_cli(prompt: str, base: Path, parent: Path, improver: dict, *,
         _LAST_IMPROVER.clear()
         _LAST_IMPROVER.update({
             "exit_code": reported.get("exit_code"),
+            **({"dsh_output_limit": reported["dsh_output_limit"]} if "dsh_output_limit" in reported else {}),
             "seconds": reported.get("seconds"),
             "files_changed": len(result.get("files") or []),
             "env_withheld": reported.get("env_withheld"),
@@ -1798,6 +1799,8 @@ def _ask_cli(prompt: str, base: Path, parent: Path, improver: dict, *,
             if status:
                 _TERMINAL_STOP.update(status)
             raise
+        if "dsh_output_limit" in reported and (structured_cli or not result["files"]):
+            raise UnparseableReply(result["note"])
         if structured_cli:
             if result["exit_code"] != 0:
                 raise UnparseableReply(f"structured Meta-Harness role exited {result['exit_code']}")

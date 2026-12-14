@@ -26,8 +26,9 @@ def _post(url: str, payload: dict, api_key: str, timeout: float) -> tuple[int, d
     body = json.dumps(payload).encode()
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
     })
+    # A redirect target has not been selected to receive this role's secret.
+    req.add_unredirected_header("Authorization", f"Bearer {api_key}")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode())

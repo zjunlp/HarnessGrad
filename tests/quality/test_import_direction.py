@@ -186,7 +186,7 @@ EXTRACTED_UNIT_IMPORTS = {
         "eval.containers.sandbox", "eval.run.integrity", "harnessgrad.orchestration.environments"},
     "harnessgrad/orchestration/improver_readiness.py": {
         "__future__", "dataclasses", "os", "pathlib", "sys", "eval.run.integrity",
-        "harnessgrad.config", "harnessgrad.execution.tool_call_probe"},
+        "harnessgrad.config", "harnessgrad.execution.tool_call_probe", "urllib.parse"},
     "harnessgrad/orchestration/run_configuration.py": {"__future__", "harnessgrad.config"},
     "harnessgrad/orchestration/scenario_config.py": {
         "__future__", "dataclasses", "json", "pathlib", "eval.run.metrics"},

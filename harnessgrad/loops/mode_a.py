@@ -906,6 +906,11 @@ def _run_mode_a(args, work, man, run_id, mode, curve, h0_sha, base, tasks,
                          level="error")
             console.round_line(r, "step failed", level="error", note=str(step_error)[:120])
             failed_steps.append({"round": r, "why": str(step_error)[:400]})
+            reported = step.get("method_reported") or {}
+            cli = reported.get("improver_run") or reported
+            limit = cli.get("dsh_output_limit") if isinstance(cli, dict) else None
+            if type(limit) is int and limit > 0:
+                failed_steps[-1]["dsh_output_limit"] = limit
             declared_terminal = terminal_stop(step)
             if declared_terminal:
                 terminal_state.update(declared_terminal)

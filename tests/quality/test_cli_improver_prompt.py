@@ -379,3 +379,122 @@ def test_the_launcher_pins_the_model_on_the_command_line(tmp_path):
     patch = Path(argv[argv.index("--patch") + 1])
     assert "model: 'another-model'" in patch.read_text()
 
+
+@pytest.mark.parametrize("name,wire,model,connection,limit", [
+    ("codex", "responses", "fixture/editor", "api", None),
+    ("dsh", "openai-completions", "fixture/editor", "api", 8192),
+    ("dsh", "openai-completions", "deepseek-flash", "api", 262144),
+    ("dsh", "openai-completions", "deepseek-flash", "url", 8192),
+    ("dsh", "openai-completions", "deepseek-flash", "vllm", 8192),
+])
+def test_console_editor_provider_reaches_the_selected_cli(tmp_path, monkeypatch, name, wire,
+                                                         model, connection, limit):
+    import json
+    import tomllib
+    from types import SimpleNamespace
+    from harnessgrad.execution import method_runner, tool_call_probe
+    from harnessgrad.orchestration import improver_readiness as gate
+    from harnessgrad.provenance.identity import _improver_identity
+
+    url = "http://127.0.0.1:8001/v1"
+    secret = "synthetic-editor-only"
+    config = SimpleNamespace(method=SimpleNamespace(base_url=url, api_key=secret),
+                             improver=SimpleNamespace(skip_tool_gate="0"))
+    monkeypatch.setattr(gate.platform_config, "current", lambda: config)
+    monkeypatch.setenv("HG_METHOD_API_KEY", secret)
+    monkeypatch.setenv("HG_AGENT_API_KEY", "solver-key")
+    monkeypatch.delenv("HG_IMPROVER", raising=False)
+    monkeypatch.setenv("HG_IMPROVER_ARGS", "--provider stale")
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    (prepared / ".credentials.yaml").write_text("private")
+    monkeypatch.setenv("HG_IMPROVER_DSH_HOME", str(prepared))
+    calls = []
+
+    def probe(*args):
+        calls.append(args)
+        return True, secret
+
+    monkeypatch.setattr(tool_call_probe, "probe_responses" if name == "codex" else "probe_chat", probe)
+    declaration = dict(name=name, path=sys.executable, kind="cli", argv_style=name, ok=True,
+                       provider="previous", profile="headless", version="fixture", sha256="0" * 64)
+    result = gate.resolve_readiness(gate.ImproverRequest(name, model, None, connection),
+        reporter=SimpleNamespace(note=lambda *a, **kw: None), load_config=lambda: {},
+        resolve_config=lambda *a, **kw: declaration, provider_url=lambda _: pytest.fail("ambient URL"))
+    assert not result.refused and secret not in repr(result)
+    assert calls == [(url, model, secret, 120.0)]
+    identity = _improver_identity(result.declaration)
+    assert identity["wire"] == wire and identity["base_url"] == url
+    assert identity.get("max_output_tokens") == limit
+    monkeypatch.setenv("HG_IMPROVER_MAX_OUTPUT_TOKENS", "999")
+    env = method_runner._method_env(tmp_path, result.declaration)
+    if limit:
+        assert env["HG_IMPROVER_MAX_OUTPUT_TOKENS"] == str(limit)
+        monkeypatch.setenv("HG_IMPROVER_MAX_OUTPUT_TOKENS", str(limit))
+        # Exercise a resume from an older round that predates the requested limit.
+        if limit == 262144:
+            identity.pop("max_output_tokens")
+    else:
+        assert "HG_IMPROVER_MAX_OUTPUT_TOKENS" not in env
+    assert "HG_AGENT_API_KEY" not in env
+    monkeypatch.setenv("HG_IMPROVER_MODEL", env["HG_IMPROVER_MODEL"])
+    argv = ci._cli_argv({"improver": identity}, tmp_path, "task")
+    ci._restrict_env(env, identity)
+    ci._configure_editor(tmp_path, env, identity, argv)
+    assert env["HG_METHOD_API_KEY"] == secret
+    assert "stale" not in argv and secret not in repr(argv)
+    if name == "codex":
+        config = tomllib.loads((Path(env["CODEX_HOME"]) / "config.toml").read_text())
+        provider = config["model_providers"][config["model_provider"]]
+        assert provider["base_url"] == url and provider["wire_api"] == wire
+        assert provider["env_key"] == "HG_METHOD_API_KEY"
+        assert f'model="{model}"' in argv
+    else:
+        patch = json.loads(Path(argv[argv.index("--patch") + 1]).read_text())
+        provider = patch[0]["config"]["providers"][identity["provider"]]
+        assert provider["baseURL"] == url and provider["api"] == wire
+        assert provider["apiKeyEnv"] == "HG_METHOD_API_KEY"
+        assert provider["models"][0]["id"] == model
+        assert provider["models"][0]["maxTokens"] == limit
+        assert provider["models"][0]["contextWindow"] == (1_000_000 if limit == 262144 else 128000)
+        assert patch[1] == {"id": "session-persistence-jsonl", "config": {
+            "compression": "none", "root": str(Path(env["DSH_HOME"]) / "sessions")}}
+        assert not (Path(env["DSH_HOME"]) / ".credentials.yaml").exists()
+    assert secret not in repr(provider)
+
+
+def test_dsh_resume_prefers_current_limit_to_previous_round(monkeypatch):
+    previous = {"max_output_tokens": 32768}
+    monkeypatch.setenv("HG_IMPROVER_MAX_OUTPUT_TOKENS", "262144")
+    assert ci._dsh_request_limit(previous) == 262144
+    monkeypatch.setenv("HG_IMPROVER_MAX_OUTPUT_TOKENS", "32768")
+    assert ci._dsh_request_limit({}) == 32768
+    monkeypatch.delenv("HG_IMPROVER_MAX_OUTPUT_TOKENS")
+    assert ci._dsh_request_limit(previous) == 32768
+
+
+def test_dsh_output_limit_requires_one_final_structured_turn(tmp_path):
+    import json
+    sessions = tmp_path / ".dsh-home/sessions/project"
+    path = sessions / "session-one/session.v3.jsonl"
+    path.parent.mkdir(parents=True)
+
+    def ended(kind):
+        return json.dumps({"type": "turn/end", "data": {"reason": {"kind": kind}}}) + "\n"
+
+    path.write_text(ended("max-tokens") + ended("completed"))
+    assert not ci._dsh_output_truncated(tmp_path)
+    path.write_text(ended("max-tokens") + '{"type":"turn/start"}\n')
+    assert not ci._dsh_output_truncated(tmp_path)
+    path.write_text('{"text": "max-tokens"}\n')
+    assert not ci._dsh_output_truncated(tmp_path)
+    path.write_text(ended("max-tokens"))
+    assert ci._dsh_output_truncated(tmp_path)
+    second = sessions / "session-two/session.v3.jsonl"
+    second.parent.mkdir()
+    second.write_text(ended("error"))
+    assert not ci._dsh_output_truncated(tmp_path)
+    second.unlink()
+    path.rename(tmp_path / "other")
+    path.symlink_to(tmp_path / "other")
+    assert not ci._dsh_output_truncated(tmp_path)

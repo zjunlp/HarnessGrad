@@ -744,7 +744,8 @@ def _main_with_sources(attempt: dict, sources: ExitStack) -> int:
     # point's improver field then depended on a mutable global, and "what does this point
     # claim" could not be answered without running the program that produced it.
     improver_request = improver_readiness.ImproverRequest(
-        args.improver or platform_config.current().improver.name, args.improver_model, args.improver_effort)
+        args.improver or platform_config.current().improver.name, args.improver_model, args.improver_effort,
+        getattr(args, "improver_connection", "cli"))
     # Outputs inherited by method subprocesses intentionally persist after this run.
     for key, value in improver_request.environment_patch().items():
         if value is None:
