@@ -1,6 +1,7 @@
 import { validText } from './bundle-files.ts'
 import { projectInstructions } from './project-instructions.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
+import { inspectPackages, skillPackages } from './dependency-runtime.ts'
 import { portableMcpConfig } from './codex-mcp.ts'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -51,8 +52,21 @@ export function projectFiles(skills: Skill[]) {
   return files
 }
 
+function dependencyCheck(skills: Skill[]) {
+  const requests = skills.flatMap(skillPackages)
+  if (!requests.length) return
+  const { missing, matched } = inspectPackages(requests)
+  if (missing.length) throw new Error('第三方包环境已发生变化，请重新核对组件依赖。')
+  return { method: 'python-distribution-metadata', mount: 'shared-read-only', packages: matched }
+}
+
 function nativeInstructions(skills: Skill[]) {
   const lines: string[] = []
+  const packages = [...new Set(skills.flatMap(skillPackages))]
+  if (packages.length) lines.push(
+    '本包需要第三方 Python 包 ' + packages.join('、') + '。请在可信的独立环境中准备并核对依赖，确保项目使用的 python3 能加载它们。ZIP 不含运行环境。',
+    '清单 dependencyCheck 只记录打包时对发行名称及版本元数据的静态核对。不能据此判断所有脚本、间接依赖或目标机器兼容性。',
+  )
   if (skills.some((s) => s.kind === 'instruction'))
     lines.push(
       '项目指令会在会话开始时加载。请将 `AGENTS.md` 放到项目根目录。已有该文件时先审阅并合并有名称标记的区块，避免覆盖已有规则。卸载时只删除本包添加的区块。',
@@ -142,6 +156,7 @@ function component(skill: Skill) {
     name,
     kind,
     plugin,
+    dependencies: skill.dependencies,
     entry,
     sha256: componentDigest(skill),
     path: 'skills/' + name,
@@ -292,6 +307,7 @@ async function publish(
         harnessVersion: version,
         plugins: pluginPlan(skills, harness),
         components: skills.map(component),
+        dependencyCheck: dependencyCheck(skills),
         policy,
         decision,
         checked,
@@ -367,7 +383,9 @@ export function deliverBundle(
 export function exportSkill(skill: Skill): Uint8Array {
   validateComponent(skill)
   const files = payload([skill])
-  files['manifest.json'] = strToU8(JSON.stringify({ components: [component(skill)] }, null, 2) + '\n')
+  files['manifest.json'] = strToU8(JSON.stringify({
+    components: [component(skill)], dependencyCheck: dependencyCheck([skill]),
+  }, null, 2) + '\n')
   files['README.md'] = strToU8(
     '这是单个组件的导出包。请先核对 manifest.json 中的运行环境、依赖、来源和许可，另行安装必要依赖。\n' +
       check + '\n' +

@@ -30,11 +30,9 @@ function fixture(t: TestContext, github?: GitReader, remote?: ReleaseReader, arc
     HG_PREVIEW_DIR: root,
     HG_PREVIEW_IMPORT_DIR: join(root, 'imports'),
     HG_PREVIEW_PROJECT_LIBRARY: join(root, 'shared'),
-    HG_PLUGIN_LIBRARY: join(root, 'plugins'),
     HG_PREVIEW_IMPORT_BYTES: '1048576',
   }
   delete process.env.HG_PREVIEW_CATALOG_DIR
-  delete process.env.HG_PREVIEW_LOCAL_CATALOG
   const start = () => {
     const app = Fastify()
     const records = {
@@ -205,7 +203,7 @@ test('ZIP selection is atomic, enforces expanded bytes and rejects traversal and
     post('import', { kind: 'zip', source: zip(files).toString('base64'), batch })
   const fields = { 'good/SKILL.md': md('good'), 'other/SKILL.md': md('other') }
   assert.equal((await upload(fields)).statusCode, 400)
-  assert.equal((await upload({ ...fields, 'other/scripts/file.sh': 'echo bad' }, true)).statusCode, 400)
+  assert.equal((await upload({ ...fields, 'other/component.json': '{' }, true)).statusCode, 400)
   assert.equal((await upload({ ...fields, '../escape': 'bad' }, true)).statusCode, 400)
   assert.equal((await upload({ 'SKILL.md': md('a', 'x'.repeat(1024 * 1024)) })).statusCode, 400)
   mkdirSync(join(root, 'imports'))
@@ -405,6 +403,9 @@ test('project context is mandatory for every project operation, including direct
     entries: [entry],
   } = (await projectPost('import', input)).json()
   assert.equal(entry.projectId, 'completed')
+  const catalog = '/api/preview/catalog'
+  const requested = catalog + '?id=' + encodeURIComponent(entry.id)
+  assert.equal((await app.inject(requested + '&runId=child')).statusCode, 404)
   assert.deepEqual((await app.inject(base)).json().entries, [])
   assert.equal((await post(entry.key + '/publish?runId=another', { reviewed: true })).statusCode, 404)
   assert.equal(
@@ -412,6 +413,14 @@ test('project context is mandatory for every project operation, including direct
     200,
   )
   assert.equal((await app.inject(base + '?projectId=completed')).json().entries[0].key, entry.key)
+  assert.equal((await app.inject(requested)).statusCode, 404)
+  assert.equal((await app.inject(requested + '&runId=another')).statusCode, 404)
+  const detail = (await app.inject(requested + '&runId=child')).json()
+  assert.equal(detail.markdown, readSkill(entry.id, 'completed').markdown)
+  assert.deepEqual(Object.keys(detail).sort(), ['files', 'markdown'])
+  assert.ok(
+    (await app.inject(catalog + '?runId=child')).json().some((row: { id: string }) => row.id === entry.id),
+  )
   assert.equal((await app.inject(base + '?runId=child')).json().entries[0].key, entry.key)
   assert.equal((await app.inject(base + '/' + entry.key + '/download?runId=child')).statusCode, 200)
   for (const query of ['', '?runId=another', '?projectId=another']) {
@@ -445,6 +454,7 @@ test('project context is mandatory for every project operation, including direct
   assert(searchSkills('one', 'completed').some((r) => r.id === entry.id))
   assert.equal((await projectPost(entry.key + '/withdraw')).statusCode, 200)
   assert.throws(() => readSkill(entry.id, 'completed'))
+  assert.equal((await app.inject(requested + '&runId=child')).statusCode, 404)
 })
 
 test('one name can have several reviewed sources, independent upgrades and rollback', async (t) => {

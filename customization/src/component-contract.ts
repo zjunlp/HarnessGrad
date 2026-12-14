@@ -1,6 +1,7 @@
 import type { Harness, Origin } from '../contract.ts'
 
 import type { PluginSource } from './plugin-contract.ts'
+import type { ImportDependencies } from './import-contract.ts'
 
 // Each component has a Skill directory for discovery. Some also install
 // native project instructions or a local MCP service.
@@ -27,6 +28,7 @@ export interface ComponentRevision {
 
 export interface ComponentFields {
   plugin?: PluginSource
+  dependencies?: ImportDependencies
   kind?: ComponentKind
   entry?: string
   requires?: ComponentRequirement[]

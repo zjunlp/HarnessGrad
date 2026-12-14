@@ -7,7 +7,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import type { CatalogEntry, Skill, Origin } from '../contract.ts'
 import type { Imported } from './registry-source.ts'
-import { validateComponent } from './components.ts'
+import { componentDigest, validateComponent, validateStoredComponent } from './components.ts'
+import { packageSnapshot } from './dependency-runtime.ts'
+import { availability, originalZip, verifyInventory } from './registry-inventory.ts'
 import type { RegistryEntry, ImportInput, RegistryDetail } from './registry-contract.ts'
 
 export const previewHome = () =>
@@ -92,6 +94,7 @@ function published<T>(
 const live = "state='published' AND metadata->>'scope'=? AND metadata->>'projectId' IS ?"
 
 export function registryCatalog(projectId?: string) {
+  const inspect = packageSnapshot()
   return published(projectId, (db, scope, project) => {
     // Only metadata is read. Distinct sources may offer the same Skill.
     const seen = new Set<string>()
@@ -103,6 +106,7 @@ export function registryCatalog(projectId?: string) {
       const entry = metadata(row.metadata)
       if (seen.has(entry.sourceId)) continue
       seen.add(entry.sourceId)
+      if (availability(entry, inspect).status !== 'ready') continue
       entries.push(publicEntry(entry))
     }
     return entries
@@ -111,10 +115,17 @@ export function registryCatalog(projectId?: string) {
 
 export function readPublished(id: string, projectId?: string): Skill | undefined {
   return published<Skill>(projectId, (db, scope, project) => {
-    const row = db.prepare('SELECT skill FROM entries WHERE id=? AND ' + live).get(id, scope, project)
+    const row = db
+      .prepare('SELECT metadata,skill FROM entries WHERE id=? AND ' + live)
+      .get(id, scope, project)
     if (!row) return []
+    const entry = metadata(row.metadata)
+    const status = availability(entry)
+    if (status.status !== 'ready') throw new Error(status.reasons.join(' '))
     const skill: Skill = JSON.parse(row.skill as string)
     validateComponent(skill)
+    if (entry.componentSha256 && entry.componentSha256 !== componentDigest(skill))
+      throw new Error('已发布组件与审核时的内容摘要不一致。')
     return [skill]
   })[0]
 }
@@ -147,6 +158,13 @@ export class Registry {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS ${schema}.live ON entries(name,state,revision);
       CREATE INDEX IF NOT EXISTS ${schema}.series ON entries((metadata->>'sourceId'),revision)`,
+            ...(schema === 'main'
+              ? [
+                  `CREATE TABLE private_files(
+                key TEXT PRIMARY KEY, sourceId TEXT NOT NULL, inventory TEXT NOT NULL, archive TEXT
+              ) STRICT`,
+                ]
+              : []),
           ],
           schema,
         )
@@ -161,22 +179,65 @@ export class Registry {
     this.db.close()
   }
 
+  private localMetadata(value: unknown): RegistryEntry {
+    const entry = metadata(value)
+    const row = this.db
+      .prepare(
+        'SELECT inventory,archive IS NOT NULL AS present FROM main.private_files WHERE key=? AND sourceId=?',
+      )
+      .get(entry.key, entry.sourceId)
+    return this.describe(entry, row)
+  }
+
+  private describe(
+    entry: RegistryEntry,
+    row?: { inventory?: unknown; present?: unknown },
+    inspect = packageSnapshot(),
+  ) {
+    if (typeof row?.inventory === 'string') {
+      entry.inventory = JSON.parse(row.inventory)
+      if (row.present) entry.hasOriginals = true
+    }
+    entry.availability = availability(entry, inspect)
+    return entry
+  }
+
   list(projectId?: string): RegistryEntry[] {
+    const inspect = packageSnapshot()
     return this.db
       .prepare(
-        'SELECT metadata FROM history WHERE ' +
+        `SELECT h.metadata, f.inventory, f.archive IS NOT NULL AS present
+           FROM history h LEFT JOIN main.private_files f
+             ON h.key=f.key AND h.metadata->>'sourceId'=f.sourceId
+           WHERE ` +
           visible +
           " ORDER BY metadata->>'createdAt' DESC, revision DESC",
       )
       .all(projectId ?? null)
-      .map((row) => metadata(row.metadata))
+      .map((row) => this.describe(metadata(row.metadata), row, inspect))
   }
 
   get(key: string, projectId?: string): RegistryDetail | undefined {
     const row = this.db
       .prepare('SELECT metadata,skill FROM history WHERE key=? AND ' + visible)
       .get(key, projectId ?? null)
-    if (row) return { entry: metadata(row.metadata), skill: JSON.parse(row.skill as string) }
+    if (row) {
+      const entry = this.localMetadata(row.metadata)
+      const skill: Skill = JSON.parse(row.skill as string)
+      if (entry.componentSha256 && componentDigest(skill) !== entry.componentSha256)
+        entry.availability = { status: 'blocked', reasons: ['组件与审核时的内容摘要不一致。'] }
+      return { entry, skill }
+    }
+  }
+
+  originals(key: string, projectId?: string) {
+    const current = this.get(key, projectId)
+    if (!current?.entry.hasOriginals) return
+    const row = this.db
+      .prepare('SELECT archive FROM main.private_files WHERE key=? AND sourceId=?')
+      .get(key, current.entry.sourceId)
+    if (!row?.archive) return
+    return { entry: current.entry, archive: originalZip(current.entry, JSON.parse(row.archive as string)) }
   }
 
   private transaction(fn: () => void) {
@@ -198,7 +259,7 @@ export class Registry {
       )
       .iterate(name, projectId ?? null, series)
     for (const row of prior) {
-      const entry = metadata(row.metadata)
+      const entry = this.localMetadata(row.metadata)
       if (entry.sourceId === series)
         return { entry, skill: JSON.parse(row.skill as string) as Skill, revision: Number(row.revision) }
     }
@@ -221,9 +282,29 @@ export class Registry {
         .slice(0, 24)
     }
     this.transaction(() => {
-      for (const { skill, ...origin } of items) {
-        const { name, summary, kind, entry: command, requires, runtime, derivedFrom, history } = skill
-        const component = { kind: kind ?? 'skill', entry: command, requires, runtime, derivedFrom, history }
+      for (const { skill, archive, inventory, ...origin } of items) {
+        validateStoredComponent(skill)
+        verifyInventory(skill, inventory, archive)
+        const {
+          name,
+          summary,
+          kind,
+          entry: command,
+          requires,
+          runtime,
+          dependencies,
+          derivedFrom,
+          history,
+        } = skill
+        const component = {
+          kind: kind ?? 'skill',
+          entry: command,
+          requires,
+          runtime,
+          dependencies,
+          derivedFrom,
+          history,
+        }
         const base = {
           ...origin,
           name,
@@ -242,6 +323,7 @@ export class Registry {
           prior.entry.sha256 === origin.sha256 &&
           prior.entry.upstreamVersion === origin.upstreamVersion &&
           isDeepStrictEqual(prior.entry.upstream, origin.upstream) &&
+          isDeepStrictEqual(prior.entry.inventory, inventory) &&
           isDeepStrictEqual({ ...prior.skill, origin: undefined }, { ...skill, origin: undefined })
         )
           continue
@@ -256,8 +338,21 @@ export class Registry {
           createdAt: Date.now(),
           state: 'draft',
           version,
+          // Other project members only see the files approved for installation.
+          ...(inventory && {
+            inventory: { ...inventory, files: inventory.files.filter((f) => f.action === 'install') },
+          }),
           id: versionId(scope, series, name, version),
         }
+        if (inventory?.files.some((f) => f.action !== 'install'))
+          this.db
+            .prepare('INSERT INTO main.private_files VALUES(?,?,?,?)')
+            .run(
+              entry.key,
+              series,
+              JSON.stringify(inventory),
+              archive && Object.keys(archive).length ? JSON.stringify(archive) : null,
+            )
         const payload = { ...skill, origin: portable(entry) }
         // All drafts, including proposed project releases, are private.
         this.db
@@ -282,8 +377,17 @@ export class Registry {
     this.transaction(() => {
       const current = this.get(key, projectId)
       if (!current) return
-      const { entry } = current
+      const { availability, hasOriginals, ...entry } = current.entry
       if (entry.state === 'withdrawn' || (state === 'published' && entry.state !== 'draft')) return
+      if (state === 'published') {
+        if (availability?.status !== 'ready') return
+        validateComponent(current.skill)
+      }
+      if (entry.inventory)
+        entry.inventory = {
+          ...entry.inventory,
+          files: entry.inventory.files.filter((f) => f.action === 'install'),
+        }
       const shared = entry.scope === 'project' && entry.state === 'published'
       entry.state = state
       if (entry.scope === 'project' && state === 'published') {

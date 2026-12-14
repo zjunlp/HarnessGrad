@@ -1,22 +1,15 @@
-import { createHash } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { unzipSync } from 'fflate'
 import type { CatalogEntry, Skill } from '../contract.ts'
 import { validateSkillPath } from './bundle-files.ts'
 import { validateComponent } from './components.ts'
 import { declaration } from './registry-manifest.ts'
-import { checkMit, libraryRoot, localCatalog, readLocalSkill, readRegular as read } from './local-library.ts'
+import { checkMit, readRegular as read } from './catalog-files.ts'
 import { registryCatalog, readPublished } from './registry-store.ts'
-
-export { localCatalog }
 
 const repo = resolve(import.meta.dirname, '../..')
 const bundled = join(repo, 'customization/catalog')
-const water = 'harnessgrad/ocean-water-level-qc@0.1.0'
-const helper = 'scripts/inspect_levels.py'
 const decode = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 function label(value: unknown): value is string {
   return typeof value === 'string' && value.isWellFormed() && !!value.trim() && !/[\0\r\n]/.test(value)
@@ -28,7 +21,7 @@ function index() {
     const rows = JSON.parse(decode(read(join(root, 'index.json'))))
     if (!Array.isArray(rows)) throw new Error()
     const seen = new Set<string>()
-    return rows.map(({ id, description, author, tags, files, component: raw }) => {
+    return rows.map(({ id, description, author, tags, files, licenseFile, component: raw }) => {
       const parts =
         label(id) && /^[a-z0-9]+(?:-[a-z0-9]+)*\/([a-z0-9]+(?:-[a-z0-9]+)*)@(\d+\.\d+\.\d+)$/.exec(id)
       if (
@@ -39,30 +32,24 @@ function index() {
         !label(author) ||
         !Array.isArray(tags) ||
         !tags.every(label) ||
+        (licenseFile !== undefined && !['LICENSE', 'LICENSE.md', 'LICENSE.txt'].includes(licenseFile)) ||
         !Array.isArray(files) ||
         new Set(files).size !== files.length
       )
         throw new Error()
       const [, name, version] = parts
       seen.add(name)
-      const plugin = root === bundled && id === water
       const component = raw === undefined ? undefined : declaration(raw, name)
       if (component?.entry && !files.includes(component.entry)) throw new Error()
-      const executable = component?.kind === 'mcp' || component?.kind === 'tool'
-      if (executable && root !== bundled) throw new Error()
+      const kind = component?.kind ?? 'skill'
+      if (root !== bundled && (kind === 'mcp' || kind === 'tool')) throw new Error()
       for (const file of files) {
         if (typeof file !== 'string') throw new Error()
         validateSkillPath(file)
         if (file.startsWith('scripts/')) {
-          if (!executable && !(plugin && file === helper)) throw new Error()
+          if (root !== bundled || !['skill', 'tool', 'mcp'].includes(kind)) throw new Error()
         } else if (!file.startsWith('references/') && !file.startsWith('assets/')) throw new Error()
       }
-      if (plugin && (files.length !== 1 || files[0] !== helper)) throw new Error()
-      const source = plugin
-        ? 'harnessgrad/plugins/sources/' + name
-        : root === bundled
-          ? 'customization/catalog/' + name
-          : undefined
       const entry: CatalogEntry = {
         id,
         name,
@@ -71,10 +58,10 @@ function index() {
         description,
         tags,
         license: 'MIT',
-        source,
+        source: root === bundled ? 'customization/catalog/' + name : undefined,
         ...(component && { component }),
       }
-      return { entry, root, plugin, files: files as string[] }
+      return { entry, root, licenseFile: licenseFile as string | undefined, files: files as string[] }
     })
   } catch {
     throw new Error('无法读取技能目录，请检查 index.json 及目录配置。')
@@ -86,7 +73,7 @@ export function catalog(): CatalogEntry[] {
 }
 
 export function searchSkills(query: string, projectId?: string): CatalogEntry[] {
-  return matchSkills(query, [...catalog(), ...localCatalog(), ...registryCatalog(projectId)])
+  return matchSkills(query, [...catalog(), ...registryCatalog(projectId)])
 }
 
 export function matchSkills(query: string, entries: CatalogEntry[]): CatalogEntry[] {
@@ -124,59 +111,26 @@ export function matchSkills(query: string, entries: CatalogEntry[]): CatalogEntr
     .map((row) => row.entry)
 }
 
-// HarnessGrad stores a deterministic ZIP plus a separate shared license. Only
-// the reviewed archive is eligible, even if another local package claims its ID.
-function installedWater() {
-  const library = libraryRoot()
-  if (!library) return
-  const dir = join(library, 'harnessgrad/ocean-water-level-qc/0.1.0')
-  const archive = join(dir, 'package.zip')
-  if (!existsSync(archive)) return
-  const metadata = JSON.parse(decode(read(join(dir, 'metadata.json'))))
-  const notice = '82ae945b07c46324863ffea0c5b269d2cebf724bbb3377e2b2786219430bd02d'
-  if (
-    metadata.schema !== 2 ||
-    metadata.ref !== water ||
-    metadata.network !== false ||
-    metadata.external_knowledge !== false ||
-    metadata.licenses?.LICENSE !== notice ||
-    metadata.sha256 !== 'ca8cff080261ae7822e90d9a77a1ebe3b3c92488b85f01eb523e7dfd9a0fe3e5'
-  )
-    throw new Error()
-  const zip = read(archive)
-  const license = read(join(library, '.licenses', notice))
-  if (
-    digest(zip) !== '8ce0f8af60758a4ac3154091aa12004e1c241b4d67bd0eb7e750e16724aef0f3' ||
-    digest(license) !== notice
-  )
-    throw new Error()
-  const content = unzipSync(zip)
-  return {
-    markdown: decode(content['SKILL.md']),
-    files: { LICENSE: decode(license), [helper]: decode(content[helper]) },
-  }
-}
-
 export function readSkill(id: string, projectId?: string): Skill {
   const row = index().find((item) => item.entry.id === id)
   if (!row) {
-    const installed = /^hg-(?:private|project)(?:-|\/)/.test(id)
-      ? readPublished(id, projectId)
-      : readLocalSkill(id)
+    const installed = readPublished(id, projectId)
     if (!installed) throw new Error('技能不在可用目录中。')
     return installed
   }
-  const { entry, root, plugin } = row
+  const { entry, root, licenseFile } = row
   const { name, description, tags, component, ...origin } = entry
   try {
-    const installed = plugin ? installedWater() : undefined
-    const dir = entry.source ? join(repo, entry.source) : join(root, name)
-    const markdown = installed?.markdown ?? decode(read(join(dir, 'SKILL.md')))
-    const files = installed?.files ?? {
-      LICENSE: decode(read(join(!plugin && root === bundled ? repo : dir, 'LICENSE'))),
+    const dir = join(root, name)
+    const markdown = decode(read(join(dir, 'SKILL.md')))
+    const notice = licenseFile ?? 'LICENSE'
+    const noticeDir = root === bundled && !licenseFile ? repo : dir
+    const license = decode(read(join(noticeDir, notice)))
+    if (noticeDir !== repo) checkMit(license)
+    const files = {
+      [notice]: license,
       ...Object.fromEntries(row.files.map((path) => [path, decode(read(join(dir, path)))])),
     }
-    if (root !== bundled) checkMit(files.LICENSE)
     const skill = { name, markdown, files, summary: description, origin, ...component }
     validateComponent(skill)
     return skill

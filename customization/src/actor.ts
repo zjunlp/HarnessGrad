@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -14,6 +13,7 @@ import { bubblewrap, installations } from './codex.ts'
 import { codexMcpConfig, mcpServerId } from './codex-mcp.ts'
 import type { Model } from './config.ts'
 import { validateComponents } from './components.ts'
+import { skillPackageMounts } from './dependency-runtime.ts'
 import { artifactReport, fileCommand, filePrompt, privateArtifacts, stageInputFiles, type ActorFiles } from './file-task.ts'
 import { privateContent } from './planner-data.ts'
 import { observedResource, projectInstructions } from './project-instructions.ts'
@@ -41,7 +41,7 @@ export function scriptExecution(label: string, code: number | null, failed: bool
   return { kind: 'python', component: match[1], entry: match[2], status }
 }
 
-function responsesUrl(baseUrl: string) {
+export function responsesUrl(baseUrl: string) {
   let url: URL
   try {
     url = new URL(baseUrl)
@@ -200,8 +200,7 @@ async function sandbox(root: string, codex: string, bwrap: string, skills: Skill
     '--proc', '/proc', '--dev', '/dev',
     '--size', '67108864', '--tmpfs', '/tmp', '--size', '67108864', '--tmpfs', '/home',
     '--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind', '/usr/lib64', '/usr/lib64',
-    ...(existsSync('/usr/lib/python3/dist-packages')
-      ? ['--ro-bind', join(root, 'empty'), '/usr/lib/python3/dist-packages'] : []),
+    ...await skillPackageMounts(root, skills),
     '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
     ...['prlimit', 'bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'python3'].flatMap(
       name => ['--ro-bind', '/usr/bin/' + name, '/bin/' + name],

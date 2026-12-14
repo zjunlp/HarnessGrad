@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
@@ -10,6 +10,7 @@ import type { Answer, Skill } from '../contract.ts'
 import { scriptExecution, type ActorInput } from './actor.ts'
 import { commandLabel } from './command-label.ts'
 import { validateComponents } from './components.ts'
+import { skillPackageMounts } from './dependency-runtime.ts'
 import { observedResource, projectInstructions } from './project-instructions.ts'
 import { artifactReport, fileCommand, filePrompt, privateArtifacts, stageInputFiles } from './file-task.ts'
 import { piBubblewrap, piFlags, piInstallation, piProjectFiles, piSandbox } from './pi-runtime.ts'
@@ -38,7 +39,7 @@ type State = {
   failure?: string
 }
 
-function chatEndpoint(base: string) {
+export function chatEndpoint(base: string) {
   const url = URL.parse(base)
   if (
     !url ||
@@ -278,9 +279,7 @@ async function stage(root: string, input: ActorInput, state: State, bin: string,
     '--dir',
     '/scratch/tmp',
     ...(options.includes('--disable-userns') ? ['--setenv', 'PI_DISABLE_USERNS', '1'] : []),
-    ...(existsSync('/usr/lib/python3/dist-packages')
-      ? ['--ro-bind', join(root, 'empty'), '/usr/lib/python3/dist-packages']
-      : []),
+    ...(await skillPackageMounts(root, skills)),
     ...[
       'prlimit',
       'bash',

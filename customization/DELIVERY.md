@@ -14,6 +14,8 @@ node customization/src/deploy.ts check "$archive" "$project"
 
 `check` 只读检查项目，不启动 Codex、Pi、MCP、Python 或 PATH 中的其他程序。它核对 ZIP 文件清单、组件摘要、插件分组、原生配置、必需依赖、安装目录及冲突。它检查目标命令是否存在，并按需检查 Python、Bubblewrap、系统库和用户命名空间的可见设置。命令行包装程序、实际版本和系统策略仍需手工核对。它不会检查用户级配置或向模型发送请求。
 
+如需第三方 Python 包，在预检前按[插件库的运行条件](LIBRARY.md)设置 `HG_PREVIEW_SKILL_PACKAGES`。预检只读取该目录里的发行版元数据，不会调整项目的 Python 搜索路径。安装前还需确认项目使用的解释器可以加载所有必需包。
+
 用 `--json` 读取路径、错误和提醒。退出码 0 表示未发现阻断项，1 表示需要处理。预检沿用 `HG_PREVIEW_IMPORT_BYTES`，默认 1 MiB，检查 ZIP 和展开后的总大小。较大的可信包可显式调高该值。旧包如缺少组件摘要，请重新导出再检查。
 
 **自动安装仅适用于 Linux 上没有冲突的项目**。确认来源可信、许可证允许使用，并审阅脚本和项目指令。关闭目标项目的会话，避免与其他写入并发，再执行安装。
@@ -38,7 +40,7 @@ node customization/src/deploy.ts remove "$archive" "$project"
 
 本地 MCP 使用 Linux 用户命名空间、`/bin/python3`、`/usr/lib` 下的标准库和 `libseccomp.so.2`。运行 `bwrap --disable-userns --version`。如果命令缺失或提示未知参数，先用兼容版本做同样的检查，再把 `codex-mcp.toml` 的 `command` 改为该程序的绝对路径。可以使用 Codex 随附的 `codex-resources/bwrap`。请保留全部隔离参数。服务内重装使用受控环境的 Bubblewrap，目标机器的安装需要单独核对。
 
-导回插件库时请选择完整 ZIP 或已完成的交付记录。根清单里保存着类型、来源和依赖，只复制安装目录会丢失这些信息。
+导回[插件库](LIBRARY.md)时请选择完整 ZIP 或已完成的交付记录。根清单里保存着类型、来源和依赖，只复制安装目录会丢失这些信息。
 
 ## 怎样核对来源
 
@@ -51,6 +53,8 @@ node customization/src/deploy.ts remove "$archive" "$project"
 | `components[].path`、`files` | 组件目录和目录内的完整文件列表，包括 `SKILL.md`、脚本、资料及随附的许可和声明 |
 | `kind`、`entry`、`runtime` | 组件类型、资料、模板或脚本入口及声明的运行环境 |
 | `requires` | 必需依赖须一起安装。包内依赖固定到对应组件的 `sha256`。标记了 `optional` 的依赖可能未随包提供 |
+| `components[].dependencies` | 已声明或识别出的 Python 版本范围、发行包、命令、服务和网络要求。归档原件及排除路径不进入安装包 |
+| `dependencyCheck` | 需要第三方包时记录打包时核对的发行名称、要求和版本。核对范围仅限元数据，不代表目标机器能加载这些包 |
 | `origin`、`derivedFrom`、`history` | 原始目录条目、派生来源及历史组件的名称和摘要。来源可包含版本、作者、许可、上游标识、HTTPS 链接或仓库相对路径 |
 
 [组件摘要](src/components.ts)覆盖名称、正文、附件路径和字节、类型、入口、依赖及运行环境。修改随附许可文件也会改变摘要。目录重新发布时，作者、来源链接等元数据可能改变，因此摘要不参与验证发布者身份。来源链接不会被交付过程访问。请自行确认作者、授权和再分发条件。

@@ -12,6 +12,9 @@ import {
 } from 'node:fs'
 import { basename, delimiter, isAbsolute, join } from 'node:path'
 import type { Harness, Skill } from '../contract.ts'
+import { dependencyStatus } from './dependency-check.ts'
+import { matchesVersion, skillPackages } from './dependency-runtime.ts'
+import { detectDependencies } from './import-dependencies.ts'
 
 // PATH is user controlled. Discovery must never launch a model, a wrapper or
 // a command planted in the project. Only report what static inspection finds.
@@ -73,17 +76,36 @@ export function checkRuntime(skills: Skill[], harness?: Harness, version?: strin
   }
   const python = executable('python3')
   for (const skill of skills) {
+    // Recheck actual attachments, including older ZIPs whose manifests
+    // predate portable dependency fields. Do not trust a producer's verdict.
+    const checked = { ...skill, dependencies: detectDependencies(skill) }
+    const status = dependencyStatus(checked)
+    if (status.status !== 'ready') errors.push(...status.reasons.map((reason) => skill.name + ' ' + reason))
     if (skill.kind === 'mcp') continue
-    const spec = skill.runtime?.python
-    if (!spec && !Object.keys(skill.files ?? {}).some((path) => path.endsWith('.py'))) continue
+    const specs = new Set(checked.dependencies.python)
+    if (skill.runtime?.python) specs.add(skill.runtime.python)
+    const packages = skillPackages(checked)
+    if (packages.length)
+      warnings.push(
+        skill.name +
+          ' 需要第三方包 ' +
+          packages.join('、') +
+          '。仅核对指定目录中的发行元数据，请确认项目解释器也能加载这些包。',
+      )
+    if (
+      !packages.length &&
+      !specs.size &&
+      !Object.keys(skill.files ?? {}).some((path) => path.endsWith('.py'))
+    )
+      continue
     if (!python) errors.push(skill.name + ' 需要 PATH 中的 python3。')
-    else if (spec) {
-      const minor = /^python3\.(\d+)$/.exec(basename(python))?.[1]
-      const required = spec.split('.')[1]
-      if (!minor) warnings.push('请手动确认 ' + skill.name + ' 所需 Python ' + spec + '。')
-      else if (required && (spec.startsWith('>=') ? Number(minor) < Number(required) : minor !== required))
-        errors.push(skill.name + ' 需要 Python ' + spec + '，PATH 中识别到 3.' + minor + '。')
-    }
+    else
+      for (const spec of specs) {
+        const minor = /^python3\.(\d+)$/.exec(basename(python))?.[1]
+        if (!minor) warnings.push('请手动确认 ' + skill.name + ' 所需 Python ' + spec + '。')
+        else if (!matchesVersion('3.' + minor, spec))
+          errors.push(skill.name + ' 需要 Python ' + spec + '，PATH 中识别到 3.' + minor + '。')
+      }
   }
   if (skills.some((s) => s.kind === 'mcp')) {
     if (process.platform !== 'linux') errors.push('本地 MCP 服务需要 Linux。')

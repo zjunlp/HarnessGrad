@@ -2,15 +2,20 @@ import { dirname } from 'node:path'
 import type { Skill } from '../contract.ts'
 
 const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
-const reference = /^(?:references|assets)\/.+\.(?:md|txt|csv|tsv|json|jsonl|ya?ml|rst|toml)$/i
+const reference = /^.+\.(?:md|txt|csv|tsv|json|jsonl|ya?ml|rst|toml)$/i
 const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
+
+const config =
+  /^(?:agents\.md|claude\.md|gemini\.md|codex-mcp\.toml|plugin\.json|component\.json|manifest\.json|mcp\.json|pyproject\.toml|package(?:-lock)?\.json|config\.toml)$/i
+const managed = /^(?:scripts|hooks|commands|agents|tests?|node_modules|__pycache__|venv)\//i
 
 // Paths are relative to one Skill. Keep nested references and Python helpers
 // portable across case-insensitive filesystems and out of Codex's config paths.
 export function validateSkillPath(path: string): void {
   const parts = path.split('/')
+  const data = reference.test(path) && !config.test(path) && !managed.test(path)
   if (
-    !(reference.test(path) || /^scripts\/.+\.py$/.test(path) || notice.test(path)) ||
+    !(data || /^scripts\/.+\.py$/.test(path) || notice.test(path)) ||
     parts.some(
       (part) =>
         !/^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*$/u.test(part) ||
@@ -19,7 +24,7 @@ export function validateSkillPath(path: string): void {
         part.toLowerCase() === 'skill.md',
     )
   )
-    throw new Error('技能附件路径无效，请检查 references、assets、scripts 和许可文件。')
+    throw new Error('技能附件路径无效，请检查数据资料、scripts 和许可文件。')
 }
 
 export function validText(value: string) {
@@ -29,7 +34,12 @@ export function validText(value: string) {
 export function skillBody(markdown: string) {
   const lines = markdown.replace(/^\uFEFF/, '').split(/\r?\n/)
   const end = lines.indexOf('---', 1)
-  return end < 1 ? '' : lines.slice(end + 1).join('\n').trim()
+  return end < 1
+    ? ''
+    : lines
+        .slice(end + 1)
+        .join('\n')
+        .trim()
 }
 
 function validateMarkdown(name: string, markdown: string) {

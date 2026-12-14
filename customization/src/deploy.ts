@@ -162,7 +162,7 @@ function deploy(archive: string, project: string, action: 'check' | 'install' | 
   }
   if (missing.size)
     errors.push('缺少必需组件 ' + [...missing].join('、') + '。请核对外部依赖或下载完整组合。')
-  else validateComponents(skills, harness)
+  else if (!errors.length) validateComponents(skills, harness)
   errors.push(...conflicts(project, bundle))
   if (!errors.length && action === 'install') applyFiles(project, bundle, action)
   return {

@@ -4,6 +4,7 @@
     "description": "检查单站潮位或水位 CSV 的时间戳、缺值、重复记录冲突和采样间隔。附 Python 标准库检查脚本。",
     "author": "Genius_XBQ",
     "tags": ["海洋", "潮位", "水位", "验潮站", "质控", "缺测", "采样", "tide", "water level", "csv", "qc"],
+    "licenseFile": "LICENSE",
     "files": ["scripts/inspect_levels.py"]
   },
   {
@@ -70,5 +71,13 @@
       "runtime": { "harness": "codex", "python": ">=3.10" }
     },
     "files": ["scripts/server.py"]
+  },
+  {
+    "id": "k-dense/consciousness-council@0.1.0",
+    "author": "AHK Strategies (ashrafkahoush-ux)",
+    "description": "对多个可行方案做多视角决策分析，区分证据、假设和价值判断。各视角为模拟观点，无法充当独立专家证据。",
+    "tags": ["决策", "取舍", "多视角", "方案比较", "反方", "council", "perspectives", "decision", "tradeoffs"],
+    "licenseFile": "LICENSE.md",
+    "files": ["references/advanced-configurations.md"]
   }
 ]

@@ -163,11 +163,14 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
     const { entry, skill } = get(key)
     if (entry.state !== 'published' || seen.has(entry.name))
       throw new Error('每个组件只能选择一个已发布版本。')
+    if (entry.availability && entry.availability.status !== 'ready')
+      throw new Error('请先处理运行依赖。' + entry.availability.reasons.join(' '))
     seen.add(entry.name)
     if (entry.license && entry.license !== license) throw new Error('公开许可与原始许可不符。')
     const { name, version, description } = entry
     const file = name + '-' + version + '.zip'
-    if (sensitive([skill.markdown, skill.files])) throw new Error('请先移除疑似敏感内容。')
+    if (sensitive([skill.markdown, skill.files, skill.runtime, skill.dependencies]))
+      throw new Error('请先移除疑似敏感内容。')
     const ancestor = entry.upstream?.upstreamId ?? entry.upstream?.id
     const origin = {
       id: 'public/' + name + '@' + version,
@@ -233,6 +236,8 @@ export async function fromIndex(input: ImportInput, updating: boolean, download 
   return [
     {
       skill: item.skill,
+      inventory: item.inventory,
+      archive: item.archive,
       upstream: item.upstream,
       componentSha256: item.componentSha256,
       source: input.source,

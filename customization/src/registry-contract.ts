@@ -1,5 +1,6 @@
 import type { CatalogEntry, Skill, Origin } from '../contract.ts'
 import type { PluginSource } from './plugin-contract.ts'
+import type { ImportInventory } from './import-contract.ts'
 
 export type ImportInput = {
   kind: 'github' | 'local' | 'run' | 'zip' | 'index'
@@ -15,12 +16,22 @@ export type ImportInput = {
   sha256?: string
 }
 
+export type Availability = { status: 'ready' | 'blocked' | 'unverified'; reasons: string[] }
+
 export type RegistryInspection = {
   source: string
   commit?: string
   ref?: string
   plugins: PluginSource[]
-  components: { subdir: string; name: string; description: string; pluginId?: string; problem?: string }[]
+  components: {
+    subdir: string
+    name: string
+    description: string
+    pluginId?: string
+    problem?: string
+    inventory?: ImportInventory
+    availability?: Availability
+  }[]
 }
 
 export type RegistryEntry = CatalogEntry & {
@@ -39,6 +50,9 @@ export type RegistryEntry = CatalogEntry & {
   upstreamVersion?: string
   sha256?: string
   upstreamSource?: string
+  inventory?: ImportInventory
+  hasOriginals?: boolean
+  availability?: Availability
 }
 
 export type RegistryDetail = { entry: RegistryEntry; skill: Skill }
@@ -46,7 +60,7 @@ export type RegistryList = { projectId?: string; entries: RegistryEntry[]; creat
 
 export type ReleaseSelection = { key: string; source: string; author: string; license: string }
 export type ReleaseInput = { confirmedPublic: boolean; selected: ReleaseSelection[] }
-export type ComponentDeclaration = Pick<Skill, 'entry' | 'requires' | 'runtime'> & {
+export type ComponentDeclaration = Pick<Skill, 'entry' | 'requires' | 'runtime' | 'dependencies'> & {
   kind: NonNullable<Skill['kind']>
 }
 export type ReleasedSkill = Omit<ReleaseSelection, 'key'> & {

@@ -1,21 +1,23 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { catalog, readSkill, searchSkills } from '../src/catalog.ts'
 import { validateBundle } from '../src/bundle-files.ts'
 import { componentKinds } from '../src/component-contract.ts'
+import { exportSkill } from '../src/delivery.ts'
 import { importSkills } from '../src/registry-source.ts'
-import { validateComponent, validateDeclaration } from '../src/components.ts'
+import { componentDigest, validateComponent, validateStoredDeclaration } from '../src/components.ts'
 
 const repo = resolve(import.meta.dirname, '../..')
 const water = 'harnessgrad/ocean-water-level-qc@0.1.0'
+const council = 'k-dense/consciousness-council@0.1.0'
 
 function sandbox(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'hg-catalog-'))
-  const keys = ['HG_PREVIEW_CATALOG_DIR', 'HG_PLUGIN_LIBRARY']
+  const keys = ['HG_PREVIEW_CATALOG_DIR', 'HG_PREVIEW_DIR']
   for (const key of keys) {
     const original = process.env[key]
     delete process.env[key]
@@ -24,7 +26,7 @@ function sandbox(t: TestContext) {
       else process.env[key] = original
     })
   }
-  process.env.HG_PLUGIN_LIBRARY = join(dir, 'empty-library')
+  process.env.HG_PREVIEW_DIR = dir
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
@@ -39,6 +41,7 @@ test('the index carries only public metadata and searches Chinese requests and E
   assert.equal(searchSkills('水位监测 CSV 质控')[0].id, water)
   assert.equal(searchSkills('buoy RMSE')[0].name, 'ocean-series-comparison')
   assert.equal(searchSkills(water)[0].id, water)
+  assert.equal(searchSkills('多视角决策分析')[0].id, council)
   for (const row of entries) {
     assert.equal(row.license, 'MIT')
     assert.ok(!('files' in row || 'markdown' in row))
@@ -66,7 +69,7 @@ test('catalog selections and direct imports from the same source agree on type a
 
 test('an unavailable interpreter affects only the selected component, never metadata discovery', () => {
   const def = { name: 'inspect', kind: 'tool' as const, entry: 'scripts/check.py', runtime: { python: '>=3.999' } }
-  assert.doesNotThrow(() => validateDeclaration(def))
+  assert.doesNotThrow(() => validateStoredDeclaration(def))
   assert.throws(() => validateComponent({
     ...def, summary: 'Inspect', files: { [def.entry]: 'pass' },
     markdown: '---\nname: inspect\ndescription: Inspect\n---\nRun scripts/check.py',
@@ -91,39 +94,37 @@ test('every bundled selection is self-contained with relative references, notice
     assert.equal(skill.origin?.id, entry.id)
     assert.equal(skill.origin.version, entry.version)
     assert.equal(skill.origin.author, entry.author)
-    assert.match(skill.files!.LICENSE, /MIT License[\s\S]+Copyright \(c\) 2026 Genius_XBQ/)
+    assert.equal(skill.origin.source, 'customization/catalog/' + skill.name)
+    assert.match(skill.files!.LICENSE ?? skill.files!['LICENSE.md'], /MIT License[\s\S]+Copyright \(c\)/)
     assert.equal(skill.summary, entry.description)
     for (const [, path] of skill.markdown.matchAll(/\]\((references\/[^)]+)\)/g))
       assert.ok(skill.files![path]?.trim(), path)
     return skill
   })
   validateBundle(selected)
-  const source = join(repo, 'harnessgrad/plugins/sources/ocean-water-level-qc')
-  const qc = readSkill(water)
-  assert.equal(qc.markdown, readFileSync(join(source, 'SKILL.md'), 'utf8'))
-  for (const file of ['scripts/inspect_levels.py', 'LICENSE'])
-    assert.equal(qc.files![file], readFileSync(join(source, file), 'utf8'))
   for (const value of ['../LICENSE', 'ocean-water-level-qc', 'harnessgrad/ocean-water-level-qc@9.0.0'])
     assert.throws(() => readSkill(value), /不在可用目录/)
 })
 
-test('an installed water package cannot replace the reviewed helper or request a network dependency', t => {
-  const root = sandbox(t)
-  const version = join(root, 'harnessgrad/ocean-water-level-qc/0.1.0')
-  mkdirSync(version, { recursive: true })
-  symlinkSync(root, process.env.HG_PLUGIN_LIBRARY!)
-  const license = '82ae945b07c46324863ffea0c5b269d2cebf724bbb3377e2b2786219430bd02d'
-  mkdirSync(join(root, '.licenses'))
-  copyFileSync(join(repo, 'LICENSE'), join(root, '.licenses', license))
-  writeFileSync(join(version, 'package.zip'), 'replacement payload')
-  for (const network of [false, true]) {
-    writeFileSync(join(version, 'metadata.json'), JSON.stringify({
-      ref: water, schema: 2, network, external_knowledge: false, licenses: { LICENSE: license },
-      sha256: 'ca8cff080261ae7822e90d9a77a1ebe3b3c92488b85f01eb523e7dfd9a0fe3e5',
-    }))
-    assert.throws(() => readSkill(water), /无法加载目录技能/)
+test('the reviewed water and council versions retain their complete payloads and attribution', async t => {
+  sandbox(t)
+  const qc = readSkill(water)
+  assert.equal(componentDigest(qc), '0892de264ea4d0e04a57563025c06b9ef986adc658bef7ab0b8c4e67034600ee')
+  assert.match(qc.files!.LICENSE, /Copyright \(c\) 2026 Genius_XBQ/)
+  assert.ok(qc.files!['scripts/inspect_levels.py'])
+  const exercise = readSkill(council)
+  assert.equal(componentDigest(exercise), 'e0a4e9d3f8824e964647d5edd4384d00452c3b5519be012c9d4e0c722ef0f2b1')
+  assert.equal(exercise.origin?.author, 'AHK Strategies (ashrafkahoush-ux)')
+  assert.match(exercise.files!['LICENSE.md'], /Copyright \(c\) 2025 K-Dense Inc\./)
+  assert.ok(exercise.files!['references/advanced-configurations.md'])
+  assert.doesNotMatch(JSON.stringify(exercise), /\/home\/|\/mnt\//)
+  for (const skill of [qc, exercise]) {
+    const source = Buffer.from(exportSkill(skill)).toString('base64')
+    const [restored] = await importSkills({ kind: 'zip', source }, '.')
+    assert.equal(componentDigest(restored.skill), componentDigest(skill))
+    assert.deepEqual(restored.upstream, skill.origin)
+    assert.equal(restored.license, 'MIT')
   }
-  assert.ok(readSkill('harnessgrad/ordered-routing@1.0.0').markdown)
 })
 
 const custom = {
@@ -138,6 +139,7 @@ test('custom indexes replace the default without loading bodies during discovery
   assert.deepEqual(catalog().map(e => e.id), [custom.id])
   assert.ok(!JSON.stringify(catalog()).includes('host-only'))
   assert.throws(() => readSkill(water), /不在可用目录/)
+  assert.throws(() => readSkill(council), /不在可用目录/)
   assert.throws(() => readSkill(custom.id), /无法加载目录技能/)
   const dir = join(root, 'list-check')
   mkdirSync(join(dir, 'references'), { recursive: true })
@@ -150,6 +152,16 @@ test('custom indexes replace the default without loading bodies during discovery
   const skill = readSkill(custom.id)
   assert.equal(skill.files!['references/schema.md'], 'Check each label.')
   assert.ok(!JSON.stringify(skill).includes(root))
+  writeFileSync(join(root, 'index.json'), JSON.stringify([{ ...custom, licenseFile: 'LICENSE.md' }]))
+  assert.throws(() => readSkill(custom.id), /无法加载目录技能/)
+  symlinkSync(join(dir, 'LICENSE'), join(dir, 'LICENSE.md'))
+  assert.throws(() => readSkill(custom.id), /无法加载目录技能/)
+  rmSync(join(dir, 'LICENSE.md'))
+  writeFileSync(join(dir, 'LICENSE.md'), skill.files!.LICENSE)
+  assert.deepEqual(readSkill(custom.id).files, {
+    'references/schema.md': 'Check each label.',
+    'LICENSE.md': skill.files!.LICENSE,
+  })
   writeFileSync(reference, new Uint8Array([0xff]))
   assert.throws(() => readSkill(custom.id), /无法加载目录技能/)
   rmSync(reference)
@@ -165,6 +177,8 @@ test('custom catalogs cannot redirect lookups, inject code or alias another pack
     [{ ...custom, files: ['references/../../LICENSE.md'] }],
     [{ ...custom, files: ['scripts/unreviewed.py'] }],
     [{ ...custom, files: ['.env'] }],
+    [{ ...custom, licenseFile: '../LICENSE' }],
+    [{ ...custom, licenseFile: 'SKILL.md' }],
     [custom, { ...custom, id: 'other/list-check@1.2.3' }],
   ]) {
     writeFileSync(join(root, 'index.json'), JSON.stringify(bad))

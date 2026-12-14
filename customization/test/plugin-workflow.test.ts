@@ -112,7 +112,6 @@ test(
       ...env,
       HG_PREVIEW_DIR: dir,
       HG_PREVIEW_PROJECT_LIBRARY: join(dir, 'shared'),
-      HG_PLUGIN_LIBRARY: join(dir, 'library'),
       HG_PREVIEW_CATALOG_DIR: dir,
       HG_CUSTOMIZATION_RESEARCH: 'off',
     }

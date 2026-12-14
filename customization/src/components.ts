@@ -1,7 +1,7 @@
 import { removedComponents } from './component-selection.ts'
 import { createHash } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { basename } from 'node:path'
+import { requireDependencies } from './dependency-check.ts'
+import { hasDependencies, validateDependencies } from './import-dependencies.ts'
 import type { Harness, Skill } from '../contract.ts'
 import { componentKinds, type ComponentRequirement, type ComponentRuntime } from './component-contract.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
@@ -21,7 +21,7 @@ const fields = (value: unknown, keys: string[]) =>
 // Only deployed bytes and the execution contract determine this identity.
 // Catalog republication and ZIP export may change attribution and summaries.
 export function componentDigest(skill: Skill): string {
-  const { runtime } = skill
+  const { runtime, dependencies } = skill
   const payload = {
     name: skill.name,
     markdown: skill.markdown,
@@ -36,6 +36,15 @@ export function componentDigest(skill: Skill): string {
     harness: runtime?.harness ?? (skill.kind === 'mcp' ? 'codex' : undefined),
     python: runtime?.python,
     packages: [...(runtime?.packages ?? [])].sort(),
+    // Keep pre-inventory hashes for components with no new requirements.
+    dependencies: dependencies && hasDependencies(dependencies) ? {
+      python: [...dependencies.python].sort(),
+      packages: [...dependencies.packages].sort(),
+      commands: [...dependencies.commands].sort(),
+      services: [...dependencies.services].sort(),
+      network: dependencies.network,
+      notes: [...dependencies.notes].sort(),
+    } : undefined,
   }
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
 }
@@ -52,8 +61,7 @@ function checkRuntime(label: string, runtime: ComponentRuntime, harness?: Harnes
       !runtime.packages.every((item) => typeof item === 'string' && item.trim())
     )
       throw new Error(label + ' 的第三方依赖清单无效。')
-    if (runtime.packages.length)
-      throw new Error(label + ' 需要第三方包，当前隔离环境仅支持 Python 标准库，不会自动安装外部依赖。')
+    validateDependencies({ packages: runtime.packages, python: [], commands: [], services: [], network: false, notes: [] })
   }
   if (
     runtime.python !== undefined &&
@@ -64,27 +72,10 @@ function checkRuntime(label: string, runtime: ComponentRuntime, harness?: Harnes
 
 const pythonSpec = /^(>=)?(\d+)(?:\.(\d+))?$/
 
-// Only opening a component should depend on the installed interpreter.
-function checkPython(label: string, python: string) {
-  const version = pythonSpec.exec(python)!
-  // The actors and the isolated compiler bind the same interpreter. Inspect
-  // its symlink rather than starting a host interpreter to probe it.
-  let available
-  try {
-    available = /^python3\.(\d+)$/.exec(basename(realpathSync('/usr/bin/python3')))
-  } catch {}
-  if (!available) throw new Error(label + ' 需要 Python，当前隔离环境无法确认 Python 3 版本。')
-  const minor = Number(available[1])
-  if (
-    version[2] !== '3' ||
-    (version[3] && (version[1] ? minor < Number(version[3]) : minor !== Number(version[3])))
-  )
-    throw new Error(label + ' 需要 Python ' + python + '，当前隔离环境是 Python 3.' + minor + '。')
-}
-
 // A catalog listing can describe an entry without transferring its files.
-export function validateDeclaration(
-  skill: Pick<Skill, 'name' | 'entry' | 'kind' | 'requires' | 'runtime'>,
+type Declaration = Pick<Skill, 'name' | 'entry' | 'kind' | 'requires' | 'runtime' | 'dependencies'>
+export function validateStoredDeclaration(
+  skill: Declaration,
   harness?: Harness,
 ) {
   const { kind = 'skill', entry, runtime, requires = [] } = skill
@@ -101,6 +92,7 @@ export function validateDeclaration(
     validateSkillPath(entry)
   }
   if (runtime !== undefined) checkRuntime(skill.name, runtime, harness)
+  if (skill.dependencies !== undefined) validateDependencies(skill.dependencies)
   if (!Array.isArray(requires)) throw new Error(skill.name + ' 的 requires 应为依赖数组。')
   const seen = new Set<string>()
   for (const item of requires) {
@@ -118,9 +110,8 @@ export function validateDeclaration(
 }
 
 function checkFields(skill: Skill, harness?: Harness) {
-  validateDeclaration(skill, harness)
+  validateStoredDeclaration(skill, harness)
   if (skill.plugin !== undefined) validatePlugin(skill.plugin)
-  if (skill.runtime?.python) checkPython(skill.name, skill.runtime.python)
   const { kind, entry, history = [], derivedFrom } = skill
   if (kind === 'instruction' || kind === 'reference' || kind === 'template') {
     if (Object.keys(skill.files ?? {}).some((path) => path.startsWith('scripts/')))
@@ -158,9 +149,14 @@ function checkFields(skill: Skill, harness?: Harness) {
 }
 
 // A registry entry may be stored separately from its dependencies.
-export function validateComponent(skill: Skill, harness?: Harness): void {
+export function validateStoredComponent(skill: Skill, harness?: Harness): void {
   validateBundle([skill])
   checkFields(skill, harness)
+}
+
+export function validateComponent(skill: Skill, harness?: Harness): void {
+  validateStoredComponent(skill, harness)
+  requireDependencies(skill)
 }
 
 // Shared helpers are invoked via their public entry point, not by reaching
@@ -194,7 +190,10 @@ export function assembleComponents(
 ): Skill[] {
   validateBundle(skills)
   const installed = new Map(skills.map((skill) => [skill.name, skill]))
-  for (const skill of skills) checkFields(skill, harness)
+  for (const skill of skills) {
+    checkFields(skill, harness)
+    requireDependencies(skill)
+  }
   if (resolve) {
     // Add the mandatory closure before processing any optional edges. A
     // provider may be optional for one consumer and mandatory for another.

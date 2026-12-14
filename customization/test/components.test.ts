@@ -16,12 +16,10 @@ import { designTool } from '../src/designer.ts'
 
 const root = await mkdtemp(join(tmpdir(), 'hg-components-'))
 const prior = {
-  HG_PLUGIN_LIBRARY: process.env.HG_PLUGIN_LIBRARY,
   HG_PREVIEW_DIR: process.env.HG_PREVIEW_DIR,
   HG_PREVIEW_CATALOG_DIR: process.env.HG_PREVIEW_CATALOG_DIR,
   HG_PREVIEW_PROJECT_LIBRARY: process.env.HG_PREVIEW_PROJECT_LIBRARY,
 }
-process.env.HG_PLUGIN_LIBRARY = root
 process.env.HG_PREVIEW_DIR = root
 delete process.env.HG_PREVIEW_CATALOG_DIR
 delete process.env.HG_PREVIEW_PROJECT_LIBRARY

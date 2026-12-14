@@ -145,10 +145,17 @@ async function list(input: Install, phase: 'installed' | 'removed', instructions
     killSignal: 'SIGKILL',
   })
   const closed = new Promise<number | null>((resolve) => child.once('close', resolve))
-  const stop = () => child.kill('SIGKILL')
+  const lines = createInterface({ input: child.stdout })
+  const stop = () => {
+    // Cancellation can race the launch of the sandbox. An inherited pipe
+    // may outlive its parent even when the child has already been killed.
+    lines.close()
+    child.stdin.destroy()
+    child.stdout.destroy()
+    child.kill('SIGKILL')
+  }
   child.once('error', stop)
   child.stdin.once('error', stop)
-  const lines = createInterface({ input: child.stdout })
   const send = (message: object) => child.stdin.write(JSON.stringify(message) + '\n')
   let threadId: string | undefined
   let stopped = false

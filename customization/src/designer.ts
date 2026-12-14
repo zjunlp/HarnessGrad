@@ -275,6 +275,7 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
         prior.kind === kind &&
         prior.entry === entry &&
         isDeepStrictEqual(prior.runtime, runtime) &&
+        isDeepStrictEqual(prior.dependencies, skill.dependencies) &&
         isDeepStrictEqual(prior.requires, requires) &&
         isDeepStrictEqual(prior.files, files)
       const switched = prior?.origin && origin && prior.origin.id.split('@')[0] !== origin.id.split('@')[0]

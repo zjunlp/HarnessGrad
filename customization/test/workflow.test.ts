@@ -114,12 +114,6 @@ function scriptedAgent(decide: typeof design, visible: string[]): Pick<Engines, 
 
 async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: typeof design } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'hg-quick-test-'))
-  const library = process.env.HG_PLUGIN_LIBRARY
-  process.env.HG_PLUGIN_LIBRARY = join(dir, 'empty-library')
-  t.after(() => {
-    if (library === undefined) delete process.env.HG_PLUGIN_LIBRARY
-    else process.env.HG_PLUGIN_LIBRARY = library
-  })
   const db = join(dir, 'preview.db')
   const records = new Records(db)
   const runtime: Runtime = {

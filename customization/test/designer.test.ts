@@ -6,13 +6,13 @@ import { after, test } from 'node:test'
 import { design, designTool, type DesignerInput } from '../src/designer.ts'
 import { readSkill } from '../src/catalog.ts'
 
-// Use checked-in fixtures even when the developer has an installed plugin library.
+// Scope published entries to a fresh registry for each test process.
 const library = await mkdtemp(join(tmpdir(), 'hg-design-test-'))
 const saved = {
-  HG_PLUGIN_LIBRARY: process.env.HG_PLUGIN_LIBRARY,
+  HG_PREVIEW_DIR: process.env.HG_PREVIEW_DIR,
   HG_PREVIEW_CATALOG_DIR: process.env.HG_PREVIEW_CATALOG_DIR,
 }
-process.env.HG_PLUGIN_LIBRARY = library
+process.env.HG_PREVIEW_DIR = library
 delete process.env.HG_PREVIEW_CATALOG_DIR
 after(async () => {
   for (const [key, value] of Object.entries(saved)) {

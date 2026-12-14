@@ -15,6 +15,8 @@ export type NativePackage = {
   author?: string
   license?: string
   directories: string[]
+  services: string[]
+  dependencyNotes: string[]
 }
 
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
@@ -61,13 +63,19 @@ const descriptive = new Set([
   'interface',
   'skills',
 ])
-function warnings(data: Record<string, unknown>, gaps: Set<string>) {
+function warnings(
+  data: Record<string, unknown>,
+  gaps: Set<string>,
+  services: Set<string>,
+  notes: Set<string>,
+) {
   for (const [key, value] of Object.entries(data)) {
     if (descriptive.has(key) || !present(value)) continue
     switch (key) {
       case 'mcp':
       case 'mcpServers':
       case 'mcp_servers':
+        services.add('mcp')
         gaps.add('原生 MCP 服务未接入，工具可用性待核对。')
         break
       case 'hooks':
@@ -75,6 +83,7 @@ function warnings(data: Record<string, unknown>, gaps: Set<string>) {
         break
       case 'requires':
       case 'dependencies':
+        notes.add('尚未核验上游插件声明的依赖，请检查插件清单。')
         gaps.add(
           '尚未安装原生插件依赖' +
             identifiers(value)
@@ -85,14 +94,17 @@ function warnings(data: Record<string, unknown>, gaps: Set<string>) {
         break
       case 'extensions': {
         if (!object(value)) {
+          notes.add('未能识别上游插件的扩展要求。')
           gaps.add('未识别原生扩展。')
           break
         }
         for (const [extension, config] of Object.entries(value)) {
           const names = identifiers(extension)
-          if (extension === 'ai.iowarp.clio' && object(config)) {
+          if (!names.length) notes.add('未能识别上游插件的扩展要求。')
+          if (object(config)) {
             names.push(...identifiers(config.requires), ...identifiers(config.connections))
           }
+          for (const name of names) services.add(name)
           gaps.add('尚未接入原生扩展' + (names.length ? ' ' + names.join('、') : '') + '。')
         }
         break
@@ -150,25 +162,17 @@ export async function nativePackages(
     list.push(manifest)
     manifests.set(root, list)
   }
-  // Sibling resources are common in upstream packages. Report omissions
-  // without reading the files or copying their potentially private names.
-  const extras = new Set<string>()
   const helpers = new Set<string>()
   for (const path of paths) {
     const key = path.split('/').at(-1)!
     const dir = path.slice(0, Math.max(0, path.lastIndexOf('/')))
     if (/\.py$/.test(key) && /(^|\/)scripts\//.test(path)) helpers.add(dir)
-    if (
-      tree.has(join(dir, 'SKILL.md')) &&
-      !/^(?:SKILL\.md|component\.json|plugin\.json|(?:readme|licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?)$/i.test(
-        key,
-      )
-    )
-      extras.add(dir)
   }
   const groups: NativePackage[] = []
   for (const [root, names] of manifests) {
     const gaps = new Set<string>()
+    const services = new Set<string>()
+    const notes = new Set<string>()
     const directories = new Set([join(root, 'skills')])
     const proofs: string[][] = []
     const authors = new Set<string>()
@@ -199,18 +203,18 @@ export async function nativePackages(
       if (license && rights && license !== rights) throw new Error('原生插件清单中的许可相互冲突。')
       license ??= rights
       for (const dir of declaredPaths(data.skills, root)) directories.add(dir)
-      warnings(data, gaps)
+      warnings(data, gaps, services, notes)
       if (data.hooks === undefined && tree.has(join(root, 'hooks/hooks.json'))) gaps.add('未启用原生 Hooks。')
-      if (['mcp.json', '.mcp.json'].some((path) => tree.has(join(root, path))))
+      if (['mcp.json', '.mcp.json'].some((path) => tree.has(join(root, path)))) {
         gaps.add('原生 MCP 服务未接入，工具可用性待核对。')
+        services.add('mcp')
+      }
     }
     for (const feature of ['agents', 'commands', 'output-styles']) {
       if (paths.some((path) => path.startsWith(join(root, feature + '/'))))
         gaps.add('未启用原生目录 ' + feature + '。')
     }
     const member = (path: string) => [...directories].some((dir) => within(path, dir))
-    if ([...extras].some(member))
-      gaps.add('部分组件在 SKILL.md 旁有额外文件，未随组件收录，请检查引用是否完整。')
     if ([...helpers].some(member)) gaps.add('仅保留 Python 脚本源码，尚未验证运行依赖。')
     const source = kind === 'github' ? origin.source.toLowerCase() : origin.source
     const revision = origin.commit ?? hash([proofs, [...gaps]])
@@ -230,6 +234,8 @@ export async function nativePackages(
       author: [...authors].join('、') || undefined,
       license,
       directories: [...directories],
+      services: [...services].sort(),
+      dependencyNotes: [...notes].sort(),
     })
   }
   return groups.sort((a, b) => b.root.length - a.root.length)

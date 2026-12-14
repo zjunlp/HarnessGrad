@@ -34,10 +34,8 @@ function fixture(t: TestContext, github?: GitReader) {
     HG_PREVIEW_DIR: temp,
     HG_PREVIEW_IMPORT_DIR: join(temp, 'imports'),
     HG_PREVIEW_PROJECT_LIBRARY: join(temp, 'shared'),
-    HG_PLUGIN_LIBRARY: join(temp, 'plugins'),
     HG_PREVIEW_IMPORT_BYTES: '1048576',
   }
-  delete process.env.HG_PREVIEW_LOCAL_CATALOG
   delete process.env.HG_PREVIEW_CATALOG_DIR
   const app = Fastify()
   const remote: Record<string, Uint8Array> = {}
@@ -75,7 +73,7 @@ test('preview groups native packages without importing or enabling hooks, MCP se
     'plugins/a/custom/fields/SKILL.md': md('fields'),
     'plugins/a/custom/steps/SKILL.md': md('steps'),
     'plugins/a/custom/extra/SKILL.md': md('extra'),
-    'plugins/a/.mcp.json': 'sensitive-config',
+    'plugins/b/.mcp.json': 'sensitive-config',
     'plugins/b/.claude-plugin/plugin.json': JSON.stringify({ name: 'report', version: '1.1.0' }),
     'plugins/b/skills/fields/SKILL.md': md('fields'),
     'plugins/b/commands/other.md': 'private command body',
@@ -96,7 +94,8 @@ test('preview groups native packages without importing or enabling hooks, MCP se
   assert.equal(a.name, b.name)
   assert.notEqual(a.id, b.id)
   assert.match(a.gaps!.join(' '), /Hooks/)
-  assert.match(a.gaps!.join(' '), /MCP/)
+  assert.match(b.gaps!.join(' '), /MCP/)
+  assert.deepEqual(components.find((c) => c.pluginId === b.id)?.inventory?.dependencies.services, ['mcp'])
   assert.match(b.gaps!.join(' '), /commands/)
   assert.match(plugins.find((p) => p.name === 'service')!.gaps!.join(' '), /MCP/)
   assert.equal(components.length, 5)
@@ -172,7 +171,9 @@ test('local package version and capability-only changes create new drafts while 
   assert.equal(row.plugin?.format, 'native')
   assert.match(row.plugin!.gaps!.join(' '), /ai.iowarp.clio.*grids.*ocean/)
   assert.doesNotMatch(first.body, /do-not-copy/)
-  await post(row.key + '/publish', { reviewed: true })
+  assert.deepEqual(row.inventory?.dependencies.services, ['ai.iowarp.clio', 'grids', 'ocean'])
+  assert.equal(row.availability?.status, 'blocked')
+  assert.equal((await post(row.key + '/publish', { reviewed: true })).statusCode, 409)
   assert.deepEqual((await post(row.key + '/update')).json().created, [])
   write('1.1.0', { requires: ['tools'] })
   const update = await post(row.key + '/update')
@@ -182,12 +183,13 @@ test('local package version and capability-only changes create new drafts while 
   assert.equal(changed.plugin!.id, row.plugin!.id)
   assert.notEqual(changed.plugin!.revision, row.plugin!.revision)
   assert.match(changed.plugin!.gaps!.join(' '), /tools/)
+  assert.match(changed.inventory!.dependencies.notes.join(' '), /上游插件/)
   write('2.0.0')
   const next = await post(row.key + '/update')
   assert.equal(next.json<RegistryList>().entries[0].plugin!.version, '2.0.0')
   rmSync(manifest)
   assert.equal((await post(row.key + '/update')).statusCode, 409)
-  assert.deepEqual(readPublished(row.id)?.plugin, row.plugin)
+  assert.equal(readPublished(row.id), undefined)
 })
 
 test('GitHub selection verifies the inspected commit and only opens selected attachments and ancestors', async (t) => {
@@ -258,7 +260,7 @@ test('the whole delivery, individual ZIP and public index retain the same attrib
         version: '3.2.1',
         author: 'Author',
         license: 'MIT',
-        mcpServers: { secret: { env: { SECRET: 'do-not-copy' } } },
+        hooks: { start: { env: { SECRET: 'do-not-copy' } } },
       }),
       'skills/a/SKILL.md': md('a'),
       'skills/b/SKILL.md': md('b'),
@@ -352,18 +354,22 @@ test('preview marks unsupported members, ignores example manifests and imports j
   const input = { kind: 'zip' as const, source }
   const inspection = await inspectSource(input, '')
   assert.equal(inspection.plugins.length, 1)
-  assert.match(inspection.plugins[0].gaps!.join(' '), /额外文件/)
+  assert.doesNotMatch(inspection.plugins[0].gaps?.join(' ') ?? '', /额外文件/)
   const valid = inspection.components.filter((c) => !c.problem)
   assert.deepEqual(
     valid.map((c) => c.name),
-    ['manual'],
+    ['manual', 'extra'],
   )
+  assert.match(valid[1].inventory!.files.find((f) => f.path === 'scripts/run.sh')!.reason!, /Shell/)
   for (const { subdir } of inspection.components.filter((c) => c.problem)) {
     await assert.rejects(importSkills({ ...input, subdirs: [subdir] }, ''))
   }
-  const [item] = await importSkills({ ...input, subdirs: valid.map((c) => c.subdir) }, '')
+  const [item] = await importSkills({ ...input, subdirs: [valid[0].subdir] }, '')
   assert.deepEqual(item.skill.plugin, inspection.plugins[0])
-  assert.deepEqual(item.skill.files, { 'assets/plugin.json': '{"example": true}' })
+  assert.deepEqual(item.skill.files, {
+    'assets/plugin.json': '{"example": true}',
+    'extra.vl.json': '{"example": true}',
+  })
 })
 
 test('GitHub requests a lightweight commit ID, accepts compressed trees and rejects partial data', async (t) => {
@@ -411,4 +417,44 @@ test('GitHub requests a lightweight commit ID, accepts compressed trees and reje
   corrupt = true
   await assert.rejects(importSkills(input, ''))
   assert.equal(calls.length, 5)
+})
+
+test('unsupported helpers remain private and block publication, while test scripts do not block use', async (t) => {
+  const { app, post } = fixture(t)
+  const input = {
+    kind: 'zip',
+    batch: true,
+    source: zip({
+      'shell/SKILL.md': md('shell'),
+      'shell/scripts/prepare.sh': 'never execute',
+      'docs/SKILL.md': md('docs'),
+      'docs/tests/check.sh': 'test fixture',
+      'docs/tests/requirements.txt': 'not-a-runtime-dependency',
+    }),
+  }
+  const result = await post('import', input)
+  assert.equal(result.statusCode, 200, result.body)
+  const { entries } = result.json<RegistryList>()
+  const shell = entries.find((row) => row.name === 'shell')!
+  assert.equal(shell.availability?.status, 'blocked')
+  assert.match(shell.availability!.reasons.join(' '), /Shell/)
+  const docs = entries.find((row) => row.name === 'docs')!
+  assert.equal(docs.availability?.status, 'ready')
+  assert.equal((await post(shell.key + '/publish', { reviewed: true })).statusCode, 409)
+  assert.equal((await post(docs.key + '/publish', { reviewed: true })).statusCode, 200)
+  assert.equal(readPublished(shell.id), undefined)
+  assert.deepEqual(
+    registryCatalog().map((item) => item.name),
+    ['docs'],
+  )
+  for (const row of [shell, docs]) {
+    assert.equal(row.hasOriginals, true)
+    const detail = await app.inject(root + '/' + row.key)
+    assert.deepEqual(detail.json().skill.files, {})
+    const original = await app.inject(root + '/' + row.key + '/originals')
+    assert.equal(original.statusCode, 200)
+    const files = unzipSync(original.rawPayload)
+    const index = JSON.parse(strFromU8(files['index.json']))
+    assert.equal(strFromU8(files[index.files[0].stored]), row === shell ? 'never execute' : 'test fixture')
+  }
 })

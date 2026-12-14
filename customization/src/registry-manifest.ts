@@ -3,8 +3,9 @@ import { validateExpectedFile } from './file-content.ts'
 import type { ComponentDeclaration } from './registry-contract.ts'
 import type { Origin, Skill } from '../contract.ts'
 import { portableOrigin } from './delivery.ts'
-import { validateComponent, validateDeclaration } from './components.ts'
+import { validateStoredComponent, validateStoredDeclaration } from './components.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
+import { validateDependencies } from './import-dependencies.ts'
 import { privateContent } from './planner-data.ts'
 
 // Only copy portable, component-level fields. A delivery may include an
@@ -16,7 +17,7 @@ type Receipt = Omit<Partial<Skill>, 'files'> & {
   sha256?: string
 }
 
-const declaredFields = ['kind', 'entry', 'requires', 'runtime']
+const declaredFields = ['kind', 'entry', 'requires', 'runtime', 'dependencies']
 const receiptFields = [
   ...declaredFields,
   'name',
@@ -55,21 +56,22 @@ function fields(value: unknown, allowed: string[]) {
 // overrides. The component validator checks actual entry contents and pins.
 export function declaration(value: unknown, name: string): ComponentDeclaration {
   if (!fields(value, declaredFields))
-    throw new Error('请核对组件声明，只支持 kind、entry、requires 和 runtime。')
+    throw new Error('请核对组件声明，只支持 kind、entry、requires、runtime 和 dependencies。')
   const declared = value as ComponentDeclaration
   if (declared.kind === undefined) throw new Error('组件声明缺少 kind。')
-  validateDeclaration({ name, ...declared })
+  validateStoredDeclaration({ name, ...declared })
   return componentInfo(declared)
 }
 
 export function componentInfo(
-  skill: Pick<Skill, 'kind' | 'entry' | 'requires' | 'runtime'>,
+  skill: Pick<Skill, 'kind' | 'entry' | 'requires' | 'runtime' | 'dependencies'>,
 ): ComponentDeclaration {
-  const { kind = 'skill', entry, requires, runtime } = skill
+  const { kind = 'skill', entry, requires, runtime, dependencies } = skill
   return {
     kind,
     ...(entry !== undefined && { entry }),
     ...(requires !== undefined && { requires }),
+    ...(dependencies !== undefined && { dependencies }),
     ...(kind === 'mcp'
       ? { runtime: { ...runtime, harness: 'codex' as const } }
       : runtime !== undefined && { runtime }),
@@ -109,6 +111,7 @@ export function receipts(text: string | undefined) {
     )
       throw new Error('组件清单路径或文件列表不符。')
     if (row.plugin !== undefined) checkedPlugin(row.plugin)
+    if (row.dependencies !== undefined) validateDependencies(row.dependencies)
     rows.set(row.path, row)
   }
   if (
@@ -124,7 +127,7 @@ export function restoreReceipt(skill: Skill, row?: Receipt, sidecar?: string) {
   const stated = sidecar === undefined ? undefined : declaration(parseMetadata(sidecar), skill.name)
   if (!row) {
     if (stated) Object.assign(skill, stated)
-    validateComponent(skill)
+    validateStoredComponent(skill)
     return
   }
   const files = ['SKILL.md', ...Object.keys(skill.files ?? {})].sort()
@@ -139,9 +142,10 @@ export function restoreReceipt(skill: Skill, row?: Receipt, sidecar?: string) {
   if (row.entry !== undefined) skill.entry = row.entry
   if (row.requires !== undefined) skill.requires = row.requires
   if (row.runtime !== undefined) skill.runtime = row.runtime
+  if (row.dependencies !== undefined) skill.dependencies = row.dependencies
   if (row.derivedFrom !== undefined) skill.derivedFrom = cleanOrigin(row.derivedFrom)
   if (row.history !== undefined) skill.history = row.history.map(({ name, sha256 }) => ({ name, sha256 }))
-  validateComponent(skill)
+  validateStoredComponent(skill)
   const contract = componentInfo(skill)
   if (stated && !isDeepStrictEqual(contract, stated))
     throw new Error('组件声明 component.json 与交付清单不一致。')

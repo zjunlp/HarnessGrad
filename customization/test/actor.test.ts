@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import { runActor, type ActorInput } from '../src/actor.ts'
+import { readSkill } from '../src/catalog.ts'
 import { installations } from '../src/codex.ts'
 
 const native = { skip: process.env.HG_CODEX_BIN ? false : 'Set HG_CODEX_BIN to the native Codex executable' }
@@ -276,13 +277,8 @@ with data.open(encoding='utf-8') as f:
 })
 
 test('the catalog water-level helper can process a private scratch CSV', native, async t => {
-  const source = new URL('../../harnessgrad/plugins/sources/ocean-water-level-qc/', import.meta.url)
   const script = 'scripts/inspect_levels.py'
-  const water = {
-    name: 'ocean-water-level-qc', summary: '水位质控',
-    markdown: await readFile(new URL('SKILL.md', source), 'utf8'),
-    files: { [script]: await readFile(new URL(script, source), 'utf8') },
-  }
+  const water = readSkill('harnessgrad/ocean-water-level-qc@0.1.0')
   const commands = [
     'cat .agents/skills/ocean-water-level-qc/SKILL.md',
     "printf 'observed_at,water_level\\n2026-01-01T00:00Z,1\\n2026-01-01T01:00Z,\\n' > observations.csv",

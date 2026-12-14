@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { Skill } from '../contract.ts'
-import { validateComponent } from './components.ts'
+import { validateComponent, validateStoredComponent } from './components.ts'
 import { pythonIsolation } from './python-isolation.ts'
 
 // Permit sibling helper imports only after installing the process policy.
@@ -39,7 +39,10 @@ function configuration(skills: Skill[], project?: string) {
   if (!servers.length) return ''
   const runtime = libraries(Boolean(project))
   return servers.map(server => {
-    validateComponent(server, 'codex')
+    // Reading a portable manifest never starts a server. Keep it reviewable
+    // when a target dependency is unavailable on this machine.
+    if (project) validateComponent(server, 'codex')
+    else validateStoredComponent(server, 'codex')
     const { name, entry } = server
     const root = project ?? '/work'
     const relative = '.agents/skills/' + name

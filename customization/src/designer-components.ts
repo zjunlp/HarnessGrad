@@ -40,7 +40,7 @@ export const componentSchema = {
   runtime: {
     type: 'object',
     additionalProperties: false,
-    description: '仅列出实际需要的运行环境。当前只支持 Python 3 标准库，不安装第三方包。',
+    description: '新写脚本请使用 Python 3 标准库。派生版本沿用导入组件已核对的第三方包，不安装新依赖。',
     properties: {
       harness: { type: 'string', enum: ['codex', 'pi'] },
       python: { type: 'string', description: '如 3 或 >=3.9。' },
@@ -182,6 +182,10 @@ export function authorComponent(
   if (draft.handler !== undefined && kind !== 'mcp') throw new Error('仅 mcp 组件使用 handler。')
   const requires = draft.requires === undefined ? base?.requires : draft.requires
   let runtime = draft.runtime === undefined && kind === base?.kind ? base?.runtime : draft.runtime
+  const approved = base?.runtime?.packages ?? []
+  if (Array.isArray(runtime?.packages) && runtime.packages.some((item) => !approved.includes(item)))
+    throw new Error('新写脚本仅用 Python 标准库，不可自行添加第三方包。')
+  if (approved.length) runtime = { ...runtime, packages: approved }
   // Preserve upstream notices without making licenses editable by the model.
   const attachments = Object.entries(base?.files ?? {})
   const files = Object.fromEntries(attachments.filter(([path]) => !path.includes('/')))
@@ -232,6 +236,7 @@ export function authorComponent(
     ...(entry !== undefined && { entry }),
     ...(requires !== undefined && { requires }),
     ...(runtime !== undefined && { runtime }),
+    ...(base?.dependencies && { dependencies: base.dependencies }),
     ...(Object.keys(files).length && { files }),
   }
   if (base && origin) {

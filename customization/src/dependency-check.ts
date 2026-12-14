@@ -1,0 +1,74 @@
+import { realpathSync } from 'node:fs'
+import { basename } from 'node:path'
+import type { Skill } from '../contract.ts'
+import type { Availability } from './registry-contract.ts'
+import { inspectPackages, matchesVersion, skillPackages } from './dependency-runtime.ts'
+import { isUnsupportedScript, validateDependencies } from './import-dependencies.ts'
+
+type Declaration = Pick<Skill, 'kind' | 'runtime' | 'dependencies'>
+
+// Only commands bound into both offline answer environments. PATH on the
+// host and a plugin's own command suggestions cannot extend this set.
+const commands = new Set(['bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'python3'])
+
+export function dependencyStatus(component: Declaration, inspect = inspectPackages): Availability {
+  const { dependencies, runtime } = component
+  if (dependencies) validateDependencies(dependencies)
+  const errors: string[] = []
+  const pending: string[] = []
+  const packages = skillPackages(component)
+  const specs = new Set(dependencies?.python)
+  if (runtime?.python) specs.add(runtime.python)
+  if (packages.length || specs.size || dependencies?.commands.includes('python3')) {
+    // The actors expose this interpreter, independent of the service's PATH.
+    let python
+    try {
+      python = /^python(3\.\d+)$/.exec(basename(realpathSync('/usr/bin/python3')))?.[1]
+    } catch {}
+    if (!python) errors.push('隔离环境无法确认 Python 3 版本。')
+    else
+      for (const spec of specs)
+        if (!matchesVersion(python, spec))
+          errors.push('需要 Python ' + spec + '，隔离环境为 ' + python + '。')
+  }
+  if (packages.length) {
+    if (component.kind === 'mcp') errors.push('本地 MCP 服务仅支持 Python 标准库。')
+    else {
+      const result = inspect(packages)
+      const missing = result.missing.filter((p) => !result.invalid.includes(p))
+      if (missing.length)
+        errors.push(
+          (result.configured
+            ? '隔离环境缺少匹配的第三方包'
+            : '仅有标准库，请配置 HG_PREVIEW_SKILL_PACKAGES 提供第三方包') +
+            ' ' +
+            missing.join('、') +
+            '。',
+        )
+      if (result.invalid.length) pending.push('无法静态核验第三方包要求 ' + result.invalid.join('、') + '。')
+    }
+  }
+  if (dependencies) {
+    const absent = dependencies.commands.filter((c) => component.kind === 'mcp' || !commands.has(c))
+    if (absent.length) errors.push('隔离环境未提供命令 ' + absent.join('、') + '。')
+    if (dependencies.services.length)
+      errors.push('隔离环境未接入服务 ' + dependencies.services.join('、') + '。')
+    if (dependencies.network) errors.push('组件需要联网，试用环境禁止外网访问。')
+    errors.push(...dependencies.notes.filter(isUnsupportedScript))
+    if (dependencies.notes.some((note) => !isUnsupportedScript(note)))
+      pending.push('请先核实未能解析的依赖说明。')
+  }
+  if (errors.length || pending.length)
+    return { status: errors.length ? 'blocked' : 'unverified', reasons: [...errors, ...pending] }
+  return {
+    status: 'ready',
+    reasons: packages.length
+      ? ['已核对发行包名称与版本。试用会只读挂载整个依赖目录，间接依赖和实际兼容性仍需试用确认。']
+      : [],
+  }
+}
+
+export function requireDependencies(skill: Declaration & { name: string }) {
+  const status = dependencyStatus(skill)
+  if (status.status !== 'ready') throw new Error(skill.name + ' ' + status.reasons.join(' '))
+}

@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
-import { searchSkills } from './catalog.ts'
+import { readSkill, searchSkills } from './catalog.ts'
 import { exportSkill } from './delivery.ts'
 import { Registry, importsRoot } from './registry-store.ts'
+import { packageSnapshot } from './dependency-runtime.ts'
+import { dependencyStatus } from './dependency-check.ts'
 import { fromIndex, release, readIndex, type ReleaseReader } from './registry-release.ts'
 import type { ImportInput, ReleaseInput, RegistryEntry } from './registry-contract.ts'
 import { importSkills, inspectSource, type GitReader } from './registry-source.ts'
@@ -35,6 +37,10 @@ export function registerRegistry(
     const item = registry().get(key, projectId)
     if (!item) throw new RequestError(404, '没有找到该组件版本。')
     return item
+  }
+  function requireReady(entry: RegistryEntry) {
+    if (entry.availability?.status !== 'ready')
+      throw new RequestError(409, entry.availability?.reasons.join(' ') || '请先核验组件和运行依赖。')
   }
   async function load(input: ImportInput, projectId?: string, prior?: RegistryEntry) {
     if (input.scope === 'project' && !projectId)
@@ -76,6 +82,19 @@ export function registerRegistry(
     }
   }
 
+  app.get('/api/preview/catalog', async (req, reply) => {
+    const { id } = req.query as { id?: string }
+    const projectId = project(req)
+    reply.header('Cache-Control', 'no-store')
+    if (id === undefined) return searchSkills('', projectId)
+    if (typeof id !== 'string' || !id) throw new RequestError(400, '请选择要查看的组件。')
+    try {
+      const { markdown, files } = readSkill(id, projectId)
+      return { markdown, files }
+    } catch {
+      throw new RequestError(404, '组件不可用，请刷新目录后再试。')
+    }
+  })
   app.get(root, async (req) => list(project(req)))
   app.post<{ Body: { source: string } }>(root + '/index', async (req) => {
     try {
@@ -131,7 +150,17 @@ export function registerRegistry(
   app.post<{ Body: ImportInput }>(root + '/inspect', { schema }, async (req) => {
     project(req)
     try {
-      return await inspectSource(req.body, importsRoot(), github)
+      const result = await inspectSource(req.body, importsRoot(), github)
+      const inspect = packageSnapshot()
+      for (const choice of result.components) {
+        const status = dependencyStatus({ dependencies: choice.inventory?.dependencies }, inspect)
+        choice.availability = choice.problem
+          ? { status: 'blocked', reasons: [choice.problem] }
+          : status.status === 'ready'
+            ? { status: 'unverified', reasons: ['预览未读取完整附件，请在导入后核验。'] }
+            : status
+      }
+      return result
     } catch (error) {
       throw new RequestError(
         400,
@@ -156,15 +185,30 @@ export function registerRegistry(
       const { entry } = get(req.params.key, projectId)
       if (action === 'publish' && req.body?.reviewed !== true)
         throw new RequestError(400, '请先审核完整内容、脚本和分发许可。')
+      if (action === 'publish') requireReady(entry)
       if (!registry().change(entry.key, action === 'publish' ? 'published' : 'withdrawn', projectId))
         throw new RequestError(409, '当前版本状态已改变，请刷新后重试。')
       flow.runtime.status.catalog = searchSkills('')
       return list(projectId)
     })
   }
+  app.get<ByKey>(byKey + '/originals', async (req, reply) => {
+    const result = registry().originals(req.params.key, project(req))
+    if (!result) throw new RequestError(404, '该版本没有可在当前私有库下载的原件。')
+    const { entry, archive } = result
+    return reply
+      .type('application/zip')
+      .header('Cache-Control', 'private, no-store')
+      .header(
+        'Content-Disposition',
+        'attachment; filename="' + entry.name + '-' + entry.version + '-originals.zip"',
+      )
+      .send(Buffer.from(archive))
+  })
   app.get<ByKey>(byKey + '/download', async (req, reply) => {
     const { entry, skill } = get(req.params.key, project(req))
     if (entry.state !== 'published') throw new RequestError(409, '只能下载已发布的版本。')
+    requireReady(entry)
     return reply
       .type('application/zip')
       .header('Content-Disposition', 'attachment; filename="' + entry.name + '-' + entry.version + '.zip"')

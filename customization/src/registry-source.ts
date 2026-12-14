@@ -1,18 +1,21 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import https from 'node:https'
-import { basename, join, posix, relative, resolve } from 'node:path'
+import { basename, join, relative, resolve } from 'node:path'
 import { pipeline } from 'node:stream'
 import { json, text } from 'node:stream/consumers'
 import { createGunzip } from 'node:zlib'
 import { unzipSync } from 'fflate'
 import { isDeepStrictEqual } from 'node:util'
+import type { ImportInventory } from './import-contract.ts'
+import { detectDependencies, hasDependencies } from './import-dependencies.ts'
+import { asText, checkPlan, collectFiles, planFiles } from './import-files.ts'
 import { componentDigest } from './components.ts'
 import { receipts, restoreReceipt } from './registry-manifest.ts'
 import type { Skill, Origin } from '../contract.ts'
 import { projectFiles } from './delivery.ts'
 import { validateBundle, validateSkillPath } from './bundle-files.ts'
-import { checkMit, readRegular } from './local-library.ts'
+import { checkMit, readRegular } from './catalog-files.ts'
 
 import { nativePackages, ownerOf } from './registry-native.ts'
 import type { ImportInput, ReleasedSkill, RegistryInspection } from './registry-contract.ts'
@@ -21,6 +24,8 @@ import { privateContent } from './planner-data.ts'
 
 export type Imported = {
   skill: Skill
+  inventory?: ImportInventory
+  archive?: Record<string, string>
   upstream?: Origin
   componentSha256?: string
   source: string
@@ -178,7 +183,6 @@ function zipFiles(bytes: Uint8Array) {
   return new Map(Object.entries(payload).map(([name, value]) => [name, async () => value]))
 }
 
-const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
 function frontmatter(text: string, field: string) {
   const header = text.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
   const lines = header.split(/\r?\n/)
@@ -224,46 +228,16 @@ function checkRelease(
     throw new Error('公开组件包文件与清单不一致。')
 }
 
-function attachmentPaths(files: FileMap, prefix: string, markdown: string) {
-  if (
-    /^(?:hooks|mcp-servers|allowed-tools|context|agent):/im.test(
-      markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? '',
-    )
-  )
-    throw new Error('组件的 SKILL.md 头部声明了不支持的工具或运行时能力。')
-  const attachments: string[] = []
-  for (const path of files.keys()) {
-    if (!path.startsWith(prefix)) continue
-    const key = path.slice(prefix.length)
-    if (/^component\.json$/i.test(key) && key !== 'component.json')
-      throw new Error('组件声明文件名应为 component.json。')
-    if (!notice.test(key) && !/^(?:references|scripts|assets)\//i.test(key)) continue
-    validateSkillPath(key)
-    attachments.push(key)
-  }
-  return attachments
-}
-
-async function assemble(files: FileMap, subdir: string, decode: (path: string) => Promise<string>) {
+async function assemble(files: FileMap, subdir: string, read: (path: string) => Promise<Uint8Array>) {
   const prefix = subdir ? subdir + '/' : ''
-  const markdown = await decode(prefix + 'SKILL.md')
+  const markdown = asText(await read(prefix + 'SKILL.md'))
   const name = frontmatter(markdown, 'name') ?? ''
   const summary = frontmatter(markdown, 'description') ?? ''
   const header = markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
   const upstreamVersion = header.match(/^[ \t]*version:[ \t]*['"]?([\w.+-]+)/m)?.[1]
-  const attachments: Record<string, string> = {}
-  for (const key of attachmentPaths(files, prefix, markdown)) attachments[key] = await decode(prefix + key)
-  // A repository often keeps one notice above a set of sibling skills.
-  for (let parent = subdir; parent;) {
-    const next = posix.dirname(parent)
-    parent = next === '.' ? '' : next
-    const prefix = parent ? parent + '/' : ''
-    for (const path of files.keys()) {
-      const key = path.slice(prefix.length)
-      if (path.startsWith(prefix) && notice.test(key) && !(key in attachments))
-        attachments[key] = await decode(path)
-    }
-  }
+  const plan = planFiles(files, subdir)
+  checkPlan(plan, markdown)
+  const { attachments, inventory, archive } = await collectFiles(plan, read)
   const skill: Skill = { name, markdown, summary, files: attachments }
   const license = Object.keys(attachments).find((s) => /^licen[sc]e/i.test(s))
   const declared = frontmatter(markdown, 'license')
@@ -276,7 +250,14 @@ async function assemble(files: FileMap, subdir: string, decode: (path: string) =
       /* Preserve the actual text for review. */
     }
   }
-  return { skill, subdir: subdir || undefined, upstreamVersion, license: mit ? 'MIT' : undefined }
+  return {
+    skill,
+    inventory,
+    ...(archive && { archive }),
+    subdir: subdir || undefined,
+    upstreamVersion,
+    license: mit ? 'MIT' : undefined,
+  }
 }
 
 async function openSource(input: ImportInput, root: string, archive: Uint8Array | undefined, get: GitReader) {
@@ -309,19 +290,24 @@ async function openSource(input: ImportInput, root: string, archive: Uint8Array 
     .filter((path) => basename(path) === 'SKILL.md' && safePath(path) && (!dir || path.startsWith(dir + '/')))
     .map((path) => path.slice(0, -'SKILL.md'.length).replace(/\/$/, ''))
   let size = 0
-  const decode = async (path: string) => {
+  const cache = new Map<string, Uint8Array>()
+  const read = async (path: string) => {
+    const cached = cache.get(path)
+    if (cached) return cached
     const bytes = await files.get(path)!()
     size += bytes.byteLength
     checkBytes(size)
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    cache.set(path, bytes)
+    return bytes
   }
+  const decode = async (path: string) => asText(await read(path))
   const hasManifest =
     files.has('manifest.json') && (bytes || roots.some((path) => path.startsWith('skills/')))
   const components = receipts(hasManifest ? await decode('manifest.json') : undefined)
   const source: Pick<Imported, 'source' | 'commit' | 'ref' | 'author'> = origin
   const packages = (selected?: string[]) =>
     nativePackages([...files.keys()].filter(safePath), decode, source, input.kind, dir, selected)
-  return { files, origin: source, roots, components, dir, decode, bytes, packages }
+  return { files, origin: source, roots, components, dir, read, decode, bytes, packages }
 }
 
 // Discovery is read-only. It opens manifests and Skill headers but never
@@ -339,14 +325,24 @@ export async function inspectSource(
   for (const subdir of roots) {
     const prefix = subdir ? subdir + '/' : ''
     const text = await decode(prefix + 'SKILL.md')
-    const plugin = components.get(subdir)?.plugin ?? ownerOf(groups, subdir)?.plugin
+    const parent = ownerOf(groups, subdir)
+    const receipt = components.get(subdir)
+    const plugin = receipt?.plugin ?? parent?.plugin
     if (plugin) plugins.set(plugin.id, plugin)
     const name = frontmatter(text, 'name') ?? ''
     const description = frontmatter(text, 'description') ?? ''
     let problem: string | undefined
+    let inventory: ImportInventory | undefined
     try {
-      attachmentPaths(files, prefix, text)
-      validateBundle([{ name, markdown: text, summary: description }])
+      const plan = planFiles(files, subdir)
+      const skill = { name, markdown: text, summary: description, dependencies: receipt?.dependencies }
+      inventory = {
+        phase: 'preview',
+        files: plan.map(({ source, ...row }) => row),
+        dependencies: detectDependencies(skill, parent?.services, plan, parent?.dependencyNotes),
+      }
+      checkPlan(plan, text)
+      validateBundle([skill])
     } catch (error) {
       problem = error instanceof Error ? error.message : '组件格式不受支持。'
     }
@@ -355,6 +351,7 @@ export async function inspectSource(
       name: name || basename(subdir) || 'SKILL.md',
       description,
       pluginId: plugin?.id,
+      ...(inventory && { inventory }),
       ...(problem && { problem }),
     })
   }
@@ -374,7 +371,7 @@ export async function importSkills(
   get: GitReader = github,
   release?: ReleasedSkill,
 ) {
-  const { files, origin, roots, components, dir, decode, bytes, packages } = await openSource(
+  const { files, origin, roots, components, dir, read, decode, bytes, packages } = await openSource(
     input,
     root,
     archive,
@@ -402,7 +399,7 @@ export async function importSkills(
     if (!files.has(prefix + 'SKILL.md')) throw new Error('交付清单引用了缺失的组件。')
     const receipt = components.get(path)
     if (!selectedPaths.has(path) && receipt?.kind !== 'instruction' && receipt?.kind !== 'mcp') continue
-    const item = await assemble(files, path, decode)
+    const item = await assemble(files, path, read)
     const sidecar = prefix + 'component.json'
     const upstream = restoreReceipt(
       item.skill,
@@ -413,6 +410,15 @@ export async function importSkills(
     if (parent && receipt && !isDeepStrictEqual(receipt.plugin, parent.plugin))
       throw new Error('原生插件与交付清单中的来源不一致。')
     if (parent) item.skill.plugin = parent.plugin
+    const dependencies = detectDependencies(
+      item.skill,
+      parent?.services,
+      item.inventory,
+      parent?.dependencyNotes,
+    )
+    // A receipt binds the original digest. Keep any newly discovered
+    // requirements in the inventory for review without rewriting its pins.
+    if (!receipt && hasDependencies(dependencies)) item.skill.dependencies = dependencies
     const componentSha256 = componentDigest(item.skill)
     if (receipt?.sha256 !== undefined && componentSha256 !== receipt.sha256)
       throw new Error('组件摘要与交付清单不一致。')
@@ -424,6 +430,7 @@ export async function importSkills(
     items.push({
       ...origin,
       ...item,
+      inventory: { phase: 'imported', files: item.inventory, dependencies },
       upstream,
       componentSha256,
       upstreamVersion: attribution?.version ?? item.upstreamVersion ?? parent?.plugin.version,

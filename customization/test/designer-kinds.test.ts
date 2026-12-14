@@ -13,12 +13,11 @@ import { Registry } from '../src/registry-store.ts'
 
 const root = await mkdtemp(join(tmpdir(), 'hg-design-kinds-'))
 const saved = new Map(
-  ['HG_PLUGIN_LIBRARY', 'HG_PREVIEW_DIR', 'HG_PREVIEW_CATALOG_DIR', 'HG_PREVIEW_PROJECT_LIBRARY'].map((k) => [
+  ['HG_PREVIEW_DIR', 'HG_PREVIEW_CATALOG_DIR', 'HG_PREVIEW_PROJECT_LIBRARY'].map((k) => [
     k,
     process.env[k],
   ]),
 )
-process.env.HG_PLUGIN_LIBRARY = root
 process.env.HG_PREVIEW_DIR = root
 delete process.env.HG_PREVIEW_CATALOG_DIR
 delete process.env.HG_PREVIEW_PROJECT_LIBRARY
