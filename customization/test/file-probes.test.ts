@@ -12,26 +12,43 @@ const original = {
   outputs: { 'report.json': '{"total":6}', '备注.txt': '私有旧答案' },
 }
 const previous: Check = {
-  label: '私有题号', prompt: '按费率汇总。', expected: '私有规则', match: 'exact',
-  purpose: '私有考点', fileTask: original,
+  label: '私有题号',
+  prompt: '按费率汇总。',
+  expected: '私有规则',
+  match: 'exact',
+  purpose: '私有考点',
+  fileTask: original,
 }
 const inputs = {
   'data/金额.csv': 'id,n\n02,4\n03,5\n',
   'rates.json': '[{"rate":3,"id":"02"},{"id":"03","rate":4}]',
 }
 const outputs = { 'report.json': '{"total":32}', '备注.txt': ' 新答案\n' }
-const check: Check = { ...previous, fileTask: { inputs, outputs } }
+const check: Check = { ...previous, purpose: '多行汇总', fileTask: { inputs, outputs } }
 const probe = {
-  previous: [previous], model: { baseUrl: 'https://example.invalid', model: 'fixture', apiKey: 'fixture-token' },
-  signal: new AbortController().signal, goal: '业务要求', reference: '内部资料', purpose: '多行汇总', feedback: '覆盖多个编号',
+  previous: [previous],
+  model: { baseUrl: 'https://example.invalid', model: 'fixture', apiKey: 'fixture-token' },
+  signal: new AbortController().signal,
+  goal: '业务要求',
+  reference: '内部资料',
+  purpose: '多行汇总',
+  feedback: '覆盖多个编号',
 }
-const accepted = { evidence: 'accept', information: 'accept', independence: 'accept', answer: 'accept', format: 'accept' }
+const accepted = {
+  evidence: 'accept',
+  information: 'accept',
+  independence: 'accept',
+  answer: 'accept',
+  format: 'accept',
+}
 
 test('a file probe keeps the public prompt and separates input creation from independent derivation', async () => {
   const calls: DecisionInput[] = []
   let usage = 0
-  const onUsage = () => { usage++ }
-  const generated = await createFileProbe({ ...probe, onUsage }, async request => {
+  const onUsage = () => {
+    usage++
+  }
+  const generated = await createFileProbe({ ...probe, onUsage }, async (request) => {
     calls.push(request)
     assert.equal(request.signal, probe.signal)
     request.onUsage?.({ input: 1, output: 1 })
@@ -41,13 +58,18 @@ test('a file probe keeps the public prompt and separates input creation from ind
       assert.equal(request.tool.name, 'submit_file_inputs')
       assert.deepEqual(request.context, {
         previous: [{ prompt: previous.prompt, inputs: original.inputs, outputs: Object.keys(outputs) }],
-        purpose: probe.purpose, feedback: probe.feedback,
+        purpose: probe.purpose,
+        feedback: probe.feedback,
       })
       return { inputs }
     }
     assert.equal(request.tool.name, 'submit_file_outputs')
     assert.deepEqual(request.context, {
-      goal: probe.goal, reference: probe.reference, prompt: previous.prompt, inputs, outputs: Object.keys(outputs),
+      goal: probe.goal,
+      reference: probe.reference,
+      prompt: previous.prompt,
+      inputs,
+      outputs: Object.keys(outputs),
     })
     return { outputs }
   })
@@ -59,7 +81,12 @@ test('a file probe keeps the public prompt and separates input creation from ind
 
 test('wrong input names, fields, types and semantic repeats are retryable before any derivation', async () => {
   for (const invalid of [
-    undefined, null, [], {}, { ...inputs, extra: '' }, { ...inputs, 'rates.json': 42 },
+    undefined,
+    null,
+    [],
+    {},
+    { ...inputs, extra: '' },
+    { ...inputs, 'rates.json': 42 },
     { ...inputs, 'rates.json': '[{"rate":"3","id":"02"}]' },
     { ...inputs, 'rates.json': '[{"rate":3,"name":"02"}]' },
     { ...inputs, 'rates.json': '[{"rate":3,"rate":1,"id":"02"}]' },
@@ -69,36 +96,59 @@ test('wrong input names, fields, types and semantic repeats are retryable before
     { 'data/金额.csv': 'id,n\r\n"01",3', 'rates.json': '[{"rate":2.0,"id":"01"}]' },
   ]) {
     let count = 0
-    await assert.rejects(createFileProbe(probe, async () => {
-      count++
-      return { inputs: invalid }
-    }), SubmissionIssue)
+    await assert.rejects(
+      createFileProbe(probe, async () => {
+        count++
+        return { inputs: invalid }
+      }),
+      SubmissionIssue,
+    )
     assert.equal(count, 1)
   }
-  await assert.rejects(createFileProbe({ ...probe, previous: [] }, async () => assert.fail()), SubmissionIssue)
-  await assert.rejects(createFileProbe({ ...probe, previous: [previous, check] }, async () => ({ inputs })), SubmissionIssue)
+  await assert.rejects(
+    createFileProbe({ ...probe, previous: [] }, async () => assert.fail()),
+    SubmissionIssue,
+  )
+  await assert.rejects(
+    createFileProbe({ ...probe, previous: [previous, check] }, async () => ({ inputs })),
+    SubmissionIssue,
+  )
 })
 
 test('a solver cannot change the output set, return malformed files or claim ambiguous rules', async () => {
   for (const invalid of [
-    { invalid: true, outputs }, { outputs: null }, {}, { outputs: { ...outputs, extra: '' } },
-    { outputs: { 'report.json': '{}' } }, { outputs: { ...outputs, 'report.json': '{"x":1,"x":2}' } },
-    { outputs: { ...outputs, 'report.json': '私有内容' } }, { outputs: { ...outputs, '备注.txt': '\udfff' } },
+    { invalid: true, outputs },
+    { outputs: null },
+    {},
+    { outputs: { ...outputs, extra: '' } },
+    { outputs: { 'report.json': '{}' } },
+    { outputs: { ...outputs, 'report.json': '{"x":1,"x":2}' } },
+    { outputs: { ...outputs, 'report.json': '私有内容' } },
+    { outputs: { ...outputs, '备注.txt': '\udfff' } },
   ]) {
-    await assert.rejects(createFileProbe(probe, async request =>
-      request.tool.name === 'submit_file_inputs' ? { inputs } : invalid), error => {
-      assert.ok(error instanceof SubmissionIssue)
-      assert.doesNotMatch(error.message, /私有内容|新答案/)
-      return true
-    })
+    await assert.rejects(
+      createFileProbe(probe, async (request) =>
+        request.tool.name === 'submit_file_inputs' ? { inputs } : invalid,
+      ),
+      (error) => {
+        assert.ok(error instanceof SubmissionIssue)
+        assert.doesNotMatch(error.message, /私有内容|新答案/)
+        return true
+      },
+    )
   }
 })
 
 test('reviewer sees only the new expectations and cannot return answer text through feedback', async () => {
-  const review = await reviewFileProbe({ ...probe, check }, async request => {
+  const review = await reviewFileProbe({ ...probe, check }, async (request) => {
     assert.equal(request.tool.name, 'submit_file_review')
     assert.deepEqual(request.context, {
-      goal: probe.goal, reference: probe.reference, prompt: previous.prompt, inputs, outputs,
+      goal: probe.goal,
+      reference: probe.reference,
+      prompt: previous.prompt,
+      purpose: check.purpose,
+      inputs,
+      outputs,
       previous: [{ prompt: previous.prompt, inputs: original.inputs, outputs: Object.keys(outputs) }],
     })
     assert.doesNotMatch(JSON.stringify(request), /私有/)
@@ -107,66 +157,109 @@ test('reviewer sees only the new expectations and cannot return answer text thro
   assert.equal(review.status, 'accept')
   for (const status of ['revise', 'clarify']) {
     const result = await reviewFileProbe({ ...probe, check }, async () => ({
-      ...accepted, evidence: status, answer: 'revise', reason: outputs['备注.txt'],
+      ...accepted,
+      evidence: status,
+      answer: 'revise',
+      reason: outputs['备注.txt'],
     }))
     assert.equal(result.status, status)
     assert.doesNotMatch(JSON.stringify(result), /新答案/)
   }
   for (const answer of [undefined, ['accept'], true, '新答案']) {
-    await assert.rejects(reviewFileProbe({ ...probe, check }, async () => ({ ...accepted, answer })), SubmissionIssue)
+    await assert.rejects(
+      reviewFileProbe({ ...probe, check }, async () => ({ ...accepted, answer })),
+      SubmissionIssue,
+    )
   }
-  await assert.rejects(reviewFileProbe({ ...probe, check: previous }, async () => assert.fail()), SubmissionIssue)
+  await assert.rejects(
+    reviewFileProbe({ ...probe, check: previous }, async () => assert.fail()),
+    SubmissionIssue,
+  )
 })
 
 test('cancellation and infrastructure errors cannot become retryable content failures', async () => {
   const controller = new AbortController()
   const signal = controller.signal
   const failure = new Error('connection closed')
-  await assert.rejects(createFileProbe(probe, async () => { throw failure }), error => error === failure)
-  await assert.rejects(createFileProbe({ ...probe, signal }, async () => {
-    controller.abort()
-    return { inputs }
-  }), { name: 'AbortError' })
-  await assert.rejects(reviewFileProbe({ ...probe, signal, check }, async () => assert.fail()), { name: 'AbortError' })
+  await assert.rejects(
+    createFileProbe(probe, async () => {
+      throw failure
+    }),
+    (error) => error === failure,
+  )
+  await assert.rejects(
+    createFileProbe({ ...probe, signal }, async () => {
+      controller.abort()
+      return { inputs }
+    }),
+    { name: 'AbortError' },
+  )
+  await assert.rejects(
+    reviewFileProbe({ ...probe, signal, check }, async () => assert.fail()),
+    { name: 'AbortError' },
+  )
 })
 
-test('real Pi uses separate tool submissions for inputs, expected files and review', {
-  skip: process.env.HG_CUSTOMIZATION_PI_BIN ? false : 'Set HG_CUSTOMIZATION_PI_BIN to Pi 1.10.0',
-}, async t => {
-  const rounds = new Map<string, object>([
-    ['submit_file_inputs', { inputs }], ['submit_file_outputs', { outputs }], ['submit_file_review', accepted],
-  ])
-  const calls: string[] = []
-  const bodies: string[] = []
-  const server = createServer(async (req, res) => {
-    const body = await text(req)
-    const name = JSON.parse(body).tools[0].function.name
-    calls.push(name)
-    bodies.push(body)
-    const call = { index: 0, id: 'case', type: 'function', function: { name, arguments: JSON.stringify(rounds.get(name)) } }
-    const chunk = (delta: object, finish_reason: string | null) => {
-      const data = { id: 'local', object: 'chat.completion.chunk', created: 1, model: 'deepseek-flash',
-        choices: [{ index: 0, delta, finish_reason }] }
-      res.write('data: ' + JSON.stringify(data) + '\n\n')
+test(
+  'real Pi uses separate tool submissions for inputs, expected files and review',
+  {
+    skip: process.env.HG_CUSTOMIZATION_PI_BIN ? false : 'Set HG_CUSTOMIZATION_PI_BIN to Pi 1.10.0',
+  },
+  async (t) => {
+    const rounds = new Map<string, object>([
+      ['submit_file_inputs', { inputs }],
+      ['submit_file_outputs', { outputs }],
+      ['submit_file_review', accepted],
+    ])
+    const calls: string[] = []
+    const bodies: string[] = []
+    const server = createServer(async (req, res) => {
+      const body = await text(req)
+      const name = JSON.parse(body).tools[0].function.name
+      calls.push(name)
+      bodies.push(body)
+      const call = {
+        index: 0,
+        id: 'case',
+        type: 'function',
+        function: { name, arguments: JSON.stringify(rounds.get(name)) },
+      }
+      const chunk = (delta: object, finish_reason: string | null) => {
+        const data = {
+          id: 'local',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: 'deepseek-flash',
+          choices: [{ index: 0, delta, finish_reason }],
+        }
+        res.write('data: ' + JSON.stringify(data) + '\n\n')
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      chunk({ role: 'assistant', tool_calls: [call] }, null)
+      chunk({}, 'tool_calls')
+      res.end('data: [DONE]\n\n')
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => {
+      server.closeAllConnections()
+      server.close()
+    })
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const model = {
+      ...probe.model,
+      model: 'deepseek-flash',
+      baseUrl: 'http://127.0.0.1:' + address.port + '/v1',
     }
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-    chunk({ role: 'assistant', tool_calls: [call] }, null)
-    chunk({}, 'tool_calls')
-    res.end('data: [DONE]\n\n')
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => { server.closeAllConnections(); server.close() })
-  const address = server.address()
-  assert.ok(address && typeof address !== 'string')
-  const model = { ...probe.model, model: 'deepseek-flash', baseUrl: 'http://127.0.0.1:' + address.port + '/v1' }
-  const args = { ...probe, model, signal: AbortSignal.timeout(30000) }
-  const generated = await createFileProbe(args)
-  assert.deepEqual(generated.fileTask, { inputs, outputs })
-  assert.equal((await reviewFileProbe({ ...args, check: generated })).status, 'accept')
-  assert.deepEqual(calls, [...rounds.keys()])
-  assert.doesNotMatch(bodies.join(''), /私有旧答案|私有规则/)
-  assert.doesNotMatch(bodies[0], /业务要求|内部资料/)
-  assert.doesNotMatch(bodies[1], /新答案|覆盖多个编号/)
-  assert.match(bodies[2], /新答案/)
-})
+    const args = { ...probe, model, signal: AbortSignal.timeout(30000) }
+    const generated = await createFileProbe(args)
+    assert.deepEqual(generated.fileTask, { inputs, outputs })
+    assert.equal((await reviewFileProbe({ ...args, check: generated })).status, 'accept')
+    assert.deepEqual(calls, [...rounds.keys()])
+    assert.doesNotMatch(bodies.join(''), /私有旧答案|私有规则/)
+    assert.doesNotMatch(bodies[0], /业务要求|内部资料/)
+    assert.doesNotMatch(bodies[1], /新答案|覆盖多个编号/)
+    assert.match(bodies[2], /新答案/)
+  },
+)

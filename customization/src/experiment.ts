@@ -3,7 +3,8 @@ import { trials } from './trials.ts'
 import type { runSession } from './planner.ts'
 import type { createTask, reviewTask } from './task-review.ts'
 import type { Run, Activity, Answer, Comparison, Skill, Verdict } from '../contract.ts'
-import { normalize, terminal, type Records } from './records.ts'
+import { gradeFiles, publicFiles } from './file-task.ts'
+import { caseKey, stopClock, terminal, type Records } from './records.ts'
 import type { Runtime } from './config.ts'
 import { deliverBundle, validateBundle, type Reinstall } from './delivery.ts'
 import { NeedsClarification, type designChecks, type grade } from './checks.ts'
@@ -20,6 +21,8 @@ export type Engines = {
   reviewTask: typeof reviewTask
   answer: typeof runActor
   verify: Reinstall
+  piAnswer?: typeof runActor
+  piVerify?: Reinstall
 }
 
 function safeError(error: unknown, runtime: Runtime) {
@@ -42,9 +45,20 @@ export async function runExperiment(
   records: Records,
   signal: AbortSignal,
 ) {
-  const codexBin = runtime.binaries?.get(run.codexVersion)
+  const pi = run.harness === 'pi'
+  const codexBin = (pi ? runtime.piBinaries : runtime.binaries)?.get(run.codexVersion)
+  const answerWith = pi ? engines.piAnswer : engines.answer
+  const verifyWith = pi ? engines.piVerify : engines.verify
+  const label = pi ? 'Pi' : 'Codex'
+  let closed = false
   const log = (role: Activity['role'], text: string, zip?: Uint8Array) => {
+    if (closed || (signal.aborted && !terminal(run.stage))) return
     run.updatedAt = Date.now()
+    if (terminal(run.stage)) {
+      closed = true
+      stopClock(run, run.updatedAt)
+      run.resumable = run.stage === 'paused' || run.stage === 'failed'
+    }
     run.activities.push({ at: run.updatedAt, role, text })
     records.put(run, zip)
   }
@@ -67,7 +81,11 @@ export async function runExperiment(
     signal.throwIfAborted()
     const start = Date.now()
     // The answering process only sees the public task, never the expected answer or project notes.
-    const answer = await engines.answer({
+    if (c[side]) return c[side]
+    delete c.error
+    if (!answerWith) throw new Error('答题底座尚未安装')
+    const answer = await answerWith({
+      files: publicFiles(c.check),
       model: runtime.actor,
       prompt: c.check.prompt,
       skills,
@@ -76,7 +94,7 @@ export async function runExperiment(
       onActivity: progress(side),
     })
     signal.throwIfAborted()
-    if (!answer.output.trim()) throw new Error('没有收到完整答复')
+    if (!c.check.fileTask && !answer.output.trim()) throw new Error('没有收到完整答复')
     const result: Answer = { ...answer, durationMs: Date.now() - start }
     c[side] = result
     if (c === run.comparisons?.[0]) run[side] = result
@@ -85,17 +103,23 @@ export async function runExperiment(
   }
   const evaluate = async (c: Comparison, sides: ('candidate' | 'original')[]) => {
     signal.throwIfAborted()
+    sides = sides.filter((side) => !c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'])
+    if (!sides.length) return
     log(
       'reviewer',
-      c.check.match === 'exact'
-        ? '按预先给出的答案逐字核对'
-        : '独立评审正在核对「' + c.check.label + '」的匿名回答',
+      c.check.fileTask
+        ? '核对交付文件的路径和内容'
+        : c.check.match === 'exact'
+          ? '按预先给出的答案逐字核对'
+          : '独立评审正在核对「' + c.check.label + '」的匿名回答',
     )
-    const grades = await engines.grade({
-      ...request,
-      check: c.check,
-      outputs: sides.map((side) => c[side]!.output),
-    })
+    const grades = c.check.fileTask
+      ? sides.map((side) => gradeFiles(c.check, c[side]!))
+      : await engines.grade({
+          ...request,
+          check: c.check,
+          outputs: sides.map((side) => c[side]!.output),
+        })
     signal.throwIfAborted()
     for (const [i, side] of sides.entries()) {
       const verdict = grades[i]
@@ -123,6 +147,7 @@ export async function runExperiment(
   }
   try {
     signal.throwIfAborted()
+    if (!verifyWith || !answerWith) throw new Error('答题底座不可用')
     run.stage = 'planning'
     const tasks = trials(run, previous, records, engines, request, (text) => log('reviewer', text))
     const original = async (c: Comparison) => {
@@ -131,62 +156,69 @@ export async function runExperiment(
     }
     const candidate = async (c: Comparison, skills: Skill[]) => {
       const result = await ask(c, 'candidate', skills)
-      if (c.original?.output === result.output) c.candidateVerdict = c.originalVerdict
+      if (!c.check.fileTask && c.original?.output === result.output) c.candidateVerdict = c.originalVerdict
       else await evaluate(c, ['candidate'])
     }
     // A direct replay has no author and cannot silently change the combination.
-    if (run.reuseSkill) {
-      assign(prior.filter((s) => s.name !== run.omitSkill))
-      const reason = run.omitSkill
-        ? '对照完整组合和移除 ' + run.omitSkill + ' 后的表现'
-        : '沿用上次的插件，使用本次输入重新对照'
-      log('service', reason)
-      if (run.omitSkill) {
-        if (!previous?.comparisons?.length) throw new Error('没有可复测的案例')
-        run.comparisons = previous.comparisons.map(({ check, kind, review }, i) => ({
-          kind: i === 0 ? 'ablation' : kind,
-          check,
-          review,
-          source: 'history',
-        }))
+    if (run.phase !== 'evaluation' && run.phase !== 'packaging') {
+      if (run.reuseSkill) {
+        assign(prior.filter((s) => s.name !== run.omitSkill))
+        const reason = run.omitSkill
+          ? '对照完整组合和移除 ' + run.omitSkill + ' 后的表现'
+          : '沿用上次的插件，使用本次输入重新对照'
+        log('service', reason)
+        if (run.omitSkill) {
+          if (!previous?.comparisons?.length) throw new Error('没有可复测的案例')
+          run.comparisons = previous.comparisons.map(({ check, kind, review }, i) => ({
+            kind: i === 0 ? 'ablation' : kind,
+            check,
+            review,
+            source: 'history',
+          }))
+        } else {
+          const first = run.comparisons?.[0] ?? (await tasks.trial())
+          run.comparisons = [first]
+          run.comparisons = [first, ...(await tasks.validation([first.check, ...tasks.history]))]
+        }
+        run.stage = 'comparing'
+        run.attempts!.push({
+          reason,
+          changes: run.omitSkill ? ['移除 ' + run.omitSkill] : [],
+          skills: run.skills!,
+        })
+        run.selectedAttempt = 1
+        run.phase = 'evaluation'
+        log('service', '已锁定对照组合及案例')
       } else {
-        const first = await tasks.trial()
-        run.comparisons = [first, ...(await tasks.validation([first.check, ...tasks.history]))]
+        log('planner', '主 Agent 正在分析需求并选择下一步')
+        run.comparisons = await coordinate({
+          run,
+          previous,
+          engines,
+          request,
+          records,
+          codexBin: pi ? runtime.binaries?.values().next().value : codexBin,
+          tasks,
+          original,
+          candidate,
+          log: (text) => log('planner', text),
+          deadline: runtime.timeoutMs ? (run.resumedAt ?? run.createdAt) + runtime.timeoutMs : undefined,
+        })
       }
-      run.stage = 'comparing'
-      const dev = run.comparisons[0]
-      run.attempts!.push({
-        reason,
-        changes: run.omitSkill ? ['移除 ' + run.omitSkill] : [],
-        skills: run.skills!,
-      })
-      run.selectedAttempt = 1
-      await compare(dev, run.skills!)
-      Object.assign(run.attempts![0], { answer: dev.candidate, verdict: dev.candidateVerdict })
-    } else {
-      log('planner', '主 Agent 正在分析需求并选择下一步')
-      run.comparisons = await coordinate({
-        run,
-        previous,
-        engines,
-        request,
-        records,
-        codexBin,
-        tasks,
-        original,
-        candidate,
-        log: (text) => log('planner', text),
-        deadline: runtime.timeoutMs ? run.createdAt + runtime.timeoutMs : undefined,
-      })
     }
+    signal.throwIfAborted()
+    if (!run.comparisons?.length) throw new Error('未找到本次锁定的验收案例')
+    delete run.reservedChecks
     if (!run.omitSkill) {
-      const prompts = new Set(run.comparisons.map((c) => normalize(c.check.prompt)))
+      const prompts = new Set(run.comparisons.map((c) => caseKey(c.check.prompt, c.check.fileTask)))
       for (const check of tasks.history) {
-        if (prompts.has(normalize(check.prompt))) continue
+        if (prompts.has(caseKey(check.prompt, check.fileTask))) continue
         run.comparisons.push({ kind: 'regression', source: 'history', check })
       }
     }
     run.stage = 'validating'
+    run.phase = 'evaluation'
+    log('service', '已锁定方案，独立核对剩余案例')
     for (const c of run.comparisons) {
       if (c.originalVerdict && (!run.skills || c.candidateVerdict)) continue
       log(
@@ -195,6 +227,10 @@ export async function runExperiment(
       )
       if (run.skills) await compare(c, run.skills)
       else await original(c)
+    }
+    if (run.reuseSkill && run.attempts?.[0]) {
+      const dev = run.comparisons[0]
+      Object.assign(run.attempts[0], { answer: dev.candidate, verdict: dev.candidateVerdict })
     }
     if (!run.skills) {
       const passed = run.comparisons.every((c) => c.originalVerdict?.status === 'pass')
@@ -222,8 +258,10 @@ export async function runExperiment(
     const summary = resultSummary(run.comparisons)
     run.limitations = summary.limitations
     run.stage = 'packaging'
-    log('service', '从 ZIP 重装全部组件，核对 Codex 版本和启用位置')
-    const archive = await deliverBundle(run.skills!, run.codexVersion, signal, engines.verify, {
+    run.phase = 'packaging'
+    log('service', '从 ZIP 重装全部组件，核对 ' + label + ' 版本和启用位置')
+    const archive = await deliverBundle(run.skills!, run.codexVersion, signal, verifyWith, {
+      harness: run.harness,
       ...summary,
       codexBin,
     })
@@ -243,13 +281,17 @@ export async function runExperiment(
       return
     }
     const timedOut = signal.aborted && signal.reason?.name === 'TimeoutError'
-    run.stage = signal.aborted && !timedOut ? 'cancelled' : 'failed'
+    const paused = signal.aborted && signal.reason?.name === 'PauseError'
+    run.stage = paused ? 'paused' : signal.aborted && !timedOut ? 'cancelled' : 'failed'
     if (timedOut) run.error = '已达到本次定制的总时限，已保留完成的步骤。'
     if (!signal.aborted) run.error = safeError(error, runtime)
     delete run.downloadUrl
     delete run.restored
     delete run.decision
     delete run.conclusion
-    log('service', run.error || '本次定制已停止，已保留完成的步骤')
+    log(
+      'service',
+      paused ? '已暂停，继续时接着处理未完成的步骤' : run.error || '本次定制已停止，已保留完成的步骤',
+    )
   }
 }

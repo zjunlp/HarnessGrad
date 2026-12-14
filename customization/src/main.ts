@@ -14,11 +14,15 @@ import { designTool } from './designer.ts'
 import { designChecks, grade } from './checks.ts'
 import { runActor } from './actor.ts'
 import { verifyInstall } from './verify-install.ts'
+import { runPiActor, verifyPiInstall } from './pi-actor.ts'
+import { bubblewrap } from './codex.ts'
 import { api } from './api.ts'
 
 process.umask(0o077)
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
+process.env.HG_PREVIEW_DIR = home
+if (process.env.HG_CODEX_BIN) process.env.HG_BWRAP_BIN ??= bubblewrap(process.env.HG_CODEX_BIN)
 const port = Number(process.argv[2] || 4460)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('请指定有效的 Console 端口')
 const runs = process.env.HG_CONSOLE_RUNS || join(home, 'runs')
@@ -48,6 +52,8 @@ const flow = new Workflow(runtime, records, {
   designChecks,
   grade,
   answer: runActor,
+  piAnswer: runPiActor,
+  piVerify: verifyPiInstall,
   verify: verifyInstall,
 })
 const app = api(flow)
@@ -68,6 +74,7 @@ const server = spawn(
       HG_CONSOLE_RUNS: runs,
       HG_CONSOLE_STATE_ROOT: join(home, 'console'),
       HG_PREVIEW_SOCKET: socket,
+      HG_PREVIEW_BODY_BYTES: String(app.initialConfig.bodyLimit),
     },
   },
 )

@@ -1,9 +1,10 @@
 import { DatabaseSync } from 'node:sqlite'
 import { EventEmitter } from 'node:events'
-import type { Run, RunSummary, Stage } from '../contract.ts'
+import type { Run, RunSummary, Stage, FileTask } from '../contract.ts'
 
 export function terminal(stage: Stage) {
   return (
+    stage === 'paused' ||
     stage === 'cancelled' ||
     stage === 'ready' ||
     stage === 'waiting' ||
@@ -29,6 +30,14 @@ export class Records {
     for (const row of this.list()) {
       if (!terminal(row.stage)) {
         const run = this.get(row.id)!
+        if (run.resumable) {
+          stopClock(run, run.updatedAt)
+          run.stage = 'paused'
+          run.updatedAt = Date.now()
+          run.activities.push({ role: 'service', at: run.updatedAt, text: '服务重启，已保留进度，等待继续' })
+          this.put(run)
+          continue
+        }
         run.stage = 'failed'
         delete run.decision
         delete run.conclusion
@@ -68,35 +77,35 @@ export class Records {
       .run(run.projectId ?? run.id, run.id)
     return this.get(run.id)!
   }
-  usedForDevelopment(projectId: string, prompt: string) {
+  usedForDevelopment(projectId: string, prompt: string, files?: FileTask) {
     // A run can expose several probes before it finishes or pauses. Keep the
     // top-level trial for legacy runs and jobs without a recorded comparison.
-    const key = normalize(prompt)
+    const key = caseKey(prompt, files)
     const rows = this.db
       .prepare(
-        `SELECT r.data->>'trial' AS trial, c.value->'check'->>'prompt' AS probe
+        `SELECT r.data->>'trial' AS trial,r.data->'fileTask' AS files, c.value->'check'->>'prompt' AS probe,c.value->'check'->'fileTask' AS probeFiles
          FROM runs AS r LEFT JOIN json_each(r.data,'$.comparisons') AS c
            ON c.value->>'kind'='development'
          WHERE coalesce(r.data->>'projectId',r.id)=?`,
       )
       .iterate(projectId)
-    for (const { trial, probe } of rows) {
-      if (typeof trial === 'string' && normalize(trial) === key) return true
-      if (typeof probe === 'string' && normalize(probe) === key) return true
+    for (const { trial, probe, files, probeFiles } of rows) {
+      if (typeof trial === 'string' && caseKey(trial, parseFiles(files)) === key) return true
+      if (typeof probe === 'string' && caseKey(probe, parseFiles(probeFiles)) === key) return true
     }
     return false
   }
-  previouslyChecked(projectId: string, prompt: string) {
+  previouslyChecked(projectId: string, prompt: string, files?: FileTask) {
     const rows = this.db
       .prepare(
-        `SELECT c.value->'check'->>'prompt' AS prompt
+        `SELECT c.value->'check'->>'prompt' AS prompt, c.value->'check'->'fileTask' AS files
          FROM runs AS r, json_each(r.data,'$.comparisons') AS c
          WHERE coalesce(r.data->>'projectId',r.id)=?
          AND c.value->>'kind'='validation'
          AND (c.value->'original' IS NOT NULL OR c.value->'candidate' IS NOT NULL)`,
       )
       .all(projectId)
-    return rows.some((row) => normalize(String(row.prompt)) === normalize(prompt))
+    return rows.some((row) => caseKey(String(row.prompt), parseFiles(row.files)) === caseKey(prompt, files))
   }
   archive(id: string): Buffer | undefined {
     const b = this.db.prepare('SELECT archive FROM runs WHERE id=?').get(id)?.archive
@@ -122,6 +131,29 @@ export class Records {
   close() {
     this.db.close()
   }
+}
+
+function parseFiles(raw: unknown): FileTask | undefined {
+  return typeof raw === 'string' ? JSON.parse(raw) : undefined
+}
+export function caseKey(prompt: string, files?: FileTask) {
+  return JSON.stringify([
+    normalize(prompt),
+    Object.keys(files?.inputs ?? {})
+      .sort()
+      .map((path) => [path, files!.inputs[path]]),
+  ])
+}
+
+export function stopClock(run: Run, at: number) {
+  run.elapsedMs = (run.elapsedMs ?? 0) + Math.max(0, at - (run.resumedAt ?? run.createdAt))
+  delete run.resumedAt
+  for (const step of run.steps ?? [])
+    if (!step.endedAt) {
+      step.endedAt = at
+      step.outcome = 'error'
+      step.result = '执行中断'
+    }
 }
 
 export function normalize(text: string) {

@@ -851,3 +851,187 @@ test('a specified overlapping case is executed privately without recommending th
   assert.match(run.limitations!.join(''), /未用新任务验证/)
   assert.doesNotMatch(visible.join(''), /held-out/)
 })
+
+test('file trial and private acceptance can share instructions, never expected artifacts', async (t) => {
+  const seen: string[] = []
+  const { app, completed, flow, visible } = await fixture(t, {
+    answer: async () => {
+      throw new Error('wrong harness')
+    },
+    piAnswer: async (input) => {
+      seen.push(JSON.stringify(input))
+      assert.deepEqual(input.files!.outputs, ['out.csv'])
+      const id = input.files!.inputs['id.txt']
+      return {
+        output: '',
+        skillRead: !!input.skills?.length,
+        artifacts: input.skills?.length
+          ? { 'out.csv': 'result\n' + (id === 'x' ? 'PUBLIC_RESULT' : 'PRIVATE_RESULT') }
+          : undefined,
+      }
+    },
+    piVerify: async () => {},
+    verify: async () => {
+      throw new Error('wrong installer')
+    },
+    grade: async () => {
+      throw new Error('text grader must not run')
+    },
+  })
+  flow.runtime.status.harnesses = [{ id: 'pi', versions: ['1.10.0'] }]
+  const file = (id: string, result: string) => ({
+    inputs: { 'id.txt': id },
+    outputs: { 'out.csv': 'result\n' + result },
+  })
+  const payload = {
+    goal: '归类',
+    trial: '按规则处理',
+    harness: 'pi',
+    fileTask: file('x', 'PUBLIC_RESULT'),
+    validation: { prompt: '按规则处理', fileTask: file('HIDDEN_ROW', 'PRIVATE_RESULT') },
+  }
+  const submit = (body: unknown) =>
+    app.inject({
+      method: 'POST',
+      url: runs,
+      payload: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json' },
+    })
+  const reply = await submit(payload)
+  assert.equal(reply.statusCode, 202)
+  const done = await completed(reply.json().id)
+  assert.equal(done.stage, 'ready', done.error)
+  assert.equal(done.codexVersion, '1.10.0')
+  assert.deepEqual(
+    done.comparisons!.map((c) => [c.originalVerdict?.status, c.candidateVerdict?.status]),
+    [
+      ['fail', 'pass'],
+      ['fail', 'pass'],
+    ],
+  )
+  assert.doesNotMatch(visible.join(''), /HIDDEN_ROW|PRIVATE_RESULT/)
+  assert.doesNotMatch(seen.join(''), /PRIVATE_RESULT|PUBLIC_RESULT/)
+  assert.equal(seen.length, 4)
+  assert.equal(
+    (await submit({ ...payload, validation: { ...payload.validation, fileTask: file('x', 'different') } }))
+      .statusCode,
+    400,
+  )
+  assert.equal(
+    (await submit({ ...payload, fileTask: { inputs: {}, outputs: { '../pwn': 'no' } } })).statusCode,
+    400,
+  )
+  assert.equal((await submit({ ...payload, codexVersion: 'wrong' })).statusCode, 400)
+})
+
+test('resume after pausing during a private answer keeps the frozen candidate, completed side and grade work', async (t) => {
+  const waiting = Promise.withResolvers<void>()
+  const calls: string[] = []
+  const { flow, app, completed, visible } = await fixture(t, {
+    answer: async ({ prompt, skills, signal }) => {
+      const key = prompt + (skills?.length ? ' candidate' : ' original')
+      calls.push(key)
+      if (key === 'new task candidate' && calls.filter((x) => x === key).length === 1) {
+        waiting.resolve()
+        await new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+        )
+      }
+      return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
+    },
+  })
+  const id = flow.start(example).id
+  await waiting.promise
+  const action = (method: string) =>
+    app.inject({ method: 'POST', url: runs + '/' + id + '/' + method, payload: {} })
+  const paused = (await action('pause')).json()
+  assert.equal(paused.stage, 'paused')
+  assert.equal(paused.phase, 'evaluation')
+  assert.equal(paused.resumable, true)
+  assert.ok(paused.comparisons[1].original)
+  assert.equal(paused.comparisons[1].candidate, undefined)
+  const before = visible.length
+  flow.runtime.status.actor = 'different'
+  assert.equal((await action('resume')).statusCode, 409)
+  flow.runtime.status.actor = model.model
+  assert.equal((await action('resume')).statusCode, 202)
+  const ready = await completed(id)
+  assert.equal(ready.stage, 'ready', ready.error)
+  assert.equal(ready.resumable, false)
+  assert.equal((await action('resume')).statusCode, 409)
+  assert.equal(visible.length, before)
+  assert.equal(calls.filter((x) => x === 'new task original').length, 1)
+  assert.equal(calls.length, 5)
+  assert.ok(ready.elapsedMs! >= paused.elapsedMs)
+})
+
+test('resume a public trial in another service process from the saved candidate without exposing private input', async (t) => {
+  const waiting = Promise.withResolvers<void>()
+  let originals = 0
+  let first = true
+  const { flow, db, visible } = await fixture(t, {
+    answer: async ({ signal, skills, prompt }) => {
+      if (!skills?.length) originals++
+      else if (first) {
+        first = false
+        waiting.resolve()
+        await new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+        )
+      }
+      return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
+    },
+  })
+  const run = flow.start({ ...example, validation: { prompt: 'secret test', expected: 'secret test A' } })
+  await waiting.promise
+  await flow.close()
+  const paused = flow.records.get(run.id)!
+  assert.equal(paused.stage, 'paused')
+  assert.equal(paused.selectedAttempt, 1)
+  // A crash leaves the last pre-abort snapshot. Recovery must not call the model.
+  flow.records.put({ ...paused, stage: 'comparing', resumedAt: paused.updatedAt })
+  const records = new Records(db)
+  const next = new Workflow(flow.runtime, records, flow.engines)
+  try {
+    assert.equal(records.get(run.id)?.stage, 'paused')
+    assert.equal(originals, 1)
+    const result = Promise.withResolvers<Run>()
+    records.watch(run.id, (r) => {
+      if (terminal(r.stage)) result.resolve(r)
+    })
+    next.resume(run.id)
+    assert.throws(() => next.resume(run.id), /只能继续/)
+    const ready = await result.promise
+    assert.equal(ready.stage, 'ready', ready.error)
+    assert.equal(ready.attempts?.length, 1)
+    assert.equal(originals, 2)
+    assert.match(visible.join(''), /resume/)
+    assert.doesNotMatch(visible.join(''), /secret test/)
+  } finally {
+    await next.close()
+    records.close()
+  }
+})
+
+test('retry after installer failure only repeats installation', async (t) => {
+  let n = 0
+  const { flow, completed } = await fixture(t, {
+    verify: async () => {
+      if (++n === 1) throw new Error('重装暂不可用')
+    },
+  })
+  const failed = await completed(flow.start(example).id)
+  assert.equal(failed.stage, 'failed')
+  assert.equal(failed.phase, 'packaging')
+  assert.equal(failed.resumable, true)
+  await new Promise((resolve) => setImmediate(resolve))
+  flow.engines.session = async () => {
+    throw new Error('must not restart')
+  }
+  flow.engines.answer = async () => {
+    throw new Error('must not replay')
+  }
+  const run = await completed(flow.resume(failed.id).id)
+  assert.equal(n, 2)
+  assert.equal(run.stage, 'ready', run.error)
+})

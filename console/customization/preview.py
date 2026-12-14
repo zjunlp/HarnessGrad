@@ -27,6 +27,20 @@ def dispatch(handler, path: str):
         connection.request(handler.command, path, body=data, headers=headers)
         with connection.getresponse() as response:
             kind = response.getheader("Content-Type", "application/json")
+            if kind.startswith(("application/octet-stream", "application/zip")):
+                handler.send_response(response.status)
+                handler.send_header("Content-Type", kind)
+                handler.send_header("X-Content-Type-Options", "nosniff")
+                if disposition := response.getheader("Content-Disposition"):
+                    handler.send_header("Content-Disposition", disposition)
+                handler.send_header("Cache-Control", "no-store")
+                handler.send_header("Connection", "close")
+                handler.close_connection = True
+                handler.end_headers()
+                sent = True
+                while chunk := response.read1():
+                    handler.wfile.write(chunk)
+                return
             if not kind.startswith("text/event-stream"):
                 return handler._send(response.read(), response.status, ctype=kind,
                                      disposition=response.getheader("Content-Disposition"))

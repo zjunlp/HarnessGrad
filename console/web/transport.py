@@ -7,6 +7,7 @@ from __future__ import annotations
 from io import SEEK_END
 import ipaddress
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -147,7 +148,10 @@ def post_framing(self) -> bool:
         self.close_connection = True
         self._error('bad-length', 400)
         return False
-    if int(lengths[0]) > 1024 * 1024:
+    limit = 1024 * 1024
+    if getattr(self, "path", "").startswith("/api/preview/") and os.environ.get("HG_PREVIEW_SOCKET"):
+        limit = int(os.environ.get("HG_PREVIEW_BODY_BYTES", limit))
+    if int(lengths[0]) > limit:
         self.close_connection = True
         self._error('payload-too-large', 413)
         return False

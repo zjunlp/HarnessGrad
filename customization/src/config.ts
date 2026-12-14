@@ -1,3 +1,4 @@
+import { piVersions } from './pi-actor.ts'
 import { installations } from './codex.ts'
 import { accessSync, constants } from 'node:fs'
 import { searchSkills } from './catalog.ts'
@@ -9,6 +10,7 @@ export type Runtime = {
   actor: Model
   status: Status
   timeoutMs?: number
+  piBinaries?: Map<string, string>
   binaries?: Map<string, string>
 }
 export const example = {
@@ -36,7 +38,8 @@ export function configuration(): Runtime {
   const binaries = new Map(installations().map((item) => [item.version, item.bin]))
   const codexVersions = [...binaries.keys()]
   const codexVersion = codexVersions[0] ?? ''
-  if (!codexVersion) missing.push('Codex 或 Bubblewrap')
+  const piBinaries = new Map(piVersions().map((item) => [item.version, item.bin]))
+  if (!codexVersion && !piBinaries.size) missing.push('可用的答题底座和 Bubblewrap')
   try {
     accessSync(process.env.HG_CUSTOMIZATION_PI_BIN!, constants.X_OK)
   } catch {
@@ -48,6 +51,10 @@ export function configuration(): Runtime {
     example,
     codexVersion,
     codexVersions,
+    harnesses: [
+      ...(codexVersions.length ? [{ id: 'codex' as const, versions: codexVersions }] : []),
+      ...(piBinaries.size ? [{ id: 'pi' as const, versions: [...piBinaries.keys()] }] : []),
+    ],
     catalog: searchSkills(''),
     planner: planner.model,
     actor: actor.model,
@@ -61,5 +68,5 @@ export function configuration(): Runtime {
     (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1)
   )
     throw new Error('HG_PREVIEW_TIMEOUT_SECONDS 超出 Node 定时器的有效范围')
-  return { planner, actor, status, timeoutMs, binaries }
+  return { planner, actor, status, timeoutMs, binaries, piBinaries }
 }

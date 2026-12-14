@@ -3,11 +3,25 @@ import { terminal } from './records.ts'
 import { RequestError, type Workflow } from './workflow.ts'
 import type { Run, StartRequest } from '../contract.ts'
 
+import { registerRegistry } from './registry.ts'
+import { registerKnowledge } from './knowledge.ts'
+import { searchSkills } from './catalog.ts'
+import { openResearchFile } from './research.ts'
+
+const files = { type: 'object', additionalProperties: { type: 'string' } }
+const fileTask = {
+  type: 'object',
+  required: ['inputs', 'outputs'],
+  additionalProperties: false,
+  properties: { inputs: files, outputs: files },
+}
 const acceptanceCase = {
   type: 'object',
   additionalProperties: false,
-  required: ['prompt', 'expected'],
+  required: ['prompt'],
+  anyOf: [{ required: ['expected'] }, { required: ['fileTask'] }],
   properties: {
+    fileTask,
     prompt: { type: 'string' },
     expected: { type: 'string' },
     exact: { type: 'boolean' },
@@ -19,6 +33,8 @@ type ById = { Params: { id: string } }
 export function api(flow: Workflow) {
   const app = Fastify({
     logger: false,
+    // Console's default JSON budget, with room for a base64-encoded upload.
+    bodyLimit: Math.max(1024 * 1024, 2 * Number(process.env.HG_PREVIEW_IMPORT_BYTES || 1024 * 1024)),
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
   })
   const root = '/api/preview'
@@ -29,7 +45,9 @@ export function api(flow: Workflow) {
       return reply.code(Number(err.statusCode)).send({ message: '请检查定制需求和试用输入' })
     return reply.code(500).send({ message: '无法处理请求，请检查定制服务状态' })
   })
-  app.get(root + '/status', async () => flow.runtime.status)
+  registerRegistry(app, flow)
+  registerKnowledge(app, flow)
+  app.get(root + '/status', async () => ({ ...flow.runtime.status, catalog: searchSkills('') }))
   app.get(root + '/runs', async () => records.list())
   app.post<{ Body: StartRequest }>(
     root + '/runs',
@@ -40,6 +58,8 @@ export function api(flow: Workflow) {
           required: ['goal'],
           additionalProperties: false,
           properties: {
+            harness: { enum: ['codex', 'pi'] },
+            fileTask,
             goal: { type: 'string' },
             reference: { type: 'string' },
             expected: { type: 'string' },
@@ -72,6 +92,24 @@ export function api(flow: Workflow) {
     const selected = records.select(run)
     if (!selected) throw new RequestError(409, '当前版本未完成，无法选用')
     return selected
+  })
+  app.post<ById>(route + '/pause', async (req) => flow.pause(req.params.id))
+  app.post<ById>(route + '/resume', async (req, reply) => reply.code(202).send(flow.resume(req.params.id)))
+  app.get<{ Params: { id: string; sourceId: string } }>(route + '/sources/:sourceId', async (req, reply) => {
+    const run = get(req.params.id)
+    const src = run.sources?.find((item) => item.id === req.params.sourceId)
+    if (!src?.filename) throw new RequestError(404, '未找到已下载的资料')
+    const file = await openResearchFile(run.id, src).catch(() => {
+      throw new RequestError(404, '资料文件不可用')
+    })
+    return reply
+      .type('application/octet-stream')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header(
+        'Content-Disposition',
+        "attachment; filename*=UTF-8''" + encodeURIComponent(src.filename).replaceAll("'", '%27'),
+      )
+      .send(file)
   })
   app.post<ById>(route + '/cancel', async (req) => flow.cancel(req.params.id))
   app.get<ById>(route + '/download', async (req, reply) => {

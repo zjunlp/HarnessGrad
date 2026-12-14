@@ -93,6 +93,7 @@ async function runWorker(
   })
   let reply: PlannerReply | undefined
   let fatal: { error: unknown } | undefined
+  const hosts = new Set<Promise<unknown>>()
   const code = await new Promise<number | null>((done) => {
     // Pi is configured for sequential calls and awaits each reply. A host
     // exception must stop the worker before it can make another model request.
@@ -103,7 +104,9 @@ async function runWorker(
         else if (!session) throw new Error(failures.startup)
         else if (message.kind === 'usage') session.onUsage?.(message.usage)
         else {
-          const response = await dispatchTool(session, message)
+          const flight = dispatchTool(session, message)
+          hosts.add(flight)
+          const response = await flight.finally(() => hosts.delete(flight))
           if (worker.connected && !signal.aborted)
             worker.send(response, (error) => {
               if (error) worker.kill('SIGKILL')
@@ -120,6 +123,8 @@ async function runWorker(
       if (error) worker.kill('SIGKILL')
     })
   })
+  // Do not release a paused run while an old tool can still write its state.
+  if (!signal.aborted || signal.reason?.name === 'PauseError') await Promise.allSettled(hosts)
   signal.throwIfAborted()
   if (fatal) throw fatal.error
   if (code !== 0 || !reply) throw new Error(failures.startup)

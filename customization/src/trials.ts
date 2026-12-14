@@ -1,5 +1,6 @@
 import type { Check, Comparison, Run } from '../contract.ts'
-import { normalize, type Records } from './records.ts'
+import { createFileProbe, reviewFileProbe } from './file-probes.ts'
+import { caseKey, type Records } from './records.ts'
 import { NeedsClarification } from './checks.ts'
 import { SubmissionIssue, type DecisionInput } from './planner.ts'
 import type { Engines } from './experiment.ts'
@@ -8,7 +9,25 @@ export type Request = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
 
 export class CheckIssue extends Error {}
 
-function specified(prompt: string, expected: string, exact?: boolean, label = '用户指定试用'): Check {
+function key(c: Pick<Check, 'prompt' | 'fileTask'>) {
+  return caseKey(c.prompt, c.fileTask)
+}
+function specified(
+  prompt: string,
+  expected: string,
+  exact?: boolean,
+  label = '用户指定试用',
+  fileTask?: Check['fileTask'],
+): Check {
+  if (fileTask)
+    return {
+      label,
+      prompt,
+      fileTask,
+      expected: '交付 ' + Object.keys(fileTask.outputs).join('、'),
+      match: 'exact',
+      purpose: '按文件类型逐项核对交付内容',
+    }
   return { label, prompt, expected, match: exact ? 'exact' : 'rubric', purpose: '按用户指定的期望结果核对' }
 }
 
@@ -51,18 +70,29 @@ export function trials(
   ) => {
     signal.throwIfAborted()
     const userProvided = source === 'user'
+    if (check.fileTask && userProvided) {
+      report('按用户指定的文件和期望内容核对交付')
+      return {
+        check,
+        source,
+        kind,
+        review: { status: 'accept', reason: '已检查路径和文件格式，使用用户提供的参考文件。' },
+      } as Comparison
+    }
     report(
       kind === 'validation'
         ? '独立验题，核对验收题的依据、答案和场景差异'
         : '独立验题，核对试用案例与业务要求',
     )
-    const review = await engines.reviewTask({
-      ...inputs(),
-      check,
-      userProvided,
-      previous: prior.map((c) => c.prompt),
-      kind,
-    })
+    const review = check.fileTask
+      ? await reviewFileProbe({ ...inputs(), check, previous: prior })
+      : await engines.reviewTask({
+          ...inputs(),
+          check,
+          userProvided,
+          previous: prior.map((c) => c.prompt),
+          kind,
+        })
     signal.throwIfAborted()
     // An explicit public example can be tried even when its coverage is in
     // dispute. Keep its warning visible and prevent automatic endorsement.
@@ -91,8 +121,13 @@ export function trials(
   const makeTrial = async (): Promise<Comparison> => {
     const { trial, expected } = run
     const result =
-      trial && expected
-        ? { development: specified(trial, expected, run.exact), criteria: ['按给定期望检查试用结果'] }
+      trial && (expected || run.fileTask)
+        ? {
+            development: specified(trial, expected ?? '', run.exact, undefined, run.fileTask),
+            criteria: run.fileTask
+              ? ['按文件名和内容核对 ' + Object.keys(run.fileTask.outputs).join('、')]
+              : ['按给定期望检查试用结果'],
+          }
         : await engines.designChecks({
             ...inputs(),
             trial,
@@ -102,9 +137,9 @@ export function trials(
             ...(trialFeedback && { feedback: trialFeedback }),
           })
     const check = result.development
-    if (reserved.some((c) => normalize(c.prompt) === normalize(check.prompt)))
+    if (reserved.some((c) => key(c) === key(check)))
       throw new CheckIssue('试用与保留案例重合，请用另一条试用案例。')
-    const c = await inspect(check, expected ? 'user' : 'agent', [], 'development')
+    const c = await inspect(check, expected || run.fileTask ? 'user' : 'agent', [], 'development')
     run.trial = check.prompt
     run.criteria = result.criteria
     return c
@@ -118,17 +153,18 @@ export function trials(
     }
   }
   const probe = async (purpose: string, prior: Check[]) => {
-    const check = await engines.createTask({ ...inputs(), purpose, previous: prior.map((c) => c.prompt) })
-    if (reserved.some((c) => normalize(c.prompt) === normalize(check.prompt)))
-      throw new CheckIssue('请改用其他任务场景。')
+    const check = run.fileTask
+      ? await createFileProbe({ ...inputs(), purpose, previous: prior })
+      : await engines.createTask({ ...inputs(), purpose, previous: prior.map((c) => c.prompt) })
+    if (reserved.some((c) => key(c) === key(check))) throw new CheckIssue('请改用其他任务场景。')
     return inspect(check, 'agent', prior, 'development')
   }
   const validation = async (publicChecks: Check[]): Promise<Comparison[]> => {
-    const rows: Comparison[] = []
+    const rows: Comparison[] = (run.reservedChecks ??= [])
     const add = async (check: Check, userProvided: boolean) => {
       const duplicate =
-        publicChecks.some((c) => normalize(c.prompt) === normalize(check.prompt)) ||
-        records.usedForDevelopment(run.projectId!, check.prompt)
+        publicChecks.some((c) => key(c) === key(check)) ||
+        records.usedForDevelopment(run.projectId!, check.prompt, check.fileTask)
       if (duplicate) throw new CheckIssue('验证场景与已用于改进的案例重合，需要另一条独立任务。')
       const c = await inspect(
         check,
@@ -136,30 +172,42 @@ export function trials(
         [...publicChecks, ...rows.map((c) => c.check)],
         'validation',
       )
-      if (records.previouslyChecked(run.projectId!, check.prompt)) c.source = 'history'
+      if (records.previouslyChecked(run.projectId!, check.prompt, check.fileTask)) c.source = 'history'
       rows.push(c)
+      report('已保存独立验题结果')
     }
     if (reserved.length) {
       for (const [i, c] of reserved.entries()) {
+        if (i < rows.length) continue
         await add(
           specified(
             c.prompt,
             c.expected,
             c.exact,
             '用户指定验证' + (reserved.length > 1 ? ' ' + (i + 1) : ''),
+            c.fileTask,
           ),
           true,
         )
       }
-    } else {
+    } else if (run.fileTask && !Object.keys(run.fileTask.inputs).length) {
+      report('当前任务只指定交付文件。若要独立验收，请补充一组不同的任务输入与期望文件。')
+    } else if (!rows.length) {
       report('独立会话依据用户要求准备未用于改进的新任务')
       try {
-        const check = await engines.createTask({
-          ...inputs(),
-          purpose: '选择对业务结果有影响、已有试用没有检验的实际情况。',
-          previous: publicChecks.map((c) => c.prompt),
-          feedback,
-        })
+        const check = run.fileTask
+          ? await createFileProbe({
+              ...inputs(),
+              previous: publicChecks,
+              feedback,
+              purpose: '独立检验新数据中的不同业务条件组合或边界，保留文件结构。',
+            })
+          : await engines.createTask({
+              ...inputs(),
+              purpose: '选择对业务结果有影响、已有试用没有检验的实际情况。',
+              previous: publicChecks.map((c) => c.prompt),
+              feedback,
+            })
         await add(check, false)
       } catch (e) {
         if (e instanceof CheckIssue || e instanceof SubmissionIssue) feedback = e.message
