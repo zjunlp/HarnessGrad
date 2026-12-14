@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import https from 'node:https'
 import { basename, join, posix, relative, resolve } from 'node:path'
-import { json } from 'node:stream/consumers'
+import { pipeline } from 'node:stream'
+import { json, text } from 'node:stream/consumers'
+import { createGunzip } from 'node:zlib'
 import { unzipSync } from 'fflate'
 import { isDeepStrictEqual } from 'node:util'
 import { componentDigest } from './components.ts'
@@ -47,6 +49,9 @@ const host = 'api.github.com'
 // use no proxy, credentials or redirects, and never expose upstream errors.
 const github: GitReader = (path) =>
   new Promise((done, fail) => {
+    // Resolving a ref needs only its object ID. The default response may
+    // include a large patch for files unrelated to the selected components.
+    const commit = /^\/repos\/[^/]+\/[^/]+\/commits\//.test(path)
     https
       .get(
         {
@@ -54,16 +59,28 @@ const github: GitReader = (path) =>
           path,
           family: 4,
           agent: false,
-          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'HarnessGrad-local-library' },
+          headers: {
+            Accept: commit ? 'application/vnd.github.sha' : 'application/vnd.github+json',
+            'Accept-Encoding': 'gzip',
+            'User-Agent': 'HarnessGrad-local-library',
+          },
           rejectUnauthorized: true,
           lookup: publicAddress,
         },
         (response) => {
-          if (response.statusCode !== 200) {
+          const encoding = response.headers['content-encoding'] ?? 'identity'
+          if (response.statusCode !== 200 || !['gzip', 'identity'].includes(encoding)) {
             response.destroy()
             return fail(new Error())
           }
-          json(response).then((result) => done(result as GitResult), fail)
+          const body =
+            encoding === 'gzip'
+              ? pipeline(response, createGunzip(), (error) => {
+                  if (error) fail(error)
+                })
+              : response
+          if (commit) text(body).then((sha) => done({ sha: sha.trim() }), fail)
+          else json(body).then((result) => done(result as GitResult), fail)
         },
       )
       .on('error', fail)

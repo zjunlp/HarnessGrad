@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import https, { type RequestOptions } from 'node:https'
+import { Readable } from 'node:stream'
+import { gzipSync } from 'node:zlib'
 import { test, type TestContext } from 'node:test'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -360,4 +364,51 @@ test('preview marks unsupported members, ignores example manifests and imports j
   const [item] = await importSkills({ ...input, subdirs: valid.map((c) => c.subdir) }, '')
   assert.deepEqual(item.skill.plugin, inspection.plugins[0])
   assert.deepEqual(item.skill.files, { 'assets/plugin.json': '{"example": true}' })
+})
+
+test('GitHub requests a lightweight commit ID, accepts compressed trees and rejects partial data', async (t) => {
+  const sha = 'a'.repeat(40)
+  const calls: string[] = []
+  let corrupt = false
+  t.mock.method(https, 'get', (request: RequestOptions, receive: Function) => {
+    assert.equal(request.hostname, 'api.github.com')
+    assert.equal(request.rejectUnauthorized, true)
+    assert.equal(typeof request.lookup, 'function')
+    const { path } = request
+    const commit = path === '/repos/team/reports/commits/release%2F2026'
+    calls.push(path!)
+    assert.deepEqual(request.headers, {
+      Accept: commit ? 'application/vnd.github.sha' : 'application/vnd.github+json',
+      'Accept-Encoding': 'gzip',
+      'User-Agent': 'HarnessGrad-local-library',
+    })
+    const tree = path === '/repos/team/reports/git/trees/' + sha + '?recursive=1'
+    const raw = commit
+      ? sha
+      : JSON.stringify(
+          tree
+            ? { tree: [{ path: 'sample/SKILL.md', mode: '100644', type: 'blob', sha: 'b'.repeat(40) }] }
+            : { content: Buffer.from(md('sample')).toString('base64'), encoding: 'base64' },
+        )
+    const data = tree ? gzipSync(raw) : Buffer.from(raw)
+    receive(
+      Object.assign(Readable.from([tree && corrupt ? data.subarray(0, -1) : data]), {
+        headers: tree ? { 'content-encoding': 'gzip' } : {},
+        statusCode: 200,
+      }),
+    )
+    return new EventEmitter()
+  })
+  const input = { kind: 'github' as const, source: 'team/reports', ref: 'release/2026' }
+  const preview = await inspectSource(input, '')
+  assert.equal(preview.commit, sha)
+  assert.equal(preview.components[0].name, 'sample')
+  assert.deepEqual(calls, [
+    '/repos/team/reports/commits/release%2F2026',
+    '/repos/team/reports/git/trees/' + sha + '?recursive=1',
+    '/repos/team/reports/git/blobs/' + 'b'.repeat(40),
+  ])
+  corrupt = true
+  await assert.rejects(importSkills(input, ''))
+  assert.equal(calls.length, 5)
 })
