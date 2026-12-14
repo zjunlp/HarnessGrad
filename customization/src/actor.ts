@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { json } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
@@ -11,10 +11,12 @@ import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
 import { commandLabel } from './command-label.ts'
 import { bubblewrap, installations } from './codex.ts'
+import { codexMcpConfig, mcpServerId } from './codex-mcp.ts'
 import type { Model } from './config.ts'
-import { validateBundle } from './bundle-files.ts'
+import { validateComponents } from './components.ts'
 import { artifactReport, fileCommand, filePrompt, stageInputFiles, type ActorFiles } from './file-task.ts'
 import { privateContent } from './planner-data.ts'
+import { observedResource, projectInstructions } from './project-instructions.ts'
 
 export type ActorInput = {
   prompt: string
@@ -28,7 +30,6 @@ export type ActorInput = {
 }
 
 type ActorResult = Omit<Answer, 'durationMs'>
-type InstalledSkill = Pick<Skill, 'name' | 'markdown' | 'files'>
 
 function responsesUrl(baseUrl: string) {
   let url: URL
@@ -48,9 +49,51 @@ function responsesUrl(baseUrl: string) {
   return url
 }
 
-type InputItem = { type: string, output?: string, content?: { text?: string }[] }
+type InputItem = {
+  type: string, output?: string, content?: { text?: string }[],
+  call_id?: string, name?: string, arguments?: string,
+}
 
-function observedSkill(items: InputItem[], skill: InstalledSkill) {
+// A short template can be identical to a separate file or part of the task.
+// Require a paired, direct read of the immutable entry and its complete body.
+function entryRead(items: InputItem[], skill: Skill) {
+  const expected = '/work/.agents/skills/' + skill.name + '/' + skill.entry
+  const calls = new Set<string>()
+  for (const item of items) {
+    if (!item.call_id) continue
+    if (item.type === 'function_call') {
+      calls.delete(item.call_id)
+      if (item.name !== 'exec_command' || !item.arguments) continue
+      try {
+        const { cmd, workdir = '/work' } = JSON.parse(item.arguments)
+        if (typeof cmd !== 'string' || typeof workdir !== 'string') continue
+        const command = cmd.trim()
+        if (/[\r\n]/.test(command)) continue
+        const reader = /^(?:\/bin\/)?(?:cat|(?:head|tail)(?:\s+-n\s*\d+)?|sed\s+-n\s+['"]?\d+(?:,\d+)?p['"]?)\s+(?:--\s+)?/
+        const operand = reader.exec(command)
+        if (!operand) continue
+        const path = command.slice(operand[0].length).match(/^(['"]?)([\p{L}\p{M}\p{N}_.\/-]+)\1$/u)?.[2]
+        if (path && resolve('/work', workdir, path) === expected) calls.add(item.call_id)
+      } catch { /* Incomplete tool arguments are not evidence. */ }
+    }
+    if (item.type !== 'function_call_output' || !calls.delete(item.call_id) || typeof item.output !== 'string') continue
+    const separator = '\nOutput:\n'
+    const start = item.output.indexOf(separator)
+    if (start >= 0 && /^Process exited with code 0$/m.test(item.output.slice(0, start)) &&
+        observedResource(skill, item.output.slice(start + separator.length))) return true
+  }
+  return false
+}
+
+function observedSkill(items: InputItem[], skill: Skill) {
+  if (skill.kind === 'mcp') return false // Only a successful native MCP event counts.
+  if (skill.kind === 'instruction') {
+    const marker = projectInstructions([skill])!.trim()
+    return items.some(item => item.type === 'message' && Array.isArray(item.content) &&
+      item.content.some(({ text }) => text?.startsWith('# AGENTS.md instructions for /work\n') && text.includes(marker)) &&
+      item.content.some(({ text }) => text?.startsWith('<environment_context>')))
+  }
+  if (skill.kind === 'reference' || skill.kind === 'template') return entryRead(items, skill)
   // Discovery only lists metadata. Count a complete body in a tool result, or
   // Codex's native <skill> insertion when the user explicitly names a skill.
   const body = skill.markdown.trim()
@@ -62,7 +105,7 @@ function observedSkill(items: InputItem[], skill: InstalledSkill) {
   })
 }
 
-type RelayState = { started: boolean, skills: InstalledSkill[], reads: Set<string>, failure?: string }
+type RelayState = { started: boolean, skills: Skill[], reads: Set<string>, failure?: string }
 
 // Only the host knows the provider URL and credentials. The nested
 // command sandbox cannot open sockets. Never forward a guest header or redirect.
@@ -80,7 +123,11 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
       for (const skill of state.skills) {
         if (!state.reads.has(skill.name) && observedSkill(body.input, skill)) {
           state.reads.add(skill.name)
-          onActivity('已读取 ' + skill.name + '/SKILL.md。')
+          if (skill.kind === 'instruction') onActivity('已载入项目指令 ' + skill.name + '。')
+          else {
+            const entry = skill.kind === 'reference' || skill.kind === 'template' ? skill.entry : 'SKILL.md'
+            onActivity('已读取 ' + skill.name + '/' + entry + '。')
+          }
         }
       }
       const response = await fetch(url, {
@@ -115,9 +162,11 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
   })
 }
 
-async function sandbox(root: string, codex: string, bwrap: string, files?: ActorFiles) {
+async function sandbox(root: string, codex: string, bwrap: string, skills: Skill[], files?: ActorFiles) {
   const vendor = dirname(dirname(codex))
   const bridge = fileURLToPath(new URL('./actor-bridge.ts', import.meta.url))
+  const instructions = projectInstructions(skills)
+  if (instructions) await writeFile(join(root, 'AGENTS.md'), instructions, { mode: 0o400, flag: 'wx' })
   // Bind only the runtime and the disposable inputs. The empty skills mount
   // suppresses Codex's bundled skills on both sides of the comparison.
   return [
@@ -145,7 +194,8 @@ async function sandbox(root: string, codex: string, bwrap: string, files?: Actor
     // workspace mount points at the host, and the Skill bundle stays immutable.
     '--size', '67108864', '--tmpfs', '/work',
     '--ro-bind', join(root, 'agents'), '/work/.agents',
-    ...await stageInputFiles(root, files),
+    ...(instructions ? ['--ro-bind', join(root, 'AGENTS.md'), '/work/AGENTS.md'] : []),
+    ...await stageInputFiles(root, files, Boolean(instructions)),
     '--remount-ro', '/', '--chdir', '/work',
     '--setenv', 'PATH', '/bin', '--setenv', 'SHELL', '/bin/bash',
     '--setenv', 'HOME', '/home/actor', '--setenv', 'CODEX_HOME', '/home/actor/.codex',
@@ -159,7 +209,7 @@ async function sandbox(root: string, codex: string, bwrap: string, files?: Actor
 async function invoke(root: string, codex: string, bwrap: string, { prompt, signal, onActivity, files }: ActorInput, state: RelayState) {
   signal.throwIfAborted()
   const task = filePrompt(prompt, files)
-  const args = await sandbox(root, codex, bwrap, files)
+  const args = await sandbox(root, codex, bwrap, state.skills, files)
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
     env: {}, cwd: root, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'],
@@ -183,6 +233,14 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
       if (files && type === 'file.artifacts') report = artifactReport(files, event)
       if (files && type === 'file.invalid') invalid = true
       if (type === 'turn.completed') completed = true
+      if (type === 'item.completed' && item.type === 'mcp_tool_call' && item.status === 'completed' &&
+          !item.error && item.result && !item.result.isError && !item.result.is_error) {
+        const service = state.skills.find(s => s.kind === 'mcp' && mcpServerId(s.name) === item.server)
+        if (service && !state.reads.has(service.name)) {
+          state.reads.add(service.name)
+          if (!signal.aborted) onActivity('已成功调用 MCP 服务 ' + service.name + '。')
+        }
+      }
       if (type === 'item.completed' && item.type === 'command_execution') {
         const command = commandLabel(item.command, state.skills)
         const exitCode = Number.isInteger(item.exit_code) ? item.exit_code : null
@@ -199,7 +257,11 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   const code = await closed
   signal.throwIfAborted()
   if (state.failure) throw new Error(state.failure)
-  if (!state.started) throw new Error('Codex 隔离环境启动失败，请检查 Codex、Bubblewrap 和系统权限。')
+  if (!state.started) {
+    if (state.skills.some(s => s.kind === 'mcp'))
+      throw new Error('Codex 隔离环境启动失败，请检查 MCP 服务脚本、Python、libseccomp 和 Bubblewrap。')
+    throw new Error('Codex 隔离环境启动失败，请检查 Codex、Bubblewrap 和系统权限。')
+  }
   if (!completed) throw new Error('答题模型未返回完整答复，Responses 连接在确认完成前结束。请重新试用。')
   if (files && (invalid || !report)) throw new Error('无法回收交付文件，请仅提交普通 UTF-8 文件，不要使用链接。')
   if (code !== 0 || (!files && !output?.trim())) throw new Error('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
@@ -216,13 +278,13 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
   const bwrap = bubblewrap(codex)
   const { skill, model, onActivity } = input
   if (skill && input.skills) throw new Error('请只提供一组技能。')
-  if (input.skills?.length) validateBundle(input.skills)
+  if (input.skills?.length) validateComponents(input.skills, 'codex')
   if (skill && (skill.name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name) || !skill.markdown.trim())) {
     throw new Error('技能名称或内容无效。')
   }
   const done = new AbortController()
   const signal = AbortSignal.any([input.signal, done.signal])
-  const skills = input.skills ?? (skill ? [{ name: skill.name, markdown: skill.markdown }] : [])
+  const skills = input.skills ?? (skill ? [{ name: skill.name, markdown: skill.markdown, summary: '' }] : [])
   const state: RelayState = { started: false, skills, reads: new Set() }
   const relay = modelRelay({ ...input, signal }, state)
   const root = await mkdtemp('/tmp/hg-actor-')
@@ -257,6 +319,7 @@ base_url = "http://127.0.0.1:7240/v1"
 wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
+${codexMcpConfig(skills, '/work')}
 `)
     relay.listen(join(root, 'model.sock'))
     await once(relay, 'listening')

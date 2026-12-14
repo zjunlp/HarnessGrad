@@ -1,11 +1,73 @@
+import { isDeepStrictEqual } from 'node:util'
+import { validateExpectedFile } from './file-content.ts'
+import type { ComponentDeclaration } from './registry-contract.ts'
 import type { Origin, Skill } from '../contract.ts'
 import { portableOrigin } from './delivery.ts'
-import { validateComponent } from './components.ts'
+import { validateComponent, validateDeclaration } from './components.ts'
 import { privateContent } from './planner-data.ts'
 
 // Only copy portable, component-level fields. A delivery may include an
 // evaluation summary but it must never become part of a registry record.
 type Receipt = Omit<Partial<Skill>, 'files'> & { files: string[]; path: string; sha256?: string }
+
+const declaredFields = ['kind', 'entry', 'requires', 'runtime']
+const receiptFields = [
+  ...declaredFields,
+  'name',
+  'files',
+  'path',
+  'origin',
+  'derivedFrom',
+  'history',
+  'sha256',
+]
+
+// Reject duplicate keys before parsing. Do not let an escaped duplicate kind
+// or launch setting change the meaning seen by the reviewer.
+export function parseMetadata(text: string) {
+  try {
+    validateExpectedFile('metadata.json', text)
+    const value = JSON.parse(text.replace(/^\uFEFF/, ''))
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
+    return value
+  } catch {
+    throw new Error('组件元数据需要有效的 UTF-8 JSON 对象，不能含重复字段。')
+  }
+}
+
+function fields(value: unknown, allowed: string[]) {
+  return (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).every((key) => allowed.includes(key))
+  )
+}
+
+// Source declarations have no launch command, environment or attribution
+// overrides. The component validator checks actual entry contents and pins.
+export function declaration(value: unknown, name: string): ComponentDeclaration {
+  if (!fields(value, declaredFields))
+    throw new Error('请核对组件声明，只支持 kind、entry、requires 和 runtime。')
+  const declared = value as ComponentDeclaration
+  if (declared.kind === undefined) throw new Error('组件声明缺少 kind。')
+  validateDeclaration({ name, ...declared })
+  return componentInfo(declared)
+}
+
+export function componentInfo(
+  skill: Pick<Skill, 'kind' | 'entry' | 'requires' | 'runtime'>,
+): ComponentDeclaration {
+  const { kind = 'skill', entry, requires, runtime } = skill
+  return {
+    kind,
+    ...(entry !== undefined && { entry }),
+    ...(requires !== undefined && { requires }),
+    ...(kind === 'mcp'
+      ? { runtime: { ...runtime, harness: 'codex' as const } }
+      : runtime !== undefined && { runtime }),
+  }
+}
 
 function cleanOrigin(raw: Origin): Origin {
   const origin = portableOrigin(raw)
@@ -18,14 +80,16 @@ function cleanOrigin(raw: Origin): Origin {
   return origin
 }
 
-export function receipts(bytes: Uint8Array | undefined) {
+export function receipts(text: string | undefined) {
   const rows = new Map<string, Receipt>()
-  if (!bytes) return rows
-  const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-  if (!Array.isArray(value?.components)) return rows
+  if (text === undefined) return rows
+  const value = parseMetadata(text)
+  if (value?.components === undefined) return rows
+  if (!Array.isArray(value.components) || !value.components.length)
+    throw new Error('交付清单中的组件列表无效。')
   for (const row of value.components) {
     if (
-      !row ||
+      !fields(row, receiptFields) ||
       typeof row.name !== 'string' ||
       row.path !== 'skills/' + row.name ||
       !Array.isArray(row.files) ||
@@ -37,8 +101,13 @@ export function receipts(bytes: Uint8Array | undefined) {
   return rows
 }
 
-export function restoreReceipt(skill: Skill, row?: Receipt) {
-  if (!row) return
+export function restoreReceipt(skill: Skill, row?: Receipt, sidecar?: string) {
+  const stated = sidecar === undefined ? undefined : declaration(parseMetadata(sidecar), skill.name)
+  if (!row) {
+    if (stated) Object.assign(skill, stated)
+    validateComponent(skill)
+    return
+  }
   const files = ['SKILL.md', ...Object.keys(skill.files ?? {})].sort()
   if (
     row.name !== skill.name ||
@@ -53,5 +122,9 @@ export function restoreReceipt(skill: Skill, row?: Receipt) {
   if (row.derivedFrom !== undefined) skill.derivedFrom = cleanOrigin(row.derivedFrom)
   if (row.history !== undefined) skill.history = row.history.map(({ name, sha256 }) => ({ name, sha256 }))
   validateComponent(skill)
+  const contract = componentInfo(skill)
+  if (stated && !isDeepStrictEqual(contract, stated))
+    throw new Error('组件声明 component.json 与交付清单不一致。')
+  if (contract.runtime) skill.runtime = contract.runtime
   return row.origin ? cleanOrigin(row.origin) : undefined
 }

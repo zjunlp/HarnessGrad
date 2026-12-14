@@ -3,15 +3,16 @@ import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import type { Answer, Skill } from '../contract.ts'
 import type { ActorInput } from './actor.ts'
 import { commandLabel } from './command-label.ts'
-import { validateBundle } from './bundle-files.ts'
+import { validateComponents } from './components.ts'
+import { observedResource, projectInstructions } from './project-instructions.ts'
 import { artifactReport, fileCommand, filePrompt, stageInputFiles } from './file-task.ts'
-import { piBubblewrap, piFlags, piInstallation, piSandbox } from './pi-runtime.ts'
+import { piBubblewrap, piFlags, piInstallation, piProjectFiles, piSandbox } from './pi-runtime.ts'
 import { privateContent } from './planner-data.ts'
 
 export { piVersions } from './pi-runtime.ts'
@@ -22,8 +23,20 @@ export { verifyPiInstall } from './pi-verify.ts'
 const shell = readFileSync(new URL('./pi-shell.sh', import.meta.url))
 const bridge = readFileSync(new URL('./pi-bridge.ts', import.meta.url))
 
-type Message = { role: string; content: string | { type: string; text?: string }[] }
-type State = { skills: Skill[]; reads: Set<string>; started: boolean; failure?: string }
+type ToolCall = { id: string; function: { name: string; arguments: string } }
+type Message = {
+  role: string
+  content: string | { type: string; text?: string }[] | null
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
+}
+type State = {
+  skills: Skill[]
+  instructions?: string
+  reads: Set<string>
+  started: boolean
+  failure?: string
+}
 
 function chatEndpoint(base: string) {
   const url = URL.parse(base)
@@ -44,18 +57,71 @@ function chatEndpoint(base: string) {
   return url
 }
 
-function observed(messages: Message[], skill: Skill, prompt: string) {
+function messageText(message: Message) {
+  const content =
+    typeof message.content === 'string'
+      ? message.content
+      : (message.content?.map((part) => part.text).join('') ?? '')
+  return content.replaceAll('\r\n', '\n')
+}
+
+function observedProject(messages: Message[], instructions?: string) {
+  // Match Pi's own project-context block, including the complete installed file.
+  // Neither the user prompt nor a read of the companion SKILL.md proves loading.
+  if (!instructions) return false
+  const block = '<project_instructions path="/work/AGENTS.md">\n' + instructions.replaceAll('\r\n', '\n')
+  return messages.some((message) => message.role === 'system' && messageText(message).includes(block))
+}
+
+// Match only direct reads and unambiguous single-file cat commands. Guessing
+// paths in arbitrary shell expressions would misattribute identical resources.
+function resourcePath(call: ToolCall) {
+  try {
+    const args = JSON.parse(call.function.arguments)
+    if (call.function.name === 'read' && typeof args.path === 'string') return resolve('/work', args.path)
+    if (call.function.name === 'bash' && typeof args.command === 'string') {
+      const cat = args.command
+        .trim()
+        .match(/^(?:\/(?:usr\/)?bin\/)?cat\s+(?:--\s+)?(['"]?)([\p{L}\p{M}\p{N}._/-]+)\1$/u)
+      if (cat) return resolve('/work', cat[2])
+    }
+  } catch {
+    /* Invalid calls cannot establish resource use. */
+  }
+}
+
+function observedEntry(messages: Message[], skill: Skill) {
+  if (!skill.entry) return false
+  const target = join('/work/.agents/skills', skill.name, skill.entry)
+  const pending = new Set<string>()
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      pending.clear()
+      for (const call of message.tool_calls ?? []) {
+        if (call.id && resourcePath(call) === target) pending.add(call.id)
+      }
+    }
+    if (
+      message.role === 'tool' &&
+      message.tool_call_id &&
+      pending.delete(message.tool_call_id) &&
+      observedResource(skill, messageText(message))
+    )
+      return true
+  }
+  return false
+}
+
+function observed(messages: Message[], skill: Skill, prompt: string, projectLoaded: boolean) {
+  if (skill.kind === 'instruction') return projectLoaded
+  if (skill.kind === 'reference' || skill.kind === 'template') return observedEntry(messages, skill)
   // Pi's read returns the complete file. Explicit /skill:name expands only
   // its body and a native header. Discovery metadata alone is insufficient.
   const full = skill.markdown.trim().replaceAll('\r\n', '\n')
   const body = full.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').trim()
   const marker = `<skill name="${skill.name}" location="/work/.agents/skills/${skill.name}/SKILL.md">`
   return messages.some((message) => {
-    const content =
-      typeof message.content === 'string'
-        ? message.content
-        : (message.content?.map((part) => part.text).join('') ?? '')
-    const text = content.replaceAll('\r\n', '\n')
+    const text = messageText(message)
     if (message.role === 'tool') return text.includes(full)
     return (
       message.role === 'user' &&
@@ -79,10 +145,15 @@ function relay(input: ActorInput, state: State, endpoint: URL) {
       if (signal.aborted) return res.destroy()
       if (!state.started) onActivity('Pi 正在处理试用任务。')
       state.started = true
+      const projectLoaded = observedProject(body.messages, state.instructions)
       for (const skill of state.skills) {
-        if (!state.reads.has(skill.name) && observed(body.messages, skill, input.prompt)) {
+        if (!state.reads.has(skill.name) && observed(body.messages, skill, input.prompt, projectLoaded)) {
           state.reads.add(skill.name)
-          onActivity('已读取 ' + skill.name + '/SKILL.md。')
+          if (skill.kind === 'instruction') onActivity('Pi 已从 AGENTS.md 加载项目指令 ' + skill.name + '。')
+          else {
+            const file = skill.kind === 'reference' || skill.kind === 'template' ? skill.entry : 'SKILL.md'
+            onActivity('已读取 ' + skill.name + '/' + file + '。')
+          }
         }
       }
       const response = await fetch(endpoint, {
@@ -114,7 +185,9 @@ function relay(input: ActorInput, state: State, endpoint: URL) {
   })
 }
 
-async function stage(root: string, input: ActorInput, skills: Skill[], bin: string, bwrap: string) {
+async function stage(root: string, input: ActorInput, state: State, bin: string, bwrap: string) {
+  const { skills, instructions } = state
+  if (instructions) await writeFile(join(root, 'AGENTS.md'), instructions, { flag: 'wx', mode: 0o400 })
   await mkdir(join(root, 'empty'))
   await mkdir(join(root, 'agents'))
   for (const skill of skills) {
@@ -166,7 +239,7 @@ async function stage(root: string, input: ActorInput, skills: Skill[], bin: stri
     '/bin/node',
     '--experimental-strip-types',
     '/run/pi-bridge.ts',
-    ...piFlags,
+    ...piFlags(instructions),
     '--mode',
     'json',
     '--print',
@@ -245,7 +318,8 @@ async function stage(root: string, input: ActorInput, skills: Skill[], bin: stri
     '--ro-bind',
     join(root, 'agents'),
     '/work/.agents',
-    ...(await stageInputFiles(root, input.files)),
+    ...piProjectFiles(root, instructions),
+    ...(await stageInputFiles(root, input.files, !!instructions)),
     '--remount-ro',
     '/',
     '--chdir',
@@ -259,7 +333,7 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   const { signal, files, onActivity } = input
   const bwrap = piBubblewrap()
   const prompt = filePrompt(input.prompt, files)
-  const args = await stage(root, input, state.skills, bin, bwrap)
+  const args = await stage(root, input, state, bin, bwrap)
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
     env: {},
@@ -322,7 +396,8 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   if (!settled || code !== 0 || pending || !output.trim())
     throw new Error('Pi 未返回完整答复，请检查答题模型的 Chat Completions 接口。')
   if (files && !report) throw new Error('未收到 Pi 的交付文件清单。')
-  if (privateContent([output, report?.artifacts], input.model.apiKey)) throw new Error('模型答复含敏感信息，未展示。')
+  if (privateContent([output, report?.artifacts], input.model.apiKey))
+    throw new Error('模型答复含敏感信息，未展示。')
   return { output, commands, ...report }
 }
 
@@ -330,12 +405,12 @@ export async function runPiActor(input: ActorInput): Promise<Omit<Answer, 'durat
   input.signal.throwIfAborted()
   if (input.skill && input.skills) throw new Error('请只提供一组技能。')
   const skills = input.skills ?? (input.skill ? [{ ...input.skill, summary: '' }] : [])
-  if (skills.length) validateBundle(skills)
+  if (skills.length) validateComponents(skills, 'pi')
   const endpoint = chatEndpoint(input.model.baseUrl)
   const { bin } = piInstallation(input.harnessBin)
   const done = new AbortController()
   const signal = AbortSignal.any([input.signal, done.signal])
-  const state: State = { started: false, skills, reads: new Set() }
+  const state: State = { started: false, skills, instructions: projectInstructions(skills), reads: new Set() }
   const server = relay({ ...input, signal }, state, endpoint)
   const root = await mkdtemp('/tmp/hg-pi-answer-')
   try {

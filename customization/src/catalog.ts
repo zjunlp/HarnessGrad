@@ -3,7 +3,9 @@ import { existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { unzipSync } from 'fflate'
 import type { CatalogEntry, Skill } from '../contract.ts'
-import { validateBundle, validateSkillPath } from './bundle-files.ts'
+import { validateSkillPath } from './bundle-files.ts'
+import { validateComponent } from './components.ts'
+import { declaration } from './registry-manifest.ts'
 import { checkMit, libraryRoot, localCatalog, readLocalSkill, readRegular as read } from './local-library.ts'
 import { registryCatalog, readPublished } from './registry-store.ts'
 
@@ -26,7 +28,7 @@ function index() {
     const rows = JSON.parse(decode(read(join(root, 'index.json'))))
     if (!Array.isArray(rows)) throw new Error()
     const seen = new Set<string>()
-    return rows.map(({ id, description, author, tags, files }) => {
+    return rows.map(({ id, description, author, tags, files, component: raw }) => {
       const parts =
         label(id) && /^[a-z0-9]+(?:-[a-z0-9]+)*\/([a-z0-9]+(?:-[a-z0-9]+)*)@(\d+\.\d+\.\d+)$/.exec(id)
       if (
@@ -44,10 +46,16 @@ function index() {
       const [, name, version] = parts
       seen.add(name)
       const plugin = root === bundled && id === water
+      const component = raw === undefined ? undefined : declaration(raw, name)
+      if (component?.entry && !files.includes(component.entry)) throw new Error()
+      const executable = component?.kind === 'mcp' || component?.kind === 'tool'
+      if (executable && root !== bundled) throw new Error()
       for (const file of files) {
-        if (typeof file !== 'string' || !(file.startsWith('references/') || (plugin && file === helper)))
-          throw new Error()
+        if (typeof file !== 'string') throw new Error()
         validateSkillPath(file)
+        if (file.startsWith('scripts/')) {
+          if (!executable && !(plugin && file === helper)) throw new Error()
+        } else if (!file.startsWith('references/') && !file.startsWith('assets/')) throw new Error()
       }
       if (plugin && (files.length !== 1 || files[0] !== helper)) throw new Error()
       const source = plugin
@@ -55,7 +63,9 @@ function index() {
         : root === bundled
           ? 'customization/catalog/' + name
           : undefined
-      const entry: CatalogEntry = { id, name, version, author, description, tags, license: 'MIT', source }
+      const entry: CatalogEntry = { id, name, version, author, description, tags, license: 'MIT', source,
+        ...(component && { component }),
+      }
       return { entry, root, plugin, files: files as string[] }
     })
   } catch {
@@ -77,7 +87,11 @@ export function searchSkills(query: string, projectId?: string): CatalogEntry[] 
   return entries
     .map((entry) => {
       const tags = (entry.tags ?? []).map(normalize)
-      const fields = normalize([entry.name, entry.description, ...tags].join(' '))
+      const component = entry.component
+      const fields = normalize([
+        entry.name, entry.description, component?.kind ?? 'skill', component?.entry,
+        component?.runtime?.harness, ...(component?.requires ?? []).map(edge => edge.name), ...tags,
+      ].join(' '))
       const terms = new Set(fields.match(/[a-z][a-z0-9]*/g))
       const hits = [...words].filter(
         (word) => terms.has(word) || (/^\p{Script=Han}/u.test(word) && fields.includes(word)),
@@ -133,7 +147,7 @@ export function readSkill(id: string, projectId?: string): Skill {
     return installed
   }
   const { entry, root, plugin } = row
-  const { name, description, tags, ...origin } = entry
+  const { name, description, tags, component, ...origin } = entry
   try {
     const installed = plugin ? installedWater() : undefined
     const dir = entry.source ? join(repo, entry.source) : join(root, name)
@@ -143,8 +157,8 @@ export function readSkill(id: string, projectId?: string): Skill {
       ...Object.fromEntries(row.files.map((path) => [path, decode(read(join(dir, path)))])),
     }
     if (root !== bundled) checkMit(files.LICENSE)
-    const skill = { name, markdown, files, summary: description, origin }
-    validateBundle([skill])
+    const skill = { name, markdown, files, summary: description, origin, ...component }
+    validateComponent(skill)
     return skill
   } catch {
     throw new Error('无法加载目录技能，请核对版本、文件和许可。')

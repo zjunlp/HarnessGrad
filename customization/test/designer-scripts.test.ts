@@ -231,13 +231,24 @@ async function loopback(t: TestContext, handler: RequestListener) {
 }
 
 test(
-  'Pi preserves the shared tool, consumers, dependency declarations and dynamic script map',
+  'Pi preserves the six authored kinds, dependencies, dynamic files and MCP handler',
   {
     skip: process.env.HG_CUSTOMIZATION_PI_BIN ? false : 'Set HG_CUSTOMIZATION_PI_BIN for Pi 1.10.0',
   },
   async (t) => {
     const state = context()
     const tool = designTool(state)
+    const plain = { description: '规范编号和输出。', body: '保留编号前导零。', summary: '规范编号。' }
+    const combination = {
+      ...sharedProposal,
+      author: [
+        ...sharedProposal.author,
+        { ...plain, name: 'number-policy', kind: 'instruction' },
+        { ...plain, name: 'number-table', kind: 'reference', files: { 'references/table.txt': '签收 S' } },
+        { ...plain, name: 'number-layout', kind: 'template', files: { 'assets/sheet.txt': '{{id}}' } },
+        { ...plain, name: 'normalize', kind: 'mcp', handler: 'def handle(text):\n    return text.strip()' },
+      ],
+    }
     const baseUrl = await loopback(t, async (req, res) => {
       await json(req)
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -260,7 +271,7 @@ test(
             index: 0,
             id: 'call_1',
             type: 'function',
-            function: { name: tool.name, arguments: JSON.stringify(sharedProposal) },
+            function: { name: tool.name, arguments: JSON.stringify(combination) },
           },
         ],
       })
@@ -274,7 +285,7 @@ test(
       instructions: '提交候选。',
       context: { goal: '批量求和' },
     })
-    assert.deepEqual(result, sharedProposal)
+    assert.deepEqual(result, combination)
   },
 )
 

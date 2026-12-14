@@ -1,7 +1,10 @@
 import type { Harness, Origin } from '../contract.ts'
 
-// A component always installs as one named Skill. Tools have a public
-// Python entry point, with other files private to that component.
+// Each component has a Skill directory for discovery. Some also install
+// native project instructions or a local MCP service.
+export const componentKinds = ['skill', 'tool', 'instruction', 'reference', 'template', 'mcp'] as const
+export type ComponentKind = (typeof componentKinds)[number]
+
 export interface ComponentRequirement {
   name: string
   sha256?: string
@@ -21,7 +24,7 @@ export interface ComponentRevision {
 }
 
 export interface ComponentFields {
-  kind?: 'skill' | 'tool'
+  kind?: ComponentKind
   entry?: string
   requires?: ComponentRequirement[]
   runtime?: ComponentRuntime

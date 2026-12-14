@@ -1,22 +1,31 @@
 import type { CatalogEntry, Skill } from '../contract.ts'
-import type { ComponentFields, ComponentRequirement } from './component-contract.ts'
+import { componentKinds, type ComponentFields, type ComponentRequirement } from './component-contract.ts'
 import { componentDigest } from './components.ts'
-import { readScripts } from './designer-scripts.ts'
+import { readAttachments, readScripts } from './designer-scripts.ts'
+import { mcpScript } from './designer-mcp.ts'
 
 export const componentSchema = {
   kind: {
     type: 'string',
-    enum: ['skill', 'tool'],
-    description: '默认 skill。可供多个技能直接调用的 Python 工具用 tool，写独立正文，指定 entry 并随附源码。',
+    enum: componentKinds,
+    description:
+      'skill 按需触发的操作步骤（默认）。tool 共享命令行 Python 脚本。instruction 对所有任务生效的项目规则，body 会写入 AGENTS.md，无 entry 和脚本。' +
+      'reference 只读资料或映射表，template 可复用的空白模板，用 files 提交文本，无脚本。mcp 仅 Codex，使用本地标准库 Python stdio 工具服务。',
   },
   entry: {
     type: 'string',
-    description: '仅用于共享工具，指定公开的单个 Python 入口，例如 scripts/check.py。只有一个脚本时可省略。',
+    description:
+      '与 files 键一致的入口路径。tool 或 mcp 用 scripts/*.py，reference 用 references/，template 用 assets/。只有一个附件时省略。skill 和 instruction 不填。',
+  },
+  handler: {
+    type: 'string',
+    description:
+      '仅 mcp。推荐直接给出完整的纯 Python 函数，例如 def handle(text):\n    return text.strip().upper()。输入为字符串，返回文本或 JSON 值。禁止打印、联网、调用外部程序。系统生成 run(input) 服务，省略 files 和配置。',
   },
   requires: {
     type: 'array',
     description:
-      '依赖的组件名称。正文用 python3 .agents/skills/<工具名>/<entry> 调用共享工具。可选依赖必须说明缺失时的回退办法。更新依赖时重新声明，省略 sha256 自动固定本次内容。',
+      '依赖的组件名称。正文写明如何用 .agents/skills/<组件名>/<entry> 读取资料或模板、用 python3 调用 tool 或直接调用 MCP 工具。可选依赖要说明回退办法。更新依赖时重新声明，省略 sha256 自动固定。',
     items: {
       type: 'object',
       additionalProperties: false,
@@ -41,7 +50,7 @@ export const componentSchema = {
   deriveFrom: {
     type: 'string',
     description:
-      '基于已有包改写时，填完整目录 ID 或上次有来源的组件名。选新名称，写完整新版正文和改动摘要。系统保留出处、历史、许可及附件。传 files 可整体替换脚本。',
+      '基于已有包改写时，填完整目录 ID 或上次有来源的组件名。选新名称，写完整新版正文和改动摘要。系统保留出处、历史、许可及适用附件。传 files 可整体替换该类型的附件。',
   },
 }
 
@@ -71,11 +80,87 @@ export function dependencyResolver(
 type Draft = Pick<ComponentFields, 'kind' | 'entry' | 'runtime' | 'requires'> & {
   files?: unknown
   deriveFrom?: string
+  handler?: string
+}
+
+function dataEntry(
+  skill: Skill,
+  body: string,
+  draft: Draft,
+  base: Skill | undefined,
+  directory: 'references/' | 'assets/',
+) {
+  const previous = Object.fromEntries(
+    Object.entries(base?.files ?? {}).filter(([path]) => path.startsWith(directory)),
+  )
+  const files = readAttachments(draft.files === undefined ? previous : draft.files, directory)
+  const paths = Object.keys(files)
+  const mentioned = paths.filter((path) => body.includes(path))
+  let entry = draft.entry
+  if (entry === undefined) {
+    if (paths.length === 1) entry = paths[0]
+    else if (mentioned.length === 1) entry = mentioned[0]
+    else if (base?.entry && Object.hasOwn(files, base.entry)) entry = base.entry
+  }
+  if (typeof entry !== 'string' || !Object.hasOwn(files, entry))
+    throw new Error('请在 files 提供 ' + directory + ' 下的文本，entry 需指向其中一个实际文件。')
+  const path = '.agents/skills/' + skill.name + '/' + entry
+  const reference = directory === 'references/'
+  const guidance = /\p{Script=Han}/u.test(body)
+    ? reference
+      ? '从以下只读资料查阅适用规则。'
+      : '读取以下只读模板，将填好的内容另行输出，保留原模板。'
+    : reference
+      ? 'Consult the following read-only reference.'
+      : 'Read this template and write the completed output separately.'
+  return { files, entry, note: body.includes(path) ? '' : '\n' + guidance + ' `' + path + '`\n' }
+}
+
+function service(skill: Skill, body: string, description: string, draft: Draft, base?: Skill) {
+  const generated = draft.handler !== undefined
+  if (generated && draft.files !== undefined)
+    throw new Error('MCP 请选择 handler 或 files 中的一种，不能同时提交。')
+  const previous =
+    base?.kind === 'mcp'
+      ? Object.fromEntries(Object.entries(base.files ?? {}).filter(([path]) => path.startsWith('scripts/')))
+      : undefined
+  const file =
+    draft.entry === undefined
+      ? ((base?.kind === 'mcp' ? base.entry : undefined) ?? 'scripts/server.py')
+      : draft.entry
+  const supplied = generated
+    ? { [file]: mcpScript(skill.name, description, draft.handler!) }
+    : draft.files === undefined
+      ? previous
+      : draft.files
+  const files = readAttachments(supplied, 'scripts/')
+  const paths = Object.keys(files)
+  const entry =
+    draft.entry === undefined
+      ? paths.length === 1
+        ? paths[0]
+        : base?.kind === 'mcp'
+          ? base.entry
+          : undefined
+      : draft.entry
+  if (typeof entry !== 'string' || !Object.hasOwn(files, entry))
+    throw new Error(
+      'MCP 需要明确的 Python stdio 服务端入口。请用 entry 指定 scripts/ 下的文件，或改用 handler。',
+    )
+  const id = 'hg_' + skill.name.replaceAll('-', '_')
+  const note = /\p{Script=Han}/u.test(body)
+    ? '通过 Codex 调用 MCP 服务 `' + id + '`。' + (generated ? '使用工具 `run`，参数 `input` 为字符串。' : '')
+    : 'Call the Codex MCP service `' +
+      id +
+      '`.' +
+      (generated ? ' Use its `run` tool with a string `input` argument.' : '')
+  return { files, entry, note: body.includes(note) ? '' : '\n' + note + '\n' }
 }
 
 export function authorComponent(
   skill: Skill,
   body: string,
+  description: string,
   draft: Draft,
   previous: Map<string, Skill>,
   load: (id: string) => Skill,
@@ -94,22 +179,52 @@ export function authorComponent(
   }
   const origin = base?.origin ?? base?.derivedFrom
   const kind = draft.kind === undefined ? base?.kind : draft.kind
-  const explicitEntry = draft.entry === undefined && kind === 'tool' ? base?.entry : draft.entry
+  if (draft.handler !== undefined && kind !== 'mcp') throw new Error('仅 mcp 组件使用 handler。')
   const requires = draft.requires === undefined ? base?.requires : draft.requires
-  const runtime = draft.runtime === undefined ? base?.runtime : draft.runtime
-  // Only authored code is replaceable. Preserve license notices, data and
-  // references, including when a derivative is revised again by name.
+  let runtime = draft.runtime === undefined && kind === base?.kind ? base?.runtime : draft.runtime
+  // Preserve upstream notices without making licenses editable by the model.
   const attachments = Object.entries(base?.files ?? {})
-  const inherited = Object.fromEntries(attachments.filter(([path]) => !path.startsWith('scripts/')))
-  const supplied =
-    draft.files === undefined && draft.deriveFrom !== undefined
-      ? Object.fromEntries(attachments.filter(([path]) => path.startsWith('scripts/')))
-      : draft.files
-  const { files: scripts, note } = readScripts(supplied, body, skill.name, base, explicitEntry)
-  const paths = Object.keys(scripts)
-  const entry =
-    explicitEntry === undefined && kind === 'tool' && paths.length === 1 ? paths[0] : explicitEntry
-  const files = { ...inherited, ...scripts }
+  const files = Object.fromEntries(attachments.filter(([path]) => !path.includes('/')))
+  let entry = draft.entry
+  let note = ''
+  if (kind === 'instruction') {
+    if (entry !== undefined || draft.files !== undefined)
+      throw new Error('instruction 只需要在 body 提供项目指令，请省略 entry 和 files。')
+  } else if (kind === 'reference' || kind === 'template' || kind === 'mcp') {
+    if (kind === 'mcp') {
+      if (
+        runtime !== undefined &&
+        (!runtime ||
+          typeof runtime !== 'object' ||
+          Array.isArray(runtime) ||
+          (runtime.harness !== undefined && runtime.harness !== 'codex'))
+      )
+        throw new Error('MCP 仅支持 Codex 底座。')
+      runtime = { ...runtime, harness: 'codex' }
+    }
+    const authored =
+      kind === 'mcp'
+        ? service(skill, body, description, draft, base)
+        : dataEntry(skill, body, draft, base, kind === 'reference' ? 'references/' : 'assets/')
+    Object.assign(files, authored.files)
+    note = authored.note
+    entry = authored.entry
+  } else {
+    const supplied =
+      draft.files === undefined && draft.deriveFrom !== undefined
+        ? Object.fromEntries(attachments.filter(([path]) => path.startsWith('scripts/')))
+        : draft.files
+    if (kind === 'tool' && entry === undefined && base?.kind === 'tool') entry = base.entry
+    const scripts = readScripts(supplied, body, skill.name, base, entry)
+    const paths = Object.keys(scripts.files)
+    if (entry === undefined && kind === 'tool' && paths.length === 1) entry = paths[0]
+    Object.assign(
+      files,
+      Object.fromEntries(attachments.filter(([path]) => !path.startsWith('scripts/'))),
+      scripts.files,
+    )
+    note = scripts.note
+  }
   const result: Skill = {
     ...skill,
     markdown: skill.markdown + note,

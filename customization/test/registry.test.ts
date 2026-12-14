@@ -9,7 +9,7 @@ import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
 import type { Workflow } from '../src/workflow.ts'
 import { createHash } from 'node:crypto'
 import type { ReleaseReader } from '../src/registry-release.ts'
-import type { GitReader } from '../src/registry-source.ts'
+import { importSkills, type GitReader } from '../src/registry-source.ts'
 import { registerRegistry } from '../src/registry.ts'
 import { readSkill, searchSkills } from '../src/catalog.ts'
 import { componentDigest } from '../src/components.ts'
@@ -223,7 +223,7 @@ test('Pi and generated Python helpers round-trip without running the helper', as
     name: 'brief',
     summary: 'A brief.',
     markdown: md('brief'),
-    files: { 'scripts/x.py': 'raise RuntimeError()' },
+    files: { 'scripts/x.py': 'raise RuntimeError()', 'References/Guide.MD': 'Field guide' },
   }
   const output = await deliverBundle(
     [skill],
@@ -238,6 +238,8 @@ test('Pi and generated Python helpers round-trip without running the helper', as
     },
     { harness: 'pi', harnessBin: '/test/pi', decision: 'review', checked: 1, passed: 1, limitations: [] },
   )
+  const [item] = await importSkills({ kind: 'zip', source: Buffer.from(output).toString('base64') }, '.')
+  assert.deepEqual(item.skill.files, skill.files)
   const files = unzipSync(output)
   assert.match(strFromU8(files['README.md']), /Pi/)
   assert.doesNotMatch(strFromU8(files['README.md']), /Codex/)
@@ -654,4 +656,237 @@ test('public archives keep attribution and revision hashes without private ident
   assert.equal(item.derivedFrom.author, original.author)
   assert.equal(item.derivedFrom.upstreamId, original.upstreamId)
   assert.deepEqual(item.history, skill.history)
+})
+
+test('plain source declarations survive review, standalone downloads and public index imports', async (t) => {
+  let publicFiles: Record<string, Uint8Array> = {}
+  const { app, post } = fixture(t, undefined, async (url) => publicFiles[url.pathname.slice(1)])
+  const input = {
+    'rules/SKILL.md': md('rules', 'Keep row order.'),
+    'rules/component.json': JSON.stringify({ kind: 'instruction' }),
+    'fields/SKILL.md': md('fields', 'Read references/fields.md.'),
+    'fields/component.json': JSON.stringify({ kind: 'reference', entry: 'references/fields.md' }),
+    'fields/references/fields.md': 'id is a string.',
+    'layout/SKILL.md': md('layout', 'Use assets/example.csv.'),
+    'layout/component.json': JSON.stringify({
+      kind: 'template',
+      entry: 'assets/example.csv',
+      requires: [{ name: 'fields' }],
+    }),
+    'layout/assets/example.csv': 'id,quantity\n123,2\n',
+    'row-service/SKILL.md': md('row-service', 'Call the row tool.'),
+    'row-service/component.json': JSON.stringify({
+      kind: 'mcp',
+      entry: 'scripts/server.py',
+      requires: [{ name: 'layout' }],
+    }),
+    'row-service/scripts/server.py': 'raise RuntimeError("never execute an imported program")',
+    'row-service/.codex/config.toml': 'not authoritative',
+  }
+  const result = await post('import', { kind: 'zip', source: zip(input).toString('base64'), batch: true })
+  assert.equal(result.statusCode, 200, result.body)
+  const entries = result.json().entries
+  assert.equal(entries.length, 4)
+  const kinds: Record<string, string> = {
+    rules: 'instruction',
+    fields: 'reference',
+    layout: 'template',
+    'row-service': 'mcp',
+  }
+  const selected = []
+  for (const entry of entries) {
+    assert.equal(entry.component.kind, kinds[entry.name])
+    assert.equal((await post(entry.key + '/publish', { reviewed: true })).statusCode, 200)
+    const skill = readSkill(entry.id)
+    assert.equal(skill.kind, entry.component.kind)
+    assert.equal(skill.files?.['component.json'], undefined)
+    assert.equal(skill.files?.['.codex/config.toml'], undefined)
+    if (skill.kind === 'mcp') assert.deepEqual(skill.runtime, { harness: 'codex' })
+    assert.equal(componentDigest(skill), entry.componentSha256)
+    assert.ok(searchSkills(entry.component.kind).some((item) => item.id === entry.id))
+    const output = await app.inject(base + '/' + entry.key + '/download')
+    assert.equal(output.statusCode, 200)
+    const files = unzipSync(output.rawPayload)
+    assert.equal(!!files['AGENTS.md'], skill.kind === 'instruction')
+    assert.equal(!!files['codex-mcp.toml'], skill.kind === 'mcp')
+    const imported = await post('import', { kind: 'zip', source: output.rawPayload.toString('base64') })
+    assert.equal(imported.statusCode, 200, imported.body)
+    const duplicate = imported
+      .json()
+      .entries.find((row: { key: string }) => row.key === imported.json().created[0])
+    assert.deepEqual(duplicate.component, entry.component)
+    assert.equal(duplicate.upstream.id, entry.id)
+    assert.equal(duplicate.componentSha256, entry.componentSha256)
+    selected.push({ key: entry.key, author: 'Author', license: 'MIT', source: 'https://example.org/demo' })
+  }
+  const release = await post('release', { selected, confirmedPublic: true })
+  assert.equal(release.statusCode, 200, release.body.slice(0, 150))
+  publicFiles = unzipSync(release.rawPayload)
+  const source = 'https://downloads.example.org/index.json'
+  const index = (await post('index', { source })).json()
+  assert.equal(index.entries.length, 4)
+  for (const row of index.entries) {
+    assert.equal(row.component.kind, kinds[row.name])
+    const importIndex = () => post('import', { kind: 'index', source, name: row.name, sha256: row.sha256 })
+    const inbound = await importIndex()
+    assert.equal(inbound.statusCode, 200, inbound.body)
+    assert.deepEqual(
+      inbound.json().entries.find((item: { key: string }) => item.key === inbound.json().created[0])
+        .component,
+      row.component,
+    )
+    if (row.name === 'row-service') {
+      const original = publicFiles['index.json']
+      row.component = { kind: 'skill' }
+      publicFiles['index.json'] = strToU8(JSON.stringify(index))
+      assert.equal((await importIndex()).statusCode, 400)
+      publicFiles['index.json'] = original
+    }
+  }
+})
+
+test('a delivery verifies native entries in manifest order even for an individual component import', async (t) => {
+  const rules = (name: string) => ({
+    name,
+    kind: 'instruction' as const,
+    summary: 'Rule',
+    markdown: md(name, 'Use ' + name),
+  })
+  const server = {
+    name: 'check',
+    kind: 'mcp' as const,
+    entry: 'scripts/service.py',
+    markdown: md('check', 'Call check.'),
+    summary: 'Check',
+    files: { 'scripts/service.py': 'raise Exception("must never run")' },
+  }
+  const archive = await deliverBundle(
+    [rules('z-rule'), rules('a-rule'), server],
+    'fixture',
+    t.signal,
+    async () => {},
+    { harness: 'codex', decision: 'review', checked: 1, passed: 1, limitations: [] },
+  )
+  const { projectPost, post, app } = fixture(t, undefined, undefined, Buffer.from(archive))
+  const result = await projectPost('import', { kind: 'run', source: 'completed', batch: true })
+  assert.equal(result.statusCode, 200, result.body)
+  const { entries } = result.json()
+  assert.equal(entries.length, 3)
+  assert.deepEqual(entries.find((item: { name: string }) => item.name === 'check').component, {
+    kind: 'mcp',
+    entry: server.entry,
+    runtime: { harness: 'codex' },
+  })
+  const files = unzipSync(archive)
+  const ordered = strFromU8(files['AGENTS.md'])
+  assert.ok(ordered.indexOf('Use z-rule') < ordered.indexOf('Use a-rule'))
+  const upload = (content: Record<string, Uint8Array>) =>
+    post('import', {
+      kind: 'zip',
+      source: Buffer.from(zipSync(content)).toString('base64'),
+      subdir: 'skills/a-rule',
+    })
+  const individual = await upload(files)
+  assert.equal(individual.statusCode, 200, individual.body)
+  assert.equal(individual.json().created.length, 1)
+  for (const key of ['AGENTS.md', 'codex-mcp.toml']) {
+    const missing = { ...files }
+    delete missing[key]
+    assert.equal((await upload(missing)).statusCode, 400)
+    assert.equal((await upload({ ...files, [key]: strToU8('modified') })).statusCode, 400)
+  }
+  assert.equal(
+    (await upload({ ...files, 'skills/a-rule/component.json': strToU8('{"kind":"skill"}') })).statusCode,
+    400,
+  )
+  const manifest = JSON.parse(strFromU8(files['manifest.json']))
+  manifest.components.find((row: { name: string }) => row.name === 'check').command = 'launch'
+  assert.equal(
+    (await upload({ ...files, 'manifest.json': strToU8(JSON.stringify(manifest)) })).statusCode,
+    400,
+  )
+  assert.equal((await app.inject(base)).json().entries.length, 4)
+})
+
+test('invalid or ambiguous component declarations cannot become executable drafts or silently change type', async (t) => {
+  const { post, app } = fixture(t)
+  for (const metadata of [
+    '{}',
+    'null',
+    '{"kind":"unknown"}',
+    '{"kind":"mcp","k\\u0069nd":"skill"}',
+    '{"kind":"instruction","entry":"scripts/server.py"}',
+    '{"kind":"mcp","entry":"scripts/server.py","command":"python3"}',
+    '{"kind":"mcp","entry":"scripts/server.py","runtime":{"env":{}}}',
+    '{"kind":"mcp","entry":"scripts/server.py","runtime":{"harness":"pi"}}',
+    '{"kind":"mcp","entry":"scripts/../server.py"}',
+    '{"kind":"mcp","entry":"scripts/missing.py"}',
+    '{"kind":"mcp","entry":"scripts/server.py","requires":[{"name":"check","run":"bad"}]}',
+    '{"kind":"mcp","entry":"scripts/server.py","origin":{"id":"fake"}}',
+    '{"kind":"instruction"}',
+    '{"kind":"template","entry":"assets/model.csv"}',
+    '{"kind":"reference","entry":"references/model.md"}',
+  ]) {
+    const source = zip({
+      'SKILL.md': md('example', 'Use references/model.md and assets/model.csv.'),
+      'component.json': metadata,
+      'scripts/server.py': 'raise RuntimeError()',
+      'references/model.md': 'a',
+      'assets/model.csv': 'a',
+    }).toString('base64')
+    assert.equal((await post('import', { kind: 'zip', source })).statusCode, 400, metadata)
+  }
+  assert.deepEqual((await app.inject(base)).json().entries, [])
+})
+
+test('local and GitHub updates keep the declared type and reject missing, malformed or oversized metadata', async (t) => {
+  const definition = '{"kind":"instruction"}'
+  const files: Record<string, string> = { 'SKILL.md': md('rules'), 'component.json': definition }
+  const { post, root } = fixture(t, async (path) => {
+    if (path.endsWith('/commits/HEAD')) return { sha: 'a'.repeat(40) }
+    if (path.endsWith('?recursive=1'))
+      return {
+        tree: Object.keys(files).map((name, i) => ({
+          path: 'rules/' + name,
+          type: 'blob',
+          mode: '100644',
+          sha: String(i).repeat(40),
+        })),
+      }
+    if (path.includes('/git/blobs/'))
+      return {
+        encoding: 'base64',
+        content: Buffer.from(Object.values(files)[Number(path.at(-1))]).toString('base64'),
+      }
+    return assert.fail('unexpected path ' + path)
+  })
+  const dir = join(root, 'imports', 'rules')
+  mkdirSync(dir, { recursive: true })
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content)
+  const local = await post('import', { kind: 'local', source: 'rules' })
+  assert.equal(local.statusCode, 200, local.body)
+  const github = await post('import', { kind: 'github', source: 'test/repo', subdir: 'rules' })
+  assert.equal(github.statusCode, 200, github.body)
+  const entries = github.json().entries
+  assert.equal(entries.length, 2)
+  for (const row of entries) {
+    assert.equal(row.component.kind, 'instruction')
+    assert.equal((await post(row.key + '/publish', { reviewed: true })).statusCode, 200)
+  }
+  rmSync(join(dir, 'component.json'))
+  delete files['component.json']
+  for (const row of entries) assert.equal((await post(row.key + '/update')).statusCode, 400)
+  files['component.json'] = '{"kind":'
+  writeFileSync(join(dir, 'component.json'), files['component.json'])
+  for (const row of entries) assert.equal((await post(row.key + '/update')).statusCode, 400)
+  files['component.json'] = '{"kind":"skill"}'
+  writeFileSync(join(dir, 'component.json'), files['component.json'])
+  for (const row of entries) {
+    const update = await post(row.key + '/update')
+    assert.equal(update.statusCode, 200, update.body)
+    assert.equal(update.json().created.length, 1)
+    assert.equal(readSkill(row.id).kind, 'instruction')
+  }
+  process.env.HG_PREVIEW_IMPORT_BYTES = String(Buffer.byteLength(files['SKILL.md']) + 1)
+  for (const row of entries) assert.equal((await post(row.key + '/update')).statusCode, 400)
 })

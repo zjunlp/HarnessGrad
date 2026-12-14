@@ -33,7 +33,7 @@ export function registerRegistry(
   const list = (projectId?: string) => ({ projectId, entries: registry().list(projectId) })
   function get(key: string, projectId?: string) {
     const item = registry().get(key, projectId)
-    if (!item) throw new RequestError(404, '没有找到该技能版本。')
+    if (!item) throw new RequestError(404, '没有找到该组件版本。')
     return item
   }
   async function load(input: ImportInput, projectId?: string, name?: string) {
@@ -54,7 +54,7 @@ export function registerRegistry(
           ? await fromIndex(input, !!name, remote)
           : await importSkills(input, importsRoot(), archive, github)
       if (name && (items.length !== 1 || items[0].skill.name !== name))
-        throw new RequestError(409, '上游技能名发生变化，请重新导入。')
+        throw new RequestError(409, '上游组件名发生变化，请重新导入。')
       const created = registry().draft(input, items, projectId, sourceProject)
       return { ...list(projectId), created }
     } catch (error) {
@@ -63,10 +63,10 @@ export function registerRegistry(
         error instanceof Error && /^[\p{Script=Han}]/u.test(error.message)
           ? error.message
           : input.kind === 'index'
-            ? '无法读取公开 HTTPS 索引或技能 ZIP。'
+            ? '无法读取公开 HTTPS 索引或组件 ZIP。'
             : input.kind === 'github'
               ? '读取公开 GitHub 仓库失败，请核对地址、版本和访问额度。'
-              : '无法导入，请确认目录或 ZIP 包含完整的 UTF-8 技能文件和支持的附件。'
+              : '无法导入，请确认目录或 ZIP 包含完整的 UTF-8 组件文件和支持的附件。'
       throw new RequestError(400, message)
     }
   }

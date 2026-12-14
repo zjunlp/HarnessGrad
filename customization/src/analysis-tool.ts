@@ -8,6 +8,7 @@ import { bubblewrap, installations } from './codex.ts'
 import { researchSecret } from './research-privacy.ts'
 import type { AgentTool } from './planner.ts'
 import type { Source } from '../contract.ts'
+import { pythonIsolation } from './python-isolation.ts'
 import { sourceMounts } from './research-files.ts'
 
 type AnalysisInput = {
@@ -53,23 +54,10 @@ function resources() {
 // before compiling model code. Missing isolation support must fail closed.
 // Only public data travels over stdin. No request text appears in argv.
 const bootstrap = `
-import ctypes, errno, json, os, resource, sys
+import json, os, resource, sys
 memory = int(sys.argv.pop())
 resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-lib = ctypes.CDLL("libseccomp.so.2")
-lib.seccomp_init.restype = ctypes.c_void_p
-policy = ctypes.c_void_p(lib.seccomp_init(0x7fff0000))  # SCMP_ACT_ALLOW
-if not policy:
-    raise RuntimeError()
-deny = 0x00050000 | errno.EPERM  # SCMP_ACT_ERRNO
-for name in "socket socketpair clone clone3 fork vfork execve execveat io_uring_setup keyctl request_key add_key".split():
-    nr = lib.seccomp_syscall_resolve_name(name.encode())
-    if nr == -1 or lib.seccomp_rule_add(policy, deny, nr, 0) != 0:
-        raise RuntimeError()
-if lib.seccomp_load(policy) != 0:
-    raise RuntimeError()
-lib.seccomp_release(policy)
+${pythonIsolation}
 # Add a host-prepared, read-only directory as plain import data after isolation.
 # Never activate a venv, run site hooks, process .pth files or invoke pip.
 if os.path.isdir("/opt/packages"):

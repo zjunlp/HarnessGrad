@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process'
-import { readdir } from 'node:fs/promises'
+import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
+import { validateComponents } from './components.ts'
+import { projectInstructions } from './project-instructions.ts'
 import type { Reinstall } from './delivery.ts'
-import { piBubblewrap, piFlags, piInstallation, piSandbox } from './pi-runtime.ts'
+import { piBubblewrap, piFlags, piInstallation, piProjectFiles, piSandbox } from './pi-runtime.ts'
 
 type Install = Parameters<Reinstall>[0]
 
@@ -14,13 +16,25 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
   const manifest = new Set(names)
   if (!manifest.has(name) || manifest.size !== names.length) throw new Error('请检查重装清单中的技能名称。')
   const remaining = phase === 'installed' ? manifest : new Set<string>()
+  if (input.skills?.length) validateComponents(input.skills, 'pi')
+  const instructions = phase === 'installed' ? projectInstructions(input.skills ?? []) : undefined
+  const agents = join(project, 'AGENTS.md')
+  if (instructions) {
+    const info = await lstat(agents).catch(() => undefined)
+    if (!info?.isFile() || info.nlink !== 1 || !(await readFile(agents)).equals(Buffer.from(instructions)))
+      throw new Error('Pi 重装后的 AGENTS.md 与项目指令不一致。')
+  } else if ((await readdir(project)).includes('AGENTS.md')) {
+    throw new Error('Pi 项目目录中存在未清理的 AGENTS.md。')
+  }
+  signal.throwIfAborted()
   const { bin } = piInstallation(harnessBin, version)
   const child = spawn(
     piBubblewrap(),
     [
       ...piSandbox(bin), '--tmpfs', '/home', '--tmpfs', '/tmp', '--dir', '/home/actor',
-      '--ro-bind', join(project, '.agents'), '/work/.agents', '--remount-ro', '/', '--chdir', '/work',
-      '--', '/opt/pi/pi', ...piFlags, '--mode', 'rpc', '--no-tools',
+      '--ro-bind', join(project, '.agents'), '/work/.agents', ...piProjectFiles(project, instructions),
+      '--remount-ro', '/', '--chdir', '/work',
+      '--', '/opt/pi/pi', ...piFlags(instructions), '--mode', 'rpc', '--no-tools',
     ],
     { env: {}, cwd: project, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] },
   )

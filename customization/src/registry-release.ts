@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import https from 'node:https'
 import type { IncomingMessage } from 'node:http'
 import { strToU8, zipSync } from 'fflate'
@@ -13,6 +14,7 @@ import type {
   ReleaseIndex,
   ImportInput,
 } from './registry-contract.ts'
+import { componentInfo, declaration, parseMetadata } from './registry-manifest.ts'
 import { checkBytes, importSkills, type Imported } from './registry-source.ts'
 
 const format = 'harnessgrad-skill-index-v1'
@@ -123,7 +125,17 @@ function checked(item: ReleasedSkill): ReleasedSkill {
   )
     throw new Error('请核对公开版本的名称、版本号、文件、摘要、作者及许可。')
   link(source)
-  return { name, version, description, source, author, license, file, sha256 }
+  return {
+    name,
+    version,
+    description,
+    source,
+    author,
+    license,
+    file,
+    sha256,
+    ...(item.component !== undefined && { component: declaration(item.component, name) }),
+  }
 }
 
 // A derivative can refer to an internal registry version. Preserve its
@@ -149,7 +161,7 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
   for (const { key, source, author, license } of input.selected) {
     const { entry, skill } = get(key)
     if (entry.state !== 'published' || seen.has(entry.name))
-      throw new Error('每个技能只能选择一个已发布版本。')
+      throw new Error('每个组件只能选择一个已发布版本。')
     seen.add(entry.name)
     if (entry.license && entry.license !== license) throw new Error('公开许可与原始许可不符。')
     const { name, version, description } = entry
@@ -166,7 +178,19 @@ export function release(input: ReleaseInput, get: (key: string) => RegistryDetai
     }
     const blob = exportSkill({ ...skill, origin, derivedFrom: publicParent(skill) })
     archive[file] = blob
-    entries.push(checked({ name, version, description, source, author, license, file, sha256: digest(blob) }))
+    entries.push(
+      checked({
+        name,
+        version,
+        description,
+        source,
+        author,
+        license,
+        file,
+        sha256: digest(blob),
+        component: componentInfo(skill),
+      }),
+    )
   }
   archive['index.json'] = strToU8(JSON.stringify({ format, entries }, null, 2) + '\n')
   return zipSync(archive, { mtime: new Date(2000, 0, 1) })
@@ -178,15 +202,15 @@ export async function readIndex(source: string, download = read): Promise<Releas
     throw new Error('请输入公开 HTTPS 目录中 index.json 的完整链接。')
   const data = await download(url)
   checkBytes(data.byteLength)
-  const index = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data))
+  const index = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(data))
   if (index?.format !== format || !Array.isArray(index.entries)) throw new Error('无法识别此公开索引。')
   const entries: ReleasedSkill[] = index.entries.map(checked)
-  if (new Set(entries.map((row) => row.name)).size !== entries.length) throw new Error('索引中的技能名重复。')
+  if (new Set(entries.map((row) => row.name)).size !== entries.length) throw new Error('索引中的组件名重复。')
   return { format, entries }
 }
 
 export async function fromIndex(input: ImportInput, updating: boolean, download = read): Promise<Imported[]> {
-  if (!input.name || (!updating && !input.sha256)) throw new Error('请先选择索引中的技能并核对摘要。')
+  if (!input.name || (!updating && !input.sha256)) throw new Error('请先选择索引中的组件并核对摘要。')
   const { entries } = await readIndex(input.source, download)
   const row = entries.find((item) => item.name === input.name)
   if (!row || (!updating && row.sha256 !== input.sha256))
@@ -198,10 +222,11 @@ export async function fromIndex(input: ImportInput, updating: boolean, download 
   const [item] = await importSkills({ kind: 'zip', source: '' }, '', blob, undefined, row)
   if (
     item.skill.name !== row.name ||
+    (row.component && !isDeepStrictEqual(row.component, componentInfo(item.skill))) ||
     item.skill.summary !== row.description ||
     (item.license && item.license !== row.license)
   )
-    throw new Error('索引与技能内容不一致。')
+    throw new Error('索引与组件内容不一致。')
   return [
     {
       skill: item.skill,

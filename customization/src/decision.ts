@@ -98,7 +98,7 @@ export function resultSummary(comparisons: Comparison[], policy: EvaluationPolic
   )
   const { limitations } = summary
   if (!cases.some((c) => c.candidate?.skillRead))
-    limitations.push('未确认作答时读取了完整 Skill，不能把差异归因于插件。')
+    limitations.push('未确认作答时加载、读取或调用了插件，不能把差异归因于插件。')
   if (lost.length) limitations.push('有 ' + lost.length + ' 项出现退步，建议保留起始版本。')
 
   function assess() {
@@ -119,7 +119,7 @@ export function resultSummary(comparisons: Comparison[], policy: EvaluationPolic
     if (policy === 'independent') {
       if (!fresh.some(gained)) return '未在独立新场景观察到从未通过变为通过的改善。'
       if (!fresh.some((c) => gained(c) && c.candidate?.skillRead))
-        return '新场景中有改善，但未确认这些任务读取了 Skill，请复测。'
+        return '新场景中有改善，但未确认这些任务使用了插件，请复测。'
     }
   }
   const reason = assess()

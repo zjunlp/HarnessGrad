@@ -35,9 +35,13 @@ export type RegistryList = { projectId?: string; entries: RegistryEntry[]; creat
 
 export type ReleaseSelection = { key: string; source: string; author: string; license: string }
 export type ReleaseInput = { confirmedPublic: boolean; selected: ReleaseSelection[] }
+export type ComponentDeclaration = Pick<Skill, 'entry' | 'requires' | 'runtime'> & {
+  kind: NonNullable<Skill['kind']>
+}
 export type ReleasedSkill = Omit<ReleaseSelection, 'key'> & {
   name: string
   description: string
+  component?: ComponentDeclaration
   version: string
   file: string
   sha256: string

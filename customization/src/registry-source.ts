@@ -7,7 +7,8 @@ import { unzipSync } from 'fflate'
 import { componentDigest } from './components.ts'
 import { receipts, restoreReceipt } from './registry-manifest.ts'
 import type { Skill, Origin } from '../contract.ts'
-import { validateBundle, validateSkillPath } from './bundle-files.ts'
+import { projectFiles } from './delivery.ts'
+import { validateSkillPath } from './bundle-files.ts'
 import { checkMit, readRegular } from './local-library.ts'
 
 import type { ImportInput, ReleasedSkill } from './registry-contract.ts'
@@ -88,14 +89,14 @@ async function fromGitHub(input: ImportInput, read: GitReader) {
   const { sha } = await read(base + '/commits/' + encodeURIComponent(ref))
   if (!sha || !/^[a-f\d]{40}$/.test(sha)) throw new Error()
   const tree = await read(base + '/git/trees/' + sha + '?recursive=1')
-  if (!tree.tree || tree.truncated) throw new Error('仓库文件树不完整，请下载所需技能后通过 ZIP 导入。')
+  if (!tree.tree || tree.truncated) throw new Error('仓库文件树不完整，请下载所需组件后通过 ZIP 导入。')
   const files: FileMap = new Map()
   const cache = new Map<string, Uint8Array>()
   for (const item of tree.tree) {
     if (item.type === 'tree') continue
     files.set(item.path, async () => {
       if (!/^100(?:644|755)$/.test(item.mode) || item.type !== 'blob' || !/^[a-f\d]{40}$/.test(item.sha))
-        throw new Error('技能含链接或不支持的文件类型。')
+        throw new Error('组件含链接或不支持的文件类型。')
       if (item.size !== undefined) checkBytes(item.size)
       const cached = cache.get(item.sha)
       if (cached) return cached
@@ -118,7 +119,7 @@ function localFiles(source: string, root: string) {
     realpathSync(path) !== path ||
     !lstatSync(path).isDirectory()
   )
-    throw new Error('请指定导入目录内的技能文件夹。')
+    throw new Error('请指定导入目录内的组件文件夹。')
   const files: FileMap = new Map()
   function visit(dir: string) {
     for (const item of readdirSync(dir, { withFileTypes: true })) {
@@ -174,11 +175,13 @@ function frontmatter(text: string, field: string) {
   return value.replace(/^(['"])(.*)\1$/, '$2')
 }
 
-async function checkRelease(files: FileMap, row: ReleasedSkill) {
-  const manifest = files.get('manifest.json')
-  const parts =
-    manifest && JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await manifest())).components
-  const component = Array.isArray(parts) && parts.length === 1 && parts[0]
+function checkRelease(
+  files: FileMap,
+  row: ReleasedSkill,
+  components: ReturnType<typeof receipts>,
+  nativeFiles: Record<string, string>,
+) {
+  const component = components.size === 1 ? components.values().next().value : undefined
   const origin = component?.origin
   if (
     component?.name !== row.name ||
@@ -190,14 +193,14 @@ async function checkRelease(files: FileMap, row: ReleasedSkill) {
     !Array.isArray(component.files) ||
     !component.files.includes('SKILL.md')
   )
-    throw new Error('索引与技能包内的来源、作者、许可或版本不一致。')
-  const wanted = new Set(['manifest.json', 'README.md'])
+    throw new Error('索引与组件包内的来源、作者、许可或版本不一致。')
+  const wanted = new Set(['manifest.json', 'README.md', ...Object.keys(nativeFiles)])
   for (const file of component.files) {
     if (file !== 'SKILL.md') validateSkillPath(file)
     wanted.add(component.path + '/' + file)
   }
   if (files.size !== wanted.size || [...files.keys()].some((path) => !wanted.has(path)))
-    throw new Error('公开技能包文件与清单不一致。')
+    throw new Error('公开组件包文件与清单不一致。')
 }
 
 async function assemble(files: FileMap, subdir: string, decode: (path: string) => Promise<string>) {
@@ -208,7 +211,7 @@ async function assemble(files: FileMap, subdir: string, decode: (path: string) =
       markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? '',
     )
   )
-    throw new Error('技能头部声明了不支持的工具或运行时能力。')
+    throw new Error('组件的 SKILL.md 头部声明了不支持的工具或运行时能力。')
   const name = frontmatter(markdown, 'name') ?? ''
   const summary = frontmatter(markdown, 'description') ?? ''
   const header = markdown.replace(/^\uFEFF/, '').split(/^---[ \t]*\r?$/m)[1] ?? ''
@@ -217,7 +220,9 @@ async function assemble(files: FileMap, subdir: string, decode: (path: string) =
   for (const path of files.keys()) {
     if (!path.startsWith(prefix)) continue
     const key = path.slice(prefix.length)
-    if (!notice.test(key) && !/^(?:references|scripts|assets)\//.test(key)) continue
+    if (/^component\.json$/i.test(key) && key !== 'component.json')
+      throw new Error('组件声明文件名应为 component.json。')
+    if (!notice.test(key) && !/^(?:references|scripts|assets)\//i.test(key)) continue
     validateSkillPath(key)
     attachments[key] = await decode(path)
   }
@@ -233,7 +238,6 @@ async function assemble(files: FileMap, subdir: string, decode: (path: string) =
     }
   }
   const skill: Skill = { name, markdown, summary, files: attachments }
-  validateBundle([skill])
   const license = Object.keys(attachments).find((s) => /^licen[sc]e/i.test(s))
   const declared = frontmatter(markdown, 'license')
   let mit = false
@@ -257,7 +261,7 @@ export async function importSkills(
 ) {
   if (input.kind === 'index') throw new Error('请使用公开索引导入。')
   const dir = input.subdir?.replace(/^\.\//, '').replace(/\/$/, '') || ''
-  if (dir && !safePath(dir)) throw new Error('请填写有效的技能子目录。')
+  if (dir && !safePath(dir)) throw new Error('请填写有效的组件子目录。')
   const bytes =
     input.kind === 'zip' || input.kind === 'run'
       ? (archive ?? Buffer.from(input.source, 'base64'))
@@ -278,15 +282,12 @@ export async function importSkills(
                 ? 'ZIP · ' + label
                 : 'ZIP SHA-256 · ' + createHash('sha256').update(bytes!).digest('hex'),
           }
-  if (release) await checkRelease(files, release)
-  const manifest = bytes && files.get('manifest.json')
-  const components = receipts(manifest && (await manifest()))
   const roots = [...files.keys()]
     .filter((path) => basename(path) === 'SKILL.md' && safePath(path) && (!dir || path.startsWith(dir + '/')))
     .map((path) => path.slice(0, -'SKILL.md'.length).replace(/\/$/, ''))
   const selected = !input.batch && roots.includes(dir) ? [dir] : roots
   if (!selected.length) throw new Error('指定位置没有找到 SKILL.md。')
-  if (!input.batch && selected.length > 1) throw new Error('找到多个技能，请指定子目录或启用批量导入。')
+  if (!input.batch && selected.length > 1) throw new Error('找到多个组件，请指定子目录或启用批量导入。')
   const items: Imported[] = []
   let size = 0
   const decode = async (path: string) => {
@@ -295,17 +296,35 @@ export async function importSkills(
     checkBytes(size)
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   }
-  for (const path of selected) {
-    const item = await assemble(files, path, decode)
+  const hasManifest =
+    files.has('manifest.json') && (bytes || selected.some((path) => path.startsWith('skills/')))
+  const components = receipts(hasManifest ? await decode('manifest.json') : undefined)
+  if (components.size && selected.some((path) => !components.has(path)))
+    throw new Error('交付清单中缺少所选组件。')
+  // A single selection from a multi-component delivery still needs the
+  // ordered instruction bodies and MCP entries for the project-wide check.
+  const selectedPaths = new Set(selected)
+  const skills: Skill[] = []
+  for (const path of components.size ? components.keys() : selected) {
+    const prefix = path ? path + '/' : ''
+    if (!files.has(prefix + 'SKILL.md')) throw new Error('交付清单引用了缺失的组件。')
     const receipt = components.get(path)
-    if (components.size && !receipt) throw new Error('交付清单中缺少所选组件。')
-    const upstream = restoreReceipt(item.skill, receipt)
+    if (!selectedPaths.has(path) && receipt?.kind !== 'instruction' && receipt?.kind !== 'mcp') continue
+    const item = await assemble(files, path, decode)
+    const sidecar = prefix + 'component.json'
+    const upstream = restoreReceipt(
+      item.skill,
+      receipt,
+      files.has(sidecar) ? await decode(sidecar) : undefined,
+    )
     const componentSha256 = componentDigest(item.skill)
     if (receipt?.sha256 !== undefined && componentSha256 !== receipt.sha256)
       throw new Error('组件摘要与交付清单不一致。')
     const attribution = upstream ?? item.skill.derivedFrom
     if (item.license && attribution?.license && item.license !== attribution.license)
       throw new Error('组件清单与所附许可不一致。')
+    skills.push(item.skill)
+    if (!selectedPaths.has(path)) continue
     items.push({
       ...origin,
       ...item,
@@ -319,6 +338,14 @@ export async function importSkills(
         ('author' in origin && typeof origin.author === 'string' ? origin.author : undefined),
     })
   }
+  // Treat native files as evidence only. Never persist upstream config.
+  const nativeFiles = components.size ? projectFiles(skills) : {}
+  for (const path of ['AGENTS.md', 'codex-mcp.toml']) {
+    if (!components.size && !bytes) continue
+    const supplied = files.has(path) ? await decode(path) : undefined
+    if (supplied !== nativeFiles[path]) throw new Error('交付包中的 ' + path + ' 与组件清单不一致。')
+  }
+  if (release) checkRelease(files, release, components, nativeFiles)
   // Different subdirectories can supply alternatives with the same install name.
   return items
 }

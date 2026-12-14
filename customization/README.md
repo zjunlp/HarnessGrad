@@ -1,12 +1,11 @@
 # Quick customization in Console
 
-Pi runs the customization session. Choose **Codex or Pi** separately as the answering harness and pick an installed version. The session can investigate a task, run trials, create Skills with Python helpers, compare combinations and select a version for independent checks. It can also keep the original harness or ask for missing information. Console shows decisions, answers, delivered files and the project ZIP.
+Pi runs the customization session. Choose **Codex or Pi** separately as the answering harness and pick an installed version. The session can investigate a task, run trials, create and combine six types of project components, compare combinations and select a version for independent checks. It can also keep the original harness or ask for missing information. Console shows decisions, answers, delivered files and the project ZIP.
 
 - [Methods and experience](MEMORY.md) for the customization agent
 - [Public research, downloads and offline analysis](RESEARCH.md)
-- [Python helpers](SCRIPTS.md) for the answering harness
-- [Skill import, updates and release](catalog/README.md)
-
+- [Authoring components](SCRIPTS.md) for the answering harness
+- [Component import, updates and release](catalog/README.md)
 - [Acceptance policies and the review loop](#what-a-run-means)
 - [Installation, smoke check and removal](DELIVERY.md)
 - [Offline deployment checks](DEPLOYMENT.md), [CLI and headless service](CLI.md)
@@ -44,12 +43,27 @@ node customization/src/main.ts 4460
 
 The launcher starts the local Console and connects it to the TypeScript service over a private Unix socket. Open [Quick customization](http://127.0.0.1:4460/domain.html?preview=1). Starting only `console/server.py` leaves the preview service unavailable. After editing the frontend, rebuild the checked-in assets in `console/frontend` with `npm ci` and `npm run build`.
 
+## Choosing components
+
+Open **Available components** below the prompt to filter the catalog by type. The answering harness determines which components the agent can use. The agent can select a published version, adapt it or create a component for the task. Console shows the version, entry file, dependencies and observed use. Use **Compare without this component** for a separate check when no other component requires it.
+
+| Component | What changes in the project | Answering harness |
+| --- | --- | --- |
+| Skill (`skill`) | Task-specific procedure, optionally with its own Python helper | Codex and Pi |
+| Shared tool (`tool`) | A Python command other components can depend on | Codex and Pi |
+| Project instruction (`instruction`) | A standing rule loaded from the project's `AGENTS.md` at startup | Codex and Pi |
+| Reference (`reference`) | A read-only lookup file under `references/` | Codex and Pi |
+| Template (`template`) | A reusable output layout under `assets/` | Codex and Pi |
+| Local MCP server (`mcp`) | A Python stdio service called through the native MCP client | Codex |
+
+For example, a project rule can require preserving the leading zeros of a station ID. A separate service can convert a local timestamp to UTC. This keeps the site's policy separate from a reusable calculation. Check the [installation instructions](DELIVERY.md) when transferring a project to another machine.
+
 ## What a run means
 
 1. Describe the reusable behavior. A public trial, reference text and separate acceptance checks are optional. Paste text or import UTF-8 TXT, Markdown or CSV into the reference field. The reference can be incorporated into delivered files. Keep anything that must stay out of the plugin in the separate acceptance fields.
-2. The main Pi session decides when to request missing rules, consult the Skill library, recall project results, read shared methods, look up literature, retrieve original documents or analyze saved files with isolated Python. Questions stop the current run. A reply creates a linked version. Prior project records remain available.
-3. The agent requests a public trial. Separate Pi sessions supply any missing task or expected result and check the case. The original harness runs without project Skills. A disputed user-supplied trial with an explicit expected result can still run. Its review warning prevents automatic recommendation.
-4. Based on those results the agent can submit a complete combination, retain or remove components, revise a Skill or its Python helper, add a targeted trial, drop one Skill in a separate comparison or select the original. The service runs the selected harness in a fresh project per answer and returns visible evidence. It reuses completed public results for identical combinations. An earlier candidate must have tried every added public case before selection.
+2. The main Pi session decides when to request missing rules, consult the component library, recall project results, read shared methods, look up literature, retrieve original documents or analyze saved files with isolated Python. Questions stop the current run. A reply creates a linked version. Prior project records remain available.
+3. The agent requests a public trial. Separate Pi sessions supply any missing task or expected result and check the case. The original harness runs without project components. A disputed user-supplied trial with an explicit expected result can still run. Its review warning prevents automatic recommendation.
+4. Based on those results the agent can submit a complete combination, retain or remove components, revise a component, add a targeted trial, drop one component in a separate comparison or select the original. The service runs the selected harness in a fresh project per answer and returns visible evidence. It reuses completed public results for identical combinations. An earlier candidate must have tried every added public case before selection.
 5. For additional generated cases the input writer receives earlier daily requests, the intended variation and any correction hint. The evaluator receives the fixed input and business requirements and cannot edit the input. A separate reviewer checks the evidence, task wording, information provided to the actor, difference from previous cases, expected answer and format. The initial trial may be generated from the requirements when no example is supplied. Model review can miss mistakes. Check which rules actually appeared in the task.
 6. Select the acceptance goal in Console or set `policy` on the request. The service uses the same answering model and harness version on both sides. As a baseline you can choose a reinstalled delivery for the same project, harness and version. Keeping that baseline preserves its existing ZIP.
 7. Text grading uses either exact matching or independent grading of anonymous answers. File checks use the submitted files. Earlier confirmed public tasks are also replayed when the requirements match and their evidence is available. Repeated answers can reuse a grade.
@@ -59,7 +73,7 @@ The launcher starts the local Console and connects it to the TypeScript service 
 | `trial` | Display the result for inspection. No recommendation. A trial with no reference answer can be shown without grading. |
 | `specified` | Pass all applicable user checks. Report generated probes separately. This makes no claim about unseen inputs. |
 | `repair` | Reproduce and fix the original failure, preserve a different previously passing case and pass the other included checks. |
-| `independent` (default) | Pass the public and reserved checks, show an improvement with a confirmed Skill read on a fresh independent task and have determinate, undisputed results. |
+| `independent` (default) | Pass the public and reserved checks, show an improvement with confirmed component use on a fresh independent task and have determinate, undisputed results. |
 
 A failed private check or regression can return control to Pi. The planner gets a category of failure, the previous plugin versions and the public results. Private prompts, individual answers and grading notes stay with the evaluator. Pi may design a new public probe, change the combination, ask a question or keep an earlier version. Selecting a reviewed version again reuses its locked checks. Revisions keep old misses as private regression cases. Independent acceptance also requires fresh evidence. Inputs already tried in the project cannot count as new evidence. Matching normalizes text and parses CSV and JSON, with semantic overlap assessed by a model. No automatic statistical threshold is applied.
 
@@ -79,7 +93,7 @@ When generating a follow-up file task the service separates input variation, exp
 
 - **Pause** preserves the run. **Continue** requires the same model names and installed harness version. On service restart, recoverable unfinished runs wait for an explicit resume. A user can also resume recoverable failed runs. **Stop** ends the run.
 - A checkpoint can contain downloaded sources, public comparisons, candidate files, selection, independent checks and completed answers and grades. Resuming planning starts a new Pi session with the saved public context. A pending validation or reinstall can proceed directly. A request interrupted before its result was saved may be issued and billed again. Time spent paused is excluded from elapsed time.
-- The customization agent can save, revise, find and apply methods with instructions or optional offline Python scripts, or record experience. Scripts require a successful example on each approved version and project. Changed requirements trigger review of rule-dependent entries. These stay in the project unless a user approves sharing a specific revision. Updating a shared item makes the new revision private. The separate Skill library stores installable components for answering. Importing a verified delivery creates a draft. Review it before publishing privately or to a project library. Public release export prepares an index and archives for manual hosting.
+- The customization agent can save, revise, find and apply methods with instructions or optional offline Python scripts, or record experience. Scripts require a successful example on each approved version and project. Changed requirements trigger review of rule-dependent entries. These stay in the project unless a user approves sharing a specific revision. Updating a shared item makes the new revision private. The separate component library stores installable components for answering. Importing a verified delivery creates a draft. Review it before publishing privately or to a project library. Public release export prepares an index and archives for manual hosting.
 
 ## Where decisions live
 

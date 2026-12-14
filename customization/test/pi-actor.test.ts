@@ -5,6 +5,8 @@ import { createServer, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
+import type { Skill } from '../contract.ts'
+import { projectInstructions } from '../src/project-instructions.ts'
 import type { ActorInput } from '../src/actor.ts'
 import { deliverBundle } from '../src/delivery.ts'
 import { piVersions, runPiActor, verifyPiInstall } from '../src/pi-actor.ts'
@@ -287,4 +289,159 @@ test('Pi does not accept an incomplete answer stream', native, async (t) => {
   })
   await assert.rejects(runPiActor(input), /未返回完整答复/)
   assert.equal(requests.length, 1)
+})
+
+function component(name: string, kind: 'instruction' | 'reference' | 'template', body: string): Skill {
+  const entry = kind === 'reference' ? 'references/rules.md' : 'assets/form.txt'
+  const guide = kind === 'instruction' ? body : '请使用 ' + entry + '。\n' + body
+  return {
+    name,
+    kind,
+    summary: '票据处理',
+    markdown: '---\nname: ' + name + '\ndescription: 处理票据。\n---\n\n' + guide + '\n',
+    ...(kind !== 'instruction' && { entry, files: { [entry]: body + '\n' } }),
+  }
+}
+
+test(
+  'Pi loads all project instructions natively in the first system message and keeps AGENTS.md read-only',
+  native,
+  async (t) => {
+    const instructions = [
+      component('routing-guide', 'instruction', '退货送至文星仓，\n补寄送至星柳仓。'),
+      component('exception-guide', 'instruction', '复核时使用 B-52。'),
+    ]
+    const assembled = projectInstructions(instructions)!
+    const { input, requests, activities } = await fixture(t, (res, n) =>
+      reply(
+        res,
+        n,
+        n === 1
+          ? {
+              name: 'bash',
+              args: {
+                command: 'test -r /work/AGENTS.md && test ! -w /work/AGENTS.md && echo done > summary.txt',
+              },
+            }
+          : undefined,
+      ),
+    )
+    const result = await runPiActor({
+      ...input,
+      skills: instructions,
+      files: { inputs: {}, outputs: ['summary.txt'] },
+    })
+    const [system, user] = JSON.parse(requests[0].payload).messages
+    assert.equal(system.role, 'system')
+    assert.ok(system.content.includes('<project_instructions path="/work/AGENTS.md">\n' + assembled))
+    assert.match(system.content, /\.agents\/skills\/routing-guide\/SKILL\.md/)
+    assert.doesNotMatch(JSON.stringify(user), /文星仓|B-52/)
+    assert.equal(result.skillRead, true)
+    assert.deepEqual(result.skillReads, ['routing-guide', 'exception-guide'])
+    assert.equal(result.commands?.[0].exitCode, 0)
+    assert.deepEqual(result.artifacts, { 'summary.txt': 'done\n' })
+    assert.equal(result.extraArtifactCount ?? 0, 0)
+    assert.equal(activities.filter((message) => message.includes('AGENTS.md')).length, 2)
+    assert.doesNotMatch(JSON.stringify(activities), /文星仓|B-52/)
+  },
+)
+
+test(
+  'Pi attributes resource use to the matching tool result, even when files and prompts share the same text',
+  native,
+  async (t) => {
+    const contents = '保留编号的前导零。\n处理地点 17 号仓。'
+    const reference = component('report-guide', 'reference', contents)
+    const template = component('report-form', 'template', contents)
+    const unused = component('copy-form', 'template', contents)
+    const calls = [
+      { name: 'read', args: { path: '.agents/skills/copy-form/SKILL.md' } },
+      { name: 'read', args: { path: '.agents/skills/copy-form/assets/form.txt', limit: 1 } },
+      { name: 'read', args: { path: '/work/.agents/skills/report-guide/references/rules.md' } },
+      { name: 'bash', args: { command: "cat './.agents/skills/report-form/assets/form.txt'" } },
+    ]
+    const { input, requests, activities } = await fixture(t, (res, n) => reply(res, n, calls[n - 1]))
+    const result = await runPiActor({ ...input, skills: [reference, template, unused], prompt: contents })
+    assert.equal(requests.length, 5)
+    assert.equal(result.skillRead, true)
+    assert.deepEqual(result.skillReads, ['report-guide', 'report-form'])
+    assert.ok(activities.some((message) => message.includes('report-guide/references/rules.md')))
+    assert.ok(activities.some((message) => message.includes('report-form/assets/form.txt')))
+    assert.doesNotMatch(JSON.stringify(activities), /copy-form|前导零|17 号仓/)
+  },
+)
+
+test('Pi does not count resource metadata or user-supplied file text as a read', native, async (t) => {
+  const contents = '示例标记 2026-HG-MATCH'
+  const template = component('receipt-form', 'template', contents)
+  const { input } = await fixture(t, (res, n) => reply(res, n))
+  const replyOnly = await runPiActor({
+    ...input,
+    prompt: '/skill:receipt-form ' + contents,
+    skills: [template],
+  })
+  assert.equal(replyOnly.skillRead, false)
+  assert.deepEqual(replyOnly.skillReads, [])
+})
+
+test(
+  'Pi installation checks require exact AGENTS.md bytes and removal leaves no instructions',
+  native,
+  async (t) => {
+    const instruction = component('project-rule', 'instruction', '按白名单处理标记。')
+    const project = await mkdtemp('/tmp/hg-pi-instructions-')
+    t.after(() => rm(project, { recursive: true, force: true }))
+    const folder = join(project, '.agents/skills', instruction.name)
+    const path = join(project, 'AGENTS.md')
+    await mkdir(folder, { recursive: true })
+    await writeFile(join(folder, 'SKILL.md'), instruction.markdown)
+    const options = {
+      project,
+      name: instruction.name,
+      skills: [instruction],
+      signal: AbortSignal.timeout(20_000),
+    }
+    await assert.rejects(verifyPiInstall(options), /AGENTS\.md/)
+    await writeFile(path, 'unexpected')
+    await assert.rejects(verifyPiInstall(options), /AGENTS\.md/)
+    await writeFile(path, projectInstructions([instruction])!)
+    await verifyPiInstall(options)
+    await rm(folder, { recursive: true })
+    await assert.rejects(verifyPiInstall.verifyRemoved(options), /AGENTS\.md/)
+    await rm(path)
+    await verifyPiInstall.verifyRemoved(options)
+  },
+)
+
+test('Pi refuses a Codex-only MCP component before any model request', async (t) => {
+  const { input, requests, activities } = await fixture(t, () => assert.fail())
+  const mcp: Skill = { ...skill, kind: 'mcp', entry: 'scripts/sum.py' }
+  await assert.rejects(runPiActor({ ...input, skills: [mcp] }), /MCP|Codex/i)
+  assert.deepEqual([requests, activities], [[], []])
+})
+
+test('Pi reinstalls an instruction and a template, runs them together and verifies removal', native, async (t) => {
+  const rule = component('ticket-rule', 'instruction', '按照金卡规则处理换货。')
+  const form = component('ticket-form', 'template', '单号 {{id}} 换货标记 {{mark}}')
+  const { input, requests } = await fixture(t, (res, n) =>
+    reply(res, n, n === 1 ? { name: 'read', args: { path: '.agents/skills/ticket-form/assets/form.txt' } } : undefined),
+  )
+  const { version, bin } = piVersions()[0]
+  const checks: string[] = []
+  await deliverBundle([rule, form], version, input.signal, verifyPiInstall, {
+    harness: 'pi',
+    harnessBin: bin,
+    decision: '核对项目指令和模板',
+    checked: 0,
+    passed: 0,
+    limitations: [],
+    onCheck: (step, status) => checks.push(step + '-' + status),
+    async smoke(skills) {
+      const answer = await runPiActor({ ...input, harnessBin: bin, skills })
+      const used = answer.skillReads?.join(',') === 'ticket-rule,ticket-form'
+      return { status: used ? 'pass' : 'fail', reason: '检查项目指令和模板的读取记录' }
+    },
+  })
+  assert.equal(requests.length, 2)
+  assert.deepEqual(checks, ['install-pass', 'smoke-pass', 'remove-pass'])
 })

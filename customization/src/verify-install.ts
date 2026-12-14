@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process'
-import { readdir } from 'node:fs/promises'
+import { lstat, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { codexMcpConfig, mcpServerId } from './codex-mcp.ts'
 import { bubblewrap } from './codex.ts'
 import type { Reinstall } from './delivery.ts'
+import { projectInstructions } from './project-instructions.ts'
 
 type Install = Parameters<Reinstall>[0]
 type Skill = { name: string; path: string; scope: string; enabled: boolean }
@@ -11,10 +13,11 @@ type Skill = { name: string; path: string; scope: string; enabled: boolean }
 const cwd = '/project'
 const home = '/home/probe/.codex'
 const failed = '无法完成安装检查，请检查 Codex 和 bubblewrap 的配置。'
+const mcpFailed = 'Codex 未能确认 MCP 服务与工具清单，请检查脚本入口、初始化和 tools/list。'
 
 // Every invocation has its own PID and network namespaces and an empty home.
 // The only host files in the guest are the runtime and the unpacked project.
-function sandbox(project: string, codex: string, bwrap: string) {
+function sandbox(project: string, codex: string, bwrap: string, instructions: boolean, config?: string) {
   return [
     '--unshare-user',
     '--unshare-net',
@@ -42,9 +45,17 @@ function sandbox(project: string, codex: string, bwrap: string) {
     '--ro-bind',
     bwrap,
     '/bin/bwrap',
+    ...(config ? [
+      '--ro-bind', bwrap, '/codex-resources/bwrap',
+      '--ro-bind', '/usr/bin/python3', '/bin/python3',
+      '--ro-bind', '/usr/lib', '/usr/lib',
+      '--ro-bind', '/usr/lib64', '/usr/lib64',
+      '--ro-bind', config, home + '/config.toml',
+    ] : []),
     '--ro-bind',
-    project,
-    cwd,
+    join(project, '.agents'),
+    cwd + '/.agents',
+    ...(instructions ? ['--ro-bind', join(project, 'AGENTS.md'), cwd + '/AGENTS.md'] : []),
     '--chdir',
     cwd,
     '--remount-ro',
@@ -83,14 +94,42 @@ function enabledExactly(skills: Skill[], manifest: Set<string>, phase: 'installe
 }
 
 async function inspect(input: Install, phase: 'installed' | 'removed') {
-  const { project, name, names = [name], version, harnessBin, signal } = input
+  const { project, signal, skills = [] } = input
+  signal.throwIfAborted()
+  const rules = projectInstructions(skills)
+  if (rules) {
+    const path = join(project, 'AGENTS.md')
+    const file = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw new Error(failed)
+    })
+    if (phase === 'removed') {
+      if (file) throw new Error('项目指令卸载后仍残留 AGENTS.md。')
+    } else if (!file?.isFile() || await readFile(path, 'utf8') !== rules) {
+      throw new Error('重装后的 AGENTS.md 与项目指令不一致。')
+    }
+  }
+  const toml = phase === 'installed' ? codexMcpConfig(skills, cwd) : ''
+  const root = toml ? await mkdtemp('/tmp/hg-probe-') : undefined
+  try {
+    const config = root && join(root, 'config.toml')
+    if (config) await writeFile(config, toml, { flag: 'wx', mode: 0o400 })
+    await list(input, phase, Boolean(rules && phase === 'installed'), config)
+  } finally {
+    if (root) await rm(root, { recursive: true, force: true })
+  }
+}
+
+async function list(input: Install, phase: 'installed' | 'removed', instructions: boolean, config?: string) {
+  const { project, name, names = [name], version, harnessBin, signal, skills = [] } = input
   signal.throwIfAborted()
   const expected = new Set(names)
   if (!expected.has(name) || expected.size !== names.length) throw new Error('请检查重装清单中的技能名称。')
   const codex = harnessBin ?? process.env.HG_CODEX_BIN
   if (!codex || !isAbsolute(codex)) throw new Error('请设置 HG_CODEX_BIN 的绝对路径。')
   const bwrap = bubblewrap(codex)
-  const child = spawn(bwrap, sandbox(project, codex, bwrap), {
+  const servers = skills.filter(s => s.kind === 'mcp').map(s => mcpServerId(s.name))
+  const remaining = new Set(phase === 'installed' ? servers : [])
+  const child = spawn(bwrap, sandbox(project, codex, bwrap, instructions, config), {
     env: {},
     cwd: project,
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -103,8 +142,12 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
   child.stdin.once('error', stop)
   const lines = createInterface({ input: child.stdout })
   const send = (message: object) => child.stdin.write(JSON.stringify(message) + '\n')
+  const listTools = (cursor?: string) => send({
+    id: 3, method: 'mcpServerStatus/list', params: { detail: 'toolsAndAuthOnly', cursor },
+  })
   let initialized = false
   let found: boolean | undefined
+  let toolsChecked = servers.length === 0
   try {
     send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'harnessgrad', version: '1' } } })
     for await (const line of lines) {
@@ -122,7 +165,18 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
         if (rows.length !== 1 || rows[0].cwd !== cwd) throw new Error(failed)
         found = Array.isArray(rows[0].errors) && rows[0].errors.length === 0 &&
           enabledExactly(rows[0].skills, expected, phase)
-        child.stdin.end()
+        if (toolsChecked) child.stdin.end()
+        else listTools()
+      } else if (message.id === 3 && found !== undefined && !toolsChecked) {
+        for (const server of message.result.data) {
+          if (!remaining.delete(server.name) || server.toolsError || !Object.keys(server.tools ?? {}).length)
+            throw new Error(mcpFailed)
+        }
+        if (message.result.nextCursor) listTools(message.result.nextCursor)
+        else {
+          toolsChecked = remaining.size === 0
+          child.stdin.end()
+        }
       } else {
         throw new Error(failed)
       }
@@ -133,6 +187,7 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
   }
   const code = await closed
   signal.throwIfAborted()
+  if (!toolsChecked) throw new Error(mcpFailed)
   if (code !== 0 || found === undefined) throw new Error(failed)
   if (phase === 'removed') {
     if (!found || (await readdir(join(project, '.agents/skills'))).length)

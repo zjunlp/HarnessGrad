@@ -1,8 +1,55 @@
-# Skills and shared Python tools
+# Authoring project components
 
-Each component installs in its own `.agents/skills/<name>/` directory with a `SKILL.md`. Use a text Skill for instructions and a local Python helper for calculations specific to that Skill. When multiple Skills need the same operation, publish one entry point as a separate `tool` component.
+The planner submits a full combination with `propose_candidate`. Every component has its own `.agents/skills/<name>/SKILL.md`. Each new `author` item needs a unique lowercase name with hyphens, a short `description` for discovery, a Markdown `body` without frontmatter, and a user-facing `summary`. Select the smallest combination that covers the task.
 
-## Example proposal
+| Kind | Use it for | What to submit |
+|---|---|---|
+| `skill` (default) | Steps to follow for a particular task | Body and optional private Python helpers |
+| `tool` | A Python command shared by multiple Skills | A public `entry` and source under `scripts/` |
+| `instruction` | Rules that apply across the project | Body only. The host also writes it to project `AGENTS.md` |
+| `reference` | Read-only tables and documents | Text files under `references/` |
+| `template` | A reusable blank output layout | Text files under `assets/` |
+| `mcp` | A local tool exposed through Codex's native MCP client | A Python `handler` or a stdio server under `scripts/`. Codex only |
+
+## Project rules, reference data and templates
+
+This proposal uses no Python. The planner names each dependency in the consuming component. For a single data file, the writer infers the entry and adds the installed path to its component's instructions. With several files, select the primary file explicitly with `entry`. Use UTF-8 text such as Markdown, CSV, JSON or YAML. Supply reusable material that can travel with the package. Exclude private case records and expected answers.
+
+```json
+{
+  "reason": "Keep ticket codes and the reporting layout independently editable.",
+  "author": [
+    {
+      "name": "ticket-policy",
+      "kind": "instruction",
+      "description": "Apply the team's ticket reporting rules.",
+      "body": "Keep leading zeros in ticket IDs. For ticket reports read .agents/skills/priority-codes/references/codes.csv and .agents/skills/ticket-layout/assets/report.md. Map the supplied priority to its code and use the layout. Flag unknown priorities for review.",
+      "summary": "Preserve IDs and apply the shared code table and layout.",
+      "requires": [{ "name": "priority-codes" }, { "name": "ticket-layout" }]
+    },
+    {
+      "name": "priority-codes",
+      "kind": "reference",
+      "description": "Look up a ticket priority code.",
+      "body": "Match the priority in the first column and use the corresponding code.",
+      "summary": "Provide a reusable priority table.",
+      "files": { "references/codes.csv": "priority,code\nhigh,H\nlow,L\n" }
+    },
+    {
+      "name": "ticket-layout",
+      "kind": "template",
+      "description": "Format a ticket report.",
+      "body": "Fill one copy per ticket. Leave the original template untouched.",
+      "summary": "Standardize the ticket report.",
+      "files": { "assets/report.md": "## Ticket {{id}}\n\nPriority {{code}}\n" }
+    }
+  ]
+}
+```
+
+The host appends project instruction bodies in proposal order and manages their delimiters. Omit `entry` and `files` on an instruction. All three kinds are read-only and cannot contain scripts. Write completed reports to the requested output separately.
+
+## Shared Python command
 
 ```json
 {
@@ -38,9 +85,33 @@ Each component installs in its own `.agents/skills/<name>/` directory with a `SK
 }
 ```
 
-The service creates `SKILL.md` from the submitted fields. Each optional `files` entry is a nonempty text file at a Skill-relative `scripts/*.py` path. Nested directories are allowed. Explain how to provide input, interpret output and handle errors. Prefer a direct `python3 .agents/skills/<name>/scripts/<file>.py` command and use a scratch input file for large data. The writer adds a missing install path when the entry is clear. It never invents CLI arguments. For a shared tool with several scripts, declare the public `entry` explicitly.
+Each Python file uses a Skill-relative `scripts/*.py` path. Nested directories are allowed. Explain how to provide input, interpret output and handle errors. Prefer a direct `python3 .agents/skills/<name>/scripts/<file>.py` command and use a scratch input file for large data. The writer adds a missing install path when the entry is clear. It never invents CLI arguments. For a shared tool with several scripts, declare the public `entry` explicitly.
 
 Write for fresh inputs with the standard library. Keep credentials, host paths, network calls, subprocesses, example records and answers out of source.
+
+## Local MCP service for Codex
+
+For a deterministic operation with a single text input, provide a complete Python function named `handle`. The [server generator](src/designer-mcp.ts) supplies protocol handling and declares a `run` tool whose argument is `input`, a string. Return a string or a JSON-compatible value. The wrapper formats the result as text and reports handler failures without returning a traceback.
+
+```json
+{
+  "reason": "Expose repeatable text normalization as a native Codex tool.",
+  "author": [
+    {
+      "name": "normalize-label",
+      "kind": "mcp",
+      "description": "Normalize whitespace and capitalization in a label.",
+      "body": "Pass the original label as the input field and return the normalized text.",
+      "summary": "Normalize labels with one local operation.",
+      "handler": "def handle(text):\n    return ' '.join(text.split()).upper()\n"
+    }
+  ]
+}
+```
+
+The default file is `scripts/server.py`. The host generates the launch configuration. The service ID is `hg_` followed by the component name with hyphens replaced by underscores. Here, calling `run` on `hg_normalize_label` with `{"input":"  north   sea "}` returns `NORTH SEA`.
+
+For custom tool schemas, omit `handler` and provide a complete Python stdio MCP server in `files`. Select one `entry` when including helper modules. Use standard-library Python, read newline-delimited JSON-RPC requests and reserve stdout for flushed protocol replies. Support initialization, tool discovery and tool calls. Keep the operation self-contained. The isolated service receives data through its tool arguments and can read its own component directory. Do not rely on other project files, network access or external commands. Pi projects can use a `tool` component instead.
 
 ## Assembly and removal
 
@@ -54,12 +125,14 @@ Use `runtime.harness` to declare an actual dependency on `codex` or `pi`. The `p
 
 ## Revision and checks
 
-- Use `retain` to keep a component unchanged. To revise one, submit its name and complete replacement text in `author`. Include the full set of scripts to keep. Omitted scripts disappear, so remove stale instructions too. Existing `requires` and `runtime` persist unless replaced. Use `[]` and `{}` respectively to clear them.
-- Select original packages by versioned `catalogIds`. To create a derivative, set `author[].deriveFrom` to a catalog ID or a previous component name with recorded provenance. Choose a new name and describe the change in `summary`. Specifying `deriveFrom` inherits source scripts unless a replacement `files` map is supplied. Non-script attachments, including license notices, stay with the component. Further edits by name preserve `derivedFrom` and append the predecessor's name and content digest to `history`. The ZIP omits private revision summaries. Review upstream permissions before modifying or distributing files.
+- Use `retain` to keep a component unchanged. To revise one, submit its name and complete replacement text in `author`. A supplied `files` map replaces that kind's editable files. For `skill` and `tool`, include all scripts to keep. For `reference`, `template` and `mcp`, omitting the payload on a same-kind text revision reuses the prior files. To regenerate a service, submit a new `handler`. Existing same-kind `requires` and `runtime` persist unless replaced. Use `[]` and `{}` respectively to clear them. An MCP service always requires Codex.
+- Select compatible packages by versioned `catalogIds`. To create a derivative, set `author[].deriveFrom` to a catalog ID or a previous component name with recorded provenance. Choose a new name and describe the change in `summary`. The writer preserves source license notices and reuses applicable attachments until replaced. Further edits by name preserve `derivedFrom` and append the predecessor's name and content digest to `history`. The ZIP omits private revision summaries. Review upstream permissions before modifying or distributing files.
 - The [proposal parser](src/designer.ts) and [delivery checks](src/delivery.ts) reject invalid paths, collisions, malformed text and attempts to overwrite catalog Skills. Checks for sensitive content and literal copies of public examples catch some mistakes. Review source for hard-coded cases and unsafe behavior.
 - The [compiler check](src/designer-scripts.ts) passes custom Python sources as data to a fixed checker in the [analysis sandbox](src/analysis-tool.ts). It compiles without executing programs or importing their dependencies. A syntax error identifies the file and line. If isolation fails, the script proposal fails. The checker uses the actor's system Python and the analysis resource limits in [local setup](README.md#run-locally). Analysis-only interpreter and package overrides do not change the actor environment.
 
 ## Reading the evidence
+
+For an instruction, look for the native project context being loaded. For a reference or template, look for a complete read of its declared entry. For an MCP service, look for a successful native tool call. Discovery alone leaves actual use unconfirmed.
 
 A successful compile establishes syntax only. During a trial the answering agent can run the installed script inside its isolated workspace. A recorded command such as `python3 batch-add/scripts/add.py` with exit code zero establishes that invocation completed successfully. Generic command labels, a Skill read or an answer alone leave script use unconfirmed. Check the result against the expected output and test new inputs independently.
 

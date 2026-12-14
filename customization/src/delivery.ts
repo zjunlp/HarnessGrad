@@ -1,4 +1,6 @@
 import { validText } from './bundle-files.ts'
+import { projectInstructions } from './project-instructions.ts'
+import { portableMcpConfig } from './codex-mcp.ts'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,6 +12,7 @@ type Install = {
   project: string
   name: string
   names?: string[]
+  skills?: Skill[]
   harnessBin?: string
   version?: string
   signal: AbortSignal
@@ -31,20 +34,50 @@ type DeliveryInfo = {
   onCheck?: (step: 'install' | 'smoke' | 'remove', status: Verdict['status']) => void
 }
 
-function instructions(names: string[], version: string, info?: DeliveryInfo) {
+// Ship inspectable native configuration separately. Never unpack a user's
+// supplied config into a trusted harness configuration directory.
+export function projectFiles(skills: Skill[]) {
+  const files: Record<string, string> = {}
+  const rules = projectInstructions(skills)
+  if (rules) files['AGENTS.md'] = rules
+  if (skills.some((s) => s.kind === 'mcp')) {
+    const toml = portableMcpConfig(skills)
+    if (!toml) throw new Error('未能生成 MCP 配置。')
+    files['codex-mcp.toml'] = toml
+  }
+  return files
+}
+
+function nativeInstructions(skills: Skill[]) {
+  const lines: string[] = []
+  if (skills.some((s) => s.kind === 'instruction'))
+    lines.push(
+      '项目指令会在会话开始时加载。请将 `AGENTS.md` 放到项目根目录。已有该文件时先审阅并合并有名称标记的区块，避免覆盖已有规则。卸载时只删除本包添加的区块。',
+    )
+  if (skills.some((s) => s.kind === 'mcp'))
+    lines.push(
+      '本地 MCP 服务需要 Linux、可用的用户命名空间、`/bin/python3`、`/usr/lib` 下的标准库和 `libseccomp.so.2`。运行 `bwrap --disable-userns --version` 检查 Bubblewrap。若命令缺失或提示未知参数，请把下述配置里的 `command` 改成支持该选项的 Bubblewrap 绝对路径，例如 Codex 随附的 `codex-resources/bwrap`。保留全部隔离参数。',
+      '审查脚本和 `codex-mcp.toml`，确认组件名没有冲突，再将所需服务段合入项目的 `.codex/config.toml`。请在受信任的项目根目录启动 Codex，核对工具列表后再调用。卸载时先移除对应配置并关闭会话，再删除组件目录。',
+    )
+  return lines
+}
+
+function instructions(skills: Skill[], version: string, info?: DeliveryInfo) {
   const app = info?.harness === 'pi' ? 'Pi' : 'Codex'
   return [
     '# ' + app + ' 项目组件安装说明',
     '',
     '目标环境为 ' + app + ' CLI ' + version + '。安装前请检查脚本、资料和许可。',
+    '如需导回 HarnessGrad，请保留完整 ZIP。单独复制已安装的子目录会丢失清单中的类型、来源和依赖。',
     ...(info
       ? [
-          '请核对 `manifest.json` 中的来源、版本和运行环境。工具通过各自的 SKILL.md 载入，入口由 entry 指定。必需依赖要一并安装，可选依赖未包含时需按技能说明处理。',
+          '请核对 `manifest.json` 中的来源、版本和运行环境。每个组件都附有 SKILL.md，资料、模板和脚本的入口由 entry 指定。必需依赖要一并安装，可选依赖未包含时需按技能说明处理。',
         ]
       : []),
     '',
     '1. 在目标项目根目录创建 `.agents/skills/`。',
     '2. 按下表复制每个完整目录，保留所有子目录和文件。若有同名目录，请先备份并移走旧版，不要合并目录，以免残留旧附件。',
+    ...nativeInstructions(skills).map((line) => '   - ' + line),
     '3. 在该项目重新打开 ' + app + '，检查组件列表，再用自己的输入试用。',
     '4. 卸载时只移除下列本次新增的目标目录。如有旧版备份，请还原并重新打开 ' +
       app +
@@ -52,7 +85,7 @@ function instructions(names: string[], version: string, info?: DeliveryInfo) {
     '',
     '| 解压后的目录 | 项目内的目标目录 |',
     '| --- | --- |',
-    ...names.map((name) => '| `skills/' + name + '/` | `.agents/skills/' + name + '/` |'),
+    ...skills.map(({ name }) => '| `skills/' + name + '/` | `.agents/skills/' + name + '/` |'),
     '',
     '重装检查确认组件可被目标环境识别。' +
       (info?.smoke
@@ -116,6 +149,7 @@ const mismatch = '交付包与试用版本的文件或清单不一致。'
 
 function payload(skills: Skill[]) {
   const files: Files = {}
+  for (const [path, text] of Object.entries(projectFiles(skills))) files[path] = strToU8(text)
   for (const { name, markdown, files: helpers } of skills) {
     const prefix = 'skills/' + name + '/'
     files[prefix + 'SKILL.md'] = strToU8(markdown)
@@ -212,6 +246,7 @@ async function remove(input: Install, verify: Reinstall, info?: DeliveryInfo) {
     for (const dir of [project, join(project, '.agents'), root])
       if (!(await lstat(dir)).isDirectory()) throw new Error(mismatch)
     for (const name of names) await rm(join(root, name), { recursive: true })
+    if (input.skills?.some((skill) => skill.kind === 'instruction')) await rm(join(project, 'AGENTS.md'))
     await checkTree(project, [])
     await verify.verifyRemoved?.(input)
     signal.throwIfAborted()
@@ -236,7 +271,7 @@ async function publish(
     skills = assembleComponents(skills, info?.harness ?? 'codex')
     const names = skills.map((skill) => skill.name)
     const files = payload(skills)
-    files['README.md'] = strToU8(instructions(names, version, info))
+    files['README.md'] = strToU8(instructions(skills, version, info))
     if (info) {
       const { policy, decision, checked, passed, limitations, harness = 'codex' } = info
       const manifest = {
@@ -256,9 +291,9 @@ async function publish(
     await mkdir(join(project, '.agents/skills'), { recursive: true })
     const paths: string[] = []
     for (const [path, bytes] of Object.entries(restored)) {
-      if (!path.startsWith('skills/')) continue
+      if (!path.startsWith('skills/') && path !== 'AGENTS.md') continue
       signal.throwIfAborted()
-      const relative = '.agents/' + path
+      const relative = path === 'AGENTS.md' ? path : '.agents/' + path
       paths.push(relative)
       const target = join(project, relative)
       await mkdir(dirname(target), { recursive: true })
@@ -266,11 +301,18 @@ async function publish(
     }
     signal.throwIfAborted()
     const selected = info ? { names, harnessBin: info.harnessBin, version } : {}
-    const input = { project, name: names[0], signal, ...selected }
-    await verify(input.names ? { ...input, names: [...input.names] } : { ...input })
+    const input = { project, name: names[0], signal, ...selected, skills: structuredClone(skills) }
+    await verify({ ...input, skills: structuredClone(input.skills), ...(input.names && { names: [...input.names] }) })
     signal.throwIfAborted()
     await checkTree(project, paths)
-    const recovered = info ? await installedSkills(project, restored, info.harness) : []
+    const recovered = info ? await installedSkills(project, restored, info.harness) : input.skills
+    // Rebuild the expected native entries from the versions read from disk.
+    // The portable TOML stays inert. Probes use the isolated runtime launcher.
+    for (const [path, text] of Object.entries(projectFiles(recovered))) {
+      if (!restored[path] || !Buffer.from(restored[path]).equals(Buffer.from(text))) throw new Error(mismatch)
+      if (path === 'AGENTS.md' && !(await readFile(join(project, path))).equals(restored[path]))
+        throw new Error(mismatch)
+    }
     signal.throwIfAborted()
     installed = true
     info?.onCheck?.('install', 'pass')
@@ -313,7 +355,8 @@ export function exportSkill(skill: Skill): Uint8Array {
     '这是单个组件的导出包。请先核对 manifest.json 中的运行环境、依赖、来源和许可，另行安装必要依赖。\n' +
       '将 skills/' +
       skill.name +
-      '/ 整个目录复制到目标项目的 .agents/skills/ 下。卸载时只移除本次添加的目录。\n',
+      '/ 整个目录复制到目标项目的 .agents/skills/ 下。卸载时只移除本次添加的目录。\n' +
+      nativeInstructions([skill]).join('\n'),
   )
   return zipSync(files, { mtime: new Date(2000, 0, 1) })
 }

@@ -15,6 +15,8 @@ The check does not start Console, connect to a service, make a network or model 
 
 Use Linux with Node.js 26 or newer, Bubblewrap, unprivileged user namespaces, system Python 3 and `libseccomp.so.2`. Install the versions in [package.json](package.json) using the [local setup instructions](README.md#run-locally). Use trusted, operator-managed executable and package paths.
 
+For a Codex project with local MCP services, check that the selected Bubblewrap supports `--disable-userns`. The isolated service needs a system Python installation under `/usr/lib` and `libseccomp.so.2`. The UTC example requires Python 3.10 or newer. The exported configuration resolves `bwrap` on the recipient's PATH. Follow the [delivery checks](DELIVERY.md) on the destination machine as well.
+
 | Check | How to interpret and resolve it |
 | --- | --- |
 | `host`, `dependencies` | Check the OS and Node version. Resolve service runtime dependencies and compare their package versions with the checkout. If Node cannot load TypeScript or `node:sqlite`, select the supported Node version before retrying. |

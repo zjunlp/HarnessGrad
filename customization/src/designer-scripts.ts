@@ -2,16 +2,16 @@ import type { Skill } from '../contract.ts'
 import { analysisTool } from './analysis-tool.ts'
 import { validateSkillPath } from './bundle-files.ts'
 
-export const scriptSchema = {
+export const filesSchema = {
   type: 'object',
   additionalProperties: { type: 'string', minLength: 1 },
   description:
-    '可选。批量计算、解析或校验需要可重复执行时，按相对路径提交完整 Python 3 源码，如 {"scripts/check.py":"..."}。' +
-    '只用标准库和当前输入，禁止联网、启动子进程或依赖本机文件。正文写明输入、输出、异常处理和调用命令，例如 python3 .agents/skills/技能名/scripts/check.py input.csv。' +
-    '同名重写时 files 整体替换，省略会移除旧脚本。指定 deriveFrom 时省略则沿用来源脚本。不得硬编码样例或答案。',
+    '相对路径到完整文本的映射，提交时替换该类附件。reference 写 references/ 下的只读资料，template 写 assets/ 下的只读模板，可用 md、txt、csv、tsv、json、yaml 等。instruction 省略。' +
+    'skill、tool 可提交 scripts/*.py，正文说明如何从项目根目录运行 python3 .agents/skills/<组件名>/scripts/<脚本>.py 及参数。mcp 优先用 handler，也可提交标准库 Python stdio MCP 服务端，多个脚本时用 entry 指定服务入口。' +
+    '只使用标准库。禁止联网、启动外部进程、依赖本机文件或硬编码案例和答案。禁止提交配置或许可文件。',
 }
 
-export function readScripts(value: unknown, body: string, owner: string, previous?: Skill, entry?: string) {
+export function readAttachments(value: unknown, directory: 'scripts/' | 'assets/' | 'references/') {
   const files: Record<string, string> = {}
   if (value !== undefined) {
     if (
@@ -20,14 +20,19 @@ export function readScripts(value: unknown, body: string, owner: string, previou
       Array.isArray(value) ||
       ![Object.prototype, null].includes(Object.getPrototypeOf(value))
     )
-      throw new Error('files 应按 scripts/ 下的相对路径提供 Python 3 源码。')
+      throw new Error('files 应按 ' + directory + ' 下的相对路径提供附件文本。')
     for (const [path, source] of Object.entries(value)) {
       validateSkillPath(path)
-      if (!path.startsWith('scripts/') || typeof source !== 'string' || !source.trim())
-        throw new Error('自编附件只接受 scripts/ 下的非空 .py 源码。')
+      if (!path.startsWith(directory) || typeof source !== 'string' || !source.trim())
+        throw new Error('该类附件只接受 ' + directory + ' 下的非空文件。')
       files[path] = source
     }
   }
+  return files
+}
+
+export function readScripts(value: unknown, body: string, owner: string, previous?: Skill, entry?: string) {
+  const files = readAttachments(value, 'scripts/')
   // An author may extract a previously local script to a separate component
   // without renaming the script itself. Ignore calls to that new owner here.
   const local = body

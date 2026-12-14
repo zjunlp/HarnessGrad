@@ -1,0 +1,8 @@
+{
+  "kind": "mcp",
+  "entry": "scripts/server.py",
+  "runtime": {
+    "harness": "codex",
+    "python": ">=3.10"
+  }
+}

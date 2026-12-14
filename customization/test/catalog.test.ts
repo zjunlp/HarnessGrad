@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { catalog, readSkill, searchSkills } from '../src/catalog.ts'
 import { validateBundle } from '../src/bundle-files.ts'
+import { componentKinds } from '../src/component-contract.ts'
+import { importSkills } from '../src/registry-source.ts'
+import { validateComponent, validateDeclaration } from '../src/components.ts'
 
 const repo = resolve(import.meta.dirname, '../..')
 const water = 'harnessgrad/ocean-water-level-qc@0.1.0'
@@ -40,6 +44,44 @@ test('the index carries only public metadata and searches Chinese requests and E
     assert.ok(!('files' in row || 'markdown' in row))
     assert.ok(!JSON.stringify(row).includes(repo))
   }
+})
+
+test('catalog selections and direct imports from the same source agree on type and entry', async t => {
+  sandbox(t)
+  const entries = catalog()
+  assert.deepEqual(new Set(entries.map(row => row.component?.kind ?? 'skill')), new Set(componentKinds))
+  assert.equal(searchSkills('时区偏移')[0].name, 'time-offset-guide')
+  for (const { name, component, id } of entries) {
+    if (!component) continue
+    const [row] = await importSkills({ kind: 'local', source: name }, join(repo, 'customization/catalog'))
+    const selected = readSkill(id)
+    assert.deepEqual(JSON.parse(readFileSync(join(repo, 'customization/catalog', name, 'component.json'), 'utf8')), component)
+    assert.equal(row.skill.kind, selected.kind)
+    assert.equal(row.skill.entry, selected.entry)
+    assert.deepEqual(row.skill.runtime, selected.runtime)
+    assert.equal(selected.kind, component.kind)
+    assert.ok(!('component' in selected.origin!))
+  }
+})
+
+test('an unavailable interpreter affects only the selected component, never metadata discovery', () => {
+  const def = { name: 'inspect', kind: 'tool' as const, entry: 'scripts/check.py', runtime: { python: '>=3.999' } }
+  assert.doesNotThrow(() => validateDeclaration(def))
+  assert.throws(() => validateComponent({
+    ...def, summary: 'Inspect', files: { [def.entry]: 'pass' },
+    markdown: '---\nname: inspect\ndescription: Inspect\n---\nRun scripts/check.py',
+  }), /3.999/)
+})
+
+test('the CSV tool counts quoted newlines and inconsistent rows without returning data', t => {
+  const dir = sandbox(t)
+  const path = join(dir, 'observations.csv')
+  writeFileSync(path, 'id,id,,note\n1,2,3,"two\nlines"\n4,5\n')
+  const script = join(repo, 'customization/catalog/csv-structure/scripts/inspect.py')
+  const result = execFileSync('/usr/bin/python3', ['-IBS', script, path], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(result), {
+    columns: 4, blank_headers: 1, duplicate_headers: 1, records: 2, width_mismatches: 1,
+  })
 })
 
 test('every bundled selection is self-contained with relative references, notices and version identity', t => {

@@ -1,0 +1,7 @@
+{
+  "kind": "tool",
+  "entry": "scripts/inspect.py",
+  "runtime": {
+    "python": "3"
+  }
+}

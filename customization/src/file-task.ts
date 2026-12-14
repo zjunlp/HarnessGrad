@@ -121,7 +121,7 @@ export function filePrompt(prompt: string, files?: ActorFiles): string {
 
 // Only numbered, read-only files leave the private staging directory. The
 // output directory is the sandbox's existing tmpfs, never a writable host bind.
-export async function stageInputFiles(root: string, files?: ActorFiles): Promise<string[]> {
+export async function stageInputFiles(root: string, files?: ActorFiles, hasInstructions = false): Promise<string[]> {
   if (!files) return []
   validatePublic(files)
   const runner = join(root, 'file-runner.ts')
@@ -137,7 +137,9 @@ export async function stageInputFiles(root: string, files?: ActorFiles): Promise
     '/run/input-manifest.json',
   ]
   const config = { flag: 'wx', mode: 0o400 }
-  await writeFile(manifest, JSON.stringify({ inputs: names, outputs: files.outputs }), config)
+  // Only the optional read-only mount is exempt from output grading.
+  const inputs = hasInstructions ? [...names, 'AGENTS.md'] : names
+  await writeFile(manifest, JSON.stringify({ inputs, outputs: files.outputs }), config)
   for (const [i, path] of names.entries()) {
     const local = join(root, 'input-' + i)
     await writeFile(local, files.inputs[path], config)

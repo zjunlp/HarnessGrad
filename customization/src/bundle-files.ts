@@ -26,6 +26,12 @@ export function validText(value: string) {
   return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
 }
 
+export function skillBody(markdown: string) {
+  const lines = markdown.replace(/^\uFEFF/, '').split(/\r?\n/)
+  const end = lines.indexOf('---', 1)
+  return end < 1 ? '' : lines.slice(end + 1).join('\n').trim()
+}
+
 function validateMarkdown(name: string, markdown: string) {
   const lines = validText(markdown) ? markdown.replace(/^\uFEFF/, '').split(/\r?\n/) : []
   const end = lines.indexOf('---', 1)

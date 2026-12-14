@@ -214,6 +214,8 @@ export class Registry {
         const base = { ...origin, name, scope, kind: input.kind, projectId }
         const series = sourceId({ ...base, upstream: origin.upstream ?? derivedFrom }, sourceProject)
         const prior = this.last(series, name, projectId)
+        if (prior?.skill.kind && prior.skill.kind !== 'skill' && kind === undefined)
+          throw new Error('上游已移除组件声明，请核实类型并补充 component.json 后重新导入。')
         if (
           prior &&
           prior.entry.state !== 'withdrawn' &&

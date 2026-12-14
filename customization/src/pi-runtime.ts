@@ -12,13 +12,19 @@ export function piBubblewrap() {
   return bin
 }
 
-export const piFlags = [
-  '--offline', '--no-session', '--approve', '--no-extensions', '--no-mcp',
-  '--no-prompt-templates', '--no-themes', '--no-context-files',
-]
+export function piFlags(instructions?: string) {
+  return [
+    '--offline', '--no-session', '--approve', '--no-extensions', '--no-mcp',
+    '--no-prompt-templates', '--no-themes', ...(instructions ? [] : ['--no-context-files']),
+  ]
+}
 
-// The clean project contains only staged inputs and .agents/skills. Trust that
-// project for native Skill discovery, with all executable extension loading off.
+export function piProjectFiles(root: string, instructions?: string) {
+  return instructions ? ['--ro-bind', join(root, 'AGENTS.md'), '/work/AGENTS.md'] : []
+}
+
+// The isolated project includes only staged inputs and installed components.
+// Pi reads project instructions natively with executable extensions disabled.
 export function piSandbox(bin: string) {
   return [
     '--unshare-user', '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts',

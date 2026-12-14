@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { Harness, Skill } from '../contract.ts'
-import type { ComponentRequirement, ComponentRuntime } from './component-contract.ts'
-import { validateBundle, validateSkillPath } from './bundle-files.ts'
+import { componentKinds, type ComponentRequirement, type ComponentRuntime } from './component-contract.ts'
+import { projectInstructions } from './project-instructions.ts'
+import { skillBody, validateBundle, validateSkillPath } from './bundle-files.ts'
 
 const componentName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const digest = /^[a-f0-9]{64}$/
@@ -30,7 +31,7 @@ export function componentDigest(skill: Skill): string {
     requires: (skill.requires ?? [])
       .map(({ name, sha256, optional }) => [name, sha256, optional ?? false])
       .sort(([a], [b]) => (a === b ? 0 : String(a) < String(b) ? -1 : 1)),
-    harness: runtime?.harness,
+    harness: runtime?.harness ?? (skill.kind === 'mcp' ? 'codex' : undefined),
     python: runtime?.python,
     packages: [...(runtime?.packages ?? [])].sort(),
   }
@@ -52,9 +53,15 @@ function checkRuntime(label: string, runtime: ComponentRuntime, harness?: Harnes
     if (runtime.packages.length)
       throw new Error(label + ' 需要第三方包，当前隔离环境仅支持 Python 标准库，不会自动安装外部依赖。')
   }
-  if (runtime.python === undefined) return
-  const version = typeof runtime.python === 'string' && /^(>=)?(\d+)(?:\.(\d+))?$/.exec(runtime.python)
-  if (!version) throw new Error(label + ' 的 Python 版本需写成 3、3.10 或 >=3.10 等格式。')
+  if (runtime.python !== undefined && (typeof runtime.python !== 'string' || !pythonSpec.test(runtime.python)))
+    throw new Error(label + ' 的 Python 版本需写成 3、3.10 或 >=3.10 等格式。')
+}
+
+const pythonSpec = /^(>=)?(\d+)(?:\.(\d+))?$/
+
+// Only opening a component should depend on the installed interpreter.
+function checkPython(label: string, python: string) {
+  const version = pythonSpec.exec(python)!
   // The actors and the isolated compiler bind the same interpreter. Inspect
   // its symlink rather than starting a host interpreter to probe it.
   let available
@@ -67,19 +74,27 @@ function checkRuntime(label: string, runtime: ComponentRuntime, harness?: Harnes
     version[2] !== '3' ||
     (version[3] && (version[1] ? minor < Number(version[3]) : minor !== Number(version[3])))
   )
-    throw new Error(label + ' 需要 Python ' + runtime.python + '，当前隔离环境是 Python 3.' + minor + '。')
+    throw new Error(label + ' 需要 Python ' + python + '，当前隔离环境是 Python 3.' + minor + '。')
 }
 
-function checkFields(skill: Skill, harness?: Harness) {
-  const { kind = 'skill', entry, runtime, requires = [], history = [], derivedFrom } = skill
-  if (kind !== 'skill' && kind !== 'tool') throw new Error('组件类型只支持 skill 或 tool。')
-  if (kind === 'tool') {
-    if (typeof entry !== 'string' || !entry.startsWith('scripts/') || !skill.files?.[entry]?.trim())
-      throw new Error(skill.name + ' 需要一个随工具提供的 Python 入口脚本 entry。')
+// A catalog listing can describe an entry without transferring its files.
+export function validateDeclaration(
+  skill: Pick<Skill, 'name' | 'entry' | 'kind' | 'requires' | 'runtime'>,
+  harness?: Harness,
+) {
+  const { kind = 'skill', entry, runtime, requires = [] } = skill
+  if (!name(skill.name)) throw new Error('组件名称不能作为目录名。')
+  if (!componentKinds.includes(kind)) throw new Error('组件类型仅支持 ' + componentKinds.join('、') + '。')
+  if (kind === 'mcp' && (harness === 'pi' || runtime?.harness === 'pi'))
+    throw new Error(skill.name + ' 需要 Codex 才能启动本地 MCP 服务，Pi 暂未适配。')
+  if (kind === 'skill' || kind === 'instruction') {
+    if (entry !== undefined) throw new Error('仅共享工具、资料、模板和 MCP 服务可以指定 entry。')
+  } else {
+    const prefix = kind === 'reference' ? 'references/' : kind === 'template' ? 'assets/' : 'scripts/'
+    if (typeof entry !== 'string' || !entry.startsWith(prefix))
+      throw new Error(skill.name + ' 需要一个位于 ' + prefix + ' 下的入口文件 entry。')
     validateSkillPath(entry)
-    if (!skill.markdown.includes(entry))
-      throw new Error(skill.name + ' 的正文需要说明工具入口 ' + entry + '。')
-  } else if (entry !== undefined) throw new Error('仅共享工具 kind=tool 可以指定 entry。')
+  }
   if (runtime !== undefined) checkRuntime(skill.name, runtime, harness)
   if (!Array.isArray(requires)) throw new Error(skill.name + ' 的 requires 应为依赖数组。')
   const seen = new Set<string>()
@@ -94,6 +109,25 @@ function checkFields(skill: Skill, harness?: Harness) {
     if (seen.has(item.name)) throw new Error(skill.name + ' 对 ' + item.name + ' 的依赖重复或冲突。')
     if (item.name === skill.name) throw new Error(skill.name + ' 不能循环依赖自身。')
     seen.add(item.name)
+  }
+}
+
+function checkFields(skill: Skill, harness?: Harness) {
+  validateDeclaration(skill, harness)
+  if (skill.runtime?.python) checkPython(skill.name, skill.runtime.python)
+  const { kind, entry, history = [], derivedFrom } = skill
+  if (kind === 'instruction' || kind === 'reference' || kind === 'template') {
+    if (Object.keys(skill.files ?? {}).some((path) => path.startsWith('scripts/')))
+      throw new Error(skill.name + ' 是只读组件，请将脚本放入单独的工具。')
+    if (kind === 'instruction') projectInstructions([skill])
+  }
+  if (entry) {
+    if (!skill.files?.[entry]?.trim()) {
+      const label = kind === 'tool' || kind === 'mcp' ? 'Python 入口脚本' : '入口文件'
+      throw new Error(skill.name + ' 需要非空的' + label + ' ' + entry + '。')
+    }
+    if (kind !== 'mcp' && !skillBody(skill.markdown).includes(entry))
+      throw new Error(skill.name + ' 的正文需要说明入口 ' + entry + '。')
   }
   if (
     !Array.isArray(history) ||
@@ -127,19 +161,19 @@ export function validateComponent(skill: Skill, harness?: Harness): void {
 // into another component's implementation. Only inspect literal bundle paths.
 function checkLinks(skill: Skill, installed: Map<string, Skill>) {
   const dependencies = new Set(skill.requires?.map((edge) => edge.name))
-  const paths = /\.agents\/skills\/([a-z0-9-]+)\/(scripts\/[\p{L}\p{M}\p{N}_.\/-]+\.py)\b/gu
+  const paths = /\.agents\/skills\/([a-z0-9-]+)\/((?:scripts|references|assets)\/[\p{L}\p{M}\p{N}_.\/-]+\.[a-zA-Z0-9]+)\b/gu
   const scripts = Object.entries(skill.files ?? {}).filter(([key]) => key.startsWith('scripts/'))
   for (const text of [skill.markdown, ...scripts.map(([, source]) => source)]) {
     for (const [, target, path] of text.matchAll(paths)) {
       if (target === skill.name) {
-        if (!Object.hasOwn(skill.files ?? {}, path)) throw new Error(target + ' 没有随附脚本 ' + path + '。')
+        if (!Object.hasOwn(skill.files ?? {}, path)) throw new Error(target + ' 没有随附文件 ' + path + '。')
         continue
       }
       if (!dependencies.has(target))
         throw new Error(skill.name + ' 调用了 ' + target + '，请在 requires 中声明该依赖。')
       const provider = installed.get(target)
-      if (provider && (provider.kind !== 'tool' || provider.entry !== path))
-        throw new Error(skill.name + ' 只能调用 ' + target + ' 声明的共享工具入口。')
+      if (provider && (provider.kind === 'mcp' || provider.entry !== path))
+        throw new Error(skill.name + ' 只能访问 ' + target + ' 声明的共享工具入口或资料、模板入口。')
     }
   }
 }
@@ -168,7 +202,9 @@ export function assembleComponents(
       }
     }
   }
-  const targets = new Set(Array.from(installed.values(), (skill) => skill.runtime?.harness).filter(Boolean))
+  const targets = new Set(Array.from(installed.values(), (skill) =>
+    skill.kind === 'mcp' ? 'codex' : skill.runtime?.harness,
+  ).filter(Boolean))
   if (targets.size > 1) throw new Error('底座要求冲突，组合中有仅支持 Pi 和仅支持 Codex 的组件。')
   const visiting = new Set<string>()
   const resolved = new Map<string, Skill>()
@@ -230,7 +266,8 @@ export function withoutComponent(
       for (const edge of installed.get(item)!.requires ?? []) {
         const count = users.get(edge.name)! - 1
         users.set(edge.name, count)
-        if (!count && installed.get(edge.name)?.kind === 'tool') removed.add(edge.name)
+        const kind = installed.get(edge.name)?.kind
+        if (!count && (kind === 'tool' || kind === 'mcp')) removed.add(edge.name)
       }
     }
   }

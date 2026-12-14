@@ -26,5 +26,49 @@
     "author": "Genius_XBQ",
     "tags": ["结构化", "字段", "提取", "抽取", "表格", "清洗", "发票", "json", "csv", "extraction", "schema"],
     "files": ["references/serialization.md"]
+  },
+  {
+    "id": "harnessgrad/preserve-identifiers@1.0.0",
+    "description": "项目内处理记录时保留编号、前导零和原始标识，避免合并时混淆不同 ID。",
+    "author": "HarnessGrad",
+    "tags": ["项目指令", "标识符", "编号", "前导零", "identifier"],
+    "component": { "kind": "instruction" },
+    "files": []
+  },
+  {
+    "id": "harnessgrad/time-offset-guide@1.0.0",
+    "description": "查阅时区偏移、跨日和本地时间歧义的处理示例。",
+    "author": "HarnessGrad",
+    "tags": ["参考资料", "时间戳", "时区", "跨日", "timezone"],
+    "component": { "kind": "reference", "entry": "references/offsets.md" },
+    "files": ["references/offsets.md"]
+  },
+  {
+    "id": "harnessgrad/data-quality-report@1.0.0",
+    "description": "用 Markdown 模板汇报数据检查的范围、发现、未检查项和建议。",
+    "author": "HarnessGrad",
+    "tags": ["输出模板", "检查报告", "数据质量", "markdown"],
+    "component": { "kind": "template", "entry": "assets/report.md" },
+    "files": ["assets/report.md"]
+  },
+  {
+    "id": "harnessgrad/csv-structure@1.0.0",
+    "description": "用 Python 检查 CSV 的列数、表头重复或缺失、记录长度不一致，支持引号内换行。",
+    "author": "HarnessGrad",
+    "tags": ["共享工具", "表头", "列数", "csv"],
+    "component": { "kind": "tool", "entry": "scripts/inspect.py", "runtime": { "python": "3" } },
+    "files": ["scripts/inspect.py"]
+  },
+  {
+    "id": "harnessgrad/utc-normalizer@1.0.0",
+    "description": "通过本地 MCP 服务将带明确偏移的 ISO 时间戳换算为 UTC，保留小数秒。",
+    "author": "HarnessGrad",
+    "tags": ["时间换算", "偏移量", "时间戳", "utc", "mcp"],
+    "component": {
+      "kind": "mcp",
+      "entry": "scripts/server.py",
+      "runtime": { "harness": "codex", "python": ">=3.10" }
+    },
+    "files": ["scripts/server.py"]
   }
 ]
