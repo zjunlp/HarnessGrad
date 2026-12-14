@@ -81,6 +81,70 @@ def test_train_baseline_and_recorded_progress(tmp_path):
         'round': '1', 'recorded': True, 'done': 1, 'reused_from': 0}
 
 
+def test_live_resume_progress_separates_editing_and_evaluation(tmp_path):
+    (tmp_path / "run_meta.json").write_text(json.dumps({"config": {"run": {"rounds": 3}}}))
+    points = [{"round": 1, "sampling": {"policy": "all", "task_ids": ["a", "b"]}}]
+    previous = tmp_path / "progress/round-1"
+    previous.mkdir(parents=True)
+    (previous / "a.json").write_text("{}")
+    (previous / "b.json").write_text("{}")
+    events = tmp_path / "events.jsonl"
+
+    def live():
+        return reader.run_row(tmp_path, {tmp_path.name: {}}, points, "ok", 0)["progress"]
+
+    beat = {"kind": "beat", "phase": "agent", "task": "method", "round": 2}
+    events.write_text("x" * 70000 + "\n" + json.dumps(beat) + '\n{"kind":')
+    assert live() == {"phase": "improving", "round": "2", "rounds_total": 3,
+                      "tasks_done": 0, "tasks_total": 2}
+    task = {"kind": "task", "status": "start", "round": 2, "task": "private/task", "total": 4, "index": 4}
+    events.write_text("\n".join(map(json.dumps, [beat, task, {**beat, "task": task["task"]}])) + "\n")
+    assert live() == {"phase": "evaluating", "round": "2", "rounds_total": 3,
+                      "tasks_done": 0, "tasks_total": 4}
+    folder = tmp_path / "progress/round-2"
+    (folder / "traces/private").mkdir(parents=True)
+    (folder / "private").mkdir()
+    for trial in range(3):
+        (folder / f"traces/private/task.trial{trial}.jsonl").touch()
+    assert live()["tasks_done"] == 0
+    (folder / "private/task.json").write_text("{}")
+    assert live()["tasks_done"] == 1
+    assert "private" not in json.dumps(live())
+    assert reader.run_row(tmp_path, {}, points, "ok", 0)["progress"] == {
+        "round": "1", "done": None, "recorded": True}
+
+
+def test_live_baseline_and_missing_total(tmp_path):
+    events = tmp_path / "events.jsonl"
+    task = {"kind": "task", "status": "start", "round": 0, "total": 100}
+    events.write_text(json.dumps(task) + "\n")
+    live = {tmp_path.name: {}}
+    assert reader.run_row(tmp_path, live)["progress"] == {
+        "round": "0", "phase": "evaluating", "tasks_done": 0, "tasks_total": 100, "rounds_total": None}
+    events.write_text(json.dumps({"kind": "phase", "phase": "agent", "status": "start",
+                                  "task": "method", "round": 1}) + "\n")
+    assert reader.run_row(tmp_path, live)["progress"]["tasks_total"] is None
+    events.write_text(events.read_text() + '{"kind":"header"}\n')
+    assert reader.run_row(tmp_path, live)["progress"] is None
+
+
+def test_live_progress_does_not_relabel_previous_round_or_count_trial_traces(tmp_path):
+    live = {tmp_path.name: {}}
+    previous = tmp_path / "progress/round-0"
+    previous.mkdir(parents=True)
+    (previous / "a.json").write_text("{}")
+    events = tmp_path / "events.jsonl"
+    events.write_text('{"kind":"header"}\n')
+    points = [{"round": 0}]
+    assert reader.run_row(tmp_path, live, points, "ok", 0)["progress"] is None
+    events.write_text('{"kind":"beat","round":1,"task":"q","phase":"agent"}\n')
+    traces = tmp_path / "progress/round-1/traces"
+    traces.mkdir(parents=True)
+    (traces / "q.trial1.jsonl").touch()
+    assert reader.run_row(tmp_path, live, points, "ok", 0)["progress"] == {
+        "round": "1", "phase": "evaluating", "tasks_done": 0, "tasks_total": None, "rounds_total": None}
+
+
 def test_projection_reads_from_canonical_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(reader, 'read_curve', lambda path: ([{'round': 4, 'score': 0.5}], 'ok', 0))
     monkeypatch.setattr(reader, 'read_json', lambda path: {'dataset': 'injected'})

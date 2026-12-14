@@ -393,6 +393,42 @@ def _extract_checked(snapshot: Path, destination: Path, *, scratch_root=None, io
     return destination / root
 
 
+def import_candidate(archive: bytes, candidates_root: Path) -> dict:
+    """Validate an uploaded tree and publish a new version without running its code."""
+    if sys.platform != 'linux':
+        _reject('service-not-ready', 'Harness import requires a Linux Console.')
+    from console.harness.round_publish import Publisher, PublishError
+
+    if len(archive) > MAX_PAYLOAD:
+        _reject('payload-too-large', 'upload exceeds 20 MiB')
+    candidates_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with Publisher(candidates_root) as publisher, tempfile.TemporaryDirectory(
+            prefix='.import-', dir=candidates_root) as directory:
+        scratch = Path(directory)
+        snapshot = scratch / 'upload.bin'
+        snapshot.write_bytes(archive)
+        payload = scratch / 'payload'
+        payload.mkdir()
+        harness = _extract_checked(snapshot, payload, scratch_root=scratch)
+        manifest, problems = _manifest_problems(harness, None)
+        if problems:
+            raise SubmissionRejected(problems)
+        if any(entry.name.casefold() == '.git' for entry in harness.rglob('*')):
+            _reject('unsafe-entry', 'export the Harness source without its .git directory')
+        digest = hashlib.sha256(archive).hexdigest()
+        base = re.sub(r'[^A-Za-z0-9._-]+', '-', manifest['name']).strip('.-_')[:32] or 'imported-harness'
+        provenance = {'source': 'archive', 'archive_sha256': digest, 'created': int(time.time())}
+        with publisher.stage() as stage:
+            destination = Path('/proc/self/fd') / str(stage.fd)
+            for entry in harness.iterdir():
+                entry.rename(destination / entry.name)
+            try:
+                name = publisher.publish(stage, base, provenance)
+            except PublishError as exc:
+                _reject('service-not-ready', str(exc))
+    return {'candidate': name, 'version': manifest['version'], 'archive_sha256': digest}
+
+
 def _driver_argv(root: Path, scenario: str, run_id: str, *, platform: Path,
                  runs_root: Path, work_root: Path, budget_dir: Path, budget_capacity: int = 1) -> list[str]:
     return [sys.executable, str(platform/'driver.py'), '--harness-path', str(root),

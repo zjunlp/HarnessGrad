@@ -51,6 +51,19 @@ def main(argv):
         exit_code = 127
     receipt = {'schema': 1, 'run_id': run_id, 'exit_code': exit_code,
                'started_at': started, 'finished_at': time.time()}
+    if exit_code == 0 and '--runs-root' in command:
+        # A detached launch finishes even if the UI is closed. Library errors must
+        # never change the actual driver exit status or discard its receipt.
+        try:
+            from console.experiments import launch_logs, version_sync
+            start = launch_logs.receipt(run_id, directory, 'name') or {}
+            if start.get('versioning'):
+                runs = Path(command[command.index('--runs-root') + 1])
+                receipt['versioning'] = version_sync.publish(
+                    Path(directory).parent, runs / run_id, start['versioning'], receipt['finished_at'])
+        except Exception as exc:
+            receipt['versioning'] = {'status': 'unavailable'}
+            print(f'Version library sync unavailable ({type(exc).__name__}). Original run retained.', flush=True)
     root = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     temp = '.exit-' + secrets.token_hex(16)
     try:

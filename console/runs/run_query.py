@@ -116,14 +116,59 @@ def method_of_run(run_id: str, meta: dict | None = None) -> str | None:
 
 
 def _task_of(stem: str) -> tuple[str, int]:
-    """`<task-id>` 或 `<task-id>.trial<k>` → (task_id, trial)。"""
-    if ".trial" in stem:
-        head, _, tail = stem.rpartition(".trial")
-        try:
-            return head, int(tail)
-        except ValueError:
-            return stem, 1
-    return stem, 1
+    task, trial = record_reader.trace_trial(stem)
+    return task, trial or 1
+
+
+def _run_child(root: pathlib.Path, relative: str) -> pathlib.Path | None:
+    """Allow nested task IDs, never links, traversal or alternate separators."""
+    if not relative or "\\" in relative or ":" in relative or "\x00" in relative:
+        return None
+    target = root
+    for part in relative.split("/"):
+        if part in ("", ".", ".."):
+            return None
+        target = target / part
+        if target.is_symlink():
+            return None
+    return target if within(root, target) else None
+
+
+def _trace_root(path: pathlib.Path, n: int, measured: bool):
+    # The progress copy uses trial suffixes even for one trial. Switch as a
+    # whole after publication, not when the first final file appears.
+    saved = _run_child(path, f"round{n}_traces")
+    partial = _run_child(path, f"progress/round-{n}/traces")
+    if partial and partial.is_dir() and (not measured or not saved or not saved.is_dir()):
+        return partial, True
+    return saved, False
+
+
+def _pending_rounds(path: pathlib.Path, row: dict, measured: set[int]) -> list[dict]:
+    """Keep provisional traces out of measured points, scores and versions."""
+    progress = row.get("progress") or {}
+    active = as_int(progress.get("round")) if row.get("status") == "running" else None
+    candidates = set()
+    root = _run_child(path, "progress")
+    if root and root.is_dir():
+        for folder in root.glob("round-*"):
+            if not re.fullmatch(r"round-[0-9]{1,9}", folder.name) or folder.is_symlink():
+                continue
+            candidates.add(int(folder.name[6:]))
+    # A stopped run may have copied its traces before the curve was published.
+    for folder in path.glob("round*_traces"):
+        match = re.fullmatch(r"round([0-9]{1,9})_traces", folder.name)
+        if match and not folder.is_symlink():
+            candidates.add(int(match[1]))
+    counts = {}
+    for n in candidates - measured:
+        traces, _ = _trace_root(path, n, False)
+        count = record_reader.trace_count(traces)
+        if count:
+            counts[n] = count
+    if active is not None and active >= 0 and active not in measured:
+        counts.setdefault(active, 0)
+    return [{"round": n, "traces": count, "live": n == active} for n, count in sorted(counts.items())]
 
 
 def _valid_history_range(since: int, upto: int) -> bool:
@@ -180,6 +225,8 @@ class RunQueryService:
                 except OSError:
                     continue
                 if row:
+                    if not row.get("rounds") and _pending_rounds(d, row, set()):
+                        row["has_pending_traces"] = True
                     # **能不能重建某一版，是这一行的事实，不是点开才知道的意外。**
                     # 状态目录、单文件快照与补丁都是"这一轮的 harness 被存下来了"的证据；
                     # 三者都没有的 run，曲线上的轮次在磁盘上并不存在，编辑页只能拒绝它。
@@ -220,7 +267,7 @@ class RunQueryService:
             calls = as_int(cost.get("harness_model_calls"))
             patch = path / "diffs" / f"round-{n}.patch"
             state = path / f"state_after_round{n}"
-            traces = path / f"round{n}_traces"
+            traces, _ = _trace_root(path, n, True)
             ident = p.get("identity") if isinstance(p.get("identity"), dict) else {}
             rounds.append({
                 "round": n,
@@ -236,14 +283,29 @@ class RunQueryService:
                 "wall_s": as_num(cost.get("wall_clock_s")),
                 "has_diff": patch.is_file(),
                 "has_state": state.is_dir(),
-                "has_traces": traces.is_dir(),
-                "traces": dir_count(traces, "*.jsonl"),
+                "has_traces": bool(traces and traces.is_dir()),
+                "traces": record_reader.trace_count(traces),
                 "patch_size": patch.stat().st_size if patch.is_file() else None,
             })
         meta = self.reader.read_json(path / "run_meta.json")
+        # A failed attempt can be followed by a successful retry. Show only
+        # an outstanding round and expose no provider or task text to the UI.
+        measured = max((point["round"] for point in rounds), default=-1)
+        failures = meta.get("failed_steps")
+        truncation = None
+        if row.get("improver_harness") == "dsh" and isinstance(failures, list):
+            for failure in reversed(failures):
+                if not isinstance(failure, dict):
+                    continue
+                number, limit = failure.get("round"), failure.get("dsh_output_limit")
+                if type(number) is int and number > measured and type(limit) is int and limit > 0:
+                    truncation = {"round": number, "limit": limit}
+                    break
         return {
             "row": row,
             "rounds": rounds,
+            "pending_trace_rounds": _pending_rounds(path, row, {point["round"] for point in rounds}),
+            **({"dsh_truncation": truncation} if truncation else {}),
             "bad_points": bad_points,
             "curve_state": curve_state,
             "curve_errors": curve_errors,
@@ -276,7 +338,7 @@ class RunQueryService:
                     files.append({"path": str(rel), "size": size})
             except OSError:
                 files = []
-        traces = path / f"round{n}_traces"
+        traces, _ = _trace_root(path, n, True)
         verdicts = path / "verdicts" / f"round-{n}"
         has_patch = patch_path.is_file()
         return {
@@ -287,8 +349,8 @@ class RunQueryService:
             "stat": stat,
             "files": files,
             "has_state": state.is_dir(),
-            "traces": dir_count(traces, "*.jsonl"),
-            "has_traces": traces.is_dir(),
+            "traces": record_reader.trace_count(traces),
+            "has_traces": bool(traces and traces.is_dir()),
             "verdicts": dir_count(verdicts, "*.json"),
             "has_verdicts": verdicts.is_dir(),
         }
@@ -324,47 +386,75 @@ class RunQueryService:
 
 
     def _verdict(self, path: pathlib.Path, task_id: str, n: int) -> dict:
-        return self.reader.read_json(path / "verdicts" / f"round-{n}" / f"{task_id}.json")
+        receipt = _run_child(path, f"verdicts/round-{n}/{task_id}.json")
+        return self.reader.read_json(receipt) if receipt and receipt.is_file() else {}
 
-
-    def _trace_files(self, path: pathlib.Path, n: int) -> list[pathlib.Path]:
-        d = path / f"round{n}_traces"
-        return sorted(d.glob("*.jsonl")) if d.is_dir() else []
+    def _trace_verdict(self, path, name, n, partial, point):
+        """Resolve one attempt identically for the picker and the detail view."""
+        task_id, numbered = record_reader.trace_trial(name.removesuffix(".jsonl"))
+        point = point or {}
+        if partial:
+            receipt = _run_child(path, f"progress/round-{n}/{task_id}.json")
+            data = self.reader.read_json(receipt) if receipt and receipt.is_file() else {}
+            if (data.get("complete") is not True or "invalid" in data or
+                    data.get("task_id") != task_id or data.get("round") != n):
+                data = {}
+        else:
+            data = self._verdict(path, task_id, n)
+        scores = data.get("trial_scores")
+        if not partial and scores is None and isinstance(point.get("per_task_trials"), dict):
+            scores = point["per_task_trials"].get(task_id)
+        trials = data.get("trials")
+        trials = trials if isinstance(trials, list) else []
+        count = max(len(trials), len(scores) if isinstance(scores, list) else 0,
+                    as_int(data.get("n_trials") if partial else point.get("trials")) or 0)
+        # Direct links to the unsuffixed compatibility copy refer to the last attempt.
+        trial = numbered or count or 1
+        multi = count > 1 or trial > 1 or (not partial and numbered is not None)
+        verdict = data
+        if multi:
+            verdict = trials[trial - 1] if trial <= len(trials) and isinstance(trials[trial - 1], dict) else {}
+        if isinstance(scores, list):
+            score = as_num(scores[trial - 1]) if trial <= len(scores) else None
+        else:
+            score = as_num(verdict.get("score"))
+            if score is None and not partial and not multi and isinstance(point.get("per_task"), dict):
+                score = as_num(point["per_task"].get(task_id))
+        return {"task_id": task_id, "trial": trial, "score": score, "verdict_kind": verdict.get("kind"),
+                "detail": verdict.get("detail") if isinstance(verdict.get("detail"), str) else ""}
 
 
     def round_exists(self, path: pathlib.Path, n: int) -> bool:
-        """这一轮在这个 run 的曲线里存在吗。
-
-        三种情况要分开，因为界面对它们的反应不同：
-          · 轮次不存在       → 400：你问了一个不存在的轮次
-          · 存在但没留轨迹   → 200 + 空列表：这一轮确实没保留轨迹
-          · 存在且有轨迹     → 200 + 列表
-        否则 `rounds/999` 会回一个空壳，界面把它读成"这一轮没有编辑/没有轨迹"。
-        """
+        """只认已发布的轮次。轨迹接口另外允许访问进行中的轮次和已保存的部分轨迹。"""
         return any(point.get("round") == n for point in self.reader.read_curve(path)[0])
 
 
-    def api_traces(self, run_id: str, n: int, *, lookup) -> dict | None:
+    def api_traces(self, run_id: str, n: int, *, lookup, live_drivers=None) -> dict | None:
         """这一轮的轨迹清单。分数来自该轮的判定文件；没有判定就显示 None，不是 0。"""
         path = lookup(run_id)
         if not path:
             return None
-        per_task: dict = {}
-        for point in self.reader.read_curve(path)[0]:
-            if point.get("round") == n:
-                raw = point.get("per_task")
-                per_task = raw if isinstance(raw, dict) else {}
-                break
+        points, state, errors = self.reader.read_curve(path)
+        point = next((p for p in points if p.get("round") == n), None)
+        base, partial = _trace_root(path, n, point is not None)
+        files = record_reader.trace_paths(base)
+        if point is None and not files:
+            live = live_drivers() if live_drivers else {}
+            row = self.reader.run_row(path, live, points, state, errors) if run_id in live else None
+            if not row or as_int((row.get("progress") or {}).get("round")) != n:
+                return None
         tasks = []
-        for f in self._trace_files(path, n):
-            task_id, trial = _task_of(f.stem)
-            verdict = self._verdict(path, task_id, n)
-            score = verdict.get("score")
-            if score is None:
-                score = per_task.get(task_id)
+        for f in sorted(files or []):
+            name = f.relative_to(base).as_posix()
+            verdict = self._trace_verdict(path, name, n, partial, point)
             steps = 0
             solved = None
-            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                size = f.stat().st_size
+                body = f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for line in body.splitlines():
                 line = line.strip()
                 if not line:
                     continue
@@ -379,10 +469,9 @@ class RunQueryService:
                     steps = max(steps, step + 1)
                 if ev.get("environment_solved") is not None:
                     solved = bool(ev.get("environment_solved"))
-            tasks.append({"task_id": task_id, "trial": trial, "name": f.name,
-                          "steps": steps, "bytes": f.stat().st_size,
-                          "score": score, "solved": solved,
-                          "detail": (verdict.get("detail") or "")[:300]})
+            tasks.append({"task_id": verdict["task_id"], "trial": verdict["trial"], "name": name,
+                          "steps": steps, "bytes": size,
+                          "score": verdict["score"], "solved": solved, "detail": verdict["detail"][:300]})
         tasks.sort(key=lambda t: (t["score"] is None, t["score"] if t["score"] is not None else 0,
                                   t["task_id"]))
         return {"run": run_id, "round": n, "tasks": tasks, "count": len(tasks)}
@@ -391,18 +480,20 @@ class RunQueryService:
     def api_trace(self, run_id: str, n: int, name: str, *, lookup) -> dict | None:
         """一条轨迹，按步渲染。长输出裁剪并标注，不静默截断。"""
         path = lookup(run_id)
-        base = path / f"round{n}_traces" if path else None
-        if not path or not base.is_dir() or "/" in name or "\\" in name:
+        if not path or not name.endswith(".jsonl"):
             return None
-        if not within(base, base / name):
+        point = next((p for p in self.reader.read_curve(path)[0] if p.get("round") == n), None)
+        base, partial = _trace_root(path, n, point is not None)
+        target = _run_child(base, name) if base else None
+        if not target or not target.is_file():
             return None
-        target = (base / name).resolve()
-        if not target.is_file():
+        verdict = self._trace_verdict(path, name, n, partial, point)
+        try:
+            body = target.read_text(encoding="utf-8", errors="replace")
+        except OSError:
             return None
-        task_id, trial = _task_of(target.stem)
-        verdict = self._verdict(path, task_id, n)
         events: list[dict] = []
-        for line_no, line in enumerate(target.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        for line_no, line in enumerate(body.splitlines(), 1):
             if not line.strip():
                 continue
             try:
@@ -447,9 +538,7 @@ class RunQueryService:
             if len(events) >= 1200:
                 events.append({"kind": "meta", "label": "截断", "value": "事件超过 1200 条，只显示前 1200 条"})
                 break
-        return {"run": run_id, "round": n, "name": name, "task_id": task_id, "trial": trial,
-                "events": events, "score": verdict.get("score"),
-                "detail": verdict.get("detail") or "", "verdict_kind": verdict.get("kind")}
+        return {"run": run_id, "round": n, "name": name, "events": events, **verdict}
 
 
     def run_verdicts(self, run_id: str, round_no: int, *, lookup) -> dict:

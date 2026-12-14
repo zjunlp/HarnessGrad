@@ -57,6 +57,28 @@ def get(self, parts, query, *, ports) -> None:
         self._submission_error(exc)
 
 
+def import_candidate(self, url, *, candidates_root, ports) -> None:
+    backend = ports._submission_backend()
+    try:
+        ports.submission_origin(self.headers, port=self.server.server_port)
+        if url.query:
+            ports._submission_reject('bad-query', 'import does not accept query fields')
+        length = ports.submission_length(self.headers)
+        if length > backend.MAX_PAYLOAD:
+            ports._submission_reject('payload-too-large', 'upload exceeds 20 MiB')
+        if self.headers.get_all('Content-Type') != ['application/octet-stream']:
+            ports._submission_reject('bad-archive', 'send the archive as application/octet-stream')
+        self.connection.settimeout(30)
+        archive = self.rfile.read(length)
+        if len(archive) != length:
+            ports._submission_reject('bad-archive', 'incomplete archive upload')
+        result = backend.import_candidate(archive, candidates_root)
+        return self._send(result, 201)
+    except (ValueError, OSError, RuntimeError) as exc:
+        self.close_connection = True
+        return self._submission_error(exc)
+
+
 def post(self, *, ports) -> None:
     token = None
     service = None

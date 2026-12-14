@@ -178,6 +178,17 @@ def _validate_customization(profile, *, side):
         raise InvalidCustomizationSettings(f'{side}: enter a valid API key')
 
 
+def valid_base_url(value):
+    return isinstance(value, str) and _parse_base_url(value) is not None
+
+
+def solver_service_url(value):
+    """An existing OpenAI-compatible service may be entered as just its host and port."""
+    value = str(value or '').strip().rstrip('/')
+    parsed = _parse_base_url(value)
+    return value + '/v1' if parsed and not parsed.path else value
+
+
 def display_base_url(value: str, *, side=None) -> str:
     """Display only known endpoint paths, which cannot carry path credentials."""
     parsed = _parse_base_url(value)

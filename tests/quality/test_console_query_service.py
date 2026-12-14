@@ -90,6 +90,26 @@ def test_query_authorization_and_resolved_file_containment(tmp_path):
     assert lookups == ['denied', 'allowed', 'allowed', 'allowed']
 
 
+def test_only_unmeasured_dsh_truncation_is_visible(tmp_path):
+    service = RunQueryService(reader=record_reader)
+
+    def detail():
+        return service.api_run("run", lookup=lambda _: tmp_path, live_drivers=lambda: {})
+
+    curve = tmp_path / "curve.jsonl"
+    curve.write_text(json.dumps({"round": 1, "score": .4}) + "\n")
+    meta = {"improver": {"name": "dsh"}, "failed_steps": [
+        {"round": 2, "why": "private transcript", "dsh_output_limit": 32768},
+        {"round": 2, "why": "no completion in 3 attempts"}]}
+    (tmp_path / "run_meta.json").write_text(json.dumps(meta))
+    data = detail()
+    assert data["dsh_truncation"] == {"round": 2, "limit": 32768}
+    assert "private transcript" not in json.dumps(data)
+    with curve.open("a") as stream:
+        stream.write(json.dumps({"round": 2, "score": .5}) + "\n")
+    assert "dsh_truncation" not in detail()
+
+
 def test_reader_owner_retains_missing_invalid_and_unknown_cost(tmp_path):
     run = tmp_path / 'run'; run.mkdir()
     service = RunQueryService(reader=record_reader)
