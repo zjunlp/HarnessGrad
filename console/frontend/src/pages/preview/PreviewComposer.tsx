@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Tooltip } from '../../components/primitives/Feedback';
 import Select from '../../components/primitives/Select';
 import { ApiError, postJson } from '../../core/http';
@@ -6,17 +6,31 @@ import { navigate, useNavigationGuard } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
-import type { Harness, Run, Status } from '../../../../../customization/contract';
+import type { Harness, Run, RunSummary, Status } from '../../../../../customization/contract';
 import PreviewCatalog from './PreviewCatalog';
 import { CaseFields, ReferenceField } from './PreviewFields';
-import { changeTrial, checkIssue, harnessOptions, initialInput, startRequest, type Draft, type Edit } from './previewInput';
-import { problem, runHref, runsPath, statusPath } from './service';
+import { baselines, changeTrial, checkIssue, harnessOptions, initialInput, startRequest, unusedTools, type Draft, type Edit } from './previewInput';
+import { beginSubmission, completeSubmission, receipts, type Submission } from './previewOperations';
+import { problem, projectStatusPath, runHref, runsPath } from './service';
 
 type ComposerProps = Edit & {
   status: ReturnType<typeof useResource<Status>>;
   onCreated: (run: Run) => void;
   onClose?: () => void;
 };
+
+export function policyOptions(t: ReturnType<typeof useI18n>['t']) {
+  return [
+    { value: 'independent', label: t('New scenarios', '独立验证'),
+      detail: t('Check for improvement on unseen cases.', '用未参与定制的新场景检验改善。') },
+    { value: 'specified', label: t('Specified checks', '指定验收'),
+      detail: t('Assess only the requirements you provide.', '只核对你给出的验收项和试用预期。') },
+    { value: 'repair', label: t('Fix a failure', '修复错误'),
+      detail: t('Fix the first failure and preserve prior passes.', '修复首条试用的错误，复查原先通过的任务。') },
+    { value: 'trial', label: t('Trial only', '仅试用'),
+      detail: t('Compare outputs without extra validation.', '只看试用结果，不追加验收或推荐。') },
+  ] as const;
+}
 
 export function Models({ config }: { config: Status | Run }) {
   const { t } = useI18n();
@@ -25,6 +39,40 @@ export function Models({ config }: { config: Status | Run }) {
     {config.planner && <span>{t('Customization', '定制')} {config.planner}</span>}
     {config.actor && <span>{t('Answers', '答题')} {config.actor}</span>}
   </>;
+}
+
+const receiptChanged = 'preview-submission-change';
+function subscribe(listener: () => void) {
+  window.addEventListener(receiptChanged, listener);
+  return () => window.removeEventListener(receiptChanged, listener);
+}
+
+// Only look up a receipt. The original request may still be in flight when a
+// lookup returns 404. Never retry a paid job based on a failed read.
+export function SubmissionRecovery({ parentId }: { parentId?: string }) {
+  const { t } = useI18n();
+  const id = useSyncExternalStore(subscribe, () => receipts().find(row => row.parentId === parentId)?.id);
+  const lookup = useResource<{ id: string }>(id ? '/api/preview/operations/' + encodeURIComponent(id) : null,
+    { timeoutMs: 8000 });
+  if (!id) return null;
+  const runId = lookup.data?.id;
+  const release = () => {
+    completeSubmission(id);
+    window.dispatchEvent(new Event(receiptChanged));
+  };
+  return <div className="flex flex-wrap items-center gap-2 rounded-lg bg-panel p-2 text-sm" role="status">
+    <span className="mr-auto">{runId ? t('Your previous request was accepted.', '上次提交已受理。')
+      : lookup.loading ? t('Checking previous submission…', '正在核对上次提交…')
+        : t('Submission unconfirmed. Retry with the same input to reuse its ID.', '上次提交尚未确认。用相同内容重试会沿用原请求。')}</span>
+    {runId ? <button type="button" className="btn btn--sm" onClick={async () => {
+      if (await navigate(runHref(runId))) release();
+    }}>{t('Open run', '打开该运行')}</button>
+      : <button type="button" className="btn btn--sm" disabled={lookup.loading}
+        onClick={lookup.refresh}>{t('Check again', '再次核对')}</button>}
+    <button type="button" className="btn btn--sm btn--ghost" disabled={lookup.loading} onClick={release}>
+      {t('Start fresh next time (may incur charges)', '下次独立新建（可能重复计费）')}
+    </button>
+  </div>;
 }
 
 export default function PreviewComposer(props: ComposerProps) {
@@ -36,8 +84,11 @@ export default function PreviewComposer(props: ComposerProps) {
   const [withTrial, setWithTrial] = useState(Boolean(reuseSkill || original.trial || original.expected));
   const [withReference, setWithReference] = useState(Boolean(original.reference));
   const nextCheck = useRef(original.checks.length);
-  const withCheck = draft.checks.length > 0;
-  const issue = checkIssue(draft);
+  const allowChecks = !omitSkill && draft.policy !== 'trial';
+  const withCheck = allowChecks && draft.checks.length > 0;
+  const issue = !omitSkill && checkIssue(draft);
+  const history = useResource<RunSummary[]>(runsPath, { enabled: !!parent && !omitSkill });
+  const tools = omitSkill ? unusedTools(parent?.skills ?? [], omitSkill) : [];
   const [version, setVersion] = useState(parent?.harnessVersion || '');
   const [choice, setChoice] = useState<Harness | undefined>(parent ? parent.harness ?? 'codex' : undefined);
   const [pending, setPending] = useState(false);
@@ -54,6 +105,8 @@ export default function PreviewComposer(props: ComposerProps) {
   const label = harness === 'pi' ? 'Pi' : 'Codex';
   const versions = options.find(row => row.id === harness)?.versions ?? [];
   const selected = version || versions[0] || '';
+  const choices = parent ? baselines(history.data ?? [], parent, harness, selected) : [];
+  const missingBaseline = !!draft.baselineId && !choices.some(row => row.id === draft.baselineId);
   const missing = Boolean(config && !versions.includes(selected));
   const busy = pending || reading;
   const dirty = (Object.keys(draft) as (keyof Draft)[]).some(key => key === 'checks'
@@ -68,8 +121,12 @@ export default function PreviewComposer(props: ComposerProps) {
   const unavailable = status.error ? problem(status.error, t('Could not check service status.', '无法获取服务状态。'))
     : config && !config.available ? config.problem || t('Customization unavailable.', '定制服务暂不可用。') : '';
   const invalid = missing ? t(`This ${label} version is no longer installed.`, `这个 ${label} 版本已不在安装列表中。`)
+    : missingBaseline ? history.loading ? t('Checking baseline…', '正在核对对照版本…')
+      : t('Choose an available baseline.', '请选择可用的对照版本。')
     : !draft.files && draft.expected.trim() && !draft.trial.trim() ? t('Add the input for this expected result.', '请补充这份预期结果对应的试用输入。')
       : issue ? {
+        specified: t('Add a private check or a trial with an expected result.', '请添加验收题，或填写试用输入和预期结果。'),
+        repair: t('Enter the task that previously failed.', '请在试用输入中填写需要修复的任务。'),
         incomplete: t('Fill in the private input and expected result.', '请填写独立验收的输入和预期结果。'),
         duplicate: t('Use a different task or input files for each check.', '请为每条验收更换题目或输入文件。'),
         trial: t('Describe the file task.', '请在试用输入中说明要完成的文件任务。'),
@@ -106,21 +163,32 @@ export default function PreviewComposer(props: ComposerProps) {
     request.current = controller;
     setPending(true);
     setError('');
+    let submission: Submission | undefined;
     try {
-      const run = await postJson<Run>(runsPath, body, { signal: controller.signal });
+      submission = beginSubmission(body);
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+      const run = await postJson<Run>(runsPath, { ...body, operationId: submission.id }, { signal });
       if (controller.signal.aborted) return;
       if (!run?.id) throw new Error();
       leaving.current = true;
       onCreated(run);
-      if (!await navigate(runHref(run.id))) setError(t('Run created. Open it from history.', '已创建运行，可从运行历史打开。'));
+      if (await navigate(runHref(run.id))) completeSubmission(submission.id);
     } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof ApiError && reason.status === 413
-        ? t('Request too large. Shorten the reference or inputs.', '提交内容过大，请缩短参考资料或输入。')
-        : problem(reason, t('Could not start the run.', '无法启动运行。')));
+      if (controller.signal.aborted) return;
+      if (!submission) {
+        setError(t('Could not save the retry ID. Check browser storage and try again.',
+          '无法保存重试编号。请检查浏览器存储设置后重试。'));
+      } else if (reason instanceof ApiError) {
+        if ([400, 413, 422].includes(reason.status)) completeSubmission(submission.id);
+        setError(reason.status === 413
+          ? t('Request too large. Shorten the reference or inputs.', '提交内容过大，请缩短参考资料或输入。')
+          : problem(reason, reason.status < 500 ? t('Could not start the run.', '无法启动运行。') : ''));
+      }
     } finally {
       leaving.current = false;
       request.current = null;
       if (!controller.signal.aborted) setPending(false);
+      window.dispatchEvent(new Event(receiptChanged));
     }
   }
 
@@ -133,7 +201,7 @@ export default function PreviewComposer(props: ComposerProps) {
 
   const fields = { draft, update, busy, onReading: setReading };
   const dialog = useDialog(Boolean(parent));
-  const form = <form aria-busy={busy} onSubmit={start} onKeyDown={event => {
+  const form = <form autoComplete="off" aria-busy={busy} onSubmit={start} onKeyDown={event => {
     if (event.key !== 'Enter' || (!event.metaKey && !event.ctrlKey) || event.altKey || event.shiftKey ||
         event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
@@ -162,6 +230,11 @@ export default function PreviewComposer(props: ComposerProps) {
       {omitSkill && <div className="grid gap-1">
         <p className="text-sm font-medium [overflow-wrap:anywhere]">{t('Omit ', '暂时移除 ')}{omitSkill}</p>
         <p className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-inset p-3">{draft.trial}</p>
+        {!!tools.length && tools.length + 1 < (parent?.skills?.length ?? 0) && <label className="mt-2 flex items-start gap-2 text-sm [overflow-wrap:anywhere]">
+          <input type="checkbox" id="preview-prune-tools" className="mt-1" disabled={busy} checked={draft.pruneUnusedTools}
+            onChange={event => update({ pruneUnusedTools: event.currentTarget.checked })} />
+          {t('Also remove tools left unused', '一并移除不再被引用的工具')} {tools.join(', ')}
+        </label>}
       </div>}
       {withTrial && !omitSkill && <>
         <CaseFields {...fields} required={reuseSkill} autoFocus={Boolean(reuseSkill || !parent && !draft.trial)}
@@ -178,13 +251,32 @@ export default function PreviewComposer(props: ComposerProps) {
       </>}
       {withReference && !reuseSkill && <ReferenceField {...fields} autoFocus={!original.reference}
         remove={() => { setWithReference(false); update({ reference: '' }); }} />}
-      {!omitSkill && draft.checks.map((check, index) => <CaseFields {...fields}
+      {allowChecks && draft.checks.map((check, index) => <CaseFields {...fields}
         key={check.key} validationIndex={index} autoFocus={check.key >= original.checks.length}
         remove={() => update({ checks: draft.checks.filter(item => item.key !== check.key) })} />)}
-      {withCheck && !omitSkill && <button type="button" className="btn btn--ghost btn--sm justify-self-start text-accent-ink"
+      {withCheck && <button type="button" className="btn btn--ghost btn--sm justify-self-start text-accent-ink"
         id="preview-add-another-validation" disabled={busy} onClick={addCheck}>
         <span aria-hidden="true">+</span>{t('Add another check', '再加一条验收')}
       </button>}
+      {!omitSkill && draft.policy === 'trial' && !!draft.checks.length && <p className="field__hint">
+        {t('Private checks are saved in the form and excluded from this trial.', '本次不提交验收题，切回其他目标可继续编辑。')}
+      </p>}
+      {parent && !omitSkill && <div className="flex flex-wrap items-center gap-2 text-sm">
+        <label htmlFor="preview-baseline" className="field__label">{t('Compare against', '对照版本')}</label>
+        <Select id="preview-baseline" aria-label={t('Baseline', '对照版本')} value={draft.baselineId}
+          className="input min-w-0 flex-1 text-sm" detailsInMenu disabled={busy || history.loading}
+          onValueChange={baselineId => update({ baselineId })}
+          options={[
+            { value: '', label: t(`${label} without components`, `原始 ${label}（无组件）`) },
+            ...(missingBaseline ? [{ value: draft.baselineId, label: '#' + draft.baselineId.slice(0, 7), disabled: true }] : []),
+            ...choices.map(row => ({
+              value: row.id, detail: row.title,
+              label: (row.active ? t('In use ', '当前采用 ') : row.id === parent.id ? t('This version ', '本版 ') : '') + '#' + row.id.slice(0, 7),
+            })),
+          ]} />
+        {history.error && <button type="button" className="btn btn--sm" onClick={history.refresh}>{t('Reload versions', '重载版本')}</button>}
+      </div>}
+      {!pending && <SubmissionRecovery parentId={parent?.id} />}
       {(error || unavailable) && <div className="error flex flex-wrap items-center justify-between gap-2" role="alert">
         {error || unavailable}
         {unavailable && <button type="button" className="btn btn--sm" onClick={status.refresh}>{t('Retry', '重试')}</button>}
@@ -205,14 +297,20 @@ export default function PreviewComposer(props: ComposerProps) {
           </svg>
           {t('Reference', '参考资料')}
         </button>}
-        {!withCheck && !omitSkill && <button type="button" id="preview-add-validation" className="btn btn--ghost"
+        {!withCheck && allowChecks && <button type="button" id="preview-add-validation" className="btn btn--ghost"
           disabled={busy} onClick={addCheck}>
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
             strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.3">
             <rect x="2.5" y="6.5" width="11" height="7.5" rx="2" /><path d="M5 6.5V4.8a3 3 0 0 1 6 0v1.7M8 9.5v1.8" />
           </svg>
-          {t('Private check', '独立验收')}
+          {t('Private check', '验收题')}
         </button>}
+        {!omitSkill && <Select id="preview-policy" aria-label={t('Evaluation goal', '验收目标')}
+          className="btn btn--ghost min-w-0 text-muted" detailsInMenu value={draft.policy} options={policyOptions(t)}
+          disabled={busy} onValueChange={value => {
+            if (value === 'repair') setWithTrial(true);
+            update({ policy: value as Draft['policy'] });
+          }} />}
         <div className="ms-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
           {busy && <span className="text-sm text-muted" role="status">
             {reading ? t('Reading file…', '正在读文件…') : t('Starting…', '正在启动…')}
@@ -222,13 +320,13 @@ export default function PreviewComposer(props: ComposerProps) {
             value={harness} onValueChange={value => {
               setChoice(value as Harness);
               setVersion(value === (parent?.harness ?? 'codex') ? parent?.harnessVersion ?? '' : '');
-              setError('');
+              update({ baselineId: '' });
             }}
             options={[...(!options.some(row => row.id === harness) ? [{ value: harness, label, disabled: true }] : []),
               ...options.map(({ id, versions }) => ({ value: id, label: id === 'pi' ? 'Pi' : 'Codex', disabled: !versions.length }))]} />}
           {selected && <Select id="preview-version" aria-label={t(`Installed ${label} version`, `已安装的 ${label} 版本`)}
             className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
-            value={selected} onValueChange={value => { setVersion(value); setError(''); }}
+            value={selected} onValueChange={value => { setVersion(value); update({ baselineId: '' }); }}
             options={[...(missing ? [{ value: selected, label: selected, disabled: true }] : []),
               ...versions.map(value => ({ value, label: value }))]} />}
           {parent && <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
@@ -258,7 +356,7 @@ export default function PreviewComposer(props: ComposerProps) {
           {t('Try an example', '填入示例')}
         </button>}
       <Models config={config} />
-      {!parent && config.catalog && <PreviewCatalog entries={config.catalog} />}
+      {!reuseSkill && config.catalog && <PreviewCatalog entries={config.catalog} />}
     </div>}
   </form>;
   if (!parent) return form;
@@ -282,6 +380,6 @@ export default function PreviewComposer(props: ComposerProps) {
 }
 
 export function EditDialog(props: Edit & { parent: Run; onCreated: (run: Run) => void; onClose: () => void }) {
-  const status = useResource<Status>(statusPath, { timeoutMs: 12000 });
+  const status = useResource<Status>(projectStatusPath(props.parent.id), { timeoutMs: 12000 });
   return <PreviewComposer status={status} {...props} />;
 }

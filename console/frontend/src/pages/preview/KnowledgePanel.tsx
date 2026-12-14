@@ -21,8 +21,10 @@ function Editor({ item, runId, save, cancel, busy }: {
     onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
-      const text = { title: form.get('title'), body: form.get('body'), basis: form.get('basis') };
-      if (item) save(itemPath(item) + '/update', { ...text, version: item.version });
+      const script = String(form.get('script') ?? '');
+      const text = { title: form.get('title'), body: form.get('body'), basis: form.get('basis'),
+        appliesTo: form.get('appliesTo'), ...(script.trim() && { script }) };
+      if (item) save(itemPath(item) + '/update', { ...text, version: item.version, runId: item.scopeRunId });
       else save(path, { ...text, kind, runId: runId || form.get('runId') });
     }}>
     <h3 className="font-medium">{item ? t('Revise entry', '修订条目') : t('New entry', '新增条目')}</h3>
@@ -56,6 +58,22 @@ function Editor({ item, runId, save, cancel, busy }: {
       <textarea className="textarea text-sm" name="basis" rows={2} required defaultValue={item?.basis}
         placeholder={t('Summarize observations without raw examples.', '简述观察结果，去掉原始案例和答案。')} />
     </label>
+    <label className="field">
+      <span className="field__label">{t('Rule changes', '规则变化时')}</span>
+      <select name="appliesTo" className="input" defaultValue={item?.appliesTo ?? 'rules'}>
+        <option value="rules">{t('Require review', '先复核，再使用')}</option>
+        <option value="general">{t('Independent of project rules', '与业务规则无关，继续使用')}</option>
+      </select>
+    </label>
+    {kind === 'method' && <details open={!!item?.script}>
+      <summary className="cursor-pointer">{t('Optional Python script', '附带 Python 脚本（可选）')}</summary>
+      <label className="field mt-2">
+        <span className="field__hint">{t('Use the public trial and reference strings. Print the result. Other projects need separate permission.',
+          '使用 trial 和 reference 两个公开字符串，print 输出。仅在隔离环境运行，其他项目需单独授权。')}</span>
+        <textarea className="textarea font-mono text-sm" rows={5} name="script" aria-label={t('Script', '脚本')}
+          spellCheck={false} defaultValue={item?.script} placeholder="print(len(trial.splitlines()))" />
+      </label>
+    </details>}
     <p className="text-xs text-muted">{t('Keep out private tests and credentials. Saving makes this version project-only and reserves editing for you.',
       '请勿填写验收内容或凭据。保存后仅本项目可用，只有你能继续修改。')}</p>
     <div className="flex gap-2">
@@ -67,6 +85,11 @@ function Editor({ item, runId, save, cancel, busy }: {
 
 function Content({ item }: { item: KnowledgeItem }) {
   const { t } = useI18n();
+  const [show, setShow] = useState(false);
+  const outcomes = {
+    pass: t('Matched example', '符合示例预期'), mismatch: t('Example mismatch', '示例不匹配'),
+    completed: t('Script completed', '脚本已运行'), error: t('Run failed', '运行失败'),
+  };
   return <div className="grid min-w-0 gap-2 [overflow-wrap:anywhere]">
     <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
       <span>{item.author === 'agent' ? t('By agent', '定制 Agent 编写') : t('By you', '你编写')}</span>
@@ -74,6 +97,29 @@ function Content({ item }: { item: KnowledgeItem }) {
       {item.kind === 'method' && <span>{t('Runs referencing this version', '引用该版本的运行次数')} {item.applications}</span>}
     </div>
     <p className="whitespace-pre-wrap">{item.body}</p>
+    <p className="text-xs text-muted">{item.appliesTo === 'general'
+      ? t('Independent of project rules', '与业务规则无关')
+      : t('Review after a change in requirements or sources', '需求或资料变化后需复核')}
+      {item.reviewedAt && ' / ' + t('Reviewed', '已复核') + ' ' + new Date(item.reviewedAt).toLocaleString()}</p>
+    {item.script && <section className="grid min-w-0 gap-2">
+      <button type="button" className={small + ' justify-self-start'} aria-expanded={show} onClick={() => setShow(!show)}>
+        {show ? t('Hide script', '收起脚本') : t('Inspect Python script', '查看 Python 脚本')}
+      </button>
+      {show && <Script code={item.script} />}
+      <div className="grid gap-1 text-xs text-muted">
+        <span>{item.authorized ? t('Execution allowed for this project', '本项目允许执行此版本') : t('Execution disabled for this project', '本项目未授权执行此版本')}</span>
+        {item.lastTest && <span>{t('Latest test', '最近试用')} / {outcomes[item.lastTest.result]} / {new Date(item.lastTest.at).toLocaleString()}</span>}
+        {item.lastUse && <span>{t('Latest application', '最近应用')} / {outcomes[item.lastUse.result]} / {new Date(item.lastUse.at).toLocaleString()}</span>}
+        {item.lastUse && <span>{t('Completion does not establish an improvement.', '运行成功仅说明脚本已执行，仍需对照任务结果。')}</span>}
+      </div>
+    </section>}
+    {item.publicResult && <p className="text-xs text-muted">
+      <a href={runHref(item.publicResult.runId)} className="text-accent-ink">{t('Related public trials', '关联公开试用')}</a>
+      {' / '}{t('Original', '原版')} {item.publicResult.original}/{item.publicResult.total}
+      {' / '}{t('Candidate', '候选')} {item.publicResult.candidate}/{item.publicResult.total}
+      <span className="mt-1 block">{t('The comparison covers the whole candidate. This method was not isolated.',
+        '对比覆盖整个候选方案，未单独测量该方法的作用。')}</span>
+    </p>}
     <section className="rounded-lg bg-inset px-3 py-2">
       <h4 className="mb-1 text-xs font-medium text-muted">{t('Evidence and limitations', '依据与局限')}</h4>
       <p className="whitespace-pre-wrap">{item.basis}</p>
@@ -95,7 +141,34 @@ function Versions({ item }: { item: KnowledgeItem }) {
   </div>;
 }
 
-type Action = 'edit' | 'share' | 'delete' | 'versions';
+function Script({ code }: { code: string }) {
+  return <pre className="max-h-60 overflow-auto rounded-lg bg-inset p-3 text-xs">{code}</pre>;
+}
+
+function TestMethod({ item, busy, save, cancel }: { item: KnowledgeItem; busy: boolean; save: Save; cancel: () => void }) {
+  const { t } = useI18n();
+  return <form className="grid gap-3 rounded-xl border border-line p-3" onSubmit={event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    save(itemPath(item) + '/test', { version: item.version, runId: item.scopeRunId, trial: form.get('trial'),
+      expected: form.get('expected'), reference: form.get('reference') || undefined });
+  }}>
+    <p className="text-xs text-muted">{t('Run a public sample offline for up to 30 seconds. No model calls. Only a match allows the agent to apply this version.',
+      '使用公开示例离线试跑，最长 30 秒，不调用模型。输出匹配后定制 Agent 才能应用此版本。')}</p>
+    <label className="field"><span className="field__label">{t('Example input', '示例输入')}</span>
+      <textarea className="textarea text-sm" rows={2} name="trial" required /></label>
+    <label className="field"><span className="field__label">{t('Example reference (optional)', '示例资料（可选）')}</span>
+      <textarea className="textarea text-sm" rows={2} name="reference" /></label>
+    <label className="field"><span className="field__label">{t('Expected output', '预期输出')}</span>
+      <textarea className="textarea text-sm" rows={2} name="expected" required /></label>
+    <div className="flex gap-2">
+      <button type="submit" className={small + ' btn--primary'} disabled={busy}>{t('Run example', '运行示例')}</button>
+      <button type="button" className={small} onClick={cancel} disabled={busy}>{t('Cancel', '取消')}</button>
+    </div>
+  </form>;
+}
+
+type Action = 'edit' | 'share' | 'delete' | 'versions' | 'invalidate' | 'confirm' | 'authorize' | 'test';
 export default function KnowledgePanel({ runId }: { runId?: string }) {
   const { t } = useI18n();
   const [all, setAll] = useState(false);
@@ -122,10 +195,14 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
     setBusy(true);
     setError('');
     try {
-      await postJson(target, body);
+      const response = await postJson<{ result?: string; error?: string; stdout?: string }>(target, body);
+      if (response.error) {
+        setError(response.error + (response.stdout ? ' ' + t('Output', '实际输出') + ' ' + response.stdout : ''));
+        return;
+      }
       reset();
       if (creating) setQuery('');
-      setNotice(t('Changes saved.', '更改已保存。'));
+      setNotice(response.result === 'pass' ? t('The example passed.', '示例试用通过。') : t('Changes saved.', '更改已保存。'));
       result.refresh();
     } catch (reason) {
       setError(problem(reason, t('Could not save your changes.', '未能保存更改。')));
@@ -163,38 +240,76 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
         const selected = action?.id === item.id ? action.name : undefined;
         const choose = (name: Action) => { reset(); setAction({ id: item.id, name }); };
         const url = itemPath(item);
+        const version = { version: item.version };
+        const scope = { ...version, runId: item.scopeRunId };
+        const controls = {
+          share: {
+            text: item.shared ? t('Other projects will lose access and permission to execute.', '撤回后，其他项目将失去读取和执行权限。已读取的内容无法收回。')
+              : t('Share this version, including any script, across local projects? Each project must authorize execution separately.',
+                '确认已去除敏感信息，并向本机所有项目共享此版本的正文、依据与附带脚本？每个项目需单独授权执行。'),
+            label: item.shared ? t('Revoke', '确认撤回') : t('Share', '确认共享'), body: { ...version, shared: !item.shared },
+          },
+          delete: { text: t('Permanently delete this entry and all versions?', '永久删除该条目和全部历史版本？'),
+            label: t('Confirm deletion', '确认删除'), body: version },
+          authorize: {
+            text: item.authorized ? t('Disable this script in this project?', '禁止本项目继续执行此版本的脚本？')
+              : t('After reviewing the script, allow this project to run it in isolation on public trial and reference text?',
+                '请核对下方脚本。授权后本项目可在隔离环境中使用公开试用输入与资料执行此版本。'),
+            label: item.authorized ? t('Disable', '确认禁用') : t('Allow execution', '确认授权'),
+            body: { ...scope, enabled: !item.authorized },
+          },
+          confirm: { text: t('Confirm this version still applies to the selected project rules?', '确认该版本适用于所选运行的需求和资料？'),
+            label: t('Confirm', '确认适用'), body: { ...scope, enabled: true } },
+          invalidate: { text: foreign ? t('Disable this entry here?', '在当前项目中停用这条共享内容？')
+              : t('Disable this entry and withdraw any sharing?', '停用此条目并撤回已有共享？'),
+            label: t('Mark inactive', '确认失效'), body: { ...scope, enabled: false } },
+        };
+        const control = selected && selected in controls ? controls[selected as keyof typeof controls] : undefined;
         return <details key={item.id + item.version} className="min-w-0 rounded-xl border border-line p-3">
           <summary className="cursor-pointer [overflow-wrap:anywhere]">
             <span className="font-medium">{item.title}</span>
             <span className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
               <span>{item.kind === 'method' ? t('Method Skill', '方法 Skill') : t('Lesson', '经验')}</span>
               <span>v{item.version}</span>
+              {item.script && <span>Python</span>}
+              {item.state !== 'active' && <span className="badge badge--warn">{item.state === 'review'
+                ? t('Review needed', '待复核') : t('Inactive', '已失效')}</span>}
               <span className={item.shared ? 'text-accent-ink' : ''}>{foreign ? t('From another project', '其他项目共享')
                 : item.shared ? t('Shared across projects', '已跨项目共享') : t('Project only', '仅本项目')}</span>
             </span>
           </summary>
           <div className="mt-3 grid min-w-0 gap-3">
             <Content item={item} />
-            {foreign ? <p className="text-xs text-muted">{t('Manage this entry in All projects.', '可在“全部项目”中管理这条共享内容。')}</p>
-              : !selected ? <div className="flex flex-wrap gap-2">
-                <button type="button" className={small} disabled={busy} onClick={() => choose('edit')}>{t('Edit', '修订')}</button>
-                <button type="button" className={small} disabled={busy || !item.body && !item.shared} onClick={() => choose('share')}>
+            <p className="text-xs text-muted">{t('Review and authorization apply to', '复核与授权对应')}
+              {' '}<a className="text-accent-ink" href={runHref(item.scopeRunId)}>{t('run', '运行')} #{item.scopeRunId.slice(0, 7)}</a></p>
+            {foreign && <p className="text-xs text-muted">{t('Manage the original in All projects.', '在“全部项目”中管理原条目。')}</p>}
+            {!selected ? <div className="flex flex-wrap gap-2">
+              {item.script && item.authorized && item.state === 'active' &&
+                <button type="button" className={small} disabled={busy} onClick={() => choose('test')}>{t('Test script', '试用脚本')}</button>}
+              {item.script && <button type="button" className={small} disabled={busy || !item.authorized && item.state !== 'active'}
+                onClick={() => choose('authorize')}>{item.authorized ? t('Disable script', '禁用脚本') : t('Review and authorize', '审核并授权')}</button>}
+              {item.state !== 'active' && <button type="button" className={small} disabled={busy || !item.body}
+                onClick={() => choose('confirm')}>{t('Review', '重新确认')}</button>}
+              {item.state !== 'inactive' && <button type="button" className={small} disabled={busy}
+                onClick={() => choose('invalidate')}>{t('Mark inactive', '标为失效')}</button>}
+              {!foreign && <>
+                <button type="button" className={small} disabled={busy || !item.body} onClick={() => choose('edit')}>{t('Edit', '修订')}</button>
+                <button type="button" className={small} disabled={busy || !item.shared && (!item.body || item.state !== 'active')} onClick={() => choose('share')}>
                   {item.shared ? t('Revoke sharing', '撤回共享') : t('Share across projects', '跨项目共享')}</button>
                 {item.version > 1 && <button type="button" className={small} disabled={busy} onClick={() => choose('versions')}>
                   {t('Version history', '历史版本')}</button>}
                 <button type="button" className={small + ' ms-auto text-bad'} disabled={busy} onClick={() => choose('delete')}>{t('Delete', '删除')}</button>
-              </div>
+              </>}
+            </div>
               : selected === 'edit' ? <Editor item={item} save={save} cancel={reset} busy={busy} />
+              : selected === 'test' ? <TestMethod item={item} save={save} cancel={reset} busy={busy} />
               : <>
-                {selected === 'versions' ? <Versions item={item} />
-                  : <p>{selected === 'delete' ? t('Permanently delete this entry and all versions?', '永久删除该条目和全部历史版本？')
-                    : item.shared ? t('Other projects will lose future access. Earlier uses cannot be undone.', '撤回后，其他项目将无法再查阅。已读取的内容无法收回。')
-                    : t('Share this title, text and evidence with agents in all local projects? Review for sensitive details first.',
-                      '确认已去除敏感信息，并向本机所有项目的定制 Agent 共享此版本的名称、正文和依据？')}</p>}
+                {selected === 'versions' ? <Versions item={item} /> : <p>{control?.text}</p>}
+                {selected === 'authorize' && item.script && !item.authorized && <Script code={item.script} />}
                 <div className="flex flex-wrap gap-2">
-                  {selected !== 'versions' && <button type="button" className={small + ' btn--primary'} disabled={busy}
-                    onClick={() => save(url + '/' + selected, { version: item.version, ...(selected === 'share' && { shared: !item.shared }) })}>
-                    {selected === 'delete' ? t('Confirm deletion', '确认删除') : item.shared ? t('Revoke', '确认撤回') : t('Share', '确认共享')}
+                  {control && <button type="button" className={small + ' btn--primary'} disabled={busy}
+                    onClick={() => save(url + '/' + (selected === 'confirm' || selected === 'invalidate' ? 'review' : selected), control.body)}>
+                    {control.label}
                   </button>}
                   <button type="button" className={small} disabled={busy} onClick={reset}>
                     {selected === 'versions' ? t('Close history', '收起历史') : t('Cancel', '取消')}</button>

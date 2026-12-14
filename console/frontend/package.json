@@ -21,6 +21,7 @@
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
     "@lezer/highlight": "1.2.5",
+    "@noble/hashes": "2.0.1",
     "codemirror": "6.0.2",
     "echarts": "6.1.0",
     "react": "19.3.1",

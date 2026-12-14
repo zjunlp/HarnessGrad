@@ -45,6 +45,8 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
     {ordinal === 1 && <p className="field__hint" id={questionId + '-hint'}>
       {validation ? t('These checks are withheld during customization. The answering model cannot see the expected results.',
         '验收题不参与定制，答题模型看不到预期结果。')
+        : draft.policy === 'repair' ? t('Enter a failing task. Add a different passing case to check for regressions.',
+          '填写出错的任务，再用另一条原先通过的验收题检查有无退步。')
         : files ? t('The designer sees the expected files. The answering model gets the task, inputs and output paths.',
           '定制 Agent 可查看预期文件。答题模型只收到任务、输入文件和交付路径。')
         : required ? t('Both versions get this input. The example can be used for development. Skills stay fixed.',
@@ -53,7 +55,8 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
             '定制 Agent 能看到试用题和预期结果。留空时自动出题。')}
     </p>}
     <textarea id={questionId} className="preview-trial textarea bg-inset text-sm" rows={3}
-      aria-describedby={validation ? 'preview-validation-prompt-hint' : 'preview-trial-hint'} required={required || validation || !!files} autoFocus={autoFocus}
+      aria-describedby={validation ? 'preview-validation-prompt-hint' : 'preview-trial-hint'}
+      required={required || validation || !!files || draft.policy === 'repair'} autoFocus={autoFocus}
       autoComplete="off" readOnly={busy} value={check?.prompt ?? draft.trial}
       onChange={event => validation ? updateCheck({ prompt: event.currentTarget.value }) : onTrial?.(event.currentTarget.value)}
       placeholder={validation ? t('A different input reserved for the final check', '另写一条留给验收的新任务')

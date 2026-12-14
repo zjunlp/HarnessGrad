@@ -16,15 +16,28 @@ function zipContent(file: File) {
   });
 }
 
-export default function RegistryPanel({ runId }: { runId?: string }) {
+type LibraryContext = { runId?: string; projectId?: string };
+
+export default function RegistryPanel({ runId, projectId }: LibraryContext) {
+  // Drop pending reviews and publication selections when the active project changes.
+  const params = new URLSearchParams();
+  if (runId) params.set('runId', runId);
+  if (projectId) params.set('projectId', projectId);
+  const query = params.size ? '?' + params.toString() : '';
+  return <ScopedRegistry key={query} query={query} runId={runId} />;
+}
+
+function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
+  const endpoint = (suffix = '') => root + suffix + query;
   const { t, language } = useI18n();
   const [list, setList] = useState<RegistryList>();
   const [kind, setKind] = useState<ImportInput['kind']>(runId ? 'run' : 'github');
-  const [scope, setScope] = useState('private');
+  const [scope, setScope] = useState(query ? 'project' : 'private');
   const [source, setSource] = useState('');
   const [ref, setRef] = useState('');
   const [subdir, setSubdir] = useState('');
   const [batch, setBatch] = useState(false);
+  const [zipSource, setZipSource] = useState('');
   const [file, setFile] = useState<File>();
   const [index, setIndex] = useState<ReleaseIndex>();
   const [choice, setChoice] = useState('');
@@ -39,18 +52,18 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
   const state = {
     published: t('Published', '已发布'), draft: t('Review', '待审核'), withdrawn: t('Withdrawn', '已撤回'),
   };
-  const scopes = { private: t('Private', '私人目录'), project: t('Project', '项目共享目录') };
+  const scopes = { private: t('Private to this service', '本服务私人目录'), project: t('Current project', '本项目共享目录') };
   const loading = busy || !list;
   const entries = list?.entries.filter(item =>
-    [item.id, item.description, item.source].join(' ').toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
+    [item.id, item.description, item.source, item.subdir, item.author, item.upstream?.id, item.upstreamSource].join(' ').toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
 
   useEffect(() => {
     const abort = new AbortController();
-    getJson<RegistryList>(root, { signal: abort.signal }).then(setList).catch(e => {
+    getJson<RegistryList>(root + query, { signal: abort.signal }).then(setList).catch(e => {
       if (!abort.signal.aborted) setError(problem(e, t('Could not read the library.', '无法读取插件库。')));
     });
     return () => abort.abort();
-  }, [t]);
+  }, [t, query]);
 
   function editRelease(entry: RegistryEntry, update?: Partial<ReleaseSelection>) {
     setConfirmedPublic(false);
@@ -59,8 +72,10 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
       if (!update) delete next[entry.key];
       else next[entry.key] = {
         ...(current[entry.key] ?? {
-        key: entry.key, author: entry.author ?? '', license: entry.license ?? '',
-        source: entry.upstreamSource ?? (entry.kind === 'github' ? entry.source + '/tree/' + entry.commit : ''),
+          key: entry.key, author: entry.author ?? '', license: entry.license ?? '',
+          source: entry.upstreamSource?.startsWith('https://') ? entry.upstreamSource
+            : entry.kind === 'github' ? entry.source + '/tree/' + entry.commit +
+              (entry.subdir ? '/' + entry.subdir.split('/').map(encodeURIComponent).join('/') : '') : '',
         }), ...update,
       };
       return next;
@@ -80,7 +95,7 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
         return;
       }
       if (action === 'release') {
-        const response = await fetch(root + '/release', {
+        const response = await fetch(endpoint('/release'), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ confirmedPublic, selected: Object.values(selected) }),
         });
@@ -97,23 +112,23 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
         return;
       }
       if (action === 'inspect') {
-        const next = await getJson<RegistryDetail>(root + '/' + key);
+        const next = await getJson<RegistryDetail>(endpoint('/' + key));
         setReviewed(false);
         setDetail(next);
         return;
       }
       let result: RegistryList;
-      if (action === 'refresh') result = await getJson<RegistryList>(root);
+      if (action === 'refresh') result = await getJson<RegistryList>(endpoint());
       else if (action === 'import') {
         const value = kind === 'zip' ? await zipContent(file!) : kind === 'run' ? runId : source.trim();
-        result = await postJson<RegistryList>(root + '/import', {
-          kind, scope, source: value, ref: kind === 'github' ? ref.trim() : undefined,
+        result = await postJson<RegistryList>(endpoint('/import'), {
+          kind, scope, source: value, zipSource: kind === 'zip' ? zipSource.trim() : undefined, ref: kind === 'github' ? ref.trim() : undefined,
           subdir: kind === 'run' || kind === 'index' ? undefined : subdir.trim(), batch: kind === 'run' || batch,
           name: kind === 'index' ? choice : undefined,
           sha256: kind === 'index' ? index?.entries.find(row => row.name === choice)?.sha256 : undefined,
         });
       } else {
-        result = await postJson<RegistryList>(root + '/' + key + '/' + action,
+        result = await postJson<RegistryList>(endpoint('/' + key + '/' + action),
           action === 'publish' ? { reviewed } : {});
       }
       setList(result);
@@ -144,8 +159,16 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
       <div className="grid gap-1">
         <h3 className="text-base font-semibold">{entry.name} · {entry.version}</h3>
         <p>{scopes[entry.scope]} · {state[entry.state]} · {entry.license ?? t('Verify usage rights', '需核实使用授权')}</p>
+        <p className="font-mono text-xs text-muted">{entry.id}</p>
         <p className="font-mono text-xs text-muted">{[entry.source, entry.subdir, entry.ref, entry.upstreamVersion, entry.commit, entry.upstreamSource, entry.author, entry.sha256 && 'SHA-256 ' + entry.sha256].filter(Boolean).join(' · ')}</p>
       </div>
+      {(entry.componentSha256 || entry.upstream || skill.derivedFrom || skill.entry || skill.runtime || skill.requires?.length || skill.history?.length) &&
+        <details open className="min-w-0 rounded-lg border border-line p-3">
+          <summary className="cursor-pointer font-medium">{t('Provenance and requirements', '上游来源、派生历史和依赖')}</summary>
+          <pre className="mt-2 max-h-72 overflow-auto text-xs/5 whitespace-pre-wrap">
+            {JSON.stringify({ upstream: entry.upstream, ...entry.component, componentSha256: entry.componentSha256 }, null, 2)}
+          </pre>
+        </details>}
       {Object.entries({ 'SKILL.md': skill.markdown, ...skill.files }).map(([path, content]) =>
         <details key={path} open={path === 'SKILL.md'} className="min-w-0 rounded-lg border border-line p-3">
           <summary className="cursor-pointer font-mono font-medium">{path}</summary>
@@ -160,7 +183,7 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
       <div className="flex flex-wrap gap-2">
         {entry.state === 'draft' && <button type="button" className="btn btn--primary" disabled={!reviewed || busy}
           onClick={() => act('publish', entry.key)}>{t('Publish to ', '发布至') + scopes[entry.scope]}</button>}
-        {entry.state === 'published' && <a className="btn" href={root + '/' + entry.key + '/download'} download>
+        {entry.state === 'published' && <a className="btn" href={endpoint('/' + entry.key + '/download')} download>
           {t('Download ZIP', '下载 ZIP')}</a>}
         {(entry.kind === 'github' || entry.kind === 'local' || entry.kind === 'index') &&
           <button type="button" className="btn" disabled={busy} onClick={() => act('update', entry.key)}>
@@ -180,12 +203,16 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
           { value: 'index', label: t('Public index', '公开索引') },
           { value: 'local', label: t('Local folder', '本机文件夹') },
           ...(runId ? [{ value: 'run', label: t('Current delivery', '本次交付') }] : []),
-        ]} onValueChange={value => { setKind(value as ImportInput['kind']); setSource(''); setSubdir(''); setFile(undefined); setChoice(''); setIndex(undefined); }} />
+        ]} onValueChange={value => { setKind(value as ImportInput['kind']); setSource(''); setSubdir(''); setFile(undefined); setZipSource(''); setChoice(''); setIndex(undefined); }} />
         <Select value={scope} disabled={busy} aria-label={t('Publication scope', '发布范围')}
-          options={Object.entries(scopes).map(([value, label]) => ({ value, label }))} onValueChange={setScope} />
+          options={Object.entries(scopes).filter(([value]) => value === 'private' || list?.projectId).map(([value, label]) => ({ value, label }))} onValueChange={setScope} />
       </div>
       {kind === 'zip' && <input type="file" accept=".zip" required aria-label={t('ZIP file', 'ZIP 文件')}
         className="w-full" onChange={e => setFile(e.currentTarget.files?.[0])} />}
+      {kind === 'zip' && <label className="grid gap-1 text-xs text-muted">
+        {t('Stable source label for future updates (optional)', 'ZIP 来源标识（选填，更新时复用同一标识）')}
+        <input className="input w-full" placeholder="team-docs" value={zipSource} onChange={e => setZipSource(e.currentTarget.value)} />
+      </label>}
       {(kind === 'github' || kind === 'local') && <label className="grid gap-1 text-xs text-muted">
         {kind === 'github' ? t('Public repository', '公开仓库') : t('Folder inside HG_PREVIEW_IMPORT_DIR', 'HG_PREVIEW_IMPORT_DIR 下的目录')}
         <input required className="input w-full" value={source} onChange={e => setSource(e.currentTarget.value)}
@@ -219,8 +246,11 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
         <label className="flex items-center gap-2"><input type="checkbox" checked={batch} onChange={e => setBatch(e.currentTarget.checked)} />
           {t('Collect all skills in this folder', '批量收录目录内所有技能')}</label>
       </>}
-      <p className="text-xs text-muted">{t('Each skill stays private until approved. Nothing is pushed to GitHub.',
-        '每个技能分别审核，发布前仅自己可见。不会向 GitHub 推送内容。')}</p>
+      <p className="text-xs text-muted">{scope === 'project'
+        ? t('After review, only this project can discover the version. Drafts stay on this service.',
+          '草稿保留在本服务，审核发布后仅本项目可以选用。')
+        : t('After review, all projects on this service can use your private version. No public upload.',
+          '审核发布后，本服务的所有项目均可使用私人版本。不会上传到公开平台。')}</p>
       <button className="btn btn--primary justify-self-start" disabled={loading || (kind === 'zip' && !file) || (kind === 'index' && !choice)} type="submit">
         {busy ? t('Working…', '正在处理…') : t('Import drafts', '导入草稿')}</button>
     </form>
@@ -243,7 +273,7 @@ export default function RegistryPanel({ runId }: { runId?: string }) {
               <span className={'badge ms-auto ' + (entry.state === 'published' ? 'badge--ok' : '')}>{state[entry.state]}</span>
             </span>
             <span className="line-clamp-2 text-sm text-muted">{entry.description}</span>
-            <span className="text-xs text-muted">{new Date(entry.createdAt).toLocaleString(language)} · {entry.source}</span>
+            <span className="text-xs text-muted">{new Date(entry.createdAt).toLocaleString(language)} · {[entry.source, entry.subdir, entry.ref, entry.upstreamVersion].filter(Boolean).join(' · ')}</span>
           </button>
           {entry.state === 'published' && <label className="flex items-center gap-2 px-2 text-xs">
             <input type="checkbox" disabled={busy} checked={!!selected[entry.key]}

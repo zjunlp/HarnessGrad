@@ -106,6 +106,29 @@
 .preview-toolbar > button:hover, #preview-version:hover, #preview-harness:hover { color: var(--n-900); }
 .preview-toolbar > button > svg { flex: none; }
 
+#preview-policy-options .dropdown-option,
+#preview-baseline-options .dropdown-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .125rem .5rem;
+  padding: .55rem .625rem;
+}
+
+:is(#preview-policy-options, #preview-baseline-options) .dropdown-option > span:nth-child(2) {
+  grid-column: 1;
+  margin: 0;
+  text-align: start;
+  line-height: 1.5;
+}
+
+#preview-baseline-options .dropdown-option > span:nth-child(2) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:is(#preview-policy-options, #preview-baseline-options) .dropdown-option > svg { grid-area: 1 / 2; }
+
 .preview-fields {
   min-inline-size: 0;
   display: grid;

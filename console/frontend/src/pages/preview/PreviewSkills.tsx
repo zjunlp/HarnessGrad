@@ -5,6 +5,8 @@ import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import type { Run, Skill } from '../../../../../customization/contract';
 import { AnswerBody, RevisionCases } from './PreviewCases';
+import { SourceLabel, SourcePath } from './PreviewCatalog';
+import { requiredBy } from './previewInput';
 
 export function components(run: Run) {
   return run.skills ?? (run.skill ? [run.skill] : []);
@@ -17,26 +19,48 @@ export function selectedRevision(run: Run) {
   return run.selectedAttempt;
 }
 
-function SkillFiles({ skill, omit }: { skill: Skill; omit?: () => void }) {
+function SkillFiles({ skill, dependencies, omit }: { skill: Skill; dependencies: string[]; omit?: () => void }) {
   const { t } = useI18n();
   const [path, setPath] = useState('SKILL.md');
   const files = { ...skill.files, 'SKILL.md': skill.markdown };
   const content = path === 'SKILL.md' ? skill.markdown : skill.files?.[path];
-  const { origin } = skill;
+  const { derivedFrom, runtime, requires, entry, history } = skill;
+  const origin = skill.origin ?? derivedFrom;
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-base font-semibold">{skill.name}</h3>
-      {omit && <button type="button" className="btn btn--sm" onClick={omit} aria-haspopup="dialog" data-omit={skill.name}>
+      <h3 className="text-base font-semibold">{skill.name}
+        <span className="ms-2 text-xs font-medium text-muted">{skill.kind === 'tool' ? t('Tool', '工具') : 'Skill'}</span>
+      </h3>
+      {omit && !dependencies.length && <button type="button" className="btn btn--sm" onClick={omit} aria-haspopup="dialog" data-omit={skill.name}>
         {t('Compare without this component', '移除此组件做对照')}
       </button>}
     </div>
     <p className="text-sm text-muted">{skill.summary}</p>
-    {origin && <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs text-muted">
-      <dt>{t('Component', '组件')}</dt><dd>{origin.id} {origin.version}</dd>
-      {origin.author && <><dt>{t('Author', '作者')}</dt><dd>{origin.author}</dd></>}
-      {origin.license && <><dt>{t('License', '许可')}</dt><dd>{origin.license}</dd></>}
-      {origin.source && <><dt>{t('Source', '来源')}</dt><dd>{origin.source}</dd></>}
-    </dl>}
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs text-muted">
+      <dt>{t('Source', '来源')}</dt>
+      <dd>{origin ? <><SourceLabel origin={origin} /> <SourcePath origin={origin} /></> : t('No catalog reference', '无目录引用')}</dd>
+      {origin && <><dt>{derivedFrom && !skill.origin ? t('Derived from', '改编自') : t('Component ID', '组件标识')}</dt>
+        <dd>{origin.id}{!origin.id.endsWith('@' + origin.version) && ' ' + origin.version}</dd></>}
+      {derivedFrom && skill.origin && <><dt>{t('Derived from', '改编自')}</dt><dd>{derivedFrom.id} <SourcePath origin={derivedFrom} /></dd></>}
+      {origin?.author && <><dt>{t('Author', '作者')}</dt><dd>{origin.author}</dd></>}
+      {origin?.license && <><dt>{t('License', '许可')}</dt><dd>{origin.license}</dd></>}
+      {origin?.upstreamId && <><dt>{t('Upstream', '上游版本')}</dt><dd>{origin.upstreamId}</dd></>}
+      {entry && <><dt>{t('Entry point', '工具入口')}</dt><dd>
+        <button type="button" className="font-mono text-accent-ink" disabled={!Object.hasOwn(files, entry)}
+          onClick={() => setPath(entry)}>{entry}</button>
+      </dd></>}
+      {runtime && <><dt>{t('Runtime', '运行环境')}</dt><dd>
+        {[runtime.harness, runtime.python && 'Python ' + runtime.python, ...(runtime.packages ?? [])].filter(Boolean).join(', ')}
+      </dd></>}
+      {!!requires?.length && <><dt>{t('Dependencies', '依赖组件')}</dt>
+        <dd>{requires.map(dep => <div key={dep.name} title={dep.sha256}>{dep.name} {dep.optional ? t('(optional)', '（可选）') : ''}</div>)}</dd></>}
+      {!!dependencies.length && <><dt>{t('Required by', '不可单独移除')}</dt>
+        <dd>{dependencies.join(', ')} {t('requires this component.', '依赖此组件。')}</dd></>}
+    </dl>
+    {!!history?.length && <details className="text-xs text-muted">
+      <summary className="cursor-pointer text-accent-ink">{t('Component history', '组件历史')} {history.length}</summary>
+      {history.map((row, i) => <p className="mt-1" key={i}>{row.name} <code>{row.sha256}</code> {row.summary}</p>)}
+    </details>}
     <div className="flex flex-wrap items-center gap-1.5 border-t border-line pt-3" role="group" aria-label={t('Files', '文件')}>
       {Object.keys(files).sort().map(file => <button type="button" key={file} aria-pressed={path === file}
         onClick={() => setPath(file)} className="btn btn--sm min-w-0 font-mono aria-pressed:bg-accent-soft aria-pressed:text-accent-ink">
@@ -67,7 +91,7 @@ export default function PreviewSkills({ run, onClose, onOmit }: {
   const skills = attempt?.skills ?? components(run);
   const selected = skills.find(item => item.name === component) ?? skills[0];
   const delivered = chosen ?? (run.selectedAttempt == null ? attempts.length : undefined);
-  const canOmit = run.stage === 'ready' && index + 1 === delivered && components(run).length > 1;
+  const canOmit = run.stage === 'ready' && (!attempts.length || index + 1 === delivered) && components(run).length > 1;
   const prompt = run.comparisons?.find(row => row.kind === 'development' || row.kind === 'ablation')?.check.prompt ?? run.trial;
   return <Drawer open onClose={onClose} id="preview-skill-view" labelledBy="preview-skill-heading"
     header={<h2 id="preview-skill-heading" className="text-base font-semibold">
@@ -83,7 +107,8 @@ export default function PreviewSkills({ run, onClose, onOmit }: {
       }))} />}>
     <div className="grid min-w-0 gap-4 [overflow-wrap:anywhere]">
       {retained && <p className="text-sm text-muted">
-        {t('Original retained. No candidate was packaged.', '本次保留原版，候选版本均未打包。')}
+        {run.baselineId ? t('Baseline retained. No candidate was packaged.', '本次保留对照版，候选版本均未打包。')
+          : t('Original retained. No candidate was packaged.', '本次保留原版，候选版本均未打包。')}
       </p>}
       {attempt && <section className="grid gap-2 rounded-lg bg-inset p-3">
         <h3 className="font-semibold">{t('Reason for the change', '改动依据')}</h3>
@@ -91,6 +116,16 @@ export default function PreviewSkills({ run, onClose, onOmit }: {
         {attempt.changes.length > 0 && <ul className="grid list-disc gap-1 ps-5 text-sm text-muted">
           {attempt.changes.map((change, i) => <li key={i}>{change}</li>)}
         </ul>}
+        {attempt.citations?.map((citation, i) => {
+          const evidence = run.evidence?.find(entry => entry.id === citation.evidenceId);
+          return <details key={i} className="text-sm">
+            <summary>{citation.component} — {citation.claim}</summary>
+            <strong>{evidence?.title}</strong>
+            <p className="whitespace-pre-wrap">{evidence?.excerpt}</p>
+            {evidence?.url?.startsWith('https://') && <a href={evidence.url} target="_blank"
+              rel="noopener noreferrer" className="text-accent-ink">{t('Open source', '打开原始资料')}</a>}
+          </details>;
+        })}
         {!attempt.comparisons?.length && attempt.answer && <details key={index}>
           <summary className="text-accent-ink">{t('Development result for this revision', '本版开发试用结果')}</summary>
           {prompt && <p className="my-2 rounded-lg bg-panel p-2 text-sm/6 whitespace-pre-wrap">{prompt}</p>}
@@ -101,10 +136,10 @@ export default function PreviewSkills({ run, onClose, onOmit }: {
       {skills.length > 1 && <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('Components', '组件')}>
         {skills.map(item => <button key={item.name} type="button" onClick={() => setComponent(item.name)}
           aria-pressed={item === selected} className="btn text-sm aria-pressed:bg-accent-soft aria-pressed:text-accent-ink">
-          {item.name}
+          {item.name}{item.kind === 'tool' && <span className="ms-1 text-xs text-muted">{t('Tool', '工具')}</span>}
         </button>)}
       </div>}
-      {selected && <SkillFiles key={index + '/' + selected.name} skill={selected}
+      {selected && <SkillFiles key={index + '/' + selected.name} skill={selected} dependencies={requiredBy(skills, selected.name)}
         omit={canOmit ? () => onOmit(selected.name) : undefined} />}
     </div>
   </Drawer>;

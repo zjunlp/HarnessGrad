@@ -1,6 +1,7 @@
-import { useEffect, useEffectEvent, useState } from 'react';
-import { ApiError, asRecord, postJson } from '../../core/http';
+import { useEffect, useState } from 'react';
+import { ApiError, asRecord, getJson, postJson } from '../../core/http';
 import { usePollingResource } from '../../core/resources';
+import { navigate } from '../../core/navigation';
 import type { Run, Stage } from '../../../../../customization/contract';
 import { canResume, finished, newest } from './previewState';
 export { finished };
@@ -8,6 +9,7 @@ export { finished };
 export const previewHref = '/domain.html?preview=1';
 export const runHref = (id: string) => previewHref + '&run=' + encodeURIComponent(id);
 export const statusPath = '/api/preview/status';
+export const projectStatusPath = (runId: string) => statusPath + '?runId=' + encodeURIComponent(runId);
 export const runsPath = '/api/preview/runs';
 export type RunControl = 'pause' | 'resume' | 'cancel';
 
@@ -29,62 +31,95 @@ export function stageLabel(stage: Stage, t: (en: string, zh: string) => string) 
     validating: t('Checking additional cases', '正在验证新用例'),
     packaging: t('Checking the package', '正在检查交付包'),
     waiting: t('Needs your input', '等待你补充信息'),
-    unchanged: t('Original retained', '保留原版'),
+    unchanged: t('Starting version retained', '保留起始版本'),
     ready: t('Complete', '已完成'),
     failed: t('Failed', '运行失败'),
     cancelled: t('Cancelled', '已取消'),
   }[stage];
 }
 
+function validSnapshot(run: Run, id: string) {
+  return run?.id === id && Number.isFinite(run.updatedAt) && Array.isArray(run.activities)
+    && Boolean(stageLabel(run.stage, en => en));
+}
+
 export function usePreviewRun(id: string, initial?: Run) {
   const path = runsPath + '/' + encodeURIComponent(id);
   const [snapshot, setSnapshot] = useState(initial);
-  const [pollOnly, setPollOnly] = useState(typeof EventSource === 'undefined');
+  const [fallback, setFallback] = useState(false);
   const [pending, setPending] = useState<RunControl>();
   const [controlError, setControlError] = useState<Error>();
   const [activating, setActivating] = useState(false);
   const [activationError, setActivationError] = useState<Error>();
-  const query = usePollingResource<Run>(path, pollOnly ? 1800 : 0, {
-    enabled: !snapshot || pollOnly,
+  // A stream can stall without raising onerror. Reconcile from the durable
+  // record even while connected, and notice resumes made in another tab.
+  const query = usePollingResource<Run>(path, fallback ? 1800 : 15000, {
+    enabled: !snapshot || !finished(snapshot.stage) || canResume(snapshot),
     timeoutMs: 12000,
+    load: async (url, signal, { data }) => {
+      const fresh = await getJson<Run>(url, { signal, cache: 'no-store' });
+      if (!validSnapshot(fresh, id)) throw new Error('Invalid run snapshot');
+      return newest(data, fresh)!;
+    },
     shouldPoll: (data, error) => {
       const current = newest(data, snapshot);
-      return (!current || !finished(current.stage)) && !(error instanceof ApiError && error.status === 404);
+      return (!current || !finished(current.stage) || canResume(current)) && !(error instanceof ApiError && error.status === 404);
     },
   });
   const run = newest(query.data, snapshot);
-  const follow = Boolean(run && !finished(run.stage) && !pollOnly);
-  const stale = useEffectEvent((update: Run) => newest(run, update) !== update);
+  const follow = Boolean(run && !finished(run.stage));
+  const observe = follow || Boolean(run && canResume(run));
+  const { refresh } = query;
   useEffect(() => {
-    if (!follow) return;
-    const events = new EventSource(path + '/events');
-    let closed = false;
-    const fallback = () => {
-      if (closed) return;
-      closed = true;
-      events.close();
-      setPollOnly(true);
+    if (!observe) return;
+    const wake = () => { if (!document.hidden) refresh(); };
+    window.addEventListener('online', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      window.removeEventListener('online', wake);
+      document.removeEventListener('visibilitychange', wake);
     };
-    events.onerror = fallback;
-    events.onmessage = event => {
-      if (closed) return;
-      try {
-        const update: Run = JSON.parse(event.data);
-        if (update.id !== id) return fallback();
-        if (stale(update)) {
-          if (finished(update.stage)) fallback();
-          return;
-        }
-        if (finished(update.stage)) {
-          closed = true;
-          events.close();
-        }
-        setSnapshot(previous => newest(previous, update));
-      } catch {
-        fallback();
+  }, [observe, refresh]);
+
+  useEffect(() => {
+    if (!follow || typeof EventSource === 'undefined') {
+      setFallback(follow);
+      return;
+    }
+    let stream: EventSource | undefined;
+    let retry: number | undefined;
+    function connect() {
+      function disconnected() {
+        stream?.close();
+        stream = undefined;
+        setFallback(true);
+        retry = window.setTimeout(connect, 5000);
       }
+      try {
+        const events = new EventSource(path + '/events');
+        stream = events;
+        events.onerror = () => { if (stream === events) disconnected(); };
+        events.onmessage = event => {
+          if (stream !== events) return;
+          try {
+            const update: Run = JSON.parse(event.data);
+            if (!validSnapshot(update, id)) return disconnected();
+            setSnapshot(previous => newest(previous, update));
+            setFallback(false);
+          } catch {
+            disconnected();
+          }
+        };
+      } catch {
+        disconnected();
+      }
+    }
+    connect();
+    return () => {
+      window.clearTimeout(retry);
+      stream?.close();
+      stream = undefined;
     };
-    return () => { closed = true; events.close(); };
   }, [follow, path, id]);
 
   async function control(action: RunControl) {
@@ -94,15 +129,10 @@ export function usePreviewRun(id: string, initial?: Run) {
     setControlError(undefined);
     try {
       const update = await postJson<Run>(path + '/' + action, {});
-      if (update.id !== id) throw new Error();
+      if (!validSnapshot(update, id)) throw new Error();
       setSnapshot(previous => newest(previous, update));
-      if (action === 'resume') {
-        setPollOnly(typeof EventSource === 'undefined');
-        query.refresh();
-      }
     } catch (error) {
       setControlError(error instanceof Error ? error : new Error());
-      setPollOnly(true);
       query.refresh();
     } finally {
       setPending(undefined);
@@ -115,7 +145,12 @@ export function usePreviewRun(id: string, initial?: Run) {
     setActivationError(undefined);
     try {
       const update = await postJson<Run>(path + '/activate', {});
-      if (update.id !== id || !update.active) throw new Error();
+      const selectedId = run.stage === 'unchanged' && run.baselineId ? run.baselineId : id;
+      if (update.id !== selectedId || !update.active) throw new Error();
+      if (selectedId !== id) {
+        await navigate(runHref(selectedId));
+        return;
+      }
       setSnapshot(update);
     } catch (error) {
       setActivationError(error instanceof Error ? error : new Error());
@@ -124,5 +159,5 @@ export function usePreviewRun(id: string, initial?: Run) {
     }
   }
 
-  return { run, control, pending, controlError, activate, activating, activationError, error: query.error, refresh: query.refresh };
+  return { run, control, pending, controlError, activate, activating, activationError, error: !run || observe ? query.error : null, refresh };
 }

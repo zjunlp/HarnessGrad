@@ -7,10 +7,11 @@ import { FileContents } from './PreviewFiles';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
-function caseKind(row: Comparison, t: Translate, index: number) {
+function caseKind(row: Comparison, t: Translate, index: number, policy?: Run['policy']) {
   if (index > 0 && row.kind === 'development') return t('Additional trial', '补充试用');
   if (row.kind === 'validation' && row.review?.status === 'overlap') return t('Specified recheck', '指定复测');
   if (row.kind === 'validation' && row.source === 'history') return t('Replayed validation', '验证复测');
+  if (row.kind === 'validation' && policy === 'specified') return t('Specified check', '指定验收');
   return {
     development: t('Development', '开发试用'),
     validation: t('Independent validation', '独立验证'),
@@ -19,12 +20,12 @@ function caseKind(row: Comparison, t: Translate, index: number) {
   }[row.kind];
 }
 
-function verdictLabel(verdict: Verdict, t: Translate) {
+function verdictLabel(status: Verdict['status'], t: Translate) {
   return {
     pass: t('Pass', '通过'),
     fail: t('Fail', '未通过'),
     uncertain: t('Uncertain', '待确认'),
-  }[verdict.status];
+  }[status];
 }
 
 function ReviewNote({ review }: { review: TaskReview }) {
@@ -66,7 +67,7 @@ function Outcome({ row, active, originalOnly }: { row: Comparison; active: boole
   if (outcome === 'fail') return <span className="text-bad">{t('Both fail', '均未通过')}</span>;
   if (active && (!row.original || (!row.candidate && !originalOnly))) return <span>{t('Pending', '等待结果')}</span>;
   if (!row.original && !row.candidate) return <span>{t('Not run', '未测')}</span>;
-  if (!row.candidate && row.originalVerdict) return <span>{t('Original', '原版')} {verdictLabel(row.originalVerdict, t)}</span>;
+  if (!row.candidate && row.originalVerdict) return <span>{t('Baseline', '对照')} {verdictLabel(row.originalVerdict.status, t)}</span>;
   return <span>{t('Unverified', '未判定')}</span>;
 }
 
@@ -102,9 +103,12 @@ export function AnswerBody({ answer, verdict, id, original = false }: {
   return <>
     <div className="text-sm/6 whitespace-pre-wrap" id={id}>{answer.output}</div>
     <FileContents files={answer.artifacts} label={t('Actual output files', '实际交付文件')} actual />
+    {!!answer.extraArtifactCount && <p className="mt-2 text-xs text-warn">
+      {t(`${answer.extraArtifactCount} additional files`, `另有 ${answer.extraArtifactCount} 个未要求的文件`)}
+    </p>}
     {verdict && <div className="mt-3 flex items-baseline gap-2 border-t border-line pt-3">
       <span className={'badge shrink-0 ' + ({ pass: 'badge--ok', fail: 'badge--bad', uncertain: 'badge--warn' })[verdict.status]}>
-        {verdictLabel(verdict, t)}
+        {verdictLabel(verdict.status, t)}
       </span>
       <p className="whitespace-pre-wrap text-muted">{verdict.reason}</p>
     </div>}
@@ -119,7 +123,7 @@ export function AnswerBody({ answer, verdict, id, original = false }: {
   </>;
 }
 
-function Pair({ run, row, archived = false }: { run: Run; row?: Comparison; archived?: boolean }) {
+function Pair({ run, row, archived = false, delivery = false }: { run: Run; row?: Comparison; archived?: boolean; delivery?: boolean }) {
   const { t } = useI18n();
   const ablation = row?.kind === 'ablation' || Boolean(run.omitSkill);
   const prompt = row ? row.check.prompt : run.trial;
@@ -129,13 +133,17 @@ function Pair({ run, row, archived = false }: { run: Run; row?: Comparison; arch
   const active = !archived && !finished(run.stage);
   const original = row ? row.original : run.original;
   const candidate = row ? row.candidate : run.candidate;
-  const before = ablation ? t('Full combination', '完整组合') : t('Before customization', '定制前');
-  const originalOnly = !archived && checkingOriginal(run) && !candidate;
-  const after = ablation ? t('Without', '移除') + ' ' + (run.omitSkill || t('one component', '一个组件'))
+  const before = ablation ? t('Full combination', '完整组合') : run.baselineId
+    ? t('Baseline', '对照版') + ' #' + run.baselineId.slice(0, 7) : t('Before customization', '定制前');
+  const originalOnly = !candidate && (archived && !!original || !archived && checkingOriginal(run));
+  const candidateOnly = delivery && !original && !!candidate;
+  const after = delivery ? t('Reinstalled version', '重装后') : ablation
+    ? t('Without', '移除') + ' ' + (run.omitSkill || t('one component', '一个组件'))
+      + (run.pruneUnusedTools ? t(' and unused tools', ' 及不再使用的工具') : '')
     : archived || run.stage === 'unchanged' ? t('Candidate', '候选版本') : t('After customization', '定制后');
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      <h3 className="text-sm font-semibold">{originalOnly ? t('Input', '输入') : t('Shared input', '同一条输入')}</h3>
+      <h3 className="text-sm font-semibold">{originalOnly || candidateOnly ? t('Input', '输入') : t('Shared input', '同一条输入')}</h3>
       {row && <span className="text-xs text-muted">{{
         user: t('Supplied by you', '用户提供'),
         agent: t('Model-generated criteria', '判据由模型拟定'),
@@ -159,9 +167,10 @@ function Pair({ run, row, archived = false }: { run: Run; row?: Comparison; arch
       <FileContents files={files.outputs} label={t('Expected output files', '预期交付文件')} />
     </div>}
     {row?.error && <p role="alert" className="error">{row.error}</p>}
-    <div className={originalOnly ? undefined : 'preview-comparison'}>
-      {(originalOnly ? [original] : [original, candidate]).map((answer, index) => {
-        const heading = originalOnly ? t('Original answer', '原版回答') : index ? after : before;
+    <div className={originalOnly || candidateOnly ? undefined : 'preview-comparison'}>
+      {[original, candidate].map((answer, index) => {
+        if (index ? originalOnly : candidateOnly) return null;
+        const heading = originalOnly && !run.baselineId ? t('Original answer', '原版回答') : index ? after : before;
         const verdict = index ? row?.candidateVerdict : row?.originalVerdict;
         return <article key={index} data-verdict={verdict?.status} className={'card preview-output ' + (index ? 'preview-output--candidate' : '')}>
           <h3 className="mb-3 border-b border-line pb-3 text-base font-semibold">{heading}</h3>
@@ -181,18 +190,68 @@ export function RevisionCases({ run, rows }: { run: Run; rows: Comparison[] }) {
   const { t } = useI18n();
   return <div id="preview-revision-cases" className="grid min-w-0 gap-2">
     <h3 className="font-semibold">{t('Public trials for this revision', '本版公开试用')}</h3>
-    {rows.map((row, i) => <details key={i} className="preview-revision-case">
+    <SavedCases run={run} rows={rows} />
+  </div>;
+}
+
+function SavedCases({ run, rows }: { run: Run; rows: Comparison[] }) {
+  const { t } = useI18n();
+  return <>{rows.map((row, i) => <details key={i} className="preview-revision-case">
       <summary>
-        <span>{caseKind(row, t, i)}</span>
+        <span>{caseKind(row, t, i, run.policy)}</span>
         <strong className="min-w-0 font-medium text-ink">{row.check.label || row.check.prompt}</strong>
         <span className="ms-auto shrink-0">
-          {row.error ? t('Error', '执行出错') : row.candidateVerdict ? verdictLabel(row.candidateVerdict, t)
-            : t('Unverified', '未判定')}
+          <Outcome row={row} active={false} originalOnly={!row.candidate} />
         </span>
       </summary>
       <Pair run={run} row={row} archived />
-    </details>)}
-  </div>;
+    </details>)}</>;
+}
+
+export function ReviewRounds({ run }: { run: Run }) {
+  const { t, language } = useI18n();
+  if (!run.rounds?.length) return null;
+  const time = new Intl.DateTimeFormat(language, { timeStyle: 'medium', hour12: false });
+  return <details id="preview-rounds" className="preview-goal-details text-sm">
+    <summary className="text-accent-ink">{t('Review and revision history', '复核与返修记录')} {run.rounds.length}</summary>
+    <ol className="mt-3 grid min-w-0 gap-4">
+      {run.rounds.map(({ at, feedback, candidate, comparisons }, index) => <li key={index} data-round={index + 1}
+        className="grid min-w-0 gap-2 border-s-2 border-[var(--accent-line)] ps-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <strong>{t(`Review ${index + 1}`, `第 ${index + 1} 轮复核`)}</strong>
+          <span>{candidate === 0 ? t('Baseline', '对照版本') : t(`Revision ${candidate}`, `候选第 ${candidate} 版`)}</span>
+          <time className="text-xs text-muted">{time.format(at)}</time>
+        </div>
+        {feedback && <p className="whitespace-pre-wrap text-muted">{feedback}</p>}
+        <SavedCases run={run} rows={comparisons} />
+      </li>)}
+    </ol>
+  </details>;
+}
+
+export function DeliveryChecks({ run }: { run: Run }) {
+  const { t } = useI18n();
+  if (!run.delivery) return null;
+  const checks = { install: t('Install', '安装'), smoke: t('Test run', '实测'), remove: t('Remove', '卸载') };
+  const { trial } = run.delivery;
+  const failed = Object.values(run.delivery).includes('fail');
+  return <details id="preview-delivery" className="preview-goal-details text-sm">
+    <summary className={failed ? 'text-bad' : 'text-accent-ink'}>
+      {failed ? t('Delivery check failed', '交付检查未通过') : t('Delivery checks', '交付检查')}
+    </summary>
+    <div className="mt-3 flex flex-wrap items-center gap-3">
+      {(['install', 'smoke', 'remove'] as const).map(name => {
+        const status = run.delivery?.[name];
+        return <span key={name} data-check={name} data-status={status} className="inline-flex items-center gap-2">
+          {checks[name]}
+          <span className={'badge ' + (status === 'pass' ? 'badge--ok' : status === 'fail' ? 'badge--bad' : '')}>
+            {status ? verdictLabel(status, t) : t('Not tested', '未测')}
+          </span>
+        </span>;
+      })}
+    </div>
+    {trial && <div className="mt-3"><Pair run={run} row={trial} archived delivery /></div>}
+  </details>;
 }
 
 export default function PreviewCases({ run }: { run: Run }) {
@@ -219,7 +278,7 @@ export default function PreviewCases({ run }: { run: Run }) {
       </h2>
       {!!improvements && <span className="text-ok">{t('Improved', '改善')} {improvements}</span>}
       {!!regressions && <span className="text-bad">{t('Regressed', '退步')} {regressions}</span>}
-      {!active && run.stage !== 'paused' && !rows.some(item => item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap' && item.originalVerdict) && <span className="text-xs text-muted">
+      {!active && run.stage !== 'paused' && (!run.policy || run.policy === 'independent') && !rows.some(item => item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap' && item.originalVerdict) && <span className="text-xs text-muted">
         {t('No independent validation', '未独立验证')}
       </span>}
     </div>
@@ -228,7 +287,7 @@ export default function PreviewCases({ run }: { run: Run }) {
         {rows.map((item, index) => <button key={keys[index]} type="button" data-kind={item.kind}
           className="preview-case" aria-pressed={current === index} onClick={() => setSelected(keys[index])}>
           <span className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted">
-            {caseKind(item, t, index)} <Outcome row={item} active={active} originalOnly={checkingOriginal(run)} />
+            {caseKind(item, t, index, run.policy)} <Outcome row={item} active={active} originalOnly={checkingOriginal(run)} />
           </span>
           <span className="line-clamp-2 text-sm font-medium">{item.check.label || item.check.prompt}</span>
         </button>)}

@@ -9,6 +9,7 @@ export const canResume = (run: Run) => run.resumable === true && (run.stage === 
 // stream can start again on the same run ID after a pause or interruption.
 export function newest(current?: Run, next?: Run) {
   if (!current || !next) return current ?? next;
+  if (current.id !== next.id) return current;
   if (next.updatedAt !== current.updatedAt) return next.updatedAt > current.updatedAt ? next : current;
   if (next.activities.length !== current.activities.length) return next.activities.length > current.activities.length ? next : current;
   if (finished(current.stage) !== finished(next.stage)) return finished(current.stage) ? current : next;
@@ -17,6 +18,7 @@ export function newest(current?: Run, next?: Run) {
 }
 
 export function elapsedTime(run: Run, now: number) {
+  if (run.stage === 'queued' && run.resumedAt == null) return run.elapsedMs ?? 0;
   if (finished(run.stage)) return run.elapsedMs ?? Math.max(0, run.updatedAt - run.createdAt);
   return (run.elapsedMs ?? 0) + Math.max(0, Math.max(now, run.updatedAt) - (run.resumedAt ?? run.createdAt));
 }

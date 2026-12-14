@@ -7,7 +7,7 @@ import { SelectChevron } from '../../components/primitives/Select';
 import { useConsoleLocation } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
-import PreviewComposer from './PreviewComposer';
+import PreviewComposer, { SubmissionRecovery } from './PreviewComposer';
 import PreviewRun from './PreviewRun';
 import RegistryPanel from './RegistryPanel';
 import KnowledgePanel from './KnowledgePanel';
@@ -63,7 +63,9 @@ function History({ current }: { current?: string }) {
   </Popover>;
 }
 
-function Header({ runId, offline, onRegistryClose }: { runId?: string; offline?: boolean; onRegistryClose?: () => void }) {
+function Header({ runId, projectId, offline, onRegistryClose }: {
+  runId?: string; projectId?: string; offline?: boolean; onRegistryClose?: () => void;
+}) {
   const { t } = useI18n();
   const title = t('Quick customization', '快速定制');
   const [panel, setPanel] = useState<'library' | 'knowledge'>();
@@ -80,13 +82,13 @@ function Header({ runId, offline, onRegistryClose }: { runId?: string; offline?:
     actions={<>
       <a className="btn btn--ghost text-muted" href="/domain.html">{t('Legacy workflow', '旧版定制流程')}</a>
       {(['library', 'knowledge'] as const).map(name => <button key={name} type="button" className="btn btn--ghost"
-        id={'preview-' + name} aria-haspopup="dialog" onClick={() => setPanel(name)}>{titles[name]}</button>)}
+        id={'preview-' + name} disabled={!!runId && !projectId} aria-haspopup="dialog" onClick={() => setPanel(name)}>{titles[name]}</button>)}
       {runId && <a className="btn" href={previewHref}>{t('New customization', '新建定制')}</a>}
       <History current={runId} />
     </>} />
     {panel && <Drawer open id={'preview-' + panel + '-view'} onClose={close} closeLabel={t('Close', '关闭')}
       labelledBy="preview-manager-heading" header={<h2 id="preview-manager-heading" className="text-lg font-semibold">{titles[panel]}</h2>}>
-      {panel === 'library' ? <RegistryPanel runId={runId} /> : <KnowledgePanel runId={runId} />}
+      {panel === 'library' ? <RegistryPanel runId={runId} projectId={projectId} /> : <KnowledgePanel runId={runId} />}
     </Drawer>}
   </>;
 }
@@ -95,7 +97,8 @@ function Session({ id, initial, onCreated }: { id: string; initial?: Run; onCrea
   const { t } = useI18n();
   const session = usePreviewRun(id, initial);
   return <>
-    <Header runId={id} offline={session.run?.mode === 'offline'} />
+    <Header runId={id} projectId={session.run?.projectId ?? session.run?.id} offline={session.run?.mode === 'offline'} />
+    <SubmissionRecovery parentId={id} />
     {session.error && <div role="alert" className="error flex items-center justify-between gap-2">
       {problem(session.error, session.run
         ? t('Updates interrupted. Showing the last received result.', '更新中断，当前展示上次收到的结果。')

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import type { Run, Status } from '../../../../../customization/contract';
+import type { Run, Skill, Status } from '../../../../../customization/contract';
 
-const { initialInput, startRequest, changeTrial, checkIssue, harnessOptions } =
+const { initialInput, startRequest, changeTrial, checkIssue, harnessOptions, baselines, requiredBy, unusedTools } =
   await import(new URL('./previewInput.ts', import.meta.url).href) as typeof import('./previewInput');
 
 const version = 'test-codex';
@@ -15,7 +16,7 @@ const parent: Run = {
 
 test('minimal request contains no implicit test, verdict, reference or private example', () => {
   const input = { ...initialInput({}), goal: parent.goal };
-  assert.deepEqual(startRequest(input, {}, version, 'Answer'), { goal: input.goal, harnessVersion: version });
+  assert.deepEqual(startRequest(input, {}, version, 'Answer'), { goal: input.goal, harnessVersion: version, policy: 'independent' });
 });
 
 test('the private check never becomes development input or part of a clarification', () => {
@@ -38,7 +39,7 @@ test('reusing a version keeps the reference and drops a stale answer when the ta
   const next = { ...original, ...changeTrial(original, original, 'C B') };
   assert.deepEqual(startRequest(next, edit, version, 'Answer'), {
     parentId: parent.id, goal: parent.goal, trial: 'C B', reference: parent.reference,
-    harnessVersion: version, reuseSkill: true,
+    harnessVersion: version, reuseSkill: true, policy: 'independent',
   });
   const user = { ...next, expected: 'B C\n', exact: true };
   assert.equal(startRequest(user, edit, version, 'Answer').expected, 'B C\n');
@@ -170,4 +171,124 @@ test('a resumed run supersedes a delayed pause without counting time spent pause
   assert.equal(newest(paused, sameTick), sameTick);
   assert.equal(newest(sameTick, paused), sameTick);
   assert.equal(elapsedTime({ ...parent, createdAt: 4, updatedAt: 13 }, 20), 9);
+});
+
+test('evaluation policies withhold private checks in trial mode and validate the requested evidence', () => {
+  const draft = initialInput({ parent, clarify: true });
+  draft.policy = 'trial';
+  const request = startRequest(draft, { parent }, version, 'Answer');
+  assert.equal(request.policy, 'trial');
+  assert.ok(!request.validation && !request.additionalValidations);
+  assert.doesNotMatch(JSON.stringify(request), /held-out|private-answer/);
+  assert.equal(checkIssue({ ...draft, checks: [{ ...draft.checks[0], expected: '' }] }), undefined);
+  draft.policy = 'specified';
+  assert.equal(checkIssue({ ...draft, checks: [], expected: '' }), 'specified');
+  assert.equal(checkIssue({ ...draft, checks: [] }), undefined);
+  assert.equal(checkIssue({ ...draft, expected: '' }), undefined);
+  assert.deepEqual(startRequest(draft, { parent }, version, 'Answer').validation, parent.validation);
+  draft.policy = 'repair';
+  assert.equal(checkIssue({ ...draft, trial: '' }), 'repair');
+  assert.equal(checkIssue(draft), undefined);
+  assert.equal(startRequest(draft, { parent }, version, 'Answer').policy, 'repair');
+});
+
+test('baseline is limited to compatible project deliveries and excluded for removal tests', () => {
+  const selected = { ...parent, id: 'current', active: true, projectId: parent.id };
+  const choices = baselines([parent, selected, { ...selected, projectId: 'elsewhere' },
+    { ...selected, harness: 'pi' }, { ...selected, harnessVersion: 'other' },
+    { ...selected, stage: 'unchanged' }], parent, 'codex', version);
+  assert.deepEqual(choices.map(row => row.id), ['current', parent.id]);
+  const draft = { ...initialInput({ parent }), baselineId: selected.id, pruneUnusedTools: true };
+  const request = startRequest(draft, { parent }, version, '');
+  assert.equal(request.baselineId, selected.id);
+  assert.equal(request.pruneUnusedTools, undefined);
+  const omit = startRequest(draft, { parent, reuseSkill: true, omitSkill: 'item' }, version, '');
+  assert.equal(omit.baselineId, undefined);
+  assert.equal(omit.pruneUnusedTools, true);
+});
+
+test('removal respects required dependencies and prunes only newly orphaned tools', () => {
+  const tools: Skill[] = ['shared', 'leaf', 'standalone', 'stem'].map(name => ({ name, kind: 'tool', summary: '', markdown: '' }));
+  tools[3].requires = [{ name: 'leaf' }];
+  const skills: Skill[] = [...tools, { name: 'a', summary: '', markdown: '', requires: [{ name: 'shared' }, { name: 'stem' }] },
+    { name: 'b', summary: '', markdown: '', requires: [{ name: 'shared', optional: true }] }];
+  assert.deepEqual(requiredBy(skills, 'shared'), ['a']);
+  assert.deepEqual(unusedTools(skills, 'a'), ['stem', 'leaf']);
+  assert.deepEqual(unusedTools(skills, 'b'), []);
+});
+
+const { beginSubmission, completeSubmission, receipts } =
+  await import(new URL('./previewOperations.ts', import.meta.url).href) as typeof import('./previewOperations');
+
+function tab() {
+  const values = new Map<string, string>();
+  return {
+    getItem: (name: string) => values.get(name) ?? null,
+    setItem: (name: string, value: string) => { values.set(name, value); },
+    removeItem: (name: string) => { values.delete(name); },
+    contents: () => JSON.stringify([...values]),
+  };
+}
+
+test('HTTP clients need only getRandomValues to match a server SHA-256 and issue a UUIDv4', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!;
+  const random = crypto.getRandomValues.bind(crypto);
+  try {
+    Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: random }, configurable: true });
+    const body = { trial: '文档🧾', goal: '字段排序' };
+    const first = beginSubmission(body, tab());
+    assert.match(first.id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    const canonical = JSON.stringify({ goal: body.goal, trial: body.trial });
+    assert.equal(first.digest, createHash('sha256').update(canonical).digest('hex'));
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', previous);
+  }
+});
+
+test('retry receipts survive reload without persisting prompts, private answers or uploaded text', () => {
+  const store = tab();
+  const input = { goal: parent.goal, validation: parent.validation, parentId: parent.id,
+    fileTask: { inputs: { 'a.csv': 'private-file', 'b.csv': 'second' }, outputs: { 'c.csv': 'result' } } };
+  const first = beginSubmission(input, store);
+  assert.doesNotMatch(store.contents(), /Sort by code|private|held-out|csv|second|result/);
+  const reordered = { ...input, fileTask: { ...input.fileTask, inputs: { 'b.csv': 'second', 'a.csv': 'private-file' } } };
+  assert.deepEqual(beginSubmission(reordered, { ...store }), first);
+  assert.equal(receipts(store).length, 1);
+  assert.equal(receipts(tab()).length, 0);
+});
+
+test('each changed request has its own ID, and explicit new work releases only the matching receipt', () => {
+  const store = tab();
+  const input = { goal: parent.goal, validation: parent.validation!, fileTask: trialFiles };
+  const first = beginSubmission(input, store);
+  const ids = new Set([first.id]);
+  for (const change of [
+    { goal: input.goal + ' ' },
+    { validation: { ...input.validation, expected: 'changed answer' } },
+    { fileTask: { ...trialFiles, inputs: { 'in.csv': 'changed' } } },
+    { parentId: parent.id }, { harnessVersion: version },
+  ]) ids.add(beginSubmission({ ...input, ...change }, store).id);
+  assert.equal(ids.size, 6);
+  assert.equal(beginSubmission(input, store).id, first.id);
+  completeSubmission(first.id, store);
+  assert.equal(receipts(store).length, 5);
+  assert.equal(ids.has(beginSubmission(input, store).id), false);
+  assert.throws(() => beginSubmission(input, { ...store, setItem() { throw new Error('quota'); } }), /quota/);
+});
+
+test('delayed reads and unrelated SSE snapshots cannot replace a newer result', () => {
+  const progress: Run = { ...parent, stage: 'validating', updatedAt: 3 };
+  const stale: Run = { ...parent, stage: 'planning', updatedAt: 2 };
+  const done: Run = { ...progress, stage: 'ready' };
+  assert.equal(newest(progress, stale), progress);
+  assert.equal(newest(progress, { ...done, id: 'different', updatedAt: 7 }), progress);
+  assert.equal(newest(progress, done), done);
+  assert.equal(newest(done, progress), done);
+});
+
+test('the queue clock excludes waiting time for new and resumed jobs', () => {
+  const queued: Run = { ...parent, stage: 'queued' };
+  assert.equal(elapsedTime(queued, 120000), 0);
+  assert.equal(elapsedTime({ ...queued, elapsedMs: 2400 }, 120000), 2400);
+  assert.equal(elapsedTime({ ...queued, elapsedMs: 2400, resumedAt: 119000 }, 120000), 3400);
 });

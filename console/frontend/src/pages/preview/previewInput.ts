@@ -1,4 +1,4 @@
-import type { FileTask, Harness, Run, StartRequest, Status } from '../../../../../customization/contract';
+import type { EvaluationPolicy, FileTask, Harness, Run, RunSummary, Skill, StartRequest, Status } from '../../../../../customization/contract';
 
 export type FileRow = { name: string; content: string };
 export type FileDraft = { inputs: FileRow[]; outputs: FileRow[] };
@@ -29,6 +29,32 @@ export function harnessOptions(config?: Status) {
   return config?.harnesses ?? [];
 }
 
+export function baselines(rows: RunSummary[], parent: Run, harness: Harness, version: string) {
+  const project = parent.projectId ?? parent.id;
+  return rows.filter(row => row.stage === 'ready' && (row.projectId ?? row.id) === project
+    && (row.harness ?? 'codex') === harness && row.harnessVersion === version)
+    .sort((a, b) => Number(!!b.active) - Number(!!a.active));
+}
+
+export function requiredBy(skills: Skill[], name: string) {
+  return skills.filter(skill => skill.requires?.some(dep => dep.name === name && !dep.optional)).map(skill => skill.name);
+}
+
+export function unusedTools(skills: Skill[], omit: string) {
+  const removed = new Set([omit]);
+  // Only follow edges from the removed component. A standalone tool stays.
+  for (const name of removed) {
+    const deps = skills.find(skill => skill.name === name)?.requires ?? [];
+    for (const dep of deps) {
+      if (!skills.some(skill => skill.name === dep.name && skill.kind === 'tool')) continue;
+      if (!skills.some(skill => !removed.has(skill.name) && skill.requires?.some(row => row.name === dep.name))) {
+        removed.add(dep.name);
+      }
+    }
+  }
+  return [...removed].slice(1);
+}
+
 export type Edit = {
   parent?: Run;
   reuseSkill?: boolean;
@@ -40,7 +66,11 @@ export function initialInput({ parent, omitSkill, reuseSkill, clarify }: Edit) {
   // An unfinished clarification resumes the same check. A new iteration starts with a fresh holdout.
   const checks = clarify && !omitSkill && !reuseSkill && parent?.validation
     ? [parent.validation, ...(parent.additionalValidations ?? [])] : [];
+  const policy: EvaluationPolicy = parent?.policy ?? 'independent';
   return {
+    policy,
+    baselineId: clarify ? parent?.baselineId ?? '' : '',
+    pruneUnusedTools: false,
     goal: parent?.goal ?? '',
     reply: '',
     trial: parent?.trial ?? '',
@@ -56,13 +86,18 @@ export function initialInput({ parent, omitSkill, reuseSkill, clarify }: Edit) {
 
 export type Draft = ReturnType<typeof initialInput>;
 
-export function checkIssue({ checks, trial, files }: Draft) {
+export function checkIssue({ checks, trial, files, policy, expected }: Draft) {
   if (files) {
     if (!trial.trim()) return 'trial';
     const issue = fileIssue(files);
     if (issue) return issue;
   }
-  if (!checks.length) return;
+  if (policy === 'trial') return;
+  if (policy === 'repair' && !trial.trim()) return 'repair';
+  if (!checks.length) {
+    if (policy === 'specified' && !(trial.trim() && (expected.trim() || files))) return 'specified';
+    return;
+  }
   const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/gu, ' ').trim();
   const identity = (prompt: string, files?: FileDraft) => JSON.stringify([normalize(prompt),
     (files?.inputs ?? []).map(({ name, content }) => [name, content])
@@ -90,7 +125,7 @@ export function changeTrial(original: Draft, current: Draft, trial: string): Par
 export function startRequest(input: Draft, { parent, reuseSkill, omitSkill, clarify }: Edit,
   harnessVersion: string, replyLabel: string, harness: Harness | undefined = parent?.harness): StartRequest {
   const { goal, reply, trial, expected, exact, reference, checks, files } = input;
-  const [validation, ...additionalValidations] = omitSkill ? []
+  const [validation, ...additionalValidations] = omitSkill || input.policy === 'trial' ? []
     : checks.map(({ prompt, expected, exact, files }) => files
       ? { prompt, expected: '', fileTask: fileTask(files) } : { prompt, expected, exact });
   return {
@@ -98,6 +133,9 @@ export function startRequest(input: Draft, { parent, reuseSkill, omitSkill, clar
     ...(parent && { parentId: parent.id }),
     ...(reuseSkill && { reuseSkill: true }),
     ...(omitSkill && { omitSkill }),
+    ...(omitSkill && input.pruneUnusedTools && { pruneUnusedTools: true }),
+    ...(!omitSkill && { policy: input.policy }),
+    ...(!omitSkill && parent && input.baselineId && { baselineId: input.baselineId }),
     ...(harnessVersion && { harnessVersion }),
     ...(harness && { harness }),
     ...(trial.trim() && { trial }),

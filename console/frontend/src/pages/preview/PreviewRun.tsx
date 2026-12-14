@@ -3,11 +3,11 @@ import { Tooltip } from '../../components/primitives/Feedback';
 import { SelectChevron } from '../../components/primitives/Select';
 import { Timeline, TimelineItem, TimelineMarker } from '../../components/primitives/Timeline';
 import { useI18n } from '../../core/preferences';
-import { EditDialog, Models } from './PreviewComposer';
-import type { AgentStep, Run } from '../../../../../customization/contract';
+import { EditDialog, Models, policyOptions } from './PreviewComposer';
+import type { AgentStep, Comparison, Run } from '../../../../../customization/contract';
 import { finished, problem, runHref, runsPath, stageLabel, type RunControl } from './service';
 import { canResume, elapsedTime } from './previewState';
-import PreviewCases from './PreviewCases';
+import PreviewCases, { DeliveryChecks, ReviewRounds } from './PreviewCases';
 import PreviewSkills, { components, selectedRevision } from './PreviewSkills';
 import './results.css';
 
@@ -89,6 +89,10 @@ function AgentActions({ steps, active, time }: {
     search_web: t('Search literature', '检索文献'),
     search_public_web: t('Search the web', '搜索公开网页'),
     download_source: t('Download source', '下载资料'),
+    list_evidence: t('Review evidence', '查看资料与计算依据'),
+    list_research_jobs: t('List background tasks', '查看后台任务'),
+    wait_research_job: t('Wait for results', '等待后台任务'),
+    cancel_research_job: t('Cancel a task', '取消后台任务'),
     list_sources: t('List sources', '查看资料清单'),
     read_source: t('Read source', '阅读资料'),
     fetch_source: t('Read an abstract', '查阅摘要'),
@@ -148,14 +152,17 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
   const time = new Intl.DateTimeFormat(language, { timeStyle: 'medium', hour12: false });
   const roles = {
     service: t('Service', '系统'), planner: t('Planner', '定制'), reviewer: t('Reviewer', '核对'),
-    original: run.omitSkill ? t('Full set', '完整组合') : t('Before', '定制前'),
+    original: run.omitSkill ? t('Full set', '完整组合') : run.baselineId ? t('Baseline', '对照版') : t('Before', '定制前'),
     candidate: run.omitSkill ? t('Reduced set', '移除组件后') : t('After', '定制后'),
   };
   return <>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <div className="flex items-center gap-2" role="status" id="preview-stage" data-stage={run.stage}>
         <TimelineMarker tone={active ? 'live' : run.stage === 'failed' ? 'bad' : run.stage === 'waiting' || run.stage === 'paused' ? 'warn' : run.stage === 'cancelled' ? 'muted' : 'ok'} />
-        <span className="text-sm font-semibold">{stageLabel(run.stage, t)}</span>
+        <span className="text-sm font-semibold">
+          {run.baselineId && run.stage === 'unchanged' ? t('Baseline retained', '保留对照版')
+            : run.baselineId && run.stage === 'baseline' ? t('Testing baseline', '正在试用对照版') : stageLabel(run.stage, t)}
+        </span>
       </div>
       <Elapsed run={run} />
       {latest && <button type="button" id="preview-agent-toggle" className="btn btn--ghost btn--sm text-accent-ink"
@@ -173,7 +180,7 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
         <span className="ms-3">{t('Input', '输入')} {run.usage.input.toLocaleString(language)} tokens</span>
         <span className="ms-3">{t('Output', '输出')} {run.usage.output.toLocaleString(language)} tokens</span>
       </span>}
-      {run.restored !== undefined && run.mode === 'live' && <span className="ms-auto text-xs text-muted">
+      {!run.delivery && run.restored !== undefined && run.mode === 'live' && <span className="ms-auto text-xs text-muted">
         {run.restored ? t('Fresh install verified', '已通过新项目重装检查') : t('Fresh install not verified', '新项目重装未通过检查')}
       </span>}
       {active && <div className="ms-auto flex items-center gap-2">
@@ -226,25 +233,58 @@ function sourceLink(url: string) {
   }
 }
 
-function Sources({ sources, runId }: { sources: NonNullable<Run['sources']>; runId: string }) {
-  const { t } = useI18n();
+function Sources({ run }: { run: Run }) {
+  const { t, language } = useI18n();
+  const { sources = [], evidence = [], researchJobs = [] } = run;
+  const time = new Intl.DateTimeFormat(language, { timeStyle: 'medium', hour12: false });
+  const jobs = { running: t('Running', '进行中'), done: t('Done', '已完成'), cancelled: t('Cancelled', '已取消'), error: t('Failed', '失败') };
+  const running = researchJobs.filter(job => job.status === 'running').length;
+  if (!sources.length && !evidence.length && !researchJobs.length) return null;
   return <details className="preview-goal-details" id="preview-sources">
-    <summary>{t('Sources', '查阅来源')} {sources.length}</summary>
-    <ul className="mt-2 grid max-h-60 gap-3 overflow-auto rounded-lg bg-inset p-3 text-sm">
-      {sources.map(({ url, title, excerpt, id, filename }, index) => {
+    <summary>{t('Sources and analysis', '资料与分析')}
+      {running > 0 && <span className="ms-2 text-accent-ink">{running} {t('running', '项进行中')}</span>}
+    </summary>
+    <div className="mt-2 grid max-h-80 gap-3 overflow-auto rounded-lg bg-inset p-3 text-sm">
+      {!!researchJobs.length && <details>
+        <summary>{t('Background tasks', '后台任务')} {researchJobs.length}</summary>
+        {researchJobs.map(job => <p key={job.id} className="mt-1 flex flex-wrap gap-3 text-xs">
+          <time>{time.format(job.startedAt)}</time><code>{job.tool}</code>
+          <span className={job.status === 'error' ? 'text-bad' : undefined}>{jobs[job.status]}</span>
+        </p>)}
+      </details>}
+      {sources.map(({ url, title, excerpt, id, filename, sha256, passages }, index) => {
         const href = sourceLink(url);
-        return <li key={index}>
+        return <section key={index}>
           {href ? <a href={href} target="_blank" rel="noopener noreferrer">{title || href}</a>
             : <span className="font-medium">{title || url}</span>}
           {title && <p className="text-xs text-muted">{url}</p>}
           {id && filename && <a className="mt-1 inline-block text-xs" data-source-download={id}
-            href={runsPath + '/' + encodeURIComponent(runId) + '/sources/' + encodeURIComponent(id)} download={filename}>
+            href={runsPath + '/' + encodeURIComponent(run.id) + '/sources/' + encodeURIComponent(id)} download={filename}>
             {t('Download ', '下载 ')}{filename}
           </a>}
           <p className="mt-1 whitespace-pre-wrap text-ink">{excerpt}</p>
-        </li>;
+          {!!passages?.length && <details className="mt-2 text-xs">
+            <summary>{t('Passages read', '已阅读片段')} {passages.length}</summary>
+            {passages.map((passage, i) => <p className="mt-1 whitespace-pre-wrap" key={i}>
+              <code className="me-2">{passage.offset} + {passage.length} B</code>{passage.excerpt}
+            </p>)}
+          </details>}
+          {sha256 && <p className="mt-1 font-mono text-xs">SHA-256 {sha256}</p>}
+        </section>;
       })}
-    </ul>
+      {!!evidence.length && <details id="preview-research-evidence">
+        <summary>{t('Evidence records', '依据记录')} {evidence.length}</summary>
+        {evidence.map(item => <div key={item.id} className="mt-2 grid gap-1 text-xs">
+          <p><time>{time.format(item.at)}</time> <strong>{item.title}</strong></p>
+          <p className="whitespace-pre-wrap text-ink">{item.excerpt}</p>
+          {item.code && <details>
+            <summary>{t('Analysis code', '分析代码')}</summary>
+            <pre className="overflow-auto whitespace-pre-wrap">{item.code}</pre>
+          </details>}
+          {item.kind === 'analysis' && item.sha256 && <code>{t('Code hash', '代码摘要')} SHA-256 {item.sha256}</code>}
+        </div>)}
+      </details>}
+    </div>
   </details>;
 }
 
@@ -270,30 +310,31 @@ function RevisionEvidence({ run }: {run: Run}) {
   const chosen = selectedRevision(run);
   const attempts = run.attempts ?? [];
   if (!chosen || attempts.length < 2 || !attempts.some(item => item.comparisons?.length)) return null;
-  const held = (run.comparisons ?? []).filter(item =>
-    item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap');
-  const score = (cases: typeof held) => {
+  const reviews = (candidate: number) => (candidate === chosen ? run.comparisons ?? []
+    : (run.rounds ?? []).filter(row => row.candidate === candidate).flatMap(row => row.comparisons))
+    .filter(item => item.kind === 'validation');
+  const score = (cases: Comparison[]) => {
     if (!cases.length) return t('Not tested', '未测');
     if (cases.some(c => c.error || !c.candidateVerdict || c.candidateVerdict.status === 'uncertain')) {
       return t('Inconclusive', '待确认');
     }
     return cases.filter(c => c.candidateVerdict?.status === 'pass').length + ' / ' + cases.length;
   };
-  return <details id="preview-evidence" className="text-sm">
+  return <details id="preview-evidence" className="preview-goal-details text-sm">
     <summary className="cursor-pointer text-accent-ink">{t('Compare revisions', '对比各版结果')}</summary>
     <table className="mt-2 w-full text-start text-sm">
       <thead className="text-muted"><tr>
         <th className="text-start">{t('Revision', '版本')}</th>
         <th className="text-start">{t('Skills', '插件')}</th>
         <th>{t('Trials passed', '公开试用通过')}</th>
-        <th>{t('New cases passed', '独立验证通过')}</th>
+        <th>{t('Review cases passed', '复核通过')}</th>
       </tr></thead>
       <tbody>{attempts.map((attempt, i) => <tr key={i} data-revision={i + 1} className="border-t border-line">
         <td className="py-2">{t(`Revision ${i + 1}`, `第 ${i + 1} 版`)}
           {chosen === i + 1 && <span className="ms-2 text-accent-ink">{t('Selected', '选中')}</span>}</td>
         <td>{attempt.skills.map(skill => skill.name).join(', ')}</td>
         <td className="text-center tabular-nums">{score(attempt.comparisons ?? [])}</td>
-        <td className="text-center tabular-nums">{score(chosen === i + 1 ? held : [])}</td>
+        <td className="text-center tabular-nums">{score(reviews(i + 1))}</td>
       </tr>)}</tbody>
     </table>
   </details>;
@@ -302,9 +343,9 @@ function RevisionEvidence({ run }: {run: Run}) {
 function Decision({ run }: { run: Run }) {
   const { t } = useI18n();
   const decision = run.decision && {
-    recommend: t('Recommended for trial', '建议试用候选版本'),
-    keep: t('Keep the original', '建议保留原版'),
-    review: t('Review before adopting', '需要你复核'),
+    recommend: t('Recommended for trial', '推荐试用'),
+    keep: run.baselineId ? t('Keep the baseline', '建议保留对照版') : t('Keep the original', '建议保留原版'),
+    review: run.policy === 'trial' ? t('Trial only', '仅供试用') : t('Review before adopting', '需要你复核'),
     clarify: t('Clarification needed', '需要你确认'),
   }[run.decision];
   if (!decision && !run.question && !run.conclusion && !run.limitations?.length) return null;
@@ -317,7 +358,6 @@ function Decision({ run }: { run: Run }) {
         {run.question || run.conclusion}
       </p>}
     </div>
-    <RevisionEvidence run={run} />
     {run.question && run.conclusion && run.conclusion !== run.question && <p className="text-muted">{run.conclusion}</p>}
     {!!run.limitations?.length && <ul className="grid list-disc gap-1 ps-5 text-muted">
       {run.limitations.map((item, i) => <li key={i}>{item}</li>)}
@@ -336,6 +376,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
   const retained = run.stage === 'unchanged';
   const count = run.attempts?.length ?? 0;
   const chosen = selectedRevision(run);
+  const policy = policyOptions(t).find(item => item.value === run.policy);
   const maySelect = run.stage === 'unchanged' || (run.stage === 'ready' && run.restored);
   const download = run.stage === 'ready' && run.downloadUrl?.startsWith('/api/preview/') ? run.downloadUrl : null;
   const versionHint = t('Select a version in project history to switch back. Your local installation stays unchanged.',
@@ -362,7 +403,8 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
             {run.active ? <span tabIndex={0} role="status" className="badge badge--accent" id="preview-active">
               {retained ? t('Project uses the original', '项目当前使用原版') : t('Current project version', '项目当前版本')}
             </span> : <button className="btn" type="button" id="preview-activate" disabled={activating} onClick={activate}>
-              {activating ? t('Selecting…', '正在选用…') : run.stage === 'unchanged' ? t('Use original', '选用原版') : t('Adopt version', '选用此版')}
+              {activating ? t('Selecting…', '正在选用…') : retained && run.baselineId ? t('Use baseline', '选用对照版')
+                : retained ? t('Use original', '选用原版') : t('Adopt version', '选用此版')}
             </button>}
           </Tooltip>}
           {download && <a className="btn btn--primary" id="preview-download" href={download} download>
@@ -376,17 +418,28 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
       </header>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted">
         {run.harnessVersion && <span>{run.harness === 'pi' ? 'Pi' : 'Codex'} {run.harnessVersion}</span>}
+        {policy && !run.omitSkill && <Tooltip description={policy.detail}>
+          <span id="preview-policy-result" tabIndex={0}>{t('Goal', '验收目标')} {policy.label}</span>
+        </Tooltip>}
+        {run.baselineId && <a id="preview-baseline-result" href={runHref(run.baselineId)}>
+          {t('Baseline', '对照版')} #{run.baselineId.slice(0, 7)}
+        </a>}
         <Models config={run} />
         <Requirements run={run} />
-        {!!run.sources?.length && <Sources sources={run.sources} runId={run.id} />}
+        <Sources run={run} />
         {chosen && !run.reuseSkill &&
           <button type="button" id="preview-selected-attempt" className="font-medium text-accent-ink hover:underline"
             onClick={() => setDialog('skill')} aria-haspopup="dialog">
             {t(`Agent selected revision ${chosen} of ${count}`, `主 Agent 选中第 ${chosen} 版，共 ${count} 版`)}
           </button>}
-        {run.parentId && <a className="ms-auto" href={runHref(run.parentId)}>{t('Previous run', '上一次运行')}</a>}
+        {run.parentId && run.parentId !== run.baselineId && <a className="ms-auto" href={runHref(run.parentId)}>{t('Previous run', '上一次运行')}</a>}
       </div>
       <Decision run={run} />
+      {(run.delivery || !!run.rounds?.length || !!chosen && count > 1) && <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2">
+        <RevisionEvidence run={run} />
+        <ReviewRounds run={run} />
+        <DeliveryChecks run={run} />
+      </div>}
       {activationError && <p role="alert" className="error">
         {problem(activationError, t('Could not select this version.', '未能选用此版本。'))}
       </p>}
