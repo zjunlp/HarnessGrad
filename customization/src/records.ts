@@ -37,12 +37,32 @@ export class Records {
         operation_id TEXT PRIMARY KEY, digest TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE REFERENCES runs(id)
       ) STRICT;
       CREATE INDEX IF NOT EXISTS project_runs ON runs(coalesce(data->>'projectId',id));`,
+        // A queue ticket proves that dispatch has not started. Legacy
+        // snapshots had no such boundary and must not be backfilled.
+        `
+      CREATE TABLE pending_runs(
+        position INTEGER PRIMARY KEY, run_id TEXT NOT NULL UNIQUE REFERENCES runs(id) ON DELETE CASCADE
+      ) STRICT;
+      CREATE TRIGGER queue_start AFTER INSERT ON runs
+        WHEN NEW.data->>'stage'='queued' BEGIN
+          INSERT INTO pending_runs(run_id) VALUES(NEW.id);
+        END;
+      CREATE TRIGGER queue_resume AFTER UPDATE OF data ON runs
+        WHEN NEW.data->>'stage'='queued' AND OLD.data->>'stage'!='queued' BEGIN
+          INSERT INTO pending_runs(run_id) VALUES(NEW.id);
+        END;
+      CREATE TRIGGER queue_leave AFTER UPDATE OF data ON runs
+        WHEN OLD.data->>'stage'='queued' AND NEW.data->>'stage'!='queued' BEGIN
+          DELETE FROM pending_runs WHERE run_id=NEW.id;
+        END;`,
       ])
     } catch (error) {
       this.db.close()
       throw error
     }
+    const pending = new Set(this.queuedIds())
     for (const row of this.list()) {
+      if (row.stage === 'queued' && pending.has(row.id)) continue
       if (!terminal(row.stage)) {
         const run = this.get(row.id)!
         if (run.stage === 'pausing' && run.resumable === false) {
@@ -108,6 +128,29 @@ export class Records {
       .prepare('SELECT run_id FROM start_requests WHERE operation_id=?')
       .get(operationId.toLowerCase())
     if (row) return String(row.run_id)
+  }
+  queuedIds(): string[] {
+    return this.db
+      .prepare('SELECT run_id FROM pending_runs ORDER BY position')
+      .all()
+      .map((row) => String(row.run_id))
+  }
+  // The claim and queue removal commit together before any model call. Even
+  // an exit before the first activity is then treated as an interrupted run.
+  claimNext(): Run | undefined {
+    const now = Date.now()
+    const row = this.db
+      .prepare(
+        `UPDATE runs SET data=json_set(data,'$.stage','planning','$.resumedAt',?,'$.updatedAt',?)
+         WHERE id=(SELECT run_id FROM pending_runs ORDER BY position LIMIT 1)
+           AND archive IS NULL AND data->>'stage'='queued'
+         RETURNING id`,
+      )
+      .get(now, now)
+    if (!row) return
+    const run = this.get(String(row.id))!
+    this.updates.emit(run.id, run)
+    return run
   }
   // An explicit resume must claim the same paused / failed snapshot the
   // caller checked. Never overwrite a newer attempt or its completed ZIP.

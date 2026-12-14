@@ -13,7 +13,7 @@ Console stores an unconfirmed request ID and an input fingerprint in tab-local s
 
 Set `HG_PREVIEW_CONCURRENCY` to a positive integer to limit simultaneous runs. Leave it blank or unset to run without an extra limit. The limit applies to runs, so the two sides of a comparison can still execute in parallel within one run.
 
-New and resumed runs join the same FIFO queue. SQLite stores the complete queued snapshot. The service keeps only pending IDs in memory and wakes the next run when an active job finishes, fails or pauses. The elapsed clock and `HG_PREVIEW_TIMEOUT_SECONDS` start when a slot is granted. Pausing a queued run removes it from the queue. An explicit resume places it at the end. Cancelling it prevents dispatch.
+New and resumed runs join the same FIFO queue. SQLite saves the complete queued snapshot and its dispatch order in one transaction. The service claims a slot and removes the ticket before starting the first request. It wakes the next run when an active job finishes, fails or pauses. The elapsed clock and `HG_PREVIEW_TIMEOUT_SECONDS` start when a slot is granted. Pausing a queued run removes it from the queue. An explicit resume places it at the end. Cancelling it prevents dispatch.
 
 ## Schema upgrades
 
@@ -21,7 +21,7 @@ The run database, method database and each library have their own SQLite schema 
 
 ## After an interruption
 
-Opening the service preserves completed runs and questions. Recoverable queued or interrupted runs become paused. A recorded stop request cancels further work. Reopening a browser, restarting the service or retrying the initial POST makes no model calls.
+Opening the service preserves completed runs and questions. A clean shutdown pauses active and queued jobs. After a crash, [unclaimed tickets](QUEUE.md) dispatch automatically in order and can incur charges. Claimed jobs and ambiguous legacy records wait for an explicit resume. A recorded stop request cancels further work. Reopening a browser or retrying the initial POST does not trigger a new model call.
 
 Use `GET /api/preview/runs/{id}` to inspect the saved result. Use `POST /api/preview/runs/{id}/resume` to continue a paused or recoverable failed run. The service checks the configured model names, harness version and saved dependencies. Only one request can claim the paused or failed snapshot. A competing request receives HTTP 409.
 

@@ -26,7 +26,7 @@ new_home="$HOME/.local/share/harnessgrad/preview-restored"
 node customization/src/backup.ts restore "$snapshot" "$new_home"
 ```
 
-恢复时自动核验内容，不会覆盖任何已有目录或文件。确认成功后再把启动环境的 `HG_PREVIEW_DIR` 改成新路径，核对外置组件库路径、答题底座、模型和其他配置。使用 systemd 时同步修改服务的环境文件。启动后用 `node customization/src/cli.ts list` 核对项目和记录，再抽查交付包与资料下载。暂停的工作需要[显式继续](RECOVERY.md)。保留原数据目录以便切回，切换目录不会合并两份历史。
+恢复时自动核验内容，不会覆盖任何已有目录或文件。确认成功后再把启动环境的 `HG_PREVIEW_DIR` 改成新路径，核对外置组件库路径、答题底座、模型和其他配置。使用 systemd 时同步修改服务的环境文件。启动后用 `node customization/src/cli.ts list` 核对项目和记录，再抽查交付包与资料下载。暂停的工作需要[显式继续](RECOVERY.md)。若意外停机时快照里有未领取的[排队任务](QUEUE.md)，启动恢复后的服务会自动执行这些任务，可能产生费用。只启动一份恢复目录。保留原数据目录以便切回，切换目录不会合并两份历史。
 
 ## 范围与风险
 

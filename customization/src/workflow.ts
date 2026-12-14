@@ -150,12 +150,12 @@ export class Workflow {
   engines: Engines
   private jobs = new Map<string, { controller: AbortController; done: Promise<void> }>()
   private readonly capacity = concurrency()
-  private readonly queue = new Set<string>()
   private closing = false
   constructor(runtime: Runtime, records: Records, engines: Engines) {
     this.runtime = runtime
     this.records = records
     this.engines = engines
+    this.wake()
   }
   start(input: StartRequest) {
     const entry = this.records.enqueue(startOperation(input), () => {
@@ -211,23 +211,27 @@ export class Workflow {
     }
   }
   private schedule(run: Run) {
-    // SQLite holds the complete queued job. Keep only its FIFO position here.
-    this.queue.add(run.id)
     this.wake()
     return run
   }
   private wake() {
-    while (!this.closing && this.queue.size && this.jobs.size < this.capacity) {
-      const id = this.queue.values().next().value!
-      this.queue.delete(id)
-      const run = this.records.get(id)
-      if (!run || run.stage !== 'queued') continue
-      this.launch(run, run.parentId ? this.records.get(run.parentId) : undefined)
+    while (!this.closing && this.jobs.size < this.capacity) {
+      const run = this.records.claimNext()
+      if (!run) break
+      const previous = run.parentId ? this.records.get(run.parentId) : undefined
+      const problem = this.unavailable(run, previous)
+      if (problem) {
+        run.stage = 'paused'
+        delete run.resumedAt
+        run.activities.push({ role: 'service', at: run.updatedAt, text: problem })
+        this.records.put(run)
+        continue
+      }
+      this.launch(run, previous)
     }
   }
   private launch(run: Run, previous?: Run) {
     const { id } = run
-    run.resumedAt = Date.now()
     const controller = new AbortController()
     const timeout = this.runtime.timeoutMs
     const timer =
@@ -243,17 +247,7 @@ export class Workflow {
       })
     this.jobs.set(id, { controller, done })
   }
-  resume(id: string) {
-    if (this.closing) throw new RequestError(503, '服务即将停止')
-    const run = this.records.get(id)
-    if (!run) throw new RequestError(404, '运行不存在')
-    if (
-      !run.resumable ||
-      !['paused', 'failed'].includes(run.stage) ||
-      this.jobs.has(id) ||
-      this.queue.has(id)
-    )
-      throw new RequestError(409, '只能继续已暂停或中断的任务')
+  private unavailable(run: Run, previous?: Run) {
     const { status } = this.runtime
     if (
       !status.available ||
@@ -262,11 +256,18 @@ export class Workflow {
       status.planner !== run.planner ||
       !versions(status, run.harness ?? 'codex').includes(run.harnessVersion)
     )
-      throw new RequestError(409, '请恢复本次使用的模型及答题底座版本后继续')
-    if (run.baselineId && !this.records.get(run.baselineId)?.skills?.length)
-      throw new RequestError(409, '无法找到已选定的对照版本')
-    const previous = run.parentId ? this.records.get(run.parentId) : undefined
-    if (run.parentId && !previous) throw new RequestError(409, '无法找到本次依赖的历史版本')
+      return '请恢复本次使用的模型及答题底座版本后继续'
+    if (run.baselineId && !this.records.get(run.baselineId)?.skills?.length) return '无法找到已选定的对照版本'
+    if (run.parentId && !previous) return '无法找到本次依赖的历史版本'
+  }
+  resume(id: string) {
+    if (this.closing) throw new RequestError(503, '服务即将停止')
+    const run = this.records.get(id)
+    if (!run) throw new RequestError(404, '运行不存在')
+    if (!run.resumable || !['paused', 'failed'].includes(run.stage) || this.jobs.has(id))
+      throw new RequestError(409, '只能继续已暂停或中断的任务')
+    const unavailable = this.unavailable(run, run.parentId ? this.records.get(run.parentId) : undefined)
+    if (unavailable) throw new RequestError(409, unavailable)
     const { stage, updatedAt } = run
     run.stage = 'queued'
     run.updatedAt = Date.now()
@@ -282,7 +283,6 @@ export class Workflow {
     return this.schedule(run)
   }
   private stopQueued(run: Run, stage: 'paused' | 'cancelled') {
-    this.queue.delete(run.id)
     run.stage = stage
     run.resumable = stage === 'paused'
     run.updatedAt = Date.now()
@@ -333,6 +333,6 @@ export class Workflow {
   }
   async close() {
     this.closing = true
-    await Promise.all([...this.queue, ...this.jobs.keys()].map((id) => this.pause(id)))
+    await Promise.all([...this.records.queuedIds(), ...this.jobs.keys()].map((id) => this.pause(id)))
   }
 }
