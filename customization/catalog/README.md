@@ -53,3 +53,46 @@ Example `index.json` with one entry
 Use unique lowercase Skill names with hyphens, matching the folder and the `name` in `SKILL.md`. Include a `description` and a nonempty body. Each Skill needs a complete `LICENSE` following this repository's MIT template with the actual copyright line. List only UTF-8 attachments under `references/` in `files`, or use an empty array. The loader rejects linked files and scripts in custom catalogs. Update the version when the contents change.
 
 Run `node --test /absolute/path/to/HarnessGrad/customization/test/{catalog,local-library}.test.ts` from a temporary directory to check the loader's offline fixtures.
+
+## Manage versions in the preview
+
+Open **技能管理** in quick customization. Each import creates a private draft. Inspect the entire instruction, attachments, authorship and usage rights before publishing to **私人目录** or **项目共享目录**. A published private Skill is available to runs in that preview. Like other selected Skills, its content may reach the configured model and a downloaded delivery. Keep secrets and restricted material out of the library.
+
+| Source | Input and update behavior |
+| --- | --- |
+| GitHub | Enter `owner/repo` or `https://github.com/owner/repo`. Optionally choose a branch, tag or commit and a subfolder such as `skills/order`. The service resolves a commit with the public GitHub API and reads the selected files. A branch or `HEAD` follows changes when you press **检查更新**. A commit stays pinned. Private repositories and credentials are unsupported. |
+| Local | Put a folder under `HG_PREVIEW_IMPORT_DIR` and enter its relative name. The default root is `$HG_PREVIEW_DIR/imports`. Keep this directory separate from the private databases. Do not use links or special files. **检查更新** reads the same location again. |
+| ZIP | Upload a ZIP containing one or more Skill directories. Supply a subfolder or select batch import when several are present. Upload a replacement ZIP to propose a revision. |
+| Current delivery | Open the panel from a completed run with a successful reinstall check. The importer takes the Skills from the verified delivery ZIP. It excludes the run goal, evaluation evidence and delivery notes. |
+| Public index | Enter the HTTPS address of an exported `index.json`, view the list, inspect the publisher and SHA-256, then choose a Skill. **检查更新** reads the index again and proposes a new draft if the package changed. |
+
+Each Skill needs a UTF-8 `SKILL.md` with a lowercase hyphenated name, description and body. The importer includes UTF-8 text under `references/` and `assets/`, Python source under `scripts/` and license or attribution files. It also looks for notices above the Skill directory. Other repository files stay outside the package. Check that referenced resources are present. Review scripts as untrusted code. Import, export and reinstall checks do not run them. An unrecognized license requires manual verification before distribution.
+
+The default import budget is 1 MiB. Set `HG_PREVIEW_IMPORT_BYTES` in bytes for both Console and the preview to change it. This bounds expanded ZIP data, selected file contents and each public index or package download. Batch imports are atomic. A rejected file leaves the existing versions intact.
+
+The private SQLite library lives in `$HG_PREVIEW_DIR/library`, with `HG_PREVIEW_DIR` defaulting to `~/.local/share/harnessgrad/preview`. The project library defaults to `$HG_PREVIEW_DIR/project-library`. To share versions between trusted services, point `HG_PREVIEW_PROJECT_LIBRARY` to the same separate, writable directory on a filesystem with SQLite locking. Control access through filesystem permissions. Everyone with write access can publish or withdraw project versions. Private scope is per preview data directory. It does not isolate users of the same Console instance.
+
+Each local revision has its own ID, for example `hg-private/order@1.0.0`. The upstream ref, commit or version remains separate. Publishing makes the newest live revision per name and scope discoverable for new runs. Withdrawing removes that revision from selection and restores the previous live one if available. Retained history includes withdrawn snapshots. This does not recall previously downloaded files. **下载 ZIP** exports one published Skill for manual installation under `.agents/skills/` in a Codex or Pi project.
+
+## Prepare and consume a public release
+
+1. In **技能管理**, select **选入公开发版包** for each published version you intend to distribute. Choose at most one version per Skill name.
+2. Check all files for private material. Provide an accurate author, license and public HTTPS source for each Skill. Preserve required attribution and license files. Explicitly confirm permission to publish the selected files publicly.
+3. Choose **下载公开发版包**. Unpack `harnessgrad-release.zip` locally and review the resulting `index.json` and individual archives such as `order-1.0.0.zip`. The export substitutes public provenance for internal IDs and local paths. Text inside Skill files is preserved.
+4. If authorized, manually host the extracted files together in one static HTTPS directory or attach them individually to a public GitHub Release. The service never uploads them. Share the direct address of `index.json`. Use a stable path to track updates or a versioned location to keep a fixed release.
+5. Recipients choose **公开索引**. The service checks that each selected ZIP matches its SHA-256 and verifies the package manifest before creating a draft. A matching digest checks consistency with the index. Independently verify the publisher and source before approving a release.
+
+The index has format `harnessgrad-skill-index-v1`. Each entry includes a name, version, description, author, license, public source, sibling ZIP filename and SHA-256. Public downloads require direct HTTPS URLs without user credentials, query parameters, custom ports or IP literals. The client checks DNS at connection time. Static hosts must serve the files directly. GitHub Release links may redirect to GitHub's own release asset host.
+
+The same actions are available under `/api/preview/library` through the local Console.
+
+| Method and suffix | Purpose |
+| --- | --- |
+| `GET /` (omit trailing slash) and `GET /{key}` | List versions and inspect one snapshot |
+| `POST /import` | Submit `kind`, `source`, optional `scope`, `subdir`, `ref` and `batch`. For `zip`, supply base64 data as `source`. For `index`, include the chosen `name` and `sha256`. |
+| `POST /{key}/publish`, `POST /{key}/update`, `POST /{key}/withdraw` | Publish with `{"reviewed":true}`, check for changes or withdraw |
+| `GET /{key}/download` | Download an individual published version |
+| `POST /release` | Send `{"confirmedPublic":true,"selected":[{"key":"…","author":"…","license":"…","source":"https://example.org/source"}]}` for an explicitly approved local export |
+| `POST /index` | Preview a public index with `{"source":"https://example.org/skills/index.json"}` |
+
+Run `node --test /absolute/path/to/HarnessGrad/customization/test/{registry,delivery,catalog,local-library}.test.ts` from a temporary directory. Registry tests use temporary SQLite files and synthetic GitHub and index responses. The optional native Codex test requires `HG_CODEX_BIN`.

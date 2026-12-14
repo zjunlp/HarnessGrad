@@ -5,6 +5,7 @@ import { unzipSync } from 'fflate'
 import type { CatalogEntry, Skill } from '../contract.ts'
 import { validateBundle, validateSkillPath } from './delivery.ts'
 import { checkMit, libraryRoot, localCatalog, readLocalSkill, readRegular as read } from './local-library.ts'
+import { registryCatalog, readPublished } from './registry-store.ts'
 
 export { localCatalog }
 
@@ -69,7 +70,7 @@ export function catalog(): CatalogEntry[] {
 export function searchSkills(query: string): CatalogEntry[] {
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase()
   const text = normalize(query).trim()
-  const entries = [...catalog(), ...localCatalog()]
+  const entries = [...catalog(), ...localCatalog(), ...registryCatalog()]
   if (!text) return entries
   // Match tags inside unsegmented Chinese requests as well as individual search terms.
   const words = new Set(text.match(/[a-z][a-z0-9]*|\p{Script=Han}+/gu))
@@ -125,7 +126,7 @@ function installedWater() {
 export function readSkill(id: string): Skill {
   const row = index().find((item) => item.entry.id === id)
   if (!row) {
-    const installed = readLocalSkill(id)
+    const installed = readPublished(id) ?? readLocalSkill(id)
     if (!installed) throw new Error('技能不在可用目录中。')
     return installed
   }

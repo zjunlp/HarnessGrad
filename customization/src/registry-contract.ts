@@ -1,0 +1,41 @@
+import type { CatalogEntry, Skill } from '../contract.ts'
+
+export type ImportInput = {
+  kind: 'github' | 'local' | 'run' | 'zip' | 'index'
+  scope?: 'private' | 'project'
+  source: string
+  ref?: string
+  subdir?: string
+  batch?: boolean
+  name?: string
+  sha256?: string
+}
+
+export type RegistryEntry = CatalogEntry & {
+  key: string
+  state: 'draft' | 'published' | 'withdrawn'
+  scope: 'private' | 'project'
+  kind: ImportInput['kind']
+  createdAt: number
+  source: string
+  subdir?: string
+  ref?: string
+  commit?: string
+  upstreamVersion?: string
+  sha256?: string
+  upstreamSource?: string
+}
+
+export type RegistryDetail = { entry: RegistryEntry; skill: Skill }
+export type RegistryList = { entries: RegistryEntry[]; created?: string[] }
+
+export type ReleaseSelection = { key: string; source: string; author: string; license: string }
+export type ReleaseInput = { confirmedPublic: boolean; selected: ReleaseSelection[] }
+export type ReleasedSkill = Omit<ReleaseSelection, 'key'> & {
+  name: string
+  description: string
+  version: string
+  file: string
+  sha256: string
+}
+export type ReleaseIndex = { format: 'harnessgrad-skill-index-v1'; entries: ReleasedSkill[] }

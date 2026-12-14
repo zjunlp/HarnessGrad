@@ -1,0 +1,284 @@
+import { lstatSync, readdirSync, realpathSync } from 'node:fs'
+import https from 'node:https'
+import { basename, join, posix, relative, resolve } from 'node:path'
+import { json } from 'node:stream/consumers'
+import { unzipSync } from 'fflate'
+import type { Skill } from '../contract.ts'
+import { validateBundle, validateSkillPath } from './delivery.ts'
+import { checkMit, readRegular } from './local-library.ts'
+
+import type { ImportInput, ReleasedSkill } from './registry-contract.ts'
+import { publicAddress } from './research-client.ts'
+import { privateContent } from './planner-data.ts'
+
+export type Imported = {
+  skill: Skill
+  source: string
+  subdir?: string
+  commit?: string
+  ref?: string
+  author?: string
+  upstreamVersion?: string
+  upstreamSource?: string
+  sha256?: string
+  license?: string
+}
+type FileMap = Map<string, () => Promise<Uint8Array>>
+type GitFile = { path: string; mode: string; sha: string; type: string; size?: number }
+type GitResult = { sha?: string; tree?: GitFile[]; truncated?: boolean; encoding?: string; content?: string }
+export type GitReader = (path: string) => Promise<GitResult>
+
+export function checkBytes(bytes: number) {
+  const limit = Number(process.env.HG_PREVIEW_IMPORT_BYTES || 1024 * 1024)
+  if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(bytes) || bytes > limit)
+    throw new Error('导入内容超出 HG_PREVIEW_IMPORT_BYTES 的字节限制。')
+}
+
+const host = 'api.github.com'
+// Public GitHub REST only. Pin the validated DNS address to this connection,
+// use no proxy, credentials or redirects, and never expose upstream errors.
+const github: GitReader = (path) =>
+  new Promise((done, fail) => {
+    https
+      .get(
+        {
+          hostname: host,
+          path,
+          family: 4,
+          agent: false,
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'HarnessGrad-local-library' },
+          rejectUnauthorized: true,
+          lookup: publicAddress,
+        },
+        (response) => {
+          if (response.statusCode !== 200) {
+            response.destroy()
+            return fail(new Error())
+          }
+          json(response).then((result) => done(result as GitResult), fail)
+        },
+      )
+      .on('error', fail)
+  })
+
+function safePath(path: string) {
+  return !/[\\:\0-\x1f]/.test(path) && path.split('/').every((s) => s && s !== '.' && s !== '..')
+}
+
+async function fromGitHub(input: ImportInput, read: GitReader) {
+  const match = /^(?:https:\/\/github\.com\/)?([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_.-]+?)\/?$/.exec(input.source)
+  const ref = input.ref?.trim() || 'HEAD'
+  const repo = match?.[2].replace(/\.git$/, '')
+  if (!match || !repo || !safePath(repo) || !/^[\w./-]+$/.test(ref) || !safePath(ref))
+    throw new Error('请填写公开 GitHub 仓库地址及有效的分支、标签或提交号。')
+  for (const name of [
+    'HG_CUSTOMIZATION_API_KEY',
+    'HG_CUSTOMIZATION_ACTOR_API_KEY',
+    'HG_CUSTOMIZATION_SEARCH_API_KEY',
+  ]) {
+    if (privateContent(input.source, process.env[name]) || privateContent(ref, process.env[name]))
+      throw new Error('请勿在仓库地址或版本名中填写凭证。')
+  }
+  const base = '/repos/' + match[1] + '/' + repo
+  const { sha } = await read(base + '/commits/' + encodeURIComponent(ref))
+  if (!sha || !/^[a-f\d]{40}$/.test(sha)) throw new Error()
+  const tree = await read(base + '/git/trees/' + sha + '?recursive=1')
+  if (!tree.tree || tree.truncated) throw new Error('仓库文件树不完整，请下载所需技能后通过 ZIP 导入。')
+  const files: FileMap = new Map()
+  const cache = new Map<string, Uint8Array>()
+  for (const item of tree.tree) {
+    if (item.type === 'tree') continue
+    files.set(item.path, async () => {
+      if (!/^100(?:644|755)$/.test(item.mode) || item.type !== 'blob' || !/^[a-f\d]{40}$/.test(item.sha))
+        throw new Error('技能含链接或不支持的文件类型。')
+      if (item.size !== undefined) checkBytes(item.size)
+      const cached = cache.get(item.sha)
+      if (cached) return cached
+      const blob = await read(base + '/git/blobs/' + item.sha)
+      if (blob.encoding !== 'base64' || typeof blob.content !== 'string') throw new Error()
+      const value = Buffer.from(blob.content, 'base64')
+      cache.set(item.sha, value)
+      return value
+    })
+  }
+  return { files, source: 'https://github.com/' + match[1] + '/' + repo, commit: sha, ref, author: match[1] }
+}
+
+function localFiles(source: string, root: string) {
+  const path = resolve(root, source)
+  const rel = relative(root, path)
+  if (
+    (rel && !safePath(rel)) ||
+    !lstatSync(root).isDirectory() ||
+    realpathSync(path) !== path ||
+    !lstatSync(path).isDirectory()
+  )
+    throw new Error('请指定导入目录内的技能文件夹。')
+  const files: FileMap = new Map()
+  function visit(dir: string) {
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      if (item.name === '.git') continue
+      const full = join(dir, item.name)
+      if (item.isDirectory()) visit(full)
+      else if (item.isFile())
+        files.set(relative(path, full), async () => {
+          const stat = lstatSync(full)
+          if (stat.nlink !== 1) throw new Error()
+          checkBytes(stat.size)
+          return readRegular(full)
+        })
+      else throw new Error('导入目录中不能包含链接或特殊文件。')
+    }
+  }
+  visit(path)
+  return { files, source: rel || '.' }
+}
+
+function zipFiles(bytes: Uint8Array) {
+  const seen = new Set<string>()
+  let total = 0
+  const payload = unzipSync(bytes, {
+    filter({ name, originalSize, size, compression }) {
+      const path = name.replace(/\/$/, '')
+      if (!safePath(path) || seen.has(path)) throw new Error()
+      seen.add(path)
+      total += originalSize
+      if ((compression === 0 && size !== originalSize) || ![0, 8].includes(compression)) throw new Error()
+      checkBytes(total)
+      return path === name
+    },
+  })
+  return new Map(Object.entries(payload).map(([name, value]) => [name, async () => value]))
+}
+
+const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
+function frontmatter(text: string, field: string) {
+  const header = text.split(/^---[ \t]*\r?$/m)[1] ?? ''
+  const lines = header.split(/\r?\n/)
+  const index = lines.findIndex((s) => s.startsWith(field + ':'))
+  if (index === -1) return
+  const value = lines[index].slice(field.length + 1).trim()
+  if (/^[>|][-+]?$/.test(value)) {
+    const body = []
+    for (const line of lines.slice(index + 1)) {
+      if (line && !/^\s/.test(line)) break
+      if (line.trim()) body.push(line.trim())
+    }
+    return body.join(' ')
+  }
+  return value.replace(/^(['"])(.*)\1$/, '$2')
+}
+
+async function checkRelease(files: FileMap, row: ReleasedSkill) {
+  const manifest = files.get('manifest.json')
+  const parts =
+    manifest && JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await manifest())).components
+  const component = Array.isArray(parts) && parts.length === 1 && parts[0]
+  const origin = component?.origin
+  if (
+    component?.name !== row.name ||
+    component.path !== 'skills/' + row.name ||
+    origin?.version !== row.version ||
+    origin.source !== row.source ||
+    origin.author !== row.author ||
+    origin.license !== row.license ||
+    !Array.isArray(component.files) ||
+    !component.files.includes('SKILL.md')
+  )
+    throw new Error('索引与技能包内的来源、作者、许可或版本不一致。')
+  const wanted = new Set(['manifest.json', 'README.md'])
+  for (const file of component.files) {
+    if (file !== 'SKILL.md') validateSkillPath(file)
+    wanted.add(component.path + '/' + file)
+  }
+  if (files.size !== wanted.size || [...files.keys()].some((path) => !wanted.has(path)))
+    throw new Error('公开技能包文件与清单不一致。')
+}
+
+async function assemble(files: FileMap, subdir: string, decode: (path: string) => Promise<string>) {
+  const prefix = subdir ? subdir + '/' : ''
+  const markdown = await decode(prefix + 'SKILL.md')
+  if (
+    /^(?:hooks|mcp-servers|allowed-tools|context|agent):/im.test(markdown.split(/^---[ \t]*\r?$/m)[1] ?? '')
+  )
+    throw new Error('技能头部声明了不支持的工具或运行时能力。')
+  const name = frontmatter(markdown, 'name') ?? ''
+  const summary = frontmatter(markdown, 'description') ?? ''
+  const header = markdown.split(/^---[ \t]*\r?$/m)[1] ?? ''
+  const upstreamVersion = header.match(/^[ \t]*version:[ \t]*['"]?([\w.+-]+)/m)?.[1]
+  const attachments: Record<string, string> = {}
+  for (const path of files.keys()) {
+    if (!path.startsWith(prefix)) continue
+    const key = path.slice(prefix.length)
+    if (!notice.test(key) && !/^(?:references|scripts|assets)\//.test(key)) continue
+    validateSkillPath(key)
+    attachments[key] = await decode(path)
+  }
+  // A repository often keeps one notice above a set of sibling skills.
+  for (let parent = subdir; parent;) {
+    const next = posix.dirname(parent)
+    parent = next === '.' ? '' : next
+    const prefix = parent ? parent + '/' : ''
+    for (const path of files.keys()) {
+      const key = path.slice(prefix.length)
+      if (path.startsWith(prefix) && notice.test(key) && !(key in attachments))
+        attachments[key] = await decode(path)
+    }
+  }
+  const skill: Skill = { name, markdown, summary, files: attachments }
+  validateBundle([skill])
+  const license = Object.keys(attachments).find((s) => /^licen[sc]e/i.test(s))
+  const declared = frontmatter(markdown, 'license')
+  let mit = false
+  if (license && (!declared || /^MIT(?: license)?$/i.test(declared))) {
+    try {
+      checkMit(attachments[license])
+      mit = true
+    } catch {
+      /* Preserve the actual text for review. */
+    }
+  }
+  return { skill, subdir: subdir || undefined, upstreamVersion, license: mit ? 'MIT' : undefined }
+}
+
+export async function importSkills(
+  input: ImportInput,
+  root: string,
+  archive?: Uint8Array,
+  get: GitReader = github,
+  release?: ReleasedSkill,
+) {
+  if (input.kind === 'index') throw new Error('请使用公开索引导入。')
+  const dir = input.subdir?.replace(/^\.\//, '').replace(/\/$/, '') || ''
+  if (dir && !safePath(dir)) throw new Error('请填写有效的技能子目录。')
+  const { files, ...origin } =
+    input.kind === 'github'
+      ? await fromGitHub(input, get)
+      : input.kind === 'local'
+        ? localFiles(input.source, root)
+        : {
+            files: zipFiles(archive ?? Buffer.from(input.source, 'base64')),
+            source: archive ? input.source : 'ZIP',
+          }
+  if (release) await checkRelease(files, release)
+  const roots = [...files.keys()]
+    .filter((path) => basename(path) === 'SKILL.md' && safePath(path) && (!dir || path.startsWith(dir + '/')))
+    .map((path) => path.slice(0, -'SKILL.md'.length).replace(/\/$/, ''))
+  const selected = !input.batch && roots.includes(dir) ? [dir] : roots
+  if (!selected.length) throw new Error('指定位置没有找到 SKILL.md。')
+  if (!input.batch && selected.length > 1) throw new Error('找到多个技能，请指定子目录或启用批量导入。')
+  const items: Imported[] = []
+  let size = 0
+  const decode = async (path: string) => {
+    const bytes = await files.get(path)!()
+    size += bytes.byteLength
+    checkBytes(size)
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  }
+  for (const path of selected) {
+    const item = await assemble(files, path, decode)
+    items.push({ ...origin, ...item })
+  }
+  validateBundle(items.map((item) => item.skill))
+  return items
+}

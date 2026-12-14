@@ -1,0 +1,140 @@
+import type { FastifyInstance } from 'fastify'
+import { searchSkills } from './catalog.ts'
+import { exportSkill } from './delivery.ts'
+import { Registry, importsRoot } from './registry-store.ts'
+import { fromIndex, release, readIndex, type ReleaseReader } from './registry-release.ts'
+import type { ImportInput, ReleaseInput } from './registry-contract.ts'
+import { importSkills, type GitReader } from './registry-source.ts'
+import { RequestError, type Workflow } from './workflow.ts'
+
+type ByKey = { Params: { key: string } }
+const root = '/api/preview/library'
+const byKey = root + '/:key'
+
+export function registerRegistry(
+  app: FastifyInstance,
+  flow: Workflow,
+  github?: GitReader,
+  remote?: ReleaseReader,
+) {
+  // Do not create state directories until the first library interaction.
+  let store: Registry | undefined
+  const registry = () => (store ??= new Registry())
+  app.addHook('onClose', async () => store?.close())
+  const list = () => ({ entries: registry().list() })
+  function get(key: string) {
+    const item = registry().get(key)
+    if (!item) throw new RequestError(404, '没有找到该技能版本。')
+    return item
+  }
+  async function load(input: ImportInput, name?: string) {
+    let archive: Buffer | undefined
+    if (input.kind === 'run') {
+      const run = flow.records.get(input.source)
+      if (run?.stage !== 'ready' || !run.restored || !(archive = flow.records.archive(run.id)))
+        throw new RequestError(409, '请选择已通过重装检查的交付版本。')
+    }
+    try {
+      const items =
+        input.kind === 'index'
+          ? await fromIndex(input, !!name, remote)
+          : await importSkills(input, importsRoot(), archive, github)
+      if (name && (items.length !== 1 || items[0].skill.name !== name))
+        throw new RequestError(409, '上游技能名发生变化，请重新导入。')
+      const created = registry().draft(input, items)
+      return { ...list(), created }
+    } catch (error) {
+      if (error instanceof RequestError) throw error
+      const message =
+        error instanceof Error && /^[\p{Script=Han}]/u.test(error.message)
+          ? error.message
+          : input.kind === 'index'
+            ? '无法读取公开 HTTPS 索引或技能 ZIP。'
+            : input.kind === 'github'
+              ? '读取公开 GitHub 仓库失败，请核对地址、版本和访问额度。'
+              : '无法导入，请确认目录或 ZIP 包含完整的 UTF-8 技能文件和支持的附件。'
+      throw new RequestError(400, message)
+    }
+  }
+
+  app.get(root, async () => list())
+  app.post<{ Body: { source: string } }>(root + '/index', async (req) => {
+    try {
+      return await readIndex(req.body.source, remote)
+    } catch (e) {
+      throw new RequestError(
+        400,
+        e instanceof Error && /^[\p{Script=Han}]/u.test(e.message)
+          ? e.message
+          : '请检查公开 HTTPS 索引地址及其内容。',
+      )
+    }
+  })
+  app.post<{ Body: ReleaseInput }>(root + '/release', async (req, reply) => {
+    try {
+      const zip = release(req.body, get)
+      return reply
+        .type('application/zip')
+        .header('Content-Disposition', 'attachment; filename="harnessgrad-release.zip"')
+        .send(Buffer.from(zip))
+    } catch (e) {
+      if (e instanceof RequestError) throw e
+      throw new RequestError(
+        400,
+        e instanceof Error && /^[\p{Script=Han}]/u.test(e.message)
+          ? e.message
+          : '请补全作者、许可和公开 HTTPS 来源。',
+      )
+    }
+  })
+  app.get<ByKey>(byKey, async (req) => get(req.params.key))
+  app.post<{ Body: ImportInput }>(
+    root + '/import',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'source'],
+          properties: {
+            kind: { enum: ['github', 'zip', 'local', 'run', 'index'] },
+            scope: { enum: ['private', 'project'] },
+            source: { type: 'string', minLength: 1 },
+            name: { type: 'string' },
+            sha256: { type: 'string' },
+            ref: { type: 'string' },
+            subdir: { type: 'string' },
+            batch: { type: 'boolean' },
+          },
+        },
+      },
+    },
+    async (req) => load(req.body),
+  )
+  app.post<ByKey>(byKey + '/update', async (req) => {
+    const { entry } = get(req.params.key)
+    const { kind, source, scope, ref, subdir } = entry
+    if (kind !== 'github' && kind !== 'local' && kind !== 'index')
+      throw new RequestError(409, '该来源不支持自动更新，请导入新的交付包或 ZIP。')
+    return load({ kind, source, scope, ref, subdir, name: entry.name }, entry.name)
+  })
+  for (const action of ['publish', 'withdraw'] as const) {
+    app.post<ByKey & { Body: { reviewed?: boolean } }>(byKey + '/' + action, async (req) => {
+      const { entry } = get(req.params.key)
+      if (action === 'publish' && req.body?.reviewed !== true)
+        throw new RequestError(400, '请先审核完整内容、脚本和分发许可。')
+      if (!registry().change(entry.key, action === 'publish' ? 'published' : 'withdrawn'))
+        throw new RequestError(409, '当前版本状态已改变，请刷新后重试。')
+      flow.runtime.status.catalog = searchSkills('')
+      return list()
+    })
+  }
+  app.get<ByKey>(byKey + '/download', async (req, reply) => {
+    const { entry, skill } = get(req.params.key)
+    if (entry.state !== 'published') throw new RequestError(409, '只能下载已发布的版本。')
+    return reply
+      .type('application/zip')
+      .header('Content-Disposition', 'attachment; filename="' + entry.name + '-' + entry.version + '.zip"')
+      .send(Buffer.from(exportSkill(skill)))
+  })
+}

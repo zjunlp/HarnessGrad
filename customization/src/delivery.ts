@@ -185,7 +185,6 @@ export function deliverBundle(
   return publish(skills, version, signal, verify, info)
 }
 
-
 // Registry exports carry provenance and files, without implying a harness test.
 export function exportSkill(skill: Skill): Uint8Array {
   validateBundle([skill])
@@ -196,5 +195,6 @@ export function exportSkill(skill: Skill): Uint8Array {
     'README.md': strToU8('将 ' + prefix + ' 整个目录复制到目标项目的 .agents/skills/ 下。安装前请检查所有附件与许可。\n'),
   }
   for (const [path, body] of Object.entries(skill.files ?? {})) files[prefix + path] = strToU8(body)
-  return zipSync(files)
+  // Make re-exported bytes comparable with an existing index digest.
+  return zipSync(files, { mtime: new Date(2000, 0, 1) })
 }
