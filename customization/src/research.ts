@@ -1,11 +1,15 @@
 import type { AgentTool } from './planner.ts'
-import { privateContent } from './planner-data.ts'
+import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
 import { brave, publicUrl, search, work } from './research-client.ts'
-import type { Source } from '../contract.ts'
+import type { ResearchEvidence, ResearchJob, Source } from '../contract.ts'
+import { analysisTool } from './analysis-tool.ts'
+import { researchJobs, type CancellableTool } from './research-jobs.ts'
+import { researchEvidence } from './research-evidence.ts'
 import { download, passage } from './research-files.ts'
 export { openResearchFile } from './research-files.ts'
 
 type ResearchInput = {
+  privateInput?: unknown
   runId?: string
   sources?: Source[]
   codexBin?: string
@@ -20,7 +24,7 @@ const entities: Record<string, string> = { amp: '&', apos: "'", gt: '>', lt: '<'
 // Many deposited abstracts use JATS tags. Extract text without an XML renderer,
 // external entities or fetching any links embedded in the metadata.
 function plain(value: unknown) {
-  if (typeof value !== 'string' || privateContent(value, process.env.HG_CUSTOMIZATION_SEARCH_API_KEY)) return ''
+  if (typeof value !== 'string' || researchSecret(value)) return ''
   const text = value
     .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
     .replace(/&(amp|apos|gt|lt|quot|nbsp|#\d+|#x[\da-fA-F]+);/g, (_, key: string) => {
@@ -30,20 +34,11 @@ function plain(value: unknown) {
     })
     .replace(/\s+/gu, ' ')
     .trim()
-  return text.isWellFormed() && !privateContent(text, process.env.HG_CUSTOMIZATION_SEARCH_API_KEY) ? text : ''
+  return text.isWellFormed() && !researchSecret(text) ? text : ''
 }
 
-function publicTerms(value: unknown) {
-  if (
-    typeof value !== 'string' ||
-    privateContent(value, process.env.HG_CUSTOMIZATION_SEARCH_API_KEY) ||
-    /[\r\n@=]|:\/\/|\bbearer\s|\bsk-[a-z0-9_-]+|(?:api[ _-]?key|password|token|密钥|密码)\s*[:：]/i.test(value)
-  )
-    return ''
-  return value.trim()
-}
-
-function literature({ signal, sources = [], onSource, onActivity }: ResearchInput): AgentTool[] {
+function literature(input: ResearchInput): CancellableTool[] {
+  const { sources = [], onSource, onActivity } = input
   // Literature lookup accepts only DOIs returned by this session's searches.
   const discovered = new Map<string, string>()
   const retained = new Map(sources.filter((s) => !s.id).map((s) => [s.url, s]))
@@ -61,9 +56,9 @@ function literature({ signal, sources = [], onSource, onActivity }: ResearchInpu
           offset: { type: 'integer', minimum: 0, description: '读取下一页时使用上次的 nextOffset。' },
         },
       },
-      async execute({ query, offset = 0 }) {
+      async execute({ query, offset = 0 }, signal = input.signal) {
         signal.throwIfAborted()
-        const terms = publicTerms(query)
+        const terms = publicTerms(query, input.privateInput)
         if (!terms || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
           return { error: '请只输入公开主题词和有效的分页位置。' }
         onActivity('正在检索 Crossref 公开文献。')
@@ -78,6 +73,7 @@ function literature({ signal, sources = [], onSource, onActivity }: ResearchInpu
             if (
               !title ||
               typeof doi !== 'string' ||
+              !safeOutbound(doi, input.privateInput) ||
               !/^10\.\d+\/[-._;()/:a-z0-9]+$/i.test(doi) ||
               doi.split('/').some((segment) => segment === '.' || segment === '..')
             )
@@ -108,7 +104,7 @@ function literature({ signal, sources = [], onSource, onActivity }: ResearchInpu
         required: ['url'],
         properties: { url: { type: 'string', description: '原样复制 search_web 返回的 DOI 链接。' } },
       },
-      async execute({ url }) {
+      async execute({ url }, signal = input.signal) {
         signal.throwIfAborted()
         if (typeof url !== 'string' || !discovered.has(url))
           return { error: '请使用本次 search_web 返回的 DOI 链接。' }
@@ -123,6 +119,7 @@ function literature({ signal, sources = [], onSource, onActivity }: ResearchInpu
           signal.throwIfAborted()
           return unavailable
         }
+        signal.throwIfAborted()
         const title = Array.isArray(record.title) ? plain(record.title[0]) : ''
         const excerpt = plain(record.abstract)
         if (
@@ -143,7 +140,8 @@ function literature({ signal, sources = [], onSource, onActivity }: ResearchInpu
   ]
 }
 
-function publicSearch({ signal, onActivity }: ResearchInput, key: string): AgentTool {
+function publicSearch(input: ResearchInput, key: string): CancellableTool {
+  const { onActivity } = input
   return {
     name: 'search_public_web',
     description:
@@ -157,9 +155,9 @@ function publicSearch({ signal, onActivity }: ResearchInput, key: string): Agent
         offset: { type: 'integer', minimum: 0, description: '从 0 开始的结果页编号。' },
       },
     },
-    async execute({ query, offset = 0 }) {
+    async execute({ query, offset = 0 }, signal = input.signal) {
       signal.throwIfAborted()
-      const terms = publicTerms(query)
+      const terms = publicTerms(query, input.privateInput)
       if (!terms || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
         return { error: '请提供公开关键词和有效的页码。' }
       onActivity('正在用 Brave 检索公开网页。')
@@ -167,9 +165,9 @@ function publicSearch({ signal, onActivity }: ResearchInput, key: string): Agent
         const rows = await brave(terms, offset, key, signal)
         const results = []
         for (const row of rows) {
-          if (typeof row?.url !== 'string' || privateContent(row, key)) continue
+          if (typeof row?.url !== 'string' || researchSecret(row)) continue
           try {
-            const url = publicUrl(row.url).href
+            const url = publicUrl(row.url, undefined, input.privateInput).href
             results.push({ url, title: plain(row.title) || url, snippet: plain(row.description) })
           } catch {
             /* Unsupported or credential-bearing search result. */
@@ -184,7 +182,7 @@ function publicSearch({ signal, onActivity }: ResearchInput, key: string): Agent
   }
 }
 
-export function researchTools(input: ResearchInput): AgentTool[] {
+export function researchTools(input: ResearchInput): CancellableTool[] {
   const { runId, sources = [], codexBin, signal, onSource, onActivity } = input
   const online = process.env.HG_CUSTOMIZATION_RESEARCH?.trim().toLowerCase() !== 'off'
   const tools = online ? literature(input) : []
@@ -194,6 +192,7 @@ export function researchTools(input: ResearchInput): AgentTool[] {
 
   if (!runId) return tools
   const files = new Map<string, Source>()
+  const downloading = new Set<string>()
   for (const source of sources) if (source.id) files.set(source.id, source)
   if (online)
     tools.push({
@@ -206,20 +205,27 @@ export function researchTools(input: ResearchInput): AgentTool[] {
         additionalProperties: false,
         properties: { url: { type: 'string', description: '公开的 HTTPS 原文或数据链接。' } },
       },
-      async execute({ url }) {
+      async execute({ url }, signal = input.signal) {
         signal.throwIfAborted()
         if (typeof url !== 'string') return { error: '请提供公开的 HTTPS 链接。' }
         let source: Source
+        let active: string | undefined
         try {
-          const target = publicUrl(url)
+          const target = publicUrl(url, undefined, input.privateInput)
           const existing = Array.from(files.values()).find((item) => item.url === target.href)
           if (existing) return existing
+          if (downloading.has(target.href)) return { error: '此资料已在下载，请等待该任务完成。' }
+          active = target.href
+          downloading.add(active)
           onActivity('正在下载公开资料并提取正文。')
-          source = await download(runId, target.href, signal, codexBin)
+          source = await download(runId, target.href, signal, codexBin, input.privateInput)
         } catch {
           signal.throwIfAborted()
           return { error: '未能保存公开资料，请检查 HTTPS 地址、文件类型、下载配额和文本提取环境。' }
+        } finally {
+          if (active) downloading.delete(active)
         }
+        signal.throwIfAborted()
         files.set(source.id!, source)
         onSource({ ...source })
         return source.excerpt ? source : { ...source, note: '已保存原件，未提取到正文。' }
@@ -259,7 +265,7 @@ export function researchTools(input: ResearchInput): AgentTool[] {
             length: { type: 'integer', minimum: 1, description: '本次最多读取多少字节。' },
           },
         },
-        async execute({ id, offset = 0, length }) {
+        async execute({ id, offset = 0, length }, signal = input.signal) {
           signal.throwIfAborted()
           const source = typeof id === 'string' && files.get(id)
           if (
@@ -272,7 +278,7 @@ export function researchTools(input: ResearchInput): AgentTool[] {
           )
             return { error: '请检查资料编号和起始位置。' }
           try {
-            const result = await passage(runId, source, offset, length)
+            const result = await passage(runId, source, offset, length, signal)
             signal.throwIfAborted()
             return result
           } catch {
@@ -283,4 +289,61 @@ export function researchTools(input: ResearchInput): AgentTool[] {
       },
     )
   return tools
+}
+
+type SessionInput = ResearchInput & {
+  reference?: string
+  trial?: string
+  evidence?: ResearchEvidence[]
+  onJob?: (job: ResearchJob) => void
+  onEvidence?: (entry: ResearchEvidence) => void
+}
+
+// Use the same DOI discovery map and downloader for foreground and background
+// calls. Each Python run receives a snapshot of the files mounted at start.
+export function researchSession(input: SessionInput) {
+  const jobs = researchJobs(input)
+  const evidence = researchEvidence(input)
+  const sources = [...(input.sources ?? [])]
+  const research = researchTools({
+    ...input,
+    signal: jobs.signal,
+    get privateInput() {
+      return input.privateInput ?? { reference: input.reference, trial: input.trial }
+    },
+    sources,
+    onSource(src) {
+      sources.push(src)
+      input.onSource(src)
+    },
+  })
+  const operations: CancellableTool[] = [analysisTool(input), ...research, evidence.list]
+  const tools = operations.map((tool): AgentTool => {
+    const tracked: CancellableTool = {
+      ...tool,
+      async execute(args, signal = jobs.signal) {
+        signal.throwIfAborted()
+        const snapshot = [...sources]
+        const executor =
+          tool.name === 'analyze_python'
+            ? analysisTool({
+                signal,
+                sources: snapshot,
+                runId: input.runId,
+                codexBin: input.codexBin,
+                reference: input.reference,
+                trial: input.trial,
+                onActivity: input.onActivity,
+              })
+            : tool
+        const result = await executor.execute(args, signal)
+        signal.throwIfAborted()
+        return evidence.record(tool.name, args, result, snapshot)
+      },
+    }
+    return ['read_source', 'list_sources', 'list_evidence'].includes(tool.name)
+      ? tracked
+      : jobs.schedule(tracked)
+  })
+  return { tools: [...tools, ...jobs.controls], close: jobs.close }
 }

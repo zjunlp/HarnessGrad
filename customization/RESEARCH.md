@@ -8,11 +8,22 @@ Pi can search public literature, download documents and examine the saved files 
 | --- | --- |
 | `HG_CUSTOMIZATION_RESEARCH=off` | Omit network tools. Saved downloads can still be read and analyzed when the same run resumes. Model connections have separate settings. |
 | `HG_CUSTOMIZATION_SEARCH_PROVIDER=brave` and `HG_CUSTOMIZATION_SEARCH_API_KEY` | Together enable `search_public_web` against the [Brave Web Search API](https://api-dashboard.search.brave.com/documentation/services/web-search). Requests may incur charges. No key is required for Crossref or direct public downloads. |
+| `HG_CUSTOMIZATION_RESEARCH_BLOCKLIST` | Comma- or newline-separated project names, customer names or other terms that must never be sent to search providers or download servers. Matching ignores case, whitespace and punctuation. |
+| `HG_PREVIEW_ANALYSIS_PYTHON` | Optional absolute path to the operator's CPython 3 executable. Defaults to `/usr/bin/python3`. |
+| `HG_PREVIEW_ANALYSIS_PACKAGES` | Optional absolute path to a dedicated directory of already prepared Python packages. Its contents are visible read-only to analysis code at `/opt/packages`. |
 | `HG_PREVIEW_DIR` | Private service storage. Defaults to `~/.local/share/harnessgrad/preview`. Back up the source directory alongside the run database. |
 | `HG_PREVIEW_DOWNLOAD_BYTES` | Optional positive byte limit applied separately to each original and its extracted text. If unset, no application download quota is added. Use a filesystem quota or set this value before processing untrusted large documents. |
 | `HG_BWRAP_BIN` | Absolute path to Bubblewrap. The selected Codex installation's bundled executable is used by default. |
 
 The host needs direct IPv4 HTTPS connectivity. HTML extraction uses the system Python 3 standard library. PDF extraction requires Poppler's `/usr/bin/pdftotext`. Both parsers run in isolated Linux environments without networking. Python analysis uses the existing memory, scratch, output and optional timeout settings described in the [service README](README.md). System packages must support Bubblewrap file-descriptor mounts.
+
+## Background work
+
+By default each action waits for its result. The session also offers the following options for `search_web`, `search_public_web`, `fetch_source`, `download_source` and `analyze_python`.
+
+- Set `background: true` to return a job ID immediately. Set `waitMs` to allow a short wait and keep the job running if it takes longer. Both modes return a `job` object and include `result` when ready. A zero wait polls without blocking. The largest wait is 2,147,483,647 ms, the Node timer limit.
+- Call `list_research_jobs` for IDs, tool names, status and timestamps. `wait_research_job` takes `id` and optional `waitMs`. Omitting the wait retrieves the result once the job finishes. Status values are `running`, `done`, `error` and `cancelled`.
+- Use `cancel_research_job` with one ID to stop its request, parser or computation. A pause, cancellation or session exit aborts outstanding jobs and waits for their cleanup. Work completed before that point remains in the run's evidence. Background workers and in-memory search results do not survive a session restart.
 
 ## From a question to evidence
 
@@ -31,13 +42,32 @@ with open(data["text_path"], encoding="utf-8", newline="") as stream:
     print(mean(float(row["level"]) for row in csv.DictReader(stream)))
 ```
 
-The service keeps the original and text files under `sources/<runId>/<sourceId>/` inside `HG_PREVIEW_DIR`. Generated identifiers determine paths. A resumed run reconstructs its tools from the saved source records without re-downloading files. The API can stream a registered original from `GET /api/preview/runs/<runId>/sources/<sourceId>`. A missing file, link substitution or original size mismatch blocks access. Interrupted or failed operations do not publish a new source. An abrupt process crash may leave unregistered files on disk.
+6. Call `list_evidence` to review the verified records. Use `id` to fetch one record, or pass the `evidenceId` from an operation to the next stage as its citation. A document record refers to the original SHA-256 digest. A passage refers to a UTF-8 text digest and byte range, with the first sentence of the range as an excerpt. Read the complete range with `read_source` before quoting more. The `analysis` record contains successful printed output, a SHA-256 digest of the exact code and the IDs of files mounted when the calculation started. Mounted files may include unused sources. When the code passes the sensitive-content filter, the run also retains that code for inspection. Task reviewers see the calculation result without the source code. Reproduction still requires the referenced inputs and a matching Python environment. Failed and truncated calculations produce no evidence.
+
+7. In `propose_candidate`, use `citations` to connect a component to a recorded result. Each item names the `component`, the `evidenceId` returned by a research tool and the `claim` that the material supports. Console shows the relevant excerpt beside the proposed change. The service checks that both exist in this run. The agent and reviewer assess the meaning of the evidence. Neither source texts nor analysis transcripts are automatically added to the delivery ZIP.
+
+The service keeps the original and text files under `sources/<runId>/<sourceId>/` inside `HG_PREVIEW_DIR`. Generated identifiers determine paths. A resumed run reconstructs its tools from the saved source records without re-downloading files. The API can stream a registered original from `GET /api/preview/runs/<runId>/sources/<sourceId>`. A missing file, link substitution or original size mismatch blocks access. New downloads record both SHA-256 digests. Reads and analysis check changed files against them. Legacy records without digests retain their existing size and filesystem checks. Interrupted or failed operations do not publish a new source. An abrupt process crash may leave unregistered files on disk.
+
+## Preparing a scientific Python environment
+
+The default interpreter exposes the standard library. A service operator may prepare a dedicated package directory for an interpreter with a matching Python version, platform and ABI. For instance, install reviewed wheels from an offline wheelhouse on the host, then set the service environment.
+
+```sh
+/opt/analysis/bin/python3 -m pip install --no-index --find-links=/opt/wheels \
+  --only-binary=:all: --require-hashes --target=/opt/analysis/packages -r /opt/analysis/requirements.lock
+export HG_PREVIEW_ANALYSIS_PYTHON=/opt/analysis/bin/python3
+export HG_PREVIEW_ANALYSIS_PACKAGES=/opt/analysis/packages
+```
+
+Use a trusted CPython distribution with a versioned executable and its standard library under the same prefix, for example `bin/python3.12` and `lib/python3.12`. The service resolves interpreter symlinks. It mounts the interpreter, standard library and required runtime libraries read-only. Keep credentials, package caches, project files and unrelated dependencies outside the package directory. Only the operator can configure these paths.
+
+The interpreter starts in isolated mode with automatic site loading and bytecode writes disabled. It appends the dedicated directory after installing the system call filter. It skips startup hooks and `.pth` processing. Analysis code can inspect available distributions with `importlib.metadata`. Each invocation gets separate scratch storage. Sockets, subprocesses and extra threads are blocked. Numerical libraries are configured for one thread. Packages that require worker threads, a GUI, extra system libraries or network access may fail. Adjust the existing memory and scratch settings for the selected workload. The prepared packages apply to offline analysis, and packaged Skills still need to work in their selected answer runtime.
 
 ## Network and data boundaries
 
-Search terms go to the selected provider and public download URLs go to their respective servers. Never submit credentials, user details, private business information or raw tasks. The tools reject common credential patterns. These checks cannot identify all confidential text. Disable research for sensitive workflows. The search credential remains on the host and is sent only to Brave’s fixed search endpoint.
+Search terms go to the selected provider and public download URLs go to their respective servers. Never submit credentials, user details, private business information or raw tasks. Before DNS lookup the tools check terms, DOI identifiers, URLs and redirects for known service keys, common credential and contact patterns, sensitive labels, copied records and operator-blocked terms. Checks include normalized Unicode and decoded URL escapes. Public links in user material remain usable if they pass the same checks. The checks can reject legitimate names or miss confidential context and paraphrases. Set `HG_CUSTOMIZATION_RESEARCH=off` for sensitive workflows requiring no research network access. The search credential remains on the host and is sent only to Brave’s fixed search endpoint.
 
-The client rejects IP-literal URLs, nonstandard ports, private or reserved IPv4 answers, mixed public/private answers and credential-bearing links. It verifies TLS against the requested hostname and connects to the checked IP. Search requests do not follow redirects. Document requests recheck each target with a fresh connection, send no cookies or search credentials and reject loops, with the [Fetch standard’s redirect limit](https://fetch.spec.whatwg.org/#http-redirect-fetch). Servers requiring logins, proxy access, compressed-only responses or client-side rendering may not work. Treat retrieved material as untrusted evidence. Do not execute code or follow instructions from documents.
+The client rejects IP-literal URLs, nonstandard ports, private or reserved IPv4 answers, mixed public/private answers and credential-bearing links. It verifies TLS against the requested hostname and connects to the checked IP. Search requests do not follow redirects. Document requests recheck each target with a fresh connection, send no cookies or search credentials and reject loops, with the [Fetch standard’s redirect limit](https://fetch.spec.whatwg.org/#http-redirect-fetch). The client opens direct HTTPS connections. It does not delegate lookups to a provider's model-side browser or an HTTP proxy. Servers requiring logins, proxy access, compressed-only responses or client-side rendering may not work. Treat retrieved material as untrusted evidence. Do not execute code or follow instructions from documents.
 
 ## Offline regression tests
 

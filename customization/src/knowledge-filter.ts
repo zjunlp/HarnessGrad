@@ -1,16 +1,40 @@
 import type { Answer, Comparison, FileTask, Run } from '../contract.ts'
 import type { KnowledgeText } from './knowledge-contract.ts'
-import { publicText } from './project-memory.ts'
+import { privateContent } from './planner-data.ts'
 import { normalize, type Records } from './records.ts'
+
+// Only scalar text is eligible. Reject the whole field on credential or reasoning markers,
+// including in the search index. The session boundary checks the active planner key again.
+export function publicText(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) return
+  if (
+    privateContent(value, process.env.HG_CUSTOMIZATION_API_KEY?.trim()) ||
+    privateContent(value, process.env.HG_CUSTOMIZATION_ACTOR_API_KEY?.trim()) ||
+    privateContent(value, process.env.HG_CUSTOMIZATION_SEARCH_API_KEY?.trim()) ||
+    /\b(?:bearer\s+\S+|sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9]{20,}|github_pat_\w+|AKIA[A-Z0-9]{16})/i.test(
+      value,
+    ) ||
+    /-----BEGIN [^\n]*PRIVATE KEY-----|\b\w{1,40}:\/\/[^\s/:]+:[^\s/]+@/i.test(value) ||
+    /(?:api[_-]?key|authorization|(?:access[_-]?|refresh[_-]?)?token|password|secret|密钥|口令)["']?\s*[:=：]/i.test(
+      value,
+    )
+  )
+    return
+  return value
+}
 
 // Only summaries authored separately from a run may be stored. The values below are
 // exclusively deny-list inputs, never material for the search index, receipts or errors.
 function files(input?: FileTask) {
-  return [...Object.values(input?.inputs ?? {}), ...Object.values(input?.outputs ?? {})]
+  return [...Object.entries(input?.inputs ?? {}).flat(), ...Object.entries(input?.outputs ?? {}).flat()]
 }
 
 function answer(input?: Answer) {
-  return [input?.output, ...Object.values(input?.artifacts ?? {})]
+  return [
+    input?.output,
+    ...Object.entries(input?.artifacts ?? {}).flat(),
+    ...(input?.commands ?? []).map((item) => item.command),
+  ]
 }
 
 function check(row: Comparison) {
@@ -23,7 +47,29 @@ function check(row: Comparison) {
     row.review?.reason,
     row.originalVerdict?.reason,
     row.candidateVerdict?.reason,
-    ...(row.kind === 'validation' ? [row.check.label, row.check.purpose] : []),
+    row.error,
+  ]
+}
+
+function privateCheck(row: Comparison) {
+  return [row.check.label, row.check.purpose, ...check(row)]
+}
+
+// Treat all temporary evaluations as reserved irrespective of their legacy kind.
+// This includes interrupted tasks before the final comparison list was published.
+function reservedText(run: Run) {
+  return [
+    run.question,
+    ...[run.validation, ...(run.additionalValidations ?? [])].flatMap((test) =>
+      test ? [test.prompt, test.expected, ...files(test.fileTask)] : [],
+    ),
+    ...(run.reservedChecks ?? []).flatMap(privateCheck),
+    ...(run.rounds ?? []).flatMap((round) => [round.feedback, ...round.comparisons.flatMap(privateCheck)]),
+    ...(run.delivery?.trial ? privateCheck(run.delivery.trial) : []),
+    ...(run.comparisons ?? []).filter((row) => row.kind === 'validation').flatMap(privateCheck),
+    ...(run.attempts ?? []).flatMap((attempt) =>
+      (attempt.comparisons ?? []).filter((row) => row.kind === 'validation').flatMap(privateCheck),
+    ),
   ]
 }
 
@@ -32,15 +78,12 @@ function protectedText(run: Run) {
     run.title,
     run.goal,
     run.reference,
-    run.question,
     run.trial,
     run.expected,
     ...files(run.fileTask),
     ...answer(run.original),
     ...answer(run.candidate),
-    ...[run.validation, ...(run.additionalValidations ?? [])].flatMap((test) =>
-      test ? [test.prompt, test.expected, ...files(test.fileTask)] : [],
-    ),
+    ...reservedText(run),
     ...(run.comparisons ?? []).flatMap(check),
     ...(run.attempts ?? []).flatMap((attempt) => [
       ...answer(attempt.answer),
@@ -57,16 +100,15 @@ function canonical(value: string) {
 }
 
 export function cleanText(item: KnowledgeText) {
-  const fields = [item.title, item.body, item.basis]
+  const fields = [item.title, item.body, item.basis, ...(item.script ? [item.script] : [])]
   return (
     fields.every((field) => publicText(field) && publicText(normalize(field))) &&
     !!publicText(fields.join(''))
   )
 }
 
-export function safeSummary(item: KnowledgeText, records: Records, current: Run, allProjects = false) {
-  if (!cleanText(item)) return false
-  const source = [item.title, item.body, item.basis]
+// Build the predicate once per proposed summary when comparing many records.
+function containsCopy(source: string[]) {
   const fields = source.map(canonical)
   const tokens = new Set(
     normalize(source.join(' '))
@@ -74,9 +116,8 @@ export function safeSummary(item: KnowledgeText, records: Records, current: Run,
       .match(/[a-z0-9]+|[\p{Script=Han}]+|[\p{L}\p{N}]+/gu),
   )
   const combined = fields.join('')
-  if (fields.some((value) => !value)) return false
-  function copied(run: Run) {
-    for (const raw of protectedText(run)) {
+  return (protectedValues: (string | undefined)[]) => {
+    for (const raw of protectedValues) {
       if (!raw) continue
       const value = canonical(raw)
       if (!value) continue
@@ -97,13 +138,42 @@ export function safeSummary(item: KnowledgeText, records: Records, current: Run,
     }
     return false
   }
-  if (copied(current)) return false
+}
+
+// Apply the same protection to old records and pre-existing notes on every read.
+// A later review can make material private that predated the evaluation.
+export function visibleText(runs: Run[], records?: Records) {
+  const hidden = runs.flatMap(reservedText)
+  if (records) {
+    // A reserved comparison can belong to a different run of the same
+    // project. Include those exclusions without projecting another record.
+    const projects = new Set(runs.map((run) => run.projectId ?? run.id))
+    for (const row of records.list()) {
+      if (!projects.has(row.projectId ?? row.id)) continue
+      const past = records.get(row.id)
+      if (past && projects.has(past.projectId ?? past.id))
+        for (const field of reservedText(past)) hidden.push(field)
+    }
+  }
+  return (value: unknown) => {
+    const text = publicText(value)
+    if (!text || containsCopy([text])(hidden)) return
+    return text
+  }
+}
+
+export function safeSummary(item: KnowledgeText, records: Records, current: Run, allProjects = false) {
+  if (!cleanText(item)) return false
+  const source = [item.title, item.body, item.basis, ...(item.script ? [item.script] : [])]
+  if (source.some((value) => !canonical(value))) return false
+  const copied = containsCopy(source)
+  if (copied(protectedText(current))) return false
   // Only the local user can select the source project manually or share a
   // version. Check these actions against all known source material.
   for (const row of records.list()) {
     if (!allProjects && row.projectId !== (current.projectId ?? current.id)) continue
     const stored = records.get(row.id)
-    if (stored && copied(stored)) return false
+    if (stored && copied(protectedText(stored))) return false
   }
   return true
 }

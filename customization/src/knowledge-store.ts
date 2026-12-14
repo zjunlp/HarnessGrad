@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../contract.ts'
 import type { KnowledgeItem, KnowledgeKind, KnowledgeText } from './knowledge-contract.ts'
-import { cleanText, safeSummary } from './knowledge-filter.ts'
+import { cleanText, safeSummary, visibleText } from './knowledge-filter.ts'
+import { methodTables, observe, publicResult, rules, state, type Observation } from './knowledge-state.ts'
 import type { Records } from './records.ts'
 
 export class KnowledgeError extends Error {
@@ -53,6 +54,7 @@ function open() {
         (SELECT COUNT(*) FROM applications a WHERE a.id=r.id AND a.version=r.version) AS applications
       FROM entries e JOIN revisions r ON e.id=r.id;
   `)
+  methodTables(db)
   return db
 }
 
@@ -91,9 +93,10 @@ class KnowledgeStore {
     }
   }
 
-  // No project argument means the local Console user. Planner calls must always
-  // bind a project supplied by the host, even for direct reads by a guessed id.
-  list(project?: string, id?: string, history = false): KnowledgeItem[] {
+  // Console has a local-user view without a scope. The planner always binds
+  // the host run, including for direct lookups and before every script call.
+  list(scope?: Run, id?: string, history = false): KnowledgeItem[] {
+    const project = scope && (scope.projectId ?? scope.id)
     const rows = this.db
       .prepare(
         `SELECT * FROM history
@@ -102,31 +105,117 @@ class KnowledgeStore {
       ORDER BY updatedAt DESC, id, version DESC`,
       )
       .all(Number(history), id ?? null, id ?? null, project ?? null, project ?? null)
-    return rows.map(({ latest: _, shared, ...row }) => ({ ...row, shared: !!shared }) as KnowledgeItem)
+    const projects = scope ? [] : this.records.list()
+    return rows.map(({ latest: _, shared, ...row }) => {
+      const item = { ...row, shared: !!shared } as KnowledgeItem
+      const target = scope ? undefined : projects.find((run) => run.projectId === item.projectId)
+      const current = scope ?? this.records.get(target?.id ?? item.runId)
+      return state(this.db, item, current, this.records.get(item.runId))
+    })
   }
-  read(id: string, project?: string) {
-    return this.list(project, id)[0] ?? missing()
+  read(id: string, scope?: Run) {
+    return this.list(scope, id)[0] ?? missing()
   }
-  apply(run: Run, id: string, version: number) {
+
+  // A later independent evaluation may overlap a pre-existing note. Check
+  // both ends, without returning either project's reserved values.
+  projectText(run: Run) {
+    return visibleText([run], this.records)
+  }
+  visibility(scope?: Run) {
+    // This cache lives for one synchronous projection only. A later request
+    // or a sandbox returning asynchronously always sees new reservations.
+    const guards = new Map<string, ReturnType<typeof visibleText>>()
+    if (scope) guards.set(scope.projectId ?? scope.id, this.projectText(scope))
+    return (item: KnowledgeItem) => {
+      if (!cleanText(item)) return false
+      const source = this.records.get(item.runId)
+      if (!source || (source.projectId ?? source.id) !== item.projectId) return false
+      if (!guards.has(item.projectId)) guards.set(item.projectId, this.projectText(source))
+      const fields = [item.title, item.body, item.basis, ...(item.script ? [item.script] : [])]
+      const safe = (id: string) => {
+        const show = guards.get(id)!
+        return fields.every(show) && !!show(fields.join(''))
+      }
+      return (
+        safe(item.projectId) &&
+        (!scope || scope.projectId === item.projectId || safe(scope.projectId ?? scope.id))
+      )
+    }
+  }
+
+  evidence(item: KnowledgeItem, scope?: Run) {
+    const target = scope ?? this.records.get(item.scopeRunId)
+    if (item.kind !== 'method' || !item.applications || !target) return
+    return publicResult(this.db, this.records, item, target)
+  }
+
+  ready(run: Run, id: string, version: number, testing = false) {
+    const item = this.read(id, run)
+    if (!this.visibility(run)(item)) missing()
+    latest(item, version)
+    if (item.kind !== 'method') throw new KnowledgeError(400, '只有方法 Skill 可以试用或应用。')
+    if (item.state !== 'active') throw new KnowledgeError(409, '此方法已失效或规则已更改，请用户重新确认。')
+    if (testing && !item.script) throw new KnowledgeError(400, '此方法没有可试用的脚本。')
+    if (item.script && !item.authorized) throw new KnowledgeError(403, '当前项目尚未获准执行这个版本的脚本。')
+    if (!testing && item.script && item.lastTest?.result !== 'pass')
+      throw new KnowledgeError(409, '请先用 test_method 在本项目试用当前版本，核对结果后再应用。')
+    return item
+  }
+
+  // The asynchronous sandbox runs outside the transaction. Recheck all
+  // permissions and the exact version before releasing output or noting a use.
+  finish(run: Run, id: string, version: number, result?: Observation) {
     return this.transaction(() => {
-      const item = this.read(id, run.projectId ?? run.id)
-      if (!cleanText(item)) missing()
-      latest(item, version)
-      if (item.kind !== 'method')
-        throw new KnowledgeError(400, '只有方法 Skill 可以应用，请用 read_knowledge 查看经验。')
-      this.db.prepare('INSERT OR IGNORE INTO applications VALUES(?,?,?)').run(id, version, run.id)
+      const item = this.ready(run, id, version, result?.operation === 'test')
+      if (result) observe(this.db, run, item, result)
+      if (!result || result.result === 'completed')
+        this.db.prepare('INSERT OR IGNORE INTO applications VALUES(?,?,?)').run(id, version, run.id)
       return item
     })
+  }
+
+  control(run: Run, id: string, version: number, action: 'authorize' | 'review', enabled: boolean) {
+    this.transaction(() => {
+      const item = this.read(id, run)
+      const project = run.projectId ?? run.id
+      latest(item, version)
+      if (enabled && !this.visibility(run)(item)) unsafe()
+      if (action === 'authorize') {
+        if (!item.script) throw new KnowledgeError(400, '此条目没有脚本。')
+        if (enabled && item.state !== 'active') throw new KnowledgeError(409, '请先确认当前规则适用。')
+        this.db
+          .prepare('INSERT OR REPLACE INTO method_grants VALUES(?,?,?,?)')
+          .run(id, version, project, Number(enabled))
+      } else {
+        this.db
+          .prepare('INSERT OR REPLACE INTO method_reviews VALUES(?,?,?,?,?,?,?)')
+          .run(id, version, project, run.id, rules(run), Number(enabled), Date.now())
+        if (!enabled) {
+          if (item.projectId === project) this.unshare(item)
+          else
+            this.db
+              .prepare('DELETE FROM method_grants WHERE id=? AND version=? AND project=?')
+              .run(id, version, project)
+        }
+      }
+    })
+  }
+  private unshare(item: KnowledgeItem) {
+    this.db.prepare('UPDATE entries SET shared=0 WHERE id=?').run(item.id)
+    this.db
+      .prepare('DELETE FROM method_grants WHERE id=? AND version=? AND project!=?')
+      .run(item.id, item.version, item.projectId)
   }
   share(id: string, version: number, shared: boolean) {
     this.transaction(() => {
       const item = this.read(id)
       latest(item, version)
-      if (shared) {
-        const run = this.records.get(item.runId) ?? missing()
-        if (!safeSummary(item, this.records, run, true)) unsafe()
-      }
-      this.db.prepare('UPDATE entries SET shared=? WHERE id=?').run(Number(shared), id)
+      if (!shared) return this.unshare(item)
+      const run = this.records.get(item.runId) ?? missing()
+      if (item.state !== 'active') throw new KnowledgeError(409, '请先确认此条目对当前规则仍然适用。')
+      if (!safeSummary(item, this.records, run, true)) unsafe()
+      this.db.prepare('UPDATE entries SET shared=1 WHERE id=?').run(id)
     })
   }
 
@@ -145,15 +234,21 @@ class KnowledgeStore {
         const prior = this.db.prepare('SELECT id,version FROM receipts WHERE fingerprint=?').get(key)
         if (prior) return { ...prior } as Receipt
       }
-      const existing = 'id' in change ? this.read(change.id, project) : undefined
+      const existing = 'id' in change ? this.read(change.id, run) : undefined
       if (existing && 'version' in change) {
-        if (existing.projectId !== project || (author === 'agent' && existing.author !== author)) missing()
+        if (
+          existing.projectId !== project ||
+          (author === 'agent' && (existing.author !== author || existing.state === 'inactive'))
+        )
+          missing()
         latest(existing, change.version)
       }
       const id = existing?.id ?? randomUUID()
       const now = Date.now()
       let version = existing?.version ?? 0
       if (change.text) {
+        if (change.text.script && ('kind' in change ? change.kind : existing?.kind) !== 'method')
+          throw new KnowledgeError(400, '只有方法 Skill 能附带脚本。')
         if (!safeSummary(change.text, this.records, run, author === 'user')) unsafe()
         version++
         if ('kind' in change) {
@@ -167,6 +262,9 @@ class KnowledgeStore {
         this.db
           .prepare('INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?)')
           .run(id, version, run.id, author, now, title, body, basis)
+        this.db
+          .prepare('INSERT INTO method_specs VALUES(?,?,?,?,?)')
+          .run(id, version, change.text.appliesTo ?? 'rules', rules(run), change.text.script ?? null)
       } else {
         this.db.prepare('DELETE FROM entries WHERE id=?').run(id)
       }

@@ -3,7 +3,8 @@ import type { IncomingMessage } from 'node:http'
 import https from 'node:https'
 import { BlockList, isIP, isIPv4, type LookupFunction } from 'node:net'
 import { json } from 'node:stream/consumers'
-import { privateContent } from './planner-data.ts'
+import { domainToUnicode } from 'node:url'
+import { publicTerms, safeOutbound } from './research-privacy.ts'
 
 type Work = {
   DOI?: unknown
@@ -48,7 +49,8 @@ export const publicAddress: LookupFunction = (host, _options, done) => {
   })
 }
 
-export function publicUrl(value: string, base?: URL) {
+export function publicUrl(value: string, base?: URL, privateInput?: unknown) {
+  if (!safeOutbound(value.split('#')[0], privateInput)) throw new Error()
   const url = new URL(value, base)
   // IP literals bypass https.request's lookup hook. The URL parser has
   // already normalized decimal, octal and hexadecimal IPv4 spellings.
@@ -64,11 +66,7 @@ export function publicUrl(value: string, base?: URL) {
   )
     throw new Error()
   url.hash = ''
-  const decoded = decodeURIComponent(url.href)
-  if (
-    privateContent(decoded, process.env.HG_CUSTOMIZATION_SEARCH_API_KEY) ||
-    /[\r\n@]|\bbearer\s|\bsk-[a-z0-9_-]+/i.test(decoded)
-  )
+  if (!safeOutbound(domainToUnicode(url.hostname) + url.pathname + url.search, privateInput))
     throw new Error()
   for (const name of url.searchParams.keys()) {
     const field = name.replace(/[-_.]/g, '')
@@ -106,8 +104,8 @@ async function get(url: URL, signal: AbortSignal, headers: Record<string, string
 
 // Every redirect gets a fresh URL check, DNS check and TLS connection. Neither
 // cookies nor search credentials are ever attached to document requests.
-export async function documentResponse(value: string, signal: AbortSignal) {
-  let url = publicUrl(value)
+export async function documentResponse(value: string, signal: AbortSignal, privateInput?: unknown) {
+  let url = publicUrl(value, undefined, privateInput)
   const visited = new Set<string>()
   // Same redirect limit as the Fetch standard, including changing redirect loops.
   while (!visited.has(url.href) && visited.size <= 20) {
@@ -118,7 +116,7 @@ export async function documentResponse(value: string, signal: AbortSignal) {
     response.destroy()
     if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0) || !response.headers.location)
       throw new Error()
-    url = publicUrl(response.headers.location, url)
+    url = publicUrl(response.headers.location, url, privateInput)
   }
   throw new Error()
 }
@@ -146,6 +144,7 @@ async function crossref<T>(path: string, signal: AbortSignal): Promise<T> {
 }
 
 export function search(query: string, offset: number, signal: AbortSignal) {
+  if (!publicTerms(query)) throw new Error()
   const params = new URLSearchParams({
     'query.bibliographic': query,
     filter: 'has-abstract:true',
@@ -156,10 +155,12 @@ export function search(query: string, offset: number, signal: AbortSignal) {
 }
 
 export function work(doi: string, signal: AbortSignal) {
+  if (!safeOutbound(doi)) throw new Error()
   return crossref<Work>('/' + encodeURIComponent(doi), signal)
 }
 
 export async function brave(query: string, offset: number, key: string, signal: AbortSignal) {
+  if (!publicTerms(query)) throw new Error()
   const url = new URL('https://api.search.brave.com/res/v1/web/search')
   url.search = new URLSearchParams({ q: query, offset: String(offset), text_decorations: 'false' }).toString()
   type SearchResult = { web?: { results?: { title?: unknown; url?: unknown; description?: unknown }[] } }

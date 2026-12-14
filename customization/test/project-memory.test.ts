@@ -210,3 +210,31 @@ test('specific candidate numbers select their own public comparisons without exp
     assert.deepEqual(await query(args), { records: [] })
   }
 })
+
+test('paused and previous reviews, installation trials and search credentials cannot leak through public aliases', async t => {
+  const previous = process.env.HG_CUSTOMIZATION_SEARCH_API_KEY
+  process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = 'PRIVATE search-credential-fixture'
+  t.after(() => {
+    if (previous === undefined) delete process.env.HG_CUSTOMIZATION_SEARCH_API_KEY
+    else process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = previous
+  })
+  const { db, query } = fixture(t, run('current', {
+    reservedChecks: [comparison('validation', 'PRIVATE pending')],
+    rounds: [{ candidate: 1, at: 5, feedback: 'PRIVATE pending feedback',
+      comparisons: [comparison('validation', 'PRIVATE round')] }],
+  }))
+  db.put(run('past', {
+    delivery: { trial: comparison('development', 'PRIVATE install') },
+    skills: [skill('PRIVATE search-credential-fixture'), skill('safe')],
+    comparisons: [
+      comparison('development', 'PRIVATE pending'),
+      comparison('regression', 'PRIVATE round'),
+      comparison('development', 'PRIVATE install'),
+      { ...comparison('development', '公开检查'), candidate: answer('PRIVATE pending feedback') },
+    ],
+  }))
+  const [detail] = (await query({ runId: 'past' })).records
+  assert.deepEqual(detail.skills, ['safe'])
+  assert.deepEqual((detail.examples as Comparison[]).map(x => x.candidate), [undefined])
+  assert.deepEqual(await query({ query: 'PRIVATE' }), { records: [] })
+})

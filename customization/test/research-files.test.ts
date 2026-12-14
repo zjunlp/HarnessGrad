@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import dns from 'node:dns'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readdir, rm, symlink, unlink } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import https, { type RequestOptions } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
-import type { Source } from '../contract.ts'
+import type { ResearchEvidence, Source } from '../contract.ts'
 import { analysisTool } from '../src/analysis-tool.ts'
-import { openResearchFile, researchTools } from '../src/research.ts'
+import { openResearchFile, researchTools, researchSession } from '../src/research.ts'
 
 const url = 'https://data.example.org/tide.csv'
 const csv = 'station,level\n潮位,5\n另站,8\n'
@@ -222,3 +222,104 @@ for path in (s["path"], s["text_path"]):
     assert.equal(await text(await openResearchFile(f.input.runId, f.sources[0])), csv)
   },
 )
+
+test('both search providers, public URLs and redirect targets reject private content before DNS', async (t) => {
+  const f = await fixture(t)
+  const privateInput = {
+    goal: '按青岚书店规则归类。代号：琉璃',
+    fileTask: { inputs: { 'stores.csv': '1,2' } },
+    trial: 'TX-8842 退货',
+    expected: '琥珀深紫',
+    reference: '请检查 ' + url,
+  }
+  const session = researchSession({ ...f.input, privateInput })
+  t.after(() => session.close())
+  const call = (name: string, args: Record<string, unknown>) =>
+    session.tools.find((tool) => tool.name === name)!.execute(args)
+  const keys = {
+    HG_CUSTOMIZATION_API_KEY: 'planner-fixture-key',
+    HG_CUSTOMIZATION_ACTOR_API_KEY: 'actor-fixture-key',
+    HG_CUSTOMIZATION_RESEARCH_BLOCKLIST: '银杏书店,白杨公司\nProject-Gnarled',
+  }
+  for (const [key, value] of Object.entries(keys)) {
+    const original = process.env[key]
+    process.env[key] = value
+    t.after(() => {
+      if (original === undefined) delete process.env[key]
+      else process.env[key] = original
+    })
+  }
+  const terms = [
+    'ＡＰＩ＿ＫＥＹ：abc',
+    '研究 138 9876 4321',
+    'person＠example.org',
+    '123456789012345678',
+    '公司内部资料',
+    '禁止外传',
+    '内部项目',
+    'Project Gnarled',
+    '银 杏 书 店',
+    '白杨公司',
+    secret,
+    'planner-fixture-key',
+    'actor-fixture-key',
+    privateInput.trial,
+    'tx8842',
+    privateInput.expected,
+    'user%2540example.org',
+    'password=123',
+    '员工工号 457',
+    '青岚书店 售后',
+    '代办 琉璃',
+    'stores.csv',
+  ]
+  for (const query of terms) {
+    for (const name of ['search_public_web', 'search_web'])
+      assert.match(JSON.stringify(await call(name, { query })), /error/, query)
+    const address = 'https://data.example.org/' + encodeURIComponent(encodeURIComponent(query))
+    assert.match(JSON.stringify(await call('download_source', { url: address })), /error/, query)
+  }
+  assert.equal(f.requests.length, 0)
+  f.options.location = 'https://catalog.example.org/' + encodeURIComponent('银杏书店')
+  await call('download_source', { url: 'https://data.example.org/redirect' })
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.sources.length, 0)
+  await call('download_source', { url })
+  assert.equal(f.sources[0].url, url)
+  assert.equal(f.requests.length, 2)
+})
+
+test('background downloads and read passages have integrity hashes and byte-range evidence', async (t) => {
+  const f = await fixture(t)
+  const evidence: ResearchEvidence[] = []
+  const session = researchSession({ ...f.input, evidence, onEvidence: (entry) => evidence.push(entry) })
+  t.after(() => session.close())
+  const call = (name: string, args: Record<string, unknown>) =>
+    session.tools.find((tool) => tool.name === name)!.execute(args)
+  const download = (await call('download_source', { url, background: true })) as { job: { id: string } }
+  const done = (await call('wait_research_job', { id: download.job.id })) as {
+    result: { id: string; evidenceId: string }
+  }
+  const { id } = done.result
+  const source = f.sources[0]
+  assert.equal(source.id, id)
+  assert.match(source.sha256!, /^[a-f0-9]{64}$/)
+  assert.equal(source.sha256, source.textSha256)
+  assert.equal(evidence[0].kind, 'document')
+  assert.equal(done.result.evidenceId, evidence[0].id)
+  const offset = Buffer.byteLength('station,level\n')
+  const read = (await call('read_source', { id, offset, length: 6 })) as { text: string; evidenceId: string }
+  assert.equal(read.text, '潮位')
+  assert.equal(read.evidenceId, evidence[1].id)
+  assert.deepEqual(source.passages, [{ offset, length: 6, excerpt: '潮位' }])
+  assert.equal(evidence[1].sha256, source.textSha256)
+  const folder = join(f.dir, 'sources/run-1', id)
+  for (const part of ['original', 'text.txt']) {
+    const path = join(folder, part)
+    await unlink(path)
+    await writeFile(path, csv.replace('5', '9'))
+  }
+  await assert.rejects(openResearchFile(f.input.runId, source))
+  assert.match(JSON.stringify(await call('read_source', { id, offset })), /error/)
+  assert.equal(evidence.length, 2)
+})

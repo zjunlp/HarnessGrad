@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { constants, createWriteStream } from 'node:fs'
 import { chmod, lstat, mkdir, open, realpath, rm, type FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path'
 import { getDefaultHighWaterMark } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { Source } from '../contract.ts'
-import { privateContent } from './planner-data.ts'
+import { firstSentence } from './research-evidence.ts'
+import { researchSecret } from './research-privacy.ts'
 import { documentResponse } from './research-client.ts'
 import { extractSource } from './research-extract.ts'
 
@@ -31,7 +32,25 @@ async function directory(runId: string, id?: string, create = false) {
   return dir
 }
 
-async function openPart(runId: string, source: Source, part: Part) {
+async function digest(file: FileHandle, signal?: AbortSignal) {
+  const hash = createHash('sha256')
+  const buffer = Buffer.alloc(getDefaultHighWaterMark(false))
+  let position = 0
+  for (;;) {
+    signal?.throwIfAborted()
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, position)
+    if (!bytesRead) break
+    hash.update(buffer.subarray(0, bytesRead))
+    position += bytesRead
+  }
+  return hash.digest('hex')
+}
+
+// Recheck changed files from their open descriptors. A paged read of the same
+// immutable file should not have to hash the whole document on every call.
+const checked = new WeakMap<Source, Partial<Record<Part, string>>>()
+
+async function openPart(runId: string, source: Source, part: Part, signal?: AbortSignal) {
   const path = join(await directory(runId, source.id), part)
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -43,6 +62,14 @@ async function openPart(runId: string, source: Source, part: Part) {
       (await realpath('/proc/self/fd/' + file.fd)) !== path
     )
       throw new Error()
+    const expected = part === 'original' ? source.sha256 : source.textSha256
+    if (expected) {
+      const key = [stats.dev, stats.ino, stats.ctimeMs, expected].join(':')
+      const seen = checked.get(source) ?? {}
+      if (seen[part] !== key && (await digest(file, signal)) !== expected) throw new Error()
+      seen[part] = key
+      checked.set(source, seen)
+    }
     return { file, size: stats.size }
   } catch (error) {
     await file.close()
@@ -57,16 +84,17 @@ export async function openResearchFile(runId: string, source: Source) {
   return file.createReadStream()
 }
 
-export async function sourceMounts(runId: string, sources: Source[]) {
+export async function sourceMounts(runId: string, sources: Source[], signal?: AbortSignal) {
   const args: string[] = []
   const handles: FileHandle[] = []
   const items = []
   try {
     for (const source of sources) {
+      signal?.throwIfAborted()
       if (!source.id) continue
       const root = '/sources/' + source.id
       for (const part of ['original', 'text.txt'] as const) {
-        const { file } = await openPart(runId, source, part)
+        const { file } = await openPart(runId, source, part, signal)
         // Child stdio slots 0–2 are reserved for the analysis worker.
         args.push('--ro-bind-fd', String(3 + handles.length), root + '/' + part)
         handles.push(file)
@@ -98,16 +126,16 @@ export async function passage(
   source: Source,
   offset = 0,
   length = getDefaultHighWaterMark(false),
+  signal?: AbortSignal,
 ) {
-  const { file, size } = await openPart(runId, source, 'text.txt')
+  const { file, size } = await openPart(runId, source, 'text.txt', signal)
   try {
     if (offset > size) throw new Error()
     const buffer = Buffer.alloc(Math.min(size - offset, length, getDefaultHighWaterMark(false)))
     const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
     const text = decoder.decode(buffer.subarray(0, bytesRead), { stream: offset + bytesRead < size })
-    if ((!text && offset < size) || privateContent(text, process.env.HG_CUSTOMIZATION_SEARCH_API_KEY))
-      throw new Error()
+    if ((!text && offset < size) || researchSecret(text)) throw new Error()
     const next = offset + Buffer.byteLength(text)
     return {
       id: source.id,
@@ -166,10 +194,11 @@ export async function download(
   value: string,
   signal: AbortSignal,
   codexBin?: string,
+  privateInput?: unknown,
 ): Promise<Source> {
   const limit = Number(process.env.HG_PREVIEW_DOWNLOAD_BYTES?.trim() || Number.MAX_SAFE_INTEGER)
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error()
-  const { response, url } = await documentResponse(value, signal)
+  const { response, url } = await documentResponse(value, signal, privateInput)
   const id = randomUUID()
   let dir: string | undefined
   try {
@@ -179,6 +208,7 @@ export async function download(
     dir = await directory(runId, id, true)
     const raw = join(dir, 'original')
     const text = join(dir, 'text.txt')
+    const rawHash = createHash('sha256')
     let bytes = 0
     await pipeline(
       response,
@@ -186,6 +216,7 @@ export async function download(
         for await (const chunk of chunks) {
           bytes += chunk.length
           if (bytes > limit) throw new Error()
+          rawHash.update(chunk)
           yield chunk
         }
       },
@@ -197,15 +228,23 @@ export async function download(
     await chmod(raw, 0o400)
     await chmod(text, 0o400)
     const title = metadata.title?.replace(/\s+/g, ' ').trim() || filename
-    if (privateContent(title, process.env.HG_CUSTOMIZATION_SEARCH_API_KEY)) throw new Error()
-    const source = { id, title, url: url.href, filename, mediaType: mime, bytes, excerpt: '' }
-    const first = await passage(runId, source)
-    source.excerpt =
-      new Intl.Segmenter(undefined, { granularity: 'sentence' })
-        .segment(first.text.trim())
-        [Symbol.iterator]()
-        .next()
-        .value?.segment.trim() ?? ''
+    if (researchSecret(title)) throw new Error()
+    const extracted = await open(text, constants.O_RDONLY | constants.O_NOFOLLOW)
+    const textSha256 = await digest(extracted, signal).finally(() => extracted.close())
+    const source = {
+      id,
+      title,
+      url: url.href,
+      filename,
+      mediaType: mime,
+      bytes,
+      excerpt: '',
+      sha256: rawHash.digest('hex'),
+      textSha256,
+      accessedAt: Date.now(),
+    }
+    const first = await passage(runId, source, 0, undefined, signal)
+    source.excerpt = firstSentence(first.text)
     signal.throwIfAborted()
     return source
   } catch (error) {

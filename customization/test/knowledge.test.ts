@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { request } from 'node:http'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import Fastify from 'fastify'
@@ -59,7 +60,7 @@ function fixture(t: TestContext, extra: Partial<Run> = {}) {
     records.close()
   })
   function agent(run: Run) {
-    const tools = knowledgeTools(run, records)
+    const tools = knowledgeTools(run, records, { signal: AbortSignal.timeout(20_000), onActivity: () => {} })
     return async (name: string, args: Record<string, unknown> = {}) => {
       const tool = tools.find((item) => item.name === name)
       assert.ok(tool, 'missing tool ' + name)
@@ -76,7 +77,7 @@ function fixture(t: TestContext, extra: Partial<Run> = {}) {
     assert.equal(response.headers['cache-control'], 'no-store')
     return response.json()
   }
-  return { first, a: agent(first), b: agent(next), c: agent(other), app, http, records }
+  return { first, a: agent(first), b: agent(next), c: agent(other), app, http, records, agent }
 }
 
 test('scoped agent CRUD, provenance, optimistic updates and private user-authored revisions', async (t) => {
@@ -304,4 +305,349 @@ test('without HG_PREVIEW_DIR each Records instance gets a separate ephemeral sto
   assert.deepEqual(await fixture(t).a('search_knowledge'), { items: [] })
   assert.deepEqual(await c('search_knowledge'), { items: [] })
   assert.deepEqual(readdirSync(path), [])
+})
+
+test('in-progress checks, past reviews, installation answers and the search key stay out of memory', async (t) => {
+  directory(t)
+  const previous = process.env.HG_CUSTOMIZATION_SEARCH_API_KEY
+  process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = 'redacted-search-credential-fixture'
+  t.after(() => {
+    if (previous === undefined) delete process.env.HG_CUSTOMIZATION_SEARCH_API_KEY
+    else process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = previous
+  })
+  const row = (name: string) => ({
+    kind: 'validation' as const,
+    source: 'agent' as const,
+    check: {
+      prompt: name + '输入',
+      expected: name + '答案',
+      match: 'exact' as const,
+      purpose: name + '目的',
+      label: name + '标签',
+    },
+    candidate: {
+      output: name + '候选',
+      artifacts: { 'out.csv': name + '输出文件' },
+      skillRead: true,
+      durationMs: 3,
+    },
+  })
+  const { a, b, http } = fixture(t, {
+    reservedChecks: [row('暂存')],
+    rounds: [{ candidate: 1, at: 1, feedback: '上次评审反馈', comparisons: [row('历史')] }],
+    delivery: { trial: row('交付') },
+  })
+  for (const body of [
+    '暂存输入',
+    '暂存答案',
+    '暂存输出文件',
+    '历史候选',
+    '历史输出文件',
+    '上次评审反馈',
+    '交付答案',
+    '交付输出文件',
+    'redacted-search-credential-fixture',
+  ]) {
+    assert.ok((await b('save_knowledge', { ...method, body })).error)
+    await http('', { ...method, runId: 'other-task', body }, 400)
+  }
+  assert.deepEqual(await a('search_knowledge'), { items: [] })
+})
+
+test('rule-bound entries require a per-project review, while unrelated methods remain usable', async (t) => {
+  directory(t)
+  const { a, c, records, agent, http } = fixture(t)
+  const scoped = await a('save_knowledge', { ...method, appliesTo: 'rules' })
+  const other = await a('save_knowledge', { ...method, title: '独立方法', appliesTo: 'general' })
+  await http('/' + scoped.id + '/share', { version: 1, shared: true })
+  const changed = run('revised', 'private-project', { reference: '新的处理要求' })
+  records.put(changed)
+  const next = agent(changed)
+  const row = (await next('search_knowledge')).items.find((item: any) => item.id === scoped.id)
+  assert.equal(row.state, 'review')
+  assert.equal((await next('read_knowledge', { id: row.id })).body, undefined)
+  assert.ok((await next('apply_method', scoped)).error)
+  assert.equal((await next('apply_method', other)).result, 'referenced')
+  await http('/' + scoped.id + '/review', { version: 2, runId: changed.id, enabled: true }, 409)
+  await http('/' + scoped.id + '/review', { version: 1, runId: changed.id, enabled: true })
+  assert.equal((await next('apply_method', scoped)).method.state, 'active')
+  assert.equal((await http('/project/revised/' + scoped.id)).item.reviewedAt > 0, true)
+  await http('/' + scoped.id + '/review', { version: 1, runId: 'other-task', enabled: false })
+  assert.ok((await c('apply_method', scoped)).error)
+  assert.equal((await next('apply_method', scoped)).result, 'referenced')
+  await http('/' + scoped.id + '/review', { version: 1, runId: changed.id, enabled: false })
+  assert.equal((await next('read_knowledge', { id: row.id })).state, 'inactive')
+  assert.ok((await next('delete_knowledge', scoped)).error)
+  assert.deepEqual((await c('search_knowledge')).items, [])
+  await http('/' + scoped.id + '/review', { version: 1, runId: changed.id, enabled: true })
+  assert.equal((await next('apply_method', scoped)).method.state, 'active')
+})
+
+test('an existing note cannot be used as an alias for later reserved data', async (t) => {
+  directory(t)
+  const { a, first, http, records, agent } = fixture(t)
+  const saved = await a('save_knowledge', { ...method, body: '后来独立验收的内容' })
+  await http('/' + saved.id + '/share', { shared: true, version: 1 })
+  const row = {
+    kind: 'validation' as const,
+    source: 'agent' as const,
+    check: {
+      prompt: '隐藏输入',
+      expected: '后来独立验收的内容',
+      purpose: '内部依据',
+      label: '内部标签',
+      match: 'exact' as const,
+    },
+  }
+  const other = run('private-two', 'other-project', { reservedChecks: [row] })
+  records.put(other)
+  const foreign = agent(other)
+  assert.deepEqual(await foreign('search_knowledge'), { items: [] })
+  assert.ok((await foreign('read_knowledge', { id: saved.id })).error)
+  assert.ok((await foreign('apply_method', saved)).error)
+  const project = await http('/project/private-two')
+  assert.doesNotMatch(JSON.stringify(project), /后来独立验收的内容/)
+  records.put({ ...first, reservedChecks: [row] })
+  assert.ok((await a('apply_method', saved)).error)
+})
+
+const script = [
+  'import os',
+  'assert "expected" not in globals() and "validation" not in globals()',
+  'assert not sources and "HG_PREVIEW_DIR" not in os.environ',
+  'print(trial.upper())',
+].join('\n')
+const native = {
+  skip:
+    process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Configure Bubblewrap for sandbox checks',
+}
+
+test('only the target project can grant script usage, tied to the exact method version', async (t) => {
+  directory(t)
+  const { a, c, http } = fixture(t)
+  const saved = await a('save_knowledge', { ...method, script })
+  const url = '/' + saved.id
+  const { id } = saved
+  assert.equal((await a('read_knowledge', { id })).script, script)
+  await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true }, 404)
+  await http(url + '/share', { version: 1, shared: true })
+  assert.equal((await c('read_knowledge', { id })).script, undefined)
+  assert.equal((await c('read_knowledge', { id })).authorized, false)
+  const probe = { ...saved, trial: 'abc', expected: 'ABC' }
+  assert.match((await c('test_method', probe)).error, /获准/)
+  assert.ok((await c('test_method', { ...probe, authorized: true })).error)
+  await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true })
+  assert.equal((await c('read_knowledge', { id })).authorized, true)
+  assert.match((await c('apply_method', saved)).error, /test_method/)
+  await http(url + '/share', { version: 1, shared: false })
+  await http(url + '/share', { version: 1, shared: true })
+  assert.equal((await c('read_knowledge', { id })).authorized, false)
+  await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true })
+  await a('revise_knowledge', { ...saved, ...summary, script: 'print(123)' })
+  assert.ok((await c('read_knowledge', { id })).error)
+  await http(url + '/share', { version: 2, shared: true })
+  assert.equal((await c('read_knowledge', { id })).authorized, false)
+  await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true }, 409)
+  assert.ok((await a('save_knowledge', { ...method, script, kind: 'experience' })).error)
+})
+
+test(
+  'synthetic method checks and live-input applications use the offline sandbox with separate evidence',
+  native,
+  async (t) => {
+    directory(t)
+    const { first, a, c, http } = fixture(t, {
+      trial: 'private-public-test',
+      validation: { prompt: '私有示例输入', expected: '私有示例答案' },
+    })
+    const saved = await a('save_knowledge', { ...method, script, appliesTo: 'general' })
+    assert.equal(saved.version, 1)
+    assert.match((await a('apply_method', saved)).error, /test_method/)
+    assert.ok((await a('save_knowledge', { ...method, script: 'print("私有示例答案")' })).error)
+    assert.ok((await a('test_method', { ...saved, trial: '私有示例输入', expected: 'expected' })).error)
+    assert.ok((await a('test_method', { ...saved, trial: 'abc', expected: '私有示例答案' })).error)
+    const probe = { ...saved, trial: 'synthetic', expected: 'SYNTHETIC' }
+    const failed = await a('test_method', { ...probe, expected: 'different' })
+    assert.equal(failed.result, 'mismatch', JSON.stringify(failed))
+    assert.match((await a('apply_method', saved)).error, /test_method/)
+    const tested = await a('test_method', probe)
+    assert.equal(tested.result, 'pass', JSON.stringify(tested))
+    for (let i = 0; i < 2; i++) {
+      const result = await a('apply_method', saved)
+      assert.equal(result.result, 'completed')
+      assert.equal(result.stdout, 'PRIVATE-PUBLIC-TEST\n')
+    }
+    const url = '/' + saved.id
+    const { item } = await http(url)
+    assert.equal(item.applications, 1)
+    assert.equal(item.lastTest.result, 'pass')
+    assert.equal(item.lastUse.result, 'completed')
+    assert.doesNotMatch(JSON.stringify(item), /synthetic|private-public-test|私有示例/i)
+    assert.doesNotMatch(JSON.stringify(first), /trial\.upper/)
+    await http(url + '/share', { version: 1, shared: true })
+    await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true })
+    assert.match((await c('apply_method', saved)).error, /test_method/)
+    assert.equal((await c('test_method', probe)).result, 'pass')
+    const applied = await c('apply_method', saved)
+    assert.equal(applied.result, 'completed')
+    assert.doesNotMatch(JSON.stringify(applied), /trial\.upper|private-public-test|original-task/i)
+    await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: false })
+    assert.match((await c('apply_method', saved)).error, /获准/)
+  },
+)
+
+test(
+  'the Console can try a saved script with an isolated example and no model request',
+  native,
+  async (t) => {
+    directory(t)
+    const { http } = fixture(t)
+    const saved = await http('', { runId: 'original-task', ...method, script })
+    const url = '/' + saved.id + '/test'
+    const sample = { runId: 'next-task', version: 1, trial: 'public', expected: 'PUBLIC' }
+    const outcome = await http(url, sample)
+    assert.equal(outcome.result, 'pass', JSON.stringify(outcome))
+    assert.equal((await http('/' + saved.id)).item.lastTest.result, 'pass')
+    await http(url, { ...sample, script: 'print(123)' }, 400)
+    await http(url, { ...sample, runId: 'other-task' }, 404)
+    await http('/' + saved.id + '/share', { version: 1, shared: true })
+    await http(url, { ...sample, runId: 'other-task' }, 403)
+    await http('/' + saved.id + '/authorize', { version: 1, enabled: false, runId: 'original-task' })
+    await http(url, sample, 403)
+  },
+)
+
+test('method evidence is a per-project count of complete public pairs only', async (t) => {
+  directory(t)
+  const { first, a, records, http } = fixture(t)
+  const saved = await a('save_knowledge', method)
+  await a('apply_method', saved)
+  const sample = {
+    kind: 'development' as const,
+    source: 'agent' as const,
+    check: {
+      prompt: '示例货物编号',
+      expected: '内部实际答案',
+      label: '样本',
+      purpose: '核实',
+      match: 'exact' as const,
+    },
+    original: { output: '内部旧稿', durationMs: 1, skillRead: null },
+    candidate: { output: '内部交付稿', durationMs: 1, skillRead: true },
+    originalVerdict: { status: 'fail' as const, reason: '内部说明' },
+    candidateVerdict: { status: 'pass' as const, reason: '内部说明' },
+  }
+  records.put({
+    ...first,
+    comparisons: [
+      sample,
+      { ...sample, original: undefined },
+      { ...sample, kind: 'validation', check: { ...sample.check, prompt: '独立输入甲' } },
+      { ...sample, candidateVerdict: { status: 'uncertain', reason: '无依据' } },
+      { ...sample, review: { status: 'revise', reason: '有争议' } },
+    ],
+  })
+  const item = (await http('/project/next-task/' + saved.id)).item
+  assert.deepEqual(item.publicResult, { runId: first.id, original: 0, candidate: 1, total: 1 })
+  assert.doesNotMatch(JSON.stringify(item), /内部|独立输入甲/)
+  await http('/' + saved.id + '/share', { version: 1, shared: true })
+  assert.equal((await http('/project/other-task/' + saved.id)).item.publicResult, undefined)
+})
+
+test('re-reading unchanged source bytes preserves validity and a changed digest requires review', async (t) => {
+  directory(t)
+  const source = { url: 'https://example.org/docs', title: '政策', excerpt: '公开文档', sha256: 'unchanged' }
+  const { a, agent } = fixture(t, { sources: [source] })
+  const saved = await a('save_knowledge', method)
+  const second = run('next-task', 'private-project', {
+    sources: [{ ...source, accessedAt: 42, id: 'download-b' }],
+  })
+  assert.equal((await agent(second)('apply_method', saved)).result, 'referenced')
+  second.sources![0].sha256 = 'correction'
+  assert.match((await agent(second)('apply_method', saved)).error, /重新确认/)
+})
+
+test(
+  'closing the request body on a local socket does not cancel an ongoing method test',
+  native,
+  async (t) => {
+    const path = directory(t)
+    const { app, a } = fixture(t)
+    const saved = await a('save_knowledge', { ...method, script })
+    const socketPath = join(path, 'test.sock')
+    await app.listen({ path: socketPath })
+    const payload = JSON.stringify({
+      version: 1,
+      runId: 'original-task',
+      trial: 'sample',
+      expected: 'SAMPLE',
+    })
+    const result = await new Promise<string>((resolve, reject) => {
+      const req = request(
+        {
+          method: 'POST',
+          path: '/api/preview/knowledge/' + saved.id + '/test',
+          socketPath,
+          agent: false,
+          signal: AbortSignal.timeout(5000),
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+        },
+        (response) => {
+          let body = ''
+          response.setEncoding('utf8')
+          response.on('data', (chunk) => {
+            body += chunk
+          })
+          response.on('end', () => resolve(body))
+          response.on('error', reject)
+        },
+      )
+      req.on('error', reject)
+      req.end(payload)
+    })
+    assert.equal(JSON.parse(result).result, 'pass')
+    await app.close()
+  },
+)
+
+test('a later private round on a third run blocks older shared text, including for other projects', async (t) => {
+  directory(t)
+  const { a, b, c, http, records } = fixture(t)
+  const saved = await a('save_knowledge', { ...method, basis: '旧时公开的证据' })
+  await http('/' + saved.id + '/share', { version: 1, shared: true })
+  assert.equal((await c('read_knowledge', { id: saved.id })).basis, '旧时公开的证据')
+  records.put(
+    run('future', 'private-project', {
+      rounds: [{ candidate: 1, at: 1, feedback: '旧时公开的证据', comparisons: [] }],
+    }),
+  )
+  assert.deepEqual(await b('search_knowledge'), { items: [] })
+  assert.deepEqual(await c('search_knowledge'), { items: [] })
+  assert.ok((await c('apply_method', saved)).error)
+  assert.doesNotMatch(JSON.stringify(await http('/project/other-task')), /旧时公开的证据/)
+})
+
+test('revoking permission during an execution discards its output and result', native, async (t) => {
+  directory(t)
+  const { a, http, records } = fixture(t)
+  const saved = await a('save_knowledge', {
+    ...method,
+    script: 'import time\ntime.sleep(0.3)\nprint("TRANSIENT-OUTPUT")',
+  })
+  const url = '/' + saved.id
+  await http(url + '/share', { shared: true, version: 1 })
+  const target = { runId: 'other-task', version: 1 }
+  await http(url + '/authorize', { ...target, enabled: true })
+  const start = Promise.withResolvers<void>()
+  const tool = knowledgeTools(records.get('other-task')!, records, {
+    signal: AbortSignal.timeout(5000),
+    onActivity: () => start.resolve(),
+  }).find((item) => item.name === 'test_method')!
+  const pending = tool.execute({ ...saved, trial: 'example', expected: 'TRANSIENT-OUTPUT' })
+  await start.promise
+  await http(url + '/authorize', { ...target, enabled: false })
+  const result = await pending
+  assert.match(JSON.stringify(result), /获准/)
+  assert.doesNotMatch(JSON.stringify(result), /TRANSIENT-OUTPUT/)
+  assert.equal((await http('/project/other-task' + url)).item.lastTest, undefined)
 })

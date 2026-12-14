@@ -33,6 +33,7 @@ export interface ResearchEvidence {
   length?: number
   sha256?: string
   sourceIds?: string[]
+  code?: string
   at: number
 }
 export interface ResearchJob {
@@ -129,6 +130,7 @@ export interface Comparison {
   error?: string
 }
 export interface Attempt {
+  citations?: { component: string; evidenceId: string; claim: string }[]
   comparisons?: Comparison[]
   reason: string
   changes: string[]
