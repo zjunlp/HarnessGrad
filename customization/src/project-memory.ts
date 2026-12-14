@@ -9,12 +9,16 @@ const pageSize = 5
 
 // Only scalar text is eligible. Reject the whole field on credential or reasoning markers,
 // including in the search index. The session boundary checks the active planner key again.
-function publicText(value: unknown) {
+export function publicText(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) return
   if (
-    privateContent(value, process.env.HG_CUSTOMIZATION_API_KEY) ||
-    privateContent(value, process.env.HG_CUSTOMIZATION_ACTOR_API_KEY) ||
-    /\b(?:bearer\s+\S+|sk-[a-z0-9_-]{8,})|(?:api[_-]?key|authorization|(?:access[_-]?|refresh[_-]?)?token|password|secret|密钥|口令)["']?\s*[:=：]/i.test(
+    privateContent(value, process.env.HG_CUSTOMIZATION_API_KEY?.trim()) ||
+    privateContent(value, process.env.HG_CUSTOMIZATION_ACTOR_API_KEY?.trim()) ||
+    /\b(?:bearer\s+\S+|sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9]{20,}|github_pat_\w+|AKIA[A-Z0-9]{16})/i.test(
+      value,
+    ) ||
+    /-----BEGIN [^\n]*PRIVATE KEY-----|\b\w{1,40}:\/\/[^\s/:]+:[^\s/]+@/i.test(value) ||
+    /(?:api[_-]?key|authorization|(?:access[_-]?|refresh[_-]?)?token|password|secret|密钥|口令)["']?\s*[:=：]/i.test(
       value,
     )
   )
