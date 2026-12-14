@@ -8,7 +8,8 @@ import type { AgentStep, Comparison, Run } from '../../../../../customization/co
 import { finished, problem, runHref, runsPath, stageLabel, type RunControl } from './service';
 import { canResume, elapsedTime } from './previewState';
 import PreviewCases, { DeliveryChecks, ReviewRounds } from './PreviewCases';
-import PreviewSkills, { components, selectedRevision } from './PreviewSkills';
+import PreviewSkills, { selectedRevision } from './PreviewSkills';
+import { componentLabel, components } from './componentTypes';
 import './results.css';
 
 type RunProps = {
@@ -75,8 +76,8 @@ function AgentActions({ steps, active, time }: {
   const labels: Record<string, string> = {
     prepare_trial: t('Prepare a trial', '准备试用'),
     propose_candidate: t('Propose a revision', '提出改动'),
-    inspect_skill: t('Inspect a Skill', '查看组件'),
-    search_skills: t('Search Skills', '查找组件'),
+    inspect_skill: t('Inspect a component', '查看组件'),
+    search_skills: t('Search components', '查找组件'),
     recall_project: t('Review project history', '查阅项目经验'),
     search_knowledge: t('Find methods and experience', '检索方法与经验'),
     read_knowledge: t('Read an entry', '查看知识条目'),
@@ -325,14 +326,16 @@ function RevisionEvidence({ run }: {run: Run}) {
     <table className="mt-2 w-full text-start text-sm">
       <thead className="text-muted"><tr>
         <th className="text-start">{t('Revision', '版本')}</th>
-        <th className="text-start">{t('Skills', '插件')}</th>
+        <th className="text-start">{t('Components', '组件')}</th>
         <th>{t('Trials passed', '公开试用通过')}</th>
         <th>{t('Review cases passed', '复核通过')}</th>
       </tr></thead>
       <tbody>{attempts.map((attempt, i) => <tr key={i} data-revision={i + 1} className="border-t border-line">
         <td className="py-2">{t(`Revision ${i + 1}`, `第 ${i + 1} 版`)}
           {chosen === i + 1 && <span className="ms-2 text-accent-ink">{t('Selected', '选中')}</span>}</td>
-        <td>{attempt.skills.map(skill => skill.name).join(', ')}</td>
+        <td>{attempt.skills.map(skill => <div key={skill.name}>
+          {skill.name} <span className="text-xs text-muted">{componentLabel(skill.kind, t)}</span>
+        </div>)}</td>
         <td className="text-center tabular-nums">{score(attempt.comparisons ?? [])}</td>
         <td className="text-center tabular-nums">{score(reviews(i + 1))}</td>
       </tr>)}</tbody>
@@ -395,7 +398,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
           {(!!skills.length || !!count) && <button className="btn" id="preview-skill" type="button" aria-haspopup="dialog"
             onClick={() => setDialog('skill')}>
             {retained && count ? t(`View ${count} trial candidate${count === 1 ? '' : 's'}`, `查看 ${count} 个候选版本`)
-              : count ? t('Changes and files', '改动与文件') : t('View Skill', '查看 Skill')}
+              : count ? t('Changes and files', '改动与文件') : t('View components', '查看组件')}
           </button>}
           {run.stage === 'waiting' && <button type="button" className="btn btn--primary" id="preview-clarify" aria-haspopup="dialog"
             onClick={() => setDialog({ reuseSkill: false, clarify: true })}>{t('Reply', '补充信息')}</button>}

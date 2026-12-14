@@ -46,7 +46,7 @@ export function unusedTools(skills: Skill[], omit: string) {
   for (const name of removed) {
     const deps = skills.find(skill => skill.name === name)?.requires ?? [];
     for (const dep of deps) {
-      if (!skills.some(skill => skill.name === dep.name && skill.kind === 'tool')) continue;
+      if (!skills.some(skill => skill.name === dep.name && (skill.kind === 'tool' || skill.kind === 'mcp'))) continue;
       if (!skills.some(skill => !removed.has(skill.name) && skill.requires?.some(row => row.name === dep.name))) {
         removed.add(dep.name);
       }

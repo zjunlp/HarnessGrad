@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Copyable } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
-import type { Answer, Comparison, Run, TaskReview, Verdict } from '../../../../../customization/contract';
+import type { Answer, Comparison, Run, Skill, TaskReview, Verdict } from '../../../../../customization/contract';
+import { components, deliveryConfigs, usageLabel } from './componentTypes';
 import { finished } from './service';
 import { FileContents } from './PreviewFiles';
 
@@ -71,14 +72,16 @@ function Outcome({ row, active, originalOnly }: { row: Comparison; active: boole
   return <span>{t('Unverified', '未判定')}</span>;
 }
 
-function Execution({ answer }: { answer: Answer }) {
+function Execution({ answer, skills }: { answer: Answer; skills?: Skill[] }) {
   const { t } = useI18n();
   const commands = answer.commands ?? [];
   const failed = commands.filter(command => command.exitCode !== null && command.exitCode !== 0);
   return <div className="mt-3 grid gap-1 text-xs text-muted">
-    {answer.skillReads?.length ? <span>{t('Read', '已读取')} {answer.skillReads.join(t(', ', '、'))}</span>
-      : answer.skillRead === true ? <span>{t('Read SKILL.md', '已读取 SKILL.md')}</span>
-      : answer.skillRead === false && <span>{t('No confirmed read of SKILL.md', '未确认读取 SKILL.md')}</span>}
+    {answer.skillReads?.length ? answer.skillReads.map((name, i) => <span key={i} data-component-used={name}>
+      {usageLabel(skills?.find(item => item.name === name), t)} <code>{name}</code>
+    </span>)
+      : answer.skillRead === true ? <span>{t('Component use confirmed', '已确认使用组件')}</span>
+      : answer.skillRead === false && <span>{t('No confirmed component use', '未确认使用组件')}</span>}
     {commands.length > 0 && <details>
       <summary className="w-fit hover:text-accent-ink">
         {t('Commands', '执行命令')} {commands.length}
@@ -96,8 +99,8 @@ function Execution({ answer }: { answer: Answer }) {
   </div>;
 }
 
-export function AnswerBody({ answer, verdict, id, original = false }: {
-  answer: Answer; verdict?: Verdict; id?: string; original?: boolean;
+export function AnswerBody({ answer, verdict, id, skills, original = false }: {
+  answer: Answer; verdict?: Verdict; id?: string; skills?: Skill[]; original?: boolean;
 }) {
   const { t, language } = useI18n();
   return <>
@@ -113,7 +116,7 @@ export function AnswerBody({ answer, verdict, id, original = false }: {
       <p className="whitespace-pre-wrap text-muted">{verdict.reason}</p>
     </div>}
     <div className="flex flex-wrap items-start justify-between gap-x-2">
-      <Execution answer={answer} />
+      <Execution answer={answer} skills={skills} />
       <span className="mt-2 ms-auto text-xs text-muted tabular-nums">
         <Copyable value={answer.output} label={original ? t('Copy original answer', '复制原版回答') : t('Copy candidate answer', '复制候选回答')}>
           {(answer.durationMs / 1000).toLocaleString(language, { maximumFractionDigits: 1 })}{t('s', ' 秒')}
@@ -123,7 +126,9 @@ export function AnswerBody({ answer, verdict, id, original = false }: {
   </>;
 }
 
-function Pair({ run, row, archived = false, delivery = false }: { run: Run; row?: Comparison; archived?: boolean; delivery?: boolean }) {
+function Pair({ run, row, skills, archived = false, delivery = false }: {
+  run: Run; row?: Comparison; skills?: Skill[]; archived?: boolean; delivery?: boolean;
+}) {
   const { t } = useI18n();
   const ablation = row?.kind === 'ablation' || Boolean(run.omitSkill);
   const prompt = row ? row.check.prompt : run.trial;
@@ -139,7 +144,7 @@ function Pair({ run, row, archived = false, delivery = false }: { run: Run; row?
   const candidateOnly = delivery && !original && !!candidate;
   const after = delivery ? t('Reinstalled version', '重装后') : ablation
     ? t('Without', '移除') + ' ' + (run.omitSkill || t('one component', '一个组件'))
-      + (run.pruneUnusedTools ? t(' and unused tools', ' 及不再使用的工具') : '')
+      + (run.pruneUnusedTools ? t(' and unused tools or services', ' 及不再被引用的工具或服务') : '')
     : archived || run.stage === 'unchanged' ? t('Candidate', '候选版本') : t('After customization', '定制后');
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -175,7 +180,7 @@ function Pair({ run, row, archived = false, delivery = false }: { run: Run; row?
         return <article key={index} data-verdict={verdict?.status} className={'card preview-output ' + (index ? 'preview-output--candidate' : '')}>
           <h3 className="mb-3 border-b border-line pb-3 text-base font-semibold">{heading}</h3>
           {answer ? <AnswerBody id={archived ? undefined : index ? 'preview-candidate' : 'preview-original'} answer={answer} original={!index}
-            verdict={verdict} />
+            verdict={verdict} skills={index ? skills : undefined} />
             : <p className="py-6 text-center text-sm text-muted" role="status">
               {run.stage === 'paused' ? t('Paused', '已暂停')
                 : active && !row?.error ? t('Waiting for an answer…', '等待回答…') : t('No answer recorded.', '没有收到回答。')}
@@ -186,15 +191,15 @@ function Pair({ run, row, archived = false, delivery = false }: { run: Run; row?
   </div>;
 }
 
-export function RevisionCases({ run, rows }: { run: Run; rows: Comparison[] }) {
+export function RevisionCases({ run, rows, skills }: { run: Run; rows: Comparison[]; skills: Skill[] }) {
   const { t } = useI18n();
   return <div id="preview-revision-cases" className="grid min-w-0 gap-2">
     <h3 className="font-semibold">{t('Public trials for this revision', '本版公开试用')}</h3>
-    <SavedCases run={run} rows={rows} />
+    <SavedCases run={run} rows={rows} skills={skills} />
   </div>;
 }
 
-function SavedCases({ run, rows }: { run: Run; rows: Comparison[] }) {
+function SavedCases({ run, rows, skills }: { run: Run; rows: Comparison[]; skills?: Skill[] }) {
   const { t } = useI18n();
   return <>{rows.map((row, i) => <details key={i} className="preview-revision-case">
       <summary>
@@ -204,7 +209,7 @@ function SavedCases({ run, rows }: { run: Run; rows: Comparison[] }) {
           <Outcome row={row} active={false} originalOnly={!row.candidate} />
         </span>
       </summary>
-      <Pair run={run} row={row} archived />
+      <Pair run={run} row={row} skills={skills} archived />
     </details>)}</>;
 }
 
@@ -223,7 +228,7 @@ export function ReviewRounds({ run }: { run: Run }) {
           <time className="text-xs text-muted">{time.format(at)}</time>
         </div>
         {feedback && <p className="whitespace-pre-wrap text-muted">{feedback}</p>}
-        <SavedCases run={run} rows={comparisons} />
+        <SavedCases run={run} rows={comparisons} skills={run.attempts?.[candidate - 1]?.skills} />
       </li>)}
     </ol>
   </details>;
@@ -234,6 +239,7 @@ export function DeliveryChecks({ run }: { run: Run }) {
   if (!run.delivery) return null;
   const checks = { install: t('Install', '安装'), smoke: t('Test run', '实测'), remove: t('Remove', '卸载') };
   const { trial } = run.delivery;
+  const configs = deliveryConfigs(run);
   const failed = Object.values(run.delivery).includes('fail');
   return <details id="preview-delivery" className="preview-goal-details text-sm">
     <summary className={failed ? 'text-bad' : 'text-accent-ink'}>
@@ -250,7 +256,10 @@ export function DeliveryChecks({ run }: { run: Run }) {
         </span>;
       })}
     </div>
-    {trial && <div className="mt-3"><Pair run={run} row={trial} archived delivery /></div>}
+    {!!configs.length && <p className="mt-3 text-muted">
+      {t('Configuration at ZIP root', 'ZIP 根目录配置')} <code>{configs.join(t(', ', '、'))}</code>
+    </p>}
+    {trial && <div className="mt-3"><Pair run={run} row={trial} skills={components(run)} archived delivery /></div>}
   </details>;
 }
 
@@ -292,7 +301,7 @@ export default function PreviewCases({ run }: { run: Run }) {
           <span className="line-clamp-2 text-sm font-medium">{item.check.label || item.check.prompt}</span>
         </button>)}
       </div>}
-      <Pair key={keys[current]} run={run} row={row} />
+      <Pair key={keys[current]} run={run} row={row} skills={components(run)} />
     </div>
   </section>;
 }

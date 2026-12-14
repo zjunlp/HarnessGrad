@@ -1,0 +1,82 @@
+import type { CatalogEntry, Harness, Run, Skill } from '../../../../../customization/contract';
+import type { ComponentKind } from '../../../../../customization/src/component-contract';
+
+type Translate = (en: string, zh: string) => string;
+
+export function components(run: Run) {
+  return run.skills ?? (run.skill ? [run.skill] : []);
+}
+
+export function deliveryConfigs(run: Run) {
+  if (run.stage !== 'ready' || !run.downloadUrl) return [];
+  const kinds = new Set(components(run).map(item => item.kind));
+  return [...(kinds.has('instruction') ? ['AGENTS.md'] : []), ...(kinds.has('mcp') ? ['codex-mcp.toml'] : [])];
+}
+
+// Interpret a recorded name only against its own revision. A tool's SKILL.md
+// read does not prove that the script ran, nor does a load prove improvement.
+export function usageLabel(item: Skill | undefined, t: Translate) {
+  if (!item) return t('Component used', '已使用组件');
+  return {
+    instruction: t('Instructions loaded', '已加载指令'),
+    mcp: t('MCP called', '已调用 MCP'),
+    reference: t('Reference read', '已读取资料'),
+    template: t('Template read', '已读取模板'),
+    skill: t('Skill read', '已读取技能'),
+    tool: t('Tool instructions read', '已读取工具说明'),
+  }[item.kind ?? 'skill'];
+}
+
+export function componentLabel(kind: ComponentKind = 'skill', t: Translate) {
+  return {
+    skill: t('Skill', '技能'),
+    instruction: t('Project instructions', '项目指令'),
+    reference: t('Reference', '参考资料'),
+    template: t('Output template', '输出模板'),
+    tool: t('Python tool', 'Python 工具'),
+    mcp: t('Local MCP server', '本地 MCP 服务'),
+  }[kind];
+}
+
+export function componentUsage(kind: ComponentKind = 'skill', t: Translate) {
+  return {
+    skill: t('Read SKILL.md for the workflow.', '按需读取 SKILL.md 中的操作步骤。'),
+    instruction: t('Merge into AGENTS.md at the project root to load at session start.', '合并到项目根目录的 AGENTS.md 后，会话启动时自动加载。'),
+    reference: t('Consult the reference file as needed.', '按需查阅资料文件。'),
+    template: t('Use the template file to format the output.', '按模板文件组织输出。'),
+    tool: t('Run the Python script as needed.', '按需运行 Python 脚本。'),
+    mcp: t('Codex only. The local stdio server in codex-mcp.toml requires Linux, Bubblewrap and the Python 3 standard library.',
+      '仅支持 Codex。codex-mcp.toml 中的本地服务通过标准输入输出通信，需要 Linux、Bubblewrap 和 Python 3 标准库。'),
+  }[kind];
+}
+
+export const harnessName = (harness: Harness) => harness === 'pi' ? 'Pi' : 'Codex';
+
+export function requiredHarness(component?: CatalogEntry['component']) {
+  return component?.kind === 'mcp' ? 'codex' : component?.runtime?.harness;
+}
+
+export function harnessLimit(component: CatalogEntry['component'], t: Translate) {
+  const required = requiredHarness(component);
+  return required ? t(harnessName(required) + ' only', '仅支持 ' + harnessName(required)) : undefined;
+}
+
+export function incompatibleWith(skills: Skill[], harness: Harness) {
+  return skills.find(skill => {
+    const required = requiredHarness(skill);
+    return required && required !== harness;
+  });
+}
+
+// RegistryEntry.kind describes the import source (GitHub, ZIP, etc.). Only
+// component.kind describes what the agent can use. Legacy rows are Skills.
+export function matchesComponent(entry: CatalogEntry, kind: string, search: string, t: Translate, extra: unknown[] = []) {
+  const type = entry.component?.kind ?? 'skill';
+  if (kind && type !== kind) return false;
+  const term = search.trim().toLowerCase();
+  if (!term) return true;
+  return [entry.id, entry.name, entry.description, entry.source, entry.author, entry.license,
+    entry.upstreamId, entry.component?.derivedFrom?.id, entry.component?.derivedFrom?.source, entry.component?.entry,
+    type, componentLabel(type, t), requiredHarness(entry.component), ...(entry.tags ?? []), ...extra]
+    .join(' ').toLowerCase().includes(term);
+}

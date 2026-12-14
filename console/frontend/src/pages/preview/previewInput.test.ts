@@ -292,3 +292,56 @@ test('the queue clock excludes waiting time for new and resumed jobs', () => {
   assert.equal(elapsedTime({ ...queued, elapsedMs: 2400 }, 120000), 2400);
   assert.equal(elapsedTime({ ...queued, elapsedMs: 2400, resumedAt: 119000 }, 120000), 3400);
 });
+
+const { componentLabel, componentUsage, usageLabel, requiredHarness, incompatibleWith, matchesComponent, deliveryConfigs } =
+  await import(new URL('./componentTypes.ts', import.meta.url).href) as typeof import('./componentTypes');
+const zh = (_en: string, text: string) => text;
+const en = (text: string) => text;
+
+test('catalog and registry distinguish six component types from import sources and handle older Skills', () => {
+  const entry = { id: 'doc@1', name: 'doc', version: '1', description: 'Example', source: 'sample-repo', kind: 'github' };
+  assert.equal(matchesComponent(entry, 'skill', '', zh), true);
+  assert.equal(matchesComponent(entry, 'instruction', '', zh), false);
+  const kinds = ['skill', 'instruction', 'reference', 'template', 'tool', 'mcp'] as const;
+  assert.equal(new Set(kinds.map(kind => componentLabel(kind, zh))).size, kinds.length);
+  for (const kind of kinds) {
+    const row = { ...entry, component: { kind } };
+    assert.equal(matchesComponent(row, kind, componentLabel(kind, zh), zh), true);
+    assert.equal(matchesComponent(row, kind, kind.toUpperCase(), en), true);
+    assert.equal(matchesComponent(row, '', 'sample-repo', en), true);
+    assert.equal(matchesComponent(row, 'github', '', en), false);
+  }
+  const entryFile = { ...entry, component: { kind: 'template' as const, entry: 'assets/table.csv' } };
+  assert.equal(matchesComponent(entryFile, 'template', 'table.csv', zh), true);
+  assert.equal(matchesComponent(entryFile, 'reference', 'table.csv', zh), false);
+});
+
+test('MCP requires Codex and pruning follows only newly orphaned services and tools', () => {
+  const service: Skill = { name: 'local', kind: 'mcp', entry: 'scripts/local.py', summary: '', markdown: '' };
+  const source: Skill = { name: 'data', kind: 'reference', entry: 'references/a.csv', summary: '', markdown: '' };
+  const consumer: Skill = { name: 'report', summary: '', markdown: '', requires: [{ name: 'local' }, { name: 'data' }] };
+  const skills = [consumer, source, service];
+  assert.equal(requiredHarness(service), 'codex');
+  assert.equal(incompatibleWith(skills, 'pi'), service);
+  assert.equal(incompatibleWith(skills, 'codex'), undefined);
+  assert.equal(requiredHarness({ runtime: { harness: 'pi' } }), 'pi');
+  assert.deepEqual(unusedTools(skills, consumer.name), ['local']);
+  assert.deepEqual(unusedTools([...skills, { ...consumer, name: 'other' }], consumer.name), []);
+  assert.deepEqual(requiredBy(skills, service.name), [consumer.name]);
+});
+
+test('component evidence distinguishes loads, reads and calls and describes configs only for actual deliveries', () => {
+  const mk = (kind: Skill['kind']): Skill => ({ name: kind ?? 'legacy', kind, markdown: '', summary: '' });
+  assert.match(usageLabel(mk('instruction'), en), /loaded/);
+  assert.match(usageLabel(mk('template'), en), /Template read/);
+  assert.match(usageLabel(mk('reference'), en), /Reference read/);
+  assert.match(usageLabel(mk('tool'), en), /instructions read/);
+  assert.match(usageLabel(mk('mcp'), en), /MCP called/);
+  assert.equal(usageLabel(undefined, en), 'Component used');
+  assert.match(componentUsage('mcp', zh), /Codex/);
+  const delivery = { ...parent, skills: [mk('instruction'), mk('instruction'), mk('mcp')], downloadUrl: '/download' };
+  assert.deepEqual(deliveryConfigs(delivery), ['AGENTS.md', 'codex-mcp.toml']);
+  assert.deepEqual(deliveryConfigs({ ...delivery, stage: 'unchanged' }), []);
+  assert.deepEqual(deliveryConfigs({ ...delivery, downloadUrl: undefined }), []);
+  assert.deepEqual(deliveryConfigs({ ...parent, skill: mk(undefined), downloadUrl: '/download' }), []);
+});

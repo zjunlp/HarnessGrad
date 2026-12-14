@@ -49,8 +49,8 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
           '填写出错的任务，再用另一条原先通过的验收题检查有无退步。')
         : files ? t('The designer sees the expected files. The answering model gets the task, inputs and output paths.',
           '定制 Agent 可查看预期文件。答题模型只收到任务、输入文件和交付路径。')
-        : required ? t('Both versions get this input. The example can be used for development. Skills stay fixed.',
-          '试用题可用于定制。两版收到同一条输入，本次不改 Skill。')
+        : required ? t('Both versions get this input. The example can be used for development. Components stay fixed.',
+          '试用题可用于定制。两版收到同一条输入，本次不改组件。')
           : t('The customization agent sees this example and expected result. Leave the input blank to generate one.',
             '定制 Agent 能看到试用题和预期结果。留空时自动出题。')}
     </p>}
@@ -134,8 +134,8 @@ export function ReferenceField({ draft, update, busy, remove, autoFocus, onReadi
       {remove && <Remove onClick={remove} disabled={busy} label={t('Remove reference', '移除参考资料')} />}
     </div>
     <p className="field__hint" id="preview-reference-hint">
-      {t('TXT, Markdown or CSV. The agent can write these rules into Skills. The source text is not sent directly to the answering model.',
-        '支持 TXT、Markdown 和 CSV。定制 Agent 可将规则写进 Skill，资料原文不直接发给答题模型。')}
+      {t('TXT, Markdown or CSV. The agent can use this material to create components.',
+        '支持 TXT、Markdown 和 CSV。定制 Agent 可用这些资料创建组件。')}
     </p>
     <textarea className="textarea bg-inset text-sm" id="preview-reference" rows={4} value={draft.reference}
       readOnly={busy} autoFocus={autoFocus} aria-describedby="preview-reference-hint" onChange={event => {

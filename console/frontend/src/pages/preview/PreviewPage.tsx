@@ -69,7 +69,7 @@ function Header({ runId, projectId, offline, onRegistryClose }: {
   const { t } = useI18n();
   const title = t('Quick customization', '快速定制');
   const [panel, setPanel] = useState<'library' | 'knowledge'>();
-  const titles = { library: t('Skill library', '技能管理'), knowledge: t('Methods and experience', '方法与经验') };
+  const titles = { library: t('Plugin library', '插件管理'), knowledge: t('Methods and experience', '方法与经验') };
   function close() {
     if (panel === 'library') onRegistryClose?.();
     setPanel(undefined);

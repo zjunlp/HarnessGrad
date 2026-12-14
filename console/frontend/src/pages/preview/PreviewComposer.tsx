@@ -8,6 +8,7 @@ import { useResource } from '../../core/resources';
 import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
 import type { Harness, Run, RunSummary, Status } from '../../../../../customization/contract';
 import PreviewCatalog from './PreviewCatalog';
+import { components, harnessName, incompatibleWith, requiredHarness } from './componentTypes';
 import { CaseFields, ReferenceField } from './PreviewFields';
 import { baselines, changeTrial, checkIssue, harnessOptions, initialInput, startRequest, unusedTools, type Draft, type Edit } from './previewInput';
 import { beginSubmission, completeSubmission, receipts, type Submission } from './previewOperations';
@@ -102,7 +103,14 @@ export default function PreviewComposer(props: ComposerProps) {
   const defaultHarness = options.find(row => row.id === 'codex' && row.versions.length)?.id
     ?? options.find(row => row.versions.length)?.id ?? 'codex';
   const harness = choice ?? defaultHarness;
-  const label = harness === 'pi' ? 'Pi' : 'Codex';
+  const label = harnessName(harness);
+  const fixed = reuseSkill && parent ? components(parent) : [];
+  function incompatibility(target: Harness) {
+    const item = incompatibleWith(fixed, target);
+    if (!item) return;
+    const allowed = harnessName(requiredHarness(item)!);
+    return t(item.name + ' requires ' + allowed, item.name + ' 仅支持 ' + allowed);
+  }
   const versions = options.find(row => row.id === harness)?.versions ?? [];
   const selected = version || versions[0] || '';
   const choices = parent ? baselines(history.data ?? [], parent, harness, selected) : [];
@@ -120,7 +128,7 @@ export default function PreviewComposer(props: ComposerProps) {
     : reuseSkill ? t('Compare answers', '开始对比') : t('Start customization', '开始定制');
   const unavailable = status.error ? problem(status.error, t('Could not check service status.', '无法获取服务状态。'))
     : config && !config.available ? config.problem || t('Customization unavailable.', '定制服务暂不可用。') : '';
-  const invalid = missing ? t(`This ${label} version is no longer installed.`, `这个 ${label} 版本已不在安装列表中。`)
+  const invalid = incompatibility(harness) || (missing ? t(`This ${label} version is no longer installed.`, `这个 ${label} 版本已不在安装列表中。`)
     : missingBaseline ? history.loading ? t('Checking baseline…', '正在核对对照版本…')
       : t('Choose an available baseline.', '请选择可用的对照版本。')
     : !draft.files && draft.expected.trim() && !draft.trial.trim() ? t('Add the input for this expected result.', '请补充这份预期结果对应的试用输入。')
@@ -134,7 +142,7 @@ export default function PreviewComposer(props: ComposerProps) {
         path: t('Use a relative file name with no hidden paths.', '请填写文件名或相对路径，不能使用隐藏路径。'),
         collision: t('Use a different path for each input and output file.', '输入文件和预期文件的路径不能重复。'),
         binary: t('Use UTF-8 text files.', '请使用 UTF-8 文本文件。'),
-      }[issue] : '';
+      }[issue] : '');
   const requirement = status.loading ? t('Checking service…', '正在检查服务…')
     : unavailable || invalid || (!draft.goal.trim() ? t('Enter a goal', '请填写定制需求')
       : clarify && !draft.reply.trim() ? t('Reply to the question', '请补充问题的答案')
@@ -233,7 +241,7 @@ export default function PreviewComposer(props: ComposerProps) {
         {!!tools.length && tools.length + 1 < (parent?.skills?.length ?? 0) && <label className="mt-2 flex items-start gap-2 text-sm [overflow-wrap:anywhere]">
           <input type="checkbox" id="preview-prune-tools" className="mt-1" disabled={busy} checked={draft.pruneUnusedTools}
             onChange={event => update({ pruneUnusedTools: event.currentTarget.checked })} />
-          {t('Also remove tools left unused', '一并移除不再被引用的工具')} {tools.join(', ')}
+          {t('Also remove unreferenced tools and services', '一并移除不再被引用的工具或服务')} {tools.join(', ')}
         </label>}
       </div>}
       {withTrial && !omitSkill && <>
@@ -315,7 +323,7 @@ export default function PreviewComposer(props: ComposerProps) {
           {busy && <span className="text-sm text-muted" role="status">
             {reading ? t('Reading file…', '正在读文件…') : t('Starting…', '正在启动…')}
           </span>}
-          {config && <Select id="preview-harness" aria-label={t('Harness', '底座')}
+          {config && <Select id="preview-harness" aria-label={t('Harness', '底座')} detailsInMenu
             className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
             value={harness} onValueChange={value => {
               setChoice(value as Harness);
@@ -323,7 +331,10 @@ export default function PreviewComposer(props: ComposerProps) {
               update({ baselineId: '' });
             }}
             options={[...(!options.some(row => row.id === harness) ? [{ value: harness, label, disabled: true }] : []),
-              ...options.map(({ id, versions }) => ({ value: id, label: id === 'pi' ? 'Pi' : 'Codex', disabled: !versions.length }))]} />}
+              ...options.map(({ id, versions }) => {
+                const detail = incompatibility(id);
+                return { value: id, label: harnessName(id), detail, disabled: !versions.length || !!detail };
+              })]} />}
           {selected && <Select id="preview-version" aria-label={t(`Installed ${label} version`, `已安装的 ${label} 版本`)}
             className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
             value={selected} onValueChange={value => { setVersion(value); update({ baselineId: '' }); }}
@@ -356,7 +367,7 @@ export default function PreviewComposer(props: ComposerProps) {
           {t('Try an example', '填入示例')}
         </button>}
       <Models config={config} />
-      {!reuseSkill && config.catalog && <PreviewCatalog entries={config.catalog} />}
+      {!reuseSkill && config.catalog && <PreviewCatalog entries={config.catalog} harness={harness} />}
     </div>}
   </form>;
   if (!parent) return form;
@@ -373,7 +384,7 @@ export default function PreviewComposer(props: ComposerProps) {
     <p className="mt-1 mb-4 text-sm text-muted">{clarify
       ? t('Add your answer to continue this project.', '回答下面的问题，继续本项目。')
       : omitSkill ? t('Keep the original input and other components unchanged.', '保持原试用输入和其余组件不变。')
-        : reuseSkill ? t('Compare this version on a new input without regenerating Skills.', '沿用这个版本的 Skill，换一条输入做对比。')
+        : reuseSkill ? t('Compare this version on a new input using the same components.', '沿用这个版本的组件，换一条输入做对比。')
           : t('Revise this version. Earlier runs stay in project history.', '在这个版本上继续修改，原记录会保留在项目历史里。')}</p>
     {form}
   </dialog>;
