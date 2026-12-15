@@ -1,7 +1,8 @@
+import { inputDomain } from './input-domain.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { Check, Comparison, Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceSpace } from './acceptance-contract.ts'
-import { members, recordResults, text } from './acceptance-evidence.ts'
+import { members, proofIndex, recordResults, text } from './acceptance-evidence.ts'
 import { evaluationFile } from './acceptance-resources.ts'
 import { researchSecret } from './research-privacy.ts'
 import { privateContent } from './planner-data.ts'
@@ -142,6 +143,17 @@ export function caseTool(
         )
           throw new CheckIssue('此目的下的任务已执行。修改了输入或期望时，请另写目的并重新验题。')
       }
+      if (!task?.comparison) {
+        const domain = inputDomain(run, rows)
+        if (domain && !domain.remaining.length)
+          throw new CheckIssue(
+            '已列全的输入都有案例。核对已有结果，已通过且无新情形时用 no_new_case。缺测或反例照实报告。',
+          )
+        if (domain && (!submission || !domain.remaining.includes(submission.prompt)))
+          throw new CheckIssue(
+            '请用 acceptance_state 查看 inputDomain.remaining，prompt 只提交其中一个尚未核对的完整输入。',
+          )
+      }
       if (!task) {
         task = { id: 'T' + (space.cases.length + 1), purpose, conditionIds, draft: {} }
         space.cases.push(task)
@@ -184,6 +196,11 @@ export function caseTool(
       signal.throwIfAborted()
       recordResults(run, space)
       const proof = space.proofs.find((p) => p.kind === 'comparison' && p.comparison === task.comparison)!
+      // A mixed case may only replay a condition that a different task has
+      // already checked independently. Do not ask for a third example.
+      const verified = new Set(
+        proofIndex(run, space).flatMap((p) => (p.status === 'pass' ? (p.independentFor ?? []) : [])),
+      )
       // Let the private evaluator localize a failed text check in the same
       // turn. File contents and execution details stay behind inspect_execution.
       const output = (space.candidate ? row.candidate : row.original)?.output
@@ -201,11 +218,14 @@ export function caseTool(
         original: row.originalVerdict,
         candidate: row.candidateVerdict,
         ...(showFailure && { selectedOutput: output }),
-        remainingConditions: controls.filter((c) =>
-          !proof.conditionIds.includes(c.id) ||
-          (proof.status === 'pass' && row.review?.independentCoverage &&
-            !row.review.independentCoverage.includes(conditionTitle(c))),
-        ).map((c) => c.id),
+        remainingConditions: controls
+          .filter(
+            (c) =>
+              !c.noNewCase &&
+              !verified.has(c.id) &&
+              !(proof.status === 'fail' && proof.conditionIds.includes(c.id)),
+          )
+          .map((c) => c.id),
       }
     },
   }

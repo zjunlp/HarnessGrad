@@ -128,6 +128,30 @@ export function conditionView(space: AcceptanceSpace, c: AcceptanceCondition) {
   return { ...c, proofIds: c.proofIds?.map((id) => proofRef(space, id)) }
 }
 
+function measurements(space: AcceptanceSpace) {
+  const results = new Map<number, AcceptanceProof>()
+  for (const p of space.proofs) if (p.kind === 'comparison' && p.comparison) results.set(p.comparison, p)
+  return results
+}
+
+// Looking at a measured answer later can explain why the reviewer stopped.
+// It cannot expand the original review or its independent coverage.
+function priorContext(
+  space: AcceptanceSpace,
+  p: AcceptanceProof,
+  row?: Comparison,
+  condition?: AcceptanceCondition,
+  inspected = false,
+) {
+  if (!row || p.kind !== 'comparison' || p.status !== 'pass' || row.error) return false
+  const verdict = space.candidate ? row.candidateVerdict : row.originalVerdict
+  if (verdict?.status !== 'pass' || (row.review && !['accept', 'overlap'].includes(row.review.status)))
+    return false
+  if (inspected) return row.kind !== 'validation' || !!row.review
+  if (!p.conditionIds.length) return row.kind === 'development' || row.kind === 'regression'
+  return !!condition && p.conditionIds.includes(condition.id)
+}
+
 export function proofIndex(run: Run, space: AcceptanceSpace) {
   const rows = run.comparisons ?? []
   const independent = independentCases(rows)
@@ -142,8 +166,11 @@ export function proofIndex(run: Run, space: AcceptanceSpace) {
       ...(c && {
         independent: independent.has(c),
         ...(p.kind === 'comparison' && {
+          ...(priorContext(space, space.proofs[i], c) && { priorContext: true }),
           independentFor: space.conditions
-            .filter((target) => p.conditionIds.includes(target.id) && independentlyCovered(c, target, independent))
+            .filter(
+              (target) => p.conditionIds.includes(target.id) && independentlyCovered(c, target, independent),
+            )
             .map((target) => target.id),
         }),
         original: c.originalVerdict?.status,
@@ -171,17 +198,26 @@ export const conditionKinds = ['behavior', 'source', 'artifact', 'execution', 'r
 export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown) {
   if (!Array.isArray(inputs) || !inputs.length) throw new CheckIssue('请列出要验证的条件。')
   const next = [...space.conditions]
-  const result = inputs.map((item) => {
+  const notes = [...space.notes]
+  const result = inputs.flatMap((item) => {
     const requirement = text(item?.requirement)
     const description = text(item.description)
     const method = text(item.method)
-    if (!run.goal.includes(requirement))
-      throw new CheckIssue('requirement 必须逐字引用用户目标。参考资料放在 method 中作为依据。')
+    if (!run.goal.includes(requirement) || !/[\p{L}\p{N}\p{S}]/u.test(requirement))
+      throw new CheckIssue('requirement 必须逐字引用用户目标中的具体要求。参考资料放在 method 中作为依据。')
     if (!conditionKinds.includes(item.kind))
       throw new CheckIssue('请指定要核对的行为、来源、交付文件、答题执行或定制查阅记录。')
     const found = next.find(
       (c) => c.kind === item.kind && c.requirement === requirement && c.description === description,
     )
+    if (item.scope === 'diagnostic') {
+      if (found) throw new CheckIssue('不能用诊断建议替换已登记的验收条件。')
+      const note = '仅供诊断，不作为验收条件。' + description + '。' + method
+      if (!notes.includes(note)) notes.push(note)
+      return []
+    }
+    if (item.scope !== undefined && item.scope !== 'required')
+      throw new CheckIssue('明确要求用 required，额外诊断建议用 diagnostic。')
     if (found) return found
     const c: AcceptanceCondition = {
       id: 'C' + (next.length + 1),
@@ -195,6 +231,7 @@ export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown)
     return c
   })
   space.conditions = next
+  space.notes = notes
   return result
 }
 
@@ -252,6 +289,7 @@ export function assessConditions(
   const errors: string[] = []
   // The model cannot have read observations requested in the same reply.
   const observed = space.proofs.slice(0, seen)
+  const comparisons = measurements(space)
   const singleFailures = new Map<string, AcceptanceProof[]>()
   for (const proof of space.proofs) {
     if (proof.status !== 'fail') continue
@@ -264,7 +302,7 @@ export function assessConditions(
   const validate = (c: AcceptanceCondition, entry: Record<string, unknown>): AcceptanceCondition => {
     if (
       typeof entry.status !== 'string' ||
-      !['passed', 'failed', 'missing', 'unverified', 'clarify', 'error'].includes(entry.status)
+      !['passed', 'failed', 'missing', 'unverified', 'clarify', 'error', 'no_new_case'].includes(entry.status)
     )
       throw new CheckIssue('请报告该条件的状态。')
     const reason = text(entry.reason)
@@ -277,13 +315,55 @@ export function assessConditions(
             '请使用本版本已看到的证据编号，不能重复。',
           )
     const proofs = space.proofs.filter((p) => ids.includes(p.id))
+    // Bind a cited answer to its actual measurement, including failures.
+    // Keep the link on this opinion, never on the original comparison.
+    const inspected = new Set<AcceptanceProof>()
+    if (c.kind === 'behavior') {
+      for (const p of proofs) {
+        if (p.kind !== 'inspect_execution' || !p.conditionIds.includes(c.id) || !p.comparison) continue
+        const result = comparisons.get(p.comparison)
+        if (!result || !observed.includes(result)) continue
+        inspected.add(result)
+        if (!ids.includes(result.id)) ids.push(result.id)
+      }
+      for (const result of inspected) if (!proofs.includes(result)) proofs.push(result)
+    }
     const relevant = proofs.filter((p) => applicable(c, p, rows, fresh))
-    if (proofs.some((p) => !p.conditionIds.includes(c.id)))
+    const limited = entry.status === 'no_new_case'
+    if (limited) {
+      const known = proofs.every((p) => {
+        if (!p.comparison) return false
+        if (p.kind === 'comparison')
+          return priorContext(space, p, rows[p.comparison - 1], c, inspected.has(p))
+        const result = comparisons.get(p.comparison)
+        if (!result || !proofs.includes(result) || !p.conditionIds.includes(c.id)) return false
+        return (
+          (p.kind === 'inspect_execution' && p.status === 'uncertain') ||
+          (p.kind === 'verify_python' && p.status === 'pass')
+        )
+      })
+      if (c.kind !== 'behavior' || !proofs.length || !known)
+        throw new CheckIssue(
+          'no_new_case 只用于行为条件，请引用已通过的公开试用或本项复测。缺少关联时用 inspect_execution 传入 comparison 和 conditionIds，引用返回的证据编号。未测请用 missing。',
+        )
+      if (
+        space.proofs.some(
+          (p) =>
+            applicable(c, p, rows, fresh) ||
+            (p.conditionIds.includes(c.id) &&
+              p.comparison &&
+              (p.status === 'fail' || comparisons.get(p.comparison)?.status === 'fail')),
+        )
+      )
+        throw new CheckIssue('本项已有独立实测或失败反例，请核对结果后提交意见。')
+    } else if (proofs.some((p) => !p.conditionIds.includes(c.id) && !inspected.has(p)))
       throw new CheckIssue('引用了未关联此条件的证据，请查 acceptance_state 中的 conditionIds。')
     // A failed batch is a counterexample to the version, not every property
     // that the input exercised. Preserve separate evidence for other conditions.
     const failures = singleFailures.get(c.id) ?? []
-    let status = entry.status as AcceptanceCondition['status']
+    let status: AcceptanceCondition['status'] = limited
+      ? 'unverified'
+      : (entry.status as AcceptanceCondition['status'])
     if (failures.length) {
       if (failures.some((p) => !observed.includes(p)))
         throw new CheckIssue('刚收到未通过的实测，请先查看结果再提交该项意见。')
@@ -304,7 +384,14 @@ export function assessConditions(
       !relevant.some((p) => p.status === 'fail' || p.status === 'uncertain')
     )
       throw new CheckIssue('没有失败证据。若依据不足，请选择 unverified。')
-    return { ...c, status, reason, proofIds: ids }
+    const { noNewCase: _, ...condition } = c
+    return {
+      ...condition,
+      status,
+      reason,
+      proofIds: ids,
+      ...(limited && status === 'unverified' && { noNewCase: true }),
+    }
   }
   if (reports.some((r) => !space.conditions.some((c) => r?.id === c.id)))
     errors.push('包含未知的条件编号，请查 acceptance_state。')
@@ -313,14 +400,14 @@ export function assessConditions(
     if (!entries.length && (!finish || !c.reason)) return c
     try {
       if (entries.length > 1) throw new CheckIssue('同一条件只能提交一次。')
-      const checked = validate(c, entries[0] ?? c)
+      const checked = validate(c, entries[0] ?? (c.noNewCase ? { ...c, status: 'no_new_case' } : c))
       if (entries.length) saved.push(c.id)
       return checked
     } catch (error) {
       if (!(error instanceof CheckIssue)) throw error
       errors.push(c.id + ' ' + error.message)
       // A rejected correction must never silently leave an older pass in force.
-      const { reason: _, proofIds: _ids, ...pending } = c
+      const { reason: _, proofIds: _ids, noNewCase: _limited, ...pending } = c
       return { ...pending, status: 'missing' }
     }
   })
@@ -332,6 +419,7 @@ export function assessConditions(
 export function acceptanceCoverage(run: Run, space: AcceptanceSpace): RequirementCoverage[] {
   const rows = run.comparisons ?? []
   const fresh = independentCases(rows)
+  const comparisons = measurements(space)
   return [...new Set(space.conditions.map((c) => c.requirement))].map((requirement) => {
     const conditions = space.conditions.filter((c) => c.requirement === requirement)
     const kinds = [...new Set(conditions.map((c) => c.kind ?? 'behavior'))]
@@ -349,7 +437,12 @@ export function acceptanceCoverage(run: Run, space: AcceptanceSpace): Requiremen
       source: 'goal',
       ...(kinds.length === 1 && kinds[0] === 'behavior' ? {} : { kinds }),
       checks,
-      independent: checks.filter((i) => conditions.some((c) => independentlyCovered(rows[i - 1], c, fresh))),
+      independent: checks.filter((i) =>
+        conditions.some(
+          (c) =>
+            comparisons.get(i)?.conditionIds.includes(c.id) && independentlyCovered(rows[i - 1], c, fresh),
+        ),
+      ),
       status: conditions.some((c) => c.status === 'failed')
         ? 'failed'
         : conditions.every((c) => c.status === 'passed')

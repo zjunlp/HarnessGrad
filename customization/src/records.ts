@@ -310,14 +310,21 @@ export class Records {
       throw error
     }
   }
+  // Viewing a published component pins a copy for independent review. Only
+  // explicit discoveries may be installed from this store after a restart.
+  savedComponent(runId: string, catalogId: string): Skill | undefined {
+    const row = this.db
+      .prepare('SELECT skill FROM run_components WHERE run_id=? AND catalog_id=?')
+      .get(runId, catalogId)
+    if (!row) return undefined
+    const skill = JSON.parse(String(row.skill))
+    if (skill?.origin?.id !== catalogId) throw new Error('已保存的插件来源与运行记录不一致。')
+    return skill
+  }
   loadedComponents(run: Run): Skill[] {
-    if (!run.discoveries?.length) return []
-    const get = this.db.prepare('SELECT skill FROM run_components WHERE run_id=? AND catalog_id=?')
-    return run.discoveries.map(({ catalogId }) => {
-      const row = get.get(run.id, catalogId)
-      if (!row) throw new Error('本次运行已导入的插件缺失，请核对运行数据库。')
-      const skill = JSON.parse(String(row.skill))
-      if (skill?.origin?.id !== catalogId) throw new Error('已保存的插件来源与运行记录不一致。')
+    return (run.discoveries ?? []).map(({ catalogId }) => {
+      const skill = this.savedComponent(run.id, catalogId)
+      if (!skill) throw new Error('本次运行已导入的插件缺失，请核对运行数据库。')
       return skill
     })
   }

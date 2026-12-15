@@ -284,6 +284,55 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   ])
 })
 
+test(
+  'real Pi can close a finite task with only prior evidence and a private diagnostic',
+  realPi,
+  async (t) => {
+    const requirement = '输入只会是甲或乙，分别输出 A 或 B。'
+    const mapping = { requirement, description: '两种输入的映射', method: '逐字比较', kind: 'behavior' }
+    const diagnostic = { ...mapping, scope: 'diagnostic', description: '偏好脚本实现', kind: 'artifact' }
+    const calls: Call[] = [
+      { name: 'add_conditions', args: { conditions: [mapping, diagnostic] } },
+      { name: 'acceptance_state', args: {} },
+      {
+        name: 'submit_assessment',
+        args(body) {
+          const state = toolResult(body, 1)
+          assert.equal(state.conditions.length, 1)
+          assert.equal(state.proofs[0].priorContext, true)
+          const proofIds = [state.proofs[0].id]
+          const result = { id: 'C1', status: 'no_new_case', reason: '两种输入均已试用。', proofIds }
+          return { summary: '仅有已测情形。', results: [result] }
+        },
+      },
+    ]
+    const { ctx, bodies } = await loopback(t, calls)
+    ctx.run.goal = requirement
+    ctx.run.stage = 'validating'
+    ctx.run.comparisons = [
+      {
+        kind: 'development',
+        source: 'user',
+        check: { label: '试用', prompt: '甲\n乙', expected: 'A\nB', purpose: '两种情形', match: 'exact' },
+        originalVerdict: { status: 'pass', reason: '一致' },
+      },
+    ]
+    await verifyAcceptance(ctx, {
+      async checkIndependent() {
+        throw new Error('unexpected case review')
+      },
+      async execute() {
+        throw new Error('unexpected case execution')
+      },
+    })
+    checkAcceptanceTurns(bodies, calls)
+    assert.equal(ctx.run.acceptance?.conditions[0].noNewCase, true)
+    assert.deepEqual(ctx.run.coverage, [
+      { source: 'goal', requirement, status: 'unverified', checks: [1], independent: [] },
+    ])
+  },
+)
+
 test('real Pi can save one opinion before its final summary and sees the time left', realPi, async (t) => {
   const calls: Call[] = [
     { name: 'add_conditions', args: { conditions: [condition] } },

@@ -104,11 +104,13 @@ In independent mode the main agent can request background preparation while deve
 
 [Delivery checks](DELIVERY.md) read the ZIP back, verify all installed components on the selected harness, rerun each passing public trial when available and check removal. A failed check blocks publication. Missing replay evidence is marked explicitly. Review the actual answers, files, limitations and dependencies before choosing a version. Selection records the choice in this project and leaves the user's installed harness untouched.
 
+For small fixes the main agent can [edit exact fragments and compare revisions](DIAGNOSIS.md#revising-a-small-part-of-a-component). The reviewer can compare a selected component against the [originals inspected in that run](EVIDENCE.md). The [comparison view](CONTRASTS.md) distinguishes individual changes from combined changes and shows disagreement across measured replays.
+
 ## Working with files
 
 In a trial or independent check, enter a prompt and add UTF-8 or binary files. For example, upload `orders.csv` as input and the expected `out.csv` as output. Use distinct relative paths. Place delivery instructions in the prompt and reusable rules in the goal. The actor sees the read-only inputs and requested output names. Expected contents and scoring rules stay out of its prompt and workspace. A chat reply alone cannot satisfy a file check.
 
-The checker requires the exact set of delivered files. Choose a [comparison rule for each output](FILE-TASKS.md). CSV and JSON support an optional unique key and numeric tolerances. Other text defaults to character-by-character comparison. Binary files such as PNG are compared byte for byte. Use `/tmp` for scratch work. Open a comparison in Console to download the files on each side and inspect the first mismatch.
+The checker requires the exact set of delivered files. Choose a [comparison rule for each output](FILE-TASKS.md). CSV and JSON support an optional unique key and numeric tolerances. Other text defaults to character-by-character comparison. Binary files such as PNG are compared byte for byte. Use `/tmp` for scratch work. In a Pi trial, the file tools and shell share that task’s scratch files. Open a comparison in Console to download both sets of outputs and locate the first mismatch in each failed file.
 
 When generating a follow-up text file task the service separates input variation, expected output and review. Check that the stated rules cover the new records. For binary files or tasks with only output files, supply a separate check to demonstrate a new scenario.
 

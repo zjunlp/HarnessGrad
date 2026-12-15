@@ -224,6 +224,7 @@ export async function runExperiment(
         ? {
             run,
             session: engines.acceptanceSession,
+            readOriginal: (catalogId: string) => records.savedComponent(run.id, catalogId),
             deadline,
             request,
             baseline,

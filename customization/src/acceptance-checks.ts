@@ -2,7 +2,7 @@ import type { Run, Skill } from '../contract.ts'
 import type { AcceptanceProof, AcceptanceSpace } from './acceptance-contract.ts'
 import { evidencePreview, previewBytes, recordProof } from './acceptance-observations.ts'
 import { analysisTool } from './analysis-tool.ts'
-import { isPythonHelper, validateBundle } from './bundle-files.ts'
+import { isPythonHelper, skillHeader, validateBundle } from './bundle-files.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
 import { selectedSource } from './plugins.ts'
 import type { AgentTool, DecisionInput } from './planner.ts'
@@ -14,6 +14,7 @@ import { researchReceipts } from './research-receipts.ts'
 type Options = {
   run: Run
   baseline?: Skill[]
+  readOriginal?: (catalogId: string) => Skill | undefined
   space: AcceptanceSpace
   request: Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
   codexBin?: string
@@ -109,6 +110,21 @@ async function isolated(options: Options, payload: object, code: string, expecte
   }
 }
 
+// Metadata is visible and remains part of the delivery. An unavoidable
+// installation name change and an edit to the instructions are distinct facts.
+function compareEntry(original: Skill, delivered: Skill) {
+  if (!original.origin || delivered.derivedFrom?.id !== original.origin.id) return
+  const before = skillHeader(original.markdown)
+  const after = skillHeader(delivered.markdown)
+  if (!before || !after) return
+  const withoutName = (header: string) => header.replace(/^name:.*$/m, 'name:')
+  return {
+    requiredRename: { from: original.name, to: delivered.name },
+    otherHeaderChanged: withoutName(before) !== withoutName(after),
+    bodyChanged: original.markdown.slice(before.length) !== delivered.markdown.slice(after.length),
+  }
+}
+
 export function acceptanceChecks(options: Options): AgentTool[] {
   const { run, space, request, log } = options
   const { signal } = request
@@ -150,6 +166,19 @@ export function acceptanceChecks(options: Options): AgentTool[] {
       // which paths are binary, so a restored answer cannot leak Base64.
       artifactEncodings: { ...fileTask?.encodings, ...answer.artifactEncodings },
     }
+  }
+
+  function catalogReads() {
+    return (run.steps ?? []).flatMap(({ tool, outcome, endedAt, catalogRead }) => {
+      if (
+        !catalogRead ||
+        outcome !== 'done' ||
+        endedAt === undefined ||
+        (tool !== 'inspect_skill' && tool !== 'read_skill_file')
+      )
+        return []
+      return [{ tool, at: endedAt, catalogId: catalogRead.id, path: catalogRead.path }]
+    })
   }
 
   function tool(
@@ -210,10 +239,54 @@ export function acceptanceChecks(options: Options): AgentTool[] {
   return [
     tool(
       'inspect_component',
-      '省略 component 查锁定清单，指定组件读实际文件，path 默认 SKILL.md。两者都含组件来源和版本。catalog 是直接选用的目录版本，derived 为本地派生，project 为项目自编。传 conditionIds 可登记清单证据，需自行判断是否满足要求。',
-      { component: name, path: name },
+      '不填参数查交付清单。component 读交付组件；catalogId 读主 Agent 查过的目录原件（用 inspect_research 的 catalog=true 找 ID）。同时传入可逐文件比较。path 默认 SKILL.md。原件只作对照，不代表已采用。传 conditionIds 登记证据。',
+      { component: name, catalogId: name, path: name },
       [],
-      async ({ component, path = 'SKILL.md', conditionIds }) => {
+      async ({ component, catalogId, path = 'SKILL.md', conditionIds }) => {
+        if (catalogId !== undefined) {
+          if (
+            typeof catalogId !== 'string' ||
+            !catalogReads().some((row) => row.catalogId === catalogId) ||
+            (component !== undefined &&
+              (typeof component !== 'string' || !Object.hasOwn(components, component)))
+          )
+            return { error: '请用 inspect_research 的 catalog=true 查已读版本 ID，component 填交付组件名。' }
+          const original = options.readOriginal?.(catalogId)
+          if (!original || original.origin?.id !== catalogId)
+            return { error: '缺少当时的目录原件，不能用当前版本代替。' }
+          const files: Record<string, string> = { 'SKILL.md': original.markdown, ...original.files }
+          const current = typeof component === 'string' ? components[component] : undefined
+          if (
+            typeof path !== 'string' ||
+            (!Object.hasOwn(files, path) && !(current && Object.hasOwn(current, path)))
+          )
+            return { error: '未找到该文件。请省略 path 查看原件清单。' }
+          return {
+            summary: current ? '已核对目录原件与交付组件的文件差异。' : '已读取本次查阅时保存的目录原件。',
+            data: {
+              catalogId,
+              name: original.name,
+              path,
+              paths: Object.keys(files),
+              text: Object.hasOwn(files, path) ? files[path] : null,
+              ...(current && {
+                delivery: {
+                  component,
+                  entryChanges: compareEntry(
+                    original,
+                    skills.find((s) => s.name === component)!,
+                  ),
+                  text: Object.hasOwn(current, path) ? current[path] : null,
+                  added: Object.keys(current).filter((p) => !Object.hasOwn(files, p)),
+                  removed: Object.keys(files).filter((p) => !Object.hasOwn(current, p)),
+                  changed: Object.keys(files).filter(
+                    (p) => Object.hasOwn(current, p) && files[p] !== current[p],
+                  ),
+                },
+              }),
+            },
+          }
+        }
         if (component === undefined) {
           return {
             ...(Array.isArray(conditionIds) && { summary: '已读取锁定版本的组件清单和来源。' }),
@@ -304,16 +377,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
         if (typeof catalog !== 'boolean' || (catalog && sourceId !== undefined))
           return { error: '查插件请用 catalog=true，查网页资料请单独使用 sourceId。' }
         if (catalog) {
-          const records = (run.steps ?? []).flatMap(({ tool, outcome, endedAt, catalogRead }) => {
-            if (
-              !catalogRead ||
-              outcome !== 'done' ||
-              endedAt === undefined ||
-              (tool !== 'inspect_skill' && tool !== 'read_skill_file')
-            )
-              return []
-            return [{ tool, at: endedAt, catalogId: catalogRead.id, path: catalogRead.path }]
-          })
+          const records = catalogReads()
           return {
             ...(records.length &&
               Array.isArray(conditionIds) && {
@@ -326,13 +390,16 @@ export function acceptanceChecks(options: Options): AgentTool[] {
           return { error: '请使用本次定制保存的资料编号。' }
         const records = await researchReceipts(run, signal, sourceId)
         if (sourceId === undefined) {
-          const sources = Array.from(Map.groupBy(records, (r) => r.sourceId), ([sourceId, group]) => ({
-            sourceId,
-            title: group[0].title,
-            url: group[0].url,
-            downloaded: group.some((r) => r.tool === 'download_source'),
-            reads: group.filter((r) => r.tool === 'read_source').length,
-          }))
+          const sources = Array.from(
+            Map.groupBy(records, (r) => r.sourceId),
+            ([sourceId, group]) => ({
+              sourceId,
+              title: group[0].title,
+              url: group[0].url,
+              downloaded: group.some((r) => r.tool === 'download_source'),
+              reads: group.filter((r) => r.tool === 'read_source').length,
+            }),
+          )
           return { data: { sources } }
         }
         if (!records.length) return { error: '没有可核对的定制阶段资料访问记录。' }

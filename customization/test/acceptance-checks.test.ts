@@ -29,6 +29,7 @@ type Reply = {
   error?: string
   proof: AcceptanceProof
   text?: string
+  delivery?: { text: string | null; entryChanges?: unknown }
   context: { text: string; nextOffset?: number; totalBytes: number }
   evidence: { excerpt?: string; excerptTruncated?: boolean; length?: number }
   nextOffset?: number
@@ -124,10 +125,11 @@ function fixture(
     cases: [],
   }
   const logs: string[] = []
-  function open(saved: AcceptanceSpace) {
+  function open(saved: AcceptanceSpace, readOriginal?: (id: string) => Skill | undefined) {
     const tools = acceptanceChecks({
       run,
       space: saved,
+      readOriginal,
       baseline: [old],
       request: { signal, model: { model: 'fixture', baseUrl: '', apiKey: 'private-key' } },
       log: (text) => logs.push(text),
@@ -332,8 +334,14 @@ test('research inspection lists sources but records only verified author actions
   assert.equal(result.actor, 'planner')
   assert.equal(result.phase, 'agent')
   assert.equal(result.status, 'succeeded')
-  assert.deepEqual(result.records.map((r) => r.tool), ['download_source', 'read_source'])
-  assert.deepEqual(result.records.map((r) => r.evidenceId), [document.id, passage.id])
+  assert.deepEqual(
+    result.records.map((r) => r.tool),
+    ['download_source', 'read_source'],
+  )
+  assert.deepEqual(
+    result.records.map((r) => r.evidenceId),
+    [document.id, passage.id],
+  )
   assert.equal(result.records[1].offset, offset)
   assert.equal(result.records[1].length, Buffer.byteLength(text))
   assert.equal(result.proof.kind, 'inspect_research')
@@ -493,4 +501,61 @@ test('pausing during a probe leaves no partial proof or completion activity', na
   await assert.rejects(pending, /paused/)
   assert.deepEqual(space.proofs, [])
   assert.deepEqual(logs, [])
+})
+
+test('compares only successfully inspected originals from this run and never accepts an observation as a pass', async (t) => {
+  const { run, space, open } = fixture(t)
+  const skill = run.attempts![1].skills[0]
+  const original: Skill = {
+    ...skill,
+    origin: { id: 'catalog@1', version: '1', source: '/private-host-path' },
+    markdown: 'Old guide',
+    files: { 'old-file': 'gone', 'references/base.txt': '5' },
+  }
+  const args = { catalogId: 'catalog@1', component: 'chart', conditionIds }
+  const visit = {
+    tool: 'inspect_skill',
+    summary: 'Read',
+    startedAt: 1,
+    endedAt: 2,
+    outcome: 'done' as const,
+    catalogRead: { id: args.catalogId, path: 'SKILL.md' },
+  }
+  run.steps = [{ ...visit, outcome: 'error' }]
+  const call = open(space, () => original)
+  assert.ok((await call('inspect_component', args)).error)
+  run.steps.push(visit)
+  assert.ok((await open(space)('inspect_component', args)).error)
+  assert.ok((await call('inspect_component', { ...args, path: '__proto__' })).error)
+  assert.ok((await call('inspect_component', { ...args, component: 'other' })).error)
+  const report = await call('inspect_component', args)
+  assert.equal(report.text, 'Old guide')
+  assert.deepEqual(report.delivery, {
+    component: 'chart',
+    text: skill.markdown,
+    changed: ['SKILL.md'],
+    removed: ['old-file'],
+    added: ['scripts/report.py', 'scripts/helper.py'],
+  })
+  assert.equal(report.proof.status, 'uncertain')
+  assert.doesNotMatch(JSON.stringify(space.proofs), /private-host-path/)
+  const removed = await call('inspect_component', { ...args, path: 'old-file' })
+  assert.equal(removed.text, 'gone')
+  assert.equal(removed.delivery?.text, null)
+  skill.derivedFrom = original.origin
+  original.name = 'charts'
+  original.markdown = skill.markdown
+    .replace('name: chart', 'name: charts')
+    .replace('Use the helper.', 'Use the tool.')
+  const changes = async () => (await call('inspect_component', args)).delivery?.entryChanges
+  const requiredRename = { from: 'charts', to: 'chart' }
+  assert.deepEqual(await changes(), { requiredRename, otherHeaderChanged: false, bodyChanged: true })
+  original.markdown = original.markdown
+    .replace('Use the tool.', 'Use the helper.')
+    .replace('Create a chart', 'Make a chart')
+  assert.deepEqual(await changes(), { requiredRename, otherHeaderChanged: true, bodyChanged: false })
+  original.markdown = original.markdown.replace('Make a chart', 'Create a chart')
+  assert.deepEqual(await changes(), { requiredRename, otherHeaderChanged: false, bodyChanged: false })
+  const bad = open(space, () => ({ ...original, markdown: 'private-key' }))
+  assert.ok((await bad('inspect_component', args)).error)
 })

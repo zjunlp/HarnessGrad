@@ -125,6 +125,26 @@ test('retaining an installed baseline selects that same verified project version
   assert.equal(db.get(baseline.id)?.active, false)
 })
 
+test('the review archive stays local to one run and cannot install a viewed component on resume', (t) => {
+  const db = new Records(':memory:')
+  t.after(() => db.close())
+  const current = run('view')
+  db.put(current)
+  db.put(run('other'))
+  const item = {
+    name: 'original',
+    markdown: 'before',
+    summary: 'instructions',
+    origin: { id: 'local@1', version: '1' },
+  }
+  db.storeComponents(current.id, [item])
+  const changed = { ...item, markdown: 'after' }
+  assert.throws(() => db.storeComponents(current.id, [changed]))
+  assert.deepEqual(db.savedComponent(current.id, item.origin.id), item)
+  assert.equal(db.savedComponent('other', item.origin.id), undefined)
+  assert.deepEqual(db.loadedComponents(current), [])
+})
+
 test('replay history loads only finished sibling replays from this project', (t) => {
   const db = new Records(':memory:')
   t.after(() => db.close())

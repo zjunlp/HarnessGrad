@@ -8,6 +8,9 @@ export interface AcceptanceCondition {
   method: string
   kind?: 'behavior' | 'artifact' | 'source' | 'execution' | 'research'
   status: 'passed' | 'failed' | 'missing' | 'unverified' | 'error' | 'clarify'
+  // Existing observations explain why the reviewer stopped seeking new
+  // inputs. They do not establish a pass or carry forward to another version.
+  noNewCase?: boolean
   reason?: string
   proofIds?: string[]
 }

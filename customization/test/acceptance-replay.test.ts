@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Comparison, Run } from '../contract.ts'
 import { prepareAcceptance } from '../src/acceptance.ts'
+import { caseTool } from '../src/acceptance-cases.ts'
 import { conditionTitle } from '../src/acceptance-contract.ts'
 import {
   acceptanceCoverage,
@@ -12,6 +13,7 @@ import {
   workspace,
 } from '../src/acceptance-evidence.ts'
 import { evaluationFile } from '../src/acceptance-resources.ts'
+import { resultSummary } from '../src/decision.ts'
 import { requestRevision } from '../src/review-round.ts'
 
 function fixture() {
@@ -72,16 +74,169 @@ test('a new condition in a mixed batch never upgrades replay-only evidence for a
   assert.deepEqual(proof.conditionIds, ['C1', 'C2'])
   assert.deepEqual(proof.independentFor, ['C2'])
   assert.deepEqual(proof.usableFor, ['C2'])
-  const result = assessConditions(run, space, [
-    opinion('C1', 'passed', proof.id), opinion('C2', 'passed', proof.id),
-  ], 'record')
+  const result = assessConditions(
+    run,
+    space,
+    [opinion('C1', 'passed', proof.id), opinion('C2', 'passed', proof.id)],
+    'record',
+  )
   assert.deepEqual(result.saved, ['C2'])
   assert.deepEqual(result.pending, ['C1'])
   const coverage = acceptanceCoverage(run, space)
-  assert.deepEqual(coverage.map((c) => c.checks), [[1], [1]])
-  assert.deepEqual(coverage.map((c) => c.independent), [[], [1]])
+  assert.deepEqual(
+    coverage.map((c) => c.checks),
+    [[1], [1]],
+  )
+  assert.deepEqual(
+    coverage.map((c) => c.independent),
+    [[], [1]],
+  )
   space.proofs[0].status = 'fail'
   assert.deepEqual(proofIndex(run, space)[0].usableFor, ['C1', 'C2'])
+})
+
+test('remaining conditions account for earlier independent checks and survive a restart', async (t) => {
+  const { run, space, measure } = fixture()
+  run.comparisons = []
+  const tool = (current: Run) =>
+    caseTool(
+      current,
+      current.acceptance!,
+      {
+        async checkIndependent({ purpose, requirements }) {
+          const row = measure(purpose, 'pass', 2)
+          row.source = 'agent'
+          row.review!.independentCoverage = [requirements.at(-1)!]
+          return row
+        },
+        async execute() {
+          throw new Error('unexpected repeat execution')
+        },
+      },
+      t.signal,
+      () => {},
+      'fixture',
+    )
+  const conditionIds = space.conditions.map((c) => c.id)
+  const first = await tool(run).execute({ purpose: '编号组合', conditionIds: ['C1'] })
+  assert.deepEqual((first as { remainingConditions: string[] }).remainingConditions, [])
+  const resumed: Run = JSON.parse(JSON.stringify(run))
+  const second = await tool(resumed).execute({ purpose: '新类别和已有编号', conditionIds })
+  assert.deepEqual((second as { remainingConditions: string[] }).remainingConditions, [])
+  assert.deepEqual(
+    proofIndex(resumed, resumed.acceptance!).map((p) => p.independentFor),
+    [['C1'], ['C2']],
+  )
+})
+
+test('an independent gain elsewhere cannot turn a finite replay into an endorsement', () => {
+  const { run, space, measure } = fixture()
+  const mixed = measure('private-mixed', 'pass', 2)
+  mixed.source = 'agent'
+  mixed.originalVerdict = { status: 'fail', reason: 'original missed the new requirement' }
+  mixed.candidate = { output: 'private-key', skillRead: true, durationMs: 1 }
+  mixed.review!.independentCoverage = [conditionTitle(space.conditions[1])]
+  run.comparisons = [mixed]
+  space.cases.push({ id: 'T1', purpose: 'mixed', conditionIds: ['C1', 'C2'], draft: {}, comparison: 1 })
+  recordResults(run, space)
+  const known = { ...opinion('C1', 'passed', 'V2P1'), status: 'no_new_case' }
+  assert.match(assessConditions(run, space, [{ ...known, id: 'C2' }], 'record').error!, /独立实测/)
+  const result = assessConditions(run, space, [known, opinion('C2', 'passed', 'V2P1')], 'complete')
+  assert.equal(result.error, undefined)
+  const coverage = acceptanceCoverage(run, space)
+  assert.deepEqual(
+    coverage.map((c) => c.status),
+    ['unverified', 'passed'],
+  )
+  assert.deepEqual(
+    coverage.map((c) => c.independent),
+    [[], [1]],
+  )
+  assert.equal(resultSummary(run.comparisons).decision, 'recommend')
+  assert.equal(resultSummary(run.comparisons, 'independent', coverage).decision, 'review')
+})
+
+test('stopping with known cases requires measured evidence and reopens on a new counterexample', () => {
+  const { run, space, measure } = fixture()
+  const limited = { ...opinion('C1', 'passed', 'V2P1'), status: 'no_new_case' }
+  run.comparisons = [measure('private-old', 'pass')]
+  recordResults(run, space)
+  assert.match(assessConditions(run, space, [{ ...limited, proofIds: [] }], 'record').error!, /missing/)
+  assert.match(assessConditions(run, space, [{ ...limited, id: 'C2' }], 'record').error!, /本项复测/)
+  assert.deepEqual(assessConditions(run, space, [limited], 'record').saved, ['C1'])
+  const restored: Run = JSON.parse(JSON.stringify(run))
+  const active = workspace(restored, false)
+  assert.equal(assessConditions(restored, active, [], 'revise').error, undefined)
+  assert.equal(active.conditions[0].noNewCase, true)
+  restored.comparisons!.push(measure('private-failing-replay', 'fail'))
+  recordResults(restored, active)
+  const outcome = assessConditions(restored, active, [], 'complete')
+  assert.match(outcome.error!, /C1 .*反例/)
+  assert.deepEqual(outcome.pending, ['C1', 'C2'])
+  assert.equal(active.conditions[0].noNewCase, undefined)
+  assert.deepEqual(assessConditions(restored, active, [opinion('C1', 'failed', 'V2P2')], 'revise').saved, [
+    'C1',
+  ])
+  assert.equal(active.conditions[0].status, 'failed')
+})
+
+test('a later inspection can cite the same answer calculation and retains linked counterexamples on resume', () => {
+  const { run, space, measure } = fixture()
+  run.comparisons = [measure('old', 'pass'), measure('counterexample', 'fail'), measure('other', 'pass')]
+  recordResults(run, space)
+  const observation = { at: 1, summary: 'checked answer', comparison: 1, conditionIds: ['C2'] }
+  space.proofs.push(
+    { ...observation, id: 'read', kind: 'inspect_execution', status: 'uncertain' },
+    { ...observation, id: 'calc', kind: 'verify_python', status: 'pass' },
+    { ...observation, id: 'other', kind: 'verify_python', status: 'pass', comparison: 3 },
+  )
+  const known = { id: 'C2', status: 'no_new_case', reason: '已有答案', proofIds: ['read', 'calc'] }
+  for (const proofIds of [['calc'], ['read', 'other']])
+    assert.ok(assessConditions(run, space, [{ ...known, proofIds }], 'record').error)
+  assert.match(assessConditions(run, space, [known], 'record', 2).error!, /已看到/)
+  assert.deepEqual(assessConditions(run, space, [known], 'record').saved, ['C2'])
+  assert.deepEqual(space.conditions[1].proofIds, ['read', 'calc', space.proofs[0].id])
+  const resumed: Run = JSON.parse(JSON.stringify(run))
+  const active = workspace(resumed, false)
+  assert.equal(assessConditions(resumed, active, [], 'revise').error, undefined)
+  active.proofs.push({
+    ...observation,
+    id: 'later',
+    kind: 'inspect_execution',
+    status: 'uncertain',
+    comparison: 2,
+  })
+  assert.match(assessConditions(resumed, active, [], 'revise').error!, /C2 .*反例/)
+  assert.equal(active.conditions[1].noNewCase, undefined)
+  assert.equal(active.conditions[0].status, 'missing')
+})
+
+test('a late inspection requires a measured passing answer with an undisputed result', () => {
+  const { run, space, measure } = fixture()
+  const disputed = measure('disputed', 'pass')
+  disputed.review!.status = 'revise'
+  run.comparisons = [
+    disputed,
+    { ...measure('ungraded', 'pass'), candidateVerdict: undefined },
+    { ...measure('interrupted', 'pass'), error: 'interrupted' },
+    { ...measure('public failure', 'fail'), kind: 'development', source: 'user' },
+  ]
+  recordResults(run, space)
+  for (const comparison of [1, 2, 3, 4]) {
+    const id = 'read' + comparison
+    space.proofs.push({
+      id,
+      at: 1,
+      summary: 'answer',
+      comparison,
+      kind: 'inspect_execution',
+      status: 'uncertain',
+      conditionIds: ['C2'],
+    })
+    const known = { id: 'C2', status: 'no_new_case', reason: '已核对答卷', proofIds: [id] }
+    assert.match(assessConditions(run, space, [known], 'record').error!, /公开试用/)
+    assert.equal(space.conditions[1].noNewCase, undefined)
+  }
 })
 
 test('a failed replay refutes a fresh pass for the same condition and returns only its public requirement', () => {

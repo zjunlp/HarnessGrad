@@ -59,7 +59,7 @@ function evidence(
     if (cases.some((c) => binary(c.check.fileTask)))
       limitations.push('二进制文件按指定内容核对，未交给模型生成独立用例或判断场景差异。')
     // Only aggregate counts enter the portable delivery summary.
-    if (gaps.length) limitations.push('有 ' + gaps.length + ' 项要求缺测或未能核实，请补充对应的验收。')
+    if (gaps.length) limitations.push('有 ' + gaps.length + ' 项要求缺测或未能核实。请核对已有证据和适用范围。')
     if (publicOnly.length)
       limitations.push('有 ' + publicOnly.length + ' 项行为要求只在已有场景核对过，仍缺少独立验证。')
     if (!fresh.length) limitations.push('未用新任务验证，已有案例和重复场景不能作为独立证据。')

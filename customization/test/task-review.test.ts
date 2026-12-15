@@ -76,9 +76,14 @@ test('independent requirements must come from the actual coverage of the reviewe
     return { ...accepted, covers: [1, 2], independentCoverage: [1] }
   })
   assert.deepEqual(mixed.independentCoverage, [requirements[0]])
-  await assert.rejects(reviewTask(task, async () => ({
-    ...accepted, covers: [1], independentCoverage: [2],
-  })), /必须属于/)
+  await assert.rejects(
+    reviewTask(task, async () => ({
+      ...accepted,
+      covers: [1],
+      independentCoverage: [2],
+    })),
+    /必须属于/,
+  )
 })
 
 test('creation preserves exact whitespace, asks one question on missing rules, and never retries bad submissions', async () => {
@@ -214,4 +219,27 @@ test('a private user case targeting a known branch is checked without counting i
     ).status,
     'revise',
   )
+})
+
+test('only literal, user-authored input domains survive task review', async () => {
+  const goal = '只接受两条完整命令之一。查询 01 回复 X，查询 02 回复 Y。'
+  const inputDomain = { rule: '只接受两条完整命令之一。', values: ['查询 01', '查询 02'] }
+  const task = { ...review, goal, userProvided: true, check: { ...check, prompt: '查询 01', expected: 'X' } }
+  const assess = async () => ({ ...accepted, inputDomain })
+  assert.deepEqual((await reviewTask(task, assess)).inputDomain, inputDomain)
+  for (const invalid of [
+    { ...inputDomain, rule: 'Invented quote' },
+    { ...inputDomain, values: ['查询 01', '查询 03'] },
+    { ...inputDomain, values: ['查询 01', '查询 01'] },
+    { ...inputDomain, values: [] },
+    { rule: '只接受', values: '查询 01' },
+  ])
+    assert.equal(
+      (await reviewTask(task, async () => ({ ...accepted, inputDomain: invalid }))).inputDomain,
+      undefined,
+    )
+  const outside = { ...task, userProvided: false, check: { ...task.check, prompt: '查询 01\n查询 02' } }
+  assert.equal((await reviewTask(outside, assess)).status, 'revise')
+  assert.equal((await reviewTask({ ...task, userProvided: false }, assess)).inputDomain, undefined)
+  assert.equal((await reviewTask(task, async () => accepted)).inputDomain, undefined)
 })

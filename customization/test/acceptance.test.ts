@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Run } from '../contract.ts'
+import { inputDomain } from '../src/input-domain.ts'
 import { verifyAcceptance } from '../src/acceptance.ts'
 import { NeedsClarification } from '../src/checks.ts'
+import { resultSummary } from '../src/decision.ts'
+import { requestRevision } from '../src/review-round.ts'
 import type { SessionInput } from '../src/planner.ts'
 import { dispatchTool } from '../src/session-tools.ts'
 
@@ -42,18 +45,147 @@ function verify(run: Run, session: (s: SessionInput) => Promise<void>) {
   return verifyAcceptance({ run, request, session, log: () => {} }, runner)
 }
 
-async function review(session: SessionInput) {
-  const call = async (name: string, args: Record<string, unknown>) => {
+function tools(session: SessionInput) {
+  return async (name: string, args: Record<string, unknown>) => {
     session.onModelActivity?.('started')
     session.onModelActivity?.('completed')
     const result = await dispatchTool(session, { kind: 'tool', name, args })
     return JSON.parse(result.output)
   }
+}
+
+async function review(session: SessionInput) {
+  const call = tools(session)
   await call('add_conditions', { conditions: [condition] })
   await call('inspect_component', { component: 'format', conditionIds: ['C1'] })
   assert.deepEqual((await call('record_assessment', { results: [pass] })).saved, ['C1'])
   return call
 }
+
+test('finite behavior can stop at public observations without inventing a case or approving a version', async () => {
+  const run = fixture()
+  run.goal = '输入只会是甲或乙，分别输出 A 或 B。'
+  run.comparisons = ['甲', '乙'].map((prompt) => ({
+    kind: 'development',
+    source: 'user',
+    check: { label: prompt, prompt, purpose: '状态', expected: prompt === '甲' ? 'A' : 'B', match: 'exact' },
+    candidateVerdict: { status: 'pass', reason: '已核对' },
+    originalVerdict: { status: 'fail', reason: '不一致' },
+  }))
+  const allowed = { rule: '输入只会是甲或乙', values: ['甲', '乙'] }
+  const [first, second] = run.comparisons
+  assert.equal(inputDomain(run, run.comparisons), undefined)
+  first.review = { status: 'accept', reason: '完整列表', inputDomain: allowed }
+  assert.deepEqual(inputDomain(run, [first])?.remaining, ['乙'])
+  assert.equal(inputDomain(run, [{ ...first, source: 'agent' }]), undefined)
+  assert.equal(inputDomain(run, [first, { ...second, check: { ...second.check, prompt: '丙' } }]), undefined)
+  assert.equal(
+    inputDomain(run, [
+      first,
+      { ...second, review: { ...first.review, inputDomain: { ...allowed, values: ['乙'] } } },
+    ]),
+    undefined,
+  )
+  await verify(run, async (session) => {
+    const call = tools(session)
+    const required = { requirement: run.goal, kind: 'behavior', description: '两种状态', method: '逐字核对' }
+    const diagnostic = { ...required, kind: 'artifact', scope: 'diagnostic', description: '偏好使用查表脚本' }
+    const added = await call('add_conditions', { conditions: [required, diagnostic] })
+    assert.equal(added.conditions.length, 1)
+    assert.equal(added.diagnostics, 1)
+    const state = await call('acceptance_state', {})
+    assert.match(state.notes[0], /偏好使用查表脚本/)
+    assert.deepEqual(state.inputDomain, { ...allowed, remaining: [] })
+    for (const prompt of ['甲\n乙', '丙', '备注：甲', undefined]) {
+      const refused = await call('run_case', {
+        conditionIds: ['C1'],
+        purpose: '检查未声明的组合',
+        ...(prompt && { prompt }),
+      })
+      assert.match(refused.error, /已列全/)
+    }
+    assert.deepEqual(run.acceptance?.cases, [])
+    assert.equal(state.proofs[0].priorContext, true)
+    assert.deepEqual(state.proofs[0].usableFor, [])
+    const item = { ...pass, proofIds: ['V1P1', 'V1P2'], reason: '甲、乙已全部试用，换措辞无法增加情形。' }
+    const invalid = await call('record_assessment', { results: [item] })
+    assert.deepEqual(invalid.pending, ['C1'])
+    const record = await call('record_assessment', { results: [{ ...item, status: 'no_new_case' }] })
+    assert.deepEqual(record.saved, ['C1'])
+    assert.deepEqual(record.pending, [])
+    await call('submit_assessment', { summary: '已有输入均已核对，无可区分的新输入。' })
+  })
+  assert.equal(run.acceptance?.conditions[0].noNewCase, true)
+  assert.equal(run.acceptance?.conditions[0].status, 'unverified')
+  assert.deepEqual(run.coverage, [
+    { requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
+  ])
+  assert.equal(requestRevision(run), false)
+  const summary = resultSummary(run.comparisons, 'independent', run.coverage)
+  assert.equal(summary.decision, 'review')
+  assert.doesNotMatch(JSON.stringify(summary), /偏好|甲|乙/)
+})
+
+test('an answer inspection links existing public and private answers to a later behavior condition', async () => {
+  const run = fixture()
+  run.goal = '输入甲、乙时分别只答 A、B。'
+  run.comparisons = ['甲', '乙'].map((prompt, i) => ({
+    kind: i ? 'validation' : 'development',
+    source: 'user',
+    check: { label: prompt, prompt, purpose: '编号', expected: i ? 'B' : 'A', match: 'exact' },
+    // Even matching text in an earlier review cannot create a new proof link.
+    review: { status: 'accept', reason: '已核对', covers: i ? [run.goal + '（无多余文字）'] : [] },
+    candidate: { output: i ? 'B' : 'A', skillRead: true, durationMs: 1 },
+    candidateVerdict: { status: 'pass', reason: '已核对' },
+  }))
+  await verify(run, async (session) => {
+    const call = tools(session)
+    const required = {
+      requirement: run.goal,
+      kind: 'behavior',
+      description: '无多余文字',
+      method: '逐字核对',
+    }
+    await call('add_conditions', { conditions: [required] })
+    const proofIds = []
+    for (const comparison of [1, 2]) {
+      const observed = await call('inspect_execution', { comparison, conditionIds: ['C1'] })
+      proofIds.push(observed.proof.id)
+    }
+    const item = { ...pass, proofIds, reason: '两个允许的输入均已核对。' }
+    assert.deepEqual((await call('record_assessment', { results: [item] })).pending, ['C1'])
+    const results = [{ ...item, status: 'no_new_case' }]
+    assert.deepEqual((await call('record_assessment', { results })).saved, ['C1'])
+    await call('submit_assessment', { summary: '没有可区分的新输入。' })
+  })
+  const { conditions, proofs } = run.acceptance!
+  assert.deepEqual(
+    proofs.slice(0, 2).map((p) => p.conditionIds),
+    [[], []],
+  )
+  assert.deepEqual(new Set(conditions[0].proofIds), new Set(proofs.map((p) => p.id)))
+  assert.equal(conditions[0].noNewCase, true)
+  assert.deepEqual(run.coverage, [
+    { requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
+  ])
+})
+
+test('diagnostics cannot replace user requirements or create gates from punctuation', async () => {
+  const run = fixture()
+  await verify(run, async (session) => {
+    const call = await review(session)
+    const downgrade = await call('add_conditions', { conditions: [{ ...condition, scope: 'diagnostic' }] })
+    assert.match(downgrade.error, /不能.*替换/)
+    const invalid = await call('add_conditions', {
+      conditions: [{ ...condition, requirement: '。', description: '必须使用脚本' }],
+    })
+    assert.match(invalid.error, /具体要求/)
+    await call('submit_assessment', { summary: '已核对' })
+  })
+  assert.equal(run.acceptance?.conditions.length, 1)
+  assert.equal(run.acceptance?.conditions[0].status, 'passed')
+  assert.deepEqual(run.acceptance?.notes, [])
+})
 
 test('the evaluator sees what an earlier task tested without receiving a previous answer key', async () => {
   const run = fixture()
