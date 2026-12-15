@@ -72,6 +72,11 @@ function warnings(
   for (const [key, value] of Object.entries(data)) {
     if (descriptive.has(key) || !present(value)) continue
     switch (key) {
+      case 'apps':
+      case 'connectors':
+        services.add('app')
+        gaps.add('原生应用连接未接入，请核对服务要求。')
+        break
       case 'mcp':
       case 'mcpServers':
       case 'mcp_servers':
@@ -166,7 +171,7 @@ export async function nativePackages(
   for (const path of paths) {
     const key = path.split('/').at(-1)!
     const dir = path.slice(0, Math.max(0, path.lastIndexOf('/')))
-    if (/\.py$/.test(key) && /(^|\/)scripts\//.test(path)) helpers.add(dir)
+    if (/\.py$/.test(key) && /(^|\/)(?:scripts|lib|src|helpers)\//.test(path)) helpers.add(dir)
   }
   const groups: NativePackage[] = []
   for (const [root, names] of manifests) {
@@ -205,6 +210,10 @@ export async function nativePackages(
       for (const dir of declaredPaths(data.skills, root)) directories.add(dir)
       warnings(data, gaps, services, notes)
       if (data.hooks === undefined && tree.has(join(root, 'hooks/hooks.json'))) gaps.add('未启用原生 Hooks。')
+      if (tree.has(join(root, '.app.json'))) {
+        gaps.add('原生应用连接未接入，请核对服务要求。')
+        services.add('app')
+      }
       if (['mcp.json', '.mcp.json'].some((path) => tree.has(join(root, path)))) {
         gaps.add('原生 MCP 服务未接入，工具可用性待核对。')
         services.add('mcp')

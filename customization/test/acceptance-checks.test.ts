@@ -416,6 +416,26 @@ print(len(inputs['input.bin']))`
   },
 )
 
+test('portable probes preserve sibling imports and data without treating data as code', native, async (t) => {
+  const { run, space, open } = fixture(t)
+  Object.assign(run.attempts![1].skills[0].files!, {
+    'lib/worker.py': 'import sys\nfrom rules import scale\nprint(scale(int(input()),int(sys.argv[1])))\n',
+    'lib/rules.py': 'def scale(x,n): return x*n\n',
+    'scripts/requirements.txt': '# metadata\n',
+    'scripts/data/units.csv': 'scale,2\n',
+    'scripts/read.py': `from pathlib import Path
+name, factor = (Path(__file__).parent / "data/units.csv").read_text().split(",")
+print(int(input()) * int(factor))`,
+  })
+  const call = open(space)
+  for (const path of ['lib/worker.py', 'scripts/read.py']) {
+    const result = await call('probe_script', { ...probe, path })
+    assert.equal(result.proof.status, 'pass', JSON.stringify(result))
+  }
+  for (const path of ['scripts/requirements.txt', 'scripts/data/units.csv'])
+    assert.ok((await call('probe_script', { ...probe, path })).error)
+})
+
 test(
   'offline script sees only disposable component files and provided inputs, never the independent key',
   native,

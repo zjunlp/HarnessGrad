@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
-import { skillRuntimeFields, validateSkillPath, validText } from './bundle-files.ts'
-import { testSource, unsupportedScript } from './import-dependencies.ts'
+import { pythonStartup, scriptControl, skillRuntimeFields, validateSkillPath, validText } from './bundle-files.ts'
+import { nodeManifest, testSource, unsupportedScript } from './import-dependencies.ts'
 import type { ImportFile } from './import-contract.ts'
 import { privateContent } from './planner-data.ts'
 
@@ -64,8 +64,11 @@ export function sensitiveAttachment(path: string, text: string) {
 
 function classify(path: string): ImportFile {
   if (path === 'SKILL.md') return { path, action: 'install' }
-  if (ignored.test(path) || sensitive.test(path) || control.test(path))
+  if (ignored.test(path) || sensitive.test(path) || control.test(path) || scriptControl(path))
     return { path, action: 'exclude', reason: '隐藏文件、宿主配置、缓存或敏感文件，不读取内容。' }
+  if (nodeManifest.test(path))
+    return { path, action: 'archive', reason: '不加载 Node.js 安装清单、依赖锁或生命周期命令。' }
+  if (pythonStartup.test(path)) return { path, action: 'exclude', reason: 'Python 启动钩子，不读取内容。' }
   if (executable.test(path)) return { path, action: 'exclude', reason: '编译产物或二进制程序，不读取内容。' }
   if (path === 'component.json')
     return { path, action: 'archive', reason: '组件声明用于解析元数据，保留原件。' }

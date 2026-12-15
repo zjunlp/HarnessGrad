@@ -4,7 +4,7 @@ The planner submits a full combination with `propose_candidate`. Every component
 
 | Kind | Use it for | What to submit |
 |---|---|---|
-| `skill` (default) | Steps to follow for a particular task | Body and optional private Python helpers |
+| `skill` (default) | Steps to follow for a particular task | Body and optional Python helpers or imported Node.js helpers |
 | `tool` | A Python command shared by multiple Skills | A public `entry` and source under `scripts/` |
 | `instruction` | Rules that apply across the project | Body only. The host also writes it to project `AGENTS.md` |
 | `reference` | Read-only tables and documents | Text files under `references/` |
@@ -85,7 +85,11 @@ The host appends project instruction bodies in proposal order and manages their 
 }
 ```
 
-Each Python file uses a Skill-relative `scripts/*.py` path. Nested directories are allowed. Explain how to provide input, interpret output and handle errors. Prefer a direct `python3 .agents/skills/<name>/scripts/<file>.py` command and use a scratch input file for large data. The writer adds a missing install path when the entry is clear. It never invents CLI arguments. For a shared tool with several scripts, declare the public `entry` explicitly.
+When using `author`, submit Python files at Skill-relative `scripts/*.py` paths. Nested directories are allowed. Explain how to provide input, interpret output and handle errors. Prefer a direct `python3 .agents/skills/<name>/scripts/<file>.py` command and use a scratch input file for large data. The writer adds a missing install path when the entry is clear. It never invents CLI arguments. For a shared tool with several scripts, declare the public `entry` explicitly.
+
+Imported Skills can also include Python sources under `lib/`, `src/` and `helpers/`, plus dependency declarations such as `scripts/requirements.txt`. These files remain read-only in `author`. Keep their original layout and use the invocation documented by the Skill. The host does not add these directories to `PYTHONPATH`. During trials, declared third-party packages must already be available in the [approved package directory](LIBRARY.md). Independent `probe_script` checks have only the standard library and the selected component files.
+
+Imported Skills can carry self-contained `.mjs` and `.cjs` helpers under `scripts/`, `lib/`, `src/` or `helpers/`. Codex and Pi can invoke them with Node.js in the isolated trial. Use supported built-ins or explicit relative imports of included scripts. The importer checks syntax and dependency declarations without running the code or installing npm packages. These files remain read-only in derived components. Independent `probe_script` checks support Python only.
 
 Write for fresh inputs with the standard library. Keep credentials, host paths, network calls, subprocesses, example records and answers out of source.
 

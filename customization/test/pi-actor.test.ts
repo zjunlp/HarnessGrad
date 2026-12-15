@@ -141,6 +141,29 @@ test('Pi uses native Skill discovery, a private terminal and read-only file inpu
   )
 })
 
+test('Pi records direct Node module executions separately from reads and checks', native, async (t) => {
+  const path = '.agents/skills/sum-report/scripts/'
+  const calls = [
+    { name: 'read', args: { path: path + 'check.mjs' } },
+    { name: 'bash', args: { command: 'node --check ' + path + 'check.mjs' } },
+    { name: 'bash', args: { command: 'node ' + path + 'check.mjs private-argument' } },
+    { name: 'bash', args: { command: '/bin/node /work/' + path + 'fail.cjs' } },
+  ]
+  const { input, activities, requests } = await fixture(t, (res, n) => reply(res, n, calls[n - 1]))
+  const files = {
+    'scripts/check.mjs': 'import { answer } from "./data.mjs"; console.log("private-result", answer)',
+    'scripts/data.mjs': 'export const answer = 42',
+    'scripts/fail.cjs': 'process.exit(17)',
+  }
+  const result = await runPiActor({ ...input, skills: [{ ...skill, files }] })
+  assert.match(requests[3].payload, /private-result 42/)
+  assert.deepEqual(result.executions, [
+    { kind: 'node', component: skill.name, entry: 'scripts/check.mjs', status: 'succeeded' },
+    { kind: 'node', component: skill.name, entry: 'scripts/fail.cjs', status: 'failed' },
+  ])
+  assert.doesNotMatch(JSON.stringify([activities, result]), /private-|local-model-fixture-key/)
+})
+
 test('Pi reports a script consuming stdin independently of Skill reads', native, async (t) => {
   const path = '.agents/skills/sum-report/scripts/sum.py'
   const calls = [

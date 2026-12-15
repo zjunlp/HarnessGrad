@@ -23,6 +23,7 @@ Set deployment paths and optional defaults through your process manager or local
 | `HG_CODEX_BIN` | Optional preferred Codex installation. Set the absolute path to the native Linux executable under `vendor/<target>/bin/codex` |
 | `HG_CONSOLE_HARNESS_INSTALL_ROOT` | Absolute installation root for Codex and native Pi, with installation receipts. Configure this or `HG_CODEX_BIN` so at least one answering harness is available. The npm SDK alone does not register an answering installation. |
 | `HG_PREVIEW_CATALOG_DIR` | Optional trusted replacement for the [built-in catalog](catalog/README.md). The ten bundled components and the new registry work on a clean installation. |
+| `HG_PREVIEW_SKILLNET_URL` | Optional SkillNet HTTPS API base, without `/v1/search`. The published HTTP endpoint is available only through an explicit manual Console search. See [external sources](LIBRARY.md#发现第三方插件). |
 | `HG_PREVIEW_SKILL_PACKAGES` | Optional absolute path to a dedicated, trusted directory of dependencies for answering plugins. See [library and runtime checks](LIBRARY.md). |
 | `HG_BWRAP_BIN` | Absolute path to Bubblewrap. By default each Codex installation uses its own bundled `codex-resources/bwrap`. Set this explicitly for research and analysis on a Pi-only host. |
 | `HG_CUSTOMIZATION_MODEL`, `HG_CUSTOMIZATION_BASE_URL`, `HG_CUSTOMIZATION_API_KEY` | Pi uses the configured customization model. The default DeepSeek profile enables high thinking. |
@@ -47,6 +48,10 @@ node customization/src/main.ts 4460
 
 The launcher starts the local Console and connects it to the TypeScript service over a private Unix socket. Open [Quick customization](http://127.0.0.1:4460/domain.html?preview=1). Starting only `console/server.py` leaves the preview service unavailable. After editing the frontend, rebuild the checked-in assets in `console/frontend` with `npm ci` and `npm run build`.
 
+## Discover plugins
+
+Open [Plugin library → Discover plugins](http://127.0.0.1:4460/plugins.html?preview=1&discover=1). Search by public keyword or paste a GitHub URL. Select components to inspect and import as drafts. **Plugin sources** controls which directories and marketplaces can be queried. The customization agent can independently inspect and try eligible versions in its own run. Agent imports never publish a library entry. See [sources, eligibility and recovery](LIBRARY.md#发现第三方插件).
+
 ## Configure models and network
 
 Open [Quick customization settings](http://127.0.0.1:4460/domain.html?preview=1&settings=1) through **Settings → Quick customization** or **Models & network** in the composer. Each tab can be restored to the service startup values. Save applies the edited tabs together. Active or queued runs must finish or pause before saving. A stale tab must reload the settings before saving.
@@ -67,7 +72,7 @@ Open **Available components** below the prompt to filter the catalog by type. Th
 
 | Component | What changes in the project | Answering harness |
 | --- | --- | --- |
-| Skill (`skill`) | Task-specific procedure, optionally with its own Python helper | Codex and Pi |
+| Skill (`skill`) | Task-specific procedure, optionally with Python helpers or imported Node.js helpers | Codex and Pi |
 | Shared tool (`tool`) | A Python command other components can depend on | Codex and Pi |
 | Project instruction (`instruction`) | A standing rule loaded from the project's `AGENTS.md` at startup | Codex and Pi |
 | Reference (`reference`) | A read-only lookup file under `references/` | Codex and Pi |

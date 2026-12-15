@@ -1,12 +1,12 @@
 import { removedComponents } from './component-selection.ts'
 import { createHash } from 'node:crypto'
 import { requireDependencies } from './dependency-check.ts'
-import { hasDependencies, validateDependencies } from './import-dependencies.ts'
+import { hasDependencies, nodeIssue, validateDependencies } from './import-dependencies.ts'
 import type { Harness, Skill } from '../contract.ts'
 import { componentKinds, type ComponentRequirement, type ComponentRuntime } from './component-contract.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
 import { projectInstructions } from './project-instructions.ts'
-import { skillBody, validateBundle, validateSkillPath } from './bundle-files.ts'
+import { isNodeHelper, isPythonHelper, skillBody, validateBundle, validateSkillPath } from './bundle-files.ts'
 
 const componentName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const digest = /^[a-f0-9]{64}$/
@@ -90,6 +90,8 @@ export function validateStoredDeclaration(
     if (typeof entry !== 'string' || !entry.startsWith(prefix))
       throw new Error(skill.name + ' 需要一个位于 ' + prefix + ' 下的入口文件 entry。')
     validateSkillPath(entry)
+    if ((kind === 'tool' || kind === 'mcp') && !isPythonHelper(entry))
+      throw new Error(skill.name + ' 需要 scripts/ 下的 Python 入口脚本。')
   }
   if (runtime !== undefined) checkRuntime(skill.name, runtime, harness)
   if (skill.dependencies !== undefined) validateDependencies(skill.dependencies)
@@ -114,7 +116,7 @@ function checkFields(skill: Skill, harness?: Harness) {
   if (skill.plugin !== undefined) validatePlugin(skill.plugin)
   const { kind, entry, history = [], derivedFrom } = skill
   if (kind === 'instruction' || kind === 'reference' || kind === 'template') {
-    if (Object.keys(skill.files ?? {}).some((path) => path.startsWith('scripts/')))
+    if (Object.keys(skill.files ?? {}).some((path) => path.startsWith('scripts/') || isPythonHelper(path) || isNodeHelper(path)))
       throw new Error(skill.name + ' 是只读组件，请将脚本放入单独的工具。')
     if (kind === 'instruction') projectInstructions([skill])
   }
@@ -156,7 +158,13 @@ export function validateStoredComponent(skill: Skill, harness?: Harness): void {
 
 export function validateComponent(skill: Skill, harness?: Harness): void {
   validateStoredComponent(skill, harness)
+  requireRuntime(skill)
+}
+
+function requireRuntime(skill: Skill) {
   requireDependencies(skill)
+  const issue = nodeIssue(skill)
+  if (issue) throw new Error(skill.name + ' ' + issue)
 }
 
 // Shared helpers are invoked via their public entry point, not by reaching
@@ -164,8 +172,8 @@ export function validateComponent(skill: Skill, harness?: Harness): void {
 function checkLinks(skill: Skill, installed: Map<string, Skill>) {
   const dependencies = new Set(skill.requires?.map((edge) => edge.name))
   const paths =
-    /\.agents\/skills\/([a-z0-9-]+)\/((?:scripts|references|assets)\/[\p{L}\p{M}\p{N}_.\/-]+\.[a-zA-Z0-9]+)\b/gu
-  const scripts = Object.entries(skill.files ?? {}).filter(([key]) => key.startsWith('scripts/'))
+    /\.agents\/skills\/([a-z0-9-]+)\/((?:scripts|lib|src|helpers|references|assets)\/[\p{L}\p{M}\p{N}_.\/-]+\.[a-zA-Z0-9]+)\b/gu
+  const scripts = Object.entries(skill.files ?? {}).filter(([key]) => isPythonHelper(key) || isNodeHelper(key))
   for (const text of [skill.markdown, ...scripts.map(([, source]) => source)]) {
     for (const [, target, path] of text.matchAll(paths)) {
       if (target === skill.name) {
@@ -260,7 +268,7 @@ export function assembleComponents(skills: Skill[], harness?: Harness, resolve?:
   const explicit = new Map(skills.map((skill) => [skill.name, skill]))
   for (const skill of skills) {
     checkFields(skill, harness)
-    requireDependencies(skill)
+    requireRuntime(skill)
   }
   const installed = resolve ? completeDependencies(explicit, harness, resolve) : explicit
   const targets = new Set(

@@ -8,22 +8,59 @@ const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
 const config =
   /^(?:agents\.md|claude\.md|gemini\.md|codex-mcp\.toml|plugin\.json|component\.json|manifest\.json|mcp\.json|pyproject\.toml|package(?:-lock)?\.json|config\.toml)$/i
 const managed = /^(?:scripts|hooks|commands|agents|tests?|node_modules|__pycache__|venv)\//i
+export const pythonStartup = /(?:^|\/)(?:sitecustomize|usercustomize)(?:\.py$|\/)/i
+const scriptData = /\.(?:txt|csv|tsv|json)$/i
+const settings =
+  /(?:^|[._-])(?:auth(?:orization)?|permissions?|allowed[-_]?tools|settings?|config(?:uration)?|hooks?|mcp|credentials?|secrets?|tokens?|passwords?)(?:[._-]|$)/i
+
+// Adjacent tables and dictionaries are inert data. Don't bring host settings
+// or tool permissions into the package as a script resource.
+export function scriptControl(path: string) {
+  return (
+    /^scripts\//i.test(path) &&
+    !/\.py$/i.test(path) &&
+    path
+      .split('/')
+      .slice(1)
+      .some((part) => config.test(part) || settings.test(part))
+  )
+}
+
+function validPart(part: string) {
+  return (
+    /^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*$/u.test(part) &&
+    !part.endsWith('.') &&
+    !reserved.test(part) &&
+    part.toLowerCase() !== 'skill.md'
+  )
+}
+
+// Keep imported helpers in their original directories so sibling imports and
+// paths relative to __file__ still work. No directory is added to PYTHONPATH.
+export function isPythonHelper(path: string) {
+  return (
+    /^(?:scripts|lib|src|helpers)\/.+\.py$/.test(path) &&
+    !pythonStartup.test(path) &&
+    path.split('/').every(validPart)
+  )
+}
+
+// Avoid .js, whose interpretation changes with package.json and the host.
+export function isNodeHelper(path: string) {
+  return (
+    /^(?:scripts|lib|src|helpers)\/.+\.[mc]js$/.test(path) &&
+    !scriptControl(path) &&
+    path.split('/').every(validPart)
+  )
+}
 
 // Paths are relative to one Skill. Keep nested references and Python helpers
 // portable across case-insensitive filesystems and out of Codex's config paths.
 export function validateSkillPath(path: string): void {
-  const parts = path.split('/')
+  if (isPythonHelper(path) || isNodeHelper(path)) return
   const data = reference.test(path) && !config.test(path) && !managed.test(path)
-  if (
-    !(data || /^scripts\/.+\.py$/.test(path) || notice.test(path)) ||
-    parts.some(
-      (part) =>
-        !/^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_.-]*$/u.test(part) ||
-        part.endsWith('.') ||
-        reserved.test(part) ||
-        part.toLowerCase() === 'skill.md',
-    )
-  )
+  const resource = path.startsWith('scripts/') && scriptData.test(path) && !scriptControl(path)
+  if (!(data || resource || notice.test(path)) || !path.split('/').every(validPart))
     throw new Error('技能附件路径无效，请检查数据资料、scripts 和许可文件。')
 }
 

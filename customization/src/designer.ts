@@ -2,6 +2,9 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Answer, CatalogEntry, Check, Harness, Skill, Verdict } from '../contract.ts'
 import { packageChoices, projectPlugin } from './plugins.ts'
 import { readSkill, searchSkills } from './catalog.ts'
+import type { RunCatalog } from './run-catalog.ts'
+import { supportsHarness } from './component-selection.ts'
+import { isPythonHelper, isNodeHelper } from './bundle-files.ts'
 import type { Model } from './config.ts'
 import { privateContent } from './planner-data.ts'
 import { assembleComponents } from './components.ts'
@@ -78,7 +81,7 @@ function checkForCopies(
   const attachments = draft.handler
     ? [draft.handler, draft.handler.replace(/\\[rnt]/g, ' ')]
     : Object.entries(files ?? {})
-        .filter(([path]) => /^(scripts|references|assets)\//.test(path))
+        .filter(([path]) => /^(references|assets)\//.test(path) || isPythonHelper(path) || isNodeHelper(path))
         .flatMap(([, source]) => [source, source.replace(/\\[rnt]/g, ' ')])
   const fields = [draft.description, draft.body, draft.summary, ...attachments].map(normalize)
   for (const value of examples.flatMap(({ prompt, expected, fileTask }) =>
@@ -94,9 +97,9 @@ function checkForCopies(
   }
 }
 
-function references(choices: string[], description: string, enumerate = true) {
-  const items = choices.length && enumerate ? { type: 'string', enum: choices } : { type: 'string' }
-  return { type: 'array', items, uniqueItems: true, description, ...(choices.length ? {} : { maxItems: 0 }) }
+function references(choices: string[] | undefined, description: string, enumerate = true) {
+  const items = choices?.length && enumerate ? { type: 'string', enum: choices } : { type: 'string' }
+  return { type: 'array', items, uniqueItems: true, description, ...(choices?.length === 0 && { maxItems: 0 }) }
 }
 
 type ToolInput = {
@@ -104,6 +107,7 @@ type ToolInput = {
   previous: Skill[]
   examples: Check[]
   catalog?: CatalogEntry[]
+  runCatalog?: RunCatalog
   selected?: string[]
   rules?: string[]
   signal?: AbortSignal
@@ -112,22 +116,29 @@ type ToolInput = {
   harness?: Harness
 }
 
-// Catalog IDs are fixed when the session starts. A candidate submitted later
-// may retain skills introduced during that session.
-function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[], rules: string[] = []) {
-  const { model, harness = 'codex' } = input
+function choices(input: ToolInput, entries: CatalogEntry[], harness: Harness) {
   const ids = new Set([...entries.map((entry) => entry.id), ...(input.selected ?? [])])
   const incompatible = new Set(
-    entries
-      .filter(
-        ({ component }) =>
-          (harness === 'pi' && component?.kind === 'mcp') ||
-          (component?.runtime?.harness && component.runtime.harness !== harness),
-      )
-      .map(({ id }) => id),
+    entries.filter(({ component }) => !supportsHarness(component, harness)).map(({ id }) => id),
   )
   const packages = packageChoices(entries.filter((entry) => !entry.historical))
   const reserved = new Set(entries.map((entry) => entry.name))
+  function load(id: string) {
+    if (typeof id !== 'string' || !ids.has(id)) throw new Error('技能不在可用目录中。')
+    if (incompatible.has(id)) throw new Error(harness === 'pi' ? '所选组件需要 Codex。' : '所选组件需要 Pi。')
+    return input.runCatalog ? input.runCatalog.read(id) : readSkill(id, input.projectId)
+  }
+  return { ids, incompatible, packages, reserved, entries, load }
+}
+
+function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
+  const { model, runCatalog, harness = runCatalog?.harness ?? 'codex' } = input
+  if (runCatalog && harness !== runCatalog.harness) throw new Error('运行目录与答题底座不一致。')
+  // The worker receives a single JSON schema. Dynamic IDs must remain open
+  // there, with one consistent catalog view pinned for each submission.
+  const fixed = runCatalog
+    ? undefined
+    : choices(input, input.catalog ?? searchSkills('', input.projectId, { includeHistory: true }), harness)
   const author = createSubmissionTool(false, model.apiKey).tool.parameters
   const { handler, ...common } = componentSchema
   const authorFields = {
@@ -137,11 +148,6 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
     ...(harness === 'pi'
       ? { kind: { ...common.kind, enum: common.kind.enum.filter((kind) => kind !== 'mcp') } }
       : { handler }),
-  }
-  function load(id: string) {
-    if (typeof id !== 'string' || !ids.has(id)) throw new Error('技能不在可用目录中。')
-    if (incompatible.has(id)) throw new Error(harness === 'pi' ? '所选组件需要 Codex。' : '所选组件需要 Pi。')
-    return readSkill(id, input.projectId)
   }
   const properties = {
     action: { type: 'string', enum: ['candidate'] },
@@ -157,8 +163,11 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
       description: '按名称原样保留已有技能，包括上一次提交新建的技能。',
     },
     pluginIds: references(
-      [...packages.keys()].filter((key) => !packages.get(key)!.some((entry) => incompatible.has(entry.id))),
-      '选用同一插件版本在目录中已发布的整组组件。先核对可用成员和缺口。仅需其中一项时改用 catalogIds。',
+      fixed &&
+        [...fixed.packages.keys()].filter(
+          (key) => !fixed.packages.get(key)!.some((entry) => fixed.incompatible.has(entry.id)),
+        ),
+      '选用目录中同一插件版本的整组组件。先核对可用成员和缺口。仅需其中一项时改用 catalogIds。',
     ),
     authoredPlugin: {
       type: 'object',
@@ -169,10 +178,10 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
       properties: { name: { type: 'string' }, version: { type: 'string' } },
     },
     catalogIds: references(
-      [...ids].filter((id) => !incompatible.has(id)),
+      fixed && [...fixed.ids].filter((id) => !fixed.incompatible.has(id)),
       '用完整版本 id 选择目录中的任意兼容组件，保留原类型、附件、来源和依赖。',
       // Avoid sending the entire history with every request. load enforces the snapshot.
-      !entries.some((entry) => entry.historical && !incompatible.has(entry.id)),
+      !fixed?.entries.some((entry) => entry.historical && !fixed.incompatible.has(entry.id)),
     ),
     author: {
       type: 'array',
@@ -192,6 +201,8 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
     )
       throw new Error('候选方案包含无效字段或内容。')
     const reason = text(result.reason)
+    const { entries, packages, incompatible, reserved, load } =
+      fixed ?? choices(input, runCatalog!.entries(), harness)
     const available = new Map(input.previous.map((skill) => [skill.name, skill]))
     const retain = list(result.retain)
     const selected = list(result.catalogIds)
@@ -259,7 +270,15 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
       harness,
       dependencyResolver(available, entries, load, harness),
     )
-    await checkScripts(skills, input.signal, input.codexBin)
+    // Remote origin is attribution, not evidence of script review. Include
+    // previous remote selections even if this run only inherited their bytes.
+    await checkScripts(
+      skills.filter(
+        ({ origin }) => !origin || origin.id.startsWith('remote-') || runCatalog?.isStaged(origin.id),
+      ),
+      input.signal,
+      input.codexBin,
+    )
     input.signal?.throwIfAborted()
 
     // Derive the visible changes from the resolved bundle.
@@ -321,16 +340,11 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
 export function designTool(input: ToolInput): DecisionInput['tool'] & {
   parse: (args: Record<string, unknown>) => Promise<Design>
 } {
-  const { properties, parse } = proposal(
-    input,
-    input.catalog ?? searchSkills('', input.projectId, { includeHistory: true }),
-    undefined,
-    input.rules,
-  )
+  const { properties, parse } = proposal(input, undefined, input.rules)
   return {
     name: 'propose_candidate',
     description:
-      '提交完整组合。retain 按名称保留，catalogIds 选单项，pluginIds 选已发布的整组组件，authoredPlugin 可为多项自编组件命名和版本化。author 新增、同名修订或用 deriveFrom 改名派生。按需分别选项目指令、资料、模板、技能、共享工具或 Codex MCP。必需依赖自动补齐，其余未选组件移除。禁止复制案例、答案或私有原始文件。',
+      '提交完整组合。retain 按名称保留，catalogIds 选单项，pluginIds 选目录中的整组组件，authoredPlugin 可为多项自编组件命名和版本化。author 新增、同名修订或用 deriveFrom 改名派生。按需分别选项目指令、资料、模板、技能、共享工具或 Codex MCP。必需依赖自动补齐，其余未选组件移除。禁止复制案例、答案或私有原始文件。',
     parameters: { type: 'object', properties, required: ['reason'], additionalProperties: false },
     parse,
   }
@@ -349,10 +363,10 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
       signal,
       projectId: input.projectId,
       harness: input.harness,
+      catalog: entries,
       previous: known,
       examples: [check, ...(input.publicExamples ?? [])],
     },
-    entries,
     current,
     [goal, reference ?? ''],
   )

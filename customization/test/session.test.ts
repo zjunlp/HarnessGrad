@@ -5,6 +5,11 @@ import { json } from 'node:stream/consumers'
 import { setTimeout } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import { runSession, type AgentTool, type DecisionUsage } from '../src/planner.ts'
+import { discoveryTools } from '../src/discovery-tools.ts'
+import { Records } from '../src/records.ts'
+import { RunCatalog } from '../src/run-catalog.ts'
+import type { Run } from '../contract.ts'
+import { fixtureOrigin } from './discovery-fixture.ts'
 
 const realPi = {
   skip: process.env.HG_CUSTOMIZATION_PI_BIN ? false : 'Set HG_CUSTOMIZATION_PI_BIN to Pi 1.10.0',
@@ -16,7 +21,11 @@ type Payload = {
   tools: { function: { name: string } }[]
 }
 
-async function simulation(t: TestContext, turns: string[][]) {
+async function simulation(
+  t: TestContext,
+  turns: string[][],
+  argumentsFor?: (name: string, payload: Payload) => object,
+) {
   const requests: Payload[] = []
   const events: number[] = []
   const usage: DecisionUsage[] = []
@@ -47,7 +56,7 @@ async function simulation(t: TestContext, turns: string[][]) {
           index: i,
           type: 'function',
           id: `call_${index}_${i}`,
-          function: { name, arguments: JSON.stringify({ item: i + 1 }) },
+          function: { name, arguments: JSON.stringify(argumentsFor?.(name, payload) ?? { item: i + 1 }) },
         })),
       })
       send({}, 'tool_calls')
@@ -218,4 +227,46 @@ test('Pi must observe pending tool results before choosing a version', realPi, a
   assert.deepEqual(events, [1, -1, 10])
   assert.equal(requests.length, 2)
   assert.match(requests[1].messages.at(-1)!.content, /读取本轮工具结果/)
+})
+
+test('real Pi returns search and inspection identities to import a run-only component', realPi, async (t) => {
+  const records = new Records(':memory:')
+  const env = process.env
+  process.env = { ...env, HG_CUSTOMIZATION_RESEARCH: 'on' }
+  t.after(() => {
+    records.close()
+    process.env = env
+  })
+  const run = { id: 'unique', stage: 'planning', goal: 'Look up fields' } as Run
+  records.put(run)
+  const remote = fixtureOrigin()
+  const catalog = new RunCatalog([], run.id, 'pi')
+  const { input, requests } = await simulation(
+    t,
+    [['search_plugins'], ['inspect_plugin'], ['import_plugin'], ['finish']],
+    (name, request) => {
+      if (name === 'search_plugins') return { query: 'csv', providers: ['skills-sh'] }
+      const previous = JSON.parse(request.messages.at(-1)!.content)
+      if (name === 'inspect_plugin') return { id: previous.candidates?.[0]?.id }
+      if (name === 'import_plugin') return { inspectionId: previous.inspectionId }
+      return { item: 1 }
+    },
+  )
+  input.tools.push(
+    ...discoveryTools({
+      run,
+      records,
+      catalog,
+      apiKey: input.model.apiKey,
+      transport: () => remote.io,
+      signal: input.signal,
+    }),
+  )
+  await runSession(input)
+  assert.equal(requests.length, 4)
+  assert.equal(run.discoveries?.length, 1)
+  const response = JSON.parse(requests[3].messages.at(-1)!.content)
+  assert.equal(response.components[0].catalogId, run.discoveries![0].catalogId)
+  assert.equal(catalog.read(response.components[0].catalogId).name, 'sample-table')
+  assert.equal(records.loadedComponents(run)[0].origin?.version, remote.rev)
 })

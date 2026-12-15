@@ -76,7 +76,10 @@ export function originalZip(entry: RegistryEntry, archive: Originals) {
   return zipSync(files, { mtime: new Date(2000, 0, 1) })
 }
 
-export function availability(entry: RegistryEntry, inspect = packageSnapshot()): Availability {
+export function availability(
+  entry: Pick<RegistryEntry, 'component' | 'inventory'>,
+  inspect = packageSnapshot(),
+): Availability {
   const component = entry.component ?? {}
   const current = dependencyStatus(component, inspect)
   const required = component.requires?.filter((item) => !item.optional).map((item) => item.name)

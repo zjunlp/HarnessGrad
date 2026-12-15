@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
-import { componentDigest } from '../src/components.ts'
+import { componentDigest, validateComponents } from '../src/components.ts'
+import { dependencyStatus } from '../src/dependency-check.ts'
 import { exportSkill } from '../src/delivery.ts'
 import { detectDependencies, validateDependencies } from '../src/import-dependencies.ts'
 import { inspectSource, importSkills, type GitReader } from '../src/registry-source.ts'
@@ -31,6 +32,13 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
     'docs/figures/lookup.tsv': 'one\ttwo\n',
     'references/guide.md': '\uFEFF# Notes\r\n',
     'requirements.txt': 'numpy >= 1.26, < 3  # test\r\n',
+    'scripts/requirements-runtime.txt': 'raster>=1.2\n',
+    'scripts/data/labels.csv': '\uFEFFid,label\r\n01,蓝色\r\n',
+    'scripts/palette.json': '{"blue":"#0088ff"}\n',
+    'lib/data/__init__.py': '',
+    'lib/data/load.py': '# /// script\n# dependencies = ["labels>=1"]\n# ///\nraise RuntimeError()\n',
+    'src/plot.py': 'raise RuntimeError()\n',
+    'helpers/palette.py': 'raise RuntimeError()\n',
     'scripts/draw.py': [
       '# /// script',
       '# requires-python = ">=3.10"',
@@ -99,7 +107,7 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
   assert.deepEqual(remote.archive, archive.archive)
   assert.equal(remote.inventory?.phase, 'imported')
   assert.deepEqual(remote.skill.dependencies, {
-    packages: ['data[excel]>=1.2,<3', 'numpy>=1.26,<3', 'table>=2'],
+    packages: ['data[excel]>=1.2,<3', 'labels>=1', 'numpy>=1.26,<3', 'raster>=1.2', 'table>=2'],
     python: ['>=3.10'],
     commands: ['uv'],
     services: ['catalog', 'demo', 'demo.chart.v1', 'org.sample', 'shell_runner'],
@@ -108,6 +116,10 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
   })
   assert.equal(remote.inventory?.files.length, Object.keys(files).length - 2 + 1)
   assert.equal(remote.skill.files?.['chart.vl.json'], files['chart.vl.json'])
+  assert.equal(remote.skill.files?.['lib/data/__init__.py'], '')
+  assert.equal(remote.skill.files?.['lib/data/load.py'], files['lib/data/load.py'])
+  assert.equal(remote.skill.files?.['scripts/data/labels.csv'], files['scripts/data/labels.csv'])
+  assert.equal(remote.skill.files?.['scripts/palette.json'], files['scripts/palette.json'])
   assert.equal(remote.skill.files?.LICENSE, data.LICENSE)
   assert.equal(remote.skill.files?.['tests/test_draw.py'], undefined)
   assert.deepEqual(Object.keys(remote.archive!).sort(), ['assets/binary.dat', 'tests/test_draw.py'])
@@ -130,6 +142,67 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
     assert.equal(f.bytes, Buffer.byteLength(expected))
     assert.equal(f.sha256, createHash('sha256').update(expected).digest('hex'))
   }
+})
+
+test('Python helpers preserve component boundaries, script types and private exclusions', async () => {
+  const [item] = await importSkills(
+    zip({
+      'SKILL.md': doc('Run `lib/start.py` with `helpers/missing.py`.'),
+      'lib/start.py': 'print("done")',
+      'lib/test_internal.py': '# /// script\n# dependencies = ["never-installed"]\n# ///',
+      'lib/secrets.py': 'never-read',
+      'src/helpers/unsafe.py': 'api_key="never-return"',
+      'helpers/usercustomize.py': 'never-read',
+      'scripts/requirements.txt': '-r outside.txt\n',
+      'scripts/settings.local.json': 'never-read',
+      'scripts/data/plugin.json': 'never-read',
+      'scripts/data/permissions.txt': 'never-read',
+      'scripts/data/labels.json': '{"payload":{"access_token":"never-return"}}',
+      'scripts/data/credentials.csv': 'never-read',
+    }),
+    '',
+  )
+  assert.deepEqual(item.skill.files, {
+    'lib/start.py': 'print("done")',
+    'scripts/requirements.txt': '-r outside.txt\n',
+  })
+  assert.deepEqual(item.skill.dependencies?.packages, [])
+  assert.match(item.skill.dependencies!.notes.join(' '), /缺失的附件/)
+  assert.match(item.skill.dependencies!.notes.join(' '), /未能静态解析/)
+  assert.equal(dependencyStatus(item.skill).status, 'blocked')
+  assert.deepEqual(Object.keys(item.archive!), ['lib/test_internal.py'])
+  assert.doesNotMatch(JSON.stringify(item), /never-read|never-return/)
+
+  const [network] = await importSkills(zip({ 'SKILL.md': doc(), 'lib/remote.py': 'requests.get(url)' }), '')
+  assert.equal(dependencyStatus(network.skill).status, 'blocked')
+  const [local] = await importSkills(
+    zip({ 'SKILL.md': doc(), 'lib/local.py': 'print(".agents/skills/other/lib/helper.py")' }),
+    '',
+  )
+  assert.throws(() => validateComponents([local.skill]), /requires/)
+  for (const kind of ['instruction', 'template', 'reference'] as const) {
+    const folder = kind === 'template' ? 'assets' : 'references'
+    const entry = kind === 'instruction' ? undefined : folder + '/base.txt'
+    assert.throws(
+      () => validateComponents([{ ...local.skill, kind, entry, files: { 'lib/code.py': 'pass' } }]),
+      /只读组件/,
+    )
+  }
+  for (const kind of ['tool', 'mcp'] as const) {
+    const entry = 'scripts/requirements.txt'
+    assert.throws(
+      () => validateComponents([{ ...local.skill, kind, entry, files: { [entry]: 'pkg' } }]),
+      /Python 入口脚本/,
+    )
+  }
+})
+
+test('an older draft with archived Python stays blocked until the original files are imported', async () => {
+  const [draft] = await importSkills(zip({ 'SKILL.md': doc(), 'lib/report.py': 'print(1)' }), '')
+  const legacy = detectDependencies(draft.skill)
+  legacy.notes.push('无法安装 非标准路径的 Python 脚本，当前仅支持 scripts 目录中的 Python 脚本。')
+  assert.equal(dependencyStatus({ dependencies: legacy }).status, 'blocked')
+  assert.equal(dependencyStatus(draft.skill).status, 'ready')
 })
 
 test('standalone Skill shows file and network requirements without manufacturing a parent plugin', async () => {

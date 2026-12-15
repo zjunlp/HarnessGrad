@@ -2,7 +2,7 @@ import type { Run, Skill } from '../contract.ts'
 import type { AcceptanceProof, AcceptanceSpace } from './acceptance-contract.ts'
 import { evidencePreview, previewBytes, recordProof } from './acceptance-observations.ts'
 import { analysisTool } from './analysis-tool.ts'
-import { validateBundle } from './bundle-files.ts'
+import { isPythonHelper, validateBundle } from './bundle-files.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
 import { selectedSource } from './plugins.ts'
 import type { AgentTool, DecisionInput } from './planner.ts'
@@ -401,7 +401,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
     ),
     tool(
       'probe_script',
-      '按组件名和 scripts/*.py 路径在全新断网 Python 标准库沙箱内实际运行，argv 是脚本参数，stdin 是测试输入。勿将参考答案、判据、独立验收代码写入参数或输入。仅复制所选组合和指定输入，宿主逐字比对 expected，含末尾换行。只证明脚本本次离线结果，不能推断答题时也调用了它。',
+      '指定组件名和 scripts/、lib/、src/ 或 helpers/ 下的 .py 路径，在全新断网 Python 标准库沙箱内实际运行。argv 是脚本参数，stdin 是测试输入。勿将参考答案、判据、独立验收代码写入参数或输入。仅复制所选组合和指定输入，宿主逐字比对 expected，含末尾换行。只证明脚本本次离线结果，不能推断答题时也调用了它。',
       { component: name, path: name, argv: { type: 'array', items: text }, stdin: text, expected },
       ['conditionIds', 'component', 'path', 'stdin', 'expected'],
       async ({ component, path, argv = [], stdin, expected }) => {
@@ -409,7 +409,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
           typeof component !== 'string' ||
           !Object.hasOwn(components, component) ||
           typeof path !== 'string' ||
-          !/^scripts\/.+\.py$/.test(path) ||
+          !isPythonHelper(path) ||
           !Object.hasOwn(components[component], path) ||
           typeof stdin !== 'string' ||
           !Array.isArray(argv) ||

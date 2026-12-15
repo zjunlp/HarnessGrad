@@ -146,7 +146,7 @@ export type Skill = Component
 
 export interface Answer {
   executions?: {
-    kind: 'python' | 'mcp'
+    kind: 'python' | 'node' | 'mcp'
     component: string
     entry: string
     status: 'succeeded' | 'failed' | 'unknown'
@@ -260,6 +260,16 @@ export interface AgentStep {
   result?: string
 }
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion'> {
+  pluginSearches?: import('./src/discovery-contract.ts').SearchHistory
+  discoveries?: {
+    candidate: import('./src/discovery-contract.ts').DiscoveryCandidate
+    name?: string
+    source?: string
+    license?: string
+    catalogId: string
+    version: string
+    subdir: string
+  }[]
   acceptance?: AcceptanceSpace
   contrasts?: { candidate: number; report: ContrastReport }[]
   baselineDiagnostics?: TrialDiagnosis[]

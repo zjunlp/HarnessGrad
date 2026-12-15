@@ -1,3 +1,4 @@
+import { fixtureOrigin } from './discovery-fixture.ts'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
@@ -1901,4 +1902,71 @@ test('a fixed file probe only accepts the original input paths and the solver al
   assert.equal(derived, 1)
   assert.equal(run.comparisons?.[1]?.check.prompt, trial)
   assert.equal(run.comparisons?.[1]?.check.fileTask?.outputs['result.txt'], '11')
+})
+
+test('a discovered component survives a session restart, trial, restore and export without entering the shared catalog', async (t) => {
+  const remote = fixtureOrigin()
+  let catalogId = ''
+  let network = 0
+  let tries = 0
+  const { flow, records, completed, app } = await fixture(t, {
+    designTool,
+    discoveryTransport: () => remote.io,
+    session: async (session) => {
+      const call = agentCalls(session, [])
+      const local = await call('search_skills', { query: 'sample-table' })
+      if (tries++ === 0) {
+        assert.equal(local.length, 0)
+        const found = await call('search_plugins', { query: 'tables', providers: ['skills-sh'] })
+        const checked = await call('inspect_plugin', { id: found.candidates[0].id })
+        assert.equal(checked.commit, remote.rev)
+        assert.deepEqual(
+          checked.components.map((x: Skill) => x.name),
+          ['sample-table'],
+        )
+        const result = await call('import_plugin', { inspectionId: checked.inspectionId })
+        assert.ok(result.components, JSON.stringify(result))
+        catalogId = result.components[0].catalogId
+        assert.match(catalogId, /^remote-/)
+        network = remote.calls.length
+        throw new Error('模拟服务中断')
+      }
+      assert.equal(local[0].id, catalogId)
+      assert.match((await call('inspect_skill', { id: catalogId })).markdown, /supplied table/)
+      const file = await call('read_skill_file', { id: catalogId, path: 'references/table.csv' })
+      assert.match(JSON.stringify(file), /case,A/)
+      await call('prepare_trial', {})
+      const proposal = await call('propose_candidate', {
+        catalogIds: [catalogId],
+        reason: 'Use table.',
+        hypothesis: prediction,
+      })
+      assert.equal(proposal.candidate, 1, JSON.stringify(proposal))
+      await call('finish', { candidate: 1, reason: 'Use tested version.' })
+    },
+    verify: async ({ project, name }) => {
+      assert.equal(
+        await readFile(join(project, '.agents/skills', name, 'references/table.csv'), 'utf8'),
+        'key,value\ncase,A',
+      )
+    },
+  })
+  const interrupted = await completed(flow.start({ ...example, policy: 'trial' }).id)
+  assert.equal(interrupted.stage, 'failed')
+  assert.equal(interrupted.discoveries?.length, 1, interrupted.error)
+  assert.equal(records.loadedComponents({ ...interrupted, id: 'another', discoveries: [] }).length, 0)
+  assert.throws(() => records.loadedComponents({ ...interrupted, id: 'another' }), /缺失/)
+  await new Promise((resolve) => setImmediate(resolve))
+  remote.rev = 'b'.repeat(40)
+  const run = await completed(flow.resume(interrupted.id).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.skills?.[0].origin?.id, catalogId)
+  assert.equal(remote.calls.length, network)
+  const files = unzipSync(records.archive(run.id)!)
+  assert.ok(files['skills/sample-table/LICENSE'])
+  const origin = JSON.parse(strFromU8(files['manifest.json'])).components[0].origin
+  assert.equal(origin.source, 'https://github.com/team/rules/tree/' + 'a'.repeat(40) + '/skills/sample-table')
+  assert.equal(origin.license, 'MIT')
+  assert.doesNotMatch((await app.inject({ url: '/api/preview/catalog' })).body, /sample-table/)
+  assert.doesNotMatch((await app.inject({ url: '/api/preview/library' })).body, /sample-table/)
 })

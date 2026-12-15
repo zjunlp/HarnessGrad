@@ -1,6 +1,7 @@
 import type { Skill } from '../contract.ts'
 import { analysisTool } from './analysis-tool.ts'
-import { validateSkillPath } from './bundle-files.ts'
+import { isPythonHelper, validateSkillPath } from './bundle-files.ts'
+import { nodeIssue } from './import-dependencies.ts'
 
 export const filesSchema = {
   type: 'object',
@@ -9,6 +10,10 @@ export const filesSchema = {
     '相对路径到完整文本的映射，提交时替换该类附件。reference 写 references/ 下的只读资料，template 写 assets/ 下的只读模板，可用 md、txt、csv、tsv、json、yaml 等。instruction 省略。' +
     'skill、tool 可提交 scripts/*.py，正文说明如何从项目根目录运行 python3 .agents/skills/<组件名>/scripts/<脚本>.py 及参数。mcp 优先用 handler，也可提交标准库 Python stdio MCP 服务端，多个脚本时用 entry 指定服务入口。' +
     '只使用标准库。禁止联网、启动外部进程、依赖本机文件或硬编码案例和答案。禁止提交配置或许可文件。',
+}
+
+export function isEditableScript(path: string) {
+  return path.startsWith('scripts/') && isPythonHelper(path)
 }
 
 export function readAttachments(value: unknown, directory: 'scripts/' | 'assets/' | 'references/') {
@@ -23,6 +28,8 @@ export function readAttachments(value: unknown, directory: 'scripts/' | 'assets/
       throw new Error('files 应按 ' + directory + ' 下的相对路径提供附件文本。')
     for (const [path, source] of Object.entries(value)) {
       validateSkillPath(path)
+      if (directory === 'scripts/' && !isEditableScript(path))
+        throw new Error('脚本附件仅接受 scripts/ 下的 Python 源码。')
       if (!path.startsWith(directory) || typeof source !== 'string' || !source.trim())
         throw new Error('该类附件只接受 ' + directory + ' 下的非空文件。')
       files[path] = source
@@ -39,7 +46,7 @@ export function readScripts(value: unknown, body: string, owner: string, previou
     .replaceAll('\\', '/')
     .replace(/\.agents\/skills\/([a-z0-9-]+)\/scripts\//g, (prefix, name) => (name === owner ? prefix : ''))
   for (const path of Object.keys(previous?.files ?? {})) {
-    if (path.startsWith('scripts/') && !Object.hasOwn(files, path) && local.includes(path))
+    if (isEditableScript(path) && !Object.hasOwn(files, path) && local.includes(path))
       throw new Error('正文仍引用已移除的脚本，请补上文件或修订调用方法。')
   }
   const paths = Object.keys(files)
@@ -86,12 +93,15 @@ else:
 `
 
 export async function checkScripts(skills: Skill[], signal?: AbortSignal, codexBin?: string) {
-  const scripts = skills.flatMap(({ name, files, origin }) =>
-    origin
-      ? []
-      : Object.entries(files ?? {})
-          .filter(([path]) => path.startsWith('scripts/'))
-          .map(([path, source]) => ({ path: name + '/' + path, source })),
+  for (const skill of skills) {
+    signal?.throwIfAborted()
+    const issue = nodeIssue(skill)
+    if (issue) throw new Error(skill.name + ' ' + issue)
+  }
+  const scripts = skills.flatMap(({ name, files }) =>
+    Object.entries(files ?? {})
+      .filter(([path]) => isPythonHelper(path))
+      .map(([path, source]) => ({ path: name + '/' + path, source })),
   )
   if (!scripts.length) return
   const tool = analysisTool({
@@ -116,12 +126,12 @@ export function scriptChanges(before?: Skill, after?: Skill) {
   const next = after?.files ?? {}
   const changes: string[] = []
   for (const path of new Set([...Object.keys(old), ...Object.keys(next)])) {
-    if (!path.startsWith('scripts/')) continue
+    if (!isPythonHelper(path)) continue
     if (!Object.hasOwn(next, path)) changes.push('移除脚本 ' + path)
     else if (!Object.hasOwn(old, path)) changes.push('新增脚本 ' + path)
     else changes.push((old[path] === next[path] ? '保留脚本 ' : '更新脚本 ') + path)
   }
   if (!changes.length) return ''
-  if (Object.keys(next).some((path) => path.startsWith('scripts/'))) changes.push('已通过隔离编译检查')
+  if (Object.keys(next).some(isPythonHelper)) changes.push('已通过隔离编译检查')
   return '（' + changes.join('，') + '）'
 }

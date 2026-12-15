@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Skill } from '../contract.ts'
+import { isNodeHelper, isPythonHelper } from './bundle-files.ts'
 
 // A bare activity label comes from this fixed vocabulary. A script path or
 // any other detail belongs to the run and may be private.
@@ -12,7 +13,7 @@ export function isGenericCommandLabel(value: string) {
 // The exit code belongs to the script only if this is the entire command.
 // A quoted heredoc is opaque data. An unquoted one can run substitutions or
 // fold a backslash-newline into an earlier terminator.
-function pythonHeader(command: string) {
+function scriptHeader(command: string) {
   const newline = command.indexOf('\n')
   if (newline < 0) return command
   if (newline === command.length - 1) return command.slice(0, newline)
@@ -35,12 +36,17 @@ export function commandId(command: string) {
 
 type Installed = Pick<Skill, 'name' | 'files'>[]
 
+export function scriptKind(tool: string, path: string) {
+  if (tool === 'python3' && isPythonHelper(path)) return 'python'
+  if (tool === 'node' && isNodeHelper(path)) return 'node'
+}
+
 export function commandLabel(raw: string, skills: Installed) {
   return commandEvidence(raw, skills).command
 }
 
 // Codex renders a shell invocation as e.g. /bin/bash -lc 'python3 …'.
-// Only attribute a script to Python when it is the literal first operand.
+// Only attribute a script when it is the interpreter's literal first operand.
 // Never copy arguments, inline code or output into the public activity log.
 export function commandEvidence(raw: string, skills: Installed): { command: string, relative?: string } {
   const wrapper = raw.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -l?c (['"])([\s\S]*)\1$/)
@@ -48,7 +54,7 @@ export function commandEvidence(raw: string, skills: Installed): { command: stri
   const tool = inner.match(/^(?:\/bin\/)?([^ \t\n]+)(?=[ \t]|$)/)?.[1]
   if (!tool || !isGenericCommandLabel(tool)) return { command: 'shell' }
   const generic = { command: tool }
-  if (tool !== 'python3' && tool !== 'cat') return generic
+  if (tool !== 'python3' && tool !== 'node' && tool !== 'cat') return generic
   // Accept a single shell word as the wrapper payload. Codex escapes JSON
   // quotes when it renders a command containing a single-quoted delimiter.
   if (wrapper?.[1] === "'" && inner.includes("'")) return generic
@@ -56,7 +62,7 @@ export function commandEvidence(raw: string, skills: Installed): { command: stri
     if (/["\\$`]/.test(inner.replace(/\\["\\]/g, ''))) return generic
     inner = inner.replace(/\\(["\\])/g, '$1')
   }
-  const header = tool === 'python3' ? pythonHeader(inner) : inner
+  const header = tool === 'cat' ? inner : scriptHeader(inner)
   // Shell operators, expansions and ambiguous quoting only get the tool name.
   if (!header || /[^\p{L}\p{M}\p{N}._/+=:@%,'"\t -]/u.test(header)) return generic
   if (/['"]/.test(header.replace(/'[^']*'|"[^"]*"/g, ''))) return generic
@@ -69,7 +75,7 @@ export function commandEvidence(raw: string, skills: Installed): { command: stri
   if (!skill) return generic
   if (tool === 'cat') {
     if (file !== 'SKILL.md') return generic
-  } else if (!/^scripts\/.+\.py$/.test(file) || !Object.hasOwn(skill.files ?? {}, file)) return generic
+  } else if (!scriptKind(tool, file) || !Object.hasOwn(skill.files ?? {}, file)) return generic
   const command = tool + ' ' + skill.name + '/' + file
   return operand.startsWith('/work/') ? { command } : { command, relative: commandId(inner) }
 }

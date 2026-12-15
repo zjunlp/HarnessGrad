@@ -1,7 +1,9 @@
 import type { CatalogEntry, Harness, Skill } from '../contract.ts'
+import { isNodeHelper } from './bundle-files.ts'
 import { componentKinds, type ComponentFields, type ComponentRequirement } from './component-contract.ts'
 import { componentDigest, DependencySelectionError } from './components.ts'
-import { readAttachments, readScripts } from './designer-scripts.ts'
+import { supportsHarness } from './component-selection.ts'
+import { isEditableScript, readAttachments, readScripts } from './designer-scripts.ts'
 import { mcpScript } from './designer-mcp.ts'
 
 export const componentSchema = {
@@ -62,10 +64,7 @@ export function dependencyResolver(
   load: (id: string) => Skill,
   harness: Harness = 'codex',
 ) {
-  const compatible = (component?: ComponentFields) => {
-    const target = component?.kind === 'mcp' ? 'codex' : component?.runtime?.harness
-    return !target || target === harness
-  }
+  const compatible = (component?: ComponentFields) => supportsHarness(component, harness)
   const cached = new Map<string, Skill>()
   function read(id: string) {
     const skill = cached.get(id) ?? load(id)
@@ -165,21 +164,16 @@ function service(skill: Skill, body: string, description: string, draft: Draft, 
   const generated = draft.handler !== undefined
   if (generated && draft.files !== undefined)
     throw new Error('MCP 请选择 handler 或 files 中的一种，不能同时提交。')
-  const previous =
-    base?.kind === 'mcp'
-      ? Object.fromEntries(Object.entries(base.files ?? {}).filter(([path]) => path.startsWith('scripts/')))
-      : undefined
   const file =
     draft.entry === undefined
       ? ((base?.kind === 'mcp' ? base.entry : undefined) ?? 'scripts/server.py')
       : draft.entry
-  const supplied = generated
-    ? { [file]: mcpScript(skill.name, description, draft.handler!) }
-    : draft.files === undefined
-      ? previous
-      : draft.files
-  const files = readAttachments(supplied, 'scripts/')
-  const paths = Object.keys(files)
+  const supplied = generated ? { [file]: mcpScript(skill.name, description, draft.handler!) } : draft.files
+  // Inherited services can include read-only helpers outside scripts/. Only
+  // Python under scripts/ can be authored or selected as the service entry.
+  const files =
+    supplied === undefined && base?.kind === 'mcp' ? { ...base.files } : readAttachments(supplied, 'scripts/')
+  const paths = Object.keys(files).filter(isEditableScript)
   const entry =
     draft.entry === undefined
       ? paths.length === 1
@@ -188,7 +182,7 @@ function service(skill: Skill, body: string, description: string, draft: Draft, 
           ? base.entry
           : undefined
       : draft.entry
-  if (typeof entry !== 'string' || !Object.hasOwn(files, entry))
+  if (typeof entry !== 'string' || !paths.includes(entry))
     throw new Error(
       'MCP 需要明确的 Python stdio 服务端入口。请用 entry 指定 scripts/ 下的文件，或改用 handler。',
     )
@@ -233,6 +227,8 @@ export function authorComponent(
   if (approved.length) runtime = { ...runtime, packages: approved }
   // Preserve upstream notices without making licenses editable by the model.
   const attachments = Object.entries(base?.files ?? {})
+  if (attachments.some(([path]) => isNodeHelper(path)) && (kind ?? 'skill') !== (base?.kind ?? 'skill'))
+    throw new Error('请保留含只读 Node.js 脚本的原组件类型。')
   const files = Object.fromEntries(attachments.filter(([path]) => !path.includes('/')))
   let entry = draft.entry
   let note = ''
@@ -261,7 +257,7 @@ export function authorComponent(
   } else {
     const supplied =
       draft.files === undefined && draft.deriveFrom !== undefined
-        ? Object.fromEntries(attachments.filter(([path]) => path.startsWith('scripts/')))
+        ? Object.fromEntries(attachments.filter(([path]) => isEditableScript(path)))
         : draft.files
     if (kind === 'tool' && entry === undefined && base?.kind === 'tool') entry = base.entry
     const scripts = readScripts(supplied, body, skill.name, base, entry)
@@ -269,7 +265,7 @@ export function authorComponent(
     if (entry === undefined && kind === 'tool' && paths.length === 1) entry = paths[0]
     Object.assign(
       files,
-      Object.fromEntries(attachments.filter(([path]) => !path.startsWith('scripts/'))),
+      Object.fromEntries(attachments.filter(([path]) => !isEditableScript(path))),
       scripts.files,
     )
     note = scripts.note

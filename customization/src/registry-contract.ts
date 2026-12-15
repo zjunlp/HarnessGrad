@@ -1,3 +1,4 @@
+import type { DiscoveryCandidate } from './discovery-contract.ts'
 import type { CatalogEntry, Skill, Origin } from '../contract.ts'
 import type { PluginSource } from './plugin-contract.ts'
 import type { ImportInventory } from './import-contract.ts'
@@ -35,6 +36,7 @@ export type RegistryInspection = {
 }
 
 export type RegistryEntry = CatalogEntry & {
+  discovery?: DiscoveryCandidate
   sourceId: string
   projectId?: string
   upstream?: Origin

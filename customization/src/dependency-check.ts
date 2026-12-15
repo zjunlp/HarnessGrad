@@ -10,7 +10,7 @@ type Declaration = Pick<Skill, 'kind' | 'runtime' | 'dependencies'>
 
 // Only commands bound into both offline answer environments. PATH on the
 // host and a plugin's own command suggestions cannot extend this set.
-const commands = new Set(['bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'python3'])
+const commands = new Set(['bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'python3', 'node'])
 
 export function dependencyStatus(component: Declaration, inspect = inspectPackages): Availability {
   const { dependencies, runtime } = component

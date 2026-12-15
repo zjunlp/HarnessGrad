@@ -1,3 +1,5 @@
+import { registerDiscovery } from './discovery-api.ts'
+import type { discoveryTransport } from './discovery-http.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { readSkill, searchSkills } from './catalog.ts'
 import { exportSkill } from './delivery.ts'
@@ -18,6 +20,7 @@ export function registerRegistry(
   flow: Workflow,
   github?: GitReader,
   remote?: ReleaseReader,
+  transport?: typeof discoveryTransport,
 ) {
   // Do not create state directories until the first library interaction.
   let store: Registry | undefined
@@ -32,6 +35,7 @@ export function registerRegistry(
       throw new RequestError(404, '未找到对应的项目。')
     return run.projectId ?? run.id
   }
+  registerDiscovery(app, flow, registry, project, transport)
   const list = (projectId?: string) => ({ projectId, entries: registry().list(projectId) })
   function get(key: string, projectId?: string) {
     const item = registry().get(key, projectId)

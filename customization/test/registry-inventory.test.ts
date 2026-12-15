@@ -188,7 +188,10 @@ test('personal originals survive sharing and revision changes without entering t
 test('metadata-only package validation gates publication, use, release, ZIP and later re-import', async (t) => {
   const fx = fixture(t)
   const spec = 'example-tool>=1.2,<2'
-  writeFileSync(join(fx.folder, 'requirements.txt'), spec + '\n')
+  mkdirSync(join(fx.folder, 'lib'))
+  const helper = 'import example_tool\nraise RuntimeError("never execute on import")\n'
+  writeFileSync(join(fx.folder, 'lib/setup_report.py'), helper)
+  writeFileSync(join(fx.folder, 'scripts/requirements.txt'), spec + '\n')
   const reply = await fx.post('import', local)
   assert.equal(reply.statusCode, 200, reply.body)
   const [draft]: RegistryEntry[] = reply.json().entries
@@ -229,6 +232,7 @@ test('metadata-only package validation gates publication, use, release, ZIP and 
         'result,value\n',
       )
       assert.equal(existsSync(join(input.project, '.agents/skills/sample/tests')), false)
+      assert.equal(readFileSync(join(input.project, '.agents/skills/sample/lib/setup_report.py'), 'utf8'), helper)
     },
     {
       checked: 1,
@@ -246,6 +250,8 @@ test('metadata-only package validation gates publication, use, release, ZIP and 
   assert.doesNotMatch(JSON.stringify(manifest), /input\.dat|original\.py|\/prepared/)
   const [item] = await importSkills({ kind: 'zip', source: '' }, '', archive)
   assert.deepEqual(item.skill.dependencies, active.dependencies)
+  assert.equal(item.skill.files?.['lib/setup_report.py'], helper)
+  assert.equal(item.skill.files?.['scripts/requirements.txt'], spec + '\n')
   assert.equal(item.componentSha256, componentDigest(active))
   const releaseZip = await fx.post('release', release(draft.key))
   assert.equal(releaseZip.statusCode, 200, releaseZip.body)

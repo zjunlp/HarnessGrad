@@ -319,6 +319,32 @@ async function observeCommands(t: TestContext, commands: Command[]) {
 const relative = '.agents/skills/colour-report/scripts/check.py'
 const helper = '/work/' + relative
 
+test('Codex executes installed Node modules and rejects relative lookalikes outside the project root', native, async t => {
+  const entry = 'scripts/check.mjs'
+  const path = '.agents/skills/' + skill.name + '/' + entry
+  const commands: Command[] = [
+    'node ' + path + ' private-argument',
+    `python3 - <<'PY'
+from pathlib import Path
+path = Path('nested/${path}')
+path.parent.mkdir(parents=True)
+path.write_text('console.log("private-decoy")')
+PY`,
+    { cmd: 'node ' + path, workdir: '/work/nested' },
+  ]
+  const { input, requests, activities } = await fixture(t, (res, payload) => {
+    const index = JSON.parse(payload).input.filter((item: { type: string }) => item.type === 'function_call_output').length
+    reply(res, '完成', commands[index], false, index + 1)
+  })
+  const files = { [entry]: 'import { answer } from "./data.mjs"; console.log("private-result", answer)', 'scripts/data.mjs': 'export const answer = 42' }
+  const result = await runActor({ ...input, skills: [{ ...skill, summary: '颜色', files }] })
+  assert.match(requests[1].payload, /private-result 42/)
+  assert.match(requests[3].payload, /private-decoy/)
+  assert.deepEqual(result.executions, [{ kind: 'node', component: skill.name, entry, status: 'succeeded' }])
+  assert.deepEqual(result.commands?.at(-1), { command: 'node', exitCode: 0 })
+  assert.doesNotMatch(JSON.stringify([activities, result]), /private-|local-model-fixture-key/)
+})
+
 test('Codex distinguishes a direct script using stdin from a read and inline Python', native, async t => {
   const { result } = await observeCommands(t, [
     'cat .agents/skills/colour-report/SKILL.md',

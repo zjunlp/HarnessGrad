@@ -1,3 +1,4 @@
+import type { DiscoveryCandidate } from './discovery-contract.ts'
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import https from 'node:https'
@@ -23,6 +24,7 @@ import { publicAddress } from './research-client.ts'
 import { privateContent } from './planner-data.ts'
 
 export type Imported = {
+  discovery?: DiscoveryCandidate
   skill: Skill
   inventory?: ImportInventory
   archive?: Record<string, string>
@@ -40,11 +42,25 @@ export type Imported = {
 }
 type FileMap = Map<string, () => Promise<Uint8Array>>
 type GitFile = { path: string; mode: string; sha: string; type: string; size?: number }
-type GitResult = { sha?: string; tree?: GitFile[]; truncated?: boolean; encoding?: string; content?: string }
+type GitResult = {
+  type?: string
+  size?: number
+  path?: string
+  submodule_git_url?: string | null
+  sha?: string
+  tree?: GitFile[]
+  truncated?: boolean
+  encoding?: string
+  content?: string
+}
 export type GitReader = (path: string) => Promise<GitResult>
 
+export function importByteLimit() {
+  return Number(process.env.HG_PREVIEW_IMPORT_BYTES || 1024 * 1024)
+}
+
 export function checkBytes(bytes: number) {
-  const limit = Number(process.env.HG_PREVIEW_IMPORT_BYTES || 1024 * 1024)
+  const limit = importByteLimit()
   if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(bytes) || bytes > limit)
     throw new Error('导入内容超出 HG_PREVIEW_IMPORT_BYTES 的字节限制。')
 }
@@ -52,7 +68,7 @@ export function checkBytes(bytes: number) {
 const host = 'api.github.com'
 // Public GitHub REST only. Pin the validated DNS address to this connection,
 // use no proxy, credentials or redirects, and never expose upstream errors.
-const github: GitReader = (path) =>
+export const github = (path: string, signal?: AbortSignal): ReturnType<GitReader> =>
   new Promise((done, fail) => {
     // Resolving a ref needs only its object ID. The default response may
     // include a large patch for files unrelated to the selected components.
@@ -61,6 +77,7 @@ const github: GitReader = (path) =>
       .get(
         {
           hostname: host,
+          signal,
           path,
           family: 4,
           agent: false,
@@ -95,7 +112,7 @@ function safePath(path: string) {
   return !/[\\:\0-\x1f]/.test(path) && path.split('/').every((s) => s && s !== '.' && s !== '..')
 }
 
-async function fromGitHub(input: ImportInput, read: GitReader) {
+export async function resolveGitHub(input: ImportInput, read: GitReader) {
   const match = /^(?:https:\/\/github\.com\/)?([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_.-]+?)\/?$/.exec(input.source)
   const ref = input.ref?.trim() || 'HEAD'
   const repo = match?.[2].replace(/\.git$/, '')
@@ -114,6 +131,11 @@ async function fromGitHub(input: ImportInput, read: GitReader) {
   if (!sha || !/^[a-f\d]{40}$/.test(sha)) throw new Error()
   if (input.expectedCommit !== undefined && input.expectedCommit !== sha)
     throw new Error('预览后仓库提交已更改，请刷新后重新选取组件。')
+  return { base, sha, ref, repo, owner: match[1] }
+}
+
+export async function fromGitHub(input: ImportInput, read: GitReader) {
+  const { base, sha, ref, repo, owner } = await resolveGitHub(input, read)
   const tree = await read(base + '/git/trees/' + sha + '?recursive=1')
   if (!tree.tree || tree.truncated) throw new Error('仓库文件树不完整，请下载所需组件后通过 ZIP 导入。')
   const files: FileMap = new Map()
@@ -133,7 +155,7 @@ async function fromGitHub(input: ImportInput, read: GitReader) {
       return value
     })
   }
-  return { files, source: 'https://github.com/' + match[1] + '/' + repo, commit: sha, ref, author: match[1] }
+  return { files, source: 'https://github.com/' + owner + '/' + repo, commit: sha, ref, author: owner }
 }
 
 function localFiles(source: string, root: string) {
@@ -316,13 +338,19 @@ export async function inspectSource(
   input: ImportInput,
   root: string,
   get: GitReader = github,
+  archive?: Buffer,
+  skillName?: string,
 ): Promise<RegistryInspection> {
   if (!['github', 'local', 'zip'].includes(input.kind)) throw new Error('仅支持预览本地目录、GitHub 或 ZIP。')
-  const { files, origin, roots, components, decode, packages } = await openSource(input, root, undefined, get)
-  const groups = await packages()
+  const { files, origin, roots, components, decode, packages } = await openSource(input, root, archive, get)
+  // Catalogs such as skills.sh often give only a repository and Skill name.
+  // Prefer exact directory matches to avoid opening every sibling in a monorepo.
+  const matched = skillName ? roots.filter((path) => basename(path) === skillName) : []
+  const paths = matched.length ? matched : roots
+  const groups = await packages(skillName ? paths : undefined)
   const plugins = new Map(groups.map((p) => [p.plugin.id, p.plugin]))
   const choices: RegistryInspection['components'] = []
-  for (const subdir of roots) {
+  for (const subdir of paths) {
     const prefix = subdir ? subdir + '/' : ''
     const text = await decode(prefix + 'SKILL.md')
     const parent = ownerOf(groups, subdir)
@@ -330,6 +358,7 @@ export async function inspectSource(
     const plugin = receipt?.plugin ?? parent?.plugin
     if (plugin) plugins.set(plugin.id, plugin)
     const name = frontmatter(text, 'name') ?? ''
+    if (skillName && name !== skillName) continue
     const description = frontmatter(text, 'description') ?? ''
     let problem: string | undefined
     let inventory: ImportInventory | undefined

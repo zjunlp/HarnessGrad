@@ -19,6 +19,7 @@ import { withoutComponent, validateComponents } from './components.ts'
 import { components, originalSummary, resultSummary } from './decision.ts'
 
 export type Engines = {
+  discoveryTransport?: typeof import('./discovery-http.ts').discoveryTransport
   planEvidence?: typeof import('./evidence.ts').planEvidence
   designChecks: typeof designChecks
   grade: typeof grade

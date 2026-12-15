@@ -1,6 +1,10 @@
+import { constants as bufferLimits } from 'node:buffer'
+import { spawnSync } from 'node:child_process'
+import { isBuiltin } from 'node:module'
+import { posix } from 'node:path'
 import type { Skill } from '../contract.ts'
 import type { ImportDependencies, ImportFile } from './import-contract.ts'
-import { skillRuntimeFields } from './bundle-files.ts'
+import { isNodeHelper, skillRuntimeFields } from './bundle-files.ts'
 import { privateContent } from './planner-data.ts'
 
 const version = String.raw`(?:~=|==|!=|<=|>=|<|>)\d[\w.+!*-]*`
@@ -40,7 +44,8 @@ export function hasDependencies(deps: ImportDependencies) {
 
 const unsupported = '存在未能静态解析的依赖，请人工核对。'
 
-export const testSource = /(?:^|\/)(?:tests?|__tests__)(?:\/|$)|^(?:test_.+|.+_test)\.py$/i
+export const testSource =
+  /(?:^|\/)(?:tests?|__tests__)(?:\/|$)|(?:^|\/)(?:test_[^/]+|[^/]+_test)\.(?:py|[mc]js)$|\.(?:test|spec)\.[mc]js$/i
 
 const unsupportedScripts = [
   [/\.(?:sh|bash|zsh|fish|ksh)$/i, 'Shell'],
@@ -49,14 +54,25 @@ const unsupportedScripts = [
   [/\.(?:php|pl|rb|r|lua|jl)$/i, '其他语言'],
   [/\.py$/i, '非标准路径的 Python'],
 ] as const
-const unsupportedReasons = unsupportedScripts.map(
+// Previously archived drafts must stay blocked until the source is reimported.
+const legacyReasons = unsupportedScripts.map(
   ([, language]) => '无法安装 ' + language + ' 脚本，当前仅支持 scripts 目录中的 Python 脚本。',
+)
+const pythonOnlyReasons = unsupportedScripts.map(
+  ([, language]) =>
+    '无法安装 ' + language + ' 脚本，当前支持 scripts、lib、src 和 helpers 目录下的 Python 源码。',
+)
+const unsupportedReasons = unsupportedScripts.map(
+  ([, language]) => '无法安装 ' + language + ' 脚本，仅支持指定目录中的 Python、mjs 和 cjs 文件。',
 )
 
 const permissions = '未适配 SKILL.md 的 allowed-tools 工具权限声明，仅可保存草稿。'
 
 export function blocksInstallation(note: string) {
-  return note === permissions || unsupportedReasons.includes(note)
+  return (
+    note === permissions ||
+    [unsupportedReasons, legacyReasons, pythonOnlyReasons].some((list) => list.includes(note))
+  )
 }
 
 export function unsupportedScript(path: string) {
@@ -66,6 +82,99 @@ export function unsupportedScript(path: string) {
 }
 
 const requirementsFile = /(?:^|\/)requirements(?:[-_.][\w.-]+)?\.txt$/i
+export const nodeManifest = /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/i
+
+// The parser receives source only on stdin. It constructs syntax objects but
+// never links modules, runs scripts, resolves packages or loads a user loader.
+const parseModules = `
+const vm = require('node:vm')
+const chunks = []
+process.stdin.on('data', chunk => chunks.push(chunk))
+process.stdin.on('end', () => {
+  const files = JSON.parse(Buffer.concat(chunks).toString())
+  try {
+    const requests = files.map(([path, source]) => {
+      if (path.endsWith('.mjs'))
+        return new vm.SourceTextModule(source).moduleRequests.map(item => item.specifier)
+      new vm.Script(source)
+      return []
+    })
+    process.stdout.write(JSON.stringify(requests))
+  } catch { process.exitCode = 2 }
+})
+`
+
+const nodeSyntax = 'Node.js 脚本未通过语法检查。'
+const nodeNetwork = 'Node.js 脚本声明了联网能力。'
+const nodeReview = 'Node.js 脚本需要外部模块、缺失文件或动态加载，请人工核对。'
+const nodeUnavailable = '无法完成 Node.js 静态检查，请检查 Node.js 26 运行环境。'
+type NodeSources = [string, string][]
+const nodeResults = new WeakMap<Record<string, string>, { sources: NodeSources; result: string }>()
+
+function inspectModules(files: NodeSources) {
+  const parsed = spawnSync(
+    process.execPath,
+    ['--permission', '--no-addons', '--no-warnings', '--experimental-vm-modules', '--input-type=commonjs', '-e', parseModules],
+    {
+      input: JSON.stringify(files),
+      encoding: 'utf8',
+      env: {},
+      cwd: '/',
+      maxBuffer: bufferLimits.MAX_STRING_LENGTH,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    },
+  )
+  if (parsed.status !== 0) return parsed.status === 2 ? nodeSyntax : nodeUnavailable
+  const imports: string[][] = JSON.parse(parsed.stdout)
+  const installed = new Set(files.map(([path]) => path))
+  for (const [i, [path, source]] of files.entries()) {
+    if (/\b(?:fetch|WebSocket|EventSource)\b/.test(source)) return nodeNetwork
+    // Treat ambiguous loaders as review-only, including aliases of require.
+    // False positives in comments or strings are preferable to guessing.
+    if (/\b(?:import\s*[(/]|eval\b|Function\b|createRequire\b|getBuiltinModule\b|dlopen\b|_load\b|mainModule\b|binding\b)|\\u/.test(source))
+      return nodeReview
+    const remaining = path.endsWith('.cjs')
+      ? source.replace(/\brequire\s*\(\s*(['"])([^'"\\\r\n]+)\1\s*\)/g, (_, _quote, specifier) => {
+          imports[i].push(specifier)
+          return ''
+        })
+      : source
+    if (/\brequire\b/.test(remaining)) return nodeReview
+    for (const specifier of imports[i]) {
+      const name = specifier.replace(/^node:/, '')
+      if (/^(?:https?|http2|dgram|dns|net|tls)(?:[/:]|$)/.test(name)) return nodeNetwork
+      if (/^(?:module|vm|child_process|worker_threads|cluster|inspector)(?:\/|$)/.test(name)) return nodeReview
+      if (isBuiltin(specifier)) continue
+      if (!/^\.\.?\//.test(specifier) || !installed.has(posix.join(posix.dirname(path), specifier)))
+        return nodeReview
+    }
+  }
+  return ''
+}
+
+export function nodeIssue(skill: Skill): string {
+  if (!skill.files) return ''
+  const sources = Object.entries(skill.files).filter(([path]) => isNodeHelper(path))
+  if (!sources.length) return ''
+  if (Object.keys(skill.files).some((path) => nodeManifest.test(path) || /(?:^|\/)node_modules\//i.test(path)))
+    return nodeReview
+  if (/\b(?:npm|npx|pnpm|yarn|bunx)\s+[\w-]/i.test(skill.markdown)) return nodeReview
+  // Repeated validation can share the syntax result while the exact file map
+  // is alive. In-place additions, removals and edits all invalidate the result.
+  const prior = nodeResults.get(skill.files)
+  if (
+    prior && sources.length === prior.sources.length &&
+    sources.every(([path, source], i) => prior.sources[i][0] === path && prior.sources[i][1] === source)
+  )
+    return prior.result
+  try {
+    const result = inspectModules(sources)
+    if (result !== nodeUnavailable) nodeResults.set(skill.files, { sources, result })
+    return result
+  } catch {
+    return nodeUnavailable
+  }
+}
 
 // Parse inert names and version ranges only. Do not follow includes, evaluate
 // markers, interpolate variables or fetch URLs from a package declaration.
@@ -142,13 +251,19 @@ export function detectDependencies(
     notes: [...(declared?.notes ?? []), ...notes],
   }
   const text = skill.markdown
+  if (Object.keys(skill.files ?? {}).some(isNodeHelper)) {
+    deps.commands.push('node')
+    const issue = nodeIssue(skill)
+    if (issue === nodeNetwork) deps.network = true
+    else if (issue) deps.notes.push(issue)
+  }
   if (skillRuntimeFields(text).includes('allowed-tools')) deps.notes.push(permissions)
   // Only check explicit attachment references. A plain output filename in
   // prose need not exist before the helper runs. Never follow a link here.
   const installed = new Set(inventory.filter((f) => f.action === 'install').map((f) => f.path))
   installed.add('SKILL.md')
   for (const path of Object.keys(skill.files ?? {})) installed.add(path)
-  const links = /\]\(([^\s()#?:]+)(?:#[^\s()]*)?\)|`((?:\.\/)?(?:assets|references|scripts)\/[^\s`]+)`/g
+  const links = /\]\(([^\s()#?:]+)(?:#[^\s()]*)?\)|`((?:\.\/)?(?:assets|references|scripts|lib|src|helpers)\/[^\s`]+)`/g
   for (const match of text.matchAll(links)) {
     const target = (match[1] ?? match[2]).replace(/^\.\//, '')
     if (!target.startsWith('/') && /\.[a-z0-9]+$/i.test(target) && !installed.has(target))
@@ -157,13 +272,14 @@ export function detectDependencies(
   for (const { path, action } of inventory) {
     if (/^\.?mcp\.json$/i.test(path)) deps.services.push('mcp')
     if (
-      /^(?:Pipfile(?:\.lock)?|pyproject\.toml|uv\.lock|poetry\.lock|package\.json|environment\.ya?ml)$/i.test(
+      nodeManifest.test(path) ||
+      /^(?:Pipfile(?:\.lock)?|pyproject\.toml|uv\.lock|poetry\.lock|environment\.ya?ml)$/i.test(
         path,
       )
     )
       deps.notes.push('组件还包含其他依赖清单，请人工核对。')
     if (testSource.test(path)) continue
-    if (action === 'archive' || (action === 'exclude' && /^scripts\//i.test(path))) {
+    if (action === 'archive' || (action === 'exclude' && /^(?:scripts|lib|src|helpers)\//i.test(path))) {
       const reason = unsupportedScript(path)
       if (reason) {
         deps.notes.push(reason)

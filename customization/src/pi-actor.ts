@@ -201,7 +201,8 @@ async function stage(root: string, input: ActorInput, state: State, bin: string,
     for (const [name, content] of Object.entries({ 'SKILL.md': skill.markdown, ...skill.files })) {
       const path = join(dir, name)
       await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, content, { flag: 'wx', mode: name.startsWith('scripts/') ? 0o500 : 0o400 })
+      const executable = name.startsWith('scripts/') && name.endsWith('.py')
+      await writeFile(path, content, { flag: 'wx', mode: executable ? 0o500 : 0o400 })
     }
   }
   const model = input.model.model

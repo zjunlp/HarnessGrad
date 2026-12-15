@@ -1,7 +1,9 @@
 import { migrate } from './migrations.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { EventEmitter } from 'node:events'
-import type { Run, RunSummary, Stage, FileTask } from '../contract.ts'
+import { isDeepStrictEqual } from 'node:util'
+import type { DiscoverySettings } from './discovery-contract.ts'
+import type { Run, RunSummary, Stage, FileTask, Skill } from '../contract.ts'
 import { inputDigest } from './file-content.ts'
 
 export function terminal(stage: Stage) {
@@ -55,6 +57,15 @@ export class Records {
         WHEN OLD.data->>'stage'='queued' AND NEW.data->>'stage'!='queued' BEGIN
           DELETE FROM pending_runs WHERE run_id=NEW.id;
         END;`,
+        `
+      CREATE TABLE discovery_settings(
+        id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE run_components(
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        catalog_id TEXT NOT NULL, skill TEXT NOT NULL,
+        PRIMARY KEY (run_id, catalog_id)
+      ) STRICT;`,
       ])
     } catch (error) {
       this.db.close()
@@ -264,6 +275,61 @@ export class Records {
       if (typeof row.prompt === 'string' && caseKey(row.prompt, parseFiles(row.files)) === key) return true
     }
     return false
+  }
+  discoverySettings(): DiscoverySettings | undefined {
+    const row = this.db.prepare('SELECT data FROM discovery_settings WHERE id=1').get()
+    return row && JSON.parse(String(row.data))
+  }
+  saveDiscoverySettings(settings: DiscoverySettings) {
+    this.db.prepare('INSERT OR REPLACE INTO discovery_settings VALUES(1,?)').run(JSON.stringify(settings))
+  }
+  // Write immutable components before recording their references. After a
+  // crash only IDs present in the committed run snapshot can be restored.
+  storeComponents(runId: string, skills: Skill[]) {
+    const get = this.db.prepare('SELECT skill FROM run_components WHERE run_id=? AND catalog_id=?')
+    const insert = this.db.prepare('INSERT INTO run_components VALUES(?,?,?)')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const skill of skills) {
+        const id = skill.origin?.id
+        if (!id) throw new Error('临时组件缺少可核对的来源。')
+        const data = JSON.stringify(skill)
+        const prior = get.get(runId, id)
+        if (!prior) {
+          insert.run(runId, id, data)
+          continue
+        }
+        // Include attribution and version metadata, even when the deployed
+        // bytes are unchanged. JSON key order is immaterial on replay.
+        if (prior.skill !== data && !isDeepStrictEqual(JSON.parse(String(prior.skill)), JSON.parse(data)))
+          throw new Error('本次运行已保存相同 ID 的不同组件，请核对来源和版本。')
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  loadedComponents(run: Run): Skill[] {
+    if (!run.discoveries?.length) return []
+    const get = this.db.prepare('SELECT skill FROM run_components WHERE run_id=? AND catalog_id=?')
+    return run.discoveries.map(({ catalogId }) => {
+      const row = get.get(run.id, catalogId)
+      if (!row) throw new Error('本次运行已导入的插件缺失，请核对运行数据库。')
+      const skill = JSON.parse(String(row.skill))
+      if (skill?.origin?.id !== catalogId) throw new Error('已保存的插件来源与运行记录不一致。')
+      return skill
+    })
+  }
+  projectHistory(run: Run): Run[] {
+    const rows = this.db
+      .prepare(
+        `SELECT data, EXISTS(SELECT 1 FROM selections WHERE selected=runs.id) AS active
+      FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
+      AND data->>'stage' IN ('ready','unchanged')`,
+      )
+      .all(run.projectId ?? run.id, run.id)
+    return rows.map((row) => ({ ...JSON.parse(String(row.data)), active: !!row.active }))
   }
   archive(id: string): Buffer | undefined {
     const b = this.db.prepare('SELECT archive FROM runs WHERE id=?').get(id)?.archive

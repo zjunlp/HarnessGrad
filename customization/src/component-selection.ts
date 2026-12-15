@@ -1,4 +1,10 @@
-import type { Component } from '../contract.ts'
+import type { Component, Harness } from '../contract.ts'
+import type { ComponentFields } from './component-contract.ts'
+
+export function supportsHarness(component: ComponentFields | undefined, harness: Harness) {
+  const target = component?.runtime?.harness
+  return (!target || target === harness) && (component?.kind !== 'mcp' || harness === 'codex')
+}
 
 type Item = Pick<Component, 'name' | 'kind' | 'requires'>
 export function removedComponents(items: Item[], omit: string[], prune: boolean, baseline: Item[] = items) {
