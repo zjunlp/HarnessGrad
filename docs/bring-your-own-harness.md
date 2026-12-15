@@ -5,8 +5,8 @@ else's agent CLI). You want it on a curve this platform measured. This page is t
 you run.
 
 This page covers the experiment CLI (`harnessgrad run`) and the reusable Harness
-execution contract. For domain customization, use the [workflow guide](domain-customization.md):
-its configuration, adaptation and data lifecycle are separate from these experiment flags.
+execution contract. To build and compare project components for an installed
+version of Codex or Pi, see [Harness customization](customization/README.md).
 
 ## Five-minute entry
 
@@ -541,10 +541,8 @@ where the `SyntaxError` in §1.4 appeared.
 
 `name` and `version` identify the Harness and must remain stable. Candidate code, prompts
 and the entrypoint can be edited subject to source validation and the selected editing path.
-The shared editor in `methods/apply.py` protects the entire root `harness.json`; experiment
-candidate admission also rejects widening `env_kinds` or changing `role`. Domain
-customization has a separate adaptation step that may supply a complete manifest, while
-ordinary improvement uses the protected shared editor.
+The shared editor in `methods/apply.py` protects the entire root `harness.json`.
+Experiment candidate admission also rejects widening `env_kinds` or changing `role`.
 
 Experiment methods run outside the measured Harness. Editing a candidate does not grant
 permission to change the external method or the platform's scoring/acceptance rules.

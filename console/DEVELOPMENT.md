@@ -11,7 +11,7 @@ supported. No service imports the server to recover configuration or state.
 | [`runs/`](runs/) | Record and snapshot loading, run and round history, traces, comparisons, health, evidence export and explanations. |
 | [`experiments/`](experiments/) | Launch options, method and baseline catalogues, custom methods, preflight, detached launch and logs. |
 | [`harness/`](harness/) | Candidate storage, round recovery, trial runs, workbench edits and assistant protocols. |
-| [`customization/`](customization/) | Customization run creation, detached controls and aggregate status. The canonical workflow owns initialization, execution, scoring and acceptance. |
+| [`customization/`](customization/) | Proxies `/api/customization/` to the [customization service](../customization/) over a private Unix socket. The service owns execution, scoring and acceptance. |
 | [`submission/`](submission/) | Submission service lifecycle and environment, durable admission, queue, quotas, retention and driver handoff. |
 | [`common/`](common/) | Endpoint settings, resolved path containment and serialization. |
 | [`frontend/`](frontend/) | React and TypeScript Console. Pages own their UI, and the shared shell owns navigation and preferences. Tailwind CSS v4 provides utilities and shared styles. |
@@ -90,9 +90,13 @@ one instance of each; separately spec-loaded apps have independent caches.
 
 `SettingsStore` merges role-specific settings under a lock and replaces the
 private JSON file atomically. Its redacted projection serves the UI. The
-customization controller resolves saved profiles with operator environment
-settings and uses that environment for preflight and the worker. Model tests
-require an explicit request.
+[customization launcher](../docs/customization/README.md#run-locally) starts
+both the Node.js service and Console. Open `/domain.html` to customize a harness
+and `/plugins.html` to browse its components. A standalone Python Console
+returns HTTP 503 for customization requests and can still serve the independent
+package browser at `/plugins.html?library=standalone`. The Node.js service
+manages model and network overrides in `HG_CUSTOMIZATION_DIR/settings.json`.
+Model tests require an explicit request.
 
 Launch preflight checks shared capacity without reserving a run namespace or
 creating a lease. For external harnesses, the launcher reads the installation

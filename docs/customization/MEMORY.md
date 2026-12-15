@@ -7,7 +7,7 @@
 1. 新增方法，选择一条来源运行，填写说明、适用条件和公开依据。例如在批量比对前核对非空记录数，说明这种检查不适用于允许多行字段的 CSV。
 2. 展开「附带 Python 脚本」。脚本可从 `trial` 和 `reference` 读取字符串，用 `print` 输出供规划者核对的结果。例如 `print(sum(bool(line.strip()) for line in trial.splitlines()))`。
 3. 保存后打开「试用脚本」。输入两条文本记录，中间留一个空行，预期输出填 `2`。只使用公开示例，试用不会自动读取本轮材料。宿主逐字核对标准输出，允许 `print` 附加的一个末尾换行。预期值不会交给脚本。页面试用最长 30 秒，完全离线，不调用模型。
-4. 当前项目在该版本上最近一次示例匹配后，定制 Agent 可以调用 `apply_method` 应用到本轮公开试用输入和参考文本。文字方法直接返回说明。脚本执行使用系统 Python 3 标准库，在独立 Bubblewrap 沙箱中运行，无网络、模型凭据、外部扩展包或宿主工作目录。缺少隔离环境时拒绝执行。限制沿用 `HG_PREVIEW_ANALYSIS_*` 的资源配置，Agent 调用另受本次定制取消信号和截止时间控制。
+4. 当前项目在该版本上最近一次示例匹配后，定制 Agent 可以调用 `apply_method` 应用到本轮公开试用输入和参考文本。文字方法直接返回说明。脚本执行使用系统 Python 3 标准库，在独立 Bubblewrap 沙箱中运行，无网络、模型凭据、外部扩展包或宿主工作目录。缺少隔离环境时拒绝执行。限制沿用 `HG_CUSTOMIZATION_ANALYSIS_*` 的资源配置，Agent 调用另受本次定制取消信号和截止时间控制。
 
 ## 怎样判断是否值得复用
 
@@ -62,11 +62,11 @@
 
 `search_knowledge` 可传 `feedback: "effective"` 或 `feedback: "not_applicable"` 查曾收到此类反馈的条目。两者可以同时成立。用 `finding` 查 `duplicate`（可能重复）、`conflict`（可能冲突）、`stale`（规则变化）、`inactive`（已停用）、`failure`（有试用或运行失败）、`mixed`（同类观察不一致）或 `not_applicable`（有不适用反馈）。查询和应用返回的条目中，`effectiveness` 包含 `tests`、`uses`、`tasks`、`feedback`、`findings`、`reasons` 和 `related`。按 `related` 的 ID 再读取正文，核对可能重复或冲突的条目。
 
-Console 管理接口沿用本机单用户权限。根路径为 `/api/preview/knowledge`。用 `GET` 查看全部，`GET /project/:runId` 按项目查看，在任一路径后加 `/:id` 可读取可见历史。根路径 `POST` 创建，`POST /:id/update`、`/:id/share`、`/:id/delete` 均需当前 `version`。共享和撤回用 `shared` 表示。执行授权 `/:id/authorize`、适用性复核 `/:id/review` 还需 `runId` 和布尔值 `enabled`，`/:id/test` 还需 `runId` 和示例。对最新可见版本调用 `POST /:id/feedback`，提交 `runId`（页面中的 `scopeRunId`）、`version` 和 `result`（`effective`、`not_applicable` 或 `clear`）。版本冲突返回 HTTP 409。管理操作没有注册到 Agent 工具集。
+Console 管理接口沿用本机单用户权限。根路径为 `/api/customization/knowledge`。用 `GET` 查看全部，`GET /project/:runId` 按项目查看，在任一路径后加 `/:id` 可读取可见历史。根路径 `POST` 创建，`POST /:id/update`、`/:id/share`、`/:id/delete` 均需当前 `version`。共享和撤回用 `shared` 表示。执行授权 `/:id/authorize`、适用性复核 `/:id/review` 还需 `runId` 和布尔值 `enabled`，`/:id/test` 还需 `runId` 和示例。对最新可见版本调用 `POST /:id/feedback`，提交 `runId`（页面中的 `scopeRunId`）、`version` 和 `result`（`effective`、`not_applicable` 或 `clear`）。版本冲突返回 HTTP 409。管理操作没有注册到 Agent 工具集。
 
 按项目查询时，`applications` 仅统计该项目引用或完成脚本应用的任务数。即使原作者共享了条目，目标项目也看不到其他项目的引用量、试用记录、反馈和任务对照。本机用户在「全部项目」查看的 `applications` 保留跨项目总数，使用情况与公开对照仍按来源项目核对。
 
-服务使用独立的 `$HG_PREVIEW_DIR/knowledge.sqlite`，文件权限 0600。未设置该目录时，测试按 `Records` 实例使用独立内存库。Agent 写操作保留 SHA-256 摘要、版本号和条目 ID，防止恢复执行时重新创建被删内容。相同运行、版本、操作和示例若结果相同，只更新该结果的时间。若结果不同，两种观察都会保留。引用记录关联项目、运行、条目版本及当时的规则与资料 SHA-256 摘要。执行表不保存输入、预期或脚本输出。反馈只保存项目、任务、条目、版本与选项。
+服务使用独立的 `$HG_CUSTOMIZATION_DIR/knowledge.sqlite`，文件权限 0600。未设置该目录时，测试按 `Records` 实例使用独立内存库。Agent 写操作保留 SHA-256 摘要、版本号和条目 ID，防止恢复执行时重新创建被删内容。相同运行、版本、操作和示例若结果相同，只更新该结果的时间。若结果不同，两种观察都会保留。引用记录关联项目、运行、条目版本及当时的规则与资料 SHA-256 摘要。执行表不保存输入、预期或脚本输出。反馈只保存项目、任务、条目、版本与选项。
 
 首次打开旧库时，服务通过事务升级至版本 4，保留原有观察及先后顺序。旧引用缺少当时的规则摘要，仅保留使用次数，原始对照仍可在项目记录中查看。旧版已覆盖的失败记录无法恢复。升级前可按[备份指南](BACKUP.md)保留旧库，旧版服务无法直接读取升级后的版本 4 数据库。
 

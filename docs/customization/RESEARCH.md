@@ -11,17 +11,17 @@ Pi can search public literature, download documents and examine the saved files 
 | `HG_CUSTOMIZATION_WEB_PROXY` | Optional HTTP or HTTPS CONNECT proxy for [individual document downloads](#using-a-download-proxy). Downloads default to direct connections. |
 | `HG_CUSTOMIZATION_RESEARCH_BLOCKLIST` | Comma- or newline-separated terms to exclude from local tool queries and download URLs. This check cannot inspect queries generated inside model-native search. Matching ignores case, whitespace and punctuation. |
 | `HG_CUSTOMIZATION_RESEARCH_PUBLIC_TERMS` | Optional [reviewed search phrases](#reviewed-search-phrases) for topics containing identifier field names. Set this on the service. The default list is empty. |
-| `HG_PREVIEW_ANALYSIS_PYTHON` | Optional absolute path to the operator's CPython 3 executable. Defaults to `/usr/bin/python3`. |
-| `HG_PREVIEW_ANALYSIS_PACKAGES` | Optional absolute path to a dedicated directory of already prepared Python packages. Its contents are visible read-only to analysis code at `/opt/packages`. |
-| `HG_PREVIEW_DIR` | Private service storage. Defaults to `~/.local/share/harnessgrad/preview`. Back up the source directory alongside the run database. |
-| `HG_PREVIEW_DOWNLOAD_BYTES` | Optional positive byte limit applied separately to each original and its extracted text. If unset, no application download quota is added. Use a filesystem quota or set this value before processing untrusted large documents. |
+| `HG_CUSTOMIZATION_ANALYSIS_PYTHON` | Optional absolute path to the operator's CPython 3 executable. Defaults to `/usr/bin/python3`. |
+| `HG_CUSTOMIZATION_ANALYSIS_PACKAGES` | Optional absolute path to a dedicated directory of already prepared Python packages. Its contents are visible read-only to analysis code at `/opt/packages`. |
+| `HG_CUSTOMIZATION_DIR` | Private service storage. Defaults to `~/.local/share/harnessgrad/customization`. Back up the source directory alongside the run database. |
+| `HG_CUSTOMIZATION_DOWNLOAD_BYTES` | Optional positive byte limit applied separately to each original and its extracted text. If unset, no application download quota is added. Use a filesystem quota or set this value before processing untrusted large documents. |
 | `HG_BWRAP_BIN` | Absolute path to Bubblewrap. The selected Codex installation's bundled executable is used by default. |
 
 The host needs DNS resolution and direct IPv4 HTTPS access to the public search APIs it uses. HTML extraction uses the system Python 3 standard library. PDF extraction requires Poppler's `/usr/bin/pdftotext`. Both parsers run in isolated Linux environments without networking. Python analysis uses the existing memory, scratch, output and optional timeout settings described in the [service README](README.md). System packages must support Bubblewrap file-descriptor mounts.
 
 ## Selecting web search
 
-Configure search in the customization settings or set the variables in the Node service environment before startup. Saved settings override the corresponding launch defaults. The preview and CLI use the running service. Checking search status with `status --json` makes no live search request. A configuration error disables that route with a reason. No fallback service receives the query.
+Configure search in the customization settings or set the variables in the Node service environment before startup. Saved settings override the corresponding launch defaults. Console and the CLI use the running service. Checking search status with `status --json` makes no live search request. A configuration error disables that route with a reason. No fallback service receives the query.
 
 Testing an independent search service in Settings sends the fixed public query `Unicode Consortium` through the selected provider and parses its response. This can incur charges. The test distinguishes a valid empty result from a failed request. It returns a short status message, omits upstream content and credentials, and neither reads task inputs nor records evidence. A model-native test uses the customization model instead.
 
@@ -54,7 +54,7 @@ export HG_CUSTOMIZATION_SEARCH_ENGINE=search_pro_quark
 
 ### Model-native search
 
-Select **Model-native search** in the customization settings or set `HG_CUSTOMIZATION_SEARCH_PROVIDER=native`. Select the protocol explicitly with `HG_CUSTOMIZATION_PI_WIRE_API=openai-completions` (default) or `openai-responses`. The [adapter](src/native-search.ts) resolves the same address, model and protocol for the settings test and for the main agent. GPT, DeepSeek, Qwen, Kimi, GLM, Hunyuan, MiMo and Ling each have specific supported combinations.
+Select **Model-native search** in the customization settings or set `HG_CUSTOMIZATION_SEARCH_PROVIDER=native`. Select the protocol explicitly with `HG_CUSTOMIZATION_PI_WIRE_API=openai-completions` (default) or `openai-responses`. The [adapter](../../customization/src/native-search.ts) resolves the same address, model and protocol for the settings test and for the main agent. GPT, DeepSeek, Qwen, Kimi, GLM, Hunyuan, MiMo and Ling each have specific supported combinations.
 
 | Console | API `state` | Meaning |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ An `available` check means the referenced local material can be inspected. Missi
 
 To request a fresh copy, use `refresh: true` on `download_source` or `fetch_source`. A DOI must still be discovered in this session. A new download gets its own ID. A changed abstract is saved alongside earlier readings. `changed` compares a snapshot with the latest saved version at the same final URL. A historical snapshot can remain available after its publisher updates the page. A failed refresh does not establish that a claim was withdrawn. Recheck the date and scope before citing an older copy.
 
-The service keeps the original and text files under `sources/<runId>/<sourceId>/` inside `HG_PREVIEW_DIR`. Generated identifiers determine paths. A resumed run reconstructs its tools from the saved source records without re-downloading files. The API can stream a registered original from `GET /api/preview/runs/<runId>/sources/<sourceId>`. A missing file, link substitution or original size mismatch blocks access. New downloads record both SHA-256 digests. Reads and analysis check changed files against them. Legacy records without digests retain their existing size and filesystem checks. Interrupted or failed operations do not publish a new source. An abrupt process crash may leave unregistered files on disk.
+The service keeps the original and text files under `sources/<runId>/<sourceId>/` inside `HG_CUSTOMIZATION_DIR`. Generated identifiers determine paths. A resumed run reconstructs its tools from the saved source records without re-downloading files. The API can stream a registered original from `GET /api/customization/runs/<runId>/sources/<sourceId>`. A missing file, link substitution or original size mismatch blocks access. New downloads record both SHA-256 digests. Reads and analysis check changed files against them. Legacy records without digests retain their existing size and filesystem checks. Interrupted or failed operations do not publish a new source. An abrupt process crash may leave unregistered files on disk.
 
 ## Recording source access
 
@@ -177,7 +177,7 @@ The installer places CPython 3.14.11 and the locked binary wheels under that dir
 To refresh the dependency lock after reviewing a version change in `requirements.in`, use the target interpreter and inspect the diff before installing in a new destination.
 
 ```sh
-uv pip compile --python "$HG_PREVIEW_ANALYSIS_PYTHON" --only-binary=:all: --generate-hashes \
+uv pip compile --python "$HG_CUSTOMIZATION_ANALYSIS_PYTHON" --only-binary=:all: --generate-hashes \
   --no-header --no-annotate customization/analysis/requirements.in -o customization/analysis/requirements.lock
 ```
 
@@ -186,8 +186,8 @@ The default interpreter exposes the standard library. The optional scientific pr
 ```sh
 /opt/analysis/bin/python3 -m pip install --no-index --find-links=/opt/wheels \
   --only-binary=:all: --require-hashes --target=/opt/analysis/packages -r /opt/analysis/requirements.lock
-export HG_PREVIEW_ANALYSIS_PYTHON=/opt/analysis/bin/python3
-export HG_PREVIEW_ANALYSIS_PACKAGES=/opt/analysis/packages
+export HG_CUSTOMIZATION_ANALYSIS_PYTHON=/opt/analysis/bin/python3
+export HG_CUSTOMIZATION_ANALYSIS_PACKAGES=/opt/analysis/packages
 ```
 
 Use a trusted CPython distribution with a versioned executable and its standard library under the same prefix, for example `bin/python3.12` and `lib/python3.12`. The service resolves interpreter symlinks. It mounts the interpreter, standard library and required runtime libraries read-only. Keep credentials, package caches, project files and unrelated dependencies outside the package directory. Only the operator can configure these paths.

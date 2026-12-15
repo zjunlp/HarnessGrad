@@ -1,14 +1,14 @@
 # 插件库的导入、发布和运行条件
 
-在新版服务中，打开侧栏的「插件库」可以浏览内置组件与已发布的可用组件。按名称、来源或类型筛选，点击组件可阅读说明、脚本、数据附件和许可证。选择一次运行还会展示该项目共享的组件。「导入与管理」可预览上游来源、查看私人草稿及历史版本、处理更新和发布。旧版插件库保留单独入口。
+打开侧栏的「插件库」可以浏览内置组件与已发布的可用组件。按名称、来源或类型筛选，点击组件可阅读说明、脚本、数据附件和许可证。选择一次运行还会展示该项目共享的组件。「导入与管理」可预览上游来源、查看私人草稿及历史版本、处理更新和发布。旧版插件库保留单独入口。
 
 ## 发现第三方插件
 
-在「快速定制」的[插件库 → 发现插件](http://127.0.0.1:4460/plugins.html?preview=1&discover=1)里输入公开关键词，例如 `csv`。也可以直接粘贴公开的 GitHub 仓库、子目录或 `SKILL.md` 地址。打开「检查组件」，核对来源、版本、文件和依赖，勾选需要的子目录，导入私人草稿。若已指定项目，也可创建待审核的项目草稿。审核与发布在「导入与管理」中进行。
+在「定制 Harness」的[插件库 → 发现插件](http://127.0.0.1:4460/plugins.html?discover=1)里输入公开关键词，例如 `csv`。也可以直接粘贴公开的 GitHub 仓库、子目录或 `SKILL.md` 地址。打开「检查组件」，核对来源、版本、文件和依赖，勾选需要的子目录，导入私人草稿。若已指定项目，也可创建待审核的项目草稿。审核与发布在「导入与管理」中进行。
 
 输入 `CSV/JSON` 或 `owner/repo` 时，默认搜索会提示选择来源，暂不发送请求。选择 GitHub 后按仓库名查找。明确选择其他平台后，两个词以空格分隔发给所选平台。要在多个平台检索，可直接输入 `CSV JSON`。完整的 GitHub 地址仅用于直达仓库。请勿把私有仓库名当作公开关键词。
 
-「插件来源」可在此页或快速定制设置中打开，单独保存，适用于该定制服务。停用来源会使当前预览失效，不删除已保存的项目组件。全部停用时，Agent 仍能使用已有目录。关闭定制流程的联网研究（`HG_CUSTOMIZATION_RESEARCH=off`）会移除 Agent 的第三方插件工具，Console 仍允许用户手动查询。
+「插件来源」可在此页或「设置 → 定制 Harness」中打开，单独保存，适用于该定制服务。停用来源会使当前预览失效，不删除已保存的项目组件。全部停用时，Agent 仍能使用已有目录。关闭定制流程的联网研究（`HG_CUSTOMIZATION_RESEARCH=off`）会移除 Agent 的第三方插件工具，Console 仍允许用户手动查询。
 
 | 来源 | 默认状态 | 搜索和导入的范围 |
 | --- | --- | --- |
@@ -24,12 +24,12 @@
 
 GitHub 直接导入、市场清单和回到 GitHub 取文件的目录共享匿名 API 额度。额度用尽时，服务会显示 GitHub 给出的恢复时间，在此之前暂停发送新的 GitHub 请求。其他平台仍可搜索，也可以通过「导入与管理」导入已有 ZIP。
 
-[SkillNet 公布的 REST 接口](https://github.com/zjunlp/SkillNet#rest-api) 使用 HTTP。默认请求 `https://api-skillnet.openkg.cn`，证书错误时停止。可设置 `HG_PREVIEW_SKILLNET_URL` 指向可信的公开 HTTPS 兼容服务，地址后会追加 `/v1/search`。若部署者显式配置 `HG_PREVIEW_SKILLNET_URL=http://api-skillnet.openkg.cn`，用户须在 Console 搜索来源中单独选择 SkillNet。此时关键词以明文传输，结果可能被篡改，请核对原仓库。该入口不参与聚合查询，也不提供给 Agent。组件文件始终通过 GitHub HTTPS 获取。
+[SkillNet 公布的 REST 接口](https://github.com/zjunlp/SkillNet#rest-api) 使用 HTTP。默认请求 `https://api-skillnet.openkg.cn`，证书错误时停止。可设置 `HG_CUSTOMIZATION_SKILLNET_URL` 指向可信的公开 HTTPS 兼容服务，地址后会追加 `/v1/search`。若部署者显式配置 `HG_CUSTOMIZATION_SKILLNET_URL=http://api-skillnet.openkg.cn`，用户须在 Console 搜索来源中单独选择 SkillNet。此时关键词以明文传输，结果可能被篡改，请核对原仓库。该入口不参与聚合查询，也不提供给 Agent。组件文件始终通过 GitHub HTTPS 获取。
 
 ### 定制 Agent 如何试用
 
 1. 用 `search_skills` 查本地可用组件。需要外部能力时，`search_plugins` 接受公开关键词、可选的 `providers` 或 GitHub 地址。平台原有顺序交错展示，相同上游、版本、路径和名称的结果合并，保留发现渠道和权限要求。`offset` 与 `limit` 只对本次结果分页。
-2. 用 `inspect_plugin` 查看候选的具体版本、子目录和运行条件。用 `import_plugin` 提交检查返回的 `inspectionId` 和选中的 `subdirs`。分支移动、清单不匹配或检查记录已释放时须重新检查。检查和导入都沿用 `HG_PREVIEW_IMPORT_BYTES`，默认 1 MiB。服务按此预算分别缓存近期搜索页、检查结果和 Git 对象，单项超过缓存预算时只保留最新一项。
+2. 用 `inspect_plugin` 查看候选的具体版本、子目录和运行条件。用 `import_plugin` 提交检查返回的 `inspectionId` 和选中的 `subdirs`。分支移动、清单不匹配或检查记录已释放时须重新检查。检查和导入都沿用 `HG_CUSTOMIZATION_IMPORT_BYTES`，默认 1 MiB。服务按此预算分别缓存近期搜索页、检查结果和 Git 对象，单项超过缓存预算时只保留最新一项。
 3. 自动导入要求能确定上游、发布者和版本，随包附带一份可识别的完整 MIT 或 Apache-2.0 许可，且声明相符。程序核对文件、运行条件和底座兼容性。未确认的权限或依赖、第三方常驻指令、MCP 服务等均不能自动试用。可人工导入草稿核对。组件组合时还会检查组件之间的版本依赖。
 4. 经检查的组件仅供本次运行使用，保存在运行数据库。Agent 先用 `inspect_skill` 和 `read_skill_file` 查看说明与附件，核对实际需要的命令、版本和服务，确认能离线完成任务，再以返回的组件 ID 提交试用、派生修改或对照实验。恢复运行使用已保存的内容。运行详情列出导入来源，最终交付包含选中的组件和来源信息。导入不等于采纳，也不会自动加入共享库。
 
@@ -59,7 +59,7 @@ JSON 模板中的授权检查表可以保留。包含密钥或令牌的内容会
 
 下载原件时请选中对应的历史版本。原件 ZIP 用 `originals/<编号>.bin` 保存原始字节，`index.json` 记录原路径、编号、字节数、SHA-256 和归档原因。这样解压时不会自动恢复可执行脚本和配置。请在独立目录中核对原件，避免直接运行其中的代码。
 
-私人库使用 `HG_PREVIEW_DIR/library/library.sqlite`。所有草稿先存入私人库。项目成员只能看到本项目审核发布后的项目共享版本。项目库默认位于 `HG_PREVIEW_DIR/project-library`，可通过 `HG_PREVIEW_PROJECT_LIBRARY` 指定。即使选择项目共享，归档原件也只留在原导入者的私人库。只有该库可以通过 `GET /api/preview/library/:key/originals` 取回。共享版本的请求还需要匹配的 `projectId` 或 `runId`。保护好运行目录和[离线备份](BACKUP.md)，同一服务账号下的访问者可以使用它的私人库。
+私人库使用 `HG_CUSTOMIZATION_DIR/library/library.sqlite`。所有草稿先存入私人库。项目成员只能看到本项目审核发布后的项目共享版本。项目库默认位于 `HG_CUSTOMIZATION_DIR/project-library`，可通过 `HG_CUSTOMIZATION_PROJECT_LIBRARY` 指定。即使选择项目共享，归档原件也只留在原导入者的私人库。只有该库可以通过 `GET /api/customization/library/:key/originals` 取回。共享版本的请求还需要匹配的 `projectId` 或 `runId`。保护好运行目录和[离线备份](BACKUP.md)，同一服务账号下的访问者可以使用它的私人库。
 
 ## 何时可以发布
 
@@ -94,7 +94,7 @@ Codex 和 Pi 都可在隔离环境中运行导入组件的 `.mjs` 和 `.cjs`。�
 默认使用隔离环境的系统 Python 和标准库。若已审核导入组件及其依赖，运营者可在启动服务前指定独立的 Python 包目录。以下路径只作示例。
 
 ```sh
-export HG_PREVIEW_SKILL_PACKAGES=/opt/harnessgrad/approved-python-packages
+export HG_CUSTOMIZATION_SKILL_PACKAGES=/opt/harnessgrad/approved-python-packages
 ```
 
 目录应直接包含运行模块和对应的 `*.dist-info/METADATA`，使用与系统 Python、操作系统和处理器兼容的已有构建。选择绝对路径，避开服务数据目录、系统包目录、家目录根和符号链接。禁止其他用户随意写入，删除启动钩子和一切凭据。服务不会执行安装器、读取用户包配置或依照组件提供的网址拉取依赖。

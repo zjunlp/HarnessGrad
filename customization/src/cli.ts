@@ -30,7 +30,7 @@ const help = `用法  node customization/src/cli.ts 命令 [选项]
 
 start 和 continue 可用 --harness codex|pi、--version 版本、--policy 策略、
 --operation-id UUID。start、continue 和 resume 支持 --follow。
-加入 --json 输出 JSON，跟踪时每行一份完整快照。详见 customization/CLI.md。`
+加入 --json 输出 JSON，跟踪时每行一份完整快照。详见 docs/customization/CLI.md。`
 
 function argumentsOf(args: string[]) {
   const string = { type: 'string' } as const

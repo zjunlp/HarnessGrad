@@ -1,6 +1,6 @@
-# 用命令行管理快速定制
+# 用命令行管理定制项目
 
-CLI 和 Console 使用同一服务、项目历史和交付包。命令只通过当前用户的 Unix 套接字访问 `/api/preview`。已运行 Console 时，可直接使用同一用户和同一 `HG_PREVIEW_DIR` 执行 CLI。客户端无需模型密钥。
+CLI 和 Console 使用同一服务、项目历史和交付包。命令只通过当前用户的 Unix 套接字访问 `/api/customization`。已运行 Console 时，可直接使用同一用户和同一 `HG_CUSTOMIZATION_DIR` 执行 CLI。客户端无需模型密钥。
 
 ## 检查环境与启动
 
@@ -12,9 +12,9 @@ node customization/src/cli.ts doctor
 node customization/src/main.ts --headless
 ```
 
-`--headless` 只启动本地服务，不监听 TCP 端口。在另一个终端执行后续命令。需要浏览器时可改用 README 中的 Console 启动方式。每个数据目录只运行一个实例。
+`--headless` 只启动本地服务，不监听 TCP 端口。在另一个终端执行后续命令。需要浏览器时，按[本地运行指南](README.md#run-locally)启动 Console。每个数据目录只运行一个实例。
 
-默认数据目录为 `~/.local/share/harnessgrad/preview`。自定义时在两个终端设置相同的绝对路径。数据目录和套接字所在目录使用权限 0700，服务写入的 `service.json` 使用 0600。CLI 会检查所有者、文件类型、目录权限和服务进程是否存在。不要把描述文件复制给其他用户。
+默认数据目录为 `~/.local/share/harnessgrad/customization`。自定义时在两个终端设置相同的绝对路径。数据目录和套接字所在目录使用权限 0700，服务写入的 `service.json` 使用 0600。CLI 会检查所有者、文件类型、目录权限和服务进程是否存在。不要把描述文件复制给其他用户。
 
 服务运行时，`doctor` 读取服务报告的就绪状态。服务还没有生成描述文件时，它检查当前进程的配置并探测底座版本。预检不会向模型发请求，也无法确认上游凭据有效。启动、继续修改或恢复运行可能产生费用。
 
@@ -34,7 +34,7 @@ node customization/src/cli.ts start --input - --follow <<'JSON'
 JSON
 ```
 
-也可以把上面的对象保存为仅自己可读的 UTF-8 文件，再用 `start --input request.json` 提交。完整字段见 [StartRequest](contract.ts)，支持 `fileTask`、`additionalValidations`、`baselineId`、`reuseSkill`、`variant`、`omitSkill`、`pruneUnusedTools` 等。验收策略可选 `trial`、`specified`、`repair`、`independent`。用 `status` 查看本机底座版本，再通过 `--harness pi --version 1.10.0` 或 JSON 的 `harness` 和 `harnessVersion` 指定已安装的版本。
+也可以把上面的对象保存为仅自己可读的 UTF-8 文件，再用 `start --input request.json` 提交。完整字段见 [StartRequest](../../customization/contract.ts)，支持 `fileTask`、`additionalValidations`、`baselineId`、`reuseSkill`、`variant`、`omitSkill`、`pruneUnusedTools` 等。验收策略可选 `trial`、`specified`、`repair`、`independent`。用 `status` 查看本机底座版本，再通过 `--harness pi --version 1.10.0` 或 JSON 的 `harness` 和 `harnessVersion` 指定已安装的版本。
 
 简短的公开内容可直接使用 `--goal`、`--trial`、`--expected`、`--exact`、`--reference`、`--policy`。命令行参数可能进入 shell 历史和进程列表。私有材料请通过文件或标准输入提交。不要在任务中填写凭据。
 
@@ -68,9 +68,9 @@ node customization/src/cli.ts download "$RUN" ./plugin.zip
 
 ## 单用户 systemd 部署
 
-创建权限为 0600 的 `~/.config/harnessgrad/preview.env`，按 README 填写服务环境变量，每行使用 `KEY=value`。路径填写绝对路径，密钥只写入该文件。下面示例使用默认数据目录，仓库放在 `~/src/HarnessGrad`。按实际位置修改仓库和 Node 可执行文件的路径。
+创建权限为 0600 的 `~/.config/harnessgrad/customization.env`，按[服务配置说明](README.md#run-locally)填写环境变量，每行使用 `KEY=value`。路径填写绝对路径，密钥只写入该文件。下面示例使用默认数据目录，仓库放在 `~/src/HarnessGrad`。按实际位置修改仓库和 Node 可执行文件的路径。
 
-将以下内容保存为 `~/.config/systemd/user/harnessgrad-preview.service`。
+将以下内容保存为 `~/.config/systemd/user/harnessgrad-customization.service`。
 
 ```ini
 [Unit]
@@ -78,7 +78,7 @@ Description=HarnessGrad customization service
 
 [Service]
 WorkingDirectory=%h/src/HarnessGrad
-EnvironmentFile=%h/.config/harnessgrad/preview.env
+EnvironmentFile=%h/.config/harnessgrad/customization.env
 Environment=TMPDIR=%t
 ExecStart=/opt/node-v26/bin/node customization/src/main.ts --headless
 UMask=0077
@@ -93,9 +93,9 @@ WantedBy=default.target
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now harnessgrad-preview.service
-systemctl --user status harnessgrad-preview.service
+systemctl --user enable --now harnessgrad-customization.service
+systemctl --user status harnessgrad-customization.service
 node customization/src/cli.ts doctor
 ```
 
-使用 `journalctl --user -u harnessgrad-preview.service` 排查启动问题。用 `systemctl --user stop harnessgrad-preview.service` 停止服务。用户服务的可用时间由该主机的登录会话策略决定。服务重启后，查看 `list` 并对已暂停的运行显式执行 `resume`。异常退出时尚未领取的[排队任务](QUEUE.md)会自动继续，可能调用模型并计费。用 [组件对照](CONTRASTS.md) 在相同案例上试验其他组合。实际安装和卸载使用[部署命令](DELIVERY.md)。
+使用 `journalctl --user -u harnessgrad-customization.service` 排查启动问题。用 `systemctl --user stop harnessgrad-customization.service` 停止服务。用户服务的可用时间由该主机的登录会话策略决定。服务重启后，查看 `list` 并对已暂停的运行显式执行 `resume`。异常退出时尚未领取的[排队任务](QUEUE.md)会自动继续，可能调用模型并计费。用 [组件对照](CONTRASTS.md) 在相同案例上试验其他组合。实际安装和卸载使用[部署命令](DELIVERY.md)。

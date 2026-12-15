@@ -57,7 +57,7 @@ For example, replace `from harnessgrad import components` with `from harnessgrad
 
 Some historical descriptions embedded in preserved Harness artifacts may name the older source path. They describe the version in which they were recorded and are not runtime imports. Other compatibility aliases remain temporarily; their removal needs separate review of their callers and, where relevant, scoring-source and subprocess contracts.
 
-Use `harnessgrad.plugins.assembly.assemble` for standalone plugin installation. The domain workflow adds its evaluation protocol checks through its own adapter. The CLI commands, package references and installed receipts retain their format. The source move changes the domain workflow implementation fingerprint, so measured runs remain bound to the implementation that produced their results.
+Use `harnessgrad.plugins.assembly.assemble` for [standalone plugin installation](harness-plugins.md). The CLI commands, package references and installation receipts retain their format. [Harness customization](customization/README.md) manages its own [component library](customization/LIBRARY.md) through the TypeScript service.
 
 For the split command, replace `python -m harnessgrad.splits ...` with `python -m harnessgrad.experiment.splits ...` or `harnessgrad split ...`. The partition operations and their output are unchanged.
 
@@ -83,7 +83,7 @@ Reasoning Gym now records its historical pool digest as a declaration independen
 
 Task studies now use `python tools/studies/task_difficulty.py ...` and `python tools/studies/task_sensitivity.py ...`; Python imports move to `tools.studies`. The difficulty command reads recorded results; sensitivity can launch measurements and remains an explicit operator command.
 
-Shared improvement contracts now expose `index_feedback`, `is_relative_path`, `selected_surfaces` and `text_diff` through `harnessgrad.improvement`. Customization and CLI code use these named interfaces instead of underscored contract helpers; the JSON parser hooks are available as `unique_json_object` and `reject_json_constant` from `harnessgrad.improvement.contracts`. Validation, ordering and diff behavior are unchanged.
+Shared improvement contracts now expose `index_feedback`, `is_relative_path`, `selected_surfaces` and `text_diff` through `harnessgrad.improvement`. The [standalone text editing](harness-text-editing.md) modules use these named interfaces. The CLI imports the JSON parser hooks `unique_json_object` and `reject_json_constant` from `harnessgrad.improvement.contracts`. Validation, ordering and diff behavior are unchanged.
 
 Snapshot artifacts retain their existing v1 format and content IDs. Console and exporter loaders prefer the current core path but can load the prior path when reading an older platform tree; an existing invalid current implementation is not replaced silently by a legacy file.
 

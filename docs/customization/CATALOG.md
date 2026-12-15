@@ -1,30 +1,30 @@
-# Project components for quick customization
+# Project components for customization
 
-The preview's [index](index.json) lists the approved versions a designer can select. Listing and search read public metadata only. Selecting a full `publisher/name@version` loads the component, its declared attachments and its MIT notice. Loading does not execute any code or fetch packages.
+The built-in [index](../../customization/catalog/index.json) lists the approved versions a designer can select. Listing and search read public metadata only. Selecting a full `publisher/name@version` loads the component, its declared attachments and its MIT notice. Loading does not execute any code or fetch packages.
 
 | Component | What it contributes | Required inputs |
 | --- | --- | --- |
-| [ocean-water-level-qc](ocean-water-level-qc/SKILL.md) | Inspect a tide-gauge CSV for gaps, duplicates and invalid samples using the included Python standard-library helper | One series, timestamp and level columns, timezone information |
-| [ocean-series-comparison](ocean-series-comparison/SKILL.md) | Pair forecasts or observations and compute comparable errors | Two series with station, time, units and variable definitions |
-| [ordered-routing](ordered-routing/SKILL.md) | Apply priority rules to a batch in input order | The business rules, output codes and records |
-| [record-extraction](record-extraction/SKILL.md) | Preserve field types and handle missing or conflicting values | Source material and requested fields |
-| [preserve-identifiers](preserve-identifiers/SKILL.md) | Project instruction to preserve IDs and leading zeros | Records with IDs |
-| [time-offset-guide](time-offset-guide/SKILL.md) | Reference for interpreting time offsets and date boundaries | Local time and offset information |
-| [data-quality-report](data-quality-report/SKILL.md) | Markdown template for a review report | Scope, findings and limitations |
-| [csv-structure](csv-structure/SKILL.md) | Python tool to check headers and record widths | A UTF-8 CSV file |
-| [utc-normalizer](utc-normalizer/SKILL.md) | Local Codex MCP service for UTC conversion | ISO timestamp with explicit offset |
-| [consciousness-council](consciousness-council/SKILL.md) | Compare options through simulated perspectives and separate facts, assumptions and values | Decision, options, constraints and evidence |
+| [ocean-water-level-qc](../../customization/catalog/ocean-water-level-qc/SKILL.md) | Inspect a tide-gauge CSV for gaps, duplicates and invalid samples using the included Python standard-library helper | One series, timestamp and level columns, timezone information |
+| [ocean-series-comparison](../../customization/catalog/ocean-series-comparison/SKILL.md) | Pair forecasts or observations and compute comparable errors | Two series with station, time, units and variable definitions |
+| [ordered-routing](../../customization/catalog/ordered-routing/SKILL.md) | Apply priority rules to a batch in input order | The business rules, output codes and records |
+| [record-extraction](../../customization/catalog/record-extraction/SKILL.md) | Preserve field types and handle missing or conflicting values | Source material and requested fields |
+| [preserve-identifiers](../../customization/catalog/preserve-identifiers/SKILL.md) | Project instruction to preserve IDs and leading zeros | Records with IDs |
+| [time-offset-guide](../../customization/catalog/time-offset-guide/SKILL.md) | Reference for interpreting time offsets and date boundaries | Local time and offset information |
+| [data-quality-report](../../customization/catalog/data-quality-report/SKILL.md) | Markdown template for a review report | Scope, findings and limitations |
+| [csv-structure](../../customization/catalog/csv-structure/SKILL.md) | Python tool to check headers and record widths | A UTF-8 CSV file |
+| [utc-normalizer](../../customization/catalog/utc-normalizer/SKILL.md) | Local Codex MCP service for UTC conversion | ISO timestamp with explicit offset |
+| [consciousness-council](../../customization/catalog/consciousness-council/SKILL.md) | Compare options through simulated perspectives and separate facts, assumptions and values | Decision, options, constraints and evidence |
 
 ## Sources and notices
 
-The ten components ship in this directory. The designer searches this index and published entries in the preview's [private and project registries](#manage-versions-in-the-preview). The preview does not scan a user installation directory or load package archives during discovery. To add an installed Skill, import its directory or ZIP, review the draft and publish it in the intended scope.
+The ten components ship in the [built-in catalog](../../customization/catalog/). The designer searches this index and published entries in the [private and project registries](#manage-versions-in-console). The service does not scan a user installation directory or load package archives during discovery. To add an installed Skill, import its directory or ZIP, review the draft and publish it in the intended scope.
 
-- HarnessGrad components use the [repository MIT license](../../LICENSE). The water-level Skill preserves the original script, instructions and [notice](ocean-water-level-qc/LICENSE) from HarnessGrad commit `a6b63c5a7404a99e172335d40b80589a2aa1af77`.
-- AHK Strategies (`ashrafkahoush-ux`) created the council exercise. The [K-Dense distribution](https://github.com/K-Dense-AI/scientific-agent-skills/tree/4c84072e38c381581b8217a314211d24cc20a4d3/skills/consciousness-council) identifies the Skill as version 1.2. This catalog retains the package identifier `k-dense/consciousness-council@0.1.0`, the original attribution, the reference and the [K-Dense MIT license](consciousness-council/LICENSE.md). The perspectives are generated by one model and provide no independent verification.
+- HarnessGrad components use the [repository MIT license](../../LICENSE). The water-level Skill preserves the original script, instructions and [notice](../../customization/catalog/ocean-water-level-qc/LICENSE) from HarnessGrad commit `a6b63c5a7404a99e172335d40b80589a2aa1af77`.
+- AHK Strategies (`ashrafkahoush-ux`) created the council exercise. The [K-Dense distribution](https://github.com/K-Dense-AI/scientific-agent-skills/tree/4c84072e38c381581b8217a314211d24cc20a4d3/skills/consciousness-council) identifies the Skill as version 1.2. This catalog retains the package identifier `k-dense/consciousness-council@0.1.0`, the original attribution, the reference and the [K-Dense MIT license](../../customization/catalog/consciousness-council/LICENSE.md). The perspectives are generated by one model and provide no independent verification.
 
 ## Use a curated text catalog
 
-Set `HG_PREVIEW_CATALOG_DIR` to the absolute path of a trusted directory before starting the service. This replaces the default index. Only grant write access to maintainers who review the content, ownership, permission to redistribute and offline use. Index descriptions go to the designer. Selected content goes to the answering model and can become part of the downloaded ZIP. Keep private material out of both.
+Set `HG_CUSTOMIZATION_CATALOG_DIR` to the absolute path of a trusted directory before starting the service. This replaces the default index. Only grant write access to maintainers who review the content, ownership, permission to redistribute and offline use. Index descriptions go to the designer. Selected content goes to the answering model and can become part of the downloaded ZIP. Keep private material out of both.
 
 A minimal directory contains these files.
 
@@ -55,19 +55,19 @@ Use unique lowercase Skill names with hyphens, matching the folder and the `name
 
 Run `node --test /absolute/path/to/HarnessGrad/customization/test/catalog.test.ts` from a temporary directory to check the loader's offline fixtures.
 
-## Manage versions in the preview
+## Manage versions in Console
 
-Open **插件管理** in quick customization. Each import creates a private draft. Inspect the entire instruction, attachments, authorship and usage rights before publishing to **本服务私人目录** or **本项目共享目录**. A published private component is available to runs in that preview. Like other selected components, its content may reach the configured model and a downloaded delivery. Keep secrets and restricted material out of the library.
+Open **插件库 → 导入与管理** in Console. Each import creates a private draft. Inspect the entire instruction, attachments, authorship and usage rights before publishing to **本服务私人目录** or **本项目共享目录**. A published private component is available to runs on that service. Like other selected components, its content may reach the configured model and a downloaded delivery. Keep secrets and restricted material out of the library.
 
 | Source | Input and update behavior |
 | --- | --- |
 | GitHub | Enter `owner/repo` or `https://github.com/owner/repo`. Optionally choose a branch, tag or commit and a subfolder such as `skills/order`. The service resolves a commit with the public GitHub API and reads the selected files. A branch or `HEAD` follows changes when you press **检查更新**. A commit stays pinned. Private repositories and credentials are unsupported. |
-| Local | Put a folder under `HG_PREVIEW_IMPORT_DIR` and enter its relative name. The default root is `$HG_PREVIEW_DIR/imports`. Keep this directory separate from the private databases. Do not use links or special files. **检查更新** reads the same location again. |
+| Local | Put a folder under `HG_CUSTOMIZATION_IMPORT_DIR` and enter its relative name. The default root is `$HG_CUSTOMIZATION_DIR/imports`. Keep this directory separate from the private databases. Do not use links or special files. **检查更新** reads the same location again. |
 | ZIP | Upload a ZIP containing one or more Skill directories. Supply a subfolder or select batch import when several are present. Use a stable source label (for example `team-docs`) and the same subfolder for later revisions. Without a label, the ZIP digest identifies the source, so a changed archive creates a separate series. |
 | Current delivery | Open the panel from a completed run with a successful reinstall check. The importer reads the verified delivery ZIP and its component manifests. It retains the upstream ID, author, version, source, license, derived origin, revision digests, tool entry point, runtime and pinned dependencies where present. It excludes the run goal, evaluation evidence and private revision notes. |
 | Public index | Enter the HTTPS address of an exported `index.json`, view the list, inspect the publisher and SHA-256, then choose a component. **检查更新** reads the index again and proposes a new draft if the package changed. |
 
-Each Skill needs a UTF-8 `SKILL.md` with a lowercase hyphenated name, description and body. The importer keeps supported UTF-8 attachments at their original relative paths, including data tables, JSON specifications, requirement files, Python source under `scripts/` and license notices. It looks for notices above the Skill directory too. The [import inventory](../LIBRARY.md) records which files are installable, privately archived or excluded. Tests, binary attachments and unsupported source files can be inspected in the private originals ZIP. Credentials, host configuration, caches and compiled programs are excluded. Check that referenced resources are present. Review scripts as untrusted code. Registry import and export do not run them. A later trial or delivery replay can run selected helpers inside the actor sandbox. An unrecognized license requires manual verification before distribution.
+Each Skill needs a UTF-8 `SKILL.md` with a lowercase hyphenated name, description and body. The importer keeps supported UTF-8 attachments at their original relative paths, including data tables, JSON specifications, requirement files, Python source under `scripts/` and license notices. It looks for notices above the Skill directory too. The [import inventory](LIBRARY.md) records which files are installable, privately archived or excluded. Tests, binary attachments and unsupported source files can be inspected in the private originals ZIP. Credentials, host configuration, caches and compiled programs are excluded. Check that referenced resources are present. Review scripts as untrusted code. Registry import and export do not run them. A later trial or delivery replay can run selected helpers inside the actor sandbox. An unrecognized license requires manual verification before distribution.
 
 ### Preview native plugins and select components
 
@@ -102,17 +102,17 @@ For example, a directory with `SKILL.md`, `assets/rows.csv` and the following `c
 }
 ```
 
-Each dependency uses its installation `name` and can pin a component digest in `sha256`. A standalone export keeps those declarations. Install required dependencies separately. The combination is checked again at delivery. `runtime` can declare `harness` (`codex` or `pi`) and `python` (for example `>=3.10`). The default runtime provides the Python standard library. An operator may provision trusted third-party packages for the answer environment through `HG_PREVIEW_SKILL_PACKAGES`. The local MCP server still uses the standard library only. Import never installs requirements, launches commands or applies upstream environment overrides.
+Each dependency uses its installation `name` and can pin a component digest in `sha256`. A standalone export keeps those declarations. Install required dependencies separately. The combination is checked again at delivery. `runtime` can declare `harness` (`codex` or `pi`) and `python` (for example `>=3.10`). The default runtime provides the Python standard library. An operator may provision trusted third-party packages for the answer environment through `HG_CUSTOMIZATION_SKILL_PACKAGES`. The local MCP server still uses the standard library only. Import never installs requirements, launches commands or applies upstream environment overrides.
 
 Deliveries and individual downloads use the root `manifest.json` to preserve type, entry, dependencies, runtime, origin and component digest. Keep that manifest and the entire archive when reimporting. The importer compares any accompanying `component.json` with the manifest. It reconstructs and verifies the expected `AGENTS.md` and `codex-mcp.toml` even when selecting just one component from the archive. The importer never installs repository configuration. Review the generated MCP settings and installation instructions before manually enabling the server. If an update drops a previously declared non-default type, restore its declaration or explicitly declare the intended replacement type and review the new draft.
 
 ### Storage and access
 
-The default import budget is 1 MiB. Set `HG_PREVIEW_IMPORT_BYTES` in bytes for both Console and the preview to change it. This bounds expanded ZIP data, selected file contents and each public index or package download. Batch imports are atomic. A rejected file leaves the existing versions intact.
+The default import budget is 1 MiB. Set `HG_CUSTOMIZATION_IMPORT_BYTES` in bytes for both Console and the preview to change it. This bounds expanded ZIP data, selected file contents and each public index or package download. Batch imports are atomic. A rejected file leaves the existing versions intact.
 
-The private SQLite library lives in `$HG_PREVIEW_DIR/library`, with `HG_PREVIEW_DIR` defaulting to `~/.local/share/harnessgrad/preview`. The project library defaults to `$HG_PREVIEW_DIR/project-library`. Project versions require an existing run, and only that project's runs discover them. On the home screen, project publication is unavailable until you open a project. Project versions saved before project IDs were recorded remain in SQLite and stay hidden. To use them again, reimport the original source in the intended project and review it.
+The private SQLite library lives in `$HG_CUSTOMIZATION_DIR/library`, with `HG_CUSTOMIZATION_DIR` defaulting to `~/.local/share/harnessgrad/customization`. The project library defaults to `$HG_CUSTOMIZATION_DIR/project-library`. Project versions require an existing run, and only that project's runs discover them. On the home screen, project publication is unavailable until you open a project. Project versions saved before project IDs were recorded remain in SQLite and stay hidden. To use them again, reimport the original source in the intended project and review it.
 
-To share versions between trusted services with the same project ID, point `HG_PREVIEW_PROJECT_LIBRARY` to the same separate, writable directory on a filesystem with SQLite locking. Each service keeps its own private directory and drafts. Private releases are available across projects on that service. Use separate preview data directories for different owners. Console assumes one trusted service owner and has no per-browser login. Protect database files and the Console itself with appropriate access controls.
+To share versions between trusted services with the same project ID, point `HG_CUSTOMIZATION_PROJECT_LIBRARY` to the same separate, writable directory on a filesystem with SQLite locking. Each service keeps its own private directory and drafts. Private releases are available across projects on that service. Use separate service data directories for different owners. Console assumes one trusted service owner and has no per-browser login. Protect database files and the Console itself with appropriate access controls.
 
 Each source has its own version series, for example `hg-private-8b03042f0a135381397eaa01/order@1.0.0`. The publisher segment distinguishes sources, subdirectories, tracked refs and project scope. The upstream version and commit remain separate. Publishing exposes the newest live revision of each source. Two sources offering `order` can be reviewed, updated and withdrawn independently. A single installation can contain only one of them. Updates create fresh drafts without replacing a live version. Existing private IDs remain readable. Withdrawing removes that revision from selection and restores the previous live one if available. Retained history includes withdrawn snapshots. This does not recall previously downloaded files. **下载 ZIP** exports one published component for manual installation under `.agents/skills/` in a Codex or Pi project.
 
@@ -128,7 +128,7 @@ The index has format `harnessgrad-skill-index-v1`. Each entry includes a name, v
 
 When selecting a plugin as a group, the agent sees the components published from the same source, scope, plugin and revision at the start of its session. Names alone cannot merge two repositories, and duplicate destinations disable grouped selection. An unpublished component stays out of the group. Review the preview's unsupported capabilities before deciding whether to import a subset.
 
-The same actions are available under `/api/preview/library` through the local Console. Append `?runId=<run-id>` to every project operation, including downloads and version changes. You may pass `projectId` for the project root or include both IDs to check they match. The service looks up the run and resolves the project. A run import must match that project. Without project context only the service owner's private library is visible. For planning, `searchSkills(query, projectId?)` and `readSkill(id, projectId?)` use the project from the current run.
+The same actions are available under `/api/customization/library` through the local Console. Append `?runId=<run-id>` to every project operation, including downloads and version changes. You may pass `projectId` for the project root or include both IDs to check they match. The service looks up the run and resolves the project. A run import must match that project. Without project context only the service owner's private library is visible. For planning, `searchSkills(query, projectId?)` and `readSkill(id, projectId?)` use the project from the current run.
 
 | Method and suffix | Purpose |
 | --- | --- |

@@ -218,7 +218,7 @@ Open [http://127.0.0.1:4460/](http://127.0.0.1:4460/) from the repository root, 
 
 <a id="customize-harness"></a>
 
-The workflow starts with a domain task. Develop a harness on examples you can train on, give people an interface to its useful capabilities, then use their feedback to refine it.
+Start with the tasks you want a harness to perform. You can develop reusable components in a project or refine an existing harness from session feedback.
 
 <a id="domain-customization"></a>
 
@@ -226,51 +226,43 @@ The workflow starts with a domain task. Develop a harness on examples you can tr
 
 <p align="center"><a href=".github/assets/showcase/ocean.gif"><img src=".github/assets/showcase/ocean.gif" alt="Ocean Harness assembles research evidence and returns a sourced answer" width="800"></a></p>
 
-Provide your goal, rules, representative examples and any reference materials. The workflow prepares training and validation tasks that accept text answers or files such as a CSV and a plot. Formal test sets stay outside the workflow.
+Describe the behavior you want, give examples and choose Codex or Pi as the answering harness. The customization agent uses Pi to run trials, investigate failures and try different combinations of plugins. It can also keep the starting version. [How customization works](docs/customization/README.md#what-a-run-means)
 
-The workflow measures a prepared base harness, uses training results to propose plugin changes, and compares one candidate at a time on validation tasks. It freezes the adopted version and records its validation results and plugin bundle status for delivery. [Customization workflow](docs/domain-customization.md) · [Plugin library and supported formats](docs/harness-plugins.md)
+Use separate acceptance checks for examples you want to keep out of plugin development. Inspect the [evidence behind the recommendation](docs/customization/EVIDENCE.md) and the [installation checks for the project ZIP](docs/customization/DELIVERY.md).
 
 <a id="customize-installation"></a>
 
 ### 📦 Installation
 
-[Install the HarnessGrad CLI](docs/getting-started.md#install-the-platform) with Python 3.12+. For model-generated edits, configure an editor endpoint in the [customization guide](docs/customization.md).
+Follow the [Linux setup guide](docs/customization/README.md#run-locally) to prepare Node.js, pnpm, Python, Bubblewrap, the Pi SDK and an answering harness. From the repository root, install the service dependencies and [check your deployment](docs/customization/DEPLOYMENT.md).
 
-<a id="customize-current"></a>
-
-If you already have a harness, `harnessgrad customize inspect --root ./my-harness` lists its declared components. You can also propose a single change to selected text files with the example below. [Harness manifest and entrypoint](docs/bring-your-own-harness.md)
+```bash
+pnpm --dir customization install --frozen-lockfile --ignore-scripts
+node customization/src/deployment-check.ts
+```
 
 <a id="customize-quick-start"></a>
 
 ### 🚀 Quick start
 
-Choose a prepared base harness and write a task configuration with your goal, rules and representative examples. Keep the run directory outside the checkout. List the available plugins and start the workflow with the following commands. [Customization workflow guide](docs/domain-customization.md#start-a-run)
-
 ```bash
-harnessgrad customize plugins list
-harnessgrad customize workflow run --config /path/to/task.json --run-dir /path/to/domain-run --env-file /path/to/.env
+node customization/src/main.ts 4460
 ```
 
-For a standalone text edit proposal, configure an editor endpoint and choose the feedback and files to include. Save the feedback in `feedback.json`. [Text proposal guide](docs/customization.md)
+Open [Customize Harness](http://127.0.0.1:4460/domain.html), [configure the models](docs/customization/README.md#configure-models-and-network) and start a project. You can also [manage projects from the CLI](docs/customization/CLI.md).
 
-```json
-[{"id": "review-1", "kind": "failure", "text": "The task ended without running the project tests."}]
-```
+<a id="customize-current"></a>
 
-```bash
-harnessgrad customize collect --root ./my-harness --skill skills/main.md --feedback ./feedback.json > request.json
-harnessgrad customize propose --request request.json --stage text-edit-v1 --max-calls 8 > proposal.json
-harnessgrad customize review --request request.json --proposal proposal.json --root ./my-harness
-```
+### Standalone text edits
 
-Replace `./my-harness` and `skills/main.md` with your own selected paths. The proposal includes candidate text and a diff for review; use the [guide](docs/customization.md#export-a-patch) to export a patch and test it on a copy.
+To inspect a harness manifest or propose a patch to selected files, [install the Python CLI](docs/getting-started.md#install-the-platform) and follow the [text editing guide](docs/harness-text-editing.md).
 
 <a id="customize-workbench"></a>
 <a id="interactive-agent"></a>
 
 ### From a benchmark harness to an interactive agent
 
-Choose a task that shows what the harness does well, then expose the inputs, evidence and result a user needs. In the Ocean Harness demo above, a user asks an ocean-science question and can inspect the sources behind the answer. A browser workbench can present a domain-specific interaction like this. The Console also provides an editor for the harness itself. [Browser workbench plugins](docs/harness-plugins.md) · [Console editor](console/WORKBENCH.md)
+Choose a task that shows what the harness does well, then expose the inputs, evidence and result a user needs. In the Ocean Harness demo above, a user asks an ocean-science question and can inspect the sources behind the answer. A browser workbench can present a domain-specific interaction like this. The Console also provides an editor for the harness itself. [Browser workbench plugins](docs/harness-plugins.md#package-a-plugin) · [Console editor](console/WORKBENCH.md)
 
 <p align="center"><a href=".github/assets/console-gallery/editor.png"><img src=".github/assets/console-gallery/editor.png" alt="Harness editor view" width="720"></a><br><strong>Harness editor</strong></p>
 

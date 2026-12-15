@@ -1,21 +1,24 @@
 # Shared foundation for harness workflows
 
-HarnessGrad supports experiment runs and harness customization. Customization includes standalone text proposals, domain development and test-time evolving. Each uses the shared mechanisms below with its own sources of evidence and rules for reviewing a candidate.
+Experiments, standalone text proposals and test-time evolving use Python modules
+from the shared foundation. [Harness customization](customization/README.md) runs
+as a separate TypeScript service with its own model clients and project records.
 
 ## Workflow responsibilities
 
-The shared layer provides reusable mechanisms; each workflow remains responsible for its own inputs, execution and decision to adopt a candidate.
+Each workflow controls its inputs, execution and decisions about candidates.
 
-| Concern | Experiments | Standalone proposals | Domain customization | Test-time evolving |
+| Concern | Experiments | Standalone proposals | Harness customization | Test-time evolving |
 | --- | --- | --- | --- | --- |
-| Input and feedback | Study channel and measured history | Selected text and caller-labeled feedback | Goal, rules, representative examples, optional development data, training records and validation summaries | Selected project instructions, session excerpts and explicit corrections |
-| Proposal mechanisms | Method entry points and experiment-specific selection | Shared stages composed for supplied text surfaces | Main plans and Improve proposes plugin changes for one candidate using allowed feedback | A model plans a change and proposes edits to the frozen instruction text |
-| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | Candidate text and diff | File tasks, including text answers, for training and independent development validation | A supported offline check compares the original and candidate instructions |
-| Candidate adoption | Experiment measurement and selection | Caller reviews the diff | Scheduler applies the configured validation acceptance policy | User reviews the proposal and any comparison receipt |
+| Input and feedback | Study channel and measured history | Selected text and caller-labeled feedback | Goal, optional references, public trials and separate acceptance checks | Selected project instructions, session excerpts and explicit corrections |
+| Proposal mechanisms | Method entry points and experiment-specific selection | Shared stages composed for supplied text surfaces | Pi creates, adapts or combines project components using public results | A model plans a change and proposes edits to the frozen instruction text |
+| Execution and evaluation | Experiment sandbox, datasets, scoring and receipts | Candidate text and diff | The same Codex or Pi version and answering model run both sides of a comparison | A supported offline check compares the original and candidate instructions |
+| Candidate adoption | Experiment measurement and selection | Caller reviews the diff | The user reviews results under the selected acceptance policy and chooses a project version | User reviews the proposal and any comparison receipt |
 
-The [proposal guide](customization.md) covers `customize inspect/collect/propose/review/patch`.
-The [customization workflow guide](domain-customization.md) covers `customize workflow` and its
-persistent execution and acceptance. The [test-time evolving guide](personal-evolution.md)
+The [text editing guide](harness-text-editing.md) covers `inspect`, `collect`, `propose`,
+`review` and `patch` under `harnessgrad customize`. For customization, choose
+an [acceptance policy](customization/README.md#what-a-run-means) in Console or
+the [CLI](customization/CLI.md). The [test-time evolving guide](personal-evolution.md)
 describes how to select feedback, inspect a diff and resume a local review.
 
 The [repository map](architecture.md#area-map) identifies the current module owners. Remaining module aliases support existing callers during migration; removed imports are listed in the [migration guide](import-migration.md). Experiment provenance remains bound to the platform content that produced it.
@@ -41,16 +44,17 @@ The [repository map](architecture.md#area-map) identifies the current module own
 ## Shared text proposals
 
 `harnessgrad.improvement.stages.text_edit_proposal` validates bounded exact edits
-to caller-selected existing text files. The standalone customization command
-selects it through `--stage text-edit-v1`. Personal text editing can use the same
-primitive. Each caller owns its data access, execution, and adoption policy.
+to caller-selected existing text files. The standalone command
+`harnessgrad customize propose --stage text-edit-v1` selects this stage.
+Personal text editing uses the same primitive. Each caller owns its data access,
+execution and adoption policy.
 
 ## Shared JSON model interface
 
 `harnessgrad.improvement.model.JsonModel` supplies strict JSON calls, logical call
-limits and observed transport usage. Standalone proposals, domain workflow roles
-and personal model sessions reuse it with their own prompts and configuration.
-`harnessgrad.customization.model.ProposalModel` retains the proposal-specific wrapper.
+limits and observed transport usage. Standalone proposals and personal model
+sessions reuse it with their own prompts and configuration.
+`harnessgrad.customization.text_edit.model.ProposalModel` retains the proposal-specific wrapper.
 The shared model interface does not select evidence, schedule work or adopt candidates;
 those decisions remain with its caller.
 
@@ -73,7 +77,8 @@ The experiment platform content digest includes paths and bytes under `harnessgr
 ## Workflow boundaries
 
 - **Experiments** retain the current driver, method subprocess protocol, isolated feedback channel, scoring and receipts. Historical runs must not be rewritten.
-- **Standalone proposals** return unevaluated text edits. **Domain customization** imports or constructs development tasks, assembles candidates through plugin changes, and applies its validation acceptance policy. Formal test sets stay outside the workflow. Interactive environments require a dedicated task adapter.
+- **Standalone proposals** return unevaluated text edits for the caller to review.
+- **Harness customization** keeps private acceptance cases out of the component writer's context. Selecting a version records the choice in the project. [Installing a delivery](customization/DELIVERY.md) is a separate step.
 - **Personal integration** provides a local service, persistent records, bounded model sessions and selected-surface candidate rendering. Automatic history discovery and the feedback-to-edit-to-apply/rollback loop remain unconnected; native Harness loading is not established by rendering a candidate.
 - A method's proposal logic is distinct from its selection strategy. Existing methods may require staged, scored experiment history. Do not invent scores, pass private data or advertise a partial method execution as the full published algorithm.
 - Methods currently run with only `methods/` and explicitly declared files visible in their sandbox. Moving their dependencies into `harnessgrad.core` requires an explicit packaging, sandbox visibility and compatibility design; importing the package from a method directly would break that boundary.
