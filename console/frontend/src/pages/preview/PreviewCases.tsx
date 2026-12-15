@@ -3,19 +3,21 @@ import { Copyable } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
 import type { Answer, Comparison, Run, Skill, TaskReview, Verdict } from '../../../../../customization/contract';
 import { components, deliveryConfigs, usageLabel } from './componentTypes';
+import { caseId, reviewComplete, visibleCases } from './caseLinks';
+import { PreviewAcceptance } from './PreviewAcceptance';
 import { finished } from './service';
 import { FileContents } from './PreviewFiles';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
-function caseKind(row: Comparison, t: Translate, index: number, policy?: Run['policy']) {
+function caseKind(row: Comparison, t: Translate, index: number, policy?: Run['policy'], independent = true) {
   if (index > 0 && row.kind === 'development') return t('Additional trial', '补充试用');
-  if (row.kind === 'validation' && row.review?.status === 'overlap') return t('Specified recheck', '指定复测');
   if (row.kind === 'validation' && row.source === 'history') return t('Replayed validation', '验证复测');
+  if (row.kind === 'validation' && row.review?.status === 'overlap') return t('Specified recheck', '指定复测');
   if (row.kind === 'validation' && policy === 'specified') return t('Specified check', '指定验收');
   return {
     development: t('Development', '开发试用'),
-    validation: t('Independent validation', '独立验证'),
+    validation: independent ? t('Independent validation', '独立验证') : t('Validation case', '验收用例'),
     regression: t('Regression check', '历史复测'),
     ablation: t('Component test', '组件对照'),
   }[row.kind];
@@ -208,11 +210,12 @@ export function RevisionCases({ run, rows, skills }: { run: Run; rows: Compariso
   </div>;
 }
 
-function SavedCases({ run, rows, skills }: { run: Run; rows: Comparison[]; skills?: Skill[] }) {
+function SavedCases({ run, rows, skills, round }: { run: Run; rows: Comparison[]; skills?: Skill[]; round?: number }) {
   const { t } = useI18n();
-  return <>{rows.map((row, i) => <details key={i} className="preview-revision-case">
+  return <>{visibleCases(run.stage, rows).map(({ row, number }) => <details key={number}
+      id={round ? caseId(number, round) : undefined} className="preview-revision-case">
       <summary>
-        <span>{caseKind(row, t, i, run.policy)}</span>
+        <span>{round && number + '. '}{caseKind(row, t, number - 1, run.policy, !round || !run.rounds?.[round - 1]?.acceptance)}</span>
         <strong className="min-w-0 font-medium text-ink">{row.check.label || row.check.prompt}</strong>
         <span className="ms-auto shrink-0">
           <Outcome row={row} active={false} originalOnly={!row.candidate} />
@@ -229,7 +232,7 @@ export function ReviewRounds({ run }: { run: Run }) {
   return <details id="preview-rounds" className="preview-goal-details text-sm">
     <summary className="text-accent-ink">{t('Review and revision history', '复核与返修记录')} {run.rounds.length}</summary>
     <ol className="mt-3 grid min-w-0 gap-4">
-      {run.rounds.map(({ at, feedback, candidate, comparisons }, index) => <li key={index} data-round={index + 1}
+      {run.rounds.map(({ at, feedback, candidate, comparisons, acceptance }, index) => <li key={index} data-round={index + 1}
         className="grid min-w-0 gap-2 border-s-2 border-[var(--accent-line)] ps-3">
         <div className="flex flex-wrap items-center gap-3">
           <strong>{t(`Review ${index + 1}`, `第 ${index + 1} 轮复核`)}</strong>
@@ -237,7 +240,8 @@ export function ReviewRounds({ run }: { run: Run }) {
           <time className="text-xs text-muted">{time.format(at)}</time>
         </div>
         {feedback && <p className="whitespace-pre-wrap text-muted">{feedback}</p>}
-        <SavedCases run={run} rows={comparisons} skills={run.attempts?.[candidate - 1]?.skills} />
+        {acceptance && <PreviewAcceptance run={run} space={acceptance} round={index + 1} />}
+        <SavedCases run={run} rows={comparisons} round={index + 1} skills={run.attempts?.[candidate - 1]?.skills} />
       </li>)}
     </ol>
   </details>;
@@ -296,7 +300,8 @@ export function DeliveryChecks({ run }: { run: Run }) {
 export default function PreviewCases({ run }: { run: Run }) {
   const { t } = useI18n();
   const [selected, setSelected] = useState('');
-  const rows = run.comparisons ?? [];
+  const cases = visibleCases(run.stage, run.comparisons);
+  const rows = cases.map(item => item.row);
   // Inserting a public trial before validation must not change the visible case.
   // A replay can legitimately use the same prompt as another case.
   const counts = { development: 0, validation: 0, regression: 0, ablation: 0 };
@@ -307,9 +312,10 @@ export default function PreviewCases({ run }: { run: Run }) {
   const current = explicit >= 0 ? explicit : Math.max(0, attention);
   const row = rows[current];
   const active = !finished(run.stage);
-  if (!row && (!run.trial || run.stage === 'waiting' && !run.original && !run.candidate)) return null;
+  if (!row && (run.comparisons?.length || !run.trial || run.stage === 'waiting' && !run.original && !run.candidate)) return null;
   const improvements = rows.filter(item => change(item) === 'improved').length;
   const regressions = rows.filter(item => change(item) === 'regressed').length;
+  const independent = run.acceptance && new Set(run.coverage?.flatMap(row => row.independent));
   return <section className="grid min-w-0 gap-3" id="preview-cases" aria-labelledby="preview-cases-heading">
     <div className="flex flex-wrap items-center gap-3">
       <h2 className="text-base font-semibold" id="preview-cases-heading">
@@ -317,16 +323,19 @@ export default function PreviewCases({ run }: { run: Run }) {
       </h2>
       {!!improvements && <span className="text-ok">{t('Improved', '改善')} {improvements}</span>}
       {!!regressions && <span className="text-bad">{t('Regressed', '退步')} {regressions}</span>}
-      {!active && run.stage !== 'paused' && (!run.policy || run.policy === 'independent') && !rows.some(item => item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap' && item.originalVerdict) && <span className="text-xs text-muted">
-        {t('No independent validation', '未独立验证')}
+      {reviewComplete(run.stage) && (!run.policy || run.policy === 'independent') &&
+        !rows.some(item => item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap'
+          && item.originalVerdict) && <span className="text-xs text-muted">
+        {t('No independent case', '暂无独立用例')}
       </span>}
     </div>
     <div className={rows.length ? 'preview-case-grid' : undefined}>
       {!!rows.length && <div className="grid min-w-0 content-start gap-2" role="group" aria-label={t('Select a case', '选择用例')}>
-        {rows.map((item, index) => <button key={keys[index]} type="button" id={'preview-case-' + (index + 1)} data-kind={item.kind}
+        {cases.map(({ row: item, number }, index) => <button key={keys[index]} type="button" id={caseId(number)} data-kind={item.kind}
           className="preview-case" aria-pressed={current === index} onClick={() => setSelected(keys[index])}>
           <span className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted">
-            {caseKind(item, t, index, run.policy)} <Outcome row={item} active={active} originalOnly={checkingOriginal(run)} />
+            {number}. {caseKind(item, t, index, run.policy, independent?.has(number))}
+            <Outcome row={item} active={active} originalOnly={checkingOriginal(run)} />
           </span>
           <span className="line-clamp-2 text-sm font-medium">{item.check.label || item.check.prompt}</span>
         </button>)}

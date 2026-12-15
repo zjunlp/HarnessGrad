@@ -103,6 +103,8 @@ function AgentActions({ steps, active, time }: {
     cancel_research_job: t('Cancel a task', '取消后台任务'),
     list_sources: t('List sources', '查看资料清单'),
     read_source: t('Read source', '阅读资料'),
+    prepare_acceptance: t('Prepare acceptance checks', '准备独立验收'),
+    acceptance_status: t('Check review progress', '查看验收进度'),
     check_evidence: t('Check evidence', '核对研究依据'),
     record_finding: t('Record a finding', '记录研究判断'),
     review_findings: t('Check conflicting findings', '核对矛盾与更正'),

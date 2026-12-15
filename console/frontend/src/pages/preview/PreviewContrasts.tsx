@@ -6,6 +6,7 @@ import { ApiError, postJson } from '../../core/http';
 import { navigate } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
+import { reviewComplete } from './caseLinks';
 import { componentLabel, components } from './componentTypes';
 import { contrastInput, contrastPlan, replacements } from './contrastInput';
 import { beginSubmission, completeSubmission, type Submission } from './previewOperations';
@@ -36,6 +37,8 @@ function Report({ run, candidate, report }: { run: Run; candidate: number; repor
     files: t('files', '文件'), dependencies: t('dependencies', '依赖'), runtime: t('runtime', '运行环境'), order: t('order', '指令顺序'),
   };
   const rows = report.control ? run.attempts?.[candidate - 1]?.comparisons : run.comparisons;
+  const checks = reviewComplete(run.stage) ? report.checks
+    : report.checks.filter(row => rows?.[row.example - 1]?.kind !== 'validation');
   const before = report.control ? t('Revision ', '候选版 ') + report.control : t('Starting combination', '起始组合');
   const after = t('Revision ', '候选版 ') + candidate;
   return <section className="grid min-w-0 gap-2 border-t border-line pt-3" data-contrast={candidate}>
@@ -50,7 +53,7 @@ function Report({ run, candidate, report }: { run: Run; candidate: number; repor
         </span>}
       </li>)}
     </ul> : <p className="text-muted">{t('No component changes recorded.', '未记录组件改动。')}</p>}
-    {!!report.checks.length && <>
+    {!!checks.length && <>
       <p className="text-xs text-muted">{t('Only changed components are listed. A load, read or call does not establish which change caused the result.',
         '仅列出变动组件的加载、读取或调用记录，无法据此单独归因。')}</p>
       <table className="w-full table-fixed text-start text-sm">
@@ -60,7 +63,7 @@ function Report({ run, candidate, report }: { run: Run; candidate: number; repor
           <th className="p-2 text-start">{before}</th>
           <th className="p-2 text-start">{after}</th>
         </tr></thead>
-        <tbody>{report.checks.map(row => <tr key={row.example} className="border-t border-line" data-outcome={row.outcome}>
+        <tbody>{checks.map(row => <tr key={row.example} className="border-t border-line" data-outcome={row.outcome}>
           <th scope="row" className="p-2 text-start align-top font-normal">
             {row.example}. {rows?.[row.example - 1]?.check.label || t('Case', '用例')}
           </th>

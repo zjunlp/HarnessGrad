@@ -1,18 +1,12 @@
 import { useI18n } from '../../core/preferences';
 import type { Run } from '../../../../../customization/contract';
+import { caseId, reviewComplete, showCase } from './caseLinks';
+import { PreviewAcceptance } from './PreviewAcceptance';
 
 type Coverage = NonNullable<Run['coverage']>[number];
 type Plan = NonNullable<Run['evaluationPlan']>;
 
-function showCase(id: number) {
-  const button = document.getElementById('preview-case-' + id);
-  if (!(button instanceof HTMLButtonElement)) return;
-  button.click();
-  button.focus({ preventScroll: true });
-  button.scrollIntoView({ block: 'nearest' });
-}
-
-function Requirement({ row }: { row: Coverage }) {
+function Requirement({ row, run }: { row: Coverage; run: Run }) {
   const { t } = useI18n();
   const label = {
     passed: t('Related cases passed', '相关用例通过'),
@@ -28,8 +22,9 @@ function Requirement({ row }: { row: Coverage }) {
       <span className={'text-xs font-medium ' + tone}>{label}</span>
     </div>
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted">
-      {row.checks.map(id => <button key={id} type="button" aria-controls={'preview-case-' + id}
-        className="py-0.5 text-accent-ink hover:underline" onClick={() => showCase(id)}>
+      {row.checks.map(id => (reviewComplete(run.stage) || run.comparisons?.[id - 1]?.kind !== 'validation') &&
+        <button key={id} type="button" aria-controls={caseId(id)}
+        className="py-0.5 text-accent-ink hover:underline" onClick={() => showCase(caseId(id))}>
         {row.independent.includes(id) ? t('Independent case ', '独立用例 ') : t('Case ', '用例 ')}{id}
       </button>)}
       {row.status === 'missing' && <span>{t(
@@ -69,10 +64,11 @@ function PlannedScenarios({ targets, complete }: { targets: Plan['targets']; com
 
 export function PreviewCoverage({ run }: { run: Run }) {
   const { t } = useI18n();
+  if (run.acceptance) return <PreviewAcceptance run={run} space={run.acceptance} />;
   const plan = run.evaluationPlan;
   const coverage = run.coverage ?? [];
   if (!plan && !coverage.length) return null;
-  const complete = run.stage === 'ready' || run.stage === 'unchanged';
+  const complete = reviewComplete(run.stage);
   const gaps = coverage.filter(row => row.status === 'missing' || row.status === 'unverified').length;
   const failed = coverage.filter(row => row.status === 'failed').length;
   const pending = !coverage.length && !!plan;
@@ -97,7 +93,7 @@ export function PreviewCoverage({ run }: { run: Run }) {
           'Numbers follow the case list. Results apply to each linked case as a whole. One case can test several requirements.',
           '编号对应下方用例列表。判定以整条用例为单位，一条用例可以核对多项要求。',
         )}</p>
-        <ul className="grid min-w-0">{coverage.map((row, index) => <Requirement row={row} key={index} />)}</ul>
+        <ul className="grid min-w-0">{coverage.map((row, index) => <Requirement row={row} run={run} key={index} />)}</ul>
       </>}
       {plan && <PlannedScenarios targets={plan.targets} complete={complete} />}
     </div>
