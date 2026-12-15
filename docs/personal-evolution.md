@@ -27,7 +27,8 @@ owned proposal worker only after an explicit generation request.
 | Owner | Responsibility |
 | --- | --- |
 | [Personal CLI](../harnessgrad/entrypoints/personal.py) | Arguments, owned service lifecycle, configuration preview and explicit fixtures |
-| [Service](../harnessgrad/personal/service.py) / [API](../harnessgrad/personal/api.py) | Selected projects, imports, drafts, read-only inspection and authenticated loopback routes |
+| [Service](../harnessgrad/personal/service.py) / [API](../harnessgrad/personal/api.py) | Selected projects, imports, drafts, scoped inspection and authenticated loopback routes |
+| [C3 version service](../harnessgrad/personal/version_service.py) | Explicit job-bound authorization, atomic single-file apply, immutable version packages and rollback receipts |
 | [Contracts](../harnessgrad/personal/contracts.py) | Strict JSON, identifiers and bounded synthetic source events |
 | [Codex adapter](../harnessgrad/personal/adapters/codex.py) | Explicit executable/version probe and scoped capability results |
 | [Event store](../harnessgrad/personal/event_store.py) | SQLite transactions, schema migrations, original evidence, jobs, questions, event cursors and drafts |
@@ -393,11 +394,12 @@ maintenance request and decision reuses the original job.
 
 Use the same request shape with `disable` or `archive` and omit `correction` to
 retire an item. For a proposed item this records a D-side revision and preserves
-both reports. A successful text retest leaves the item proposed. Applied items
-use the existing versioned correction and rollback path. A deployment can pass
-its C3 `VersionPort` as `versions=` when opening learning. Only a matching
-application receipt can activate a correction. An installed-file rollback uses
-the C3 authorization reference and operation receipt.
+both reports. A successful text retest leaves the item proposed. Applied items use the versioned
+correction and rollback path. A caller can pass the local C3 provider (`service.versions`) or
+another deployment `VersionPort` as `versions=`. Only a matching application receipt can activate
+a correction. An installed-file rollback uses a separate C3 authorization reference,
+expected-current-version set and operation receipt. See [the C3 API and safety
+boundary](personal-evolution-review.md#authorized-application-and-rollback-c3).
 
 ## Read a feedback proposal's review in the personal window
 

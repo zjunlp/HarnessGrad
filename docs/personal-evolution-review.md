@@ -1,9 +1,9 @@
 # Personal evolution review (offline C service)
 
-This review path is read-only with respect to the selected project. It freezes the selected
-`AGENTS.md`, registers a complete virtual candidate, runs the same reviewed Python command in
-two state-root workspaces, and persists both run records and one comparison report. A passing
-comparison sets `apply_eligible`; it does not authorize or apply a project write.
+The review path freezes the selected `AGENTS.md`, registers a complete virtual candidate, runs
+the same reviewed Python command in two state-root workspaces, and persists both run records and
+one comparison report. A passing comparison sets `apply_eligible`; it still does not authorize a
+project write. C3 adds a separate, explicit authorization and version-operation boundary.
 
 ## Empty-state demo
 
@@ -60,5 +60,34 @@ events, and reports live in the C-owned `evolution.sqlite3` database.
 - `failed / stale_snapshot`: the selected project bytes changed after freezing.
 - `retest_passed`: the baseline failed and the candidate passed the same command and checker.
 
-Formal apply, rollback, version journal, native load evidence, and later-task behavior evidence are
-not part of this read-only milestone.
+## Authorized application and rollback (C3)
+
+The authenticated loopback API admits a write in two separate calls. First, explicitly authorize
+the exact reviewed job and action with `POST .../{job_id}/authorizations`:
+
+```json
+{"kind":"apply","authorization_ref":"approve-review-17","confirmed":true}
+```
+
+Then call `POST .../{job_id}/apply` with that reference and an idempotency key:
+
+```json
+{"authorization_ref":"approve-review-17","idempotency_key":"apply-review-17"}
+```
+
+Only a terminal `retest_passed` report with `apply_eligible: true` is accepted. The C3 provider
+rechecks the frozen selected snapshot immediately before writing, replaces exactly one existing
+UTF-8 file atomically, and records immutable before/after version packages, an operation and a
+receipt in `versions.sqlite3`. Missing authorization, baseline drift and cross-project references
+cannot write. A replay returns the original operation; a restart can finish a write whose file was
+replaced before its receipt was committed.
+
+`GET .../{job_id}/operations/{operation_id}` and `GET .../{job_id}/receipts/{receipt_ref}` expose
+the scoped audit records. The same provider implements `VersionPort.request_rollback`; rollback
+needs a distinct `rollback` authorization, an exact restore package, and the caller's expected
+current versions. Post-apply outside edits cause `rollback_conflict` and are preserved.
+
+This bounded C3 slice supports one changed project instruction file (`AGENTS.md`) on platforms
+with descriptor-relative atomic replacement. Multi-file application is rejected because a series
+of renames would not be one atomic transition. Native Codex load evidence and later-task behavior
+evidence remain C4/C5 work.

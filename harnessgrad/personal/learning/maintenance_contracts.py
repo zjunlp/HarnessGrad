@@ -8,7 +8,12 @@ from harnessgrad.improvement.stages import MAX_TEXT_EDIT_BYTES
 from harnessgrad.personal.contracts import identifier
 from harnessgrad.personal.learning.contracts import LearningScope
 from harnessgrad.personal.learning.reflection_contracts import (
-    ArtifactPort, CandidateRequest, ExperienceKind, JobRef, SnapshotRef, unique_ids,
+    ArtifactPort,
+    CandidateRequest,
+    ExperienceKind,
+    JobRef,
+    SnapshotRef,
+    unique_ids,
 )
 
 ItemState = Literal['proposed', 'active', 'disabled', 'archived']
@@ -112,6 +117,19 @@ class CurrentVersion:
 
 
 @dataclass(frozen=True)
+class ApplyRequest:
+    job: JobRef
+    authorization_ref: str
+    idempotency_key: str
+
+    def __post_init__(self):
+        if not isinstance(self.job, JobRef):
+            raise TypeError('apply requires an evolution job')
+        identifier(self.authorization_ref)
+        identifier(self.idempotency_key)
+
+
+@dataclass(frozen=True)
 class RollbackRequest:
     job: JobRef
     restore_version_ref: str
@@ -168,6 +186,8 @@ class MaintenanceArtifacts(ArtifactPort, Protocol):
 
 
 class VersionPort(Protocol):
+    def request_apply(self, request: ApplyRequest) -> OperationRef: ...
+
     def read_current_versions(
         self, scope: LearningScope, target_ids: tuple[str, ...],
     ) -> tuple[CurrentVersion, ...]: ...

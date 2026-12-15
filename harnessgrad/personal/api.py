@@ -2,23 +2,30 @@
 from __future__ import annotations
 
 import hmac
-from dataclasses import asdict
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
 import os
-from pathlib import Path
 import secrets
 import sqlite3
 import threading
 import time
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from harnessgrad import PLATFORM_ROOT
 from harnessgrad.personal.contracts import MAX_BYTES, decode, encode
-from harnessgrad.personal.fixtures import example
 from harnessgrad.personal.event_store import DraftConflict
-from harnessgrad.personal.evolution_contracts import CandidateRequest, JobRef, PortRejected
+from harnessgrad.personal.evolution_contracts import (
+    CandidateRequest,
+    JobRef,
+    PortRejected,
+)
 from harnessgrad.personal.feedback_store import FeedbackConflict
+from harnessgrad.personal.fixtures import example
+from harnessgrad.personal.learning.maintenance_contracts import (
+    ApplyRequest,
+    OperationRef,
+)
 from harnessgrad.personal.proposal_run_store import ACTIVE, ProposalUnavailable
 from harnessgrad.personal.service import PersonalService
 
@@ -145,7 +152,9 @@ class Handler(BaseHTTPRequestHandler):
         except PortRejected as error:
             status = (400 if error.reason_code in ('invalid_request', 'invalid_cursor') else
                       404 if error.reason_code == 'out_of_scope' else
-                      409 if error.reason_code in ('idempotency_conflict', 'stale_snapshot') else 503)
+                      409 if error.reason_code in (
+                          'idempotency_conflict', 'stale_snapshot', 'authorization_required',
+                          'apply_not_eligible', 'version_conflict', 'rollback_conflict') else 503)
             self.reply(status, {'code': error.reason_code, 'message': 'evolution operation rejected'})
         except (ValueError, KeyError, TypeError):
             self.reply(400, {'error': 'invalid personal request; check selection, schema and limits'})
@@ -196,6 +205,10 @@ class Handler(BaseHTTPRequestHandler):
                 return service.evolution.read_comparison(job, ref)
             if action == 'question' and ref is not None and not params:
                 return service.evolution.read_question(job, ref)
+            if action == 'operation' and ref is not None and not params:
+                return asdict(service.versions.read_operation(OperationRef(job, ref)))
+            if action == 'receipt' and ref is not None and not params:
+                return asdict(service.versions.read_version_receipt(job, ref))
         if len(parts) == 5 and parts[:3] == ['api', 'personal', 'jobs'] and parts[4] == 'events':
             return {'events': service.store.job_events(parts[3], int(params.get('after', ['0'])[0]))}
         raise ValueError('unknown personal route')
@@ -218,7 +231,9 @@ class Handler(BaseHTTPRequestHandler):
             return parts[3], parts[5], 'comparison', parts[7]
         if len(parts) == 8 and parts[6] == 'questions':
             return parts[3], parts[5], 'question', parts[7]
-        if len(parts) == 7 and parts[6] in ('events', 'reply'):
+        if len(parts) == 8 and parts[6] in ('operations', 'receipts'):
+            return parts[3], parts[5], parts[6][:-1], parts[7]
+        if len(parts) == 7 and parts[6] in ('events', 'reply', 'authorizations', 'apply'):
             return parts[3], parts[5], parts[6], None
         return None
 
@@ -261,6 +276,14 @@ class Handler(BaseHTTPRequestHandler):
             job = JobRef('default', project_id, job_id)
             if evolution_action == 'reply' and set(value) == {'question_id', 'answer'}:
                 return asdict(service.evolution.reply(job, value['question_id'], value['answer']))
+            if (evolution_action == 'authorizations'
+                    and set(value) == {'kind', 'authorization_ref', 'confirmed'}
+                    and value['confirmed'] is True):
+                return {'authorization_ref': service.versions.authorize(
+                    job, value['kind'], value['authorization_ref'])}
+            if evolution_action == 'apply' and set(value) == {'authorization_ref', 'idempotency_key'}:
+                return asdict(service.versions.request_apply(ApplyRequest(
+                    job, value['authorization_ref'], value['idempotency_key'])))
         if (len(parts) == 5 and parts[:3] == ['api', 'personal', 'projects']
                 and parts[4] == 'evolution'):
             if 'profile_id' in value or 'project_id' in value:
