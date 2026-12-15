@@ -321,6 +321,18 @@ export class Records {
       return skill
     })
   }
+  // Replays can only match another replay of the same parent. Keep unrelated
+  // runs (including large file submissions) out of the JS heap.
+  replayHistory(run: Run): Run[] {
+    if (!run.parentId) return []
+    const rows = this.db
+      .prepare(
+        `SELECT data FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
+        AND data->>'parentId'=? AND data->>'stage'='ready' AND data->>'reuseSkill'=1`,
+      )
+      .all(run.projectId ?? run.id, run.id, run.parentId)
+    return rows.map((row) => JSON.parse(String(row.data)))
+  }
   projectHistory(run: Run): Run[] {
     const rows = this.db
       .prepare(

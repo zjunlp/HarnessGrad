@@ -1,5 +1,6 @@
 import type { Answer, Comparison, Run } from '../contract.ts'
-import { comparisonOutcome } from './contrast-contract.ts'
+import { comparisonOutcome, contrastScope } from './contrast-contract.ts'
+import { publicRepetitions } from './contrast-repeats.ts'
 import { publicResult } from './diagnosis.ts'
 import type { DiscoveryCandidate, Provider, SearchCounts, DiscoverySearch } from './discovery-contract.ts'
 
@@ -10,6 +11,9 @@ type Evidence = {
   better: number
   worse: number
   tied: number
+  repeated?: boolean
+  varied?: boolean
+  scoringConflict?: boolean
 }
 
 function observed(answer: Answer | undefined, name: string) {
@@ -44,24 +48,28 @@ function describe(e: Evidence) {
   const notes = ['本项目历史导入 ' + e.imports.size + ' 个组件版本']
   if (e.uses.size) notes.push(e.uses.size + ' 次定制观察到读取、加载或成功调用')
   if (e.active) notes.push('当前启用的组合包含已导入版本')
-  if (e.better + e.worse + e.tied)
+  if (e.better + e.worse + e.tied) {
     notes.push(
       `公开单项对照中，只有包含该组件的一方通过 ${e.better} 次，只有另一方通过 ${e.worse} 次，双方结果相同 ${e.tied} 次`,
     )
+    if (!e.repeated) notes.push('尚无同题多次有效对照，无法判断稳定性')
+  }
+  if (e.varied) notes.push('同题重跑结果有波动，保留平台顺序')
+  if (e.scoringConflict) notes.push('相同回答的评分有冲突，相关对照未计入，保留平台顺序')
   return notes.join('。') + '。'
 }
 
 // Stable groups only. Mixed evidence keeps the provider's order. The ordering
 // does not estimate a success rate or attribute a bundle's grade to a member.
 function group(e?: Evidence) {
-  if (!e || (e.worse && e.better)) return 4
+  if (!e || e.varied || e.scoringConflict || (e.worse && e.better)) return 4
   if (e.worse) return 5
   if (e.better) return 0
   if (e.active) return 1
   return e.uses.size ? 2 : 3
 }
 
-function collect(run: Run, versions: Map<string, Evidence>) {
+function collect(run: Run, versions: Map<string, Evidence>, repeats: ReturnType<typeof publicRepetitions>) {
   const selected = { skills: run.skills ?? (run.skill ? [run.skill] : []), comparisons: run.comparisons }
   for (const trial of [...(run.attempts ?? []), selected]) {
     for (const skill of trial.skills) {
@@ -73,15 +81,16 @@ function collect(run: Run, versions: Map<string, Evidence>) {
     }
   }
   for (const { candidate, report } of run.contrasts ?? []) {
-    if (report.changes.length !== 1) continue
+    if (contrastScope(report.changes) !== 'single') continue
     const change = report.changes[0]
     const before = change.before && versions.get(change.before)
     const after = change.after && versions.get(change.after)
     if (before === after) continue
     for (const check of report.checks) {
-      if (check.scoringConflict || check.outcome === 'unresolved') continue
       const row = pair(run, report.control, candidate, check.example - 1)
-      if (!row || comparisonOutcome(row) !== check.outcome) continue
+      if (!row) continue
+      const outcome = comparisonOutcome(row)
+      const repeat = repeats.get(row)
       // A loss after removal favors the original version.
       const sides = [
         [before, row.original, 'loss'],
@@ -90,6 +99,16 @@ function collect(run: Run, versions: Map<string, Evidence>) {
       for (const [e, answer, win] of sides) {
         if (!e || !observed(answer, change.name)) continue
         e.uses.add(run.id)
+        if (check.scoringConflict || outcome === 'conflict' || repeat?.conflict) {
+          e.scoringConflict = true
+          continue
+        }
+        if (check.outcome === 'unresolved' || outcome !== check.outcome) continue
+        if (repeat) {
+          const { gain, loss, bothPass, bothFail, varied } = repeat.summary
+          if (gain + loss + bothPass + bothFail > 1) e.repeated = true
+          if (varied) e.varied = true
+        }
         if (check.outcome === 'bothPass' || check.outcome === 'bothFail') e.tied++
         else if (check.outcome === win) e.better++
         else e.worse++
@@ -131,7 +150,10 @@ export function rankDiscoveries(
       versions.set(catalogId, evidence)
     }
   }
-  if (versions.size) for (const run of runs.values()) collect(run, versions)
+  if (versions.size) {
+    const repeats = publicRepetitions([...runs.values()])
+    for (const run of runs.values()) collect(run, versions, repeats)
+  }
   return candidates
     .map(({ feedback: _, ...candidate }) => {
       const e = sources.get(candidate.id)

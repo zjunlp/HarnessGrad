@@ -172,6 +172,60 @@ test('mixed public evidence stays in provider order and a same-source revision g
   assert.doesNotMatch(rankDiscoveries([hit('a')], current, [old])[0].feedback!, /通过/)
 })
 
+test('source metadata alone cannot credit a catalog entry, including old reports without scope', () => {
+  const current = task('now', { discoveries: [receipt('a'), receipt('b')] })
+  const rows = [pair('ablation', false)]
+  const copy = { ...skill('b'), markdown: skill('a').markdown }
+  const report = contrastReport(0, [skill('a')], [copy], rows)
+  delete report.scope
+  const old = task('old', { comparisons: rows, contrasts: [{ candidate: 1, report }] })
+  const ranked = rankDiscoveries([hit('b'), hit('a')], current, [old])
+  assert.ok(ranked.every((c) => !c.feedback?.includes('通过')))
+})
+
+test('repeat fluctuations keep provider order, and conflicting text grades invalidate earlier wins', () => {
+  const current = task('now', { discoveries: [receipt('a')] })
+  const hits = ['before', 'a', 'after'].map(hit)
+  function replay(id: string, row: Comparison) {
+    const skills = [{ name: 'other', markdown: 'rules', summary: 'rules' }]
+    const report = contrastReport(0, [skill('a'), ...skills], skills, [row])
+    return task(id, {
+      parentId: 'parent',
+      reuseSkill: true,
+      omitSkill: 'route',
+      comparisons: [row],
+      skills,
+      contrasts: [{ candidate: 1, report }],
+    })
+  }
+  const first = replay('first', pair('ablation', false))
+  const one = rankDiscoveries(hits, current, [first])
+  assert.equal(one[0].id, 'a')
+  assert.match(one[0].feedback!, /无法判断稳定性/)
+  const tie = pair('ablation', false)
+  tie.candidate = tie.original
+  tie.candidateVerdict = tie.originalVerdict
+  const varied = rankDiscoveries(hits, current, [first, replay('second', tie)])
+  assert.deepEqual(
+    varied.map((c) => c.id),
+    hits.map((c) => c.id),
+  )
+  assert.match(varied[1].feedback!, /一方通过 1 次.*双方结果相同 1 次.*波动/)
+  const disputed = pair('ablation', false)
+  disputed.originalVerdict = disputed.candidateVerdict
+  const conflict = rankDiscoveries(hits, current, [first, replay('second', disputed)])
+  assert.deepEqual(
+    conflict.map((c) => c.id),
+    hits.map((c) => c.id),
+  )
+  assert.match(conflict[1].feedback!, /评分有冲突/)
+  assert.doesNotMatch(conflict[1].feedback!, /通过|波动|PRIVATE/)
+  const hidden = replay('second', { ...disputed, kind: 'validation' })
+  assert.deepEqual(rankDiscoveries(hits, current, [first, hidden]), one)
+  const questioned = replay('second', { ...disputed, review: { status: 'overlap', reason: 'PRIVATE' } })
+  assert.deepEqual(rankDiscoveries(hits, current, [first, questioned]), one)
+})
+
 test('provider order favors active versions, keeps unexplored sources and does not cross project boundaries', () => {
   const current = task('now', { stage: 'designing' })
   const used = task('used', {

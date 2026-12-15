@@ -5,6 +5,7 @@ import { assembleComponents } from './components.ts'
 import { readSkill } from './catalog.ts'
 import {
   comparisonOutcome,
+  contrastScope,
   type ComponentObservation,
   type ContrastReport,
   type Variant,
@@ -123,14 +124,17 @@ export function componentChanges(before: Component[], after: Component[]) {
 
 function observations(answer: Answer | undefined, components: Component[], changed: Set<string>) {
   const items = new Map<string, ComponentObservation>()
+  const installed = new Map(
+    components.filter((c) => changed.has(c.name)).map((c) => [c.name, c.kind ?? 'skill']),
+  )
   for (const name of answer?.skillReads ?? []) {
-    if (!changed.has(name)) continue
-    const kind = components.find((c) => c.name === name)?.kind
+    const kind = installed.get(name)
+    if (!kind) continue
     // MCP successful calls also appear in skillReads. They are not file reads.
     if (kind !== 'mcp') items.set(name, { name, access: kind === 'instruction' ? 'loaded' : 'read' })
   }
   for (const { component: name, status } of answer?.executions ?? []) {
-    if (!changed.has(name)) continue
+    if (!installed.has(name)) continue
     const item: ComponentObservation = items.get(name) ?? { name }
     item.calls ??= {}
     item.calls[status] = (item.calls[status] ?? 0) + 1
@@ -179,5 +183,5 @@ export function contrastReport(
       afterMs: row.candidate?.durationMs,
     }
   })
-  return { control, changes, checks }
+  return { control, scope: contrastScope(changes), changes, checks }
 }

@@ -124,3 +124,26 @@ test('retaining an installed baseline selects that same verified project version
   assert.equal(db.select(blank)?.id, blank.id)
   assert.equal(db.get(baseline.id)?.active, false)
 })
+
+test('replay history loads only finished sibling replays from this project', (t) => {
+  const db = new Records(':memory:')
+  t.after(() => db.close())
+  const current: Run = {
+    ...run('current'),
+    projectId: 'here',
+    stage: 'ready',
+    parentId: 'p',
+    reuseSkill: true,
+  }
+  db.put(current, Uint8Array.of(1))
+  db.put({ ...current, id: 'matched' }, Uint8Array.of(1))
+  db.put({ ...current, id: 'other', parentId: 'q' }, Uint8Array.of(1))
+  db.put({ ...current, id: 'aborted', stage: 'paused' })
+  db.put({ ...current, id: 'new', reuseSkill: false }, Uint8Array.of(1))
+  db.put({ ...current, id: 'reused-id', projectId: 'elsewhere' }, Uint8Array.of(1))
+  assert.deepEqual(
+    db.replayHistory(current).map((r) => r.id),
+    ['matched'],
+  )
+  assert.deepEqual(db.replayHistory(run('new')), [])
+})

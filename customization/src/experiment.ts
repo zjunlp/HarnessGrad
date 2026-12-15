@@ -1,4 +1,5 @@
-import { componentChanges, contrastReport } from './contrast.ts'
+import { componentChanges } from './contrast.ts'
+import { replayReport } from './contrast-repeats.ts'
 import { preparation, verifyAcceptance } from './acceptance.ts'
 import { assessCoverage } from './evidence.ts'
 import { coordinate } from './coordinator.ts'
@@ -329,7 +330,7 @@ export async function runExperiment(
     }
     if (run.reuseSkill && run.attempts?.[0]) {
       if (contrast)
-        run.contrasts = [{ candidate: 1, report: contrastReport(0, prior, run.skills!, run.comparisons) }]
+        run.contrasts = [{ candidate: 1, report: replayReport(run, prior, records.replayHistory(run)) }]
       const dev = run.comparisons[0]
       Object.assign(run.attempts[0], { answer: dev.candidate, verdict: dev.candidateVerdict })
     }

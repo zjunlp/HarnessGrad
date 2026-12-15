@@ -41,3 +41,21 @@ An in-session comparison only runs public tasks. Resuming it cannot expose priva
 For each case, compare the observed outcome, elapsed time and evidence of the changed components being read, loaded or invoked. A missing observation does not prove that a component was unused. A joint change measures the combination. A single run cannot separate a component effect from normal model variation. A later edit is a new version and needs its own comparison before attributing an effect to that edit.
 
 Open a case from the report to compare the two answers. A loaded instruction, an explicit file read and a script call have separate labels. Script calls also retain the observed outcome when available. Identical text with opposite grades is a scoring conflict and leaves the pair unresolved. A previous public grade can be reused only for the same public check and identical text with consistent, definitive grades. The actor still runs. File outputs, private trials and delivery checks retain their own assessment.
+
+### Interpreting a removal
+
+Read the result in the direction of the change. If a case passes with both components and fails after removing the routing rules, the report records a loss. That pair favors keeping the rules for this case. If removing the rules also removed their only tool, the result applies to the two changes together. A comparison that changes only the recorded source while keeping the same deployed files and execution requirements gives no evidence for preferring one provider.
+
+New reports record `scope` as `single`, `joint`, `sourceOnly` or `unchanged`. A single component may contain several changes. The trial cannot identify which edit inside that component mattered.
+
+### Checking for variation
+
+To repeat a comparison, open the **same starting run** and submit the same change again, or repeat the CLI command above with the original `RUN`. Each submission runs both combinations again. Reopening a result, resuming an interrupted run, rechecking an existing candidate in the same session and testing a reinstalled package add no repetitions. No automatic extra model calls are made.
+
+When there is a matching earlier completed run, each case in the new report includes a `repeats` summary. The service matches the parent run, project, harness and version, model names and route, mode, evaluation policy, ordered component versions and content, case position, case kind and full check including grading rules. It counts the current pair once and leaves earlier reports intact. The counts are per complete task. Several rows in a single answer still produce one pair.
+
+For example, removing the routing rules might cause two losses and one case where both versions pass across three runs of the same task. The report shows `loss: 2`, `bothPass: 1` and `varied: true`. The difference did not repeat every time. These counts cannot establish a cause, a probability of improvement or performance on new tasks.
+
+The summary counts incomplete or uncertain pairs as `unresolved`. If identical text answers or identical file submissions receive contradictory grades on the same check, `scoringConflict` is true and all pairs affected by that contradiction count as unresolved. Only distinct, definitive paired outcomes set `varied`. File comparisons check the submitted paths, contents, encodings and extra file counts. Identical chat replies alone cannot establish a file scoring conflict.
+
+Plugin discovery uses only public comparisons. It reports single-component observations separately from import, activation and use. Source changes alone and joint changes supply no individual wins. When repeated results vary or grades conflict, search keeps the provider order for those entries and explains the uncertainty.

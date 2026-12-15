@@ -157,7 +157,7 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
       comparisonOutcome({ ...row, candidate: answer, candidateVerdict: verdict }) === 'conflict'
     ) {
       result = 'uncertain'
-      observations.push('相同的文本答案得到了不同判定，需核对评分。')
+      observations.push(row.check.fileTask ? '相同的交付文件得到了不同判定，需核对评分。' : '相同的文本答案得到了不同判定，需核对评分。')
     } else if (attempt && row.originalVerdict?.status === 'pass' && verdict.status === 'fail')
       result = 'regression'
     else if (attempt && row.originalVerdict?.status === 'fail' && verdict.status === 'pass') result = 'gain'
