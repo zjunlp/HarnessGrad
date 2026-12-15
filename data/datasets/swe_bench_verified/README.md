@@ -1,6 +1,6 @@
 # swe_bench_verified
 
-Install pyarrow. Place the pinned Verified parquet under harbor-verified/data/ and the Harbor sparse checkout under harbor-verified/. All 500 instance IDs must agree. Build each task environment/Dockerfile with the exact tag returned by environment(). The verifier injects /tests after actor exit and consumes /logs/verifier/reward.txt. The network is disabled.
+Use pyarrow, the pinned Verified parquet and the matching Harbor sparse checkout under harbor-verified/. All 500 instance IDs must agree. The offline variant aliases each official SWE image after checking its Harbor recipe. It uses /testbed and injects /tests, a launcher and a locked standalone Python parser environment after actor exit. The verifier reads /logs/verifier/reward.txt without network access. Record the resolved image IDs before comparisons.
 
 ## Validation
 

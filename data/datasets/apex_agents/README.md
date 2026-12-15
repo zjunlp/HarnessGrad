@@ -1,6 +1,6 @@
 # apex_agents
 
-This gated dataset is evaluation-only. Prepare mercor/apex-agents under apex-agents/ with the original task files and zipped worlds. Set HG_DATA_ARCHIPELAGO to the pinned checkout with agents and grading environments. Build environment/Dockerfile from its repository root and set HG_APEX_IMAGE to the immutable local image ID. The private relay loads a fresh world per trial and exports a bound all-criteria result. The upstream grader requires independent Vertex AI access.
+This gated dataset is evaluation-only. Prepare mercor/apex-agents under apex-agents/ with original task files and zipped worlds. Set HG_DATA_ARCHIPELAGO to the pinned checkout with agents and grading environments. Use the local image ID for HG_APEX_IMAGE. A private relay loads a fresh world per trial and exports an all-criteria result. The study launcher selects the OpenAI-compatible judge route in the upstream grader. Record the model separately from published defaults.
 
 ## Validation
 

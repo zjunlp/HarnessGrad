@@ -7,6 +7,7 @@ Optional retries apply only to transport failures, never to invalid model output
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -27,6 +28,33 @@ class JudgeUnavailable(RuntimeError):
 
 
 from data.scaffolds.runtime_extensions import validate_judge as validate
+
+
+def _inline_document(parts):
+    """Only the verifier can opt in. Never dereference caller-supplied URLs."""
+    if not isinstance(parts, list) or not parts:
+        return False
+    for part in parts:
+        if not isinstance(part, dict):
+            return False
+        if part.get('type') == 'text' and set(part) == {'type','text'} and isinstance(part['text'], str):
+            continue
+        if part.get('type') != 'image_url' or set(part) != {'type','image_url'}:
+            return False
+        image = part['image_url']
+        if not isinstance(image, dict) or set(image) != {'url'}:
+            return False
+        url = image['url']
+        prefix = 'data:image/jpeg;base64,'
+        if not isinstance(url, str) or not url.startswith(prefix):
+            return False
+        try:
+            blob = base64.b64decode(url[len(prefix):], validate=True)
+        except ValueError:
+            return False
+        if not blob.startswith(b'\xff\xd8') or not blob.endswith(b'\xff\xd9'):
+            return False
+    return True
 
 
 class Judge:
@@ -121,7 +149,8 @@ class Judge:
                         or message.get('role') not in ('system', 'user', 'assistant', 'tool')):
                     raise JudgeUnavailable('unsupported model message fields')
                 content = message.get('content')
-                if not isinstance(content, str) and not (content is None and message.get('tool_calls')):
+                preview = self.spec.get('inline_images') and message['role'] == 'user' and _inline_document(content)
+                if not isinstance(content, str) and not preview and not (content is None and message.get('tool_calls')):
                     raise JudgeUnavailable('model messages require text or assistant tool calls')
                 if (message.get('role') == 'tool' or message.get('tool_calls')) and not self.spec.get('tools'):
                     raise JudgeUnavailable('tool messages require declared model tools')

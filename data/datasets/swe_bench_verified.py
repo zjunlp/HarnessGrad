@@ -1,6 +1,7 @@
 """SWE-bench Verified via the pinned Harbor tasks and their native test scripts."""
 
 import tomllib
+from pathlib import Path
 
 from data.scaffolds import rrsi
 from harnessgrad.paths import dataset_root
@@ -65,6 +66,20 @@ def load():
     return rrsi.public_tasks(records(), METRIC)
 
 
+def base_image(row):
+    recipe = rrsi.inside(row["src"], "environment/Dockerfile").read_text()
+    lines = [s.strip() for s in recipe.splitlines() if s.strip() and not s.strip().startswith("#")]
+    expected = "swebench/sweb.eval.x86_64." + row["task_id"].lower().replace("__", "_1776_") + ":latest"
+    if lines != [
+        "FROM " + expected,
+        "WORKDIR /testbed",
+        "RUN curl -LsSf https://astral.sh/uv/0.7.13/install.sh | sh",
+        "RUN mkdir -p /logs",
+    ]:
+        raise ValueError("unexpected Harbor image recipe for " + row["task_id"])
+    return expected
+
+
 def environment(row):
     meta = row["meta"]
     return {
@@ -72,7 +87,7 @@ def environment(row):
         "state": "container",
         "placement": "inside",
         "workdir": "/testbed",
-        "image": f"hg-swe-verified:{REVISION[:12]}-{row['task_id'].lower()}",
+        "image": f"hg-swe-offline:{REVISION[:12]}-{row['task_id'].lower()}",
         "network": "none",
         "services": [],
         "cpus": int(meta["environment"]["cpus"]),
@@ -86,8 +101,12 @@ def verify(row):
     return {
         "kind": "command",
         "scorer_bundle": {"isolation_class": "snapshot-service"},
-        "inputs": [{"dst": "/tests", "from": str(row["src"] / "tests")}],
-        "argv": ["bash", "/tests/test.sh"],
+        "inputs": [
+            {"dst": "/tests", "from": str(row["src"] / "tests")},
+            {"dst": "/hg-offline.sh", "from": str(Path(__file__).with_suffix("") / "offline.sh")},
+            {"dst": "/hg-parser.tar.gz", "from": str(row["src"].parents[2] / "_src/parser.tar.gz")},
+        ],
+        "argv": ["bash", "/hg-offline.sh"],
         "reward_file": "/logs/verifier/reward.txt",
         "timeout_s": environment(row)["verify_timeout_s"],
     }

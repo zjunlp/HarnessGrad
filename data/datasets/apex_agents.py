@@ -74,6 +74,10 @@ def episode(row):
             "arch": str(dataset_root("archipelago")),
             "revision": ARCH,
             "image": os.environ.get("HG_APEX_IMAGE", ""),
+            "judge_model": os.environ.get("HG_JUDGE_MODEL", ""),
+            "judge_endpoint_sha256": hashlib.sha256(
+                os.environ.get("HG_JUDGE_BASE_URL", "").encode()
+            ).hexdigest(),
         },
         sort_keys=True,
     )

@@ -247,6 +247,21 @@ def _load_one(task_dir: Path) -> tuple[dict, dict, dict, dict]:
         "evidence_file": CHECK_REPORT,
         "timeout_s": env["verify_timeout_s"],
     }
+    tools = os.environ.get("HG_TB_VERIFIER_TOOLS")
+    if tools:
+        script = (task_dir / "tests/test.sh").read_text()
+        if "uvx " in script or "astral.sh/uv/" in script:
+            versions = set(re.findall(r" -p (3[.]1[123])\b", script))
+            if len(versions) != 1:
+                raise ValueError(f"unexpected verifier Python selection for {tid}")
+            archive = Path(tools) / f"uv-{versions.pop()}.tar.gz"
+            if not archive.is_file():
+                raise ValueError("missing TB verifier archive, run ./run.sh prepare tb21")
+            verifier["inputs"].extend([
+                {"dst": "/hg-tb-tools.tar.gz", "from": str(archive)},
+                {"dst": "/hg-tb-uv.sh", "from": str(Path(__file__).parents[1] / "scaffolds/rrsi/tb_uv.sh")},
+            ])
+            verifier["argv"] = ["bash", "/hg-tb-uv.sh"]
     return task, setup, verifier, env
 
 

@@ -680,6 +680,7 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
     workdir = workspace.path
     session = TaskSession(workspace, runtime_receipt,
         **({"task_budget_context": task_budget_context} if task_budget_context is not None else {}))
+    upstream = None
     capture = TaskOutputCapture(workdir, evidence_output)
     try:
         if (bun_preparation or {}).get("responses_overlay"):
@@ -851,6 +852,9 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
             except OSError as exc:
                 return _invalid(task, exc, stage="mock model start", service=None)
         adapter = external_runtime.adapter_name(manifest, repo)
+        if (os.environ.get("HG_CODEX_TASK_RELAY") == "1" and adapter == "codex"
+                and agent_backend != "mock" and task_budget_context is None and actor_network == "none"):
+            upstream = InheritedChatRoute.bind_actor(child_env)
         capture.credential = protect_agent_output(adapter, child_env, platform_mock=platform_mock)
         base = child_env.get("HG_AGENT_BASE_URL")
         # These Chat Completions adapters can exit while retrying, before the CLI
@@ -1156,6 +1160,8 @@ def _run_one(repo: Path, task: dict, timeout_s: int | None = None,
                 "web_gateway": session.web_evidence(),
                 "identity": _last_identity(trace)}
     finally:
+        if upstream is not None:
+            upstream.stop()
         session.close(capture,
             responses_enabled=lambda: (bun_preparation or {}).get('responses_overlay'),
             model_report=lambda model: model.report() if isinstance(model, (NativeModelRoute, InheritedChatRoute)) else None,

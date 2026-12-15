@@ -144,6 +144,16 @@ def grade(config, task, api, initial, out, answer, elapsed):
         for k, v in os.environ.items()
         if k.startswith(("GOOGLE_", "VERTEXAI_")) or k in ("PATH", "HOME", "LANG", "SSL_CERT_FILE")
     }
+    settings = example / "grading_settings.json"
+    if config.get("judge_model"):
+        opts = json.loads(settings.read_text())
+        opts["llm_judge_model"] = "openai/" + config["judge_model"].removeprefix("openai/")
+        settings = out / "grading_settings.json"
+        settings.write_text(json.dumps(opts))
+        env.update(
+            OPENAI_API_BASE=os.environ["HG_JUDGE_BASE_URL"],
+            OPENAI_API_KEY=os.environ["HG_JUDGE_API_KEY"],
+        )
     subprocess.run(
         [
             grading / ".venv/bin/python",
@@ -160,7 +170,7 @@ def grade(config, task, api, initial, out, answer, elapsed):
             "--trajectory",
             out / "trajectory.json",
             "--grading-settings",
-            example / "grading_settings.json",
+            settings,
             "--verifiers",
             out / "verifiers.json",
             "--eval-configs",

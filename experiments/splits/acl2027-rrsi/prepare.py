@@ -171,10 +171,13 @@ def main():
         from data.datasets import swe_bench_verified as swe
 
         row = next(r for r in swe.records() if r["task_id"] == args.build_swe)
-        subprocess.run(
-            ["docker", "build", "-t", swe.environment(row)["image"], row["src"] / "environment"],
-            check=True,
-        )
+        from images import LOGS, docker, require_space
+
+        LOGS.mkdir(parents=True, exist_ok=True)
+        require_space()
+        image = swe.base_image(row)
+        docker(["pull", image], args.build_swe + ".log")
+        docker(["image", "tag", image, swe.environment(row)["image"]], args.build_swe + ".log")
     check()
 
 

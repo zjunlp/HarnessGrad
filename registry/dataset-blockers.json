@@ -56,7 +56,7 @@
      "id": "rrsi-runtime",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "This gated dataset is evaluation-only. Prepare mercor/apex-agents under apex-agents/ with the original task files and zipped worlds. Set HG_DATA_ARCHIPELAGO to the pinned checkout with agents and grading environments. Build environment/Dockerfile from its repository root and set HG_APEX_IMAGE to the immutable local image ID. The private relay loads a fresh world per trial and exports a bound all-criteria result. The upstream grader requires independent Vertex AI access.",
+     "observed": "This gated dataset is evaluation-only. Prepare mercor/apex-agents under apex-agents/ with original task files and zipped worlds. Set HG_DATA_ARCHIPELAGO to the pinned checkout with agents and grading environments. Use the local image ID for HG_APEX_IMAGE. A private relay loads a fresh world per trial and exports an all-criteria result. The study launcher selects the OpenAI-compatible judge route in the upstream grader. Record the model separately from published defaults.",
      "evidence": [
       {
        "kind": "repository",
@@ -506,7 +506,7 @@
      "id": "rrsi-runtime",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "Keep the pinned openai/gdpval snapshot under gdpval/. Install pyarrow. The 185 rows with expert files form an inferred cohort. Use the Harvey LAB scoring reader and HG_DATA_RRSI_OFFICE. HG_GDPVAL_PANEL specifies three distinct comma-separated model IDs at the configured judge endpoint. Each compares both orders. This local text-only metric cannot establish official multimodal results.",
+     "observed": "Use the pinned openai/gdpval snapshot, pyarrow, the Harvey reader and HG_DATA_RRSI_OFFICE. The 185 tasks with expert files form an inferred cohort. HG_GDPVAL_PANEL selects three distinct vision-capable Chat Completions models. Each compares both orders. The local document preview metric uses extracted text, sampled pages, embedded images and silent video frames. Two audio or CAD archives and one incomplete upstream ZIP prevent full coverage.",
      "evidence": [
       {
        "kind": "repository",
@@ -1019,7 +1019,7 @@
      "id": "rrsi-runtime",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "Install pyarrow. Place the pinned Verified parquet under harbor-verified/data/ and the Harbor sparse checkout under harbor-verified/. All 500 instance IDs must agree. Build each task environment/Dockerfile with the exact tag returned by environment(). The verifier injects /tests after actor exit and consumes /logs/verifier/reward.txt. The network is disabled.",
+     "observed": "Use pyarrow, the pinned Verified parquet and the matching Harbor sparse checkout under harbor-verified/. All 500 instance IDs must agree. The offline variant aliases each official SWE image after checking its Harbor recipe. It uses /testbed and injects /tests, a launcher and a locked standalone Python parser environment after actor exit. The verifier reads /logs/verifier/reward.txt without network access. Record the resolved image IDs before comparisons.",
      "evidence": [
       {
        "kind": "repository",

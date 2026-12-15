@@ -13,7 +13,7 @@ REVISION = "11e7900cdcac61bc4daf59e65feb238acda98fbf"
 SPLIT_SOURCE = "official-eval"
 OFFICIAL_EVAL = None
 SPLIT = None
-METRIC = "gdpval.text_panel_win"
+METRIC = "gdpval.document_preview_panel_win_v1"
 PANEL = ("Qwen3.6-35B-A3B", "claude-sonnet-4-6", "gemini-3.1-pro")
 
 
@@ -83,6 +83,8 @@ def verify(row):
     judge = {
         "model": models[0],
         "max_calls": 6,
+        "inline_images": True,
+        "max_line_bytes": 32 * 1024**2,
         "timeout_s": 300,
         "parameters": {"temperature": 0},
         "model_schedule": [m for m in models for _ in range(2)],

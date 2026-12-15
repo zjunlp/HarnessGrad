@@ -78,11 +78,13 @@ def validate_judge(spec, *, allow_trial_seed=False):
     if allow_trial_seed:
         fields.add('seed_source')
     else:
-        fields.add('model_schedule')
+        fields.update(('model_schedule', 'inline_images'))
     if not isinstance(spec, dict) or set(spec) - fields:
         raise ValueError('judge must be an object containing only supported model-channel fields')
     if not isinstance(spec.get('model'), str) or not spec['model'].strip():
         raise ValueError('judge.model must be nonempty')
+    if 'inline_images' in spec and spec['inline_images'] is not True:
+        raise ValueError('judge.inline_images must be true or omitted')
     if 'model_schedule' in spec:
         schedule = spec['model_schedule']
         if (not isinstance(schedule, list) or not schedule or len(schedule) != spec.get('max_calls')

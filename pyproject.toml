@@ -144,14 +144,16 @@ exclude = ["data.authored*", "data.candidates*", "console.frontend*", "console.s
 
 # Reviewed built-in recipes and offline runtime/scorer assets.
 "data.datasets.apex_agents" = ["cli/apex", "README.md"]
+"data.scaffolds.rrsi" = ["tb_uv.sh"]
 "data.datasets.engdesign" = ["roster.json", "README.md"]
 "data.datasets.frontier_eng" = ["roster.json", "README.md"]
 "data.datasets.harvey_lab" = ["roster.json", "README.md"]
-"data.datasets.swe_bench_verified" = ["README.md"]
+"data.datasets.swe_bench_verified" = ["README.md", "offline.sh"]
 "data.datasets.gdpval" = ["README.md"]
 "experiments" = [
     "acl2027-*.json", "splits/acl2027-*.json", "splits/acl2027-rrsi/*.json",
-    "splits/acl2027-rrsi/*.md", "acl2027-codex.sh",
+    "splits/acl2027-rrsi/*.md", "acl2027-codex.sh", "acl2027-run.sh", "acl2027-api.env.example",
+    "splits/acl2027-rrsi/*.py", "splits/acl2027-rrsi/parser.lock",
     "eval-from-round.json", "gsm8k-dgm-study.json", "method-ahe.json",
     "method-dgm.json", "method-dream_rsi.json",
     "method-harnessx.json", "method-hyperagents.json", "method-meta_harness.json",

@@ -17,6 +17,10 @@ export HG_CODEX_HOME_SOURCE="$CODEX_HOME"
 export HG_DATA_TERMINAL_BENCH="$root/datasets/terminal-bench-2-1"
 export HG_DATASET_RUNTIME_ROOT="$root/runtimes"
 export HG_AGENT_BACKEND=openai
+export HG_CODEX_CONTAINER_PYTHON=platform
+export HG_CODEX_TASK_RELAY=1
+if [[ ${1:-} == tb21 ]]; then export HG_TB_VERIFIER_TOOLS="$root/runtimes/tb-verifier"; fi
+export PYTHONDONTWRITEBYTECODE=1
 export HG_AGENT_MODEL="${HG_AGENT_MODEL:-Qwen3.5-9B}"
 unset HG_TB_TASKS HG_TB_ORACLE HG_IMPROVER HG_IMPROVER_ARGS HG_AGENT_CODEX_COMMAND HG_AGENT_CODEX
 unset CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT CODEX_VERSION
@@ -29,7 +33,8 @@ if (( $# > 2 )); then exit 2; fi
 case "${2:-check}" in
   check) args=(--check-only) ;;
   run) args=() ;;
-  *) echo 'Choose check or run.' >&2; exit 2 ;;
+  resume) args=(--resume) ;;
+  *) echo 'Choose check, run or resume.' >&2; exit 2 ;;
 esac
 python - "$native" <<'PY'
 from pathlib import Path
@@ -43,13 +48,21 @@ if (task['selection'] != [sys.argv[1]] or task['version'] != 'codex-cli 0.177.3'
     sys.exit('Codex 0.177.3 solver/editor binding mismatch')
 print('Codex 0.177.3 solver and editor pinned to',editor['path'])
 PY
-if [[ $1 == eval-frontier ]]; then
-  python - <<'CHECK'
-from data.datasets.frontier_eng import records
-missing = [row["task_id"] for row in records() if row["medals"] is None]
-if missing:
-    raise SystemExit("Cannot score the full Frontier-Eng cohort without published thresholds for " + ", ".join(missing))
+if [[ $config == acl2027-eval-* ]]; then
+  round=${ACL_EVAL_ROUND:-20}
+  [[ $round =~ ^[0-9]+$ ]] || exit 2
+  if [[ -n ${ACL_DIAGNOSTIC_TASKS:-} ]]; then
+    [[ ${ACL_DIAGNOSTIC_ID:-} =~ ^[0-9a-f]{12}$ ]] || exit 2
+    args+=(--tasks "$ACL_DIAGNOSTIC_TASKS" --from-round "$round" --run-id "$config-01773-r$round-subset-$ACL_DIAGNOSTIC_ID")
+  else
+    if [[ -n ${ACL_EVAL_ROUND:-} ]]; then args+=(--from-round "$round" --run-id "$config-01773-r$round"); fi
+    if [[ $1 == eval-frontier || $1 == eval-gdpval || $1 == eval-swe ]]; then
+      python - "$1" <<'CHECK'
+import os, runpy, sys
+runpy.run_path("experiments/splits/acl2027-rrsi/launch.py")["require_coverage"](sys.argv[1],os.environ,False)
 CHECK
+    fi
+  fi
 fi
 missing=()
 required=(HG_AGENT_BASE_URL HG_AGENT_API_KEY)
@@ -59,7 +72,8 @@ if [[ $config == acl2027-dgm-* ]]; then
 fi
 case "$1" in
   harvey|eval-harvey|eval-gdpval) required+=(HG_JUDGE_BASE_URL) ;;
-  eval-apex) required+=(HG_APEX_IMAGE) ;;
+  eval-apex) required+=(HG_APEX_IMAGE HG_JUDGE_BASE_URL HG_JUDGE_MODEL HG_JUDGE_API_KEY) ;;
+  eval-jobbench) required+=(HG_NATIVE_HARBOR_ALLOW_PUBLIC HG_JUDGE_HARBOR_BASE_URL HG_JUDGE_HARBOR_MODEL) ;;
 esac
 if [[ $1 == eval-gdpval ]]; then export HG_JUDGE_REQUIRE_SERVED_MODEL=1; fi
 for name in "${required[@]}"; do
