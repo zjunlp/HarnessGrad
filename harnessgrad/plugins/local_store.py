@@ -188,50 +188,23 @@ def _lock_package(directory):
         yield
 
 
-def _reservations(directory):
+def _reserved_versions(directory):
+    """Honor version numbers already reserved in older plugin libraries."""
     try:
         flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
         with os.fdopen(os.open(directory / RESERVATIONS, flags), 'rb') as stream:
             values = manifest.decode(stream.read())
     except FileNotFoundError:
-        return {}
+        return set()
     if (not isinstance(values, dict)
             or any(not token or not isinstance(version, str) or not library.VERSION.fullmatch(version)
                    for token, version in values.items())
             or len(values) != len(set(values.values()))):
         raise ValueError('invalid plugin version reservations')
-    return values
+    return set(values.values())
 
 
-def reserve_version(root, identifier, token):
-    """Reserve an invisible version before evaluation, keeping the same ref on retry."""
-    if not isinstance(token, str) or not token:
-        raise ValueError('plugin version reservation needs a token')
-    root = Path(root).expanduser().resolve()
-    directory = _package_directory(root, library.plugin_identifier(identifier))
-    with _lock_package(directory):
-        reservations = _reservations(directory)
-        if token in reservations:
-            return reservations[token]
-        selected = _next_version(chain((entry.name for entry in _version_entries(directory)),
-                                       reservations.values()))
-        reservations[token] = selected
-        with tempfile.TemporaryDirectory(prefix='.reserve-', dir=directory) as temporary:
-            staged = Path(temporary) / RESERVATIONS
-            with staged.open('w', encoding='utf-8') as stream:
-                stream.write(library._json(reservations) + '\n')
-                stream.flush()
-                os.fsync(stream.fileno())
-            staged.replace(directory / RESERVATIONS)
-        fd = os.open(directory, os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        return selected
-
-
-def _assign_version(directory, package, requested, reservations):
+def _assign_version(directory, package, requested, reserved):
     if requested is not None:
         directory = directory / requested
         if directory.is_symlink():
@@ -244,25 +217,22 @@ def _assign_version(directory, package, requested, reservations):
     for version, description in versions:
         if description['sha256'] == package.sha256:
             return version, description
-    return _next_version(chain((version for version, _ in versions), reservations.values())), None
+    return _next_version(chain((version for version, _ in versions), reserved)), None
 
 
-def save(root, package, payload, notices, *, version, reservation=None):
+def save(root, package, payload, notices, *, version):
     root = Path(root).expanduser().resolve()
     directory = _package_directory(root, package.identifier)
     with _lock_package(directory):
-        reservations = _reservations(directory)
-        if reservation is not None and (not isinstance(reservation, str) or version is None
-                                        or reservations.get(reservation) != version):
-            raise ValueError('plugin version does not match its reservation')
-        selected, existing = _assign_version(directory, package, version, reservations)
+        reserved = _reserved_versions(directory)
+        selected, existing = _assign_version(directory, package, version, reserved)
         package = replace(package, version=selected)
         if existing is not None:
             if existing['sha256'] != package.sha256:
                 raise ValueError(f'plugin {package.identifier} version {selected} already has different content')
             return load(root, package.identifier, selected)
-        if reservation is None and selected in reservations.values():
-            raise ValueError(f'plugin {package.identifier} version {selected} is reserved by a customization run')
+        if selected in reserved:
+            raise ValueError(f'plugin {package.identifier} version {selected} is reserved in this library')
         with tempfile.TemporaryDirectory(prefix='.import-', dir=directory) as temporary:
             staged = Path(temporary)
             metadata = {'schema': 2, **package.describe(), 'licenses': license_files.store(root, notices)}

@@ -46,7 +46,6 @@ Run experiments
   {program} method list|show ...        inspect method declarations
 
 Customize a harness
-  {program} customize workflow ...     build and validate a harness for a domain
   {program} customize test-time ...    review harness changes from personal session feedback
   {program} customize plugins ...      manage versioned Harness plugins
   {program} customize inspect|collect|propose|review|patch  inspect and prepare a candidate

@@ -55,6 +55,9 @@ def test_wheel_console_without_checkout(tmp_path):
         assert {name for name in names if name.startswith("console/customization/")} == {
             "console/customization/proxy.py",
         }
+        assert "harnessgrad/entrypoints/domain_customization.py" not in names
+        assert not any(name.startswith(("harnessgrad/customization/workflow/",
+                                        "harnessgrad/customization/tool_environment/")) for name in names)
         expected_static = {p.relative_to(ROOT).as_posix() for p in (ROOT / "console/static").rglob("*")
                            if p.is_file()}
         assert {name for name in names if name.startswith("console/static/")} == expected_static

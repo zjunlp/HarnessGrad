@@ -1,4 +1,4 @@
-"""Customize a harness for a domain or use personal session feedback at test time."""
+"""Inspect and edit harness files, manage plugins, or review personal session feedback."""
 from __future__ import annotations
 
 import argparse
@@ -56,9 +56,6 @@ def _read_request(path: Path) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == 'workflow':
-        from harnessgrad.entrypoints.domain_customization import main as workflow_main
-        return workflow_main(argv[1:])
     if argv and argv[0] == 'test-time':
         from harnessgrad.entrypoints.personal import main as personal_main
         return personal_main(argv[1:], prog='harnessgrad customize test-time')
@@ -71,7 +68,6 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog='harnessgrad customize', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('workflow', help='build and validate a harness for a domain')
     sub.add_parser('test-time', help='review harness changes from personal session feedback')
     sub.add_parser('plugins', help='manage versioned Harness plugin packages')
     inspect = sub.add_parser('inspect', help='show declared harness components without running it')

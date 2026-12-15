@@ -64,7 +64,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # 2026-12-01: native CLI resource loaders and qualification probes add authored
 # calls; retired integrations remove calls. MiniSWE's unchanged, source-pinned
 # native package is scanned too, with only two exact verified exemptions below.
-EXPECTED_CALLS = {"base_harness": 22, "eval": 16, "data": 49, "harnessgrad": 15, "tools": 47}
+EXPECTED_CALLS = {"base_harness": 22, "eval": 16, "data": 49, "harnessgrad": 11, "tools": 47}
 EMBEDDED_SOURCES = {"tools/diagnose_appworld.py": ("ACTOR",)}
 
 #: Sites that ask for text without `errors=`, each with the reason it is left strict.
@@ -149,10 +149,6 @@ STRICT_IDENTITY_SITES = {
     'data/datasets/reasoning_gym/prepare.py:271': 'Reasoning Gym download worker returns a bounded JSON error.',
     'data/scaffolds/native_harbor_runtime/prepare_python.py:43': 'Harbor probe returns runtime admission and module identity JSON.',
     'tools/diagnostics/probe_personal_codex.py:186': 'Personal Codex probe compares the explicitly selected executable version.',
-    'harnessgrad/customization/workflow/actor_preflight.py:114': 'The probe helper returns a structured JSON outcome that must decode without replacement.',
-    'harnessgrad/customization/workflow/research/worker.py:33': 'The archive worker returns source identities and citation metadata as JSON.',
-    'harnessgrad/customization/workflow/runs/__init__.py:53': 'The Pi version identifies the runtime bound to the run.',
-    'harnessgrad/customization/workflow/execution.py:76': 'The authored scorer returns a numeric JSON score that must decode without replacement.',
     'harnessgrad/datasets/runtime_identity.py:322': 'H0 worker returns a validated runtime identity JSON envelope.',
     'tools/prepare_h0.py:149': 'Candidate runtime admission returns a validated identity JSON envelope.',
     'tools/prepare_h0.py:188': 'Verification preflight returns a validated context JSON envelope.',

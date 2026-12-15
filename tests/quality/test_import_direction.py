@@ -45,7 +45,7 @@ EXTRACTED_UNIT_IMPORTS = {
         "harnessgrad.customization.text_edit.model", "harnessgrad.customization.text_edit.inputs",
         "harnessgrad.improvement.contracts", "harnessgrad.customization.text_edit.proposals",
         "harnessgrad.customization.text_edit.review", "harnessgrad.customization.text_edit.patch",
-        "harnessgrad.entrypoints.domain_customization", "harnessgrad.entrypoints.customization_plugins",
+        "harnessgrad.entrypoints.customization_plugins",
         "harnessgrad.entrypoints.personal"},
     "harnessgrad/execution/python_runtime/python_artifacts.py": {"__future__", "contextlib", "fcntl", "functools", "hashlib", "json", "os", "pathlib", "shutil", "stat", "tempfile", "time"},
     "harnessgrad/execution/python_runtime/python_harness_runtime.py": {"__future__", "hashlib", "json", "math", "os", "pathlib", "platform", "re", "shutil", "signal", "stat", "subprocess", "sys", "tempfile", "time", "eval.ckpt.source_tree", "harnessgrad.paths", "harnessgrad.execution.bubblewrap", "harnessgrad.execution.python_runtime.python_artifacts"},
@@ -1062,9 +1062,9 @@ class ImportDirectionTests(unittest.TestCase):
             ("eval/service/services.py", "from harnessgrad.config import loader"),
             # A directory/file exception cannot admit a different eval module.
             ("data/scaffolds/qa/control.py", "from eval.service.services import start"),
-            ("harnessgrad/plugins/assembly.py", "from harnessgrad.customization.workflow.artifacts import assemble"),
+            ("harnessgrad/plugins/assembly.py", "from harnessgrad.customization.text_edit.patch import export_patch"),
             ("harnessgrad/entrypoints/customization_plugins.py",
-             "from harnessgrad.customization.workflow.artifacts import assemble"),
+             "from harnessgrad.customization.text_edit.patch import export_patch"),
         ]
         modules = {"eval.run.runner", "data.scaffolds.registry", "harnessgrad.config",
                    "harnessgrad.config.loader"}

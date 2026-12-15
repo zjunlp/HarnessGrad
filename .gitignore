@@ -239,7 +239,6 @@ __marimo__/
 runs/
 !/console/runs/
 !/console/frontend/src/pages/runs/
-!/harnessgrad/customization/workflow/runs/
 
 # Runs archived rather than deleted, when a batch was declared meaningless. Same
 # reason as runs/, and named separately so an archive is never mistaken for a live
