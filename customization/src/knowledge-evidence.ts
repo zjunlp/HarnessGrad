@@ -69,8 +69,10 @@ function explain(item: KnowledgeItem, value: KnowledgeEffectiveness) {
       reasons.push(
         `任务中脚本运行完成 ${uses.completed} 次，执行失败 ${uses.error} 次。运行完成只表示执行结束。`,
       )
-  } else if (uses.referenced)
-    reasons.push(`有 ${uses.referenced} 次任务引用该文字方法，引用本身不能证明有效。`)
+  } else if (uses.referenced) {
+    const kind = item.kind === 'experience' ? '经验' : '文字方法'
+    reasons.push(`定制 Agent 在 ${uses.referenced} 次任务中自报引用该${kind}。引用不能证明实际采纳或有效。`)
+  } else reasons.push('本项目尚无该版本的引用记录。')
 
   const testFailure = tests.mismatch || tests.error
   if (testFailure || uses.error) findings.push('failure')
@@ -84,8 +86,12 @@ function explain(item: KnowledgeItem, value: KnowledgeEffectiveness) {
   }
   if (tasks.total)
     reasons.push(
-      `关联 ${tasks.runs} 次任务的 ${tasks.total} 个公开对照，其中 ${tasks.improved} 个由失败转为通过，${tasks.regressed} 个由通过转为失败。对照覆盖整套方案，不能归因于此方法。`,
+      `关联 ${tasks.runs} 次任务的 ${tasks.total} 个公开对照，其中 ${tasks.improved} 个由失败转为通过，${tasks.regressed} 个由通过转为失败。对照覆盖整套方案，不能归因于单个条目。`,
     )
+  if (tasks.regressed)
+    reasons.push('复用前请先检查发生退步的公开案例，核对输入条件和例外，再用本次公开样例验证。')
+  else if (!tasks.total)
+    reasons.push('暂无与当前规则匹配的成对公开结果。复用前请核对适用条件，用本次公开样例验证。')
   if (related.some((other) => other.relation === 'duplicate')) {
     findings.push('duplicate')
     reasons.push('有适用范围、正文与脚本一致的条目，合并前请核对依据。')
@@ -155,17 +161,31 @@ export function evaluator(db: DatabaseSync, records: Records, items: KnowledgeIt
     }
 
     let publicResult: KnowledgeItem['publicResult']
-    if (current && item.kind === 'method' && item.applications) {
-      const ids = new Set(
+    let applications = 0
+    let untracked = 0
+    if (current && item.applications) {
+      // One task may have several references as its source set grows. Count
+      // the task once and require evidence of a use under the final rules.
+      const links = new Map(
         db
-          .prepare('SELECT run FROM applications WHERE id=? AND version=?')
-          .all(id, version)
-          .map((row) => row.run),
+          .prepare(
+            `SELECT a.run, count(c.run) AS tracked, max(c.project=?) AS local,
+              max(c.project=? AND c.rules=?) AS matched
+            FROM applications a LEFT JOIN application_context c USING (id,version,run)
+            WHERE a.id=? AND a.version=? GROUP BY a.run`,
+          )
+          .all(project, project, rules(current), id, version)
+          .map((row) => [row.run, row]),
       )
       summaries ??= records.list()
       for (const row of summaries) {
-        if ((row.projectId ?? row.id) !== project || !ids.has(row.id)) continue
+        if ((row.projectId ?? row.id) !== project) continue
+        const use = links.get(row.id)
+        if (!use || (use.tracked && !use.local)) continue
+        applications++
         if (!item.script) uses.referenced++
+        if (!use.tracked) untracked++
+        if (!use.matched) continue
         const pair = measurements(row.id, current)
         if (!pair?.total) continue
         const { total, original, candidate, improved, regressed } = pair
@@ -178,7 +198,14 @@ export function evaluator(db: DatabaseSync, records: Records, items: KnowledgeIt
         tasks.regressed += regressed
       }
     }
+    if (untracked)
+      effectiveness.reasons.push(`有 ${untracked} 次旧引用缺少引用时的规则记录，仅保留使用次数。`)
+    const unmatched = applications - untracked - tasks.runs
+    if (unmatched)
+      effectiveness.reasons.push(
+        `有 ${unmatched} 次引用的规则或资料版本不匹配，或任务缺少完整公开对照，未计入结果。`,
+      )
     explain(item, effectiveness)
-    return { ...item, effectiveness, publicResult }
+    return { ...item, applications: scope ? applications : item.applications, effectiveness, publicResult }
   }
 }

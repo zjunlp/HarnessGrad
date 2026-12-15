@@ -61,6 +61,15 @@ function open() {
   `,
       methodTables,
       evidenceTables,
+      // A run can acquire new source material after the agent cites a note.
+      // Retain every observed ruleset without backfilling old uses from the
+      // final run, which cannot tell us what was known at the time.
+      `
+    CREATE TABLE application_context(
+      id TEXT NOT NULL, version INTEGER NOT NULL, run TEXT NOT NULL, project TEXT NOT NULL, rules TEXT NOT NULL,
+      PRIMARY KEY(id,version,run,project,rules),
+      FOREIGN KEY(id,version,run) REFERENCES applications(id,version,run) ON DELETE CASCADE
+    ) STRICT;`,
     ])
   } catch (error) {
     db.close()
@@ -166,7 +175,7 @@ class KnowledgeStore {
     return rows.map((item) =>
       (history ? visible(item) : allowed.has(item))
         ? summarize(item)
-        : { ...item, title: '已隐藏敏感内容', body: '', basis: '', script: undefined },
+        : { ...item, title: '已隐藏敏感内容', body: '', basis: '', script: undefined, applications: 0 },
     )
   }
 
@@ -188,17 +197,37 @@ class KnowledgeStore {
     })
   }
 
-  ready(run: Run, id: string, version: number, testing = false) {
+  private usable(run: Run, id: string, version: number) {
     const item = this.read(id, run)
     if (!this.visibility(run)(item)) missing()
     latest(item, version)
+    if (item.state !== 'active') throw new KnowledgeError(409, '此条目已失效或规则已更改，请用户重新确认。')
+    return item
+  }
+
+  ready(run: Run, id: string, version: number, testing = false) {
+    const item = this.usable(run, id, version)
     if (item.kind !== 'method') throw new KnowledgeError(400, '只有方法 Skill 可以试用或应用。')
-    if (item.state !== 'active') throw new KnowledgeError(409, '此方法已失效或规则已更改，请用户重新确认。')
     if (testing && !item.script) throw new KnowledgeError(400, '此方法没有可试用的脚本。')
     if (item.script && !item.authorized) throw new KnowledgeError(403, '当前项目尚未获准执行这个版本的脚本。')
     if (!testing && item.script && item.lastTest?.result !== 'pass')
       throw new KnowledgeError(409, '请先用 test_method 在本项目试用当前版本，核对结果后再应用。')
     return item
+  }
+
+  private reference(run: Run, id: string, version: number) {
+    this.db.prepare('INSERT OR IGNORE INTO applications VALUES(?,?,?)').run(id, version, run.id)
+    this.db
+      .prepare('INSERT OR IGNORE INTO application_context VALUES(?,?,?,?,?)')
+      .run(id, version, run.id, run.projectId ?? run.id, rules(run))
+  }
+
+  citeExperience(run: Run, id: string, version: number) {
+    this.transaction(() => {
+      const item = this.usable(run, id, version)
+      if (item.kind !== 'experience') throw new KnowledgeError(400, '仅可引用经验。方法请用 apply_method。')
+      this.reference(run, id, version)
+    })
   }
 
   // The asynchronous sandbox runs outside the transaction. Recheck all
@@ -207,8 +236,8 @@ class KnowledgeStore {
     return this.transaction(() => {
       const item = this.ready(run, id, version, result?.operation === 'test')
       if (result) observe(this.db, run, item, result)
-      if (!result || result.result === 'completed')
-        this.db.prepare('INSERT OR IGNORE INTO applications VALUES(?,?,?)').run(id, version, run.id)
+      if (item.script ? result?.operation === 'apply' && result.result === 'completed' : !result)
+        this.reference(run, id, version)
       return item
     })
   }

@@ -38,13 +38,17 @@ function task(id: string, extra: Partial<Run> = {}): Run {
   }
 }
 function pair(prompt: string, original: 'pass' | 'fail', candidate: 'pass' | 'fail'): Comparison {
-  const answer = { output: 'PRIVATE output', skillRead: true, durationMs: 1 }
+  const answer = (status: string) => ({
+    output: status === 'pass' ? 'PRIVATE answer' : 'PRIVATE incorrect output',
+    skillRead: true,
+    durationMs: 1,
+  })
   return {
     kind: 'development',
     source: 'user',
     check: { prompt, expected: 'PRIVATE answer', label: 'label', purpose: 'purpose', match: 'exact' },
-    original: answer,
-    candidate: answer,
+    original: answer(original),
+    candidate: answer(candidate),
     originalVerdict: { status: original, reason: 'PRIVATE reason' },
     candidateVerdict: { status: candidate, reason: 'PRIVATE reason' },
   }
@@ -150,6 +154,73 @@ test('user feedback is reversible per run, scoped to the visible version, and ca
   assert.equal(versions[1].effectiveness.uses.referenced, 1)
 })
 
+test('optional experience citations are self-reported once per run and never reveal other projects’ use', async (t) => {
+  const { first, second, other, records, call, get, http } = fixture(t)
+  const saved = await call(first, 'save_knowledge', { ...note, kind: 'experience' })
+  const script = await call(first, 'save_knowledge', { ...note, script: 'print(1)' })
+  const cite = (run: Run) => call(run, 'cite_knowledge', saved)
+  assert.ok((await call(first, 'cite_knowledge', script)).error)
+  assert.ok((await call(first, 'cite_knowledge', { ...saved, result: 'effective' })).error)
+  assert.ok((await call(first, 'cite_knowledge', { ...saved, runId: other.id })).error)
+  assert.ok((await call(first, 'cite_knowledge', { ...saved, version: 2 })).error)
+  assert.ok((await cite(other)).error)
+  await call(first, 'search_knowledge', { kind: 'experience' })
+  await call(first, 'read_knowledge', { id: saved.id })
+  assert.equal((await get(saved.id)).applications, 0)
+  assert.equal((await cite(first)).result, 'referenced')
+  assert.equal((await cite(first)).result, 'referenced')
+  records.put({ ...first, comparisons: [pair('source public task', 'fail', 'pass')] })
+  const share = (shared: boolean) => http('/' + saved.id + '/share', { version: 1, shared })
+  await share(true)
+  const empty = await get(saved.id, other)
+  assert.equal(empty.applications, 0)
+  assert.equal(empty.effectiveness!.uses.referenced, 0)
+  assert.equal(empty.effectiveness!.tasks.total, 0)
+  assert.equal(empty.publicResult, undefined)
+  assert.equal((await cite(other)).result, 'referenced')
+  records.put({ ...other, comparisons: [pair('target public task', 'pass', 'fail')] })
+  const source = await get(saved.id, second)
+  assert.equal(source.applications, 1)
+  assert.deepEqual(source.effectiveness!.uses, { referenced: 1, completed: 0, error: 0 })
+  assert.equal(source.effectiveness!.tasks.improved, 1)
+  assert.equal(source.effectiveness!.tasks.regressed, 0)
+  assert.match(source.effectiveness!.reasons.join(''), /自报引用该经验/)
+  const target = await call(other, 'read_knowledge', { id: saved.id })
+  assert.equal(target.effectiveness.tasks.improved, 0)
+  assert.equal(target.effectiveness.tasks.regressed, 1)
+  assert.match(target.effectiveness.reasons.join(''), /退步/)
+  assert.doesNotMatch(JSON.stringify(target), /first|second|local|source public task/)
+  assert.equal((await get(saved.id, other)).applications, 1)
+  assert.equal((await http('/' + saved.id)).item.applications, 2)
+  assert.ok((await cite({ ...other, goal: 'new requirements' })).error)
+  await http('/' + saved.id + '/review', { version: 1, runId: other.id, enabled: false })
+  assert.ok((await cite(other)).error)
+  await share(false)
+  assert.deepEqual(await cite(other), await call(other, 'cite_knowledge', { id: 'missing', version: 1 }))
+  assert.equal((await get(saved.id)).applications, 1)
+})
+
+test('a method used before new source material cannot claim the final task results without a matching use', async (t) => {
+  const { first, records, call, get } = fixture(t)
+  const saved = await call(first, 'save_knowledge', { ...note, appliesTo: 'general' })
+  const apply = (run: Run) => call(run, 'apply_method', saved)
+  assert.equal((await apply(first)).result, 'referenced')
+  const source = { url: 'https://example.invalid/guide', title: 'Policy', sha256: 'updated', excerpt: 'Rule' }
+  const changed = { ...first, sources: [source], comparisons: [pair('case', 'fail', 'pass')] }
+  records.put(changed)
+  const unverified = await get(saved.id, changed)
+  assert.equal(unverified.applications, 1)
+  assert.equal(unverified.effectiveness!.tasks.total, 0)
+  assert.equal(unverified.publicResult, undefined)
+  assert.match(unverified.effectiveness!.reasons.join(''), /规则或资料版本不匹配/)
+  assert.equal((await apply(changed)).result, 'referenced')
+  const matched = await get(saved.id, changed)
+  assert.equal(matched.applications, 1)
+  assert.equal(matched.effectiveness!.uses.referenced, 1)
+  assert.equal(matched.effectiveness!.tasks.improved, 1)
+  assert.equal((await call(first, 'read_knowledge', { id: saved.id })).effectiveness.tasks.total, 0)
+})
+
 test('task context aggregates all complete matching public runs without rating the method', async (t) => {
   const { first, second, records, get, call } = fixture(t)
   const saved = await call(first, 'save_knowledge', { ...note, appliesTo: 'general' })
@@ -167,6 +238,7 @@ test('task context aggregates all complete matching public runs without rating t
     comparisons: [
       gain,
       gain,
+      { ...pair('identical output', 'fail', 'pass'), candidate: gain.original },
       { ...gain, original: undefined },
       { ...pair('disallowed', 'pass', 'pass'), error: 'private' },
       { ...pair('uncertain', 'pass', 'pass'), candidateVerdict: { status: 'uncertain', reason: 'private' } },
@@ -206,6 +278,36 @@ test('task context aggregates all complete matching public runs without rating t
   assert.equal(old.records[0].publicPairs, undefined)
   records.put(task('new-reservation', { validation: { prompt: 'visible one', expected: 'hidden' } }))
   assert.equal((await get(saved.id, later)).effectiveness!.tasks.runs, 1)
+})
+
+test('reinstallation neither suppresses a completed public pair nor contributes a second observation', async (t) => {
+  const { first, second, records, call, get } = fixture(t)
+  const saved = await call(first, 'save_knowledge', note)
+  await call(first, 'apply_method', saved)
+  const gain = pair('visible development', 'fail', 'pass')
+  const replay = {
+    ...gain,
+    original: undefined,
+    originalVerdict: undefined,
+    candidate: { ...gain.candidate!, output: 'installation-only value' },
+  }
+  const extra = { ...replay, check: { ...gain.check, prompt: 'unmatched replay' } }
+  records.put({
+    ...first,
+    stage: 'ready',
+    comparisons: [gain],
+    delivery: { trial: replay, trials: [replay, extra] },
+  }, Uint8Array.of(1))
+  const item = await get(saved.id, second)
+  assert.equal(item.effectiveness!.tasks.total, 1)
+  assert.equal(item.effectiveness!.tasks.improved, 1)
+  const recall = await memoryTool(second, records).execute({ runId: first.id })
+  assert.match(JSON.stringify(recall), /visible development/)
+  assert.doesNotMatch(JSON.stringify(recall), /installation-only value|unmatched replay/)
+  for (const body of ['installation-only value', 'unmatched replay', 'visible development'])
+    assert.ok((await call(second, 'save_knowledge', { ...note, body })).error)
+  records.put(task('reservation', { validation: { prompt: gain.check.prompt, expected: 'hidden answer' } }))
+  assert.equal((await get(saved.id, second)).effectiveness!.tasks.total, 0)
 })
 
 test('discovery names duplicate and competing active entries without exposing stale, foreign or masked material', async (t) => {
@@ -249,6 +351,30 @@ test('discovery names duplicate and competing active entries without exposing st
   await http('/' + copy.id + '/feedback', { version: 1, runId: first.id, result: 'effective' }, 404)
 })
 
+test('version 3 references survive migration without inferred historical rules or outcomes', async (t) => {
+  const { records, first, get, call, dir } = fixture(t)
+  const saved = await call(first, 'save_knowledge', note)
+  await call(first, 'apply_method', saved)
+  records.put({ ...first, comparisons: [pair('public task', 'fail', 'pass')] })
+  closeKnowledge(records)
+  const old = new DatabaseSync(join(dir, 'knowledge.sqlite'))
+  try {
+    old.exec('DROP TABLE application_context; PRAGMA user_version=3')
+  } finally {
+    old.close()
+  }
+  const migrated = await get(saved.id)
+  assert.equal(migrated.applications, 1)
+  assert.equal(migrated.effectiveness!.uses.referenced, 1)
+  assert.equal(migrated.effectiveness!.tasks.total, 0)
+  assert.match(migrated.effectiveness!.reasons.join(''), /缺少引用时的规则记录/)
+  assert.equal(records.get(first.id)?.comparisons?.length, 1)
+  await call(first, 'apply_method', saved)
+  const current = await get(saved.id)
+  assert.equal(current.applications, 1)
+  assert.equal(current.effectiveness!.tasks.improved, 1)
+})
+
 test('version 2 migration retains the latest test gate and all distinct retry outcomes without counting replays', async (t) => {
   const { records, first, get, call, dir, http } = fixture(t)
   const saved = await call(first, 'save_knowledge', { ...note, script: 'print(123)' })
@@ -260,7 +386,9 @@ test('version 2 migration retains the latest test gate and all distinct retry ou
   const file = join(dir, 'knowledge.sqlite')
   const old = new DatabaseSync(file)
   try {
-    old.exec('DROP TABLE method_feedback; ALTER TABLE method_observations RENAME TO fixture')
+    old.exec(
+      'DROP TABLE application_context; DROP TABLE method_feedback; ALTER TABLE method_observations RENAME TO fixture',
+    )
     methodTables(old)
     old.exec(
       'INSERT INTO method_observations SELECT * FROM fixture; DROP TABLE fixture; PRAGMA user_version=2',
@@ -296,7 +424,8 @@ test('version 2 migration retains the latest test gate and all distinct retry ou
   closeKnowledge(records)
   const db = new DatabaseSync(file, { readOnly: true })
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 3)
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 4)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM application_context').get()!.n, 0)
     assert.equal(db.prepare('SELECT count(*) AS n FROM method_observations').get()!.n, 0)
     assert.equal(db.prepare('SELECT count(*) AS n FROM method_feedback').get()!.n, 0)
   } finally {

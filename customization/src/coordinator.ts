@@ -40,7 +40,7 @@ propose_candidate 提交一套可复用的改动并实测。可选目录现成�
 诊断只描述已观察到的公开事实，不证明原因。公开案例按加入顺序从 1 编号，候选 0 为起始版本。propose_candidate 在提交前需要用 hypothesis 关联依据的版本、案例编号、可能原因和可验证预测。首次改进引用候选 0。仅试用模式允许省略。留意起始版本能做而候选退步的输入；未观察到调用不等于没有使用。
 怀疑实现有遗漏时可调用 review_implementation 让独立会话逐文件核对。审查意见不是实测。按需用 add_probe 的 review 和 finding 编号验证反例，或自填 purpose 和 contrast 区分两种做法。只把输入条件写入 purpose。对照实际结果再决定是否修订、换包或停止。简单任务不必增加审查。补充案例是可选实验，失败不会否定已完成的试用。可按已有证据 finish 交付，注明未核实的风险。
 研究材料可用 check_evidence 核对，用 record_finding 记下支持、矛盾或缺口，用 review_findings 核对冲突与更正。引用请沿用相同的 claim 文字，发现失效时替换该组件的引用。可用 search_knowledge 查找重复、矛盾或相关的研究判断，仅作线索。
-遇到值得复用的方法，使用 search_knowledge、apply_method 查阅，save_knowledge 创建供你自己下次使用的方法技能或经验。修订用 revise_knowledge，淘汰用 delete_knowledge。不要存用户数据和原题答案。它们仅为你服务，不随插件交付。可用 test_method 在隔离环境试用方法脚本。长研究任务可用 background=true 后台处理，同时继续工作。用 list_research_jobs 查看进度，wait_research_job 取回结果，list_evidence 查证据，结束前取回需要的结果。需研究时用可用的搜索工具发现来源，download_source 下载公开原件，read_source 查阅和 analyze_python 分析，结论须可追溯到资料。
+使用经验后可选用 cite_knowledge 记录引用，引用本身不证明有效。遇到值得复用的方法，使用 search_knowledge、apply_method 查阅，save_knowledge 创建供你自己下次使用的方法技能或经验。修订用 revise_knowledge，淘汰用 delete_knowledge。不要存用户数据和原题答案。它们仅为你服务，不随插件交付。可用 test_method 在隔离环境试用方法脚本。长研究任务可用 background=true 后台处理，同时继续工作。用 list_research_jobs 查看进度，wait_research_job 取回结果，list_evidence 查证据，结束前取回需要的结果。需研究时用可用的搜索工具发现来源，download_source 下载公开原件，read_source 查阅和 analyze_python 分析，结论须可追溯到资料。
 想比较组件的贡献时，compare_variant 能一起移除多个组件或换为同名同类型的目录版本。它会并排返回同一批试用结果。多项一起改变只能说明组合的差异，不能给其中某一项单独归功。list_plugins 列出可用包的 pluginIds 与未适配项，只需部分组件时使用 catalogIds。
 试用结果返回后再决定继续修订、add_probe 针对歧义补充公开案例、compare_without 试去掉某个组件，或 finish 选最佳版本。新增案例后可以用 check_candidate 重新比较之前版本。简单任务无需穷举。不要反复做没有新信息的试验。必须等最新结果返回后再选。时间有限，留出独立验收时间。
 policy 决定验收目标。trial 只展示实际输出，不能据此建议采用。specified 以用户明确给出的判据为准。repair 先复现并修复用户给的错误，还需用不同案例确认原有能力没有退步。independent 还要在未用于修改的新任务上证明改善。baselineId 存在时，编号 0 代表已装指定插件的起始版本。
@@ -78,6 +78,7 @@ const labels: Record<string, string> = {
   read_source: '阅读资料原文',
   list_sources: '查看已保存的资料',
   search_knowledge: '查找可用经验和方法',
+  cite_knowledge: '记录经验引用',
   read_knowledge: '查阅经验或方法',
   save_knowledge: '保存经验或方法',
   revise_knowledge: '修订经验或方法',

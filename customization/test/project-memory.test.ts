@@ -211,6 +211,55 @@ test('specific candidate numbers select their own public comparisons without exp
   }
 })
 
+test('recall leaves contradictory scores, unfinished cases and unreviewed grades out of public evidence', async t => {
+  const { db, query } = fixture(t)
+  const same = comparison('development', 'same result')
+  const repeat = comparison('development', 'repeat')
+  const incomplete = comparison('development', 'no answer')
+  const rejected = comparison('development', 'needs review')
+  db.put(run('conflicts', {
+    comparisons: [
+      { ...same, candidate: same.original },
+      repeat,
+      { ...repeat, kind: 'regression', candidateVerdict: { status: 'fail', reason: 'disputed' } },
+      { ...incomplete, original: undefined },
+      { ...rejected, review: { status: 'revise', reason: 'revise' } },
+    ],
+  }))
+  const [detail] = (await query({ runId: 'conflicts' })).records
+  assert.equal(detail.publicPairs, undefined)
+  assert.equal(detail.assessment, 'conflict')
+  assert.deepEqual(
+    (detail.examples as { assessment: string }[]).map(row => row.assessment),
+    ['conflict', 'conflict', 'conflict', 'unmeasured', 'unmeasured'],
+  )
+  assert.doesNotMatch(JSON.stringify(detail), /originalStatus|candidateStatus/)
+  db.put(run('paused', { stage: 'paused', comparisons: [repeat] }))
+  const [interrupted] = (await query({ runId: 'paused' })).records
+  assert.equal(interrupted.assessment, 'unmeasured')
+  assert.equal(interrupted.publicPairs, undefined)
+  assert.doesNotMatch(JSON.stringify(interrupted), /originalStatus|candidateStatus/)
+})
+
+test('file comparisons use produced files even when the text answers match', async t => {
+  const { db, query } = fixture(t)
+  const files = (prompt: string, candidate: string): Comparison => {
+    const sample = comparison('development', prompt)
+    const fileTask = { inputs: { 'in.txt': '123' }, outputs: { 'out.txt': 'correct' } }
+    return {
+      ...sample,
+      check: { ...sample.check, fileTask },
+      original: { ...answer('done'), artifacts: { 'out.txt': 'incorrect' } },
+      candidate: { ...answer('done'), artifacts: { 'out.txt': candidate } },
+    }
+  }
+  db.put(run('files', { comparisons: [files('identical files', 'incorrect'), files('new files', 'correct')] }))
+  const [detail] = (await query({ runId: 'files' })).records
+  assert.deepEqual(detail.publicPairs, { total: 1, improved: 1, regressed: 0, original: 0, candidate: 1 })
+  assert.equal((detail.examples as { assessment: string }[])[0].assessment, 'conflict')
+  assert.doesNotMatch(JSON.stringify(detail), /out\.txt|incorrect/)
+})
+
 test('paused and previous reviews, installation trials and search credentials cannot leak through public aliases', async t => {
   const previous = process.env.HG_CUSTOMIZATION_SEARCH_API_KEY
   process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = 'PRIVATE search-credential-fixture'
@@ -224,12 +273,16 @@ test('paused and previous reviews, installation trials and search credentials ca
       comparisons: [comparison('validation', 'PRIVATE round')] }],
   }))
   db.put(run('past', {
-    delivery: { trial: comparison('development', 'PRIVATE install') },
+    delivery: {
+      trial: comparison('development', 'PRIVATE install'),
+      trials: [comparison('development', 'PRIVATE install'), comparison('development', 'PRIVATE next install')],
+    },
     skills: [skill('PRIVATE search-credential-fixture'), skill('safe')],
     comparisons: [
       comparison('development', 'PRIVATE pending'),
       comparison('regression', 'PRIVATE round'),
       comparison('development', 'PRIVATE install'),
+      comparison('development', 'PRIVATE next install'),
       { ...comparison('development', '公开检查'), candidate: answer('PRIVATE pending feedback') },
     ],
   }))

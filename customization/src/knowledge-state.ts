@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Comparison, Run } from '../contract.ts'
 import { caseKey } from './records.ts'
+import { comparisonOutcome } from './contrast-contract.ts'
 import type { KnowledgeItem, MethodObservation, MethodResult, PublicPairs } from './knowledge-contract.ts'
 
 // Separate tables make upgrades additive. An existing text-only revision is
@@ -71,31 +72,47 @@ export function evidenceTables(db: DatabaseSync) {
   `)
 }
 
-// Count only complete public pairs. Repeated checks on identical inputs within
-// one result are not independent cases. Disagreeing repeats stay unmeasured.
-export function publicPairs(rows: Comparison[], visible: (value: unknown) => string | undefined) {
+export type PublicAssessment = 'measured' | 'conflict'
+
+// The optional assessment map lets recall_project explain excluded cases
+// without presenting conflicting scores as a reliable historical judgment.
+export function publicPairs(
+  rows: Comparison[],
+  visible: (value: unknown) => string | undefined,
+  assessments?: Map<Comparison, PublicAssessment>,
+) {
   const pairs = new Map<string, { original: boolean; candidate: boolean } | null>()
+  const keys = new Map<Comparison, string>()
   for (const row of rows) {
-    const original = row.originalVerdict?.status
-    const candidate = row.candidateVerdict?.status
     if (
-      (row.kind !== 'development' && row.kind !== 'regression') ||
-      row.error ||
+      (row.kind !== 'development' && row.kind !== 'regression' && row.kind !== 'ablation') ||
       (row.review && row.review.status !== 'accept') ||
-      !row.original ||
-      !row.candidate ||
-      (original !== 'pass' && original !== 'fail') ||
-      (candidate !== 'pass' && candidate !== 'fail') ||
       !visible(row.check.prompt)
     )
       continue
+    const outcome = comparisonOutcome(row)
+    if (outcome === 'unresolved') continue
+    const conflict = outcome === 'conflict'
+    if (row.kind === 'ablation') {
+      assessments?.set(row, conflict ? 'conflict' : 'measured')
+      continue
+    }
     const key = caseKey(row.check.prompt, row.check.fileTask)
+    if (assessments) keys.set(row, key)
+    if (conflict) {
+      pairs.set(key, null)
+      continue
+    }
     const prior = pairs.get(key)
-    const pair = { original: original === 'pass', candidate: candidate === 'pass' }
+    const pair = {
+      original: row.originalVerdict?.status === 'pass',
+      candidate: row.candidateVerdict?.status === 'pass',
+    }
     if (prior === undefined) pairs.set(key, pair)
     else if (prior && (prior.original !== pair.original || prior.candidate !== pair.candidate))
       pairs.set(key, null)
   }
+  for (const [row, key] of keys) assessments?.set(row, pairs.get(key) ? 'measured' : 'conflict')
   const result: PublicPairs = { total: 0, original: 0, candidate: 0, improved: 0, regressed: 0 }
   for (const pair of pairs.values()) {
     if (!pair) continue

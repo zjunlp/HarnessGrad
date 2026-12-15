@@ -186,9 +186,20 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
     ),
     tool(
       'read_knowledge',
-      '查看当前正文、依据、试用与失败记录、用户反馈及相关条目。比较 related 中的版本和适用范围，勿直接合并、删除或以旧规则覆盖新需求。',
+      '查看当前正文、依据、试用与失败记录、用户反馈及相关条目。比较 related 中的版本和适用范围，勿直接合并、删除或以旧规则覆盖新需求。查阅不计作引用。',
       { id: string },
       (input) => read(required(input.id)),
+    ),
+    tool(
+      'cite_knowledge',
+      '可选。仅在实际参考某条经验（experience）后，按 id 和 version 记录本次引用。搜索、阅读无需登记。引用是自报，不能证明有效。方法请用 apply_method。',
+      target,
+      (input) => {
+        const id = required(input.id)
+        const revision = version(input.version)
+        store().citeExperience(run, id, revision)
+        return { ok: true, result: 'referenced', id, version: revision }
+      },
     ),
     tool(
       'test_method',

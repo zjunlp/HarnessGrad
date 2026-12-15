@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Answer, Comparison, FileTask, Run } from '../contract.ts'
 import type { KnowledgeText } from './knowledge-contract.ts'
 import { isGenericCommandLabel } from './command-label.ts'
@@ -58,6 +59,28 @@ function privateCheck(row: Comparison) {
   return [row.check.label, row.check.purpose, ...check(row)]
 }
 
+// Reinstallation replays successful public checks on the candidate alone.
+// Do not erase a measured development pair merely because the same prompt
+// was replayed. The replay itself and its answer are never public evidence.
+function deliveryText(run: Run, trial: Comparison) {
+  const replay =
+    trial.kind === 'development' &&
+    !trial.original &&
+    !trial.originalVerdict &&
+    run.comparisons?.some(
+      (row) =>
+        (row.kind === 'development' || row.kind === 'ablation') &&
+        row.source === trial.source &&
+        !row.error &&
+        (!row.review || row.review.status === 'accept') &&
+        row.candidate &&
+        row.candidateVerdict?.status === 'pass' &&
+        isDeepStrictEqual(row.check, trial.check),
+    )
+  if (!replay) return privateCheck(trial)
+  return privateCheck({ ...trial, check: { ...trial.check, prompt: '' } })
+}
+
 // A checkpoint can precede any comparison. Include abandoned drafts, files,
 // private research and notes in the exclusions, even for interrupted rounds.
 function acceptanceText(space: Run['acceptance'], goal: string) {
@@ -112,7 +135,8 @@ function reservedText(run: Run) {
       ...acceptanceText(round.acceptance, run.goal),
       ...round.comparisons.flatMap(privateCheck),
     ]),
-    ...(run.delivery?.trial ? privateCheck(run.delivery.trial) : []),
+    ...(run.delivery?.trial ? deliveryText(run, run.delivery.trial) : []),
+    ...(run.delivery?.trials ?? []).flatMap((trial) => deliveryText(run, trial)),
     ...(run.comparisons ?? []).filter((row) => row.kind === 'validation').flatMap(privateCheck),
     ...(run.attempts ?? []).flatMap((attempt) =>
       (attempt.comparisons ?? []).filter((row) => row.kind === 'validation').flatMap(privateCheck),
