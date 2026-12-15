@@ -7,14 +7,13 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/pages/observability/command.test.ts src/pages/preview/*.test.ts",
+    "test": "node --experimental-strip-types --test src/pages/observability/command.test.ts src/pages/customization/*.test.ts",
     "build": "npm run typecheck && vite build",
     "dev": "vite build --watch"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.2",
     "@codemirror/lang-json": "6.0.2",
-    "@codemirror/lang-markdown": "6.5.3",
     "@codemirror/lang-python": "6.2.1",
     "@codemirror/language": "6.13.1",
     "@codemirror/merge": "6.13.0",

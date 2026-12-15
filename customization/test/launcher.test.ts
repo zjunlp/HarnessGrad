@@ -8,12 +8,12 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Records } from '../src/records.ts'
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, useDefault = false) {
   const root = mkdtempSync(join(tmpdir(), 'hg-launch-'))
-  const home = join(root, 'state')
-  const path = join(home, 'preview.sqlite')
+  const home = join(root, useDefault ? '.local/share/harnessgrad/customization' : 'state')
+  const path = join(home, 'customization.sqlite')
   const descriptor = join(home, 'service.json')
-  mkdirSync(home, { mode: 0o700 })
+  mkdirSync(home, { recursive: true, mode: 0o700 })
   t.after(() => rmSync(root, { recursive: true, force: true }))
 
   // A successful startup claims these synthetic tickets and pauses them for
@@ -46,8 +46,8 @@ function fixture(t: TestContext) {
         PATH: '/usr/bin:/bin',
         HOME: root,
         TMPDIR: root,
-        HG_PREVIEW_DIR: home,
-        HG_PREVIEW_PYTHON: python,
+        HG_CUSTOMIZATION_DIR: useDefault ? undefined : home,
+        HG_CUSTOMIZATION_PYTHON: python,
         HG_PLUGIN_CATALOG_OFFLINE: '1',
       },
     })
@@ -56,7 +56,7 @@ function fixture(t: TestContext) {
     const ready = Promise.withResolvers<void>()
     child.stdout.setEncoding('utf8').on('data', (chunk) => {
       stdout += chunk
-      if (/快速定制 http|定制服务已就绪/.test(stdout)) ready.resolve()
+      if (/定制 Harness http|定制服务已就绪/.test(stdout)) ready.resolve()
     })
     child.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr += chunk
@@ -75,6 +75,8 @@ function fixture(t: TestContext) {
     })
     async function started() {
       await Promise.race([ready.promise, closed.then((result) => assert.fail(result.stderr || result.stdout))])
+      if (target !== '--headless')
+        assert.ok(stdout.split('\n').includes(`定制 Harness http://127.0.0.1:${target}/domain.html`), stdout)
       const service = JSON.parse(readFileSync(descriptor, 'utf8'))
       assert.equal(service.pid, child.pid)
       return service.socket as string
@@ -117,7 +119,7 @@ test('an occupied Console port leaves pending tickets untouched and never probes
   const failed = await launch(occupied.port).closed
   assert.equal(failed.code, 1)
   assert.match(failed.stderr, new RegExp(`Port ${occupied.port} is already in use.*--port`))
-  assert.doesNotMatch(failed.stdout, /快速定制 http/)
+  assert.doesNotMatch(failed.stdout, /定制 Harness http/)
   assert.equal(existsSync(descriptor), false)
   assert.equal(occupied.connections(), 0)
   assert.equal(occupied.server.listening, true)
@@ -137,6 +139,44 @@ test('a missing interpreter preserves tickets, then a headless launch dispatches
   assert.equal((await cli.closed).code, 0)
   assert.equal(existsSync(descriptor), false)
   checkQueue(true)
+})
+
+test('Console serves customization and its registry without the Python workflow', async (t) => {
+  const { launch, descriptor } = fixture(t, true)
+  const { server, port } = await localPort()
+  server.close()
+  await once(server, 'close')
+  const service = launch(port)
+  try {
+    await service.started()
+    assert.ok(existsSync(descriptor))
+    const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`)
+    for (const path of ['/domain.html', '/plugins.html', '/plugins.html?library=standalone']) {
+      const reply = await get(path)
+      assert.equal(reply.status, 200, path)
+      assert.match(await reply.text(), /id="console-root"/)
+    }
+    for (const path of [
+      '/api/customization/status',
+      '/api/customization/settings',
+      '/api/customization/library',
+      '/api/settings',
+    ]) {
+      const reply = await get(path)
+      assert.equal(reply.status, 200, path)
+      const body = await reply.json()
+      assert.ok(body && typeof body === 'object')
+      if (path === '/api/settings') assert.equal('domain_models' in body, false)
+    }
+    for (const path of ['/api/domain', '/api/domain/base-harnesses']) {
+      const reply = await get(path)
+      assert.equal(reply.status, 404, path)
+      await reply.body?.cancel()
+    }
+  } finally {
+    service.child.kill('SIGTERM')
+    await service.closed
+  }
 })
 
 test('killing the launcher releases its Console port for restart, then clean shutdown removes the endpoint', async (t) => {
@@ -163,7 +203,7 @@ test('a stalled local upload cannot hold the service lock after shutdown', async
   const client = connect(socket)
   t.after(() => client.destroy())
   client.write(
-    'POST /api/preview/runs HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n' +
+    'POST /api/customization/runs HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n' +
       'Expect: 100-continue\r\nContent-Length: 2000\r\n\r\n',
   )
   const [reply] = await once(client, 'data')

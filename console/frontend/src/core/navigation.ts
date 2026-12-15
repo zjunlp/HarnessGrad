@@ -3,7 +3,7 @@ import { confirmDiscard, settleConfirmation } from './confirmation';
 import { cancelThemeTransition } from './motion';
 
 export type ConsolePage = 'runs' | 'trace' | 'version' | 'domain' | 'harness'
-  | 'launch' | 'submit' | 'evidence' | 'evolve' | 'plugins';
+  | 'launch' | 'submit' | 'evidence' | 'evolve' | 'plugins' | 'standalone';
 
 const documents: Readonly<Record<string, ConsolePage | undefined>> = {
   '/domain.html': 'domain',
@@ -17,6 +17,7 @@ const documents: Readonly<Record<string, ConsolePage | undefined>> = {
 };
 
 export function consolePage(url: URL): ConsolePage | undefined {
+  if (url.pathname === '/plugins.html' && url.searchParams.get('library') === 'standalone') return 'standalone';
   if (url.pathname === '/' || url.pathname === '/index.html') {
     const hash = url.hash.replace(/^#\/?/, '');
     if (/^trace(?:\?|$)/.test(hash)) return 'trace';
@@ -43,9 +44,9 @@ function canonical(url: URL): URL {
   return url;
 }
 
-function writeLocation(url: URL, replace: boolean, statePatch?: Record<string, unknown>) {
+function writeLocation(url: URL, replace: boolean) {
   if (!replace) position += 1;
-  const state = { ...(replace ? history.state : {}), ...statePatch, [entry]: position };
+  const state = { ...(replace ? history.state : {}), [entry]: position };
   if (replace) history.replaceState(state, '', url);
   else history.pushState(state, '', url);
 }
@@ -70,14 +71,14 @@ function leaveMessage() {
   return null;
 }
 
-export async function navigate(href: string, options: { replace?: boolean; state?: Record<string, unknown> } = {}): Promise<boolean> {
+export async function navigate(href: string, options: { replace?: boolean } = {}): Promise<boolean> {
   const origin = current;
   const next = canonical(new URL(href, origin));
   if (restoring || approvedTraversal || next.origin !== origin.origin || !consolePage(next)) return false;
   if (next.href === origin.href) return true;
   const message = leaveMessage();
   if (message && (!await confirmDiscard(message) || current !== origin || restoring || approvedTraversal)) return false;
-  publish(next, () => writeLocation(next, Boolean(options.replace), options.state));
+  publish(next, () => writeLocation(next, Boolean(options.replace)));
   return current.href === next.href;
 }
 
@@ -160,10 +161,6 @@ function subscribe(listener: () => void): () => void {
 
 export function useConsoleLocation(): URL {
   return useSyncExternalStore(subscribe, () => current);
-}
-
-export function consoleHistoryPosition() {
-  return position;
 }
 
 export function updateConsoleQuery(update: (query: URLSearchParams) => void, options: { replace?: boolean } = {}) {

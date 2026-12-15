@@ -16,13 +16,13 @@ import { designTool } from '../src/designer.ts'
 
 const root = await mkdtemp(join(tmpdir(), 'hg-components-'))
 const prior = {
-  HG_PREVIEW_DIR: process.env.HG_PREVIEW_DIR,
-  HG_PREVIEW_CATALOG_DIR: process.env.HG_PREVIEW_CATALOG_DIR,
-  HG_PREVIEW_PROJECT_LIBRARY: process.env.HG_PREVIEW_PROJECT_LIBRARY,
+  HG_CUSTOMIZATION_DIR: process.env.HG_CUSTOMIZATION_DIR,
+  HG_CUSTOMIZATION_CATALOG_DIR: process.env.HG_CUSTOMIZATION_CATALOG_DIR,
+  HG_CUSTOMIZATION_PROJECT_LIBRARY: process.env.HG_CUSTOMIZATION_PROJECT_LIBRARY,
 }
-process.env.HG_PREVIEW_DIR = root
-delete process.env.HG_PREVIEW_CATALOG_DIR
-delete process.env.HG_PREVIEW_PROJECT_LIBRARY
+process.env.HG_CUSTOMIZATION_DIR = root
+delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
+delete process.env.HG_CUSTOMIZATION_PROJECT_LIBRARY
 after(async () => {
   for (const [key, value] of Object.entries(prior)) {
     if (value === undefined) delete process.env[key]
@@ -318,11 +318,11 @@ test(
         : 'Set HG_CODEX_BIN or HG_BWRAP_BIN for Bubblewrap',
   },
   async (t) => {
-    const old = process.env.HG_PREVIEW_ANALYSIS_PYTHON
-    process.env.HG_PREVIEW_ANALYSIS_PYTHON = '/missing/analysis-interpreter'
+    const old = process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON
+    process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON = '/missing/analysis-interpreter'
     t.after(() => {
-      if (old === undefined) delete process.env.HG_PREVIEW_ANALYSIS_PYTHON
-      else process.env.HG_PREVIEW_ANALYSIS_PYTHON = old
+      if (old === undefined) delete process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON
+      else process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON = old
     })
     const local = component(draft.name, { files: shared.files })
     const writer = designTool(state([local]))

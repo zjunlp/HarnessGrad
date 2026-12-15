@@ -28,21 +28,21 @@ def test_method_identity_uses_the_recorded_run_snapshot():
     assert server.method_of_run(run_id, {"config": {"run": {"rounds": 0}}}) == "none"
 
 
-@pytest.mark.parametrize('socket', [None, '', 'private/quick-example.sock'])
-def test_health_reports_quick_customization_configuration_without_socket_path(tmp_path, monkeypatch, socket):
+@pytest.mark.parametrize('socket', [None, '', 'private/customization-example.sock'])
+def test_health_reports_customization_configuration_without_socket_path(tmp_path, monkeypatch, socket):
     monkeypatch.setattr(server, 'RUNS', tmp_path)
     monkeypatch.setattr(server, 'live_drivers', lambda: {})
     monkeypatch.setattr(server, 'all_rows', lambda: [])
     monkeypatch.setattr(server, 'explain_config', lambda: ('', '', '', []))
     if socket is None:
-        monkeypatch.delenv('HG_PREVIEW_SOCKET', raising=False)
+        monkeypatch.delenv('HG_CUSTOMIZATION_SOCKET', raising=False)
     else:
-        monkeypatch.setenv('HG_PREVIEW_SOCKET', socket)
+        monkeypatch.setenv('HG_CUSTOMIZATION_SOCKET', socket)
 
     result = server.api_health()
 
-    assert result['quick_customization'] is bool(socket)
-    assert 'quick-example.sock' not in json.dumps(result)
+    assert result['customization'] is bool(socket)
+    assert 'customization-example.sock' not in json.dumps(result)
 
 
 def test_list_cache_keeps_original_ttl_force_root_and_live_refresh(tmp_path):

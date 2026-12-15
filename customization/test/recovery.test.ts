@@ -26,7 +26,7 @@ const runtime: Runtime = {
     harnesses: [{ id: 'codex', versions: ['fixture'] }],
   },
 }
-const route = '/api/preview/runs'
+const route = '/api/customization/runs'
 const start: StartRequest = {
   operationId: randomUUID(),
   goal: '整理业务记录',
@@ -38,7 +38,7 @@ const start: StartRequest = {
 async function directory(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'hg-recovery-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  return join(dir, 'preview.sqlite')
+  return join(dir, 'customization.sqlite')
 }
 
 function service(t: TestContext, path = ':memory:', block = false) {
@@ -67,7 +67,7 @@ function service(t: TestContext, path = ':memory:', block = false) {
   const flow = new Workflow(structuredClone(runtime), db, engines)
   const app = api(flow)
   const post = (payload: object, url = route) => app.inject({ method: 'POST', url, payload })
-  const lookup = (id: string) => app.inject({ method: 'GET', url: '/api/preview/operations/' + id })
+  const lookup = (id: string) => app.inject({ method: 'GET', url: '/api/customization/operations/' + id })
   const completed = (id: string): Promise<Run> => {
     const current = db.get(id)!
     if (terminal(current.stage)) return Promise.resolve(current)
@@ -373,13 +373,13 @@ test('a recorded stop request between cancellation and shutdown cannot be resume
 })
 
 function withCapacity<T>(limit: string, create: () => T): T {
-  const previous = process.env.HG_PREVIEW_CONCURRENCY
+  const previous = process.env.HG_CUSTOMIZATION_CONCURRENCY
   try {
-    process.env.HG_PREVIEW_CONCURRENCY = limit
+    process.env.HG_CUSTOMIZATION_CONCURRENCY = limit
     return create()
   } finally {
-    if (previous === undefined) delete process.env.HG_PREVIEW_CONCURRENCY
-    else process.env.HG_PREVIEW_CONCURRENCY = previous
+    if (previous === undefined) delete process.env.HG_CUSTOMIZATION_CONCURRENCY
+    else process.env.HG_CUSTOMIZATION_CONCURRENCY = previous
   }
 }
 
@@ -449,7 +449,7 @@ test('pause, cancel and shutdown drain pending jobs without dispatch, even after
 
 test('time spent waiting does not consume the configured running deadline or elapsed time', async (t) => {
   const { flow, db, completed, app } = withCapacity('1', () => service(t, ':memory:', true))
-  const status = async () => (await app.inject({ url: '/api/preview/status' })).json()
+  const status = async () => (await app.inject({ url: '/api/customization/status' })).json()
   assert.equal((await status()).timeoutMs, undefined)
   const first = flow.start({ goal: 'occupied' })
   await nextTurn()
@@ -494,7 +494,7 @@ test('an empty limit preserves concurrent starts and malformed limits fail at st
   for (const value of ['0', '-1', '1.5', 'Infinity', 'NaN']) {
     assert.throws(
       () => withCapacity(value, () => new Workflow(runtime, db, flow.engines)),
-      /HG_PREVIEW_CONCURRENCY/,
+      /HG_CUSTOMIZATION_CONCURRENCY/,
     )
   }
   for (const goal of ['a', 'b', 'c']) flow.start({ goal })

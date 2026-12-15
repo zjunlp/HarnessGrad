@@ -13,7 +13,7 @@ const search = (provider: Parameters<typeof searchProvider>[0], body: unknown) =
 test('catalog queries are encoded as one parameter and only use their public endpoints', async (t) => {
   const env = process.env
   process.env = { ...env }
-  delete process.env.HG_PREVIEW_SKILLNET_URL
+  delete process.env.HG_CUSTOMIZATION_SKILLNET_URL
   t.after(() => {
     process.env = env
   })
@@ -157,7 +157,7 @@ test('ClawHub preserves publisher identity and routes external results separatel
 
 test('SkillNet keeps the pinned folder and rating levels only and never falls back to HTTP', async (t) => {
   const env = process.env
-  process.env = { ...env, HG_PREVIEW_SKILLNET_URL: 'https://gateway.example/skillnet/' }
+  process.env = { ...env, HG_CUSTOMIZATION_SKILLNET_URL: 'https://gateway.example/skillnet/' }
   t.after(() => {
     process.env = env
   })
@@ -182,7 +182,7 @@ test('SkillNet keeps the pinned folder and rating levels only and never falls ba
     'https://token@example.org',
     'invalid',
   ]) {
-    process.env.HG_PREVIEW_SKILLNET_URL = base
+    process.env.HG_CUSTOMIZATION_SKILLNET_URL = base
     await assert.rejects(
       searchProvider('skillnet', term, async () => assert.fail()),
       /HTTPS/,

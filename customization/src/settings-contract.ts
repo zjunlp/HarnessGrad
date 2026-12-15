@@ -5,7 +5,7 @@ export type ModelFields = { model: string; baseUrl: string }
 export type SearchFields = { provider: string; engine: string; url: string; workspace: string }
 type Saved = { overridden: boolean }
 type Credential = { hasKey: boolean }
-export interface PreviewSettings {
+export interface CustomizationSettings {
   revision: string
   planner: ModelFields & Credential & Saved & { wireApi: Protocol | '' }
   actor: ModelFields & Credential & Saved

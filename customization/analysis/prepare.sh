@@ -20,10 +20,10 @@ if [[ ${#runtime[@]} != 1 || ! -x ${runtime[0]} ]]; then
   echo 'Cannot locate the requested CPython installation.' >&2
   exit 1
 fi
-export HG_PREVIEW_ANALYSIS_PYTHON="${runtime[0]}"
-export HG_PREVIEW_ANALYSIS_PACKAGES="$dest/packages"
-uv pip install --python "$HG_PREVIEW_ANALYSIS_PYTHON" --only-binary=:all: --require-hashes \
-  --target "$HG_PREVIEW_ANALYSIS_PACKAGES" --requirement "$here/requirements.lock"
+export HG_CUSTOMIZATION_ANALYSIS_PYTHON="${runtime[0]}"
+export HG_CUSTOMIZATION_ANALYSIS_PACKAGES="$dest/packages"
+uv pip install --python "$HG_CUSTOMIZATION_ANALYSIS_PYTHON" --only-binary=:all: --require-hashes \
+  --target "$HG_CUSTOMIZATION_ANALYSIS_PACKAGES" --requirement "$here/requirements.lock"
 node "$here/check.ts"
-printf 'export HG_PREVIEW_ANALYSIS_PYTHON=%q\nexport HG_PREVIEW_ANALYSIS_PACKAGES=%q\n' \
-  "$HG_PREVIEW_ANALYSIS_PYTHON" "$HG_PREVIEW_ANALYSIS_PACKAGES"
+printf 'export HG_CUSTOMIZATION_ANALYSIS_PYTHON=%q\nexport HG_CUSTOMIZATION_ANALYSIS_PACKAGES=%q\n' \
+  "$HG_CUSTOMIZATION_ANALYSIS_PYTHON" "$HG_CUSTOMIZATION_ANALYSIS_PACKAGES"

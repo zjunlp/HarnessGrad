@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import threading
@@ -94,8 +93,7 @@ def test_preview_flags_never_reveal_keys_and_post_guard_rechecks(ready):
     assert ready.launch_preview(launch)["preflight"]["error"] == "no-task-key"
 
 
-@pytest.mark.parametrize("side", ["task", "meta", "assistant", "customization", "domain_actor", "domain_judge",
-                                "domain_judge_review"])
+@pytest.mark.parametrize("side", ["task", "meta", "assistant"])
 def test_settings_reject_changed_url_without_replacement_atomically(console, side):
     console.save_settings({side: {"base_url": SAVED, "model": "old-model", "api_key": "old-secret"}})
     before = console.SETTINGS.read_bytes()
@@ -132,22 +130,6 @@ def test_unrelated_settings_never_persist_environment_task_credentials(console, 
     assert console.load_settings()["task"]["api_key"] == "explicit-task-fixture"
 
 
-def test_custom_profiles_remove_only_their_own_provider_request_options():
-    from console.customization.workflow import DOMAIN_MODEL_PREFIXES, domain_model_environment
-
-    options = ("THINKING", "RESPONSE_FORMAT", "REASONING_EFFORT")
-    setting = {"base_url": "https://fixture.invalid/v1", "model": "fixture-model", "api_key": "fixture-model-key"}
-    base = {prefix + option: f"server-{option}" for prefix in DOMAIN_MODEL_PREFIXES.values() for option in options}
-    base.update({"HG_CUSTOMIZATION_PI_WIRE_API": "openai-responses", "HG_CUSTOMIZATION_PI_BIN": "/fixture/pi",
-                 "HG_CUSTOMIZATION_SEARCH_URL": "https://search.invalid", "HG_CUSTOMIZATION_DOWNLOAD_DIR": "/fixture/data",
-                 "HG_AGENT_CODEX": "/fixture/codex"})
-    for side, prefix in DOMAIN_MODEL_PREFIXES.items():
-        actual = domain_model_environment(base, {side: setting})
-        assert all(prefix + option not in actual for option in options)
-        assert all(actual[prefix + field.upper()] == value for field, value in setting.items())
-        assert all(actual[key] == value for key, value in base.items() if key not in {prefix + option for option in options})
-
-
 @pytest.fixture
 def http_console(console, monkeypatch):
     calls = []
@@ -179,7 +161,7 @@ def post(server, path, payload):
     return request(server, "POST", path, payload)
 
 
-@pytest.mark.parametrize("side", ["task", "meta"])
+@pytest.mark.parametrize("side", ["task", "meta", "assistant"])
 def test_http_settings_errors_and_explicit_probe(http_console, console, side):
     server, calls = http_console
     console.save_settings({side: {"base_url": SAVED, "model": "old-model", "api_key": "old-secret"}})
@@ -197,325 +179,40 @@ def test_http_settings_errors_and_explicit_probe(http_console, console, side):
     assert "old-secret" not in repr(result)
 
 
-@pytest.fixture
-def model_endpoint():
-    calls = []
-    reply = {
-        "status": 200,
-        "content_type": "application/json",
-        "body": b'{"choices":[{"message":{"content":"{\\"ok\\":true}"}}]}',
-    }
-
-    class ModelEndpoint(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            calls.append((self.path, self.headers["Authorization"], self.headers["Accept"], body))
-            self.send_response(reply["status"])
-            self.send_header("Content-Type", reply["content_type"])
-            self.send_header("Content-Length", str(len(reply["body"])))
-            self.end_headers()
-            self.wfile.write(reply["body"])
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), ModelEndpoint)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}/v1", calls, reply
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
-def test_manual_customization_probe_uses_effective_profile_and_draft_model(
-        http_console, console, model_endpoint, tmp_path, monkeypatch):
-    server, legacy_probes = http_console
-    endpoint, calls, _ = model_endpoint
-    env_file = tmp_path / ".env"
-    env_file.write_text(
-        f"HG_CUSTOMIZATION_BASE_URL={endpoint}\nHG_CUSTOMIZATION_API_KEY=operator-secret\n"
-        "HG_CUSTOMIZATION_MODEL=operator-model\nHG_CUSTOMIZATION_RESPONSE_FORMAT=json_object\n"
-        "HG_CUSTOMIZATION_THINKING=disabled\n")
-    monkeypatch.setenv("HG_CONSOLE_DOMAIN_ENV_FILE", str(env_file))
-    status, denied = post(server, "/api/settings/test", {"side": "customization", "base_url": OTHER})
-    assert status == 400 and denied["error"] == "api-key-required-for-different-base-url"
-    assert not calls
-
-    status, result = post(server, "/api/settings/test", {"side": "customization"})
-    assert status == 200 and result == {
-        "ok": True, "protocol": "chat_completions",
-    }
-    assert not legacy_probes
-    assert len(calls) == 1
-    path, auth, _, body = calls[0]
-    assert (path, auth, body["model"]) == ("/v1/chat/completions", "Bearer operator-secret", "operator-model")
-    assert body["response_format"] == {"type": "json_object"}
-    assert body["thinking"] == {"type": "disabled"}
-    assert "tools" not in body
-    status, result = post(server, "/api/settings/test", {"side": "customization", "model": "draft-model"})
-    assert status == 200 and result["ok"]
-    assert len(calls) == 2 and calls[1][3]["model"] == "draft-model"
-    assert not {"response_format", "thinking"} & calls[1][3].keys()
-    console.save_settings({"customization": {"base_url": endpoint, "model": "saved-model", "api_key": "saved-key"}})
-    status, result = post(server, "/api/settings/test", {"side": "customization"})
-    assert status == 200 and result["ok"] and len(calls) == 3
-    assert (calls[2][1], calls[2][3]["model"]) == ("Bearer saved-key", "saved-model")
-    assert not {"response_format", "thinking"} & calls[2][3].keys()
-
-
-def test_manual_customization_probe_uses_pi_responses_route(http_console, model_endpoint, tmp_path, monkeypatch):
-    server, legacy_probes = http_console
-    endpoint, calls, reply = model_endpoint
-    env_file = tmp_path / ".env"
-    env_file.write_text(
-        f"HG_CUSTOMIZATION_BASE_URL={endpoint}\nHG_CUSTOMIZATION_API_KEY=operator-secret\n"
-        "HG_CUSTOMIZATION_MODEL=operator-model\nHG_CUSTOMIZATION_PI_WIRE_API=openai-responses\n")
-    monkeypatch.setenv("HG_CONSOLE_DOMAIN_ENV_FILE", str(env_file))
-    response = {"output": [{"type": "message", "content": [{"type": "output_text", "text": "OK"}]}]}
-    event = {"type": "response.completed", "response": response}
-    reply.update(content_type="text/event-stream", body=("data: " + json.dumps(event) + "\n\n").encode())
-
-    status, result = post(server, "/api/settings/test", {"side": "customization"})
-    assert status == 200 and result == {"ok": True, "protocol": "responses"}
-    assert not legacy_probes and len(calls) == 1
-    path, auth, _, body = calls[0]
-    assert (path, auth, body["model"]) == ("/v1/responses", "Bearer operator-secret", "operator-model")
-    assert body["stream"] is True and body["store"] is False
-
-
-@pytest.mark.parametrize(("status", "code"), [
-    (401, "authentication"), (404, "model_unavailable"), (405, "unsupported_protocol"),
-    (429, "rate_limited"), (503, "unreachable"),
-])
-def test_manual_model_probe_reports_provider_error_without_retry(
-        http_console, model_endpoint, status, code):
-    server, legacy_probes = http_console
-    endpoint, calls, reply = model_endpoint
-    reply.update(status=status, body=b'{"error":{"message":"provider-private"}}')
-    returned, result = post(server, "/api/settings/test", {
-        "side": "customization", "base_url": endpoint, "model": "fixture", "api_key": "transient-private",
-    })
-    assert returned == 200 and result == {
-        "ok": False, "protocol": "chat_completions", "code": code,
-    }
-    assert len(calls) == 1 and not legacy_probes
-
-
-@pytest.mark.parametrize('dedicated_actor', [False, True])
-def test_codex_model_test_runs_prepared_harness_with_effective_profile(
-        http_console, console, tmp_path, monkeypatch, dedicated_actor):
-    from harnessgrad.customization.workflow import actor_preflight
-
-    server, legacy_probes = http_console
-    endpoint = 'https://actor.invalid/v1'
-    prepared = tmp_path / 'prepared-codex'
-    prepared.mkdir()
-    (prepared / 'harness.json').write_text(json.dumps({
-        'external_adapter': 'codex', 'version': '0.6.0', '_codex_runtime': {'version': 'codex-cli 0.174.0'},
-    }))
-    selections, calls = [], []
-    probe_reply = {'ok': True, 'protocol': 'responses'}
-
-    def installed(name, env):
-        assert name == 'codex'
-        selections.append(env['HG_AGENT_MODEL'])
-        return prepared
-
-    def probe(harness, env, *, platform, network='none', timeout):
-        assert Path(harness) == prepared and platform == console.PLATFORM_ROOT and network == 'none' and timeout == 12
-        assert env['HG_AGENT_BACKEND'] == 'openai' and env['HG_CUSTOMIZATION_MODEL'] == 'gpt-4.1'
-        assert not any(name.startswith('HG_CUSTOMIZATION_ACTOR_') for name in env)
-        calls.append((env['HG_AGENT_BASE_URL'], env['HG_AGENT_MODEL'], env['HG_AGENT_API_KEY']))
-        return dict(probe_reply)
-
-    monkeypatch.setattr(console, '_domain_installed_source', installed)
-    monkeypatch.setattr(actor_preflight, 'probe_harness', probe)
-    env_file = tmp_path / ".env"
-    actor = (f"HG_CUSTOMIZATION_ACTOR_BASE_URL={endpoint}\nHG_CUSTOMIZATION_ACTOR_API_KEY=actor-secret\n"
-             "HG_CUSTOMIZATION_ACTOR_MODEL=codex-actor\nHG_AGENT_BACKEND=mock\nHG_AGENT_MODEL=shared-actor\n"
-             f"HG_AGENT_BASE_URL={endpoint}\nHG_AGENT_API_KEY=shared-secret\n" if dedicated_actor else
-             f"HG_AGENT_BASE_URL={endpoint}\nHG_AGENT_API_KEY=actor-secret\n"
-             "HG_AGENT_BACKEND=openai\nHG_AGENT_MODEL=codex-actor\n")
-    env_file.write_text(actor +
-        "HG_CUSTOMIZATION_BASE_URL=https://api.openai.com/v1\n"
-        "HG_CUSTOMIZATION_MODEL=gpt-4.1\nHG_CUSTOMIZATION_API_KEY=workflow-secret\n")
-    monkeypatch.setenv("HG_CONSOLE_DOMAIN_ENV_FILE", str(env_file))
-    status, settings = request(server, "GET", "/api/settings")
-    assert status == 200 and settings["domain_models"] == {
-        "web_search": False, "actor": {"model": "codex-actor", "ready": True, "source": "server"},
-        "workflow": {"model": "gpt-4.1", "ready": True, "source": "server"},
-        "judge": {"model": "gpt-4.1", "ready": True, "source": "inherited"},
-        "judge_review": {"model": "gpt-4.1", "ready": True, "source": "inherited"},
-    }
-    assert not calls
-    status, result = post(server, "/api/settings/test", {"side": "domain_actor", "base_url": OTHER})
-    assert status == 400 and result["error"] == "api-key-required-for-different-base-url" and not calls
-    status, result = post(server, "/api/settings/test", {"side": "domain_actor"})
-    installation = {'version': '0.174.0', 'adapter_version': '0.6.0'}
-    assert status == 200 and result == {"ok": True, "protocol": "responses", 'installation': installation}
-    assert len(calls) == 1 and not legacy_probes
-    assert calls == [(endpoint, 'codex-actor', 'actor-secret')]
-    probe_reply.update(ok=False, code='model_unavailable', status=404)
-    status, result = post(server, "/api/settings/test", {"side": "domain_actor"})
-    assert status == 200 and result == {**probe_reply, 'installation': installation} and 'actor-secret' not in repr(result)
-    assert len(calls) == 2
-    probe_reply.clear()
-    probe_reply.update(ok=True, protocol='responses')
-    status, result = post(server, "/api/settings/test", {
-        "side": "domain_actor", "mode": "custom", "base_url": endpoint, "model": "draft-actor", "api_key": "draft-key",
-    })
-    assert status == 200 and result == {"ok": True, "protocol": "responses", 'installation': installation}
-    assert calls[-1] == (endpoint, 'draft-actor', 'draft-key')
-
-    if dedicated_actor:
-        saved_actor = {"base_url": endpoint, "model": "saved-actor", "api_key": "saved-actor-key"}
-        status, settings = post(server, "/api/settings", {"domain_actor": saved_actor})
-        assert status == 200 and settings["domain_models"]["actor"] == {
-            "model": "saved-actor", "ready": True, "source": "saved",
-        }
-        status, result = post(server, "/api/settings/test", {"side": "domain_actor"})
-        assert status == 200 and result == {"ok": True, "protocol": "responses", 'installation': installation}
-        assert calls[-1] == (endpoint, 'saved-actor', 'saved-actor-key')
-        status, result = post(server, "/api/settings/test", {"side": "domain_actor", "mode": "server"})
-        assert status == 200 and result == {"ok": True, "protocol": "responses", 'installation': installation}
-        assert calls[-1] == (endpoint, 'codex-actor', 'actor-secret')
-    assert selections == [model for _, model, _ in calls]
-
-
-def test_incomplete_dedicated_actor_profile_cannot_use_shared_key(
-        http_console, model_endpoint, tmp_path, monkeypatch):
-    server, _ = http_console
-    endpoint, calls, _ = model_endpoint
-    env_file = tmp_path / ".env"
-    env_file.write_text(
-        "HG_AGENT_BACKEND=openai\nHG_AGENT_MODEL=shared\nHG_AGENT_API_KEY=shared-secret\n"
-        f"HG_AGENT_BASE_URL={endpoint}\nHG_CUSTOMIZATION_ACTOR_BASE_URL={endpoint}\n"
-        "HG_CUSTOMIZATION_ACTOR_MODEL=dedicated\nHG_CUSTOMIZATION_ACTOR_API_KEY=\n"
-    )
-    monkeypatch.setenv("HG_CONSOLE_DOMAIN_ENV_FILE", str(env_file))
-    status, settings = request(server, "GET", "/api/settings")
-    assert status == 200 and settings["domain_models"]["actor"] == {
-        "model": "dedicated", "ready": False, "source": "server",
-    }
-    status, result = post(server, "/api/settings/test", {"side": "domain_actor"})
-    assert status == 200 and result == {"ok": False, "protocol": "responses", "code": "invalid_configuration"}
-    assert not calls
-
-
-def test_customization_only_saves_a_complete_profile_and_never_uses_ambient_values(
-        http_console, console, monkeypatch):
-    server, _ = http_console
-    monkeypatch.setenv("HG_CUSTOMIZATION_BASE_URL", "https://ambient.invalid/v1")
-    monkeypatch.setenv("HG_CUSTOMIZATION_MODEL", "ambient-model")
-    monkeypatch.setenv("HG_CUSTOMIZATION_API_KEY", "ambient-key")
-    expected = {"base_url": "", "base_url_set": False, "base_url_redacted": False,
-                "model": "", "api_key_set": False, "mode": "server",
-                "wire_api": "openai-completions"}
-    status, reply = request(server, "GET", "/api/settings")
-    assert status == 200 and reply["customization"] == expected
-    assert "customization" not in json.loads(console.SETTINGS.read_text())
-    before = console.SETTINGS.read_bytes()
-    valid = {"base_url": SAVED, "model": "domain-model", "api_key": "domain-secret"}
-    for too_few_or_invalid in (
-        {"model": "domain-model"}, {"base_url": SAVED, "api_key": "domain-secret"},
-        {**valid, "base_url": "https://user:domain-secret@bad.invalid/v1"},
-        {**valid, "base_url": "https://bad.invalid/v1?domain-secret"},
-        {**valid, "api_key": "domain-secret\ninvalid"}, {**valid, "model": ["domain-model"]},
-    ):
-        status, reply = request(server, "POST", "/api/settings", {"customization": too_few_or_invalid})
-        assert status == 400 and reply["error"] == "bad-customization-settings"
-        assert "domain-secret" not in repr(reply)
-        assert console.SETTINGS.read_bytes() == before
-
-    status, reply = request(server, "POST", "/api/settings", {"customization": valid})
-    assert status == 200
-    assert reply["customization"] == {**expected, "base_url": SAVED, "base_url_set": True, "mode": "custom",
-                                      "model": "domain-model", "api_key_set": True}
-    assert "domain-secret" not in repr(reply)
+def test_retired_settings_are_ignored_on_read_and_rejected_on_write_and_probe(http_console, console):
+    server, calls = http_console
+    obsolete = ("customization", "domain_actor", "domain_judge", "domain_judge_review",
+                "customization_web_search", "customization_web_proxy")
+    profile = {"base_url": OTHER, "model": "obsolete-model", "api_key": "obsolete-secret"}
     saved = json.loads(console.SETTINGS.read_text())
-    assert saved["customization"] == valid
-    assert "ambient-" not in repr(saved)
-
-
-def test_customization_grader_roles_follow_saved_server_and_inherited_profiles(
-        http_console, console, model_endpoint, tmp_path, monkeypatch):
-    server, legacy = http_console
-    endpoint, calls, _ = model_endpoint
-    env_file = tmp_path / 'domain.env'
-    prefixes = ('HG_CUSTOMIZATION_', 'HG_CUSTOMIZATION_JUDGE_', 'HG_CUSTOMIZATION_JUDGE_REVIEW_')
-    models = ('workflow', 'primary', 'review')
-    contents = ''.join(f'{prefix}MODEL={model}\n{prefix}BASE_URL={endpoint}\n{prefix}API_KEY=private-{model}\n'
-                       for prefix, model in zip(prefixes, models, strict=True))
-    env_file.write_text(contents + 'HG_CUSTOMIZATION_JUDGE_THINKING=enabled\n')
-    monkeypatch.setenv('HG_CONSOLE_DOMAIN_ENV_FILE', str(env_file))
-
-    def probe(side, expected_model, expected_key, **draft):
-        status, reply = post(server, '/api/settings/test', {'side': side, **draft})
-        assert (status, reply) == (200, {'ok': True, 'protocol': 'chat_completions'})
-        path, bearing, _, body = calls[-1]
-        assert (path, bearing, body['model']) == ('/v1/chat/completions', 'Bearer ' + expected_key, expected_model)
-        return body
-
-    review = 'domain_judge_review'
-    judge = 'domain_judge'
-    assert probe(judge, 'primary', 'private-primary')['thinking'] == {'type': 'enabled'}
-    probe(review, 'review', 'private-review')
-    probe(review, 'primary', 'private-primary', mode='inherit')
-    assert 'thinking' not in probe(judge, 'workflow', 'private-workflow', mode='inherit')
-    status, blocked = post(server, '/api/settings/test', {'side': review, 'base_url': OTHER})
-    assert status == 400 and blocked['error'] == 'api-key-required-for-different-base-url'
-    probe(review, 'draft-review', 'draft-key', base_url=endpoint, model='draft-review', api_key='draft-key')
-    assert 'domain_judge' not in json.loads(console.SETTINGS.read_text())
-
-    status, view = post(server, '/api/settings', {judge: {'mode': 'inherit'}, review: {'mode': 'inherit'}})
+    console.SETTINGS.write_text(json.dumps({**saved, **dict.fromkeys(obsolete, profile)}))
+    before = console.SETTINGS.read_bytes()
+    status, view = request(server, "GET", "/api/settings")
+    assert status == 200 and set(view) == {"task", "meta", "assistant"}
+    assert "obsolete-" not in repr(view)
+    for side in obsolete:
+        status, failure = post(server, "/api/settings", {"task": {"model": "unexpected"}, side: profile})
+        assert status == 400 and failure["error"] == "unknown-side"
+        assert "obsolete-secret" not in repr(failure)
+        assert post(server, "/api/settings/test", {"side": side}) == (400, {"error": "unknown-side"})
+    assert not calls
+    assert console.SETTINGS.read_bytes() == before
+    status, _ = post(server, "/api/settings", {"assistant": {"model": "current"}})
     assert status == 200
-    assert view[judge]['mode'] == view[review]['mode'] == 'inherit'
-    assert view['domain_models']['judge'] == view['domain_models']['judge_review'] == {
-        'model': 'workflow', 'source': 'inherited', 'ready': True,
-    }
-    probe(judge, 'workflow', 'private-workflow')
-    probe(review, 'workflow', 'private-workflow')
-    probe(review, 'review', 'private-review', mode='server')
-    profile = {'base_url': endpoint, 'model': 'saved-grader', 'api_key': 'private-saved'}
-    status, view = post(server, '/api/settings', {judge: profile})
-    assert status == 200 and view[judge]['mode'] == 'custom'
-    assert view['domain_models']['judge']['source'] == 'saved'
-    assert view['domain_models']['judge_review'] == {'model': 'saved-grader', 'source': 'inherited', 'ready': True}
-    assert 'private-' not in repr(view)
-    probe(judge, 'saved-grader', 'private-saved')
-    probe(review, 'saved-grader', 'private-saved')
-    status, view = post(server, '/api/settings', {judge: {'mode': 'server'}, review: {'mode': 'server'}})
-    assert status == 200 and view[judge]['mode'] == view[review]['mode'] == 'server'
-    assert view['domain_models']['judge']['model'] == 'primary'
-    assert view['domain_models']['judge_review']['model'] == 'review'
-    assert judge not in json.loads(console.SETTINGS.read_text())
-    assert env_file.read_text() == contents + 'HG_CUSTOMIZATION_JUDGE_THINKING=enabled\n'
-    assert len(calls) == 10 and not legacy
+    saved["assistant"]["model"] = "current"
+    assert json.loads(console.SETTINGS.read_text()) == saved
 
 
-@pytest.mark.parametrize(("path", "visible"), [
-    ("/api/paas/v4", True), ("/compatible-mode/v1/", True), ("/v1;private", False),
-    ("/private-path/v1", False),
-])
-def test_only_known_customization_endpoint_paths_are_visible(http_console, path, visible):
+@pytest.mark.parametrize("path", ["/api/paas/v4", "/compatible-mode/v1/", "/v1;private", "/private-path/v1"])
+def test_assistant_endpoint_paths_stay_redacted_after_partial_updates(http_console, console, path):
     server, _ = http_console
-    endpoint = "https://domain.invalid" + path
-    profile = {"base_url": endpoint, "model": "fixture", "api_key": "fixture-key"}
-    status, reply = request(server, "POST", "/api/settings", {"customization": profile, "assistant": profile})
-    assert status == 200
-    assert reply["customization"]["base_url"] == (endpoint if visible else "")
-    assert reply["customization"]["base_url_redacted"] is not visible
-    assert reply["assistant"]["base_url"] == ""
-    assert reply["assistant"]["base_url_redacted"]
-    status, reply = request(server, "POST", "/api/settings", {
-        "customization": {"base_url": "", "model": "changed", "api_key": ""},
-    })
-    assert status == 200
-    assert reply["customization"]["base_url"] == (endpoint if visible else "")
-    assert reply["customization"]["model"] == "changed" and reply["customization"]["api_key_set"]
+    profile = {"base_url": "https://assistant.invalid" + path, "model": "fixture", "api_key": "fixture-key"}
+    for update in (profile, {"base_url": "", "model": "changed", "api_key": ""}):
+        status, reply = post(server, "/api/settings", {"assistant": update})
+        assert status == 200
+        assert reply["assistant"]["base_url"] == "" and reply["assistant"]["base_url_redacted"]
+        assert reply["assistant"]["model"] == update["model"] and reply["assistant"]["api_key_set"]
+    assert console.load_settings()["assistant"] == {**profile, "model": "changed"}
 
 
 def test_concurrent_settings_requests_keep_both_model_cards(http_console, console, monkeypatch):
@@ -536,7 +233,7 @@ def test_concurrent_settings_requests_keep_both_model_cards(http_console, consol
         return original_merge(store, payload, current)
 
     def save(payload):
-        if "customization" in payload:
+        if "task" in payload:
             second_request.set()
         return original_save(payload)
 
@@ -546,15 +243,15 @@ def test_concurrent_settings_requests_keep_both_model_cards(http_console, consol
         assistant = workers.submit(request, server, "POST", "/api/settings", {"assistant": {"model": "assistant-fixture"}})
         try:
             assert first_read.wait(3)
-            customization = workers.submit(request, server, "POST", "/api/settings", {
-                "customization": {"base_url": SAVED, "model": "domain-fixture", "api_key": "domain-secret"},
+            task = workers.submit(request, server, "POST", "/api/settings", {
+                "task": {"base_url": SAVED, "model": "task-fixture", "api_key": "task-secret"},
             })
             assert second_request.wait(3)
             assert not second_merge.wait(0.1)
         finally:
             release_first.set()
-        assert assistant.result()[0] == customization.result()[0] == 200
+        assert assistant.result()[0] == task.result()[0] == 200
     saved = console.load_settings()
     assert second_merge.is_set()
     assert saved["assistant"]["model"] == "assistant-fixture"
-    assert saved["customization"]["model"] == "domain-fixture"
+    assert saved["task"]["model"] == "task-fixture"

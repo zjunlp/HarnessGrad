@@ -1,38 +1,21 @@
 import { useEffect, useState } from 'react'
 import { FieldError, FieldLabel } from '../components/primitives/Feedback'
 import { useI18n } from '../core/preferences'
-import type { DomainModelReadiness, NativeSearchStatus } from '../core/modelCapabilities'
-import type { SearchSettingsProfile } from '../core/searchSettings'
-
-export type DomainModelSide = 'customization' | 'domain_actor' | 'domain_judge' | 'domain_judge_review'
-type ModelSide = 'assistant' | DomainModelSide
-export type ModelProfileMode = 'custom' | 'server' | 'inherit'
-export type WorkflowWireApi = 'openai-completions' | 'openai-responses'
 
 export interface ModelProfile {
-  mode?: ModelProfileMode
   base_url?: string
   base_url_redacted?: boolean
   model?: string
   api_key_set?: boolean
-  wire_api?: WorkflowWireApi
 }
 
-export interface SettingsReply extends Partial<Record<ModelSide, ModelProfile>> {
-  domain_models?: DomainModelReadiness
-  customization_web_proxy?: { url: string }
-  customization_web_search?: SearchSettingsProfile
-  native_search?: NativeSearchStatus
+export interface SettingsReply {
+  assistant?: ModelProfile
 }
 
 export interface ProbeReply {
   ok?: boolean
   count?: number
-  protocol?: 'chat_completions' | 'responses'
-  code?: string
-  status?: number
-  installation?: { version: string; adapter_version?: string }
-  native_search?: NativeSearchStatus
 }
 
 export interface ModelDraft {
@@ -42,12 +25,12 @@ export interface ModelDraft {
 }
 
 export type ModelField = keyof ModelDraft
-export type ModelFieldErrors = Partial<Record<ModelField, string>>
+type ModelFieldErrors = Partial<Record<ModelField, string>>
 
 const fieldSuffix: Record<ModelField, string> = { base_url: 'url', model: 'model', api_key: 'key' }
 
-export function modelFieldId(side: ModelSide, field: ModelField) {
-  return `sh-${side}-${fieldSuffix[field]}`
+export function modelFieldId(field: ModelField) {
+  return `sh-assistant-${fieldSuffix[field]}`
 }
 
 export function profileDraft(profile?: ModelProfile): ModelDraft {
@@ -92,9 +75,8 @@ export function ModelStatusMessage({ id, message, detail, tone, className = '' }
 }
 
 export default function ModelProfileFields({
-  side, profile, draft, edit, disabled, visible, keepSavedKey = true, required, errors, onBlur,
+  profile, draft, edit, disabled, visible, keepSavedKey = true, required, errors, onBlur,
 }: {
-  side: ModelSide
   profile?: ModelProfile
   draft: ModelDraft
   edit: (key: ModelField, value: string) => void
@@ -113,7 +95,7 @@ export default function ModelProfileFields({
   const revealed = reveal && visible && Boolean(draft.api_key)
   const revealLabel = revealed ? t('Hide typed API key', '隐藏输入的 API 密钥') : t('Show typed API key', '显示输入的 API 密钥')
   const inputProps = (field: ModelField) => {
-    const id = modelFieldId(side, field)
+    const id = modelFieldId(field)
     return {
       id, disabled, value: draft[field],
       'aria-required': required?.[field] || undefined,
@@ -122,25 +104,25 @@ export default function ModelProfileFields({
       onBlur: () => onBlur?.(field),
     }
   }
-  const keyId = modelFieldId(side, 'api_key')
+  const keyId = modelFieldId('api_key')
   return <>
     <div className="field">
-      <label htmlFor={modelFieldId(side, 'base_url')}>
+      <label htmlFor={modelFieldId('base_url')}>
         <FieldLabel required={required?.base_url}>{t('Base URL', '服务地址')}</FieldLabel>
       </label>
       <input className="input" {...inputProps('base_url')}
         onChange={event => edit('base_url', event.target.value)}
         placeholder={profile?.base_url_redacted ? t('Saved address is hidden', '已保存的地址已隐藏')
           : 'https://api.example.com/v1'} />
-      {errors?.base_url && <FieldError id={`${modelFieldId(side, 'base_url')}-error`}>{errors.base_url}</FieldError>}
+      {errors?.base_url && <FieldError id={`${modelFieldId('base_url')}-error`}>{errors.base_url}</FieldError>}
     </div>
     <div className="field">
-      <label htmlFor={modelFieldId(side, 'model')}>
+      <label htmlFor={modelFieldId('model')}>
         <FieldLabel required={required?.model}>{t('Model name', '模型名称')}</FieldLabel>
       </label>
       <input className="input" {...inputProps('model')}
         onChange={event => edit('model', event.target.value)} placeholder={t('e.g. gpt-5.4', '例如 gpt-5.4')} />
-      {errors?.model && <FieldError id={`${modelFieldId(side, 'model')}-error`}>{errors.model}</FieldError>}
+      {errors?.model && <FieldError id={`${modelFieldId('model')}-error`}>{errors.model}</FieldError>}
     </div>
     <div className="field">
       <label htmlFor={keyId}><FieldLabel required={required?.api_key}>{t('API key', 'API 密钥')}</FieldLabel></label>

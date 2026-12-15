@@ -110,13 +110,13 @@ test(
     const env = process.env
     process.env = {
       ...env,
-      HG_PREVIEW_DIR: dir,
-      HG_PREVIEW_PROJECT_LIBRARY: join(dir, 'shared'),
-      HG_PREVIEW_CATALOG_DIR: dir,
+      HG_CUSTOMIZATION_DIR: dir,
+      HG_CUSTOMIZATION_PROJECT_LIBRARY: join(dir, 'shared'),
+      HG_CUSTOMIZATION_CATALOG_DIR: dir,
       HG_CUSTOMIZATION_RESEARCH: 'off',
     }
     await writeFile(join(dir, 'index.json'), '[]')
-    const records = new Records(join(dir, 'preview.sqlite'))
+    const records = new Records(join(dir, 'customization.sqlite'))
     const model = { model: 'mock', apiKey: 'offline-fixture-key', baseUrl: 'https://fixture.invalid' }
     const goal = 'Map home to H5 and pickup to P4. Print ticket|code.'
     const trial = 'PUBLIC-07 home'

@@ -12,7 +12,7 @@ export interface NavSection {
   items: readonly NavItem[]
 }
 
-export const navSections = (quick: boolean): readonly NavSection[] => [
+export const navSections: readonly NavSection[] = [
   {
     title: ['Experiments & evaluation', '实验与评测'],
     items: [
@@ -24,12 +24,10 @@ export const navSections = (quick: boolean): readonly NavSection[] => [
     ],
   },
   {
-    title: ['Customize Harness', '定制 Harness'],
+    title: ['Harness', 'Harness'],
     items: [
-      quick
-        ? { label: ['Quick customization', '快速定制'], href: '/domain.html?preview=1', icon: 'domain' }
-        : { label: ['Domain workflow', '领域定制'], href: '/domain.html', icon: 'domain' },
-      { label: ['Plugin library', '插件库'], href: quick ? '/plugins.html?preview=1' : '/plugins.html', icon: 'plugins' },
+      { label: ['Customize Harness', '定制 Harness'], href: '/domain.html', icon: 'domain' },
+      { label: ['Plugin library', '插件库'], href: '/plugins.html', icon: 'plugins' },
     ],
   },
   {

@@ -89,7 +89,7 @@ async function loopback(t: TestContext, calls: Call[]) {
   const dir = await mkdtemp(join(tmpdir(), 'hg-acceptance-session-'))
   const env = process.env
   process.env = {
-    HG_PREVIEW_DIR: dir,
+    HG_CUSTOMIZATION_DIR: dir,
     TMPDIR: dir,
     HG_CUSTOMIZATION_PI_BIN: env.HG_CUSTOMIZATION_PI_BIN,
     HG_CUSTOMIZATION_SEARCH_PROVIDER: 'native',

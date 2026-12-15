@@ -57,9 +57,9 @@ function pair(prompt: string, original: 'pass' | 'fail', candidate: 'pass' | 'fa
 }
 
 function fixture(t: TestContext) {
-  const old = process.env.HG_PREVIEW_DIR
+  const old = process.env.HG_CUSTOMIZATION_DIR
   const dir = mkdtempSync(join(tmpdir(), 'hg-method-evidence-'))
-  process.env.HG_PREVIEW_DIR = dir
+  process.env.HG_CUSTOMIZATION_DIR = dir
   const records = new Records(':memory:')
   const first = task('first')
   const second = task('second')
@@ -70,14 +70,14 @@ function fixture(t: TestContext) {
   t.after(async () => {
     await app.close()
     records.close()
-    if (old === undefined) delete process.env.HG_PREVIEW_DIR
-    else process.env.HG_PREVIEW_DIR = old
+    if (old === undefined) delete process.env.HG_CUSTOMIZATION_DIR
+    else process.env.HG_CUSTOMIZATION_DIR = old
     rmSync(dir, { recursive: true, force: true })
   })
   async function http(path: string, payload?: object, status = 200) {
     const response = await app.inject({
       method: payload ? 'POST' : 'GET',
-      url: '/api/preview/knowledge' + path,
+      url: '/api/customization/knowledge' + path,
       payload,
     })
     assert.equal(response.statusCode, status, response.body)

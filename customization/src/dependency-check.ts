@@ -41,7 +41,7 @@ export function dependencyStatus(component: Declaration, inspect = inspectPackag
         errors.push(
           (result.configured
             ? '隔离环境缺少匹配的第三方包'
-            : '仅有标准库，请配置 HG_PREVIEW_SKILL_PACKAGES 提供第三方包') +
+            : '仅有标准库，请配置 HG_CUSTOMIZATION_SKILL_PACKAGES 提供第三方包') +
             ' ' +
             missing.join('、') +
             '。',

@@ -46,7 +46,7 @@ function fixture(t: TestContext) {
         PATH: '/usr/bin:/bin',
         HOME: root,
         TMPDIR: root,
-        HG_PREVIEW_DIR: home,
+        HG_CUSTOMIZATION_DIR: home,
         HG_CUSTOMIZATION_PI_BIN: cli,
         HG_BWRAP_BIN: join(root, 'missing'),
         ...options,
@@ -74,8 +74,8 @@ test('offline JSON identifies an SDK from metadata, isolates failures and never 
       HG_CUSTOMIZATION_API_KEY: 'private-credential',
       HG_CUSTOMIZATION_ACTOR_API_KEY: 'another-private-credential',
       HG_CUSTOMIZATION_BASE_URL: 'https://private.example.invalid',
-      HG_PREVIEW_TIMEOUT_SECONDS: '-1',
-      HG_PREVIEW_PYTHON: '/missing/console/python',
+      HG_CUSTOMIZATION_TIMEOUT_SECONDS: '-1',
+      HG_CUSTOMIZATION_PYTHON: '/missing/console/python',
     },
     false,
   )
@@ -96,14 +96,14 @@ test('offline JSON identifies an SDK from metadata, isolates failures and never 
 test('state directory checks use metadata and never open or replace the real database', (t) => {
   const { root, home, run } = fixture(t)
   mkdirSync(home, { mode: 0o700 })
-  const db = join(home, 'preview.sqlite')
+  const db = join(home, 'customization.sqlite')
   writeFileSync(db, 'not even SQLite', { mode: 0o600 })
   writeFileSync(join(home, 'service.json'), 'invalid descriptor')
   const report = run()
   assert.equal(report.check('storage').status, 'pass')
   assert.equal(report.check('sqlite').status, 'pass')
   assert.equal(readFileSync(db, 'utf8'), 'not even SQLite')
-  assert.deepEqual(readdirSync(home).sort(), ['preview.sqlite', 'service.json'])
+  assert.deepEqual(readdirSync(home).sort(), ['customization.sqlite', 'service.json'])
   chmodSync(db, 0o640)
   assert.equal(run().check('storage').status, 'fail')
   chmodSync(db, 0o600)
@@ -111,9 +111,9 @@ test('state directory checks use metadata and never open or replace the real dat
   assert.equal(run().check('storage').status, 'fail')
   chmodSync(home, 0o700)
   symlinkSync(home, join(root, 'alias'))
-  assert.equal(run({ HG_PREVIEW_DIR: join(root, 'alias') }).check('storage').status, 'fail')
+  assert.equal(run({ HG_CUSTOMIZATION_DIR: join(root, 'alias') }).check('storage').status, 'fail')
   assert.equal(run({ TMPDIR: home }).check('sqlite').status, 'fail')
-  assert.deepEqual(readdirSync(home).sort(), ['preview.sqlite', 'service.json'])
+  assert.deepEqual(readdirSync(home).sort(), ['customization.sqlite', 'service.json'])
 })
 
 test(
@@ -133,15 +133,15 @@ test(
       HG_CODEX_BIN: process.env.HG_CODEX_BIN,
       HG_CONSOLE_HARNESS_INSTALL_ROOT: process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT,
       HG_BWRAP_BIN: process.env.HG_BWRAP_BIN,
-      HG_PREVIEW_ANALYSIS_PYTHON: '/usr/bin/python3',
-      HG_PREVIEW_ANALYSIS_PACKAGES: packages,
+      HG_CUSTOMIZATION_ANALYSIS_PYTHON: '/usr/bin/python3',
+      HG_CUSTOMIZATION_ANALYSIS_PACKAGES: packages,
     }
     const { report, check } = run(host)
     assert.equal(report.ok, true, JSON.stringify(report))
     assert.equal(check('sandbox').status, 'pass')
     assert.equal(check('analysis').status, 'pass')
     assert(check('codex').status === 'pass' || check('pi').status === 'pass')
-    const broken = run({ ...host, HG_PREVIEW_ANALYSIS_PACKAGES: 'relative' })
+    const broken = run({ ...host, HG_CUSTOMIZATION_ANALYSIS_PACKAGES: 'relative' })
     assert.equal(broken.check('sandbox').status, 'pass')
     assert.equal(broken.check('analysis').status, 'fail')
     assert.deepEqual(readdirSync(packages), ['sitecustomize.py'])

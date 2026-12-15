@@ -200,7 +200,7 @@ async function doctor(json?: boolean) {
   const exists = (path: string) =>
     lstat(path).catch((error) => {
       if (error.code === 'ENOENT') return undefined
-      throw new CliError('请检查 HG_PREVIEW_DIR 及其访问权限。')
+      throw new CliError('请检查 HG_CUSTOMIZATION_DIR 及其访问权限。')
     })
   const running = !!(await exists(descriptor))
   let status: Status

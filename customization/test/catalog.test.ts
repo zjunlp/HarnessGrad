@@ -17,7 +17,7 @@ const council = 'k-dense/consciousness-council@0.1.0'
 
 function sandbox(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'hg-catalog-'))
-  const keys = ['HG_PREVIEW_CATALOG_DIR', 'HG_PREVIEW_DIR']
+  const keys = ['HG_CUSTOMIZATION_CATALOG_DIR', 'HG_CUSTOMIZATION_DIR']
   for (const key of keys) {
     const original = process.env[key]
     delete process.env[key]
@@ -26,7 +26,7 @@ function sandbox(t: TestContext) {
       else process.env[key] = original
     })
   }
-  process.env.HG_PREVIEW_DIR = dir
+  process.env.HG_CUSTOMIZATION_DIR = dir
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
@@ -134,7 +134,7 @@ const custom = {
 
 test('custom indexes replace the default without loading bodies during discovery', t => {
   const root = sandbox(t)
-  process.env.HG_PREVIEW_CATALOG_DIR = root
+  process.env.HG_CUSTOMIZATION_CATALOG_DIR = root
   writeFileSync(join(root, 'index.json'), JSON.stringify([{ ...custom, private: 'host-only' }]))
   assert.deepEqual(catalog().map(e => e.id), [custom.id])
   assert.ok(!JSON.stringify(catalog()).includes('host-only'))
@@ -171,7 +171,7 @@ test('custom indexes replace the default without loading bodies during discovery
 
 test('custom catalogs cannot redirect lookups, inject code or alias another package name', t => {
   const root = sandbox(t)
-  process.env.HG_PREVIEW_CATALOG_DIR = root
+  process.env.HG_CUSTOMIZATION_CATALOG_DIR = root
   for (const bad of [
     [{ ...custom, id: '../private@1.0.0' }],
     [{ ...custom, files: ['references/../../LICENSE.md'] }],

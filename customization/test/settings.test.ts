@@ -37,15 +37,15 @@ const start = {
   HG_CUSTOMIZATION_RESEARCH: 'off',
 }
 const planner = { model: 'new', baseUrl: 'https://example.org/v1', wireApi: 'openai-responses' }
-const url = '/api/preview/settings'
+const url = '/api/customization/settings'
 
 function service(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), 'hg-settings-'))
   const settings = new Settings(home, start)
   const previous = process.env
-  process.env = { ...previous, HG_PREVIEW_DIR: home }
+  process.env = { ...previous, HG_CUSTOMIZATION_DIR: home }
   settings.install()
-  const records = new Records(join(home, 'preview.sqlite'))
+  const records = new Records(join(home, 'customization.sqlite'))
   const flow = new Workflow(configuration(), records, {} as Engines)
   const app = api(flow, settings)
   t.after(async () => {
@@ -91,7 +91,7 @@ test('Console changes take effect, survive restart and reset independently witho
   assert.equal(flow.runtime.planner.apiKey, start.HG_CUSTOMIZATION_API_KEY)
   assert.equal(flow.runtime.planner.wireApi, 'openai-responses')
   assert.equal(process.env.HG_CUSTOMIZATION_WEB_PROXY, '')
-  const status = (await app.inject({ url: '/api/preview/status' })).json()
+  const status = (await app.inject({ url: '/api/customization/status' })).json()
   assert.equal(status.search.state, 'ready')
   assert.equal(status.planner, 'new')
   assert.equal(statSync(settings.path).mode & 0o777, 0o600)
@@ -209,7 +209,7 @@ test('native search tests follow the effective draft through save and refresh wi
   )
   async function refresh() {
     const current = await app.inject({ url })
-    const status = await app.inject({ url: '/api/preview/status' })
+    const status = await app.inject({ url: '/api/customization/status' })
     assert.doesNotMatch(current.body + status.body, /private-|from-launch|apiKey/)
     assert.deepEqual(current.json().search.status, status.json().search)
     return status.json().search

@@ -250,7 +250,7 @@ async function citation(t: TestContext, heading = '标题。', text = '第一句
   const { run } = session
   const dir = await mkdtemp(join(tmpdir(), 'hg-review-source-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  environment(t, 'HG_PREVIEW_DIR', dir)
+  environment(t, 'HG_CUSTOMIZATION_DIR', dir)
   const sourceDir = join(dir, 'sources', run.id, 'deadbeef')
   await mkdir(sourceDir, { recursive: true })
   const body = heading + text
@@ -481,7 +481,7 @@ print(scale(int(os.read(0, 100)),int(sys.argv[1])))`,
 )
 
 test('truncated output cannot pass even when the prefix matches', native, async (t) => {
-  environment(t, 'HG_PREVIEW_ANALYSIS_OUTPUT_BYTES', '2')
+  environment(t, 'HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES', '2')
   const { call } = fixture(t, 'print("6\\nmore")')
   assert.equal((await call('probe_script', probe)).proof.status, 'error')
 })

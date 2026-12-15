@@ -250,7 +250,7 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
   ]
 }
 
-const path = '/api/preview/knowledge'
+const path = '/api/customization/knowledge'
 type ById = { Params: { id: string } }
 type ByRun = { Params: { runId: string } }
 
@@ -284,7 +284,7 @@ export function registerKnowledge(app: FastifyInstance, flow: { records: Records
     if (!versions.length) throw new KnowledgeError(404, '找不到可用的条目。')
     return { item: versions[0], versions }
   }
-  // Console forwards only the URL path to the preview service.
+  // Console forwards only the URL path to the customization service.
   const scoped = path + '/project/:runId'
   app.get(path, (_req, reply) => respond(reply, () => list()))
   app.get<ById>(path + '/:id', (req, reply) => respond(reply, () => detail(req.params.id)))

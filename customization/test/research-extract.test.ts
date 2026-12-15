@@ -49,7 +49,7 @@ test('binary, invalid encoding, cancellation and configured output limits leave 
   }
   const input = await fixture(t, '甲乙丙', 'text/plain')
   await assert.rejects(extractSource({ ...input, signal: AbortSignal.abort() }), { name: 'AbortError' })
-  setEnv(t, 'HG_PREVIEW_DOWNLOAD_BYTES', '8')
+  setEnv(t, 'HG_CUSTOMIZATION_DOWNLOAD_BYTES', '8')
   await assert.rejects(extractSource(input), /提取/)
   assert.ok(!existsSync(input.text))
 })

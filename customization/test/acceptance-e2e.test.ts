@@ -216,11 +216,11 @@ test('native Pi and Codex take an independent text case through verified ZIP del
     PATH: env.PATH,
     HOME: home,
     TMPDIR: home,
-    HG_PREVIEW_DIR: home,
+    HG_CUSTOMIZATION_DIR: home,
     HG_CODEX_BIN: env.HG_CODEX_BIN,
     HG_CUSTOMIZATION_PI_BIN: env.HG_CUSTOMIZATION_PI_BIN,
     HG_CUSTOMIZATION_RESEARCH: 'off',
-    HG_PREVIEW_TIMEOUT_SECONDS: '75',
+    HG_CUSTOMIZATION_TIMEOUT_SECONDS: '75',
     HG_CUSTOMIZATION_PI_WIRE_API: 'openai-responses',
     HG_CUSTOMIZATION_MODEL: 'gpt-6-luna',
     HG_CUSTOMIZATION_API_KEY: 'synthetic-planner',
@@ -231,7 +231,7 @@ test('native Pi and Codex take an independent text case through verified ZIP del
   }
   const runtime = configuration()
   assert.ok(runtime.status.available, runtime.status.problem)
-  const records = new Records(join(home, 'preview.sqlite'))
+  const records = new Records(join(home, 'customization.sqlite'))
   const flow = new Workflow(runtime, records, {
     session: runSession,
     acceptanceSession: runSession,

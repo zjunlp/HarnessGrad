@@ -12,7 +12,7 @@ import { importSkills, inspectSource, type GitReader } from './registry-source.t
 import { RequestError, type Workflow } from './workflow.ts'
 
 type ByKey = { Params: { key: string } }
-const root = '/api/preview/library'
+const root = '/api/customization/library'
 const byKey = root + '/:key'
 
 export function registerRegistry(
@@ -86,7 +86,7 @@ export function registerRegistry(
     }
   }
 
-  app.get('/api/preview/catalog', async (req, reply) => {
+  app.get('/api/customization/catalog', async (req, reply) => {
     const { id } = req.query as { id?: string }
     const projectId = project(req)
     reply.header('Cache-Control', 'no-store')

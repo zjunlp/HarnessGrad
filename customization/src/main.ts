@@ -2,8 +2,8 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, statSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { privateDirectory } from './cli-client.ts'
@@ -19,11 +19,12 @@ import { runActor } from './actor.ts'
 import { verifyInstall } from './verify-install.ts'
 import { runPiActor, verifyPiInstall } from './pi-actor.ts'
 import { api } from './api.ts'
+import { customizationHome, lockAddress, runDatabase } from './state-paths.ts'
 
 process.umask(0o077)
 const root = fileURLToPath(new URL('../../', import.meta.url))
-const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
-process.env.HG_PREVIEW_DIR = home
+const home = customizationHome()
+process.env.HG_CUSTOMIZATION_DIR = home
 const headless = process.argv[2] === '--headless'
 const port = headless ? 4460 : Number(process.argv[2] || 4460)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('请指定有效的 Console 端口')
@@ -35,20 +36,20 @@ if (!headless && !process.env.HG_CONSOLE_RUNS) mkdirSync(runs, { recursive: true
 // recovering interrupted jobs, even when another port was requested.
 const { dev, ino } = statSync(home, { bigint: true })
 const lock = createServer((client) => client.destroy())
-lock.listen('\0hg-quick-' + dev + '-' + ino)
+lock.listen(lockAddress(dev, ino))
 try {
   await once(lock, 'listening')
 } catch {
-  console.error('快速定制已在运行。请使用已有服务或另选 HG_PREVIEW_DIR。')
+  console.error('定制服务已在运行。请使用已有服务或另选 HG_CUSTOMIZATION_DIR。')
   process.exit(1)
 }
-const runtimeDir = mkdtempSync(join(tmpdir(), 'hg-quick-'))
+const runtimeDir = mkdtempSync(join(tmpdir(), 'hg-customization-'))
 const socket = join(runtimeDir, 'service.sock')
 process.on('exit', () => rmSync(runtimeDir, { recursive: true, force: true }))
 const settings = new Settings(home)
 settings.install()
 const runtime = configuration()
-const records = new Records(join(home, 'preview.sqlite'))
+const records = new Records(join(home, runDatabase))
 const flow = new Workflow(
   runtime,
   records,
@@ -75,21 +76,30 @@ const descriptor = join(home, 'service.json')
 rmSync(descriptor, { force: true })
 
 const publicEnv: NodeJS.ProcessEnv = {}
-for (const key of ['PATH', 'LANG', 'HOME', 'HG_CONSOLE_HARNESS_INSTALL_ROOT', 'HG_PLUGIN_CATALOG_OFFLINE']) {
+for (const key of [
+  'PATH',
+  'LANG',
+  'HOME',
+  'XDG_DATA_HOME',
+  'HG_CONSOLE_HARNESS_INSTALL_ROOT',
+  'HG_CONSOLE_PLUGIN_ENV_FILE',
+  'HG_PLUGIN_LIBRARY',
+  'HG_PLUGIN_CATALOG_OFFLINE',
+]) {
   publicEnv[key] = process.env[key]
 }
 const server = headless
   ? undefined
-  : spawn(process.env.HG_PREVIEW_PYTHON || 'python3', ['console/server.py', '--port', String(port)], {
+  : spawn(process.env.HG_CUSTOMIZATION_PYTHON || 'python3', ['console/server.py', '--port', String(port)], {
       cwd: root,
       stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
       env: {
         ...publicEnv,
         HG_CONSOLE_RUNS: runs,
         HG_CONSOLE_STATE_ROOT: join(home, 'console'),
-        HG_PREVIEW_PARENT_PID: String(process.pid),
-        HG_PREVIEW_SOCKET: socket,
-        HG_PREVIEW_BODY_BYTES: String(app.initialConfig.bodyLimit),
+        HG_CUSTOMIZATION_PARENT_PID: String(process.pid),
+        HG_CUSTOMIZATION_SOCKET: socket,
+        HG_CUSTOMIZATION_BODY_BYTES: String(app.initialConfig.bodyLimit),
       },
     })
 let shutdown: Promise<void> | undefined
@@ -128,7 +138,7 @@ function ready() {
     rmSync(temp, { force: true })
   }
   if (headless) console.log('定制服务已就绪，可通过本机 CLI 访问')
-  else console.log(`快速定制 http://127.0.0.1:${port}/domain.html?preview=1`)
+  else console.log(`定制 Harness http://127.0.0.1:${port}/domain.html`)
   if (runtime.status.problem) console.warn(runtime.status.problem)
 }
 
@@ -136,7 +146,7 @@ process.once('SIGINT', () => stop(0))
 process.once('SIGTERM', () => stop(0))
 if (server) {
   function failed() {
-    if (!shutdown) console.error('Console 未就绪，请检查端口和 HG_PREVIEW_PYTHON。')
+    if (!shutdown) console.error('Console 未就绪，请检查端口和 HG_CUSTOMIZATION_PYTHON。')
     stop(1)
   }
   server.once('error', failed)

@@ -18,7 +18,7 @@ import { NativeProbeState } from './native-probe-state.ts'
 import { modelEndpoint } from './planner-relay.ts'
 import { searchSelection, searchServices, searchStatus } from './search-config.ts'
 import { parseWebProxy } from './web-proxy.ts'
-import type { PreviewSettings, SearchFields, SettingsPatch } from './settings-contract.ts'
+import type { CustomizationSettings, SearchFields, SettingsPatch } from './settings-contract.ts'
 
 type Env = NodeJS.ProcessEnv
 type Overrides = Omit<SettingsPatch, 'revision'>
@@ -286,7 +286,7 @@ export class Settings {
     this.revision = randomUUID()
     this.install()
   }
-  view(): PreviewSettings {
+  view(): CustomizationSettings {
     const env = this.current
     const { planner, actor } = configuredModels(env)
     const model = (row: typeof planner) => ({

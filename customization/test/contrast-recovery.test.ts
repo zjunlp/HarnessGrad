@@ -63,9 +63,9 @@ test('resuming a joint removal preserves private receipts and reports new contro
   })
   process.env = {
     ...env,
-    HG_PREVIEW_DIR: dir,
-    HG_PREVIEW_PROJECT_LIBRARY: join(dir, 'shared'),
-    HG_PREVIEW_CATALOG_DIR: dir,
+    HG_CUSTOMIZATION_DIR: dir,
+    HG_CUSTOMIZATION_PROJECT_LIBRARY: join(dir, 'shared'),
+    HG_CUSTOMIZATION_CATALOG_DIR: dir,
     HG_CUSTOMIZATION_RESEARCH: 'off',
   }
   await writeFile(join(dir, 'index.json'), '[]')

@@ -18,7 +18,7 @@ import type { RegistryEntry } from '../src/registry-contract.ts'
 import type { Workflow } from '../src/workflow.ts'
 import type { Skill } from '../contract.ts'
 
-const endpoint = '/api/preview/library'
+const endpoint = '/api/customization/library'
 const local = { kind: 'local' as const, source: 'sample' }
 const project = { ...local, scope: 'project' }
 const sample =
@@ -39,12 +39,12 @@ function fixture(t: TestContext) {
   const env = process.env
   process.env = {
     ...env,
-    HG_PREVIEW_DIR: home,
-    HG_PREVIEW_PROJECT_LIBRARY: shared,
-    HG_PREVIEW_IMPORT_DIR: imports,
-    HG_PREVIEW_IMPORT_BYTES: '1048576',
+    HG_CUSTOMIZATION_DIR: home,
+    HG_CUSTOMIZATION_PROJECT_LIBRARY: shared,
+    HG_CUSTOMIZATION_IMPORT_DIR: imports,
+    HG_CUSTOMIZATION_IMPORT_BYTES: '1048576',
   }
-  delete process.env.HG_PREVIEW_SKILL_PACKAGES
+  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
   const binary = Buffer.from([0, 255, 3, 4, 19])
   mkdirSync(join(folder, 'tests'), { recursive: true })
   mkdirSync(join(folder, 'scripts'))
@@ -87,7 +87,7 @@ function fixture(t: TestContext) {
     mkdirSync(info, { recursive: true })
     writeFileSync(join(info, 'METADATA'), 'Name: example-tool\nVersion: ' + version + '\n')
     writeFileSync(join(packages, 'example_tool.py'), 'raise RuntimeError("not imported")')
-    process.env.HG_PREVIEW_SKILL_PACKAGES = packages
+    process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = packages
   }
   return { root, home, folder, imports, shared, binary, publicFiles, prepare, start, ...start() }
 }
@@ -173,13 +173,13 @@ test('personal originals survive sharing and revision changes without entering t
   assert.equal(next.entries[0].componentSha256, entry.componentSha256)
   assert.notDeepEqual((await fx.get('/' + next.created[0] + '/originals')).rawPayload, first.rawPayload)
   await fx.close()
-  process.env.HG_PREVIEW_DIR = join(fx.root, 'peer')
+  process.env.HG_CUSTOMIZATION_DIR = join(fx.root, 'peer')
   const peer = fx.start()
   const peerDetail = await peer.get(path)
   assert.equal(peerDetail.statusCode, 200)
   assert.doesNotMatch(peerDetail.body, /input.dat|original\.py|\.env|hasOriginals/)
   assert.equal((await peer.get(original)).statusCode, 404)
-  process.env.HG_PREVIEW_DIR = fx.home
+  process.env.HG_CUSTOMIZATION_DIR = fx.home
   const resumed = fx.start()
   assert.equal((await resumed.post(entry.key + '/withdraw')).statusCode, 200)
   assert.deepEqual((await resumed.get(original)).rawPayload, first.rawPayload)
@@ -197,7 +197,7 @@ test('metadata-only package validation gates publication, use, release, ZIP and 
   const [draft]: RegistryEntry[] = reply.json().entries
   assert.equal(draft.availability?.status, 'blocked')
   assert.deepEqual(draft.component?.dependencies?.packages, [spec])
-  assert.match(draft.availability!.reasons.join(''), /HG_PREVIEW_SKILL_PACKAGES/)
+  assert.match(draft.availability!.reasons.join(''), /HG_CUSTOMIZATION_SKILL_PACKAGES/)
   const path = '/' + draft.key
   const skill: Skill = (await fx.get(path)).json().skill
   validateStoredComponent(skill)
@@ -260,7 +260,7 @@ test('metadata-only package validation gates publication, use, release, ZIP and 
   const [released] = JSON.parse(strFromU8(fx.publicFiles.get('/index.json')!)).entries
   assert.deepEqual(released.component.dependencies, active.dependencies)
 
-  delete process.env.HG_PREVIEW_SKILL_PACKAGES
+  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
   assert.equal(registryCatalog().length, 0)
   assert.throws(() => readPublished(draft.id), /第三方包/)
   assert.equal((await fx.get(path + '/download')).statusCode, 409)

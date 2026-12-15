@@ -15,7 +15,7 @@ import { readSkill, searchSkills } from '../src/catalog.ts'
 import { componentDigest } from '../src/components.ts'
 import { deliverBundle } from '../src/delivery.ts'
 
-const base = '/api/preview/library'
+const base = '/api/customization/library'
 const notice = readFileSync(resolve(import.meta.dirname, '../../LICENSE'), 'utf8')
 const md = (name: string, content = 'Sort the records.') =>
   '---\nname: ' + name + '\ndescription: Sort records\n---\n\n' + content + '\n'
@@ -27,12 +27,12 @@ function fixture(t: TestContext, github?: GitReader, remote?: ReleaseReader, arc
   const env = process.env
   process.env = {
     ...env,
-    HG_PREVIEW_DIR: root,
-    HG_PREVIEW_IMPORT_DIR: join(root, 'imports'),
-    HG_PREVIEW_PROJECT_LIBRARY: join(root, 'shared'),
-    HG_PREVIEW_IMPORT_BYTES: '1048576',
+    HG_CUSTOMIZATION_DIR: root,
+    HG_CUSTOMIZATION_IMPORT_DIR: join(root, 'imports'),
+    HG_CUSTOMIZATION_PROJECT_LIBRARY: join(root, 'shared'),
+    HG_CUSTOMIZATION_IMPORT_BYTES: '1048576',
   }
-  delete process.env.HG_PREVIEW_CATALOG_DIR
+  delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
   const start = () => {
     const app = Fastify()
     const records = {
@@ -140,7 +140,7 @@ test('project drafts stay private, published versions are shared and never inclu
   const { entries } = response.json()
   assert.equal(entries.length, 2)
   const one = entries.find((row: { name: string }) => row.name === 'one')
-  process.env.HG_PREVIEW_DIR = join(root, 'second-user')
+  process.env.HG_CUSTOMIZATION_DIR = join(root, 'second-user')
   const peer = start()
   try {
     assert.deepEqual((await peer.inject(base + '?runId=completed')).json().entries, [])
@@ -248,7 +248,7 @@ test('project peers can review matching versions concurrently without replacing 
   const { projectPost: post, root, start } = fixture(t)
   const draft = { kind: 'run', source: 'completed', scope: 'project', subdir: 'skills/one' }
   const [first] = (await post('import', draft)).json().entries
-  process.env.HG_PREVIEW_DIR = join(root, 'peer')
+  process.env.HG_CUSTOMIZATION_DIR = join(root, 'peer')
   const peer = start()
   try {
     const [other] = (
@@ -403,7 +403,7 @@ test('project context is mandatory for every project operation, including direct
     entries: [entry],
   } = (await projectPost('import', input)).json()
   assert.equal(entry.projectId, 'completed')
-  const catalog = '/api/preview/catalog'
+  const catalog = '/api/customization/catalog'
   const requested = catalog + '?id=' + encodeURIComponent(entry.id)
   assert.equal((await app.inject(requested + '&runId=child')).statusCode, 404)
   assert.deepEqual((await app.inject(base)).json().entries, [])
@@ -897,6 +897,6 @@ test('local and GitHub updates keep the declared type and reject missing, malfor
     assert.equal(update.json().created.length, 1)
     assert.equal(readSkill(row.id).kind, 'instruction')
   }
-  process.env.HG_PREVIEW_IMPORT_BYTES = String(Buffer.byteLength(files['SKILL.md']) + 1)
+  process.env.HG_CUSTOMIZATION_IMPORT_BYTES = String(Buffer.byteLength(files['SKILL.md']) + 1)
   for (const row of entries) assert.equal((await post(row.key + '/update')).statusCode, 400)
 })

@@ -37,9 +37,9 @@ async function fixture(t: TestContext) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   for (const [key, value] of Object.entries({
     HG_CUSTOMIZATION_RESEARCH: '',
-    HG_PREVIEW_DIR: dir,
+    HG_CUSTOMIZATION_DIR: dir,
     HG_CUSTOMIZATION_SEARCH_API_KEY: secret,
-    HG_PREVIEW_DOWNLOAD_BYTES: '',
+    HG_CUSTOMIZATION_DOWNLOAD_BYTES: '',
   })) {
     const prev = process.env[key]
     process.env[key] = value

@@ -1,7 +1,6 @@
 import { migrate } from './migrations.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
@@ -11,15 +10,14 @@ import { componentDigest, validateComponent, validateStoredComponent } from './c
 import { packageSnapshot } from './dependency-runtime.ts'
 import { availability, originalZip, verifyInventory } from './registry-inventory.ts'
 import type { RegistryEntry, ImportInput, RegistryDetail } from './registry-contract.ts'
+import { customizationHome } from './state-paths.ts'
 
-export const previewHome = () =>
-  resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
-export const importsRoot = () => resolve(process.env.HG_PREVIEW_IMPORT_DIR || join(previewHome(), 'imports'))
+export const importsRoot = () => resolve(process.env.HG_CUSTOMIZATION_IMPORT_DIR || join(customizationHome(), 'imports'))
 
 function roots() {
   return {
-    private: join(previewHome(), 'library'),
-    project: resolve(process.env.HG_PREVIEW_PROJECT_LIBRARY || join(previewHome(), 'project-library')),
+    private: join(customizationHome(), 'library'),
+    project: resolve(process.env.HG_CUSTOMIZATION_PROJECT_LIBRARY || join(customizationHome(), 'project-library')),
   }
 }
 

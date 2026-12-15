@@ -17,7 +17,7 @@ function label(value: unknown): value is string {
 
 function index() {
   try {
-    const root = realpathSync(process.env.HG_PREVIEW_CATALOG_DIR || bundled)
+    const root = realpathSync(process.env.HG_CUSTOMIZATION_CATALOG_DIR || bundled)
     const rows = JSON.parse(decode(read(join(root, 'index.json'))))
     if (!Array.isArray(rows)) throw new Error()
     const seen = new Set<string>()

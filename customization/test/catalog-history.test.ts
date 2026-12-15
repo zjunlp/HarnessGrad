@@ -21,11 +21,11 @@ function fixture(t: TestContext) {
   const saved = process.env
   process.env = {
     ...saved,
-    HG_PREVIEW_DIR: join(root, 'home'),
-    HG_PREVIEW_PROJECT_LIBRARY: join(root, 'shared'),
+    HG_CUSTOMIZATION_DIR: join(root, 'home'),
+    HG_CUSTOMIZATION_PROJECT_LIBRARY: join(root, 'shared'),
   }
-  delete process.env.HG_PREVIEW_CATALOG_DIR
-  delete process.env.HG_PREVIEW_SKILL_PACKAGES
+  delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
+  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
   const registry = new Registry()
   t.after(() => {
     registry.close()
@@ -86,12 +86,12 @@ test('blocked releases are hidden without silently promoting older versions', (t
   mkdirSync(info, { recursive: true })
   writeFileSync(join(info, 'METADATA'), 'Name: example-tool\nVersion: 1\n')
   writeFileSync(join(packages, 'example_tool.py'), 'raise RuntimeError("never execute")')
-  process.env.HG_PREVIEW_SKILL_PACKAGES = packages
+  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = packages
   const needsPackage = { runtime: { packages: ['example-tool'] } }
   const first = release('Old tool.', needsPackage)
   const middle = release('No packages.')
   const latest = release('New tool.', needsPackage)
-  delete process.env.HG_PREVIEW_SKILL_PACKAGES
+  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
 
   assert.deepEqual(registryCatalog(), [])
   const entries = registryCatalog(undefined, history)

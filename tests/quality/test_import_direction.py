@@ -280,10 +280,10 @@ EXTRACTED_UNIT_IMPORTS = {
         "__future__", "ast", "dataclasses", "hashlib", "json", "pathlib", "re",
         "console.common.path_policy", "console.runs.record_reader", "console.common.serialization"},
     "console/web/transport.py": {
-        "__future__", "http.server", "io", "ipaddress", "json", "pathlib", "re", "shutil", "urllib.parse",
+        "__future__", "http.server", "ipaddress", "json", "os", "pathlib", "re", "urllib.parse",
         "console.common.path_policy", "console.common.serialization"},
     "console/web/routes.py": {
-        "__future__", "dataclasses", "re", "tempfile", "typing", "urllib.parse"},
+        "__future__", "dataclasses", "re", "typing", "urllib.parse"},
     "console/web/submission.py": {
         "__future__", "dataclasses", "os", "typing", "urllib.parse"},
     "console/runs/health.py": {"console.runs.run_query", "shutil"},

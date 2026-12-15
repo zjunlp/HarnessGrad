@@ -16,7 +16,7 @@ function directory(t: TestContext) {
   const home = join(root, 'home')
   mkdirSync(home, { mode: 0o700 })
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  return { root, home, path: join(home, 'preview.sqlite') }
+  return { root, home, path: join(home, 'customization.sqlite') }
 }
 
 function job(id: string): Run {
@@ -201,11 +201,11 @@ test('after abrupt process exit, an offline restore preserves pending tickets bu
   ]) {
     const result = spawnSync(process.execPath, [join(import.meta.dirname, '../src/backup.ts'), ...args], {
       encoding: 'utf8',
-      env: { HOME: root, HG_PREVIEW_DIR: home },
+      env: { HOME: root, HG_CUSTOMIZATION_DIR: home },
     })
     assert.equal(result.status, 0, result.stderr)
   }
-  const recovered = new Records(join(destination, 'preview.sqlite'))
+  const recovered = new Records(join(destination, 'customization.sqlite'))
   t.after(() => recovered.close())
   assert.equal(recovered.get('claimed')?.stage, 'paused')
   assert.equal(recovered.get('claimed')?.resumable, true)
@@ -264,14 +264,14 @@ test('startup runs compatible pending work in FIFO order, skips incompatible dep
     },
   }
   const db = new Records(path)
-  const old = process.env.HG_PREVIEW_CONCURRENCY
-  process.env.HG_PREVIEW_CONCURRENCY = '1'
+  const old = process.env.HG_CUSTOMIZATION_CONCURRENCY
+  process.env.HG_CUSTOMIZATION_CONCURRENCY = '1'
   let flow: Workflow
   try {
     flow = new Workflow(runtime, db, engines)
   } finally {
-    if (old === undefined) delete process.env.HG_PREVIEW_CONCURRENCY
-    else process.env.HG_PREVIEW_CONCURRENCY = old
+    if (old === undefined) delete process.env.HG_CUSTOMIZATION_CONCURRENCY
+    else process.env.HG_CUSTOMIZATION_CONCURRENCY = old
   }
   t.after(async () => {
     await flow.close()

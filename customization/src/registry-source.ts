@@ -56,13 +56,13 @@ type GitResult = {
 export type GitReader = (path: string) => Promise<GitResult>
 
 export function importByteLimit() {
-  return Number(process.env.HG_PREVIEW_IMPORT_BYTES || 1024 * 1024)
+  return Number(process.env.HG_CUSTOMIZATION_IMPORT_BYTES || 1024 * 1024)
 }
 
 export function checkBytes(bytes: number) {
   const limit = importByteLimit()
   if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(bytes) || bytes > limit)
-    throw new Error('导入内容超出 HG_PREVIEW_IMPORT_BYTES 的字节限制。')
+    throw new Error('导入内容超出 HG_CUSTOMIZATION_IMPORT_BYTES 的字节限制。')
 }
 
 const host = 'api.github.com'

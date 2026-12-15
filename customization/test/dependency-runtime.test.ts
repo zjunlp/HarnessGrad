@@ -23,7 +23,7 @@ const code = `import os, sys
 from pathlib import Path
 import toy_dist
 assert toy_dist.__file__ == '/opt/skill-packages/toy_dist.py'
-assert not os.getenv('HG_PREVIEW_SKILL_PACKAGES')
+assert not os.getenv('HG_CUSTOMIZATION_SKILL_PACKAGES')
 assert not os.getenv('PACKAGE_FIXTURE_SENTINEL')
 assert not hasattr(sys, 'ran_pth')
 import socket
@@ -62,7 +62,7 @@ async function setup(t: TestContext) {
   await writeFile(join(dir, 'toy_dist.py'), source)
   await writeFile(join(dir, 'bad.pth'), 'import sys; sys.ran_pth = True\n')
   for (const [key, value] of Object.entries({
-    HG_PREVIEW_SKILL_PACKAGES: dir,
+    HG_CUSTOMIZATION_SKILL_PACKAGES: dir,
     PACKAGE_FIXTURE_SENTINEL: 'hidden-package-fixture',
   })) {
     const previous = process.env[key]
@@ -144,13 +144,13 @@ test('no implicit mounts, host lookup, startup hooks or symlinked metadata', asy
     direct,
     join(f.root, 'absent'),
   ]) {
-    process.env.HG_PREVIEW_SKILL_PACKAGES = path
+    process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = path
     const result = inspectPackages([requirement])
     assert.equal(result.configured, false)
     assert.deepEqual(result.missing, [requirement])
     assert.ok(!JSON.stringify(result).includes(f.root))
   }
-  process.env.HG_PREVIEW_SKILL_PACKAGES = f.dir
+  process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = f.dir
   const hook = join(f.dir, 'sitecustomize.py')
   await writeFile(hook, 'raise RuntimeError("startup hook")')
   assert.equal(inspectPackages([requirement]).configured, false)
@@ -158,8 +158,8 @@ test('no implicit mounts, host lookup, startup hooks or symlinked metadata', asy
   await unlink(f.meta)
   await symlink(join(f.dir, 'toy_dist.py'), f.meta)
   assert.equal(inspectPackages([requirement]).configured, false)
-  await assert.rejects(skillPackageMounts(f.root, [skill]), /HG_PREVIEW_SKILL_PACKAGES/)
-  delete process.env.HG_PREVIEW_SKILL_PACKAGES
+  await assert.rejects(skillPackageMounts(f.root, [skill]), /HG_CUSTOMIZATION_SKILL_PACKAGES/)
+  delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
   assert.deepEqual(inspectPackages([requirement]).missing, [requirement])
 })
 

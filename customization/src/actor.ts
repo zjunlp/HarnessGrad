@@ -272,7 +272,7 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   }
   for await (const line of createInterface({ input: child.stdout })) {
     // Consume only completed answer events. Never return stderr, raw command
-    // output, intermediate messages, or provider reasoning to the preview.
+    // output, intermediate messages, or provider reasoning to Console.
     try {
       const event = JSON.parse(line)
       const { type, item } = event
@@ -363,7 +363,7 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
       }
     }
     await writeFile(join(root, 'config.toml'), `model = ${JSON.stringify(model.model)}
-model_provider = "preview"
+model_provider = "customization"
 developer_instructions = "All task-specific inputs and any installed project Skills are in the prompt or under /work. Search only there for task materials. Other directories contain no additional business data."
 approval_policy = "never"
 web_search = "disabled"
@@ -376,8 +376,8 @@ apps = false
 plugins = false
 goals = false
 multi_agent = false
-[model_providers.preview]
-name = "preview"
+[model_providers.customization]
+name = "customization"
 base_url = "http://127.0.0.1:7240/v1"
 wire_api = "responses"
 request_max_retries = 0

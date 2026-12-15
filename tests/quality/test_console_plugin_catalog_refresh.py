@@ -1,6 +1,5 @@
 """Loopback regression tests for the nonblocking Console plugin catalog."""
 
-from http.client import HTTPConnection
 import json
 import os
 import threading
@@ -10,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from console import server
+from console_plugin_fixtures import get_json, plugin_port
 from harnessgrad.plugins import catalog, library
 
 
@@ -35,37 +35,18 @@ def official_index(tmp_path, name):
 
 
 @pytest.fixture
-def console(tmp_path, monkeypatch, unit_check_library):
+def console(tmp_path, monkeypatch, unit_check_library, plugin_port):
     shipped = tmp_path / "shipped.json"
     shipped.write_bytes(official_index(tmp_path, "shipped"))
     updated = official_index(tmp_path, "updated")
     monkeypatch.setattr(catalog, "_SHIPPED_INDEX", shipped)
     monkeypatch.setattr(server, "_plugin_catalog_refresh", catalog.OfficialCatalogRefresh())
     monkeypatch.setenv("HG_PLUGIN_LIBRARY", str(unit_check_library))
-    isolated_env = tmp_path / "domain-test.env"
-    isolated_env.touch()
-    monkeypatch.setenv("HG_CONSOLE_DOMAIN_ENV_FILE", str(isolated_env))
-    monkeypatch.delenv("HG_PLUGIN_CATALOG_OFFLINE", raising=False)
-
-    httpd = server.ConsoleServer(("127.0.0.1", 0), server.Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield SimpleNamespace(port=httpd.server_port, root=unit_check_library, updated=updated)
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join(timeout=TIMEOUT)
+    return SimpleNamespace(port=plugin_port, root=unit_check_library, updated=updated)
 
 
 def get(port, query=""):
-    conn = HTTPConnection("127.0.0.1", port, timeout=TIMEOUT)
-    try:
-        conn.request("GET", PATH + query)
-        response = conn.getresponse()
-        return response.status, json.loads(response.read())
-    finally:
-        conn.close()
+    return get_json(port, PATH + query)
 
 
 def refs(payload):
@@ -171,6 +152,16 @@ def test_failure_retains_catalog_and_manual_refresh_bypasses_cooldown(console, t
     assert calls == [catalog._INDEX_URL] * 3
 
 
+def test_missing_explicit_plugin_environment_does_not_fall_back_to_worktree(console, tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "PLATFORM_ROOT", tmp_path)
+    (tmp_path / ".env").write_text("HG_PLUGIN_CATALOG_OFFLINE=1\n", encoding="utf-8")
+    monkeypatch.setenv("HG_CONSOLE_PLUGIN_ENV_FILE", str(tmp_path / "missing.env"))
+    assert get(console.port) == (503, {"error": "plugin-library-unavailable"})
+    assert get_json(console.port, "/api/plugins/detail?ref=" + LOCAL_REF) == (
+        503, {"error": "plugin-library-unavailable"}
+    )
+
+
 @pytest.mark.parametrize("environment_source", ["process", "explicit", "worktree"])
 def test_offline_console_never_refreshes(console, tmp_path, monkeypatch, environment_source):
     called = threading.Event()
@@ -182,12 +173,12 @@ def test_offline_console_never_refreshes(console, tmp_path, monkeypatch, environ
     monkeypatch.setattr(catalog, "_fetch", fetch)
     if environment_source == "worktree":
         monkeypatch.setattr(server, "PLATFORM_ROOT", tmp_path)
-        monkeypatch.delenv("HG_CONSOLE_DOMAIN_ENV_FILE")
+        monkeypatch.delenv("HG_CONSOLE_PLUGIN_ENV_FILE")
         (tmp_path / ".env").write_text("HG_PLUGIN_CATALOG_OFFLINE=1\n", encoding="utf-8")
     elif environment_source == "explicit":
         env_file = tmp_path / "console.env"
         env_file.write_text("HG_PLUGIN_CATALOG_OFFLINE=1\n", encoding="utf-8")
-        monkeypatch.setenv("HG_CONSOLE_DOMAIN_ENV_FILE", str(env_file))
+        monkeypatch.setenv("HG_CONSOLE_PLUGIN_ENV_FILE", str(env_file))
     else:
         monkeypatch.setenv("HG_PLUGIN_CATALOG_OFFLINE", "1")
 

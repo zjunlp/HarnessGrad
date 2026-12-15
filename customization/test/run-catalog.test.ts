@@ -32,10 +32,10 @@ function session(runCatalog: RunCatalog) {
 }
 
 test('a run freezes the initial allowlist and atomically adds private copies of checked releases', (t) => {
-  const previous = process.env.HG_PREVIEW_CATALOG_DIR
-  delete process.env.HG_PREVIEW_CATALOG_DIR
+  const previous = process.env.HG_CUSTOMIZATION_CATALOG_DIR
+  delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
   t.after(() => {
-    if (previous !== undefined) process.env.HG_PREVIEW_CATALOG_DIR = previous
+    if (previous !== undefined) process.env.HG_CUSTOMIZATION_CATALOG_DIR = previous
   })
   const snapshot = catalog()
   const local = snapshot[0].id

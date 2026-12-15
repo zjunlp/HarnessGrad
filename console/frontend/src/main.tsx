@@ -3,9 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { ToastProvider } from './components/primitives/Toast';
 import { consolePage, useConsoleLocation, type ConsolePage } from './core/navigation';
 import { PreferencesProvider, useI18n } from './core/preferences';
-import PreviewPage from './pages/preview/PreviewPage';
-import PreviewLibraryPage from './pages/preview/PreviewLibraryPage';
-import DomainPage from './pages/domain/DomainPage';
+import CustomizationPage from './pages/customization/CustomizationPage';
+import CustomizationLibraryPage from './pages/customization/CustomizationLibraryPage';
 import EvidencePage from './pages/evidence/EvidencePage';
 import LaunchWorkspace from './pages/experiments/LaunchWorkspace';
 import HarnessPage from './pages/harness/HarnessPage';
@@ -20,13 +19,14 @@ import './styles.css';
 // Page shells can render on the first navigation frame. Heavy widgets and
 // data load within their page so the content region never loses its layout.
 const pages: Record<ConsolePage, ComponentType> = {
-  domain: DomainPage,
+  domain: CustomizationPage,
   evidence: EvidencePage,
   evolve: EvolvePage,
   harness: HarnessPage,
   launch: LaunchWorkspace,
-  plugins: PluginLibraryPage,
+  plugins: CustomizationLibraryPage,
   runs: RunsPage,
+  standalone: PluginLibraryPage,
   submit: LaunchWorkspace,
   trace: TracePage,
   version: VersionPage,
@@ -56,9 +56,7 @@ function Console() {
   const url = useConsoleLocation();
   const { t } = useI18n();
   const route = consolePage(url) ?? 'runs';
-  const preview = url.searchParams.get('preview') === '1';
-  const Page = preview && route === 'domain' ? PreviewPage
-    : preview && route === 'plugins' ? PreviewLibraryPage : pages[route];
+  const Page = pages[route];
   return (
     <Shell page={route}>
       <PageBoundary key={route} message={t('This page couldn’t load.', '此页面加载失败。')}

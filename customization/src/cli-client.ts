@@ -2,16 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { link, lstat, open, unlink } from 'node:fs/promises'
 import { request, type IncomingMessage } from 'node:http'
-import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { json } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import type { Run } from '../contract.ts'
+import { customizationHome } from './state-paths.ts'
 
 export class CliError extends Error {}
 
-export const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
+export const home = customizationHome()
 export const descriptor = join(home, 'service.json')
 
 export async function privateDirectory(path: string) {
@@ -47,7 +47,7 @@ async function serviceSocket(): Promise<string> {
     }
   } catch (error) {
     if (error instanceof CliError) throw error
-    throw new CliError('无法确认本地服务，请检查 HG_PREVIEW_DIR 和 service.json，确认服务已启动。')
+    throw new CliError('无法确认本地服务，请检查 HG_CUSTOMIZATION_DIR 和 service.json，确认服务已启动。')
   }
 }
 
@@ -65,7 +65,7 @@ async function response(path: string, body?: object) {
         socketPath,
         agent: false,
         method: payload ? 'POST' : 'GET',
-        path: '/api/preview' + path,
+        path: '/api/customization' + path,
         headers: payload
           ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
           : {},

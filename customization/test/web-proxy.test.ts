@@ -61,7 +61,7 @@ function setup(t: TestContext) {
   delete process.env.HG_CUSTOMIZATION_RESEARCH
   delete process.env.HG_CUSTOMIZATION_RESEARCH_BLOCKLIST
   delete process.env.HG_CUSTOMIZATION_WEB_PROXY
-  process.env.HG_PREVIEW_DIR = dir
+  process.env.HG_CUSTOMIZATION_DIR = dir
   process.env.HG_CUSTOMIZATION_SEARCH_PROVIDER = 'brave'
   process.env.HG_CUSTOMIZATION_SEARCH_API_KEY = marker
   const sources: Source[] = []

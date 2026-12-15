@@ -24,9 +24,9 @@ async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'hg-receipts-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   for (const [key, value] of Object.entries({
-    HG_PREVIEW_DIR: dir,
+    HG_CUSTOMIZATION_DIR: dir,
     HG_CUSTOMIZATION_RESEARCH: '',
-    HG_PREVIEW_DOWNLOAD_BYTES: '',
+    HG_CUSTOMIZATION_DOWNLOAD_BYTES: '',
   })) {
     const previous = process.env[key]
     process.env[key] = value
@@ -135,7 +135,7 @@ test('Console reads only the exact public passage and rejects changed or private
   const read = (key: string, runId = run.id) =>
     app.inject({
       method: 'GET',
-      url: '/api/preview/runs/' + runId + '/passages/' + key,
+      url: '/api/customization/runs/' + runId + '/passages/' + key,
     })
   const saved = await read(evidenceId)
   assert.equal(saved.statusCode, 200)

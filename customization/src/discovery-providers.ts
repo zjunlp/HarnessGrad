@@ -258,7 +258,7 @@ export async function searchProvider(
         clawHub,
       )
     case 'skillnet': {
-      const base = process.env.HG_PREVIEW_SKILLNET_URL || 'https://api-skillnet.openkg.cn'
+      const base = process.env.HG_CUSTOMIZATION_SKILLNET_URL || 'https://api-skillnet.openkg.cn'
       const data = await get(base.replace(/\/+$/, '') + '/v1/search', { q, mode: 'keyword' })
       const hits = results(data.success === true && data.data, skillNet)
       if (manualSkillNet()) for (const hit of hits) hit.signals = { ...hit.signals, transport: 'HTTP' }

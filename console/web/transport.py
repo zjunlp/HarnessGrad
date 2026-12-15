@@ -4,13 +4,11 @@ Business endpoints are capabilities supplied by the composition root. No server
 or application service is imported here.
 """
 from __future__ import annotations
-from io import SEEK_END
 import ipaddress
 import json
 import os
 import pathlib
 import re
-import shutil
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import unquote, urlparse
 from console.common.path_policy import within
@@ -52,16 +50,6 @@ class HttpTransport(BaseHTTPRequestHandler):
         try:
             self._response_headers(status, ctype, len(body), cache_control, disposition)
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-
-
-    def _send_file(self, stream, *, ctype: str, disposition: str) -> None:
-        length = stream.seek(0, SEEK_END)
-        stream.seek(0)
-        try:
-            self._response_headers(200, ctype, length, None, disposition)
-            shutil.copyfileobj(stream, self.wfile)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -149,8 +137,8 @@ def post_framing(self) -> bool:
         self._error('bad-length', 400)
         return False
     limit = 1024 * 1024
-    if getattr(self, "path", "").startswith("/api/preview/") and os.environ.get("HG_PREVIEW_SOCKET"):
-        limit = int(os.environ.get("HG_PREVIEW_BODY_BYTES", limit))
+    if getattr(self, "path", "").startswith("/api/customization/") and os.environ.get("HG_CUSTOMIZATION_SOCKET"):
+        limit = int(os.environ.get("HG_CUSTOMIZATION_BODY_BYTES", limit))
     if int(lengths[0]) > limit:
         self.close_connection = True
         self._error('payload-too-large', 413)

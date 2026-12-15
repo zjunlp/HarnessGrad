@@ -2,21 +2,22 @@
 
 import pytest
 
+from test_console_plugins_browser import STANDALONE_LIBRARY
 from test_console_ux_browser import BASE, chromium, desktop, playwright
 
 
 @pytest.mark.parametrize("reduced_motion", ["no-preference", "reduce"])
-def test_advanced_dialog_preserves_focus_with_or_without_motion(desktop, reduced_motion):
+def test_customization_settings_dialog_preserves_focus_with_or_without_motion(desktop, reduced_motion):
     page = desktop
     page.emulate_media(reduced_motion=reduced_motion)
     page.goto(BASE + "/domain.html")
-    panel = page.locator("#domain-advanced")
-    opener = page.locator("#domain-advanced-button")
+    panel = page.locator("#customization-settings")
+    opener = page.locator("#customization-environment-trigger")
     playwright.expect(panel).to_be_hidden()
 
     opener.focus()
     opener.press("Enter")
-    playwright.expect(panel.get_by_role("button", name="Close advanced settings")).to_be_visible()
+    playwright.expect(panel.get_by_role("button", name="Close", exact=True)).to_be_visible()
     assert panel.evaluate("element => element.matches(':modal') && element.contains(document.activeElement)")
     durations = panel.evaluate("element => getComputedStyle(element).transitionDuration.split(',').map(parseFloat)")
     if reduced_motion == "reduce":
@@ -33,7 +34,7 @@ def test_advanced_dialog_preserves_focus_with_or_without_motion(desktop, reduced
 def test_notification_dismissal_respects_motion_preference(desktop, reduced_motion):
     page = desktop
     page.emulate_media(reduced_motion=reduced_motion)
-    page.goto(BASE + "/plugins.html")
+    page.goto(BASE + STANDALONE_LIBRARY)
     page.get_by_role("button", name="View details for ocean-notes", exact=True).click()
     drawer = page.get_by_role("dialog", name="ocean-notes", exact=True)
     drawer.get_by_role("button", name="Copy plugin reference").click()

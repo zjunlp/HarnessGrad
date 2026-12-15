@@ -11,6 +11,7 @@ from console.web.transport import static_path
 playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
 HOST = "http://console.test"
+STANDALONE_LIBRARY = "/plugins.html?library=standalone"
 
 
 def plugin(ref, description, domain, category, kind, *, official=True, local=True, conflict=False, spdx="MIT"):
@@ -94,7 +95,7 @@ def library():
 
                 page.route("**/*", serve)
                 with page.expect_request("**/api/plugins"):
-                    page.goto(HOST + "/plugins.html" + query)
+                    page.goto(HOST + STANDALONE_LIBRARY + query)
                 return page, requests
 
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -200,7 +201,7 @@ def test_plugin_library_filters_and_switches_desktop_views(library):
 
 def test_plugin_drawer_browses_filtered_results_without_leaving_the_drawer(library):
     tides_detail = {**TIDES, "components": []}
-    page, _ = library(plugins=PLUGINS[:3], additional_details={TIDES["ref"]: tides_detail}, query="?q=ocean&view=list")
+    page, _ = library(plugins=PLUGINS[:3], additional_details={TIDES["ref"]: tides_detail}, query="&q=ocean&view=list")
     expect = playwright.expect
     opener = entry(page, OCEAN).get_by_role("button", name="View details for ocean-notes")
     opener.press("Enter")
@@ -222,7 +223,9 @@ def test_plugin_drawer_browses_filtered_results_without_leaving_the_drawer(libra
     expect(next_plugin).to_be_disabled()
     expect(next_plugin).to_be_focused()
     expect(drawer.get_by_text(TIDES["ref"], exact=True)).to_be_visible()
-    assert parse_qs(urlsplit(page.url).query) == {"q": ["ocean"], "view": ["list"], "ref": [TIDES["ref"]]}
+    assert parse_qs(urlsplit(page.url).query) == {
+        "library": ["standalone"], "q": ["ocean"], "view": ["list"], "ref": [TIDES["ref"]],
+    }
     page.keyboard.press("ArrowRight")
     expect(heading).to_have_text("ocean-tides")
 
@@ -248,7 +251,7 @@ def test_plugin_drawer_browses_filtered_results_without_leaving_the_drawer(libra
     page.go_back()
     expect(drawer).to_be_hidden()
     expect(opener).to_be_focused()
-    assert parse_qs(urlsplit(page.url).query) == {"q": ["ocean"], "view": ["list"]}
+    assert parse_qs(urlsplit(page.url).query) == {"library": ["standalone"], "q": ["ocean"], "view": ["list"]}
     page.go_forward()
     expect(heading).to_have_text("ocean-tides")
     page.keyboard.press("Escape")
@@ -258,7 +261,7 @@ def test_plugin_drawer_browses_filtered_results_without_leaving_the_drawer(libra
 
 
 def test_plugin_drawer_deep_link_can_open_an_excluded_plugin(library):
-    page, _ = library(query="?q=river&ref=coastlab%2Focean-notes%401.2.3")
+    page, _ = library(query="&q=river&ref=coastlab%2Focean-notes%401.2.3")
     expect = playwright.expect
     drawer = page.get_by_role("dialog", name="ocean-notes")
     expect(drawer).to_be_visible()
@@ -269,7 +272,7 @@ def test_plugin_drawer_deep_link_can_open_an_excluded_plugin(library):
     page.keyboard.press("Escape")
     expect(drawer).to_be_hidden()
     expect(entry(page, RIVER)).to_be_visible()
-    assert parse_qs(urlsplit(page.url).query) == {"q": ["river"]}
+    assert parse_qs(urlsplit(page.url).query) == {"library": ["standalone"], "q": ["river"]}
 
 
 def test_plugin_library_copies_versioned_reference_and_restores_drawer_focus(library):

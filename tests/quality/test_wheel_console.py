@@ -48,10 +48,13 @@ def test_wheel_console_without_checkout(tmp_path):
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
         assert {"console/server.py", "console/runs/record_reader.py", "console/submission/service.py",
-                "console/runs/evidence_service.py", "console/customization/workflow.py",
-                "console/customization/model_probe.py",
+                "console/runs/evidence_service.py", "console/customization/proxy.py",
+                "harnessgrad/entrypoints/customization_plugins.py", "harnessgrad/customization/text_edit/patch.py",
                 "console/static/dist/index.html", "console/static/dist/third-party-licenses.md",
                 "console/static/dist/echarts-notice.txt", "console/static/personal.html", "console/LICENSE-DSH"} <= names
+        assert {name for name in names if name.startswith("console/customization/")} == {
+            "console/customization/proxy.py",
+        }
         expected_static = {p.relative_to(ROOT).as_posix() for p in (ROOT / "console/static").rglob("*")
                            if p.is_file()}
         assert {name for name in names if name.startswith("console/static/")} == expected_static
@@ -141,9 +144,8 @@ with patch.object(server, 'guard_launch', return_value=(200, {})), \
 assert code == 202 and spawn.called
 assert server.LAUNCH_LOG.is_file() and (server.STATE_ROOT / result['log']).is_file()
 assert result['argv'][result['argv'].index('--work-root') + 1] == str(expected / 'work')
-assert server.DOMAIN_RUNS == expected / 'domain-runs'
 assert not any(p.is_relative_to(server.PLATFORM) for p in
-    (server.SETTINGS, server.CANDIDATES, server.DOMAIN_RUNS, server.LAUNCH_DIR, server.LAUNCH_LOG))
+    (server.SETTINGS, server.CANDIDATES, server.LAUNCH_DIR, server.LAUNCH_LOG))
 """
     try:
         run([python, "-I", "-B", "-c", state_check])
@@ -179,7 +181,8 @@ thread.start()
 try:
     base = "http://127.0.0.1:%s" % httpd.server_port
     pages = []
-    for path in ("/", "/domain.html?run=fixture", "/harness.html?mode=build", "/trace.html?run=fixture&round=0",
+    for path in ("/", "/domain.html", "/plugins.html", "/plugins.html?library=standalone",
+                 "/harness.html?mode=build", "/trace.html?run=fixture&round=0",
                  "/evolve.html", "/launch.html", "/submit.html", "/evidence.html"):
         with urllib.request.urlopen(base + path) as response:
             assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
@@ -190,7 +193,7 @@ try:
     for asset in assets:
         with urllib.request.urlopen(base + asset) as response:
             assert response.status == 200 and response.read() and "immutable" in response.headers["Cache-Control"]
-    for obsolete in ("/console.js", "/domain.js", "/not-a-page", "/api/no-such-path"):
+    for obsolete in ("/console.js", "/domain.js", "/not-a-page", "/api/no-such-path", "/api/domain"):
         try:
             urllib.request.urlopen(base + obsolete)
             raise AssertionError(obsolete)
@@ -202,9 +205,6 @@ try:
             assert response.status == 200 and asset
         with urllib.request.urlopen(base + legacy) as response:
             assert response.status == 200 and response.read() == asset
-    with urllib.request.urlopen(base + "/api/domain") as response:
-        assert json.load(response) == {"runs": []}
-    assert not server.DOMAIN_RUNS.exists()
     before_candidates = sorted(str(path) for path in server.CANDIDATES.rglob('*'))
     with patch.object(server.subprocess, 'run', side_effect=AssertionError('editor preflight must not execute a process')):
         with urllib.request.urlopen(base + '/api/workbench/capabilities') as response:
@@ -279,12 +279,10 @@ if custom:
     root = Path(custom)
     assert server.STATE_ROOT == root
     assert server.CANDIDATES == root / 'candidates'
-    assert server.DOMAIN_RUNS == root / 'domain-runs'
     assert server.ASSISTANT_THREADS == root / '.local/assistant-threads.json'
 else:
     assert server.STATE_ROOT == server.ROOT
     assert server.CANDIDATES == server.PLATFORM_ROOT / 'data/candidates'
-    assert server.DOMAIN_RUNS == Path.home() / '.local/state/harnessgrad/console/domain-runs'
 assert not Path(os.environ['HOME'], 'custom').exists()
 """
     for custom in (False, True):

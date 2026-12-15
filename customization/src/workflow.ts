@@ -39,11 +39,11 @@ function startOperation({ operationId, ...payload }: StartRequest) {
 }
 
 function concurrency() {
-  const raw = process.env.HG_PREVIEW_CONCURRENCY?.trim()
+  const raw = process.env.HG_CUSTOMIZATION_CONCURRENCY?.trim()
   if (!raw) return Infinity
   const value = Number(raw)
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1)
-    throw new Error('HG_PREVIEW_CONCURRENCY 需要正整数，留空表示不限同时运行的任务数')
+    throw new Error('HG_CUSTOMIZATION_CONCURRENCY 需要正整数，留空表示不限同时运行的任务数')
   return value
 }
 

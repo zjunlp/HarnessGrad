@@ -9,11 +9,11 @@ import { readSkill } from '../src/catalog.ts'
 // Scope published entries to a fresh registry for each test process.
 const library = await mkdtemp(join(tmpdir(), 'hg-design-test-'))
 const saved = {
-  HG_PREVIEW_DIR: process.env.HG_PREVIEW_DIR,
-  HG_PREVIEW_CATALOG_DIR: process.env.HG_PREVIEW_CATALOG_DIR,
+  HG_CUSTOMIZATION_DIR: process.env.HG_CUSTOMIZATION_DIR,
+  HG_CUSTOMIZATION_CATALOG_DIR: process.env.HG_CUSTOMIZATION_CATALOG_DIR,
 }
-process.env.HG_PREVIEW_DIR = library
-delete process.env.HG_PREVIEW_CATALOG_DIR
+process.env.HG_CUSTOMIZATION_DIR = library
+delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
 after(async () => {
   for (const [key, value] of Object.entries(saved)) {
     if (value === undefined) delete process.env[key]

@@ -397,7 +397,7 @@ export async function runExperiment(
     run.decision = summary.decision
     run.conclusion = summary.conclusion
     run.stage = 'ready'
-    run.downloadUrl = '/api/preview/runs/' + run.id + '/download'
+    run.downloadUrl = '/api/customization/runs/' + run.id + '/download'
     run.restored = true
     log('service', '重装检查通过，已保存本次对照与交付包', { zip: archive })
   } catch (error) {

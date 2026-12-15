@@ -78,15 +78,15 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
     planner: planner.model,
     actor: actor.model,
   }
-  if (missing.length) status.problem = '请在快速定制服务中配置好' + missing.join('、')
-  const seconds = process.env.HG_PREVIEW_TIMEOUT_SECONDS?.trim()
+  if (missing.length) status.problem = '请在定制设置中配置' + missing.join('、')
+  const seconds = process.env.HG_CUSTOMIZATION_TIMEOUT_SECONDS?.trim()
   const timeoutMs = seconds ? Number(seconds) * 1000 : undefined
   // Node timers use signed 32-bit millisecond delays.
   if (
     timeoutMs !== undefined &&
     (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1)
   )
-    throw new Error('HG_PREVIEW_TIMEOUT_SECONDS 超出 Node 定时器的有效范围')
+    throw new Error('HG_CUSTOMIZATION_TIMEOUT_SECONDS 超出 Node 定时器的有效范围')
   // Model names alone do not identify an endpoint. Keep private addresses and
   // rotatable credentials out of run records and calculate this once per config.
   const modelRoute = createHash('sha256')

@@ -6,7 +6,7 @@ import type { ImportInput } from './registry-contract.ts'
 import { RequestError, type Workflow } from './workflow.ts'
 import type { Registry } from './registry-store.ts'
 
-const root = '/api/preview/discovery'
+const root = '/api/customization/discovery'
 export function registerDiscovery(
   app: FastifyInstance,
   flow: Workflow,

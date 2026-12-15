@@ -9,7 +9,7 @@ import {
   statSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
@@ -18,6 +18,7 @@ import { Settings } from './settings.ts'
 import { privateDirectory } from './cli-client.ts'
 import { installations } from './codex.ts'
 import { piVersions } from './pi-runtime.ts'
+import { customizationHome, runDatabase } from './state-paths.ts'
 
 export type DeploymentCheck = {
   id: string
@@ -83,7 +84,7 @@ async function stateDirectory(home: string) {
   if (parent === home) {
     await privateDirectory(home)
     // Never open the database, its WAL or the service descriptor.
-    const db = join(home, 'preview.sqlite')
+    const db = join(home, runDatabase)
     const info = lstatSync(db, { throwIfNoEntry: false })
     if (info) {
       if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 || info.mode & 0o077)
@@ -99,7 +100,7 @@ function sqliteProbe(home: string, parent: string) {
   // Resolve existing parents before comparing paths, including symlinked TMPDIRs.
   const state = parent === home ? realpathSync(home) : home
   if (temp === state || temp.startsWith(state + '/')) throw new Error()
-  const probe = mkdtempSync(join(temp, 'hg-preview-sqlite-check-'))
+  const probe = mkdtempSync(join(temp, 'hg-customization-sqlite-check-'))
   try {
     const file = join(probe, 'probe.sqlite')
     const writer = new DatabaseSync(file)
@@ -137,7 +138,7 @@ assert json.loads(p.read_text()) == rows
 `
 
 async function python(codexBin: string | undefined, systemPython: boolean) {
-  const packages = !systemPython && !!process.env.HG_PREVIEW_ANALYSIS_PACKAGES?.trim()
+  const packages = !systemPython && !!process.env.HG_CUSTOMIZATION_ANALYSIS_PACKAGES?.trim()
   const code =
     standardTest + (packages ? 'assert "/opt/packages" in sys.path and os.path.isdir("/opt/packages")\n' : '')
   const tool = analysisTool({
@@ -156,7 +157,7 @@ async function python(codexBin: string | undefined, systemPython: boolean) {
 }
 
 function consoleFiles() {
-  const python = process.env.HG_PREVIEW_PYTHON || 'python3'
+  const python = process.env.HG_CUSTOMIZATION_PYTHON || 'python3'
   const options = python.includes('/')
     ? [python]
     : (process.env.PATH ?? '').split(':').map((dir) => join(dir, python))
@@ -177,10 +178,10 @@ function consoleFiles() {
 }
 
 function limits() {
-  const seconds = process.env.HG_PREVIEW_TIMEOUT_SECONDS?.trim()
+  const seconds = process.env.HG_CUSTOMIZATION_TIMEOUT_SECONDS?.trim()
   const ms = Number(seconds) * 1000
   if (seconds && (!Number.isSafeInteger(ms) || ms < 1 || ms > 2 ** 31 - 1)) throw new Error()
-  for (const key of ['HG_PREVIEW_IMPORT_BYTES', 'HG_PREVIEW_DOWNLOAD_BYTES']) {
+  for (const key of ['HG_CUSTOMIZATION_IMPORT_BYTES', 'HG_CUSTOMIZATION_DOWNLOAD_BYTES']) {
     const value = process.env[key]
     if (value && (!Number.isSafeInteger(Number(value)) || Number(value) < 1)) throw new Error()
   }
@@ -221,17 +222,17 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
     await probe(
       'console',
       'Console 入口或解释器不可用',
-      '核对 HG_PREVIEW_PYTHON，检查 console/static/dist/index.html 并按需构建前端。',
+      '核对 HG_CUSTOMIZATION_PYTHON，检查 console/static/dist/index.html 并按需构建前端。',
       consoleFiles,
     )
 
-  const home = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
+  const home = customizationHome()
   let parent: string | undefined
   let models = process.env
   await probe(
     'storage',
     '状态目录、数据库或定制设置检查失败',
-    '核对 HG_PREVIEW_DIR，目录由服务用户独占且权限为 0700，已有 preview.sqlite 和 settings.json 应为 0600 普通文件，设置格式需有效。',
+    '核对 HG_CUSTOMIZATION_DIR，目录由服务用户独占且权限为 0700，已有 customization.sqlite 和 settings.json 应为 0600 普通文件，设置格式需有效。',
     async () => {
       const state = await stateDirectory(home)
       if (state.exists) models = new Settings(home).current
@@ -248,7 +249,7 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
           id: 'sqlite',
           status: 'warning',
           message: '临时 SQLite WAL 检查通过，状态目录位于另一文件系统',
-          fix: '将 TMPDIR 指向与 HG_PREVIEW_DIR 同一文件系统上的独立目录后重试。',
+          fix: '将 TMPDIR 指向与 HG_CUSTOMIZATION_DIR 同一文件系统上的独立目录后重试。',
         })
     } catch {
       fail(
@@ -306,21 +307,21 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
   await probe(
     'sandbox',
     '系统 Python 隔离实测失败',
-    '检查 HG_BWRAP_BIN、用户命名空间、/usr/bin/python3、libseccomp.so.2 和 HG_PREVIEW_ANALYSIS_* 资源设置。',
+    '检查 HG_BWRAP_BIN、用户命名空间、/usr/bin/python3、libseccomp.so.2 和 HG_CUSTOMIZATION_ANALYSIS_* 资源设置。',
     () => python(analysisBin, true),
   )
-  if (process.env.HG_PREVIEW_ANALYSIS_PACKAGES?.trim() || process.env.HG_PREVIEW_ANALYSIS_PYTHON?.trim())
+  if (process.env.HG_CUSTOMIZATION_ANALYSIS_PACKAGES?.trim() || process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON?.trim())
     await probe(
       'analysis',
       '可选分析环境实测失败',
-      '检查 HG_PREVIEW_ANALYSIS_PYTHON、HG_PREVIEW_ANALYSIS_PACKAGES 的绝对路径和资源设置。',
+      '检查 HG_CUSTOMIZATION_ANALYSIS_PYTHON、HG_CUSTOMIZATION_ANALYSIS_PACKAGES 的绝对路径和资源设置。',
       () => python(analysisBin, false),
     )
   else skip('analysis', '分析环境沿用已检查的系统 Python')
   await probe(
     'limits',
     '运行时限或容量设置无效',
-    '检查 HG_PREVIEW_TIMEOUT_SECONDS、HG_PREVIEW_IMPORT_BYTES 和 HG_PREVIEW_DOWNLOAD_BYTES。',
+    '检查 HG_CUSTOMIZATION_TIMEOUT_SECONDS、HG_CUSTOMIZATION_IMPORT_BYTES 和 HG_CUSTOMIZATION_DOWNLOAD_BYTES。',
     limits,
   )
   const complete = ['HG_CUSTOMIZATION_', 'HG_CUSTOMIZATION_ACTOR_'].every((prefix) =>

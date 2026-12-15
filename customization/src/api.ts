@@ -135,10 +135,10 @@ export function api(flow: Workflow, settings?: Settings) {
     forceCloseConnections: true,
     logger: false,
     // Console's default JSON budget, with room for a base64-encoded upload.
-    bodyLimit: Math.max(1024 * 1024, 2 * Number(process.env.HG_PREVIEW_IMPORT_BYTES || 1024 * 1024)),
+    bodyLimit: Math.max(1024 * 1024, 2 * Number(process.env.HG_CUSTOMIZATION_IMPORT_BYTES || 1024 * 1024)),
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
   })
-  const root = '/api/preview'
+  const root = '/api/customization'
   const records = flow.records
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof RequestError) return reply.code(err.statusCode).send({ message: err.message })

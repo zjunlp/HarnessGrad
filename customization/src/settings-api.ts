@@ -8,7 +8,7 @@ import { SettingsError, type Settings } from './settings.ts'
 import { RequestError, type Workflow } from './workflow.ts'
 import type { SettingsTarget } from './settings-contract.ts'
 
-const path = '/api/preview/settings'
+const path = '/api/customization/settings'
 
 export function registerSettings(app: FastifyInstance, flow: Workflow, settings: Settings) {
   function preview(body: unknown, testing = false) {

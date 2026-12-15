@@ -19,7 +19,7 @@ import { SubmissionIssue } from '../src/planner.ts'
 import { createTask } from '../src/task-review.ts'
 import type { Run, Answer, Check, Skill, Verdict } from '../contract.ts'
 
-const runs = '/api/preview/runs'
+const runs = '/api/customization/runs'
 const model = { model: 'fixture', baseUrl: 'https://example.invalid', apiKey: 'secret-fixture-key' }
 const plan = {
   name: 'sort-tickets',
@@ -119,8 +119,8 @@ function scriptedAgent(decide: typeof design, visible: string[]): Pick<Engines, 
 }
 
 async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: typeof design } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'hg-quick-test-'))
-  const db = join(dir, 'preview.db')
+  const dir = await mkdtemp(join(tmpdir(), 'hg-customization-test-'))
+  const db = join(dir, 'customization.db')
   const records = new Records(db)
   const runtime: Runtime = {
     planner: model,
@@ -215,7 +215,7 @@ test('answers stay separate, both actors receive the same input, export is verif
   assert.ok(!strFromU8(files[path]).includes(example.trial))
   const events = await app.inject({ url: runs + '/' + id + '/events' })
   assert.equal(JSON.parse(events.body.slice(6)).stage, 'ready')
-  for (const result of [events, posted, await app.inject({ url: '/api/preview/status' })]) {
+  for (const result of [events, posted, await app.inject({ url: '/api/customization/status' })]) {
     assert.ok(!result.body.includes(model.apiKey))
   }
   const next = await app.inject({
@@ -869,7 +869,7 @@ test('component removal compares the full combination against the remainder, wit
 test('history is opt-in, and withdrawing an inspected release leaves the session usable', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hg-history-'))
   const env = process.env
-  process.env = { ...env, HG_PREVIEW_DIR: root, HG_PREVIEW_PROJECT_LIBRARY: join(root, 'shared') }
+  process.env = { ...env, HG_CUSTOMIZATION_DIR: root, HG_CUSTOMIZATION_PROJECT_LIBRARY: join(root, 'shared') }
   const registry = new Registry()
   t.after(async () => {
     registry.close()
@@ -911,7 +911,7 @@ test('history is opt-in, and withdrawing an inspected release leaves the session
       await call('finish', { candidate: 1, reason: 'Keep current version.' })
     },
   })
-  const visible = (query: string) => app.inject({ url: '/api/preview/status' + query })
+  const visible = (query: string) => app.inject({ url: '/api/customization/status' + query })
   assert.ok(!(await visible('')).body.includes(old.id))
   assert.ok((await visible('?includeHistory=1')).body.includes(old.id))
   const run = await completed(flow.start({ ...example, policy: 'trial' }).id)
@@ -2049,6 +2049,6 @@ test('a discovered component survives a session restart, trial, restore and expo
   const origin = JSON.parse(strFromU8(files['manifest.json'])).components[0].origin
   assert.equal(origin.source, 'https://github.com/team/rules/tree/' + 'a'.repeat(40) + '/skills/sample-table')
   assert.equal(origin.license, 'MIT')
-  assert.doesNotMatch((await app.inject({ url: '/api/preview/catalog' })).body, /sample-table/)
-  assert.doesNotMatch((await app.inject({ url: '/api/preview/library' })).body, /sample-table/)
+  assert.doesNotMatch((await app.inject({ url: '/api/customization/catalog' })).body, /sample-table/)
+  assert.doesNotMatch((await app.inject({ url: '/api/customization/library' })).body, /sample-table/)
 })

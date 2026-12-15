@@ -1,8 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto'
 import { constants, createWriteStream } from 'node:fs'
 import { chmod, lstat, mkdir, open, realpath, rm, type FileHandle } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { getDefaultHighWaterMark } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { Source } from '../contract.ts'
@@ -10,12 +9,13 @@ import { firstSentence } from './research-evidence.ts'
 import { researchSecret } from './research-privacy.ts'
 import { documentResponse } from './research-client.ts'
 import { extractSource } from './research-extract.ts'
+import { customizationHome } from './state-paths.ts'
 
 type Part = 'original' | 'text.txt'
 
 async function directory(runId: string, id?: string, create = false) {
   if (!/^[a-zA-Z0-9_-]+$/.test(runId) || !id || !/^[a-f0-9-]+$/.test(id)) throw new Error()
-  let dir = resolve(process.env.HG_PREVIEW_DIR || join(homedir(), '.local/share/harnessgrad/preview'))
+  let dir = customizationHome()
   if (create) await mkdir(dir, { recursive: true, mode: 0o700 })
   dir = await realpath(dir)
   for (const segment of ['sources', runId, id]) {
@@ -208,7 +208,7 @@ export async function download(
   proxy?: URL,
   idPrefix = '',
 ): Promise<Source> {
-  const limit = Number(process.env.HG_PREVIEW_DOWNLOAD_BYTES?.trim() || Number.MAX_SAFE_INTEGER)
+  const limit = Number(process.env.HG_CUSTOMIZATION_DOWNLOAD_BYTES?.trim() || Number.MAX_SAFE_INTEGER)
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error()
   const { response, url } = await documentResponse(value, signal, privateInput, proxy)
   const id = idPrefix + randomUUID()

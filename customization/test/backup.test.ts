@@ -37,7 +37,7 @@ function fixture(t: TestContext) {
   const restored = join(root, 'restored')
   mkdirSync(join(home, source), { mode: 0o700, recursive: true })
   chmodSync(home, 0o700)
-  const env = { HG_PREVIEW_DIR: home, HG_CUSTOMIZATION_API_KEY: 'excluded-secret', HOME: root }
+  const env = { HG_CUSTOMIZATION_DIR: home, HG_CUSTOMIZATION_API_KEY: 'excluded-secret', HOME: root }
   const run = (...args: string[]) => spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8' })
   const ok = (...args: string[]) => {
     const result = run(...args)
@@ -62,7 +62,7 @@ function fixture(t: TestContext) {
   })
   writeFileSync(join(home, source, 'original'), file)
   writeFileSync(join(home, source, 'text.txt'), extracted)
-  const db = new DatabaseSync(join(home, 'preview.sqlite'))
+  const db = new DatabaseSync(join(home, 'customization.sqlite'))
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE runs(id TEXT, data TEXT, archive BLOB)')
   db.prepare('INSERT INTO runs VALUES (?,?,?)').run('first-run', data, Buffer.from('archived'))
   db.close()
@@ -89,9 +89,9 @@ test('private snapshot restores records, research, knowledge and both libraries 
   ok('verify', snapshot)
   ok('restore', snapshot, restored)
   assert.deepEqual(readdirSync(restored).sort(), [
+    'customization.sqlite',
     'knowledge.sqlite',
     'library',
-    'preview.sqlite',
     'project-library',
     'sources',
   ])
@@ -116,7 +116,7 @@ test('private snapshot restores records, research, knowledge and both libraries 
     assert.equal(db.prepare('SELECT value FROM entries').get()?.value, name)
     db.close()
   }
-  const db = new DatabaseSync(join(restored, 'preview.sqlite'))
+  const db = new DatabaseSync(join(restored, 'customization.sqlite'))
   const result = db.prepare('SELECT archive FROM runs').get()
   assert.equal(Buffer.from(result!.archive as Uint8Array).toString(), 'archived')
   db.close()
@@ -132,7 +132,7 @@ test('private research in active and historical acceptance workspaces is verifie
     textSha256: digest(extracted),
   }
   const space = (id: string) => ({ id, resources: { sources: [attachment] } })
-  const db = new DatabaseSync(join(home, 'preview.sqlite'))
+  const db = new DatabaseSync(join(home, 'customization.sqlite'))
   db.prepare('INSERT INTO runs(id,data) VALUES (?,?)').run(
     'audit',
     JSON.stringify({
@@ -166,7 +166,7 @@ test('the same Linux abstract lock as main blocks overlapping access', async (t)
   const { home, snapshot, ok, fail } = fixture(t)
   const { dev, ino } = statSync(home, { bigint: true })
   const lock = createServer()
-  lock.listen('\0hg-quick-' + dev + '-' + ino)
+  lock.listen('\0hg-customization-' + dev + '-' + ino)
   await once(lock, 'listening')
   try {
     assert.match(fail('create', snapshot), /停止服务/)
@@ -179,7 +179,7 @@ test('the same Linux abstract lock as main blocks overlapping access', async (t)
 
 test('committed WAL rows survive an interrupted service without rewriting the input', (t) => {
   const { home, snapshot, restored, ok } = fixture(t)
-  const file = join(home, 'preview.sqlite')
+  const file = join(home, 'customization.sqlite')
   // Keep a synthetic crash image, with all recent commits still in the WAL.
   const writer = new DatabaseSync(file)
   writer.exec('PRAGMA wal_autocheckpoint=0')
@@ -190,8 +190,8 @@ test('committed WAL rows survive an interrupted service without rewriting the in
   ok('create', snapshot)
   ok('restore', snapshot, restored)
   for (const [path, bytes] of before) assert.deepEqual(readFileSync(path), bytes)
-  assert.equal(existsSync(join(restored, 'preview.sqlite-wal')), false)
-  const db = new DatabaseSync(join(restored, 'preview.sqlite'))
+  assert.equal(existsSync(join(restored, 'customization.sqlite-wal')), false)
+  const db = new DatabaseSync(join(restored, 'customization.sqlite'))
   assert.equal(db.prepare('SELECT count(*) AS n FROM runs').get()?.n, 2)
   db.close()
 })

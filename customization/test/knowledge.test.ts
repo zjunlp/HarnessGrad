@@ -37,13 +37,13 @@ function run(id: string, projectId: string, extra: Partial<Run> = {}): Run {
 }
 
 function directory(t: TestContext, persist = false) {
-  const previous = process.env.HG_PREVIEW_DIR
+  const previous = process.env.HG_CUSTOMIZATION_DIR
   const path = mkdtempSync(join(tmpdir(), 'knowledge-test-'))
-  if (persist) process.env.HG_PREVIEW_DIR = path
-  else delete process.env.HG_PREVIEW_DIR
+  if (persist) process.env.HG_CUSTOMIZATION_DIR = path
+  else delete process.env.HG_CUSTOMIZATION_DIR
   t.after(() => {
-    if (previous === undefined) delete process.env.HG_PREVIEW_DIR
-    else process.env.HG_PREVIEW_DIR = previous
+    if (previous === undefined) delete process.env.HG_CUSTOMIZATION_DIR
+    else process.env.HG_CUSTOMIZATION_DIR = previous
     rmSync(path, { force: true, recursive: true })
   })
   return path
@@ -72,7 +72,7 @@ function fixture(t: TestContext, extra: Partial<Run> = {}) {
   async function http(path = '', payload?: object, status = 200) {
     const response = await app.inject({
       method: payload ? 'POST' : 'GET',
-      url: '/api/preview/knowledge' + path,
+      url: '/api/customization/knowledge' + path,
       payload,
     })
     assert.equal(response.statusCode, status, response.body)
@@ -300,7 +300,7 @@ test('durable replay receipts prevent duplicate saves, stale overwrites and resu
   assert.deepEqual(await third.a('search_knowledge'), { items: [] })
 })
 
-test('without HG_PREVIEW_DIR each Records instance gets a separate ephemeral store', async (t) => {
+test('without HG_CUSTOMIZATION_DIR each Records instance gets a separate ephemeral store', async (t) => {
   const path = directory(t)
   const { a, c } = fixture(t)
   assert.equal((await a('save_knowledge', method)).version, 1)
@@ -444,7 +444,7 @@ test('an existing note cannot be used as an alias for later reserved data', asyn
 const script = [
   'import os',
   'assert "expected" not in globals() and "validation" not in globals()',
-  'assert not sources and "HG_PREVIEW_DIR" not in os.environ',
+  'assert not sources and "HG_CUSTOMIZATION_DIR" not in os.environ',
   'print(trial.upper())',
 ].join('\n')
 const native = {
@@ -639,7 +639,7 @@ test(
       const req = request(
         {
           method: 'POST',
-          path: '/api/preview/knowledge/' + saved.id + '/test',
+          path: '/api/customization/knowledge/' + saved.id + '/test',
           socketPath,
           agent: false,
           signal: AbortSignal.timeout(5000),

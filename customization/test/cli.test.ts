@@ -35,7 +35,7 @@ async function client(t: TestContext) {
   async function cli(args: string[], input = '') {
     const child = spawn(process.execPath, [entry, ...args], {
       cwd: dir,
-      env: { HOME: dir, HG_PREVIEW_DIR: dir, HG_CUSTOMIZATION_API_KEY: 'secret-fixture-key' },
+      env: { HOME: dir, HG_CUSTOMIZATION_DIR: dir, HG_CUSTOMIZATION_API_KEY: 'secret-fixture-key' },
     })
     child.stdin.on('error', () => {}).end(input)
     const [[code], stdout, stderr] = await Promise.all([
@@ -63,9 +63,9 @@ async function localService(t: TestContext) {
       res.writeHead(code, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(value))
     }
-    if (path === '/api/preview/status')
+    if (path === '/api/customization/status')
       return reply({ available: true, harnesses: [{ id: 'pi', versions: ['1.10.0'] }] })
-    if (path === '/api/preview/runs') {
+    if (path === '/api/customization/runs') {
       if (!body) return reply([fixture, { ...fixture, id: 'other', projectId: 'other' }])
       if (body.goal === 'conflict') return reply({ message: '重复操作冲突' }, 409)
       if (body.goal === 'disconnect') return res.destroy()
@@ -159,7 +159,7 @@ test('status, listing, snapshots, controls and event following share the service
   }
   assert.deepEqual(
     requests.filter((r) => r.method === 'POST').map((r) => r.path),
-    ['pause', 'resume', 'cancel', 'activate'].map((action) => '/api/preview/runs/first/' + action),
+    ['pause', 'resume', 'cancel', 'activate'].map((action) => '/api/customization/runs/first/' + action),
   )
   const watch = await cli(['events', 'first'])
   assert.equal(watch.code, 0)
@@ -173,7 +173,7 @@ test('status, listing, snapshots, controls and event following share the service
       .map((line) => JSON.parse(line).stage),
     ['planning', 'ready'],
   )
-  assert.equal(requests.at(-1)?.path, '/api/preview/runs/created/events')
+  assert.equal(requests.at(-1)?.path, '/api/customization/runs/created/events')
 })
 
 test('ZIP publication never overwrites files or publishes non-archive responses', async (t) => {

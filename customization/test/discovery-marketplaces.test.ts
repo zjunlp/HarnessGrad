@@ -273,14 +273,14 @@ test('a file without inline bytes can use only its immutable blob within the mar
 })
 
 test('the configured import budget applies before requesting the blob fallback', async (t) => {
-  const old = process.env.HG_PREVIEW_IMPORT_BYTES
+  const old = process.env.HG_CUSTOMIZATION_IMPORT_BYTES
   t.after(() => {
-    if (old === undefined) delete process.env.HG_PREVIEW_IMPORT_BYTES
-    else process.env.HG_PREVIEW_IMPORT_BYTES = old
+    if (old === undefined) delete process.env.HG_CUSTOMIZATION_IMPORT_BYTES
+    else process.env.HG_CUSTOMIZATION_IMPORT_BYTES = old
   })
-  process.env.HG_PREVIEW_IMPORT_BYTES = '8'
+  process.env.HG_CUSTOMIZATION_IMPORT_BYTES = '8'
   const { requests, read } = fixture(codex, { plugins: [] }, { encoding: 'none', content: '' })
-  await assert.rejects(searchMarketplace(defaultMarketplaces[0], '', read), /HG_PREVIEW_IMPORT_BYTES/)
+  await assert.rejects(searchMarketplace(defaultMarketplaces[0], '', read), /HG_CUSTOMIZATION_IMPORT_BYTES/)
   assert.equal(requests.length, 2)
 })
 

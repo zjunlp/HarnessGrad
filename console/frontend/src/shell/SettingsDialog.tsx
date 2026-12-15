@@ -1,35 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import { ToastProvider } from '../components/primitives/Toast'
 import { usePreferences } from '../core/preferences'
-import PreviewSettingsDialog from '../pages/preview/PreviewSettingsDialog'
+import CustomizationSettingsDialog from '../pages/customization/CustomizationSettingsDialog'
 import GeneralSettings from './GeneralSettings'
 import ModelSettings from './ModelSettings'
-import NetworkSettings from './NetworkSettings'
-import type { SettingsView } from './settingsNavigation'
 import { closeOnBackdrop, useDialog } from './useDialog'
 
-export function SettingsDialog({ open, view, quickCustomization, onNavigate, onClose }: {
-  open: boolean
-  view: SettingsView
-  quickCustomization: boolean
-  onNavigate: (view: SettingsView) => void
-  onClose: () => void
-}) {
+export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t, storageUnavailable } = usePreferences()
-  const [quickOpen, setQuickOpen] = useState(false)
-  const quickButton = useRef<HTMLButtonElement>(null)
-  // Keep existing editors mounted while the independent dialog is in front.
-  const dialog = useDialog(open && !quickOpen)
-  const { section } = view
+  const [section, setSection] = useState<'general' | 'models'>('general')
+  const [customizationOpen, setCustomizationOpen] = useState(false)
+  const customizationButton = useRef<HTMLButtonElement>(null)
+  // Keep assistant drafts mounted while the customization dialog is in front.
+  const dialog = useDialog(open && !customizationOpen)
   const [visitedModels, setVisitedModels] = useState(false)
-  const [visitedNetwork, setVisitedNetwork] = useState(false)
   useEffect(() => {
     if (section === 'models') setVisitedModels(true)
-    if (section === 'network') setVisitedNetwork(true)
   }, [section])
-  function selectSection(next: SettingsView['section']) {
-    onNavigate({ ...view, section: next, modelTarget: undefined })
-  }
+
   function close() {
     dialog.current?.close()
     onClose()
@@ -50,28 +38,20 @@ export function SettingsDialog({ open, view, quickCustomization, onNavigate, onC
       <div className="settings__body">
         <nav className="settings__nav" id="sh-set-nav" aria-label={t('Settings sections', '设置分区')}>
           <button type="button" data-section="general" aria-current={section === 'general' ? 'page' : undefined}
-            onClick={() => selectSection('general')}>{t('General', '通用设置')}</button>
-          {quickCustomization && <button type="button" ref={quickButton} id="sh-set-quick" aria-haspopup="dialog"
-            className="flex items-center justify-between gap-0.5" onClick={() => setQuickOpen(true)}>
-            {t('Quick customization', '快速定制')}
+            onClick={() => setSection('general')}>{t('General', '通用设置')}</button>
+          <button type="button" ref={customizationButton} id="sh-set-customization" aria-haspopup="dialog"
+            className="flex items-center justify-between gap-0.5" onClick={() => setCustomizationOpen(true)}>
+            {t('Customize Harness', '定制 Harness')}
             <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
               strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5"><path d="m6 3 5 5-5 5" /></svg>
-          </button>}
-          <button type="button" data-section="models" aria-current={section === 'models' ? 'page' : undefined}
-            onClick={() => selectSection('models')}>{t('Models', '模型')}</button>
-          <button type="button" data-section="network" aria-current={section === 'network' ? 'page' : undefined}
-            onClick={() => selectSection('network')}>
-            {quickCustomization ? t('Legacy network', '旧版网络') : t('Network', '网络')}
           </button>
+          <button type="button" data-section="models" aria-current={section === 'models' ? 'page' : undefined}
+            onClick={() => setSection('models')}>{t('Editing assistant', '编辑助手')}</button>
         </nav>
         <div className="settings__pane" id="sh-set-pane">
           <div className="settings__panel" hidden={section !== 'general'}>{open && <GeneralSettings />}</div>
           {(visitedModels || section === 'models') && <div className="settings__panel" hidden={section !== 'models'}>
-            <ModelSettings open={open} visible={open && !quickOpen && section === 'models'} view={view}
-              quickCustomization={quickCustomization} onNavigate={onNavigate} />
-          </div>}
-          {(visitedNetwork || section === 'network') && <div className="settings__panel" hidden={section !== 'network'}>
-            {open && <NetworkSettings />}
+            <ModelSettings open={open} visible={open && !customizationOpen && section === 'models'} />
           </div>}
         </div>
       </div>
@@ -80,9 +60,9 @@ export function SettingsDialog({ open, view, quickCustomization, onNavigate, onC
       </p>}
       </ToastProvider>
     </dialog>
-    {open && quickOpen && <PreviewSettingsDialog onClose={() => {
-      setQuickOpen(false)
-      requestAnimationFrame(() => quickButton.current?.focus({ preventScroll: true }))
+    {open && customizationOpen && <CustomizationSettingsDialog onClose={() => {
+      setCustomizationOpen(false)
+      requestAnimationFrame(() => customizationButton.current?.focus({ preventScroll: true }))
     }} />}
   </>
 }

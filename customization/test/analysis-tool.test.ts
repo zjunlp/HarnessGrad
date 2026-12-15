@@ -83,8 +83,8 @@ print('isolated')`
 })
 
 test('explicit memory and scratch limits cannot be raised by analysis code', native, async t => {
-  setEnv(t, 'HG_PREVIEW_ANALYSIS_MEMORY_MIB', '64')
-  setEnv(t, 'HG_PREVIEW_ANALYSIS_SCRATCH_MIB', '8')
+  setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_MEMORY_MIB', '64')
+  setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_SCRATCH_MIB', '8')
   const { tool } = analysis()
   const code = `import os, resource
 assert resource.getrlimit(resource.RLIMIT_AS) == (64 * 1024**2,) * 2
@@ -97,7 +97,7 @@ bytearray(128 * 1024**2)`
 })
 
 test('combined stdout and stderr budget stops an infinite writer with an explicit truncation notice', native, async t => {
-  setEnv(t, 'HG_PREVIEW_ANALYSIS_OUTPUT_BYTES', '1024')
+  setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES', '1024')
   const { tool, activities } = analysis()
   const code = `import sys
 while True:
@@ -128,16 +128,16 @@ test('workflow cancellation and optional per-call timeout terminate running Pyth
   const pending = tool.execute({ code })
   setTimeout(() => controller.abort(), 120)
   await assert.rejects(pending, { name: 'AbortError' })
-  setEnv(t, 'HG_PREVIEW_ANALYSIS_TIMEOUT_MS', '120')
+  setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_TIMEOUT_MS', '120')
   const result = await analysis().tool.execute({ code }) as { ok: boolean, error: string }
   assert.equal(result.ok, false)
   assert.match(result.error, /超时/)
-  setEnv(t, 'HG_PREVIEW_ANALYSIS_OUTPUT_BYTES', '-1')
-  await assert.rejects(analysis().tool.execute({ code }), /HG_PREVIEW_ANALYSIS_OUTPUT_BYTES/)
+  setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES', '-1')
+  await assert.rejects(analysis().tool.execute({ code }), /HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES/)
 })
 
 test('a cut through a multibyte character keeps a readable prefix within the byte budget', native, async t => {
-  setEnv(t, 'HG_PREVIEW_ANALYSIS_OUTPUT_BYTES', '5')
+  setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES', '5')
   const { tool } = analysis()
   const result = await tool.execute({ code: 'print("甲乙丙")' }) as { stdout: string, truncated: boolean }
   assert.equal(result.truncated, true)
@@ -153,8 +153,8 @@ test(
     await writeFile(packages + '/tide.py', 'def height(n): return n * 2\n')
     await writeFile(packages + '/activate.pth', 'import sys; sys.exit(23)\n')
     await writeFile(packages + '/sitecustomize.py', 'import sys; sys.exit(42)\n')
-    setEnv(t, 'HG_PREVIEW_ANALYSIS_PACKAGES', packages)
-    setEnv(t, 'HG_PREVIEW_ANALYSIS_PYTHON', '/usr/bin/python3')
+    setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_PACKAGES', packages)
+    setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_PYTHON', '/usr/bin/python3')
     const { tool } = analysis()
     const code = `from pathlib import Path
 import tide, os, socket
@@ -167,7 +167,7 @@ for action in (lambda: Path(tide.__file__).write_text('modified'), lambda: socke
 print(tide.height(9))`
     assert.deepEqual(await tool.execute({ code }), { ok: true, stdout: '18\n', stderr: '' })
     const portable = analysisTool({ signal: t.signal, onActivity: () => {}, systemPython: true })
-    setEnv(t, 'HG_PREVIEW_ANALYSIS_PYTHON', '/unavailable/custom')
+    setEnv(t, 'HG_CUSTOMIZATION_ANALYSIS_PYTHON', '/unavailable/custom')
     assert.deepEqual(
       await portable.execute({
         code: `import importlib.util
@@ -180,9 +180,9 @@ print('portable')`,
     )
     const invalid = (await tool.execute({ code: 'print(1)' })) as { ok: boolean }
     assert.equal(invalid.ok, false)
-    process.env.HG_PREVIEW_ANALYSIS_PYTHON = '/usr/bin/python3'
+    process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON = '/usr/bin/python3'
     for (const path of ['/', '/etc', '/proc/self', 'relative', '/absent/private-fixture']) {
-      process.env.HG_PREVIEW_ANALYSIS_PACKAGES = path
+      process.env.HG_CUSTOMIZATION_ANALYSIS_PACKAGES = path
       const answer = (await tool.execute({ code: 'print(1)' })) as { ok: boolean; error: string }
       assert.equal(answer.ok, false)
       assert.match(answer.error, /配置无效/)

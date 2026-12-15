@@ -55,16 +55,10 @@
 .console-shell .settings__row:last-child { border-bottom: 0; }
 .console-shell .settings__label span { display: block; color: var(--n-600); margin-top: 3px; }
 .console-shell .settings__control { display: flex; justify-content: flex-end; min-width: 0; }
-.console-shell :is(.settings__model-row, .settings__model-group) {
+.console-shell .settings__model-row {
   min-width: 0;
   border-radius: 8px;
   background: color-mix(in srgb, var(--surface-well) 60%, transparent);
-}
-.console-shell .settings__model-group .settings__model-row { background: none; }
-.console-shell .settings__model-group .settings__model-row + .settings__model-row {
-  border-top: 1px solid var(--n-200);
-  border-start-start-radius: 0;
-  border-start-end-radius: 0;
 }
 .console-shell .settings__model-editor {
   padding: .3rem .875rem .875rem;
@@ -85,8 +79,7 @@
   background: var(--n-100);
   font-size: .85em;
 }
-.console-shell .settings__model-feedback:not([hidden]),
-.console-shell .settings__model-capability {
+.console-shell .settings__model-feedback:not([hidden]) {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
@@ -104,21 +97,6 @@
   background: var(--n-100);
   font-family: var(--hg-font-mono, monospace);
   font-size: .6875rem;
-}
-.console-shell .settings__model-capability [data-model-capability-status] {
-  color: var(--n-900);
-  font-weight: 500;
-}
-.console-shell .settings__model-capability [data-matched="true"] { color: var(--ok); }
-.console-shell .settings__model-capability [data-matched="true"]::before {
-  display: inline-block;
-  inline-size: .375rem;
-  block-size: .375rem;
-  margin-inline-end: .3rem;
-  border-radius: 50%;
-  background: currentColor;
-  vertical-align: .07em;
-  content: "";
 }
 .console-shell .settings__model-secret { padding-inline-end: 2.75rem; }
 .console-shell .settings .feedback-toast-viewport { position: absolute; }

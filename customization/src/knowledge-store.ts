@@ -19,7 +19,7 @@ export class KnowledgeError extends Error {
 }
 
 function open() {
-  const dir = process.env.HG_PREVIEW_DIR
+  const dir = process.env.HG_CUSTOMIZATION_DIR
   let file = ':memory:'
   if (dir) {
     mkdirSync(dir, { recursive: true, mode: 0o700 })

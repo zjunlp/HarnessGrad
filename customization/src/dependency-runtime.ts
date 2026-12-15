@@ -12,6 +12,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Skill } from '../contract.ts'
+import { customizationHome } from './state-paths.ts'
 
 const distribution = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i
 const normalized = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '-')
@@ -86,11 +87,11 @@ function siteDirectories() {
 // The operator supplies a dedicated package directory. Never resolve a package
 // name as a path, execute an interpreter or inspect the host Python search path.
 function prepared() {
-  const configured = process.env.HG_PREVIEW_SKILL_PACKAGES?.trim()
+  const configured = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES?.trim()
   if (!configured || !isAbsolute(configured) || !siteDirectories().length) return
   const dir = realpathSync(configured)
   const home = homedir()
-  const state = resolve(process.env.HG_PREVIEW_DIR || join(home, '.local/share/harnessgrad/preview'))
+  const state = customizationHome()
   const info = lstatSync(dir)
   if (
     dir !== resolve(configured) ||
@@ -186,7 +187,7 @@ export async function skillPackageMounts(root: string, skills: Skill[]) {
     throw new Error('MCP 隔离服务只支持 Python 标准库。')
   const runtime = inventory()
   if (!runtime || !targets.length || inspect(requests, runtime).missing.length)
-    throw new Error('未找到匹配的受信任 Python 包，请检查 HG_PREVIEW_SKILL_PACKAGES 和版本要求。')
+    throw new Error('未找到匹配的受信任 Python 包，请检查 HG_CUSTOMIZATION_SKILL_PACKAGES 和版本要求。')
 
   // Python processes only this host-written data line. Its target is appended
   // after the standard library. Nested .pth lines in the package tree never run.

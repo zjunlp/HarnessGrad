@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import pytest
 
 from harnessgrad.plugins import archive, catalog, library, local_store
-from test_console_domain_workflow import console, request
+from console_plugin_fixtures import get_json, plugin_port
 
 
 DETAIL = "/api/plugins/detail"
@@ -37,7 +37,6 @@ def metadata_only(monkeypatch):
             forbidden()
         return read_bytes(path, limit, **kwargs)
 
-    monkeypatch.delenv("HG_PLUGIN_CATALOG_OFFLINE", raising=False)
     monkeypatch.setattr(catalog, "_fetch", forbidden)
     monkeypatch.setattr(library, "_read_bytes", read_without_archives)
     monkeypatch.setattr(library, "list_plugins", forbidden)
@@ -50,7 +49,7 @@ def write_catalog(path, *entries):
 
 
 def get_detail(port, ref):
-    return request(port, "GET", DETAIL + "?" + urlencode({"ref": ref}))
+    return get_json(port, DETAIL + "?" + urlencode({"ref": ref}))
 
 
 def write_skill(path):
@@ -64,7 +63,7 @@ def write_skill(path):
 
 
 def test_local_plugin_detail_exposes_component_summary_and_redacts_config(
-    console, plugin_library, metadata_only, tmp_path
+    plugin_port, plugin_library, metadata_only, tmp_path
 ):
     source = tmp_path / "private-host-source"
     marker = source / ".codex-plugin" / "plugin.json"
@@ -85,7 +84,7 @@ def test_local_plugin_detail_exposes_component_summary_and_redacts_config(
     (source / "LICENSE.txt").write_text("Private synthetic legal text.", encoding="utf-8")
     package = library.import_package(source, plugin_library)
     ref = package.receipt()["ref"]
-    status, payload = get_detail(console[0], ref)
+    status, payload = get_detail(plugin_port, ref)
     assert status == 200, payload
     detail = payload["plugin"]
     assert detail["ref"] == ref
@@ -109,7 +108,7 @@ def test_local_plugin_detail_exposes_component_summary_and_redacts_config(
 
 
 def test_official_plugin_detail_uses_exact_cached_version_and_local_receipt(
-    console, plugin_library, metadata_only, tmp_path
+    plugin_port, plugin_library, metadata_only, tmp_path
 ):
     source = tmp_path / "official-source"
     write_skill(source / "SKILL.md")
@@ -132,7 +131,7 @@ def test_official_plugin_detail_uses_exact_cached_version_and_local_receipt(
     )
     write_catalog(catalog._SHIPPED_INDEX, latest_entry)
 
-    status, payload = get_detail(console[0], latest_entry["ref"])
+    status, payload = get_detail(plugin_port, latest_entry["ref"])
     assert status == 200, payload
     assert payload["plugin"]["description"] == "Revised readings skill."
     assert payload["plugin"]["official"] is True
@@ -142,7 +141,7 @@ def test_official_plugin_detail_uses_exact_cached_version_and_local_receipt(
     cache = plugin_library / catalog._CACHE_NAME
     write_catalog(cache, old_entry, latest_entry)
     os.utime(cache, (1, 1))
-    status, payload = get_detail(console[0], old_entry["ref"])
+    status, payload = get_detail(plugin_port, old_entry["ref"])
     assert status == 200, payload
     detail = payload["plugin"]
     assert detail["ref"] == old_entry["ref"]
@@ -159,17 +158,17 @@ def test_official_plugin_detail_uses_exact_cached_version_and_local_receipt(
     assert old_entry["sha256"] not in json.dumps(payload)
 
     write_catalog(cache, {**old_entry, "sha256": latest_entry["sha256"]}, latest_entry)
-    status, payload = get_detail(console[0], old_entry["ref"])
+    status, payload = get_detail(plugin_port, old_entry["ref"])
     assert status == 200, payload
     assert payload["plugin"]["conflict"] is True
     assert payload["plugin"]["license_files"] == []
     assert "usage" not in payload["plugin"]
 
 
-def test_plugin_detail_distinguishes_invalid_query_from_missing_version(console, plugin_library, metadata_only):
-    port = console[0]
+def test_plugin_detail_distinguishes_invalid_query_from_missing_version(plugin_port, plugin_library, metadata_only):
+    port = plugin_port
     for query in ("", "?ref=", "?ref=a&ref=b", "?unknown=value"):
-        assert request(port, "GET", DETAIL + query) == (400, {"error": "bad-query"})
+        assert get_json(port, DETAIL + query) == (400, {"error": "bad-query"})
     for ref in ("fixture/compare-readings", "../compare-readings@1.2.0", "compare-readings@latest"):
         assert get_detail(port, ref) == (400, {"error": "bad-plugin-ref"})
     assert get_detail(port, "fixture/compare-readings@1.2.0") == (404, {"error": "plugin-not-found"})

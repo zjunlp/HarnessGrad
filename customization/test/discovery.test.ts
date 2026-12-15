@@ -90,8 +90,8 @@ function recordsFor(t: TestContext) {
   const env = process.env
   process.env = {
     ...env,
-    HG_PREVIEW_DIR: home,
-    HG_PREVIEW_PROJECT_LIBRARY: join(home, 'projects'),
+    HG_CUSTOMIZATION_DIR: home,
+    HG_CUSTOMIZATION_PROJECT_LIBRARY: join(home, 'projects'),
     HG_CUSTOMIZATION_RESEARCH: 'on',
   }
   const records = new Records(join(home, 'db'))
@@ -105,7 +105,7 @@ function recordsFor(t: TestContext) {
 
 test('Console inspects a real-format listing and creates only a private draft', async (t) => {
   const records = recordsFor(t)
-  const root = '/api/preview/discovery/'
+  const root = '/api/customization/discovery/'
   const { remote } = demo()
   const app = Fastify()
   registerRegistry(app, { records, runtime: {} } as Workflow, undefined, undefined, () => remote.io)
@@ -129,7 +129,7 @@ test('Console inspects a real-format listing and creates only a private draft', 
   assert.equal(entry.commit, remote.rev)
   assert.equal(entry.subdir, 'skills/sample-table')
   assert.equal(entry.license, 'MIT')
-  assert.doesNotMatch((await app.inject({ url: '/api/preview/catalog' })).body, /sample-table/)
+  assert.doesNotMatch((await app.inject({ url: '/api/customization/catalog' })).body, /sample-table/)
   assert.equal((await post('settings', { enabled: [], marketplaces: [] })).statusCode, 200)
   assert.equal((await post('import', selection)).statusCode, 400)
 })
@@ -288,7 +288,7 @@ test('empty source settings or disabled research remove remote tools without dis
 
 test('HTTP SkillNet stays out of agent calls and combined queries and is never used for file reads', async (t) => {
   const records = recordsFor(t)
-  process.env.HG_PREVIEW_SKILLNET_URL = 'http://api-skillnet.openkg.cn'
+  process.env.HG_CUSTOMIZATION_SKILLNET_URL = 'http://api-skillnet.openkg.cn'
   const run = { id: 'http', stage: 'planning' } as Run
   records.saveDiscoverySettings({ enabled: ['skillnet'], marketplaces: [] })
   const { remote, session, ctx, settings } = demo()

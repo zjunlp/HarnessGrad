@@ -6,7 +6,7 @@ owners. Request-time ports carry configured roots, authorization, settings and
 process capabilities; query and explanation caches each have one app owner.
 
 Observation reads stored records without inventing missing scores or costs.
-Mutations use explicit launch, candidate, workbench, domain and submission APIs.
+Mutations use explicit launch, candidate, workbench, customization and submission APIs.
 The listener is restricted to 127.0.0.1. Existing receipt roots are selected by
 HG_CONSOLE_RUNS and are never discovered, created or migrated implicitly.
 
@@ -90,10 +90,7 @@ SETTINGS_ALIASES = console_settings.SETTINGS_ALIASES
 
 
 def _settings_store():
-    from eval.service.web_gateway import validate_proxy_url
-
-    return console_settings.SettingsStore(SETTINGS, LLM_CONFIG, os.environ,
-                                          validate_proxy_url=validate_proxy_url)
+    return console_settings.SettingsStore(SETTINGS, LLM_CONFIG, os.environ)
 
 
 def _launch_catalogue():
@@ -280,70 +277,24 @@ def _evidence_export(manifest):
     return evidence_service.execute(RUNS, manifest, is_export=True)
 
 
-def _domain_installed_source(name, environment):
-    from tools.harness_setup import installation_store
-
-    for mode in installation_store.MODES.get(name, ()):
-        try:
-            installation = _installed_harness({"harness": name, "harness_mode": mode}, environment=environment)
-            argv = installation["argv"]
-            return pathlib.Path(argv[argv.index("--harness-path") + 1])
-        except (OSError, TypeError, ValueError, KeyError, IndexError):
-            continue
-    return None
-
-
-def _domain_installed_selection(name, version, environment, *, validate=True):
-    from tools import install_harness
-    from tools.harness_setup import installation_store
-
-    root, _ = _harness_install_root()
-    installation = installation_store.read(
-        root, name, "fixed", version, approved=version in install_harness.verified_versions(name, "fixed"))
-    if not validate:
-        return {"path": str(installation.path)}
-
-    from harnessgrad.core.source_tree import identity
-    from harnessgrad.customization.workflow.contracts import digest
-
-    runtime = installation.validate({**os.environ, **environment})
-    base_sha256 = identity(installation.path)
-    binding = [name, version, installation.adapter_version, installation.verified,
-               str(installation.path), runtime, base_sha256]
-    return {"path": str(installation.path), "version": version, "adapter_version": installation.adapter_version,
-            "verified": installation.verified, "sha256": digest(binding), "base_sha256": base_sha256}
-
-
-def _domain_installation_catalogue(names):
-    from tools import install_harness
-    from tools.harness_setup import installation_store
-
-    root, _ = _harness_install_root()
-    return installation_store.catalogue(root, names, install_harness.verified_versions,
-                                        install_harness._version_key, include_adapter_version=True)
-
-
-def _domain_workflow():
-    if str(ROOT.parent) not in sys.path:
-        sys.path.insert(0, str(ROOT.parent))
-    from console.customization.workflow import DomainWorkflow
-    return DomainWorkflow(DOMAIN_RUNS, PLATFORM_ROOT, os.environ,
-                          installed_source=_domain_installed_source,
-                          installed_selection=_domain_installed_selection,
-                          installation_catalogue=_domain_installation_catalogue,
-                          load_domain_models=load_settings,
-                          plugin_catalog_feed=lambda env: _plugin_catalog_refresh.list_plugins(
-                              plugin_catalog.library_path(env=env), online=not plugin_catalog.offline_mode(env)))
-
-
 def _plugin_library():
-    from console.customization.workflow import operator_environment
+    from harnessgrad.env_file import read_env_file
 
-    env = operator_environment(os.environ, platform=PLATFORM_ROOT)
+    configured = os.environ.get('HG_CONSOLE_PLUGIN_ENV_FILE')
+    source = pathlib.Path(configured) if configured else PLATFORM_ROOT / '.env'
+    if configured or source.exists():
+        if not source.is_absolute() or not source.is_file():
+            raise ValueError('Plugin environment file is unavailable')
+        values = read_env_file(source)
+    else:
+        values = {}
+    # Keep endpoint profiles and other unrelated credentials out of the catalog.
+    keys = ('HG_PLUGIN_LIBRARY', 'HG_PLUGIN_CATALOG_OFFLINE', 'XDG_DATA_HOME', 'HOME')
+    env = {key: values.get(key, os.environ.get(key, '')) for key in keys}
     location = env.get('HG_PLUGIN_LIBRARY')
     path = PLATFORM_ROOT / pathlib.Path(location).expanduser() if location else None
     root = plugin_catalog.library_path(path, env=env)
-    return root, env.get('HG_PLUGIN_CATALOG_OFFLINE') != '1'
+    return root, not plugin_catalog.offline_mode(env)
 
 
 def _plugins(*, force=False, status_only=False):
@@ -361,7 +312,6 @@ def _plugin_detail(ref):
 def _read_endpoints():
     return (
         (http_routes.model_service_get, None),
-        (http_routes.domain_get, _domain_workflow),
         (http_routes.plugins_get, _plugins),
         (http_routes.plugin_detail_get,
          http_routes.PluginDetailGetEndpoints(parse_reference=parse_plugin_reference, get_detail=_plugin_detail)),
@@ -402,7 +352,6 @@ def _read_endpoints():
 def _write_endpoints(services=None):
     return (
         (http_routes.model_service_post, model_services.model_ids),
-        (http_routes.domain_post, _domain_workflow),
         (http_routes.evidence_post,
          http_routes.EvidencePostEndpoints(evidence_export=_evidence_export)),
         (http_routes.launch_preview_post,
@@ -422,9 +371,9 @@ def _write_endpoints(services=None):
          http_routes.WorkbenchPostEndpoints(valid_workbench_candidate_name=valid_workbench_candidate_name,
                                             read_selection=read_selection, workbench_edit=workbench_edit)),
         (http_routes.settings_post,
-         http_routes.SettingsPostEndpoints(SETTINGS_SIDES=SETTINGS_SIDES, domain_model_sides=console_settings.DOMAIN_MODEL_SIDES,
-                                          load_settings=load_settings,
-                                           probe_endpoint=probe_endpoint, probe_domain_model=probe_domain_model,
+         http_routes.SettingsPostEndpoints(SETTINGS_SIDES=SETTINGS_SIDES,
+                                           load_settings=load_settings,
+                                           probe_endpoint=probe_endpoint,
                                            save_settings=save_settings,
                                            settings_for_ui=settings_for_ui)),
         (http_routes.launch_start_post,
@@ -463,9 +412,6 @@ STATE_ROOT = pathlib.Path(os.environ.get("HG_CONSOLE_STATE_ROOT") or
 # created or populated implicitly).
 DEFAULT_RUNS = pathlib.Path.home() / ".local" / "share" / "harnessgrad" / "runs"
 RUNS = pathlib.Path(os.environ.get("HG_CONSOLE_RUNS", str(DEFAULT_RUNS)))
-DOMAIN_RUNS = pathlib.Path(os.environ.get("HG_CONSOLE_DOMAIN_RUNS") or
-                           ((STATE_ROOT if EXTERNAL_STATE else _state_base / "harnessgrad" / "console")
-                            / "domain-runs")).expanduser()
 PLATFORM_ROOT = ROOT.parent
 PLATFORM = pathlib.Path(os.environ.get("HG_CONSOLE_PLATFORM", str(PLATFORM_ROOT)))
 SKIP_DIRS = {"__pycache__", ".git", ".state"}
@@ -581,36 +527,7 @@ def save_settings(payload: dict) -> dict:
 
 
 def settings_for_ui() -> dict:
-    from console.customization.model_probe import model_status, native_search_status
-    from harnessgrad.customization.workflow.contracts import WEB_PROXY_ENV
-    from harnessgrad.customization.workflow.research import search_providers, search_settings
-
-    settings = load_settings()
-    result = console_settings.redacted(settings)
-    try:
-        env = _domain_workflow().model_environment(saved_models=settings)
-    except (OSError, ValueError):
-        env = {}
-    if WEB_PROXY_ENV in env:
-        result[console_settings.CUSTOMIZATION_WEB_PROXY_SETTING] = {'url': env[WEB_PROXY_ENV]}
-    search_setting = console_settings.CUSTOMIZATION_WEB_SEARCH_SETTING
-    result[search_setting] = {
-        **search_settings(env),
-        'source': 'console' if search_setting in settings else 'server',
-        'providers': search_providers(),
-    }
-    result['domain_models'] = model_status(env, settings)
-    result['native_search'] = native_search_status(env)
-    wire_api = env.get('HG_CUSTOMIZATION_PI_WIRE_API', 'openai-completions')
-    if wire_api in console_settings.CUSTOMIZATION_WIRE_APIS:
-        result['customization']['wire_api'] = wire_api
-    return result
-
-
-def probe_domain_model(side: str, body: dict) -> tuple[int, dict]:
-    from console.customization.model_probe import probe_role
-
-    return probe_role(_domain_workflow(), load_settings(), side, body)
+    return console_settings.redacted(load_settings())
 
 
 def probe_endpoint(base_url: str, api_key: str) -> dict:
@@ -818,7 +735,7 @@ def api_health() -> dict:
     _base, _model, _key, missing = explain_config()
     result = health.describe(live, rows, runs=RUNS, explain_missing=missing,
                              lookup=find_run, read_json=read_json)
-    result['quick_customization'] = bool(os.environ.get('HG_PREVIEW_SOCKET'))
+    result['customization'] = bool(os.environ.get('HG_CUSTOMIZATION_SOCKET'))
     return result
 
 
@@ -1242,8 +1159,8 @@ class Handler(http_transport.HttpTransport):
             return self._submission_get(parts, parse_qs(url.query, keep_blank_values=True))
         if not parts or parts[0] != 'api':
             return self._static(url.path)
-        if parts[:2] == ['api', 'preview']:
-            from console.customization.preview import dispatch
+        if parts[:2] == ['api', 'customization']:
+            from console.customization.proxy import dispatch
             return dispatch(self, url.path, url.query)
         if parts == ['api', 'evidence', 'catalog']:
             if url.query:
@@ -1274,8 +1191,8 @@ class Handler(http_transport.HttpTransport):
             return self._submission_post()
         if not http_transport.post_framing(self):
             return
-        if parts[:2] == ['api', 'preview']:
-            from console.customization.preview import dispatch
+        if parts[:2] == ['api', 'customization']:
+            from console.customization.proxy import dispatch
             return dispatch(self, url.path, url.query)
         server = getattr(self, 'server', None)
         return http_routes.dispatch_post(self, route, url, _write_endpoints(getattr(server, 'model_services', None)))
@@ -1317,13 +1234,13 @@ def main() -> int:
             f"runs root not found: {RUNS} (set HG_CONSOLE_RUNS or provide an existing "
             "receipt directory; the default is not created automatically)"
         )
-    preview_parent = os.environ.pop("HG_PREVIEW_PARENT_PID", None)
-    if preview_parent:
-        # Only the Linux quick-customization launcher owns this child. Arm
+    customization_parent = os.environ.pop("HG_CUSTOMIZATION_PARENT_PID", None)
+    if customization_parent:
+        # Only the Linux customization launcher owns this child. Arm
         # PR_SET_PDEATHSIG before binding, then close the parent-exit race.
         import ctypes
-        if ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0) or os.getppid() != int(preview_parent):
-            raise SystemExit("preview launcher unavailable")
+        if ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0) or os.getppid() != int(customization_parent):
+            raise SystemExit("customization launcher unavailable")
     try:
         httpd = ConsoleServer((args.host, args.port), Handler)
     except OSError as exc:
@@ -1337,7 +1254,7 @@ def main() -> int:
             submission_service(httpd).start()
         page = '/launch.html' if BUDGET_DIR else '/'
         print(f"hg-console on http://{args.host}:{httpd.server_port}{page}  (runs={RUNS})", flush=True)
-        if preview_parent:
+        if customization_parent:
             os.write(3, b"1")
             os.close(3)
         httpd.serve_forever()

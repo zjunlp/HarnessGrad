@@ -17,7 +17,7 @@ const publishedHttpOrigin = 'http://api-skillnet.openkg.cn'
 // A deployment can allow this single directory lookup from Console. Never
 // retry a failed TLS request over HTTP or use plain HTTP for component files.
 export function manualSkillNet() {
-  return process.env.HG_PREVIEW_SKILLNET_URL?.replace(/\/+$/, '') === publishedHttpOrigin
+  return process.env.HG_CUSTOMIZATION_SKILLNET_URL?.replace(/\/+$/, '') === publishedHttpOrigin
 }
 
 export function manualQuery(url: URL) {
@@ -32,7 +32,7 @@ export function discoveryTransport(signal: AbortSignal): DiscoveryTransport {
   const request = async (url: URL, lookup = false) => {
     signal.throwIfAborted()
     const manual = lookup && manualQuery(url)
-    const mirror = URL.parse(process.env.HG_PREVIEW_SKILLNET_URL || '')
+    const mirror = URL.parse(process.env.HG_CUSTOMIZATION_SKILLNET_URL || '')
     if (
       (!manual && url.protocol !== 'https:') ||
       url.username ||

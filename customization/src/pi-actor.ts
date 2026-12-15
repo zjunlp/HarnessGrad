@@ -203,7 +203,7 @@ async function stage(root: string, input: ActorInput, state: State, bin: string,
   const model = input.model.model
   const models = {
     providers: {
-      preview: {
+      customization: {
         api: 'openai-completions',
         baseUrl: 'http://127.0.0.1:7240/v1',
         apiKey: 'local-bridge',
@@ -246,7 +246,7 @@ async function stage(root: string, input: ActorInput, state: State, bin: string,
     'json',
     '--print',
     '--provider',
-    'preview',
+    'customization',
     '--model',
     model,
     '--thinking',

@@ -53,7 +53,7 @@ export default function PluginLibraryPage() {
     },
   });
   const search = useRef<HTMLInputElement>(null);
-  const title = t('Plugin library', '插件库');
+  const title = t('Standalone plugin library', '独立插件库');
 
   function setFilters(update: Filters | ((current: Filters) => Filters), replace = false) {
     const next = typeof update === 'function' ? update(filters) : update;
@@ -123,6 +123,7 @@ export default function PluginLibraryPage() {
     <section className="page content-start" aria-labelledby="plugin-library-title">
       <PageHeader title={title} titleId="plugin-library-title" actions={
         <>
+          <a className="btn btn--ghost text-muted" href="/plugins.html">{t('Plugin library', '插件库')}</a>
           <SegmentedControl id="plugin-view" label={t('View', '视图')} selection={view}>
             {VIEWS.map(value => (
               <button key={value} type="button" className="btn btn--sm px-3" aria-pressed={view === value}

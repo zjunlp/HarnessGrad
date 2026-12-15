@@ -6,123 +6,10 @@ explicit endpoint capabilities, never imported from server or a world context.
 from __future__ import annotations
 import re
 from dataclasses import dataclass
-from tempfile import TemporaryFile
 from typing import Callable
 from urllib.parse import parse_qs
 
 UNHANDLED = object()
-
-
-def domain_get(self, parts, query, raw_query, service):
-    if parts[:2] != ["api", "domain"]:
-        return UNHANDLED
-    if parts[2:] == ["plugin-availability"]:
-        fields = {"base", "external", "network"}
-        version = query.get("version", [None])
-        if (set(query) not in (fields, fields | {"version"})
-                or len(query["base"]) != 1 or not query["base"][0]
-                or len(version) != 1 or version[0] == ""
-                or query["external"] not in (["0"], ["1"])
-                or query["network"] not in (["0"], ["1"])
-                or query["network"] == ["1"] and query["external"] != ["1"]):
-            return self._error("bad-query", 400)
-        status, payload = service().plugin_availability(
-            query["base"][0], external=query["external"] == ["1"], network=query["network"] == ["1"],
-            version=version[0])
-        return self._send(payload, status)
-    if len(parts) == 4 and parts[3] == 'activity':
-        before = None
-        if raw_query:
-            try:
-                query = parse_qs(raw_query, strict_parsing=True, keep_blank_values=True)
-                values = query['before']
-                if set(query) != {'before'} or len(values) != 1 or not re.fullmatch(r'[0-9]+', values[0]):
-                    raise ValueError('invalid cursor')
-                before = int(values[0])
-            except (KeyError, ValueError):
-                return self._error('bad-query', 400)
-        status, payload = service().activity(parts[2], before=before)
-        return self._send(payload, status)
-    if len(parts) == 4 and parts[3] == 'records':
-        try:
-            params = parse_qs(raw_query, strict_parsing=True, keep_blank_values=True)
-            section, = params.pop('section')
-            if 'page' in params and section in ('activity', 'sources', 'tasks', 'evaluation', 'plugins'):
-                value, = params.pop('page')
-                if not re.fullmatch(r'[1-9][0-9]*', value):
-                    raise ValueError('invalid page')
-                if set(params) - {'q', 'status', 'kind', 'purpose', 'category'}:
-                    raise ValueError('invalid filters')
-                filters = {}
-                for key, (filter_value,) in params.items():
-                    filters[key] = filter_value
-                selection = {'page': int(value), 'filters': filters}
-            elif set(params) == {'revision_of'} and section == 'tasks':
-                from harnessgrad.customization.workflow.contracts import identifier
-
-                case_id, = params['revision_of']
-                selection = {'revision_of': identifier(case_id)}
-            elif set(params) == {'id'} and section in (
-                'activity', 'event', 'sources', 'tasks', 'evaluation', 'plugins', 'delivery', 'overview'
-            ):
-                item, = params['id']
-                if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_:@.+-]*', item):
-                    raise ValueError('invalid record identifier')
-                selection = {'record_id': item}
-            else:
-                raise ValueError('invalid selection')
-        except (KeyError, ValueError):
-            return self._error('bad-query', 400)
-        status, payload = service().records(parts[2], section, **selection)
-        return self._send(payload, status)
-    if raw_query:
-        return self._error("bad-query", 400)
-    if len(parts) == 2:
-        status, payload = service().catalogue()
-    elif parts[2:] == ["base-harnesses"]:
-        status, payload = service().base_harness_catalogue()
-    elif len(parts) == 3:
-        status, payload = service().detail(parts[2])
-    elif len(parts) == 4 and parts[3] == "summary":
-        status, payload = service().detail(parts[2], include_details=False)
-    elif len(parts) == 4 and parts[3] == "prompt":
-        status, payload = service().prompt(parts[2])
-    elif len(parts) == 4 and parts[3] == 'plugin-bundle':
-        try:
-            bundle = TemporaryFile()
-        except OSError:
-            return self._error('domain-plugin-bundle-unavailable', 503)
-        with bundle:
-            status, payload = service().write_plugin_bundle(parts[2], bundle)
-            if status == 200:
-                return self._send_file(bundle, ctype='application/zip',
-                                       disposition=f'attachment; filename="harnessgrad-plugins-{parts[2]}.zip"')
-    else:
-        return self._error("unknown endpoint", 404)
-    return self._send(payload, status)
-
-
-def domain_post(self, route, url, service):
-    parts = route.split("/")
-    if parts[:2] != ["api", "domain"]:
-        return UNHANDLED
-    if url.query:
-        return self._error("bad-query", 400)
-    creating = len(parts) == 2
-    previewing = parts == ["api", "domain", "preview"]
-    actions = ("resume", "pause", "add-reference", "retry-reference", "rename")
-    if not (creating or previewing) and (len(parts) != 4 or parts[3] not in actions):
-        return self._error("unknown endpoint", 404)
-    body = self._json_body(strict=True)
-    if body is None:
-        return self._error("bad-json", 400)
-    if creating:
-        status, payload = service().create(body)
-    elif previewing:
-        status, payload = service().preview(body)
-    else:
-        status, payload = service().action(parts[2], parts[3], body)
-    return self._send(payload, status)
 
 
 def _public_plugin(row):
@@ -732,10 +619,8 @@ def workbench_post(self, route, url, ports):
 @dataclass(frozen=True)
 class SettingsPostEndpoints:
     SETTINGS_SIDES: object
-    domain_model_sides: object
     load_settings: Callable
     probe_endpoint: Callable
-    probe_domain_model: Callable
     save_settings: Callable
     settings_for_ui: Callable
 
@@ -758,9 +643,6 @@ def settings_post(self, route, url, ports):
         if body is None:
             return self._error('bad-json', 400)
         side = str(body.get("side") or "task")
-        if side in ports.domain_model_sides:
-            status, payload = ports.probe_domain_model(side, body)
-            return self._send(payload, status)
         if side not in ports.SETTINGS_SIDES:
             return self._send({"error": "unknown-side"}, 400)
         current = ports.load_settings().get(side, {})

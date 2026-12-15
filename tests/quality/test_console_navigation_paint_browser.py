@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 import pytest
 
 from console.web.transport import static_path
+from test_console_theme_browser import CUSTOMIZATION_STATUS
 
 playwright = pytest.importorskip("playwright.sync_api")
 STATIC = Path(__file__).resolve().parents[2] / "console" / "static"
@@ -19,14 +20,10 @@ def test_navigation_keeps_one_document_and_sidebar():
         url = urlparse(route.request.url)
         if url.netloc != "console.test" or route.request.method != "GET":
             return route.abort()
-        if url.path == "/api/domain":
-            return route.fulfill(json={"runs": []})
-        if url.path == "/api/domain/base-harnesses":
-            return route.fulfill(json={"harnesses": ["codex"], "installations": {"codex": {
-                "default_mode": "fixed", "modes": {"fixed": [
-                    {"version": "0.175.0", "adapter_version": "0.7.0", "verified": True},
-                ]},
-            }}})
+        if url.path == "/api/customization/status":
+            return route.fulfill(json=CUSTOMIZATION_STATUS)
+        if url.path in ("/api/customization/catalog", "/api/customization/runs"):
+            return route.fulfill(json=[])
         if url.path.startswith("/api/"):
             return route.fulfill(json={})
         file = static_path(url.path, root=STATIC)
@@ -74,9 +71,9 @@ def test_navigation_keeps_one_document_and_sidebar():
 
         hold_scripts = True
         try:
-            go_to_page("领域定制")
-            expect(page.get_by_role("heading", name="领域定制流程", exact=True)).to_be_visible(timeout=3000)
-            expect(page.locator("#domain-goal")).to_be_visible()
+            go_to_page("定制 Harness")
+            expect(page.get_by_role("heading", name="定制 Harness", exact=True)).to_be_visible(timeout=3000)
+            expect(page.locator("#customization-goal")).to_be_visible()
         finally:
             hold_scripts = False
             for route, file in deferred:
@@ -92,7 +89,7 @@ def test_navigation_keeps_one_document_and_sidebar():
         expect(active).to_have_attribute("href", "/#/runs")
         expect(bar).to_have_attribute("data-test-continuity", "persistent")
         page.go_back()
-        expect(page.locator("#domain-goal")).to_be_visible()
+        expect(page.locator("#customization-goal")).to_be_visible()
         # Let the history traversal settle before checking a fresh sidebar click.
         page.wait_for_function("!document.documentElement.dataset.viewMotion && !document.querySelector('dialog[open]')")
         first_paint = page.evaluate("""async () => {
@@ -102,7 +99,7 @@ def test_navigation_keeps_one_document_and_sidebar():
             await new Promise(requestAnimationFrame);
             return {
                 runs: Boolean(main.querySelector('#view-runs')),
-                previous: Boolean(main.querySelector('#domain-goal')),
+                previous: Boolean(main.querySelector('#customization-goal')),
                 transition: document.documentElement.dataset.viewMotion ?? null,
             };
         }""")
@@ -113,14 +110,14 @@ def test_navigation_keeps_one_document_and_sidebar():
             }
         }""")
         expect(active).to_have_attribute("href", "/domain.html")
-        expect(page.locator("#domain-goal")).to_be_visible()
+        expect(page.locator("#customization-goal")).to_be_visible()
         expect(page.locator("#view-runs")).to_have_count(0)
         page.go_back()
         expect(active).to_have_attribute("href", "/#/runs")
         page.go_forward()
-        expect(page.locator("#domain-goal")).to_be_visible()
+        expect(page.locator("#customization-goal")).to_be_visible()
         expect(bar).to_have_attribute("data-test-continuity", "persistent")
-        expect(page).to_have_title("HarnessGrad · 领域定制")
+        expect(page).to_have_title("HarnessGrad · 定制 Harness")
         # Same-document navigation, including a locale change on the current page.
         for language in ("zh", "en"):
             if language == "en":

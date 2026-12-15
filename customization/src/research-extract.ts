@@ -112,7 +112,7 @@ async function saveText(
   signal: AbortSignal,
   decoder = new TextDecoder('utf-8', { fatal: true }),
 ) {
-  const configured = process.env.HG_PREVIEW_DOWNLOAD_BYTES?.trim()
+  const configured = process.env.HG_CUSTOMIZATION_DOWNLOAD_BYTES?.trim()
   const limit = configured ? Number(configured) : Infinity
   if (configured && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error()
   let size = 0

@@ -20,9 +20,9 @@ async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'hg-research-test-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const env = {
-    HG_PREVIEW_DIR: dir,
+    HG_CUSTOMIZATION_DIR: dir,
     HG_CUSTOMIZATION_RESEARCH: '',
-    HG_PREVIEW_DOWNLOAD_BYTES: '',
+    HG_CUSTOMIZATION_DOWNLOAD_BYTES: '',
     HG_CUSTOMIZATION_SEARCH_PROVIDER: 'brave',
     HG_CUSTOMIZATION_SEARCH_API_KEY: secret,
   }
@@ -186,7 +186,7 @@ test('failed responses, executable types and over-budget downloads leave no regi
   f.options.status = 200
   f.options.media = 'application/x-executable'
   await f.execute('download_source', { url })
-  process.env.HG_PREVIEW_DOWNLOAD_BYTES = '8'
+  process.env.HG_CUSTOMIZATION_DOWNLOAD_BYTES = '8'
   f.options.media = 'text/csv'
   await f.execute('download_source', { url })
   assert.equal(f.sources.length, 0)

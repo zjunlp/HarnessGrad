@@ -24,19 +24,19 @@ const zip = (files: Record<string, string>) =>
   Buffer.from(zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])))).toString(
     'base64',
   )
-const root = '/api/preview/library'
+const root = '/api/customization/library'
 
 function fixture(t: TestContext, github?: GitReader) {
   const temp = mkdtempSync(join(tmpdir(), 'hg-native-registry-'))
   const env = process.env
   process.env = {
     ...env,
-    HG_PREVIEW_DIR: temp,
-    HG_PREVIEW_IMPORT_DIR: join(temp, 'imports'),
-    HG_PREVIEW_PROJECT_LIBRARY: join(temp, 'shared'),
-    HG_PREVIEW_IMPORT_BYTES: '1048576',
+    HG_CUSTOMIZATION_DIR: temp,
+    HG_CUSTOMIZATION_IMPORT_DIR: join(temp, 'imports'),
+    HG_CUSTOMIZATION_PROJECT_LIBRARY: join(temp, 'shared'),
+    HG_CUSTOMIZATION_IMPORT_BYTES: '1048576',
   }
-  delete process.env.HG_PREVIEW_CATALOG_DIR
+  delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
   const app = Fastify()
   const remote: Record<string, Uint8Array> = {}
   registerRegistry(

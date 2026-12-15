@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 
 type Migration = string | ((db: DatabaseSync) => void)
 
-// Each file has its own version. Unversioned preview files enter through
+// Each file has its own version. Unversioned customization files enter through
 // idempotent bootstrap SQL. A future schema must never be opened for writing.
 export function migrate(db: DatabaseSync, steps: readonly Migration[], schema: 'main' | 'shared' = 'main') {
   const version = () => Number(db.prepare('PRAGMA ' + schema + '.user_version').get()!.user_version)

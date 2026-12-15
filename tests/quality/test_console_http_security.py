@@ -97,6 +97,40 @@ def test_cross_site_or_ambiguous_origin_never_reaches_sensitive_handlers(console
     assert not console.calls
 
 
+def test_retired_domain_routes_are_absent_while_customization_proxy_remains(console, monkeypatch):
+    monkeypatch.delenv("HG_CUSTOMIZATION_SOCKET", raising=False)
+    for path in ("/api/domain", "/api/domain/base-harnesses", "/api/domain/fixture/records"):
+        assert request(console, "GET", path)[0] == 404
+    for path in ("/api/domain", "/api/domain/preview", "/api/domain/fixture/pause"):
+        assert request(console, "POST", path, JSON_HEADERS, b"{}")[0] == 404
+    assert request(console, "GET", "/api/customization/runs")[0] == 503
+    assert not console.calls
+
+
+def test_customization_requests_use_only_the_local_service(console, monkeypatch):
+    from unittest.mock import MagicMock, call
+    from console.customization import proxy
+
+    connection = MagicMock()
+    response = connection.getresponse.return_value.__enter__.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default=None: default
+    response.read.return_value = b'{"source":"fixture"}'
+    monkeypatch.setattr(proxy, "_CustomizationConnection", lambda host: connection)
+    monkeypatch.setenv("HG_CUSTOMIZATION_SOCKET", "private-fixture.sock")
+    monkeypatch.setenv("HG_CUSTOMIZATION_BODY_BYTES", "1")
+    assert request(console, "POST", "/api/customization/runs", JSON_HEADERS, b"{}")[0] == 413
+    monkeypatch.setenv("HG_CUSTOMIZATION_BODY_BYTES", "2")
+    assert request(console, "GET", "/api/customization/runs?limit=1") == (200, b'{"source":"fixture"}')
+    assert request(console, "POST", "/api/customization/runs", JSON_HEADERS, b"{}") == (200, b'{"source":"fixture"}')
+    assert request(console, "POST", "/api/domain", JSON_HEADERS, b"{}")[0] == 404
+    assert connection.request.call_args_list == [
+        call("GET", "/api/customization/runs?limit=1", body=None, headers={}),
+        call("POST", "/api/customization/runs", body=b"{}", headers={"Content-Type": "application/json"}),
+    ]
+    assert not console.calls
+
+
 def test_localhost_host_is_accepted_for_ordinary_api(console):
     status, _ = request(console, "POST", "/api/launch/preview", [("Host", "localhost:{port}")] + JSON_HEADERS, b"{}", host=False)
     assert status == 200

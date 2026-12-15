@@ -24,12 +24,13 @@ import { pathToFileURL } from 'node:url'
 import type { Source } from '../contract.ts'
 import { acceptanceSourceDirectory } from './acceptance-resources-contract.ts'
 import { CliError, home, privateDirectory } from './cli-client.ts'
+import { lockAddress, runDatabase } from './state-paths.ts'
 
 const usage = `node customization/src/backup.ts create <新备份目录>
 node customization/src/backup.ts verify <备份目录>
 node customization/src/backup.ts restore <备份目录> <新状态目录>`
 const databases = new Set([
-  'preview.sqlite',
+  runDatabase,
   'knowledge.sqlite',
   'library/library.sqlite',
   'project-library/library.sqlite',
@@ -134,8 +135,8 @@ function inventory(root: string, initial: boolean, destination?: string) {
   }
   walk(root, '')
   ensure(
-    entries.some((entry) => entry.path === 'preview.sqlite'),
-    '找不到运行数据库 preview.sqlite。',
+    entries.some((entry) => entry.path === runDatabase),
+    '找不到运行数据库 customization.sqlite。',
   )
   return entries
 }
@@ -174,7 +175,7 @@ function validateState(root: string, entries: Entry[]) {
         db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok',
         'SQLite 完整性检查未通过。',
       )
-      if (path !== 'preview.sqlite') continue
+      if (path !== runDatabase) continue
       // Include both the active workspace and older revisions. A previous
       // round may be the last owner of an independently verified source.
       const references = db.prepare(`
@@ -211,7 +212,7 @@ function validateState(root: string, entries: Entry[]) {
 }
 
 function manifest(entries: Entry[]) {
-  return JSON.stringify({ format: 'harnessgrad-preview-v1', entries }, null, 2) + '\n'
+  return JSON.stringify({ format: 'harnessgrad-customization-v1', entries }, null, 2) + '\n'
 }
 
 function verify(snapshot: string, destination?: string) {
@@ -271,7 +272,7 @@ async function create(target: string) {
   ensure(realpathSync.native(home) === home)
   const { dev, ino } = lstatSync(home, { bigint: true })
   const lock = createServer((client) => client.destroy())
-  lock.listen('\0hg-quick-' + dev + '-' + ino)
+  lock.listen(lockAddress(dev, ino))
   try {
     await once(lock, 'listening')
   } catch {
@@ -312,7 +313,7 @@ async function main(args: string[]) {
     case 'restore':
       ensure(realpathSync.native(path) === path)
       atomic(path, resolve(output), (temp) => verify(path, temp))
-      console.log('已恢复到新目录。启动前请核对 HG_PREVIEW_DIR 和外置项目库配置。')
+      console.log('已恢复到新目录。启动前请核对 HG_CUSTOMIZATION_DIR 和外置项目库配置。')
       return
     default:
       throw new CliError(usage)

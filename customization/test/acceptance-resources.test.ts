@@ -119,11 +119,11 @@ function fixture(t: TestContext) {
 test('acceptance research checks live private material before any request and isolates reusable downloads', async (t) => {
   const { run, log, open } = fixture(t)
   const directory = await mkdtemp(join(tmpdir(), 'acceptance-research-'))
-  const before = process.env.HG_PREVIEW_DIR
-  process.env.HG_PREVIEW_DIR = directory
+  const before = process.env.HG_CUSTOMIZATION_DIR
+  process.env.HG_CUSTOMIZATION_DIR = directory
   t.after(async () => {
-    if (before === undefined) delete process.env.HG_PREVIEW_DIR
-    else process.env.HG_PREVIEW_DIR = before
+    if (before === undefined) delete process.env.HG_CUSTOMIZATION_DIR
+    else process.env.HG_CUSTOMIZATION_DIR = before
     await rm(directory, { force: true, recursive: true })
   })
   process.env.HG_CUSTOMIZATION_RESEARCH = ''

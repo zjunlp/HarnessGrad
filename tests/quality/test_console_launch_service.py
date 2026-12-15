@@ -13,7 +13,6 @@ from base_harness.opencode import opencode_runtime
 from console import server
 from console.common import settings
 from console.experiments import baselines, catalogue, custom_methods, launch
-from eval.service.web_gateway import validate_proxy_url
 from tools import install_harness
 from tools.harness_setup import installation_store
 
@@ -37,8 +36,7 @@ def ready(tmp_path):
         lambda: [{'name': 'authored-cli', 'kind': 'cli', 'model': ''},
                  {'name': 'endpoint', 'kind': 'openai', 'model': 'suggested'}],
         lambda: ['mock'], lambda: [])
-    store = settings.SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {},
-                                   validate_proxy_url=validate_proxy_url)
+    store = settings.SettingsStore(tmp_path / 'settings.json', tmp_path / 'legacy.json', {})
     environment = lambda data: launch.build_environment(data, load_settings=store.read)
     validate = lambda data, **kwargs: launch.validate_launch_request(data, paths=paths,
         catalogue=catalog, python_supported=lambda: True,
@@ -466,8 +464,7 @@ def test_settings_owner_preserves_alias_binding_format_and_permissions(tmp_path)
     legacy = tmp_path / 'legacy.json'
     legacy.write_text(json.dumps({'base_url': 'http://legacy.invalid/v1', 'api_key': 'legacy-key'}))
     store = settings.SettingsStore(path, legacy, {'HG_CONSOLE_TASK_BASE_URL': 'http://solver.invalid/v1',
-                                                 'HG_CONSOLE_TASK_API_KEY': 'task-key'},
-                                   validate_proxy_url=validate_proxy_url)
+                                                 'HG_CONSOLE_TASK_API_KEY': 'task-key'})
     merged = store.write({'chat': {'model': 'editor'}, 'task': {'model': 'solver'}})
     assert merged['meta']['api_key'] == 'legacy-key' and merged['meta']['model'] == 'editor'
     assert merged['task'] == {'base_url': 'http://solver.invalid/v1', 'api_key': 'task-key', 'model': 'solver'}
