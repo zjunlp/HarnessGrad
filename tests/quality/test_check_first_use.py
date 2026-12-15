@@ -1,5 +1,6 @@
 """No-model tests for the first-use checker; all paths and receipts are synthetic."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,14 @@ from test_evidence_export import save_run
 
 
 def test_console_checks_and_exports_only_local_synthetic_records(tmp_path, monkeypatch):
+    # A previous quickstart leaves launch receipts even when RUNS points elsewhere.
+    state = tmp_path / 'user-state'
+    logs = state / '.launch'
+    logs.mkdir(parents=True)
+    (logs / 'console-previous.log').write_text('existing run')
+    monkeypatch.setenv('HG_CONSOLE_STATE_ROOT', str(state))
+    monkeypatch.setenv('HG_CONSOLE_RUNS', str(tmp_path / 'other-runs'))
+    existing = check.snapshot(state)
     runs = tmp_path / 'runs'
     save_run(runs, 'smoke')
     save_run(runs, 'prepared')
@@ -35,6 +44,9 @@ def test_console_checks_and_exports_only_local_synthetic_records(tmp_path, monke
     assert (tmp_path / 'evidence-export.json').is_file()
     assert (tmp_path / 'console.log').is_file()
     assert check.snapshot(runs) == before
+    assert check.snapshot(state) == existing
+    assert os.environ['HG_CONSOLE_STATE_ROOT'] == str(state)
+    assert os.environ['HG_CONSOLE_RUNS'] == str(tmp_path / 'other-runs')
 
 
 def test_failure_report_is_retained_and_nonzero(tmp_path, monkeypatch, capsys):

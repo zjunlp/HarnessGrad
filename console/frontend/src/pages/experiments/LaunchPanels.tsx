@@ -129,8 +129,8 @@ export function LaunchPreflight({ config, preview, installing, harnessLabel, pre
         <div className="flex items-center gap-1">
           <h2 id="launch-preflight" className="text-base font-semibold">{t("Preflight", "预检")}</h2>
           <ScopeHelp label={t("About preflight", "关于预检")}
-            description={t("Preflight checks configuration. Model connections and credentials are verified when used.",
-              "预检核对运行配置。模型连接和鉴权在实际调用时验证。")} />
+            description={t("Preflight checks configuration and declared dataset runtimes. Data, model connections and credentials are checked when used.",
+              "预检核对运行配置和数据集声明的运行环境。数据文件、模型连接和鉴权在实际使用时验证。")} />
         </div>
         <button id="go" type="button" className="btn btn--primary" disabled={!canLaunch}
           aria-haspopup="dialog" onClick={openReview}>{!config.record_baseline ? t("Review improvement", "核对改进配置") : t("Start evaluation", "开始评测")}</button>
@@ -155,6 +155,15 @@ export function LaunchPreflight({ config, preview, installing, harnessLabel, pre
           <code className="break-words">python -m console.quickstart --port 4461</code>
           <p>{t("For shared resources, set HG_CONSOLE_BUDGET_DIR to the same writable directory outside the checkout on every instance and restart.",
             "共享资源时，请为各实例配置同一个项目外可写目录 HG_CONSOLE_BUDGET_DIR，然后重启。")}</p>
+        </div>}
+      {preview?.preflight?.error === "dataset-runtime-unavailable" &&
+        <div id="dataset-help" className="grid min-w-0 gap-2 text-sm">
+          <p>{t("Activate the Console environment on the server and run the following in the project root. This may download dependencies.",
+            "在运行 Console 的机器上激活对应的 Python 环境，在项目根目录执行以下命令，可能会下载依赖。")}</p>
+          {preview.preflight.prepare_commands?.map(command =>
+            <code key={command} className="[overflow-wrap:anywhere]">{command}</code>)}
+          <p>{t("Retry after setup, or select demo to try the workflow offline.",
+            "准备完成后点「重试」，也可以选择 demo 离线体验。")}</p>
         </div>}
       {preview?.preflight?.error?.startsWith("loop-runtime-") &&
         <div id="loop-help" className="grid gap-2 text-sm">

@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -69,8 +70,9 @@ def check_console(control, runs):
     from harnessgrad.evidence_reports.evidence_export import check_export
     spec = importlib.util.spec_from_file_location('first_use_console', ROOT / 'console/server.py')
     server = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(server)
-    server.RUNS = runs
+    # The server also lists launch logs, whose location is bound at import time.
+    with patch.dict(os.environ, HG_CONSOLE_RUNS=str(runs), HG_CONSOLE_STATE_ROOT=str(control / 'console')):
+        spec.loader.exec_module(server)
     server.live_drivers = lambda: {}
     # Expose only the endpoints this check needs, even to other loopback clients.
     allowed_get = {'/api/runs', '/api/runs/smoke', '/api/runs/smoke/rounds/0',

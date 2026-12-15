@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import OrderedDict
+import errno
 import hashlib
 import http.client
 import importlib.util
@@ -714,9 +715,34 @@ def guard_launch(form: dict, *, preview_key_pending: bool = False, preview_meta_
         python_supported=python_supported, sandbox_supported=sandbox_supported,
         budget_capacity=budget_capacity, launch_env=resolve_environment or launch_env,
         preview_key_pending=preview_key_pending, preview_meta_key_pending=preview_meta_key_pending)
+    if code == 200:
+        code, fields = dataset_runtime_preflight(form["dataset"])
     if code == 200 and form.get("harness") == "loop":
         return _preview_loop_runtime() if preview else loop_runtime_preflight()
     return code, fields
+
+
+def dataset_runtime_preflight(dataset: str) -> tuple[int, dict]:
+    """Inspect declared dependencies without loading tasks, installing or starting a service."""
+    from data.scaffolds.registry import execution_runtime_name
+    from harnessgrad.datasets import runtime
+
+    try:
+        execution = execution_runtime_name(dataset)
+        missing = []
+        if execution and not runtime.check_execution(execution)["present"]:
+            missing.append("execution")
+        if runtime.descriptor(dataset) is not None and not runtime.check(dataset)["present"]:
+            missing.append("provider")
+    except (OSError, SyntaxError, ValueError, RuntimeError):
+        return 400, {"error": "dataset-runtime-invalid",
+                     "detail": "Cannot verify the dataset runtime declaration. Check the dataset configuration."}
+    if missing:
+        commands = [f"python tools/prepare_dataset.py --dataset {dataset} --runtime {profile}"
+                    for profile in missing]
+        return 400, {"error": "dataset-runtime-unavailable", "prepare_commands": commands,
+                     "detail": f"Dataset runtime verification failed for {dataset}. Run " + " then ".join(commands)}
+    return 200, {}
 
 
 # Only share the expensive read-only inspection of this server's built-in Loop.
@@ -1290,7 +1316,12 @@ def main() -> int:
             f"runs root not found: {RUNS} (set HG_CONSOLE_RUNS or provide an existing "
             "receipt directory; the default is not created automatically)"
         )
-    httpd = ConsoleServer((args.host, args.port), Handler)
+    try:
+        httpd = ConsoleServer((args.host, args.port), Handler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        raise SystemExit(f"Port {args.port} is already in use. Choose a free port with --port.") from None
     # Route normal service-manager shutdown through server_close(), just like Ctrl+C.
     previous_term = signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
