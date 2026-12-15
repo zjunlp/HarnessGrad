@@ -5,7 +5,7 @@ import { readSkill, searchSkills } from './catalog.ts'
 import { exportSkill } from './delivery.ts'
 import { Registry, importsRoot } from './registry-store.ts'
 import { packageSnapshot } from './dependency-runtime.ts'
-import { dependencyStatus } from './dependency-check.ts'
+import { previewAvailability } from './dependency-check.ts'
 import { fromIndex, release, readIndex, type ReleaseReader } from './registry-release.ts'
 import type { ImportInput, ReleaseInput, RegistryEntry } from './registry-contract.ts'
 import { importSkills, inspectSource, type GitReader } from './registry-source.ts'
@@ -156,14 +156,7 @@ export function registerRegistry(
     try {
       const result = await inspectSource(req.body, importsRoot(), github)
       const inspect = packageSnapshot()
-      for (const choice of result.components) {
-        const status = dependencyStatus({ dependencies: choice.inventory?.dependencies }, inspect)
-        choice.availability = choice.problem
-          ? { status: 'blocked', reasons: [choice.problem] }
-          : status.status === 'ready'
-            ? { status: 'unverified', reasons: ['预览未读取完整附件，请在导入后核验。'] }
-            : status
-      }
+      for (const choice of result.components) choice.availability = previewAvailability(choice, inspect)
       return result
     } catch (error) {
       throw new RequestError(

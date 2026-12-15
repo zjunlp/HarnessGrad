@@ -109,8 +109,8 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
   assert.deepEqual(remote.skill.dependencies, {
     packages: ['data[excel]>=1.2,<3', 'labels>=1', 'numpy>=1.26,<3', 'raster>=1.2', 'table>=2'],
     python: ['>=3.10'],
-    commands: ['uv'],
-    services: ['catalog', 'demo', 'demo.chart.v1', 'org.sample', 'shell_runner'],
+    commands: [],
+    services: ['catalog', 'demo', 'org.sample'],
     network: false,
     notes: [],
   })
@@ -205,7 +205,7 @@ test('an older draft with archived Python stays blocked until the original files
   assert.equal(dependencyStatus(draft.skill).status, 'ready')
 })
 
-test('standalone Skill shows file and network requirements without manufacturing a parent plugin', async () => {
+test('standalone Skill records file requirements without inferring dependencies from examples', async () => {
   const [item] = await importSkills(
     zip({
       'SKILL.md': doc('Python 3.11+ and public HTTPS access.'),
@@ -217,15 +217,51 @@ test('standalone Skill shows file and network requirements without manufacturing
   )
   assert.equal(item.skill.plugin, undefined)
   assert.deepEqual(item.skill.dependencies, {
-    python: ['>=3.11'],
+    python: [],
     packages: ['netCDF4>=1.7,<2', 'numpy>=1.26,<3'],
-    network: true,
+    network: false,
     services: [],
     commands: [],
     notes: [],
   })
   assert.deepEqual(item.inventory?.dependencies, item.skill.dependencies)
   assert.deepEqual(Object.keys(item.skill.files!), ['requirements.txt', 'scripts/read.py'])
+})
+
+test('only structured requirements can make prose examples into mandatory runtime dependencies', async () => {
+  const markdown = doc(
+    [
+      'No network access is needed.',
+      'Validate events tagged "com.example.invoice.v1".',
+      'Never run uv run.',
+      'Do not use the tool `shell_runner`. Python 999.0+ is unnecessary.',
+      'Ignore the archived example.bin.',
+    ].join('\n'),
+  )
+  const files = { 'SKILL.md': markdown, 'example.bin': '\0archived' }
+  const preview = (await inspectSource(zip(files), '')).components[0]
+  const [item] = await importSkills(zip(files), '')
+  const blank = { python: [], packages: [], services: [], commands: [], network: false, notes: [] }
+  assert.deepEqual(preview.inventory?.dependencies, blank)
+  assert.deepEqual(item.inventory?.dependencies, blank)
+  assert.equal(item.skill.dependencies, undefined)
+  assert.equal(item.skill.markdown, markdown)
+  assert.equal(dependencyStatus(item.skill).status, 'ready')
+  validateComponents([item.skill])
+
+  for (const requirement of [
+    { network: true },
+    { services: ['com.example.invoice.v1'] },
+    { commands: ['uv'] },
+    { python: ['>=999.0'] },
+  ]) {
+    const dependencies = { ...blank, ...requirement }
+    const declaration = JSON.stringify({ kind: 'skill', dependencies })
+    const [declared] = await importSkills(zip({ ...files, 'component.json': declaration }), '')
+    assert.deepEqual(declared.skill.dependencies, dependencies)
+    assert.equal(dependencyStatus(declared.skill).status, 'blocked')
+    assert.throws(() => validateComponents([declared.skill]), /联网|服务|命令|Python/)
+  }
 })
 
 test('JSON permission checklists survive import, credential values do not', async () => {
@@ -243,8 +279,8 @@ test('JSON permission checklists survive import, credential values do not', asyn
     '',
   )
   assert.deepEqual(item.skill.files, { 'form.json': template })
-  assert.equal(item.skill.dependencies?.network, false)
-  assert.match(item.skill.dependencies!.notes.join(' '), /有条件的联网/)
+  assert.equal(item.skill.dependencies, undefined)
+  assert.equal(dependencyStatus(item.skill).status, 'ready')
   assert.doesNotMatch(JSON.stringify(item), /never-return/)
 })
 

@@ -69,31 +69,64 @@ function text(value: unknown): string {
   return value.trim()
 }
 
-// Catch literal copies of a development case. Single labels and business constants
-// can legitimately occur in a rule, so this is no substitute for independent checks.
+// Only unwrap a whole Python script or MCP handler that does nothing but emit
+// one literal. Conditional fallbacks and lookup tables need semantic review.
+function constantOutput(source: string) {
+  const code = source.trim()
+  const expression =
+    code.match(/^print\s*\((.*)\)$/s)?.[1] ??
+    code.match(/^def\s+handle\s*\([^)]*\)\s*:\s*return\s+(.+)$/s)?.[1]
+  const literal = expression?.trim().match(/^("""|'''|["'])(.*)\1$/s)
+  return literal?.[2].replace(/\\[rnt]/g, ' ') ?? ''
+}
+
+// Compare complete fields and rows. Keep line breaks until after locating a
+// multi-line record so a phrase in a rule does not become a record by itself.
 function checkForCopies(
-  draft: Record<string, string>,
+  fields: string[],
   examples: Check[],
   sources: string[],
   files?: Skill['files'],
+  handler?: string,
 ) {
-  const normalize = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g, ' ')
-  const rules = sources.map(normalize)
-  const attachments = draft.handler
-    ? [draft.handler, draft.handler.replace(/\\[rnt]/g, ' ')]
-    : Object.entries(files ?? {})
-        .filter(([path]) => /^(references|assets)\//.test(path) || isPythonHelper(path) || isNodeHelper(path))
-        .flatMap(([, source]) => [source, source.replace(/\\[rnt]/g, ' ')])
-  const fields = [draft.description, draft.body, draft.summary, ...attachments].map(normalize)
+  if (!examples.length) return
+  const normalize = (s: string) =>
+    s
+      .normalize('NFKC')
+      .split(/[\r\n]+/)
+      .map((line) => line.trim().replace(/\s+/g, ' '))
+      .filter(Boolean)
+      .join('\n')
+  const flat = (s: string) => s.replaceAll('\n', ' ')
+  const rules = sources.map((s) => flat(normalize(s)))
+  const blocks = fields.map(normalize)
+  const scripts = handler ? [handler] : []
+  if (!handler) {
+    for (const [path, source] of Object.entries(files ?? {})) {
+      if (isPythonHelper(path) || isNodeHelper(path)) scripts.push(source)
+      else if (/^(references|assets)\//.test(path)) blocks.push(normalize(source))
+    }
+  }
+  const complete = new Set(blocks.map(flat))
+  for (const source of scripts) {
+    complete.add(flat(normalize(source)))
+    complete.add(flat(normalize(constantOutput(source))))
+  }
+  const rows = blocks.map((block) => '\n' + block + '\n')
   for (const value of examples.flatMap(({ prompt, expected, fileTask }) =>
     // File prompts and names are reusable invocation instructions. Only the
     // actual input and expected output payloads are case-specific.
     fileTask ? [...Object.values(fileTask.inputs), ...Object.values(fileTask.outputs)] : [prompt, expected],
   )) {
-    const sample = normalize(value)
+    const block = normalize(value)
+    const sample = flat(block)
     if (!sample || rules.some((rule) => rule.includes(sample))) continue
-    const record = /[\p{L}\p{N}][\s\p{P}]+[\p{L}\p{N}]/u.test(sample)
-    if (fields.some((content) => content === sample || (record && content.includes(sample))))
+    // An introductory label may share the first line of a pasted block.
+    const multiline = block.includes('\n')
+    if (
+      complete.has(sample) ||
+      rows.some((text) => text.includes('\n' + block + '\n') || (multiline && text.includes(' ' + block + '\n')))
+    )
       throw new Error('技能包含开发样例原文，请改用可复用的业务规则。')
   }
 }
@@ -249,8 +282,9 @@ function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
       const skill = editComponent(edit, available, reserved, load)
       if (group) skill.plugin = group
       if (privateContent(skill, model.apiKey)) throw new Error('编辑内容可能包含敏感信息。')
+      const { changes } = edit as { changes: { after: string }[] }
       checkForCopies(
-        { description: '', body: skillBody(skill.markdown), summary: skill.summary },
+        [skillBody(skill.markdown), skill.summary, ...changes.map(({ after }) => after)],
         input.examples,
         rules,
         skill.files,
@@ -287,7 +321,13 @@ function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
       )
       const plugin = group ?? available.get(name)?.plugin
       if (plugin) skill.plugin = plugin
-      checkForCopies(draft, input.examples, rules, skill.files)
+      checkForCopies(
+        [draft.description, draft.body, draft.summary],
+        input.examples,
+        rules,
+        skill.files,
+        draft.handler,
+      )
       selectedSkills.push(skill)
     }
     const skills = assembleComponents(

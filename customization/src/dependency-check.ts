@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { Skill } from '../contract.ts'
-import type { Availability } from './registry-contract.ts'
+import type { Availability, RegistryInspection } from './registry-contract.ts'
 import { inspectPackages, matchesVersion, skillPackages } from './dependency-runtime.ts'
 import { skillRuntimeFields } from './bundle-files.ts'
 import { blocksInstallation, validateDependencies } from './import-dependencies.ts'
@@ -66,6 +66,21 @@ export function dependencyStatus(component: Declaration, inspect = inspectPackag
     reasons: packages.length
       ? ['已核对发行包名称与版本。试用会只读挂载整个依赖目录，间接依赖和实际兼容性仍需试用确认。']
       : [],
+  }
+}
+
+export function previewAvailability(
+  choice: RegistryInspection['components'][number],
+  inspect = inspectPackages,
+): Availability {
+  if (choice.problem) return { status: 'blocked', reasons: [choice.problem] }
+  const status = dependencyStatus({ dependencies: choice.inventory?.dependencies }, inspect)
+  if (status.status !== 'ready') return status
+  return {
+    status: 'unverified',
+    reasons: [
+      '预览未读取完整附件。导入后请阅读 SKILL.md，核实所需命令、版本和服务能否在离线环境中使用。禁止联网或自行安装依赖。',
+    ],
   }
 }
 

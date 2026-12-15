@@ -158,7 +158,6 @@ export function nodeIssue(skill: Skill): string {
   if (!sources.length) return ''
   if (Object.keys(skill.files).some((path) => nodeManifest.test(path) || /(?:^|\/)node_modules\//i.test(path)))
     return nodeReview
-  if (/\b(?:npm|npx|pnpm|yarn|bunx)\s+[\w-]/i.test(skill.markdown)) return nodeReview
   // Repeated validation can share the syntax result while the exact file map
   // is alive. In-place additions, removals and edits all invalidate the result.
   const prior = nodeResults.get(skill.files)
@@ -232,8 +231,9 @@ function inlineScript(deps: ImportDependencies, text: string) {
   }
 }
 
-// Discovery can supply only the Skill header/body and the parent service
-// names. During import the same function sees the actual installable files.
+// These findings can block installation and become part of the pinned receipt.
+// Keep prose in SKILL.md for review. Only inspect its structured permissions
+// and explicit local attachment references here.
 export function detectDependencies(
   skill: Skill,
   services: string[] = [],
@@ -286,26 +286,9 @@ export function detectDependencies(
         continue
       }
     }
-    if (
-      action !== 'install' &&
-      (requirementsFile.test(path) || /^scripts\//i.test(path) || text.includes(path))
-    )
-      deps.notes.push('有依赖或组件正文引用的文件未安装，请人工核对。')
+    if (action !== 'install' && (requirementsFile.test(path) || /^scripts\//i.test(path)))
+      deps.notes.push('有依赖或脚本目录中的文件未安装，请人工核对。')
   }
-  for (const match of text.matchAll(/\bPython\s+(\d+\.\d+(?:\.\d+)?)\+/gi)) deps.python.push('>=' + match[1])
-  for (const match of text.matchAll(/\b[a-zA-Z][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)+\.v\d+\b/g))
-    deps.services.push(match[0])
-  for (const match of text.matchAll(
-    /\b(?:run with|invoke|call|use the tool)\s+`([a-zA-Z][a-zA-Z0-9_-]*_[a-zA-Z0-9_-]+)`/gi,
-  ))
-    deps.services.push(match[1])
-  if (/\buv\s+run\b/.test(text)) deps.commands.push('uv')
-  // Distinguish explicitly conditional online steps from required access.
-  const conditional =
-    /\b(?:when|if)\s+(?:public\s+)?(?:https?|internet|network)\s+access\s+is\s+(?:un)?available\b/gi
-  const required = text.replace(conditional, '')
-  if (/\b(?:public\s+)?(?:https?|internet|network) access\b/i.test(required)) deps.network = true
-  else if (required !== text) deps.notes.push('说明提到有条件的联网操作，请核对离线使用条件。')
 
   for (const [path, content] of Object.entries(skill.files ?? {})) {
     if (requirementsFile.test(path)) {

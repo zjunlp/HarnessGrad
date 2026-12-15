@@ -301,10 +301,9 @@ test('unresolved instructions stay visible without granting access; mismatched i
     () => verifyInventory({ ...item.skill, markdown: 'edited' }, item.inventory, item.archive),
     /清单/,
   )
-  writeFileSync(
-    join(fx.folder, 'SKILL.md'),
-    sample + '\nRequires network access. Run uv run scripts/helper.py.\n',
-  )
+  writeFileSync(join(fx.folder, 'SKILL.md'), sample + '\nNo network access is needed. Never run uv run.\n')
+  const dependencies = { python: [], packages: [], network: true, services: [], commands: ['uv'], notes: [] }
+  writeFileSync(join(fx.folder, 'component.json'), JSON.stringify({ kind: 'skill', dependencies }))
   const blocked = await fx.post(next.json().created[0] + '/update')
   const entry = blocked.json().entries[0]
   assert.equal(entry.availability.status, 'blocked')

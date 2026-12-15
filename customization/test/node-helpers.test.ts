@@ -70,7 +70,7 @@ test('external, missing, computed, network and invalid modules never qualify for
   const manifest = await load({ ...clean, 'lib/package.json': '{"scripts":{"install":"private-command"}}' })
   assert.deepEqual(manifest.files, clean)
   assert.notEqual(dependencyStatus(manifest).status, 'ready')
-  assert.notEqual(dependencyStatus(await load(clean, markdown + 'npm install something')).status, 'ready')
+  assert.equal(dependencyStatus(await load(clean, markdown + 'Never run npm install.')).status, 'ready')
   const unsafe = await load({ ...clean, 'lib/extra.cjs': 'const api_key = "never-share"' })
   assert.doesNotMatch(JSON.stringify(unsafe), /never-share/)
   assert.notEqual(dependencyStatus(unsafe).status, 'ready')

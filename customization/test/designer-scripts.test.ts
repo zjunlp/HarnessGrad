@@ -111,6 +111,43 @@ test('authored files are optional, confined to script paths and checked for priv
   }
 })
 
+test('scripts reject verbatim output even for unsegmented text and escaped line breaks', async () => {
+  const state = context()
+  state.examples[0].expected = '缺货OUTOFSTOCK'
+  state.examples[0].prompt = '甲乙\n丙丁'
+  const tool = designTool({ ...state, catalog: [] })
+  for (const code of ['print("缺货OUTOFSTOCK")', "print('甲乙\\n丙丁')", 'print("""甲乙\n丙丁""")']) {
+    await assert.rejects(tool.parse({ reason, author: [{ ...draft, files: { [path]: code } }] }), /样例原文/)
+  }
+})
+
+test('scripts can reuse fallback literals in mappings, expressions and branches', sandbox, async () => {
+  const state = context()
+  state.examples[0].expected = 'No match'
+  const tool = designTool({ ...state, catalog: [] })
+  const code = [
+    'import sys',
+    'fallback = """',
+    'No match',
+    '""".strip()',
+    'labels = {"missing": fallback}',
+    'if len(sys.argv) < 2:',
+    '    print("No match")',
+    'else:',
+    '    print(labels.get(sys.argv[1], "No match"))',
+  ].join('\n')
+  await tool.parse({ reason, author: [{ ...draft, files: { [path]: code } }] })
+  for (const handler of [
+    'def handle(text):\n    return text.strip() or "No match"',
+    'def handle(text):\n    if not text:\n        return "No match"\n    return text.strip()',
+  ]) {
+    await tool.parse({
+      reason,
+      author: [{ ...draft, kind: 'mcp', body: 'Check whether a label is available.', handler }],
+    })
+  }
+})
+
 test('script proposals cannot bypass a missing sandbox or a cancellation', async (t) => {
   const before = process.env.HG_BWRAP_BIN
   process.env.HG_BWRAP_BIN = '/missing/private-bwrap'

@@ -96,6 +96,46 @@ test('direct proposals restrict actions, catalog selection and copying from ever
   await assert.rejects(tool.parse(candidate), /至少/)
 })
 
+test('public examples allow common output conventions but reject whole rows even without word separators', async () => {
+  const scenario = {
+    ...input,
+    publicExamples: [
+      { ...input.check, prompt: '查找书架甲', expected: 'Not found' },
+      { ...input.check, prompt: '查找书架乙', expected: '缺货OUTOFSTOCK' },
+    ],
+  }
+  const submit = (body: string) => design(scenario, async () => ({
+    ...candidate, author: [{ ...routing, body }],
+  }))
+  await submit('When lookup fails always output Not found.')
+  await submit('对缺货OUTOFSTOCK的记录单独分组。')
+  for (const value of ['查找书架甲', '缺货OUTOFSTOCK', 'Not found']) {
+    await assert.rejects(submit('### 查询记录\r\n' + value + '\r\n### 后续处理'), /样例原文/)
+  }
+})
+
+test('templates and rules may use a fallback constant without copying a file task payload', async () => {
+  const prompt = 'Fill the status report.'
+  const check = {
+    ...input.check, prompt, fileTask: {
+      inputs: { 'items.csv': 'item\nSKU13\nSKU89\n' },
+      outputs: { 'status.txt': 'Out-of-stock' },
+    },
+  }
+  const tool = designTool({
+    model: input.model, previous: [], examples: [check], rules: ['缺项时按示例输出英文回退提示'], catalog: [],
+  })
+  const submit = (source: string) => tool.parse({
+    ...candidate, author: [{
+      ...routing, kind: 'template', body: prompt, files: { 'assets/report.md': source },
+    }],
+  })
+  await submit('{{item}}: Out-of-stock ({{warehouse}})')
+  await assert.rejects(submit('Out-of-stock'), /样例原文/)
+  await assert.rejects(submit('# Items\nitem\r\nSKU13\r\nSKU89\n# Status'), /样例原文/)
+  await assert.rejects(submit('{{item}}: Out-of-stock ' + input.model.apiKey), /无效字段或内容/)
+})
+
 test('only development evidence reaches Pi, and the selected catalog package is kept intact', async () => {
   const secret = 'held-out-case'
   const privateInput = {
