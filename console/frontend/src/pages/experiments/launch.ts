@@ -52,7 +52,7 @@ export interface Catalogue {
 }
 
 export interface Preview {
-  preflight: { ok: boolean; error?: string; detail?: string; warning?: string };
+  preflight: { ok: boolean; error?: string; detail?: string; warning?: string; prepare_commands?: string[] };
   argv?: string[];
   scope?: {
     dataset?: string;

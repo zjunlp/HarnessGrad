@@ -7,6 +7,18 @@ import pytest
 from console import server
 
 
+def test_busy_port_reports_action_without_advertising_a_listener(tmp_path, monkeypatch, capsys):
+    import socket
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = str(listener.getsockname()[1])
+        monkeypatch.setattr(server, "RUNS", tmp_path)
+        monkeypatch.setattr(server.sys, "argv", ["console", "--port", port])
+        with pytest.raises(SystemExit, match=rf"Port {port} is already in use.*--port"):
+            server.main()
+        assert "http://" not in capsys.readouterr().out
+        assert listener.fileno() != -1
+
+
 def test_main_closes_listener_when_startup_output_fails(tmp_path, monkeypatch):
     created = []
     constructor = server.ConsoleServer

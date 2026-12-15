@@ -117,6 +117,50 @@ def test_preview_is_ready_only_when_the_real_guard_passes(tmp_path, monkeypatch)
     assert "demo" in payload["argv"]
 
 
+def test_missing_execution_runtime_blocks_preview_and_start_without_loading_data(tmp_path, monkeypatch):
+    from harnessgrad.datasets import runtime
+    module = _console()
+    budget = tmp_path / "budget"
+    budget.mkdir()
+    _prepare(module, monkeypatch, budget)
+    store = tmp_path / "missing-runtimes"
+    monkeypatch.setenv("HG_DATASET_RUNTIME_ROOT", str(store))
+    monkeypatch.setattr(module, "adapters", lambda: [{"name": "alfworld"}, {"name": "scienceworld"}])
+    for name in ("alfworld", "scienceworld"):
+        form = _form(dataset=name, rounds=0, improver="none")
+        failure = module.launch_preview(form)["preflight"]
+        assert not failure["ok"] and failure["error"] == "dataset-runtime-unavailable"
+        assert failure["prepare_commands"] == [f"python tools/prepare_dataset.py --dataset {name} --runtime execution"]
+        assert str(store) not in str(failure)
+        with monkeypatch.context() as ready:
+            ready.setattr(runtime, "check_execution", lambda name: {"present": True})
+            assert module.launch_preview(form)["preflight"]["ok"]
+        # The environment changed after the last preview. Refuse before allocating a run.
+        code, problem = module.api_launch(form)
+        assert code == 400 and problem["error"] == failure["error"]
+    assert not store.exists() and not list(module.RUNS.iterdir())
+
+
+def test_dataset_runtime_checks_aliased_execution_and_provider(monkeypatch):
+    from data.scaffolds import registry
+    from harnessgrad.datasets import runtime
+    module = _console()
+    monkeypatch.setattr(registry, "execution_runtime_name", lambda name: "shared")
+    monkeypatch.setattr(runtime, "descriptor", lambda name: {"dataset": name})
+    monkeypatch.setattr(runtime, "check_execution", lambda name: {"present": name != "shared"})
+    monkeypatch.setattr(runtime, "check", lambda name: {"present": name != "fixture"})
+    _, problem = module.dataset_runtime_preflight("fixture")
+    assert problem["prepare_commands"] == [
+        "python tools/prepare_dataset.py --dataset fixture --runtime execution",
+        "python tools/prepare_dataset.py --dataset fixture --runtime provider",
+    ]
+    def invalid(name):
+        raise ValueError("private path")
+    monkeypatch.setattr(runtime, "descriptor", invalid)
+    _, problem = module.dataset_runtime_preflight("fixture")
+    assert problem["error"] == "dataset-runtime-invalid" and "private path" not in str(problem)
+
+
 def test_loop_preflight_reports_missing_and_invalid_publications(monkeypatch):
     from harnessgrad.orchestration import readiness
     module = _console()

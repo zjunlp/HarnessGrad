@@ -343,6 +343,8 @@ export default function LaunchPage() {
   }
   const previewError = activeCheck?.error || (preview && !preview.preflight?.ok
     ? issueCode === "no-budget-dir" ? t("The shared budget directory is not ready.", "共享预算目录尚未就绪。")
+      : issueCode === "dataset-runtime-unavailable" ? t(`The runtime for ${config.dataset} is missing or invalid.`, `${config.dataset} 的运行环境未准备好或校验未通过。`)
+      : issueCode === "dataset-runtime-invalid" ? t("Check the dataset runtime declaration.", "请检查数据集运行环境声明。")
       : issueCode === "loop-runtime-unavailable" ? t("Loop is not prepared and uv is missing.", "Loop 运行环境尚未准备，且缺少 uv。")
       : preview.preflight?.detail || preview.preflight?.error || t("Preflight failed.", "预检未通过。")
     : preview && !activeCheck?.payload ? t("Preflight could not bind the selected version. Check the selection and preflight again.",
@@ -368,7 +370,8 @@ export default function LaunchPage() {
   return <>
     <StickyFormLayout sidebarLabel="launch-preflight" sidebar={<>
       <LaunchPreflight harnessLabel={versionLabel(config.harness)} {...{ config, preview, installing, preflightStatus, command, openReview, t }}
-        canLaunch={canLaunch} retry={activeCheck?.error || issueCode?.startsWith("loop-runtime-") || issueCode === "no-budget-dir" ? retryPreview : undefined} />
+        canLaunch={canLaunch} retry={activeCheck?.error || issueCode?.startsWith("loop-runtime-") ||
+          issueCode?.startsWith("dataset-runtime-") || issueCode === "no-budget-dir" ? retryPreview : undefined} />
       <section id="result" ref={result} tabIndex={-1} aria-live="polite" hidden={!outcome && !busy} className="card p-5">
         {busy && starting}
         {outcome && "error" in outcome && <div role="alert" className="error grid gap-0.5">
