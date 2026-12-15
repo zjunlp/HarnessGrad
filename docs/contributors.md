@@ -119,3 +119,18 @@ Wen Yu. dataset storage contract: explicit, portable roots instead of machine li
 - `dataset storage migration` — 2026-11-03 — 58 adapters moved from an operator's absolute path to one resolver: HG_DATA_<NAME> > HG_DATA_ROOT, no implicit directory, portable catalogues
 - `env-file precedence` — 2026-11-03 — shell > worktree .env > primary .env, read without importing an adapter
 - `provisioning CLI` — 2026-11-03 — per-dataset fetch/check from the adapter's own declaration
+
+<a id="ylr9933"></a>
+
+## [@Ylr9933](https://github.com/Ylr9933) — 6 entries
+
+xuezirui. Six benchmark adapters for the Codex DGM study.
+
+**benchmark**
+
+- `apex_agents` — 2026-12-15 — Evaluation-only APEX-Agents adapter with private Archipelago worlds and grading.
+- `engdesign` — 2026-12-15 — EngDesign-Open adapter for the 61-task engineering evolution cohort.
+- `frontier_eng` — 2026-12-15 — Frontier-Eng v1 adapter with published medal thresholds and explicit missing scores.
+- `gdpval` — 2026-12-15 — GDPval expert deliverables with a local two-order document preview panel.
+- `harvey_lab` — 2026-12-15 — Harvey LAB criterion scoring with a separate, optional 120/40 study partition.
+- `swe_bench_verified` — 2026-12-15 — SWE-bench Verified adapter with Harbor tests and an offline parser.

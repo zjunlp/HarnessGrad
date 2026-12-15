@@ -22,6 +22,8 @@ from pathlib import Path
 import eval.containers.container as container_mod
 import eval.containers.harness_runtime as harness_runtime
 import eval.service.modelgate as modelgate_mod
+from eval.service.inherited_chat_route import InheritedChatRoute
+from eval.service.native_model_route import NativeModelRoute
 import eval.observe.progress as progress_mod
 from eval.observe import trial_dispatch
 import eval.service.services as services_mod
@@ -38,6 +40,26 @@ from eval.run.task_output import (
 )
 from eval.observe.tracing import _last_identity, _materialize
 from eval.verification.verifier import _verify_container_state
+
+
+def _codex_platform_python(repo: Path) -> str | None:
+    """Opt in to the mounted stdlib for Codex on images with pre-3.11 Python.
+
+    A virtualenv executable may link through a version alias outside the two
+    read-only interpreter mounts. Execute the resolved base interpreter.
+    """
+    if os.environ.get("HG_CODEX_CONTAINER_PYTHON") != "platform":
+        return None
+    manifest = json.loads((repo / "harness.json").read_text())
+    if manifest.get("external_adapter") != "codex" or not manifest.get("_codex_runtime"):
+        return None
+    if manifest.get("install"):
+        raise ValueError("Codex platform interpreter requires a stdlib-only adapter")
+    executable = Path(sys.executable).resolve(strict=True)
+    if not executable.is_relative_to(Path(sys.base_prefix)):
+        raise ValueError("base interpreter is outside the platform runtime")
+    return str(executable)
+
 
 def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                              verifier, timeout_s: int, verify_timeout_s: int,
@@ -64,6 +86,7 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
     created = False
     network_name = None
     gateway = None
+    upstream = None
     web_gateway = None
     answer = trace = ""
     managed = harness_runtime_identity
@@ -106,19 +129,34 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                 # `docker commit` records the mount target as an empty directory and
                 # nothing under it, so the check's fresh container never sees these
                 # packages. See `eval/containers/harness_runtime.py`.
+                platform_python = _codex_platform_python(repo) if managed is None else None
                 image_python_here = (container_mod.image_python(env_spec["image"])
-                                     if managed is None else None)
+                                     if managed is None and not platform_python else None)
                 overlay = None if managed is not None else harness_runtime.lookup(
-                    repo, image_python_here or sys.executable,
+                    repo, image_python_here or platform_python or sys.executable,
                     image=env_spec["image"],
                     image_digest=env_spec.get("image_digest"))
+
+                # A per-trial socket reaches the fixed provider even when a host
+                # firewall blocks TCP from an internal Docker network.
+                model_mounts = []
+                if (platform_python and os.environ.get("HG_CODEX_TASK_RELAY") == "1"
+                        and os.environ.get("HG_AGENT_BACKEND", "mock") != "mock"):
+                    connection = {k: os.environ.get(k) for k in ("HG_AGENT_BASE_URL", "HG_AGENT_API_KEY")}
+                    upstream = InheritedChatRoute.bind_actor(connection)
+                    gateway = NativeModelRoute(upstream.base_url).start()
+                    forwarder = Path(__file__).resolve().parents[1] / "service/native_model_forwarder.py"
+                    model_mounts = [
+                        "--mount", f"type=bind,src={gateway.socket_path},dst=/run/hg-model.sock,readonly",
+                        "--mount", f"type=bind,src={forwarder},dst=/run/hg-forwarder.py,readonly",
+                    ]
 
                 container_mod.create(
                     name, image=env_spec["image"],
                     limits=container_mod.limits_from(env_spec), network=network_name,
                     run_id=run_id, task_id=task["task_id"],
                     extra_mounts=tuple(
-                        ["--mount", f"type=bind,src={repo},dst={repo},readonly"] + capture_mounts
+                        ["--mount", f"type=bind,src={repo},dst={repo},readonly"] + capture_mounts + model_mounts
                         + [a for pth in (tuple(runtime_paths)
                                          + harness_runtime.extra_paths(overlay)
                                          + (() if image_python_here or managed is not None
@@ -162,7 +200,7 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                 # container that has not been started cannot be exec'd. Measured:
                 # `container ... is not running`.
 
-                image_python = container_mod.image_python(env_spec["image"]) if managed is None else None
+                image_python = image_python_here or platform_python
                 argv = (python_exec_runtime.actor_argv(managed, env_spec, repo, entry)
                         if managed is not None else [image_python or sys.executable, str(repo / entry)])
                 argv += ['--task', f'{task_mount}/task.json', '--workdir', task_mount]
@@ -176,6 +214,10 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                 if managed is not None:
                     child_env = python_exec_runtime.actor_environment(child_env,
                         python_exec_runtime.placement(managed, env_spec)['artifact'], image=True)
+                if upstream is not None:
+                    child_env.update(connection)
+                    argv = [platform_python, "-I", "-S", "/run/hg-forwarder.py",
+                            "/run/hg-model.sock", gateway.path, "--", *argv]
                 credential = protect_agent_output(external_runtime.adapter_name(manifest, repo), child_env)
 
                 if env_spec.get("web"):
@@ -190,7 +232,7 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
                 # Step 3's precondition: the model has to be reachable from inside, and the
                 # wrong fix is giving the task the internet it did not ask for.
                 base = child_env.get("HG_AGENT_BASE_URL")
-                if base and os.environ.get("HG_AGENT_BACKEND", "mock") != "mock" \
+                if gateway is None and base and os.environ.get("HG_AGENT_BACKEND", "mock") != "mock" \
                         and modelgate_mod.is_host_local(base):
                     target, path = modelgate_mod.split(base)
                     bind = services_mod.gateway_ip(network_name)
@@ -281,6 +323,8 @@ def _run_one_container_state(repo: Path, task: dict, *, env_spec: dict, setup,
             # reports even when the path above raised.
             try:
                 with phases("teardown"):
+                    if upstream is not None:
+                        upstream.stop()
                     if gateway is not None:
                         gateway.stop()
                     if web_gateway is not None:

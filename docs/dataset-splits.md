@@ -128,6 +128,7 @@ uses all 150 tasks.
 | `agentdojo` | none | none | - | - | None (the pool is the scored split) |
 | `aime` | none | none | - | - | None (the pool is the scored split) |
 | `alfworld` | none | none | - | - | None (the pool is the scored split) |
+| `apex_agents` | none | none | - | - | None (the pool is the scored split) |
 | `appworld` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
 | `authored_example_fix_bug` | none | authored bundle: every task in the bundle is scored | - | - | None (the pool is the scored split) |
 | `bfcl_v3` | none | none | - | - | None (the pool is the scored split) |
@@ -138,9 +139,13 @@ uses all 150 tasks.
 | `costbench_dynamic` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
 | `deepswe` | none | none | - | - | None (the pool is the scored split) |
 | `ds1000` | none | none | - | - | None (the pool is the scored split) |
+| `engdesign` | none | none | - | - | None (the pool is the scored split) |
 | `fever` | none | none | - | - | None (the pool is the scored split) |
+| `frontier_eng` | none | none | - | - | None (the pool is the scored split) |
 | `gaia` | none | none | - | - | None (the pool is the scored split) |
+| `gdpval` | none | none | - | - | None (the pool is the scored split) |
 | `gsm8k` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |
+| `harvey_lab` | none | none | - | - | None (the pool is the scored split) |
 | `hotpotqa` | none | none | - | - | None (the pool is the scored split) |
 | `jericho` | none | none | - | - | None (the pool is the scored split) |
 | `jobbench` | none | none | - | - | None (the pool is the scored split) |
@@ -161,6 +166,7 @@ uses all 150 tasks.
 | `strategyqa` | none | none | - | - | None (the pool is the scored split) |
 | `strongreject` | none | none | - | - | None (the pool is the scored split) |
 | `swe_bench_pro` | none | none | - | - | None (the pool is the scored split) |
+| `swe_bench_verified` | none | none | - | - | None (the pool is the scored split) |
 | `tau2_bench` | none | none | - | - | None (the pool is the scored split) |
 | `tau3_bench` | declared | declared | unknown (computed) | unknown (computed) | None |
 | `tau_bench` | declared | declared | unknown (computed) | unknown (computed) | unknown (computed) |

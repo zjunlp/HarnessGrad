@@ -160,6 +160,13 @@ class InheritedChatRoute:
         self.sockets = set()
         self.stopped = False
 
+    @classmethod
+    def bind_actor(cls, env):
+        """Keep the upstream credential on the host for an isolated task."""
+        route = cls(env.get("HG_AGENT_BASE_URL", ""), env.get("HG_AGENT_API_KEY")).start()
+        env.update(HG_AGENT_BASE_URL=route.base_url, HG_AGENT_API_KEY=route.credential)
+        return route
+
     def start(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.server.owner = self

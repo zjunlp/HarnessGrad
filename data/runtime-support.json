@@ -281,6 +281,40 @@
       "loading_and_preparation": "Repository-authored task metadata.",
       "trusted_execution": "Local files and repository verification code.",
       "verification_scope": "Synthetic fixture; its success does not establish any external benchmark capability."
+    },
+    {
+      "datasets": [
+        "engdesign",
+        "frontier_eng"
+      ],
+      "loading_and_preparation": "Pinned engineering sources, task rosters, generated open tasks and external task-family environments.",
+      "trusted_execution": "Native command verifiers consume a submitted design. The v1 leaderboard lacks one podium.",
+      "verification_scope": "Offline protocol checks and task inventory only. Full operational controls are pending."
+    },
+    {
+      "datasets": [
+        "harvey_lab",
+        "gdpval"
+      ],
+      "loading_and_preparation": "Pinned professional task files, GDPval parquet via pyarrow, and an external office extraction environment.",
+      "trusted_execution": "Private rubric or two-order document preview panel through the judge broker. GDPval is an inferred cohort and a local preview metric.",
+      "verification_scope": "Offline protocol checks and task inventory only. Full operational controls are pending."
+    },
+    {
+      "datasets": [
+        "apex_agents"
+      ],
+      "loading_and_preparation": "Gated evaluation-only snapshot, Archipelago checkout and independent environment image.",
+      "trusted_execution": "A private per-trial MCP relay records the upstream rubric decision. The study uses an independent OpenAI-compatible grading endpoint.",
+      "verification_scope": "Offline protocol checks and task inventory only. Full operational controls are pending."
+    },
+    {
+      "datasets": [
+        "swe_bench_verified"
+      ],
+      "loading_and_preparation": "Pinned Verified parquet via pyarrow and matching Harbor tasks.",
+      "trusted_execution": "Exec container per issue with a post-actor native test script. Requires all offline image aliases and the locked parser archive.",
+      "verification_scope": "Offline protocol checks and task inventory only. Full operational controls are pending."
     }
   ]
 }

@@ -41,6 +41,35 @@
    "surface": "embodied_text"
   },
   {
+   "dataset": "apex_agents",
+   "demand": "artifact",
+   "surface": "document",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "archipelago-world",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "The gated worlds require isolated Archipelago services, an immutable image and an independent grading endpoint.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/apex_agents/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Validate isolated world startup, tool traffic and official grading with independent credentials."
+    }
+   ],
+   "historical_runs": []
+  },
+  {
    "blockers": [],
    "dataset": "appworld",
    "demand": "tool_use",
@@ -343,6 +372,35 @@
    "surface": "code_generation"
   },
   {
+   "dataset": "engdesign",
+   "demand": "artifact",
+   "surface": "code_generation",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "native-solver",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "The 61 open tasks require generated inputs and a separate solver environment.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/engdesign/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Audit native solver dependencies and replay positive and negative controls in isolation."
+    }
+   ],
+   "historical_runs": []
+  },
+  {
    "blockers": [],
    "dataset": "fever",
    "demand": "evidence",
@@ -352,6 +410,35 @@
    "historical_runs": [],
    "shared_blockers": [],
    "surface": "information_seeking"
+  },
+  {
+   "dataset": "frontier_eng",
+   "demand": "artifact",
+   "surface": "code_generation",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "v1-medal-thresholds",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "The v1 leaderboard omits the PyMOTOSIMPCompliance podium. Per-family environments also need independent validation.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/frontier_eng/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Obtain the missing published podium, verify task-specific binaries and audit candidate isolation."
+    }
+   ],
+   "historical_runs": []
   },
   {
    "blockers": [],
@@ -404,6 +491,35 @@
    "surface": "information_seeking"
   },
   {
+   "dataset": "gdpval",
+   "demand": "artifact",
+   "surface": "document",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "document-preview-panel",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "Three expert archives cannot be scored with the preview metric. The inferred cohort and independent vision judges require validation.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/gdpval/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Review representation coverage, obtain official cohort confirmation and provision an independent panel."
+    }
+   ],
+   "historical_runs": []
+  },
+  {
    "blockers": [],
    "dataset": "gsm8k",
    "demand": "reasoning",
@@ -414,6 +530,35 @@
    "historical_runs": [],
    "shared_blockers": [],
    "surface": "reasoning"
+  },
+  {
+   "dataset": "harvey_lab",
+   "demand": "artifact",
+   "surface": "document",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "rubric-judge",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "Harvey LAB requires document extraction and independent rubric grading. The adapter covers the 160 selected tasks.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/harvey_lab/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Validate the independent rubric judge, document extraction and released controls before reporting."
+    }
+   ],
+   "historical_runs": []
   },
   {
    "blockers": [],
@@ -854,6 +999,35 @@
       }
      ],
      "next_action": "Provision the task-bound native-runtime manifest, immutable actor/replay/verifier images and Harbor0.23.0; JobBench additionally needs an explicitly admitted public actor profile and independent declared local judge. Review full source/scorer/private-material closure and original oracle/noop controls before any staged production diagnostic."
+    }
+   ],
+   "historical_runs": []
+  },
+  {
+   "dataset": "swe_bench_verified",
+   "demand": "artifact",
+   "surface": "code_generation",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "offline-test-images",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "Offline patch replay requires the complete set of 500 immutable task images and the locked grading environment.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/swe_bench_verified/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Provision the complete immutable image set and audit offline dependency and parser availability."
     }
    ],
    "historical_runs": []

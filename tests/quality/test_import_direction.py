@@ -332,6 +332,8 @@ EXCEPTIONS = {('data-eval', 'data/datasets/alfworld/control.py', 'eval.run.tool_
                                                                                        'independently pinned '
                                                                                        'native grading '
                                                                                        'route.',
+ ('data-eval', 'data/datasets/apex_agents/relay.py', 'eval.service.tool_transport'):
+     'The trusted APEX world service uses Relay for tool calls and the bound episode record.',
  ('data-eval', 'data/datasets/scienceworld/relay.py', 'eval.service.tool_transport'): 'The fixed-task '
                                                                                       'private engine '
                                                                                       'service uses the '
@@ -934,6 +936,7 @@ class ImportDirectionTests(unittest.TestCase):
             'agentdojo',
             'aime',
             'alfworld',
+            'apex_agents',
             'appworld',
             'authored_example_fix_bug',
             'bfcl_v3',
@@ -944,9 +947,13 @@ class ImportDirectionTests(unittest.TestCase):
             'costbench_dynamic',
             'deepswe',
             'ds1000',
+            'engdesign',
             'fever',
+            'frontier_eng',
             'gaia',
+            'gdpval',
             'gsm8k',
+            'harvey_lab',
             'hotpotqa',
             'jericho',
             'jobbench',
@@ -967,6 +974,7 @@ class ImportDirectionTests(unittest.TestCase):
             'strategyqa',
             'strongreject',
             'swe_bench_pro',
+            'swe_bench_verified',
             'tau2_bench',
             'tau3_bench',
             'tau_bench',

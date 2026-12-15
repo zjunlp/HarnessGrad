@@ -14,6 +14,14 @@ Each task is a directory with a uniform shape -- measured across all 89, with no
 exceptions: `instruction.md`, `task.toml`, `environment/` (a Dockerfile, often with
 encrypted data), `tests/test.sh` + `tests/test_outputs.py`, and `solution/`.
 
+Optional verifier cache
+-----------------------
+On Linux x86-64, set HG_TB_VERIFIER_TOOLS to an external directory and run
+`python data/datasets/terminal_bench/prepare.py --install --output-dir "$HG_TB_VERIFIER_TOOLS"`.
+This stages uv 0.9.5 and one matching interpreter after the actor exits for
+tasks that call the supported installer. The cache covers the installer and
+Python only. Unset the variable to use the original test launcher unchanged.
+
 What it costs to get the images
 -------------------------------
 Every task ships a prebuilt image, so nothing is *built* — but 89 images have to be
@@ -247,6 +255,21 @@ def _load_one(task_dir: Path) -> tuple[dict, dict, dict, dict]:
         "evidence_file": CHECK_REPORT,
         "timeout_s": env["verify_timeout_s"],
     }
+    tools = os.environ.get("HG_TB_VERIFIER_TOOLS")
+    if tools:
+        script = (task_dir / "tests/test.sh").read_text()
+        if "uvx " in script or "astral.sh/uv/" in script:
+            versions = set(re.findall(r" -p (3[.]1[123])\b", script))
+            if len(versions) != 1:
+                raise ValueError(f"unexpected verifier Python selection for {tid}")
+            archive = Path(tools) / f"uv-{versions.pop()}.tar.gz"
+            if not archive.is_file():
+                raise ValueError(f"missing TB verifier archive: {archive}")
+            verifier["inputs"].extend([
+                {"dst": "/hg-tb-tools.tar.gz", "from": str(archive)},
+                {"dst": "/hg-tb-uv.sh", "from": str(Path(__file__).with_suffix("") / "verify/uv.sh")},
+            ])
+            verifier["argv"] = ["bash", "/hg-tb-uv.sh"]
     return task, setup, verifier, env
 
 

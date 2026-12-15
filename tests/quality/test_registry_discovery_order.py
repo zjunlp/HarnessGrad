@@ -24,13 +24,13 @@ from tools import datasets  # noqa: E402
 # Deliberately literal: changing the discovery root must preserve this sequence.
 # Membership changes need a reviewed expectation update, not another sorted(...).
 EXPECTED_DATASETS = (
-    "agentdojo", "aime", "alfworld", "appworld", "authored_example_fix_bug",
+    "agentdojo", "aime", "alfworld", "apex_agents", "appworld", "authored_example_fix_bug",
     "bfcl_v3", "bird_minidev", "chessbench_puzzles", "cooperbench", "costbench",
-    "costbench_dynamic", "deepswe", "ds1000", "fever", "gaia", "gsm8k", "hotpotqa",
+    "costbench_dynamic", "deepswe", "ds1000", "engdesign", "fever", "frontier_eng", "gaia", "gdpval", "gsm8k", "harvey_lab", "hotpotqa",
     "jericho", "jobbench", "kumo", "livecodebench", "locomo", "memoryagentbench",
     "musique", "personamem_v2", "physicsquestions", "ptc_bench", "reasoning_gym",
     "robocasa365", "scienceworld", "sportsunderstanding", "spreadsheetbench",
-    "spreadsheetbench2", "strategyqa", "strongreject", "swe_bench_pro", "tau2_bench",
+    "spreadsheetbench2", "strategyqa", "strongreject", "swe_bench_pro", "swe_bench_verified", "tau2_bench",
     "tau3_bench", "tau_bench", "terminal_bench", "triviaqa", "twowikimultihopqa",
     "wtm_bench",
 )

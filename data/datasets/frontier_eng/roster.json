@@ -1,0 +1,816 @@
+[
+  {
+    "domain": "Aerodynamics",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-kernel",
+      "env_name_source": "v1:Aerodynamics/CarAerodynamicsSensing",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Aerodynamics/CarAerodynamicsSensing"
+    },
+    "task_id": "frontier__Aerodynamics__CarAerodynamicsSensing"
+  },
+  {
+    "domain": "Astrodynamics",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-eval-driver",
+      "env_name_source": "v1:Astrodynamics/MannedLunarLanding",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Astrodynamics/MannedLunarLanding"
+    },
+    "task_id": "frontier__Astrodynamics__MannedLunarLanding"
+  },
+  {
+    "domain": "ComputerSystems",
+    "frontier": {
+      "candidate_destination": "malloclab-handout/mm.c",
+      "copy_files": [
+        "malloclab-handout",
+        "frontier_eval/run_eval.sh",
+        "frontier_eval/constraints.txt",
+        "frontier_eval/artifact_files.txt",
+        "Task_zh-CN.md",
+        "Task.md",
+        "README_zh-CN.md",
+        "README.md"
+      ],
+      "env_name": "frontier-eval-driver",
+      "env_name_source": "v1:ComputerSystems/MallocLab",
+      "eval_command": "# Placeholders in UnifiedTask:\n# - {python} / {candidate} / {benchmark} are shell-escaped values (safe by default).\n# - *_raw placeholders are unescaped original text and should only be used when you\n#   need custom quoting behavior.\nbash frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "ComputerSystems/MallocLab"
+    },
+    "task_id": "frontier__ComputerSystems__MallocLab"
+  },
+  {
+    "domain": "Cryptographic",
+    "frontier": {
+      "candidate_destination": "baseline/AES-128.cpp",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-eval-driver",
+      "env_name_source": "v1:Cryptographic/AES-128",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Cryptographic/AES-128"
+    },
+    "task_id": "frontier__Cryptographic__AES_128"
+  },
+  {
+    "domain": "Cryptographic",
+    "frontier": {
+      "candidate_destination": "baseline/SHA-256.cpp",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-eval-driver",
+      "env_name_source": "v1:Cryptographic/SHA-256",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Cryptographic/SHA-256"
+    },
+    "task_id": "frontier__Cryptographic__SHA_256"
+  },
+  {
+    "domain": "Cryptographic",
+    "frontier": {
+      "candidate_destination": "baseline/SHA3-256.cpp",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-eval-driver",
+      "env_name_source": "v1:Cryptographic/SHA3-256",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Cryptographic/SHA3-256"
+    },
+    "task_id": "frontier__Cryptographic__SHA3_256"
+  },
+  {
+    "domain": "EnergyStorage",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md",
+        "references",
+        "verification",
+        "scripts"
+      ],
+      "env_name": "frontier-eval-driver",
+      "env_name_source": "v1:EnergyStorage/BatteryFastChargingProfile",
+      "eval_command": "{python} verification/evaluator.py {candidate} --json-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "EnergyStorage/BatteryFastChargingProfile"
+    },
+    "task_id": "frontier__EnergyStorage__BatteryFastChargingProfile"
+  },
+  {
+    "domain": "EnergyStorage",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md",
+        "references",
+        "verification",
+        "scripts"
+      ],
+      "env_name": "frontier-eval-driver",
+      "env_name_source": "v1:EnergyStorage/BatteryFastChargingSPMe",
+      "eval_command": "{python} verification/evaluator.py {candidate} --json-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "EnergyStorage/BatteryFastChargingSPMe"
+    },
+    "task_id": "frontier__EnergyStorage__BatteryFastChargingSPMe"
+  },
+  {
+    "domain": "InventoryOptimization",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:InventoryOptimization/disruption_eoqd",
+      "eval_command": "{python} frontier_eval/run_eval.py",
+      "eval_cwd": ".",
+      "task_rel": "InventoryOptimization/disruption_eoqd"
+    },
+    "task_id": "frontier__InventoryOptimization__disruption_eoqd"
+  },
+  {
+    "domain": "InventoryOptimization",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:InventoryOptimization/finite_horizon_dp",
+      "eval_command": "{python} frontier_eval/run_eval.py",
+      "eval_cwd": ".",
+      "task_rel": "InventoryOptimization/finite_horizon_dp"
+    },
+    "task_id": "frontier__InventoryOptimization__finite_horizon_dp"
+  },
+  {
+    "domain": "InventoryOptimization",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:InventoryOptimization/general_meio",
+      "eval_command": "{python} frontier_eval/run_eval.py",
+      "eval_cwd": ".",
+      "task_rel": "InventoryOptimization/general_meio"
+    },
+    "task_id": "frontier__InventoryOptimization__general_meio"
+  },
+  {
+    "domain": "InventoryOptimization",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:InventoryOptimization/joint_replenishment",
+      "eval_command": "{python} frontier_eval/run_eval.py",
+      "eval_cwd": ".",
+      "task_rel": "InventoryOptimization/joint_replenishment"
+    },
+    "task_id": "frontier__InventoryOptimization__joint_replenishment"
+  },
+  {
+    "domain": "InventoryOptimization",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:InventoryOptimization/tree_gsm_safety_stock",
+      "eval_command": "{python} frontier_eval/run_eval.py",
+      "eval_cwd": ".",
+      "task_rel": "InventoryOptimization/tree_gsm_safety_stock"
+    },
+    "task_id": "frontier__InventoryOptimization__tree_gsm_safety_stock"
+  },
+  {
+    "domain": "JobShop",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:JobShop/abz",
+      "eval_command": "{python} {repo_root}/benchmarks/JobShop/frontier_eval/evaluate_unified.py --benchmark-dir {benchmark} --candidate {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "JobShop/abz"
+    },
+    "task_id": "frontier__JobShop__abz"
+  },
+  {
+    "domain": "JobShop",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:JobShop/swv",
+      "eval_command": "{python} {repo_root}/benchmarks/JobShop/frontier_eval/evaluate_unified.py --benchmark-dir {benchmark} --candidate {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "JobShop/swv"
+    },
+    "task_id": "frontier__JobShop__swv"
+  },
+  {
+    "domain": "JobShop",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:JobShop/ta",
+      "eval_command": "{python} {repo_root}/benchmarks/JobShop/frontier_eval/evaluate_unified.py --benchmark-dir {benchmark} --candidate {candidate} --reference-time-limit 2",
+      "eval_cwd": ".",
+      "task_rel": "JobShop/ta"
+    },
+    "task_id": "frontier__JobShop__ta"
+  },
+  {
+    "domain": "KernelEngineering",
+    "frontier": {
+      "candidate_destination": "baseline/submission.py",
+      "copy_files": [
+        "frontier_eval",
+        "verification",
+        "baseline/task.py",
+        "baseline/utils.py",
+        "baseline/reference.py",
+        "baseline/submission.py",
+        "baseline/task.yml",
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md"
+      ],
+      "env_name": "frontier-v1-kernel",
+      "env_name_source": "v1:KernelEngineering/FlashAttention",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "KernelEngineering/FlashAttention"
+    },
+    "task_id": "frontier__KernelEngineering__FlashAttention"
+  },
+  {
+    "domain": "KernelEngineering",
+    "frontier": {
+      "candidate_destination": "baseline/submission.py",
+      "copy_files": [
+        "frontier_eval",
+        "verification",
+        "baseline/task.py",
+        "baseline/utils.py",
+        "baseline/reference.py",
+        "baseline/submission.py",
+        "baseline/task.yml",
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md"
+      ],
+      "env_name": "frontier-v1-kernel",
+      "env_name_source": "v1:KernelEngineering/MLA",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "KernelEngineering/MLA"
+    },
+    "task_id": "frontier__KernelEngineering__MLA"
+  },
+  {
+    "domain": "KernelEngineering",
+    "frontier": {
+      "candidate_destination": "baseline/submission.py",
+      "copy_files": [
+        "frontier_eval",
+        "verification",
+        "baseline/task.py",
+        "baseline/utils.py",
+        "baseline/reference.py",
+        "baseline/submission.py",
+        "baseline/task.yml",
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md"
+      ],
+      "env_name": "frontier-v1-kernel",
+      "env_name_source": "v1:KernelEngineering/TriMul",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "KernelEngineering/TriMul"
+    },
+    "task_id": "frontier__KernelEngineering__TriMul"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/adaptive_fault_tolerant_fusion",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/adaptive_fault_tolerant_fusion"
+    },
+    "task_id": "frontier__Optics__adaptive_fault_tolerant_fusion"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/adaptive_temporal_smooth_control",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/adaptive_temporal_smooth_control"
+    },
+    "task_id": "frontier__Optics__adaptive_temporal_smooth_control"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/fiber_guardband_spectrum_packing",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/fiber_guardband_spectrum_packing"
+    },
+    "task_id": "frontier__Optics__fiber_guardband_spectrum_packing"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/fiber_mcs_power_scheduling",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/fiber_mcs_power_scheduling"
+    },
+    "task_id": "frontier__Optics__fiber_mcs_power_scheduling"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/fiber_wdm_channel_power_allocation",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/fiber_wdm_channel_power_allocation"
+    },
+    "task_id": "frontier__Optics__fiber_wdm_channel_power_allocation"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md",
+        "baseline/init.py",
+        "verification/evaluate.py",
+        "verification/problem_spec.py",
+        "verification/reference_solver.py",
+        "frontier_eval"
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/holographic_multifocus_power_ratio",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/holographic_multifocus_power_ratio"
+    },
+    "task_id": "frontier__Optics__holographic_multifocus_power_ratio"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md",
+        "baseline/init.py",
+        "verification/evaluate.py",
+        "verification/problem_spec.py",
+        "verification/reference_solver.py",
+        "frontier_eval"
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/holographic_multiplane_focusing",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/holographic_multiplane_focusing"
+    },
+    "task_id": "frontier__Optics__holographic_multiplane_focusing"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md",
+        "baseline/init.py",
+        "verification/validate.py",
+        "verification/problem.py",
+        "verification/metrics.py",
+        "frontier_eval"
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/phase_dammann_uniform_orders",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/phase_dammann_uniform_orders"
+    },
+    "task_id": "frontier__Optics__phase_dammann_uniform_orders"
+  },
+  {
+    "domain": "Optics",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md",
+        "baseline/init.py",
+        "verification/validate.py",
+        "verification/problem.py",
+        "verification/metrics.py",
+        "frontier_eval"
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Optics/phase_fourier_pattern_holography",
+      "eval_command": "bash {repo_root}/benchmarks/Optics/frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "Optics/phase_fourier_pattern_holography"
+    },
+    "task_id": "frontier__Optics__phase_fourier_pattern_holography"
+  },
+  {
+    "domain": "PyPortfolioOpt",
+    "frontier": {
+      "candidate_destination": "baseline/init.py",
+      "copy_files": [
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md",
+        "baseline",
+        "verification/evaluate.py",
+        "frontier_eval"
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:PyPortfolioOpt/robust_mvo_rebalance",
+      "eval_command": "{python} verification/evaluate.py {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "PyPortfolioOpt/robust_mvo_rebalance"
+    },
+    "task_id": "frontier__PyPortfolioOpt__robust_mvo_rebalance"
+  },
+  {
+    "domain": "QuantumComputing",
+    "frontier": {
+      "candidate_destination": "baseline/solve.py",
+      "copy_files": [
+        "baseline/structural_optimizer.py",
+        "verification",
+        "tests",
+        "frontier_eval"
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:QuantumComputing/task_01_routing_qftentangled",
+      "eval_command": "bash frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "QuantumComputing/task_01_routing_qftentangled"
+    },
+    "task_id": "frontier__QuantumComputing__task_01_routing_qftentangled"
+  },
+  {
+    "domain": "QuantumComputing",
+    "frontier": {
+      "candidate_destination": "baseline/solve.py",
+      "copy_files": [
+        "baseline/structural_optimizer.py",
+        "verification",
+        "tests",
+        "frontier_eval"
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:QuantumComputing/task_02_clifford_t_synthesis",
+      "eval_command": "bash frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "QuantumComputing/task_02_clifford_t_synthesis"
+    },
+    "task_id": "frontier__QuantumComputing__task_02_clifford_t_synthesis"
+  },
+  {
+    "domain": "QuantumComputing",
+    "frontier": {
+      "candidate_destination": "baseline/solve.py",
+      "copy_files": [
+        "baseline/structural_optimizer.py",
+        "verification",
+        "tests",
+        "frontier_eval"
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:QuantumComputing/task_03_cross_target_qaoa",
+      "eval_command": "bash frontier_eval/run_eval.sh {python} {benchmark} {candidate}",
+      "eval_cwd": ".",
+      "task_rel": "QuantumComputing/task_03_cross_target_qaoa"
+    },
+    "task_id": "frontier__QuantumComputing__task_03_cross_target_qaoa"
+  },
+  {
+    "domain": "ReactionOptimisation",
+    "frontier": {
+      "candidate_destination": "baseline/solution.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-summit",
+      "env_name_source": "v1:ReactionOptimisation/mit_case1_mixed",
+      "eval_command": "{python} {benchmark_source}/verification/evaluate.py {candidate} --metrics-out {benchmark}/metrics.json --artifacts-out {benchmark}/artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "ReactionOptimisation/mit_case1_mixed"
+    },
+    "task_id": "frontier__ReactionOptimisation__mit_case1_mixed"
+  },
+  {
+    "domain": "ReactionOptimisation",
+    "frontier": {
+      "candidate_destination": "baseline/solution.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-summit",
+      "env_name_source": "v1:ReactionOptimisation/reizman_suzuki_pareto",
+      "eval_command": "{python} {benchmark_source}/verification/evaluate.py {candidate} --metrics-out {benchmark}/metrics.json --artifacts-out {benchmark}/artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "ReactionOptimisation/reizman_suzuki_pareto"
+    },
+    "task_id": "frontier__ReactionOptimisation__reizman_suzuki_pareto"
+  },
+  {
+    "domain": "ReactionOptimisation",
+    "frontier": {
+      "candidate_destination": "baseline/solution.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-summit",
+      "env_name_source": "v1:ReactionOptimisation/snar_multiobjective",
+      "eval_command": "{python} {benchmark_source}/verification/evaluate.py {candidate} --metrics-out {benchmark}/metrics.json --artifacts-out {benchmark}/artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "ReactionOptimisation/snar_multiobjective"
+    },
+    "task_id": "frontier__ReactionOptimisation__snar_multiobjective"
+  },
+  {
+    "domain": "Robotics",
+    "frontier": {
+      "candidate_destination": "baseline/solution.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Robotics/DynamicObstacleAvoidanceNavigation",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Robotics/DynamicObstacleAvoidanceNavigation"
+    },
+    "task_id": "frontier__Robotics__DynamicObstacleAvoidanceNavigation"
+  },
+  {
+    "domain": "Robotics",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Robotics/PIDTuning",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Robotics/PIDTuning"
+    },
+    "task_id": "frontier__Robotics__PIDTuning"
+  },
+  {
+    "domain": "Robotics",
+    "frontier": {
+      "candidate_destination": "baseline/solution.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Robotics/QuadrupedGaitOptimization",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Robotics/QuadrupedGaitOptimization"
+    },
+    "task_id": "frontier__Robotics__QuadrupedGaitOptimization"
+  },
+  {
+    "domain": "Robotics",
+    "frontier": {
+      "candidate_destination": "baseline/solution.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Robotics/RobotArmCycleTimeOptimization",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Robotics/RobotArmCycleTimeOptimization"
+    },
+    "task_id": "frontier__Robotics__RobotArmCycleTimeOptimization"
+  },
+  {
+    "domain": "Robotics",
+    "frontier": {
+      "candidate_destination": "baseline/solution.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:Robotics/UAVInspectionCoverageWithWind",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "Robotics/UAVInspectionCoverageWithWind"
+    },
+    "task_id": "frontier__Robotics__UAVInspectionCoverageWithWind"
+  },
+  {
+    "domain": "SingleCellAnalysis",
+    "frontier": {
+      "candidate_destination": "baseline/run_mean_per_gene.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:SingleCellAnalysis/predict_modality",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "SingleCellAnalysis/predict_modality"
+    },
+    "task_id": "frontier__SingleCellAnalysis__predict_modality"
+  },
+  {
+    "domain": "StructuralOptimization",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:StructuralOptimization/ISCSO2015",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "StructuralOptimization/ISCSO2015"
+    },
+    "task_id": "frontier__StructuralOptimization__ISCSO2015"
+  },
+  {
+    "domain": "StructuralOptimization",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:StructuralOptimization/ISCSO2023",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "StructuralOptimization/ISCSO2023"
+    },
+    "task_id": "frontier__StructuralOptimization__ISCSO2023"
+  },
+  {
+    "domain": "StructuralOptimization",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:StructuralOptimization/PyMOTOSIMPCompliance",
+      "eval_command": "{python} verification/evaluator.py {candidate} \\\n  --timeout-s 300 \\\n  --metrics-out metrics.json \\\n  --artifacts-out artifacts.json \\\n  --stdout-out eval.stdout.txt \\\n  --stderr-out eval.stderr.txt \\\n  --run-meta-out run_meta.txt",
+      "eval_cwd": ".",
+      "task_rel": "StructuralOptimization/PyMOTOSIMPCompliance"
+    },
+    "task_id": "frontier__StructuralOptimization__PyMOTOSIMPCompliance"
+  },
+  {
+    "domain": "StructuralOptimization",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-v1-main",
+      "env_name_source": "v1:StructuralOptimization/TopologyOptimization",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "StructuralOptimization/TopologyOptimization"
+    },
+    "task_id": "frontier__StructuralOptimization__TopologyOptimization"
+  },
+  {
+    "domain": "SustainableDataCenterControl",
+    "frontier": {
+      "candidate_destination": "baseline/solution.py",
+      "copy_files": [
+        "README.md",
+        "README_zh-CN.md",
+        "Task.md",
+        "Task_zh-CN.md",
+        "benchmark_core.py",
+        "baseline/solution.py",
+        "verification/evaluate.py",
+        "verification/policy_runner.py",
+        "patches/sustaindc_optional_runtime.patch",
+        "sustaindc/sustaindc_env.py",
+        "sustaindc/requirements.txt",
+        "sustaindc/data",
+        "sustaindc/envs",
+        "sustaindc/utils"
+      ],
+      "env_name": "frontier-v1-sustaindc",
+      "env_name_source": "v1:SustainableDataCenterControl/hand_written_control",
+      "eval_command": "{python} verification/evaluate.py --solution {candidate} --save-json verification/last_eval.json --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "SustainableDataCenterControl/hand_written_control"
+    },
+    "task_id": "frontier__SustainableDataCenterControl__hand_written_control"
+  },
+  {
+    "domain": "WirelessChannelSimulation",
+    "frontier": {
+      "candidate_destination": "scripts/init.py",
+      "copy_files": [
+        "."
+      ],
+      "env_name": "frontier-eval-driver",
+      "env_name_source": "v1:WirelessChannelSimulation/HighReliableSimulation",
+      "eval_command": "{python} frontier_eval/run_eval.py --candidate {candidate} --metrics-out metrics.json --artifacts-out artifacts.json",
+      "eval_cwd": ".",
+      "task_rel": "WirelessChannelSimulation/HighReliableSimulation"
+    },
+    "task_id": "frontier__WirelessChannelSimulation__HighReliableSimulation"
+  }
+]

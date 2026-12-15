@@ -7,6 +7,7 @@ Optional retries apply only to transport failures, never to invalid model output
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -27,6 +28,33 @@ class JudgeUnavailable(RuntimeError):
 
 
 from data.scaffolds.runtime_extensions import validate_judge as validate
+
+
+def _inline_document(parts):
+    """Only the verifier can opt in. Never dereference caller-supplied URLs."""
+    if not isinstance(parts, list) or not parts:
+        return False
+    for part in parts:
+        if not isinstance(part, dict):
+            return False
+        if part.get('type') == 'text' and set(part) == {'type','text'} and isinstance(part['text'], str):
+            continue
+        if part.get('type') != 'image_url' or set(part) != {'type','image_url'}:
+            return False
+        image = part['image_url']
+        if not isinstance(image, dict) or set(image) != {'url'}:
+            return False
+        url = image['url']
+        prefix = 'data:image/jpeg;base64,'
+        if not isinstance(url, str) or not url.startswith(prefix):
+            return False
+        try:
+            blob = base64.b64decode(url[len(prefix):], validate=True)
+        except ValueError:
+            return False
+        if not blob.startswith(b'\xff\xd8') or not blob.endswith(b'\xff\xd9'):
+            return False
+    return True
 
 
 class Judge:
@@ -121,18 +149,24 @@ class Judge:
                         or message.get('role') not in ('system', 'user', 'assistant', 'tool')):
                     raise JudgeUnavailable('unsupported model message fields')
                 content = message.get('content')
-                if not isinstance(content, str) and not (content is None and message.get('tool_calls')):
+                preview = self.spec.get('inline_images') and message['role'] == 'user' and _inline_document(content)
+                if not isinstance(content, str) and not preview and not (content is None and message.get('tool_calls')):
                     raise JudgeUnavailable('model messages require text or assistant tool calls')
                 if (message.get('role') == 'tool' or message.get('tool_calls')) and not self.spec.get('tools'):
                     raise JudgeUnavailable('tool messages require declared model tools')
-            body = {**self.spec.get('parameters', {}), 'model': self.spec['model'],
+            # Only the trusted verifier declaration can select a panel. Transport
+            # retries reuse the same body and never advance to the next judge.
+            model = self.spec['model']
+            if 'model_schedule' in self.spec:
+                model = self.spec['model_schedule'][len(self.calls)]
+            body = {**self.spec.get('parameters', {}), 'model': model,
                     'messages': messages, 'stream': False}
             if 'response_format' in self.spec:
                 body['response_format'] = self.spec['response_format']
             token_parameter = self.spec.get('token_parameter', 'max_tokens')
             if self.api_options is not None:
                 body = {**self.api_options['parameters'], **self.api_options['fields'],
-                        'model': self.spec['model'], 'messages': messages, 'stream': False}
+                        'model': model, 'messages': messages, 'stream': False}
                 if 'response_format' in self.spec:
                     body['response_format'] = self.spec['response_format']
                 token_parameter = self.api_options['token_parameter']
@@ -143,6 +177,8 @@ class Judge:
                 body['tool_choice'] = self.spec.get('tool_choice', 'auto')
             data = json.dumps(body, allow_nan=False).encode()
             record = {'request_sha256': hashlib.sha256(data).hexdigest(), 'status': 'pending'}
+            if 'model_schedule' in self.spec:
+                record['declared_model'] = model
             self.calls.append(record)
             raw, attempt = self._request(data, record)
             result = json.loads(raw)
@@ -170,8 +206,8 @@ class Judge:
                           usage={k: usage[k] for k in ('prompt_tokens', 'completion_tokens')},
                           response_model=result.get('model'))
             served = result.get('model')
-            if isinstance(served, str) and served and served != self.spec['model']:
-                mismatch = {'declared': self.spec['model'], 'served': served,
+            if isinstance(served, str) and served and served != model:
+                mismatch = {'declared': model, 'served': served,
                             'request_sha256': record['request_sha256']}
                 record['served_model_mismatch'] = mismatch
                 self.served_model_mismatches.append(mismatch)
