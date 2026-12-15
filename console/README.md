@@ -58,11 +58,13 @@ DSH 选「模型 API」且模型 ID 为 `deepseek-flash` 时，每次请求默�
 
 ### 本机首次试用
 
-从项目根目录在 Linux（含 WSL 2）、Python 3.12 及以上和可用的 bubblewrap 用户命名空间中运行以下命令。
+在 Linux 或 WSL 2 上准备 Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和可用的 bubblewrap 用户命名空间。在项目根目录运行以下命令，按需下载 CPython 3.12 和 Loop 依赖并启动服务。
 
 ```bash
-python -m console.quickstart --port 4460
+./install.sh --console
 ```
+
+如需离线重启，在新终端运行 `source ~/.venvs/harnessgrad-console/bin/activate` 激活环境，再从项目根目录运行 `python -m console.quickstart --port 4460`。
 
 打开 `http://127.0.0.1:4460/launch.html`。快速启动会在用户状态目录（默认 `~/.local/state/harnessgrad`）下创建私有的 `console`、`runs` 和 `budget` 子目录，分别用于状态、结果和预算。设置 `XDG_STATE_HOME` 可切换状态目录。已指定的 `HG_CONSOLE_STATE_ROOT`、`HG_CONSOLE_RUNS` 或 `HG_CONSOLE_BUDGET_DIR` 优先使用，需由部署方准备。快速启动不会改已有目录的权限，不会自动下载模型、联网安装依赖或发起实验。
 
@@ -84,9 +86,8 @@ Console 随源码和 Python wheel 提供已构建的前端文件。以下最小�
 
 ```bash
 # From the HarnessGrad checkout
-export HG_CONSOLE_RUNS="$PWD/runs"
-mkdir -p "$HG_CONSOLE_RUNS"
-python3 console/server.py --port 4460
+mkdir -p "$PWD/runs"
+HG_CONSOLE_RUNS="$PWD/runs" python3 console/server.py --port 4460
 # 打开 http://127.0.0.1:4460/
 ```
 

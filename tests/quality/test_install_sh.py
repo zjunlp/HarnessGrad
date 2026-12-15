@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,6 +47,8 @@ def test_a_ready_machine_reports_ready():
     proc = run_install("--check")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "ready" in proc.stdout
+    assert "./install.sh --console" in proc.stdout
+    assert "docs/getting-started.md" in proc.stdout
     # --check must not install anything, so it must not be asking for sudo.
     assert "apt-get install" not in proc.stdout.split("Summary")[-1]
 
@@ -178,3 +182,110 @@ def test_help_does_not_run_anything():
     assert proc.returncode == 0
     assert "install.sh" in proc.stdout or "bubblewrap" in proc.stdout
     assert "Summary" not in proc.stdout, "--help must not perform checks"
+    assert "--console" in proc.stdout
+
+
+@pytest.mark.parametrize("options", [
+    ("--port",), ("--port", "65536"), ("--port", "0"), ("--port", "abc"),
+    ("--check",), ("--yes",),
+])
+def test_console_rejects_invalid_options_before_installing(tmp_path, options):
+    proc = run_install("--console", *options, env={"HOME": str(tmp_path)})
+    assert proc.returncode == 2
+    assert "usage:" in proc.stderr
+    assert not (tmp_path / ".venvs").exists()
+
+
+def test_console_without_uv_explains_prerequisites_before_creating_a_venv(tmp_path):
+    env = {"HOME": str(tmp_path), "PATH": _path_without_bwrap(tmp_path)}
+    proc = run_install("--console", env=env)
+    assert proc.returncode == 1
+    assert "uv on PATH" in proc.stderr and "docs/getting-started.md" in proc.stderr
+    assert not (tmp_path / ".venvs").exists()
+
+
+@pytest.mark.parametrize("options, port, prepare_rc", [
+    ([], "4460", 0), (["--port", "4600"], "4600", 0), ([], "4460", 1),
+])
+def test_console_prepares_loop_before_serving(tmp_path, options, port, prepare_rc):
+    # Stand in for uv and Python. No network, package installation or listener.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    uv = tools / "uv"
+    uv.write_text("""#!/bin/sh
+set -eu
+echo "$1" >> "$HOME/calls"
+if [ "$1" = venv ]; then
+    [ "$2 $3" = "--python cpython@3.12" ]
+    mkdir -p "$4/bin"
+    touch "$4/pyvenv.cfg"
+    cp "$HOME/python" "$4/bin/python"
+    cp "$HOME/python" "$4/bin/python3"
+fi
+""")
+    python = tmp_path / "python"
+    python.write_text("""#!/bin/sh
+[ -z "$PYTHONHOME$PYTHONPATH" ] || exit 3
+case "$1" in
+    -c|-V) exit 0 ;;
+    -) cat >/dev/null; echo sandbox >> "$HOME/calls" ;;
+    tools/configure_harness.py) echo "$*" >> "$HOME/calls"; exit "$PREPARE_RC" ;;
+    -m) echo "$*" >> "$HOME/calls" ;;
+    *) exit 2 ;;
+esac
+""")
+    for executable in (uv, python):
+        executable.chmod(0o755)
+    proc = run_install("--console", *options, env={
+        "HOME": str(tmp_path), "PATH": f"{tools}:{os.environ['PATH']}",
+        "HG_BWRAP": "/bin/true", "PREPARE_RC": str(prepare_rc),
+        "PYTHONHOME": "/old-python", "PYTHONPATH": "/old-python/lib",
+    })
+    assert proc.returncode == prepare_rc, proc.stdout + proc.stderr
+    expected = ["venv", "sandbox", "pip", "tools/configure_harness.py --harness base_harness/loop --fetch"]
+    if prepare_rc == 0:
+        assert "source ~/.venvs/harnessgrad-console/bin/activate" in proc.stdout
+        expected.append(f"-m console.quickstart --port {port}")
+    assert (tmp_path / "calls").read_text().splitlines() == expected
+
+
+def test_console_checks_port_and_reuses_only_this_editable_install(tmp_path):
+    import json
+    # A real isolated import path and synthetic editable metadata. Never call real uv.
+    target = tmp_path / ".venvs/harnessgrad-console"
+    site = target / f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+    meta = site / "harnessgrad-0.1.0.dist-info"
+    meta.mkdir(parents=True)
+    (target / "pyvenv.cfg").write_text(f"home = {Path(sys.executable).resolve().parent}\ninclude-system-site-packages = false\n")
+    (meta / "METADATA").write_text("Name: harnessgrad\nVersion: 0.1.0\n")
+    (meta / "RECORD").write_text(f"{meta.name}/direct_url.json,,\n")
+    (site / "checkout.pth").write_text(f"{ROOT}\n")
+    origin = meta / "direct_url.json"
+    origin.write_text(json.dumps({"url": ROOT.as_uri(), "dir_info": {"editable": True}}))
+    tools = target / "bin"
+    tools.mkdir()
+    (tools / "harnessgrad").symlink_to("/bin/true")
+    (tools / "uv").symlink_to("/bin/false")
+    (tools / "probe").symlink_to(Path(sys.executable).resolve())
+    # Delegate the port and metadata probes, stub version checks, sandbox and launch.
+    python = tools / "python"
+    (tools / "python3").symlink_to(python)
+    python.write_text("""#!/bin/sh
+case "$1" in
+    -I) exec "$VIRTUAL_ENV/bin/probe" "$@" ;;
+    -c) if [ "$#" = 3 ]; then exec "$VIRTUAL_ENV/bin/probe" "$@"; fi ;;
+    -m) echo "served" ;;
+esac
+""")
+    python.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{tools}:{os.environ['PATH']}", "HG_BWRAP": "/bin/true"}
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        args = ("--console", "--port", str(listener.getsockname()[1]))
+        busy = run_install(*args, env=env)
+        assert busy.returncode == 1 and "already in use" in busy.stderr and "--port" in busy.stderr
+        assert "http://" not in busy.stdout and "Traceback" not in busy.stderr
+    ready = run_install(*args, env=env)
+    assert ready.returncode == 0 and "served" in ready.stdout, ready.stdout + ready.stderr
+    origin.write_text(json.dumps({"url": tmp_path.as_uri(), "dir_info": {"editable": True}}))
+    other = run_install(*args, env=env)
+    assert other.returncode == 1 and "served" not in other.stdout

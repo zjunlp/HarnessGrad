@@ -164,16 +164,15 @@ Each round records the candidate harness hash and its changes, alongside the run
 
 ### 📦 Installation
 
-Requires Linux, Python 3.12+, Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and a working `bubblewrap`. See the [first-use guide](docs/getting-started.md) for setup details.
+Requires Linux or WSL 2, Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and a working `bubblewrap`. The installer sets up CPython 3.12 for Loop and starts the local [Console](console/README.md#本机首次试用).
 
 ```bash
 git clone https://github.com/zjunlp/HarnessGrad.git
 cd HarnessGrad
-uv venv --seed --python 3.12 ~/.venvs/harnessgrad
-source ~/.venvs/harnessgrad/bin/activate
-uv pip install -e .
-./install.sh --check
+./install.sh --console
 ```
+
+Open the printed URL to run the four `demo` tasks with `mock`. No API key or dataset download is required. For manual installation, see [Getting Started](docs/getting-started.md#install-the-platform).
 
 <a id="dataset-storage"></a>
 
@@ -197,8 +196,7 @@ See [downloads](DOWNLOADS.md) for preparation and locations, and [datasets](DATA
 Use the shared Console to inspect experiments, harness versions and task trajectories.
 
 ```bash
-export HG_CONSOLE_RUNS="$PWD/runs"  # existing run-record directory
-python console/server.py --port 4460
+HG_CONSOLE_RUNS="$PWD/runs" python console/server.py --port 4460  # existing run-record directory
 ```
 
 Open [http://127.0.0.1:4460/](http://127.0.0.1:4460/) from the repository root, or point `HG_CONSOLE_RUNS` to another existing run-record directory. The Console binds to localhost by default.
@@ -236,11 +234,7 @@ The workflow measures a prepared base harness, uses training results to propose 
 
 ### 📦 Installation
 
-Use Python 3.12+ and install from the HarnessGrad checkout. For model-generated edits, configure an editor endpoint in the [customization guide](docs/customization.md).
-
-```bash
-python -m pip install .
-```
+[Install the HarnessGrad CLI](docs/getting-started.md#install-the-platform) with Python 3.12+. For model-generated edits, configure an editor endpoint in the [customization guide](docs/customization.md).
 
 <a id="customize-current"></a>
 

@@ -19,6 +19,19 @@ def test_busy_port_reports_action_without_advertising_a_listener(tmp_path, monke
         assert listener.fileno() != -1
 
 
+@pytest.mark.parametrize("budget, page", [(None, "/"), ("budget", "/launch.html")])
+def test_main_prints_bound_port_and_suitable_entry_page(tmp_path, monkeypatch, capsys, budget, page):
+    monkeypatch.setattr(server, "RUNS", tmp_path)
+    monkeypatch.setattr(server, "BUDGET_DIR", tmp_path / budget if budget else None)
+    monkeypatch.delenv("HG_CONSOLE_SUBMISSIONS_ROOT", raising=False)
+    monkeypatch.setattr(server.sys, "argv", ["console", "--port", "0"])
+    ports = []
+    monkeypatch.setattr(server.ConsoleServer, "serve_forever", lambda self: ports.append(self.server_port))
+    assert server.main() == 0
+    assert ports[0] > 0
+    assert f"http://127.0.0.1:{ports[0]}{page} " in capsys.readouterr().out
+
+
 def test_main_closes_listener_when_startup_output_fails(tmp_path, monkeypatch):
     created = []
     constructor = server.ConsoleServer
