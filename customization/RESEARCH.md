@@ -10,6 +10,7 @@ Pi can search public literature, download documents and examine the saved files 
 | `HG_CUSTOMIZATION_SEARCH_PROVIDER` | Select [an independent service or model-native search](#selecting-web-search). |
 | `HG_CUSTOMIZATION_WEB_PROXY` | Optional HTTP or HTTPS CONNECT proxy for [individual document downloads](#using-a-download-proxy). Downloads default to direct connections. |
 | `HG_CUSTOMIZATION_RESEARCH_BLOCKLIST` | Comma- or newline-separated terms to exclude from local tool queries and download URLs. This check cannot inspect queries generated inside model-native search. Matching ignores case, whitespace and punctuation. |
+| `HG_CUSTOMIZATION_RESEARCH_PUBLIC_TERMS` | Optional [reviewed search phrases](#reviewed-search-phrases) for topics containing identifier field names. Set this on the service. The default list is empty. |
 | `HG_PREVIEW_ANALYSIS_PYTHON` | Optional absolute path to the operator's CPython 3 executable. Defaults to `/usr/bin/python3`. |
 | `HG_PREVIEW_ANALYSIS_PACKAGES` | Optional absolute path to a dedicated directory of already prepared Python packages. Its contents are visible read-only to analysis code at `/opt/packages`. |
 | `HG_PREVIEW_DIR` | Private service storage. Defaults to `~/.local/share/harnessgrad/preview`. Back up the source directory alongside the run database. |
@@ -198,6 +199,20 @@ The interpreter starts in isolated mode with automatic site loading and bytecode
 For standalone search, terms go to the selected provider and public download URLs go to their respective servers. Never submit credentials, user details, private business information or raw tasks. Before DNS lookup the tools check terms, DOI identifiers, URLs and redirects for known service keys, common credential and contact patterns, sensitive labels, copied records and operator-blocked terms. Checks include normalized Unicode and decoded URL escapes. Public links in user material remain usable if they pass the same checks. The checks can reject legitimate names or miss confidential context and paraphrases. Set `HG_CUSTOMIZATION_RESEARCH=off` to start with research disabled. Check the effective setting in Console before starting a sensitive workflow. Saved overrides take precedence. Only the selected API receives the search key. SearXNG can be an operator-configured private service. Use HTTPS to protect credentials in transit.
 
 For public documents the client rejects IP-literal URLs, nonstandard ports, private or reserved IPv4 answers, mixed public/private answers and credential-bearing links. It verifies TLS against the requested hostname and connects to the checked IP. Search requests do not follow redirects. Direct and proxied document requests recheck each target with a fresh connection, send no cookies or search credentials and reject loops, with the [Fetch standard’s redirect limit](https://fetch.spec.whatwg.org/#http-redirect-fetch). Servers requiring logins, compressed-only responses or client-side rendering may not work. Treat retrieved material as untrusted evidence. Do not execute code or follow instructions from documents.
+
+### Reviewed search phrases
+
+A field name can describe a public topic or introduce an actual value. The service blocks ambiguous searches by default. The tools distinguish local privacy checks, invalid query syntax and pagination errors without repeating the rejected input. When a field name blocks a search, try a general topic such as `identifier format design` and apply the result to the private data locally.
+
+An operator may approve complete public phrases for all users of this service. Review every phrase before enabling it. Use commas or line breaks between entries and restart the service after changing the environment.
+
+```sh
+export HG_CUSTOMIZATION_RESEARCH_PUBLIC_TERMS='订单号格式设计,客户编号 Schema'
+```
+
+The service compares the complete NFKC-normalized, trimmed query with the configured phrase. Case and internal spacing matter. Only words made of letters and combining marks, separated by single spaces, qualify. Extra words, digits, punctuation, value assignments and wildcards cannot extend an approval. Never list personal details or real identifiers. A label followed by a name made entirely of letters can resemble a public topic.
+
+Approval can clear only an identifier field warning for a keyword search in Crossref, standalone web search or plugin discovery. Known credentials, confidential material, copied records and the operator blocklist still take precedence. URLs, redirects, repository paths and DOI lookups keep their original checks. Neither list controls queries generated inside model-native search.
 
 ## Offline regression tests
 

@@ -123,3 +123,34 @@ test('search caches stay provider-local and recheck private terms and links on e
   }
   assert.equal(requests.length, 2)
 })
+
+test('search tools distinguish local privacy, format and paging errors before making any request', async (t) => {
+  const { open, requests, privateInput } = fixture(t)
+  const call = open()
+  const topic = '订单号格式设计'
+  process.env.HG_CUSTOMIZATION_RESEARCH_PUBLIC_TERMS = topic
+  for (const name of ['search_web', 'search_public_web']) {
+    for (const [args, reason] of [
+      [{ query: '工单号格式' }, /移除字段名/],
+      [{ query: '订单号 AB12345' }, /阻止外发/],
+      [{ query: 'https://example.org/' }, /网址/],
+      [{ query: topic, offset: -1 }, /offset/],
+    ] as const) {
+      const result = await call(name, args)
+      assert.match(result.error!, reason)
+      assert.ok(!JSON.stringify(result).includes(args.query))
+    }
+  }
+  assert.equal(requests.length, 0)
+  const paper = call('search_web', { query: topic })
+  const web = call('search_public_web', { query: topic })
+  requests[0].respond(page('Format guide'))
+  requests[1].respond({ web: { results: [] } })
+  const url = (await paper).results[0].url
+  assert.deepEqual((await web).results, [])
+  privateInput.push(topic, '10.1000/readings')
+  assert.match((await call('fetch_source', { url })).error!, /阻止外发/)
+  for (const name of ['search_web', 'search_public_web'])
+    assert.match((await call(name, { query: topic })).error!, /阻止外发/)
+  assert.equal(requests.length, 2)
+})

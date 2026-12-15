@@ -1,5 +1,5 @@
 import type { AgentTool } from './planner.ts'
-import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
+import { checkPublicTerms, publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
 import { webSearch, publicUrl, search, work } from './research-client.ts'
 import { searchPages } from './research-pages.ts'
 import { searchSelection, type SearchConfig } from './search-config.ts'
@@ -73,11 +73,12 @@ function literature(input: ResearchInput): CancellableTool[] {
       async execute({ query, offset = 0, refresh = false }, signal = input.signal) {
         signal.throwIfAborted()
         if (typeof refresh !== 'boolean') return { error: 'refresh 只能是布尔值。' }
-        const terms = publicTerms(query, input.privateInput)
-        if (!terms || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
-          return { error: '请只输入公开主题词和有效的分页位置。' }
+        const checked = checkPublicTerms(query, input.privateInput)
+        if ('error' in checked) return checked
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
+          return { error: '分页位置 offset 必须是非负整数。' }
         try {
-          const page = await lookup(terms, offset, refresh, signal)
+          const page = await lookup(checked.terms, offset, refresh, signal)
           signal.throwIfAborted()
           const results = []
           const seen = new Set<string>()
@@ -128,8 +129,10 @@ function literature(input: ResearchInput): CancellableTool[] {
           return { error: '请使用本次 search_web 返回的 DOI 链接。' }
         const cached = retained.get(url)
         if (cached && !refresh) return cached
-        onActivity('正在核对文献标识并读取 Crossref 登记的摘要。')
         const doi = discovered.get(url)!
+        if (!safeOutbound(doi, input.privateInput))
+          return { error: '已阻止外发。请重新检索并使用符合当前公开资料规则的 DOI 链接。' }
+        onActivity('正在核对文献标识并读取 Crossref 登记的摘要。')
         let record
         try {
           record = await work(doi, signal)
@@ -207,12 +210,13 @@ function publicSearch(input: ResearchInput, config: SearchConfig): CancellableTo
     async execute({ query, offset = 0, refresh = false }, signal = input.signal) {
       signal.throwIfAborted()
       if (typeof refresh !== 'boolean') return { error: 'refresh 只能是布尔值。' }
-      const terms = publicTerms(query, input.privateInput)
-      if (!terms || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
-        return { error: '请提供公开关键词和有效的页码。' }
+      const checked = checkPublicTerms(query, input.privateInput)
+      if ('error' in checked) return checked
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
+        return { error: '页码 offset 必须是非负整数。' }
       if (offset && !paged) return { error: '当前搜索服务不支持翻页，请调整关键词。' }
       try {
-        const { hits, related } = await lookup(terms, offset, refresh, signal)
+        const { hits, related } = await lookup(checked.terms, offset, refresh, signal)
         signal.throwIfAborted()
         const results = []
         const seen = new Set<string>()
@@ -290,10 +294,15 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
         const proxy = useProxy ? configuredProxy : undefined
         if (useProxy && !proxy) return { error: proxyError }
         if (typeof url !== 'string') return { error: '请提供公开的 HTTPS 链接。' }
+        let target: URL
+        try {
+          target = publicUrl(url, undefined, input.privateInput)
+        } catch {
+          return { error: '未发起下载。请提供不含私有资料、标识或凭据的公开 HTTPS 链接。' }
+        }
         let source: Source
         let active: string | undefined
         try {
-          const target = publicUrl(url, undefined, input.privateInput)
           const existing = Array.from(files.values()).findLast((item) => item.url === target.href)
           if (existing && !refresh) return existing
           if (downloading.has(target.href)) return { error: '此资料已在下载，请等待该任务完成。' }
