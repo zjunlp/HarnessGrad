@@ -64,30 +64,18 @@ ROWS: dict[str, dict] = {'ptc_bench': {'control': ['tools/ptc_bench_control.py']
                        'native data, independent runtime and declared scorer first; '
                        'separate/collect/pristine replay requirements remain fail-closed where unsupported. '
                        'A separately reviewed real benchmark diagnostic is still required.'},
- 'apex_agents': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
-              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
-                        'external inputs, native runtime and an independent scoring environment. Review '
-                        'production evidence before enabling a full sweep.'},
- 'engdesign': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
-              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
-                        'external inputs, native runtime and an independent scoring environment. Review '
-                        'production evidence before enabling a full sweep.'},
- 'frontier_eng': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
-              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
-                        'external inputs, native runtime and an independent scoring environment. Review '
-                        'production evidence before enabling a full sweep.'},
- 'gdpval': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
-              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
-                        'external inputs, native runtime and an independent scoring environment. Review '
-                        'production evidence before enabling a full sweep.'},
- 'harvey_lab': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
-              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
-                        'external inputs, native runtime and an independent scoring environment. Review '
-                        'production evidence before enabling a full sweep.'},
- 'swe_bench_verified': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
-              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
-                        'external inputs, native runtime and an independent scoring environment. Review '
-                        'production evidence before enabling a full sweep.'},
+ 'apex_agents': {'control': [], 'metric_tests': ['test_command_verifier.py'],
+              'exempt': 'APEX needs an isolated Archipelago world and an independent rubric judge. The relay controls check complete grading records offline.'},
+ 'engdesign': {'control': [], 'metric_tests': ['test_command_verifier.py'],
+              'exempt': 'The native solver environment is external. Boolean grading and evaluator failures are checked with synthetic results.'},
+ 'frontier_eng': {'control': [], 'metric_tests': ['test_command_verifier.py'],
+              'exempt': 'A published podium is missing. Synthetic controls cover medal boundaries and invalid metrics while native task runtimes remain external.'},
+ 'gdpval': {'control': [], 'metric_tests': ['test_command_verifier.py'],
+              'exempt': 'The preview metric requires three independent vision judges. Offline controls cover both presentation orders and missing work.'},
+ 'harvey_lab': {'control': [], 'metric_tests': ['test_command_verifier.py'],
+              'exempt': 'No public reference submission is bundled for the selected tasks. Synthetic criteria check rubric aggregation and missing files.'},
+ 'swe_bench_verified': {'control': [], 'metric_tests': ['test_command_verifier.py'],
+              'exempt': 'Patch replay requires all 500 task images and the locked test parser. The offline control checks that tests stay private during the actor phase.'},
  'jobbench': {'control': [],
               'metric_tests': ['test_native_harbor.py'],
               'exempt': 'The focused protocol suite contains real official evaluator and source/admission '

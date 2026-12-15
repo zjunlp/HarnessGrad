@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from data.scaffolds import rrsi
+from data.scaffolds import command_verifier
 from harnessgrad.paths import dataset_root
 
 KIND = "dataset"
@@ -13,39 +13,48 @@ VERIFIER_KIND = "command"
 ORACLE_SOURCE = "authored"
 ORACLE_VALIDATED_BY = "Archipelago upstream grading runner and released rubric"
 ORACLE_COVERAGE = "Protocol fixtures only. No full graded replay."
-SPLIT_SOURCE = "official-eval"
+SPLIT_SOURCE = "none"
 SPLIT = None
 OFFICIAL_EVAL = None
 EVALUATION_ONLY = True
 DATASET_ROOT = dataset_root("apex-agents")
 REVISION = "92c86856cf1b11f9833a8a076b3a45a63afa3929"
 ARCH = "888cfeef61d2b2244e9db2abd33d4241aa155c85"
+METADATA_SHA256 = "94a85655bb983bb8bfff693182026f05f1df41ff17b2cd4589dd42a071531cb6"
 METRIC = "apex_agents.all_pass"
+GRADER = Path(__file__).with_suffix("") / "verify/check.py"
 ASSETS = Path(__file__).with_suffix("")
 
 
 def downloads():
     return [
-        rrsi.snapshot(
+        command_verifier.snapshot(
             "mercor/apex-agents",
             REVISION,
             "APEX-Agents (gated, evaluation only)",
             "tasks_and_rubrics.json",
+            sha256=METADATA_SHA256,
         ),
-        rrsi.archive("Mercor-Intelligence/archipelago", ARCH, "Archipelago environment and grading"),
+        command_verifier.archive(
+            "Mercor-Intelligence/archipelago",
+            ARCH,
+            "Archipelago environment and grading",
+            sha256="94aeb767eeb282de720d69bb4ae3597a169f5ccd2e6d2cd83f4a768df8fd9010",
+            size=14857269,
+        ),
     ]
 
 
 def _rows():
-    path = rrsi.checked(
+    path = command_verifier.checked(
         DATASET_ROOT / "tasks_and_rubrics.json",
-        "94a85655bb983bb8bfff693182026f05f1df41ff17b2cd4589dd42a071531cb6",
+        METADATA_SHA256,
     )
     rows = []
-    for item in rrsi.read(path):
-        rrsi.inside(DATASET_ROOT, "world_files_zipped/" + item["world_id"] + ".zip")
+    for item in command_verifier.read(path):
+        command_verifier.inside(DATASET_ROOT, "world_files_zipped/" + item["world_id"] + ".zip")
         if item["task_input_files"]:
-            rrsi.inside(DATASET_ROOT, "task_files/" + item["task_id"])
+            command_verifier.inside(DATASET_ROOT, "task_files/" + item["task_id"])
         rows.append(
             {
                 "task_id": item["task_id"],
@@ -59,11 +68,11 @@ def _rows():
 
 
 def records():
-    return rrsi.inventory("apex_agents", DATASET_ROOT, _rows)
+    return command_verifier.inventory("apex_agents", DATASET_ROOT, _rows)
 
 
 def load():
-    return rrsi.public_tasks(records(), METRIC)
+    return command_verifier.public_tasks(records(), METRIC)
 
 
 def episode(row):
@@ -108,14 +117,15 @@ def setup(row):
 
 
 def verify(row):
-    return rrsi.command(
+    return command_verifier.command(
         {
             "kind": "apex_agents",
             "task_id": row["task_id"],
             "sha256": hashlib.sha256(episode(row).encode()).hexdigest(),
-        }
+        },
+        grader=GRADER,
     )
 
 
 def __getattr__(name):
-    return rrsi.declarations(name, records, setup, verify)
+    return command_verifier.declarations(name, records, setup, verify)

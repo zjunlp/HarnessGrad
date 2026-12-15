@@ -68,6 +68,18 @@ can run with measurement cache reuse disabled. Host libraries and sandbox image
 tools are part of the execution environment. Measure a fresh baseline for
 comparisons with a new binding.
 
+## Optional isolated task execution
+
+`HG_CODEX_CONTAINER_PYTHON=platform` runs the standard-library-only Codex
+adapter with the platform interpreter on container images whose Python is too
+old. The adapter must have a bound Codex runtime and no install steps.
+
+`HG_CODEX_TASK_RELAY=1` lets the host supply a per-task credential for
+network-isolated Codex tasks. The container route also requires the platform
+interpreter option and forwards provider requests over a mounted Unix socket.
+The host must be able to reach the configured provider. Both options are
+disabled by default.
+
 ## Task behavior
 
 For text tasks, the adapter prefers a fresh, nonblank `answer.txt` and falls back

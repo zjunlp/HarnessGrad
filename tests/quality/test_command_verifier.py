@@ -1,4 +1,4 @@
-"""Offline admissions and synthetic verifier controls for the RRSI transfer study."""
+"""Offline admissions and synthetic verifier controls for file and command verifiers."""
 
 from __future__ import annotations
 
@@ -13,47 +13,47 @@ from data.datasets import (
     apex_agents,
     engdesign,
     frontier_eng,
+    gdpval,
     harvey_lab,
     swe_bench_verified,
 )
-from data.scaffolds import custom_split, rrsi
-from data.scaffolds.rrsi import check
+from data.scaffolds import command_verifier, custom_split
+from data.scaffolds.command_verifier import check, engineering
 from data.scaffolds.runtime_extensions import validate_judge
 from eval.containers.immutable_runtime import projections
 from eval.service import judge
-from harnessgrad.experiment.config import load, to_argv
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_fixed_rosters_and_declared_harvey_split():
-    split = harvey_lab.SPLIT
+def test_harvey_partition_is_an_explicit_study_choice():
+    assert harvey_lab.SPLIT is None and harvey_lab.SPLIT_SOURCE == "none"
+    assert harvey_lab.OFFICIAL_EVAL is None and "split" not in harvey_lab.ROSTER
+    path = ROOT / "experiments/splits/harvey-lab"
+    manifest = json.loads((path / "study.json").read_text())
+    assert manifest["official_eval_sha256"] == manifest["task_ids_sha256"]
+    split = manifest["split"]
+    builder = check.load_module(path / "build.py", "harvey_builder")
+    source = {
+        "mode": "workspace_train_v1",
+        "meta": {"harvey_lab_commit": harvey_lab.REVISION},
+        "tasks": {"evolve": split["train"].copy(), "heldout": split["eval"].copy()},
+    }
+    assert builder.partition(source) == split
+    a, b = source["tasks"].values()
+    a[0], b[0] = b[0], a[0]
+    with pytest.raises(ValueError, match="IDs"):
+        builder.partition(source)
     assert [len(split[k]) for k in ("train", "eval")] == [120, 40]
     assert set(split["train"]).isdisjoint(split["eval"])
     assert set(split["train"] + split["eval"]) == set(harvey_lab.ROSTER["criteria"])
+
+
+def test_engineering_rosters_and_apex_restriction():
     assert len({r["task_id"] for r in engdesign.ROSTER}) == 61
     assert len({r["task_id"] for r in frontier_eng.ROSTER}) == 47
     with pytest.raises(ValueError, match="evaluation-only"):
         custom_split.resolve("apex_agents", [], None, "default", side="train")
-
-
-def test_prepared_commands(monkeypatch):
-    monkeypatch.setenv("ACL_CODEX_HARNESS", "/tmp/test-codex")
-    monkeypatch.setenv("HG_IMPROVER_MODEL", "mock")
-    configs = list((ROOT / "experiments").glob("acl2027-*-codex.json"))
-    assert len(configs) == 3
-    donors = set()
-    for path in configs:
-        config = load(path)
-        assert config["side"] == "train" and config["improver"] == "codex"
-        assert "--harness-path" in to_argv(config)
-        donors.add(config["run_id"])
-    evaluations = list((ROOT / "experiments").glob("acl2027-eval-*.json"))
-    assert len(evaluations) == 6
-    for path in evaluations:
-        config = load(path)
-        assert config["side"] == "eval" and config["from_run"] in donors
-        assert config["rounds"] == 0 and "--from-run" in to_argv(config)
 
 
 def test_private_boundary_and_immutable_dirs(tmp_path):
@@ -61,11 +61,13 @@ def test_private_boundary_and_immutable_dirs(tmp_path):
     (tmp_path / "link").symlink_to(tmp_path / "file")
     for path in ("link", "../file", "/file"):
         with pytest.raises(ValueError):
-            rrsi.inside(tmp_path, path)
+            command_verifier.inside(tmp_path, path)
     rows = [{"task_id": "a", "goal": "public", "criteria": ["secret"]}]
-    tasks, _ = rrsi.public_tasks(rows, "example")
+    tasks, _ = command_verifier.public_tasks(rows, "example")
     assert tasks == [{"task_id": "a", "goal": "public"}]
-    spec = rrsi.command(rows[0], [rrsi.private_input("native", tmp_path)])
+    spec = command_verifier.command(
+        rows[0], [command_verifier.private_input("native", tmp_path)], grader=apex_agents.GRADER
+    )
     assert projections(spec["inputs"]) == ((tmp_path, "native"),)
     assert spec["result_contract"]["require_exit_zero"]
 
@@ -106,31 +108,35 @@ def test_apex_complete_grading_only():
 
 def test_engineering_credit_and_invalid_metrics():
     case = {"kind": "frontier_eng", "medals": [5, 3, 1]}
-    assert [check.engineering_score(case, {"valid": 1, "combined_score": v}) for v in (5, 4, 1, 0)] == [
+    assert [
+        engineering.engineering_score(case, {"valid": 1, "combined_score": v}) for v in (5, 4, 1, 0)
+    ] == [
         1,
         0.67,
         0.33,
         0,
     ]
     with pytest.raises(ValueError):
-        check.engineering_score(case, {"valid": 1, "combined_score": float("nan")})
+        engineering.engineering_score(case, {"valid": 1, "combined_score": float("nan")})
     with pytest.raises(ValueError):
-        check.engineering(dict(case, medals=None))
+        engineering.check(dict(case, medals=None), check)
     with pytest.raises(RuntimeError):
-        check.engineering_score(case, {"error": "crash"})
+        engineering.engineering_score(case, {"error": "crash"})
     for passed in (True, False):
-        assert check.engineering_score({"kind": "engdesign"}, {"passed": passed}) == int(passed)
+        assert engineering.engineering_score({"kind": "engdesign"}, {"passed": passed}) == int(passed)
 
 
 def test_missing_office_work_and_two_order_votes(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert check.harvey({"criteria": [{}, {}]}) == (0, {"passed": 0, "total": 2})
-    assert check.gdpval({})[0] == 0
-    assert check.panel_vote(["A", "B"] * 3)[0] == 1
-    assert check.panel_vote(["A", "A"] * 3)[0] == 0
-    assert check.panel_vote(["B", "A"] * 3)[0] == 0
+    lab = check.load_module(harvey_lab.GRADER, "harvey_grader")
+    assert lab.check({"criteria": [{}, {}]}, check) == (0, {"passed": 0, "total": 2})
+    gdp = check.load_module(gdpval.GRADER, "gdpval_grader")
+    assert gdp.check({}, check)[0] == 0
+    assert gdp.panel_vote(["A", "B"] * 3)[0] == 1
+    assert gdp.panel_vote(["A", "A"] * 3)[0] == 0
+    assert gdp.panel_vote(["B", "A"] * 3)[0] == 0
     with pytest.raises(ValueError):
-        check.panel_vote(["A"])
+        gdp.panel_vote(["A"])
 
 
 def test_fixed_judge_schedule(monkeypatch):
@@ -176,12 +182,16 @@ def test_harvey_reads_serialized_criteria(monkeypatch, tmp_path):
         return SimpleNamespace(criteria_results=[{"verdict": "pass"}, {"verdict": "fail"}])
 
     monkeypatch.setattr(check, "office", lambda: SimpleNamespace(score_rubric=score))
-    assert check.harvey({"criteria": [{}, {}], "title": "example"}) == (0.5, {"passed": 1, "total": 2})
+    lab = check.load_module(harvey_lab.GRADER, "harvey_grader")
+    assert lab.check({"criteria": [{}, {}], "title": "example"}, check) == (
+        0.5,
+        {"passed": 1, "total": 2},
+    )
 
 
 def test_pooled_harvey_requires_complete_cohort():
     spec = importlib.util.spec_from_file_location(
-        "test_pool", ROOT / "experiments/splits/acl2027-rrsi/harvey_score.py"
+        "test_pool", ROOT / "data/datasets/harvey_lab/score.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -190,69 +200,6 @@ def test_pooled_harvey_requires_complete_cohort():
     assert module.pooled(point, "train", roster) == 0.3
     with pytest.raises(ValueError):
         module.pooled(dict(point, n_scored=1), "train", roster)
-
-
-def _launcher():
-    spec = importlib.util.spec_from_file_location(
-        "study_launcher", ROOT / "experiments/splits/acl2027-rrsi/launch.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_private_configuration_is_literal_and_connections_stay_paired(tmp_path):
-    launch = _launcher()
-    path = tmp_path / "api.env"
-    path.write_text('HG_AGENT_BASE_URL=https://fixture.invalid/v1\nHG_AGENT_API_KEY="a=b $KEY"\n')
-    path.chmod(0o644)
-    with pytest.raises(ValueError, match="private regular"):
-        launch.settings(path, {})
-    path.chmod(0o600)
-    env = launch.settings(path, {"HG_AGENT_API_KEY": "inherited"})
-    assert env["HG_METHOD_API_KEY"] == env["HG_AGENT_API_KEY"] == "a=b $KEY"
-    assert env["HG_METHOD_BASE_URL"] == env["HG_AGENT_BASE_URL"]
-    with pytest.raises(ValueError, match="both"):
-        launch.settings(path, {"HG_METHOD_BASE_URL": "https://other.invalid"})
-    for bad in [
-        "PATH=/bin",
-        "HG_AGENT_BASE_URL=http://u:p@fixture.invalid",
-        "HG_AGENT_MODEL=a\nHG_AGENT_MODEL=b",
-    ]:
-        path.write_text(bad)
-        with pytest.raises(ValueError):
-            launch.settings(path, {})
-
-
-def test_study_partial_results_are_opt_in_and_separate(tmp_path, monkeypatch):
-    launch = _launcher()
-    monkeypatch.setattr(launch, "BASE", tmp_path)
-    monkeypatch.setattr(launch, "coverage", lambda name: {"b": "missing", "a": ""})
-    env = {}
-    with pytest.raises(ValueError, match="1/2"):
-        launch.require_coverage("eval-gdpval", env, False)
-    assert not env
-    launch.require_coverage("eval-gdpval", env, True)
-    assert env["ACL_DIAGNOSTIC_TASKS"] == "a"
-    log = tmp_path / "logs" / ("eval-gdpval-subset-" + env["ACL_DIAGNOSTIC_ID"] + ".json")
-    assert json.loads(log.read_text())["excluded"] == {"b": "missing"}
-
-
-def test_resume_only_skips_completed_training(tmp_path, monkeypatch):
-    launch = _launcher()
-    monkeypatch.setattr(launch, "ROOT", tmp_path)
-    (tmp_path / "experiments").mkdir()
-    config = {"run_id": "fixture", "rounds": 20}
-    (tmp_path / "experiments/acl2027-dgm-tb21-codex.json").write_text(json.dumps(config))
-    assert launch.training_status("tb21") == "run"
-    run = tmp_path / "runs/fixture"
-    (run / "state_after_round20").mkdir(parents=True)
-    (run / "curve.jsonl").write_text(json.dumps({"round": 20, "n_scored": 89}))
-    for status, expected in [("incomplete", "resume"), ("complete", "done")]:
-        (run / "run_meta.json").write_text(
-            json.dumps({"completion": {"status": status, "completed_rounds": 20}})
-        )
-        assert launch.training_status("tb21") == expected
 
 
 def test_codex_platform_interpreter_is_scoped(tmp_path, monkeypatch):
@@ -340,3 +287,78 @@ def test_codex_task_proxy_exchanges_only_a_short_lived_credential():
                 assert b"response.completed" in reply.read()
         finally:
             route.stop()
+
+
+@pytest.mark.parametrize("adapter", [gdpval, harvey_lab, engdesign, frontier_eng, apex_agents])
+def test_staged_verifier_runs_in_isolated_python(adapter, tmp_path):
+    import shutil
+    import subprocess
+    import sys
+
+    case = {
+        "task_id": "fixture",
+        "kind": adapter.__name__.split(".")[-1],
+        "criteria": [{}],
+        "dest": "submission/payload.py",
+        "medals": {},
+        "sha256": "abc",
+    }
+    spec = command_verifier.command(case, grader=adapter.GRADER)
+    for item in spec["inputs"]:
+        if "from" in item:
+            shutil.copyfile(item["from"], tmp_path / item["path"])
+        else:
+            (tmp_path / item["path"]).write_text(item["content"])
+    if adapter is apex_agents:
+        record = {
+            "schema": "harnessgrad.interaction-record.v1",
+            "binding": {"input_sha256": "abc", "task_id": "fixture", "run_id": "r", "trial_id": "t"},
+            "payload": {"task_id": "fixture", "score": 0, "submitted": False},
+        }
+        (tmp_path / "trusted_episode").mkdir()
+        (tmp_path / "trusted_episode/episode.json").write_text(json.dumps(record))
+    argv = [sys.executable, *spec["argv"][1:]]
+    subprocess.run(argv, cwd=tmp_path, check=True)
+    assert float((tmp_path / "verifier/reward.txt").read_text()) == 0
+    assert json.loads((tmp_path / "verifier/evidence.json").read_text())["task_id"] == "fixture"
+    (tmp_path / "_verifier_case.json").write_text("{}")
+    failed = subprocess.run(argv, cwd=tmp_path, capture_output=True)
+    assert failed.returncode and b"private case identity mismatch" in failed.stderr
+
+
+@pytest.mark.parametrize(
+    "adapter", [apex_agents, engdesign, frontier_eng, gdpval, harvey_lab, swe_bench_verified]
+)
+def test_download_sources_have_content_pins(adapter):
+    for entry in adapter.downloads():
+        digests = entry["sha256"]
+        if isinstance(digests, dict):
+            assert sorted(digests) == sorted(entry["files"])
+            values = digests.values()
+        else:
+            values = [digests]
+        for value in values:
+            assert len(bytes.fromhex(value)) == 32
+
+
+def test_swe_source_check_detects_changes_without_reading_solutions(tmp_path, monkeypatch):
+    import hashlib
+
+    expected = []
+    for name in (
+        "environment/Dockerfile",
+        "instruction.md",
+        "task.toml",
+        "tests/config.json",
+        "tests/test.sh",
+    ):
+        path = tmp_path / "fixture" / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"fixture")
+        expected.append(f"{hashlib.sha256(b'fixture').hexdigest()}  fixture/{name}\n")
+    data = "".join(expected).encode()
+    monkeypatch.setattr(swe_bench_verified, "SOURCE_SHA256", hashlib.sha256(data).hexdigest())
+    assert swe_bench_verified.source_manifest(tmp_path) == data
+    (tmp_path / "fixture/tests/test.sh").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="pinned snapshot"):
+        swe_bench_verified.source_manifest(tmp_path)

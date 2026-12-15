@@ -287,7 +287,7 @@
         "engdesign",
         "frontier_eng"
       ],
-      "loading_and_preparation": "Pinned engineering sources, RRSI task rosters, generated open tasks and external task-family environments.",
+      "loading_and_preparation": "Pinned engineering sources, task rosters, generated open tasks and external task-family environments.",
       "trusted_execution": "Native command verifiers consume a submitted design. The v1 leaderboard lacks one podium.",
       "verification_scope": "Offline protocol checks and task inventory only. Full operational controls are pending."
     },

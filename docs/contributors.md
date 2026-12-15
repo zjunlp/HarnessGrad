@@ -132,5 +132,5 @@ xuezirui. Six benchmark adapters for the Codex DGM study.
 - `engdesign` — 2026-12-15 — EngDesign-Open adapter for the 61-task engineering evolution cohort.
 - `frontier_eng` — 2026-12-15 — Frontier-Eng v1 adapter with published medal thresholds and explicit missing scores.
 - `gdpval` — 2026-12-15 — GDPval expert deliverables with a local two-order document preview panel.
-- `harvey_lab` — 2026-12-15 — Harvey LAB adapter with criterion scoring and a fixed 120/40 split.
+- `harvey_lab` — 2026-12-15 — Harvey LAB criterion scoring with a separate, optional 120/40 study partition.
 - `swe_bench_verified` — 2026-12-15 — SWE-bench Verified adapter with Harbor tests and an offline parser.

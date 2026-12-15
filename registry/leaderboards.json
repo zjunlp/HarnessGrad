@@ -291,7 +291,7 @@
         "adapter": "data/datasets/harvey_lab.py",
         "contributor": "Ylr9933",
         "since": "2026-12-15",
-        "note": "Harvey LAB adapter with criterion scoring and a fixed 120/40 split."
+        "note": "Harvey LAB criterion scoring with a separate, optional 120/40 study partition."
       },
       {
         "name": "hotpotqa",

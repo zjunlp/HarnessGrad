@@ -13,7 +13,14 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RESOURCES = {'costbench': ['source-files.json', 'README.md', 'LIFECYCLE_CONTROL.md'],
+RESOURCES = {'apex_agents': ['cli/apex', 'README.md'],
+ 'engdesign': ['roster.json', 'README.md'],
+ 'frontier_eng': ['roster.json', 'README.md'],
+ 'gdpval': ['README.md'],
+ 'harvey_lab': ['roster.json', 'README.md'],
+ 'swe_bench_verified': ['README.md', 'offline.sh', 'parser.lock'],
+ 'terminal_bench': ['verify/uv.sh'],
+ 'costbench': ['source-files.json', 'README.md', 'LIFECYCLE_CONTROL.md'],
  'costbench_dynamic': ['README.md'],
  'ds1000': ['execution-runtime.json', 'requirements.lock', 'cpu-wheels-cp312-linux-x86_64.json', 'README.md'],
  'strongreject': ['specs/sources.json', 'specs/LICENSE.upstream'],
@@ -191,6 +198,7 @@ def test_installed_adapter_resource_readers_without_checkout(tmp_path):
     expected.update(f'data/runtimes/{dataset}-native.json' for dataset in NATIVE)
     expected.update(f'data/{path}' for path in AUTHORED_EXAMPLE)
     expected.add(PLUGIN_CATALOG)
+    expected.add('experiments/splits/harvey-lab/study.json')
     expected.update({'base_harness/deepseek-harness/dsh_runtime.py',
                      'base_harness/pi/agent.py', 'base_harness/pi/harness.json',
                      'eval/service/mock_model.py', 'base_harness/pi/pi_runtime.py',
@@ -727,7 +735,7 @@ with contextlib.redirect_stdout(catalog_output):
     catalog_code = provisioning.main(['--check', '--json'])
 catalog = json.loads(catalog_output.getvalue())['datasets']
 assert catalog_code == 1  # External data and component artifacts were not provisioned.
-assert len(catalog) == len({row['dataset'] for row in catalog}) == 43
+assert len(catalog) == len({row['dataset'] for row in catalog}) == 49
 example = next(row for row in catalog if row['dataset'] == 'authored_example_fix_bug')
 assert example['present'] and example['data_present']
 assert not Path(os.environ['HG_DATA_ROOT']).exists()

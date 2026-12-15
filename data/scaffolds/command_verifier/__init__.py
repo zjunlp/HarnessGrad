@@ -1,4 +1,4 @@
-"""Utilities for pinned, externally provisioned RRSI task sets."""
+"""Utilities for pinned, file-based command verifiers."""
 
 from __future__ import annotations
 
@@ -62,22 +62,23 @@ def declarations(name, records, setup, verify, env=None):
 
 
 def inventory(key, root, build):
-    return once(("rrsi", key, str(root)), build)
+    return once(("command_verifier", key, str(root)), build)
 
 
-def archive(repo, revision, name):
+def archive(repo, revision, name, *, sha256, size):
     return {
         "kind": "http",
         "name": name,
         "version": revision,
         "url": f"https://codeload.github.com/{repo}/tar.gz/{revision}",
-        "dst": "_src/" + repo.rsplit("/", 1)[1] + ".tar.gz",
-        "size": "source archive",
+        "dst": "_src/" + repo.rsplit("/", 1)[1] + "-" + revision + ".tar.gz",
+        "size": f"{size:,} byte archive",
+        "sha256": sha256,
         "note": "Prepare the pinned checkout outside the platform. Follow the dataset README before execution.",
     }
 
 
-def snapshot(repo, revision, name, filename):
+def snapshot(repo, revision, name, filename, *, sha256):
     return {
         "kind": "hf-dataset",
         "name": name,
@@ -85,8 +86,9 @@ def snapshot(repo, revision, name, filename):
         "repo": repo,
         "dst": ".",
         "files": [filename],
+        "sha256": {filename: sha256},
         "size": "metadata only",
-        "note": "Use the RRSI preparation script to provision the complete snapshot and private attachments.",
+        "note": "See the dataset README for the complete snapshot and required assets.",
     }
 
 
@@ -94,14 +96,15 @@ def private_input(name, path):
     return {"path": name, "from": str(path), **({"immutable": True} if path.is_dir() else {})}
 
 
-def command(case, sources=(), *, judge=None, runtime=None, timeout=600):
+def command(case, sources=(), *, grader, judge=None, runtime=None, timeout=600):
     """The platform adds these files only after the task agent exits."""
     raw = json.dumps(case, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(raw.encode()).hexdigest()
     here = Path(__file__).parent
     inputs = [
-        private_input("_rrsi_check.py", here / "check.py"),
-        {"path": "_rrsi_case.json", "content": raw},
+        private_input("_verifier_check.py", here / "check.py"),
+        private_input("_grader.py", grader),
+        {"path": "_verifier_case.json", "content": raw},
         *sources,
     ]
     spec = {
@@ -113,11 +116,11 @@ def command(case, sources=(), *, judge=None, runtime=None, timeout=600):
         "result_contract": {"version": 1, "require_exit_zero": True, "score_range": [0, 1]},
     }
     if judge:
-        inputs.append(private_input("_rrsi_transport", here.parents[2] / "eval/service"))
+        inputs.append(private_input("_verifier_transport", here.parents[2] / "eval/service"))
         spec["judge"] = judge
     executable = "python3"
     if runtime:
         executable = str(runtime / "bin/python")
         spec["runtime_paths"] = [str(runtime), str(Path(executable).resolve().parents[1])]
-    spec["argv"] = [executable, "-I", "-B", "_rrsi_check.py", digest]
+    spec["argv"] = [executable, "-I", "-B", "_verifier_check.py", digest]
     return spec

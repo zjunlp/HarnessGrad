@@ -26,9 +26,6 @@ license = {text = "MIT"}
 requires-python = ">=3.12"
 dependencies = []
 
-[project.optional-dependencies]
-rrsi = ["pyarrow>=16", "huggingface-hub>=0.30"]
-
 [project.scripts]
 harnessgrad = "harnessgrad.cli:main"
 
@@ -144,22 +141,20 @@ exclude = ["data.authored*", "data.candidates*", "console.frontend*", "console.s
 
 # Reviewed built-in recipes and offline runtime/scorer assets.
 "data.datasets.apex_agents" = ["cli/apex", "README.md"]
-"data.scaffolds.rrsi" = ["tb_uv.sh"]
+"data.datasets.terminal_bench" = ["verify/uv.sh"]
 "data.datasets.engdesign" = ["roster.json", "README.md"]
 "data.datasets.frontier_eng" = ["roster.json", "README.md"]
 "data.datasets.harvey_lab" = ["roster.json", "README.md"]
-"data.datasets.swe_bench_verified" = ["README.md", "offline.sh"]
+"data.datasets.swe_bench_verified" = ["README.md", "offline.sh", "parser.lock"]
 "data.datasets.gdpval" = ["README.md"]
 "experiments" = [
-    "acl2027-*.json", "splits/acl2027-*.json", "splits/acl2027-rrsi/*.json",
-    "splits/acl2027-rrsi/*.md", "acl2027-codex.sh", "acl2027-run.sh", "acl2027-api.env.example",
-    "splits/acl2027-rrsi/*.py", "splits/acl2027-rrsi/parser.lock",
     "eval-from-round.json", "gsm8k-dgm-study.json", "method-ahe.json",
     "method-dgm.json", "method-dream_rsi.json",
     "method-harnessx.json", "method-hyperagents.json", "method-meta_harness.json",
     "method-rrsi.json", "method-sica_ci.json",
     "method-tthe.json", "quickstart.json", "rsi-swe-bench-pro-v2-eval.json", "rsi-swe-bench-pro-v2.json",
     "rsi-terminal-bench2-eval.json", "rsi-terminal-bench2.json",
+    "splits/harvey-lab/study.json",
     "splits/ptc-bench/study.json", "splits/ptc-bench/dev.txt", "splits/ptc-bench/test.txt",
     "splits/robocasa365/study.json", "splits/robocasa365/study-100.json", "splits/robocasa365/test-100.txt",
     "splits/wtm-bench/study.json", "splits/wtm-bench/dev.txt", "splits/wtm-bench/test.txt",

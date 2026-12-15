@@ -141,16 +141,22 @@ failed transfers remove partial files and newly created empty directories.
 - **Repo:** `mercor/apex-agents`
 - **Files:** `tasks_and_rubrics.json`
 - **Destination:** `<HG_DATA_ROOT>/apex-agents`
+- **SHA256:** Per-file checksums:
 
-> Use the RRSI preparation script to provision the complete snapshot and private attachments.
+| File | SHA256 |
+| --- | --- |
+| `tasks_and_rubrics.json` | `94a85655bb983bb8bfff693182026f05f1df41ff17b2cd4589dd42a071531cb6` |
+
+> See the dataset README for the complete snapshot and required assets.
 
 ### Archipelago environment and grading
 
 - **Type:** `http`
 - **Version (pinned):** `888cfeef61d2b2244e9db2abd33d4241aa155c85`
-- **Size:** source archive
+- **Size:** 14,857,269 byte archive
 - **URL:** https://codeload.github.com/Mercor-Intelligence/archipelago/tar.gz/888cfeef61d2b2244e9db2abd33d4241aa155c85
-- **Destination:** `<HG_DATA_ROOT>/apex-agents/_src/archipelago.tar.gz`
+- **Destination:** `<HG_DATA_ROOT>/apex-agents/_src/archipelago-888cfeef61d2b2244e9db2abd33d4241aa155c85.tar.gz`
+- **SHA256:** `94aeb767eeb282de720d69bb4ae3597a169f5ccd2e6d2cd83f4a768df8fd9010`
 
 > Prepare the pinned checkout outside the platform. Follow the dataset README before execution.
 
@@ -390,9 +396,10 @@ failed transfers remove partial files and newly created empty directories.
 
 - **Type:** `http`
 - **Version (pinned):** `c8ec338cc5f846d792d93728b00c9448111139e5`
-- **Size:** source archive
+- **Size:** 36,183,986 byte archive
 - **URL:** https://codeload.github.com/AGI4Engineering/EngDesign/tar.gz/c8ec338cc5f846d792d93728b00c9448111139e5
-- **Destination:** `<HG_DATA_ROOT>/engdesign_bench/_src/EngDesign.tar.gz`
+- **Destination:** `<HG_DATA_ROOT>/engdesign_bench/_src/EngDesign-c8ec338cc5f846d792d93728b00c9448111139e5.tar.gz`
+- **SHA256:** `d189b14b18c26c65fe5cd796a27ed10e1bc76143b3df4ee78a5007b85735542b`
 
 > Prepare the pinned checkout outside the platform. Follow the dataset README before execution.
 
@@ -400,9 +407,10 @@ failed transfers remove partial files and newly created empty directories.
 
 - **Type:** `http`
 - **Version (pinned):** `be50316e1db05914068a973f322770ef08ed7ba1`
-- **Size:** source archive
+- **Size:** 718,230 byte archive
 - **URL:** https://codeload.github.com/google-research/rrsi/tar.gz/be50316e1db05914068a973f322770ef08ed7ba1
-- **Destination:** `<HG_DATA_ROOT>/engdesign_bench/_src/rrsi.tar.gz`
+- **Destination:** `<HG_DATA_ROOT>/engdesign_bench/_src/rrsi-be50316e1db05914068a973f322770ef08ed7ba1.tar.gz`
+- **SHA256:** `49435c1b25b658d843edd002b72a497830fdae25d415bd32216d3795a5d1def0`
 
 > Prepare the pinned checkout outside the platform. Follow the dataset README before execution.
 
@@ -431,9 +439,10 @@ failed transfers remove partial files and newly created empty directories.
 
 - **Type:** `http`
 - **Version (pinned):** `bafa7d53162a3b1f128fec396bbde22fe972bf24`
-- **Size:** source archive
+- **Size:** 36,405,566 byte archive
 - **URL:** https://codeload.github.com/EinsiaLab/Frontier-Engineering/tar.gz/bafa7d53162a3b1f128fec396bbde22fe972bf24
-- **Destination:** `<HG_DATA_ROOT>/Frontier-Engineering/_src/Frontier-Engineering.tar.gz`
+- **Destination:** `<HG_DATA_ROOT>/Frontier-Engineering/_src/Frontier-Engineering-bafa7d53162a3b1f128fec396bbde22fe972bf24.tar.gz`
+- **SHA256:** `3ccf7ec9506aaf7491c790c9584175bc65c53fbc0c1b676762a8812e18a9b98b`
 
 > Prepare the pinned checkout outside the platform. Follow the dataset README before execution.
 
@@ -488,8 +497,13 @@ failed transfers remove partial files and newly created empty directories.
 - **Repo:** `openai/gdpval`
 - **Files:** `data/train-00000-of-00001.parquet`
 - **Destination:** `<HG_DATA_ROOT>/gdpval`
+- **SHA256:** Per-file checksums:
 
-> Use the RRSI preparation script to provision the complete snapshot and private attachments.
+| File | SHA256 |
+| --- | --- |
+| `data/train-00000-of-00001.parquet` | `f8422fab9b21d90c0ee5f0659842ab666d418cb8940842918f9f4b0df7ae0202` |
+
+> See the dataset README for the complete snapshot and required assets.
 
 ## `gsm8k`
 
@@ -531,9 +545,10 @@ failed transfers remove partial files and newly created empty directories.
 
 - **Type:** `http`
 - **Version (pinned):** `1da4750171bc5a534960b3d82d15ba7fd2cf653f`
-- **Size:** source archive
+- **Size:** 2,489,251,548 byte archive
 - **URL:** https://codeload.github.com/harveyai/harvey-labs/tar.gz/1da4750171bc5a534960b3d82d15ba7fd2cf653f
-- **Destination:** `<HG_DATA_ROOT>/harvey-labs/_src/harvey-labs.tar.gz`
+- **Destination:** `<HG_DATA_ROOT>/harvey-labs/_src/harvey-labs-1da4750171bc5a534960b3d82d15ba7fd2cf653f.tar.gz`
+- **SHA256:** `6386827e88b363fb1d9546745681386f36fe7167acf8c24510c9052dd7d23a0c`
 
 > Prepare the pinned checkout outside the platform. Follow the dataset README before execution.
 
@@ -2834,15 +2849,15 @@ failed transfers remove partial files and newly created empty directories.
 - **Data root:** `<HG_DATA_ROOT>/harbor-verified`
 - **Root override:** `HG_DATA_HARBOR_VERIFIED`
 
-### Harbor SWE-bench Verified
+### Harbor SWE-bench Verified task files
 
-- **Type:** `http`
+- **Type:** `generated`
 - **Version (pinned):** `86723674f04e4209ac479d0fb75d9d9f44b4377e`
-- **Size:** source archive
-- **URL:** https://codeload.github.com/laude-institute/harbor-datasets/tar.gz/86723674f04e4209ac479d0fb75d9d9f44b4377e
-- **Destination:** `<HG_DATA_ROOT>/harbor-verified/_src/harbor-datasets.tar.gz`
+- **Size:** 2,500 file digests
+- **Destination:** `<HG_DATA_ROOT>/harbor-verified/_src/swebench-verified.sha256`
+- **SHA256:** `8ba356c886bd7595734f7ba5d10057a9acea1c203995e41471700bb8601c2122`
 
-> Prepare the pinned checkout outside the platform. Follow the dataset README before execution.
+> Prepare datasets/swebench-verified from laude-institute/harbor-datasets at the pinned commit. The manifest covers instructions, environments and tests without solution patches.
 
 ### Verified IDs
 
@@ -2852,8 +2867,13 @@ failed transfers remove partial files and newly created empty directories.
 - **Repo:** `SWE-bench/SWE-bench_Verified`
 - **Files:** `data/test-00000-of-00001.parquet`
 - **Destination:** `<HG_DATA_ROOT>/harbor-verified`
+- **SHA256:** Per-file checksums:
 
-> Use the RRSI preparation script to provision the complete snapshot and private attachments.
+| File | SHA256 |
+| --- | --- |
+| `data/test-00000-of-00001.parquet` | `a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd` |
+
+> See the dataset README for the complete snapshot and required assets.
 
 ## `tau2_bench`
 

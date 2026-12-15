@@ -53,10 +53,10 @@
    "shared_blockers": [],
    "blockers": [
     {
-     "id": "rrsi-runtime",
+     "id": "archipelago-world",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "This gated dataset is evaluation-only. Prepare mercor/apex-agents under apex-agents/ with original task files and zipped worlds. Set HG_DATA_ARCHIPELAGO to the pinned checkout with agents and grading environments. Use the local image ID for HG_APEX_IMAGE. A private relay loads a fresh world per trial and exports an all-criteria result. The study launcher selects the OpenAI-compatible judge route in the upstream grader. Record the model separately from published defaults.",
+     "observed": "The gated worlds require isolated Archipelago services, an immutable image and an independent grading endpoint.",
      "evidence": [
       {
        "kind": "repository",
@@ -384,10 +384,10 @@
    "shared_blockers": [],
    "blockers": [
     {
-     "id": "rrsi-runtime",
+     "id": "native-solver",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "Build engdesign_bench/ using the pinned RRSI build_engdesign_bench.py and the EngDesign checkout. Only the 61 open tasks in roster.json are included. The public files come from copy_files.txt. The native verifier consumes submission/payload.py in HG_DATA_RRSI_ENGINEERING. All tasks are on the evolution side in the RRSI preset.",
+     "observed": "The 61 open tasks require generated inputs and a separate solver environment.",
      "evidence": [
       {
        "kind": "repository",
@@ -424,10 +424,10 @@
    "shared_blockers": [],
    "blockers": [
     {
-     "id": "rrsi-runtime",
+     "id": "v1-medal-thresholds",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "Use the pinned Frontier-Engineering checkout with its v1 task assets and per-family .venvs. The v1 roster includes 47 tasks. Gold, silver and bronze yield 1, 0.67 and 0.33. Missing thresholds invalidate a measurement, including PyMOTOSIMPCompliance in the pinned table. Never substitute an unrelated leaderboard row.",
+     "observed": "The v1 leaderboard omits the PyMOTOSIMPCompliance podium. Per-family environments also need independent validation.",
      "evidence": [
       {
        "kind": "repository",
@@ -503,10 +503,10 @@
    "shared_blockers": [],
    "blockers": [
     {
-     "id": "rrsi-runtime",
+     "id": "document-preview-panel",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "Use the pinned openai/gdpval snapshot, pyarrow, the Harvey reader and HG_DATA_RRSI_OFFICE. The 185 tasks with expert files form an inferred cohort. HG_GDPVAL_PANEL selects three distinct vision-capable Chat Completions models. Each compares both orders. The local document preview metric uses extracted text, sampled pages, embedded images and silent video frames. Two audio or CAD archives and one incomplete upstream ZIP prevent full coverage.",
+     "observed": "Three expert archives cannot be scored with the preview metric. The inferred cohort and independent vision judges require validation.",
      "evidence": [
       {
        "kind": "repository",
@@ -544,10 +544,10 @@
    "shared_blockers": [],
    "blockers": [
     {
-     "id": "rrsi-runtime",
+     "id": "rubric-judge",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "Keep harveyai/harvey-labs under harvey-labs/. Install its locked evaluation dependencies and Pandoc in HG_DATA_RRSI_OFFICE. Use a separate judge endpoint. Only documents and instructions are public. Evaluation uses the upstream criterion prompt with exact filenames. The declared split reserves 40 of 160 tasks. Platform reward averages task fractions. Report pooled criterion accuracy separately.",
+     "observed": "Harvey LAB requires document extraction and independent rubric grading. The adapter covers the 160 selected tasks.",
      "evidence": [
       {
        "kind": "repository",
@@ -1016,10 +1016,10 @@
    "shared_blockers": [],
    "blockers": [
     {
-     "id": "rrsi-runtime",
+     "id": "offline-test-images",
      "family": "trusted-verifier-runtime",
      "status": "runtime",
-     "observed": "Use pyarrow, the pinned Verified parquet and the matching Harbor sparse checkout under harbor-verified/. All 500 instance IDs must agree. The offline variant aliases each official SWE image after checking its Harbor recipe. It uses /testbed and injects /tests, a launcher and a locked standalone Python parser environment after actor exit. The verifier reads /logs/verifier/reward.txt without network access. Record the resolved image IDs before comparisons.",
+     "observed": "Offline patch replay requires the complete set of 500 immutable task images and the locked grading environment.",
      "evidence": [
       {
        "kind": "repository",

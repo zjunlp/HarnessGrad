@@ -3,7 +3,7 @@
 import csv
 from pathlib import Path
 
-from data.scaffolds import rrsi
+from data.scaffolds import command_verifier
 from harnessgrad.paths import dataset_root
 
 KIND = "dataset"
@@ -12,19 +12,28 @@ ORACLE_SOURCE = "released"
 ORACLE_COVERAGE = "Published baseline programs, not guaranteed gold solutions."
 DATASET_ROOT = dataset_root("Frontier-Engineering")
 REVISION = "bafa7d53162a3b1f128fec396bbde22fe972bf24"
-SPLIT_SOURCE = "official-eval"
+SPLIT_SOURCE = "none"
 SPLIT = None
 OFFICIAL_EVAL = None
 METRIC = "frontier_eng.medal_v1"
-ROSTER = rrsi.read(Path(__file__).with_suffix("") / "roster.json")
+GRADER = Path(command_verifier.__file__).with_name("engineering.py")
+ROSTER = command_verifier.read(Path(__file__).with_suffix("") / "roster.json")
 
 
 def downloads():
-    return [rrsi.archive("EinsiaLab/Frontier-Engineering", REVISION, "Frontier-Engineering v1")]
+    return [
+        command_verifier.archive(
+            "EinsiaLab/Frontier-Engineering",
+            REVISION,
+            "Frontier-Engineering v1",
+            sha256="3ccf7ec9506aaf7491c790c9584175bc65c53fbc0c1b676762a8812e18a9b98b",
+            size=36405566,
+        )
+    ]
 
 
 def _rows():
-    podium = rrsi.checked(
+    podium = command_verifier.checked(
         DATASET_ROOT / "leaderboard/medal_podium.csv",
         "1d9618212b405742d6026d89b340a6b11e510563ca34fd804c6ec454301f187b",
     )
@@ -36,7 +45,7 @@ def _rows():
     rows = []
     for row in ROSTER:
         fr = row["frontier"]
-        src = rrsi.inside(DATASET_ROOT, "benchmarks/" + fr["task_rel"])
+        src = command_verifier.inside(DATASET_ROOT, "benchmarks/" + fr["task_rel"])
         dest = fr["candidate_destination"]
         desc = next(f for f in ("Task.md", "TASK.md", "README.md") if (src / f).is_file())
         rows.append(
@@ -53,20 +62,20 @@ def _rows():
 
 
 def records():
-    return rrsi.inventory("frontier_eng", DATASET_ROOT, _rows)
+    return command_verifier.inventory("frontier_eng", DATASET_ROOT, _rows)
 
 
 def load():
-    return rrsi.public_tasks(records(), METRIC)
+    return command_verifier.public_tasks(records(), METRIC)
 
 
 def setup(row):
     # Some upstream lists include wiring files. The RRSI actor excludes them.
-    files = {row["description"]: rrsi.public_file(row["src"], row["description"])}
+    files = {row["description"]: command_verifier.public_file(row["src"], row["description"])}
     for rel in row["frontier"]["copy_files"] or ["."]:
         if "frontier_eval" in Path(rel).parts:
             continue
-        base = rrsi.inside(row["src"], rel)
+        base = command_verifier.inside(row["src"], rel)
         for path in sorted(base.rglob("*")) if base.is_dir() else [base]:
             name = path.relative_to(row["src"])
             if path.is_file() and not {
@@ -76,18 +85,22 @@ def setup(row):
                 ".venv",
                 "gold",
             }.intersection(name.parts):
-                files[str(name)] = rrsi.public_file(row["src"], name)
+                files[str(name)] = command_verifier.public_file(row["src"], name)
     return {"files": list(files.values())}
 
 
 def verify(row):
     fr = row["frontier"]
     source = row["src"]
-    inputs = [rrsi.private_input("_rrsi_native", source)]
+    inputs = [command_verifier.private_input("_verifier_native", source)]
     if "{repo_root}" in fr["eval_command"]:
         domain = fr["task_rel"].split("/")[0]
         shared = f"benchmarks/{domain}/frontier_eval"
-        inputs.append(rrsi.private_input("_rrsi_repo/" + shared, rrsi.inside(DATASET_ROOT, shared)))
+        inputs.append(
+            command_verifier.private_input(
+                "_verifier_repo/" + shared, command_verifier.inside(DATASET_ROOT, shared)
+            )
+        )
     case = {
         "kind": "frontier_eng",
         "task_id": row["task_id"],
@@ -95,8 +108,10 @@ def verify(row):
         "command": fr["eval_command"],
         "medals": row["medals"],
     }
-    return rrsi.command(case, inputs, runtime=DATASET_ROOT / ".venvs" / fr["env_name"], timeout=3600)
+    return command_verifier.command(
+        case, inputs, grader=GRADER, runtime=DATASET_ROOT / ".venvs" / fr["env_name"], timeout=3600
+    )
 
 
 def __getattr__(name):
-    return rrsi.declarations(name, records, setup, verify)
+    return command_verifier.declarations(name, records, setup, verify)

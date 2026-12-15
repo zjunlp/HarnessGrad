@@ -910,6 +910,17 @@ scorers can reject truncated/incomplete generations. Absence preserves existing
 call shapes and clients. Native HLE uses this capability for its pinned structured
 answer/confidence verdict; no credentials or gold enter the actor namespace.
 
+### Scheduled judges and inline previews
+
+A command verifier may set `VERIFY.judge.model_schedule` to one model ID per
+allowed call. The first ID must match `model` and the length must match
+`max_calls`. The broker records the declared model for each call. Transport
+retries keep the same selection. The schedule excludes tools and reasoning
+options. With `inline_images=true`, user messages may contain text parts
+and base64 JPEG data URLs. Remote image URLs are rejected. The
+[GDPval adapter](../data/datasets/gdpval/README.md) uses these options to
+compare both orders with each panel member.
+
 ## Fixed native benchmark verification
 
 `VERIFY.native_benchmark` selects one of five platform-owned native handlers:
