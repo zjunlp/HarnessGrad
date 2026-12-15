@@ -26,6 +26,9 @@ license = {text = "MIT"}
 requires-python = ">=3.12"
 dependencies = []
 
+[project.optional-dependencies]
+rrsi = ["pyarrow>=16", "huggingface-hub>=0.30"]
+
 [project.scripts]
 harnessgrad = "harnessgrad.cli:main"
 
@@ -140,7 +143,15 @@ exclude = ["data.authored*", "data.candidates*", "console.frontend*", "console.s
 "scenarios" = ["demo-smoke.json"]
 
 # Reviewed built-in recipes and offline runtime/scorer assets.
+"data.datasets.apex_agents" = ["cli/apex", "README.md"]
+"data.datasets.engdesign" = ["roster.json", "README.md"]
+"data.datasets.frontier_eng" = ["roster.json", "README.md"]
+"data.datasets.harvey_lab" = ["roster.json", "README.md"]
+"data.datasets.swe_bench_verified" = ["README.md"]
+"data.datasets.gdpval" = ["README.md"]
 "experiments" = [
+    "acl2027-*.json", "splits/acl2027-*.json", "splits/acl2027-rrsi/*.json",
+    "splits/acl2027-rrsi/*.md", "acl2027-codex.sh",
     "eval-from-round.json", "gsm8k-dgm-study.json", "method-ahe.json",
     "method-dgm.json", "method-dream_rsi.json",
     "method-harnessx.json", "method-hyperagents.json", "method-meta_harness.json",

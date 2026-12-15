@@ -1,0 +1,87 @@
+{
+  "rrsi_commit": "be50316e1db05914068a973f322770ef08ed7ba1",
+  "selection_roles": [
+    "evolve"
+  ],
+  "validation": null,
+  "rosters": [
+    {
+      "domain": "coding",
+      "role": "evolve",
+      "benchmark": "Terminal-Bench 2.1",
+      "count": 89,
+      "trials": 2,
+      "source": "reference/rrsi/domains/coding/data/tb21_tasks.txt",
+      "ids_sha256": "733562cbea1dd6f0af4b13e6c1c54702ec3f822037f05b978e56f63a1c6a1a36"
+    },
+    {
+      "domain": "coding",
+      "role": "ood",
+      "benchmark": "SWE-bench Verified",
+      "count": 500,
+      "source": "datasets/SWE-bench_Verified/data",
+      "ids_sha256": "33e18be7a9bd9f674790b63ed4d0b3fb17c176994802e3062b7d5a430a4e7d16"
+    },
+    {
+      "domain": "workspace",
+      "role": "evolve",
+      "benchmark": "Harvey LAB",
+      "count": 120,
+      "trials": 2,
+      "source": "datasets/harvey-split.json#tasks/evolve",
+      "ids_sha256": "89e60abd9e38c1e33c2ddb74e0db1c7b83ed5674aabbd273d4f7f246bc2d422a"
+    },
+    {
+      "domain": "workspace",
+      "role": "heldout",
+      "benchmark": "Harvey LAB",
+      "count": 40,
+      "source": "datasets/harvey-split.json#tasks/heldout",
+      "ids_sha256": "363d8611f02c0874a3568daa081f7692349d71ca3d1d4e22c9ad350b496bdeb5"
+    },
+    {
+      "domain": "workspace",
+      "role": "ood",
+      "benchmark": "JobBench",
+      "count": 65,
+      "collection": "main",
+      "caveat": "Local default only. Paper task IDs unconfirmed.",
+      "source": "datasets/jobbench/harbor/tasks",
+      "ids_sha256": "96bdfdc1b24e346a0268d18708db52cf0791556a13b4e248daf9fad8322863fb"
+    },
+    {
+      "domain": "workspace",
+      "role": "ood",
+      "benchmark": "GDPval",
+      "count": 185,
+      "caveat": "Inferred by presence of expert deliverables. Paper task IDs unconfirmed.",
+      "source": "datasets/gdpval-expert-185.json",
+      "ids_sha256": "d0ce56053424aeecf6aed0f53c9a3e8e8c321f74f75b9a5fbadaea96c1368169"
+    },
+    {
+      "domain": "workspace",
+      "role": "ood",
+      "benchmark": "APEX-Agents",
+      "count": 480,
+      "source": "datasets/apex-agents/tasks_and_rubrics.json",
+      "ids_sha256": "0467d071bd800a9875e787a958c2d125f3a0748d7c058703035d57c6cb78f8c4"
+    },
+    {
+      "domain": "eng",
+      "role": "evolve",
+      "benchmark": "EngDesign-Open",
+      "count": 61,
+      "trials": 4,
+      "source": "reference/rrsi/domains/eng/data/split_engd.json#evolve",
+      "ids_sha256": "18abbe3dbe191c57332fe2ccc799018219f48ce2a5e99468809de09d3b5d8f9c"
+    },
+    {
+      "domain": "eng",
+      "role": "ood",
+      "benchmark": "Frontier-Eng v1",
+      "count": 47,
+      "source": "datasets/frontier_v1_47.json",
+      "ids_sha256": "a9453291429c010163244416c818f42ea84fe35db3bcb9cf88ce98f652598bdb"
+    }
+  ]
+}

@@ -209,6 +209,10 @@ def read(name, tasks, path, *, side='train'):
 
 def resolve(name, tasks, declared, choice, *, side='train'):
     """Same split selection for preflight/preparation and a real driver run."""
+    if side == 'train' and name in registry.published():
+        import importlib
+        if getattr(importlib.import_module(registry.module_name(name)), 'EVALUATION_ONLY', False):
+            raise ValueError(f'{name} is evaluation-only and cannot be used for training')
     if choice in (None, 'declared'):
         if declared is not None and not declared[side]:
             raise ValueError(f'dataset {name!r}: declared split has an empty {side} side')

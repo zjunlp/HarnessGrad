@@ -77,10 +77,18 @@ def validate_judge(spec, *, allow_trial_seed=False):
               'response_format', 'token_parameter'}
     if allow_trial_seed:
         fields.add('seed_source')
+    else:
+        fields.add('model_schedule')
     if not isinstance(spec, dict) or set(spec) - fields:
         raise ValueError('judge must be an object containing only supported model-channel fields')
     if not isinstance(spec.get('model'), str) or not spec['model'].strip():
         raise ValueError('judge.model must be nonempty')
+    if 'model_schedule' in spec:
+        schedule = spec['model_schedule']
+        if (not isinstance(schedule, list) or not schedule or len(schedule) != spec.get('max_calls')
+                or schedule[0] != spec['model'] or 'reasoning' in spec or 'tools' in spec
+                or not all(isinstance(m, str) and m.strip() for m in schedule)):
+            raise ValueError('judge.model_schedule must cover every declared call starting with judge.model')
     if spec.get('token_parameter', 'max_tokens') not in ('max_tokens', 'max_completion_tokens'):
         raise ValueError('judge.token_parameter must be max_tokens or max_completion_tokens')
     if 'response_format' in spec:

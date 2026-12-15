@@ -24,7 +24,7 @@ FIXTURES = {"demo", "probe_set", "broken_service",
             "verify_demo", "verify_exec", "verify_service"}
 # Prior runs can still name these policies. Their adapters are outside the live catalogue.
 HISTORICAL_RUN_POLICIES = {
-    "bbeh", "browsecomp", "deepsearchqa", "harvey_lab", "hle", "livemathbench",
+    "bbeh", "browsecomp", "deepsearchqa", "hle", "livemathbench",
     "math", "math500", "nq", "officeqa_pro", "searchqa", "supergpqa", "swe_bench",
     "travelplanner", "widesearch", "workbench",
 }

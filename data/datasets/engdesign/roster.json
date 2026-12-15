@@ -1,0 +1,562 @@
+[
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputerVision/AB_01",
+    "task_id": "AB_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_ComputerVision/AB_02",
+    "task_id": "AB_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_ComputerVision/AB_03",
+    "task_id": "AB_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_MultiAgentDynamicPathPlanning/AM_02",
+    "task_id": "AM_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_MultiGoalDynamicPathPlanning/AM_03",
+    "task_id": "AM_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalSignalProcessing/AV_02",
+    "task_id": "AV_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalSignalProcessing/AV_03",
+    "task_id": "AV_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OperatingSystem/CY_03",
+    "task_id": "CY_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_HardwareDesign/DL_01",
+    "task_id": "DL_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_HardwareDesign/DL_02",
+    "task_id": "DL_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_MachineLearning/HC_03",
+    "task_id": "HC_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_RoboticsAndComputerVision/HJ_01",
+    "task_id": "HJ_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputerVision/JY_01",
+    "task_id": "JY_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputerVision/JY_02",
+    "task_id": "JY_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputerVision/JY_03",
+    "task_id": "JY_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_Engdesign/KV_02",
+    "task_id": "KV_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_Engdesign/KV_03",
+    "task_id": "KV_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ControlSystems/LX_02",
+    "task_id": "LX_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalLogic/NS_PA_SS_02",
+    "task_id": "NS_PA_SS_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/NS_PA_SS_03",
+    "task_id": "NS_PA_SS_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/NS_PA_SS_04",
+    "task_id": "NS_PA_SS_04"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/NS_PA_SS_05",
+    "task_id": "NS_PA_SS_05"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/NS_PA_SS_06",
+    "task_id": "NS_PA_SS_06"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/NS_PA_SS_07",
+    "task_id": "NS_PA_SS_07"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/NS_PA_SS_08",
+    "task_id": "NS_PA_SS_08"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/NS_PA_SS_09",
+    "task_id": "NS_PA_SS_09"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/NS_PA_SS_10",
+    "task_id": "NS_PA_SS_10"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_StructuralEngineering/RK_01",
+    "task_id": "RK_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_StructuralEngineering/RK_02",
+    "task_id": "RK_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_StructuralEngineering/RK_03",
+    "task_id": "RK_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_StructuralEngineering/RK_04",
+    "task_id": "RK_04"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_ImageProcessing/WJ_01",
+    "task_id": "WJ_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_AutomationEngineering/XG_08",
+    "task_id": "XG_08"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_PidControllerDesign/XG_13",
+    "task_id": "XG_13"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OperatingSystem/XW_01",
+    "task_id": "XW_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OperatingSystem/XW_02",
+    "task_id": "XW_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OperatingSystem/XW_03",
+    "task_id": "XW_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OperatingSystem/XW_04",
+    "task_id": "XW_04"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/XY_01",
+    "task_id": "XY_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalDesign/XY_03",
+    "task_id": "XY_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_DigitalHardwareDesign/XY_04",
+    "task_id": "XY_04"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputerArchitecture/XY_05",
+    "task_id": "XY_05"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_Robotics/XZ_01",
+    "task_id": "XZ_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_Robotics/XZ_02",
+    "task_id": "XZ_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputationalMechanics/YJ_01",
+    "task_id": "YJ_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputationalMechanics/YJ_02",
+    "task_id": "YJ_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputationalMechanics/YJ_03",
+    "task_id": "YJ_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_AutomotiveEngineering/YX_01",
+    "task_id": "YX_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_AutomotiveEngineering/YX_02",
+    "task_id": "YX_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_RadarEngineering/YX_03",
+    "task_id": "YX_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_ComputerScience/Yiqi_01",
+    "task_id": "Yiqi_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py",
+      "images"
+    ],
+    "rel": "EngDesignOpen_ComputerScience/Yiqi_02",
+    "task_id": "Yiqi_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ComputerScience/Yuqi_01",
+    "task_id": "Yuqi_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_ControlTheory/ZC_02",
+    "task_id": "ZC_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OnlineDecisionMaking/ZC_03",
+    "task_id": "ZC_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_AerospaceEngineering/ZH_02",
+    "task_id": "ZH_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_MechanicalEngineering/ZH_03",
+    "task_id": "ZH_03"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_MechanicalEngineering/ZH_04",
+    "task_id": "ZH_04"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OperatingSystem/libin2_01",
+    "task_id": "libin2_01"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OperatingSystem/libin2_02",
+    "task_id": "libin2_02"
+  },
+  {
+    "agent_files": [
+      "LLM_prompt.txt",
+      "output_structure.py",
+      "submission/payload.py"
+    ],
+    "rel": "EngDesignOpen_OperatingSystem/libin2_03",
+    "task_id": "libin2_03"
+  }
+]

@@ -184,7 +184,9 @@ def test_all_external_adapter_defaults_use_global_config_and_keep_layout(checkou
 
     shared = tmp_path / "shared-data"
     monkeypatch.setenv("HG_DATA_ROOT", str(shared))
-    aliases = {"bfcl_v3": "bfcl-v3", "costbench_dynamic": "costbench",
+    aliases = {"apex_agents": "apex-agents", "engdesign": "engdesign_bench",
+               "frontier_eng": "Frontier-Engineering", "harvey_lab": "harvey-labs",
+               "swe_bench_verified": "harbor-verified", "bfcl_v3": "bfcl-v3", "costbench_dynamic": "costbench",
                "tau2_bench": "tau2-bench", "tau_bench": "tau-bench",
                "terminal_bench": "terminal-bench", "strongreject": "strongreject/native-v1"}
     checked = set()
@@ -209,7 +211,7 @@ def test_all_external_adapter_defaults_use_global_config_and_keep_layout(checkou
                     override.setenv(variable, str(tmp_path / "individual"))
                     assert paths.dataset_root(directory) == tmp_path / "individual"
                 checked.add(source.stem)
-    assert len(checked) == 42
+    assert len(checked) == 48
 
 
 def test_storage_diagnostics_do_not_discover_configuration_during_scoring(checkout, monkeypatch):
@@ -288,8 +290,8 @@ from harnessgrad import paths
 paths.CHECKOUT = Path(sys.argv[1])
 from data.scaffolds import registry
 from tools import datasets
-assert len(registry.published()) == 43
-assert len(datasets.datasets_with_downloads(source_fallback=True)) == 43
+assert len(registry.published()) == 49
+assert len(datasets.datasets_with_downloads(source_fallback=True)) == 49
 try:
     registry.load("appworld")
 except (paths.DataRootNotConfigured, ValueError) as exc:

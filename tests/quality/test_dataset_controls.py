@@ -64,6 +64,30 @@ ROWS: dict[str, dict] = {'ptc_bench': {'control': ['tools/ptc_bench_control.py']
                        'native data, independent runtime and declared scorer first; '
                        'separate/collect/pristine replay requirements remain fail-closed where unsupported. '
                        'A separately reviewed real benchmark diagnostic is still required.'},
+ 'apex_agents': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
+              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
+                        'external inputs, native runtime and an independent scoring environment. Review '
+                        'production evidence before enabling a full sweep.'},
+ 'engdesign': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
+              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
+                        'external inputs, native runtime and an independent scoring environment. Review '
+                        'production evidence before enabling a full sweep.'},
+ 'frontier_eng': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
+              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
+                        'external inputs, native runtime and an independent scoring environment. Review '
+                        'production evidence before enabling a full sweep.'},
+ 'gdpval': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
+              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
+                        'external inputs, native runtime and an independent scoring environment. Review '
+                        'production evidence before enabling a full sweep.'},
+ 'harvey_lab': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
+              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
+                        'external inputs, native runtime and an independent scoring environment. Review '
+                        'production evidence before enabling a full sweep.'},
+ 'swe_bench_verified': {'control': [], 'metric_tests': ['test_rrsi_datasets.py'],
+              'exempt': 'Offline protocol checks only. Full oracle and negative controls require the pinned '
+                        'external inputs, native runtime and an independent scoring environment. Review '
+                        'production evidence before enabling a full sweep.'},
  'jobbench': {'control': [],
               'metric_tests': ['test_native_harbor.py'],
               'exempt': 'The focused protocol suite contains real official evaluator and source/admission '

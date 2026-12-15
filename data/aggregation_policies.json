@@ -412,5 +412,35 @@
    "aggregation": "arithmetic_mean",
    "denominator": "measured_tasks"
   }
+ },
+ "apex_agents": {
+  "run_reward": {
+   "aggregation": "arithmetic_mean",
+   "denominator": "measured_tasks"
+  }
+ },
+ "engdesign": {
+  "run_reward": {
+   "aggregation": "arithmetic_mean",
+   "denominator": "measured_tasks"
+  }
+ },
+ "frontier_eng": {
+  "run_reward": {
+   "aggregation": "arithmetic_mean",
+   "denominator": "measured_tasks"
+  }
+ },
+ "gdpval": {
+  "run_reward": {
+   "aggregation": "arithmetic_mean",
+   "denominator": "measured_tasks"
+  }
+ },
+ "swe_bench_verified": {
+  "run_reward": {
+   "aggregation": "arithmetic_mean",
+   "denominator": "measured_tasks"
+  }
  }
 }

@@ -41,6 +41,35 @@
    "surface": "embodied_text"
   },
   {
+   "dataset": "apex_agents",
+   "demand": "artifact",
+   "surface": "document",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "rrsi-runtime",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "This gated dataset is evaluation-only. Prepare mercor/apex-agents under apex-agents/ with the original task files and zipped worlds. Set HG_DATA_ARCHIPELAGO to the pinned checkout with agents and grading environments. Build environment/Dockerfile from its repository root and set HG_APEX_IMAGE to the immutable local image ID. The private relay loads a fresh world per trial and exports a bound all-criteria result. The upstream grader requires independent Vertex AI access.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/apex_agents/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Validate isolated world startup, tool traffic and official grading with independent credentials."
+    }
+   ],
+   "historical_runs": []
+  },
+  {
    "blockers": [],
    "dataset": "appworld",
    "demand": "tool_use",
@@ -343,6 +372,35 @@
    "surface": "code_generation"
   },
   {
+   "dataset": "engdesign",
+   "demand": "artifact",
+   "surface": "code_generation",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "rrsi-runtime",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "Build engdesign_bench/ using the pinned RRSI build_engdesign_bench.py and the EngDesign checkout. Only the 61 open tasks in roster.json are included. The public files come from copy_files.txt. The native verifier consumes submission/payload.py in HG_DATA_RRSI_ENGINEERING. All tasks are on the evolution side in the RRSI preset.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/engdesign/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Audit native solver dependencies and replay positive and negative controls in isolation."
+    }
+   ],
+   "historical_runs": []
+  },
+  {
    "blockers": [],
    "dataset": "fever",
    "demand": "evidence",
@@ -352,6 +410,35 @@
    "historical_runs": [],
    "shared_blockers": [],
    "surface": "information_seeking"
+  },
+  {
+   "dataset": "frontier_eng",
+   "demand": "artifact",
+   "surface": "code_generation",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "rrsi-runtime",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "Use the pinned Frontier-Engineering checkout with its v1 task assets and per-family .venvs. The v1 roster includes 47 tasks. Gold, silver and bronze yield 1, 0.67 and 0.33. Missing thresholds invalidate a measurement, including PyMOTOSIMPCompliance in the pinned table. Never substitute an unrelated leaderboard row.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/frontier_eng/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Obtain the missing published podium, verify task-specific binaries and audit candidate isolation."
+    }
+   ],
+   "historical_runs": []
   },
   {
    "blockers": [],
@@ -404,6 +491,35 @@
    "surface": "information_seeking"
   },
   {
+   "dataset": "gdpval",
+   "demand": "artifact",
+   "surface": "document",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "rrsi-runtime",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "Keep the pinned openai/gdpval snapshot under gdpval/. Install pyarrow. The 185 rows with expert files form an inferred cohort. Use the Harvey LAB scoring reader and HG_DATA_RRSI_OFFICE. HG_GDPVAL_PANEL specifies three distinct comma-separated model IDs at the configured judge endpoint. Each compares both orders. This local text-only metric cannot establish official multimodal results.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/gdpval/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Review representation coverage, obtain official cohort confirmation and provision an independent panel."
+    }
+   ],
+   "historical_runs": []
+  },
+  {
    "blockers": [],
    "dataset": "gsm8k",
    "demand": "reasoning",
@@ -414,6 +530,35 @@
    "historical_runs": [],
    "shared_blockers": [],
    "surface": "reasoning"
+  },
+  {
+   "dataset": "harvey_lab",
+   "demand": "artifact",
+   "surface": "document",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "rrsi-runtime",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "Keep harveyai/harvey-labs under harvey-labs/. Install its locked evaluation dependencies and Pandoc in HG_DATA_RRSI_OFFICE. Use a separate judge endpoint. Only documents and instructions are public. Evaluation uses the upstream criterion prompt with exact filenames. The declared split reserves 40 of 160 tasks. Platform reward averages task fractions. Report pooled criterion accuracy separately.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/harvey_lab/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Validate the independent rubric judge, document extraction and released controls before reporting."
+    }
+   ],
+   "historical_runs": []
   },
   {
    "blockers": [],
@@ -854,6 +999,35 @@
       }
      ],
      "next_action": "Provision the task-bound native-runtime manifest, immutable actor/replay/verifier images and Harbor0.23.0; JobBench additionally needs an explicitly admitted public actor profile and independent declared local judge. Review full source/scorer/private-material closure and original oracle/noop controls before any staged production diagnostic."
+    }
+   ],
+   "historical_runs": []
+  },
+  {
+   "dataset": "swe_bench_verified",
+   "demand": "artifact",
+   "surface": "code_generation",
+   "exercises": [
+    "context",
+    "tools",
+    "control",
+    "verification"
+   ],
+   "shared_blockers": [],
+   "blockers": [
+    {
+     "id": "rrsi-runtime",
+     "family": "trusted-verifier-runtime",
+     "status": "runtime",
+     "observed": "Install pyarrow. Place the pinned Verified parquet under harbor-verified/data/ and the Harbor sparse checkout under harbor-verified/. All 500 instance IDs must agree. Build each task environment/Dockerfile with the exact tag returned by environment(). The verifier injects /tests after actor exit and consumes /logs/verifier/reward.txt. The network is disabled.",
+     "evidence": [
+      {
+       "kind": "repository",
+       "path": "data/datasets/swe_bench_verified/README.md",
+       "locator": "## Validation"
+      }
+     ],
+     "next_action": "Provision the complete immutable image set and audit offline dependency and parser availability."
     }
    ],
    "historical_runs": []
