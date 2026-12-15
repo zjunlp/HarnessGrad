@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { comparisonOutcome } from './contrast-contract.ts'
 import type { Attempt, Comparison } from '../contract.ts'
 import type {
   DiagnosticProbe,
@@ -151,12 +152,24 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
     const observations: string[] = []
     let result: TrialDiagnosis['result'] = verdict.status
     if (!row.check.expected && !row.check.fileTask) result = 'ungraded'
-    else if (attempt && row.originalVerdict?.status === 'pass' && verdict.status === 'fail')
+    else if (
+      candidate &&
+      comparisonOutcome({ ...row, candidate: answer, candidateVerdict: verdict }) === 'conflict'
+    ) {
+      result = 'uncertain'
+      observations.push('相同的文本答案得到了不同判定，需核对评分。')
+    } else if (attempt && row.originalVerdict?.status === 'pass' && verdict.status === 'fail')
       result = 'regression'
     else if (attempt && row.originalVerdict?.status === 'fail' && verdict.status === 'pass') result = 'gain'
     if (row.review && row.review.status !== 'accept') observations.push('案例验题存在疑问，先核对依据。')
     if (answer.skillRead === false) observations.push('未确认组件加载或调用，可先核对触发条件。')
-    if (answer.skillReads?.length) observations.push('已观察到使用组件 ' + answer.skillReads.join('、'))
+    if (answer.skillReads?.length) observations.push('记录到加载、读取或调用 ' + answer.skillReads.join('、'))
+    for (const call of answer.executions ?? []) {
+      if (call.status !== 'succeeded')
+        observations.push(
+          call.component + '/' + call.entry + (call.status === 'failed' ? ' 调用失败' : ' 调用结果未知'),
+        )
+    }
     for (const command of answer.commands ?? []) {
       if (command.exitCode !== 0)
         observations.push(

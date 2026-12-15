@@ -10,6 +10,7 @@ import { gradeFiles, publicFiles } from './file-task.ts'
 import { caseKey, stopClock, terminal, type Records } from './records.ts'
 import type { Runtime } from './config.ts'
 import { deliverBundle, type Reinstall } from './delivery.ts'
+import { publicResult } from './diagnosis.ts'
 import { NeedsClarification, type designChecks, type grade } from './checks.ts'
 import type { designTool } from './designer.ts'
 import type { runActor } from './actor.ts'
@@ -42,6 +43,26 @@ function safeError(error: unknown, runtime: Runtime) {
   )
     return error.message
   return '该步骤未完成，请检查模型和运行环境后重试'
+}
+
+// The actor still runs for each combination. Reuse only the text judgment,
+// leaving duration, component use and execution evidence on the new answer.
+function publicVerdict(run: Run, row: Comparison, output: string) {
+  if (row.kind !== 'development' || row.check.fileTask || row.error) return
+  if (!row.check.expected.trim() || !output.trim()) return
+  const index = run.comparisons?.indexOf(row) ?? -1
+  if (index < 0) return
+  let result: { candidate: number; verdict: Verdict } | undefined
+  for (const [i, attempt] of (run.attempts ?? []).entries()) {
+    const prior = publicResult(attempt, row, index)
+    if (!prior || prior.error || prior.candidate?.output !== output) continue
+    const verdict = prior.candidateVerdict
+    if ((verdict?.status !== 'pass' && verdict?.status !== 'fail') || !verdict.reason?.trim()) continue
+    // Conflicting legacy records require a fresh review.
+    if (result && result.verdict.status !== verdict.status) return
+    result ??= { candidate: i + 1, verdict }
+  }
+  return result
 }
 
 export async function runExperiment(
@@ -186,8 +207,14 @@ export async function runExperiment(
     }
     const candidate = async (c: Comparison, skills: Skill[]) => {
       const result = await ask(c, 'candidate', skills)
-      if (!c.check.fileTask && c.original?.output === result.output) c.candidateVerdict = c.originalVerdict
-      else await evaluate(c, ['candidate'])
+      if (!c.check.fileTask && c.original?.output === result.output) {
+        c.candidateVerdict = c.originalVerdict
+        return
+      }
+      const prior = publicVerdict(run, c, result.output)
+      if (!prior) return evaluate(c, ['candidate'])
+      c.candidateVerdict = { ...prior.verdict }
+      log('reviewer', '同一公开案例的回答与候选 ' + prior.candidate + ' 完全一致，沿用该次核对结果。')
     }
     const deadline = run.deadlineAt
     const acceptance =

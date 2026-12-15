@@ -212,6 +212,20 @@ export function api(flow: Workflow, settings?: Settings) {
   }
   const route = root + '/runs/:id'
   app.get<ById>(route, async (req) => snapshot(get(req.params.id)))
+  app.post<ById & { Body: Required<Pick<StartRequest, 'variant'>> }>(
+    route + '/preview-variant',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['variant'],
+          additionalProperties: false,
+          properties: { variant: { type: 'object', additionalProperties: false, properties: variantFields } },
+        },
+      },
+    },
+    async (req) => flow.previewVariant(get(req.params.id), req.body.variant),
+  )
   app.post<ById>(route + '/activate', async (req) => {
     const run = get(req.params.id)
     const selected = records.select(run)

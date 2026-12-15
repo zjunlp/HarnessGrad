@@ -146,6 +146,41 @@ test('reports match the exact same case and count direct tool invocation separat
   assert.equal(report.checks[1].afterMs, 7)
 })
 
+test('distinguishes loading, reading, failed calls and inconsistent scoring on identical text', () => {
+  const row: Comparison = {
+    kind: 'development',
+    source: 'agent',
+    check: { prompt: 'Route', label: 'Route', purpose: 'priority', match: 'exact', expected: 'Q' },
+    original: { output: 'Q', durationMs: 1, skillRead: null },
+    originalVerdict: { status: 'fail', reason: 'conflicting old review' },
+    candidate: {
+      output: 'Q',
+      skillRead: true,
+      durationMs: 2,
+      skillReads: ['rules', 'helper', 'server', 'unrelated'],
+      executions: [
+        { kind: 'python', component: 'helper', entry: 'lookup', status: 'failed' },
+        { kind: 'python', component: 'helper', entry: 'lookup', status: 'failed' },
+        { kind: 'mcp', component: 'server', entry: 'lookup', status: 'succeeded' },
+        { kind: 'mcp', component: 'server', entry: 'lookup', status: 'unknown' },
+      ],
+    },
+    candidateVerdict: { status: 'pass', reason: 'ok' },
+  }
+  const items = [part('rules', { kind: 'instruction' }), part('helper'), part('server', { kind: 'mcp' })]
+  const report = () => contrastReport(0, [], items, [row]).checks[0]
+  const check = report()
+  assert.equal(check.outcome, 'unresolved')
+  assert.equal(check.scoringConflict, true)
+  assert.deepEqual(check.observations?.after, [
+    { name: 'rules', access: 'loaded' },
+    { name: 'helper', access: 'read', calls: { failed: 2 } },
+    { name: 'server', calls: { succeeded: 1, unknown: 1 } },
+  ])
+  row.check.fileTask = { inputs: {}, outputs: { 'code.txt': 'Q' } }
+  assert.equal(report().outcome, 'gain')
+})
+
 test('binary case and answer bodies stay out of model prompts and tool responses, even on resume', () => {
   const body = Buffer.from([0, 1, 2, 3, 4]).toString('base64')
   const sample = {

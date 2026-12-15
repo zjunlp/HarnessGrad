@@ -459,6 +459,120 @@ test('selecting the earlier candidate validates, reinstalls and publishes that e
   assert.doesNotMatch(visible.join(''), /held-out/)
 })
 
+test('an identical public answer keeps its rubric verdict across a component removal, with a separate ZIP check', async (t) => {
+  let installed = false
+  const answers: number[] = []
+  const graded: string[] = []
+  const { flow, completed } = await fixture(t, {
+    designTool,
+    session: async (session) => {
+      const call = agentCalls(session, [])
+      await call('prepare_trial', {})
+      const full = await call('propose_candidate', {
+        reason: '分流并核对工单。',
+        hypothesis: prediction,
+        author: [
+          { name: 'routing', description: '书店分流。', body: '逐条分流。', summary: '分流' },
+          { name: 'audit', description: '书店复核。', body: '逐条核对。', summary: '复核' },
+        ],
+      })
+      const reduced = await call('compare_without', {
+        candidate: full.candidate,
+        name: 'audit',
+        reason: '核对移除复核步骤的影响。',
+      })
+      await call('finish', { candidate: reduced.candidate, reason: '选定简版。' })
+    },
+    answer: async ({ skills = [] }) => {
+      answers.push(skills.length)
+      return {
+        output: skills.length ? 'E4' : 'unknown',
+        skillRead: !!skills.length,
+        skillReads: skills.map((s) => s.name),
+      }
+    },
+    verify: async () => {
+      installed = true
+    },
+    grade: async ({ outputs }) =>
+      outputs.map((output) => {
+        // A second independent vote during development would manufacture a loss.
+        const pass = output === 'E4' && (installed || !graded.includes(output))
+        graded.push(installed ? 'zip-' + output : output)
+        return { status: pass ? 'pass' : 'fail', reason: 'review ' + graded.length }
+      }),
+  })
+  const run = await completed(
+    flow.start({ goal: '书店工单分流', trial: '申请补寄', expected: '返回补寄代码 E4', policy: 'specified' })
+      .id,
+  )
+  assert.equal(run.stage, 'ready', run.error)
+  const [control, variant] = run.attempts!
+  assert.deepEqual(control.verdict, variant.verdict)
+  assert.deepEqual(control.answer?.skillReads, ['routing', 'audit'])
+  assert.deepEqual(variant.answer?.skillReads, ['routing'])
+  assert.equal(run.contrasts![0].report.checks[0].outcome, 'bothPass')
+  assert.deepEqual(answers, [0, 2, 1, 1])
+  assert.deepEqual(graded, ['unknown', 'E4', 'zip-E4'])
+  assert.ok(run.activities.some((a) => a.role === 'reviewer' && a.text.includes('与候选 1 完全一致')))
+  assert.equal(run.delivery?.smoke, 'pass')
+})
+
+test('a resumed public trial cannot inherit a private, stale, uncertain or different answer grade', async (t) => {
+  const visible: string[] = []
+  const graded: string[] = []
+  let interrupted = false
+  const { flow, completed, records } = await fixture(t, {
+    designTool,
+    session: async (session) => {
+      const call = agentCalls(session, visible)
+      await call('prepare_trial', {})
+      if (!interrupted) {
+        interrupted = true
+        throw new Error('interrupt after public baseline')
+      }
+      await call('propose_candidate', {
+        reason: '校验分流。',
+        hypothesis: prediction,
+        author: [{ name: 'routing', description: '工单分流。', body: '按类型分流。', summary: '分流' }],
+      })
+      await call('finish', { candidate: 0, reason: '保留起始版本。' })
+    },
+    grade: async ({ outputs }) =>
+      outputs.map((output) => {
+        graded.push(output)
+        return { status: 'pass', reason: 'public-review' }
+      }),
+  })
+  const paused = await completed(
+    flow.start({ goal: '工单分流', trial: 'public', expected: 'A', policy: 'specified' }).id,
+  )
+  assert.equal(paused.stage, 'failed')
+  const row = {
+    ...paused.comparisons![0],
+    candidate: { output: 'public A', skillRead: true, durationMs: 1 },
+    candidateVerdict: { status: 'fail' as const, reason: 'old' },
+  }
+  paused.attempts = [
+    {
+      ...row,
+      kind: 'validation' as const,
+      candidateVerdict: { status: 'fail' as const, reason: 'private-vote' },
+    },
+    { ...row, check: { ...row.check, expected: 'another criterion' } },
+    { ...row, candidate: { ...row.candidate, output: 'public A\n' } },
+    { ...row, candidateVerdict: { status: 'uncertain' as const, reason: 'incomplete' } },
+    { ...row, error: 'execution failed' },
+  ].map((result) => ({ skills: [plan], comparisons: [result], changes: [], reason: 'previous' }))
+  records.put(paused)
+  await new Promise((resolve) => setImmediate(resolve))
+  const run = await completed(flow.resume(paused.id).id)
+  assert.equal(run.stage, 'unchanged', run.error)
+  assert.deepEqual(graded, ['public ?', 'public A'])
+  assert.equal(run.attempts!.at(-1)!.verdict?.reason, 'public-review')
+  assert.doesNotMatch(visible.join(''), /private-vote|another criterion/)
+})
+
 test('removing a component and adding a probe requires rechecking an earlier version before selection', async (t) => {
   const visible: string[] = []
   const answered: [string, number][] = []
@@ -852,6 +966,23 @@ test('the planner and HTTP route use the same grouped changes without revealing 
     parentId: first.id,
     variant: { remove: ['audit', 'rules'] },
   }
+  const preview = (body: object) =>
+    app.inject({ method: 'POST', url: runs + '/' + first.id + '/preview-variant', payload: body })
+  const existing = flow.records.list()
+  const plan = await preview({ variant: payload.variant })
+  assert.equal(plan.statusCode, 200, plan.body)
+  assert.deepEqual(plan.json(), { components: ['router'] })
+  for (const invalid of [
+    {},
+    { variant: {} },
+    { variant: payload.variant, trial: 'different' },
+    { variant: { remove: ['not-installed'] } },
+    { variant: { remove: ['audit', 'router', 'rules'] } },
+    { variant: { replace: [{ name: 'rules', catalogId: 'withdrawn@1' }] } },
+  ])
+    assert.equal((await preview(invalid)).statusCode, 400)
+  assert.deepEqual(flow.records.list(), existing)
+  assert.equal(flow.busy, false)
   const post = (request: object) => app.inject({ method: 'POST', url: runs, payload: request })
   for (const invalid of [
     { ...payload, variant: {} },

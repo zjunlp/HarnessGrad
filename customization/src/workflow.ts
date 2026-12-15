@@ -187,6 +187,24 @@ export class Workflow {
   get busy() {
     return this.closing || this.jobs.size > 0
   }
+  previewVariant(previous: Run, variant: NonNullable<StartRequest['variant']>) {
+    const { variantSkills } = validate(
+      {
+        parentId: previous.id,
+        reuseSkill: true,
+        goal: previous.goal,
+        harness: previous.harness,
+        harnessVersion: previous.harnessVersion,
+        trial: previous.trial,
+        fileTask: previous.fileTask,
+        variant,
+      },
+      previous,
+      this.runtime,
+      this.records,
+    )
+    return { components: variantSkills!.map(({ name }) => name) }
+  }
   start(input: StartRequest) {
     const entry = this.records.enqueue(startOperation(input), () => {
       if (this.closing) throw new RequestError(503, '服务即将停止')

@@ -1,9 +1,14 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { Answer, Attempt, Comparison, Component, Harness, Verdict } from '../contract.ts'
+import type { Answer, Attempt, Comparison, Component, Harness } from '../contract.ts'
 import { removedComponents } from './component-selection.ts'
 import { assembleComponents } from './components.ts'
 import { readSkill } from './catalog.ts'
-import type { ContrastReport, Variant } from './contrast-contract.ts'
+import {
+  comparisonOutcome,
+  type ComponentObservation,
+  type ContrastReport,
+  type Variant,
+} from './contrast-contract.ts'
 
 export const variantFields = {
   remove: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 } },
@@ -60,7 +65,7 @@ export function makeVariant(
     changes.push('替换 ' + (prior.origin?.id ?? prior.name) + ' → ' + catalogId)
     next[i] = replacement
   }
-  const removed = removedComponents(next, remove, !!pruneUnusedTools)
+  const removed = removedComponents(next, remove, !!pruneUnusedTools, baseline)
   if (replace.some((c) => removed.has(c.name))) throw new Error('不能替换将被清理的工具。')
   const kept = next.filter((item) => !removed.has(item.name))
   if (!kept.length) throw new Error('移除后没有可试用的组件，请直接比较原版。')
@@ -84,7 +89,11 @@ export function componentChanges(before: Component[], after: Component[]) {
       if (left.entry !== right.entry || (left.kind ?? 'skill') !== (right.kind ?? 'skill'))
         parts.push('entry')
       if (!isDeepStrictEqual(left.files ?? {}, right.files ?? {})) parts.push('files')
-      if (!isDeepStrictEqual(left.requires ?? [], right.requires ?? [])) parts.push('dependencies')
+      if (
+        !isDeepStrictEqual(left.requires ?? [], right.requires ?? []) ||
+        !isDeepStrictEqual(left.dependencies, right.dependencies)
+      )
+        parts.push('dependencies')
       if (!isDeepStrictEqual(left.runtime, right.runtime)) parts.push('runtime')
       if (!parts.length) continue
     }
@@ -112,20 +121,22 @@ export function componentChanges(before: Component[], after: Component[]) {
   return changes
 }
 
-function outcome(a?: Verdict, b?: Verdict): ContrastReport['checks'][number]['outcome'] {
-  if (!a || !b || a.status === 'uncertain' || b.status === 'uncertain') return 'unresolved'
-  if (a.status === b.status) return a.status === 'pass' ? 'bothPass' : 'bothFail'
-  return b.status === 'pass' ? 'gain' : 'loss'
-}
-
-function usage(answer: Answer | undefined, changed: Set<string>) {
-  return [
-    ...new Set(
-      [...(answer?.skillReads ?? []), ...(answer?.executions ?? []).map((call) => call.component)].filter(
-        (name) => changed.has(name),
-      ),
-    ),
-  ]
+function observations(answer: Answer | undefined, components: Component[], changed: Set<string>) {
+  const items = new Map<string, ComponentObservation>()
+  for (const name of answer?.skillReads ?? []) {
+    if (!changed.has(name)) continue
+    const kind = components.find((c) => c.name === name)?.kind
+    // MCP successful calls also appear in skillReads. They are not file reads.
+    if (kind !== 'mcp') items.set(name, { name, access: kind === 'instruction' ? 'loaded' : 'read' })
+  }
+  for (const { component: name, status } of answer?.executions ?? []) {
+    if (!changed.has(name)) continue
+    const item: ComponentObservation = items.get(name) ?? { name }
+    item.calls ??= {}
+    item.calls[status] = (item.calls[status] ?? 0) + 1
+    items.set(name, item)
+  }
+  return [...items.values()]
 }
 
 // For an in-session comparison use public observations only. Pair by the
@@ -139,15 +150,31 @@ export function contrastReport(
 ): ContrastReport {
   const changes = componentChanges(baseline, variant)
   const touched = new Set(changes.map((c) => c.name))
-  const checks = rows.map((row, i) => {
-    const matched = reference?.comparisons?.find((c) => isDeepStrictEqual(row.check, c.check))
+  // Direct replays have no author and include the original held-out checks.
+  const compared = reference ? rows.filter((c) => c.kind === 'development') : rows
+  const checks = compared.map((row, i) => {
+    const matches = (c: Comparison) => c.kind === 'development' && isDeepStrictEqual(row.check, c.check)
+    const sameIndex = reference?.comparisons?.[i]
+    const matched = sameIndex && matches(sameIndex) ? sameIndex : reference?.comparisons?.find(matches)
     const before = reference ? matched?.candidate : row.original
     const verdict = reference ? matched?.candidateVerdict : row.originalVerdict
+    const result = comparisonOutcome({
+      ...row,
+      original: before,
+      originalVerdict: verdict,
+      error: row.error ?? matched?.error,
+    })
+    const details = {
+      before: observations(before, baseline, touched),
+      after: observations(row.candidate, variant, touched),
+    }
     return {
       example: i + 1,
-      outcome: outcome(verdict, row.candidateVerdict),
-      before: usage(before, touched),
-      after: usage(row.candidate, touched),
+      outcome: result === 'conflict' ? ('unresolved' as const) : result,
+      ...(result === 'conflict' && { scoringConflict: true }),
+      before: details.before.map((d) => d.name),
+      after: details.after.map((d) => d.name),
+      observations: details,
       beforeMs: before?.durationMs,
       afterMs: row.candidate?.durationMs,
     }

@@ -9,7 +9,14 @@ import { components } from './decision.ts'
 import { validateBundle } from './bundle-files.ts'
 import { fileSchema, submittedFiles } from './file-probes.ts'
 import { binary } from './evidence-overlap.ts'
-import { contrastSchema, diagnose, diagnosticProbe, hypothesis, hypothesisSchema } from './diagnosis.ts'
+import {
+  contrastSchema,
+  diagnose,
+  diagnosticProbe,
+  hypothesis,
+  hypothesisSchema,
+  publicResult,
+} from './diagnosis.ts'
 import type { ImprovementHypothesis } from './diagnosis-contract.ts'
 import { reviewImplementation } from './diagnosis-review.ts'
 import type { Design } from './designer.ts'
@@ -174,6 +181,16 @@ export async function coordinate(ctx: Context) {
   const requireTrial = () => {
     if (!publicCases.length) throw new CheckIssue('先调用 prepare_trial 观察未安装插件时的表现')
   }
+  // The public roster fixes both order and grading rules. An old attempt can
+  // contain extra private rows or results for a different version of a check.
+  const publicRows = (version?: Attempt) =>
+    publicCases.map((row, i) => (version && publicResult(version, row, i)) ?? row)
+  const reportFor = (id: number, control: Attempt, variant: Attempt) =>
+    contrastReport(id, control.skills, variant.skills, publicRows(variant), {
+      ...control,
+      comparisons: publicRows(control),
+    })
+  let reportedCases = -1
   const view = () => {
     run.baselineDiagnostics = diagnose(publicCases)
     const version = current()
@@ -181,22 +198,16 @@ export async function coordinate(ctx: Context) {
     for (const entry of run.contrasts ?? []) {
       const control = attempts[entry.report.control - 1]
       const variant = attempts[entry.candidate - 1]
-      if (control && variant && (entry.candidate === selected || entry.report.control === selected)) {
-        entry.report = contrastReport(
-          entry.report.control,
-          control.skills,
-          variant.skills,
-          variant.comparisons ?? [],
-          control,
-        )
-      }
+      if (reportedCases === publicCases.length && control !== version && variant !== version) continue
+      if (control && variant) entry.report = reportFor(entry.report.control, control, variant)
     }
+    reportedCases = publicCases.length
     run.selectedAttempt = selected || undefined
-    run.skills = current()?.skills
+    run.skills = version?.skills
     run.skill = run.skills?.[0]
     run.original = publicCases[0]?.original
-    run.candidate = current()?.answer
-    run.comparisons = publicCases.map((row, i) => current()?.comparisons?.[i] ?? row)
+    run.comparisons = publicRows(version)
+    run.candidate = run.comparisons[0]?.candidate
   }
   const prepare = async () => {
     if (!publicCases.length) {
@@ -220,6 +231,7 @@ export async function coordinate(ctx: Context) {
     }
   }
   const test = async (id: number) => {
+    requireTrial()
     const version = attempts[id - 1]
     if (!version) throw new CheckIssue('请选择已经试过的候选编号')
     selected = id
@@ -228,7 +240,12 @@ export async function coordinate(ctx: Context) {
     run.stage = 'comparing'
     view()
     for (const [i, row] of publicCases.entries()) {
-      const next = (results[i] ??= { ...row })
+      let next = publicResult(version, row, i)
+      if (!next || (next.candidateVerdict && !next.candidate)) {
+        // Keep displaced historical evidence outside the active public slots.
+        if (results[i]) results.push(results[i])
+        next = results[i] = { ...row }
+      }
       if (next.candidateVerdict) continue
       view()
       await ctx.candidate(next, version.skills)
@@ -248,12 +265,14 @@ export async function coordinate(ctx: Context) {
       verdict: version.verdict,
       hypothesis: version.hypothesis,
       diagnostics: version.diagnostics,
-      extra: results.slice(1).map((row, i) => ({
-        ...stateOf(row),
-        example: i + 2,
-        answer: row.candidate,
-        assessment: row.candidateVerdict,
-      })),
+      extra: publicRows(version)
+        .slice(1)
+        .map((row, i) => ({
+          ...stateOf(row),
+          example: i + 2,
+          answer: row.candidate,
+          assessment: row.candidateVerdict,
+        })),
     }
   }
   const linkEvidence = async (
@@ -328,7 +347,7 @@ export async function coordinate(ctx: Context) {
     await test(control)
     const result = await submit({ action: 'candidate', reason, ...design })
     const variant = attempts[result.candidate - 1]
-    const report = contrastReport(control, version.skills, variant.skills, variant.comparisons ?? [], version)
+    const report = reportFor(control, version, variant)
     const contrasts = (run.contrasts ??= [])
     const previous = contrasts.find(
       (entry) => entry.candidate === result.candidate && entry.report.control === control,
@@ -376,7 +395,7 @@ export async function coordinate(ctx: Context) {
     if (selected) await test(selected)
     else view()
     run.stage = 'improving'
-    const last = current()?.comparisons?.at(-1)
+    const last = run.comparisons?.at(-1)
     return {
       ...stateOf(row),
       ...probe,
@@ -390,7 +409,7 @@ export async function coordinate(ctx: Context) {
     requireTrial()
     const id = Number(candidate)
     if (id !== 0 && !attempts[id - 1]) throw new CheckIssue('没有这个版本，请按试用结果选择，原版为 0')
-    if (id && attempts[id - 1].comparisons?.length !== publicCases.length)
+    if (id && publicRows(attempts[id - 1]).some((row) => !row.candidate || !row.candidateVerdict))
       throw new CheckIssue('请用 check_candidate 在新增案例上核对此版本')
     if (!text(reason)) throw new CheckIssue('请说明决定的依据')
     if (id) await linkEvidence(attempts[id - 1].skills, attempts[id - 1].citations)
@@ -635,7 +654,7 @@ export async function coordinate(ctx: Context) {
           '，原版' +
           verdict(last?.originalVerdict?.status) +
           (selected
-            ? '，候选 ' + selected + verdict(current()?.comparisons?.at(-1)?.candidateVerdict?.status)
+            ? '，候选 ' + selected + verdict(run.comparisons?.at(-1)?.candidateVerdict?.status)
             : '')
         )
       case 'review_implementation':
@@ -651,7 +670,7 @@ export async function coordinate(ctx: Context) {
       case 'compare_variant':
       case 'compare_without':
       case 'propose_candidate': {
-        const cases = current()?.comparisons ?? []
+        const cases = publicRows(current())
         const passed = cases.filter((c) => c.candidateVerdict?.status === 'pass').length
         return (
           '候选 ' +
@@ -847,22 +866,22 @@ export async function coordinate(ctx: Context) {
             baselineDiagnostics: run.baselineDiagnostics,
             diagnosticProbes: run.diagnosticProbes,
             implementationReviews: run.implementationReviews,
-            contrasts: run.contrasts,
-            selected,
-            candidates: attempts.map(
-              ({ reason, changes, skills, comparisons, citations, hypothesis, diagnostics }, i) => ({
-                citations,
-                hypothesis,
-                diagnostics,
-                id: i + 1,
-                reason,
-                changes,
-                skills: skills.map((s) => s.name),
-                results: comparisons
-                  ?.filter((c) => c.kind === 'development')
-                  .map((c) => ({ answer: c.candidate, verdict: c.candidateVerdict })),
-              }),
+            contrasts: run.contrasts?.filter(({ candidate, report }) =>
+              Boolean(publicCases.length && attempts[candidate - 1] && attempts[report.control - 1]),
             ),
+            selected,
+            candidates: attempts.map((attempt, i) => ({
+              citations: attempt.citations,
+              hypothesis: attempt.hypothesis,
+              diagnostics: diagnose(publicCases, attempt),
+              id: i + 1,
+              reason: attempt.reason,
+              changes: attempt.changes,
+              skills: attempt.skills.map((s) => s.name),
+              results: publicRows(attempt).flatMap(({ candidate, candidateVerdict }, index) =>
+                candidate ? [{ example: index + 1, answer: candidate, verdict: candidateVerdict }] : [],
+              ),
+            })),
             pendingProbe: run.probeDraft?.purpose,
             actions: steps.map(({ tool, outcome, result }) => ({
               tool,

@@ -89,6 +89,15 @@ function attempt(...comparisons: Comparison[]): Attempt {
   }
 }
 
+test('a tool failure is observable but an inconsistent score on identical text gives no gain', () => {
+  const trial = row()
+  trial.candidate!.output = trial.original!.output
+  trial.candidate!.executions = [{ kind: 'python', component: 'lookup', entry: 'run.py', status: 'failed' }]
+  const [diagnosis] = diagnose([trial], attempt(trial))
+  assert.equal(diagnosis.result, 'uncertain')
+  assert.match(diagnosis.observations.join(' '), /核对评分.*lookup\/run.py 调用失败/)
+})
+
 test('only measured public cases support diagnoses, predictions and probe contrasts', () => {
   const gain = row(),
     regression = row(),

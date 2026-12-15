@@ -32,6 +32,12 @@ For a substitution, set `variant.replace` to a list of objects with `name` and `
 
 The service freezes the chosen files before queueing. Both sides run again on the previous tasks with the same goal, reference, checks, scoring rules, harness version and configured model names. A new component proposal does not run during this comparison. Previously seen cases cannot establish fresh independent improvement. The report asks the user to review the result.
 
+Console previews a change with `POST /api/preview/runs/:id/preview-variant`. The request body contains the same `variant` object as the comparison. The response lists the resulting component names in `components`. This check uses the current catalog and queues no work. Console discards stale previews after edits and offers a retry on failure. Submission checks the selection again. When changing and removing components together, pruning uses the replacement's dependencies and preserves tools with remaining consumers.
+
+An in-session comparison only runs public tasks. Resuming it cannot expose private validation inputs. A separate comparison of a completed run also repeats its retained validation tasks privately. These are replays. If either side lacks a matching result, the report leaves that pair unresolved.
+
 ## Reading the result
 
 For each case, compare the observed outcome, elapsed time and evidence of the changed components being read, loaded or invoked. A missing observation does not prove that a component was unused. A joint change measures the combination. A single run cannot separate a component effect from normal model variation. A later edit is a new version and needs its own comparison before attributing an effect to that edit.
+
+Open a case from the report to compare the two answers. A loaded instruction, an explicit file read and a script call have separate labels. Script calls also retain the observed outcome when available. Identical text with opposite grades is a scoring conflict and leaves the pair unresolved. A previous public grade can be reused only for the same public check and identical text with consistent, definitive grades. The actor still runs. File outputs, private trials and delivery checks retain their own assessment.
