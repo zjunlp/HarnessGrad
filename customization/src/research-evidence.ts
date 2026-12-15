@@ -78,7 +78,26 @@ function describe(
   }
 }
 
-export function researchEvidence(input: Options) {
+export function plannerReceipt(item: ResearchEvidence, runId: string) {
+  const { receipt, kind } = item
+  if (
+    receipt?.runId !== runId ||
+    receipt.actor !== 'planner' ||
+    receipt.phase !== 'agent' ||
+    receipt.status !== 'succeeded'
+  )
+    return
+  if (kind === 'document' && receipt.tool === 'download_source') return receipt
+  if (kind === 'passage' && receipt.tool === 'read_source') return receipt
+}
+
+// Run identity and action provenance belong to the host. Tools return the
+// citation fields without modifying the saved evidence used for verification.
+export function modelEvidence({ receipt: _, ...citation }: AnalysisEvidence) {
+  return citation
+}
+
+export function researchEvidence(input: Options, plannerRunId?: string) {
   const records = [...(input.evidence ?? [])]
   function record(
     name: string,
@@ -91,9 +110,25 @@ export function researchEvidence(input: Options) {
     if (!value || typeof value !== 'object' || 'error' in value) return value
     const entry = describe(name, args, value as Record<string, unknown>, sources, exactOutput)
     if (!entry) return value
+    // A network download always creates a new source ID. A cached result
+    // already belongs to the snapshot taken before this call, even on resume.
+    const accessedAt = entry.kind === 'document' ? (value as Source).accessedAt : undefined
+    const downloaded = accessedAt !== undefined && !sources.some((s) => s.id === entry.sourceId)
+    if (plannerRunId && (downloaded || entry.kind === 'passage')) {
+      entry.receipt = {
+        runId: plannerRunId,
+        actor: 'planner',
+        phase: 'agent',
+        tool: downloaded ? 'download_source' : 'read_source',
+        status: 'succeeded',
+      }
+    }
     let item = records.find(
       (r) =>
+        // Re-reading a legacy passage can establish a new action. Never
+        // attach it retroactively to an older citation or timestamp.
         r.kind === entry.kind &&
+        (!entry.receipt || plannerReceipt(r, entry.receipt.runId)) &&
         r.title === entry.title &&
         r.url === entry.url &&
         r.sourceId === entry.sourceId &&
@@ -105,10 +140,14 @@ export function researchEvidence(input: Options) {
         JSON.stringify(r.sourceIds) === JSON.stringify(entry.sourceIds),
     )
     if (!item) {
-      item = { id: (input.idPrefix ?? '') + randomUUID(), at: Date.now(), ...entry }
+      const at = downloaded && entry.receipt ? accessedAt : Date.now()
+      item = { id: (input.idPrefix ?? '') + randomUUID(), at, ...entry }
       if (entry.kind === 'passage') {
         const source = sources.find((s) => s.id === entry.sourceId)
-        if (source)
+        if (
+          source &&
+          !source.passages?.some((p) => p.offset === entry.offset && p.length === entry.length)
+        )
           (source.passages ??= []).push({
             offset: entry.offset!,
             length: entry.length!,
@@ -130,7 +169,8 @@ export function researchEvidence(input: Options) {
       properties: { id: { type: 'string', description: '可选证据编号。' } },
     },
     async execute({ id }) {
-      return { evidence: records.filter((r) => (id === undefined || r.id === id) && !researchSecret(r)) }
+      const selected = records.filter((r) => (id === undefined || r.id === id) && !researchSecret(r))
+      return { evidence: selected.map(modelEvidence) }
     },
   }
   return { list, record, records }

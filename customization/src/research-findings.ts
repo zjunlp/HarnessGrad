@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { ResearchFinding, Source } from '../contract.ts'
 import type { AnalysisFile } from './analysis-tool.ts'
 import type { AgentTool } from './planner.ts'
-import { firstSentence, type AnalysisEvidence } from './research-evidence.ts'
+import { firstSentence, modelEvidence, type AnalysisEvidence } from './research-evidence.ts'
 import { checkResearchFile, passage } from './research-files.ts'
 import { researchSecret } from './research-privacy.ts'
 
@@ -150,7 +150,9 @@ export function researchFindings(input: Options) {
       },
       async execute({ evidenceId }) {
         if (!nonempty(evidenceId)) return { error: unavailable }
-        return { notice, ...(await inspect(evidenceId)) }
+        const checked = await inspect(evidenceId)
+        if (checked.status !== 'available') return { notice, ...checked }
+        return { notice, ...checked, evidence: modelEvidence(checked.evidence) }
       },
     },
     {
@@ -266,5 +268,5 @@ export function researchFindings(input: Options) {
       },
     },
   ]
-  return { tools, checkCitation }
+  return { tools, checkCitation, inspect }
 }

@@ -101,7 +101,7 @@ export function trials(
       ...(run.sources ?? []).map((s) => JSON.stringify(s)),
       ...(validation ? [] : (run.evidence ?? []))
         .filter((e) => e.kind === 'passage' || e.kind === 'analysis')
-        .map(({ code: _, ...entry }) => JSON.stringify(entry)),
+        .map(({ code: _, receipt: _receipt, ...entry }) => JSON.stringify(entry)),
     ]
       .filter(Boolean)
       .join('\n\n') || undefined

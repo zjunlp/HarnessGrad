@@ -10,6 +10,7 @@ import { registerRegistry } from './registry.ts'
 import { registerKnowledge } from './knowledge.ts'
 import { searchSkills } from './catalog.ts'
 import { openResearchFile } from './research.ts'
+import { researchFindings } from './research-findings.ts'
 
 const files = { type: 'object', additionalProperties: { type: 'string' } }
 const fileTask = {
@@ -52,8 +53,25 @@ const acceptanceCase = {
 type ById = { Params: { id: string } }
 
 // The service keeps drafts, research files and raw tool receipts for recovery.
+// Report links can only point to material already available on the run.
+// Never forward a tool response, private file or reviewer workspace ID.
+function researchLinks(kind: string, detail: string | undefined, visible: Set<string>) {
+  if (!detail || (kind !== 'inspect_research' && kind !== 'inspect_citation')) return {}
+  try {
+    const data = JSON.parse(detail)
+    const refs: unknown[] =
+      kind === 'inspect_citation'
+        ? [data.evidence?.id]
+        : data.records.map((r: { evidenceId?: unknown }) => r.evidenceId)
+    const ids = refs.filter((id): id is string => typeof id === 'string' && visible.has(id))
+    return ids.length ? { sourceEvidenceIds: [...new Set(ids)] } : {}
+  } catch {
+    return {}
+  }
+}
+
 // Console receives progress until the evaluator releases its report.
-function acceptanceReport(space: Run['acceptance'], stage: Run['stage']) {
+function acceptanceReport(space: Run['acceptance'], stage: Run['stage'], visible: Set<string>) {
   if (!space) return
   const { id, candidate, startedAt, updatedAt, status, conditions, proofs, cases } = space
   const header = { id, candidate, startedAt, updatedAt, status }
@@ -65,6 +83,7 @@ function acceptanceReport(space: Run['acceptance'], stage: Run['stage']) {
       proofs: [],
       cases: [],
       progress: {
+        reviewed: conditions.filter((item) => item.reason).length,
         conditions: conditions.length,
         cases: cases.length,
         proofs: proofs.length,
@@ -76,7 +95,8 @@ function acceptanceReport(space: Run['acceptance'], stage: Run['stage']) {
     ...header,
     summary: space.summary,
     conditions,
-    proofs: proofs.map(({ id, at, kind, summary, status, conditionIds, comparison }) => ({
+    proofs: proofs.map(({ id, at, kind, summary, status, conditionIds, comparison, detail }) => ({
+      ...researchLinks(kind, detail, visible),
       id,
       at,
       kind,
@@ -95,12 +115,15 @@ function acceptanceReport(space: Run['acceptance'], stage: Run['stage']) {
 }
 
 function snapshot(run: Run) {
+  const visible = new Set(
+    run.evidence?.filter((e) => e.kind === 'passage' || e.kind === 'document').map((e) => e.id),
+  )
   return {
     ...run,
-    acceptance: acceptanceReport(run.acceptance, run.stage),
+    acceptance: acceptanceReport(run.acceptance, run.stage, visible),
     rounds: run.rounds?.map((round) => ({
       ...round,
-      acceptance: acceptanceReport(round.acceptance, run.stage),
+      acceptance: acceptanceReport(round.acceptance, run.stage, visible),
     })),
   }
 }
@@ -190,6 +213,27 @@ export function api(flow: Workflow, settings?: Settings) {
   app.post<ById>(route + '/pause', async (req) => snapshot(await flow.pause(req.params.id)))
   app.post<ById>(route + '/resume', async (req, reply) =>
     reply.code(202).send(snapshot(flow.resume(req.params.id))),
+  )
+  app.get<{ Params: { id: string; evidenceId: string } }>(
+    route + '/passages/:evidenceId',
+    async (req, reply) => {
+      const run = get(req.params.id)
+      const { evidenceId } = req.params
+      // Resolve only a retained public passage. The client cannot choose a
+      // filesystem path, a private workspace or an arbitrary byte range.
+      const item = run.evidence?.find((e) => e.id === evidenceId)
+      if (item?.kind !== 'passage') throw new RequestError(404, '未找到已保存的正文片段')
+      const { inspect } = researchFindings({
+        runId: run.id,
+        sources: run.sources ?? [],
+        evidence: [item],
+        signal: req.signal,
+      })
+      const checked = await inspect(evidenceId)
+      if (checked.status !== 'available' || !checked.text)
+        throw new RequestError(404, '已保存的正文片段不可用')
+      return reply.header('Cache-Control', 'no-store').send({ text: checked.text })
+    },
   )
   app.get<{ Params: { id: string; sourceId: string } }>(route + '/sources/:sourceId', async (req, reply) => {
     const run = get(req.params.id)

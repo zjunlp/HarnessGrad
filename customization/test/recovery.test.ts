@@ -149,7 +149,7 @@ test('run snapshots expose progress and final evidence links while retaining pri
       files: [{ id: 'f', name: 'input.txt', content: 'RAW file' }],
     },
   }
-  const report = { ...space, id: 'prior', status: 'completed' as const, summary: 'reviewed' }
+  const report = { ...space, id: 'prior', status: 'completed' as const, summary: 'private-review-summary' }
   const rounds = [{ at: 2, candidate: 1, comparisons: [], feedback: 'retry', acceptance: report }]
   db.put({ ...run, stage: 'paused', resumable: true, acceptance: space, rounds })
   const get = async () => (await app.inject({ method: 'GET', url })).json()
@@ -161,8 +161,9 @@ test('run snapshots expose progress and final evidence links while retaining pri
     (await post({}, url + '/pause')).json(),
     (await post({}, url + '/cancel')).json(),
   ]) {
-    assert.doesNotMatch(JSON.stringify(view), /RAW|pending verdict|verified|boundary|reviewed/)
+    assert.doesNotMatch(JSON.stringify(view), /RAW|pending verdict|verified|boundary|private-review-summary/)
     assert.deepEqual(view.acceptance.progress, {
+      reviewed: 1,
       conditions: 1,
       cases: 1,
       proofs: 1,
@@ -177,14 +178,31 @@ test('run snapshots expose progress and final evidence links while retaining pri
   const resumed = await post({}, url + '/resume')
   assert.equal(resumed.statusCode, 202)
   assert.equal(resumed.json().acceptance.progress.cases, 1)
-  assert.doesNotMatch(resumed.payload, /RAW|pending verdict|verified|boundary|reviewed/)
+  assert.doesNotMatch(resumed.payload, /RAW|pending verdict|verified|boundary|private-review-summary/)
   await completed(run.id)
-  db.put({ ...run, stage: 'unchanged', acceptance: report, rounds })
+  const access = {
+    ...space.proofs[0],
+    kind: 'inspect_research',
+    id: 'access',
+    detail: JSON.stringify({
+      records: [{ evidenceId: 'source' }, { evidenceId: 'RAW private' }],
+      raw: 'RAW',
+    }),
+  }
+  report.proofs = [...report.proofs, access]
+  db.put({
+    ...run,
+    evidence: [{ id: 'source', kind: 'document', title: 'guide', at: 1, excerpt: 'sample' }],
+    stage: 'unchanged',
+    acceptance: report,
+    rounds,
+  })
   const activated = (await post({}, url + '/activate')).json()
   for (const final of [activated.acceptance, activated.rounds[0].acceptance]) {
-    assert.equal(final.summary, 'reviewed')
+    assert.equal(final.summary, 'private-review-summary')
     assert.equal(final.proofs[0].comparison, 2)
     assert.equal(final.proofs[0].summary, 'verified')
+    assert.deepEqual(final.proofs[1].sourceEvidenceIds, ['source'])
     assert.deepEqual(final.conditions[0].proofIds, ['p'])
     assert.equal(final.cases[0].comparison, 2)
   }

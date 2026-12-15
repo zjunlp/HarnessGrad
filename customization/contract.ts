@@ -49,6 +49,13 @@ export interface ResearchFinding {
   supersedes?: string
 }
 export interface ResearchEvidence {
+  receipt?: {
+    runId: string
+    actor: 'planner'
+    phase: 'agent'
+    tool: 'download_source' | 'read_source'
+    status: 'succeeded'
+  }
   id: string
   kind: 'abstract' | 'document' | 'passage' | 'analysis'
   title: string

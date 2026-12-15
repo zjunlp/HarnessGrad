@@ -140,6 +140,12 @@ To request a fresh copy, use `refresh: true` on `download_source` or `fetch_sour
 
 The service keeps the original and text files under `sources/<runId>/<sourceId>/` inside `HG_PREVIEW_DIR`. Generated identifiers determine paths. A resumed run reconstructs its tools from the saved source records without re-downloading files. The API can stream a registered original from `GET /api/preview/runs/<runId>/sources/<sourceId>`. A missing file, link substitution or original size mismatch blocks access. New downloads record both SHA-256 digests. Reads and analysis check changed files against them. Legacy records without digests retain their existing size and filesystem checks. Interrupted or failed operations do not publish a new source. An abrupt process crash may leave unregistered files on disk.
 
+## Recording source access
+
+Successful downloads by the main agent keep the run ID, role, action and time with the saved document. Reading extracted text records the first successful read of each byte range for that document. A cached copy retains its original download record. Search results, private reviewer downloads and earlier documents without such records cannot establish a new download by the author.
+
+During formal acceptance, `inspect_research` lists the author's sources. Passing a `sourceId` retrieves the verified actions and points to the saved evidence. Use `inspect_citation` for the passage, its use in the delivery and, where needed, more of the original text. Its default preview and the private `check_evidence` preview show up to 1,024 UTF-8 bytes of text per excerpt. This affects what goes into the model context. The original stays available, and a reviewer can use byte offsets and lengths for a closer reading.
+
 ## Independent acceptance research
 
 The acceptance agent has a private workspace within one project run. Preparation, verification and revisions of that run reuse its saved materials. The author and answering harness cannot browse it. The service exposes progress and assessment summaries separately. A file can be used as a case input only through the case submission and review process. Keep expected outputs separate.
@@ -151,7 +157,7 @@ The workspace follows the same Crossref, standalone search, HTTPS download and o
 - Pass `fileIds` to `analyze_python` to populate the Python dictionary `workspace` with selected text strings or binary bytes by name. By default the dictionary is empty. `sourceIds` separately selects downloads. Set `saveAs` to retain complete, nonblank UTF-8 standard output, including final newlines, along with its analysis receipt. A text file ID can supply `expectedFile`, `inputFiles` or `outputFiles` in `run_case`.
 - Use `save_evaluation_method` with a title, procedure in `body`, `basis` and optional Python `script`. To revise, include the existing ID, latest version and full replacement. `list_evaluation_methods` and `read_evaluation_method` retain earlier versions. `apply_evaluation_method` selects an exact version and supports the same `fileIds`, `sourceIds` and `saveAs` options. A successful execution supplies a result for the evaluator to check.
 
-Private records use the `ace-` prefix. Downloaded originals and extracted text live under `sources/acceptance-<runId>-<workspaceId>/<sourceId>/`. The public source endpoint serves only the author's registered downloads. Backup and restore verify attachments for current and historical acceptance workspaces. Keep the database and backups private.
+Private records use the `ace-` prefix. Downloaded originals and extracted text live under `sources/acceptance-<runId>-<workspaceId>/<sourceId>/`. The public source endpoint serves only the author's registered downloads. The run's `passages/:evidenceId` endpoint returns the exact retained byte range as text for a public passage, after verifying the saved material. It never takes offsets or paths from the browser. Backup and restore verify attachments for current and historical acceptance workspaces. Keep the database and backups private.
 
 ## Preparing a scientific Python environment
 

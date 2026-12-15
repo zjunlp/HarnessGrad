@@ -377,6 +377,7 @@ export async function coordinate(ctx: Context) {
   }
   const jobs = (run.researchJobs ??= [])
   const research = researchSession({
+    actor: 'planner',
     runId: run.id,
     sources: (run.sources ??= []),
     codexBin: ctx.codexBin,

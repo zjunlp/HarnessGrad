@@ -367,6 +367,7 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
 }
 
 type SessionInput = ResearchInput & {
+  actor?: 'planner'
   reference?: string
   trial?: string
   evidence?: AnalysisEvidence[]
@@ -382,7 +383,11 @@ type SessionInput = ResearchInput & {
 // calls. Each Python run receives a snapshot of the files mounted at start.
 export function researchSession(input: SessionInput) {
   const jobs = researchJobs(input)
-  const evidence = researchEvidence(input)
+  // The acceptance workspace also uses these tools. Only the coordinator
+  // explicitly opens an authoring session for the run.
+  const plannerRunId =
+    input.actor === 'planner' && !input.idPrefix && !input.selectFiles ? input.runId : undefined
+  const evidence = researchEvidence(input, plannerRunId)
   const sources = [...(input.sources ?? [])]
   const findings = researchFindings({
     signal: jobs.signal,

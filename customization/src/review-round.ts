@@ -5,7 +5,8 @@ const areas = {
   behavior: '答题表现',
   artifact: '组件内容或脚本',
   source: '来源与引用',
-  execution: '实际执行',
+  execution: '答题时的实际执行',
+  research: '定制时的资料查阅记录',
 } as const
 export function requestRevision(run: Run): boolean {
   const candidate = run.selectedAttempt ?? 0

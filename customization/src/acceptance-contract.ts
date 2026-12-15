@@ -6,7 +6,7 @@ export interface AcceptanceCondition {
   requirement: string
   description: string
   method: string
-  kind?: 'behavior' | 'artifact' | 'source' | 'execution'
+  kind?: 'behavior' | 'artifact' | 'source' | 'execution' | 'research'
   status: 'passed' | 'failed' | 'missing' | 'unverified' | 'error' | 'clarify'
   reason?: string
   proofIds?: string[]
@@ -19,6 +19,8 @@ export interface AcceptanceProof {
   summary: string
   status: 'pass' | 'fail' | 'uncertain' | 'error'
   detail?: string
+  // Report-only references to the author's already visible materials.
+  sourceEvidenceIds?: string[]
   conditionIds: string[]
   // One-based index into this round's comparisons, if applicable.
   comparison?: number
@@ -29,7 +31,7 @@ export interface AcceptanceSpace {
   startedAt: number
   updatedAt: number
   status: 'preparing' | 'prepared' | 'running' | 'completed' | 'waiting'
-  progress?: { conditions: number; cases: number; proofs: number; lastKind?: string }
+  progress?: { reviewed?: number; conditions: number; cases: number; proofs: number; lastKind?: string }
   conditions: AcceptanceCondition[]
   proofs: AcceptanceProof[]
   cases: {
