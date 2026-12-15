@@ -163,6 +163,33 @@ test('reads only the selected version and its answer, never certifying an observ
   assert.equal((await baseline.call('inspect_execution', { comparison: 1 })).output, 'old-output')
 })
 
+test('audits the locked catalog version without exposing source paths or treating derivatives as direct reuse', async (t) => {
+  const { run, space, open } = fixture(t)
+  const [selected] = run.attempts![1].skills
+  const source = { id: 'editor/chart@1.2.0', version: '1.2.0' }
+  selected.origin = { ...source, source: '/private/location' }
+  run.attempts![1].skills.push(
+    { ...selected, origin: undefined, name: 'fork', derivedFrom: selected.origin },
+    { ...selected, origin: undefined, name: 'new' },
+  )
+  const read = open(space)
+  const list = await read('inspect_component', { conditionIds })
+  const entries = JSON.parse(space.proofs[0].detail!).components
+  assert.deepEqual(
+    entries.map((c: { provenance: unknown }) => c.provenance),
+    [
+      { selection: 'catalog', catalog: source },
+      { selection: 'derived', derivedFrom: source },
+      { selection: 'project' },
+    ],
+  )
+  assert.equal(list.proof.status, 'uncertain')
+  assert.deepEqual(list.proof.conditionIds, conditionIds)
+  await read('inspect_component', target)
+  assert.deepEqual(JSON.parse(space.proofs[1].detail!).provenance, entries[0].provenance)
+  assert.doesNotMatch(JSON.stringify([space.proofs, list]), /private\/location/)
+})
+
 test('identical observations reuse their proof across resume, independent of condition order', async (t) => {
   const { call, open, space, logs, run } = fixture(t)
   space.conditions.push({ ...space.conditions[0], id: 'c2' })

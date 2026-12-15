@@ -94,8 +94,8 @@ function checkForCopies(
   }
 }
 
-function references(choices: string[], description: string) {
-  const items = choices.length ? { type: 'string', enum: choices } : { type: 'string' }
+function references(choices: string[], description: string, enumerate = true) {
+  const items = choices.length && enumerate ? { type: 'string', enum: choices } : { type: 'string' }
   return { type: 'array', items, uniqueItems: true, description, ...(choices.length ? {} : { maxItems: 0 }) }
 }
 
@@ -126,7 +126,7 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
       )
       .map(({ id }) => id),
   )
-  const packages = packageChoices(entries)
+  const packages = packageChoices(entries.filter((entry) => !entry.historical))
   const reserved = new Set(entries.map((entry) => entry.name))
   const author = createSubmissionTool(false, model.apiKey).tool.parameters
   const { handler, ...common } = componentSchema
@@ -140,6 +140,7 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
   }
   function load(id: string) {
     if (typeof id !== 'string' || !ids.has(id)) throw new Error('技能不在可用目录中。')
+    if (incompatible.has(id)) throw new Error(harness === 'pi' ? '所选组件需要 Codex。' : '所选组件需要 Pi。')
     return readSkill(id, input.projectId)
   }
   const properties = {
@@ -170,6 +171,8 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
     catalogIds: references(
       [...ids].filter((id) => !incompatible.has(id)),
       '用完整版本 id 选择目录中的任意兼容组件，保留原类型、附件、来源和依赖。',
+      // Avoid sending the entire history with every request. load enforces the snapshot.
+      !entries.some((entry) => entry.historical && !incompatible.has(entry.id)),
     ),
     author: {
       type: 'array',
@@ -254,11 +257,7 @@ function proposal(input: ToolInput, entries: CatalogEntry[], baseline?: Skill[],
     const skills = assembleComponents(
       selectedSkills,
       harness,
-      dependencyResolver(
-        available,
-        entries.filter((entry) => !incompatible.has(entry.id)),
-        load,
-      ),
+      dependencyResolver(available, entries, load, harness),
     )
     await checkScripts(skills, input.signal, input.codexBin)
     input.signal?.throwIfAborted()
@@ -324,7 +323,7 @@ export function designTool(input: ToolInput): DecisionInput['tool'] & {
 } {
   const { properties, parse } = proposal(
     input,
-    input.catalog ?? searchSkills('', input.projectId),
+    input.catalog ?? searchSkills('', input.projectId, { includeHistory: true }),
     undefined,
     input.rules,
   )
@@ -340,7 +339,7 @@ export function designTool(input: ToolInput): DecisionInput['tool'] & {
 export async function design(input: DesignerInput, ask = requestDecision): Promise<Design> {
   const { model, signal, onUsage, goal, reference, check, attempt, previous = [] } = input
   signal.throwIfAborted()
-  const entries = searchSkills('', input.projectId)
+  const entries = searchSkills('', input.projectId, { includeHistory: true })
   const current = attempt?.skills ?? previous
   const known = [...previous, ...(attempt?.skills ?? [])]
   const available = new Map(known.map((skill) => [skill.name, skill]))
@@ -374,15 +373,17 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
     original: original.answer,
     verdict: original.verdict,
     publicExamples: input.publicExamples?.map(({ prompt, expected, match }) => ({ prompt, expected, match })),
-    catalog: entries.map(({ id, name, description, version, tags, component, plugin }) => ({
-      plugin,
-      id,
-      name,
-      description,
-      version,
-      tags,
-      component,
-    })),
+    catalog: entries
+      .filter((entry) => !entry.historical)
+      .map(({ id, name, description, version, tags, component, plugin }) => ({
+        plugin,
+        id,
+        name,
+        description,
+        version,
+        tags,
+        component,
+      })),
     available: Array.from(
       available.values(),
       ({ name, summary, markdown, files, origin, kind, entry, requires, runtime, derivedFrom }) => ({

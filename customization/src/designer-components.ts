@@ -1,6 +1,6 @@
-import type { CatalogEntry, Skill } from '../contract.ts'
+import type { CatalogEntry, Harness, Skill } from '../contract.ts'
 import { componentKinds, type ComponentFields, type ComponentRequirement } from './component-contract.ts'
-import { componentDigest } from './components.ts'
+import { componentDigest, DependencySelectionError } from './components.ts'
 import { readAttachments, readScripts } from './designer-scripts.ts'
 import { mcpScript } from './designer-mcp.ts'
 
@@ -60,20 +60,65 @@ export function dependencyResolver(
   previous: Map<string, Skill>,
   entries: CatalogEntry[],
   load: (id: string) => Skill,
+  harness: Harness = 'codex',
 ) {
+  const compatible = (component?: ComponentFields) => {
+    const target = component?.kind === 'mcp' ? 'codex' : component?.runtime?.harness
+    return !target || target === harness
+  }
+  const cached = new Map<string, Skill>()
+  function read(id: string) {
+    const skill = cached.get(id) ?? load(id)
+    cached.set(id, skill)
+    return skill
+  }
   return ({ name, sha256 }: ComponentRequirement) => {
     const prior = previous.get(name)
-    if (prior && (!sha256 || componentDigest(prior) === sha256)) return prior
-    const choices = entries.filter((entry) => entry.name === name)
-    if (!choices.length) return prior
-    if (choices.length === 1) return load(choices[0].id)
+    if (prior && compatible(prior) && (!sha256 || componentDigest(prior) === sha256)) return prior
+    const named = entries.filter((entry) => entry.name === name && (!entry.historical || !!sha256))
+    const eligible = named.filter((entry) => compatible(entry.component))
+    const current = eligible.filter((entry) => !entry.historical)
+    let choices = current
     if (sha256) {
-      const matching = choices
-        .map((entry) => load(entry.id))
-        .filter((skill) => componentDigest(skill) === sha256)
-      if (matching.length === 1) return matching[0]
+      const matches = (entry: CatalogEntry) =>
+        (entry.componentSha256 ?? componentDigest(read(entry.id))) === sha256
+      choices = current.filter(matches)
+      if (!choices.length) {
+        // Historical releases are newest first. Archive-only changes can
+        // yield the same installable bytes several times in one series.
+        const series = new Map<string, CatalogEntry>()
+        for (const entry of eligible) {
+          const source = entry.id.split('@')[0]
+          if (entry.historical && !series.has(source) && matches(entry)) series.set(source, entry)
+        }
+        choices = [...series.values()]
+      }
     }
-    throw new Error('目录有多个名为 ' + name + ' 的组件，请用 catalogIds 明确选择版本。')
+    if (choices.length === 1) return read(choices[0].id)
+    if (choices.length > 1)
+      throw new DependencySelectionError(
+        `目录有多个名为 ${name} 的组件，请用 catalogIds 明确选择一个版本。可选 ` +
+          choices.map((entry) => entry.id).join('、') + '。',
+      )
+    const blocked = named.some(
+      (entry) =>
+        !compatible(entry.component) && (!sha256 || entry.componentSha256 === sha256 || !eligible.length),
+    )
+    if (blocked || (prior && !compatible(prior) && !eligible.length)) {
+      const target = harness === 'pi' ? 'Codex' : 'Pi'
+      throw new DependencySelectionError(
+        `依赖组件 ${name} 需要 ${target}，当前底座是 ${harness}。请选择兼容版本或修改使用方的依赖。`,
+      )
+    }
+    // A provider with unpinned dependencies acquires its final digest only
+    // during bottom-up assembly. Never fall back to an unrelated old version.
+    if (current.length === 1 && current[0].component?.requires?.some((edge) => !edge.sha256))
+      return read(current[0].id)
+    if (sha256 && (prior || eligible.length))
+      throw new DependencySelectionError(
+        `${name} 的版本锁冲突，找不到匹配摘要 ${sha256} 的组件。请核对使用方的依赖。`,
+      )
+    return undefined
   }
 }
 

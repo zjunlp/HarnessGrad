@@ -147,7 +147,7 @@ export function api(flow: Workflow, settings?: Settings) {
   if (settings) registerSettings(app, flow, settings)
   registerRegistry(app, flow)
   registerKnowledge(app, flow)
-  app.get<{ Querystring: { runId?: string } }>(root + '/status', async (req) => {
+  app.get<{ Querystring: { runId?: string; includeHistory?: string } }>(root + '/status', async (req) => {
     const id = req.query.runId
     if (id !== undefined && typeof id !== 'string') throw new RequestError(400, '运行编号无效')
     const run = id !== undefined ? get(id) : undefined
@@ -157,7 +157,9 @@ export function api(flow: Workflow, settings?: Settings) {
       ...status,
       search,
       timeoutMs: flow.runtime.timeoutMs,
-      catalog: searchSkills('', run?.projectId ?? run?.id),
+      catalog: searchSkills('', run?.projectId ?? run?.id, {
+        includeHistory: req.query.includeHistory === '1',
+      }),
     }
   })
   app.get(root + '/runs', async () => records.list())

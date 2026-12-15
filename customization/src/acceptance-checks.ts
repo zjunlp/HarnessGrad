@@ -4,6 +4,7 @@ import { evidencePreview, previewBytes, recordProof } from './acceptance-observa
 import { analysisTool } from './analysis-tool.ts'
 import { validateBundle } from './bundle-files.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
+import { selectedSource } from './plugins.ts'
 import type { AgentTool, DecisionInput } from './planner.ts'
 import { passage } from './research-files.ts'
 import { researchFindings } from './research-findings.ts'
@@ -209,20 +210,22 @@ export function acceptanceChecks(options: Options): AgentTool[] {
   return [
     tool(
       'inspect_component',
-      '省略 component 列出锁定版本的组件、路径和引用编号。指定组件读实际文件，path 默认 SKILL.md。只读材料需另作判断。',
+      '省略 component 查锁定清单，指定组件读实际文件，path 默认 SKILL.md。两者都含组件来源和版本。catalog 是直接选用的目录版本，derived 为本地派生，project 为项目自编。传 conditionIds 可登记清单证据，需自行判断是否满足要求。',
       { component: name, path: name },
       [],
-      async ({ component, path = 'SKILL.md' }) => {
+      async ({ component, path = 'SKILL.md', conditionIds }) => {
         if (component === undefined) {
           return {
+            ...(Array.isArray(conditionIds) && { summary: '已读取锁定版本的组件清单和来源。' }),
             data: {
-              components: skills.map(({ name, kind, entry, requires, runtime }) => ({
-                name,
-                kind,
-                entry,
-                requires,
-                runtime,
-                paths: Object.keys(components[name]),
+              components: skills.map((skill) => ({
+                name: skill.name,
+                kind: skill.kind,
+                entry: skill.entry,
+                requires: skill.requires,
+                runtime: skill.runtime,
+                paths: Object.keys(components[skill.name]),
+                provenance: selectedSource(skill),
               })),
               citations,
             },
@@ -237,7 +240,12 @@ export function acceptanceChecks(options: Options): AgentTool[] {
           return { error: '该版本中没有此组件或文件。' }
         return {
           summary: '已读取 ' + component + '/' + path + '。',
-          data: { component, path, text: components[component][path] },
+          data: {
+            component,
+            path,
+            text: components[component][path],
+            provenance: selectedSource(skills.find((s) => s.name === component)!),
+          },
         }
       },
     ),
@@ -331,7 +339,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
     ),
     tool(
       'inspect_execution',
-      '读取所选版本的真实输入、交付、组件读取和执行记录。通用命令名不能证明调用了具体脚本，缺少记录也不能推断执行失败。',
+      '读取所选版本的真实输入、交付、组件读取和执行记录。项目指令在 skillReads 中表示已自动加载。脚本调用看 executions 及状态，通用命令名不能证明调用了具体脚本。加载或执行本身不能证明有效。',
       { comparison: example },
       ['comparison'],
       async ({ comparison }) => {

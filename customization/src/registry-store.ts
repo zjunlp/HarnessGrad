@@ -93,7 +93,9 @@ function published<T>(
 
 const live = "state='published' AND metadata->>'scope'=? AND metadata->>'projectId' IS ?"
 
-export function registryCatalog(projectId?: string) {
+export type CatalogOptions = { includeHistory?: boolean }
+
+export function registryCatalog(projectId?: string, { includeHistory = false }: CatalogOptions = {}) {
   const inspect = packageSnapshot()
   return published(projectId, (db, scope, project) => {
     // Only metadata is read. Distinct sources may offer the same Skill.
@@ -104,10 +106,14 @@ export function registryCatalog(projectId?: string) {
       .iterate(scope, project)
     for (const row of rows) {
       const entry = metadata(row.metadata)
-      if (seen.has(entry.sourceId)) continue
+      // A blocked release must not silently promote an older revision.
+      const historical = seen.has(entry.sourceId)
+      if (historical && !includeHistory) continue
       seen.add(entry.sourceId)
       if (availability(entry, inspect).status !== 'ready') continue
-      entries.push(publicEntry(entry))
+      const item = publicEntry(entry)
+      if (historical) item.historical = true
+      entries.push(item)
     }
     return entries
   })

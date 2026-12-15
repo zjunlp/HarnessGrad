@@ -125,6 +125,7 @@ export interface Origin {
 }
 export interface CatalogEntry extends Origin {
   // Local catalog lineage only. Never forwarded to the portable bundle.
+  historical?: boolean
   catalogGroup?: string
   plugin?: PluginSource
   componentSha256?: string

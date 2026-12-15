@@ -181,33 +181,88 @@ function checkLinks(skill: Skill, installed: Map<string, Skill>) {
   }
 }
 
+export class DependencySelectionError extends Error {}
+
+type Resolve = (edge: ComponentRequirement) => Skill | undefined
+type Need = { requiredBy?: string; pins: Map<string, string> }
+
+// Collect all known consumers before choosing a provider. A later branch may
+// disambiguate an earlier requirement, including one on an optional edge.
+function completeDependencies(explicit: Map<string, Skill>, harness: Harness | undefined, resolve: Resolve) {
+  const chosen = new Map<string, { skill: Skill; sha256?: string }>()
+  const seen = new Set<string>()
+  for (;;) {
+    // Rebuild reachability if a newly discovered pin displaced a previous
+    // default. Its former dependencies must not leak into the proposal.
+    const installed = new Map(explicit)
+    const needs = new Map<string, Need>()
+    for (const consumer of installed.values()) {
+      for (const { name, optional, sha256 } of consumer.requires ?? []) {
+        if (explicit.has(name)) continue
+        const need: Need = needs.get(name) ?? { pins: new Map() }
+        if (sha256) need.pins.set(sha256, consumer.name)
+        if (!optional) {
+          need.requiredBy ??= consumer.name
+          const provider = chosen.get(name)
+          if (provider) installed.set(name, provider.skill)
+        }
+        needs.set(name, need)
+      }
+    }
+    let changed = false
+    let replaced = false
+    let issue: Error | undefined
+    for (const [name, { requiredBy, pins }] of needs) {
+      if (!requiredBy) continue
+      if (pins.size > 1) {
+        const details = Array.from(pins, ([hash, consumer]) => consumer + ' 固定 ' + hash)
+        issue ??= new Error(name + ' 的版本锁冲突，' + details.join('，') + '。请统一使用方依赖的版本。')
+        continue
+      }
+      const sha256 = pins.keys().next().value
+      const prior = chosen.get(name)
+      if (prior && prior.sha256 === sha256) continue
+      let provider
+      try {
+        provider = resolve({ name, ...(sha256 && { sha256 }) })
+      } catch (error) {
+        if (!(error instanceof DependencySelectionError)) throw error
+        issue ??= new Error('无法补齐 ' + requiredBy + ' 的依赖。' + error.message)
+        continue
+      }
+      if (!provider) {
+        issue ??= new Error(requiredBy + ' 缺少必需组件 ' + name + '。请加入依赖或修改使用方。')
+        continue
+      }
+      if (provider.name !== name) throw new Error('解析到的依赖组件与声明名称不一致。')
+      validateComponent(provider, harness)
+      chosen.set(name, { skill: provider, sha256 })
+      replaced ||= !!prior
+      changed = true
+    }
+    // A circular chain of defaults can alternately introduce and remove its
+    // own pin. Do not retry the same selection indefinitely.
+    if (replaced) {
+      const state = JSON.stringify(Array.from(chosen, ([name, item]) => [name, item.sha256]))
+      if (seen.has(state)) throw new Error('组件循环依赖导致版本锁冲突，请用 catalogIds 明确选择兼容版本。')
+      seen.add(state)
+    }
+    if (changed) continue
+    if (issue) throw issue
+    return installed
+  }
+}
+
 // Resolve bottom-up so a lock also covers the provider's own locked dependencies.
 // Preserve proposal order (it controls presentation and the primary Skill).
-export function assembleComponents(
-  skills: Skill[],
-  harness?: Harness,
-  resolve?: (edge: ComponentRequirement) => Skill | undefined,
-): Skill[] {
+export function assembleComponents(skills: Skill[], harness?: Harness, resolve?: Resolve): Skill[] {
   validateBundle(skills)
-  const installed = new Map(skills.map((skill) => [skill.name, skill]))
+  const explicit = new Map(skills.map((skill) => [skill.name, skill]))
   for (const skill of skills) {
     checkFields(skill, harness)
     requireDependencies(skill)
   }
-  if (resolve) {
-    // Add the mandatory closure before processing any optional edges. A
-    // provider may be optional for one consumer and mandatory for another.
-    for (const skill of installed.values()) {
-      for (const edge of skill.requires ?? []) {
-        if (edge.optional || installed.has(edge.name)) continue
-        const provider = resolve(edge)
-        if (!provider) continue
-        if (provider.name !== edge.name) throw new Error('解析到的依赖组件与声明名称不一致。')
-        validateComponent(provider, harness)
-        installed.set(provider.name, provider)
-      }
-    }
-  }
+  const installed = resolve ? completeDependencies(explicit, harness, resolve) : explicit
   const targets = new Set(
     Array.from(installed.values(), (skill) =>
       skill.kind === 'mcp' ? 'codex' : skill.runtime?.harness,
@@ -238,7 +293,8 @@ export function assembleComponents(
       if (edge.sha256 === sha256) return edge
       if (edge.sha256 !== undefined)
         throw new Error(
-          skill.name + ' 固定的 ' + edge.name + ' 版本与本次内容冲突，请恢复原版或显式更新依赖。',
+          `${skill.name} 固定的 ${edge.name} 版本与本次内容冲突，要求 ${edge.sha256}，实际 ${sha256}。` +
+            '请恢复原版或显式更新依赖。',
         )
       changed = true
       return { ...edge, sha256 }

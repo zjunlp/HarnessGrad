@@ -5,7 +5,7 @@ import { validateSkillPath } from './bundle-files.ts'
 import { validateComponent } from './components.ts'
 import { declaration } from './registry-manifest.ts'
 import { checkMit, readRegular as read } from './catalog-files.ts'
-import { registryCatalog, readPublished } from './registry-store.ts'
+import { registryCatalog, readPublished, type CatalogOptions } from './registry-store.ts'
 
 const repo = resolve(import.meta.dirname, '../..')
 const bundled = join(repo, 'customization/catalog')
@@ -72,8 +72,8 @@ export function catalog(): CatalogEntry[] {
   return index().map((row) => row.entry)
 }
 
-export function searchSkills(query: string, projectId?: string): CatalogEntry[] {
-  return matchSkills(query, [...catalog(), ...registryCatalog(projectId)])
+export function searchSkills(query: string, projectId?: string, options?: CatalogOptions): CatalogEntry[] {
+  return matchSkills(query, [...catalog(), ...registryCatalog(projectId, options)])
 }
 
 export function matchSkills(query: string, entries: CatalogEntry[]): CatalogEntry[] {

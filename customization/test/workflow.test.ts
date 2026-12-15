@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { strFromU8, unzipSync } from 'fflate'
 import { Records, terminal } from '../src/records.ts'
+import { Registry } from '../src/registry-store.ts'
+import { componentDigest } from '../src/components.ts'
 import { Workflow, type Engines } from '../src/workflow.ts'
 import { api } from '../src/api.ts'
 import { example, type Runtime } from '../src/config.ts'
@@ -747,6 +749,60 @@ test('component removal compares the full combination against the remainder, wit
   )
 })
 
+test('history is opt-in, and withdrawing an inspected release leaves the session usable', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hg-history-'))
+  const env = process.env
+  process.env = { ...env, HG_PREVIEW_DIR: root, HG_PREVIEW_PROJECT_LIBRARY: join(root, 'shared') }
+  const registry = new Registry()
+  t.after(async () => {
+    registry.close()
+    process.env = env
+    await rm(root, { recursive: true, force: true })
+  })
+  const source = 'synthetic'
+  function release(body: string) {
+    const { trial, ...skill } = plan
+    skill.markdown += body + '\n'
+    const [key] = registry.draft({ kind: 'local', source }, [
+      { skill, source, componentSha256: componentDigest(skill) },
+    ])
+    assert.ok(registry.change(key, 'published'))
+    return registry.get(key)!.entry
+  }
+  const old = release('Earlier rule')
+  const current = release('Updated rule')
+  const { flow, app, completed } = await fixture(t, {
+    designTool,
+    session: async (session) => {
+      const call = agentCalls(session, [])
+      assert.ok(!JSON.stringify(session.context).includes(old.id))
+      const query = { query: plan.name }
+      assert.ok(!JSON.stringify(await call('search_skills', query)).includes(old.id))
+      const entries = await call('search_skills', { ...query, includeHistory: true })
+      assert.equal(entries.find((entry: { id: string }) => entry.id === old.id).historical, true)
+      assert.match((await call('inspect_skill', { id: old.id })).markdown, /Earlier rule/)
+      assert.ok(registry.change(old.key, 'withdrawn'))
+      assert.match((await call('read_skill_file', { id: old.id, path: 'LICENSE' })).error, /撤回/)
+      assert.match((await call('inspect_skill', { id: old.id })).error, /撤回/)
+      await call('prepare_trial', {})
+      const result = await call('propose_candidate', {
+        catalogIds: [current.id],
+        reason: 'Use current rule.',
+        hypothesis: prediction,
+      })
+      assert.equal(result.installed[0].catalog.id, current.id)
+      await call('finish', { candidate: 1, reason: 'Keep current version.' })
+    },
+  })
+  const visible = (query: string) => app.inject({ url: '/api/preview/status' + query })
+  assert.ok(!(await visible('')).body.includes(old.id))
+  assert.ok((await visible('?includeHistory=1')).body.includes(old.id))
+  const run = await completed(flow.start({ ...example, policy: 'trial' }).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.skills![0].origin?.id, current.id)
+  assert.ok(!(await visible('?includeHistory=1')).body.includes(old.id))
+})
+
 test('the planner and HTTP route use the same grouped changes without revealing private checks', async (t) => {
   const observed: string[] = []
   const { app, flow, completed } = await fixture(t, {
@@ -768,6 +824,10 @@ test('the planner and HTTP route use the same grouped changes without revealing 
       assert.match((await call('propose_candidate', attempt)).error, /hypothesis/)
       const full = await call('propose_candidate', { ...attempt, hypothesis: prediction })
       assert.equal(full.candidate, 1)
+      assert.deepEqual(
+        full.installed.map((item: { selection: string }) => item.selection),
+        ['project', 'project', 'project'],
+      )
       const diff = await call('compare_variant', {
         candidate: 1,
         reason: 'Test in isolation',

@@ -49,6 +49,20 @@ export function validatePlugin(value: unknown): asserts value is PluginSource {
 
 type Selection = Pick<Component, 'name' | 'kind' | 'entry' | 'origin' | 'plugin' | 'requires' | 'derivedFrom'>
 
+// Report the locked selection. The live catalog may change or be withdrawn
+// before a reviewer examines it. Never forward local source paths.
+export function selectedSource({ origin, derivedFrom, plugin }: Selection) {
+  function reference({ id, version, upstreamId }: NonNullable<Selection['origin']>) {
+    return { id, version, ...(upstreamId && { upstreamId }) }
+  }
+  return {
+    selection: origin ? 'catalog' : derivedFrom ? 'derived' : 'project',
+    ...(origin && { catalog: reference(origin) }),
+    ...(derivedFrom && { derivedFrom: reference(derivedFrom) }),
+    ...(plugin && { plugin: { id: plugin.id, version: plugin.version, revision: plugin.revision } }),
+  }
+}
+
 export function projectPlugin(name: string, version: string): PluginSource {
   if (!clean(name) || !slug.test(name) || !clean(version) || !/^\d+\.\d+\.\d+$/.test(version))
     throw new Error('自编插件需要小写短横线名称和版本，例如 station-log、1.0.0。')
