@@ -3,7 +3,9 @@ import { Drawer } from '../../components/patterns/Drawer';
 import PageHeader from '../../components/primitives/PageHeader';
 import { Skeleton } from '../../components/primitives/Feedback';
 import SearchInput from '../../components/primitives/SearchInput';
+import SegmentedControl from '../../components/primitives/SegmentedControl';
 import Select from '../../components/primitives/Select';
+import { updateConsoleQuery, useConsoleLocation } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import type { CatalogEntry, RunSummary, Skill } from '../../../../../customization/contract';
@@ -12,6 +14,7 @@ import { catalogPlugin, componentLabel, groupComponents, harnessLimit, matchesCo
 import { SourceLabel, SourcePath } from './PreviewCatalog';
 import { Dependencies } from './ImportInventoryView';
 import RegistryPanel from './RegistryPanel';
+import DiscoveryPanel from './DiscoveryPanel';
 import PluginHeading from './PluginHeading';
 import { previewHref, runsPath } from './service';
 
@@ -39,6 +42,7 @@ function Contents({ url }: { url: string }) {
 
 export default function PreviewLibraryPage() {
   const { t, language } = useI18n();
+  const discover = useConsoleLocation().searchParams.get('discover') === '1';
   const [run, setRun] = useState('');
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState('');
@@ -51,6 +55,7 @@ export default function PreviewLibraryPage() {
   const standalone = rows.filter(row => !catalogPlugin(row));
   if (standalone.length) groups.unshift({ items: standalone });
   const title = t('Plugin library', '插件库');
+  const discovery = t('Discover plugins', '发现插件');
   const manage = t('Import & manage', '导入与管理');
   const close = () => {
     if (panel === 'manage') catalog.refresh();
@@ -58,12 +63,31 @@ export default function PreviewLibraryPage() {
   };
   return <section className="page content-start" aria-labelledby="preview-library-title">
     <PageHeader title={title} titleId="preview-library-title"
-      subtitle={t('Components available to the customization agent.', '快速定制时，Agent 可以从这里选择组件。')}
+      subtitle={discover
+        ? t('Review public plugins and import selected components as drafts.', '搜索公开插件，检查后将所选组件导入为草稿。')
+        : t('Components available to the customization agent.', '快速定制时，Agent 可以从这里选择组件。')}
       actions={<>
         <a className="btn btn--ghost text-muted" href="/plugins.html">{t('Legacy library', '旧版插件库')}</a>
         <a className="btn" href={previewHref}>{t('New customization', '新建定制')}</a>
         <button type="button" className="btn btn--primary" id="preview-manage" onClick={() => setPanel('manage')}>{manage}</button>
       </>} />
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <SegmentedControl label={title} selection={discover ? 'discover' : 'catalog'}>
+        <button type="button" className="btn btn--sm" aria-pressed={!discover}
+          onClick={() => updateConsoleQuery(params => params.delete('discover'))}>{t('Available components', '可用组件')}</button>
+        <button type="button" className="btn btn--sm" id="preview-discover" aria-pressed={discover}
+          onClick={() => updateConsoleQuery(params => params.set('discover', '1'))}>{discovery}</button>
+      </SegmentedControl>
+      {!!history.data?.length && <Select id="preview-library-scope" className="max-w-72" value={run}
+        aria-label={discover ? t('Project from a previous run', '选择历史运行对应的项目')
+          : t('Include components from a run’s project', '同时查看所选运行的项目组件')} detailsInMenu
+        options={[{ value: '', label: t('Shared across projects', '所有项目通用') },
+          ...history.data.map(row => ({ value: row.id, label: row.title, detail: new Date(row.createdAt).toLocaleString(language) }))]}
+        onValueChange={setRun} />}
+      {history.error && <button className="btn btn--ghost" onClick={history.refresh}>
+        {t('Retry loading projects', '重新读取项目列表')}</button>}
+    </div>
+    {discover ? <DiscoveryPanel runId={run} onManage={() => setPanel('manage')} /> : <>
     <div className="flex flex-wrap items-center gap-2">
       <SearchInput id="preview-library-search" className="min-w-52 grow basis-64"
         label={t('Search components', '搜索组件')} placeholder={t('Plugin, component or source', '插件、组件或来源')}
@@ -71,14 +95,7 @@ export default function PreviewLibraryPage() {
       <Select id="preview-available-kind" value={kind} onValueChange={setKind} aria-label={t('Component type', '组件类型')}
         options={[{ value: '', label: t('All types', '全部类型') },
           ...componentKinds.map(value => ({ value, label: componentLabel(value, t) }))]} />
-      {!!history.data?.length && <Select id="preview-library-scope" className="max-w-72" value={run}
-        aria-label={t('Include components from a run’s project', '同时查看所选运行的项目组件')} detailsInMenu
-        options={[{ value: '', label: t('Shared across projects', '所有项目通用') },
-          ...history.data.map(row => ({ value: row.id, label: row.title, detail: new Date(row.createdAt).toLocaleString(language) }))]}
-        onValueChange={setRun} />}
     </div>
-    {history.error && <button className="btn btn--ghost justify-self-start" onClick={history.refresh}>
-      {t('Retry loading projects', '重新读取项目列表')}</button>}
     {catalog.error ? <div role="alert" className="error flex items-center justify-between gap-3">
       {t('Could not read the catalog.', '无法读取组件目录。')}
       <button className="btn btn--sm" onClick={catalog.refresh}>{t('Retry', '重试')}</button>
@@ -104,6 +121,7 @@ export default function PreviewLibraryPage() {
           </li>)}
         </ul>
       </div>)}
+    </>}
     {panel && <Drawer open id="preview-library-panel" onClose={close} closeLabel={t('Close', '关闭')}
       labelledBy="preview-library-heading" header={<h2 id="preview-library-heading">{panel === 'manage' ? manage : panel.name}</h2>}>
       {panel === 'manage' ? <RegistryPanel runId={run || undefined} /> :

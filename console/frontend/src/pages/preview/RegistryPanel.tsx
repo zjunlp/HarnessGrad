@@ -8,6 +8,7 @@ import { ComponentFilters, SourcePath } from './PreviewCatalog';
 import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent } from './componentTypes';
 import ImportInventoryView, { AvailabilityBadge, AvailabilityReasons, Dependencies } from './ImportInventoryView';
 import { availabilityLabel, canDistribute, importSummary } from './importInventory';
+import DiscoverySource from './DiscoverySource';
 import PluginHeading from './PluginHeading';
 import RegistryInspectionView from './RegistryInspectionView';
 import { selectedImport } from './registryInspection';
@@ -223,6 +224,7 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
           {entry.author && <><dt>{t('Author', '作者')}</dt><dd>{entry.author}</dd></>}
           {entry.subdir && <><dt>{t('Subfolder', '子目录')}</dt><dd><code>{entry.subdir}</code></dd></>}
           {entry.ref && <><dt>{t('Git ref', 'Git 引用')}</dt><dd><code>{entry.ref}</code></dd></>}
+          {entry.discovery && <><dt>{t('Discovered via', '发现渠道')}</dt><dd><DiscoverySource candidate={entry.discovery} /></dd></>}
           {entry.commit && <><dt>{t('Commit', '提交号')}</dt><dd><code>{entry.commit}</code></dd></>}
           {entry.upstreamVersion && <><dt>{t('Upstream component version', '上游组件版本')}</dt><dd>{entry.upstreamVersion}</dd></>}
           {entry.upstreamSource && <><dt>{t('Upstream source', '上游来源')}</dt>
@@ -349,6 +351,8 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
           <code className="my-2 block rounded-lg bg-inset p-2">{'{"kind":"template","entry":"assets/form.csv"}'}</code>
           <p className="mb-2">{t('Use references/ for references, assets/ for templates and scripts/*.py for tools and MCP servers. Mention the entry path in SKILL.md for references, templates and tools.',
             '资料放在 references/，模板放在 assets/，工具和 MCP 服务使用 scripts/ 下的 .py 文件。资料、模板和工具的入口路径还需写进 SKILL.md 正文。')}</p>
+          <p className="mb-2">{t('Imported Skills can include offline Node.js helpers (.mjs or .cjs) in scripts/, lib/, src/ or helpers/.',
+            '导入的技能可以在 scripts/、lib/、src/ 或 helpers/ 下附带离线 Node.js 辅助脚本（.mjs 或 .cjs）。')}</p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
             {componentKinds.map(value => <div className="contents" key={value}>
               <dt><code>{value}</code></dt>

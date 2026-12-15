@@ -14,6 +14,7 @@ import { nativeSearchTested, problem, settingsPath, settingsSaved } from './serv
 import { draftSearchStatus, editSettings, prepareSettings, recordNativeTest, sections, settingsDraft, validProxy,
   type Section, type SettingsDraft } from './settingsInput';
 import { settingsMessage } from './settingsMessages';
+import DiscoverySettingsDialog from './DiscoverySettingsDialog';
 
 type Props = { harness?: Harness; onClose: () => void; onSaved?: () => void };
 type Notice = { ok: boolean; message: string; stale?: boolean };
@@ -32,6 +33,7 @@ export default function PreviewSettingsDialog({ harness = 'codex', onClose, onSa
   const [testHarness, setTestHarness] = useState<Harness>();
   const [pending, setPending] = useState<Action>();
   const [notice, setNotice] = useState<Notice>();
+  const [discovery, setDiscovery] = useState(false);
   const active = useRef<AbortController | null>(null);
   const leaving = useRef(false);
   const patch = saved && draft && prepareSettings(saved, draft, t).patch;
@@ -155,6 +157,8 @@ export default function PreviewSettingsDialog({ harness = 'codex', onClose, onSa
         <p className="mt-1 text-xs text-muted">{t('Applies to new and resumed runs. Legacy settings are separate.',
           '保存后用于新建和恢复的定制任务，与旧版设置相互独立。')}</p>
       </div>
+      <button type="button" id="preview-settings-discovery" className="btn btn--sm ms-auto shrink-0"
+        aria-haspopup="dialog" disabled={busy} onClick={() => setDiscovery(true)}>{t('Plugin sources', '插件来源')}</button>
       <button type="button" className="btn btn--ghost size-8 min-h-0 p-0 text-lg" aria-label={t('Close', '关闭')}
         disabled={busy} onClick={close}>×</button>
     </header>
@@ -212,5 +216,6 @@ export default function PreviewSettingsDialog({ harness = 'codex', onClose, onSa
           onClick={() => submit('save')}>{pending === 'save' ? t('Saving…', '正在保存…') : t('Save changes', '保存更改')}</button>
       </footer>
     </>}
+    {discovery && <DiscoverySettingsDialog onClose={() => setDiscovery(false)} />}
   </dialog>;
 }

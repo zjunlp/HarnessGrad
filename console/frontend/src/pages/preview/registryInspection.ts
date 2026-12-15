@@ -30,9 +30,15 @@ export const importablePaths = (items: Component[]) => items.filter(row => !row.
 
 // Paths are relative to the original repository. The empty string is a
 // valid root component. Never turn an empty selection into a batch import.
-export function selectedImport(input: ImportInput, inspection: RegistryInspection, paths: ReadonlySet<string>): ImportInput | undefined {
+export function selectedPaths(inspection: RegistryInspection, paths: ReadonlySet<string>) {
   const subdirs = importablePaths(inspection.components).filter(path => paths.has(path));
   if (!subdirs.length || subdirs.length !== paths.size || new Set(subdirs).size !== subdirs.length) return;
+  return subdirs;
+}
+
+export function selectedImport(input: ImportInput, inspection: RegistryInspection, paths: ReadonlySet<string>): ImportInput | undefined {
+  const subdirs = selectedPaths(inspection, paths);
+  if (!subdirs) return;
   const { batch: _batch, ...source } = input;
   return { ...source, subdirs, ...(input.kind === 'github' && inspection.commit ? { expectedCommit: inspection.commit } : {}) };
 }

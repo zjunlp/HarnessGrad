@@ -77,7 +77,8 @@ function Execution({ answer, skills }: { answer: Answer; skills?: Skill[] }) {
       : answer.skillRead === false && !answer.executions?.length && <span>{t('No confirmed component use', '未确认使用组件')}</span>}
     {answer.executions?.map(({ kind, component, entry, status }, i) => <div key={i}
       data-execution={kind} data-status={status} className="flex min-w-0 flex-wrap items-baseline gap-1.5">
-      <span>{kind === 'mcp' ? t('MCP tool', 'MCP 工具') : t('Python script', 'Python 脚本')}</span>
+      <span>{kind === 'mcp' ? t('MCP tool', 'MCP 工具') : kind === 'node' ? t('Node.js script', 'Node.js 脚本')
+        : t('Python script', 'Python 脚本')}</span>
       <code className="break-all text-ink">{component}/{entry}</code>
       <span className={status === 'succeeded' ? 'text-ok' : status === 'failed' ? 'text-bad' : undefined}>
         {status === 'succeeded' ? t('Succeeded', '执行成功') : status === 'failed' ? t('Failed', '执行失败') : t('No result', '结果未知')}

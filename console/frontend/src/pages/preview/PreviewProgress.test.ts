@@ -16,6 +16,7 @@ const { module: { default: PreviewRun } } = await runnerImport<typeof import('./
       },
       load(id) {
         if (id === '\0test-css') return 'export {};';
+        if (id.endsWith('/primitives/Toast.tsx')) return 'export const useToast = () => () => {};';
         if (id.endsWith('/core/navigation.ts')) return 'export const navigate = () => {};';
         if (id.endsWith('/core/preferences.tsx')) return 'export const useI18n = () => ({ language: "en", t: en => en });';
       },
@@ -25,18 +26,61 @@ const { module: { default: PreviewRun } } = await runnerImport<typeof import('./
 
 const started: Activity = { role: 'planner', at: 2000, text: 'model event', model: { phase: 'started' } };
 const action: Activity = { role: 'planner', at: 1500, text: 'listed plugins' };
-function render(activities: Activity[], stage: Stage = 'planning', firstTurn = false, clock: Partial<Run> = {}) {
+function render(activities: Activity[], stage: Stage = 'planning', firstTurn = false, changes: Partial<Run> = {}) {
   const run: Run = {
     id: 'fixture', stage, title: 'Fixture', goal: 'Task', createdAt: 1000, updatedAt: 3000, activities,
-    mode: 'offline', harnessVersion: 'test', planner: 'fixture', actor: 'fixture', ...clock,
+    mode: 'offline', harnessVersion: 'test', planner: 'fixture', actor: 'fixture',
     steps: firstTurn ? [] : [{
       tool: 'list_plugins', summary: 'listed plugins', startedAt: 1100, endedAt: 1500, outcome: 'done',
     }],
+    ...changes,
   };
   return renderToStaticMarkup(createElement(PreviewRun, {
     run, onCreated() {}, control() {}, activate() {}, activating: false,
   }));
 }
+
+test('agent actions and saved imports preserve the upstream link and the exact component revision', () => {
+  const listing = { provider: 'github' as const, id: 'team/repo', url: 'https://github.com/team/repo' };
+  const html = render([], 'planning', true, {
+    steps: ['search_plugins', 'inspect_plugin', 'import_plugin'].map(tool => ({
+      tool, startedAt: 1000, endedAt: 1050, outcome: 'done', summary: 'plugin action',
+    })),
+    discoveries: [{
+      candidate: {
+        id: 'remote', listing, listings: [listing], name: 'Demo', description: 'Example',
+        source: { kind: 'github', repo: 'team/repo' },
+      },
+      catalogId: 'test/demo@1', version: '1.0.0', subdir: 'plugins/demo',
+    }],
+  });
+  for (const label of ['Search public plugins', 'Inspect a public plugin', 'Import plugin components',
+    'Imported components', 'Demo 1.0.0', 'test/demo@1', 'plugins/demo', 'href="https://github.com/team/repo"']) {
+    assert.ok(html.includes(label));
+  }
+});
+
+test('the run shows provider activity even if no plugin was imported', () => {
+  const html = render([], 'planning', true, { pluginSearches: { 'skills-sh': { searches: 3, withResults: 2, failures: 1 } } });
+  for (const label of ['Plugin sources', 'skills.sh', 'With errors', '<td>3</td><td>2</td><td>1</td>']) {
+    assert.ok(html.includes(label));
+  }
+});
+
+test('answer evidence distinguishes Node.js and Python scripts, including failed modules', () => {
+  const html = render([], 'ready', true, { trial: 'Example', candidate: {
+    output: 'done', durationMs: 300, skillRead: false,
+    executions: [
+      { kind: 'node', component: 'report', entry: 'scripts/main.mjs', status: 'succeeded' },
+      { kind: 'node', component: 'report', entry: 'lib/convert.cjs', status: 'failed' },
+      { kind: 'python', component: 'report', entry: 'helpers/total.py', status: 'succeeded' },
+    ],
+  } });
+  assert.equal(html.match(/Node\.js script/g)?.length, 2);
+  assert.equal(html.match(/Python script/g)?.length, 1);
+  assert.match(html, /data-execution="node" data-status="failed"/);
+  assert.match(html, /report\/lib\/convert\.cjs/);
+});
 
 test('an early review separates deferred conditions from other missing evidence', () => {
   const item = { requirement: 'Order', method: 'Observe', description: 'Order', status: 'missing' as const };

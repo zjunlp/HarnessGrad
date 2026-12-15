@@ -10,6 +10,9 @@ import { canResume, runClock } from './previewState';
 import { PreviewCoverage } from './PreviewCoverage';
 import { PreviewAnalysis } from './PreviewAnalysis';
 import { PreviewFindings } from './PreviewFindings';
+import DiscoverySource from './DiscoverySource';
+import { listingUrl, providerName } from './discovery';
+import { providers } from '../../../../../customization/src/discovery-contract';
 import { PreviewContrasts } from './PreviewContrasts';
 import PreviewCases, { DeliveryChecks, ReviewRounds } from './PreviewCases';
 import PreviewSkills, { selectedRevision } from './PreviewSkills';
@@ -87,6 +90,9 @@ function AgentActions({ steps, active, time }: {
   const { t, language } = useI18n();
   const labels: Record<string, string> = {
     list_plugins: t('List plugin releases', '查看插件版本'),
+    search_plugins: t('Search public plugins', '搜索公开插件'),
+    inspect_plugin: t('Inspect a public plugin', '检查公开插件'),
+    import_plugin: t('Import plugin components', '导入插件组件'),
     compare_variant: t('Compare component sets', '比较组件组合'),
     review_implementation: t('Review implementation', '独立审查实现'),
     prepare_trial: t('Prepare a trial', '准备试用'),
@@ -300,6 +306,44 @@ function sourceLink(url: string) {
   }
 }
 
+function PluginSources({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const searches = providers.flatMap(provider => {
+    const stats = run.pluginSearches?.[provider];
+    return stats ? [{ provider, ...stats }] : [];
+  });
+  const imports = run.discoveries ?? [];
+  if (!searches.length && !imports.length) return null;
+  return <details className="preview-goal-details" id="preview-plugin-sources">
+    <summary>{t('Plugin sources', '插件来源')} <span className="ms-2 text-xs text-muted">{t('Imported components', '导入的组件')} {imports.length}</span></summary>
+    <div className="mt-2 grid max-h-80 gap-3 overflow-auto rounded-lg bg-inset p-3">
+      {!!searches.length && <table className="w-full text-start text-xs tabular-nums">
+        <thead className="text-muted"><tr>
+          <th className="text-start">{t('Source', '来源')}</th>
+          <th>{t('Queries', '查询次数')}</th>
+          <th>{t('With results', '有结果')}</th>
+          <th>{t('With errors', '含错误')}</th>
+        </tr></thead>
+        <tbody>{searches.map(({ provider, searches, withResults, failures }) =>
+          <tr key={provider} className="text-center"><td className="text-start">{providerName(provider, t)}</td>
+            <td>{searches}</td><td>{withResults}</td><td>{failures}</td></tr>)}</tbody>
+      </table>}
+      {imports.map(({ candidate, catalogId, version, subdir, name, source, license }) => {
+        const url = source && listingUrl(source);
+        return <div key={catalogId} className="grid gap-1 border-t border-line pt-2">
+          <strong className="text-ink">{name ?? candidate.name} {version}</strong>
+          {url && <a className="text-accent-ink hover:underline" href={url} target="_blank" rel="noopener noreferrer">
+            {t('Source of this version', '查看此版本的原始来源')} ↗ {license}
+          </a>}
+          {subdir && <code>{subdir}</code>}
+          <DiscoverySource candidate={candidate} />
+          <details className="text-xs text-muted"><summary>{t('Component ID', '组件标识')}</summary><code>{catalogId}</code></details>
+        </div>;
+      })}
+    </div>
+  </details>;
+}
+
 function Sources({ run }: { run: Run }) {
   const { t, language } = useI18n();
   const { sources = [], evidence = [], researchJobs = [] } = run;
@@ -496,6 +540,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
         <Models config={run} />
         <Requirements run={run} />
         <Sources run={run} />
+        <PluginSources run={run} />
         {chosen && !run.reuseSkill &&
           <button type="button" id="preview-selected-attempt" className="font-medium text-accent-ink hover:underline"
             onClick={() => setDialog('skill')} aria-haspopup="dialog">
