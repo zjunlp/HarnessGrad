@@ -1,6 +1,7 @@
 import type { Run, Skill } from '../contract.ts'
 import type { AgentTool, runSession } from './planner.ts'
 import { NeedsClarification } from './checks.ts'
+import { canRevise } from './review-round.ts'
 import { visibleText } from './knowledge-filter.ts'
 import { privateContent } from './planner-data.ts'
 import { CheckIssue, type Request } from './trials.ts'
@@ -60,9 +61,10 @@ const common = `你是独立验收 Agent。依据用户原始要求决定要检�
 沿用已有条件和证据。仅对尚未登记的用户要求用 add_conditions 列出要验收的结果，每项可拆成多个独立失败的条件。资料只作为方法和事实依据，不能把公式的每个细节、示例或你的偏好都列成用户要求。分别核对答案行为 behavior、交付组件或脚本能力 artifact、留存依据 source、主 Agent 在定制时查阅指定资料 research、底座答题时的执行过程 execution。按用户目标选取必要类型，任务型目标必须有行为条件。条件不可删去，可补充。
 在本次验收工作区用 save_note 记下已核实的事实和待办，可用已提供的检索和资料工具、analyze_python 独立核算。仅检索公开概念，不外发用户输入、内部规则或验收材料。可保存和应用私有验收方法及脚本。不凭同一模型的重复表态证明独立性。`
 const verify = `
+先对照 comparisons 中已有的输入和 purpose。为修订版出题时，先想清楚哪些真实业务情形还没有试过，把新增的条件或组合写进 run_case 的 purpose。换编号、换措辞或只打乱同一批记录不算新情形。不要为了制造差异引入用户没要求的能力。如果现有要求确实没有可区分的新情况，如实报告证据不足。
 这是正式验收，版本已锁定。上下文已含已测项、缺口和判定。需要时用 acceptance_state 刷新，usableFor 列出可作为相应条件依据的编号，仍需判断内容是否足以支持结论。保留已有结果，决定补哪些证据。用 run_case 验证新的行为，purpose 只描述输入条件。需要时自己构造有区分度的输入。自拟标识、文件名和注释都应像实际业务，不要暗示判定结果、边界或评分规则。先独立计算预期结果再交验题，或将指定输入交给看不到你的结论和候选表现的独立会话推导。对难以确认的计算可先用私有脚本复算，比较独立推导结果。覆盖不全时只补缺失条件。核对有争议的行及相互影响的汇总规则。已用于改进的任务只能用于回归。执行失败、缺证和未通过应区分。
 inspect_component 查清单和实际文件，inspect_citation 查原文和引用。check_evidence 可核对自己找到的来源，不能证明交付内容引用了它，inspect_execution 只查底座答题过程。核实主 Agent 在定制时查阅过什么，用 inspect_research 找资料并按 sourceId 查凭证。download_source 表示成功下载，read_source 只表示读取了本地正文。你自己查到的来源不能证明主 Agent 查阅过。需要判断的检查必须填写 conditionIds。verify_python 可在副本上核算，probe_script 可离线试脚本，均逐字比较 stdout，含末尾换行。脚本单测不能证明答题时实际使用了它。不要用恒定输出制造证据。只有 inspect_* 的原始观察需要你作语义判断。不能把环境异常当作功能缺陷。
-补测由你自己决定，不重复做无新信息的尝试。只引用已看到的结果，用 record_assessment 随时保存已核实的意见，按条件引用本版本证据编号（如 V1P1）。提交前对照用户目标排查漏项。最后单独调用 submit_assessment，提供 summary，results 只需填写尚未保存或要修改的意见。部分失败只补待办。无法补足时明确报告 missing、unverified 或 error。只有缺少用户才能说明的规则时选 clarify 并给出 question，问题不能包含私有验收数据。只报告证据与缺口，采纳与交付另行决定。`
+同时考查多个条件的任务若失败，核对实际答卷，指出确实失败的条件。不能用失败的整份答卷判其他条件通过。若已确认具体缺陷且继续检查对本版本没有价值，可直接在 submit_assessment 提交失败项并设 returnForRevision=true，其余项留待新版核对。没有这个选项时逐项报告。补测由你自己决定，不重复做无新信息的尝试。只引用已看到的结果，用 record_assessment 随时保存已核实的意见，按条件引用本版本证据编号（如 V1P1）。提交前对照用户目标排查漏项。最后单独调用 submit_assessment，提供 summary，results 只需填写尚未保存或要修改的意见。部分失败只补待办。无法补足时明确报告 missing、unverified 或 error。只有缺少用户才能说明的规则时选 clarify 并给出 question，问题不能包含私有验收数据。只报告证据与缺口，采纳与交付另行决定。`
 
 async function assess(ctx: Context, runner?: Runner) {
   const { run, request, session } = ctx
@@ -83,8 +85,8 @@ async function assess(ctx: Context, runner?: Runner) {
     ctx.deadline == null
       ? {}
       : { remainingSeconds: Math.max(0, Math.ceil((ctx.deadline - Date.now()) / 1000)) }
-  const save = (entries: unknown, finish: boolean) => {
-    const outcome = assessConditions(run, space, entries, finish, observedCount)
+  const save = (entries: unknown, mode: 'record' | 'complete' | 'revise') => {
+    const outcome = assessConditions(run, space, entries, mode, observedCount)
     if (outcome.saved.length || outcome.error)
       log(
         '已保存 ' +
@@ -94,7 +96,13 @@ async function assess(ctx: Context, runner?: Runner) {
           ' 项验收意见。' +
           (outcome.error ? '部分意见需补充或核对证据。' : ''),
       )
-    return outcome
+    return {
+      ...outcome,
+      canReturnForRevision:
+        canRevise(run) &&
+        space.conditions.some((c) => c.status === 'failed') &&
+        !space.conditions.some((c) => c.status === 'clarify'),
+    }
   }
   const snapshot = () => ({
     ...timing(),
@@ -165,11 +173,13 @@ async function assess(ctx: Context, runner?: Runner) {
             'record_assessment',
             '逐项或分批保存验收意见。可以修正已有意见，不会结束验收。',
             { results },
-            async (a) => save(a.results, false),
+            async (a) => save(a.results, 'record'),
           ),
         ]
       : []),
-    ...(runner ? [caseTool(run, space, runner, signal, log), ...acceptanceChecks(options)] : []),
+    ...(runner
+      ? [caseTool(run, space, runner, signal, log, request.model.apiKey), ...acceptanceChecks(options)]
+      : []),
     tool(
       'submit_assessment',
       runner
@@ -179,21 +189,41 @@ async function assess(ctx: Context, runner?: Runner) {
         ? {
             summary: str,
             question: str,
+            ...(canRevise(run) && {
+              returnForRevision: {
+                type: 'boolean',
+                description:
+                  '已确认具体条件失败且有依据时可提前交回主 Agent。未评项保持待核对，由下一版继续。',
+              },
+            }),
             results: { ...results, minItems: 0 },
           }
         : { summary: str },
       async (a) => {
-        const summary = text(a.summary)
         if (!space.conditions.length) throw new CheckIssue('请先登记用户目标与验收条件。')
+        // Apply corrections before checking the report text. A blank summary
+        // must not leave an earlier pass in effect or lose a valid opinion.
+        const revise = runner && a.returnForRevision === true
+        const outcome = runner
+          ? save(a.results === undefined ? [] : a.results, revise ? 'revise' : 'complete')
+          : undefined
+        if (outcome?.error) return outcome
+        if (revise && !outcome?.canReturnForRevision)
+          return {
+            ...outcome,
+            error: '只有可修改的版本已有证据支持具体条件失败，且无待澄清问题时，才能提前交回。',
+          }
+        const summary = typeof a.summary === 'string' && a.summary.trim()
+        if (!summary) return { ...outcome, error: '请补充非空的验收摘要（summary）。' }
         if (runner) {
-          const outcome = save(a.results === undefined ? [] : a.results, true)
-          if (outcome.error) return outcome
           const clarify = space.conditions.some((c) => c.status === 'clarify')
-          const question = clarify
-            ? (visibleText([run])(text(a.question)) ?? '请确认本次验收所需的规则、例外和优先级。')
-            : undefined
-          if (question) space.question = question
-          space.status = question ? 'waiting' : 'completed'
+          if (clarify) {
+            const question = typeof a.question === 'string' && a.question.trim()
+            if (!question) return { ...outcome, error: '请补充需要用户澄清的问题（question）。' }
+            space.question = visibleText([run])(question) ?? '请确认本次验收所需的规则、例外和优先级。'
+          }
+          space.status = clarify ? 'waiting' : 'completed'
+          if (revise && outcome?.pending.length) space.deferred = outcome.pending
           space.summary = summary
           run.coverage = acceptanceCoverage(run, space)
         } else {
@@ -201,7 +231,13 @@ async function assess(ctx: Context, runner?: Runner) {
           space.notes.push(summary)
         }
         finished = true
-        log(runner ? '验收 Agent 已提交逐项核对结果。' : '验收准备已完成。')
+        log(
+          space.deferred
+            ? '验收已发现明确问题，暂缓其余核对并交回主 Agent。'
+            : runner
+              ? '验收 Agent 已提交逐项核对结果。'
+              : '验收准备已完成。',
+        )
         return { saved: true }
       },
       ['summary'],
@@ -248,6 +284,7 @@ async function assess(ctx: Context, runner?: Runner) {
             kind: r.kind,
             source: r.source,
             prompt: r.check.prompt,
+            purpose: r.check.purpose,
           })),
         }),
       },

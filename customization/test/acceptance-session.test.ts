@@ -268,6 +268,7 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   const { proof } = toolResult(bodies[2], 1)
   assert.deepEqual(proof.conditionIds, [toolResult(bodies[1], 0).conditions[0].id])
   assert.equal(proof.status, 'fail')
+  assert.equal(toolResult(bodies[2], 1).selectedOutput, '72')
   assert.match(toolResult(bodies[3], 2).error, /证据编号/)
   assert.match(toolResult(bodies[4], 3).error, /未通过的实测/)
   assert.deepEqual(toolResult(bodies[5], 4).saved, ['C1'])

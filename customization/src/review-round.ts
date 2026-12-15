@@ -8,15 +8,18 @@ const areas = {
   execution: '答题时的实际执行',
   research: '定制时的资料查阅记录',
 } as const
-export function requestRevision(run: Run): boolean {
-  const candidate = run.selectedAttempt ?? 0
-  if (
-    run.reuseSkill ||
-    run.policy === 'trial' ||
-    run.phase === 'packaging' ||
-    run.rounds?.some((r) => r.candidate === candidate)
+export function canRevise(run: Run): boolean {
+  return (
+    !run.reuseSkill &&
+    run.policy !== 'trial' &&
+    run.phase !== 'packaging' &&
+    !run.rounds?.some((r) => r.candidate === (run.selectedAttempt ?? 0))
   )
-    return false
+}
+
+export function requestRevision(run: Run): boolean {
+  if (!canRevise(run)) return false
+  const candidate = run.selectedAttempt ?? 0
   const comparisons = run.comparisons ?? []
   const failed = comparisons.filter(
     (c) =>

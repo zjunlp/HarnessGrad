@@ -11,6 +11,7 @@ import { example, type Runtime } from '../src/config.ts'
 import { designTool, type design, type Design, type DesignerInput } from '../src/designer.ts'
 import { dispatchTool, type SessionInput } from '../src/session-tools.ts'
 import { SubmissionIssue } from '../src/planner.ts'
+import { createTask } from '../src/task-review.ts'
 import type { Run, Answer, Check, Skill, Verdict } from '../contract.ts'
 
 const runs = '/api/preview/runs'
@@ -1616,4 +1617,93 @@ test('explicit goals and ungraded trials do not automatically start a private se
     assert.equal(run.stage, 'ready', run.error)
     assert.equal(run.acceptance, undefined)
   }
+})
+
+test('a focused public input skips writing but never the independent answer or review', async (t) => {
+  const purpose = '检查低温临界点'
+  const prompt = '判断温度：0'
+  const derived: string[] = []
+  let reviews = 0
+  const { flow, completed } = await fixture(t, {
+    createTask: async (input) =>
+      createTask(input, async ({ tool, context }) => {
+        assert.equal(tool.name, 'submit_task')
+        const { prompt } = context as { prompt: string }
+        derived.push(prompt)
+        assert.doesNotMatch(JSON.stringify(context), /PRIVATE|proposedAnswer/)
+        return {
+          check: { label: '临界测试', purpose, match: 'exact', expected: prompt.endsWith('0') ? '冷' : '暖' },
+        }
+      }),
+    reviewTask: async ({ check }) => {
+      if (check.prompt === prompt && ++reviews === 1) throw new SubmissionIssue('retry')
+      return { status: 'accept', reason: '核对通过' }
+    },
+    session: async (s) => {
+      const call = agentCalls(s, [])
+      await call('prepare_trial', {})
+      const input = { purpose, prompt }
+      assert.match((await call('add_probe', { ...input, expected: 'proposedAnswer' })).error, /独立/)
+      assert.match((await call('add_probe', input)).error, /验题/)
+      const result = await call('add_probe', input)
+      assert.equal(result.check.expected, '冷')
+      assert.match((await call('add_probe', input)).error, /重复/)
+      await call('finish', { candidate: 0, reason: '完成公开核对。' })
+    },
+  })
+  const run = await completed(
+    flow.start({
+      goal: '零度以下及零度标冷，其余标暖',
+      trial: '判断温度：12',
+      expected: '暖',
+      exact: true,
+      policy: 'specified',
+    }).id,
+  )
+  assert.equal(run.stage, 'unchanged', run.error)
+  assert.deepEqual(derived, [prompt])
+  assert.equal(reviews, 2)
+  assert.deepEqual(
+    run.comparisons?.map((row) => row.check.prompt),
+    ['判断温度：12', prompt],
+  )
+})
+
+test('a fixed file probe only accepts the original input paths and the solver alone defines the output', async (t) => {
+  const trial = '汇总数据'
+  const next = { 'input.csv': 'value\n4\n7\n' }
+  let derived = 0
+  const { flow, completed } = await fixture(t, {
+    createTask: async (input) =>
+      createTask(input, async ({ tool, context }) => {
+        assert.equal(tool.name, 'submit_file_outputs')
+        assert.deepEqual((context as { inputs: unknown }).inputs, next)
+        assert.doesNotMatch(JSON.stringify(context), /PRIVATE/)
+        derived++
+        return { outputs: { 'result.txt': '11' } }
+      }),
+    session: async (s) => {
+      const call = agentCalls(s, [])
+      await call('prepare_trial', {})
+      const args = { purpose: '多行求和' }
+      assert.match((await call('add_probe', { ...args, prompt: '改写指令' })).error, /沿用/)
+      assert.match(
+        (await call('add_probe', { ...args, inputs: { ...next, 'extra.txt': 'new' } })).error,
+        /路径/,
+      )
+      await call('add_probe', { ...args, inputs: next })
+      await call('finish', { candidate: 0, reason: '核对文件' })
+    },
+    answer: async ({ files }) => ({
+      output: '',
+      artifacts: { 'result.txt': files?.inputs['input.csv'] === next['input.csv'] ? '11' : '3' },
+      skillRead: null,
+    }),
+  })
+  const fileTask = { inputs: { 'input.csv': 'value\n3\n' }, outputs: { 'result.txt': '3' } }
+  const run = await completed(flow.start({ goal: '输入列求和', trial, fileTask, policy: 'specified' }).id)
+  assert.equal(run.stage, 'unchanged', run.error)
+  assert.equal(derived, 1)
+  assert.equal(run.comparisons?.[1]?.check.prompt, trial)
+  assert.equal(run.comparisons?.[1]?.check.fileTask?.outputs['result.txt'], '11')
 })

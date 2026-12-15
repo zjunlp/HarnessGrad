@@ -39,7 +39,16 @@ An empty findings list carries no assurance of correctness. For each risk, the r
 }
 ```
 
-Only the input condition in `purpose` is forwarded as the probe request. The task author receives neither competing behavior. The baseline and current candidate run the new public case. Use `check_candidate` to measure another version on that same case. These trials remain separate from independent acceptance.
+With only a purpose, a separate session designs a public input. If the main agent already knows the exact case to try, it may supply `prompt` for a text request or `inputs` for a UTF-8 file task. File inputs must match the original path set and keep the original instruction. For example, a probe can supply the exact request that exercises an ambiguous priority rule.
+
+```json
+{
+  "purpose": "Combine pickup and review on one work order.",
+  "prompt": "Route ticket 0072. Pickup requested. Flagged for review."
+}
+```
+
+The main agent cannot set the probe's answer or grading rule. A separate session derives the expectation from the fixed input and business requirements. The two predictions stay with the main agent. An independent review checks the case before either harness runs. Use `check_candidate` to measure another version on that same case. Public trials remain separate from independent acceptance.
 
 ## Recovery
 

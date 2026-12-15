@@ -19,7 +19,21 @@ export function workspace(run: Run, prepare: boolean): AcceptanceSpace {
     const key = (c: Comparison) => caseKey(c.check.prompt, c.check.fileTask)
     const rows = new Map(run.comparisons?.map((c, i) => [key(c), i + 1]))
     const remap = (index: number) => rows.get(key(before[index - 1]))
-    const restored = structuredClone(previous)
+    // Keep the locked assessment, including its original proof IDs. Private
+    // files, methods and notes can have grown while the author reconsidered.
+    const prep = run.acceptance
+    const resources = prep?.resources
+    const carry =
+      prep?.id === previous.id &&
+      (prep.status === 'preparing' || prep.status === 'prepared') &&
+      (!resources ||
+        (resources.spaceId === previous.id &&
+          resources.runId === run.id &&
+          resources.projectId === (run.projectId ?? run.id)))
+    const restored = structuredClone({
+      ...previous,
+      ...(carry && { notes: prep.notes, resources: resources ?? previous.resources }),
+    })
     for (const item of [...restored.proofs, ...restored.cases])
       if (item.comparison) item.comparison = remap(item.comparison)
     return (run.acceptance = restored)
@@ -58,6 +72,12 @@ export function workspace(run: Run, prepare: boolean): AcceptanceSpace {
   return space
 }
 
+// Private replays keep their reviewed scope, but not the prior version's case
+// or proof. Public regression examples have no such acceptance scope.
+function reviewedReplay(row: Comparison) {
+  return row.kind === 'validation' && row.source === 'history' && row.review?.status === 'accept'
+}
+
 // Resuming after the actor returned, but before Pi observed the tool result,
 // must reconstruct exactly the same proof without a second model invocation.
 export function recordResults(run: Run, space: AcceptanceSpace) {
@@ -69,7 +89,9 @@ export function recordResults(run: Run, space: AcceptanceSpace) {
     const task = space.cases.find((c) => c.comparison === index)
     const conditions = space.conditions.filter(
       (c) =>
-        (row.source === 'user' || task?.conditionIds.includes(c.id)) &&
+        (row.source === 'user' ||
+          (reviewedReplay(row) && c.kind === 'behavior') ||
+          task?.conditionIds.includes(c.id)) &&
         row.review?.covers?.includes(conditionTitle(c)),
     )
     space.proofs.push({
@@ -179,7 +201,8 @@ function applicable(c: AcceptanceCondition, p: AcceptanceProof, rows: Comparison
   if (p.status === 'error') return false
   if (p.kind === 'comparison') {
     if (!row || c.kind !== 'behavior' || !['pass', 'fail'].includes(p.status)) return false
-    return p.conditionIds.includes(c.id) && fresh.has(row)
+    // A replay can still refute a requirement. Only fresh checks can prove it.
+    return p.conditionIds.includes(c.id) && (fresh.has(row) || (p.status === 'fail' && reviewedReplay(row)))
   }
   if (!p.conditionIds.includes(c.id)) return false
   if (c.kind === 'source') return p.kind === 'inspect_citation' || p.kind === 'check_evidence'
@@ -204,9 +227,10 @@ export function assessConditions(
   run: Run,
   space: AcceptanceSpace,
   reports: unknown,
-  finish: boolean,
+  mode: 'record' | 'complete' | 'revise',
   seen = space.proofs.length,
 ) {
+  const finish = mode !== 'record'
   if (!space.conditions.length) throw new CheckIssue('请先登记验收条件。')
   if (!Array.isArray(reports) || (!finish && !reports.length))
     throw new CheckIssue('请用 results 提交要更新的条件。')
@@ -248,8 +272,10 @@ export function assessConditions(
     const failures = singleFailures.get(c.id) ?? []
     let status = entry.status as AcceptanceCondition['status']
     if (failures.length) {
+      if (failures.some((p) => !observed.includes(p)))
+        throw new CheckIssue('刚收到未通过的实测，请先查看结果再提交该项意见。')
       if (status === 'passed') throw new CheckIssue('有未通过的实测，请核对该项，不能直接通过。')
-      if (failures.some((p) => p.kind === 'comparison')) status = 'failed'
+      if (status !== 'clarify' && failures.some((p) => p.kind === 'comparison')) status = 'failed'
       for (const f of failures) if (!ids.includes(f.id)) ids.push(f.id)
     }
     if (
@@ -286,7 +312,7 @@ export function assessConditions(
     }
   })
   const pending = space.conditions.filter((c) => !c.reason).map((c) => c.id)
-  if (finish && pending.length) errors.push('只需补交 ' + pending.join('、') + ' 的意见。')
+  if (mode === 'complete' && pending.length) errors.push('只需补交 ' + pending.join('、') + ' 的意见。')
   return { saved, pending, ...(errors.length && { error: errors.join(' ') }) }
 }
 

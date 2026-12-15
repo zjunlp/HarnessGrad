@@ -45,5 +45,6 @@ export interface AcceptanceSpace {
   notes: string[]
   resources?: AcceptanceResourcesState
   summary?: string
+  deferred?: string[]
   question?: string
 }

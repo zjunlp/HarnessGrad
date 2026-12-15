@@ -3,6 +3,8 @@ import type { Check, Comparison, Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceSpace } from './acceptance-contract.ts'
 import { members, recordResults, text } from './acceptance-evidence.ts'
 import { evaluationFile } from './acceptance-resources.ts'
+import { researchSecret } from './research-privacy.ts'
+import { privateContent } from './planner-data.ts'
 import { NeedsClarification } from './checks.ts'
 import { SubmissionIssue, type AgentTool } from './planner.ts'
 import { CheckIssue, type trials } from './trials.ts'
@@ -82,6 +84,7 @@ export function caseTool(
   runner: Runner,
   signal: AbortSignal,
   log: (s: string) => void,
+  modelKey: string,
 ): AgentTool {
   return {
     name: 'run_case',
@@ -145,12 +148,6 @@ export function caseTool(
       }
       if (!task.comparison) {
         delete task.error
-        if (input && !isDeepStrictEqual(input, task.draft.input)) {
-          delete task.draft.check
-          delete task.draft.issue
-          task.draft.input = input
-          task.draft.stage = 'answer'
-        }
         log('正在独立核对输入、预期结果及实际覆盖的条件。')
         let row: Comparison
         try {
@@ -160,6 +157,7 @@ export function caseTool(
             draft: task.draft,
             requirements: controls.map(conditionTitle),
             check,
+            input,
           })
         } catch (e) {
           signal.throwIfAborted()
@@ -186,6 +184,15 @@ export function caseTool(
       signal.throwIfAborted()
       recordResults(run, space)
       const proof = space.proofs.find((p) => p.kind === 'comparison' && p.comparison === task.comparison)!
+      // Let the private evaluator localize a failed text check in the same
+      // turn. File contents and execution details stay behind inspect_execution.
+      const output = (space.candidate ? row.candidate : row.original)?.output
+      const showFailure =
+        proof.status === 'fail' &&
+        !row.check.fileTask &&
+        output !== undefined &&
+        !researchSecret(output) &&
+        !privateContent(output, modelKey)
       log('独立任务已完成，返回实际覆盖情况。')
       return {
         proof,
@@ -193,6 +200,7 @@ export function caseTool(
         check: row.check,
         original: row.originalVerdict,
         candidate: row.candidateVerdict,
+        ...(showFailure && { selectedOutput: output }),
         remainingConditions: task.conditionIds.filter((id) => !proof.conditionIds.includes(id)),
       }
     },

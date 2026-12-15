@@ -1,6 +1,7 @@
 import type { Check, Comparison, Run } from '../contract.ts'
 import { conditionTitle } from './acceptance-contract.ts'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { checkFileContract, fileExamples, InvalidTaskInput } from './file-probes.ts'
 import { binary, relabeled } from './evidence-overlap.ts'
 import { caseKey, type Records } from './records.ts'
@@ -25,6 +26,7 @@ type IndependentRequest = {
   draft: IndependentDraft
   requirements: string[]
   check?: Check
+  input?: IndependentDraft['input']
 }
 
 function key(c: Pick<Check, 'prompt' | 'fileTask'>) {
@@ -256,7 +258,7 @@ export function trials(
     })
   }
   const prepare = async (
-    { purpose, prior, draft, check: submitted, requirements }: IndependentRequest,
+    { purpose, prior, draft, check: submitted, input, requirements }: IndependentRequest,
     kind: 'validation' | 'development',
   ): Promise<Comparison> => {
     signal.throwIfAborted()
@@ -271,6 +273,12 @@ export function trials(
       delete draft.issue
     }
     draft.contextDigest = contextDigest
+    const newInput = input && !isDeepStrictEqual(input, draft.input)
+    if (newInput) {
+      draft.input = input
+      delete draft.check
+      delete draft.issue
+    }
     if (submitted) {
       draft.check = submitted
       delete draft.input
@@ -279,7 +287,12 @@ export function trials(
     draft.stage = draft.check ? 'review' : draft.input ? 'answer' : 'input'
     try {
       if (!draft.check) {
-        report(label + (draft.input ? '沿用已保存的输入，继续推导答案' : '正在设计新输入'))
+        const progress = newInput
+          ? '已收到指定输入，正在独立推导答案'
+          : draft.input
+            ? '沿用已保存的输入，继续推导答案'
+            : '正在设计新输入'
+        report(label + progress)
         const check = await generateCheck(purpose, prior, {
           validation,
           feedback: draft.input ? undefined : draft.issue,
@@ -352,9 +365,12 @@ export function trials(
     }
   }
   const checkIndependent = (args: IndependentRequest) => prepare(args, 'validation')
-  const probe = async (purpose: string, prior: Check[]) => {
+  const probe = async (purpose: string, prior: Check[], input?: IndependentDraft['input']) => {
     if (run.probeDraft?.purpose !== purpose) run.probeDraft = { purpose }
-    const row = await prepare({ purpose, prior, draft: run.probeDraft, requirements: [] }, 'development')
+    const row = await prepare(
+      { purpose, prior, draft: run.probeDraft, input, requirements: [] },
+      'development',
+    )
     delete run.probeDraft
     return row
   }

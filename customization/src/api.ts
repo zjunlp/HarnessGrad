@@ -94,6 +94,7 @@ function acceptanceReport(space: Run['acceptance'], stage: Run['stage'], visible
   return {
     ...header,
     summary: space.summary,
+    deferred: space.deferred,
     conditions,
     proofs: proofs.map(({ id, at, kind, summary, status, conditionIds, comparison, detail }) => ({
       ...researchLinks(kind, detail, visible),

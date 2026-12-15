@@ -44,7 +44,7 @@ export function fileExamples(previous: Check[] | FileExample[]): FileExample[] {
   }
 }
 
-function fileSchema(key: 'inputs' | 'outputs', names: string[]) {
+export function fileSchema(key: 'inputs' | 'outputs', names: string[]) {
   return {
     type: 'object',
     required: key === 'inputs' ? [key] : [],
@@ -61,7 +61,7 @@ function fileSchema(key: 'inputs' | 'outputs', names: string[]) {
   }
 }
 
-function submitted(value: unknown, names: string[]): Record<string, string> {
+export function submittedFiles(value: unknown, names: string[]): Record<string, string> {
   if (
     !value ||
     typeof value !== 'object' ||
@@ -139,7 +139,7 @@ export async function createFileProbe(
       },
     }))
   signal.throwIfAborted()
-  const inputs = submitted(draft.inputs, names)
+  const inputs = submittedFiles(draft.inputs, names)
   inspectInputs(inputs, previous)
   if (!input.resumeInput) input.onInput?.({ prompt: first.prompt, inputs })
   signal.throwIfAborted()
@@ -169,7 +169,11 @@ export async function createFileProbe(
   signal.throwIfAborted()
   if (result.invalid === true)
     throw new InvalidTaskInput('现有要求无法确定这组输入的交付内容，请换用有明确依据的场景。')
-  const fileTask = { inputs, outputs: submitted(result.outputs, paths), ...(evaluators && { evaluators }) }
+  const fileTask = {
+    inputs,
+    outputs: submittedFiles(result.outputs, paths),
+    ...(evaluators && { evaluators }),
+  }
   try {
     validateFileTask(fileTask)
   } catch {
@@ -278,8 +282,8 @@ export function checkFileContract(check: Check, previous: FileExample[]): FileTa
   const { inputs, outputs, evaluators } = check.fileTask
   if (!isDeepStrictEqual(evaluators, first.evaluators))
     throw new InvalidTaskInput('请沿用已有的文件判定方式和容差。')
-  submitted(inputs, Object.keys(first.inputs))
-  submitted(outputs, first.outputs)
+  submittedFiles(inputs, Object.keys(first.inputs))
+  submittedFiles(outputs, first.outputs)
   inspectInputs(inputs, previous)
   return check.fileTask
 }

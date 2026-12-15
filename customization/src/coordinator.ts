@@ -7,6 +7,8 @@ import { searchSkills, readSkill, matchSkills } from './catalog.ts'
 import { NeedsClarification } from './checks.ts'
 import { components } from './decision.ts'
 import { validateBundle } from './bundle-files.ts'
+import { fileSchema, submittedFiles } from './file-probes.ts'
+import { binary } from './evidence-overlap.ts'
 import { contrastSchema, diagnose, diagnosticProbe, hypothesis, hypothesisSchema } from './diagnosis.ts'
 import type { ImprovementHypothesis } from './diagnosis-contract.ts'
 import { reviewImplementation } from './diagnosis-review.ts'
@@ -326,10 +328,33 @@ export async function coordinate(ctx: Context) {
   }
   const addProbe = async (args: Record<string, unknown>) => {
     requireTrial()
+    if (
+      Object.keys(args).some(
+        (k) => !['purpose', 'review', 'finding', 'contrast', 'prompt', 'inputs'].includes(k),
+      )
+    )
+      throw new CheckIssue('补测只能指定输入，答案和判据由独立会话推导。')
+    if (run.fileTask ? args.prompt !== undefined : args.inputs !== undefined)
+      throw new CheckIssue(run.fileTask ? '文件任务沿用原指令，请只提供 inputs。' : '文本任务请使用 prompt。')
+    if (args.prompt !== undefined && (typeof args.prompt !== 'string' || !args.prompt.trim()))
+      throw new CheckIssue('请提供完整的日常输入，或省略 prompt 让独立会话生成。')
+    const input =
+      run.fileTask && args.inputs !== undefined
+        ? {
+            prompt: publicCases[0].check.prompt,
+            inputs: submittedFiles(args.inputs, Object.keys(run.fileTask.inputs)),
+          }
+        : typeof args.prompt === 'string'
+          ? { prompt: args.prompt }
+          : undefined
     run.stage = 'planning'
     const probe = diagnosticProbe(args, selected, publicCases.length + 1, run.implementationReviews ?? [])
     // The two predictions stay with the author. Only the input condition goes to the task writer.
-    const row = await tasks.probe(probe.purpose, [...publicCases.map((c) => c.check), ...tasks.history])
+    const row = await tasks.probe(
+      probe.purpose,
+      [...publicCases.map((c) => c.check), ...tasks.history],
+      input,
+    )
     ;(run.diagnosticProbes ??= []).push(probe)
     publicCases.push(row)
     proposal.examples.push(row.check)
@@ -434,9 +459,15 @@ export async function coordinate(ctx: Context) {
     ),
     tool(
       'add_probe',
-      (run.fileTask ? '文件任务的指令和文件路径固定，只能改变输入文件里的记录。' : '') +
-        '针对尚未区分的业务条件创建新公开试用并检查原版和当前候选。purpose 说明想区分的情形，只写应当变化的输入条件，不提供答案、代码映射或业务规则。',
+      '补充公开试用，比较原版和当前候选。purpose 描述要区分的输入条件。已有具体案例时直接给出' +
+        (run.fileTask ? '同名文本文件 inputs，指令不变' : '完整日常输入 prompt，含实际边界值') +
+        '，不传则委托独立会话生成。不要提供答案或评分规则。另一个会话独立推导答案，验题通过后才试用。',
       {
+        ...(run.fileTask
+          ? binary(run.fileTask)
+            ? {}
+            : fileSchema('inputs', Object.keys(run.fileTask.inputs)).properties
+          : { prompt: string }),
         purpose: string,
         contrast: contrastSchema,
         review: {
