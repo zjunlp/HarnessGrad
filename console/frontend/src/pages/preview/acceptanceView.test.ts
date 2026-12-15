@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { Comparison, Stage } from '../../../../../customization/contract';
 import type { AcceptanceCondition, AcceptanceProof } from '../../../../../customization/src/acceptance-contract';
 
-const { groupEvidence } =
+const { groupEvidence, evidenceScope } =
   await import(new URL('./acceptanceView.ts', import.meta.url).href) as typeof import('./acceptanceView');
 const { visibleCases, caseId } =
   await import(new URL('./caseLinks.ts', import.meta.url).href) as typeof import('./caseLinks');
@@ -44,6 +44,23 @@ test('a reviewer can cite a case without the case author assigning a condition',
   const result = groupEvidence({ conditions: [condition], proofs: [proof] });
   assert.deepEqual(result.requirements.get('Sort'), [{ condition, proofs: [proof] }]);
   assert.deepEqual(result.other, []);
+});
+
+test('one mixed case can replay one condition and independently test another in the same requirement', () => {
+  const row: Comparison = {
+    kind: 'validation', source: 'user',
+    check: { label: 'Parcel', prompt: 'Cold,Returned', expected: 'C,R', match: 'exact', purpose: 'Sort' },
+    review: { status: 'accept', reason: 'Cold was public', covers: ['Sort（Cold）', 'Sort（Returned）'],
+      independentCoverage: ['Sort（Returned）'] },
+  };
+  const condition: AcceptanceCondition = {
+    id: 'C1', requirement: 'Sort', description: 'Cold', kind: 'behavior', status: 'passed', method: 'Check',
+  };
+  assert.equal(evidenceScope(row, condition, true), 'replay');
+  const other = { ...condition, description: 'Returned' };
+  assert.equal(evidenceScope(row, other, true), 'independent');
+  assert.equal(evidenceScope(row, other, false), 'other');
+  assert.equal(evidenceScope({ ...row, source: 'history' }, other, true), 'replay');
 });
 
 test('unreleased validation cases stay hidden, including replays, without renumbering links', () => {

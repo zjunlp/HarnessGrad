@@ -45,13 +45,42 @@ test('reusing a version keeps the reference and drops a stale answer when the ta
   assert.equal(startRequest(user, edit, version, 'Answer').expected, 'B C\n');
 });
 
-test('omitting a component preserves the comparison inputs and lets the server replay saved checks', () => {
-  const edit = { parent, reuseSkill: true, omitSkill: 'one' };
-  const request = startRequest(initialInput(edit), edit, version, 'Answer');
-  assert.deepEqual(request, {
-    parentId: parent.id, goal: parent.goal, trial: parent.trial, expected: parent.expected,
-    exact: true, reference: parent.reference, harnessVersion: version, reuseSkill: true, omitSkill: 'one',
-  });
+test('single removal leaves the stored grading rules alone, including an omitted exact flag', () => {
+  for (const exact of [true, false, undefined]) {
+    const edit = { parent: { ...parent, exact }, reuseSkill: true, omitSkill: 'one' };
+    const request = startRequest(initialInput(edit), edit, version, 'Answer');
+    assert.deepEqual(request, {
+      parentId: parent.id, goal: parent.goal, trial: parent.trial, harnessVersion: version, reuseSkill: true, omitSkill: 'one',
+    });
+  }
+});
+
+test('retrying a failed or cancelled comparison replays the original full set and the same changes', () => {
+  for (const stage of ['failed', 'cancelled'] as const) {
+    for (const changes of [
+      { omitSkill: 'one', pruneUnusedTools: true },
+      { variant: { remove: ['one'], replace: [{ name: 'two', catalogId: 'cat/two@1' }], pruneUnusedTools: true } },
+    ]) {
+      const interrupted: Run = {
+        ...parent, ...changes, id: 'interrupted', parentId: 'full', stage, harness: 'pi', fileTask: trialFiles,
+      };
+      const edit = { parent: interrupted, reuseSkill: true };
+      const draft = { ...initialInput(edit), trial: 'another trial', baselineId: 'other' };
+      assert.deepEqual(startRequest(draft, edit, 'other-version', 'Answer', 'codex'), {
+        ...changes, parentId: 'full', reuseSkill: true, goal: parent.goal, trial: parent.trial,
+        harnessVersion: version, harness: 'pi', fileTask: trialFiles,
+      });
+      for (const followUp of [
+        { parent: interrupted, reuseSkill: false },
+        { parent: { ...interrupted, stage: 'ready' as const }, reuseSkill: true },
+      ]) {
+        const request = startRequest(draft, followUp, 'new-version', '');
+        assert.equal(request.parentId, interrupted.id);
+        assert.equal(request.trial, 'another trial');
+        assert.ok(!request.variant && !request.omitSkill);
+      }
+    }
+  }
 });
 
 test('multiple private checks retain independent matching rules and order on clarification only', () => {

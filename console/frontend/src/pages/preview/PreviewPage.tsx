@@ -12,7 +12,7 @@ import PreviewRun from './PreviewRun';
 import RegistryPanel from './RegistryPanel';
 import KnowledgePanel from './KnowledgePanel';
 import type { Run, RunSummary, Status } from '../../../../../customization/contract';
-import { previewHref, problem, runHref, runsPath, stageLabel, statusPath, usePreviewRun } from './service';
+import { catalogChanged, previewHref, problem, runHref, runsPath, stageLabel, statusPath, usePreviewRun } from './service';
 import './preview.css';
 
 function History({ current }: { current?: string }) {
@@ -94,7 +94,8 @@ function Session({ id, initial, onCreated }: { id: string; initial?: Run; onCrea
   const { t } = useI18n();
   const session = usePreviewRun(id, initial);
   return <>
-    <Header runId={id} projectId={session.run?.projectId ?? session.run?.id} offline={session.run?.mode === 'offline'} />
+    <Header runId={id} projectId={session.run?.projectId ?? session.run?.id} offline={session.run?.mode === 'offline'}
+      onRegistryClose={() => window.dispatchEvent(new Event(catalogChanged))} />
     <SubmissionRecovery parentId={id} />
     {session.error && <div role="alert" className="error flex items-center justify-between gap-2">
       {problem(session.error, session.run

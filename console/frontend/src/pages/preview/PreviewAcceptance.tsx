@@ -3,7 +3,7 @@ import { useI18n } from '../../core/preferences';
 import type { Run, ResearchEvidence, Source } from '../../../../../customization/contract';
 import type { AcceptanceCondition, AcceptanceProof, AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
 import { SavedPassage, SourceLink } from './PreviewFindings';
-import { groupEvidence } from './acceptanceView';
+import { evidenceScope, groupEvidence } from './acceptanceView';
 import { caseId, reviewComplete, showCase } from './caseLinks';
 
 type Props = { run: Run; space: AcceptanceSpace; round?: number };
@@ -12,7 +12,7 @@ type Translate = ReturnType<typeof useI18n>['t'];
 function evidenceLabel(kind: string, t: Translate) {
   const labels: Record<string, string> = {
     comparison: t('Case result', '用例结果'),
-    inspect_component: t('Component file', '组件文件'),
+    inspect_component: t('Component inspection', '组件核对'),
     check_evidence: t('Independent source', '独立核对资料'),
     inspect_citation: t('Source check', '引用核对'),
     inspect_execution: t('Task execution record', '答题执行记录'),
@@ -71,8 +71,8 @@ function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 'round'
         const number = proof.comparison;
         const row = number && cases?.[number - 1];
         const target = number && caseId(number, round);
-        const independent = !round && number && run.coverage?.some(r =>
-          r.requirement === condition?.requirement && r.independent.includes(number));
+        const scope = row && evidenceScope(row, condition, !!(!round && number && run.coverage?.some(r =>
+          r.requirement === condition?.requirement && r.independent.includes(number))));
         const observation = proof.status === 'uncertain' && (proof.kind.startsWith('inspect_') || proof.kind === 'check_evidence');
         return <li key={proof.id} className="grid min-w-0 gap-1">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -83,8 +83,8 @@ function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 'round'
             {condition?.proofIds?.includes(proof.id) && <span className="text-muted">{t('Cited by reviewer', '验收时引用')}</span>}
             {!!row && !!target && <button type="button" aria-controls={target}
               className="text-accent-ink hover:underline" onClick={() => showCase(target)}>
-              {row.source === 'history' ? t('Replay', '复测用例') : row.kind === 'development'
-                ? t('Public trial', '公开试用') : independent ? t('Independent case', '独立用例') : t('Case', '用例')} {number}
+              {scope === 'replay' ? t('Replay', '复测用例') : scope === 'public'
+                ? t('Public trial', '公开试用') : scope === 'independent' ? t('Independent case', '独立用例') : t('Case', '用例')} {number}
             </button>}
           </div>
           <p className="whitespace-pre-wrap text-muted">{proof.summary}</p>

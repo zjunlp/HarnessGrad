@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Copyable } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
 import type { Answer, Comparison, Run, Skill, TaskReview, Verdict } from '../../../../../customization/contract';
+import { comparisonOutcome } from '../../../../../customization/src/contrast-contract';
 import { components, deliveryConfigs, usageLabel } from './componentTypes';
 import { caseId, reviewComplete, visibleCases } from './caseLinks';
 import { PreviewAcceptance } from './PreviewAcceptance';
@@ -45,29 +46,19 @@ function ReviewNote({ review }: { review: TaskReview }) {
   </details>;
 }
 
-// Unavailable answers and uncertain judgments cannot establish a gain or loss.
-function change(row: Comparison) {
-  if (row.error || !row.original || !row.candidate) return;
-  const before = row.originalVerdict?.status;
-  const after = row.candidateVerdict?.status;
-  if (before === 'fail' && after === 'pass') return 'improved';
-  if (before === 'pass' && after === 'fail') return 'regressed';
-  if (before === 'pass' && after === 'pass') return 'pass';
-  if (before === 'fail' && after === 'fail') return 'fail';
-}
-
 function checkingOriginal(run: Run) {
   return run.stage === 'unchanged' || (run.stage === 'validating' && !run.skill && !run.skills?.length);
 }
 
 function Outcome({ row, active, originalOnly }: { row: Comparison; active: boolean; originalOnly: boolean }) {
   const { t } = useI18n();
-  const outcome = change(row);
+  const outcome = comparisonOutcome(row);
   if (row.error) return <span className="text-bad">{t('Error', '执行出错')}</span>;
-  if (outcome === 'improved') return <span className="text-ok">{t('Improved', '改善')}</span>;
-  if (outcome === 'regressed') return <span className="text-bad">{t('Regressed', '退步')}</span>;
-  if (outcome === 'pass') return <span>{t('Both pass', '均通过')}</span>;
-  if (outcome === 'fail') return <span className="text-bad">{t('Both fail', '均未通过')}</span>;
+  if (outcome === 'conflict') return <span>{t('Same answer, conflicting scores', '答案相同，评分不一致')}</span>;
+  if (outcome === 'gain') return <span className="text-ok">{t('Improved', '改善')}</span>;
+  if (outcome === 'loss') return <span className="text-bad">{t('Regressed', '退步')}</span>;
+  if (outcome === 'bothPass') return <span>{t('Both pass', '均通过')}</span>;
+  if (outcome === 'bothFail') return <span className="text-bad">{t('Both fail', '均未通过')}</span>;
   if (active && (!row.original || (!row.candidate && !originalOnly))) return <span>{t('Pending', '等待结果')}</span>;
   if (!row.original && !row.candidate) return <span>{t('Not run', '未测')}</span>;
   if (!row.candidate && row.originalVerdict) return <span>{t('Baseline', '对照')} {verdictLabel(row.originalVerdict.status, t)}</span>;
@@ -313,8 +304,8 @@ export default function PreviewCases({ run }: { run: Run }) {
   const row = rows[current];
   const active = !finished(run.stage);
   if (!row && (run.comparisons?.length || !run.trial || run.stage === 'waiting' && !run.original && !run.candidate)) return null;
-  const improvements = rows.filter(item => change(item) === 'improved').length;
-  const regressions = rows.filter(item => change(item) === 'regressed').length;
+  const improvements = rows.filter(item => comparisonOutcome(item) === 'gain').length;
+  const regressions = rows.filter(item => comparisonOutcome(item) === 'loss').length;
   const independent = run.acceptance && new Set(run.coverage?.flatMap(row => row.independent));
   return <section className="grid min-w-0 gap-3" id="preview-cases" aria-labelledby="preview-cases-heading">
     <div className="flex flex-wrap items-center gap-3">

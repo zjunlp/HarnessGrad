@@ -1,4 +1,16 @@
-import type { AcceptanceCondition, AcceptanceProof, AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
+import type { Comparison } from '../../../../../customization/contract';
+import { conditionTitle, type AcceptanceCondition, type AcceptanceProof, type AcceptanceSpace } from '../../../../../customization/src/acceptance-contract.ts';
+
+export function evidenceScope(row: Comparison, condition: AcceptanceCondition | undefined, independent: boolean) {
+  if (row.source === 'history') return 'replay';
+  if (row.kind === 'development') return 'public';
+  if (row.kind !== 'validation' || condition?.kind !== 'behavior') return 'other';
+  const title = conditionTitle(condition);
+  const review = row.review;
+  if (!review?.covers?.includes(title)) return 'other';
+  if (review.independentCoverage && !review.independentCoverage.includes(title)) return 'replay';
+  return independent ? 'independent' : 'other';
+}
 
 type Finding = { condition: AcceptanceCondition; proofs: AcceptanceProof[] };
 

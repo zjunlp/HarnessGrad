@@ -8,9 +8,10 @@ import { useResource } from '../../core/resources';
 import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
 import type { Harness, Run, RunSummary, Status } from '../../../../../customization/contract';
 import PreviewCatalog from './PreviewCatalog';
+import { ContrastPreview, useContrastPreview } from './ContrastPreview';
 import { components, harnessName, incompatibleWith, requiredHarness } from './componentTypes';
 import { CaseFields, ReferenceField } from './PreviewFields';
-import { baselines, changeTrial, checkIssue, harnessOptions, initialInput, startRequest, unusedTools, type Draft, type Edit } from './previewInput';
+import { baselines, changeTrial, checkIssue, componentRequest, harnessOptions, initialInput, startRequest, unusedTools, type Draft, type Edit } from './previewInput';
 import { beginSubmission, completeSubmission, receipts, type Submission } from './previewOperations';
 import PreviewSettingsDialog from './PreviewSettingsDialog';
 import { describeSearch } from './searchStatus';
@@ -91,10 +92,11 @@ export default function PreviewComposer(props: ComposerProps) {
   const [withTrial, setWithTrial] = useState(Boolean(reuseSkill || original.trial || original.expected));
   const [withReference, setWithReference] = useState(Boolean(original.reference));
   const nextCheck = useRef(original.checks.length);
-  const allowChecks = !omitSkill && draft.policy !== 'trial';
+  const contrast = componentRequest(edit, draft.pruneUnusedTools);
+  const allowChecks = !contrast && draft.policy !== 'trial';
   const withCheck = allowChecks && draft.checks.length > 0;
-  const issue = !omitSkill && checkIssue(draft);
-  const history = useResource<RunSummary[]>(runsPath, { enabled: !!parent && !omitSkill });
+  const issue = !contrast && checkIssue(draft);
+  const history = useResource<RunSummary[]>(runsPath, { enabled: !!parent && !contrast });
   const tools = omitSkill ? unusedTools(parent?.skills ?? [], omitSkill) : [];
   const [version, setVersion] = useState(parent?.harnessVersion || '');
   const [choice, setChoice] = useState<Harness | undefined>(parent ? parent.harness ?? 'codex' : undefined);
@@ -154,7 +156,8 @@ export default function PreviewComposer(props: ComposerProps) {
     : unavailable || invalid || (!draft.goal.trim() ? t('Enter a goal', '请填写定制需求')
       : clarify && !draft.reply.trim() ? t('Reply to the question', '请补充问题的答案')
         : reuseSkill && !draft.trial.trim() ? t('Enter a test input', '请填写试用输入') : '');
-  const disabled = !config?.available || busy || status.refreshing || Boolean(requirement);
+  const preview = useContrastPreview(contrast, !status.refreshing && !requirement ? config : undefined);
+  const disabled = !config?.available || busy || status.refreshing || Boolean(requirement) || (!!contrast && !preview.components);
 
   useNavigationGuard(dirty || busy ? () => leaving.current ? null : pending
     ? t('Submission in progress. Leave this page?', '正在提交，确定离开此页吗？')
@@ -246,20 +249,28 @@ export default function PreviewComposer(props: ComposerProps) {
           placeholder={t('Your answer becomes part of the goal. Use the private check fields for validation.',
             '回答会写入需求。验收题和答案请单独填在“独立验收”中。')} />
       </label>}
-      {reuseSkill && draft.reference && !omitSkill && <details className="text-sm text-muted">
+      {reuseSkill && draft.reference && !contrast && <details className="text-sm text-muted">
         <summary>{t('Keep the reference from this version', '沿用此版本的参考资料')}</summary>
         <p className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap rounded-lg bg-inset p-2 [overflow-wrap:anywhere]">{draft.reference}</p>
       </details>}
-      {omitSkill && <div className="grid gap-1">
-        <p className="text-sm font-medium [overflow-wrap:anywhere]">{t('Omit ', '暂时移除 ')}{omitSkill}</p>
+      {contrast && <div className="grid gap-1 text-sm [overflow-wrap:anywhere]">
+        <p>{t('Starting combination', '起始组合')} #{contrast.parentId?.slice(0, 7)}</p>
+        {(contrast.omitSkill ? [contrast.omitSkill] : contrast.variant?.remove)?.map(name =>
+          <p key={name} className="font-medium">{t('Omit ', '暂时移除 ')}{name}</p>)}
+        {contrast.variant?.replace?.map(({ name, catalogId }) =>
+          <p key={name} className="font-medium">{t('Replace ', '替换 ')}{name} → {catalogId}</p>)}
+        {!omitSkill && (contrast.pruneUnusedTools || contrast.variant?.pruneUnusedTools) && <p>
+          {t('Also remove unreferenced tools and services', '一并移除不再被引用的工具或服务')}
+        </p>}
         <p className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-inset p-3">{draft.trial}</p>
         {!!tools.length && tools.length + 1 < (parent?.skills?.length ?? 0) && <label className="mt-2 flex items-start gap-2 text-sm [overflow-wrap:anywhere]">
           <input type="checkbox" id="preview-prune-tools" className="mt-1" disabled={busy} checked={draft.pruneUnusedTools}
             onChange={event => update({ pruneUnusedTools: event.currentTarget.checked })} />
           {t('Also remove unreferenced tools and services', '一并移除不再被引用的工具或服务')} {tools.join(', ')}
         </label>}
+        <ContrastPreview preview={preview} />
       </div>}
-      {withTrial && !omitSkill && <>
+      {withTrial && !contrast && <>
         <CaseFields {...fields} required={reuseSkill} autoFocus={Boolean(reuseSkill || !parent && !draft.trial)}
           onTrial={value => update(changeTrial(original, draft, value))} remove={reuseSkill ? undefined : () => {
             setWithTrial(false);
@@ -281,10 +292,10 @@ export default function PreviewComposer(props: ComposerProps) {
         id="preview-add-another-validation" disabled={busy} onClick={addCheck}>
         <span aria-hidden="true">+</span>{t('Add another check', '再加一条验收')}
       </button>}
-      {!omitSkill && draft.policy === 'trial' && !!draft.checks.length && <p className="field__hint">
+      {!contrast && draft.policy === 'trial' && !!draft.checks.length && <p className="field__hint">
         {t('Private checks are saved in the form and excluded from this trial.', '本次不提交验收题，切回其他目标可继续编辑。')}
       </p>}
-      {parent && !omitSkill && <div className="flex flex-wrap items-center gap-2 text-sm">
+      {parent && !contrast && <div className="flex flex-wrap items-center gap-2 text-sm">
         <label htmlFor="preview-baseline" className="field__label">{t('Compare against', '对照版本')}</label>
         <Select id="preview-baseline" aria-label={t('Baseline', '对照版本')} value={draft.baselineId}
           className="input min-w-0 flex-1 text-sm" detailsInMenu disabled={busy || history.loading}
@@ -299,14 +310,14 @@ export default function PreviewComposer(props: ComposerProps) {
           ]} />
         {history.error && <button type="button" className="btn btn--sm" onClick={history.refresh}>{t('Reload versions', '重载版本')}</button>}
       </div>}
-      {!pending && <SubmissionRecovery parentId={parent?.id} />}
+      {!pending && <SubmissionRecovery parentId={contrast?.parentId ?? parent?.id} />}
       {(error || unavailable) && <div className="error flex flex-wrap items-center justify-between gap-2" role="alert">
         {error || unavailable}
         {unavailable && <button type="button" className="btn btn--sm" onClick={status.refresh}>{t('Retry', '重试')}</button>}
       </div>}
       {invalid && <span role="status" className="field__hint">{invalid}</span>}
       <div className="preview-toolbar">
-        {!withTrial && !omitSkill && <button type="button" id="preview-add-trial"
+        {!withTrial && !contrast && <button type="button" id="preview-add-trial"
           className="btn btn--ghost" disabled={busy} onClick={() => setWithTrial(true)}>
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
             strokeWidth="1.5" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
@@ -328,7 +339,7 @@ export default function PreviewComposer(props: ComposerProps) {
           </svg>
           {t('Private check', '验收题')}
         </button>}
-        {!omitSkill && <Select id="preview-policy" aria-label={t('Evaluation goal', '验收目标')}
+        {!contrast && <Select id="preview-policy" aria-label={t('Evaluation goal', '验收目标')}
           className="btn btn--ghost min-w-0 text-muted" detailsInMenu value={draft.policy} options={policyOptions(t)}
           disabled={busy} onValueChange={value => {
             if (value === 'repair') setWithTrial(true);
@@ -339,7 +350,7 @@ export default function PreviewComposer(props: ComposerProps) {
             {reading ? t('Reading file…', '正在读文件…') : t('Starting…', '正在启动…')}
           </span>}
           {config && <Select id="preview-harness" aria-label={t('Harness', '底座')} detailsInMenu
-            className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
+            className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!contrast}
             value={harness} onValueChange={value => {
               setChoice(value as Harness);
               setVersion(value === (parent?.harness ?? 'codex') ? parent?.harnessVersion ?? '' : '');
@@ -351,7 +362,7 @@ export default function PreviewComposer(props: ComposerProps) {
                 return { value: id, label: harnessName(id), detail, disabled: !versions.length || !!detail };
               })]} />}
           {selected && <Select id="preview-version" aria-label={t(`Installed ${label} version`, `已安装的 ${label} 版本`)}
-            className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!omitSkill}
+            className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!contrast}
             value={selected} onValueChange={value => { setVersion(value); update({ baselineId: '' }); }}
             options={[...(missing ? [{ value: selected, label: selected, disabled: true }] : []),
               ...versions.map(value => ({ value, label: value }))]} />}
@@ -413,7 +424,7 @@ export default function PreviewComposer(props: ComposerProps) {
     </h2>
     <p className="mt-1 mb-4 text-sm text-muted">{clarify
       ? t('Add your answer to continue this project.', '回答下面的问题，继续本项目。')
-      : omitSkill ? t('Keep the original input and other components unchanged.', '保持原试用输入和其余组件不变。')
+      : contrast ? t('Rerun the same checks on the original and modified combinations.', '用相同的检查重新对比原组合和调整后的组合。')
         : reuseSkill ? t('Compare this version on a new input using the same components.', '沿用这个版本的组件，换一条输入做对比。')
           : t('Revise this version. Earlier runs stay in project history.', '在这个版本上继续修改，原记录会保留在项目历史里。')}</p>
     {form}

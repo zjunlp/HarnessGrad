@@ -26,7 +26,7 @@ export function contrastPlan(items: Component[], edits: ReadonlyMap<string, stri
     const entry = id && catalog.find(c => c.id === id);
     return entry ? { name: item.name, kind: item.kind, requires: entry.component?.requires } : item;
   });
-  const removed = removedComponents(proposed, remove, true);
+  const removed = removedComponents(proposed, remove, true, items);
   const orphans = [...removed].slice(remove.length);
   const pruneUnusedTools = prune && orphans.length > 0;
   const hidden = pruneUnusedTools ? removed : new Set(remove);

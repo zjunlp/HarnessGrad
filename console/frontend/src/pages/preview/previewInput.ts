@@ -130,20 +130,39 @@ export function changeTrial(original: Draft, current: Draft, trial: string): Par
   return trial !== current.trial && inherited ? { trial, expected: '', exact: false } : { trial };
 }
 
-export function startRequest(input: Draft, { parent, reuseSkill, omitSkill, clarify }: Edit,
-  harnessVersion: string, replyLabel: string, harness: Harness | undefined = parent?.harness): StartRequest {
+// A failed comparison already contains the modified components. Its parent
+// owns the full combination, the original cases and their exact grading rules.
+export function componentRequest({ parent, reuseSkill, omitSkill }: Edit, pruneUnusedTools = false): StartRequest | undefined {
+  if (!parent || !reuseSkill) return;
+  const retry = !omitSkill && (parent.stage === 'failed' || parent.stage === 'cancelled') &&
+    (parent.variant || parent.omitSkill);
+  if (!omitSkill && !retry) return;
+  const remove = omitSkill ?? parent.omitSkill;
+  const prune = omitSkill ? pruneUnusedTools : parent.pruneUnusedTools;
+  return {
+    reuseSkill: true, parentId: retry ? parent.parentId : parent.id,
+    goal: parent.goal, trial: parent.trial, harnessVersion: parent.harnessVersion,
+    ...(parent.harness && { harness: parent.harness }),
+    ...(parent.fileTask && { fileTask: parent.fileTask }),
+    ...(remove ? { omitSkill: remove, ...(prune && { pruneUnusedTools: true }) } : { variant: parent.variant }),
+  };
+}
+
+export function startRequest(input: Draft, edit: Edit,
+  harnessVersion: string, replyLabel: string, harness: Harness | undefined = edit.parent?.harness): StartRequest {
+  const contrast = componentRequest(edit, input.pruneUnusedTools);
+  if (contrast) return contrast;
+  const { parent, reuseSkill, clarify } = edit;
   const { goal, reply, trial, expected, exact, reference, checks, files } = input;
-  const [validation, ...additionalValidations] = omitSkill || input.policy === 'trial' ? []
+  const [validation, ...additionalValidations] = input.policy === 'trial' ? []
     : checks.map(({ prompt, expected, exact, files }) => files
       ? { prompt, expected: '', fileTask: fileTask(files) } : { prompt, expected, exact });
   return {
     goal: clarify ? [goal, parent?.question, replyLabel + '\n' + reply.trim()].filter(Boolean).join('\n\n') : goal,
     ...(parent && { parentId: parent.id }),
     ...(reuseSkill && { reuseSkill: true }),
-    ...(omitSkill && { omitSkill }),
-    ...(omitSkill && input.pruneUnusedTools && { pruneUnusedTools: true }),
-    ...(!omitSkill && { policy: input.policy }),
-    ...(!omitSkill && parent && input.baselineId && { baselineId: input.baselineId }),
+    policy: input.policy,
+    ...(parent && input.baselineId && { baselineId: input.baselineId }),
     ...(harnessVersion && { harnessVersion }),
     ...(harness && { harness }),
     ...(trial.trim() && { trial }),
