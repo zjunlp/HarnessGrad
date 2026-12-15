@@ -109,11 +109,12 @@ function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 'round'
   </details>;
 }
 
-function ConditionStatus({ status }: { status: AcceptanceCondition['status'] }) {
+function ConditionStatus({ status, deferred }: { status: AcceptanceCondition['status']; deferred?: boolean }) {
   const { t } = useI18n();
   const label = {
     passed: t('Passed', '通过'), failed: t('Failed', '未通过'),
-    missing: t('Not checked', '缺测'), unverified: t('Insufficient evidence', '依据不足'),
+    missing: deferred ? t('Deferred', '暂缓核对') : t('Not checked', '缺测'),
+    unverified: t('Insufficient evidence', '依据不足'),
     error: t('Check error', '核对出错'), clarify: t('Needs your input', '需要你确认'),
   }[status];
   return <span className={'text-xs font-medium ' +
@@ -173,6 +174,10 @@ export function PreviewAcceptance({ run, space, round }: Props) {
           '运行完成后可查看验收用例和核对依据。')}</p>
       </> : <>
         {space.summary && space.summary !== run.conclusion && <p className="whitespace-pre-wrap">{space.summary}</p>}
+        {space.deferred && space.deferred.length > 0 && <p className="text-muted">{t(
+          `Returned for revision after a confirmed failure. Conditions left to check: ${space.deferred.length}.`,
+          `已确认问题并交回修改。本版还有 ${space.deferred.length} 项尚未核对。`,
+        )}</p>}
         {!space.conditions.length && <p className="text-warn">{t('No conditions recorded.', '尚未记录验收条件。')}</p>}
         {mixed && <label className="flex w-fit cursor-pointer items-center gap-2 text-xs">
           <input type="checkbox" checked={attentionOnly} onChange={event => setAttentionOnly(event.currentTarget.checked)} />
@@ -187,7 +192,7 @@ export function PreviewAcceptance({ run, space, round }: Props) {
               {checks.map(({ condition, proofs }) => <li className="grid min-w-0 gap-1 border-s-2 border-line ps-3"
                 key={condition.id} data-condition={condition.status}>
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <ConditionStatus status={condition.status} />
+                  <ConditionStatus status={condition.status} deferred={space.deferred?.includes(condition.id)} />
                   {condition.description !== requirement && <span className="min-w-0 flex-[1_1_18rem] whitespace-pre-wrap">
                     {condition.description}
                   </span>}

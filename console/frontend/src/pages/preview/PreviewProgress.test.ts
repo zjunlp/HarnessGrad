@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { runnerImport } from 'vite';
+import type { Activity, Run, Stage } from '../../../../../customization/contract';
+
+const { module: { default: PreviewRun } } = await runnerImport<typeof import('./PreviewRun')>(
+  fileURLToPath(new URL('./PreviewRun.tsx', import.meta.url)), {
+    plugins: [{
+      name: 'preview-ssr',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id.endsWith('.css')) return '\0test-css';
+      },
+      load(id) {
+        if (id === '\0test-css') return 'export {};';
+        if (id.endsWith('/core/navigation.ts')) return 'export const navigate = () => {};';
+        if (id.endsWith('/core/preferences.tsx')) return 'export const useI18n = () => ({ language: "en", t: en => en });';
+      },
+    }],
+  },
+);
+
+const started: Activity = { role: 'planner', at: 2000, text: 'model event', model: { phase: 'started' } };
+const action: Activity = { role: 'planner', at: 1500, text: 'listed plugins' };
+function render(activities: Activity[], stage: Stage = 'planning', firstTurn = false, clock: Partial<Run> = {}) {
+  const run: Run = {
+    id: 'fixture', stage, title: 'Fixture', goal: 'Task', createdAt: 1000, updatedAt: 3000, activities,
+    mode: 'offline', harnessVersion: 'test', planner: 'fixture', actor: 'fixture', ...clock,
+    steps: firstTurn ? [] : [{
+      tool: 'list_plugins', summary: 'listed plugins', startedAt: 1100, endedAt: 1500, outcome: 'done',
+    }],
+  };
+  return renderToStaticMarkup(createElement(PreviewRun, {
+    run, onCreated() {}, control() {}, activate() {}, activating: false,
+  }));
+}
+
+test('an early review separates deferred conditions from other missing evidence', () => {
+  const item = { requirement: 'Order', method: 'Observe', description: 'Order', status: 'missing' as const };
+  const html = render([], 'ready', true, {
+    rounds: [{
+      at: 2000, candidate: 1, feedback: 'Revise', comparisons: [],
+      acceptance: {
+        id: 'review', startedAt: 1200, updatedAt: 2000, status: 'completed', candidate: 1,
+        notes: [], cases: [], proofs: [], deferred: ['C2'],
+        conditions: [{ ...item, id: 'C1', status: 'failed' }, { ...item, id: 'C2' }, { ...item, id: 'C3' }],
+      },
+    }],
+  });
+  assert.match(html, /Conditions left to check: 1/);
+  assert.equal(html.match(/>Deferred</g)?.length, 1);
+  assert.equal(html.match(/>Not checked</g)?.length, 1);
+});
+
+test('queue time, accumulated work and deadlines are distinct on the run page', (t) => {
+  t.mock.method(Date, 'now', () => 6200);
+  const queued = render([], 'queued', true);
+  assert.match(queued, /Queued for 3s/);
+  assert.doesNotMatch(queued, /Total runtime|Time left/);
+  const running = render([started], 'planning', true, { elapsedMs: 60200, resumedAt: 4000, deadlineAt: 14000 });
+  assert.match(running, /Total runtime 1m 2s/);
+  assert.match(running, /Time left this session 8s/);
+  assert.doesNotMatch(render([started]), /Time left/);
+});
+
+test('the default panel shows a single live wait before and after the first tool, including during review', (t) => {
+  t.mock.method(Date, 'now', () => 6200);
+  const concurrent = render([action, started, { at: 3000, role: 'reviewer', text: 'review progress' }]);
+  assert.match(concurrent, /id="preview-current-activity"[^]*?review progress/);
+  for (const html of [render([started], 'planning', true), render([action, started]), concurrent]) {
+    assert.equal(html.match(/Waiting for a model response \(4s\)/g)?.length, 1);
+    assert.doesNotMatch(html, /model event/);
+  }
+  assert.doesNotMatch(render([action]), /preview-current-activity|preview-model-wait/);
+});
+
+test('reply, failure and interruption end the live indicator without losing request history', () => {
+  for (const phase of ['completed', 'failed'] as const) {
+    const html = render([action, started, { ...started, at: 3200, model: { phase, durationMs: 1200 } }]);
+    assert.doesNotMatch(html, /preview-model-wait/);
+    assert.match(html, phase === 'completed' ? /Model replied after 1\.2s/ : /Model request failed after 1\.2s/);
+  }
+  for (const stage of ['pausing', 'paused', 'queued', 'failed', 'cancelled'] as const) {
+    assert.doesNotMatch(render([started], stage), /preview-model-wait/);
+  }
+  const resumed = render([started, { at: 2200, role: 'service', text: 'resumed' }, action]);
+  assert.doesNotMatch(resumed, /preview-model-wait/);
+});

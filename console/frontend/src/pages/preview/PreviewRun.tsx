@@ -4,9 +4,9 @@ import { SelectChevron } from '../../components/primitives/Select';
 import { Timeline, TimelineItem, TimelineMarker } from '../../components/primitives/Timeline';
 import { useI18n } from '../../core/preferences';
 import { EditDialog, Models, policyOptions } from './PreviewComposer';
-import type { AgentStep, Comparison, Run } from '../../../../../customization/contract';
+import type { Activity, AgentStep, Comparison, Run } from '../../../../../customization/contract';
 import { finished, problem, runHref, runsPath, stageLabel, type RunControl } from './service';
-import { canResume, elapsedTime } from './previewState';
+import { canResume, runClock } from './previewState';
 import { PreviewCoverage } from './PreviewCoverage';
 import { PreviewAnalysis } from './PreviewAnalysis';
 import { PreviewFindings } from './PreviewFindings';
@@ -27,19 +27,27 @@ type RunProps = {
   onCreated: (run: Run) => void;
 };
 
-function Elapsed({ run }: { run: Run }) {
-  const { t } = useI18n();
-  const active = !finished(run.stage);
+function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!active) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [active]);
-  const seconds = Math.floor(elapsedTime(run, now) / 1000);
-  const minutes = Math.floor(seconds / 60);
-  return <span className="text-sm text-muted tabular-nums">
-    {minutes > 0 && minutes + t('m ', ' 分 ')}{seconds % 60}{t('s', ' 秒')}
+  return now;
+}
+
+function Elapsed({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const clock = runClock(run, useNow(!finished(run.stage)));
+  const duration = (seconds: number) => {
+    const minutes = Math.floor(seconds / 60);
+    return (minutes > 0 ? minutes + t('m ', ' 分 ') : '') + seconds % 60 + t('s', ' 秒');
+  };
+  return <span className="flex flex-wrap gap-x-3 text-sm text-muted tabular-nums">
+    {clock.waiting != null && <span>{t('Queued for ', '已排队 ')}{duration(clock.waiting)}</span>}
+    {(clock.waiting == null || clock.elapsed > 0) && <span>{t('Total runtime ', '累计运行 ')}{duration(clock.elapsed)}</span>}
+    {clock.remaining != null && <span>{t('Time left this session ', '本次剩余 ')}{duration(clock.remaining)}</span>}
   </span>;
 }
 
@@ -153,6 +161,24 @@ function AgentActions({ steps, active, time }: {
   </Timeline>;
 }
 
+// Background research and review can report progress while the main request is still in flight.
+function currentModelWait(run: Run) {
+  if (finished(run.stage) || run.stage === 'queued' || run.stage === 'pausing') return;
+  for (let i = run.activities.length - 1; i >= 0; i--) {
+    const item = run.activities[i];
+    if (item.role === 'service') return;
+    if (item.role === 'planner' && item.model) return item.model.phase === 'started' ? item : undefined;
+  }
+}
+
+function ModelWait({ since }: { since: number }) {
+  const { t } = useI18n();
+  const seconds = Math.max(0, Math.floor((useNow(true) - since) / 1000));
+  return <span id="preview-model-wait" className="tabular-nums">
+    {t(`Waiting for a model response (${seconds}s)`, `正在等待模型回复，已等 ${seconds} 秒`)}
+  </span>;
+}
+
 function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' | 'control' | 'pending' | 'controlError'>) {
   const { language, t } = useI18n();
   const active = !finished(run.stage);
@@ -167,6 +193,15 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
   const expanded = panel ?? (active ? latest ? 'steps' : 'activity' : 'closed');
   const time = new Intl.DateTimeFormat(language, { timeStyle: 'medium', hour12: false });
   const activity = run.activities.at(-1);
+  const waiting = currentModelWait(run);
+  function activityText({ model, text }: Activity) {
+    if (!model) return text;
+    if (model.phase === 'started') return t('Requested a model response', '已请求模型回复');
+    const seconds = (model.durationMs / 1000).toLocaleString(language, { maximumFractionDigits: 1 });
+    return model.phase === 'completed'
+      ? t(`Model replied after ${seconds}s`, `已收到模型回复，耗时 ${seconds} 秒`)
+      : t(`Model request failed after ${seconds}s`, `模型请求失败，耗时 ${seconds} 秒`);
+  }
   const roles = {
     service: t('Service', '系统'), planner: t('Planner', '定制'), reviewer: t('Reviewer', '核对'),
     original: run.omitSkill || run.variant ? t('Full set', '完整组合') : run.baselineId ? t('Baseline', '对照版') : t('Before', '定制前'),
@@ -215,6 +250,12 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
         {pending === 'resume' ? t('Resuming…', '正在继续…') : t('Resume from checkpoint', '从断点继续')}
       </button>}
     </div>
+    {waiting && expanded !== 'activity' &&
+      <div className="flex items-baseline gap-2 text-sm">
+        <time className="text-xs tabular-nums text-muted">{time.format(waiting.at)}</time>
+        <span className="text-muted">{roles.planner}</span>
+        <ModelWait since={waiting.at} />
+      </div>}
     {active && expanded !== 'activity' && activity && activity.role !== 'planner' &&
       <div id="preview-current-activity" className="flex min-w-0 items-baseline gap-2 text-sm">
         <time className="text-xs tabular-nums text-muted">{time.format(activity.at)}</time>
@@ -237,7 +278,10 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
             <time className="text-xs text-muted tabular-nums">{time.format(activity.at)}</time>
             <span className="min-w-16 text-xs font-medium text-muted">{roles[activity.role]}</span>
-            <span className="flex-[1_1_16rem] whitespace-pre-wrap">{activity.text}</span>
+            <span className="flex-[1_1_16rem] whitespace-pre-wrap">
+              {activity === waiting && expanded === 'activity'
+                ? <ModelWait since={activity.at} /> : activityText(activity)}
+            </span>
           </div>
         </TimelineItem>)}
       </Timeline>

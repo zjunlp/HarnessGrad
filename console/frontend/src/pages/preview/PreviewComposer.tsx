@@ -382,6 +382,9 @@ export default function PreviewComposer(props: ComposerProps) {
           {t('Try an example', '填入示例')}
         </button>}
       {config && <Models config={config} />}
+      {config?.timeoutMs != null && <span>
+        {t(`Time limit per start or resume: ${config.timeoutMs / 1000}s`, `每次启动或继续运行限时 ${config.timeoutMs / 1000} 秒`)}
+      </span>}
       <button type="button" id="preview-environment-trigger" aria-haspopup="dialog" disabled={busy}
         className="btn btn--ghost btn--sm rounded-full text-muted" onClick={() => setSettingsOpen(true)}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">

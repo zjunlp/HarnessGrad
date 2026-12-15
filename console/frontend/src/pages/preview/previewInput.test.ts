@@ -86,7 +86,7 @@ test('rejects incomplete private rows and overlap with the trial or another priv
   assert.equal(checkIssue({ ...draft, checks: [check, { ...check, prompt: 'Ｂ\n   A' }] }), 'duplicate');
 });
 
-const { canResume, finished, newest, elapsedTime } =
+const { canResume, finished, newest, elapsedTime, runClock } =
   await import(new URL('./previewState.ts', import.meta.url).href) as typeof import('./previewState');
 
 test('harness installations come from service status, with only installed versions selectable', () => {
@@ -291,6 +291,17 @@ test('the queue clock excludes waiting time for new and resumed jobs', () => {
   assert.equal(elapsedTime(queued, 120000), 0);
   assert.equal(elapsedTime({ ...queued, elapsedMs: 2400 }, 120000), 2400);
   assert.equal(elapsedTime({ ...queued, elapsedMs: 2400, resumedAt: 119000 }, 120000), 3400);
+});
+
+test('queue time, total runtime and an optional deadline are separate after resume', () => {
+  const waiting = { ...parent, stage: 'queued' as const, updatedAt: 1000, elapsedMs: 61000 };
+  assert.deepEqual(runClock(waiting, 11000), { elapsed: 61, waiting: 10, remaining: undefined });
+  const active = { ...waiting, stage: 'planning' as const, updatedAt: 11000, resumedAt: 11000 };
+  assert.equal(runClock(active, 11500).remaining, undefined);
+  const limited = { ...active, deadlineAt: 16000 };
+  assert.deepEqual(runClock(limited, 12100), { elapsed: 62, waiting: undefined, remaining: 4 });
+  assert.equal(runClock(limited, 17000).remaining, 0);
+  assert.equal(runClock({ ...limited, stage: 'paused' }, 13000).remaining, undefined);
 });
 
 const { componentLabel, componentUsage, usageLabel, requiredHarness, incompatibleWith, matchesComponent, deliveryConfigs } =

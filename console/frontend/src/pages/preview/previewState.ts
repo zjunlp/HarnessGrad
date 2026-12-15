@@ -22,3 +22,14 @@ export function elapsedTime(run: Run, now: number) {
   if (finished(run.stage)) return run.elapsedMs ?? Math.max(0, run.updatedAt - run.createdAt);
   return (run.elapsedMs ?? 0) + Math.max(0, Math.max(now, run.updatedAt) - (run.resumedAt ?? run.createdAt));
 }
+
+export function runClock(run: Run, now: number) {
+  const current = Math.max(now, run.updatedAt);
+  const queued = run.stage === 'queued';
+  return {
+    elapsed: Math.floor(elapsedTime(run, current) / 1000),
+    waiting: queued ? Math.floor((current - run.updatedAt) / 1000) : undefined,
+    remaining: !queued && !finished(run.stage) && run.deadlineAt != null
+      ? Math.max(0, Math.ceil((run.deadlineAt - current) / 1000)) : undefined,
+  };
+}
