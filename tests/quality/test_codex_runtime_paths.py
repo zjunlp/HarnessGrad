@@ -92,8 +92,7 @@ def test_template_contains_no_local_installation_and_requires_preparation(tmp_pa
 
 
 @pytest.mark.parametrize("native_status", [0, 1])
-def test_candidate_plugin_probe_prepares_codex_without_starting_the_model(installed, tmp_path,
-                                                                  monkeypatch, native_status):
+def test_candidate_plugin_activation_gates_codex_task(installed, tmp_path, monkeypatch, native_status):
     harness, program, _ = installed
     market = harness / "plugins" / "fixture-market"
     (market / ".agents" / "plugins").mkdir(parents=True)
@@ -118,14 +117,22 @@ def test_candidate_plugin_probe_prepares_codex_without_starting_the_model(instal
         code = native_status if command[:2] == ["plugin", "add"] else 0
         return subprocess.CompletedProcess(argv, code, stdout="{}", stderr="private native diagnostics")
 
-    def unexpected_model(*args, **kwargs):
-        pytest.fail("resource activation probe must not launch the Codex model")
+    # The prepared executable is the local fixture created by native().
+    start = subprocess.Popen
+    launches = []
+
+    def start_fixture(argv, **kwargs):
+        assert argv[0] == str(program)
+        launches.append(argv)
+        return start(argv, **kwargs)
 
     monkeypatch.setattr(adapter.subprocess, "run", install_plugin)
-    monkeypatch.setattr(adapter.subprocess, "Popen", unexpected_model)
-    work = tmp_path / "probe"
-    assert adapter.run({"plugin_activation_probe": True}, work) == native_status
+    monkeypatch.setattr(adapter.subprocess, "Popen", start_fixture)
+    monkeypatch.delenv("HG_AGENT_CODEX_FIXTURE_PROBES", raising=False)
+    work = tmp_path / "task"
+    assert adapter.run({"goal": "Use the fixture CLI"}, work) == native_status
     assert commands == [["plugin", "marketplace"], ["plugin", "add"]]
+    assert len(launches) == (0 if native_status else 1)
     trace = (work / "trace.jsonl").read_text()
     marker, = [row["codex_plugin_activation"] for line in trace.splitlines()
                if "codex_plugin_activation" in (row := json.loads(line))]
@@ -135,7 +142,7 @@ def test_candidate_plugin_probe_prepares_codex_without_starting_the_model(instal
         assert not (work / "answer.txt").exists()
     else:
         assert marker == {"status": "ready"}
-        assert (work / "answer.txt").read_text() == "OK\n"
+        assert json.loads((work / "answer.txt").read_text()) == {"version": "fixture-1", "readable": []}
     assert "private native diagnostics" not in trace
 
 
