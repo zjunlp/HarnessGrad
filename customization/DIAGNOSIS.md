@@ -23,6 +23,27 @@ The agent submits a hypothesis with `propose_candidate` before testing a new des
 
 The cited version must have actually answered each cited public example. The source version defaults to the current candidate. Repeating an identical combination preserves its prior results and original hypothesis. A prediction remains a proposal even if the next run passes.
 
+## Revising a small part of a component
+
+Use `inspect_skill` and `read_skill_file` for a catalog original. Use `read_candidate` with a candidate number and component name for a tested version. With no path it returns the instructions and the list of attachments. Supplying a path reads that file. Reading a version leaves the active candidate and its results unchanged.
+
+The following fragment of a `propose_candidate` request corrects an inclusive threshold. Use a real catalog ID returned by inspection. Include the reason, hypothesis and the rest of the desired combination in the same proposal.
+
+```json
+{
+  "edit": [{
+    "from": "example/filter@1.0.0",
+    "name": "project-filter",
+    "summary": "Flag measurements equal to the stated limit.",
+    "changes": [{"path": "scripts/screen.py", "before": "raw > limit", "after": "raw >= limit"}]
+  }]
+}
+```
+
+A catalog edit produces a new component with its own name and a reference to the original. For a local component, use its current name as `from` and omit `name`. Each fragment must match exactly once in the original file. Edits cannot overlap. An empty replacement removes a fragment. Editable content includes the body of `SKILL.md`, existing Python scripts under `scripts/`, reference files and templates. The original license, untouched files and dependency declarations stay in place. Declare newly invoked helpers with `requires`. Use `author` for a new file or a structural rewrite. Script validation and trial checks still apply.
+
+When a hypothesis names a previously tested candidate, the response includes a `revision` comparison against that candidate alongside the baseline diagnosis. It pairs existing results for the same public examples. The agent can request missing measurements with `check_candidate`. Multiple simultaneous changes support a conclusion about the combination only.
+
 ## Independent review and probes
 
 `review_implementation({"candidate":1})` starts a fresh Pi session with the configured customization model. A `focus` string can direct it to a specific risk. The reviewer receives the goal, reference, harness, component contents and paired public results for the requested version. The only tool available submits a review. It cannot run scripts, see the writer's conversation or hypothesis, read a prior review, or inspect private evaluation cases. Findings must identify a real file in the submitted component.

@@ -230,11 +230,20 @@ test(
       ['ask_user', { question: '确认复核条件的适用范围？' }],
       ['review_implementation', { candidate: 1 }],
       ['add_probe', { review: 1, finding: 1 }],
+      ['read_candidate', { candidate: 1, name }],
       [
         'propose_candidate',
         {
           reason: '修正条件顺序。',
-          author: [{ ...author, body: '先判断复核，标注 H。否则取货写 Q。' }],
+          edit: [
+            {
+              from: name,
+              summary: '复核优先。',
+              changes: [
+                { path: 'SKILL.md', before: author.body, after: '先判断复核，标注 H。否则取货写 Q。' },
+              ],
+            },
+          ],
           hypothesis: revision,
         },
       ],
@@ -387,5 +396,14 @@ test(
       ],
     )
     assert.equal(ctx.run.selectedAttempt, 2)
+    const comparison = ctx.run.contrasts?.[0]
+    assert.equal(comparison?.candidate, 2)
+    assert.equal(comparison?.report.control, 1)
+    assert.deepEqual(
+      comparison?.report.checks.map((item) => item.outcome),
+      ['bothPass', 'gain'],
+    )
+    assert.match(JSON.stringify(requests.at(-1)?.messages), /revision/)
+    assert.equal(ctx.run.steps?.find((s) => s.tool === 'read_candidate')?.outcome, 'done')
   },
 )

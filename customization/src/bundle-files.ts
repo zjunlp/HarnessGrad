@@ -75,6 +75,11 @@ export function skillRuntimeFields(markdown: string) {
   return [...header.matchAll(fields)].map((match) => match[1].toLowerCase())
 }
 
+// Keep original line endings and whitespace for exact edits and comparisons.
+export function skillHeader(markdown: string) {
+  return /^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(markdown)?.[0]
+}
+
 export function skillBody(markdown: string) {
   const lines = markdown.replace(/^\uFEFF/, '').split(/\r?\n/)
   const end = lines.indexOf('---', 1)

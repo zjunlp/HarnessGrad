@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Answer, CatalogEntry, Check, Harness, Skill, Verdict } from '../contract.ts'
+import { editSchema, editComponent } from './component-edit.ts'
 import { packageChoices, projectPlugin } from './plugins.ts'
 import { readSkill, searchSkills } from './catalog.ts'
 import type { RunCatalog } from './run-catalog.ts'
 import { supportsHarness } from './component-selection.ts'
-import { isPythonHelper, isNodeHelper } from './bundle-files.ts'
+import { isPythonHelper, isNodeHelper, skillBody } from './bundle-files.ts'
 import type { Model } from './config.ts'
 import { privateContent } from './planner-data.ts'
 import { assembleComponents } from './components.ts'
@@ -99,7 +100,13 @@ function checkForCopies(
 
 function references(choices: string[] | undefined, description: string, enumerate = true) {
   const items = choices?.length && enumerate ? { type: 'string', enum: choices } : { type: 'string' }
-  return { type: 'array', items, uniqueItems: true, description, ...(choices?.length === 0 && { maxItems: 0 }) }
+  return {
+    type: 'array',
+    items,
+    uniqueItems: true,
+    description,
+    ...(choices?.length === 0 && { maxItems: 0 }),
+  }
 }
 
 type ToolInput = {
@@ -172,7 +179,7 @@ function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
     authoredPlugin: {
       type: 'object',
       description:
-        '将本次 author 中的相关组件编为一个项目插件。只填写项目插件名与发行版本，不得冒充第三方来源。',
+        '将本次 author 或 edit 中的相关组件编为一个项目插件。只填写项目插件名与发行版本，不得冒充第三方来源。',
       additionalProperties: false,
       required: ['name', 'version'],
       properties: { name: { type: 'string' }, version: { type: 'string' } },
@@ -183,6 +190,7 @@ function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
       // Avoid sending the entire history with every request. load enforces the snapshot.
       !fixed?.entries.some((entry) => entry.historical && !fixed.incompatible.has(entry.id)),
     ),
+    edit: editSchema,
     author: {
       type: 'array',
       items: { ...author, properties: authorFields },
@@ -207,10 +215,15 @@ function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
     const retain = list(result.retain)
     const selected = list(result.catalogIds)
     const drafts = list(result.author)
+    const edits = list(result.edit)
     let group
     if (result.authoredPlugin !== undefined) {
       const plugin = result.authoredPlugin as { name: string; version: string }
-      if (!drafts.length || !plugin || Object.keys(plugin).some((key) => key !== 'name' && key !== 'version'))
+      if (
+        (!drafts.length && !edits.length) ||
+        !plugin ||
+        Object.keys(plugin).some((key) => key !== 'name' && key !== 'version')
+      )
         throw new Error('请为新编组件提供项目插件的名称和版本。')
       group = projectPlugin(plugin.name, plugin.version)
     }
@@ -232,6 +245,18 @@ function proposal(input: ToolInput, baseline?: Skill[], rules: string[] = []) {
       }
     }
     for (const id of selected) selectedSkills.push(load(text(id)))
+    for (const edit of edits) {
+      const skill = editComponent(edit, available, reserved, load)
+      if (group) skill.plugin = group
+      if (privateContent(skill, model.apiKey)) throw new Error('编辑内容可能包含敏感信息。')
+      checkForCopies(
+        { description: '', body: skillBody(skill.markdown), summary: skill.summary },
+        input.examples,
+        rules,
+        skill.files,
+      )
+      selectedSkills.push(skill)
+    }
     for (const item of drafts) {
       if (harness === 'pi' && (item as Skill | null)?.kind === 'mcp')
         throw new Error('MCP 仅支持 Codex。Pi 可使用 tool 共享 Python 脚本。')
@@ -344,7 +369,7 @@ export function designTool(input: ToolInput): DecisionInput['tool'] & {
   return {
     name: 'propose_candidate',
     description:
-      '提交完整组合。retain 按名称保留，catalogIds 选单项，pluginIds 选目录中的整组组件，authoredPlugin 可为多项自编组件命名和版本化。author 新增、同名修订或用 deriveFrom 改名派生。按需分别选项目指令、资料、模板、技能、共享工具或 Codex MCP。必需依赖自动补齐，其余未选组件移除。禁止复制案例、答案或私有原始文件。',
+      '提交完整组合。retain 按名称保留，catalogIds 选单项，pluginIds 选目录中的整组组件，authoredPlugin 可为多项自编组件命名和版本化。edit 精确替换片段，author 新增、同名修订或用 deriveFrom 改名派生。按需分别选项目指令、资料、模板、技能、共享工具或 Codex MCP。必需依赖自动补齐，其余未选组件移除。禁止复制案例、答案或私有原始文件。',
     parameters: { type: 'object', properties, required: ['reason'], additionalProperties: false },
     parse,
   }
