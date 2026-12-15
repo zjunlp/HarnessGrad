@@ -93,6 +93,10 @@ By default each action waits for its result. The session also offers the followi
 - Call `list_research_jobs` for IDs, tool names, status and timestamps. `wait_research_job` takes `id` and optional `waitMs`. Omitting the wait retrieves the result once the job finishes. Status values are `running`, `done`, `error` and `cancelled`.
 - Use `cancel_research_job` with one ID to stop its request, parser or computation. A pause, cancellation or session exit aborts outstanding jobs and waits for their cleanup. Work completed before that point remains in the run's evidence. Background workers and in-memory search results do not survive a session restart.
 
+Within one session, `search_web` and `search_public_web` each reuse successful pages for the same normalized query and offset. Concurrent lookups share the request. Cancelling one job leaves the request running for any other readers. The service rechecks the query and returned links against current privacy rules on every use. Pass `refresh: true` to request a fresh page. If that request fails, the previous successful page remains available. A repeated lookup provides no independent evidence.
+
+When the same tool returns identical text for identical arguments, the model request keeps the first full result. Later copies can use a shorter `sameOutputAs` reference with the earlier call ID and result position in that request. Pi retains the complete tool history. The service still executes each call and records its outcome.
+
 ## From a question to evidence
 
 1. Use `search_web` with public academic terms such as `tide gauge calibration`. This uses the [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) and its [abstract filter](https://www.crossref.org/documentation/retrieve-metadata/rest-api/rest-api-filters/). Pass the returned `nextOffset` as `offset` to continue the query. Send an exact DOI link from these results to `fetch_source`. It verifies the DOI and saves the deposited abstract as plain text. This does not establish that anyone read the full paper.

@@ -2,6 +2,7 @@ import type { PlannerReply, PlannerRequest } from './planner.ts'
 import type { ToolResponse, WorkerEvent } from './session-tools.ts'
 import { nativeTranscript, type NativeSearchEvent } from './native-events.ts'
 import { privateContent } from './planner-data.ts'
+import { compactToolResults } from './planner-history.ts'
 
 type Turn = {
   message: {
@@ -168,7 +169,8 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
         delete payload.max_tokens
         delete payload.max_completion_tokens
       }
-      return { ...payload, [key]: transcript ? transcript.restore(sanitized) : sanitized }
+      const history = finish ? compactToolResults(sanitized) : sanitized
+      return { ...payload, [key]: transcript ? transcript.restore(history) : history }
     }
     const stream = session.agent.streamFunction
     let awaitingReply = false

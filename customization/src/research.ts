@@ -1,6 +1,7 @@
 import type { AgentTool } from './planner.ts'
 import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
 import { webSearch, publicUrl, search, work } from './research-client.ts'
+import { searchPages } from './research-pages.ts'
 import { searchSelection, type SearchConfig } from './search-config.ts'
 import type { ResearchFinding, ResearchJob, Source } from '../contract.ts'
 import { analysisTool, type AnalysisFile } from './analysis-tool.ts'
@@ -24,6 +25,7 @@ type ResearchInput = {
 
 const unavailable = { error: 'Crossref 暂时无法提供文献记录，请注明资料缺口，不要编造引用。' }
 const refreshOption = { type: 'boolean', description: '设为 true 重新获取，保留旧记录以供比对。' }
+const refreshSearch = { type: 'boolean', description: '同一会话复用相同关键词和页码的结果。设为 true 重新检索。' }
 const entities: Record<string, string> = { amp: '&', apos: "'", gt: '>', lt: '<', quot: '"', nbsp: ' ' }
 
 // Many deposited abstracts use JATS tags. Extract text without an XML renderer,
@@ -47,6 +49,12 @@ function literature(input: ResearchInput): CancellableTool[] {
   // Literature lookup accepts only DOIs returned by this session's searches.
   const discovered = new Map<string, string>()
   const retained = new Map(sources.filter((s) => !s.id).map((s) => [s.url, s]))
+  const lookup = searchPages(async (terms, offset, signal) => {
+    onActivity('正在检索 Crossref 公开文献。')
+    const page = await search(terms, offset, signal)
+    if (!Array.isArray(page.items)) throw new Error()
+    return page
+  })
   return [
     {
       name: 'search_web',
@@ -58,18 +66,19 @@ function literature(input: ResearchInput): CancellableTool[] {
         required: ['query'],
         properties: {
           query: { type: 'string', description: '公开学术主题词，可使用英文。' },
+          refresh: refreshSearch,
           offset: { type: 'integer', minimum: 0, description: '读取下一页时使用上次的 nextOffset。' },
         },
       },
-      async execute({ query, offset = 0 }, signal = input.signal) {
+      async execute({ query, offset = 0, refresh = false }, signal = input.signal) {
         signal.throwIfAborted()
+        if (typeof refresh !== 'boolean') return { error: 'refresh 只能是布尔值。' }
         const terms = publicTerms(query, input.privateInput)
         if (!terms || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
           return { error: '请只输入公开主题词和有效的分页位置。' }
-        onActivity('正在检索 Crossref 公开文献。')
         try {
-          const page = await search(terms, offset, signal)
-          if (!Array.isArray(page.items)) return unavailable
+          const page = await lookup(terms, offset, refresh, signal)
+          signal.throwIfAborted()
           const results = []
           const seen = new Set<string>()
           for (const item of page.items) {
@@ -175,6 +184,10 @@ function publicSearch(input: ResearchInput, config: SearchConfig): CancellableTo
   const { onActivity } = input
   const { label, provider } = config
   const paged = provider === 'brave' || provider === 'searxng'
+  const lookup = searchPages(async (terms, offset, signal) => {
+    onActivity('正在用 ' + label + ' 检索公开网页。')
+    return webSearch(config, terms, offset, signal)
+  })
   return {
     name: 'search_public_web',
     description:
@@ -187,18 +200,20 @@ function publicSearch(input: ResearchInput, config: SearchConfig): CancellableTo
       required: ['query'],
       properties: {
         query: { type: 'string', description: '公开关键词。' },
+        refresh: refreshSearch,
         ...(paged && { offset: { type: 'integer', minimum: 0, description: '从 0 开始的结果页编号。' } }),
       },
     },
-    async execute({ query, offset = 0 }, signal = input.signal) {
+    async execute({ query, offset = 0, refresh = false }, signal = input.signal) {
       signal.throwIfAborted()
+      if (typeof refresh !== 'boolean') return { error: 'refresh 只能是布尔值。' }
       const terms = publicTerms(query, input.privateInput)
       if (!terms || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
         return { error: '请提供公开关键词和有效的页码。' }
       if (offset && !paged) return { error: '当前搜索服务不支持翻页，请调整关键词。' }
-      onActivity('正在用 ' + label + ' 检索公开网页。')
       try {
-        const { hits, related } = await webSearch(config, terms, offset, signal)
+        const { hits, related } = await lookup(terms, offset, refresh, signal)
+        signal.throwIfAborted()
         const results = []
         const seen = new Set<string>()
         for (const row of hits) {
