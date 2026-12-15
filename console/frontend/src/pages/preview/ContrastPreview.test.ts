@@ -11,6 +11,7 @@ const { module: { PreviewContrasts } } = await runnerImport<typeof import('./Pre
     plugins: [{
       name: 'contrast-status',
       load(id) {
+        if (id.endsWith('/components/primitives/Feedback.tsx')) return 'export const Copyable = ({ children }) => children;';
         if (id.endsWith('/core/navigation.ts')) return 'export const navigate = () => {};';
         if (id.endsWith('/core/preferences.tsx')) return 'export const useI18n = () => ({ t: en => en });';
         if (id.endsWith('/core/resources.ts')) return `
@@ -27,13 +28,14 @@ const { module: { PreviewContrasts } } = await runnerImport<typeof import('./Pre
   },
 );
 
-function render(id: string, contrasts?: Run['contrasts']) {
+function render(id: string, contrasts?: Run['contrasts'], patch: Partial<Run> = {}) {
   const run: Run = {
     id, stage: 'ready', mode: 'offline', goal: 'Task', title: 'Task', createdAt: 1, updatedAt: 2,
     harnessVersion: 'test', planner: 'fake', actor: 'fake', activities: [], trial: 'Parcel',
     skills: [{ name: 'route', markdown: '', summary: '', origin: { id: 'labels/route@2', version: '2' } }],
     contrasts, comparisons: [{ kind: 'development', source: 'user',
       check: { label: 'Trial', prompt: 'Parcel', purpose: 'Route', expected: 'B', match: 'exact' } }],
+    ...patch,
   };
   return renderToStaticMarkup(createElement(PreviewContrasts, { run, onCreated() {} }));
 }
@@ -61,4 +63,37 @@ test('a replay links to both answers and separates instruction loading from invo
   } }]);
   for (const text of ['aria-controls="preview-case-1"', 'Instructions loaded', 'Calls failed', 'Not installed',
     'Same answer, conflicting scores', '2.8 s', '90 ms']) assert.ok(html.includes(text), text);
+});
+
+test('replay distribution includes this run exactly once and a joint removal explains direction', () => {
+  const html = render('full', [{ candidate: 1, report: {
+    control: 0, changes: ['route', 'labels'].map(name => ({ name, action: 'remove', parts: [] })),
+    checks: [{ example: 1, outcome: 'loss', before: [], after: [],
+      repeats: { gain: 1, loss: 2, bothPass: 0, bothFail: 0, unresolved: 2, scoringConflict: true, varied: true } }],
+  } }]);
+  for (const text of ['data-scope="joint"', 'data-repeat-count="5"', 'Replays including this run',
+    'Outcomes varied', 'Improved after removal 1', 'Regressed after removal 2', 'Inconclusive 2',
+    'Affected pairs count as inconclusive', 'result applies to the combination']) assert.ok(html.includes(text), text);
+});
+
+test('a withheld validation replay cannot disclose variation or conflicts in the collapsed summary', () => {
+  const html = render('full', [{ candidate: 1, report: {
+    control: 0, changes: [{ name: 'route', action: 'replace', parts: ['source'] }],
+    checks: [{ example: 1, outcome: 'unresolved', before: ['hidden observations'], after: [],
+      repeats: { gain: 2, loss: 3, bothPass: 0, bothFail: 0, unresolved: 1, scoringConflict: true, varied: true } }],
+  } }], { stage: 'paused', comparisons: [{ kind: 'validation', source: 'history',
+    check: { label: 'hidden label', prompt: 'Parcel', purpose: 'Route', expected: 'B', match: 'exact' } }] });
+  assert.match(html, /Only the source changed/);
+  assert.doesNotMatch(html, /Outcomes varied|Scoring conflicts|data-repeat-count|hidden observations|hidden label/);
+});
+
+test('several comparisons present one report at a time, prioritizing the selected candidate', () => {
+  const html = render('full', [2, 3].map(candidate => ({ candidate, report: {
+    control: 1, changes: [{ name: 'route', action: 'edit', parts: ['instructions'] }],
+    checks: [{ example: 1, outcome: 'unresolved', before: [], after: [] }],
+  } })), { selectedAttempt: 2 });
+  assert.match(html, /Select a comparison/);
+  assert.match(html, /data-contrast="2"/);
+  assert.doesNotMatch(html, /data-contrast="3"|aria-controls="preview-case-1"/);
+  assert.match(html, /View answers/);
 });

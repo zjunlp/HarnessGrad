@@ -1,0 +1,87 @@
+import type { Attempt, Comparison, Run } from '../../../../../customization/contract';
+import { comparisonOutcome, type ContrastReport } from '../../../../../customization/src/contrast-contract.ts';
+import { reviewComplete } from './caseLinks.ts';
+
+export type Contrast = NonNullable<Run['contrasts']>[number];
+export const outcomes = ['gain', 'loss', 'bothPass', 'bothFail', 'unresolved'] as const;
+export type Outcome = typeof outcomes[number];
+
+// Includes the rubric, file inputs, expected artifacts and file evaluators.
+// Object key order can change when a run is serialized.
+function equalValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) &&
+    equalValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+function publicTrial(attempt: Attempt | undefined, trials: Comparison[], index: number) {
+  const records = attempt?.comparisons;
+  if (!records) return;
+  const { check } = trials[index];
+  const matches = (item?: Comparison) => item?.kind === 'development' && equalValue(item.check, check);
+  if (matches(records[index])) return records[index];
+  // Older runs may have extra, withheld cases. Never guess between duplicate matches.
+  const matching = records.filter(matches);
+  if (matching.length === 1 && !trials.some((row, i) => i !== index && matches(row))) return matching[0];
+}
+
+export type ContrastCase = ContrastReport['checks'][number] & { comparison: Comparison };
+
+export function contrastCases(run: Run, { candidate, report }: Contrast): ContrastCase[] {
+  const released = reviewComplete(run.stage);
+  const current = run.comparisons ?? [];
+  const trials = report.control ? current.filter(row => row.kind === 'development') : current;
+  return report.checks.flatMap<ContrastCase>(item => {
+    const index = item.example - 1;
+    const trial = trials[index];
+    if (!trial || !released && trial.kind === 'validation') return [];
+    if (!report.control) return [{ ...item, comparison: trial }];
+
+    // Each stored trial compares its own candidate to the baseline. Here both
+    // sides are candidates. Neither baseline answer belongs in the pair.
+    const left = publicTrial(run.attempts?.[report.control - 1], trials, index);
+    const right = publicTrial(run.attempts?.[candidate - 1], trials, index);
+    const comparison: Comparison = {
+      kind: trial.kind, source: trial.source, check: trial.check, review: trial.review,
+      original: left?.candidate, originalVerdict: left?.candidateVerdict,
+      candidate: right?.candidate, candidateVerdict: right?.candidateVerdict,
+      error: left?.error ?? right?.error,
+    };
+    const verified = comparisonOutcome(comparison);
+    const scoringConflict = item.scoringConflict || verified === 'conflict';
+    return [{
+      ...item, comparison, scoringConflict,
+      outcome: !scoringConflict && verified === item.outcome ? item.outcome : 'unresolved',
+      before: comparison.original ? item.before : [], after: comparison.candidate ? item.after : [],
+      beforeMs: comparison.original?.durationMs, afterMs: comparison.candidate?.durationMs,
+      observations: item.observations && {
+        before: comparison.original ? item.observations.before : [],
+        after: comparison.candidate ? item.observations.after : [],
+      },
+    }];
+  });
+}
+
+export function repeatCount(values: Record<Outcome, number>) {
+  return outcomes.reduce((sum, outcome) => sum + values[outcome], 0);
+}
+
+export function trialScores(rows: (Comparison | undefined)[]) {
+  let passed = 0, failed = 0, unresolved = 0, missing = 0;
+  for (const row of rows) {
+    if (row?.error || row?.review && !['accept', 'overlap'].includes(row.review.status)) unresolved++;
+    else if (!row?.candidate) missing++;
+    else if (comparisonOutcome(row) === 'conflict') unresolved++;
+    else if (row.candidateVerdict?.status === 'pass') passed++;
+    else if (row.candidateVerdict?.status === 'fail') failed++;
+    else unresolved++;
+  }
+  return { passed, failed, unresolved, missing };
+}
+
+export function revisionScores(run: Run, attempt: Attempt) {
+  const trials = run.comparisons?.filter(row => row.kind === 'development') ?? [];
+  return trialScores(trials.map((_, index) => publicTrial(attempt, trials, index)));
+}

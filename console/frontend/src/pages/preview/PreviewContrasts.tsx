@@ -1,12 +1,11 @@
 import Select from '../../components/primitives/Select';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Run, Status } from '../../../../../customization/contract';
-import type { ComponentObservation, ContrastReport } from '../../../../../customization/src/contrast-contract';
 import { ApiError, postJson } from '../../core/http';
 import { navigate } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
-import { caseId, reviewComplete, showCase } from './caseLinks';
+import { ContrastResults } from './ContrastResults';
 import { catalogPlugin, componentLabel, components } from './componentTypes';
 import { contrastInput, contrastPlan, replacements } from './contrastInput';
 import { ContrastPreview, useContrastPreview } from './ContrastPreview';
@@ -14,91 +13,6 @@ import { beginSubmission, completeSubmission, type Submission } from './previewO
 import { catalogChanged, problem, projectStatusPath, runHref, runsPath, settingsSaved } from './service';
 
 type Props = { run: Run; onCreated: (run: Run) => void };
-
-function Observation({ names, ms, details, absent }: {
-  names: string[]; ms?: number; details?: ComponentObservation[]; absent: boolean;
-}) {
-  const { t, language } = useI18n();
-  return <td className="p-2 align-top">
-    {details?.length ? details.map(({ name, access, calls }) => <div key={name}>
-      <code>{name}</code>
-      <div className="flex flex-wrap gap-x-2 text-xs text-muted">
-        {access === 'loaded' && <span>{t('Instructions loaded', '已加载指令')}</span>}
-        {access === 'read' && <span>{t('Read', '已读取')}</span>}
-        {!!calls?.succeeded && <span>{t('Calls succeeded', '调用成功')} × {calls.succeeded}</span>}
-        {!!calls?.failed && <span className="text-bad">{t('Calls failed', '调用失败')} × {calls.failed}</span>}
-        {!!calls?.unknown && <span>{t('Unknown result', '结果未知')} × {calls.unknown}</span>}
-      </div>
-    </div>) : names.length ? <code>{names.join(t(', ', '、'))}</code>
-      : <span className="text-muted">{ms == null ? t('No data', '无记录')
-        : absent ? t('Not installed', '未安装') : t('No usage observed', '未观察到使用')}</span>}
-    {ms != null && <span className="mt-0.5 block text-xs text-muted tabular-nums">
-      {ms < 1000 ? ms.toLocaleString(language) + t(' ms', ' 毫秒')
-        : (ms / 1000).toLocaleString(language, { maximumFractionDigits: 2 }) + t(' s', ' 秒')}
-    </span>}
-  </td>;
-}
-
-function Report({ run, candidate, report }: { run: Run; candidate: number; report: ContrastReport }) {
-  const { t } = useI18n();
-  const outcomes = {
-    gain: t('Improved', '改善'), loss: t('Regressed', '退步'), bothPass: t('Both passed', '均通过'),
-    bothFail: t('Both failed', '均未通过'), unresolved: t('Inconclusive', '未判定'),
-  };
-  const actions = { add: t('Added', '新增'), remove: t('Removed', '移除'), replace: t('Replaced', '替换'), edit: t('Edited', '修改') };
-  const parts: Record<string, string> = {
-    source: t('source', '来源'), instructions: t('instructions', '指令'), entry: t('entry', '入口'),
-    files: t('files', '文件'), dependencies: t('dependencies', '依赖'), runtime: t('runtime', '运行环境'), order: t('order', '指令顺序'),
-  };
-  const rows = report.control ? run.attempts?.[candidate - 1]?.comparisons : run.comparisons;
-  const checks = reviewComplete(run.stage) ? report.checks
-    : report.checks.filter(row => rows?.[row.example - 1]?.kind !== 'validation');
-  const before = report.control ? t('Revision ', '候选版 ') + report.control : t('Starting combination', '起始组合');
-  const after = t('Revision ', '候选版 ') + candidate;
-  return <section className="grid min-w-0 gap-2 border-t border-line pt-3" data-contrast={candidate}>
-    <h4 className="font-medium">{before} → {after}</h4>
-    {report.changes.length ? <ul className="grid gap-1 text-xs">
-      {report.changes.map(change => <li key={change.name} className="flex flex-wrap items-baseline gap-x-2">
-        <span>{actions[change.action]}</span>
-        <code>{change.name}</code>
-        <span className="text-muted">{change.parts.map(key => parts[key] ?? key).join(t(', ', '、'))}</span>
-        {(change.before || change.after) && <details className="text-muted">
-          <summary className="cursor-pointer hover:text-accent-ink">{t('Catalog ID', '目录 ID')}</summary>
-          <code>{change.before}{change.before && change.after && ' → '}{change.after}</code>
-        </details>}
-      </li>)}
-    </ul> : <p className="text-muted">{t('No component changes recorded.', '未记录组件改动。')}</p>}
-    {!!checks.length && <>
-      <p className="text-xs text-muted">{t('Only changed components are listed. A load, read or call does not establish which change caused the result.',
-        '仅列出变动组件的加载、读取或调用记录，无法据此单独归因。')}</p>
-      <table className="w-full table-fixed text-start text-sm">
-        <thead className="text-xs text-muted"><tr>
-          <th className="w-[32%] p-2 text-start">{t('Case', '用例')}</th>
-          <th className="w-[16%] p-2 text-start">{t('Outcome', '结果')}</th>
-          <th className="p-2 text-start">{before}</th>
-          <th className="p-2 text-start">{after}</th>
-        </tr></thead>
-        <tbody>{checks.map(row => <tr key={row.example} className="border-t border-line" data-outcome={row.outcome}>
-          <th scope="row" className="p-2 text-start align-top font-normal">
-            {report.control === 0 && rows?.[row.example - 1] ?
-              <button type="button" className="line-clamp-2 text-start text-accent-ink hover:underline"
-                aria-controls={caseId(row.example)} onClick={() => showCase(caseId(row.example))}>
-                {row.example}. {rows[row.example - 1].check.label || t('View answers', '查看回答')}
-              </button>
-              : <>{row.example}. {rows?.[row.example - 1]?.check.label || t('Case', '用例')}</>}
-          </th>
-          <td className={'p-2 align-top ' + (row.outcome === 'gain' ? 'text-ok' : row.outcome === 'loss' ? 'text-bad' : '')}>
-            {row.scoringConflict ? t('Same answer, conflicting scores', '答案相同，评分不一致') : outcomes[row.outcome]}
-          </td>
-          <Observation names={row.before} ms={row.beforeMs} details={row.observations?.before}
-            absent={!!report.changes.length && report.changes.every(c => c.action === 'add')} />
-          <Observation names={row.after} ms={row.afterMs} details={row.observations?.after}
-            absent={!!report.changes.length && report.changes.every(c => c.action === 'remove')} />
-        </tr>)}</tbody>
-      </table>
-    </>}
-  </section>;
-}
 
 function NewContrast({ run, onCreated }: Props) {
   const { t } = useI18n();
@@ -221,14 +135,8 @@ function NewContrast({ run, onCreated }: Props) {
 }
 
 export function PreviewContrasts({ run, onCreated }: Props) {
-  const { t } = useI18n();
   return <>
-    {!!run.contrasts?.length && <details id="preview-contrasts" className="preview-goal-details min-w-0 text-sm [overflow-wrap:anywhere]">
-      <summary className="text-accent-ink">{t('Component comparisons', '组件对照结果')} {run.contrasts.length}</summary>
-      <div className="mt-3 grid min-w-0 gap-3">
-        {run.contrasts.map(({ candidate, report }, index) => <Report key={index} run={run} candidate={candidate} report={report} />)}
-      </div>
-    </details>}
+    {!!run.contrasts?.length && <ContrastResults key={run.id} run={run} contrasts={run.contrasts} />}
     {run.stage === 'ready' && !!run.trial?.trim() && !!run.comparisons?.length && !!components(run).length &&
       <NewContrast key={run.id} run={run} onCreated={onCreated} />}
   </>;

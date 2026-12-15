@@ -40,6 +40,28 @@ function render(activities: Activity[], stage: Stage = 'planning', firstTurn = f
   }));
 }
 
+test('completed runs keep rejected revisions inspectable and show missing probes beside measured grades', () => {
+  const first = {
+    kind: 'development' as const, source: 'user' as const,
+    check: { label: 'Route', prompt: 'Parcel', expected: 'B', match: 'exact' as const, purpose: 'Sort' },
+    candidate: { output: 'B', skillRead: true, durationMs: 10 },
+    candidateVerdict: { status: 'pass' as const, reason: 'OK' },
+  };
+  const second = { ...first, check: { ...first.check, label: 'Follow up', prompt: 'Crate' } };
+  const snapshot = {
+    comparisons: [first, second],
+    attempts: [
+      { reason: 'Route', skills: [], changes: ['Add routing rules'], comparisons: [first] },
+      { reason: 'Sort', skills: [], changes: ['Edit routing rules'], comparisons: [first, second] },
+    ],
+  };
+  const html = render([], 'unchanged', true, snapshot);
+  assert.match(html, /id="preview-evidence"/);
+  assert.match(html, /data-revision="1"[^]*?aria-haspopup="dialog"[^]*?Add routing rules[^]*?1 \/ 1[^]*?Missing 1/);
+  assert.match(html, /data-revision="2"[^]*?Edit routing rules[^]*?2 \/ 2/);
+  assert.doesNotMatch(render([], 'paused', true, snapshot), /id="preview-evidence"/);
+});
+
 test('agent actions and saved imports preserve the upstream link and the exact component revision', () => {
   const listing = { provider: 'github' as const, id: 'team/repo', url: 'https://github.com/team/repo' };
   const html = render([], 'planning', true, {

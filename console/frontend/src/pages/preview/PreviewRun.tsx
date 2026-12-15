@@ -4,7 +4,7 @@ import { SelectChevron } from '../../components/primitives/Select';
 import { Timeline, TimelineItem, TimelineMarker } from '../../components/primitives/Timeline';
 import { useI18n } from '../../core/preferences';
 import { EditDialog, Models, policyOptions } from './PreviewComposer';
-import type { Activity, AgentStep, Comparison, Run } from '../../../../../customization/contract';
+import type { Activity, AgentStep, Run } from '../../../../../customization/contract';
 import { finished, problem, runHref, runsPath, stageLabel, type RunControl } from './service';
 import { canResume, runClock } from './previewState';
 import { PreviewCoverage } from './PreviewCoverage';
@@ -14,6 +14,8 @@ import DiscoverySource from './DiscoverySource';
 import { listingUrl, providerName } from './discovery';
 import { providers } from '../../../../../customization/src/discovery-contract';
 import { PreviewContrasts } from './PreviewContrasts';
+import { revisionScores, trialScores } from './contrastView';
+import { reviewComplete } from './caseLinks';
 import PreviewCases, { DeliveryChecks, ReviewRounds } from './PreviewCases';
 import PreviewSkills, { selectedRevision } from './PreviewSkills';
 import { componentLabel, components } from './componentTypes';
@@ -416,38 +418,49 @@ function Requirements({ run }: { run: Run }) {
   </details>;
 }
 
-function RevisionEvidence({ run }: {run: Run}) {
+function RevisionEvidence({ run, onOpen }: { run: Run; onOpen: (revision: number) => void }) {
   const { t } = useI18n();
   const chosen = selectedRevision(run);
   const attempts = run.attempts ?? [];
-  if (!chosen || attempts.length < 2 || !attempts.some(item => item.comparisons?.length)) return null;
+  if (!reviewComplete(run.stage) || attempts.length < 2 || !attempts.some(item => item.comparisons?.length)) return null;
   const reviews = (candidate: number) => (candidate === chosen ? run.comparisons ?? []
     : (run.rounds ?? []).filter(row => row.candidate === candidate).flatMap(row => row.comparisons))
     .filter(item => item.kind === 'validation');
-  const score = (cases: Comparison[]) => {
-    if (!cases.length) return t('Not tested', '未测');
-    if (cases.some(c => c.error || !c.candidateVerdict || c.candidateVerdict.status === 'uncertain')) {
-      return t('Inconclusive', '待确认');
-    }
-    return cases.filter(c => c.candidateVerdict?.status === 'pass').length + ' / ' + cases.length;
+  const score = ({ passed, failed, unresolved, missing }: ReturnType<typeof trialScores>) => {
+    const measured = passed + failed;
+    if (!measured && !unresolved && !missing) return <span className="text-muted">{t('Not tested', '未测')}</span>;
+    return <>
+      {measured > 0 && <span>{passed} / {measured}</span>}
+      {unresolved > 0 && <span className="block text-xs text-warn">{t('Inconclusive', '未判定')} {unresolved}</span>}
+      {missing > 0 && <span className="block text-xs text-muted">{t('Missing', '缺少结果')} {missing}</span>}
+    </>;
   };
   return <details id="preview-evidence" className="preview-goal-details text-sm">
     <summary className="cursor-pointer text-accent-ink">{t('Compare revisions', '对比各版结果')}</summary>
-    <table className="mt-2 w-full text-start text-sm">
+    <p className="mt-2 text-xs text-muted">{t('Counts show passed cases out of graded cases. Select a revision to inspect its files and trial answers.',
+      '分数为通过数 / 已判定数。点击版本可查看改动、文件和试用回答。')}</p>
+    <table className="mt-2 w-full table-fixed text-start text-sm">
       <thead className="text-muted"><tr>
-        <th className="text-start">{t('Revision', '版本')}</th>
-        <th className="text-start">{t('Components', '组件')}</th>
+        <th className="w-[18%] text-start">{t('Revision', '版本')}</th>
+        <th className="w-[42%] text-start">{t('Changes and components', '改动与组件')}</th>
         <th>{t('Trials passed', '公开试用通过')}</th>
         <th>{t('Review cases passed', '复核通过')}</th>
       </tr></thead>
       <tbody>{attempts.map((attempt, i) => <tr key={i} data-revision={i + 1} className="border-t border-line">
-        <td className="py-2">{t(`Revision ${i + 1}`, `第 ${i + 1} 版`)}
+        <td className="py-2"><button className="text-accent-ink hover:underline" type="button" aria-haspopup="dialog"
+          onClick={() => onOpen(i + 1)}>{t(`Revision ${i + 1}`, `第 ${i + 1} 版`)}</button>
           {chosen === i + 1 && <span className="ms-2 text-accent-ink">{t('Selected', '选中')}</span>}</td>
-        <td>{attempt.skills.map(skill => <div key={skill.name}>
-          {skill.name} <span className="text-xs text-muted">{componentLabel(skill.kind, t)}</span>
-        </div>)}</td>
-        <td className="text-center tabular-nums">{score(attempt.comparisons ?? [])}</td>
-        <td className="text-center tabular-nums">{score(reviews(i + 1))}</td>
+        <td className="py-2 pe-3">
+          <span className="line-clamp-2">{attempt.changes.join(t(', ', '、')) || attempt.reason}</span>
+          <details className="text-xs text-muted">
+            <summary>{t('Components', '组件')} {attempt.skills.length}</summary>
+            {attempt.skills.map(skill => <div key={skill.name}>
+              {skill.name} {componentLabel(skill.kind, t)} {skill.origin?.version}
+            </div>)}
+          </details>
+        </td>
+        <td className="text-center tabular-nums">{score(revisionScores(run, attempt))}</td>
+        <td className="text-center tabular-nums">{score(trialScores(reviews(i + 1)))}</td>
       </tr>)}</tbody>
     </table>
   </details>;
@@ -482,7 +495,7 @@ type FollowUp = { reuseSkill: boolean; clarify?: boolean; omitSkill?: string };
 
 export default function PreviewRun({ run, onCreated, activate, activating, activationError, ...progress }: RunProps) {
   const { t } = useI18n();
-  const [dialog, setDialog] = useState<'skill' | FollowUp>();
+  const [dialog, setDialog] = useState<{ kind: 'skill'; revision?: number } | FollowUp>();
   const close = () => setDialog(undefined);
   const done = finished(run.stage) && run.stage !== 'paused';
   const skills = components(run);
@@ -506,7 +519,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
             {run.stage === 'failed' || run.stage === 'cancelled' ? t('Retry comparison', '重新对比') : t('Try another input', '换个输入')}
           </button>}
           {(!!skills.length || !!count) && <button className="btn" id="preview-skill" type="button" aria-haspopup="dialog"
-            onClick={() => setDialog('skill')}>
+            onClick={() => setDialog({ kind: 'skill' })}>
             {retained && count ? t(`View ${count} trial candidate${count === 1 ? '' : 's'}`, `查看 ${count} 个候选版本`)
               : count ? t('Changes and files', '改动与文件') : t('View components', '查看组件')}
           </button>}
@@ -543,7 +556,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
         <PluginSources run={run} />
         {chosen && !run.reuseSkill &&
           <button type="button" id="preview-selected-attempt" className="font-medium text-accent-ink hover:underline"
-            onClick={() => setDialog('skill')} aria-haspopup="dialog">
+            onClick={() => setDialog({ kind: 'skill' })} aria-haspopup="dialog">
             {t(`Agent selected revision ${chosen} of ${count}`, `主 Agent 选中第 ${chosen} 版，共 ${count} 版`)}
           </button>}
         {run.parentId && run.parentId !== run.baselineId && <a className="ms-auto" href={runHref(run.parentId)}>{t('Previous run', '上一次运行')}</a>}
@@ -554,7 +567,7 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
         <PreviewAnalysis run={run} />
         <PreviewFindings run={run} />
         <PreviewContrasts run={run} onCreated={onCreated} />
-        <RevisionEvidence run={run} />
+        <RevisionEvidence run={run} onOpen={revision => setDialog({ kind: 'skill', revision })} />
         <ReviewRounds run={run} />
         <DeliveryChecks run={run} />
       </div>
@@ -567,8 +580,8 @@ export default function PreviewRun({ run, onCreated, activate, activating, activ
     </div>
 
     <PreviewCases run={run} />
-    {dialog === 'skill' && <PreviewSkills run={run} onClose={close}
+    {dialog && 'kind' in dialog && <PreviewSkills run={run} initialRevision={dialog.revision} onClose={close}
       onOmit={omitSkill => setDialog({ reuseSkill: true, omitSkill })} />}
-    {dialog && dialog !== 'skill' && <EditDialog parent={run} {...dialog} onClose={close} onCreated={onCreated} />}
+    {dialog && 'reuseSkill' in dialog && <EditDialog parent={run} {...dialog} onClose={close} onCreated={onCreated} />}
   </section>;
 }

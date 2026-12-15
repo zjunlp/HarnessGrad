@@ -128,8 +128,9 @@ export function AnswerBody({ answer, verdict, id, skills, original = false }: {
   </>;
 }
 
-function Pair({ run, row, skills, archived = false, delivery = false }: {
+export function Pair({ run, row, skills, archived = false, delivery = false, revisions }: {
   run: Run; row?: Comparison; skills?: Skill[]; archived?: boolean; delivery?: boolean;
+  revisions?: { before: string; after: string; beforeSkills?: Skill[] };
 }) {
   const { t } = useI18n();
   const ablation = row?.kind === 'ablation' || Boolean(run.omitSkill || run.variant);
@@ -142,7 +143,7 @@ function Pair({ run, row, skills, archived = false, delivery = false }: {
   const candidate = row ? row.candidate : run.candidate;
   const before = run.variant ? t('Before adjustment', '调整前') : ablation ? t('Full combination', '完整组合') : run.baselineId
     ? t('Baseline', '对照版') + ' #' + run.baselineId.slice(0, 7) : t('Before customization', '定制前');
-  const originalOnly = !candidate && (archived && !!original || !archived && checkingOriginal(run));
+  const originalOnly = !revisions && !candidate && (archived && !!original || !archived && checkingOriginal(run));
   const candidateOnly = delivery && !original;
   const after = delivery ? t('Reinstalled version', '重装后') : run.variant ? t('After adjustment', '调整后') : ablation
     ? t('Without', '移除') + ' ' + (run.omitSkill || t('one component', '一个组件'))
@@ -178,14 +179,16 @@ function Pair({ run, row, skills, archived = false, delivery = false }: {
     <div className={originalOnly || candidateOnly ? undefined : 'preview-comparison'}>
       {[original, candidate].map((answer, index) => {
         if (index ? originalOnly : candidateOnly) return null;
-        const heading = originalOnly && !run.baselineId ? t('Original answer', '原版回答') : index ? after : before;
+        const heading = revisions ? (index ? revisions.after : revisions.before)
+          : originalOnly && !run.baselineId ? t('Original answer', '原版回答') : index ? after : before;
         const verdict = index ? row?.candidateVerdict : row?.originalVerdict;
         return <article key={index} data-verdict={verdict?.status} className={'card preview-output ' + (index ? 'preview-output--candidate' : '')}>
           <h3 className="mb-3 border-b border-line pb-3 text-base font-semibold">{heading}</h3>
           {answer ? <AnswerBody id={archived ? undefined : index ? 'preview-candidate' : 'preview-original'} answer={answer} original={!index}
-            verdict={verdict} skills={index ? skills : undefined} />
+            verdict={verdict} skills={index ? skills : revisions?.beforeSkills} />
             : <p className="py-6 text-center text-sm text-muted" role="status">
-              {run.stage === 'paused' ? t('Paused', '已暂停')
+              {revisions ? t('No matching public answer for this revision.', '本版缺少匹配的公开试用回答。')
+                : run.stage === 'paused' ? t('Paused', '已暂停')
                 : active && !row?.error ? t('Waiting for an answer…', '等待回答…') : t('No answer recorded.', '没有收到回答。')}
             </p>}
         </article>;
@@ -196,9 +199,11 @@ function Pair({ run, row, skills, archived = false, delivery = false }: {
 
 export function RevisionCases({ run, rows, skills }: { run: Run; rows: Comparison[]; skills: Skill[] }) {
   const { t } = useI18n();
+  const trials = rows.filter(row => row.kind === 'development');
+  if (!trials.length) return null;
   return <div id="preview-revision-cases" className="grid min-w-0 gap-2">
     <h3 className="font-semibold">{t('Public trials for this revision', '本版公开试用')}</h3>
-    <SavedCases run={run} rows={rows} skills={skills} />
+    <SavedCases run={run} rows={trials} skills={skills} />
   </div>;
 }
 

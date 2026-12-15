@@ -74,11 +74,11 @@ function SkillFiles({ skill, dependencies, omit }: { skill: Skill; dependencies:
   </div>;
 }
 
-export default function PreviewSkills({ run, onClose, onOmit }: {
-  run: Run; onClose: () => void; onOmit: (name: string) => void;
+export default function PreviewSkills({ run, onClose, onOmit, initialRevision }: {
+  run: Run; onClose: () => void; onOmit: (name: string) => void; initialRevision?: number;
 }) {
   const { t } = useI18n();
-  const [revision, setRevision] = useState<number>();
+  const [revision, setRevision] = useState(initialRevision ? initialRevision - 1 : undefined);
   const [component, setComponent] = useState<string>();
   const attempts = run.attempts ?? [];
   const retained = run.stage === 'unchanged';
