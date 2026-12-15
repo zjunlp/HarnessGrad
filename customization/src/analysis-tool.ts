@@ -1,5 +1,6 @@
 import { constants as bufferLimits } from 'node:buffer'
 import { spawn } from 'node:child_process'
+import { addAbortListener } from 'node:events'
 import { realpathSync, statSync, existsSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { getDefaultHighWaterMark } from 'node:stream'
@@ -145,7 +146,6 @@ function sandbox(scratch: number, memory: number, mounts: string[]) {
     '--cap-drop',
     'ALL',
     '--clearenv',
-    '--new-session',
     '--die-with-parent',
     '--ro-bind',
     libraries,
@@ -225,16 +225,27 @@ async function analyze(input: AnalysisInput, code: string) {
     child = spawn(bwrap, sandbox(limits.scratch, limits.memory, [...interpreter, ...mounted.args]), {
       cwd: '/',
       env: {},
-      signal: stop,
-      killSignal: 'SIGKILL',
+      // Start the new session here so the launcher and its early helpers
+      // stay in one private process group, including during sandbox setup.
+      detached: true,
       stdio: ['pipe', 'pipe', 'pipe', ...mounted.handles.map((file) => file.fd)],
     })
   } finally {
     // The child inherits its own descriptors synchronously during spawn.
     for (const file of mounted.handles) void file.close().catch(() => {})
   }
+  const terminate = () => {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
+    try {
+      // A helper can inherit the output pipes before --die-with-parent is armed.
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      child.kill('SIGKILL')
+    }
+  }
+  const cancellation = addAbortListener(stop, terminate)
   const closed = new Promise<number | null>((resolve) => {
-    child.once('error', () => child.kill('SIGKILL'))
+    child.once('error', terminate)
     child.once('close', resolve)
   })
   const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] }
@@ -255,15 +266,16 @@ async function analyze(input: AnalysisInput, code: string) {
       if (chunk.length) output[stream].push(Buffer.from(chunk.subarray(0, remaining)))
       if (chunk.length > remaining) {
         truncated = true
-        child.kill('SIGKILL')
+        terminate()
       }
       remaining -= chunk.length
     })
   }
   // An early exit (e.g. missing sandbox) may close stdin before this write.
-  child.stdin!.once('error', () => child.kill('SIGKILL'))
+  child.stdin!.once('error', terminate)
   child.stdin!.end(payload)
   const status = await closed
+  cancellation[Symbol.dispose]()
   signal.throwIfAborted()
   if (deadline?.aborted) {
     onActivity('Python 分析达到配置的单次时限，已停止。')
