@@ -153,7 +153,12 @@ export function api(flow: Workflow, settings?: Settings) {
     const run = id !== undefined ? get(id) : undefined
     const { status } = flow.runtime
     const search = settings && status.search ? settings.nativeProbe.apply(status.search) : status.search
-    return { ...status, search, catalog: searchSkills('', run?.projectId ?? run?.id) }
+    return {
+      ...status,
+      search,
+      timeoutMs: flow.runtime.timeoutMs,
+      catalog: searchSkills('', run?.projectId ?? run?.id),
+    }
   })
   app.get(root + '/runs', async () => records.list())
   app.get<{ Params: { operationId: string } }>(root + '/operations/:operationId', async (req, reply) => {

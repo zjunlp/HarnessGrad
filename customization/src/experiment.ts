@@ -58,7 +58,11 @@ export async function runExperiment(
   const verifyWith = pi ? engines.piVerify : engines.verify
   const label = pi ? 'Pi' : 'Codex'
   let closed = false
-  const log = (role: Activity['role'], text: string, zip?: Uint8Array) => {
+  const log = (
+    role: Activity['role'],
+    text: string,
+    { zip, model }: { zip?: Uint8Array; model?: Activity['model'] } = {},
+  ) => {
     if (closed || (signal.aborted && !terminal(run.stage))) return
     run.updatedAt = Date.now()
     if (terminal(run.stage)) {
@@ -66,7 +70,7 @@ export async function runExperiment(
       stopClock(run, run.updatedAt)
       run.resumable = run.stage === 'paused' || run.stage === 'failed'
     }
-    run.activities.push({ at: run.updatedAt, role, text })
+    run.activities.push({ at: run.updatedAt, role, text, ...(model && { model }) })
     records.put(run, zip)
   }
   const progress = (role: Activity['role']) => (text: string) => {
@@ -185,7 +189,7 @@ export async function runExperiment(
       if (!c.check.fileTask && c.original?.output === result.output) c.candidateVerdict = c.originalVerdict
       else await evaluate(c, ['candidate'])
     }
-    const deadline = runtime.timeoutMs ? (run.resumedAt ?? run.createdAt) + runtime.timeoutMs : undefined
+    const deadline = run.deadlineAt
     const acceptance =
       !contrast && (run.policy ?? 'independent') === 'independent' && engines.acceptanceSession
         ? {
@@ -254,7 +258,7 @@ export async function runExperiment(
               tasks,
               original,
               candidate,
-              log: (text) => log('planner', text),
+              log: (text, model) => log('planner', text, { model }),
               deadline,
             })
           } finally {
@@ -365,7 +369,7 @@ export async function runExperiment(
     run.stage = 'ready'
     run.downloadUrl = '/api/preview/runs/' + run.id + '/download'
     run.restored = true
-    log('service', '重装检查通过，已保存本次对照与交付包', archive)
+    log('service', '重装检查通过，已保存本次对照与交付包', { zip: archive })
   } catch (error) {
     if (!signal.aborted && error instanceof NeedsClarification) {
       run.stage = 'waiting'
@@ -377,7 +381,13 @@ export async function runExperiment(
     const timedOut = signal.aborted && signal.reason?.name === 'TimeoutError'
     const paused = signal.aborted && signal.reason?.name === 'PauseError'
     run.stage = paused ? 'paused' : signal.aborted && !timedOut ? 'cancelled' : 'failed'
-    if (timedOut) run.error = '已达到本次定制的总时限，已保留完成的步骤。'
+    if (timedOut) {
+      const limit =
+        run.deadlineAt != null && run.resumedAt != null
+          ? ' ' + (run.deadlineAt - run.resumedAt) / 1000 + ' 秒'
+          : ''
+      run.error = '本次执行已达到服务端设置的' + limit + '时限。已保留进度，继续运行时重新计时。'
+    }
     if (!signal.aborted) run.error = safeError(error, runtime)
     delete run.downloadUrl
     delete run.restored

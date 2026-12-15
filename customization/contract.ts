@@ -98,6 +98,7 @@ export interface SearchStatus {
   reason?: string
 }
 export interface Status {
+  timeoutMs?: number
   search?: SearchStatus
   harnesses: { id: Harness; versions: string[] }[]
   mode: 'live' | 'offline'
@@ -112,6 +113,7 @@ export interface Activity {
   at: number
   role: 'service' | 'planner' | 'original' | 'candidate' | 'reviewer'
   text: string
+  model?: { phase: 'started' } | { phase: 'completed' | 'failed'; durationMs: number }
 }
 export interface Origin {
   upstreamId?: string
@@ -296,6 +298,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   resumable?: boolean
   elapsedMs?: number
   resumedAt?: number
+  deadlineAt?: number
   selectedAttempt?: number
   attempts?: Attempt[]
   question?: string

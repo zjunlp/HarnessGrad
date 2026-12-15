@@ -248,13 +248,14 @@ export class Workflow {
   }
   private wake() {
     while (!this.closing && this.jobs.size < this.capacity) {
-      const run = this.records.claimNext()
+      const run = this.records.claimNext(this.runtime.timeoutMs)
       if (!run) break
       const previous = run.parentId ? this.records.get(run.parentId) : undefined
       const problem = this.unavailable(run, previous)
       if (problem) {
         run.stage = 'paused'
         delete run.resumedAt
+        delete run.deadlineAt
         run.activities.push({ role: 'service', at: run.updatedAt, text: problem })
         this.records.put(run)
         continue
@@ -265,11 +266,13 @@ export class Workflow {
   private launch(run: Run, previous?: Run) {
     const { id } = run
     const controller = new AbortController()
-    const timeout = this.runtime.timeoutMs
-    const timer =
-      timeout === undefined
-        ? undefined
-        : setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), timeout)
+    let timer: NodeJS.Timeout | undefined
+    if (run.deadlineAt !== undefined) {
+      const remaining = run.deadlineAt - Date.now()
+      const expire = () => controller.abort(new DOMException('Timeout', 'TimeoutError'))
+      if (remaining <= 0) expire()
+      else timer = setTimeout(expire, remaining)
+    }
     const done = Promise.resolve()
       .then(() => runExperiment(run, previous, this.runtime, this.engines, this.records, controller.signal))
       .finally(() => {
@@ -305,6 +308,7 @@ export class Workflow {
     run.stage = 'queued'
     run.updatedAt = Date.now()
     delete run.resumedAt
+    delete run.deadlineAt
     delete run.error
     run.activities.push({
       role: 'service',

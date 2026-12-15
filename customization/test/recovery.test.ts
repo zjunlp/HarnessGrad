@@ -448,17 +448,23 @@ test('pause, cancel and shutdown drain pending jobs without dispatch, even after
 })
 
 test('time spent waiting does not consume the configured running deadline or elapsed time', async (t) => {
-  const { flow, db, completed } = withCapacity('1', () => service(t, ':memory:', true))
+  const { flow, db, completed, app } = withCapacity('1', () => service(t, ':memory:', true))
+  const status = async () => (await app.inject({ url: '/api/preview/status' })).json()
+  assert.equal((await status()).timeoutMs, undefined)
   const first = flow.start({ goal: 'occupied' })
   await nextTurn()
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
   flow.runtime.timeoutMs = 100
+  assert.equal((await status()).timeoutMs, 100)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
   const pending = flow.start({ goal: 'queued' })
   t.mock.timers.tick(1000)
   assert.equal(db.get(pending.id)?.stage, 'queued')
+  assert.equal(db.get(pending.id)?.deadlineAt, undefined)
+  assert.equal(db.get(first.id)?.deadlineAt, undefined)
   await flow.cancel(first.id)
   await nextTurn()
   assert.equal(db.get(pending.id)?.resumedAt, Date.now())
+  assert.equal(db.get(pending.id)?.deadlineAt, Date.now() + 100)
   t.mock.timers.tick(99)
   await nextTurn()
   assert.notEqual(db.get(pending.id)?.stage, 'failed')
@@ -466,7 +472,21 @@ test('time spent waiting does not consume the configured running deadline or ela
   const failed = await completed(pending.id)
   assert.equal(failed.stage, 'failed')
   assert.equal(failed.elapsedMs, 100)
-  assert.match(failed.error!, /总时限/)
+  assert.equal(failed.deadlineAt, undefined)
+  assert.match(failed.error!, /0\.1 秒时限/)
+  // The record watcher fires before the scheduler releases its in-process slot.
+  await nextTurn()
+  t.mock.timers.tick(3000)
+  flow.runtime.timeoutMs = 200
+  flow.resume(pending.id)
+  await nextTurn()
+  const resumed = db.get(pending.id)!
+  assert.equal(resumed.elapsedMs, 100)
+  assert.equal(resumed.deadlineAt, Date.now() + 200)
+  t.mock.timers.tick(50)
+  const paused = await flow.pause(pending.id)
+  assert.equal(paused.elapsedMs, 150)
+  assert.equal(paused.deadlineAt, undefined)
 })
 
 test('an empty limit preserves concurrent starts and malformed limits fail at startup', async (t) => {

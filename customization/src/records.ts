@@ -85,6 +85,7 @@ export class Records {
           this.put(run)
           continue
         }
+        stopClock(run, run.updatedAt)
         run.stage = 'failed'
         delete run.decision
         delete run.conclusion
@@ -137,16 +138,22 @@ export class Records {
   }
   // The claim and queue removal commit together before any model call. Even
   // an exit before the first activity is then treated as an interrupted run.
-  claimNext(): Run | undefined {
+  claimNext(timeoutMs?: number): Run | undefined {
     const now = Date.now()
+    const claim = {
+      stage: 'planning',
+      resumedAt: now,
+      updatedAt: now,
+      deadlineAt: timeoutMs === undefined ? null : now + timeoutMs,
+    }
     const row = this.db
       .prepare(
-        `UPDATE runs SET data=json_set(data,'$.stage','planning','$.resumedAt',?,'$.updatedAt',?)
+        `UPDATE runs SET data=json_patch(data,?)
          WHERE id=(SELECT run_id FROM pending_runs ORDER BY position LIMIT 1)
            AND archive IS NULL AND data->>'stage'='queued'
          RETURNING id`,
       )
-      .get(now, now)
+      .get(JSON.stringify(claim))
     if (!row) return
     const run = this.get(String(row.id))!
     this.updates.emit(run.id, run)
@@ -300,6 +307,7 @@ export function stopClock(run: Run, at: number) {
   const start = run.resumedAt ?? (run.stage === 'queued' ? at : run.createdAt)
   run.elapsedMs = (run.elapsedMs ?? 0) + Math.max(0, at - start)
   delete run.resumedAt
+  delete run.deadlineAt
   for (const job of run.researchJobs ?? [])
     if (job.status === 'running') {
       job.status = 'cancelled'

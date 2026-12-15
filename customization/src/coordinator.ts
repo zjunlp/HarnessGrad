@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { AgentStep, Attempt, Comparison, Run, Skill } from '../contract.ts'
+import type { Activity, AgentStep, Attempt, Comparison, Run, Skill } from '../contract.ts'
 import { packageChoices } from './plugins.ts'
 import { makeVariant, variantFields, contrastReport } from './contrast.ts'
 import type { Variant } from './contrast-contract.ts'
@@ -103,7 +103,7 @@ type Context = {
   beforeChecks?: () => Promise<void>
   original: (c: Comparison) => Promise<void>
   candidate: (c: Comparison, skills: Skill[]) => Promise<void>
-  log: (text: string) => void
+  log: (text: string, model?: Activity['model']) => void
   deadline?: number
 }
 function text(arg: unknown) {
@@ -776,6 +776,7 @@ export async function coordinate(ctx: Context) {
       view()
       log('已恢复试用记录和候选组合')
     }
+    let awaitingSince: number | undefined
     await engines.session({
       ...request,
       instructions: ctx.acceptanceTools?.length
@@ -785,6 +786,21 @@ export async function coordinate(ctx: Context) {
       tools,
       finish: 'finish',
       isDone: () => done,
+      onModelActivity(phase) {
+        if (signal.aborted || done) return
+        if (phase === 'started') {
+          // Transport retries belong to the same wait for an assistant message.
+          if (awaitingSince != null) return
+          awaitingSince = Date.now()
+          log('主 Agent 正在等待模型回复。', { phase })
+          return
+        }
+        if (awaitingSince == null || (phase !== 'completed' && phase !== 'failed')) return
+        const durationMs = Math.max(0, Date.now() - awaitingSince)
+        awaitingSince = undefined
+        const result = phase === 'completed' ? '主 Agent 已收到模型回复' : '主 Agent 的模型请求失败'
+        log(result + '，耗时 ' + (durationMs / 1000).toFixed(1) + ' 秒。', { phase, durationMs })
+      },
       onNativeSearch({ label, status, sourceCount, requests }) {
         const action = { reported: '返回检索记录', completed: '检索完成', failed: '检索失败' }[status]
         log(

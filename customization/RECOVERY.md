@@ -15,6 +15,10 @@ Set `HG_PREVIEW_CONCURRENCY` to a positive integer to limit simultaneous runs. L
 
 New and resumed runs join the same FIFO queue. SQLite saves the complete queued snapshot and its dispatch order in one transaction. The service claims a slot and removes the ticket before starting the first request. It wakes the next run when an active job finishes, fails or pauses. The elapsed clock and `HG_PREVIEW_TIMEOUT_SECONDS` start when a slot is granted. Pausing a queued run removes it from the queue. An explicit resume places it at the end. Cancelling it prevents dispatch.
 
+Leaving `HG_PREVIEW_TIMEOUT_SECONDS` unset gives the workflow no overall deadline. If configured, Console shows the limit before submission. Once the service claims the run, the main agent, evaluator and Console share one deadline. A resume starts a fresh allowance. Total runtime includes completed execution intervals and excludes queue and pause time.
+
+Console also shows how long the main agent has been waiting for a model reply, even when the evaluator or a research job is active. Transport retries count toward the same wait. The activity log records the request phase and duration without storing the model response in the timing event.
+
 ## Schema upgrades
 
 The run database, method database and each library have their own SQLite schema version. Each database upgrades in a transaction on open. A failed step leaves that database at its prior version. A service cannot write a schema newer than the one it understands. Take an [offline backup](BACKUP.md) before upgrading.

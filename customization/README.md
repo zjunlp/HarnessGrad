@@ -31,7 +31,7 @@ Set deployment paths and optional defaults through your process manager or local
 | `HG_PREVIEW_PYTHON` | Python executable for Console. Defaults to `python3`. |
 | `HG_PREVIEW_DIR` | Private state directory, owned by the service account with permissions 0700. Defaults to `~/.local/share/harnessgrad/preview`. Use a local filesystem that supports SQLite WAL. |
 | `HG_PREVIEW_CONCURRENCY` | Optional positive number of concurrent runs. Waiting in the queue consumes no execution time. |
-| `HG_PREVIEW_TIMEOUT_SECONDS` | Optional time budget for each start or explicit resume, including model calls, trials, verification and installation. Unset by default. |
+| `HG_PREVIEW_TIMEOUT_SECONDS` | Optional time budget for each start or explicit resume, including model calls, trials, verification and installation. No overall deadline by default. Console shows [time remaining and queue time](RECOVERY.md#waiting-for-a-slot) separately. |
 | `HG_CUSTOMIZATION_RESEARCH` | By default Pi can query Crossref and download public HTTPS sources over IPv4. Set to `off` to disable network research. The [research guide](RESEARCH.md) covers `HG_PREVIEW_DOWNLOAD_BYTES`. |
 | `HG_CUSTOMIZATION_WEB_PROXY` | Optional HTTP(S) proxy origin for public downloads. The agent chooses direct or proxied access per download. |
 | `HG_CUSTOMIZATION_SEARCH_PROVIDER` | Choose a [standalone API or model-native search](RESEARCH.md#selecting-web-search). Inspect the selection in the preview under **Web search** or with `status` in the CLI. |
