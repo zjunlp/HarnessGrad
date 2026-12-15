@@ -172,6 +172,11 @@ export function trials(
         status: review.status,
         reason: review.reason,
         ...(requirements && { covers: requirements.filter((r) => review.covers?.includes(r)) }),
+        ...(requirements && review.independentCoverage && {
+          independentCoverage: requirements.filter(
+            (r) => review.covers?.includes(r) && review.independentCoverage?.includes(r),
+          ),
+        }),
       },
     }
     // An explicit public example can be tried even when its coverage is in
@@ -327,6 +332,8 @@ export function trials(
       const result = await inspect(check, 'agent', prior, kind, validation ? requirements : undefined)
       if (requirements.length && !result.review?.covers?.length)
         throw new CheckIssue('验题未确认此题检验了列出的要求，请调整输入条件。')
+      if (requirements.length && result.review?.independentCoverage?.length === 0)
+        throw new CheckIssue('这道题对所选要求只重复了已有场景。请换用新的条件组合或边界。')
       delete draft.issue
       return result
     } catch (error) {
@@ -461,7 +468,8 @@ export function trials(
       if (records.previouslyChecked(run.projectId!, check.prompt, check.fileTask)) c.source = 'history'
       if (target) {
         target.status =
-          c.source !== 'history' && target.requirements.every((r) => c.review?.covers?.includes(r))
+          c.source !== 'history' && target.requirements.every((r) =>
+            (c.review?.independentCoverage ?? c.review?.covers)?.includes(r))
             ? 'verified'
             : 'unverified'
       }

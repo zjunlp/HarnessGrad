@@ -41,7 +41,18 @@ test('offline script and execution checks can refer to public tasks without a co
     harnessVersion: 'fixture',
     activities: [],
     selectedAttempt: 1,
-    comparisons: [trial, validation],
+    comparisons: [
+      trial,
+      {
+        ...validation,
+        review: {
+          status: 'accept',
+          reason: 'The new input checks the expected answer.',
+          covers: ['PRIVATE task.（answer）'],
+          independentCoverage: ['PRIVATE task.（answer）'],
+        },
+      },
+    ],
   }
   const space = workspace(run, false)
   const condition = { requirement: 'PRIVATE script.', method: 'PRIVATE', status: 'passed' } as const

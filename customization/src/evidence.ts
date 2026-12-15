@@ -125,6 +125,11 @@ export function coverageFields(requirements?: string[]) {
           description:
             '逐项检查题面与答案，填写实际检验的 requirements 序号。仅提及、目的声称但未测的要求不能算。未覆盖任何要求时填空数组。',
         },
+        independentCoverage: {
+          ...indices,
+          description:
+            '从 covers 中逐项选出相对 previous 有新证据的要求序号，缺少新证据时填空数组。多条记录合成一题时，若某项只靠重复或换编号的旧记录验证，不得选它。增加其他规则的新记录不能让这项变新。若新组合本身检验了这项规则，仍可选它。',
+        },
       }
     : {}
 }
@@ -132,7 +137,13 @@ export function coverageFields(requirements?: string[]) {
 export function reviewedCoverage(result: Record<string, unknown>, requirements?: string[]) {
   if (!requirements?.length) return {}
   const ids = references(result.covers, requirements.length)
-  return { covers: ids.map((i) => requirements[i - 1]) }
+  const fresh = references(result.independentCoverage, requirements.length)
+  if (fresh.some((i) => !ids.includes(i)))
+    throw new SubmissionIssue('独立验证的要求编号必须属于本题实际覆盖的要求。')
+  return {
+    covers: ids.map((i) => requirements[i - 1]),
+    independentCoverage: fresh.map((i) => requirements[i - 1]),
+  }
 }
 
 export function assessCoverage(run: Run): RequirementCoverage[] | undefined {
@@ -154,7 +165,8 @@ export function assessCoverage(run: Run): RequirementCoverage[] | undefined {
         c.kind === 'validation' ? c.review?.covers?.includes(requirement) : publicChecks.includes(++publicId)
       if (!matches) continue
       checks.push(i + 1)
-      if (fresh.has(c)) independent.push(i + 1)
+      if (fresh.has(c) && (c.review?.independentCoverage?.includes(requirement) ?? true))
+        independent.push(i + 1)
       const status = (candidate ? c.candidateVerdict : c.originalVerdict)?.status
       if (status === 'fail') failed = true
       if (status !== 'pass' || c.error || (c.review && !['accept', 'overlap'].includes(c.review.status)))

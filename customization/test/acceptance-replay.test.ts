@@ -60,6 +60,30 @@ function opinion(id: string, status: 'passed' | 'failed', proof: string) {
   return { id, status, proofIds: [proof], reason: 'private-assessment' }
 }
 
+test('a new condition in a mixed batch never upgrades replay-only evidence for a different condition', () => {
+  const { run, space, measure } = fixture()
+  const mixed = measure('private-mixed', 'pass', 2)
+  mixed.source = 'agent'
+  mixed.review!.independentCoverage = [conditionTitle(space.conditions[1])]
+  run.comparisons = [mixed]
+  space.cases.push({ id: 'T1', purpose: 'mixed', conditionIds: ['C1', 'C2'], draft: {}, comparison: 1 })
+  recordResults(run, space)
+  const [proof] = proofIndex(run, space)
+  assert.deepEqual(proof.conditionIds, ['C1', 'C2'])
+  assert.deepEqual(proof.independentFor, ['C2'])
+  assert.deepEqual(proof.usableFor, ['C2'])
+  const result = assessConditions(run, space, [
+    opinion('C1', 'passed', proof.id), opinion('C2', 'passed', proof.id),
+  ], 'record')
+  assert.deepEqual(result.saved, ['C2'])
+  assert.deepEqual(result.pending, ['C1'])
+  const coverage = acceptanceCoverage(run, space)
+  assert.deepEqual(coverage.map((c) => c.checks), [[1], [1]])
+  assert.deepEqual(coverage.map((c) => c.independent), [[], [1]])
+  space.proofs[0].status = 'fail'
+  assert.deepEqual(proofIndex(run, space)[0].usableFor, ['C1', 'C2'])
+})
+
 test('a failed replay refutes a fresh pass for the same condition and returns only its public requirement', () => {
   const { run, space, measure } = fixture()
   run.comparisons = [measure('private-old', 'fail'), { ...measure('private-new', 'pass'), source: 'agent' }]

@@ -103,7 +103,7 @@ function plan(body: Payload): Call {
         independence: 'accept',
         answer: 'accept',
         format: 'accept',
-        ...(review.parameters?.required?.includes('covers') && { covers: [1] }),
+        ...(review.parameters?.required?.includes('covers') && { covers: [1], independentCoverage: [1] }),
       },
     }
   const outputs = body.input

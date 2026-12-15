@@ -201,7 +201,11 @@ export function caseTool(
         original: row.originalVerdict,
         candidate: row.candidateVerdict,
         ...(showFailure && { selectedOutput: output }),
-        remainingConditions: task.conditionIds.filter((id) => !proof.conditionIds.includes(id)),
+        remainingConditions: controls.filter((c) =>
+          !proof.conditionIds.includes(c.id) ||
+          (proof.status === 'pass' && row.review?.independentCoverage &&
+            !row.review.independentCoverage.includes(conditionTitle(c))),
+        ).map((c) => c.id),
       }
     },
   }

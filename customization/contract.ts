@@ -174,6 +174,7 @@ export interface Verdict {
 }
 export interface TaskReview {
   covers?: string[]
+  independentCoverage?: string[]
   status: 'accept' | 'revise' | 'clarify' | 'overlap'
   reason: string
 }

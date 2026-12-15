@@ -137,7 +137,8 @@ test('specified files need no extra call. Semantic review sees no prior key and 
         assert.equal(tool.name, 'submit_file_review')
         assert.doesNotMatch(JSON.stringify(context), /001,ship/)
         assert.match(JSON.stringify(context), /PRIVATE/)
-        return { ...accepted, covers: [1, 3], note: 'PRIVATE' }
+        assert.ok((tool.parameters.required as string[]).includes('independentCoverage'))
+        return { ...accepted, covers: [1, 3], independentCoverage: [3], note: 'PRIVATE' }
       }),
   })
   run.fileTask = csvTask('001')
@@ -152,6 +153,7 @@ test('specified files need no extra call. Semantic review sees no prior key and 
   const [next] = await open().validation([first.check])
   assert.equal(next.review?.status, 'accept')
   assert.deepEqual(next.review?.covers, [requirements[0].requirement, requirements[2].requirement])
+  assert.deepEqual(next.review?.independentCoverage, [requirements[2].requirement])
   assert.doesNotMatch(JSON.stringify(next.review), /PRIVATE/)
 })
 
@@ -221,7 +223,7 @@ test('planning grounds coverage in public requirements and resumes at the next u
     reviewTask: (input) =>
       reviewTask(input, async () => {
         const covers = input.check.prompt === 'HIDDEN-1' ? [1, 3] : [4]
-        return { ...accepted, prompt: 'accept', covers }
+        return { ...accepted, prompt: 'accept', covers, independentCoverage: covers }
       }),
   })
   const tasks = open()
@@ -298,7 +300,7 @@ for (const files of [false, true]) {
           assert.doesNotMatch(JSON.stringify(context), /hidden result|001,ship|DEVELOPMENT/)
           assert.match(JSON.stringify(context), /NEW-ANSWER/)
           if (calls.length === 4) return {} // A malformed review is not a rejection.
-          return { ...accepted, prompt: 'accept', covers: [2] }
+          return { ...accepted, prompt: 'accept', covers: [2], independentCoverage: [2] }
         }),
     })
     if (files) run.fileTask = csvTask('001')
@@ -435,6 +437,7 @@ test('an impossible scenario returns to authoring, an incorrect answer only repe
           ...accepted,
           prompt: 'accept',
           covers: [1],
+          independentCoverage: [1],
           answer: calls.length === 5 ? 'revise' : 'accept',
           reason: 'reviewer note',
         }

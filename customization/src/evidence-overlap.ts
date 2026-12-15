@@ -70,7 +70,7 @@ export function independentCases(cases: Comparison[]) {
     if (c.kind !== 'validation' || c.source === 'history' || c.review?.status !== 'accept') continue
     const key = caseKey(c.check.prompt, c.check.fileTask)
     if (
-      c.review.covers?.length !== 0 &&
+      (c.review.independentCoverage ?? c.review.covers)?.length !== 0 &&
       !binary(c.check.fileTask) &&
       !keys.has(key) &&
       !prior.some((p) => relabeled(p, c.check))

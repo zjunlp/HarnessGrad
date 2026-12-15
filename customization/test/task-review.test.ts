@@ -68,6 +68,19 @@ test('separate author and reviewer receive minimal inputs and preserve usage and
   assert.doesNotMatch(JSON.stringify(result), /1067|7032|私有|丙|private/)
 })
 
+test('independent requirements must come from the actual coverage of the reviewed case', async () => {
+  const requirements = ['按状态标记', '保留编号']
+  const task = { ...review, kind: 'validation', requirements }
+  const mixed = await reviewTask(task, async ({ tool }) => {
+    assert.ok((tool.parameters.required as string[]).includes('independentCoverage'))
+    return { ...accepted, covers: [1, 2], independentCoverage: [1] }
+  })
+  assert.deepEqual(mixed.independentCoverage, [requirements[0]])
+  await assert.rejects(reviewTask(task, async () => ({
+    ...accepted, covers: [1], independentCoverage: [2],
+  })), /必须属于/)
+})
+
 test('creation preserves exact whitespace, asks one question on missing rules, and never retries bad submissions', async () => {
   const replies =
     (result: Record<string, unknown>) =>

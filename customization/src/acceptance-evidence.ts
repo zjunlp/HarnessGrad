@@ -141,6 +141,11 @@ export function proofIndex(run: Run, space: AcceptanceSpace) {
         .map((t) => t.id),
       ...(c && {
         independent: independent.has(c),
+        ...(p.kind === 'comparison' && {
+          independentFor: space.conditions
+            .filter((target) => p.conditionIds.includes(target.id) && independentlyCovered(c, target, independent))
+            .map((target) => target.id),
+        }),
         original: c.originalVerdict?.status,
         candidate: c.candidateVerdict?.status,
       }),
@@ -193,6 +198,12 @@ export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown)
   return result
 }
 
+function independentlyCovered(row: Comparison, c: AcceptanceCondition, fresh: Set<Comparison>) {
+  if (c.kind !== 'behavior' || !fresh.has(row)) return false
+  const scope = row.review?.independentCoverage ?? row.review?.covers
+  return !!scope?.includes(conditionTitle(c))
+}
+
 // Only the evaluator judges the meaning of an observation. The host checks
 // provenance and refuses to turn failure, unavailable data or an author trial
 // into proof that a new task passed.
@@ -202,7 +213,9 @@ function applicable(c: AcceptanceCondition, p: AcceptanceProof, rows: Comparison
   if (p.kind === 'comparison') {
     if (!row || c.kind !== 'behavior' || !['pass', 'fail'].includes(p.status)) return false
     // A replay can still refute a requirement. Only fresh checks can prove it.
-    return p.conditionIds.includes(c.id) && (fresh.has(row) || (p.status === 'fail' && reviewedReplay(row)))
+    if (!p.conditionIds.includes(c.id)) return false
+    if (p.status === 'fail') return fresh.has(row) || reviewedReplay(row)
+    return independentlyCovered(row, c, fresh)
   }
   if (!p.conditionIds.includes(c.id)) return false
   if (c.kind === 'source') return p.kind === 'inspect_citation' || p.kind === 'check_evidence'
@@ -336,7 +349,7 @@ export function acceptanceCoverage(run: Run, space: AcceptanceSpace): Requiremen
       source: 'goal',
       ...(kinds.length === 1 && kinds[0] === 'behavior' ? {} : { kinds }),
       checks,
-      independent: checks.filter((i) => fresh.has(rows[i - 1])),
+      independent: checks.filter((i) => conditions.some((c) => independentlyCovered(rows[i - 1], c, fresh))),
       status: conditions.some((c) => c.status === 'failed')
         ? 'failed'
         : conditions.every((c) => c.status === 'passed')

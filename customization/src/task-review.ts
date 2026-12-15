@@ -1,4 +1,4 @@
-import type { Check } from '../contract.ts'
+import type { Check, TaskReview as RecordedReview } from '../contract.ts'
 import { createFileProbe, reviewFileProbe, InvalidTaskInput, type FileExample } from './file-probes.ts'
 import { coverageFields, reviewedCoverage } from './evidence.ts'
 import { checkFields, inspectPrompt, NeedsClarification, normalizePrompt, readCheck } from './checks.ts'
@@ -11,11 +11,8 @@ type TaskInput = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> & {
   files?: FileExample[]
 }
 
-export type TaskReview = {
-  status: 'accept' | 'revise' | 'clarify' | 'overlap'
-  reason: string
+export type TaskReview = RecordedReview & {
   question?: string
-  covers?: string[]
   revise?: 'answer'
 }
 
