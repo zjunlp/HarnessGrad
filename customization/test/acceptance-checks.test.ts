@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test'
 import type { Run, Skill } from '../contract.ts'
 import { acceptanceChecks } from '../src/acceptance-checks.ts'
 import type { AcceptanceProof, AcceptanceSpace } from '../src/acceptance-contract.ts'
+import { researchEvidence } from '../src/research-evidence.ts'
 
 const native = {
   skip: process.env.HG_CODEX_BIN || process.env.HG_BWRAP_BIN ? false : 'Requires Bubblewrap',
@@ -28,7 +29,14 @@ type Reply = {
   error?: string
   proof: AcceptanceProof
   text?: string
-  context: { text: string }
+  context: { text: string; nextOffset?: number; totalBytes: number }
+  evidence: { excerpt?: string; excerptTruncated?: boolean; length?: number }
+  nextOffset?: number
+  sources: unknown[]
+  records: { tool: string; evidenceId: string; offset?: number; length?: number }[]
+  actor: string
+  phase: string
+  status: string
   output?: string
   stdout?: string
   citations: unknown[]
@@ -116,16 +124,18 @@ function fixture(
     cases: [],
   }
   const logs: string[] = []
-  const tools = acceptanceChecks({
-    run,
-    space,
-    baseline: [old],
-    request: { signal, model: { model: 'fixture', baseUrl: '', apiKey: 'private-key' } },
-    log: (text) => logs.push(text),
-  })
-  const call = async (name: string, args: Record<string, unknown> = {}) =>
-    (await tools.find((tool) => tool.name === name)!.execute(args)) as Reply
-  return { call, space, run, logs }
+  function open(saved: AcceptanceSpace) {
+    const tools = acceptanceChecks({
+      run,
+      space: saved,
+      baseline: [old],
+      request: { signal, model: { model: 'fixture', baseUrl: '', apiKey: 'private-key' } },
+      log: (text) => logs.push(text),
+    })
+    return async (name: string, args: Record<string, unknown> = {}) =>
+      (await tools.find((tool) => tool.name === name)!.execute(args)) as Reply
+  }
+  return { call: open(space), open, space, run, logs }
 }
 
 test('reads only the selected version and its answer, never certifying an observation as a pass', async (t) => {
@@ -153,37 +163,60 @@ test('reads only the selected version and its answer, never certifying an observ
   assert.equal((await baseline.call('inspect_execution', { comparison: 1 })).output, 'old-output')
 })
 
-test('reads actual cited text, distinguishes adjacent context and refuses mutated source files', async (t) => {
-  const { call, space, run } = fixture(t)
+test('identical observations reuse their proof across resume, independent of condition order', async (t) => {
+  const { call, open, space, logs, run } = fixture(t)
+  space.conditions.push({ ...space.conditions[0], id: 'c2' })
+  const both = { conditionIds: ['c1', 'c2'] }
+  const original = await call('inspect_component', { ...target, ...both })
+  const observed = await call('inspect_execution', { comparison: 1, conditionIds })
+  const saved: AcceptanceSpace = JSON.parse(JSON.stringify(space))
+  const resume = open(saved)
+  assert.deepEqual(await resume('inspect_component', { ...target, conditionIds: ['c2', 'c1'] }), original)
+  assert.deepEqual(await resume('inspect_execution', { comparison: 1, conditionIds }), observed)
+  assert.deepEqual(saved, space)
+  assert.equal(logs.length, 2)
+  assert.notEqual((await resume('inspect_component', target)).proof.id, original.proof.id)
+  run.comparisons![0].candidate!.output = 'different'
+  const changed = await resume('inspect_execution', { comparison: 1, conditionIds })
+  assert.notEqual(changed.proof.id, observed.proof.id)
+  assert.equal(saved.proofs.length, 4)
+  assert.equal(logs.length, 4)
+})
+
+async function citation(t: TestContext, heading = '标题。', text = '第一句。第二句。') {
+  const session = fixture(t)
+  const { run } = session
   const dir = await mkdtemp(join(tmpdir(), 'hg-review-source-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   environment(t, 'HG_PREVIEW_DIR', dir)
   const sourceDir = join(dir, 'sources', run.id, 'deadbeef')
   await mkdir(sourceDir, { recursive: true })
-  const heading = '标题。'
-  const text = '第一句。第二句。'
   const body = heading + text
   const sha256 = createHash('sha256').update(body).digest('hex')
   for (const name of ['original', 'text.txt']) await writeFile(join(sourceDir, name), body)
-  const source = { url: 'https://example.org/doc', title: 'Test', sha256 }
-  run.sources!.push({
-    ...source,
+  const source = {
+    url: 'https://example.org/doc',
+    title: 'Test',
+    sha256,
     id: 'deadbeef',
+    accessedAt: 1,
     bytes: Buffer.byteLength(body),
     textSha256: sha256,
     excerpt: heading,
-  })
-  run.evidence!.push({
-    ...source,
-    id: 'evidence',
-    sourceId: 'deadbeef',
-    at: 1,
-    kind: 'passage',
-    offset: Buffer.byteLength(heading),
-    length: Buffer.byteLength(text),
-    excerpt: '第一句。',
-  })
-  const args = { evidenceId: 'evidence', offset: 0, conditionIds }
+  }
+  const research = researchEvidence({ onEvidence: (item) => run.evidence!.push(item) }, run.id)
+  research.record('download_source', {}, source, [])
+  run.sources!.push(source)
+  const offset = Buffer.byteLength(heading)
+  research.record('read_source', { id: source.id, offset }, { id: source.id, offset, text }, run.sources!)
+  const [document, passage] = run.evidence!
+  run.attempts![1].citations![0].evidenceId = passage.id
+  return { ...session, sourceDir, source, document, passage, text, body, offset }
+}
+
+test('reads actual cited text, distinguishes adjacent context and refuses mutated source files', async (t) => {
+  const { call, space, run, sourceDir, passage, text, body } = await citation(t)
+  const args = { evidenceId: passage.id, offset: 0, conditionIds }
   const result = await call('inspect_citation', args)
   assert.deepEqual(result.citations, run.attempts![1].citations)
   assert.equal(result.text, text)
@@ -192,6 +225,78 @@ test('reads actual cited text, distinguishes adjacent context and refuses mutate
   await writeFile(join(sourceDir, 'original'), body.replace('第', '三'))
   assert.ok((await call('inspect_citation', args)).error)
   assert.equal(space.proofs.length, 1)
+})
+
+test('document and passage previews stay small with precise UTF-8 reads on demand', async (t) => {
+  const heading = '甲'.repeat(2000) + '。'
+  const text = '乙'.repeat(3000) + '。end'
+  const { call, source, document, passage, offset, body, space } = await citation(t, heading, text)
+  const doc = { evidenceId: document.id, conditionIds }
+  const index = await call('inspect_citation', doc)
+  assert.ok(index.evidence.excerptTruncated)
+  assert.equal(index.context, undefined)
+  assert.equal(index.text, undefined)
+  assert.ok(Buffer.byteLength(index.evidence.excerpt!) <= 1024)
+  const short = await call('inspect_citation', { ...doc, evidenceId: passage.id })
+  assert.equal(short.evidence.length, Buffer.byteLength(text))
+  assert.equal(short.nextOffset, offset + Buffer.byteLength(short.text!))
+  assert.ok(short.text!.length && Buffer.byteLength(short.text!) <= 1024)
+  assert.ok(text.startsWith(short.text!))
+  assert.ok(space.proofs.every((p) => !p.detail!.includes(source.sha256) && p.detail!.length < 2000))
+  assert.equal(passage.excerpt, text.slice(0, -3))
+  const page = await call('inspect_citation', { ...doc, offset: short.nextOffset, length: 7 })
+  assert.equal(page.context.text, '乙乙')
+  assert.equal(page.context.nextOffset, short.nextOffset! + 6)
+  assert.equal(page.context.totalBytes, Buffer.byteLength(body))
+  assert.notEqual(page.proof.id, index.proof.id)
+  const end = await call('inspect_citation', { ...doc, offset: Buffer.byteLength(body) - 3 })
+  assert.equal(end.context.text, 'end')
+  assert.equal(end.context.nextOffset, undefined)
+  for (const extra of [{ length: 0 }, { length: 1.5 }, { offset: 1 }, { offset: -1 }])
+    assert.ok((await call('inspect_citation', { ...doc, ...extra })).error)
+  assert.equal(space.proofs.length, 4)
+})
+
+test('research inspection lists sources but records only verified author actions for a selected file', async (t) => {
+  const { call, source, document, passage, space, sourceDir, body, offset, text, logs } = await citation(t)
+  space.conditions[0].kind = 'research'
+  const index = await call('inspect_research')
+  assert.deepEqual(index.sources, [
+    { sourceId: source.id, title: source.title, url: source.url, downloaded: true, reads: 1 },
+  ])
+  for (const sourceId of ['unknown', '', 1, 'ace-' + source.id])
+    assert.ok((await call('inspect_research', { sourceId })).error)
+  assert.equal(space.proofs.length, 0)
+  const args = { sourceId: source.id, conditionIds }
+  const result = await call('inspect_research', args)
+  assert.equal(result.actor, 'planner')
+  assert.equal(result.phase, 'agent')
+  assert.equal(result.status, 'succeeded')
+  assert.deepEqual(result.records.map((r) => r.tool), ['download_source', 'read_source'])
+  assert.deepEqual(result.records.map((r) => r.evidenceId), [document.id, passage.id])
+  assert.equal(result.records[1].offset, offset)
+  assert.equal(result.records[1].length, Buffer.byteLength(text))
+  assert.equal(result.proof.kind, 'inspect_research')
+  assert.equal(result.proof.status, 'uncertain')
+  assert.deepEqual(result.proof.conditionIds, conditionIds)
+  assert.deepEqual(await call('inspect_research', args), result)
+  assert.equal(logs.length, 1)
+  assert.doesNotMatch(logs.join(''), /Test|example.org/)
+  assert.ok(!space.proofs[0].detail!.includes(source.sha256))
+  await writeFile(join(sourceDir, 'text.txt'), body.replace('第', '三'))
+  assert.ok((await call('inspect_research', args)).error)
+  assert.deepEqual((await call('inspect_research')).sources, [])
+  assert.equal(space.proofs.length, 1)
+})
+
+test('retained citations alone cannot establish a download or read', async (t) => {
+  const { call, source, document, passage, space } = await citation(t)
+  delete document.receipt
+  delete passage.receipt
+  assert.deepEqual((await call('inspect_research')).sources, [])
+  assert.ok((await call('inspect_research', { sourceId: source.id, conditionIds })).error)
+  assert.equal(space.proofs.length, 0)
+  assert.equal((await call('inspect_citation', { evidenceId: document.id })).status, 'available')
 })
 
 test('rejects fabricated references, paths, unknown conditions, missing answers and extra fields', async (t) => {
@@ -219,6 +324,7 @@ test('sandbox launch failure is recorded as an error and never reports host path
   const { call, space, logs } = fixture(t)
   const result = await call('probe_script', probe)
   assert.equal(result.proof.status, 'error')
+  assert.notEqual((await call('probe_script', probe)).proof.id, result.proof.id)
   assert.doesNotMatch(JSON.stringify([result, space, logs]), /protected/)
 })
 

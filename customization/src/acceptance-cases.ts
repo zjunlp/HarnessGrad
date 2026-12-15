@@ -93,7 +93,10 @@ export function caseTool(
       additionalProperties: false,
       properties: {
         purpose: str,
-        conditionIds: ids,
+        conditionIds: {
+          ...ids,
+          description: '只填 behavior（答题行为）条件的编号。文件、来源、查阅和执行记录由检查工具单独核对。',
+        },
         prompt: str,
         expected: str,
         expectedFile: str,
@@ -104,10 +107,13 @@ export function caseTool(
     },
     async execute(a) {
       const purpose = text(a.purpose)
+      const behavior = space.conditions.filter((c) => c.kind === 'behavior')
       const conditionIds = members(
         a.conditionIds,
-        space.conditions.filter((c) => c.kind === 'behavior'),
-        '请引用本轮已列出的行为条件。',
+        behavior,
+        behavior.length
+          ? 'run_case 只验证答题行为，可选条件为 ' + behavior.map((c) => c.id).join('、') + '。'
+          : '请先登记需要答题验证的 behavior 条件。',
       )
       const controls = space.conditions.filter((c) => conditionIds.includes(c.id))
       const rows = run.comparisons!

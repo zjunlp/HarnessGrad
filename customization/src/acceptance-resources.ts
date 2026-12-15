@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Run } from '../contract.ts'
-import type { AcceptanceProof, AcceptanceSpace } from './acceptance-contract.ts'
+import type { AcceptanceSpace } from './acceptance-contract.ts'
+import { evidencePreview, recordProof } from './acceptance-observations.ts'
 import {
   acceptanceSourceDirectory,
   type AcceptanceResourcesState,
@@ -254,39 +255,42 @@ export function acceptanceResources({ run, space, request, codexBin, log }: Opti
   const check = session.tools.find((t) => t.name === 'check_evidence')!
   const inspect = check.execute
   check.description +=
-    ' 可传来源条件 conditionIds，将可用摘要、原件或片段记录为独立核对材料。不能证明交付组件实际采用或引用过该资料。'
+    ' 默认只展示摘要或短片段，完整原文用 read_source 分段读。可传来源条件 conditionIds，将可用摘要、原件或片段记录为独立核对材料。不能证明交付组件实际采用或引用过该资料。'
   check.parameters.properties = {
     ...(check.parameters.properties as object),
     conditionIds: { ...ids, minItems: 1 },
   }
   check.execute = async ({ conditionIds, ...args }) => {
-    if (conditionIds === undefined) return inspect(args)
     if (
-      !Array.isArray(conditionIds) ||
-      !conditionIds.length ||
-      new Set(conditionIds).size !== conditionIds.length ||
-      !conditionIds.every((id) => space.conditions.some((c) => c.id === id && c.kind === 'source')) ||
-      Object.keys(args).some((key) => key !== 'evidenceId')
+      conditionIds !== undefined &&
+      (!Array.isArray(conditionIds) ||
+        !conditionIds.length ||
+        new Set(conditionIds).size !== conditionIds.length ||
+        !conditionIds.every((id) => space.conditions.some((c) => c.id === id && c.kind === 'source')) ||
+        Object.keys(args).some((key) => key !== 'evidenceId'))
     )
       return { error: '请使用本轮已有且不重复的来源条件编号。' }
     const result = (await inspect(args)) as Args
     signal.throwIfAborted()
     if (unsafe(result)) return invalid
     if (result.status !== 'available') return result
+    const data = evidencePreview(result)
+    if (conditionIds === undefined) return data
     const item = state.evidence.find((e) => e.id === args.evidenceId)
     if (!item || item.kind === 'analysis') return { error: '来源条件仅可关联摘要、原件或原文片段。' }
-    const proof: AcceptanceProof = {
-      id: idPrefix + randomUUID(),
-      kind: 'check_evidence',
-      status: 'uncertain',
-      at: Date.now(),
-      conditionIds: [...conditionIds],
-      summary: '独立资料核对。' + result.scope + (result.changed ? ' 同一地址还有其他版本。' : ''),
-    }
-    space.proofs.push({ ...proof, detail: JSON.stringify(result) })
-    space.updatedAt = proof.at
-    log('已记录独立来源的核对范围。')
-    return { ...result, proof }
+    const proof = recordProof(
+      space,
+      {
+        kind: 'check_evidence',
+        status: 'uncertain',
+        conditionIds: [...conditionIds],
+        summary: '独立资料核对。' + result.scope + (result.changed ? ' 同一地址还有其他版本。' : ''),
+      },
+      JSON.stringify(data),
+      () => log('已记录独立来源的核对范围。'),
+      idPrefix,
+    )
+    return { ...data, proof }
   }
 
   const files = () => state.files.map(describeFile)

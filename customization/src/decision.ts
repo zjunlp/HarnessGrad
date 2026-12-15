@@ -1,7 +1,7 @@
 import type { Comparison, EvaluationPolicy, Run, Skill } from '../contract.ts'
 import { caseKey } from './records.ts'
 import { binary, independentCases } from './evidence-overlap.ts'
-import type { RequirementCoverage } from './evaluation-contract.ts'
+import { requiresIndependentCase, type RequirementCoverage } from './evaluation-contract.ts'
 
 export function components(run?: Run): Skill[] {
   return run?.skills ?? (run?.skill ? [run.skill] : [])
@@ -44,7 +44,13 @@ function evidence(
   const fresh = Array.from(independentCases(cases))
   const gaps = coverage?.filter((row) => row.status === 'missing' || row.status === 'unverified') ?? []
   const publicOnly =
-    coverage?.filter((row) => row.status === 'passed' && row.checks.length && !row.independent.length) ?? []
+    coverage?.filter(
+      (row) =>
+        row.status === 'passed' &&
+        requiresIndependentCase(row) &&
+        row.checks.length &&
+        !row.independent.length,
+    ) ?? []
   const limitations: string[] = []
   if (policy === 'trial') limitations.push('仅供试用，不据此判断是否达标或建议采用。')
   if (policy === 'specified') limitations.push('仅核对用户指定的要求，不能推断在其他输入上的表现。')
@@ -55,7 +61,7 @@ function evidence(
     // Only aggregate counts enter the portable delivery summary.
     if (gaps.length) limitations.push('有 ' + gaps.length + ' 项要求缺测或未能核实，请补充对应的验收。')
     if (publicOnly.length)
-      limitations.push('有 ' + publicOnly.length + ' 项只在已有场景核对过，仍缺少独立验证。')
+      limitations.push('有 ' + publicOnly.length + ' 项行为要求只在已有场景核对过，仍缺少独立验证。')
     if (!fresh.length) limitations.push('未用新任务验证，已有案例和重复场景不能作为独立证据。')
     else limitations.push('结果仅覆盖本次任务，不能推断其他场景的平均提升。')
   }

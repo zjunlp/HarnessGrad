@@ -207,7 +207,10 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
       args(body) {
         const id = observed(body, 0).conditions[0].id
         const proofIds = [proof ?? observed(body, 1).proof.id]
-        return { summary: reason, results: [{ id, status, proofIds, reason }] }
+        return {
+          ...(status === 'passed' && { summary: reason }),
+          results: [{ id, status, proofIds, reason }],
+        }
       },
     }
   }
@@ -225,7 +228,8 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
     },
     report('passed', 'nonexistent-proof'),
     report('passed'),
-    report('failed'),
+    { ...report('failed'), name: 'record_assessment' },
+    { name: 'submit_assessment', args: { summary: failure, results: [] } },
   ]
   const { ctx, bodies } = await loopback(t, calls)
   const { run } = ctx
@@ -260,18 +264,57 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   const required = (name: string) =>
     bodies[0].tools.find((tool) => tool.name === name)?.parameters?.required.toSorted()
   assert.deepEqual(required('run_case'), ['conditionIds', 'purpose'])
-  assert.deepEqual(required('submit_assessment'), ['results', 'summary'])
+  assert.deepEqual(required('submit_assessment'), ['summary'])
   const { proof } = toolResult(bodies[2], 1)
   assert.deepEqual(proof.conditionIds, [toolResult(bodies[1], 0).conditions[0].id])
   assert.equal(proof.status, 'fail')
   assert.match(toolResult(bodies[3], 2).error, /证据编号/)
   assert.match(toolResult(bodies[4], 3).error, /未通过的实测/)
+  assert.deepEqual(toolResult(bodies[5], 4).saved, ['C1'])
+  assert.deepEqual(toolResult(bodies[5], 4).pending, [])
   assert.equal(run.acceptance?.status, 'completed')
   assert.equal(run.acceptance.summary, failure)
   assert.equal(run.acceptance.proofs.length, 1)
   assert.equal(run.acceptance.conditions[0].status, 'failed')
-  assert.deepEqual(run.acceptance.conditions[0].proofIds, [proof.id])
+  assert.equal(proof.id, 'V1P1')
+  assert.deepEqual(run.acceptance.conditions[0].proofIds, [run.acceptance.proofs[0].id])
   assert.deepEqual(run.coverage, [
     { source: 'goal', requirement: goal, status: 'failed', checks: [1], independent: [1] },
   ])
+})
+
+test('real Pi can save one opinion before its final summary and sees the time left', realPi, async (t) => {
+  const calls: Call[] = [
+    { name: 'add_conditions', args: { conditions: [condition] } },
+    {
+      name: 'record_assessment',
+      args: { results: [{ id: 'C1', status: 'missing', reason: '没有新的样例。', proofIds: [] }] },
+    },
+    { name: 'acceptance_state', args: {} },
+    { name: 'submit_assessment', args: { summary: '仍待补测。' } },
+  ]
+  const { ctx, bodies } = await loopback(t, calls)
+  ctx.run.comparisons = []
+  ctx.run.stage = 'validating'
+  const logs: string[] = []
+  await verifyAcceptance(
+    { ...ctx, deadline: Date.now() + 90000, log: (s) => logs.push(s) },
+    {
+      async checkIndependent() {
+        throw new Error('unexpected recheck')
+      },
+      async execute() {
+        throw new Error('unexpected execution')
+      },
+    },
+  )
+  checkAcceptanceTurns(bodies, calls)
+  const state = toolResult(bodies[3], 2)
+  assert.deepEqual(state.pendingOpinions, [])
+  assert.equal(state.conditions[0].status, 'missing')
+  assert.ok(state.remainingSeconds > 0 && state.remainingSeconds <= 90)
+  assert.equal(ctx.run.acceptance?.status, 'completed')
+  assert.equal(ctx.run.coverage?.[0].status, 'missing')
+  assert.match(logs.join('\n'), /已保存 1\/1 项验收意见/)
+  assert.doesNotMatch(logs.join('\n'), /没有新的样例|仍待补测|编号/)
 })

@@ -1405,10 +1405,13 @@ test('author can start a private preparation; reviewer supplements only the unco
         results: [first, reviewResult('C2', one.proof.id)],
       })
       assert.match(attempted.error, /C2/)
+      assert.deepEqual(attempted.saved, ['C1'])
+      assert.deepEqual(attempted.pending, ['C2'])
+      assert.deepEqual((await call('acceptance_state', {})).pendingOpinions, ['C2'])
       const two = await run('private-B', ['C2'])
       await call('submit_assessment', {
         summary: '完成逐项复核',
-        results: [first, reviewResult('C2', two.proof.id)],
+        results: [reviewResult('C2', two.proof.id)],
       })
       assert.equal(session.isDone(), true)
     },

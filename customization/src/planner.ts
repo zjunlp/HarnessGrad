@@ -42,6 +42,7 @@ export type DecisionInput = {
 export type PlannerRequest = Pick<DecisionInput, 'instructions' | 'model'> & {
   tools: DecisionInput['tool'][]
   finish?: string
+  watchModel?: boolean
   wire: WireApi
   profile?: NativeProvider
   hosted?: NativeProvider
@@ -116,6 +117,7 @@ async function runWorker(
           else if (!session) throw new Error(failures.startup)
           else if (message.kind === 'native') session.onNativeSearch?.(message.event)
           else if (message.kind === 'usage') session.onUsage?.(message.usage)
+          else if (message.kind === 'model') session.onModelActivity?.(message.phase)
           else {
             const flight = dispatchTool(session, message)
             hosts.add(flight)
@@ -194,6 +196,7 @@ export async function runSession(input: SessionInput): Promise<void> {
           sdk,
           tools,
           finish,
+          watchModel: !!input.onModelActivity,
           prompt,
           wire: relay.wire,
           profile: relay.profile,

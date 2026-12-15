@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { Comparison, Run } from '../contract.ts'
+import { acceptanceCoverage, workspace } from '../src/acceptance-evidence.ts'
+import { originalSummary, resultSummary } from '../src/decision.ts'
+import type { RequirementCoverage } from '../src/evaluation-contract.ts'
+
+function measured(kind: 'development' | 'validation'): Comparison {
+  return {
+    kind,
+    source: 'user',
+    check: { label: kind, prompt: kind, expected: 'PRIVATE', purpose: kind, match: 'exact' },
+    review: { status: 'accept', reason: 'checked' },
+    originalVerdict: { status: 'fail', reason: 'before' },
+    candidateVerdict: { status: 'pass', reason: 'after' },
+    candidate: { output: 'PRIVATE', durationMs: 1, skillRead: true },
+  }
+}
+
+const trial = measured('development')
+const validation = measured('validation')
+const linked: RequirementCoverage = {
+  requirement: 'PRIVATE',
+  source: 'goal',
+  checks: [1],
+  independent: [],
+  status: 'passed',
+}
+
+test('offline script and execution checks can refer to public tasks without a coverage warning', () => {
+  const run: Run = {
+    id: 'example',
+    title: 'example',
+    goal: 'PRIVATE task. PRIVATE script.',
+    createdAt: 0,
+    updatedAt: 0,
+    mode: 'offline',
+    stage: 'validating',
+    planner: 'fixture',
+    actor: 'fixture',
+    harnessVersion: 'fixture',
+    activities: [],
+    selectedAttempt: 1,
+    comparisons: [trial, validation],
+  }
+  const space = workspace(run, false)
+  const condition = { requirement: 'PRIVATE script.', method: 'PRIVATE', status: 'passed' } as const
+  space.conditions = [
+    { ...condition, id: 'C1', kind: 'artifact', description: 'offline', proofIds: ['P1'] },
+    { ...condition, id: 'C2', kind: 'execution', description: 'invoked', proofIds: ['P2'] },
+    {
+      ...condition,
+      requirement: 'PRIVATE task.',
+      id: 'C3',
+      kind: 'behavior',
+      description: 'answer',
+      proofIds: ['P3'],
+    },
+  ]
+  space.proofs = [
+    { id: 'P1', at: 0, kind: 'probe_script', status: 'pass', conditionIds: ['C1'], summary: 'PRIVATE' },
+    {
+      id: 'P2',
+      at: 0,
+      kind: 'inspect_execution',
+      status: 'uncertain',
+      comparison: 1,
+      conditionIds: ['C2'],
+      summary: 'PRIVATE',
+    },
+    {
+      id: 'P3',
+      at: 0,
+      kind: 'comparison',
+      status: 'pass',
+      comparison: 2,
+      conditionIds: ['C3'],
+      summary: 'PRIVATE',
+    },
+  ]
+  const coverage = acceptanceCoverage(run, space)
+  assert.equal(coverage.length, 2)
+  assert.deepEqual(coverage[0].checks, [1])
+  assert.deepEqual(coverage[0].independent, [])
+  assert.deepEqual(coverage[0].kinds, ['artifact', 'execution'])
+  assert.deepEqual(coverage[1].independent, [2])
+  const summary = resultSummary(run.comparisons!, 'independent', coverage)
+  assert.equal(summary.decision, 'recommend')
+  assert.doesNotMatch(JSON.stringify(summary), /已有场景|缺少独立验证|PRIVATE/)
+
+  space.conditions[1].status = 'unverified'
+  const incomplete = resultSummary(run.comparisons!, 'independent', acceptanceCoverage(run, space))
+  assert.equal(incomplete.decision, 'review')
+  assert.match(incomplete.limitations.join(''), /1 项要求缺测或未能核实/)
+})
+
+test('only behavior and legacy coverage get case warnings, including in mixed requirements', () => {
+  const coverage: RequirementCoverage[] = [
+    linked,
+    { ...linked, kinds: ['source'] },
+    { ...linked, kinds: ['research'] },
+    { ...linked, kinds: ['execution'] },
+    { ...linked, kinds: ['artifact'] },
+    { ...linked, kinds: ['artifact', 'behavior'] },
+    { ...linked, kinds: ['behavior'], checks: [2], independent: [2] },
+  ]
+  for (const summarize of [originalSummary, resultSummary]) {
+    const summary = summarize([trial, validation], 'independent', coverage)
+    assert.match(summary.limitations.join(''), /2 项行为要求只在已有场景核对过/)
+    const filesOnly = summarize([trial], 'independent', [{ ...linked, kinds: ['artifact'] }])
+    assert.equal(filesOnly.decision, 'review')
+    assert.match(filesOnly.limitations.join(''), /未用新任务验证/)
+    assert.doesNotMatch(filesOnly.limitations.join(''), /只在已有场景核对过/)
+  }
+})

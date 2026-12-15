@@ -188,6 +188,9 @@ test('acceptance research checks live private material before any request and is
   assert.match(proof!.summary, /核对下载原件/)
   assert.doesNotMatch(proof!.summary, /reading|observation/)
   assert.match(run.acceptance!.proofs[0].detail!, /public observation/)
+  assert.doesNotMatch(run.acceptance!.proofs[0].detail!, /sha256/i)
+  assert.deepEqual((await inspect(['C1'])).proof, proof)
+  assert.equal(run.acceptance!.proofs.length, 1)
   await session.call('record_finding', {
     claim: 'Observation exists',
     relation: 'supports',
@@ -206,7 +209,10 @@ test('acceptance research checks live private material before any request and is
   const resumed = open(JSON.parse(JSON.stringify(run)))
   assert.ok(!resumed.tools.some((t) => t.name.startsWith('search_')))
   const check = () => resumed.call('check_evidence', { evidenceId: receipt.evidenceId, conditionIds: ['C1'] })
-  assert.equal((await check()).status, 'available')
+  const review = await check()
+  assert.equal(review.status, 'available')
+  assert.deepEqual(review.proof, proof)
+  assert.equal(log.filter((line) => line.includes('独立来源的核对范围')).length, 1)
   await unlink(original)
   const missing = await check()
   assert.equal(missing.status, 'unavailable')

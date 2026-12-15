@@ -87,13 +87,36 @@ export function recordResults(run: Run, space: AcceptanceSpace) {
   }
 }
 
+// Proofs are append-only within one candidate. Expose compact local references
+// to Pi, but keep unique IDs on disk and across versions.
+function shortRef(space: AcceptanceSpace, index: number) {
+  return 'V' + space.candidate + 'P' + (index + 1)
+}
+
+export function proofRef(space: AcceptanceSpace, id: string) {
+  const index = space.proofs.findIndex((p) => p.id === id)
+  return index < 0 ? id : shortRef(space, index)
+}
+
+export function lookupProof(space: AcceptanceSpace, id: unknown) {
+  return space.proofs.find((p, i) => p.id === id || id === shortRef(space, i))
+}
+
+export function conditionView(space: AcceptanceSpace, c: AcceptanceCondition) {
+  return { ...c, proofIds: c.proofIds?.map((id) => proofRef(space, id)) }
+}
+
 export function proofIndex(run: Run, space: AcceptanceSpace) {
   const rows = run.comparisons ?? []
   const independent = independentCases(rows)
-  return space.proofs.map(({ detail: _, ...p }) => {
+  return space.proofs.map(({ detail: _, at: _at, ...p }, i) => {
     const c = p.comparison ? rows[p.comparison - 1] : undefined
     return {
       ...p,
+      id: shortRef(space, i),
+      usableFor: space.conditions
+        .filter((target) => applicable(target, space.proofs[i], rows, independent))
+        .map((t) => t.id),
       ...(c && {
         independent: independent.has(c),
         original: c.originalVerdict?.status,
@@ -117,7 +140,7 @@ export function text(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) throw new CheckIssue('请补充非空文字。')
   return value.trim()
 }
-const kinds = ['behavior', 'source', 'artifact', 'execution']
+export const conditionKinds = ['behavior', 'source', 'artifact', 'execution', 'research']
 export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown) {
   if (!Array.isArray(inputs) || !inputs.length) throw new CheckIssue('请列出要验证的条件。')
   const next = [...space.conditions]
@@ -127,8 +150,11 @@ export function addConditions(run: Run, space: AcceptanceSpace, inputs: unknown)
     const method = text(item.method)
     if (!run.goal.includes(requirement))
       throw new CheckIssue('requirement 必须逐字引用用户目标。参考资料放在 method 中作为依据。')
-    if (!kinds.includes(item.kind)) throw new CheckIssue('请选择行为、来源、交付文件或执行记录。')
-    const found = next.find((c) => c.requirement === requirement && c.description === description)
+    if (!conditionKinds.includes(item.kind))
+      throw new CheckIssue('请指定要核对的行为、来源、交付文件、答题执行或定制查阅记录。')
+    const found = next.find(
+      (c) => c.kind === item.kind && c.requirement === requirement && c.description === description,
+    )
     if (found) return found
     const c: AcceptanceCondition = {
       id: 'C' + (next.length + 1),
@@ -159,38 +185,70 @@ function applicable(c: AcceptanceCondition, p: AcceptanceProof, rows: Comparison
   if (c.kind === 'source') return p.kind === 'inspect_citation' || p.kind === 'check_evidence'
   if (c.kind === 'artifact')
     return p.kind === 'inspect_component' || p.kind === 'probe_script' || p.kind === 'verify_python'
+  if (c.kind === 'research') return p.kind === 'inspect_research'
   if (c.kind === 'execution') return p.kind === 'inspect_execution' && !!row
   return false
 }
 
-export function finalize(run: Run, space: AcceptanceSpace, reports: unknown) {
-  if (!space.conditions.length || !Array.isArray(reports) || reports.length !== space.conditions.length)
-    throw new CheckIssue('需要逐项报告每个条件。没有证据的项请说明缺口。')
+const requiredEvidence = {
+  behavior: 'run_case 的独立任务，需经验题确认覆盖此项',
+  source: 'inspect_citation 或 check_evidence 的原文记录',
+  research: 'inspect_research 的定制 Agent 查阅记录',
+  execution: 'inspect_execution 的答题记录',
+  artifact: 'inspect_component、probe_script 或 verify_python 的组件证据',
+}
+
+// Keep accepted rows even when a sibling edit is invalid. Final submission
+// also rechecks saved rows in case a later measurement contradicted them.
+export function assessConditions(
+  run: Run,
+  space: AcceptanceSpace,
+  reports: unknown,
+  finish: boolean,
+  seen = space.proofs.length,
+) {
+  if (!space.conditions.length) throw new CheckIssue('请先登记验收条件。')
+  if (!Array.isArray(reports) || (!finish && !reports.length))
+    throw new CheckIssue('请用 results 提交要更新的条件。')
   const rows = run.comparisons ?? []
   const fresh = independentCases(rows)
-  const conditions = space.conditions.map((c): AcceptanceCondition => {
-    const entry = reports.find((r) => r?.id === c.id)
-    if (!entry || !['passed', 'failed', 'missing', 'unverified', 'clarify', 'error'].includes(entry.status))
-      throw new CheckIssue('请报告条件 ' + c.id + ' 的状态。')
+  const errors: string[] = []
+  // The model cannot have read observations requested in the same reply.
+  const observed = space.proofs.slice(0, seen)
+  const singleFailures = new Map<string, AcceptanceProof[]>()
+  for (const proof of space.proofs) {
+    if (proof.status !== 'fail') continue
+    const subjects = space.conditions.filter((target) => applicable(target, proof, rows, fresh))
+    if (subjects.length !== 1) continue
+    const { id } = subjects[0]
+    singleFailures.set(id, [...(singleFailures.get(id) ?? []), proof])
+  }
+  const saved: string[] = []
+  const validate = (c: AcceptanceCondition, entry: Record<string, unknown>): AcceptanceCondition => {
+    if (
+      typeof entry.status !== 'string' ||
+      !['passed', 'failed', 'missing', 'unverified', 'clarify', 'error'].includes(entry.status)
+    )
+      throw new CheckIssue('请报告该条件的状态。')
     const reason = text(entry.reason)
     const ids =
       entry.proofIds == null || (Array.isArray(entry.proofIds) && !entry.proofIds.length)
         ? []
-        : members(entry.proofIds, space.proofs, '请使用本版本已有的证据编号。')
+        : members(
+            Array.isArray(entry.proofIds) ? entry.proofIds.map((id) => lookupProof(space, id)?.id) : [],
+            observed,
+            '请使用本版本已看到的证据编号，不能重复。',
+          )
     const proofs = space.proofs.filter((p) => ids.includes(p.id))
     const relevant = proofs.filter((p) => applicable(c, p, rows, fresh))
+    if (proofs.some((p) => !p.conditionIds.includes(c.id)))
+      throw new CheckIssue('引用了未关联此条件的证据，请查 acceptance_state 中的 conditionIds。')
     // A failed batch is a counterexample to the version, not every property
     // that the input exercised. Preserve separate evidence for other conditions.
-    const failures = space.proofs.filter(
-      (p) =>
-        p.conditionIds.length === 1 &&
-        p.conditionIds[0] === c.id &&
-        p.status === 'fail' &&
-        applicable(c, p, rows, fresh),
-    )
+    const failures = singleFailures.get(c.id) ?? []
     let status = entry.status as AcceptanceCondition['status']
     if (failures.length) {
-      if (status === 'passed') throw new CheckIssue(c.id + ' 有未通过的实测，请核对该项，不能直接通过。')
+      if (status === 'passed') throw new CheckIssue('有未通过的实测，请核对该项，不能直接通过。')
       if (failures.some((p) => p.kind === 'comparison')) status = 'failed'
       for (const f of failures) if (!ids.includes(f.id)) ids.push(f.id)
     }
@@ -199,18 +257,37 @@ export function finalize(run: Run, space: AcceptanceSpace, reports: unknown) {
       (!relevant.length || proofs.some((p) => p.status === 'fail' || p.status === 'error'))
     )
       throw new CheckIssue(
-        c.id +
-          ' 缺少相应的有效证据。行为须有验题确认覆盖的新任务，其他要求须有对应文件、来源或执行记录。可继续核对或说明缺口。',
+        '需要' + requiredEvidence[c.kind ?? 'behavior'] + '。请核对 conditionIds，缺证时可选 unverified。',
       )
     if (
       status === 'failed' &&
       !failures.length &&
       !relevant.some((p) => p.status === 'fail' || p.status === 'uncertain')
     )
-      throw new CheckIssue(c.id + ' 没有失败证据。若依据不足，请选择 unverified。')
+      throw new CheckIssue('没有失败证据。若依据不足，请选择 unverified。')
     return { ...c, status, reason, proofIds: ids }
+  }
+  if (reports.some((r) => !space.conditions.some((c) => r?.id === c.id)))
+    errors.push('包含未知的条件编号，请查 acceptance_state。')
+  space.conditions = space.conditions.map((c) => {
+    const entries = reports.filter((r) => r?.id === c.id)
+    if (!entries.length && (!finish || !c.reason)) return c
+    try {
+      if (entries.length > 1) throw new CheckIssue('同一条件只能提交一次。')
+      const checked = validate(c, entries[0] ?? c)
+      if (entries.length) saved.push(c.id)
+      return checked
+    } catch (error) {
+      if (!(error instanceof CheckIssue)) throw error
+      errors.push(c.id + ' ' + error.message)
+      // A rejected correction must never silently leave an older pass in force.
+      const { reason: _, proofIds: _ids, ...pending } = c
+      return { ...pending, status: 'missing' }
+    }
   })
-  space.conditions = conditions
+  const pending = space.conditions.filter((c) => !c.reason).map((c) => c.id)
+  if (finish && pending.length) errors.push('只需补交 ' + pending.join('、') + ' 的意见。')
+  return { saved, pending, ...(errors.length && { error: errors.join(' ') }) }
 }
 
 export function acceptanceCoverage(run: Run, space: AcceptanceSpace): RequirementCoverage[] {
@@ -218,6 +295,7 @@ export function acceptanceCoverage(run: Run, space: AcceptanceSpace): Requiremen
   const fresh = independentCases(rows)
   return [...new Set(space.conditions.map((c) => c.requirement))].map((requirement) => {
     const conditions = space.conditions.filter((c) => c.requirement === requirement)
+    const kinds = [...new Set(conditions.map((c) => c.kind ?? 'behavior'))]
     const checks = [
       ...new Set(
         space.proofs.flatMap((p) =>
@@ -230,6 +308,7 @@ export function acceptanceCoverage(run: Run, space: AcceptanceSpace): Requiremen
     return {
       requirement,
       source: 'goal',
+      ...(kinds.length === 1 && kinds[0] === 'behavior' ? {} : { kinds }),
       checks,
       independent: checks.filter((i) => fresh.has(rows[i - 1])),
       status: conditions.some((c) => c.status === 'failed')

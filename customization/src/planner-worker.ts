@@ -171,12 +171,18 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
       return { ...payload, [key]: transcript ? transcript.restore(sanitized) : sanitized }
     }
     const stream = session.agent.streamFunction
+    let awaitingReply = false
     session.agent.streamFunction = (model: object, context: object, options: object) =>
       stream(model, context, {
         ...options,
         ...(transcript && { onProviderStreamEvent: transcript.feed }),
-        fetch: (input: string | URL | Request, init?: RequestInit) =>
-          fetch(input, { ...init, redirect: 'error' }),
+        fetch: (input: string | URL | Request, init?: RequestInit) => {
+          if (request.watchModel) {
+            awaitingReply = true
+            send({ kind: 'model', phase: 'started' })
+          }
+          return fetch(input, { ...init, redirect: 'error' })
+        },
       })
     let reply: PlannerReply = { failure: 'submission' }
     let reminded = false
@@ -184,6 +190,11 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
       // Usage is known before a tool runs, including a tool that closes the run.
       session.agent.subscribe((event: { type: string; message: Turn['message'] & { role: string } }) => {
         if (event.type !== 'message_end' || event.message.role !== 'assistant') return
+        if (awaitingReply) {
+          awaitingReply = false
+          const complete = ['stop', 'toolUse'].includes(event.message.stopReason)
+          send({ kind: 'model', phase: complete ? 'completed' : 'failed' })
+        }
         const search = transcript?.finish()
         if (search) send({ kind: 'native', event: search })
         const usage = usageFor(event.message)

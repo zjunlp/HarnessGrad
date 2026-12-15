@@ -185,11 +185,13 @@ export async function runExperiment(
       if (!c.check.fileTask && c.original?.output === result.output) c.candidateVerdict = c.originalVerdict
       else await evaluate(c, ['candidate'])
     }
+    const deadline = runtime.timeoutMs ? (run.resumedAt ?? run.createdAt) + runtime.timeoutMs : undefined
     const acceptance =
       !contrast && (run.policy ?? 'independent') === 'independent' && engines.acceptanceSession
         ? {
             run,
             session: engines.acceptanceSession,
+            deadline,
             request,
             baseline,
             codexBin: runtime.binaries?.codex.values().next().value,
@@ -253,7 +255,7 @@ export async function runExperiment(
               original,
               candidate,
               log: (text) => log('planner', text),
-              deadline: runtime.timeoutMs ? (run.resumedAt ?? run.createdAt) + runtime.timeoutMs : undefined,
+              deadline,
             })
           } finally {
             await helper?.close()

@@ -5,15 +5,19 @@ export type AgentTool = DecisionInput['tool'] & {
   execute: (args: Record<string, unknown>) => Promise<unknown>
 }
 
+type ModelActivity = 'started' | 'completed' | 'failed'
+
 export type SessionInput = Omit<DecisionInput, 'tool'> & {
   tools: AgentTool[]
   finish: string
   isDone: () => boolean
+  onModelActivity?: (phase: ModelActivity) => void
 }
 
 export type WorkerEvent =
   | { kind: 'tool'; name: string; args: Record<string, unknown> }
   | { kind: 'usage'; usage: DecisionUsage }
+  | { kind: 'model'; phase: ModelActivity }
 
 export type ToolResponse = { done: boolean; output: string }
 

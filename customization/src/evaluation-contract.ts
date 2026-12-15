@@ -1,11 +1,19 @@
+import type { AcceptanceCondition } from './acceptance-contract.ts'
+
 // Check numbers are one-based in the run's visible comparison list.
-// "passed" describes the mapped checks, not complete validation of a rule.
+// A linked task can provide context for a file or execution check.
 export interface RequirementCoverage {
   requirement: string
   source: 'goal' | 'reference'
+  // Earlier records and case-only plans omit the condition types.
+  kinds?: NonNullable<AcceptanceCondition['kind']>[]
   checks: number[]
   independent: number[]
   status: 'passed' | 'failed' | 'unverified' | 'missing'
+}
+
+export function requiresIndependentCase(row: RequirementCoverage) {
+  return !row.kinds?.length || row.kinds.includes('behavior')
 }
 
 // Persist the public assessment separately from reserved cases so a resume
