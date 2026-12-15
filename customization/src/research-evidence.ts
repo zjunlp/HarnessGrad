@@ -3,12 +3,14 @@ import type { ResearchEvidence, Source } from '../contract.ts'
 import type { AgentTool } from './planner.ts'
 import { researchSecret } from './research-privacy.ts'
 
+export type AnalysisEvidence = ResearchEvidence & { fileIds?: string[] }
 type Options = {
+  idPrefix?: string
   sources?: Source[]
-  evidence?: ResearchEvidence[]
-  onEvidence?: (entry: ResearchEvidence) => void
+  evidence?: AnalysisEvidence[]
+  onEvidence?: (entry: AnalysisEvidence) => void
 }
-type Entry = Omit<ResearchEvidence, 'at' | 'id'>
+type Entry = Omit<AnalysisEvidence, 'at' | 'id'>
 
 export function firstSentence(text: string) {
   return (
@@ -25,6 +27,7 @@ function describe(
   args: Record<string, unknown>,
   value: Record<string, unknown>,
   sources: Source[],
+  exactOutput: boolean,
 ): Entry | undefined {
   switch (name) {
     case 'fetch_source':
@@ -65,9 +68,11 @@ function describe(
       return {
         kind: 'analysis',
         title: 'Python 计算结果',
-        excerpt: value.stdout.trim(),
+        // An exact acceptance file may depend on a BOM, spaces or final newline.
+        excerpt: exactOutput ? value.stdout : value.stdout.trim(),
         ...(!researchSecret(args.code) && { code: String(args.code) }),
         sourceIds: sources.flatMap((s) => (s.id ? [s.id] : [])),
+        ...(Array.isArray(args.fileIds) && args.fileIds.length && { fileIds: [...args.fileIds] }),
         sha256: createHash('sha256').update(String(args.code)).digest('hex'),
       }
   }
@@ -75,10 +80,16 @@ function describe(
 
 export function researchEvidence(input: Options) {
   const records = [...(input.evidence ?? [])]
-  function record(name: string, args: Record<string, unknown>, value: unknown, sources: Source[]) {
+  function record(
+    name: string,
+    args: Record<string, unknown>,
+    value: unknown,
+    sources: Source[],
+    exactOutput = false,
+  ) {
     if (researchSecret(value)) return { error: '研究结果包含敏感字段，已拦截。' }
     if (!value || typeof value !== 'object' || 'error' in value) return value
-    const entry = describe(name, args, value as Record<string, unknown>, sources)
+    const entry = describe(name, args, value as Record<string, unknown>, sources, exactOutput)
     if (!entry) return value
     let item = records.find(
       (r) =>
@@ -90,10 +101,11 @@ export function researchEvidence(input: Options) {
         r.length === entry.length &&
         r.sha256 === entry.sha256 &&
         r.excerpt === entry.excerpt &&
+        JSON.stringify(r.fileIds) === JSON.stringify(entry.fileIds) &&
         JSON.stringify(r.sourceIds) === JSON.stringify(entry.sourceIds),
     )
     if (!item) {
-      item = { id: randomUUID(), at: Date.now(), ...entry }
+      item = { id: (input.idPrefix ?? '') + randomUUID(), at: Date.now(), ...entry }
       if (entry.kind === 'passage') {
         const source = sources.find((s) => s.id === entry.sourceId)
         if (source)

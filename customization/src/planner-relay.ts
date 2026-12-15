@@ -46,7 +46,13 @@ export function modelEndpoint(baseUrl: string, wire: WireApi = 'openai-completio
 
 // The SDK receives only a per-session loopback token. Neither the upstream address
 // nor the real API key enters the child process, its files, or any Pi messages.
-export async function openRelay(model: Model, endpoint: URL, signal: AbortSignal, isDone?: () => boolean) {
+export async function openRelay(
+  model: Model,
+  endpoint: URL,
+  signal: AbortSignal,
+  isDone?: () => boolean,
+  hostedSearch = true,
+) {
   const wire = plannerWire(model)
   if (endpoint.href !== modelEndpoint(model.baseUrl, wire).href)
     throw new Error('定制模型地址与所选请求协议不匹配。')
@@ -55,9 +61,9 @@ export async function openRelay(model: Model, endpoint: URL, signal: AbortSignal
     process.env.HG_CUSTOMIZATION_RESEARCH?.trim().toLowerCase() !== 'off'
       ? nativeRoute(model.baseUrl, model.model, wire)
       : undefined
-  // Only the multi-turn coordinator supplies isDone. A single-shot reviewer
-  // can use the same vendor protocol and key but never receives hosted tools.
-  const hosted = isDone && native && canRequestNative(native.state) ? native : undefined
+  // Multi-turn assessment sessions need repeated requests, but their private
+  // evidence must never be forwarded to a provider's hosted search tool.
+  const hosted = hostedSearch && isDone && native && canRequestNative(native.state) ? native : undefined
   const token = randomUUID()
   const done = new AbortController()
   const active = AbortSignal.any([signal, done.signal])

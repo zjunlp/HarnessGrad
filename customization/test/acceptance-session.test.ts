@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { json } from 'node:stream/consumers'
+import { test, type TestContext } from 'node:test'
+import type { Run } from '../contract.ts'
+import { preparation, prepareAcceptance, verifyAcceptance } from '../src/acceptance.ts'
+import { runSession } from '../src/planner.ts'
+
+const realPi = {
+  skip: process.env.HG_CUSTOMIZATION_PI_BIN ? false : 'Set HG_CUSTOMIZATION_PI_BIN to Pi 1.10.0',
+}
+const goal = '输出编号时保留前导零。'
+const condition = {
+  requirement: goal,
+  description: '前导零个数与输入一致。',
+  kind: 'behavior',
+  method: '用含多个前导零的编号逐字核对输出。',
+}
+type Payload = {
+  tools: { type: string; name?: string; strict?: boolean; parameters?: { required: string[] } }[]
+  include?: string[]
+  input: { type?: string; call_id?: string; output?: string }[]
+}
+type Call = { name: string; args: Record<string, unknown> | ((body: Payload) => object) }
+
+function response(index: number, name: string, args: object) {
+  const start = { id: 'resp_' + index, status: 'in_progress', output: [] }
+  const call = {
+    type: 'function_call',
+    id: 'fc_' + index,
+    call_id: 'call_' + index,
+    name,
+    arguments: JSON.stringify(args),
+    status: 'completed',
+  }
+  const events = [
+    { type: 'response.created', response: start },
+    {
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: { ...call, status: 'in_progress', arguments: '' },
+    },
+    { type: 'response.function_call_arguments.delta', output_index: 0, delta: call.arguments },
+    { type: 'response.output_item.done', output_index: 0, item: call },
+    { type: 'response.completed', response: { ...start, status: 'completed', output: [call] } },
+  ]
+  return events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n'
+}
+
+async function loopback(t: TestContext, calls: Call[]) {
+  const apiKey = 'synthetic-loopback-key'
+  const bodies: Payload[] = []
+  const server = createServer(async (req, res) => {
+    const index = bodies.length
+    const call = calls[index]
+    if (!call || req.url !== '/v1/responses' || req.headers.authorization !== 'Bearer ' + apiKey)
+      return res.writeHead(403).end()
+    let stream: string
+    try {
+      const body = (await json(req)) as Payload
+      bodies.push(body)
+      const args = typeof call.args === 'function' ? call.args(body) : call.args
+      stream = response(index, call.name, args)
+    } catch (error) {
+      t.diagnostic(String(error))
+      return res.writeHead(400).end()
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end(stream)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const model = {
+    apiKey,
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: 'gpt-6-luna',
+    wireApi: 'openai-responses' as const,
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'hg-acceptance-session-'))
+  const env = process.env
+  process.env = {
+    HG_PREVIEW_DIR: dir,
+    TMPDIR: dir,
+    HG_CUSTOMIZATION_PI_BIN: env.HG_CUSTOMIZATION_PI_BIN,
+    HG_CUSTOMIZATION_SEARCH_PROVIDER: 'native',
+    HG_CUSTOMIZATION_BASE_URL: model.baseUrl,
+    HG_CUSTOMIZATION_MODEL: model.model,
+    HG_CUSTOMIZATION_PI_WIRE_API: model.wireApi,
+    HG_CUSTOMIZATION_API_KEY: apiKey,
+  }
+  t.after(async () => {
+    process.env = env
+    await rm(dir, { recursive: true, force: true })
+  })
+  const run: Run = {
+    id: 'example',
+    title: 'example',
+    createdAt: 0,
+    updatedAt: 0,
+    stage: 'planning',
+    mode: 'offline',
+    planner: model.model,
+    actor: 'fixture',
+    harnessVersion: '1',
+    activities: [],
+    policy: 'independent',
+    goal,
+  }
+  const request = { model, signal: AbortSignal.timeout(30_000) }
+  return { bodies, ctx: { run, request, session: runSession, log: () => {} } }
+}
+
+function checkAcceptanceTurns(bodies: Payload[], calls: Call[]) {
+  assert.equal(bodies.length, calls.length)
+  for (const [index, body] of bodies.entries()) {
+    assert.ok(body.tools.every((tool) => tool.type === 'function' && tool.strict === false))
+    assert.ok(body.tools.some((tool) => tool.name === calls[index].name))
+    assert.ok(!body.include?.includes('web_search_call.action.sources'))
+    assert.ok(!('enable_search' in body || 'web_search_options' in body || 'search_options' in body))
+  }
+}
+
+function toolResult(body: Payload, index: number) {
+  const result = body.input.at(-1)!
+  assert.equal(result.type, 'function_call_output')
+  assert.equal(result.call_id, 'call_' + index)
+  assert.ok(result.output)
+  return JSON.parse(result.output)
+}
+
+test(
+  'real Pi keeps hosted search out of acceptance turns and available to the main session',
+  realPi,
+  async (t) => {
+    const file = { name: 'acceptance-only.txt', content: '00072' }
+    const calls = [
+      { name: 'add_conditions', args: { conditions: [condition] } },
+      { name: 'save_evaluation_file', args: file },
+      { name: 'submit_assessment', args: { summary: '已准备编号格式检查。' } },
+      { name: 'acceptance_status', args: {} },
+      { name: 'finish', args: {} },
+    ]
+    const { ctx, bodies } = await loopback(t, calls)
+    const { run, request } = ctx
+    await prepareAcceptance(ctx)
+    assert.equal(run.acceptance?.status, 'prepared')
+    assert.equal(run.acceptance.conditions[0].requirement, goal)
+    assert.equal(run.acceptance.resources?.files[0].content, file.content)
+    checkAcceptanceTurns(bodies, calls.slice(0, 3))
+    assert.equal(toolResult(bodies[1], 0).conditions[0].id, run.acceptance.conditions[0].id)
+    assert.equal(toolResult(bodies[2], 1).file.id, run.acceptance.resources?.files[0].id)
+
+    // The main session can query the same workspace's progress, never its private data.
+    const main = preparation(ctx)
+    t.after(() => main.close())
+    let done = false
+    await runSession({
+      ...request,
+      instructions: '选择方案。',
+      context: { goal },
+      finish: 'finish',
+      isDone: () => done,
+      tools: [
+        ...main.tools,
+        {
+          name: 'finish',
+          description: '提交方案。',
+          parameters: { type: 'object', properties: {}, additionalProperties: false },
+          async execute() {
+            done = true
+          },
+        },
+      ],
+    })
+    assert.equal(bodies.length, 5)
+    assert.equal(toolResult(bodies[4], 3).status, 'prepared')
+    for (const body of bodies.slice(3)) {
+      assert.ok(body.tools.some((tool) => tool.type === 'web_search'))
+      assert.ok(body.include?.includes('web_search_call.action.sources'))
+      assert.doesNotMatch(JSON.stringify(body), /acceptance-only|00072|已准备编号格式检查|前导零个数/)
+    }
+  },
+)
+
+test('real Pi retries rejected assessment proofs without rerunning the case', realPi, async (t) => {
+  const failure = '实际输出丢失了前导零。'
+  // Read valid IDs from the actual tool outputs replayed in each Pi request.
+  function observed(body: Payload, index: number) {
+    const item = body.input.find((i) => i.type === 'function_call_output' && i.call_id === 'call_' + index)
+    assert.ok(item?.output)
+    return JSON.parse(item.output)
+  }
+  function report(status: 'passed' | 'failed', proof?: string): Call {
+    const reason = status === 'failed' ? failure : '编号一致。'
+    return {
+      name: 'submit_assessment',
+      args(body) {
+        const id = observed(body, 0).conditions[0].id
+        const proofIds = [proof ?? observed(body, 1).proof.id]
+        return { summary: reason, results: [{ id, status, proofIds, reason }] }
+      },
+    }
+  }
+  const calls: Call[] = [
+    { name: 'add_conditions', args: { conditions: [condition] } },
+    {
+      name: 'run_case',
+      args: (body) => ({
+        conditionIds: [observed(body, 0).conditions[0].id],
+        purpose: '编号以多个零开头。',
+        prompt: '请输出编号 00072。',
+        expected: '00072',
+        match: 'exact',
+      }),
+    },
+    report('passed', 'nonexistent-proof'),
+    report('passed'),
+    report('failed'),
+  ]
+  const { ctx, bodies } = await loopback(t, calls)
+  const { run } = ctx
+  run.stage = 'validating'
+  run.selectedAttempt = 1
+  run.comparisons = []
+  const actions: string[] = []
+  await verifyAcceptance(ctx, {
+    async checkIndependent({ check, requirements }) {
+      actions.push('review')
+      assert.ok(check)
+      assert.equal(check.expected, '00072')
+      assert.equal(requirements.length, 1)
+      return {
+        kind: 'validation',
+        source: 'agent',
+        check,
+        review: { status: 'accept', reason: '覆盖前导零。', covers: requirements },
+      }
+    },
+    async execute(row) {
+      actions.push('execute')
+      row.original = { output: '00072', skillRead: null, durationMs: 1 }
+      row.originalVerdict = { status: 'pass', reason: '编号一致。' }
+      row.candidate = { output: '72', skillRead: true, durationMs: 1 }
+      row.candidateVerdict = { status: 'fail', reason: failure }
+    },
+  })
+
+  checkAcceptanceTurns(bodies, calls)
+  assert.deepEqual(actions, ['review', 'execute'])
+  const required = (name: string) =>
+    bodies[0].tools.find((tool) => tool.name === name)?.parameters?.required.toSorted()
+  assert.deepEqual(required('run_case'), ['conditionIds', 'purpose'])
+  assert.deepEqual(required('submit_assessment'), ['results', 'summary'])
+  const { proof } = toolResult(bodies[2], 1)
+  assert.deepEqual(proof.conditionIds, [toolResult(bodies[1], 0).conditions[0].id])
+  assert.equal(proof.status, 'fail')
+  assert.match(toolResult(bodies[3], 2).error, /证据编号/)
+  assert.match(toolResult(bodies[4], 3).error, /未通过的实测/)
+  assert.equal(run.acceptance?.status, 'completed')
+  assert.equal(run.acceptance.summary, failure)
+  assert.equal(run.acceptance.proofs.length, 1)
+  assert.equal(run.acceptance.conditions[0].status, 'failed')
+  assert.deepEqual(run.acceptance.conditions[0].proofIds, [proof.id])
+  assert.deepEqual(run.coverage, [
+    { source: 'goal', requirement: goal, status: 'failed', checks: [1], independent: [1] },
+  ])
+})

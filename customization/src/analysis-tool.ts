@@ -11,11 +11,15 @@ import type { Source } from '../contract.ts'
 import { pythonIsolation } from './python-isolation.ts'
 import { sourceMounts } from './research-files.ts'
 
+export type AnalysisFile = { id: string; name: string; content: string; encoding?: 'base64' }
+
 type AnalysisInput = {
   systemPython?: boolean
+  strictOutput?: boolean
   signal: AbortSignal
   runId?: string
   sources?: Source[]
+  workspace?: AnalysisFile[]
   codexBin?: string
   reference?: string
   trial?: string
@@ -52,7 +56,7 @@ function resources() {
 
 // Trusted bootstrap only. Load the OS's libseccomp via the standard library
 // before compiling model code. Missing isolation support must fail closed.
-// Only public data travels over stdin. No request text appears in argv.
+// Only caller-selected data travels over stdin. No request text appears in argv.
 const bootstrap = `
 import json, os, resource, sys
 memory = int(sys.argv.pop())
@@ -67,6 +71,12 @@ sys.stderr.buffer.write(b"\\x01")
 data = json.load(sys.stdin)
 sys.stdin.close()
 scope = {"__name__": "__main__", "reference": data["reference"], "trial": data["trial"], "sources": data["sources"]}
+if "workspace" in data:
+    import base64
+    scope["workspace"] = {
+        f["name"]: base64.b64decode(f["content"], validate=True) if f.get("encoding") == "base64" else f["content"]
+        for f in data["workspace"]
+    }
 exec(compile(data["code"], "<analysis>", "exec"), scope)
 `
 
@@ -208,8 +218,10 @@ async function analyze(input: AnalysisInput, code: string) {
   let child, payload
   try {
     signal.throwIfAborted()
-    payload = JSON.stringify({ code, reference, trial, sources: mounted.items })
-    onActivity('正在隔离环境中用 Python 分析公开材料。')
+    payload = JSON.stringify({ code, reference, trial, sources: mounted.items, workspace: input.workspace })
+    onActivity(
+      input.workspace ? '正在隔离环境中用 Python 核算验收材料。' : '正在隔离环境中用 Python 分析公开材料。',
+    )
     child = spawn(bwrap, sandbox(limits.scratch, limits.memory, [...interpreter, ...mounted.args]), {
       cwd: '/',
       env: {},
@@ -262,9 +274,17 @@ async function analyze(input: AnalysisInput, code: string) {
     return { ok: false, error: '无法启动隔离 Python，请检查 Bubblewrap、Python 3 和 libseccomp。' }
   }
   // A shared byte budget may end in the middle of a UTF-8 sequence.
-  const decode = (chunks: Buffer[]) => new StringDecoder('utf8').write(Buffer.concat(chunks))
-  const stdout = decode(output.stdout)
-  const stderr = decode(output.stderr)
+  const decode = (chunks: Buffer[]) =>
+    input.strictOutput && !truncated && status === 0
+      ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks))
+      : new StringDecoder('utf8').write(Buffer.concat(chunks))
+  let stdout, stderr
+  try {
+    stdout = decode(output.stdout)
+    stderr = decode(output.stderr)
+  } catch {
+    return { ok: false, error: 'Python 输出不是完整的 UTF-8 文本。' }
+  }
   if (researchSecret([stdout, stderr])) return { ok: false, error: '输出含敏感标记，请只打印分析结果。' }
   if (truncated) {
     onActivity('Python 输出超过容量限制，已停止并标记截断。')

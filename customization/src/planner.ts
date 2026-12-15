@@ -15,6 +15,7 @@ import type { NativeSearchEvent } from './native-events.ts'
 export type { AgentTool } from './session-tools.ts'
 export type { NativeSearchEvent } from './native-events.ts'
 export type SessionInput = BaseSession & {
+  hostedSearch?: boolean
   onNativeSearch?: (event: NativeSearchEvent) => void
 }
 
@@ -62,8 +63,7 @@ const failures = {
 export class SubmissionIssue extends Error {}
 
 export type PlannerReply = { usage?: DecisionUsage } & (
-  | { result: Record<string, unknown> }
-  | { failure: keyof typeof failures }
+  { result: Record<string, unknown> } | { failure: keyof typeof failures }
 )
 
 async function resolveSdk(): Promise<string> {
@@ -186,7 +186,7 @@ export async function runSession(input: SessionInput): Promise<void> {
   const sdk = await resolveSdk()
   const cwd = await mkdtemp(join(tmpdir(), 'hg-session-'))
   try {
-    const relay = await openRelay(model, endpoint, signal, isDone)
+    const relay = await openRelay(model, endpoint, signal, isDone, input.hostedSearch)
     try {
       const reply = await runWorker(
         cwd,

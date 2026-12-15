@@ -140,6 +140,19 @@ To request a fresh copy, use `refresh: true` on `download_source` or `fetch_sour
 
 The service keeps the original and text files under `sources/<runId>/<sourceId>/` inside `HG_PREVIEW_DIR`. Generated identifiers determine paths. A resumed run reconstructs its tools from the saved source records without re-downloading files. The API can stream a registered original from `GET /api/preview/runs/<runId>/sources/<sourceId>`. A missing file, link substitution or original size mismatch blocks access. New downloads record both SHA-256 digests. Reads and analysis check changed files against them. Legacy records without digests retain their existing size and filesystem checks. Interrupted or failed operations do not publish a new source. An abrupt process crash may leave unregistered files on disk.
 
+## Independent acceptance research
+
+The acceptance agent has a private workspace within one project run. Preparation, verification and revisions of that run reuse its saved materials. The author and answering harness cannot browse it. The service exposes progress and assessment summaries separately. A file can be used as a case input only through the case submission and review process. Keep expected outputs separate.
+
+The workspace follows the same Crossref, standalone search, HTTPS download and offline Python settings as the author. Hosted model search is disabled in acceptance sessions because the service cannot screen provider-generated queries. Standalone queries and URLs are screened against private tasks, drafts, local files, notes and methods. Use public terms only. These checks cannot identify every confidential paraphrase.
+
+- Use `list_sources`, `list_evidence` and `review_findings` to resume research. Passing source `conditionIds` to `check_evidence` records the scope of a successful local check of an abstract, original or passage. The returned `proof.id` identifies an observation awaiting assessment. Use `inspect_citation` to check which sources the candidate actually cites.
+- Use `list_evaluation_files` and `read_evaluation_file` to inspect the daily inputs and saved versions. `save_evaluation_file` stores text or synthetic data under a relative name. A change creates a new file ID. Filenames never select a path on the host.
+- Pass `fileIds` to `analyze_python` to populate the Python dictionary `workspace` with selected text strings or binary bytes by name. By default the dictionary is empty. `sourceIds` separately selects downloads. Set `saveAs` to retain complete, nonblank UTF-8 standard output, including final newlines, along with its analysis receipt. A text file ID can supply `expectedFile`, `inputFiles` or `outputFiles` in `run_case`.
+- Use `save_evaluation_method` with a title, procedure in `body`, `basis` and optional Python `script`. To revise, include the existing ID, latest version and full replacement. `list_evaluation_methods` and `read_evaluation_method` retain earlier versions. `apply_evaluation_method` selects an exact version and supports the same `fileIds`, `sourceIds` and `saveAs` options. A successful execution supplies a result for the evaluator to check.
+
+Private records use the `ace-` prefix. Downloaded originals and extracted text live under `sources/acceptance-<runId>-<workspaceId>/<sourceId>/`. The public source endpoint serves only the author's registered downloads. Backup and restore verify attachments for current and historical acceptance workspaces. Keep the database and backups private.
+
 ## Preparing a scientific Python environment
 
 For the tested Linux x86-64 profile, use uv 0.13.15 and the same Node and Bubblewrap paths as the service. Run from the repository root. Choose a new absolute destination.

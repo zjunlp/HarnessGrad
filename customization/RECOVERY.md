@@ -26,3 +26,9 @@ Opening the service preserves completed runs and questions. A clean shutdown pau
 Use `GET /api/preview/runs/{id}` to inspect the saved result. Use `POST /api/preview/runs/{id}/resume` to continue a paused or recoverable failed run. The service checks the configured model names, harness version and saved dependencies. New runs also record a fingerprint of the model endpoints and customization protocol. Restore those settings before resuming or comparing components. API keys can be rotated separately. Only one request can claim the paused or failed snapshot. A competing request receives HTTP 409.
 
 **Resuming can incur charges.** Saved answers and judgments are reused. If the provider accepted a call before its result was saved, an explicit resume can send that call again. A local request UUID cannot determine whether an external provider billed an interrupted call.
+
+## Resuming independent acceptance
+
+SQLite stores the selected version, prepared conditions, private files and methods, input drafts, derived expectations, case reviews, individual answers and the evidence already collected. The service starts a fresh Pi session with the saved work. Retrying an unchanged task can resume at answer derivation or review. An executed task retains its results. A failed reinstall resumes at delivery.
+
+The run API and event stream publish review progress while work is active. The detailed assessment and links appear after the run reaches `ready` or `unchanged`. Drafts, private files, method bodies, notes and raw verification receipts stay in the service database. The owner-facing API still carries the original run inputs and comparison data. Restrict access to the API and backups accordingly.

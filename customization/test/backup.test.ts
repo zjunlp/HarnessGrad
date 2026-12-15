@@ -123,6 +123,45 @@ test('private snapshot restores records, research, knowledge and both libraries 
   ok('verify', snapshot)
 })
 
+test('private research in active and historical acceptance workspaces is verified on backup and restore', (t) => {
+  const { home, snapshot, restored, ok, fail } = fixture(t)
+  const attachment = {
+    id: 'ace-dead-beef',
+    bytes: file.length,
+    sha256: digest(file),
+    textSha256: digest(extracted),
+  }
+  const space = (id: string) => ({ id, resources: { sources: [attachment] } })
+  const db = new DatabaseSync(join(home, 'preview.sqlite'))
+  db.prepare('INSERT INTO runs(id,data) VALUES (?,?)').run(
+    'audit',
+    JSON.stringify({
+      acceptance: space('current'),
+      rounds: [{ acceptance: space('prior') }, {}],
+    }),
+  )
+  db.close()
+  for (const id of ['current', 'prior']) {
+    const path = join(home, 'sources', 'acceptance-audit-' + id, attachment.id)
+    mkdirSync(path, { mode: 0o700, recursive: true })
+    writeFileSync(join(path, 'original'), file)
+    writeFileSync(join(path, 'text.txt'), extracted)
+  }
+  for (const id of ['current', 'prior']) {
+    const path = join(home, 'sources', 'acceptance-audit-' + id, attachment.id)
+    writeFileSync(join(path, 'text.txt'), 'incorrect')
+    assert.match(fail('create', snapshot), /研究材料/)
+    writeFileSync(join(path, 'text.txt'), extracted)
+  }
+  ok('create', snapshot)
+  ok('restore', snapshot, restored)
+  for (const id of ['current', 'prior']) {
+    const path = join(restored, 'sources', 'acceptance-audit-' + id, attachment.id)
+    assert.deepEqual(readFileSync(join(path, 'original')), file)
+    assert.equal(readFileSync(join(path, 'text.txt'), 'utf8'), extracted)
+  }
+})
+
 test('the same Linux abstract lock as main blocks overlapping access', async (t) => {
   const { home, snapshot, ok, fail } = fixture(t)
   const { dev, ino } = statSync(home, { bigint: true })

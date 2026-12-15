@@ -50,6 +50,8 @@ function tool(
   }
 }
 const labels: Record<string, string> = {
+  prepare_acceptance: '请验收 Agent 提前准备',
+  acceptance_status: '查看验收准备进度',
   review_implementation: '独立审查候选实现',
   record_finding: '记录研究判断',
   review_findings: '复核研究判断',
@@ -94,7 +96,9 @@ type Context = {
   engines: Engines
   request: Request
   codexBin?: string
-  tasks: ReturnType<typeof trials>
+  tasks: Omit<ReturnType<typeof trials>, 'checkIndependent'>
+  acceptanceTools?: AgentTool[]
+  beforeChecks?: () => Promise<void>
   original: (c: Comparison) => Promise<void>
   candidate: (c: Comparison, skills: Skill[]) => Promise<void>
   log: (text: string) => void
@@ -358,6 +362,7 @@ export async function coordinate(ctx: Context) {
     run.stage = 'validating'
     log(text(reason))
     // Nothing from the independent reviewer or holdout is ever returned as a public task.
+    await ctx.beforeChecks?.()
     const held = await tasks.validation([...publicCases.map((c) => c.check), ...tasks.history], id)
     selected = id
     view()
@@ -367,7 +372,7 @@ export async function coordinate(ctx: Context) {
     delete run.pendingSelection
     delete run.reservedChecks
     done = true
-    log('已保存选定方案与独立验收案例')
+    log('已锁定本次选定的版本')
     return { selected }
   }
   const jobs = (run.researchJobs ??= [])
@@ -389,6 +394,8 @@ export async function coordinate(ctx: Context) {
         fileTask: run.fileTask,
         validation: run.validation,
         additional: run.additionalValidations,
+        acceptance: run.acceptance,
+        archived: run.rounds?.map((round) => round.acceptance),
       }
     },
     onActivity: log,
@@ -544,6 +551,7 @@ export async function coordinate(ctx: Context) {
       },
       ['candidate', 'name', 'reason'],
     ),
+    ...(ctx.acceptanceTools ?? []),
     memoryTool(run, records),
     ...knowledgeTools(run, records, { signal, codexBin: ctx.codexBin, onActivity: log }),
     ...research.tools,
@@ -738,7 +746,10 @@ export async function coordinate(ctx: Context) {
     }
     await engines.session({
       ...request,
-      instructions,
+      instructions: ctx.acceptanceTools?.length
+        ? instructions +
+          '\n如验收需要提前研究，可调用 prepare_acceptance 让独立验收 Agent 同时准备方法与依据，继续自己的工作。acceptance_status 只返回进度。不传答案，不等候或轮询。finish 后才核对锁定版本。'
+        : instructions,
       tools,
       finish: 'finish',
       isDone: () => done,

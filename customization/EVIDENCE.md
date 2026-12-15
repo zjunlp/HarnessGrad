@@ -1,36 +1,50 @@
-# Acceptance evidence
+# Independent acceptance
 
-A user-specified check answers whether a version met that particular expectation. An independent check also needs a situation that was unavailable during customization and exercises a distinct business condition. The same pair of passing results can support different conclusions under these two policies.
+Use **Independent** when you want to know whether a customized harness handles new situations. Use **Specified** when you want to check only the cases you supply. A trial, a repair check and a component comparison also have their own [decision rules](README.md#what-a-run-means). These paths do not start an independent acceptance session.
 
-Consider a public CSV row with code `001`, state `paid`, and expected action `ship`. Changing the code to `002` in the input and expected file still tests the same decision. Both examples can count toward specified acceptance. An independent assessment needs another situation, such as a refund taking priority over shipping if that rule appears in the source material.
+Suppose you want a harness to route orders and keep their identifiers in input order. A private task with one order can show that the routing decision is correct. It tells you very little about order preservation. The reviewer can keep the routing result, then prepare a second task with several orders in a distinctive sequence. Both conditions appear under the same request in Console.
 
-In specified mode, a user-provided exact string or file comparison runs directly. The user has already supplied both the expected result and the rule. No model is asked to approve that pair. A public probe the agent writes still needs review. Semantic checks and claims of independent improvement still require evaluation.
+## Who does what
 
-## How checks are chosen
+| Participant | Responsibilities | Information available |
+| --- | --- | --- |
+| Main Pi session | Develop plugins, compare versions on public trials, request preparation, select a candidate and respond to failures | User goal, business reference, public results and a restricted revision notice |
+| Acceptance Pi session | Identify conditions, choose checks, compute expectations, run checks, investigate discrepancies and report gaps | Separate private workspace, user request, references and, after selection, the locked version and observed evidence |
+| Task and grading sessions | Design daily inputs, derive expected answers from fixed inputs, verify generated cases, or grade anonymous answers | Each call receives only its assigned material. The case reviewer sees the proposed expectation. The independent answer derivation receives no candidate outputs. |
+| Answering harness | Perform the actual task with the assigned components | Prompt, supplied inputs and required output paths |
+| Service | Lock versions, isolate files, run tools, perform deterministic comparisons, retain results, validate references and apply the selected adoption policy | Run record and installation state |
 
-The service plans coverage in independent mode. It sends the goal, supporting material and public checks to a separate planning session. The plan cites exact excerpts of the goal or material and links them to public examples. The service rejects invented excerpts and invalid example numbers. A plan is an interpretation of the requirements and can omit a relevant condition. Review its excerpts against the original request.
+Pi sessions use the configured customization model. Session separation protects the context boundary. A model can still make the same mistake in more than one session.
 
-If the user supplies private cases, the service checks those cases without adding generated ones. Otherwise the planner proposes scenarios based on untested branches, exceptions and important combinations. It may group requirements into one case or split them across cases. It can return no testable new scenario. Trial, specified and repair modes skip this planning call.
+## When the evaluator runs
 
-For generated checks, separate sessions author the input, derive the expectation and review its evidence, independence and actual coverage. The reviewer selects requirements by number. A planned link alone earns no coverage. Cases that fail review leave the corresponding requirement unverified or missing. An interrupted run resumes the stored plan and retains its checked cases. Returning to a previously evaluated candidate restores that candidate's plan.
+1. The main agent can call `prepare_acceptance` while it works on public trials. During preparation the evaluator can research the subject, save private methods and list conditions. It cannot inspect a candidate or see the author's conversation. The main agent can ask for preparation status. It receives no review notes.
+2. The author selects a version with `finish`. The service joins any preparation. For user-supplied private cases it requests preparation if needed so that case review can identify which conditions each example exercises. When no early preparation was requested for generated cases, the final session plans and checks together.
+3. The service runs available comparisons and opens the evaluator's workspace for the selected version. The evaluator can commission an independent input and answer, submit just a fixed input for separate derivation, or provide an independently calculated expectation. Generated checks go through case review before the harness runs. The reviewer selects which of the requested conditions the case actually covers. Uncovered conditions remain open.
+4. The evaluator decides what further evidence to collect. It can supplement a missing condition, correct a rejected draft, ask the user about a rule or report an unresolved gap. A failed tool call alone does not count as a failed candidate. The evaluator submits a status and supporting evidence for each condition.
+5. A measured failure or a supported finding of a defect can send the version back to the main agent. It receives the failure category and, when available, the affected wording from the original goal. Private tasks, expected answers and free-form reviewer notes stay with the evaluator. A new version replays earlier private tasks as regression checks and needs fresh evidence for independent improvement. Reselecting the same reviewed version restores its report and case links.
 
-## Reading the Console
+There is no continuously running reviewer process. SQLite retains the private workspace between calls. Methods, notes and checked sources stay available across revisions within this run. Each version gets its own results. A separate run gets a new workspace.
 
-Open **Requirement coverage** to see each source excerpt. Select a case number to inspect the corresponding comparison. The numbers follow the displayed case list, starting at 1. A single comparison can cover multiple requirements.
+## Evidence and decisions
 
-| Status | Interpretation |
-| --- | --- |
-| Related cases passed | All linked checks passed for the selected version. Some may be public trials or repeat cases. |
-| Case failed | A linked case failed. Its overall verdict does not identify which part of a multi-requirement case caused the failure. |
-| Unverified | A planned condition could not be confirmed, the plan was invalid, or a linked result was inconclusive. |
-| Not tested | No check actually mapped to this requirement. |
+Each condition quotes the user's goal and states what to check and how. Reference material can establish a rule or calculation. It does not add another user requirement. The evaluator interprets the scope and can miss a condition. Compare the displayed groups with the original goal.
 
-The independent case label identifies fresh reviewed evidence. A recommendation in independent mode requires an observed improvement on a fresh check with confirmed component use. Missing or unverified requirements prevent automatic endorsement. Requirements covered only by existing cases remain visible as a limitation. A component comparison keeps the original checks and reports observed differences without recommending adoption.
+| Condition | Useful evidence | Limit of the evidence |
+| --- | --- | --- |
+| Behavior | `run_case` executes a reviewed new task against the selected version and, for a candidate, its baseline | Replaying a public example or a previous assessment cannot establish independent improvement |
+| Component or file | `inspect_component` reads actual submitted files. `probe_script` runs a bundled Python script offline. `verify_python` checks copies of components and optional task data. | An offline script check alone cannot demonstrate use during an answer |
+| Source | `inspect_citation` checks original material and recorded citations. `check_evidence` can check a source found in the private workspace. | Finding a source independently cannot demonstrate that the author retained or used it |
+| Execution | `inspect_execution` displays inputs, delivered files and observed commands and component use | An ambiguous command or missing event leaves the exact invocation uncertain |
 
-## File checks and privacy
+An inspection provides an observation. The reviewer must explain its significance. The service checks evidence references and the selected version, keeps failed measurements and rejects unsupported claims of success. Python checks compare standard output exactly, including final whitespace. File tasks retain their [file-specific comparison rules](FILE-TASKS.md). Binary content stays out of model prompts. Independent generation of binary cases is unavailable.
 
-The service compares inputs and expected outputs for consistent value substitutions. It parses CSV records and compares tokens in other text formats without assuming a particular identifier or business field. This conservative filter may also exclude a real boundary case if its observable output stays identical or only echoes changed values. A separate semantic review handles remaining independent file checks. Explicit file acceptance still uses the user's files and comparison settings.
+Open **Acceptance review** in Console. While the review runs, the panel shows progress. After completion, expand a condition to see its method, result, explanation and linked evidence. Links in an earlier review open the case in that round. Use the filter to focus on failures and unresolved items. A task can exercise several conditions. A failed combined task blocks a recommendation even when the reviewer cannot yet identify which condition caused it.
 
-Automatic file tasks keep the original output evaluators. An input author receives prior input files and output names. A solver receives the new input, goal, material and requested output format. Binary content bypasses model-based case creation and review. The execution harness still receives the supplied inputs, and local file grading uses the specified comparison method.
+Keep three questions separate.
 
-The customization session receives only public examples and a fixed-category revision notice. Previously evaluated private cases become regression evidence after revision. The answer harness receives its task and the requested output paths without expected values. The downloadable summary uses aggregate coverage warnings. The plan, case mappings and private comparisons stay in the run record.
+- **Did the version satisfy the requirements?** A missing, inconclusive, errored or failed condition prevents a positive independent recommendation. Reviewers can record a question that needs user input.
+- **Is there evidence to recommend changing versions?** The service also requires a gain on an independent task with observed component use, without failures or unresolved comparisons. The user chooses whether to adopt the result.
+- **Can the package be installed again?** [Delivery checks](DELIVERY.md) verify installation, public trial replay where available and removal. A ZIP can be available for inspection even if adoption is undecided.
+
+See [private research tools](RESEARCH.md) and [interruption recovery](RECOVERY.md) for workspace scope, external calls and persistence.

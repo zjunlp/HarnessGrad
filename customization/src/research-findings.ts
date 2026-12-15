@@ -1,14 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { ResearchEvidence, ResearchFinding, Source } from '../contract.ts'
+import type { ResearchFinding, Source } from '../contract.ts'
+import type { AnalysisFile } from './analysis-tool.ts'
 import type { AgentTool } from './planner.ts'
-import { firstSentence } from './research-evidence.ts'
+import { firstSentence, type AnalysisEvidence } from './research-evidence.ts'
 import { checkResearchFile, passage } from './research-files.ts'
 import { researchSecret } from './research-privacy.ts'
 
 type Options = {
   runId?: string
+  idPrefix?: string
+  selectFiles?: (ids: unknown) => AnalysisFile[] | undefined
   sources: Source[]
-  evidence: ResearchEvidence[]
+  evidence: AnalysisEvidence[]
   findings?: ResearchFinding[]
   onFinding?: (entry: ResearchFinding) => void
   signal: AbortSignal
@@ -45,6 +48,7 @@ export function researchFindings(input: Options) {
       files.push(saved)
       scope = '仅比对 Crossref 保存的摘要，不含论文全文。'
     } else if (item.kind === 'analysis') {
+      if (item.fileIds !== undefined && !input.selectFiles?.(item.fileIds)) return broken
       if (!nonempty(item.code) || !Array.isArray(item.sourceIds))
         return { status: 'incomplete', error: '计算缺少可核对的代码或挂载清单。' } as const
       if (!nonempty(item.excerpt) || createHash('sha256').update(item.code).digest('hex') !== item.sha256)
@@ -193,7 +197,7 @@ export function researchFindings(input: Options) {
         )
           return { error: '只能更正本次运行尚未被更正的判断，请先用 review_findings 查看编号。' }
         const finding: ResearchFinding = {
-          id: randomUUID(),
+          id: (input.idPrefix ?? '') + randomUUID(),
           at: Date.now(),
           claim: claim.trim(),
           relation,

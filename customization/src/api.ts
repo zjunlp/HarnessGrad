@@ -51,6 +51,60 @@ const acceptanceCase = {
 
 type ById = { Params: { id: string } }
 
+// The service keeps drafts, research files and raw tool receipts for recovery.
+// Console receives progress until the evaluator releases its report.
+function acceptanceReport(space: Run['acceptance'], stage: Run['stage']) {
+  if (!space) return
+  const { id, candidate, startedAt, updatedAt, status, conditions, proofs, cases } = space
+  const header = { id, candidate, startedAt, updatedAt, status }
+  if (status !== 'completed' || (stage !== 'ready' && stage !== 'unchanged')) {
+    return {
+      ...header,
+      ...(stage === 'waiting' && status === 'waiting' && { question: space.question }),
+      conditions: [],
+      proofs: [],
+      cases: [],
+      progress: {
+        conditions: conditions.length,
+        cases: cases.length,
+        proofs: proofs.length,
+        lastKind: proofs.at(-1)?.kind,
+      },
+    }
+  }
+  return {
+    ...header,
+    summary: space.summary,
+    conditions,
+    proofs: proofs.map(({ id, at, kind, summary, status, conditionIds, comparison }) => ({
+      id,
+      at,
+      kind,
+      summary,
+      status,
+      conditionIds,
+      comparison,
+    })),
+    cases: cases.map(({ id, purpose, conditionIds, comparison }) => ({
+      id,
+      purpose,
+      conditionIds,
+      comparison,
+    })),
+  }
+}
+
+function snapshot(run: Run) {
+  return {
+    ...run,
+    acceptance: acceptanceReport(run.acceptance, run.stage),
+    rounds: run.rounds?.map((round) => ({
+      ...round,
+      acceptance: acceptanceReport(round.acceptance, run.stage),
+    })),
+  }
+}
+
 export function api(flow: Workflow, settings?: Settings) {
   const app = Fastify({
     logger: false,
@@ -117,7 +171,7 @@ export function api(flow: Workflow, settings?: Settings) {
     },
     async (req, reply) => {
       const run = flow.start(req.body)
-      return reply.code(202).send(run)
+      return reply.code(202).send(snapshot(run))
     },
   )
   function get(id: string) {
@@ -126,15 +180,17 @@ export function api(flow: Workflow, settings?: Settings) {
     return run
   }
   const route = root + '/runs/:id'
-  app.get<ById>(route, async (req) => get(req.params.id))
+  app.get<ById>(route, async (req) => snapshot(get(req.params.id)))
   app.post<ById>(route + '/activate', async (req) => {
     const run = get(req.params.id)
     const selected = records.select(run)
     if (!selected) throw new RequestError(409, '当前版本未完成，无法选用')
-    return selected
+    return snapshot(selected)
   })
-  app.post<ById>(route + '/pause', async (req) => flow.pause(req.params.id))
-  app.post<ById>(route + '/resume', async (req, reply) => reply.code(202).send(flow.resume(req.params.id)))
+  app.post<ById>(route + '/pause', async (req) => snapshot(await flow.pause(req.params.id)))
+  app.post<ById>(route + '/resume', async (req, reply) =>
+    reply.code(202).send(snapshot(flow.resume(req.params.id))),
+  )
   app.get<{ Params: { id: string; sourceId: string } }>(route + '/sources/:sourceId', async (req, reply) => {
     const run = get(req.params.id)
     const src = run.sources?.find((item) => item.id === req.params.sourceId)
@@ -151,7 +207,7 @@ export function api(flow: Workflow, settings?: Settings) {
       )
       .send(file)
   })
-  app.post<ById>(route + '/cancel', async (req) => flow.cancel(req.params.id))
+  app.post<ById>(route + '/cancel', async (req) => snapshot(await flow.cancel(req.params.id)))
   app.get<ById>(route + '/download', async (req, reply) => {
     const run = get(req.params.id)
     const bytes = run.stage === 'ready' && records.archive(run.id)
@@ -168,10 +224,10 @@ export function api(flow: Workflow, settings?: Settings) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' })
     function update(run: Run) {
       if (res.destroyed || res.writableEnded) return
-      res.write('data: ' + JSON.stringify(run) + '\n\n')
+      res.write('data: ' + JSON.stringify(snapshot(run)) + '\n\n')
       if (terminal(run.stage)) res.end()
     }
-    // Each subscription starts with the complete persisted snapshot. No async gap
+    // Each subscription starts with the latest Console snapshot. No async gap
     // between reading and subscribing, including after a browser reconnects.
     const release = records.watch(initial.id, update)
     const heartbeat = setInterval(() => res.write(': keep-alive\n\n'), 15000)

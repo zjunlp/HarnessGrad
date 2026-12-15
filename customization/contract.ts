@@ -1,3 +1,5 @@
+import type { AcceptanceSpace } from './src/acceptance-contract.ts'
+import type { IndependentDraft } from './src/task-draft.ts'
 import type { Variant, ContrastReport } from './src/contrast-contract.ts'
 import type { ComponentFields } from './src/component-contract.ts'
 
@@ -208,6 +210,7 @@ export interface AcceptanceCase {
 }
 export type EvaluationPolicy = 'trial' | 'specified' | 'repair' | 'independent'
 export interface ReviewRound {
+  acceptance?: AcceptanceSpace
   evaluationPlan?: EvaluationPlan
   candidate: number
   comparisons: Comparison[]
@@ -245,6 +248,7 @@ export interface AgentStep {
   result?: string
 }
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion'> {
+  acceptance?: AcceptanceSpace
   contrasts?: { candidate: number; report: ContrastReport }[]
   baselineDiagnostics?: TrialDiagnosis[]
   diagnosticProbes?: DiagnosticProbe[]
@@ -279,7 +283,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   evidence?: ResearchEvidence[]
   researchJobs?: ResearchJob[]
   phase?: 'agent' | 'evaluation' | 'packaging'
-  probeDraft?: { purpose: string; check: Check }
+  probeDraft?: { purpose: string } & IndependentDraft
   pendingSelection?: number
   reservedChecks?: Comparison[]
   resumable?: boolean

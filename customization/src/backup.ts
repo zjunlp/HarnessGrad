@@ -22,6 +22,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import type { Source } from '../contract.ts'
+import { acceptanceSourceDirectory } from './acceptance-resources-contract.ts'
 import { CliError, home, privateDirectory } from './cli-client.ts'
 
 const usage = `node customization/src/backup.ts create <新备份目录>
@@ -174,11 +175,23 @@ function validateState(root: string, entries: Entry[]) {
         'SQLite 完整性检查未通过。',
       )
       if (path !== 'preview.sqlite') continue
-      for (const row of db.prepare("SELECT id, data->'sources' AS sources FROM runs").iterate()) {
+      // Include both the active workspace and older revisions. A previous
+      // round may be the last owner of an independently verified source.
+      const references = db.prepare(`
+        SELECT id, NULL AS space, data->'sources' AS sources FROM runs
+        UNION ALL
+        SELECT id, data->>'$.acceptance.id', data->'$.acceptance.resources.sources' FROM runs
+        UNION ALL
+        SELECT r.id, j.value->>'$.acceptance.id', j.value->'$.acceptance.resources.sources'
+        FROM runs r, json_each(r.data, '$.rounds') j
+      `)
+      for (const row of references.iterate()) {
+        const owner =
+          row.space === null ? row.id : acceptanceSourceDirectory(String(row.id), String(row.space))
         const sources: Source[] = JSON.parse(String(row.sources)) ?? []
         for (const source of sources) {
           if (!source.id) continue
-          const prefix = 'sources/' + row.id + '/' + source.id + '/'
+          const prefix = 'sources/' + owner + '/' + source.id + '/'
           const original = files.get(prefix + 'original')
           const text = files.get(prefix + 'text.txt')
           ensure(

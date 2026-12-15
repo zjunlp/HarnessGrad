@@ -43,7 +43,8 @@ function evidence(
   )
   const fresh = Array.from(independentCases(cases))
   const gaps = coverage?.filter((row) => row.status === 'missing' || row.status === 'unverified') ?? []
-  const publicOnly = coverage?.filter((row) => row.status === 'passed' && !row.independent.length) ?? []
+  const publicOnly =
+    coverage?.filter((row) => row.status === 'passed' && row.checks.length && !row.independent.length) ?? []
   const limitations: string[] = []
   if (policy === 'trial') limitations.push('仅供试用，不据此判断是否达标或建议采用。')
   if (policy === 'specified') limitations.push('仅核对用户指定的要求，不能推断在其他输入上的表现。')
@@ -74,6 +75,8 @@ function evidence(
   else if (disputed) issue = '案例仍有疑问，请核对验题意见。'
   else if (uncertain) issue = '证据不足，请检查未完成或尚未判定的任务。'
   else if (passed < checked) issue = '仍有未满足的要求，请核对差异后再决定。'
+  else if (policy === 'independent' && coverage?.some((r) => r.status === 'failed'))
+    issue = '有验收条件未通过，请查看对应证据。'
   else if (policy === 'independent' && gaps.length) issue = '尚有要求缺测或未能核实，请查看覆盖情况。'
   else if (policy === 'independent' && !fresh.length) issue = '仍需未参与改进的新场景验证。'
   return { summary, cases, fresh, prefix, issue }

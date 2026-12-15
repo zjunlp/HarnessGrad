@@ -9,8 +9,8 @@ import { createFileProbe } from '../src/file-probes.ts'
 import { SubmissionIssue } from '../src/planner.ts'
 import { Records } from '../src/records.ts'
 import { requestRevision } from '../src/review-round.ts'
-import { reviewTask } from '../src/task-review.ts'
-import { trials } from '../src/trials.ts'
+import { createTask, reviewTask } from '../src/task-review.ts'
+import { CheckIssue, trials, type IndependentDraft } from '../src/trials.ts'
 import type { Engines } from '../src/workflow.ts'
 
 const request = {
@@ -73,8 +73,11 @@ function fixture(t: TestContext, overrides: Partial<Engines> = {}) {
     ...overrides,
   }
   const reports: string[] = []
-  const open = (state = run) =>
-    trials(state, undefined, records, engines, request, (text) => reports.push(text))
+  const open = (state = run, checkpoint?: () => void) =>
+    trials(state, undefined, records, engines, request, (text) => {
+      reports.push(text)
+      checkpoint?.()
+    })
   return { run, open, reports }
 }
 
@@ -178,6 +181,28 @@ test('a disputed user file still runs and cannot be masked by another independen
   assert.doesNotMatch(JSON.stringify(summary), /disputed/)
 })
 
+test('free-form private review text stays out of progress reports and clarification requests', async (t) => {
+  const { run, open, reports } = fixture(t, {
+    reviewTask: async ({ check }) => ({
+      status: check.prompt === 'PRIVATE repeat' ? 'overlap' : 'clarify',
+      reason: 'PRIVATE reason',
+      question: 'PRIVATE question',
+    }),
+  })
+  const prior = [question(run.trial!)]
+  run.validation = { prompt: 'PRIVATE repeat', expected: 'PRIVATE expected' }
+  assert.equal((await open().validation(prior))[0].review?.status, 'overlap')
+  delete run.reservedChecks
+  run.validation = { prompt: 'PRIVATE dispute', expected: 'PRIVATE expected' }
+  await assert.rejects(open().validation(prior), (e) => {
+    assert.ok(e instanceof Error)
+    assert.match(e.message, /优先级/)
+    assert.doesNotMatch(e.message, /PRIVATE/)
+    return true
+  })
+  assert.doesNotMatch(reports.join(''), /PRIVATE/)
+})
+
 test('planning grounds coverage in public requirements and resumes at the next unreviewed scenario', async (t) => {
   let plans = 0
   const generated: string[] = []
@@ -237,6 +262,232 @@ test('planning grounds coverage in public requirements and resumes at the next u
   assert.deepEqual(locked, restored.rounds![0].comparisons.slice(1))
   assert.deepEqual(restored.evaluationPlan!.requirements[0].publicChecks, [2])
   assert.deepEqual(restored.rounds![0].evaluationPlan!.requirements[0].publicChecks, [1])
+})
+
+for (const files of [false, true]) {
+  test(`independent ${files ? 'file' : 'text'} checks resume from the last private checkpoint`, async (t) => {
+    const [author, solver, reviewer] = files
+      ? ['submit_file_inputs', 'submit_file_outputs', 'submit_file_review']
+      : ['submit_input', 'submit_task', 'submit_task_review']
+    const calls: string[] = []
+    const anchors = [reference, requirements[2].requirement]
+    const next = csvTask('NEW-INPUT', 'refund', 'NEW-ANSWER')
+    const prompt = files ? 'public paid' : 'NEW-INPUT refund pending'
+    let saved = '{}'
+    const restore = (): IndependentDraft => JSON.parse(saved)
+    const { run, open, reports } = fixture(t, {
+      createTask: (input) =>
+        createTask(input, async ({ tool, context }) => {
+          calls.push(tool.name)
+          assert.doesNotMatch(JSON.stringify(context), /hidden result|001,ship|DEVELOPMENT|NEW-ANSWER/)
+          if (tool.name === author) return files ? { inputs: next.inputs } : { prompt }
+          assert.equal(tool.name, solver)
+          assert.equal(restore().stage, 'answer')
+          assert.match(JSON.stringify(context), /NEW-INPUT/)
+          if (calls.length === 2) throw new Error('solver interrupted')
+          return files
+            ? { outputs: next.outputs }
+            : { check: { label: 'refund', purpose: 'priority', expected: 'NEW-ANSWER', match: 'exact' } }
+        }),
+      reviewTask: (input) =>
+        reviewTask(input, async ({ tool, context }) => {
+          calls.push(tool.name)
+          assert.equal(tool.name, reviewer)
+          assert.deepEqual(restore().check, input.check)
+          assert.deepEqual((context as { requirements: string[] }).requirements, anchors)
+          assert.doesNotMatch(JSON.stringify(context), /hidden result|001,ship|DEVELOPMENT/)
+          assert.match(JSON.stringify(context), /NEW-ANSWER/)
+          if (calls.length === 4) return {} // A malformed review is not a rejection.
+          return { ...accepted, prompt: 'accept', covers: [2] }
+        }),
+    })
+    if (files) run.fileTask = csvTask('001')
+    run.evidence = [{ id: '1', at: 1, kind: 'analysis', title: 'prior work', excerpt: 'DEVELOPMENT' }]
+    const prior = [question(run.trial!, run.fileTask)]
+    const resume = () => {
+      const draft = restore()
+      const tasks = open(run, () => {
+        saved = JSON.stringify(draft)
+      })
+      return tasks.checkIndependent({ purpose: targets[0].purpose, prior, draft, requirements: anchors })
+    }
+    await assert.rejects(resume(), /solver interrupted/)
+    const pending = restore()
+    assert.equal(pending.stage, 'answer')
+    assert.deepEqual(pending.input, { prompt, ...(files && { inputs: next.inputs }) })
+    assert.equal(pending.check, undefined)
+    await assert.rejects(resume(), SubmissionIssue)
+    const { stage, check } = restore()
+    assert.equal(stage, 'review')
+    assert.ok(check)
+    const result = await resume()
+    assert.deepEqual(result.check, check)
+    assert.equal(result.kind, 'validation')
+    assert.equal(result.review?.status, 'accept')
+    assert.deepEqual(result.review?.covers, [anchors[1]])
+    assert.deepEqual(calls, [author, solver, solver, reviewer, reviewer])
+    assert.doesNotMatch(JSON.stringify(reports), /NEW-INPUT|NEW-ANSWER|DEVELOPMENT|hidden result|001,ship/)
+  })
+}
+
+test('a submitted exact case needs a fresh review of both independence and actual coverage', async (t) => {
+  const seen: string[] = []
+  const { open, run, reports } = fixture(t, {
+    planEvidence: forbidden,
+    acceptanceSession: forbidden,
+    reviewTask: async ({ check, requirements, userProvided }) => {
+      assert.equal(userProvided, false)
+      assert.deepEqual(requirements, [reference])
+      seen.push(check.prompt)
+      if (seen.length === 1) return { status: 'overlap', reason: 'private overlap' }
+      return { status: 'accept', reason: 'checked', covers: seen.length === 2 ? [] : [reference] }
+    },
+  })
+  const prior = [question(run.trial!)]
+  const tasks = open()
+  assert.deepEqual(await tasks.validation(prior), []) // the acceptance agent owns new cases
+  const draft: IndependentDraft = {}
+  const submit = (prompt: string) =>
+    tasks.checkIndependent({
+      purpose: 'private condition',
+      prior,
+      draft,
+      requirements: [reference],
+      check: question(prompt),
+    })
+  await assert.rejects(submit('PUBLIC paid!'), CheckIssue)
+  await assert.rejects(submit('private overlap'), CheckIssue)
+  await assert.rejects(submit('private unrelated'), CheckIssue)
+  assert.equal(draft.stage, 'review')
+  assert.equal(draft.check, undefined)
+  assert.deepEqual(
+    draft.rejected?.map((c) => c.check?.prompt),
+    ['PUBLIC paid!', 'private overlap', 'private unrelated'],
+  )
+  const row = await submit('private missing field')
+  assert.deepEqual(seen, ['private overlap', 'private unrelated', 'private missing field'])
+  assert.equal(row.kind, 'validation')
+  assert.equal(row.source, 'agent')
+  assert.deepEqual(row.review?.covers, [reference])
+  assert.equal(row.original, undefined)
+  assert.equal(row.candidate, undefined)
+  assert.doesNotMatch(reports.join(''), /private|hidden result/)
+})
+
+test('a submitted file case cannot replace the grading contract or recycle the same input relationship', async (t) => {
+  let reviewed = 0
+  const { open, run } = fixture(t, {
+    reviewTask: async ({ userProvided }) => {
+      reviewed++
+      assert.equal(userProvided, false)
+      return { status: 'accept', reason: 'checked', covers: [reference] }
+    },
+  })
+  const files = csvTask('001')
+  files.evaluators = { 'dispatch.csv': { kind: 'csv', key: 'token' } }
+  run.fileTask = files
+  const prior = [question(run.trial!, files)]
+  const draft: IndependentDraft = {}
+  const submit = (fileTask: FileTask, prompt = run.trial!) =>
+    open().checkIndependent({
+      purpose: 'missing details',
+      prior,
+      draft,
+      requirements: [reference],
+      check: question(prompt, fileTask),
+    })
+  const changed = csvTask('002', 'missing', 'review')
+  await assert.rejects(submit(changed), /判定方式/)
+  changed.evaluators = files.evaluators
+  await assert.rejects(submit(changed, 'other task'), /沿用原始题面/)
+  await assert.rejects(submit({ ...csvTask('003'), evaluators: files.evaluators }), /替换/)
+  assert.equal(reviewed, 0)
+  assert.equal((await submit(changed)).review?.status, 'accept')
+  assert.equal(reviewed, 1)
+})
+
+test('an impossible scenario returns to authoring, an incorrect answer only repeats derivation and review', async (t) => {
+  const calls: string[] = []
+  const { open, run } = fixture(t, {
+    createTask: (input) =>
+      createTask(input, async ({ tool, context }) => {
+        calls.push(tool.name)
+        const { feedback } = context as { feedback?: string }
+        if (tool.name === 'submit_input') {
+          if (calls.length === 1) return { prompt: 'private ambiguous' }
+          assert.match(feedback!, /换一个/)
+          assert.doesNotMatch(JSON.stringify(context), /private|hidden result/)
+          return { prompt: 'private pending' }
+        }
+        if (calls.length === 2) return { invalid: true }
+        if (calls.length === 6) {
+          assert.match(feedback!, /重新推导/)
+          assert.doesNotMatch(JSON.stringify(context), /wrong answer|reviewer note/)
+        }
+        return {
+          check: { ...question('ignored'), expected: calls.length === 4 ? 'wrong answer' : 'corrected' },
+        }
+      }),
+    reviewTask: (input) =>
+      reviewTask(input, async ({ tool }) => {
+        calls.push(tool.name)
+        return {
+          ...accepted,
+          prompt: 'accept',
+          covers: [1],
+          answer: calls.length === 5 ? 'revise' : 'accept',
+          reason: 'reviewer note',
+        }
+      }),
+  })
+  const draft: IndependentDraft = {}
+  const retry = () =>
+    open().checkIndependent({
+      purpose: 'refund pending',
+      prior: [question(run.trial!)],
+      draft,
+      requirements: [reference],
+    })
+  await assert.rejects(retry(), SubmissionIssue)
+  assert.equal(draft.stage, 'answer')
+  assert.equal(draft.rejected?.[0].input?.prompt, 'private ambiguous')
+  await assert.rejects(retry(), CheckIssue)
+  assert.equal(draft.input?.prompt, 'private pending')
+  assert.equal(draft.rejected?.[1].check?.expected, 'wrong answer')
+  const result = await retry()
+  assert.equal(result.check.expected, 'corrected')
+  assert.equal(result.check.prompt, 'private pending')
+  assert.deepEqual(calls, [
+    'submit_input',
+    'submit_task',
+    'submit_input',
+    'submit_task',
+    'submit_task_review',
+    'submit_task',
+    'submit_task_review',
+  ])
+})
+
+test('an interrupted public probe reuses its input and clears the draft only after approval', async (t) => {
+  const calls: string[] = []
+  const { run, open } = fixture(t, {
+    createTask: (input) =>
+      createTask(input, async ({ tool }) => {
+        calls.push(tool.name)
+        if (tool.name === 'submit_input') return { prompt: 'new probe' }
+        if (calls.length === 2) throw new SubmissionIssue('invalid answer')
+        return { check: question('ignored') }
+      }),
+    reviewTask: async () => ({ status: 'accept', reason: 'checked' }),
+  })
+  const prior = [question(run.trial!)]
+  await assert.rejects(open().probe('refund', prior), /从已保存的输入继续推导/)
+  const resumed: Run = JSON.parse(JSON.stringify(run))
+  assert.deepEqual(resumed.probeDraft?.input, { prompt: 'new probe' })
+  const result = await open(resumed).probe('refund', prior)
+  assert.equal(result.check.prompt, 'new probe')
+  assert.equal(resumed.probeDraft, undefined)
+  assert.deepEqual(calls, ['submit_input', 'submit_task', 'submit_task'])
 })
 
 test('a proposed scenario is not proof of coverage. A missing requirement remains actionable after other gains', async (t) => {

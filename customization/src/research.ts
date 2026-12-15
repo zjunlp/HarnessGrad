@@ -2,10 +2,10 @@ import type { AgentTool } from './planner.ts'
 import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
 import { webSearch, publicUrl, search, work } from './research-client.ts'
 import { searchSelection, type SearchConfig } from './search-config.ts'
-import type { ResearchEvidence, ResearchFinding, ResearchJob, Source } from '../contract.ts'
-import { analysisTool } from './analysis-tool.ts'
+import type { ResearchFinding, ResearchJob, Source } from '../contract.ts'
+import { analysisTool, type AnalysisFile } from './analysis-tool.ts'
 import { researchJobs, type CancellableTool } from './research-jobs.ts'
-import { researchEvidence } from './research-evidence.ts'
+import { researchEvidence, type AnalysisEvidence } from './research-evidence.ts'
 import { researchFindings } from './research-findings.ts'
 import { download, passage } from './research-files.ts'
 import { parseWebProxy } from './web-proxy.ts'
@@ -14,6 +14,7 @@ export { openResearchFile } from './research-files.ts'
 type ResearchInput = {
   privateInput?: unknown
   runId?: string
+  idPrefix?: string
   sources?: Source[]
   codexBin?: string
   signal: AbortSignal
@@ -284,7 +285,15 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
           active = target.href
           downloading.add(active)
           onActivity(proxy ? '正在通过代理下载公开资料并提取正文。' : '正在下载公开资料并提取正文。')
-          source = await download(runId, target.href, signal, codexBin, input.privateInput, proxy)
+          source = await download(
+            runId,
+            target.href,
+            signal,
+            codexBin,
+            input.privateInput,
+            proxy,
+            input.idPrefix,
+          )
         } catch {
           signal.throwIfAborted()
           return { error: '未能保存公开资料，请检查 HTTPS 地址、文件类型、下载配额和文本提取环境。' }
@@ -360,11 +369,13 @@ export function researchTools(input: ResearchInput): CancellableTool[] {
 type SessionInput = ResearchInput & {
   reference?: string
   trial?: string
-  evidence?: ResearchEvidence[]
+  evidence?: AnalysisEvidence[]
+  selectFiles?: (ids: unknown) => AnalysisFile[] | undefined
+  onAnalysis?: (args: Record<string, unknown>, value: unknown) => unknown
   findings?: ResearchFinding[]
   onFinding?: (entry: ResearchFinding) => void
   onJob?: (job: ResearchJob) => void
-  onEvidence?: (entry: ResearchEvidence) => void
+  onEvidence?: (entry: AnalysisEvidence) => void
 }
 
 // Use the same DOI discovery map and downloader for foreground and background
@@ -376,6 +387,8 @@ export function researchSession(input: SessionInput) {
   const findings = researchFindings({
     signal: jobs.signal,
     runId: input.runId,
+    idPrefix: input.idPrefix,
+    selectFiles: input.selectFiles,
     sources,
     evidence: evidence.records,
     findings: input.findings,
@@ -409,6 +422,12 @@ export function researchSession(input: SessionInput) {
         let result: unknown
         if (tool === analysis) {
           const { sourceIds, ...request } = args
+          const workspace = input.selectFiles?.(request.fileIds === undefined ? [] : request.fileIds)
+          if (input.selectFiles) {
+            if (!workspace) return { error: '请提供有效且文件名不重复的工作区文件编号。' }
+            delete request.fileIds
+            delete request.saveAs
+          }
           if (sourceIds !== undefined) {
             const byId = new Map(snapshot.filter((s) => s.id).map((s) => [s.id, s]))
             if (
@@ -422,6 +441,8 @@ export function researchSession(input: SessionInput) {
           result = await analysisTool({
             signal,
             sources: snapshot,
+            workspace,
+            strictOutput: !!workspace,
             runId: input.runId,
             codexBin: input.codexBin,
             reference: input.reference,
@@ -430,7 +451,8 @@ export function researchSession(input: SessionInput) {
           }).execute(request)
         } else result = await tool.execute(args, signal)
         signal.throwIfAborted()
-        return evidence.record(tool.name, args, result, snapshot)
+        const recorded = evidence.record(tool.name, args, result, snapshot, !!input.selectFiles)
+        return tool === analysis && input.onAnalysis ? input.onAnalysis(args, recorded) : recorded
       },
     }
     return ['read_source', 'list_sources', 'list_evidence'].includes(tool.name)

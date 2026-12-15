@@ -1,4 +1,5 @@
 import { componentChanges, contrastReport } from './contrast.ts'
+import { preparation, verifyAcceptance } from './acceptance.ts'
 import { assessCoverage } from './evidence.ts'
 import { coordinate } from './coordinator.ts'
 import { trials } from './trials.ts'
@@ -22,6 +23,7 @@ export type Engines = {
   grade: typeof grade
   designTool: typeof designTool
   session: typeof runSession
+  acceptanceSession?: typeof runSession
   createTask: typeof createTask
   reviewTask: typeof reviewTask
   answer: typeof runActor
@@ -104,7 +106,7 @@ export async function runExperiment(
     const result: Answer = { ...answer, durationMs: Date.now() - start }
     c[side] = result
     if (c === run.comparisons?.[0]) run[side] = result
-    log(side, '已收到「' + c.check.label + '」的回答')
+    log(side, c.kind === 'validation' ? '已收到验收任务的回答' : '已收到「' + c.check.label + '」的回答')
     return result
   }
   const evaluate = async (c: Comparison, sides: ('candidate' | 'original')[]) => {
@@ -126,7 +128,9 @@ export async function runExperiment(
         ? '核对交付文件的路径和内容'
         : c.check.match === 'exact'
           ? '按预先给出的答案逐字核对'
-          : '独立评审正在核对「' + c.check.label + '」的匿名回答',
+          : c.kind === 'validation'
+            ? '独立评审正在核对匿名答卷'
+            : '独立评审正在核对「' + c.check.label + '」的匿名回答',
     )
     const grades = c.check.fileTask
       ? sides.map((side) => gradeFiles(c.check, c[side]!))
@@ -141,7 +145,7 @@ export async function runExperiment(
       if (!verdict) throw new Error('未收到完整的检查结果')
       c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] = verdict
     }
-    log('reviewer', '已核对「' + c.check.label + '」')
+    log('reviewer', c.kind === 'validation' ? '已核对验收答卷' : '已核对「' + c.check.label + '」')
   }
   const compare = async (c: Comparison, skills: Skill[]) => {
     const results = await Promise.allSettled([ask(c, 'original', baseline), ask(c, 'candidate', skills)])
@@ -181,6 +185,17 @@ export async function runExperiment(
       if (!c.check.fileTask && c.original?.output === result.output) c.candidateVerdict = c.originalVerdict
       else await evaluate(c, ['candidate'])
     }
+    const acceptance =
+      !contrast && (run.policy ?? 'independent') === 'independent' && engines.acceptanceSession
+        ? {
+            run,
+            session: engines.acceptanceSession,
+            request,
+            baseline,
+            codexBin: runtime.binaries?.codex.values().next().value,
+            log: progress('reviewer'),
+          }
+        : undefined
     for (;;) {
       // A direct replay has no author and cannot silently change the combination.
       if (run.phase !== 'evaluation' && run.phase !== 'packaging') {
@@ -207,6 +222,7 @@ export async function runExperiment(
           } else {
             const first = run.comparisons?.[0] ?? (await tasks.trial())
             run.comparisons = [first]
+            if (acceptance && run.validation) await preparation(acceptance).beforeChecks()
             run.comparisons = [first, ...(await tasks.validation([first.check, ...tasks.history]))]
           }
           run.stage = 'comparing'
@@ -222,19 +238,26 @@ export async function runExperiment(
           log('service', '已锁定对照组合及案例')
         } else {
           log('planner', '主 Agent 正在分析需求并选择下一步')
-          run.comparisons = await coordinate({
-            run,
-            previous,
-            engines,
-            request,
-            records,
-            codexBin: runtime.binaries?.codex.values().next().value,
-            tasks,
-            original,
-            candidate,
-            log: (text) => log('planner', text),
-            deadline: runtime.timeoutMs ? (run.resumedAt ?? run.createdAt) + runtime.timeoutMs : undefined,
-          })
+          const helper = acceptance ? preparation(acceptance) : undefined
+          try {
+            run.comparisons = await coordinate({
+              acceptanceTools: helper?.tools,
+              beforeChecks: helper?.beforeChecks,
+              run,
+              previous,
+              engines,
+              request,
+              records,
+              codexBin: runtime.binaries?.codex.values().next().value,
+              tasks,
+              original,
+              candidate,
+              log: (text) => log('planner', text),
+              deadline: runtime.timeoutMs ? (run.resumedAt ?? run.createdAt) + runtime.timeoutMs : undefined,
+            })
+          } finally {
+            await helper?.close()
+          }
         }
       }
       signal.throwIfAborted()
@@ -260,6 +283,13 @@ export async function runExperiment(
         if (run.skills) await compare(c, run.skills)
         else await original(c)
       }
+      if (acceptance) {
+        await verifyAcceptance(acceptance, {
+          checkIndependent: tasks.checkIndependent,
+          execute: (c) => (run.skills ? compare(c, run.skills) : original(c)),
+        })
+        signal.throwIfAborted()
+      }
       if (!requestRevision(run)) break
       log('planner', run.rounds!.at(-1)!.feedback + '主 Agent 正在结合公开案例重新判断。')
     }
@@ -269,7 +299,7 @@ export async function runExperiment(
       const dev = run.comparisons[0]
       Object.assign(run.attempts[0], { answer: dev.candidate, verdict: dev.candidateVerdict })
     }
-    run.coverage = assessCoverage(run)
+    if (!acceptance) run.coverage = assessCoverage(run)
     if (!run.skills) {
       const summary = originalSummary(run.comparisons, run.policy, run.coverage)
       run.decision = summary.decision

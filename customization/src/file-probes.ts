@@ -1,10 +1,22 @@
 import type { Check, FileTask } from '../contract.ts'
+import { isDeepStrictEqual } from 'node:util'
 import { compareFile, sameInputShape } from './file-content.ts'
 import { publicFiles, validateFileTask, type ActorFiles } from './file-task.ts'
 import { requestDecision, SubmissionIssue, type DecisionInput } from './planner.ts'
 import type { TaskReview } from './task-review.ts'
 import { binary } from './evidence-overlap.ts'
 import { coverageFields, reviewedCoverage } from './evidence.ts'
+import type { GenerationProgress } from './task-draft.ts'
+
+// An invalid scenario needs a new input. A malformed answer submission only
+// needs another derivation with the exact same, already validated input.
+export class InvalidTaskInput extends SubmissionIssue {
+  input?: GenerationProgress['resumeInput']
+  constructor(reason: string, input?: GenerationProgress['resumeInput']) {
+    super(reason)
+    this.input = input
+  }
+}
 
 type ProbeInput = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> & {
   goal: string
@@ -72,8 +84,9 @@ function submitted(value: unknown, names: string[]): Record<string, string> {
 
 function inspectInputs(inputs: FileTask['inputs'], previous: FileExample[]) {
   const names = Object.keys(previous[0].inputs)
+  const draft = { prompt: previous[0].prompt, inputs }
   if (names.some((name) => !sameInputShape(name, previous[0].inputs[name], inputs[name]))) {
-    throw new SubmissionIssue('输入文件格式或字段结构变化，请保留 CSV 表头及列数、JSON 字段和类型。')
+    throw new InvalidTaskInput('输入文件格式或字段结构变化，请保留 CSV 表头及列数、JSON 字段和类型。', draft)
   }
   if (
     previous.some(
@@ -85,7 +98,7 @@ function inspectInputs(inputs: FileTask['inputs'], previous: FileExample[]) {
         ),
     )
   ) {
-    throw new SubmissionIssue('文件输入与已有任务重复，请改用尚未覆盖的情况。')
+    throw new InvalidTaskInput('文件输入与已有任务重复，请改用尚未覆盖的情况。', draft)
   }
 }
 
@@ -96,7 +109,7 @@ const solver = `你独立推导文件任务的正确交付内容。只调用一�
 严格使用 outputs 列出的名称，每个值是完整 UTF-8 文件原文，保留文本的空格与换行。JSON 文件必须是合法 JSON 序列化后的字符串，CSV 保留表头、顺序、前导零及必要的引号。不要加解释或代码围栏。若不能按现有规则处理缺失值或异常记录，或者无法确定唯一交付结果，只提交 invalid 为 true，不可编造规则。`
 
 export async function createFileProbe(
-  input: ProbeInput & { purpose: string; feedback?: string },
+  input: ProbeInput & GenerationProgress & { purpose: string; feedback?: string },
   ask = requestDecision,
 ): Promise<Check> {
   const { model, signal, onUsage, purpose, feedback, goal, reference } = input
@@ -107,25 +120,29 @@ export async function createFileProbe(
     throw new SubmissionIssue('请先提供一份含输入文件的试用任务。')
   const names = Object.keys(first.inputs)
   // The writer sees neither the business manual nor any previous output values.
-  const draft = await ask({
-    model,
-    signal,
-    onUsage,
-    instructions: author,
-    context: {
-      previous: previous.map(({ prompt, inputs, outputs }) => ({ prompt, inputs, outputs })),
-      purpose,
-      feedback,
-    },
-    tool: {
-      name: 'submit_file_inputs',
-      description: '按原始文件名提供新输入文件的文本内容。',
-      parameters: fileSchema('inputs', names),
-    },
-  })
+  const draft =
+    input.resumeInput ??
+    (await ask({
+      model,
+      signal,
+      onUsage,
+      instructions: author,
+      context: {
+        previous: previous.map(({ prompt, inputs, outputs }) => ({ prompt, inputs, outputs })),
+        purpose,
+        feedback,
+      },
+      tool: {
+        name: 'submit_file_inputs',
+        description: '按原始文件名提供新输入文件的文本内容。',
+        parameters: fileSchema('inputs', names),
+      },
+    }))
   signal.throwIfAborted()
   const inputs = submitted(draft.inputs, names)
   inspectInputs(inputs, previous)
+  if (!input.resumeInput) input.onInput?.({ prompt: first.prompt, inputs })
+  signal.throwIfAborted()
   // A separate conversation derives outputs. No old cases or answers, and no
   // ability to amend the input, pass through this boundary.
   const { prompt, outputs: paths, evaluators } = first
@@ -134,7 +151,15 @@ export async function createFileProbe(
     signal,
     onUsage,
     instructions: solver,
-    context: { goal, reference, prompt, inputs, outputs: paths, ...(evaluators && { evaluators }) },
+    context: {
+      goal,
+      reference,
+      prompt,
+      inputs,
+      outputs: paths,
+      ...(evaluators && { evaluators }),
+      ...(input.answerFeedback && { feedback: input.answerFeedback }),
+    },
     tool: {
       name: 'submit_file_outputs',
       description: '按指定名称提交独立复算的各个输出文件原文。',
@@ -143,7 +168,7 @@ export async function createFileProbe(
   })
   signal.throwIfAborted()
   if (result.invalid === true)
-    throw new SubmissionIssue('现有要求无法确定这组输入的交付内容，请换用有明确依据的场景。')
+    throw new InvalidTaskInput('现有要求无法确定这组输入的交付内容，请换用有明确依据的场景。')
   const fileTask = { inputs, outputs: submitted(result.outputs, paths), ...(evaluators && { evaluators }) }
   try {
     validateFileTask(fileTask)
@@ -173,18 +198,7 @@ export async function reviewFileProbe(
   const { model, signal, onUsage, check, goal, reference, userProvided, requirements } = input
   signal.throwIfAborted()
   const previous = fileExamples(input.previous)
-  if (!check.fileTask || binary(check.fileTask)) throw new SubmissionIssue('缺少有效的文件任务。')
-  try {
-    validateFileTask(check.fileTask)
-  } catch {
-    throw new SubmissionIssue('文件任务路径或格式无效，无法核对交付内容。')
-  }
-  const { inputs, outputs, evaluators } = check.fileTask
-  if (previous.length && !userProvided) {
-    submitted(inputs, Object.keys(previous[0].inputs))
-    submitted(outputs, previous[0].outputs)
-    inspectInputs(inputs, previous)
-  }
+  const { inputs, outputs, evaluators } = checkFileContract(check, userProvided ? [] : previous)
   const review = await ask({
     model,
     signal,
@@ -241,6 +255,31 @@ export async function reviewFileProbe(
       question: '请确认文件处理规则与各交付文件的格式要求。',
     }
   const issue = keys.find((key) => review[key] === 'revise')
-  if (issue) return { status: 'revise', reason: dimensions[issue] }
+  if (issue) {
+    const reviseAnswer = issue === 'answer' || issue === 'format'
+    return { status: 'revise', reason: dimensions[issue], ...(reviseAnswer && { revise: 'answer' }) }
+  }
   return { status: 'accept', reason: '已核对文件任务的输入、依据、独立性、处理结果和交付格式。', ...coverage }
+}
+
+// Even a complete case supplied by an evaluator must keep the user's file
+// contract. Review cannot authorize a change to paths or scoring tolerances.
+export function checkFileContract(check: Check, previous: FileExample[]): FileTask {
+  if (!check.fileTask || binary(check.fileTask)) throw new SubmissionIssue('缺少有效的文件任务。')
+  try {
+    validateFileTask(check.fileTask)
+  } catch {
+    throw new SubmissionIssue('文件任务路径或格式无效，无法核对交付内容。')
+  }
+  if (!previous.length) return check.fileTask
+  const first = previous[0]
+  if (check.prompt !== first.prompt || check.match !== 'exact')
+    throw new InvalidTaskInput('文件任务必须沿用原始题面和文件验收方式。')
+  const { inputs, outputs, evaluators } = check.fileTask
+  if (!isDeepStrictEqual(evaluators, first.evaluators))
+    throw new InvalidTaskInput('请沿用已有的文件判定方式和容差。')
+  submitted(inputs, Object.keys(first.inputs))
+  submitted(outputs, first.outputs)
+  inspectInputs(inputs, previous)
+  return check.fileTask
 }

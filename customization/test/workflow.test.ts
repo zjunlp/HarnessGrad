@@ -1341,3 +1341,276 @@ test(
     assert.ok(!Object.values(archive).some((f) => strFromU8(f).includes('93 * 7')))
   },
 )
+
+const deliveryGoal = '保留业务编号，按规则分流。'
+const criterion = (description: string) => ({
+  requirement: deliveryGoal,
+  description,
+  method: '比较实际输出',
+  kind: 'behavior',
+})
+const reviewResult = (id: string, proofId: string | undefined, status = 'passed') => ({
+  id,
+  proofIds: proofId ? [proofId] : [],
+  status,
+  reason: '核对实际交付结果',
+})
+const checkCoverage: Engines['reviewTask'] = async ({ requirements }) => ({
+  status: 'accept',
+  reason: 'checked',
+  covers: requirements,
+})
+
+test('author can start a private preparation; reviewer supplements only the uncovered condition', async (t) => {
+  const order: string[] = []
+  const blocked = Promise.withResolvers<void>()
+  const { flow, completed, visible, records, app } = await fixture(t, {
+    reviewTask: async (input) => {
+      const review = await checkCoverage(input)
+      return input.check.prompt === 'private-A'
+        ? { ...review, covers: input.requirements?.slice(0, 1) }
+        : review
+    },
+    acceptanceSession: async (session) => {
+      assert.equal(session.hostedSearch, false)
+      const call = agentCalls(session, [])
+      const prep = !session.tools.some((t) => t.name === 'run_case')
+      if (prep) {
+        order.push('preparing')
+        await blocked.promise
+        const added = await call('add_conditions', {
+          conditions: [criterion('业务编号'), criterion('分流规则')],
+        })
+        assert.equal(added.conditions.length, 2)
+        await call('save_note', { note: 'private-note' })
+        await call('submit_assessment', { summary: 'private-method' })
+        order.push('prepared')
+        return
+      }
+      assert.match(JSON.stringify(session.context), /private-note/)
+      order.push('assess')
+      const run = async (prompt: string, ids: string[]) =>
+        call('run_case', {
+          conditionIds: ids,
+          purpose: prompt,
+          prompt,
+          expected: prompt + ' A',
+          match: 'exact',
+        })
+      const one = await run('private-A', ['C1', 'C2'])
+      assert.deepEqual(one.remainingConditions, ['C2'])
+      const first = reviewResult('C1', one.proof.id)
+      const attempted = await call('submit_assessment', {
+        summary: 'premature',
+        results: [first, reviewResult('C2', one.proof.id)],
+      })
+      assert.match(attempted.error, /C2/)
+      const two = await run('private-B', ['C2'])
+      await call('submit_assessment', {
+        summary: '完成逐项复核',
+        results: [first, reviewResult('C2', two.proof.id)],
+      })
+      assert.equal(session.isDone(), true)
+    },
+  })
+  const author = flow.engines.session
+  flow.engines.session = async (session) => {
+    const call = agentCalls(session, visible)
+    assert.equal((await call('prepare_acceptance', {})).status, 'preparing')
+    assert.deepEqual(await call('acceptance_status', {}), { status: 'preparing' })
+    order.push('author')
+    blocked.resolve()
+    await author(session)
+  }
+  const run = await completed(flow.start({ goal: deliveryGoal, trial: 'public' }).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.deepEqual(order, ['preparing', 'author', 'prepared', 'assess'])
+  assert.equal(run.decision, 'recommend')
+  assert.equal(run.acceptance!.status, 'completed')
+  assert.deepEqual(run.coverage, [
+    { requirement: deliveryGoal, source: 'goal', checks: [2, 3], independent: [2, 3], status: 'passed' },
+  ])
+  assert.doesNotMatch(visible.join(''), /private-(A|B|note|method)/)
+  assert.ok(run.acceptance!.notes.includes('private-note'))
+  const snap = (await app.inject({ method: 'GET', url: runs + '/' + run.id })).json()
+  assert.equal(snap.acceptance.conditions.length, 2)
+  assert.doesNotMatch(JSON.stringify(snap.acceptance), /private-(note|method)/)
+  for (const file of Object.values(unzipSync(records.archive(run.id)!)))
+    assert.doesNotMatch(strFromU8(file), /private-(A|B|note|method)/)
+})
+
+test('only an observed failure returns the public requirement to the author; next revision needs fresh evidence', async (t) => {
+  let authors = 0
+  let assessments = 0
+  const { flow, completed, visible } = await fixture(t, {
+    design: async () =>
+      change(++authors === 1 ? plan : { ...plan, markdown: plan.markdown + 'Do not forget exceptions.\n' }),
+    answer: async ({ prompt, skills = [] }) => {
+      const pass = skills.length && (prompt === 'public' || skills[0].markdown.includes('exceptions'))
+      return { output: prompt + (pass ? ' A' : ' ?'), skillRead: !!skills.length }
+    },
+    reviewTask: checkCoverage,
+    acceptanceSession: async (session) => {
+      const call = agentCalls(session, [])
+      const n = ++assessments
+      if (n === 1) {
+        await call('add_conditions', { conditions: [criterion('private-scope')] })
+        await call('save_note', { note: 'private-strategy' })
+      } else {
+        const state = await call('acceptance_state', {})
+        assert.equal(state.conditions.length, 1)
+        assert.deepEqual(state.notes, ['private-strategy'])
+        assert.equal(state.proofs.find((p: { comparison: number }) => p.comparison === 2).independent, false)
+      }
+      const prompt = 'private-example-' + n
+      const { proof } = await call('run_case', {
+        conditionIds: ['C1'],
+        purpose: prompt,
+        prompt,
+        expected: prompt + ' A',
+        match: 'exact',
+      })
+      await call('submit_assessment', {
+        summary: 'private-summary',
+        results: [reviewResult('C1', proof.id, n === 1 ? 'failed' : 'passed')],
+      })
+    },
+  })
+  const run = await completed(flow.start({ goal: deliveryGoal, trial: 'public' }).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.decision, 'recommend')
+  assert.equal(authors, 2)
+  assert.equal(assessments, 2)
+  const first = run.rounds![0]
+  assert.equal(first.acceptance!.conditions[0].status, 'failed')
+  assert.equal(run.acceptance!.conditions[0].status, 'passed')
+  assert.deepEqual(run.coverage![0].independent, [3])
+  assert.match(first.feedback, /保留业务编号/)
+  assert.doesNotMatch(visible.join(''), /private-(scope|strategy|summary|example)/)
+})
+
+test('a review interrupted after scoring resumes with proof and never asks the actors or author twice', async (t) => {
+  let reviewers = 0,
+    authors = 0
+  const prompts: string[] = []
+  const { flow, completed } = await fixture(t, {
+    design: async () => {
+      authors++
+      return change(plan)
+    },
+    reviewTask: checkCoverage,
+    answer: async ({ prompt, skills = [] }) => {
+      prompts.push(prompt)
+      return { output: prompt + (skills.length ? ' A' : ' ?'), skillRead: !!skills.length }
+    },
+    acceptanceSession: async (session) => {
+      const call = agentCalls(session, [])
+      if (!reviewers++) {
+        await call('add_conditions', { conditions: [criterion('分流要求'), criterion('编号要求')] })
+        await call('run_case', {
+          conditionIds: ['C1'],
+          purpose: '私有任务',
+          prompt: 'private-restart',
+          expected: 'private-restart A',
+          match: 'exact',
+        })
+        throw new Error('模拟验收进程退出')
+      }
+      const state = await call('acceptance_state', {})
+      const proof = state.proofs.find((p: { comparison: number }) => p.comparison === 2)
+      await call('submit_assessment', {
+        summary: '已测分流，编号证据不足',
+        results: [reviewResult('C1', proof.id), reviewResult('C2', undefined, 'missing')],
+      })
+    },
+  })
+  const first = await completed(flow.start({ goal: deliveryGoal, trial: 'public' }).id)
+  assert.equal(first.stage, 'failed')
+  assert.equal(first.phase, 'evaluation')
+  await new Promise((resolve) => setImmediate(resolve))
+  const run = await completed(flow.resume(first.id).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.decision, 'review')
+  assert.equal(run.rounds?.length ?? 0, 0)
+  assert.equal(authors, 1)
+  assert.equal(reviewers, 2)
+  assert.equal(prompts.filter((p) => p === 'private-restart').length, 2)
+  assert.deepEqual(
+    run.acceptance!.conditions.map((c) => c.status),
+    ['passed', 'missing'],
+  )
+  assert.equal(run.coverage![0].status, 'unverified')
+  assert.equal(run.delivery?.smoke, 'pass')
+})
+
+test('a user check is reviewed once for the conditions it actually exercises, before additional probes', async (t) => {
+  let reviews = 0
+  let derived = 0
+  const { flow, completed, visible } = await fixture(t, {
+    reviewTask: async (input) => {
+      if (input.kind !== 'validation') return checkCoverage(input)
+      reviews++
+      assert.ok(input.requirements?.length)
+      return { status: 'accept', reason: '范围已核对', covers: input.requirements.slice(0, 1) }
+    },
+    createTask: async (input) => {
+      assert.equal(input.resumeInput?.prompt, 'held-out B')
+      assert.doesNotMatch(JSON.stringify(input), /held-out A A|unpublished-method/)
+      derived++
+      return task(input.resumeInput!.prompt)
+    },
+    acceptanceSession: async (session) => {
+      const call = agentCalls(session, [])
+      if (!session.tools.some((t) => t.name === 'run_case')) {
+        await call('add_conditions', { conditions: [criterion('分流规则'), criterion('顺序要求')] })
+        await call('submit_assessment', { summary: 'unpublished-method' })
+        return
+      }
+      const state = await call('acceptance_state', {})
+      const measured = state.proofs.find((p: { comparison: number }) => p.comparison === 2)
+      assert.deepEqual(measured.conditionIds, ['C1'])
+      const second = await call('run_case', {
+        prompt: 'held-out B',
+        conditionIds: ['C2'],
+        purpose: '顺序变化',
+      })
+      assert.equal(second.proof.status, 'pass')
+      const wrong = await call('run_case', {
+        prompt: 'held-out C',
+        conditionIds: ['C2'],
+        purpose: '顺序变化',
+      })
+      assert.ok(wrong.error)
+      await call('submit_assessment', {
+        summary: '顺序已核对',
+        results: [reviewResult('C1', measured.id), reviewResult('C2', second.proof.id)],
+      })
+    },
+  })
+  const run = await completed(
+    flow.start({
+      goal: deliveryGoal,
+      trial: 'public',
+      validation: { prompt: 'held-out A', expected: 'held-out A A', exact: true },
+    }).id,
+  )
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.decision, 'recommend')
+  assert.equal(reviews, 2)
+  assert.equal(derived, 1)
+  assert.deepEqual(run.coverage![0].independent, [2, 3])
+  assert.doesNotMatch(visible.join(''), /held-out A|held-out B|unpublished-method/)
+})
+
+test('explicit goals and ungraded trials do not automatically start a private session', async (t) => {
+  const { flow, completed } = await fixture(t, {
+    acceptanceSession: async () => assert.fail('unrequested assessment'),
+  })
+  for (const policy of ['trial', 'specified', 'repair'] as const) {
+    const run = await completed(
+      flow.start({ goal: deliveryGoal, policy, trial: 'public', expected: 'public A', exact: true }).id,
+    )
+    assert.equal(run.stage, 'ready', run.error)
+    assert.equal(run.acceptance, undefined)
+  }
+})

@@ -89,8 +89,111 @@ function service(t: TestContext, path = ':memory:', block = false) {
     db.close()
   }
   t.after(close)
-  return { db, flow, post, lookup, close, completed, started: started.promise, calls: () => calls }
+  return { app, db, flow, post, lookup, close, completed, started: started.promise, calls: () => calls }
 }
+
+test('run snapshots expose progress and final evidence links while retaining private checkpoints only on the host', async (t) => {
+  const { app, db, post, completed, calls } = service(t)
+  const run = await completed((await post(start)).json().id)
+  const url = route + '/' + run.id
+  const space: NonNullable<Run['acceptance']> = {
+    id: 'space',
+    candidate: 1,
+    startedAt: 1,
+    updatedAt: 2,
+    status: 'running',
+    conditions: [
+      {
+        id: 'c',
+        requirement: 'rule',
+        description: 'description',
+        method: 'compare',
+        status: 'passed',
+        reason: 'pending verdict',
+        proofIds: ['p'],
+      },
+    ],
+    proofs: [
+      {
+        id: 'p',
+        at: 2,
+        kind: 'verify_python',
+        status: 'pass',
+        summary: 'verified',
+        conditionIds: ['c'],
+        comparison: 2,
+        detail: '{"stdout":"RAW output"}',
+      },
+    ],
+    cases: [
+      {
+        id: 'case',
+        purpose: 'boundary',
+        conditionIds: ['c'],
+        comparison: 2,
+        draft: { input: { prompt: 'RAW pending' } },
+        error: 'RAW error',
+      },
+    ],
+    notes: ['RAW notes'],
+    resources: {
+      projectId: run.id,
+      runId: run.id,
+      spaceId: 'space',
+      sources: [],
+      evidence: [],
+      findings: [],
+      jobs: [],
+      methods: [],
+      applications: [],
+      files: [{ id: 'f', name: 'input.txt', content: 'RAW file' }],
+    },
+  }
+  const report = { ...space, id: 'prior', status: 'completed' as const, summary: 'reviewed' }
+  const rounds = [{ at: 2, candidate: 1, comparisons: [], feedback: 'retry', acceptance: report }]
+  db.put({ ...run, stage: 'paused', resumable: true, acceptance: space, rounds })
+  const get = async () => (await app.inject({ method: 'GET', url })).json()
+  const events = await app.inject({ method: 'GET', url: url + '/events' })
+  for (const view of [
+    await get(),
+    JSON.parse(events.payload.slice('data: '.length)),
+    (await post(start)).json(),
+    (await post({}, url + '/pause')).json(),
+    (await post({}, url + '/cancel')).json(),
+  ]) {
+    assert.doesNotMatch(JSON.stringify(view), /RAW|pending verdict|verified|boundary|reviewed/)
+    assert.deepEqual(view.acceptance.progress, {
+      conditions: 1,
+      cases: 1,
+      proofs: 1,
+      lastKind: 'verify_python',
+    })
+    assert.deepEqual(view.rounds[0].acceptance.progress, view.acceptance.progress)
+  }
+  assert.equal(calls(), 1)
+  assert.deepEqual(db.get(run.id)?.acceptance, space)
+  assert.deepEqual(db.get(run.id)?.rounds, rounds)
+  db.put({ ...run, stage: 'paused', resumable: true, acceptance: space, rounds })
+  const resumed = await post({}, url + '/resume')
+  assert.equal(resumed.statusCode, 202)
+  assert.equal(resumed.json().acceptance.progress.cases, 1)
+  assert.doesNotMatch(resumed.payload, /RAW|pending verdict|verified|boundary|reviewed/)
+  await completed(run.id)
+  db.put({ ...run, stage: 'unchanged', acceptance: report, rounds })
+  const activated = (await post({}, url + '/activate')).json()
+  for (const final of [activated.acceptance, activated.rounds[0].acceptance]) {
+    assert.equal(final.summary, 'reviewed')
+    assert.equal(final.proofs[0].comparison, 2)
+    assert.equal(final.proofs[0].summary, 'verified')
+    assert.deepEqual(final.conditions[0].proofIds, ['p'])
+    assert.equal(final.cases[0].comparison, 2)
+  }
+  assert.doesNotMatch(JSON.stringify(activated), /RAW/)
+  db.put({ ...run, acceptance: { ...space, status: 'waiting', question: 'Please confirm the rule' } })
+  const waiting = (await get()).acceptance
+  assert.equal(waiting.question, 'Please confirm the rule')
+  assert.doesNotMatch(JSON.stringify(waiting), /RAW|pending verdict|verified|boundary/)
+})
 
 test('concurrent starts with the same UUID and reordered JSON execute just once', async (t) => {
   const { post, db, calls, started } = service(t, ':memory:', true)

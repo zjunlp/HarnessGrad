@@ -58,16 +58,60 @@ function privateCheck(row: Comparison) {
   return [row.check.label, row.check.purpose, ...check(row)]
 }
 
+// A checkpoint can precede any comparison. Include abandoned drafts, files,
+// private research and notes in the exclusions, even for interrupted rounds.
+function acceptanceText(space: Run['acceptance'], goal: string) {
+  if (!space) return []
+  const hidden = new Set<string>()
+  function collect(value: unknown, field = '') {
+    if (typeof value === 'string') {
+      // Requirement anchors quote the public goal. Keep that goal searchable.
+      if (field === 'requirement' && goal.includes(value)) return
+      if (field === 'command' && isGenericCommandLabel(value)) return
+      hidden.add(value)
+    } else if (Array.isArray(value)) {
+      for (const item of value) collect(item)
+    } else if (value && typeof value === 'object') {
+      for (const [key, item] of Object.entries(value)) {
+        if (field === 'inputs' || field === 'outputs' || field === 'artifacts') {
+          hidden.add(key)
+          collect(item)
+        } else if (
+          !/^(?:status|stage|kind|tool|match|relation|encoding|encodings|artifactEncodings)$/.test(key)
+        ) {
+          collect(item, key)
+        }
+      }
+    }
+  }
+  collect(space)
+  for (const { detail } of space.proofs) {
+    if (!detail) continue
+    // A copied output can be just one value inside a JSON proof receipt.
+    try {
+      collect(JSON.parse(detail))
+    } catch {
+      // Plain text was already collected above.
+    }
+  }
+  return [...hidden]
+}
+
 // Treat all temporary evaluations as reserved irrespective of their legacy kind.
 // This includes interrupted tasks before the final comparison list was published.
 function reservedText(run: Run) {
   return [
     run.question,
+    ...acceptanceText(run.acceptance, run.goal),
     ...[run.validation, ...(run.additionalValidations ?? [])].flatMap((test) =>
       test ? [test.prompt, test.expected, ...files(test.fileTask)] : [],
     ),
     ...(run.reservedChecks ?? []).flatMap(privateCheck),
-    ...(run.rounds ?? []).flatMap((round) => [round.feedback, ...round.comparisons.flatMap(privateCheck)]),
+    ...(run.rounds ?? []).flatMap((round) => [
+      round.feedback,
+      ...acceptanceText(round.acceptance, run.goal),
+      ...round.comparisons.flatMap(privateCheck),
+    ]),
     ...(run.delivery?.trial ? privateCheck(run.delivery.trial) : []),
     ...(run.comparisons ?? []).filter((row) => row.kind === 'validation').flatMap(privateCheck),
     ...(run.attempts ?? []).flatMap((attempt) =>

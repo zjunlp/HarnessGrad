@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test'
 import Fastify from 'fastify'
 import type { Run } from '../contract.ts'
 import { knowledgeTools, registerKnowledge } from '../src/knowledge.ts'
+import { memoryTool } from '../src/project-memory.ts'
 import { Records } from '../src/records.ts'
 
 const summary = {
@@ -653,6 +654,119 @@ test('a later private round on a third run blocks older shared text, including f
   assert.deepEqual(await c('search_knowledge'), { items: [] })
   assert.ok((await c('apply_method', saved)).error)
   assert.doesNotMatch(JSON.stringify(await http('/project/other-task')), /旧时公开的证据/)
+})
+
+test('unfinished and archived acceptance work cannot surface as project examples or shared methods', async (t) => {
+  directory(t)
+  const { a, b, c, first, http, records } = fixture(t)
+  const saved = await a('save_knowledge', { ...method, body: 'earlier private output' })
+  await http('/' + saved.id + '/share', { version: 1, shared: true })
+  assert.equal((await c('read_knowledge', { id: saved.id })).body, 'earlier private output')
+  const space: NonNullable<Run['acceptance']> = {
+    id: 'current-space',
+    candidate: 2,
+    startedAt: 1,
+    updatedAt: 2,
+    status: 'preparing',
+    notes: ['private note'],
+    proofs: [],
+    conditions: [
+      {
+        id: 'condition-id',
+        requirement: first.goal,
+        description: 'private description',
+        method: 'private method',
+        status: 'missing',
+      },
+    ],
+    cases: [
+      {
+        id: 'case-id',
+        purpose: 'private purpose',
+        conditionIds: ['condition-id'],
+        draft: {
+          input: { prompt: 'private prompt', inputs: { 'private.csv': 'private row' } },
+          rejected: [{ stage: 'answer', reason: 'private issue', input: { prompt: 'discarded input' } }],
+        },
+      },
+    ],
+    resources: {
+      projectId: 'private-project',
+      runId: 'future',
+      spaceId: 'current-space',
+      sources: [],
+      evidence: [],
+      findings: [],
+      jobs: [],
+      applications: [],
+      methods: [
+        { id: 'm', version: 1, at: 1, title: 'preview', body: 'private body', basis: 'private basis' },
+      ],
+      files: [{ id: 'f', name: 'holdout.txt', content: 'private material' }],
+    },
+  }
+  const prior: NonNullable<Run['acceptance']> = {
+    ...space,
+    id: 'prior-space',
+    candidate: 1,
+    status: 'completed',
+    cases: [],
+    notes: [],
+    resources: undefined,
+    proofs: [
+      {
+        id: 'proof-id',
+        at: 1,
+        kind: 'probe_script',
+        status: 'pass',
+        summary: 'proof summary',
+        conditionIds: ['condition-id'],
+        detail: JSON.stringify({ stdout: 'earlier private output' }),
+      },
+    ],
+  }
+  records.put(
+    run('future', 'private-project', {
+      stage: 'paused',
+      acceptance: space,
+      rounds: [{ candidate: 1, at: 1, feedback: 'history', comparisons: [], acceptance: prior }],
+    }),
+  )
+  assert.deepEqual(await c('search_knowledge'), { items: [] })
+  assert.ok((await b('apply_method', saved)).error)
+  for (const body of [
+    'private note',
+    'private method',
+    'private purpose',
+    'private prompt',
+    'private.csv',
+    'private row',
+    'private issue',
+    'discarded input',
+    'holdout.txt',
+    'private material',
+    'private body',
+    'proof summary',
+    'earlier PRIVATE output',
+  ]) {
+    assert.ok((await b('save_knowledge', { ...method, body })).error, body)
+    await http('', { ...method, runId: 'other-task', body }, 400)
+  }
+  assert.ok((await b('save_knowledge', { ...method, body: 'pass or missing' })).id)
+  const recall = memoryTool(first, records)
+  records.put(
+    run('older', 'private-project', {
+      comparisons: ['PRIVATE  prompt', 'earlier private output', 'ordinary'].map((prompt) => ({
+        kind: 'development',
+        source: 'user',
+        check: { prompt, expected: 'public', label: 'test', purpose: 'example', match: 'exact' },
+      })),
+    }),
+  )
+  const detail = await recall.execute({ runId: 'older' })
+  assert.doesNotMatch(JSON.stringify(detail), /private/i)
+  assert.match(JSON.stringify(detail), /工单按顺序分流/)
+  assert.match(JSON.stringify(detail), /ordinary/)
 })
 
 test('revoking permission during an execution discards its output and result', native, async (t) => {

@@ -5,7 +5,7 @@ import type { AgentTool } from './planner.ts'
 export type CancellableTool = Omit<AgentTool, 'execute'> & {
   execute: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 }
-type Options = { signal: AbortSignal; onJob?: (job: ResearchJob) => void }
+type Options = { signal: AbortSignal; idPrefix?: string; onJob?: (job: ResearchJob) => void }
 type Pending = { job: ResearchJob; cancel: AbortController; settled: Promise<void>; result?: unknown }
 const waitMs = {
   type: 'integer',
@@ -83,7 +83,7 @@ export function researchJobs(input: Options) {
         const cancel = new AbortController()
         const stop = AbortSignal.any([signal, cancel.signal])
         const job: ResearchJob = {
-          id: randomUUID(),
+          id: (input.idPrefix ?? '') + randomUUID(),
           tool: tool.name,
           status: 'running',
           startedAt: Date.now(),

@@ -1,20 +1,56 @@
 import type { Check, Comparison, Run } from '../contract.ts'
+import { conditionTitle } from './acceptance-contract.ts'
 import { createHash } from 'node:crypto'
-import { fileExamples } from './file-probes.ts'
+import { checkFileContract, fileExamples, InvalidTaskInput } from './file-probes.ts'
 import { binary, relabeled } from './evidence-overlap.ts'
 import { caseKey, type Records } from './records.ts'
-import { NeedsClarification } from './checks.ts'
+import { inspectPrompt, NeedsClarification, normalizePrompt, readCheck } from './checks.ts'
 import { SubmissionIssue, type DecisionInput } from './planner.ts'
 import type { Engines } from './experiment.ts'
 import type { EvaluationPlan } from './evaluation-contract.ts'
+import type { GenerationProgress, IndependentDraft } from './task-draft.ts'
+
+export type { IndependentDraft } from './task-draft.ts'
 
 export type Request = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
 
 export class CheckIssue extends Error {}
+class IncorrectAnswer extends CheckIssue {}
+
+const clarifyValidation = '请确认验收所依据的规则、例外及优先级，现有材料不足以确定结果。'
+
+type IndependentRequest = {
+  purpose: string
+  prior: Check[]
+  draft: IndependentDraft
+  requirements: string[]
+  check?: Check
+}
 
 function key(c: Pick<Check, 'prompt' | 'fileTask'>) {
   return caseKey(c.prompt, c.fileTask)
 }
+
+// Recheck full submissions, including those loaded from a previous process.
+function validateDraft(check: Check, prior: Check[], run: Run, validation: boolean): Check {
+  const { fileTask } = check
+  if (!!fileTask !== !!run.fileTask) throw new CheckIssue('请沿用原始任务的输入和交付类型。')
+  try {
+    const fields = readCheck(check)
+    if (!fileTask) {
+      if (validation) inspectPrompt(fields, run.goal, run.reference)
+      return fields
+    }
+    const examples = fileExamples(prior)
+    if (!examples.length) throw new CheckIssue('请先提供一份含输入文件的试用任务。')
+    checkFileContract(check, examples)
+    return { ...fields, fileTask }
+  } catch (error) {
+    if (error instanceof SubmissionIssue) throw new CheckIssue(error.message)
+    throw error
+  }
+}
+
 function specified(
   prompt: string,
   expected: string,
@@ -57,17 +93,19 @@ export function trials(
   report: (text: string) => void,
 ) {
   const { signal } = request
-  const reference = () =>
+  // Development analyses may contain worked solutions. The evaluator derives
+  // its answer independently from the user's reference and source documents.
+  const reference = (validation = false) =>
     [
       run.reference,
       ...(run.sources ?? []).map((s) => JSON.stringify(s)),
-      ...(run.evidence ?? [])
+      ...(validation ? [] : (run.evidence ?? []))
         .filter((e) => e.kind === 'passage' || e.kind === 'analysis')
         .map(({ code: _, ...entry }) => JSON.stringify(entry)),
     ]
       .filter(Boolean)
       .join('\n\n') || undefined
-  const inputs = () => ({ ...request, goal: run.goal, reference: reference() })
+  const inputs = (validation = false) => ({ ...request, goal: run.goal, reference: reference(validation) })
   const reserved = run.validation ? [run.validation, ...(run.additionalValidations ?? [])] : []
   const history = previousExamples(run, previous)
   let feedback: string | undefined
@@ -77,6 +115,7 @@ export function trials(
     source: Comparison['source'],
     prior: Check[],
     kind: Comparison['kind'],
+    requested?: string[],
   ): Promise<Comparison> => {
     signal.throwIfAborted()
     const userProvided = source === 'user'
@@ -103,11 +142,12 @@ export function trials(
     }
     report(validation ? '独立验题，核对验收题的依据、答案和场景差异' : '独立验题，核对试用案例与业务要求')
     const requirements =
-      validation && !run.evaluationPlan?.unavailable
+      requested ??
+      (validation && !run.evaluationPlan?.unavailable
         ? run.evaluationPlan?.requirements.map((r) => r.requirement)
-        : undefined
+        : undefined)
     const review = await engines.reviewTask({
-      ...inputs(),
+      ...inputs(validation),
       check,
       userProvided,
       previous: prior.map((c) => c.prompt),
@@ -116,6 +156,12 @@ export function trials(
       kind,
     })
     signal.throwIfAborted()
+    if (
+      requested?.length &&
+      review.status === 'accept' &&
+      (!Array.isArray(review.covers) || review.covers.some((r) => !requested.includes(r)))
+    )
+      throw new SubmissionIssue('验题未提交有效的要求覆盖范围。')
     const result: Comparison = {
       check,
       source,
@@ -133,7 +179,11 @@ export function trials(
       userProvided &&
       (review.status === 'overlap' || (check.fileTask && review.status !== 'accept'))
     ) {
-      report(review.reason)
+      report(
+        review.status === 'overlap'
+          ? '指定验收与已有任务重合，仍会核对结果，不计作独立证据。'
+          : '指定文件的验收依据或预期尚未确认，仍会按指定文件核对。',
+      )
       return result
     }
     if (kind === 'development' && userProvided && review.status !== 'accept') {
@@ -142,16 +192,10 @@ export function trials(
     }
     if (review.status === 'clarify' || (userProvided && review.status !== 'accept')) {
       // Never copy a hidden case or a generated answer into the next public goal.
-      throw new NeedsClarification(
-        kind === 'validation'
-          ? '请核对独立验收与需求是否一致。' + review.reason
-          : (review.question ?? review.reason),
-      )
+      throw new NeedsClarification(validation ? clarifyValidation : (review.question ?? review.reason))
     }
-    if (review.status !== 'accept') {
-      report('验题未通过。' + review.reason)
-      throw new CheckIssue(review.reason)
-    }
+    if (review.status === 'revise' && review.revise === 'answer') throw new IncorrectAnswer(review.reason)
+    if (review.status !== 'accept') throw new CheckIssue(review.reason)
     return result
   }
   const makeTrial = async (): Promise<Comparison> => {
@@ -196,41 +240,123 @@ export function trials(
       throw error
     }
   }
-  const generateCheck = async (purpose: string, prior: Check[], feedback?: string) => {
+  const generateCheck = async (
+    purpose: string,
+    prior: Check[],
+    { validation = true, ...progress }: GenerationProgress & { validation?: boolean; feedback?: string } = {},
+  ) => {
     if (run.fileTask && prior.some((c) => binary(c.fileTask)))
       throw new CheckIssue('二进制文件不自动出题，请给出独立的验收输入和期望文件。')
     return engines.createTask({
-      ...inputs(),
+      ...inputs(validation),
+      ...progress,
       purpose,
       previous: prior.map((c) => c.prompt),
       ...(run.fileTask && { files: fileExamples(prior) }),
-      ...(feedback && { feedback }),
     })
   }
-  const probe = async (purpose: string, prior: Check[]) => {
-    // This is a public, unscored draft. Re-run the review with the current
-    // reference and history. A transport or submission failure is not a verdict.
-    const draft = run.probeDraft
-    const check = draft?.purpose === purpose ? draft.check : await generateCheck(purpose, prior)
-    if (
-      reserved.some((c) => key(c) === key(check)) ||
-      records.previouslyChecked(run.projectId!, check.prompt, check.fileTask)
-    ) {
-      if (draft?.check === check) delete run.probeDraft
-      throw new CheckIssue('请改用其他任务场景。')
+  const prepare = async (
+    { purpose, prior, draft, check: submitted, requirements }: IndependentRequest,
+    kind: 'validation' | 'development',
+  ): Promise<Comparison> => {
+    signal.throwIfAborted()
+    const validation = kind === 'validation'
+    const label = validation ? '独立验收' : '补测'
+    const contextDigest = createHash('sha256')
+      .update(JSON.stringify([run.goal, reference(validation), purpose, run.fileTask]))
+      .digest('hex')
+    if (draft.contextDigest && draft.contextDigest !== contextDigest) {
+      delete draft.input
+      delete draft.check
+      delete draft.issue
     }
-    run.probeDraft = { purpose, check }
-    report(draft?.check === check ? '继续核对已保存的补测题稿' : '补测题稿已保存，等待验题')
+    draft.contextDigest = contextDigest
+    if (submitted) {
+      draft.check = submitted
+      delete draft.input
+      delete draft.issue
+    }
+    draft.stage = draft.check ? 'review' : draft.input ? 'answer' : 'input'
     try {
-      const accepted = await inspect(check, 'agent', prior, 'development')
-      delete run.probeDraft
-      return accepted
+      if (!draft.check) {
+        report(label + (draft.input ? '沿用已保存的输入，继续推导答案' : '正在设计新输入'))
+        const check = await generateCheck(purpose, prior, {
+          validation,
+          feedback: draft.input ? undefined : draft.issue,
+          resumeInput: draft.input,
+          answerFeedback: draft.input && draft.issue,
+          onInput(input) {
+            signal.throwIfAborted()
+            draft.input = input
+            draft.stage = 'answer'
+            delete draft.issue
+            report(label + '输入已保存，等待独立推导答案')
+          },
+        })
+        signal.throwIfAborted()
+        draft.check = check
+        draft.stage = 'review'
+        delete draft.issue
+      }
+      const check = validateDraft(draft.check, prior, run, validation)
+      draft.check = check
+      const repeats = (other: Pick<Check, 'prompt' | 'fileTask'>) =>
+        check.fileTask
+          ? key(check) === key(other)
+          : !other.fileTask && normalizePrompt(check.prompt) === normalizePrompt(other.prompt)
+      const duplicate =
+        prior.some(repeats) ||
+        reserved.some(repeats) ||
+        records.previouslyChecked(run.projectId ?? run.id, check.prompt, check.fileTask) ||
+        (validation && records.usedForDevelopment(run.projectId ?? run.id, check.prompt, check.fileTask))
+      if (duplicate) throw new CheckIssue('与已有任务重复，请改用其他场景。')
+      report(label + '题稿已保存，等待验题')
+      const result = await inspect(check, 'agent', prior, kind, validation ? requirements : undefined)
+      if (requirements.length && !result.review?.covers?.length)
+        throw new CheckIssue('验题未确认此题检验了列出的要求，请调整输入条件。')
+      delete draft.issue
+      return result
     } catch (error) {
-      if (error instanceof CheckIssue || error instanceof NeedsClarification) delete run.probeDraft
-      if (error instanceof SubmissionIssue)
-        throw new SubmissionIssue('验题未提交有效结论。保留了未计分的题稿，沿用同一目的可以只重试验题。')
+      signal.throwIfAborted()
+      // Infrastructure failures propagate unchanged. A malformed submission
+      // is retryable at this step. Only an actual rejection retires the draft.
+      if (error instanceof SubmissionIssue && !(error instanceof InvalidTaskInput)) {
+        draft.issue = error.message
+        report(label + '提交未完成，已保留可继续的步骤')
+        if (!validation && draft.stage === 'review')
+          throw new SubmissionIssue('验题未提交有效结论。保留了未计分的题稿，沿用同一目的可以只重试验题。')
+        if (!validation && draft.stage === 'answer')
+          throw new SubmissionIssue('未收到有效的参考答案。沿用同一目的可以从已保存的输入继续推导。')
+      } else if (
+        error instanceof CheckIssue ||
+        error instanceof InvalidTaskInput ||
+        error instanceof NeedsClarification
+      ) {
+        const clarify = validation && error instanceof NeedsClarification
+        draft.issue = clarify ? clarifyValidation : error.message
+        const input = draft.input ?? (error instanceof InvalidTaskInput ? error.input : undefined)
+        ;(draft.rejected ??= []).push({
+          stage: draft.stage,
+          reason: draft.issue,
+          ...(draft.check ? { check: draft.check } : { input }),
+        })
+        if (error instanceof IncorrectAnswer && draft.check) {
+          const { prompt, fileTask } = draft.check
+          draft.input = { prompt, ...(fileTask && { inputs: fileTask.inputs }) }
+        } else delete draft.input
+        delete draft.check
+        report(label + '题稿未通过，已保留未计分的记录')
+        if (clarify) throw new NeedsClarification(clarifyValidation)
+      }
       throw error
     }
+  }
+  const checkIndependent = (args: IndependentRequest) => prepare(args, 'validation')
+  const probe = async (purpose: string, prior: Check[]) => {
+    if (run.probeDraft?.purpose !== purpose) run.probeDraft = { purpose }
+    const row = await prepare({ purpose, prior, draft: run.probeDraft, requirements: [] }, 'development')
+    delete run.probeDraft
+    return row
   }
   const validation = async (publicChecks: Check[], candidate = 0): Promise<Comparison[]> => {
     if (run.policy === 'trial') return []
@@ -272,10 +398,12 @@ export function trials(
     }
     const supplied = reserved.length > 0 && !retired.size
     const independent = (run.policy ?? 'independent') === 'independent'
+    if (engines.acceptanceSession && independent && !supplied)
+      return [...retired.values(), ...(run.reservedChecks ?? [])]
     const noInput = run.fileTask && !Object.keys(run.fileTask.inputs).length
     const noAutomaticFiles = noInput || publicChecks.some((c) => binary(c.fileTask))
     if (independent && engines.planEvidence && !noAutomaticFiles) {
-      const assessment = { ...inputs(), publicChecks, generate: !supplied }
+      const assessment = { ...inputs(true), publicChecks, generate: !supplied }
       const contextDigest = createHash('sha256')
         .update(JSON.stringify([run.goal, assessment.reference, publicChecks, assessment.generate]))
         .digest('hex')
@@ -310,6 +438,9 @@ export function trials(
         userProvided ? 'user' : 'agent',
         [...publicChecks, ...rows.map((c) => c.check)],
         'validation',
+        engines.acceptanceSession && independent && userProvided
+          ? run.acceptance?.conditions.filter((c) => c.kind === 'behavior').map(conditionTitle)
+          : undefined,
       )
       if (records.previouslyChecked(run.projectId!, check.prompt, check.fileTask)) c.source = 'history'
       if (target) {
@@ -355,17 +486,14 @@ export function trials(
         if (target.status) continue
         report('独立会话依据尚需检验的业务条件设计新任务。')
         try {
-          const check = await generateCheck(
-            target.purpose,
-            [...publicChecks, ...rows.map((c) => c.check)],
+          const check = await generateCheck(target.purpose, [...publicChecks, ...rows.map((c) => c.check)], {
             feedback,
-          )
+          })
           await add(check, false, target)
           feedback = undefined
         } catch (e) {
           signal.throwIfAborted()
-          if (e instanceof NeedsClarification)
-            throw new NeedsClarification('请确认验收所依据的规则、例外及优先级，现有材料不足以确定结果。')
+          if (e instanceof NeedsClarification) throw new NeedsClarification(clarifyValidation)
           if (!(e instanceof CheckIssue || e instanceof SubmissionIssue)) throw e
           if (!run.evaluationPlan) {
             feedback = e.message
@@ -380,5 +508,5 @@ export function trials(
     }
     return [...retired.values(), ...rows]
   }
-  return { trial, probe, validation, history }
+  return { trial, probe, validation, checkIndependent, history }
 }
