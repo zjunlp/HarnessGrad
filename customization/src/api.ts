@@ -131,6 +131,8 @@ function snapshot(run: Run) {
 
 export function api(flow: Workflow, settings?: Settings) {
   const app = Fastify({
+    // The launcher checkpoints work before closing this local API.
+    forceCloseConnections: true,
     logger: false,
     // Console's default JSON budget, with room for a base64-encoded upload.
     bodyLimit: Math.max(1024 * 1024, 2 * Number(process.env.HG_PREVIEW_IMPORT_BYTES || 1024 * 1024)),

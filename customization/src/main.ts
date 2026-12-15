@@ -49,32 +49,30 @@ const settings = new Settings(home)
 settings.install()
 const runtime = configuration()
 const records = new Records(join(home, 'preview.sqlite'))
-const flow = new Workflow(runtime, records, {
-  designTool,
-  session: runSession,
-  createTask,
-  reviewTask,
-  acceptanceSession: runSession,
-  designChecks,
-  grade,
-  answer: runActor,
-  piAnswer: runPiActor,
-  piVerify: verifyPiInstall,
-  verify: verifyInstall,
-})
+const flow = new Workflow(
+  runtime,
+  records,
+  {
+    designTool,
+    session: runSession,
+    createTask,
+    reviewTask,
+    acceptanceSession: runSession,
+    designChecks,
+    grade,
+    answer: runActor,
+    piAnswer: runPiActor,
+    piVerify: verifyPiInstall,
+    verify: verifyInstall,
+  },
+  { deferDispatch: true },
+)
 const app = api(flow, settings)
 await app.listen({ path: socket })
 
-// Publish the CLI endpoint only when ready. Atomic replacement also clears
-// a stale descriptor from a previous process killed before shutdown.
+// The directory lock guarantees that any previous endpoint is stale.
 const descriptor = join(home, 'service.json')
-const temp = descriptor + '.' + randomUUID()
-try {
-  writeFileSync(temp, JSON.stringify({ socket, pid: process.pid }), { mode: 0o600, flag: 'wx' })
-  renameSync(temp, descriptor)
-} finally {
-  rmSync(temp, { force: true })
-}
+rmSync(descriptor, { force: true })
 
 const publicEnv: NodeJS.ProcessEnv = {}
 for (const key of ['PATH', 'LANG', 'HOME', 'HG_CONSOLE_HARNESS_INSTALL_ROOT', 'HG_PLUGIN_CATALOG_OFFLINE']) {
@@ -84,20 +82,28 @@ const server = headless
   ? undefined
   : spawn(process.env.HG_PREVIEW_PYTHON || 'python3', ['console/server.py', '--port', String(port)], {
       cwd: root,
-      stdio: 'inherit',
+      stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
       env: {
         ...publicEnv,
         HG_CONSOLE_RUNS: runs,
         HG_CONSOLE_STATE_ROOT: join(home, 'console'),
+        HG_PREVIEW_PARENT_PID: String(process.pid),
         HG_PREVIEW_SOCKET: socket,
         HG_PREVIEW_BODY_BYTES: String(app.initialConfig.bodyLimit),
       },
     })
 let shutdown: Promise<void> | undefined
+let published = false
+// Use the local HTTP server's own idle connection grace for shutdown.
+// This never limits a running task or the time allowed to start Python.
+const shutdownGraceMs = app.server.keepAliveTimeout
 function stop(code: number) {
   shutdown ??= (async () => {
-    rmSync(descriptor, { force: true })
-    if (server && server.exitCode === null && !server.killed) server.kill('SIGTERM')
+    if (published) rmSync(descriptor, { force: true })
+    if (server?.pid && server.exitCode === null && !server.signalCode && server.kill('SIGTERM')) {
+      const reap = setTimeout(() => server.kill('SIGKILL'), shutdownGraceMs).unref()
+      server.once('exit', () => clearTimeout(reap))
+    }
     await flow.close()
     await app.close()
     records.close()
@@ -105,13 +111,42 @@ function stop(code: number) {
     process.exitCode = code
   })()
 }
-server?.once('error', () => {
-  console.error('无法启动 Console，请检查 HG_PREVIEW_PYTHON')
-  stop(1)
-})
-server?.once('close', (code) => stop(code ?? 1))
+
+function ready() {
+  if (shutdown) return
+  const temp = descriptor + '.' + randomUUID()
+  try {
+    writeFileSync(temp, JSON.stringify({ socket, pid: process.pid }), { mode: 0o600, flag: 'wx' })
+    renameSync(temp, descriptor)
+    published = true
+    flow.activate()
+  } catch {
+    console.error('无法发布本机服务或恢复定制队列，请检查状态目录和数据库。')
+    stop(1)
+    return
+  } finally {
+    rmSync(temp, { force: true })
+  }
+  if (headless) console.log('定制服务已就绪，可通过本机 CLI 访问')
+  else console.log(`快速定制 http://127.0.0.1:${port}/domain.html?preview=1`)
+  if (runtime.status.problem) console.warn(runtime.status.problem)
+}
+
 process.once('SIGINT', () => stop(0))
 process.once('SIGTERM', () => stop(0))
-if (headless) console.log('定制服务已就绪，可通过本机 CLI 访问')
-else console.log(`快速定制 http://127.0.0.1:${port}/domain.html?preview=1`)
-if (runtime.status.problem) console.warn(runtime.status.problem)
+if (server) {
+  function failed() {
+    if (!shutdown) console.error('Console 未就绪，请检查端口和 HG_PREVIEW_PYTHON。')
+    stop(1)
+  }
+  server.once('error', failed)
+  server.once('close', (code) => (published ? stop(code ?? 1) : failed()))
+  // Only this child can confirm that it bound the port. Probing localhost
+  // could mistake another service already using that port for our Console.
+  const channel = server.stdio[3]!
+  channel.once('error', failed)
+  channel.once('end', () => {
+    if (!published && !shutdown) failed()
+  })
+  channel.once('data', (data: Buffer) => (data.toString() === '1' ? ready() : failed()))
+} else ready()

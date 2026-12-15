@@ -30,6 +30,14 @@ For a Codex project with local MCP services, check that the selected Bubblewrap 
 
 The deployment target is a private Linux user process. The checker does not provision a container or register a Podman execution backend. Keep the service and files accessible only to trusted operators. Use the [launcher](README.md#run-locally) to start the service separately.
 
+## Startup and shutdown
+
+The launcher publishes `service.json` and dispatches [pending work](QUEUE.md) after its private socket is listening. Web mode also requires confirmation from the Console child that it bound the requested loopback port. A port conflict, Python failure or a readiness pipe closed without confirmation leaves unclaimed tickets queued. Check the port and `HG_PREVIEW_PYTHON` before restarting. If the child hangs before confirming readiness, stop the launcher with SIGTERM and inspect the Python environment. A successful restart can initiate model calls.
+
+Use a Python executable directly, or have a wrapper use `exec` and preserve file descriptor 3 for the readiness signal. The Linux Console child checks its parent and requests a termination signal if the launcher dies. Standalone Console and `--headless` do not use this handshake.
+
+Send SIGTERM to the launcher for an orderly shutdown. The launcher pauses work and closes local API connections, including unfinished uploads, once the pause is saved. The Console child gets the local HTTP server’s keep-alive interval to exit after SIGTERM. After an interrupted submission, [look up the original request ID](RECOVERY.md) before retrying.
+
 ## Integrate or test
 
 A local tool can import `checkDeployment` from `src/deployment-check.ts` and call `await checkDeployment({ headless: true })`. The native availability checks run subprocesses synchronously. Run this outside latency-sensitive request handlers.

@@ -1317,6 +1317,13 @@ def main() -> int:
             f"runs root not found: {RUNS} (set HG_CONSOLE_RUNS or provide an existing "
             "receipt directory; the default is not created automatically)"
         )
+    preview_parent = os.environ.pop("HG_PREVIEW_PARENT_PID", None)
+    if preview_parent:
+        # Only the Linux quick-customization launcher owns this child. Arm
+        # PR_SET_PDEATHSIG before binding, then close the parent-exit race.
+        import ctypes
+        if ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0) or os.getppid() != int(preview_parent):
+            raise SystemExit("preview launcher unavailable")
     try:
         httpd = ConsoleServer((args.host, args.port), Handler)
     except OSError as exc:
@@ -1330,6 +1337,9 @@ def main() -> int:
             submission_service(httpd).start()
         page = '/launch.html' if BUDGET_DIR else '/'
         print(f"hg-console on http://{args.host}:{httpd.server_port}{page}  (runs={RUNS})", flush=True)
+        if preview_parent:
+            os.write(3, b"1")
+            os.close(3)
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass

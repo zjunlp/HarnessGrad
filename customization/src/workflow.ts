@@ -178,14 +178,21 @@ export class Workflow {
   private jobs = new Map<string, { controller: AbortController; done: Promise<void> }>()
   private readonly capacity = concurrency()
   private closing = false
-  constructor(runtime: Runtime, records: Records, engines: Engines) {
+  private dispatching = false
+  constructor(runtime: Runtime, records: Records, engines: Engines, options?: { deferDispatch: boolean }) {
     this.runtime = runtime
     this.records = records
     this.engines = engines
+    if (!options?.deferDispatch) this.activate()
+  }
+  // The launcher waits for its listeners before claiming potentially billable work.
+  activate() {
+    if (this.closing || this.dispatching) return
+    this.dispatching = true
     this.wake()
   }
   get busy() {
-    return this.closing || this.jobs.size > 0
+    return !this.dispatching || this.closing || this.jobs.size > 0
   }
   previewVariant(previous: Run, variant: NonNullable<StartRequest['variant']>) {
     const { variantSkills } = validate(
@@ -207,6 +214,7 @@ export class Workflow {
   }
   start(input: StartRequest) {
     const entry = this.records.enqueue(startOperation(input), () => {
+      if (!this.dispatching) throw new RequestError(503, '服务正在启动')
       if (this.closing) throw new RequestError(503, '服务即将停止')
       const previous = input.parentId ? this.records.get(input.parentId) : undefined
       return this.prepare(input, previous)
@@ -315,6 +323,7 @@ export class Workflow {
     if (run.parentId && !previous) return '无法找到本次依赖的历史版本'
   }
   resume(id: string) {
+    if (!this.dispatching) throw new RequestError(503, '服务正在启动')
     if (this.closing) throw new RequestError(503, '服务即将停止')
     const run = this.records.get(id)
     if (!run) throw new RequestError(404, '运行不存在')
@@ -388,6 +397,8 @@ export class Workflow {
   }
   async close() {
     this.closing = true
+    // An unsuccessful launch must preserve every unclaimed ticket in FIFO order.
+    if (!this.dispatching) return
     await Promise.all([...this.records.queuedIds(), ...this.jobs.keys()].map((id) => this.pause(id)))
   }
 }
