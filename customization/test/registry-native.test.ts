@@ -458,3 +458,30 @@ test('unsupported helpers remain private and block publication, while test scrip
     assert.equal(strFromU8(files[index.files[0].stored]), row === shell ? 'never execute' : 'test fixture')
   }
 })
+
+test('GitHub honors the anonymous reset window and keeps the last successful response', async (t) => {
+  const { github } = await import('../src/registry-source.ts')
+  const { publicError } = await import('../src/discovery.ts')
+  let clock = Date.parse('2024-01-01T00:00:00Z')
+  t.mock.method(Date, 'now', () => clock)
+  let calls = 0
+  t.mock.method(https, 'get', (_: RequestOptions, receive: Function) => {
+    calls++
+    const headers = calls === 1
+      ? { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(clock / 1000 + 60) }
+      : calls === 2 ? { 'retry-after': '30' } : {}
+    receive(Object.assign(Readable.from(['{}']), { headers, statusCode: calls === 2 ? 403 : 200 }))
+    return new EventEmitter()
+  })
+  const read = () => github('/repos/team/rules/git/trees/release')
+  assert.deepEqual(await read(), {})
+  await assert.rejects(read(), (error) => publicError(error).includes('2024-01-01 00:01:00 UTC'))
+  assert.equal(calls, 1)
+  clock += 60000
+  await assert.rejects(read(), /00:01:30 UTC/)
+  await assert.rejects(read(), /GitHub 匿名请求限额/)
+  assert.equal(calls, 2)
+  clock += 30000
+  assert.deepEqual(await read(), {})
+  assert.equal(calls, 3)
+})

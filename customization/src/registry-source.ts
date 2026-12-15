@@ -66,10 +66,20 @@ export function checkBytes(bytes: number) {
 }
 
 const host = 'api.github.com'
+// Marketplace and direct imports share GitHub's anonymous REST quota. Honor
+// the server's reset time without blocking other providers or waiting in a run.
+let githubRetryAt = 0
+function githubLimit() {
+  const retry = githubRetryAt > Date.now()
+    ? '在 ' + new Date(githubRetryAt).toISOString().slice(0, 19).replace('T', ' ') + ' UTC 后'
+    : '稍后'
+  return new Error('已达到 GitHub 匿名请求限额，请' + retry + '重试，或使用已有的 ZIP 文件导入。')
+}
 // Public GitHub REST only. Pin the validated DNS address to this connection,
 // use no proxy, credentials or redirects, and never expose upstream errors.
 export const github = (path: string, signal?: AbortSignal): ReturnType<GitReader> =>
   new Promise((done, fail) => {
+    if (githubRetryAt > Date.now()) return fail(githubLimit())
     // Resolving a ref needs only its object ID. The default response may
     // include a large patch for files unrelated to the selected components.
     const commit = /^\/repos\/[^/]+\/[^/]+\/commits\//.test(path)
@@ -90,7 +100,22 @@ export const github = (path: string, signal?: AbortSignal): ReturnType<GitReader
           lookup: publicAddress,
         },
         (response) => {
-          const encoding = response.headers['content-encoding'] ?? 'identity'
+          const { headers, statusCode } = response
+          const exhausted = headers['x-ratelimit-remaining'] === '0'
+          const limited = statusCode === 429 || (statusCode === 403 && (exhausted || !!headers['retry-after']))
+          if (exhausted || limited) {
+            const after = headers['retry-after']
+            const reset = exhausted ? Number(headers['x-ratelimit-reset']) * 1000 : 0
+            const retry = !after ? 0 : /^\d+$/.test(after) ? Date.now() + Number(after) * 1000 : Date.parse(after)
+            for (const time of [reset, retry]) {
+              if (time > githubRetryAt && Number.isFinite(new Date(time).getTime())) githubRetryAt = time
+            }
+          }
+          if (limited) {
+            response.destroy()
+            return fail(githubLimit())
+          }
+          const encoding = headers['content-encoding'] ?? 'identity'
           if (response.statusCode !== 200 || !['gzip', 'identity'].includes(encoding)) {
             response.destroy()
             return fail(new Error())

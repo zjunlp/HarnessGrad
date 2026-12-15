@@ -20,6 +20,8 @@
 
 默认只访问公开 HTTPS 地址，直接连接，不转发模型密钥、浏览器会话或网页抓取代理。不要将私有任务、凭据或真实业务记录作为搜索词。Agent 的外发查询还会经过公开资料检索的敏感字段和复制内容检查。各平台可能限流或要求授权，搜索页分别列出结果和错误。搜索结果仅覆盖各来源当前返回的一页，可按来源筛选或缩小关键词范围。
 
+GitHub 直接导入、市场清单和回到 GitHub 取文件的目录共享匿名 API 额度。额度用尽时，服务会显示 GitHub 给出的恢复时间，在此之前暂停发送新的 GitHub 请求。其他平台仍可搜索，也可以通过「导入与管理」导入已有 ZIP。
+
 [SkillNet 公布的 REST 接口](https://github.com/zjunlp/SkillNet#rest-api) 使用 HTTP。默认请求 `https://api-skillnet.openkg.cn`，证书错误时停止。可设置 `HG_PREVIEW_SKILLNET_URL` 指向可信的公开 HTTPS 兼容服务，地址后会追加 `/v1/search`。若部署者显式配置 `HG_PREVIEW_SKILLNET_URL=http://api-skillnet.openkg.cn`，用户须在 Console 搜索来源中单独选择 SkillNet。此时关键词以明文传输，结果可能被篡改，请核对原仓库。该入口不参与聚合查询，也不提供给 Agent。组件文件始终通过 GitHub HTTPS 获取。
 
 ### 定制 Agent 如何试用
