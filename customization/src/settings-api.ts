@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { configuration, configuredModels } from './config.ts'
-import { probeModel } from './model-probe.ts'
+import { ModelProbeFailure, probeModel } from './model-probe.ts'
+import { canRequestNative } from './native-search.ts'
 import { probeSearch } from './search-probe.ts'
 import { searchSelection } from './search-config.ts'
 import { SettingsError, type Settings } from './settings.ts'
@@ -55,14 +56,26 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
     try {
       if (target === 'search') {
         const { config, status } = searchSelection(env)
-        if (status.state !== 'ready')
+        if (config) return { message: await probeSearch(config, signal) }
+        if (status.provider !== 'native' || !canRequestNative(status.state))
           throw new RequestError(
             400,
             status.reason ?? (status.state === 'off' ? '请先开启联网研究。' : '请先选择搜索服务。'),
           )
-        return {
-          message: config ? await probeSearch(config, signal) : await probeModel(planner, 'native', signal),
+        const revision = settings.revision
+        const record = settings.nativeProbe.begin(status, planner)
+        let message: string
+        let passed = false
+        try {
+          message = await probeModel(planner, 'native', signal)
+          passed = true
+        } catch (error) {
+          if (!(error instanceof ModelProbeFailure) || client.signal.aborted) throw error
+          message = error.message
         }
+        const search = revision === settings.revision && record(passed ? 'passed' : 'failed')
+        if (!search) throw new RequestError(412, '配置或测试结果已更新，请刷新后再试。')
+        return reply.code(passed ? 200 : 400).send({ message, search })
       }
       return { message: await probeModel(target === 'planner' ? planner : actor, target, signal) }
     } catch (error) {

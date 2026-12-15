@@ -53,6 +53,7 @@ Open [Quick customization settings](http://127.0.0.1:4460/domain.html?preview=1&
 
 - The customization model uses the selected Chat Completions or Responses protocol. The answer model uses Codex's Responses endpoint or Pi's Chat Completions endpoint. Select the intended harness for the test.
 - **Test** sends a small request with the current draft. It can incur charges. Testing a model checks for a complete streamed response. Testing search uses the selected search API or checks for native search activity in a model response. No task content goes into these probes. Testing does not save changes or guarantee that an entire harness run will succeed.
+- **Model-native search** can be tried through a relay with a known model and protocol. **Unverified** lets you run directly or test the exact configuration first. [Search states and examples](RESEARCH.md#model-native-search)
 - **Network & proxy** controls online research. Turning off web search alone leaves public downloads and literature lookup available. The proxy field checks syntax only. A blank value selects direct access. Model calls and independent search APIs keep their own connections.
 - Saved overrides live in `HG_PREVIEW_DIR/settings.json` (owner only, `0600`). The service stores explicitly entered keys in plaintext in this file, keeps inherited keys in the launch environment and returns only key presence to the browser. Changing service addresses requires providing the appropriate key. A service restart reapplies the overrides. The [backup](BACKUP.md) excludes this file.
 

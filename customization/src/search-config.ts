@@ -1,5 +1,5 @@
 import type { SearchStatus } from '../contract.ts'
-import { nativeSearchStatus } from './native-search.ts'
+import { canRequestNative, nativeSearchStatus } from './native-search.ts'
 
 // Only the research client receives config. Status is safe to send to the UI and Pi.
 export type SearchConfig = {
@@ -71,7 +71,7 @@ export function searchSelection(env: NodeJS.ProcessEnv = process.env): Selection
   if (provider === 'disabled') return { status: { state: 'disabled', provider, label: '未配置通用搜索' } }
   if (provider === 'native') {
     const status = nativeSearchStatus(env)
-    if (status.state === 'ready' && !env.HG_CUSTOMIZATION_API_KEY?.trim())
+    if (canRequestNative(status.state) && !env.HG_CUSTOMIZATION_API_KEY?.trim())
       return { status: { state: 'incomplete', provider, label: status.label, reason: '缺少定制模型密钥' } }
     return { status: { provider, ...status } }
   }

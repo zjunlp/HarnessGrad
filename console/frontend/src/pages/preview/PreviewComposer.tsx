@@ -13,7 +13,8 @@ import { CaseFields, ReferenceField } from './PreviewFields';
 import { baselines, changeTrial, checkIssue, harnessOptions, initialInput, startRequest, unusedTools, type Draft, type Edit } from './previewInput';
 import { beginSubmission, completeSubmission, receipts, type Submission } from './previewOperations';
 import PreviewSettingsDialog from './PreviewSettingsDialog';
-import { problem, projectStatusPath, runHref, runsPath, settingsSaved } from './service';
+import { describeSearch } from './searchStatus';
+import { nativeSearchTested, problem, projectStatusPath, runHref, runsPath, settingsSaved } from './service';
 
 type ComposerProps = Edit & {
   status: ReturnType<typeof useResource<Status>>;
@@ -37,9 +38,11 @@ export function policyOptions(t: ReturnType<typeof useI18n>['t']) {
 export function Models({ config }: { config: Status | Run }) {
   const { t } = useI18n();
   if (config.mode === 'offline') return <span>{t('Offline simulation, no live model calls', '离线模拟，未调用真实模型')}</span>;
+  const native = 'search' in config && config.search?.provider === 'native' && describeSearch(config.search, t);
   return <>
     {config.planner && <span>{t('Customization', '定制')} {config.planner}</span>}
     {config.actor && <span>{t('Answers', '答题')} {config.actor}</span>}
+    {native && <Tooltip description={native.detail}><span tabIndex={0}>{native.label} {native.status}</span></Tooltip>}
   </>;
 }
 
@@ -159,7 +162,11 @@ export default function PreviewComposer(props: ComposerProps) {
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
     window.addEventListener(settingsSaved, status.refresh);
-    return () => window.removeEventListener(settingsSaved, status.refresh);
+    window.addEventListener(nativeSearchTested, status.refresh);
+    return () => {
+      window.removeEventListener(settingsSaved, status.refresh);
+      window.removeEventListener(nativeSearchTested, status.refresh);
+    };
   }, [status.refresh]);
 
   function update(patch: Partial<Draft>) {

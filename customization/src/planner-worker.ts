@@ -90,7 +90,9 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
         compat: {
           ...compat,
           supportsDeveloperRole: false,
-          supportsStrictMode: false,
+          // Send strict: false explicitly for GPT Responses. Otherwise a relay can
+          // make every property required, even mutually exclusive tool inputs.
+          supportsStrictMode: responses && /^gpt-/i.test(config.model),
         },
       },
     ],

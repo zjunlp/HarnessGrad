@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { once } from 'node:events'
+import https from 'node:https'
+import { EventEmitter, once } from 'node:events'
+import { Readable } from 'node:stream'
 import { json } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import {
@@ -17,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Settings } from '../src/settings.ts'
 import { configuration } from '../src/config.ts'
+import { NativeProbeState } from '../src/native-probe-state.ts'
 import { api } from '../src/api.ts'
 import { Records } from '../src/records.ts'
 import { Workflow, type Engines } from '../src/workflow.ts'
@@ -179,6 +182,113 @@ test('testing an unsaved model sends only the requested probe and changes neithe
   assert.deepEqual(requests, [['/v1/chat/completions', 'Bearer temporary-secret', 'new']])
   assert.equal(flow.runtime.planner.model, 'first')
   assert.equal(existsSync(settings.path), false)
+})
+
+test('native search tests follow the effective draft through save and refresh without changing routing', async (t) => {
+  const { app, settings, post } = service(t)
+  const draft = {
+    planner: { ...planner, model: 'deepseek-v4-flash' },
+    network: { enabled: true, proxy: '' },
+    search: { provider: 'native' },
+  }
+  const requests: string[] = []
+  let output: object[] = [{ type: 'web_search_call', status: 'completed', id: 'private-id' }]
+  t.mock.method(https, 'request', (endpoint: URL, _options: unknown, receive: Function) =>
+    Object.assign(new EventEmitter(), {
+      end() {
+        requests.push(endpoint.href)
+        const frame = { type: 'response.completed', response: { status: 'completed', output } }
+        receive(
+          Object.assign(Readable.from(['data: ' + JSON.stringify(frame) + '\n\n']), {
+            statusCode: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+        )
+      },
+    }),
+  )
+  async function refresh() {
+    const current = await app.inject({ url })
+    const status = await app.inject({ url: '/api/preview/status' })
+    assert.doesNotMatch(current.body + status.body, /private-|from-launch|apiKey/)
+    assert.deepEqual(current.json().search.status, status.json().search)
+    return status.json().search
+  }
+  const tested = await post(draft, 'search')
+  assert.equal(tested.statusCode, 200, tested.body)
+  assert.doesNotMatch(tested.body, /private-|from-launch|apiKey|https:/)
+  const result = tested.json().search
+  assert.equal(result.state, 'unverified')
+  assert.equal(result.tested, 'passed')
+  assert.equal(existsSync(settings.path), false)
+  assert.equal((await refresh()).state, 'off')
+  const saved = await post(draft)
+  assert.equal(saved.statusCode, 200, saved.body)
+  assert.deepEqual(saved.json().search.status, result)
+  assert.deepEqual(await refresh(), result)
+  assert.doesNotMatch(readFileSync(settings.path, 'utf8'), /tested|private-|from-launch|apiKey/)
+
+  // Each change still selects an available native route, but it has not been tested.
+  for (const change of [
+    { model: 'deepseek-flash' },
+    { wireApi: 'openai-completions' },
+    { baseUrl: 'https://other.example.org/v1', apiKey: start.HG_CUSTOMIZATION_API_KEY },
+    { apiKey: 'private-rotation' },
+  ]) {
+    const changed = await post({ planner: { ...draft.planner, ...change } })
+    assert.equal(changed.statusCode, 200, changed.body)
+    const status = changed.json().search.status
+    assert.equal((await post({ planner: null })).statusCode, 200)
+    const reset = await post(draft)
+    assert.equal(reset.statusCode, 200, reset.body)
+    assert.equal(status?.state, 'unverified')
+    assert.equal(status.tested, undefined)
+  }
+  const invalid = await post({ planner }, 'search')
+  assert.equal(invalid.statusCode, 400)
+  assert.equal(invalid.json().search, undefined)
+  assert.deepEqual(await refresh(), result)
+
+  output = [{ type: 'message', content: [{ type: 'output_text', text: 'private-response' }] }]
+  assert.equal((await post({}, 'planner')).statusCode, 200)
+  assert.deepEqual(await refresh(), result)
+  const failed = await post({}, 'search')
+  assert.equal(failed.statusCode, 400)
+  assert.doesNotMatch(failed.body, /private-|from-launch|apiKey|https:/)
+  assert.deepEqual(failed.json().search, { ...result, tested: 'failed' })
+  assert.deepEqual(await refresh(), failed.json().search)
+  assert.deepEqual(requests, Array(3).fill('https://example.org/v1/responses'))
+
+  // A test of a different draft replaces the one in memory, without persisting that draft.
+  const official = {
+    ...planner,
+    model: 'gpt-5.4',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'private-key',
+  }
+  output = [{ type: 'web_search_call', status: 'completed' }]
+  const latest = await post({ planner: official }, 'search')
+  assert.equal(latest.statusCode, 200, latest.body)
+  assert.equal(latest.json().search.state, 'ready')
+  assert.equal(latest.json().search.tested, 'passed')
+  assert.doesNotMatch(latest.body + readFileSync(settings.path, 'utf8'), /private-|from-launch|apiKey/)
+  assert.equal((await refresh()).tested, undefined)
+  assert.equal(requests.length, 4)
+})
+
+test('an older probe completing out of order cannot replace a newer failure', () => {
+  const model = { ...planner, model: 'gpt-5.4', wireApi: 'openai-responses', apiKey: 'fixture' } as const
+  const route = { provider: 'native', state: 'unverified', label: 'OpenAI' } as const
+  const tests = new NativeProbeState()
+  tests.select(model)
+  const earlier = tests.begin(route, model)
+  const later = tests.begin(route, model)
+  later('failed')
+  assert.equal(earlier('passed'), undefined)
+  assert.equal(tests.apply(route).tested, 'failed')
+  const other = new NativeProbeState()
+  other.select(model)
+  assert.equal(other.apply(route).tested, undefined)
 })
 
 test('secrets are scoped to search destinations and operator files must be private regular files', (t) => {

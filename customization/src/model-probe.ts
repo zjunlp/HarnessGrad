@@ -1,17 +1,20 @@
 import http, { type IncomingMessage } from 'node:http'
 import https from 'node:https'
-import { isIP, type LookupFunction } from 'node:net'
+import type { LookupFunction } from 'node:net'
 import { createInterface } from 'node:readline'
+import { modelAddressKind } from './model-address.ts'
 import { responsesUrl } from './actor.ts'
 import type { Model } from './config.ts'
 import { nativeTranscript } from './native-events.ts'
-import { nativeRequest, nativeRoute, type ModelBody } from './native-search.ts'
+import { canRequestNative, nativeRequest, nativeRoute, type ModelBody } from './native-search.ts'
 import { chatEndpoint } from './pi-actor.ts'
 import { modelEndpoint, plannerWire } from './planner-relay.ts'
 import { publicAddress } from './research-client.ts'
 
 type Target = 'planner' | 'codex' | 'pi' | 'native'
 class ProbeError extends Error {}
+// Distinguish failures after initiating a request from local validation errors.
+export class ModelProbeFailure extends Error {}
 const invalid = '模型未返回完整的流式回复，请检查请求协议。'
 const noSearch = '模型已响应，但未收到可确认的检索记录。'
 const searchPrompt =
@@ -32,7 +35,8 @@ function prepare(model: Model, target: Target) {
         ? chatEndpoint(baseUrl)
         : modelEndpoint(baseUrl, wire)
   const route = target === 'native' ? nativeRoute(baseUrl, model.model, wire) : undefined
-  if (route && route.state !== 'ready') throw new ProbeError(route.reason ?? '尚未适配该模型的原生搜索。')
+  if (route && !canRequestNative(route.state))
+    throw new ProbeError(route.reason ?? '尚未适配该模型的原生搜索。')
   const prompt = route ? searchPrompt : 'Reply with just OK.'
   const body: ModelBody = {
     model: model.model,
@@ -46,11 +50,13 @@ function prepare(model: Model, target: Target) {
       name: 'local_test_function',
       description: 'A local test function. Do not call it.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
+      ...(route.provider === 'openai' && { strict: false }),
     }
     body.tools = [responses ? { type: 'function', ...fn } : { type: 'function', function: fn }]
   }
   return {
     url,
+    local: checkModelAddress(baseUrl, url),
     responses,
     provider: route?.provider,
     body: JSON.stringify(route ? nativeRequest(route, body, { probe: true }) : body),
@@ -60,23 +66,12 @@ function prepare(model: Model, target: Target) {
 const loopback: LookupFunction = (_host, _options, done) => done(null, '127.0.0.1', 4)
 
 export function checkModelAddress(baseUrl: string, url: URL) {
-  // A local endpoint must be explicit. Reject IPv4 aliases canonicalized by
-  // URL and prevent arbitrary DNS names from resolving into the local network.
-  const local = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl)
-  if (
-    !local &&
-    (url.protocol !== 'https:' ||
-      isIP(url.hostname) ||
-      url.hostname.startsWith('[') ||
-      !url.hostname.includes('.') ||
-      /\.(localhost|local|internal|lan|home\.arpa)\.?$/i.test(url.hostname))
-  )
-    throw new ProbeError('请使用公网 HTTPS 地址或明确指定本机回环地址。')
-  return local
+  const kind = modelAddressKind(baseUrl, url)
+  if (!kind) throw new ProbeError('请使用公网 HTTPS 地址或明确指定本机回环地址。')
+  return kind === 'local'
 }
 
-function post(url: URL, model: Model, body: string, signal: AbortSignal) {
-  const local = checkModelAddress(model.baseUrl, url)
+function post({ url, local, body }: ReturnType<typeof prepare>, model: Model, signal: AbortSignal) {
   const client = url.protocol === 'https:' ? https : http
   return new Promise<IncomingMessage>((resolve, reject) => {
     // Validate DNS on the one socket that will carry the credential. No
@@ -157,7 +152,7 @@ async function inspect(response: IncomingMessage, { responses, provider }: Retur
   if (response.statusCode !== 200) throw new ProbeError(httpFailure(response.statusCode ?? 0))
   if (response.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'text/event-stream')
     throw new ProbeError(invalid)
-  const search = provider && nativeTranscript(provider)
+  const search = provider && nativeTranscript(provider, { probe: true })
   let completed = false
   let text = false
   for await (const frame of events(response)) {
@@ -196,8 +191,10 @@ async function inspect(response: IncomingMessage, { responses, provider }: Retur
   if (search) {
     const evidence = search.finish()
     if (evidence?.status === 'failed') throw new ProbeError('模型服务报告原生搜索失败。')
-    if (!evidence || (evidence.status !== 'completed' && !evidence.sourceCount && !evidence.requests))
-      throw new ProbeError(noSearch)
+    // GPT Responses exposes completed web_search_call events. A citation alone
+    // is insufficient. Some other providers only report sources or usage.
+    const reported = provider !== 'openai' && (evidence?.sourceCount || evidence?.requests)
+    if (evidence?.status !== 'completed' && !reported) throw new ProbeError(noSearch)
     return '已确认原生搜索完成。'
   }
   if (!text) throw new ProbeError(invalid)
@@ -206,12 +203,14 @@ async function inspect(response: IncomingMessage, { responses, provider }: Retur
 
 export async function probeModel(model: Model, target: Target, signal: AbortSignal): Promise<string> {
   let response: IncomingMessage | undefined
+  let attempted = false
   let failure = '请检查模型地址和请求协议。'
   try {
     signal.throwIfAborted()
     const request = prepare(model, target)
     failure = '无法连接模型服务，请检查地址和网络。'
-    response = await post(request.url, model, request.body, signal)
+    attempted = true
+    response = await post(request, model, signal)
     failure = invalid
     const result = await inspect(response, request)
     signal.throwIfAborted()
@@ -219,8 +218,9 @@ export async function probeModel(model: Model, target: Target, signal: AbortSign
   } catch (error) {
     // Never expose the server body, endpoint, abort reason, API key or a raw
     // transport exception to the settings UI.
-    if (signal.aborted) throw new Error('模型测试已取消或超时。')
-    throw new Error(error instanceof ProbeError ? error.message : failure)
+    const Failure = attempted ? ModelProbeFailure : Error
+    if (signal.aborted) throw new Failure('模型测试已取消或超时。')
+    throw new Failure(error instanceof ProbeError ? error.message : failure)
   } finally {
     response?.destroy()
   }

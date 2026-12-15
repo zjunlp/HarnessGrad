@@ -40,8 +40,21 @@ const messages: Record<string, string> = {
   '请检查 HG_CUSTOMIZATION_SEARCH_URL': 'Check the search service address.',
   '请检查 HG_CUSTOMIZATION_SEARCH_WORKSPACE': 'Check the search workspace.',
   '请检查搜索服务和密钥。': 'Check the search provider and API key.',
+  '缺少定制模型密钥': 'The customization model key is missing.',
+  '缺少 HG_CUSTOMIZATION_SEARCH_API_KEY': 'The search API key is missing.',
+  '请检查 HG_CUSTOMIZATION_SEARCH_API_KEY': 'Check the search API key.',
+  '请检查 HG_CUSTOMIZATION_SEARCH_ENGINE': 'Check the search edition.',
+  '请选择有效的搜索服务。': 'Choose a valid search provider.',
+  '搜索地址不能包含凭据、查询参数或片段。': 'Remove credentials, query parameters and fragments from the search URL.',
+  '请填写不含凭据和路径的 HTTP 或 HTTPS 代理地址。': 'Enter an HTTP(S) proxy without credentials or a path.',
+  '请填写不含凭据或查询参数的模型地址。': 'Enter a model URL without credentials or query parameters.',
+  '请检查模型协议和地址。请用公网 HTTPS 域名或明确指定本机回环地址。': 'Check the protocol and URL. Use a public HTTPS domain or a loopback address.',
+  '首次配置或更换模型服务地址时，请填写相应的 API 密钥。': 'Enter the API key for this model URL.',
+  '请选择定制模型的请求协议。': 'Choose the API protocol for the customization model.',
+  '请检查设置字段。': 'Check the settings fields.',
 };
 
-export function settingsMessage(message: string, t: (en: string, zh: string) => string) {
-  return t(Object.hasOwn(messages, message) ? messages[message] : message, message);
+// Only show known service diagnostics. A proxy response could include a URL or a credential.
+export function settingsMessage(message: unknown, t: (en: string, zh: string) => string, fallback: string) {
+  return typeof message === 'string' && Object.hasOwn(messages, message) ? t(messages[message], message) : fallback;
 }

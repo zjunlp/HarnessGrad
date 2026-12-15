@@ -21,7 +21,7 @@ function count(value: unknown): number {
 // Pi exposes provider SSE events, but its transcript only contains assistant
 // text, reasoning and local tool calls. Keep opaque hosted continuation items
 // in this worker alone and put them back in the same stateless conversation.
-export function nativeTranscript(provider: NativeProvider) {
+export function nativeTranscript(provider: NativeProvider, { probe = false } = {}) {
   const responseHistory = new Map<number, Item>()
   const chatHistory = new Map<number, unknown[]>()
   let next = 0
@@ -47,11 +47,15 @@ export function nativeTranscript(provider: NativeProvider) {
     }
   }
   function annotations(value: unknown) {
+    // A link can be present in the answer even if a relay stripped the tool.
+    if (probe) return
     for (const item of list(value).map(record))
       if (item.type === 'url_citation') sources([item.url_citation ?? item])
   }
   function call(item: Item, phase: unknown) {
-    observed(item.error ? 'failed' : (item.status ?? phase))
+    const outcome = item.error ? 'failed' : (item.status ?? phase)
+    observed(outcome)
+    if (probe && outcome !== 'completed') return
     const action = record(item.action)
     sources(action.sources)
     sources(item.sources)
@@ -64,7 +68,8 @@ export function nativeTranscript(provider: NativeProvider) {
   function output(value: unknown, index: unknown, phase: unknown) {
     const item = record(value)
     if (item.type === 'web_search_call') {
-      call(item, phase)
+      // Ending the enclosing reply alone cannot attest to tool completion.
+      call(item, probe ? 'reported' : phase)
       if (phase === 'completed' && typeof index === 'number' && Number.isSafeInteger(index) && index >= 0)
         responseHistory.set(next + index, item)
     }
@@ -96,7 +101,8 @@ export function nativeTranscript(provider: NativeProvider) {
         const progress = record(choice.server_tool_event)
         const inspect = (value: unknown, phase: unknown) => {
           const item = record(value)
-          if (item.type === 'deepseek_web_search' || item.type === 'deepseek_read_url') call(item, phase)
+          if (item.type === 'deepseek_web_search' || (!probe && item.type === 'deepseek_read_url'))
+            call(item, phase)
         }
         inspect(progress.call, progress.type === 'call_completed' ? 'completed' : 'reported')
         const steps = list(delta.server_tool_calls)

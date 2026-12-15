@@ -9,6 +9,7 @@ import {
   type WireApi,
   type ModelBody,
 } from '../src/native-search.ts'
+import { searchStatus } from '../src/search-config.ts'
 import { nativeTranscript } from '../src/native-events.ts'
 
 const chat = 'openai-completions'
@@ -96,7 +97,61 @@ test('known exclusions are distinguished from unadapted protocols, models and re
   }
 })
 
-test('status uses only the selected triple, never reflecting private config or enabling a relay', () => {
+test('relays can try a known search recipe without claiming the service supports it', () => {
+  const cases: [string, WireApi, NativeProvider, string][] = [
+    ['gpt-6.2-sol', responses, 'openai', 'sources'],
+    ['deepseek-v4.1-flash-1017', chat, 'deepseek', 'deepseek'],
+    ['deepseek-flash', responses, 'deepseek', 'deepseek'],
+    ['qwen4-35b-a3b', chat, 'qwen', 'qwen'],
+    ['kimi-k3', responses, 'kimi', 'sources'],
+    ['glm-5.3-flash', chat, 'glm', 'glm-cn'],
+    ['glm-5.3-flash', responses, 'glm', 'tool'],
+    ['hy4', chat, 'hy', 'hy'],
+    ['mimo-v2.6-pro', chat, 'mimo', 'tool'],
+    ['ling-3.1-flash', chat, 'ling', 'ling'],
+  ]
+  for (const [model, wire, provider, variant] of cases) {
+    const url = 'https://relay.example:8443/route/v1' + (wire === chat ? '/chat/completions' : '/responses')
+    const route = nativeRoute(url, model, wire)
+    assert.equal(route.state, 'unverified')
+    assert.equal(route.provider, provider)
+    assert.equal(route.variant, variant)
+    const body = { stream: true, model, tools: [{ type: 'function' }] }
+    const request = nativeRequest(route, body)
+    assert.notDeepEqual(request, body)
+    assert.deepEqual(request.tools?.[0], body.tools[0])
+    assert.equal(request.tool_choice, undefined)
+    assert.deepEqual(nativeRequest(route, request), request)
+  }
+  const env = {
+    HG_CUSTOMIZATION_MODEL: 'gpt-6.2-sol',
+    HG_CUSTOMIZATION_BASE_URL: ' https://relay.example.org/v1/ ',
+    HG_CUSTOMIZATION_SEARCH_PROVIDER: 'native',
+    HG_CUSTOMIZATION_PI_WIRE_API: 'responses',
+  }
+  assert.equal(searchStatus(env).state, 'incomplete')
+  const key = { HG_CUSTOMIZATION_API_KEY: 'private-token' }
+  assert.deepEqual(searchStatus({ ...env, ...key }), {
+    provider: 'native',
+    state: 'unverified',
+    label: 'OpenAI',
+  })
+  assert.equal(searchStatus({ ...env, ...key, HG_CUSTOMIZATION_RESEARCH: 'off' }).state, 'off')
+})
+
+test('an endpoint alone cannot confer first-party status or change protocol', () => {
+  const model = 'gpt-6.2-sol'
+  assert.equal(nativeRoute('https://api.openai.com.private.example/v1', model, responses).state, 'unverified')
+  assert.equal(nativeRoute('https://api.openai.com/v1/responses', model, responses).state, 'ready')
+  assert.equal(nativeRoute('https://api.deepseek.com/v1', model, responses).state, 'unadapted')
+  assert.equal(nativeRoute('https://api.openai.com/v1', 'glm-5.3', responses).state, 'unadapted')
+  assert.equal(nativeRoute('https://relay.example/v1', 'unknown', responses).state, 'unadapted')
+  assert.equal(nativeRoute('https://relay.example/v1/chat/completions', model, responses).state, 'unadapted')
+  assert.equal(nativeRoute('https://relay.example/v1', model, chat).state, 'unsupported')
+  assert.equal(nativeRoute('https://relay.example/v1', 'mimo-v2.6-pro', responses).state, 'unsupported')
+})
+
+test('status uses only the selected triple, never reflecting private config or accepting malformed URLs', () => {
   const env = {
     HG_CUSTOMIZATION_BASE_URL: 'https://api.openai.com/v1',
     HG_CUSTOMIZATION_MODEL: 'gpt-6-luna',
@@ -107,7 +162,14 @@ test('status uses only the selected triple, never reflecting private config or e
   assert.deepEqual(nativeSearchStatus(env), { state: 'ready', label: 'OpenAI' })
   for (const url of [
     'http://api.openai.com/v1',
-    'https://api.openai.com.private.example/v1',
+    'https://relay.example/v1?private',
+    'http://relay.example/v1',
+    'https://api.deepseek.com./v1',
+    'https://relay.internal/v1',
+    'https://192.0.2.1/v1',
+    'https://[::ffff:127.0.0.1]/v1',
+    'http://2130706433/v1',
+    'https://relay.example/../v1',
     'https://api.openai.com:8443/v1',
     'https://api.openai.com:bad/v1',
     'https://api.openai.com/v1?private',

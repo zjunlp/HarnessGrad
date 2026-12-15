@@ -51,7 +51,23 @@ export HG_CUSTOMIZATION_SEARCH_PROVIDER=zhipu
 export HG_CUSTOMIZATION_SEARCH_ENGINE=search_pro_quark
 ```
 
-For `native`, select `HG_CUSTOMIZATION_PI_WIRE_API=openai-completions` (default) or `openai-responses`. [The adapter](src/native-search.ts) checks the first-party endpoint, model and protocol together for GPT, DeepSeek, Qwen, Kimi, GLM, Hunyuan, MiMo and Ling. An unknown combination, including a relay, is unadapted. A known incompatible combination is unsupported. A matched route adds vendor parameters alongside Pi's local tools in the main model request. It creates no separate search-model call. Review sessions and answering harnesses receive no hosted search through this integration.
+### Model-native search
+
+Select **Model-native search** in the customization settings or set `HG_CUSTOMIZATION_SEARCH_PROVIDER=native`. Select the protocol explicitly with `HG_CUSTOMIZATION_PI_WIRE_API=openai-completions` (default) or `openai-responses`. The [adapter](src/native-search.ts) resolves the same address, model and protocol for the settings test and for the main agent. GPT, DeepSeek, Qwen, Kimi, GLM, Hunyuan, MiMo and Ling each have specific supported combinations.
+
+| Console | API `state` | Meaning |
+| --- | --- | --- |
+| Configured | `ready` | A known first-party configuration matches. Availability has yet to be tested. |
+| Unverified | `unverified` | The model and protocol have a request format that HarnessGrad can try on the configured relay. The relay may reject or ignore the search fields. |
+| No integration | `unadapted` | No known mapping for this model, protocol or first-party region and path. |
+| Unsupported | `unsupported` | The selected model or protocol has a known incompatibility. |
+| Incomplete | `incomplete` | The model credential is missing. |
+
+Both configured and unverified routes can run immediately. The main agent receives the provider search tool alongside Pi functions and decides when to use it. Reviews and answering harnesses do not receive this search tool. Only the configured address receives the model request. HarnessGrad never switches protocol or calls an independent search API as a fallback.
+
+For example, select `gpt-6.2-sol`, the relay's HTTPS base URL, **Responses** and **Model-native search**. The optional **Test** action sends a fixed public search for the World Meteorological Organization together with a harmless local function definition. It may incur charges. GPT must return a completed search call and finish the response. An answer, citation or function call alone cannot confirm a search. Some other providers report retrieval through structured source or usage data.
+
+The most recent native test adds a separate `tested` value of `passed` or `failed` to the matching configuration. A failed test can indicate a temporary network or access problem. It leaves the route available for retry. The service keeps one result in memory for the tested endpoint, model, protocol and credential. Testing a draft does not save its settings. Restarting the service clears this result. Status checks, ordinary model tests and normal runs never trigger another probe.
 
 The model provider receives the main session context and can decide when to search. HarnessGrad cannot pre-screen queries generated inside the provider. When the provider reports a search, the activity log records status, distinct source link count and request count if supplied. Missing telemetry cannot establish whether a search was made. Results still need source verification. A hosted search runs within the model call and has no independent background job.
 

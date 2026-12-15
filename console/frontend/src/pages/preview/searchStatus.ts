@@ -1,6 +1,14 @@
 import type { SearchStatus } from '../../../../../customization/contract';
+import { canRequestNative, labels } from '../../../../../customization/src/native-search.ts';
 
 type Translate = (en: string, zh: string) => string;
+
+function nativeLabel(name: string, t: Translate) {
+  if (!Object.values(labels).includes(name)) return t('Model-native search', '模型原生搜索');
+  const brand = name === labels.hy ? t('Tencent Hunyuan', name) : name === labels.mimo ? t('Xiaomi MiMo', name)
+    : name === labels.ling ? t('Ant Ling', name) : name;
+  return brand + t(' native search', ' 原生搜索');
+}
 
 // Use the service's public, versioned label. Never echo configuration values or raw errors.
 export function describeSearch(search: SearchStatus | undefined, t: Translate) {
@@ -13,9 +21,18 @@ export function describeSearch(search: SearchStatus | undefined, t: Translate) {
     detail: t('Crossref searches and reading public pages remain enabled.', '仍可检索 Crossref 文献和读取公开网页。') };
 
   const native = search.provider === 'native';
-  let label = search.provider === 'unknown' ? web : search.label;
-  if (native) label = label === '模型原生搜索' ? t('Model-native search', label) : label + t(' native search', ' 原生搜索');
+  const label = native ? nativeLabel(search.label, t) : search.provider === 'unknown' ? web : search.label;
+  if (native && canRequestNative(search.state)) {
+    if (search.tested === 'passed') return { label, status: t('Test passed', '测试通过'),
+      detail: t('The last test confirmed a native search.', '上次测试已确认原生搜索完成。') };
+    if (search.tested === 'failed') return { label, status: t('Test failed', '测试失败'),
+      detail: t('You can still start a run or retry the test.', '仍可直接运行，也可重新测试。') };
+  }
   switch (search.state) {
+    case 'unverified':
+      return { label, status: t('Unverified', '待验证'),
+        detail: t('Relay support is unknown. You can start a run or test search first.',
+          '尚未确认中转服务能否转发搜索请求。可直接运行，也可先测试联网搜索。') };
     case 'ready':
       return { label, status: t('Configured', '已配置'),
         detail: t('No live search test has been run here.', '此处仅显示配置，未实测搜索线路。') };

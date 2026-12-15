@@ -178,17 +178,18 @@ async function submit(options: Options, parentId?: string) {
   return query<Run>('/runs', body)
 }
 
+function searchState(search: NonNullable<Status['search']>) {
+  if (search.tested === 'passed') return '测试通过'
+  if (search.tested === 'failed') return '测试失败'
+  if (search.state === 'unverified') return '待验证'
+  return search.reason ?? (search.state === 'ready' ? '已配置' : '未启用')
+}
+
 function statusText(status: Status) {
+  const search = status.search
   return [
     status.available ? '环境就绪' : (status.problem ?? '服务未就绪'),
-    ...(status.search
-      ? [
-          '联网搜索  ' +
-            status.search.label +
-            '  ' +
-            (status.search.reason ?? (status.search.state === 'ready' ? '已配置' : '未启用')),
-        ]
-      : []),
+    ...(search ? ['联网搜索  ' + search.label + '  ' + searchState(search)] : []),
     ...status.harnesses.map(({ id, versions }) => id + '  ' + versions.join(', ')),
   ].join('\n')
 }

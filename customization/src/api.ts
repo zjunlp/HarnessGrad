@@ -73,7 +73,9 @@ export function api(flow: Workflow, settings?: Settings) {
     const id = req.query.runId
     if (id !== undefined && typeof id !== 'string') throw new RequestError(400, '运行编号无效')
     const run = id !== undefined ? get(id) : undefined
-    return { ...flow.runtime.status, catalog: searchSkills('', run?.projectId ?? run?.id) }
+    const { status } = flow.runtime
+    const search = settings && status.search ? settings.nativeProbe.apply(status.search) : status.search
+    return { ...status, search, catalog: searchSkills('', run?.projectId ?? run?.id) }
   })
   app.get(root + '/runs', async () => records.list())
   app.get<{ Params: { operationId: string } }>(root + '/operations/:operationId', async (req, reply) => {

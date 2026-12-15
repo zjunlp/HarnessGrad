@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Skeleton } from '../../components/primitives/Feedback';
 import SegmentedControl from '../../components/primitives/SegmentedControl';
 import { confirmDiscard } from '../../core/confirmation';
-import { ApiError, getJson, postJson } from '../../core/http';
+import { ApiError, asRecord, getJson, postJson } from '../../core/http';
 import { useNavigationGuard } from '../../core/navigation';
 import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
@@ -10,8 +10,9 @@ import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
 import type { Harness } from '../../../../../customization/contract';
 import type { PreviewSettings } from '../../../../../customization/src/settings-contract';
 import { ModelSettingsFields, NetworkSettingsFields, SearchSettingsFields } from './PreviewSettingsFields';
-import { problem, settingsPath, settingsSaved } from './service';
-import { prepareSettings, sections, settingsDraft, validProxy, type Section, type SettingsDraft } from './settingsInput';
+import { nativeSearchTested, problem, settingsPath, settingsSaved } from './service';
+import { draftSearchStatus, editSettings, prepareSettings, recordNativeTest, sections, settingsDraft, validProxy,
+  type Section, type SettingsDraft } from './settingsInput';
 import { settingsMessage } from './settingsMessages';
 
 type Props = { harness?: Harness; onClose: () => void; onSaved?: () => void };
@@ -56,7 +57,7 @@ export default function PreviewSettingsDialog({ harness = 'codex', onClose, onSa
 
   function change(update: Partial<SettingsDraft>) {
     if (!draft) return;
-    setEdits({ ...draft, ...update });
+    setEdits(editSettings(draft, update));
     setNotice(value => value?.stale ? value : undefined);
   }
 
@@ -65,6 +66,16 @@ export default function PreviewSettingsDialog({ harness = 'codex', onClose, onSa
     active.current?.abort();
     setNotice({ ok: false, message: t('Stopped waiting for the test. The request may already have been sent.',
       '已停止等待测试结果，请求可能已发出。') });
+  }
+
+  function acceptSearchTest(payload: unknown, outcome: 'passed' | 'failed') {
+    const search = asRecord(asRecord(payload)?.search);
+    if (!saved || !draft || draft.search.provider !== 'native' || search?.provider !== 'native'
+      || search.tested !== outcome) return;
+    const next = recordNativeTest(saved, draft, changed, outcome);
+    setLatest(next.saved);
+    setEdits(next.draft);
+    window.dispatchEvent(new Event(nativeSearchTested));
   }
 
   async function submit(action: Action) {
@@ -98,7 +109,8 @@ export default function PreviewSettingsDialog({ harness = 'codex', onClose, onSa
         const result = await postJson<{ message: string }>(settingsPath + '/test', { target, ...patch }, { signal });
         if (controller.signal.aborted) return;
         if (!result?.message) throw new Error();
-        setNotice({ ok: true, message: settingsMessage(result.message, t) });
+        if (target === 'search') acceptSearchTest(result, 'passed');
+        setNotice({ ok: true, message: settingsMessage(result.message, t, t('Test completed.', '测试已完成。')) });
       } else {
         const result = action === 'reload' ? await getJson<PreviewSettings>(settingsPath, { signal, cache: 'no-store' })
           : await postJson<PreviewSettings>(settingsPath, patch, { signal });
@@ -112,12 +124,15 @@ export default function PreviewSettingsDialog({ harness = 'codex', onClose, onSa
     } catch (error) {
       if (controller.signal.aborted) return;
       const status = error instanceof ApiError ? error.status : undefined;
+      if (target === 'search' && error instanceof ApiError && status === 400) acceptSearchTest(error.payload, 'failed');
       const stale = status === 412;
       const fallback = target ? t('Test failed. Check the service and try again.', '测试失败，请检查服务后重试。')
         : t('Could not confirm settings. Reload to check.', '未能确认设置，请重新载入核对。');
-      const message = stale ? t('These settings changed elsewhere. Reload before saving.', '设置已在其他地方更改，请重新载入后再保存。')
+      const message = stale ? target === 'search'
+        ? t('Settings or search results changed. Reload to check.', '配置或搜索测试结果已更新，请重新载入。')
+        : t('These settings changed elsewhere. Reload before saving.', '设置已在其他地方更改，请重新载入后再保存。')
         : status === 409 ? t('Pause or finish running and queued jobs before saving.', '有运行中或排队的任务，请在暂停或结束后保存。')
-          : settingsMessage(problem(error, fallback), t);
+          : settingsMessage(problem(error, fallback), t, fallback);
       setNotice({ ok: false, message, stale: stale || (!target && !status) });
     } finally {
       active.current = null;
@@ -171,13 +186,12 @@ export default function PreviewSettingsDialog({ harness = 'codex', onClose, onSa
             chooseHarness={value => { setTestHarness(value); select('actor'); }} />
             : check ? <NetworkSettingsFields {...fields} />
               : <SearchSettingsFields {...fields} showNetwork={() => select('network')}
-                current={!changed.includes('search') && !changed.includes('network')
-                  && !(draft.search.provider === 'native' && changed.includes('planner'))} />}
+                current={draftSearchStatus(saved, draft, changed)} />}
         </fieldset>
         {allowTest && <div className="mt-4 flex flex-wrap items-center gap-2">
           <button type="button" className="btn btn--sm" id="preview-settings-test" disabled={busy || notice?.stale} onClick={() => submit('test')}>
             {pending === 'test' ? t('Testing…', '正在测试…') : check ? t('Check format', '校验格式')
-              : model ? t('Test model', '测试模型') : t('Test search', '测试搜索')}
+              : model ? t('Test model', '测试模型') : t('Test web search', '测试联网搜索')}
           </button>
           {pending === 'test' && <button type="button" className="btn btn--sm" onClick={cancelTest}>
             {t('Stop waiting', '停止等待')}

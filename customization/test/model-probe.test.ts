@@ -6,7 +6,7 @@ import https from 'node:https'
 import { json } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import type { Model } from '../src/config.ts'
-import { probeModel } from '../src/model-probe.ts'
+import { ModelProbeFailure, probeModel } from '../src/model-probe.ts'
 import { publicAddress } from '../src/research-client.ts'
 
 const apiKey = 'sk-private-fixture'
@@ -16,6 +16,7 @@ const openai: Model = {
   apiKey,
   wireApi: 'openai-responses',
 }
+const relay = { ...openai, baseUrl: 'https://relay.example.org/v1' }
 const glm: Model = {
   model: 'glm-5.3-flash',
   baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
@@ -137,12 +138,13 @@ test('native probes combine local definitions with the provider search request a
     else reply(res, sse(chat, { choices: [], tool_usage: { web_search: { num_requests: 1 } } }))
   })
   const qwen = { ...glm, model: 'qwen4-max', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
-  for (const model of [openai, glm, qwen]) {
+  for (const model of [openai, glm, qwen, relay]) {
     const result = await probeModel(model, 'native', signal)
     assert.match(result, /搜索完成/)
     assert.doesNotMatch(result, /private|https:/)
   }
   assert.ok(bodies.every((body) => body.tools?.[0]?.type === 'function'))
+  assert.equal(bodies[0].tools?.[0]?.strict, false)
   assert.equal(bodies[0].store, false)
   assert.match(bodies[0].input!, /World Meteorological Organization/)
   assert.deepEqual(bodies[0].tool_choice, { type: 'web_search' })
@@ -154,6 +156,7 @@ test('native probes combine local definitions with the provider search request a
     search_intent: false,
   })
   assert.deepEqual(bodies[2].search_options, { forced_search: true })
+  assert.deepEqual(bodies[3], bodies[0])
 })
 
 test('text, intent, a start event and a failed or truncated stream cannot establish a successful search', async (t) => {
@@ -161,29 +164,74 @@ test('text, intent, a start event and a failed or truncated stream cannot establ
   const { signal, bodies } = await fixture(t, (res) => reply(res, data))
   const event = (state: string) => ({ type: 'response.web_search_call.' + state, item_id: 'private-id' })
   const qwen = { ...glm, model: 'qwen4-max', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
-  for (const [model, stream, reason] of [
+  const local = { type: 'function_call', name: 'local_test_function', status: 'completed' }
+  const toolCalls = [{ type: 'function', function: { name: 'local_test_function', arguments: '{}' } }]
+  const citation = {
+    type: 'response.output_text.annotation.added',
+    annotation: { type: 'url_citation', url },
+  }
+  const cases = [
     [openai, sse(done), /检索记录/],
+    [relay, sse(done), /检索记录/],
+    [relay, sse(citation, done), /检索记录/],
+    [
+      relay,
+      sse({ ...done, response: { status: 'completed', output: [{ type: 'web_search_call' }] } }),
+      /检索记录/,
+    ],
+    [
+      { ...relay, model: 'kimi-k3' },
+      sse({
+        ...done,
+        response: {
+          status: 'completed',
+          output: [{ type: 'web_search_call', status: 'incomplete', action: { sources: [{ url }] } }],
+        },
+      }),
+      /检索记录/,
+    ],
+    [{ ...relay, model: 'kimi-k3' }, sse(citation, done), /检索记录/],
+    [{ ...relay, model: 'glm-5.3-flash' }, sse(citation, done), /检索记录/],
+    [{ ...relay, model: 'qwen4-max' }, sse(citation, done), /检索记录/],
+    [
+      { ...glm, baseUrl: relay.baseUrl },
+      sse({ choices: [{ delta: { annotations: [citation.annotation] }, finish_reason: 'stop' }] }),
+      /检索记录/,
+    ],
+    [
+      { ...glm, baseUrl: relay.baseUrl, model: 'deepseek-flash' },
+      sse({
+        choices: [
+          {
+            server_tool_event: { type: 'call_completed', call: { type: 'deepseek_read_url' } },
+            finish_reason: 'stop',
+          },
+        ],
+      }),
+      /检索记录/,
+    ],
+    [relay, sse({ ...done, response: { status: 'completed', output: [local] } }), /检索记录/],
     [openai, sse(event('in_progress'), done), /检索记录/],
     [openai, sse(event('failed'), done), /搜索失败/],
     [openai, sse(event('completed')), /完整/],
     [openai, sse(event('completed'), { type: 'response.failed', error: { message: apiKey } }), /完整/],
     [openai, sse(event('completed'), { type: 'response.incomplete' }), /完整/],
     [glm, sse(chat), /检索记录/],
+    [glm, sse({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: 'tool_calls' }] }), /完整/],
     [
       glm,
       sse({ web_search: [{ link: url }], choices: [{ delta: { content }, finish_reason: 'length' }] }),
       /完整/,
     ],
     [qwen, sse(chat, { choices: [], usage: { x_tools: { web_search: { count: 1 } } } }), /检索记录/],
-  ] as const) {
+  ] as const
+  for (const [model, stream, reason] of cases) {
     data = stream
     await assert.rejects(probeModel(model, 'native', signal), reason)
   }
-  await assert.rejects(
-    probeModel({ ...openai, baseUrl: 'https://relay.example.org/v1' }, 'native', signal),
-    /未适配/,
-  )
-  assert.equal(bodies.length, 9)
+  await assert.rejects(probeModel({ ...relay, model: 'unrecognized-model' }, 'native', signal), /未适配/)
+  await assert.rejects(probeModel({ ...openai, wireApi: 'openai-completions' }, 'native', signal), /不支持/)
+  assert.equal(bodies.length, cases.length)
 })
 
 test('recognize only complete assistant text on the chosen streaming protocol', async (t) => {
@@ -254,6 +302,7 @@ test('reject ambiguous loopback, private addresses and mixed DNS answers before 
   ]) {
     await assert.rejects(probeModel({ ...glm, baseUrl }, 'planner', signal), (e: Error) => {
       assert.doesNotMatch(e.message, /private|https?:|sk-/)
+      assert.equal(e instanceof ModelProbeFailure, baseUrl === 'https://relay.example.org/v1')
       return true
     })
   }

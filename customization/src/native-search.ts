@@ -1,6 +1,7 @@
-// Keep the route triples and request shapes aligned with
-// harnessgrad/customization/workflow/research/native.py. A model alias alone
-// never authorizes forwarding hosted tools to a compatible relay.
+import { modelAddressKind } from './model-address.ts'
+
+// A native search recipe says what to send, not whether a relay forwards it.
+// The test and the coordinator resolve the same model, endpoint and protocol.
 export const labels = {
   openai: 'OpenAI',
   deepseek: 'DeepSeek',
@@ -14,7 +15,7 @@ export const labels = {
 export type NativeProvider = keyof typeof labels
 export type WireApi = 'openai-completions' | 'openai-responses'
 export type NativeStatus = {
-  state: 'ready' | 'unadapted' | 'unsupported'
+  state: 'ready' | 'unverified' | 'unadapted' | 'unsupported'
   label: string
   reason?: string
 }
@@ -92,12 +93,41 @@ const ling = [
   'ling-3.0-tiny',
 ]
 
+export function canRequestNative(state: string) {
+  return state === 'ready' || state === 'unverified'
+}
+
+const authorities: Record<string, NativeProvider> = {
+  'api.openai.com': 'openai',
+  'api.deepseek.com': 'deepseek',
+  'api.moonshot.cn': 'kimi',
+  'api.moonshot.ai': 'kimi',
+  'open.bigmodel.cn': 'glm',
+  'api.z.ai': 'glm',
+  'tokenhub.tencentmaas.com': 'hy',
+  'api.xiaomimimo.com': 'mimo',
+  'api.ant-ling.com': 'ling',
+}
+
+function modelProvider(model: string): NativeProvider | undefined {
+  const alias = model.replace(/-\d{4}-\d{2}-\d{2}$/, '')
+  if (openai.includes(alias) || model === 'gpt-5-search-api') return 'openai'
+  if (flash.includes(model) || model === 'deepseek-v4-pro' || /^deepseek-v4\.1-flash(?:-\d{4})?$/.test(model))
+    return 'deepseek'
+  if (qwen.includes(alias) || alias === 'qwen-max' || model === 'qwen3.8-omni-flash') return 'qwen'
+  if (kimi.includes(model)) return 'kimi'
+  if (glm.includes(model)) return 'glm'
+  if (['hy3', 'hy4', 'hy4-flash'].includes(model)) return 'hy'
+  if (mimo.includes(model)) return 'mimo'
+  if (ling.includes(model)) return 'ling'
+}
+
 export function nativeRoute(baseUrl: string, model: string, wire: WireApi | undefined): NativeRoute {
   let provider: NativeProvider | undefined
   const info = () => (provider ? { provider, label: labels[provider] } : { label: '模型原生搜索' })
   const ready = (variant: NonNullable<NativeRoute['variant']>): NativeRoute => ({
     ...info(),
-    state: 'ready',
+    state: official ? 'ready' : 'unverified',
     variant,
   })
   const unadapted = (reason = '尚未适配该模型的原生搜索。'): NativeRoute => ({
@@ -116,77 +146,88 @@ export function nativeRoute(baseUrl: string, model: string, wire: WireApi | unde
   model = model.trim().toLowerCase()
   if (!model) return unadapted('请配置定制模型。')
   if (!wire) return unadapted(protocol)
-  // Match the literal authority and path before URL normalization. No user
-  // info, escapes, query, non-standard port, proxy prefix or path traversal.
-  const route = /^https:\/\/([a-z0-9.-]+)(?::443)?(\/[a-z0-9./-]*)?$/i.exec(baseUrl)
-  if (!route || /\s/.test(baseUrl)) return unadapted(endpoint)
-  const host = route[1].toLowerCase()
-  const path = (route[2] ?? '').replace(/\/+$/, '')
+  // Check the literal path before URL parsing normalizes away traversal.
+  if (/[?#@\\%\s]/.test(baseUrl) || /\/\.{1,2}(?:\/|$)/.test(baseUrl)) return unadapted(endpoint)
+  let url: URL
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    return unadapted(endpoint)
+  }
+  const host = url.hostname.toLowerCase()
+  if (!/^https?:\/\/[^/]/i.test(baseUrl) || !modelAddressKind(baseUrl, url)) return unadapted(endpoint)
   const responses = wire === 'openai-responses'
-  const alias = model.replace(/-\d{4}-\d{2}-\d{2}$/, '')
-  if (host === 'api.openai.com' && path === '/v1') {
-    provider = 'openai'
-    if (model === 'gpt-5-search-api') return unadapted('未适配每次请求必定搜索的专用模型。')
-    if (!openai.includes(alias)) return unadapted()
-    return responses ? ready('sources') : unsupported()
-  }
-  if (host === 'api.deepseek.com' && (!path || path === '/v1')) {
-    provider = 'deepseek'
-    if (flash.includes(model)) return ready('deepseek')
-    if (model !== 'deepseek-v4-pro') return unadapted()
-    return responses ? ready('tool') : unsupported()
-  }
+  const path = url.pathname.replace(/\/+$/, '')
+  if (/\/(chat\/completions|responses)$/.test(path) && responses !== path.endsWith('/responses'))
+    return unadapted(protocol)
+  const root = path.replace(/\/(chat\/completions|responses)$/, '')
   const workspace = workspaceHost.exec(host)
-  if (path === '/compatible-mode/v1' && (shared.includes(host) || workspace)) {
-    provider = 'qwen'
-    if (/^(?:token-plan|trial)\./.test(host)) return unadapted(endpoint)
-    if (responses) {
-      if (
-        host === 'dashscope-us.aliyuncs.com' ||
-        (workspace && !['cn-beijing', 'ap-southeast-1', 'cn-hongkong'].includes(workspace[1]))
-      )
+  const official =
+    shared.includes(host) || workspace
+      ? 'qwen'
+      : Object.hasOwn(authorities, host)
+        ? authorities[host]
+        : undefined
+  // A first-party URL must still match its own region, protocol and model.
+  // Never treat an unknown route on a known service as a relay.
+  if (official && url.port) return unadapted(endpoint)
+  if (
+    !official &&
+    (host.endsWith('.maas.aliyuncs.com') || /^dashscope(?:-[a-z]+)?\.aliyuncs\.com$/.test(host))
+  )
+    return unadapted(endpoint)
+  const family = modelProvider(model)
+  provider = official ?? family
+  if (!provider || provider !== family) return unadapted()
+  switch (provider) {
+    case 'openai':
+      if (official && root !== '/v1') return unadapted(endpoint)
+      if (model === 'gpt-5-search-api') return unadapted('未适配每次请求必定搜索的专用模型。')
+      return responses ? ready('sources') : unsupported()
+    case 'deepseek':
+      if (official && root && root !== '/v1') return unadapted(endpoint)
+      if (model === 'deepseek-v4-pro') return responses ? ready('tool') : unsupported()
+      return !official || flash.includes(model) ? ready('deepseek') : unadapted()
+    case 'qwen':
+      if (official && (root !== '/compatible-mode/v1' || /^(?:token-plan|trial)\./.test(host)))
         return unadapted(endpoint)
-      if (model === 'qwen-plus-2025-01-25' || alias === 'qwen-max') return unsupported(noSearch)
-      return qwen.includes(alias) || model === 'qwen3.8-omni-flash' ? ready('tool') : unadapted()
-    }
-    if (host !== 'dashscope.aliyuncs.com' && workspace?.[1] !== 'cn-beijing') return unadapted(endpoint)
-    return qwen.includes(alias) || alias === 'qwen-max' ? ready('qwen') : unadapted()
+      if (responses) {
+        if (
+          host === 'dashscope-us.aliyuncs.com' ||
+          (workspace && !['cn-beijing', 'ap-southeast-1', 'cn-hongkong'].includes(workspace[1]))
+        )
+          return unadapted(endpoint)
+        if (model === 'qwen-plus-2025-01-25' || /^qwen-max(?:-|$)/.test(model)) return unsupported(noSearch)
+        return ready('tool')
+      }
+      if (official && host !== 'dashscope.aliyuncs.com' && workspace?.[1] !== 'cn-beijing')
+        return unadapted(endpoint)
+      return model === 'qwen3.8-omni-flash' ? unadapted() : ready('qwen')
+    case 'kimi':
+      if (official && root !== '/v1') return unadapted(endpoint)
+      return responses ? ready('sources') : unsupported()
+    case 'glm':
+      if (host === 'api.z.ai')
+        return !responses && root === '/api/paas/v4' ? ready('glm-global') : unadapted(endpoint)
+      if (official && root !== '/api/v1' && root !== '/api/paas/v4') return unadapted(endpoint)
+      if (official && responses !== (root === '/api/v1')) return unsupported()
+      return ready(responses ? 'tool' : 'glm-cn')
+    case 'hy':
+      if (official && root !== '/v1') return unadapted(endpoint)
+      if (model === 'hy4-flash') return unsupported(noSearch)
+      return ready(responses ? 'tool' : 'hy')
+    case 'mimo':
+      if (official && root !== '/v1') return unadapted(endpoint)
+      return responses ? unsupported() : ready('tool')
+    case 'ling':
+      if (official && root !== '/v1') return unadapted(endpoint)
+      return responses ? unadapted(protocol) : ready('ling')
   }
-  if ((host === 'api.moonshot.cn' || host === 'api.moonshot.ai') && path === '/v1') {
-    provider = 'kimi'
-    if (!kimi.includes(model)) return unadapted()
-    return responses ? ready('sources') : unsupported()
-  }
-  const globalGlm = host === 'api.z.ai' && path === '/api/paas/v4'
-  if (globalGlm || (host === 'open.bigmodel.cn' && (path === '/api/v1' || path === '/api/paas/v4'))) {
-    provider = 'glm'
-    if (globalGlm && (responses || !glm.includes(model))) return unadapted(endpoint)
-    if (!glm.includes(model)) return unadapted()
-    if (responses !== (path === '/api/v1')) return unsupported()
-    return ready(responses ? 'tool' : globalGlm ? 'glm-global' : 'glm-cn')
-  }
-  if (host === 'tokenhub.tencentmaas.com' && path === '/v1') {
-    provider = 'hy'
-    if (model === 'hy4-flash') return unsupported(noSearch)
-    if (!['hy3', 'hy4'].includes(model)) return unadapted()
-    return ready(responses ? 'tool' : 'hy')
-  }
-  if (host === 'api.xiaomimimo.com' && path === '/v1') {
-    provider = 'mimo'
-    if (!mimo.includes(model)) return unadapted()
-    return responses ? unsupported() : ready('tool')
-  }
-  if (host === 'api.ant-ling.com' && path === '/v1') {
-    provider = 'ling'
-    if (!ling.includes(model)) return unadapted()
-    return responses ? unadapted(protocol) : ready('ling')
-  }
-  return unadapted(endpoint)
 }
 
 export function nativeSearchStatus(env: NodeJS.ProcessEnv): NativeStatus {
   const { state, label, reason } = nativeRoute(
-    env.HG_CUSTOMIZATION_BASE_URL ?? '',
+    env.HG_CUSTOMIZATION_BASE_URL?.trim() ?? '',
     env.HG_CUSTOMIZATION_MODEL ?? '',
     wireApi(env.HG_CUSTOMIZATION_PI_WIRE_API),
   )
@@ -204,7 +245,7 @@ export type ModelBody = {
 // Force retrieval only for the explicit, fixed public test. Regular agent
 // turns keep their choice of local tools and hosted search.
 export function nativeRequest(route: NativeRoute, body: ModelBody, { probe = false } = {}): ModelBody {
-  if (route.state !== 'ready') return body
+  if (!canRequestNative(route.state)) return body
   const { variant } = route
   if (variant === 'qwen' || variant === 'ling')
     return {

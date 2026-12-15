@@ -2,7 +2,7 @@ import { FieldLabel } from '../../components/primitives/Feedback';
 import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import type { PreviewSettings, Protocol } from '../../../../../customization/src/settings-contract';
-import type { Harness } from '../../../../../customization/contract';
+import type { Harness, SearchStatus } from '../../../../../customization/contract';
 import { describeSearch } from './searchStatus';
 import { editions, providerNames } from './settingsMessages';
 import { editSearch, keepKey, searchDraft, searchEndpoint, type Section, type SettingsDraft } from './settingsInput';
@@ -77,7 +77,7 @@ export function ModelSettingsFields(props: Fields & { section: 'planner' | 'acto
   </>;
 }
 
-export function SearchSettingsFields(props: Fields & { current: boolean; showNetwork: () => void }) {
+export function SearchSettingsFields(props: Fields & { current?: SearchStatus; showNetwork: () => void }) {
   const { t } = useI18n();
   const { saved, draft, busy, change, current, showNetwork } = props;
   const { search } = draft;
@@ -86,7 +86,7 @@ export function SearchSettingsFields(props: Fields & { current: boolean; showNet
     { value: 'native', label: t('Model-native search', '模型原生搜索') },
     ...saved.services.map(item => ({ value: item.id, label: t(providerNames[item.id] || item.label, item.label) }))];
   const service = saved.services.find(item => item.id === provider);
-  const status = current ? describeSearch(saved.search.status, t) : undefined;
+  const status = current && describeSearch(current, t);
   return <>
     <div className="preview-file-columns">
       <div className="field">
@@ -120,10 +120,12 @@ export function SearchSettingsFields(props: Fields & { current: boolean; showNet
       : provider === 'disabled'
         ? <p className="field__hint">{t('Crossref and public pages are still available when online research is on.',
           '联网研究开启时，仍可检索 Crossref 文献和读取公开网页。')}</p>
-        : status && <p className="flex flex-wrap items-center gap-2 text-xs text-muted">
-          <span className="badge">{status.status}</span>
+        : current && status && <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted">
+          <span className={current.tested === 'passed' ? 'badge badge--ok' : current.tested === 'failed' ? 'badge badge--warn' : 'badge'}>
+            {status.status}
+          </span>
           {provider === 'native' && <span>{status.label}</span>}
-          {saved.search.status.state !== 'ready' && status.detail}
+          {(current.tested === 'failed' || (!current.tested && current.state !== 'ready')) && status.detail}
         </p>}
   </>;
 }

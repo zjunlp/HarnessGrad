@@ -19,7 +19,7 @@ type Payload = {
   model: string
   stream: boolean
   store?: boolean
-  tools: { type: string; name?: string; function?: { name: string } }[]
+  tools: { type: string; name?: string; strict?: boolean; function?: { name: string } }[]
   include?: string[]
   input: { role?: string; content?: string; type: string; call_id?: string; output?: string }[]
   messages: { role: string; content: string; server_tool_calls?: unknown[] }[]
@@ -256,6 +256,9 @@ for (const responses of [true, false]) {
         assert.doesNotMatch(JSON.stringify(body), /private-fixture-token|hg-session-|<cwd>/)
         if (responses) {
           assert.equal(body.store, false)
+          assert.ok(
+            body.tools.filter((tool) => tool.type === 'function').every((tool) => tool.strict === false),
+          )
           assert.equal(body.input[0].content, role)
           assert.equal(body.messages, undefined)
           assert.ok(body.include?.includes('web_search_call.action.sources'))
@@ -302,15 +305,39 @@ test('a provider rejection cannot trigger a protocol fallback or tool execution'
   assert.deepEqual(executed, [])
   assert.equal(bodies.length, 1)
 })
-test('a disabled research policy and unknown proxies never receive hosted tools', realPi, async (t) => {
+test(
+  'a configured relay gets the native tool beside Pi functions without a prior test',
+  realPi,
+  async (t) => {
+    const { input, bodies, targets, observed } = await harness(t, true, response)
+    input.model.baseUrl = 'https://relay.example.org/provider/v1/responses'
+    input.model.model = 'gpt-6.2-sol'
+    await runSession(input)
+    assert.deepEqual(targets, [input.model.baseUrl, input.model.baseUrl])
+    for (const body of bodies) {
+      assert.deepEqual(
+        body.tools.map((t) => t.type),
+        ['function', 'function', 'web_search'],
+      )
+      assert.ok(body.include?.includes('web_search_call.action.sources'))
+      assert.equal(body.tools[0].strict, false)
+    }
+    assert.equal(observed[0]?.status, 'completed')
+    assert.equal(observed[0]?.sourceCount, 1)
+  },
+)
+
+test('a disabled research policy and unknown models never receive hosted tools', realPi, async (t) => {
   const { input, bodies, observed, executed } = await harness(t, false, () => chat(1))
   process.env.HG_CUSTOMIZATION_RESEARCH = 'off'
   await runSession(input)
   delete process.env.HG_CUSTOMIZATION_RESEARCH
   executed.length = 0
   input.model.baseUrl = 'https://relay.example.org/v1'
+  input.model.model = 'unknown'
   await runSession(input)
   executed.length = 0
+  input.model.model = 'deepseek-flash'
   input.model.baseUrl = 'https://api.deepseek.com/v1'
   delete process.env.HG_CUSTOMIZATION_SEARCH_PROVIDER
   await runSession(input)

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { PreviewSettings } from '../../../../../customization/src/settings-contract';
-import { editSearch, keepKey, prepareSettings, searchDraft, settingsDraft, validProxy } from './settingsInput.ts';
+import { draftSearchStatus, editSearch, editSettings, keepKey, prepareSettings, recordNativeTest, searchDraft,
+  sections, settingsDraft, validProxy, type SettingsDraft } from './settingsInput.ts';
 
 const en = (value: string) => value;
 function provider(id: string, ...engines: string[]) {
@@ -69,6 +70,64 @@ test('tests include only their dependencies, and native search follows the unsav
   assert.deepEqual(prepareSettings(saved, draft, en).patch.search, { provider: 'native' });
   draft.search = searchDraft(saved, 'disabled');
   assert.deepEqual(prepareSettings(saved, draft, en).patch.search, { provider: 'disabled' });
+});
+
+const relay: PreviewSettings = {
+  ...saved,
+  planner: { ...saved.planner, model: 'gpt-6.2-sol' },
+  network: { ...saved.network, enabled: true },
+  search: { ...saved.search, provider: 'native', engine: '', hasKey: false,
+    status: { provider: 'native', state: 'unverified', label: 'OpenAI', tested: 'passed' } },
+};
+
+function changed(config: PreviewSettings, draft: SettingsDraft) {
+  const { patch } = prepareSettings(config, draft, en);
+  return sections.filter(name => patch[name] !== undefined);
+}
+
+function status(config: PreviewSettings, draft: SettingsDraft) {
+  return draftSearchStatus(config, draft, changed(config, draft));
+}
+
+test('native status follows unsaved service, endpoint, protocol, model and key', () => {
+  const draft = settingsDraft(relay);
+  assert.equal(status(relay, draft)?.tested, 'passed');
+  for (const [update, expected] of [
+    [{ apiKey: 'synthetic-key' }, 'unverified'],
+    [{ model: 'gpt-5.4' }, 'unverified'],
+    [{ baseUrl: 'https://other.example/v1' }, 'incomplete'],
+    [{ baseUrl: 'https://api.openai.com/v1', apiKey: 'synthetic-key' }, 'ready'],
+    [{ wireApi: 'openai-completions' }, 'unsupported'],
+    [{ model: 'unknown' }, 'unadapted'],
+  ] as const) {
+    const next = editSettings(draft, { planner: { ...draft.planner, ...update } });
+    assert.equal(status(relay, next)?.state, expected);
+    assert.equal(status(relay, next)?.tested, undefined);
+  }
+  const switched = settingsDraft(saved);
+  switched.planner.model = relay.planner.model;
+  switched.search = searchDraft(saved, 'native');
+  switched.network.enabled = true;
+  assert.equal(status(saved, switched)?.state, 'unverified');
+  switched.reset.planner = true;
+  assert.equal(status(saved, switched), undefined);
+});
+
+test('a native test belongs to the planner draft and never becomes a settings change', () => {
+  const initial = settingsDraft(relay);
+  const retry = recordNativeTest(relay, initial, [], 'failed');
+  assert.equal(status(retry.saved, retry.draft)?.tested, 'failed');
+  assert.deepEqual(prepareSettings(retry.saved, retry.draft, en).patch, { revision: 'r1' });
+  const draft = editSettings(retry.draft, { planner: { ...initial.planner, apiKey: 'synthetic-key' } });
+  const next = recordNativeTest(retry.saved, draft, changed(retry.saved, draft), 'passed');
+  assert.equal(status(next.saved, next.draft)?.tested, 'passed');
+  assert.equal(status(next.saved, editSettings(next.draft, { actor: { ...draft.actor, model: 'actor' } }))?.tested, 'passed');
+  for (const planner of [initial.planner, { ...draft.planner, apiKey: 'another-key' }, { ...draft.planner, model: 'gpt-5.4' }]) {
+    assert.equal(status(next.saved, editSettings(next.draft, { planner }))?.tested, undefined);
+  }
+  const { patch } = prepareSettings(next.saved, next.draft, en, 'search');
+  assert.deepEqual(patch, { revision: 'r1', search: { provider: 'native' },
+    planner: { ...draft.planner } });
 });
 
 test('editions share a key while a different provider, region, URL or workspace clears it', () => {

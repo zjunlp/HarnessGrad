@@ -1,3 +1,5 @@
+import type { SearchStatus } from '../../../../../customization/contract';
+import { canRequestNative, nativeRoute } from '../../../../../customization/src/native-search.ts';
 import type { ModelFields, PreviewSettings, Protocol, SearchFields, SettingsPatch, SettingsTarget }
   from '../../../../../customization/src/settings-contract';
 
@@ -7,6 +9,7 @@ type ModelDraft = ModelFields & { apiKey: string };
 export type SearchDraft = SearchFields & { apiKey: string; clearKey: boolean };
 export type SettingsDraft = {
   planner: ModelDraft & { wireApi: Protocol | '' };
+  nativeTest?: SearchStatus['tested'];
   actor: ModelDraft;
   search: SearchDraft;
   network: { enabled: boolean; proxy: string };
@@ -52,6 +55,35 @@ export function keepKey(saved: PreviewSettings, draft: SettingsDraft, section: '
   return saved[section].hasKey && (section === 'search'
     ? sameScope(searchDraft(saved, saved.search.provider), draft.search)
     : saved[section].baseUrl === draft[section].baseUrl.trim());
+}
+
+export function editSettings(draft: SettingsDraft, update: Partial<SettingsDraft>): SettingsDraft {
+  const next = { ...draft, ...update };
+  if (update.planner || next.reset.planner !== draft.reset.planner) delete next.nativeTest;
+  return next;
+}
+
+export function draftSearchStatus(saved: PreviewSettings, draft: SettingsDraft, changed: Section[]): SearchStatus | undefined {
+  const { planner, search, reset, network } = draft;
+  if (reset.search || reset.network || !network.enabled) return;
+  if (search.provider !== 'native') return !changed.includes('search') && saved.network.enabled ? saved.search.status : undefined;
+  if (reset.planner) return;
+  if (!changed.includes('planner') && saved.search.status.provider === 'native') return saved.search.status;
+  const { state, label } = nativeRoute(planner.baseUrl.trim(), planner.model.trim(), planner.wireApi || undefined);
+  if (canRequestNative(state) && !planner.apiKey.trim() && !keepKey(saved, draft, 'planner'))
+    return { provider: 'native', state: 'incomplete', label, reason: '缺少定制模型密钥' };
+  return { provider: 'native', state, label, tested: draft.nativeTest };
+}
+
+// Only the last native test survives on the server. A test of another planner
+// supersedes the saved result without saving any of the form values.
+export function recordNativeTest(saved: PreviewSettings, draft: SettingsDraft, changed: Section[],
+  tested: NonNullable<SearchStatus['tested']>) {
+  const status = { ...saved.search.status, tested: changed.includes('planner') ? undefined : tested };
+  return {
+    saved: status.provider === 'native' ? { ...saved, search: { ...saved.search, status } } : saved,
+    draft: { ...draft, nativeTest: tested },
+  };
 }
 
 function validAddress(value: string) {

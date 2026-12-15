@@ -81,10 +81,11 @@ export interface Source {
   bytes?: number
 }
 export interface SearchStatus {
-  state: 'off' | 'disabled' | 'ready' | 'incomplete' | 'unadapted' | 'unsupported'
+  state: 'off' | 'disabled' | 'ready' | 'unverified' | 'incomplete' | 'unadapted' | 'unsupported'
   provider: string
   label: string
   engine?: string
+  tested?: 'passed' | 'failed'
   reason?: string
 }
 export interface Status {

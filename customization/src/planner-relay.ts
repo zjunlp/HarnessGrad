@@ -4,7 +4,14 @@ import { createServer } from 'node:http'
 import { json } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import type { Model } from './config.ts'
-import { nativeRequest, nativeRoute, wireApi, type ModelBody, type WireApi } from './native-search.ts'
+import {
+  canRequestNative,
+  nativeRequest,
+  nativeRoute,
+  wireApi,
+  type ModelBody,
+  type WireApi,
+} from './native-search.ts'
 
 export function plannerWire(model: Model) {
   const api = wireApi(model.wireApi ?? process.env.HG_CUSTOMIZATION_PI_WIRE_API)
@@ -50,7 +57,7 @@ export async function openRelay(model: Model, endpoint: URL, signal: AbortSignal
       : undefined
   // Only the multi-turn coordinator supplies isDone. A single-shot reviewer
   // can use the same vendor protocol and key but never receives hosted tools.
-  const hosted = isDone && native?.state === 'ready' ? native : undefined
+  const hosted = isDone && native && canRequestNative(native.state) ? native : undefined
   const token = randomUUID()
   const done = new AbortController()
   const active = AbortSignal.any([signal, done.signal])
@@ -110,7 +117,7 @@ export async function openRelay(model: Model, endpoint: URL, signal: AbortSignal
   if (!address || typeof address === 'string') throw new Error('无法启动本地模型服务。')
   return {
     wire,
-    profile: native?.state === 'ready' ? native.provider : undefined,
+    profile: native && canRequestNative(native.state) ? native.provider : undefined,
     hosted: hosted?.provider,
     model: { model: model.model, baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: token },
     close() {

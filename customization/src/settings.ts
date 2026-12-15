@@ -14,6 +14,7 @@ import { configuredModels } from './config.ts'
 import { privateContent } from './planner-data.ts'
 import { responsesUrl } from './actor.ts'
 import { checkModelAddress } from './model-probe.ts'
+import { NativeProbeState } from './native-probe-state.ts'
 import { modelEndpoint } from './planner-relay.ts'
 import { searchSelection, searchServices, searchStatus } from './search-config.ts'
 import { parseWebProxy } from './web-proxy.ts'
@@ -253,6 +254,7 @@ function persist(path: string, data: Overrides) {
 }
 
 export class Settings {
+  readonly nativeProbe = new NativeProbeState()
   readonly path: string
   private readonly start: Env
   private overrides: Overrides
@@ -261,6 +263,7 @@ export class Settings {
     this.path = join(home, 'settings.json')
     this.start = Object.fromEntries(known.map((k) => [k, env[k]]))
     this.overrides = load(this.path, this.start)
+    this.nativeProbe.select(configuredModels(this.current).planner)
   }
   get current() {
     return effective(this.start, this.overrides)
@@ -279,6 +282,7 @@ export class Settings {
   commit(data: Overrides) {
     persist(this.path, data)
     this.overrides = data
+    this.nativeProbe.select(configuredModels(this.current).planner)
     this.revision = randomUUID()
     this.install()
   }
@@ -317,7 +321,7 @@ export class Settings {
         ...search,
         overridden: !!this.overrides.search,
         hasKey: Boolean(service && env.HG_CUSTOMIZATION_SEARCH_API_KEY?.trim()),
-        status: searchStatus(env),
+        status: this.nativeProbe.apply(searchStatus(env)),
       },
       network: {
         enabled: env.HG_CUSTOMIZATION_RESEARCH?.trim().toLowerCase() !== 'off',
