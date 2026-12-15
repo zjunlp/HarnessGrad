@@ -1,5 +1,6 @@
 import { removedComponents } from '../../../../../customization/src/component-selection.ts';
 import type { EvaluationPolicy, FileTask, Harness, Run, RunSummary, Skill, StartRequest, Status } from '../../../../../customization/contract';
+import { sameFileBytes } from './fileTransport.ts';
 
 type FileEvaluator = NonNullable<FileTask['evaluators']>[string];
 export type FileRow = { name: string; content: string; encoding?: 'base64'; evaluator?: FileEvaluator };
@@ -94,6 +95,16 @@ export function initialInput({ parent, omitSkill, reuseSkill, clarify }: Edit) {
 
 export type Draft = ReturnType<typeof initialInput>;
 
+// Match the service's caseKey. Expected outputs and grading rules aren't inputs.
+function sameInputs(left: FileRow[], right: FileRow[]) {
+  if (left.length !== right.length) return false;
+  const files = new Map(left.map(row => [row.name, row]));
+  return right.every(row => {
+    const prior = files.get(row.name);
+    return prior && sameFileBytes(prior, row);
+  });
+}
+
 export function checkIssue({ checks, trial, files, policy, expected }: Draft) {
   if (files) {
     if (!trial.trim()) return 'trial';
@@ -106,21 +117,18 @@ export function checkIssue({ checks, trial, files, policy, expected }: Draft) {
     if (policy === 'specified' && !(trial.trim() && (expected.trim() || files))) return 'specified';
     return;
   }
-  const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/gu, ' ').trim();
-  const identity = (prompt: string, files?: FileDraft) => JSON.stringify([normalize(prompt),
-    (files?.inputs ?? []).map(({ name, content, encoding }) => [name, content, encoding ?? 'utf8'])
-      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]);
-  const seen = new Set([identity(trial, files)]);
+  const seen = new Map<string, FileRow[][]>([[trial, [files?.inputs ?? []]]]);
   for (const check of checks) {
-    const prompt = normalize(check.prompt);
-    if (!prompt || (!check.expected.trim() && !check.files)) return 'incomplete';
+    if (!check.prompt.trim() || (!check.expected.trim() && !check.files)) return 'incomplete';
     if (check.files) {
       const issue = fileIssue(check.files);
       if (issue) return issue;
     }
-    const key = identity(prompt, check.files);
-    if (seen.has(key)) return 'duplicate';
-    seen.add(key);
+    const prior = seen.get(check.prompt) ?? [];
+    const inputs = check.files?.inputs ?? [];
+    if (prior.some(rows => sameInputs(rows, inputs))) return 'duplicate';
+    prior.push(inputs);
+    seen.set(check.prompt, prior);
   }
 }
 

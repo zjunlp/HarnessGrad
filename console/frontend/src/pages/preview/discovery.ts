@@ -4,6 +4,12 @@ export const discoveryPath = '/api/preview/discovery';
 export const sourcesPath = discoveryPath + '/settings';
 export const sourcesSaved = 'preview-plugin-sources-saved';
 
+// An omitted provider leaves ambiguous slash-separated terms unsent. Never
+// expand automatic routing into an explicit list of enabled platforms.
+export function searchRequest(query: string, provider: string) {
+  return { query: query.trim(), ...(provider && { providers: [provider] }) };
+}
+
 export function fromProvider(candidates: DiscoveryCandidate[], provider?: Provider) {
   if (!provider) return candidates;
   return candidates.filter(item => item.listing.provider === provider

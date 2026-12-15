@@ -37,16 +37,16 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
   return <section className="preview-fields" aria-labelledby={questionId + '-label'}>
     <div className="flex flex-wrap items-center gap-2">
       <label className="field__label" id={questionId + '-label'} htmlFor={questionId}>
-        {validation ? t('Private validation input', '独立验收输入') + label : t('Test input', '试用输入')}
+        {validation ? t('Private validation input', '验收题输入') + label : t('Test input', '试用输入')}
       </label>
       {remove && <Remove onClick={remove} disabled={busy} label={validation
-        ? t('Remove private check', '移除独立验收') + label : t('Remove test input', '移除试用输入')} />}
+        ? t('Remove private check', '移除验收题') + label : t('Remove test input', '移除试用输入')} />}
     </div>
     {ordinal === 1 && <p className="field__hint" id={questionId + '-hint'}>
-      {validation ? t('These checks are withheld during customization. The answering model cannot see the expected results.',
-        '验收题不参与定制，答题模型看不到预期结果。')
-        : draft.policy === 'repair' ? t('Enter a failing task. Add a different passing case to check for regressions.',
-          '填写出错的任务，再用另一条原先通过的验收题检查有无退步。')
+      {validation ? t('The customization agent cannot see these checks. The answering model cannot see expected results. You can reuse the prompt with different input files.',
+        '定制 Agent 看不到验收题，答题模型看不到预期结果。输入文件不同时，可以沿用同一题面。')
+        : draft.policy === 'repair' ? t('Enter the failing task. You can also add a different case that used to pass to check for regressions.',
+          '填写出错的任务。也可另加一条原先通过的验收题，检查有无退步。')
         : files ? t('The answering environment gets the task, inputs and output paths. Expected contents and comparison rules stay private.',
           '答题环境只收到任务、输入文件和交付路径。预期内容与判定规则对答题模型保密。')
         : required ? t('Both versions get this input. The example can be used for development. Components stay fixed.',
@@ -66,7 +66,9 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
     {!files && <>
       <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
         <label htmlFor={answerId} className="field__label">{validation ? t('Expected result for validation', '验收预期结果') + label
-          : t('Expected result (optional)', '试用预期结果（选填）')}</label>
+          : draft.policy === 'specified' && !draft.checks.length
+            ? t('Expected result (or add a private check)', '试用预期结果（也可另加验收题）')
+            : t('Expected result (optional)', '试用预期结果（选填）')}</label>
         <label className="inline-flex items-center gap-1.5 text-xs text-muted">
           <input type="checkbox" id={validation ? 'preview-validation-exact' + suffix : 'preview-exact'}
             disabled={busy || !expected.trim()} checked={exact}

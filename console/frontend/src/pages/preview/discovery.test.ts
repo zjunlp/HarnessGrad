@@ -6,8 +6,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { runnerImport } from 'vite';
 import type { DiscoveryCandidate, DiscoverySettings, Listing } from '../../../../../customization/src/discovery-contract';
 import type { RegistryInspection } from '../../../../../customization/src/registry-contract';
-import { fromProvider, listingUrl, prepareSources } from './discovery.ts';
+import { fromProvider, listingUrl, prepareSources, searchRequest } from './discovery.ts';
 import { selectedPaths } from './registryInspection.ts';
+
+test('automatic searches omit providers, leaving slash routing and privacy checks to the server', () => {
+  for (const query of ['CSV JSON', 'CSV/JSON', 'owner/repo', 'https://github.com/team/project/tree/main/docs']) {
+    assert.deepEqual(searchRequest('  ' + query + ' ', ''), { query });
+    for (const provider of ['github', 'skillnet', 'skills-sh']) {
+      assert.deepEqual(searchRequest(query, provider), { query, providers: [provider] });
+    }
+  }
+});
 
 test('plugin sources can be turned off without losing either marketplace format or its revision', () => {
   const draft: DiscoverySettings = {

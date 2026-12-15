@@ -10,7 +10,7 @@ import type { DiscoveryCandidate, DiscoverySearch, DiscoverySettings, Provider }
 import DiscoverySettingsDialog from './DiscoverySettingsDialog';
 import DiscoveryInspectionDialog from './DiscoveryInspectionDialog';
 import DiscoverySource from './DiscoverySource';
-import { discoveryPath, fromProvider, providerName, sourcesPath, sourcesSaved } from './discovery';
+import { discoveryPath, fromProvider, providerName, searchRequest, sourcesPath, sourcesSaved } from './discovery';
 import { problem } from './service';
 
 export function DiscoveryResults({ result, onInspect }: {
@@ -99,9 +99,8 @@ export default function DiscoveryPanel({ runId, onManage }: { runId: string; onM
     setBusy(true);
     resetResults();
     try {
-      const data = await postJson<DiscoverySearch>(discoveryPath + '/search', {
-        query: query.trim(), ...(provider && { providers: [provider] }),
-      }, { signal: controller.signal });
+      const data = await postJson<DiscoverySearch>(discoveryPath + '/search', searchRequest(query, provider),
+        { signal: controller.signal });
       if (!controller.signal.aborted) setResult(data);
     } catch (reason) {
       if (!controller.signal.aborted) setError(problem(reason, t('Could not search these sources.', '未能检索这些来源。')));
@@ -114,13 +113,14 @@ export default function DiscoveryPanel({ runId, onManage }: { runId: string; onM
   return <section className="grid min-w-0 gap-4 text-sm [overflow-wrap:anywhere]" id="preview-discovery">
     <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void search(); }}>
       <SearchInput id="preview-discovery-query" className="min-w-0 grow basis-64" label={t('Search public plugins', '搜索公开插件')}
-        placeholder={provider === 'github' ? 'https://github.com/owner/repo'
-          : provider ? t('Public keywords', '公开关键词') : t('Keywords or GitHub URL', '关键词或 GitHub 地址')}
+        placeholder={provider === 'github' ? t('owner/repo or GitHub URL', 'owner/repo 或 GitHub 网址')
+          : provider || !enabled.includes('github') ? t('Public keywords', '公开关键词')
+            : t('Public keywords or full GitHub URL', '公开关键词或完整 GitHub 网址')}
         value={query} disabled={busy}
         onChange={value => { setQuery(value); resetResults(); }} />
       <Select value={provider} disabled={busy || !enabled.length} aria-label={t('Search source', '搜索来源')}
         onValueChange={value => { setProvider(value); resetResults(); }}
-        options={[{ value: '', label: t('All enabled sources', '所有已启用来源') },
+        options={[{ value: '', label: t('Automatic source selection', '自动选择来源') },
           ...enabled.map(value => ({ value, label: providerName(value, t) }))]} />
       <button type="submit" className="btn btn--primary" id="preview-discovery-search"
         disabled={busy || !enabled.length || !query.trim() || sources.refreshing || !!sources.error}>
@@ -135,8 +135,15 @@ export default function DiscoveryPanel({ runId, onManage }: { runId: string; onM
       <button type="button" className="btn btn--sm" onClick={sources.refresh}>{t('Retry', '重试')}</button>
     </div> : !sources.data || sources.refreshing ? <Skeleton label={t('Loading sources…', '正在读取来源…')} />
       : !enabled.length ? <p className="text-muted">{t('Enable a plugin source to start searching.', '请在插件来源中启用至少一个来源。')}</p>
-        : <p className="text-xs text-muted">{t('Search terms can be sent to public sources. Omit private information.',
-          '关键词可能发送到公开来源，请勿填写私密信息。')}</p>}
+        : <p className="text-xs text-muted">
+          {provider === 'github' ? t('Use a public repository, folder or SKILL.md URL.',
+            '支持公开 GitHub 仓库、子目录和 SKILL.md 的网址。')
+            : !provider && enabled.includes('github')
+              ? t('Separate keywords with spaces. For owner/repo, select GitHub.',
+                '多个关键词用空格分隔。输入 owner/repo 时请选择 GitHub。')
+              : t('Separate keywords with spaces.', '多个关键词用空格分隔。')}{' '}
+          {t('Public sources may receive queries. Omit private information.', '查询可能发给公开来源，请勿填写私密信息。')}
+        </p>}
     {sources.data?.manualSkillNet && enabled.includes('skillnet') && (!provider || provider === 'skillnet') &&
       <p className="text-xs text-warn">{provider ? t('SkillNet will receive your query over unencrypted HTTP. Check the GitHub source before importing.',
         'SkillNet 将通过明文 HTTP 接收关键词，导入前请核对 GitHub 来源。') :

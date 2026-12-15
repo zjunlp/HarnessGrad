@@ -9,8 +9,8 @@ type Plan = NonNullable<Run['evaluationPlan']>;
 function Requirement({ row, run }: { row: Coverage; run: Run }) {
   const { t } = useI18n();
   const label = {
-    passed: t('Related cases passed', '相关用例通过'),
-    failed: t('Case failed', '有用例未通过'),
+    passed: t('Requirement met', '已满足'),
+    failed: t('Requirement not met', '未满足'),
     unverified: t('Unverified', '未核实'),
     missing: t('Not tested', '缺测'),
   }[row.status];
@@ -28,8 +28,8 @@ function Requirement({ row, run }: { row: Coverage; run: Run }) {
         {row.independent.includes(id) ? t('Independent case ', '独立用例 ') : t('Case ', '用例 ')}{id}
       </button>)}
       {row.status === 'missing' && <span>{t(
-        'Add an acceptance case for this requirement with its expected result.',
-        '请为此要求补充验收输入和预期结果。',
+        'You can add a check with an expected result for this requirement.',
+        '可为此要求补充验收输入和预期结果。',
       )}</span>}
       {row.checks.length > 0 && !row.independent.length && <span>{t(
         'No independent case for this requirement', '此要求尚无独立用例',

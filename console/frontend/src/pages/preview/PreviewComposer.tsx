@@ -143,8 +143,9 @@ export default function PreviewComposer(props: ComposerProps) {
       : issue ? {
         specified: t('Add a private check or a trial with an expected result.', '请添加验收题，或填写试用输入和预期结果。'),
         repair: t('Enter the task that previously failed.', '请在试用输入中填写需要修复的任务。'),
-        incomplete: t('Fill in the private input and expected result.', '请填写独立验收的输入和预期结果。'),
-        duplicate: t('Use a different task or input files for each check.', '请为每条验收更换题目或输入文件。'),
+        incomplete: t('Fill in the private input and expected result.', '请填写验收题的输入和预期结果。'),
+        duplicate: t('A check repeats a trial or another check. Change the prompt or input files. Changing only the expected result still repeats the input.',
+          '验收题与试用题或另一条验收题输入相同。请更换题面或输入文件，只改预期结果仍是同一输入。'),
         trial: t('Describe the file task.', '请在试用输入中说明要完成的文件任务。'),
         output: t('Add an expected output file.', '请添加预期文件。'),
         path: t('Use a relative file name with no hidden paths.', '请填写文件名或相对路径，不能使用隐藏路径。'),
@@ -247,7 +248,7 @@ export default function PreviewComposer(props: ComposerProps) {
         <textarea id="preview-reply" className="textarea text-sm" autoFocus rows={3} required value={draft.reply}
           readOnly={busy} onChange={event => update({ reply: event.currentTarget.value })}
           placeholder={t('Your answer becomes part of the goal. Use the private check fields for validation.',
-            '回答会写入需求。验收题和答案请单独填在“独立验收”中。')} />
+            '回答会写入需求。验收题和答案请单独填在“验收题”中。')} />
       </label>}
       {reuseSkill && draft.reference && !contrast && <details className="text-sm text-muted">
         <summary>{t('Keep the reference from this version', '沿用此版本的参考资料')}</summary>

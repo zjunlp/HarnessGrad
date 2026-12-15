@@ -85,7 +85,7 @@ export default function DiscoverySettingsDialog({ onClose }: { onClose: () => vo
           <span>{providerName(provider, t)}
             {provider === 'skillnet' && draft.manualSkillNet && <span className="ms-1 inline-block text-xs text-muted">{t('Manual HTTP search only', '仅手动 HTTP 搜索')}</span>}
             {provider === 'mcp' && <span className="ms-1 inline-block text-xs text-muted">{t('Listings only', '仅展示')}</span>}
-            {provider === 'github' && <span className="ms-1 inline-block text-xs text-muted">{t('Repository URL', '仓库地址')}</span>}
+            {provider === 'github' && <span className="ms-1 inline-block text-xs text-muted">{t('Open by URL or owner/repo', '网址或 owner/repo 直达')}</span>}
           </span>
         </label>)}
       </fieldset>

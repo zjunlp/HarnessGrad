@@ -107,12 +107,25 @@ test('multiple private checks retain independent matching rules and order on cla
   assert.ok(!('additionalValidations' in only));
 });
 
-test('rejects incomplete private rows and overlap with the trial or another private row', () => {
+test('rejects empty private rows and exact repeats of the trial or another private row', () => {
   const draft = initialInput({ parent, clarify: true });
   const check = draft.checks[0];
   assert.equal(checkIssue({ ...draft, checks: [check, { ...check, prompt: 'other', expected: ' ' }] }), 'incomplete');
-  assert.equal(checkIssue({ ...draft, checks: [check, { ...check, prompt: '  held-out-42  ' }] }), 'duplicate');
-  assert.equal(checkIssue({ ...draft, checks: [check, { ...check, prompt: 'Ｂ\n   A' }] }), 'duplicate');
+  assert.equal(checkIssue({ ...draft, checks: [{ ...check, prompt: ' \t\n ' }] }), 'incomplete');
+  assert.equal(checkIssue({ ...draft, checks: [{ ...check, prompt: draft.trial }] }), 'duplicate');
+  assert.equal(checkIssue({ ...draft, checks: [check, { ...check, expected: 'other', exact: false }] }), 'duplicate');
+});
+
+test('the complete prompt stays byte-for-byte intact in trial and validation inputs', () => {
+  const edit = { parent, clarify: true };
+  const draft = initialInput(edit);
+  const prompts = ['  held-out-42  ', 'Ｂ A', 'B  A', 'B\nA', 'B\r\nA', 'B\tA', 'B A.', 'B A。', 'B A ', ' B A',
+    'b A', 'e\u0301', 'é', '{"a":1,"b":2}', '{"b":2,"a":1}'];
+  const checks = [draft.checks[0], ...prompts.map((prompt, i) => ({ ...draft.checks[0], key: i + 1, prompt }))];
+  assert.equal(checkIssue({ ...draft, checks }), undefined);
+  const request = startRequest({ ...draft, checks }, edit, version, '');
+  assert.equal(request.trial, draft.trial);
+  assert.deepEqual(request.additionalValidations?.map(row => row.prompt), prompts);
 });
 
 const { canResume, finished, newest, elapsedTime, runClock } =
@@ -161,11 +174,42 @@ test('file tasks preserve names and line endings and isolate private files from 
 });
 
 test('duplicate detection ignores output changes and input order but allows different file contents', () => {
-  const prior = { ...parent, fileTask: trialFiles, validation: { prompt: ' Ｂ  A ', expected: '', fileTask: privateFiles } };
+  const prior = { ...parent, fileTask: trialFiles, validation: { prompt: parent.trial!, expected: '', fileTask: privateFiles } };
   const draft = initialInput({ parent: prior, clarify: true });
   assert.equal(checkIssue(draft), undefined);
   draft.checks[0].files!.inputs = draft.files!.inputs.slice().reverse();
   assert.equal(checkIssue(draft), 'duplicate');
+  draft.checks[0].prompt = ' Ｂ  A ';
+  assert.equal(checkIssue(draft), undefined);
+});
+
+test('file identity uses exact paths and original bytes, including across text and binary modes', () => {
+  const inputs = { 'data/events.json': '{"a":1,"b":2}', 'order.txt': '\uFEFF升序\r\n' };
+  const task = { ...trialFiles, inputs };
+  const prior = { ...parent, fileTask: task, validation: { prompt: parent.trial!, expected: '', fileTask: task } };
+  const draft = initialInput({ parent: prior, clarify: true });
+  const [json, text] = draft.files!.inputs;
+  const binary = { ...text, content: Buffer.from(text.content).toString('base64'), encoding: 'base64' as const };
+  const files = draft.checks[0].files!;
+  files.inputs = [binary, json];
+  assert.equal(checkIssue(draft), 'duplicate');
+  for (const changed of [
+    [binary, { ...json, content: '{"b":2,"a":1}' }],
+    [binary, { ...json, content: '{"a": 1,"b":2}' }],
+    [text, { ...json, name: 'data/Events.json' }],
+    [json, { ...text, content: '\uFEFF升序\n' }],
+    [json, { ...text, content: '升序\r\n' }],
+    [json, { ...binary, content: 'AA==' }],
+    [json],
+  ]) {
+    files.inputs = changed;
+    assert.equal(checkIssue(draft), undefined);
+    assert.equal(checkIssue({ ...draft, checks: [...draft.checks, { ...draft.checks[0], key: 2 }] }), 'duplicate');
+  }
+  files.inputs = [json, text];
+  draft.files!.inputs = [binary, json];
+  assert.equal(checkIssue(draft), 'duplicate');
+  assert.equal(startRequest(draft, {}, version, '').fileTask?.inputs['order.txt'], binary.content);
 });
 
 test('file tasks require a prompt and unique output paths, with optional inputs', () => {

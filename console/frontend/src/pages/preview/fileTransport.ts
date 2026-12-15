@@ -18,6 +18,14 @@ function decode(value: string) {
   return bytes;
 }
 
+// A binary upload and UTF-8 text can produce exactly the same input file.
+// Only re-encode when the two representations differ.
+export function sameFileBytes(left: FileRow, right: FileRow) {
+  if (left.encoding === right.encoding) return left.content === right.content;
+  const [bytes, text] = left.encoding ? [left, right] : [right, left];
+  return bytes.content === encode(new TextEncoder().encode(text.content));
+}
+
 function utf8(bytes: Uint8Array) {
   if (bytes.includes(0)) throw new Error();
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
