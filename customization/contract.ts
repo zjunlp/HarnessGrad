@@ -253,6 +253,7 @@ export interface AgentStep {
   tool: string
   summary: string
   startedAt: number
+  catalogRead?: { id: string; path: string }
   endedAt?: number
   outcome?: 'done' | 'error' | 'waiting'
   detail?: string

@@ -914,6 +914,10 @@ test('history is opt-in, and withdrawing an inspected release leaves the session
   const run = await completed(flow.start({ ...example, policy: 'trial' }).id)
   assert.equal(run.stage, 'ready', run.error)
   assert.equal(run.skills![0].origin?.id, current.id)
+  assert.deepEqual(
+    run.steps?.flatMap((s) => s.catalogRead ?? []),
+    [{ id: old.id, path: 'SKILL.md' }],
+  )
   assert.ok(!(await visible('?includeHistory=1')).body.includes(old.id))
 })
 

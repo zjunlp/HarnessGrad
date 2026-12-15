@@ -297,10 +297,31 @@ export function acceptanceChecks(options: Options): AgentTool[] {
     ),
     tool(
       'inspect_research',
-      '核对主 Agent 定制时实际成功的资料下载和阅读。省略 sourceId 列出来源，指定编号查记录。仅凭记录不能推断采用了资料。用 inspect_citation 按 evidenceId 查原文和引用。',
-      { sourceId: name },
+      '核对主 Agent 的实际查阅记录。catalog=true 核对成功打开的插件版本和文件。查网页时省略 sourceId 列出来源，指定编号查记录。传 conditionIds 登记证据。查阅不能证明采用，插件复用请查 inspect_component。',
+      { sourceId: name, catalog: { type: 'boolean' } },
       [],
-      async ({ sourceId }) => {
+      async ({ sourceId, catalog = false, conditionIds }) => {
+        if (typeof catalog !== 'boolean' || (catalog && sourceId !== undefined))
+          return { error: '查插件请用 catalog=true，查网页资料请单独使用 sourceId。' }
+        if (catalog) {
+          const records = (run.steps ?? []).flatMap(({ tool, outcome, endedAt, catalogRead }) => {
+            if (
+              !catalogRead ||
+              outcome !== 'done' ||
+              endedAt === undefined ||
+              (tool !== 'inspect_skill' && tool !== 'read_skill_file')
+            )
+              return []
+            return [{ tool, at: endedAt, catalogId: catalogRead.id, path: catalogRead.path }]
+          })
+          return {
+            ...(records.length &&
+              Array.isArray(conditionIds) && {
+                summary: '已核对主 Agent 打开插件正文或附件的记录。',
+              }),
+            data: { records },
+          }
+        }
         if (sourceId !== undefined && (typeof sourceId !== 'string' || !sourceId.trim()))
           return { error: '请使用本次定制保存的资料编号。' }
         const records = await researchReceipts(run, signal, sourceId)

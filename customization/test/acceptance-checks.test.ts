@@ -190,6 +190,39 @@ test('audits the locked catalog version without exposing source paths or treatin
   assert.doesNotMatch(JSON.stringify([space.proofs, list]), /private\/location/)
 })
 
+test('catalog evidence only reports completed author reads and keeps the selected version separate', async (t) => {
+  const { run, call, space } = fixture(t)
+  const args = { catalog: true, conditionIds }
+  const step = {
+    tool: 'inspect_skill',
+    summary: 'private-notes',
+    detail: 'private-reason',
+    startedAt: 1,
+    endedAt: 2,
+    outcome: 'done' as const,
+    catalogRead: { id: 'old@1', path: 'SKILL.md' },
+  }
+  run.steps = [
+    { ...step, tool: 'search_skills' },
+    { ...step, outcome: 'error' },
+    { ...step, endedAt: undefined },
+    { ...step, catalogRead: undefined },
+  ]
+  assert.deepEqual(await call('inspect_research', args), { records: [] })
+  assert.equal(space.proofs.length, 0)
+  run.steps.push(step, { ...step, tool: 'read_skill_file', catalogRead: { id: 'old@1', path: 'guide.md' } })
+  assert.ok((await call('inspect_research', { ...args, sourceId: 'web' })).error)
+  const report = await call('inspect_research', args)
+  assert.deepEqual(report.records, [
+    { tool: 'inspect_skill', at: 2, catalogId: 'old@1', path: 'SKILL.md' },
+    { tool: 'read_skill_file', at: 2, catalogId: 'old@1', path: 'guide.md' },
+  ])
+  assert.equal(report.proof.status, 'uncertain')
+  assert.doesNotMatch(JSON.stringify(report), /private-|Never auto-execute/)
+  assert.deepEqual(await call('inspect_research', args), report)
+  assert.equal(space.proofs.length, 1)
+})
+
 test('identical observations reuse their proof across resume, independent of condition order', async (t) => {
   const { call, open, space, logs, run } = fixture(t)
   space.conditions.push({ ...space.conditions[0], id: 'c2' })

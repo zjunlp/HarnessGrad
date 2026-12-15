@@ -733,6 +733,20 @@ export async function coordinate(ctx: Context) {
           typeof result === 'object' &&
           ('error' in result || ('ok' in result && result.ok === false))
         step.outcome = failed ? 'error' : 'done'
+        // The description is free text. Only the successful catalog tools
+        // can attest which version and relative file the author opened.
+        if (
+          !failed &&
+          (t.name === 'inspect_skill' || t.name === 'read_skill_file') &&
+          typeof args.id === 'string' &&
+          result &&
+          typeof result === 'object' &&
+          'name' in result &&
+          typeof result.name === 'string'
+        ) {
+          const read = { id: args.id, path: t.name === 'inspect_skill' ? 'SKILL.md' : result.name }
+          if (!privateContent(read, request.model.apiKey)) step.catalogRead = read
+        }
         const summary = observation(t.name, result)
         if (!privateContent(summary, request.model.apiKey)) step.result = summary
         if (!result || typeof result !== 'object' || Array.isArray(result)) return result
