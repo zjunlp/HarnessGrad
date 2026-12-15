@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { useResource } from '../../core/resources';
 import type { ResearchEvidence, ResearchFinding, Run, Source } from '../../../../../customization/contract';
 import { useI18n } from '../../core/preferences';
 import { runsPath } from './service';
@@ -10,7 +12,7 @@ function sourceHref(value?: string) {
   } catch { /* The saved excerpt can still be read offline. */ }
 }
 
-function SourceLink({ run, source }: { run: Run; source: Source }) {
+export function SourceLink({ run, source }: { run: Run; source: Source }) {
   const { t } = useI18n();
   const href = sourceHref(source.url);
   return <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -24,8 +26,21 @@ function SourceLink({ run, source }: { run: Run; source: Source }) {
   </div>;
 }
 
+export function SavedPassage({ evidence, run }: { evidence: ResearchEvidence; run: Run }) {
+  const { t } = useI18n();
+  const url = runsPath + '/' + encodeURIComponent(run.id) + '/passages/' + encodeURIComponent(evidence.id);
+  const passage = useResource<{ text: string }>(url);
+  if (passage.error) return <div role="alert" className="flex flex-wrap items-baseline gap-2 text-warn">
+    {t('Saved passage unavailable', '无法读取已保存的正文片段')}
+    <button type="button" className="text-accent-ink hover:underline" onClick={() => passage.refresh()}>{t('Retry', '重试')}</button>
+  </div>;
+  if (!passage.data) return <span role="status">{t('Loading passage…', '正在读取正文…')}</span>;
+  return <p className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-ink" tabIndex={0}>{passage.data.text}</p>;
+}
+
 function Evidence({ evidence, run }: { evidence: ResearchEvidence; run: Run }) {
   const { t } = useI18n();
+  const [open, setOpen] = useState(false);
   const { kind, sourceId, sourceIds, offset, length, title, url, excerpt } = evidence;
   const sources = run.sources ?? [];
   const source = sourceId ? sources.find(item => item.id === sourceId)
@@ -37,10 +52,11 @@ function Evidence({ evidence, run }: { evidence: ResearchEvidence; run: Run }) {
   return <div className="grid min-w-0 gap-1 text-xs text-muted" data-evidence={evidence.id}>
     <span>{label}{offset !== undefined && length !== undefined && <code className="ms-2">{offset} + {length} B</code>}</span>
     {kind !== 'analysis' && <SourceLink run={run} source={source ?? { title, url: url ?? '', excerpt }} />}
-    <details>
+    <details onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-accent-ink">{t('View saved evidence', '查看已保存依据')}</summary>
       <div className="mt-1 grid gap-1.5">
-        <p className="whitespace-pre-wrap text-ink">{excerpt}</p>
+        {kind === 'passage' ? open && <SavedPassage run={run} evidence={evidence} />
+          : <p className="whitespace-pre-wrap text-ink">{excerpt}</p>}
         {kind === 'analysis' && evidence.code && <details>
           <summary>{t('Analysis code', '分析代码')}</summary>
           <pre className="max-h-52 overflow-auto whitespace-pre-wrap">{evidence.code}</pre>
