@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Skill } from '../contract.ts'
 
 // A bare activity label comes from this fixed vocabulary. A script path or
@@ -8,24 +9,67 @@ export function isGenericCommandLabel(value: string) {
   return labels.has(value)
 }
 
+// The exit code belongs to the script only if this is the entire command.
+// A quoted heredoc is opaque data. An unquoted one can run substitutions or
+// fold a backslash-newline into an earlier terminator.
+function pythonHeader(command: string) {
+  const newline = command.indexOf('\n')
+  if (newline < 0) return command
+  if (newline === command.length - 1) return command.slice(0, newline)
+  const line = command.slice(0, newline)
+  const input = /<<[ \t]*(['"]?)([A-Za-z_][A-Za-z_0-9]*)\1[ \t]*$/.exec(line)
+  if (!input) return
+  const header = line.slice(0, input.index)
+  if (/[ \t][0-9]+$/.test(header)) return // Explicit file descriptor.
+  const data = command.slice(newline, command.endsWith('\n') ? -1 : undefined)
+  const end = '\n' + input[2]
+  if (!data.endsWith(end) || data.includes(end + '\n')) return
+  if (!input[1] && /[$`]|\\\n/.test(data)) return
+  return header
+}
+
+// Used only in memory to match a relative-path command with its workdir.
+export function commandId(command: string) {
+  return createHash('sha256').update(command.replace(/^[ \t]+/, '')).digest('hex')
+}
+
+type Installed = Pick<Skill, 'name' | 'files'>[]
+
+export function commandLabel(raw: string, skills: Installed) {
+  return commandEvidence(raw, skills).command
+}
+
 // Codex renders a shell invocation as e.g. /bin/bash -lc 'python3 …'.
 // Only attribute a script to Python when it is the literal first operand.
 // Never copy arguments, inline code or output into the public activity log.
-export function commandLabel(raw: string, skills: Pick<Skill, 'name' | 'files'>[]) {
+export function commandEvidence(raw: string, skills: Installed): { command: string, relative?: string } {
   const wrapper = raw.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -l?c (['"])([\s\S]*)\1$/)
-  const inner = (wrapper?.[2] ?? raw).replace(/^[ \t]+/, '')
+  let inner = (wrapper?.[2] ?? raw).replace(/^[ \t]+/, '')
   const tool = inner.match(/^(?:\/bin\/)?([^ \t\n]+)(?=[ \t]|$)/)?.[1]
-  if (!tool || !isGenericCommandLabel(tool)) return 'shell'
-  if (tool !== 'python3' && tool !== 'cat') return tool
+  if (!tool || !isGenericCommandLabel(tool)) return { command: 'shell' }
+  const generic = { command: tool }
+  if (tool !== 'python3' && tool !== 'cat') return generic
+  // Accept a single shell word as the wrapper payload. Codex escapes JSON
+  // quotes when it renders a command containing a single-quoted delimiter.
+  if (wrapper?.[1] === "'" && inner.includes("'")) return generic
+  if (wrapper?.[1] === '"') {
+    if (/["\\$`]/.test(inner.replace(/\\["\\]/g, ''))) return generic
+    inner = inner.replace(/\\(["\\])/g, '$1')
+  }
+  const header = tool === 'python3' ? pythonHeader(inner) : inner
   // Shell operators, expansions and ambiguous quoting only get the tool name.
-  if ((wrapper && inner.includes(wrapper[1])) || /[^\p{L}\p{M}\p{N}._/+=:@%,'"\t -]/u.test(inner)) return tool
-  const operand = inner.split(/[ \t]+/, 2)[1]?.replace(/^(['"])(.+)\1$/, '$2')
-  const match = operand?.match(/^(?:\/work\/|\.\/)?\.agents\/skills\/([a-z0-9-]+)\/(.+)$/)
-  if (!match) return tool
+  if (!header || /[^\p{L}\p{M}\p{N}._/+=:@%,'"\t -]/u.test(header)) return generic
+  if (/['"]/.test(header.replace(/'[^']*'|"[^"]*"/g, ''))) return generic
+  const operand = header.split(/[ \t]+/, 2)[1]?.replace(/^(['"])(.+)\1$/, '$2')
+  if (!operand) return generic
+  const match = operand.match(/^(?:\/work\/|\.\/)?\.agents\/skills\/([a-z0-9-]+)\/(.+)$/)
+  if (!match) return generic
   const [, name, file] = match
   const skill = skills.find(item => item.name === name)
-  if (!skill) return tool
-  if (tool === 'cat') return file === 'SKILL.md' ? 'cat ' + skill.name + '/SKILL.md' : tool
-  if (!/^scripts\/.+\.py$/.test(file) || !Object.hasOwn(skill.files ?? {}, file)) return tool
-  return 'python3 ' + skill.name + '/' + file
+  if (!skill) return generic
+  if (tool === 'cat') {
+    if (file !== 'SKILL.md') return generic
+  } else if (!/^scripts\/.+\.py$/.test(file) || !Object.hasOwn(skill.files ?? {}, file)) return generic
+  const command = tool + ' ' + skill.name + '/' + file
+  return operand.startsWith('/work/') ? { command } : { command, relative: commandId(inner) }
 }

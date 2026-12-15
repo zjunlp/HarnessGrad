@@ -141,6 +141,22 @@ test('Pi uses native Skill discovery, a private terminal and read-only file inpu
   )
 })
 
+test('Pi reports a script consuming stdin independently of Skill reads', native, async (t) => {
+  const path = '.agents/skills/sum-report/scripts/sum.py'
+  const calls = [
+    { name: 'read', args: { path } },
+    { name: 'bash', args: { command: `python3 ${path} <<'JSON'\n{"value": "private-stdin"}\nJSON` } },
+  ]
+  const { input, activities } = await fixture(t, (res, n) => reply(res, n, calls[n - 1]))
+  const script = 'import json, sys\nassert json.load(sys.stdin)["value"] == "private-stdin"\nprint("private-output")'
+  const result = await runPiActor({ ...input, skills: [{ ...skill, files: { 'scripts/sum.py': script } }] })
+  assert.deepEqual(result.skillReads, [])
+  assert.deepEqual(result.executions, [
+    { kind: 'python', component: 'sum-report', entry: 'scripts/sum.py', status: 'succeeded' },
+  ])
+  assert.doesNotMatch(JSON.stringify([activities, result]), /private-|local-model-fixture-key|json\.load/)
+})
+
 test(
   'Pi distinguishes a baseline, metadata discovery and explicit native Skill expansion',
   native,

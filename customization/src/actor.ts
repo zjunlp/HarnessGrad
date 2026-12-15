@@ -8,7 +8,7 @@ import { json } from 'node:stream/consumers'
 import { requestProgress } from './actor-stream.ts'
 import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
-import { commandLabel } from './command-label.ts'
+import { commandEvidence, commandId } from './command-label.ts'
 import { bubblewrap, installations } from './codex.ts'
 import { codexMcpConfig, mcpServerId } from './codex-mcp.ts'
 import type { Model } from './config.ts'
@@ -32,7 +32,7 @@ export type ActorInput = {
 type ActorResult = Omit<Answer, 'durationMs'>
 type Execution = NonNullable<Answer['executions']>[number]
 
-// commandLabel has already reduced the command to an installed, literal
+// commandEvidence has already reduced the command to an installed, literal
 // script operand. Never include argv, tool output or the original command.
 export function scriptExecution(label: string, code: number | null, failed: boolean): Execution | undefined {
   const match = label.match(/^python3 ([a-z0-9-]+)\/(scripts\/.+\.py)$/)
@@ -116,7 +116,26 @@ function observedSkill(items: InputItem[], skill: Skill) {
 }
 
 type AdvertisedTool = { type: string, name: string, tools?: AdvertisedTool[] }
-type RelayState = { started: boolean, skills: Skill[], reads: Set<string>, tools: Set<string>, failure?: string }
+type RelayState = {
+  started: boolean, skills: Skill[], reads: Set<string>, tools: Set<string>,
+  projectCommands: Map<string, boolean>, failure?: string,
+}
+
+// Codex's completed command event omits workdir. Match relative operands to
+// the tool arguments seen in the relay without retaining private command text.
+function observeWorkdirs(items: InputItem[], projectCommands: Map<string, boolean>) {
+  for (const item of items) {
+    if (item.type !== 'function_call' || item.name !== 'exec_command' || !item.arguments) continue
+    try {
+      const { cmd, workdir = '/work' } = JSON.parse(item.arguments)
+      if (typeof cmd !== 'string' || !cmd.includes('.agents/skills/')) continue
+      const id = commandId(cmd)
+      // Identical invocations from different directories are ambiguous.
+      const project = ['/work', '/work/', '.', './'].includes(workdir)
+      projectCommands.set(id, project && projectCommands.get(id) !== false)
+    } catch { /* Incomplete tool arguments cannot establish a working directory. */ }
+  }
+}
 
 // Only the host knows the provider URL and credentials. The nested
 // command sandbox cannot open sockets. Never forward a guest header or redirect.
@@ -133,6 +152,7 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
       }
       if (!state.started) onActivity('正在处理试用任务。')
       state.started = true
+      observeWorkdirs(body.input, state.projectCommands)
       // Never use a model-supplied tool name as a label unless Codex itself
       // advertised that tool in this session's native MCP namespace.
       for (const tool of body.tools ?? []) {
@@ -247,8 +267,10 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   let completed = false
   let report: ReturnType<typeof artifactReport>
   let invalid = false
-  const commands: NonNullable<Answer['commands']> = []
-  const executions: Execution[] = []
+  const events: (Execution | { command: string, exitCode: number | null, failed: boolean, relative?: string })[] = []
+  function reportCommand(command: string, exitCode: number | null) {
+    if (!signal.aborted) onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
+  }
   for await (const line of createInterface({ input: child.stdout })) {
     // Consume only completed answer events. Never return stderr, raw command
     // output, intermediate messages, or provider reasoning to the preview.
@@ -263,19 +285,17 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
         const failed = item.status === 'failed' || item.error || item.result?.isError || item.result?.is_error
         const status = failed ? 'failed' : item.status === 'completed' && item.result ? 'succeeded' : 'unknown'
         if (service && state.tools.has('mcp__' + item.server + '/' + item.tool))
-          executions.push({ kind: 'mcp', component: service.name, entry: item.tool, status })
+          events.push({ kind: 'mcp', component: service.name, entry: item.tool, status })
         if (service && status === 'succeeded' && !state.reads.has(service.name)) {
           state.reads.add(service.name)
           if (!signal.aborted) onActivity('已成功调用 MCP 服务 ' + service.name + '。')
         }
       }
       if (type === 'item.completed' && item.type === 'command_execution') {
-        const command = commandLabel(item.command, state.skills)
+        const { command, relative } = commandEvidence(item.command, state.skills)
         const exitCode = Number.isInteger(item.exit_code) ? item.exit_code : null
-        commands.push({ command, exitCode })
-        const script = scriptExecution(command, exitCode, item.status === 'failed')
-        if (script) executions.push(script)
-        if (!signal.aborted) onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
+        events.push({ command, exitCode, failed: item.status === 'failed', relative })
+        if (!relative) reportCommand(command, exitCode)
       }
       if (type === 'item.completed' && item.type === 'agent_message' && item.phase !== 'commentary') {
         output = item.text
@@ -295,6 +315,20 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   if (!completed) throw new Error('答题模型未返回完整答复，Responses 连接在确认完成前结束。请重新试用。')
   if (files && (invalid || !report)) throw new Error('无法回收交付文件，请核对文件编码并仅提交普通文件，不要使用链接。')
   if (code !== 0 || (!files && !output?.trim())) throw new Error('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
+  const commands: NonNullable<Answer['commands']> = []
+  const executions: Execution[] = []
+  for (const event of events) {
+    if ('kind' in event) {
+      executions.push(event)
+      continue
+    }
+    const { relative, exitCode } = event
+    const command = relative && !state.projectCommands.get(relative) ? event.command.split(' ')[0] : event.command
+    if (relative) reportCommand(command, exitCode)
+    commands.push({ command, exitCode })
+    const script = scriptExecution(command, exitCode, event.failed)
+    if (script) executions.push(script)
+  }
   return { output, commands, ...(executions.length && { executions }), report }
 }
 
@@ -315,7 +349,7 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
   const done = new AbortController()
   const signal = AbortSignal.any([input.signal, done.signal])
   const skills = input.skills ?? (skill ? [{ name: skill.name, markdown: skill.markdown, summary: '' }] : [])
-  const state: RelayState = { started: false, skills, reads: new Set(), tools: new Set() }
+  const state: RelayState = { started: false, skills, reads: new Set(), tools: new Set(), projectCommands: new Map() }
   const relay = modelRelay({ ...input, signal }, state)
   const root = await mkdtemp('/tmp/hg-actor-')
   try {

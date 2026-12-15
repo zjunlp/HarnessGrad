@@ -41,7 +41,9 @@ async function fixture(t: TestContext, respond: (res: ServerResponse, payload: s
   return { input, requests, activities }
 }
 
-function reply(res: ServerResponse, answer: string, cmd?: string, keepOpen = false, index = 1) {
+type Command = string | { cmd: string, workdir: string }
+
+function reply(res: ServerResponse, answer: string, cmd?: Command, keepOpen = false, index = 1) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   const event = (type: string, fields: object) => {
     res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n')
@@ -49,7 +51,7 @@ function reply(res: ServerResponse, answer: string, cmd?: string, keepOpen = fal
   const id = cmd ? 'resp_cmd_' + index : 'resp_message'
   const item = cmd ? {
     type: 'function_call', name: 'exec_command', status: 'completed', id: 'fc_' + index,
-    call_id: 'call_' + index, arguments: JSON.stringify({ cmd }),
+    call_id: 'call_' + index, arguments: JSON.stringify(typeof cmd === 'string' ? { cmd } : cmd),
   } : {
     type: 'message', role: 'assistant', status: 'completed', id: 'msg_1',
     content: [{ type: 'output_text', text: answer, annotations: [] }],
@@ -296,7 +298,7 @@ test('the catalog water-level helper can process a private scratch CSV', native,
   assert.deepEqual(result.commands?.at(-1), { command: 'python3 ocean-water-level-qc/' + script, exitCode: 0 })
 })
 
-async function observeCommands(t: TestContext, commands: string[]) {
+async function observeCommands(t: TestContext, commands: Command[]) {
   const { input, activities } = await fixture(t, (res, payload) => {
     const items = JSON.parse(payload).input as { type: string }[]
     const index = items.filter(item => item.type === 'function_call_output').length
@@ -311,10 +313,40 @@ async function observeCommands(t: TestContext, commands: string[]) {
     }],
   })
   assert.doesNotMatch(JSON.stringify([activities, result]), /private-|prompt-value|local-model-fixture-key/)
-  return { labels: result.commands?.map(item => item.command), activities }
+  return { labels: result.commands?.map(item => item.command), activities, result }
 }
 
-const helper = '/work/.agents/skills/colour-report/scripts/check.py'
+const relative = '.agents/skills/colour-report/scripts/check.py'
+const helper = '/work/' + relative
+
+test('Codex distinguishes a direct script using stdin from a read and inline Python', native, async t => {
+  const { result } = await observeCommands(t, [
+    'cat .agents/skills/colour-report/SKILL.md',
+    'cat ' + helper,
+    `python3 - <<'PY'\nprint("python3 ${helper}")\nPY`,
+    `python3 ${relative} private-argument <<'JSON'\n{"value": "private-stdin"}\nJSON\n`,
+  ])
+  assert.deepEqual(result.skillReads, ['colour-report'])
+  assert.deepEqual(result.executions, [
+    { kind: 'python', component: 'colour-report', entry: 'scripts/check.py', status: 'succeeded' },
+  ])
+  assert.deepEqual(result.commands?.at(-1), { command: 'python3 colour-report/scripts/check.py', exitCode: 0 })
+})
+
+test('Codex cannot attribute a same-named script in another workdir to an installed component', native, async t => {
+  const { activities, result } = await observeCommands(t, [
+    `python3 - <<'PY'
+from pathlib import Path
+path = Path('nested/${relative}')
+path.parent.mkdir(parents=True)
+path.write_text('print("private-decoy")')
+PY`,
+    { cmd: `python3 ${relative} <<'DATA'\nprivate-input\nDATA`, workdir: '/work/nested' },
+  ])
+  assert.deepEqual(result.commands?.at(-1), { command: 'python3', exitCode: 0 })
+  assert.equal(result.executions, undefined)
+  assert.doesNotMatch(activities.join(''), /check\.py/)
+})
 
 test('only the direct Python script operand is public, never the prompt or arguments', native, async t => {
   const { labels, activities } = await observeCommands(t, [
