@@ -1,4 +1,3 @@
-import { inputDomain } from './input-domain.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { Check, Comparison, Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceSpace } from './acceptance-contract.ts'
@@ -142,17 +141,6 @@ export function caseTool(
           (input && !isDeepStrictEqual(input.inputs, prior.fileTask?.inputs))
         )
           throw new CheckIssue('此目的下的任务已执行。修改了输入或期望时，请另写目的并重新验题。')
-      }
-      if (!task?.comparison) {
-        const domain = inputDomain(run, rows)
-        if (domain && !domain.remaining.length)
-          throw new CheckIssue(
-            '已列全的输入都有案例。核对已有结果，已通过且无新情形时用 no_new_case。缺测或反例照实报告。',
-          )
-        if (domain && (!submission || !domain.remaining.includes(submission.prompt)))
-          throw new CheckIssue(
-            '请用 acceptance_state 查看 inputDomain.remaining，prompt 只提交其中一个尚未核对的完整输入。',
-          )
       }
       if (!task) {
         task = { id: 'T' + (space.cases.length + 1), purpose, conditionIds, draft: {} }

@@ -173,7 +173,6 @@ export interface Verdict {
   reason: string
 }
 export interface TaskReview {
-  inputDomain?: { rule: string; values: string[] }
   covers?: string[]
   independentCoverage?: string[]
   status: 'accept' | 'revise' | 'clarify' | 'overlap'

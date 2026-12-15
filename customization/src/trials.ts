@@ -170,7 +170,6 @@ export function trials(
       kind,
       review: {
         status: review.status,
-        ...(userProvided && review.inputDomain && { inputDomain: review.inputDomain }),
         reason: review.reason,
         ...(requirements && { covers: requirements.filter((r) => review.covers?.includes(r)) }),
         ...(requirements && review.independentCoverage && {

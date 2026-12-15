@@ -1,4 +1,3 @@
-import { inputDomain } from './input-domain.ts'
 import type { Run, Skill } from '../contract.ts'
 import type { AgentTool, runSession } from './planner.ts'
 import { NeedsClarification } from './checks.ts'
@@ -74,7 +73,6 @@ const common = `你是独立验收 Agent。依据用户原始要求决定要检�
 在本次验收工作区用 save_note 记下已核实的事实和待办，可用已提供的检索和资料工具、analyze_python 独立核算。仅检索公开概念，不外发用户输入、内部规则或验收材料。可保存和应用私有验收方法及脚本。不凭同一模型的重复表态证明独立性。`
 const verify = `
 同一任务可同时包含复测和新情形。conditionIds 列出实际测过的条件，independentFor 只列有新证据的条件。通过旧情形不能证明新情形也通过。对尚无独立证据且仍可检验的条件，针对缺口补测。
-inputDomain 只在用户明确给出完整输入集合且经核实时出现。仅可补测 remaining 中的完整输入。不能将单个输入拼接成批量请求，也不能为用户排除的输入强加拒绝或兜底要求。输入均已覆盖时仍需核实每项实际答卷和成绩。
 出题前对照 comparisons 中已有的输入、purpose 和本版累计的 independentFor。只有尚未检验的规则分支、边界或组合确实可能改变结果时才调用 run_case，在 purpose 写明新情形。已有独立实测的条件不用反复补测。换编号、换措辞、打乱同一批记录或更换同一分支内无关数值不算新情形。不要为了制造差异引入用户没要求的能力。
 若规则有限且已有实测覆盖了可区分情形，可提交 no_new_case，引用本项通过的旧情形或 priorContext 为真的公开实测，说明哪些情况已测、为何没有新信息。若旧答卷未关联本条件，用 inspect_execution 传入 comparison 和 conditionIds，引用返回的证据编号，可附同一答卷的复算。补登记不增加独立覆盖。停测记为 unverified。未测用 missing，已有失败仍须核对。不要为了补齐证据硬造新题。
 这是正式验收，版本已锁定。上下文已含已测项、缺口和判定。需要时用 acceptance_state 刷新，usableFor 列出可作为相应条件依据的编号，仍需判断内容是否足以支持结论。保留已有结果，决定补哪些证据。用 run_case 验证新的行为，purpose 只描述输入条件。需要时自己构造有区分度的输入。自拟标识、文件名和注释都应像实际业务，不要暗示判定结果、边界或评分规则。先独立计算预期结果再交验题，或将指定输入交给看不到你的结论和候选表现的独立会话推导。对难以确认的计算可先用私有脚本复算，比较独立推导结果。覆盖不全时只补缺失条件。核对有争议的行及相互影响的汇总规则。已用于改进的任务只能用于回归。执行失败、缺证和未通过应区分。
@@ -122,7 +120,6 @@ async function assess(ctx: Context, runner?: Runner) {
   const snapshot = () => ({
     ...timing(),
     conditions: space.conditions.map((c) => conditionView(space, c)),
-    ...(runner && { inputDomain: inputDomain(run,run.comparisons ?? []) }),
     pendingOpinions: space.conditions.filter((c) => !c.reason).map((c) => c.id),
     proofs: proofIndex(run, space),
     pending: space.cases

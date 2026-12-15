@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Run } from '../contract.ts'
-import { inputDomain } from '../src/input-domain.ts'
 import { verifyAcceptance } from '../src/acceptance.ts'
 import { NeedsClarification } from '../src/checks.ts'
 import { resultSummary } from '../src/decision.ts'
@@ -72,20 +71,6 @@ test('finite behavior can stop at public observations without inventing a case o
     candidateVerdict: { status: 'pass', reason: '已核对' },
     originalVerdict: { status: 'fail', reason: '不一致' },
   }))
-  const allowed = { rule: '输入只会是甲或乙', values: ['甲', '乙'] }
-  const [first, second] = run.comparisons
-  assert.equal(inputDomain(run, run.comparisons), undefined)
-  first.review = { status: 'accept', reason: '完整列表', inputDomain: allowed }
-  assert.deepEqual(inputDomain(run, [first])?.remaining, ['乙'])
-  assert.equal(inputDomain(run, [{ ...first, source: 'agent' }]), undefined)
-  assert.equal(inputDomain(run, [first, { ...second, check: { ...second.check, prompt: '丙' } }]), undefined)
-  assert.equal(
-    inputDomain(run, [
-      first,
-      { ...second, review: { ...first.review, inputDomain: { ...allowed, values: ['乙'] } } },
-    ]),
-    undefined,
-  )
   await verify(run, async (session) => {
     const call = tools(session)
     const required = { requirement: run.goal, kind: 'behavior', description: '两种状态', method: '逐字核对' }
@@ -95,16 +80,6 @@ test('finite behavior can stop at public observations without inventing a case o
     assert.equal(added.diagnostics, 1)
     const state = await call('acceptance_state', {})
     assert.match(state.notes[0], /偏好使用查表脚本/)
-    assert.deepEqual(state.inputDomain, { ...allowed, remaining: [] })
-    for (const prompt of ['甲\n乙', '丙', '备注：甲', undefined]) {
-      const refused = await call('run_case', {
-        conditionIds: ['C1'],
-        purpose: '检查未声明的组合',
-        ...(prompt && { prompt }),
-      })
-      assert.match(refused.error, /已列全/)
-    }
-    assert.deepEqual(run.acceptance?.cases, [])
     assert.equal(state.proofs[0].priorContext, true)
     assert.deepEqual(state.proofs[0].usableFor, [])
     const item = { ...pass, proofIds: ['V1P1', 'V1P2'], reason: '甲、乙已全部试用，换措辞无法增加情形。' }

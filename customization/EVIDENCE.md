@@ -57,9 +57,7 @@ For each reviewed task, `covers` records the conditions it exercises. The review
 
 ## When there is no distinct new case
 
-For text tasks, the task reviewer can identify a closed set of complete user inputs during ordinary task review. It must quote the restriction and copy the literal inputs from the goal. Examples, output choices, variable parameters and file tasks do not define such a set. The reviewer interprets the wording. The service checks the quotes, membership, uniqueness and agreement across user cases. A generated case cannot create a restriction. If the reviewer supplies no list, or the user cases disagree, normal case review continues.
-
-The independent evaluator sees the accepted list and the remaining untried inputs in `acceptance_state.inputDomain`. When this list exists, `run_case` requires one remaining input before it can call a solver or run a harness. The evaluator cannot create a new case by concatenating commands, adding an unsupported input or requiring rejection behavior outside the goal. Existing results and unfinished cases remain available. Exhausting the list says nothing about the scores or the independence of the evidence.
+The evaluator decides whether another task can distinguish behavior the user cares about. The task reviewer checks each proposed case against the goal and the available evidence. An earlier example alone does not restrict later inputs.
 
 Suppose the user allows exactly two inputs and gives a fixed output for each. Both inputs have already passed in public trials. Renaming them, changing incidental numbers or inventing a third input would add no evidence about the agreed behavior. The evaluator can stop here without running another task. It explains which situations it checked and why no meaningful alternative remains.
 
