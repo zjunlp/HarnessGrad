@@ -470,7 +470,10 @@ def test_settings_owner_preserves_alias_binding_format_and_permissions(tmp_path)
                                    validate_proxy_url=validate_proxy_url)
     merged = store.write({'chat': {'model': 'editor'}, 'task': {'model': 'solver'}})
     assert merged['meta']['api_key'] == 'legacy-key' and merged['meta']['model'] == 'editor'
-    assert path.read_text() == json.dumps(merged, indent=1) + '\n'
+    assert merged['task'] == {'base_url': 'http://solver.invalid/v1', 'api_key': 'task-key', 'model': 'solver'}
+    # The effective task endpoint includes process defaults. Only the explicit edit belongs on disk.
+    saved = {**merged, 'task': {'base_url': '', 'api_key': '', 'model': 'solver'}}
+    assert path.read_text() == json.dumps(saved, indent=1) + '\n'
     assert path.stat().st_mode & 0o777 == 0o600
     assert set(json.loads(path.read_text())) == {'task', 'meta', 'assistant'}
     with pytest.raises(ValueError, match='explicit API key'):
