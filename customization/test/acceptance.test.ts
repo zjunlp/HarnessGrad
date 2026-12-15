@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Run } from '../contract.ts'
 import { verifyAcceptance } from '../src/acceptance.ts'
+import { conditionTitle } from '../src/acceptance-contract.ts'
+import { addConditions, workspace } from '../src/acceptance-evidence.ts'
 import { NeedsClarification } from '../src/checks.ts'
 import { resultSummary } from '../src/decision.ts'
 import { requestRevision } from '../src/review-round.ts'
@@ -143,6 +145,73 @@ test('an answer inspection links existing public and private answers to a later 
   assert.deepEqual(run.coverage, [
     { requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
   ])
+})
+
+test('a failed answer can be attributed to a condition discovered after grading', async () => {
+  const run = fixture()
+  run.goal = '保留前导零，末尾换行。答题时读取组件。'
+  const item = (requirement: string, kind = 'behavior') => ({
+    requirement,
+    kind,
+    description: requirement,
+    method: '核对实际答卷',
+  })
+  const space = workspace(run, true)
+  const [zeros] = addConditions(run, space, [item('保留前导零')])
+  space.status = 'prepared'
+  run.comparisons = [
+    {
+      kind: 'validation',
+      source: 'user',
+      check: { label: '编号', prompt: 'private-input', purpose: '编号', expected: '001\n', match: 'exact' },
+      review: { status: 'accept', reason: '核对编号', covers: [conditionTitle(zeros)] },
+      originalVerdict: { status: 'fail', reason: '不一致' },
+      candidate: { output: '001', skillRead: true, durationMs: 1 },
+      candidateVerdict: { status: 'fail', reason: '末尾不同' },
+    },
+  ]
+  await verify(run, async (session) => {
+    const call = tools(session)
+    const missingProof = await call('record_assessment', {
+      results: [{ ...pass, status: 'failed', proofIds: [] }],
+    })
+    assert.match(missingProof.error, /没有失败证据/)
+    const unsure = { ...pass, status: 'unverified', reason: '整题失败，需定位。' }
+    const first = await call('record_assessment', { results: [unsure] })
+    assert.deepEqual(first.saved, ['C1'])
+    assert.equal(first.canReturnForRevision, false)
+    assert.equal(space.conditions[0].status, 'unverified')
+    await call('add_conditions', { conditions: [item('末尾换行'), item('答题时读取组件', 'execution')] })
+    const read = await call('inspect_execution', { comparison: 1, conditionIds: ['C1', 'C2', 'C3'] })
+    assert.equal(read.output, '001')
+    assert.equal(read.skillRead, true)
+    const proofIds = [read.proof.id]
+    assert.deepEqual((await call('acceptance_state', {})).proofs[1].usableFor, ['C1', 'C2', 'C3'])
+    const record = await call('record_assessment', {
+      results: [
+        { ...unsure, proofIds, reason: '编号正确，缺少另一个独立通过结果。' },
+        { id: 'C2', status: 'failed', proofIds, reason: 'private-observation' },
+        { id: 'C3', status: 'passed', proofIds, reason: '已确认读取。' },
+      ],
+    })
+    assert.deepEqual(record.saved, ['C1', 'C2', 'C3'])
+    assert.equal(record.canReturnForRevision, true)
+    await call('submit_assessment', { summary: '已定位缺陷。', returnForRevision: true })
+  })
+  assert.deepEqual(space.proofs[0].conditionIds, ['C1'])
+  assert.deepEqual(space.conditions[1].proofIds, [space.proofs[1].id, space.proofs[0].id])
+  assert.deepEqual(
+    run.coverage?.map((c) => [c.status, c.independent]),
+    [
+      ['unverified', [1]],
+      ['failed', []],
+      ['passed', []],
+    ],
+  )
+  assert.equal(resultSummary(run.comparisons, 'independent', run.coverage).decision, 'review')
+  assert.equal(requestRevision(run), true)
+  assert.match(run.rounds![0].feedback, /末尾换行/)
+  assert.doesNotMatch(run.rounds![0].feedback, /前导零|读取组件|private-|001/)
 })
 
 test('diagnostics cannot replace user requirements or create gates from punctuation', async () => {

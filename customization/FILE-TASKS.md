@@ -47,9 +47,11 @@ Only the declared built-in rules run. Additional executable comparators cannot b
 
 ## Generating related file checks
 
-Generated examples preserve the input paths, CSV headers and column order, JSON record fields and value types. A top-level JSON object can also serve as a lookup table. The generator can change its identifiers and number of entries when the original values are nonempty records of the same shape and a CSV column refers to different keys across its rows. Every value in that column must match a key exactly in the original and in the revised files. Unused lookup entries are allowed.
+Related checks keep the input and output paths, encodings, comparison rules, keys and tolerances of the first file task. A new request can change the prompt, the contents of the input files, or both. When the first task has no input files, the new prompt supplies the data. For example, a request to generate a receipt can specify a different set of items in the prompt and still request the same output file.
 
-For example, `007` and `07` can identify separate records. Changing one to `7` only in the CSV breaks the link. The rule applies only when generating or reviewing related inputs. It leaves output comparison unchanged. A consistent renaming alone does not establish independent coverage.
+The input writer sees previous requests, input files and output names. A separate session derives the expected files from the fixed input and the user’s requirements. The evaluator can also supply an input or a complete case. Independent review checks the request, the result and the relevance of any differences before a generated case runs. Binary cases require user-supplied checks.
+
+An exact replay has the same prompt, input paths and input bytes. Changing the expected answer alone cannot create a new case. The service preserves whitespace, CSV quoting and JSON key order when checking for replays. The reviewer decides whether a change tests a different condition under the user’s requirements. For example, an empty JSON array can test an explicit empty-input rule even when the first example contains records. The output comparison rules above still apply.
 
 ## Reading a failed file check
 

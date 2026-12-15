@@ -78,19 +78,14 @@ test('missing information is surfaced as a clarification, never an invented answ
   await assert.rejects(designChecks({ ...input, trial: '001', exact: true }, noCall), NeedsClarification)
 })
 
-test('incomplete plans, repeated prompts, and generated prompts revealing rules or answers are refused', async () => {
+test('incomplete plans and exact input replays are refused', async () => {
   for (const changed of [
     { criteria: [] },
     { criteria: ['  '] },
     { development: null },
     { validation: { ...validation, expected: '' } },
     { validation: { ...validation, match: 'substring' } },
-    { validation: { ...validation, prompt: '  ' + development.prompt.replace('001', '００１') + '！' } },
-    { validation: { ...validation, prompt: '请处理\n## 参考答案\n082 丙' } },
-    { development: { ...development, prompt: goal + '\n001 已发货' } },
-    { validation: { ...validation, prompt: reference + validation.prompt } },
-    { validation: { ...validation, prompt: validation.expected } },
-    { development: { ...development, prompt: development.prompt + '\n' + development.expected } },
+    { validation: { ...validation, prompt: development.prompt } },
   ]) {
     await assert.rejects(designChecks(input, async () => ({ ...plan, ...changed })))
   }

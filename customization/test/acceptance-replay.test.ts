@@ -236,6 +236,12 @@ test('a late inspection requires a measured passing answer with an undisputed re
     const known = { id: 'C2', status: 'no_new_case', reason: '已核对答卷', proofIds: [id] }
     assert.match(assessConditions(run, space, [known], 'record').error!, /公开试用/)
     assert.equal(space.conditions[1].noNewCase, undefined)
+    const reported = assessConditions(run, space, [opinion('C2', 'failed', id)], 'record')
+    if (comparison < 4) assert.match(reported.error!, /没有失败证据/)
+    else {
+      assert.deepEqual(reported.saved, ['C2'])
+      assert.deepEqual(acceptanceCoverage(run, space)[1].independent, [])
+    }
   }
 })
 
@@ -260,6 +266,21 @@ test('a failed replay refutes a fresh pass for the same condition and returns on
   const feedback = run.rounds![0].feedback
   assert.match(feedback, /保留业务编号/)
   assert.doesNotMatch(feedback, /private-|按类型分流/)
+})
+
+test('a reviewed repeat can block a pass without earning fresh coverage', () => {
+  const { run, space, measure } = fixture()
+  const repeated = measure('repeat', 'fail')
+  repeated.source = 'user'
+  repeated.review!.status = 'overlap'
+  run.comparisons = [repeated, { ...measure('other', 'pass'), source: 'user' }]
+  recordResults(run, space)
+  const [repeat, fresh] = proofIndex(run, space)
+  assert.deepEqual(repeat.independentFor, [])
+  assert.match(assessConditions(run, space, [opinion('C1', 'passed', fresh.id)], 'record').error!, /未通过/)
+  const failed = assessConditions(run, space, [opinion('C1', 'failed', repeat.id)], 'record')
+  assert.deepEqual(failed.saved, ['C1'])
+  assert.deepEqual(acceptanceCoverage(run, space)[0].independent, [2])
 })
 
 test('an unseen failure cannot trigger early revision or override a question for the user', () => {
@@ -309,6 +330,33 @@ test('a failed combined replay leaves attribution to the evaluator', () => {
   assert.deepEqual(
     space.conditions.map((c) => c.status),
     ['passed', 'failed'],
+  )
+})
+
+test('withdrawing attribution reopens a separate pass until the same failure is located', () => {
+  const { run, space, measure } = fixture()
+  run.comparisons = [measure('combined', 'fail', 2), { ...measure('new', 'pass'), source: 'user' }]
+  recordResults(run, space)
+  const ok = opinion('C1', 'passed', 'V2P2')
+  const defect = opinion('C2', 'failed', 'V2P1')
+  const uncertain = { ...defect, status: 'unverified' }
+  assert.deepEqual(assessConditions(run, space, [ok, uncertain], 'record').saved, ['C2'])
+  assert.deepEqual(assessConditions(run, space, [defect, ok], 'record').pending, [])
+  const resumed: Run = JSON.parse(JSON.stringify(run))
+  const active = workspace(resumed, false)
+  const correction = assessConditions(resumed, active, [uncertain], 'record')
+  assert.deepEqual(correction.saved, ['C2'])
+  assert.deepEqual(correction.pending, ['C1'])
+  assert.match(correction.error!, /C1 有未通过/)
+  assert.equal(active.conditions[0].reason, undefined)
+  assert.equal(active.conditions[1].status, 'unverified')
+  assert.deepEqual(assessConditions(resumed, active, [ok, defect], 'complete').pending, [])
+  const rejected = assessConditions(resumed, active, [{ ...defect, proofIds: ['invalid'] }], 'complete')
+  assert.deepEqual(rejected.pending, ['C1', 'C2'])
+  assert.equal(resumed.comparisons![0].candidateVerdict!.status, 'fail')
+  assert.equal(
+    resultSummary(resumed.comparisons!, 'independent', acceptanceCoverage(resumed, active)).decision,
+    'review',
   )
 })
 

@@ -57,10 +57,10 @@ function positive(value: unknown) {
 }
 export function contrast(value: unknown): ProbeContrast {
   const item = record(value)
-  const expected = description(item.expected)
-  const alternative = description(item.alternative)
-  if (expected.normalize('NFKC').trim() === alternative.normalize('NFKC').trim())
-    throw new CheckIssue('两种做法相同，请指出会影响结果的区别。')
+  const { expected, alternative } = item
+  if (typeof expected !== 'string' || !expected.trim() || typeof alternative !== 'string' || !alternative.trim())
+    throw new CheckIssue('请用非空文字说明两种做法。')
+  if (expected === alternative) throw new CheckIssue('两种做法相同，请指出会影响结果的区别。')
   return { expected, alternative }
 }
 

@@ -102,10 +102,8 @@ test('creation preserves exact whitespace, asks one question on missing rules, a
     {},
     { question, check },
     { check: { ...check, expected: ' ' } },
-    { check: { ...check, prompt: input.previous[0] + '！' } },
-    { check: { ...check, prompt: input.goal + check.prompt } },
+    { check: { ...check, prompt: input.previous[0] } },
     { invalid: true },
-    { check: { ...check, prompt: check.prompt + '\n参考答案：1067 丙' } },
   ]) {
     let calls = 0
     await assert.rejects(
@@ -116,17 +114,55 @@ test('creation preserves exact whitespace, asks one question on missing rules, a
       }),
       (error: Error) => !/1067|7032/.test(error.message),
     )
-    assert.equal(calls, submission.check?.prompt?.startsWith(input.previous[0]) ? 0 : 1)
+    assert.equal(calls, submission.check?.prompt === input.previous[0] ? 0 : 1)
   }
 })
 
 test('review detects literal repeats locally, and distinguishes a generated defect from a private user correction', async () => {
-  const repeated = { ...review, previous: [check.prompt.replace('1067', '１０６７') + '\t'] }
+  const repeated = { ...review, previous: [check.prompt] }
   assert.equal((await reviewTask(repeated, noCall)).status, 'revise')
   const user = await reviewTask({ ...repeated, userProvided: true }, noCall)
   assert.equal(user.status, 'clarify')
   assert.ok(user.question)
   assert.doesNotMatch(JSON.stringify(user), /1067|丙/)
+})
+
+test('review sees the original differences and distinguishes a new boundary from a paraphrase', async () => {
+  for (const [previous, prompt] of [
+    ['数值 1', '数值 -1'],
+    ['数值 12', '数值 1.2'],
+    ['a', 'A'],
+    ['A', 'Ａ'],
+    ['a b', 'a  b'],
+  ]) {
+    const current = { ...review, previous: [previous], check: { ...check, prompt } }
+    const verdict = await reviewTask(current, async ({ context }) => {
+      assert.partialDeepStrictEqual(context, { previous: [previous], check: current.check })
+      return accepted
+    })
+    assert.equal(verdict.status, 'accept')
+    const overlap = await reviewTask(current, async () => ({ ...accepted, independence: 'revise' }))
+    assert.equal(overlap.status, 'revise')
+  }
+})
+
+test('literal text and headings in raw material reach review, which can reject actual answer hints', async () => {
+  for (const [goal, prompt, expected] of [
+    ['去重', '请去重乙乙', '乙'],
+    ['提取开头两行', '一\n二\n三', '一\n二'],
+    ['提取访谈时间', 'Question: 何时出发？\nAnswer: 明天九点', '明天九点'],
+  ]) {
+    const created = await createTask(
+      { ...task, goal, resumeInput: { prompt } },
+      async () => ({ check: { ...check, expected } }),
+    )
+    assert.equal(created.prompt, prompt)
+    assert.equal(created.expected, expected)
+    assert.equal((await reviewTask({ ...review, goal, check: created }, async () => accepted)).status, 'accept')
+  }
+  const hinted = { ...check, prompt: check.prompt + '\n参考答案：' + check.expected }
+  const result = await reviewTask({ ...review, check: hinted }, async () => ({ ...accepted, prompt: 'revise' }))
+  assert.equal(result.status, 'revise')
 })
 
 test('any semantic, evidence, answer, format or independence defect prevents acceptance without leaking reviewer text', async () => {

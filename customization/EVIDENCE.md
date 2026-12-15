@@ -55,6 +55,14 @@ Treat reuse of a published version as an artifact condition. Only add a separate
 
 For each reviewed task, `covers` records the conditions it exercises. The reviewer separately reports `independentCoverage`, the subset supported by new evidence. For example, a batch can repeat a known parcel and add a previously unseen return. A pass supplies new evidence for returns alone if the known parcel is the only check of its rule. The service validates this subset, excludes replays and exposes `independentFor` in the proof index. The `remainingConditions` returned by `run_case` accounts for earlier independent passes on this version, including results saved before an interruption. A failed replay can still identify a regression.
 
+## Locating a failure
+
+A failed task blocks a recommendation. Its coverage list identifies what the task exercised. Only the evaluator can identify the cause by checking the actual answer. For example, if the user requires leading zeros and a final newline, the answer `001` can fail an exact comparison solely because it lacks the newline. Even if the original review listed only the leading zeros, the service leaves that condition open.
+
+The evaluator cites the failed measurement when reporting `failed`. For a condition added later, it calls `inspect_execution` with the comparison number and the new condition ID, then cites that observation. The service links the same failure without granting independent coverage. Other conditions on the task can pass only with separate supporting evidence. Withdrawing or correcting a failure attribution reopens any pass that now has an unresolved counterexample.
+
+When the cause is unclear, use `unverified`. Runs without an acceptance session also report the linked requirements as unverified. The original result stays in the comparison record.
+
 ## When there is no distinct new case
 
 The evaluator decides whether another task can distinguish behavior the user cares about. The task reviewer checks each proposed case against the goal and the available evidence. An earlier example alone does not restrict later inputs.

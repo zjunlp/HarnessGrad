@@ -186,6 +186,17 @@ test('invalid comparators, malformed primary keys and wrong paths fail before ex
     )
 })
 
+test('input digests preserve the original bytes independently of output comparison rules', () => {
+  for (const [path, before, after] of [
+    ['data.csv', 'x\n1\n', 'x\r\n"1"\r\n'],
+    ['data.json', '{"x":1.0,"y":2}', '{"y":2,"x":1}'],
+  ]) {
+    assert.equal(compareFile(path, before, after), undefined)
+    assert.notEqual(inputDigest(before), inputDigest(after))
+    assert.equal(inputDigest(before), inputDigest(Buffer.from(before).toString('base64'), 'base64'))
+  }
+})
+
 test('canonical binary transport, byte equality and decoded sensitive-content checks', () => {
   const task: FileTask = {
     inputs: { a: 'AP8=' },
@@ -194,8 +205,8 @@ test('canonical binary transport, byte equality and decoded sensitive-content ch
   }
   const visible = publicFiles(check(task))!
   assert.deepEqual(visible, { inputs: { a: 'AP8=' }, outputs: ['b'], encodings: task.encodings })
-  assert.notEqual(inputDigest('a', 'AP8='), inputDigest('a', 'AP8=', 'base64'))
-  assert.equal(inputDigest('a', 'abc'), inputDigest('a', 'YWJj', 'base64'))
+  assert.notEqual(inputDigest('AP8='), inputDigest('AP8=', 'base64'))
+  assert.equal(inputDigest('abc'), inputDigest('YWJj', 'base64'))
   assert.equal(gradeFiles(check(task), answer({ b: 'AQ==' })).status, 'pass')
   assert.equal(gradeFiles(check(task), answer({ b: 'AA==' })).status, 'fail')
   for (const invalid of ['AB==', 'A+=', ' AA==', 'AB-_', 'abc', 'A===', 'A\n==']) {

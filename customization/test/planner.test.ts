@@ -25,6 +25,10 @@ test('only a portable text skill and the public trial can be submitted', async (
     trial,
     markdown: `---\nname: ${JSON.stringify(draft.name)}\ndescription: ${JSON.stringify(draft.description)}\n---\n\n${draft.body}\n`,
   })
+  const transcript = 'Question: 何时发货？\nAnswer: 明天九点'
+  const material = createSubmissionTool(true, apiKey)
+  await material.tool.execute('transcript', { ...draft, trial: transcript })
+  assert.equal(material.plan?.trial, transcript)
   for (const bad of [
     { name: '../private' },
     { name: 'a--b' },
@@ -35,8 +39,6 @@ test('only a portable text skill and the public trial can be submitted', async (
     { summary: '<think>hidden</think>' },
     { summary: apiKey },
     { body: '\0' },
-    { trial: '请整理这些工单。\n## 参考答案\nA01 已寄出' },
-    { trial: '请整理。\n评分标准：逐条给分。' },
   ]) {
     const invalid = createSubmissionTool(true, apiKey)
     await assert.rejects(invalid.tool.execute('bad', { ...draft, ...bad }))

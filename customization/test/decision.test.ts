@@ -90,17 +90,23 @@ test('independent evidence needs a gain and a confirmed read on the same new tas
   assert.equal(originalSummary([control]).decision, 'review')
 })
 
-test('reformatting CSV or JSON cannot transform a development case into independent evidence', () => {
+test('exact file replays are blocked and distinct bytes require review of the actual condition', () => {
   for (const [path, first, second] of [
     ['data.csv', 'id,n\n001,1\n', '"id",n\r\n"001",1\r\n'],
     ['rates.json', '{"a":1,"b":2}', '{"b":2.00,"a":10e-1}'],
   ]) {
     const task = (kind: Comparison['kind'], raw: string) => {
-      const row = pair('按编号汇总', kind)
+      const row = pair('检查原始数据的排版', kind)
       row.check.fileTask = { inputs: { [path]: raw }, outputs: { 'total.txt': 'PRIVATE' } }
       return row
     }
-    const result = resultSummary([task('development', first), task('validation', second)])
+    const previous = task('development', first)
+    const changed = task('validation', second)
+    assert.equal(resultSummary([previous, task('validation', first)]).decision, 'review')
+    assert.equal(resultSummary([previous, { ...changed, review: undefined }]).decision, 'review')
+    assert.equal(resultSummary([previous, changed]).decision, 'recommend')
+    changed.review = { status: 'overlap', reason: 'Equivalent for the requested operation.' }
+    const result = resultSummary([previous, changed])
     assert.equal(result.decision, 'review')
     assert.match(result.limitations.join(''), /未用新任务验证/)
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE|001/)

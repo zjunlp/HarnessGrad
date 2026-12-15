@@ -191,7 +191,9 @@ export async function coordinate(ctx: Context) {
     codexBin: ctx.codexBin,
     previous:
       attempts[selected - 1]?.skills ?? components(run.baselineId ? records.get(run.baselineId) : previous),
-    examples: [...tasks.history, ...publicCases.map((c) => c.check)],
+    get examples() {
+      return [...tasks.history, ...publicCases.map((c) => c.check)]
+    },
     catalog: snapshot,
     runCatalog,
   }
@@ -245,7 +247,6 @@ export async function coordinate(ctx: Context) {
     if (!publicCases.length) {
       run.stage = 'planning'
       const row = await tasks.trial()
-      proposal.examples.push(row.check)
       run.trial = row.check.prompt
       publicCases.push(row)
       view()
@@ -399,19 +400,22 @@ export async function coordinate(ctx: Context) {
       )
     )
       throw new CheckIssue('补测只能指定输入，答案和判据由独立会话推导。')
-    if (run.fileTask ? args.prompt !== undefined : args.inputs !== undefined)
-      throw new CheckIssue(run.fileTask ? '文件任务沿用原指令，请只提供 inputs。' : '文本任务请使用 prompt。')
+    if (!run.fileTask && args.inputs !== undefined) throw new CheckIssue('文本任务请使用 prompt。')
     if (args.prompt !== undefined && (typeof args.prompt !== 'string' || !args.prompt.trim()))
       throw new CheckIssue('请提供完整的日常输入，或省略 prompt 让独立会话生成。')
+    if (binary(run.fileTask)) throw new CheckIssue('二进制文件须由用户指定验收输入和期望。')
     const input =
-      run.fileTask && args.inputs !== undefined
-        ? {
-            prompt: publicCases[0].check.prompt,
-            inputs: submittedFiles(args.inputs, Object.keys(run.fileTask.inputs)),
+      args.prompt === undefined && args.inputs === undefined
+        ? undefined
+        : {
+            prompt: typeof args.prompt === 'string' ? args.prompt : publicCases[0].check.prompt,
+            ...(run.fileTask && {
+              inputs:
+                args.inputs === undefined
+                  ? { ...run.fileTask.inputs }
+                  : submittedFiles(args.inputs, Object.keys(run.fileTask.inputs)),
+            }),
           }
-        : typeof args.prompt === 'string'
-          ? { prompt: args.prompt }
-          : undefined
     run.stage = 'planning'
     const probe = diagnosticProbe(args, selected, publicCases.length + 1, run.implementationReviews ?? [])
     // The two predictions stay with the author. Only the input condition goes to the task writer.
@@ -422,7 +426,6 @@ export async function coordinate(ctx: Context) {
     )
     ;(run.diagnosticProbes ??= []).push(probe)
     publicCases.push(row)
-    proposal.examples.push(row.check)
     view()
     run.stage = 'baseline'
     log('新的试用案例已保存')
@@ -525,7 +528,9 @@ export async function coordinate(ctx: Context) {
     tool(
       'add_probe',
       '补充公开试用，比较原版和当前候选。purpose 描述要区分的输入条件。已有具体案例时直接给出' +
-        (run.fileTask ? '同名文本文件 inputs，指令不变' : '完整日常输入 prompt，含实际边界值') +
+        (run.fileTask && Object.keys(run.fileTask.inputs).length
+          ? '题面 prompt、同名文本文件 inputs 或两者，只提供其中一项时另一项沿用首例'
+          : '完整日常输入 prompt，含实际边界值') +
         '，不传则委托独立会话生成。不要提供答案或评分规则。另一个会话独立推导答案，验题通过后才试用。',
       {
         ...(run.fileTask

@@ -1,3 +1,5 @@
+import { citedDocuments } from './knowledge-rules-fixture.ts'
+import { trials } from '../src/trials.ts'
 import { fixtureOrigin } from './discovery-fixture.ts'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
@@ -171,7 +173,7 @@ async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: 
       })
     })
   }
-  return { app, db, flow, completed, records, visible }
+  return { app, db, flow, completed, records, visible, engines }
 }
 
 test('answers stay separate, both actors receive the same input, export is verified and survives restart', async (t) => {
@@ -693,7 +695,7 @@ test('removing a component and adding a probe requires rechecking an earlier ver
 
 test('all public probes remain excluded from later user and generated holdouts in this project', async (t) => {
   const probes = ['first probe', 'second probe']
-  const repeated = '  ｓｅｃｏｎｄ\tprobe  '
+  const repeated = probes[1]
   const generated = [...probes, repeated, 'fresh case']
   const { flow, completed, records, app } = await fixture(t, {
     createTask: async () => task(generated.shift()!),
@@ -783,7 +785,7 @@ test('a previous validation is history, a new trial retains user regression cove
   }
   for (const payload of [
     { ...privateCheck, harnessVersion: '../../binary' },
-    { ...privateCheck, validation: { prompt: ' ' + example.trial + ' ', expected: 'x' } },
+    { ...privateCheck, validation: { prompt: example.trial, expected: 'x' } },
     {
       ...privateCheck,
       parentId: first.id,
@@ -1039,7 +1041,7 @@ test('all requested acceptance checks run with separate expectations, and one mi
 
 test('only confirmed public examples carry forward while project rules stay unchanged', async (t) => {
   const views: string[][] = []
-  const { flow, completed, visible } = await fixture(t, {
+  const { flow, completed, visible, records, engines } = await fixture(t, {
     design: async ({ publicExamples }) => {
       views.push(publicExamples?.map((c) => c.prompt) ?? [])
       return change(plan)
@@ -1049,6 +1051,24 @@ test('only confirmed public examples carry forward while project rules stay unch
     completed(flow.start({ ...privateCheck, goal, trial, parentId, expected: trial + ' A' }).id)
   const first = await run('first')
   const second = await run('second', first.id)
+  const published = { ...first, ...citedDocuments('old', 'new'), pendingSelection: 2 }
+  const target: Run = { ...second, ...citedDocuments('old', 'new') }
+  const tasks = trials(
+    target,
+    published,
+    records,
+    engines,
+    { model, signal: new AbortController().signal },
+    () => {},
+  )
+  assert.deepEqual(tasks.history.map((c) => c.prompt), ['first'])
+  target.pendingSelection = 2
+  assert.equal(tasks.history.length, 0)
+  target.pendingSelection = 0
+  assert.equal(tasks.history.length, 0)
+  // Downloads that neither version cites do not change the effective rules.
+  published.selectedAttempt = 0
+  assert.deepEqual(tasks.history.map((c) => c.prompt), ['first'])
   const third = await run('third', second.id)
   assert.deepEqual(
     third.comparisons?.map((c) => c.check.prompt),
@@ -1161,6 +1181,28 @@ test('explicit exact examples are executable requirements in specified mode only
   calls.length = 0
   await completed(flow.start({ ...privateCheck, policy: 'independent' }).id)
   assert.deepEqual(calls, ['development', 'validation'])
+})
+
+test('the API preserves input spelling and whitespace even when the grading rules are identical', async (t) => {
+  const { app, completed } = await fixture(t, {
+    reviewTask: async () => assert.fail('explicit exact checks should not need a model'),
+  })
+  const [trial, prompt, ...more] = ['A', 'Ａ', 'a', 'a b', 'a  b', ' A ', '-1', '1', '12', '1.2']
+  const check = (prompt: string) => ({ prompt, expected: prompt + ' A', exact: true })
+  const payload = {
+    goal: '逐字保留原文并追加指定后缀',
+    trial, expected: check(trial).expected, exact: true, policy: 'specified',
+    validation: check(prompt),
+    additionalValidations: more.map(check),
+  }
+  const response = await app.inject({ method: 'POST', url: runs, payload })
+  assert.equal(response.statusCode, 202)
+  const run = await completed(response.json().id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.deepEqual(run.comparisons?.map((r) => r.check.prompt), [trial, prompt, ...more])
+  assert.ok(run.comparisons?.every((r) => r.candidateVerdict?.status === 'pass'))
+  const repeated = { ...payload, validation: check(trial) }
+  assert.equal((await app.inject({ method: 'POST', url: runs, payload: repeated })).statusCode, 400)
 })
 
 test('a specified overlapping case is executed privately without recommending the result', async (t) => {
@@ -1882,7 +1924,7 @@ test('a fixed file probe only accepts the original input paths and the solver al
       const call = agentCalls(s, [])
       await call('prepare_trial', {})
       const args = { purpose: '多行求和' }
-      assert.match((await call('add_probe', { ...args, prompt: '改写指令' })).error, /沿用/)
+      assert.match((await call('add_probe', { ...args, prompt: '  ' })).error, /输入/)
       assert.match(
         (await call('add_probe', { ...args, inputs: { ...next, 'extra.txt': 'new' } })).error,
         /路径/,
@@ -1902,6 +1944,46 @@ test('a fixed file probe only accepts the original input paths and the solver al
   assert.equal(derived, 1)
   assert.equal(run.comparisons?.[1]?.check.prompt, trial)
   assert.equal(run.comparisons?.[1]?.check.fileTask?.outputs['result.txt'], '11')
+})
+
+test('public file probes can change only the request, including when the task has no input files', async (t) => {
+  for (const inputs of [{}, { 'store.txt': '书店' }] as Record<string, string>[]) {
+    const first = '给甲开收据'
+    const prompt = '给乙开收据'
+    const outputs = { 'receipt.txt': '乙' }
+    const seen: string[] = []
+    const { flow, completed } = await fixture(t, {
+      createTask: async (input) => createTask(input, async ({ tool, context }) => {
+        assert.equal(tool.name, 'submit_file_outputs')
+        assert.deepEqual((context as { inputs: unknown }).inputs, inputs)
+        assert.equal((context as { prompt: string }).prompt, prompt)
+        return { outputs }
+      }),
+      reviewTask: async ({ check }) => {
+        seen.push(check.prompt)
+        return { status: 'accept', reason: '新场景' }
+      },
+      session: async (s) => {
+        const call = agentCalls(s, [])
+        await call('prepare_trial', {})
+        const probe = { purpose: '更换收据的收件人', prompt }
+        const result = await call('add_probe', probe)
+        assert.deepEqual(result.check.fileTask.outputs, outputs)
+        assert.match((await call('add_probe', probe)).error, /重复/)
+        await call('finish', { candidate: 0, reason: '已核对' })
+      },
+      answer: async ({ prompt: current }) => ({
+        output: '',
+        artifacts: { 'receipt.txt': current === first ? '甲' : '乙' },
+        skillRead: null,
+      }),
+    })
+    const fileTask = { inputs, outputs: { 'receipt.txt': '甲' } }
+    const run = await completed(flow.start({ goal: '收据只写姓名', trial: first, fileTask, policy: 'specified' }).id)
+    assert.equal(run.stage, 'unchanged', run.error)
+    assert.deepEqual(seen, [prompt])
+    assert.deepEqual(run.comparisons?.map((row) => row.originalVerdict?.status), ['pass', 'pass'])
+  }
 })
 
 test('a discovered component survives a session restart, trial, restore and export without entering the shared catalog', async (t) => {

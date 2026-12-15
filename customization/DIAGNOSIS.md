@@ -60,7 +60,7 @@ An empty findings list carries no assurance of correctness. For each risk, the r
 }
 ```
 
-With only a purpose, a separate session designs a public input. If the main agent already knows the exact case to try, it may supply `prompt` for a text request or `inputs` for a UTF-8 file task. File inputs must match the original path set and keep the original instruction. For example, a probe can supply the exact request that exercises an ambiguous priority rule.
+With only a purpose, a separate session designs a public input. The main agent can supply a new `prompt`, including for tasks that produce files. When the task has UTF-8 input files, it can supply new `inputs` under the original paths, a new prompt, or both. Supplying just one keeps the other part of the first public case. For example, a probe can supply the exact request that exercises an ambiguous priority rule.
 
 ```json
 {

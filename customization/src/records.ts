@@ -379,12 +379,14 @@ export class Records {
 function parseFiles(raw: unknown): FileTask | undefined {
   return typeof raw === 'string' ? JSON.parse(raw) : undefined
 }
+// Identify the original input. A review decides whether different inputs
+// exercise the same behavior. Expected outputs never create a new case.
 export function caseKey(prompt: string, files?: FileTask) {
   return JSON.stringify([
-    normalize(prompt),
+    prompt,
     Object.keys(files?.inputs ?? {})
       .sort()
-      .map((path) => [path, inputDigest(path, files!.inputs[path], files?.encodings?.[path])]),
+      .map((path) => [path, inputDigest(files!.inputs[path], files?.encodings?.[path])]),
   ])
 }
 

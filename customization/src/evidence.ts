@@ -155,8 +155,7 @@ export function assessCoverage(run: Run): RequirementCoverage[] | undefined {
   return plan.requirements.map(({ source, requirement, publicChecks }) => {
     const checks: number[] = []
     const independent: number[] = []
-    let publicId = 0,
-      failed = false
+    let publicId = 0
     let uncertain = plan.targets.some(
       (t) => t.status === 'unverified' && t.requirements.includes(requirement),
     )
@@ -168,7 +167,8 @@ export function assessCoverage(run: Run): RequirementCoverage[] | undefined {
       if (fresh.has(c) && (c.review?.independentCoverage?.includes(requirement) ?? true))
         independent.push(i + 1)
       const status = (candidate ? c.candidateVerdict : c.originalVerdict)?.status
-      if (status === 'fail') failed = true
+      // The task verdict survives in comparisons. Without a reviewer looking
+      // at the answer there is no evidence which requirement caused a failure.
       if (status !== 'pass' || c.error || (c.review && !['accept', 'overlap'].includes(c.review.status)))
         uncertain = true
     }
@@ -181,11 +181,9 @@ export function assessCoverage(run: Run): RequirementCoverage[] | undefined {
         ? 'unverified'
         : !checks.length
           ? 'missing'
-          : failed
-            ? 'failed'
-            : uncertain
-              ? 'unverified'
-              : 'passed',
+          : uncertain
+            ? 'unverified'
+            : 'passed',
     }
   })
 }

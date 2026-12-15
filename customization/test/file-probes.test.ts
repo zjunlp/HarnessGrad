@@ -4,7 +4,6 @@ import { createServer } from 'node:http'
 import { text } from 'node:stream/consumers'
 import { test } from 'node:test'
 import type { Check } from '../contract.ts'
-import { independentCases } from '../src/evidence-overlap.ts'
 import { checkFileContract, createFileProbe, fileExamples, reviewFileProbe } from '../src/file-probes.ts'
 import { SubmissionIssue, type DecisionInput } from '../src/planner.ts'
 
@@ -80,7 +79,7 @@ test('a file probe keeps the public prompt and separates input creation from ind
   assert.deepEqual(generated.fileTask, { inputs, outputs })
 })
 
-test('wrong input names, fields, types and semantic repeats are retryable before any derivation', async () => {
+test('wrong input paths, invalid text and exact replays stop before any derivation', async () => {
   for (const invalid of [
     undefined,
     null,
@@ -88,13 +87,9 @@ test('wrong input names, fields, types and semantic repeats are retryable before
     {},
     { ...inputs, extra: '' },
     { ...inputs, 'rates.json': 42 },
-    { ...inputs, 'rates.json': '[{"rate":"3","id":"02"}]' },
-    { ...inputs, 'rates.json': '[{"rate":3,"name":"02"}]' },
-    { ...inputs, 'rates.json': '[{"rate":3,"rate":1,"id":"02"}]' },
-    { ...inputs, 'data/金额.csv': 'n,id\n4,02' },
-    { ...inputs, 'data/金额.csv': 'id,n\n02' },
     { ...inputs, 'data/金额.csv': '\0' },
-    { 'data/金额.csv': 'id,n\r\n"01",3', 'rates.json': '[{"rate":2.0,"id":"01"}]' },
+    { ...inputs, 'rates.json': '\ud800' },
+    original.inputs,
   ]) {
     let count = 0
     await assert.rejects(
@@ -137,42 +132,90 @@ test('station codes in a linked JSON dictionary can change in generation and rev
   assert.deepEqual(derived.fileTask?.inputs, changed)
   assert.equal((await reviewFileProbe({ ...request, check: derived }, async () => accepted)).status, 'accept')
   const broken = { ...changed, 'readings.csv': changed['readings.csv'].replace('b,07,', 'b,7,') }
-  await assert.rejects(
-    createFileProbe(request, async ({ tool }) => {
-      assert.equal(tool.name, 'submit_file_inputs')
-      return { inputs: broken }
-    }),
-    /关联/,
+  const missing = await createFileProbe(request, async ({ tool }) =>
+    tool.name === 'submit_file_inputs' ? { inputs: broken } : { outputs: { 'values.json': '[7,null]' } },
   )
+  for (const allow of [true, false]) {
+    const review = await reviewFileProbe({ ...request, check: missing }, async ({ context }) => {
+      assert.deepEqual((context as { inputs: object }).inputs, broken)
+      return { ...accepted, evidence: allow ? 'accept' : 'revise' }
+    })
+    assert.equal(review.status, allow ? 'accept' : 'revise')
+  }
 })
 
-test('only varying, fully linked CSV identifiers can relax JSON key names, never the shape of the records', () => {
-  const fixture = (table: string, json: string): Check => ({
-    ...previous,
-    fileTask: { inputs: { 'dir/list.CSV': table, 'lookup.JSON': json }, outputs: { 'out.txt': 'same' } },
-  })
-  const dictionary = '{"alpha":{"items":[{"price":1}]},"beta":{"items":[{"price":2}]}}'
-  const sample = fixture('code,n\nalpha,1\nbeta,2', dictionary)
-  const next = fixture('code,n\n新,3', '{"新":{"items":[{"price":2}]}}')
-  const examples = fileExamples([sample])
-  assert.doesNotThrow(() => checkFileContract(next, examples))
-  for (const malformed of [
-    '{"新":{"items":[{"price":"2"}]}}',
-    '{"新":{"items":[{"amount":2}]}}',
-    '{"新":{"items":[{"price":2}]},"other":{}}',
-    '{"新":{"items":[{"price":2}]},"新":{"items":[{"price":3}]}}',
-    '{"新":{"items":[{"price":2}]}," ":{"items":[{"price":3}]}}',
-  ])
-    assert.throws(() => checkFileContract(fixture('code,n\n新,3', malformed), examples), /关联/)
-  for (const unlinked of ['code,n\nalpha,1\nalpha,2', 'code,n\nalpha,1\nbeta,2\nmissing,3', 'code,n\na,1\nb,2'])
-    assert.throws(() => checkFileContract(next, fileExamples([fixture(unlinked, dictionary)])), /关联/)
-  assert.throws(() => checkFileContract(fixture('code,n\n3,新', next.fileTask!.inputs['lookup.JSON']), examples), /关联/)
-  const renamed = fixture('code,n\ngamma,1\ndelta,2', dictionary.replace('alpha', 'gamma').replace('beta', 'delta'))
-  assert.doesNotThrow(() => checkFileContract(renamed, examples))
-  assert.equal(independentCases([
-    { kind: 'development', source: 'user', check: sample },
-    { kind: 'validation', source: 'agent', check: renamed, review: { status: 'accept', reason: 'fixture' } },
-  ]).size, 0)
+test('a sample does not impose a schema or transfer output equivalence to inputs', async () => {
+  for (const update of [
+    { 'rates.json': '[]' },
+    { 'rates.json': '[{"id":"01"}]' },
+    { 'rates.json': '[{"rate":"3","id":"02"}]' },
+    { 'rates.json': '[{"rate":3,"rate":1,"id":"02"}]' },
+    { 'data/金额.csv': 'n,id\n4,02' },
+    { 'data/金额.csv': 'id,n\n02' },
+    { 'data/金额.csv': 'id,n\r\n"01",3', 'rates.json': '[{"rate":2.0,"id":"01"}]' },
+  ]) {
+    const changed = { ...original.inputs, ...update }
+    const entry = await createFileProbe(probe, async ({ tool }) =>
+      tool.name === 'submit_file_inputs' ? { inputs: changed } : { outputs },
+    )
+    let reviewed = false
+    const review = await reviewFileProbe({ ...probe, check: entry }, async ({ context }) => {
+      reviewed = true
+      assert.deepEqual((context as { inputs: object }).inputs, changed)
+      return { ...accepted, independence: 'revise' }
+    })
+    assert.equal(reviewed, true)
+    assert.equal(review.status, 'revise')
+  }
+})
+
+test('a new prompt can carry task data alongside unchanged files and must survive retries verbatim', async () => {
+  const prompt = '  按费率汇总第二列。\n'
+  const input = { prompt, inputs: original.inputs }
+  for (const resumeInput of [input, undefined]) {
+    const calls: string[] = []
+    const result = await createFileProbe({ ...probe, resumeInput }, async ({ tool, context }) => {
+      calls.push(tool.name)
+      if (tool.name === 'submit_file_inputs') {
+        assert.deepEqual(tool.parameters.required, ['inputs'])
+        assert.ok(Object.hasOwn(tool.parameters.properties as object, 'prompt'))
+        return input
+      }
+      assert.equal((context as Check).prompt, prompt)
+      return { outputs }
+    })
+    assert.equal(result.prompt, prompt)
+    assert.deepEqual(result.fileTask?.inputs, original.inputs)
+    assert.deepEqual(
+      calls,
+      resumeInput ? ['submit_file_outputs'] : ['submit_file_inputs', 'submit_file_outputs'],
+    )
+    assert.equal((await reviewFileProbe({ ...probe, check: result }, async () => accepted)).status, 'accept')
+  }
+  const replay = { ...check, fileTask: { inputs: original.inputs, outputs } }
+  assert.throws(() => checkFileContract(replay, fileExamples([previous])), /重复/)
+})
+
+test('a file task without attachments needs a prompt and never gains extra input paths', async () => {
+  const sample = { ...previous, fileTask: { inputs: {}, outputs } }
+  for (const value of [
+    {},
+    { prompt: ' ' },
+    { prompt: '\ud800' },
+    { prompt: 'bad\0' },
+    { prompt: 'test', inputs: { extra: 'x' } },
+    { prompt: sample.prompt },
+  ]) {
+    let calls = 0
+    await assert.rejects(
+      createFileProbe({ ...probe, previous: [sample] }, async () => {
+        calls++
+        return value
+      }),
+      SubmissionIssue,
+    )
+    assert.equal(calls, 1)
+  }
 })
 
 test('a solver cannot change the output set, return malformed files or claim ambiguous rules', async () => {

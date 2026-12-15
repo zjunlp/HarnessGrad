@@ -7,12 +7,14 @@ function file(name: string, value: string): FileTask {
   return { inputs: { [name]: value }, outputs: { 'out.txt': 'SECRET' } }
 }
 
-test('file identity matches grading semantics without exposing inputs or expected outputs', () => {
+test('input identity keeps exact text and file bytes separate from output grading rules', () => {
+  for (const [left, right] of [['Ａ', 'A'], ['1', '-1'], ['a b', 'a  b'], ['a', 'a\n']])
+    assert.notEqual(caseKey(left), caseKey(right))
   const key = (path: string, value: string) => caseKey(' 处理 ', file(path, value))
-  assert.equal(key('x.csv', 'id,x\n"001","a,b"\n'), key('x.csv', '\ufeff"id",x\r\n001,"a,b"'))
+  assert.notEqual(key('x.csv', 'id,x\n"001","a,b"\n'), key('x.csv', '\ufeff"id",x\r\n001,"a,b"'))
   assert.notEqual(key('x.csv', 'id\n001'), key('x.csv', 'id\n1'))
   assert.notEqual(key('x.csv', 'a\nb'), key('x.csv', 'b\na'))
-  assert.equal(key('z.JSON', '{"id":1.20e2,"a":[0,true]}'), key('z.JSON', '{"a":[-0,true],"id":120}'))
+  assert.notEqual(key('z.JSON', '{"id":1.20e2,"a":[0,true]}'), key('z.JSON', '{"a":[-0,true],"id":120}'))
   assert.notEqual(key('x.json', '9007199254740992'), key('x.json', '9007199254740993'))
   assert.notEqual(key('x.json', '1'), key('x.json', '"1"'))
   assert.notEqual(key('x.json', '{"a":1,"a":2}'), key('x.json', '{"a":2}'))
@@ -71,12 +73,14 @@ test('a completed round remains visible to independence checks after a later sel
     ],
   })
   const checked = (id: string) =>
-    db.previouslyChecked('project', '汇总', file('in.csv', 'id\r\n"' + id + '"'))
+    db.previouslyChecked('project', '汇总', file('in.csv', 'id\n' + id))
   assert.equal(checked('001'), true)
   assert.equal(checked('002'), false)
   assert.equal(checked('003'), false)
   assert.equal(checked('004'), true)
-  assert.equal(db.usedForDevelopment('project', ' 汇总 ', file('in.csv', 'id\r\n"003"')), true)
+  assert.equal(db.usedForDevelopment('project', '汇总', file('in.csv', 'id\n003')), true)
+  assert.equal(db.usedForDevelopment('project', ' 汇总 ', file('in.csv', 'id\n003')), false)
+  assert.equal(db.usedForDevelopment('project', '汇总', file('in.csv', 'id\r\n"003"')), false)
   assert.equal(db.previouslyChecked('other', '汇总', held.check.fileTask), false)
   assert.equal(db.usedForDevelopment('other', '汇总', file('in.csv', 'id\n003')), false)
 })

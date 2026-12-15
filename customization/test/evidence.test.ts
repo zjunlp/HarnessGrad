@@ -4,7 +4,9 @@ import type { Check, Comparison, FileTask, Run } from '../contract.ts'
 import { resultSummary } from '../src/decision.ts'
 import { designTool } from '../src/designer.ts'
 import { assessCoverage, planEvidence } from '../src/evidence.ts'
-import { relabeled } from '../src/evidence-overlap.ts'
+import { independentCases } from '../src/evidence-overlap.ts'
+import { caseTool } from '../src/acceptance-cases.ts'
+import { addConditions, workspace } from '../src/acceptance-evidence.ts'
 import { createFileProbe } from '../src/file-probes.ts'
 import { SubmissionIssue } from '../src/planner.ts'
 import { Records } from '../src/records.ts'
@@ -101,27 +103,53 @@ function question(prompt: string, fileTask?: FileTask): Check {
   return { prompt, label: 'fixture', expected: 'hidden result', purpose: 'check', match: 'exact', fileTask }
 }
 
-test('changing only carried-through CSV values cannot support an independent gain, even in old snapshots', async (t) => {
-  const { run, open } = fixture(t)
+test('the reviewer can flag a renamed record without changing a user-supplied check', async (t) => {
+  let reviewed = 0
+  const { run, open } = fixture(t, {
+    reviewTask: (input) =>
+      reviewTask(input, async ({ context }) => {
+        reviewed++
+        assert.doesNotMatch(JSON.stringify(context), /001,ship/)
+        return { ...accepted, independence: 'revise' }
+      }),
+  })
   run.fileTask = csvTask('001')
   run.validation = { prompt: run.trial!, expected: '', fileTask: csvTask('002') }
   const tasks = open()
   const first = await tasks.trial()
   const [next] = await tasks.validation([first.check])
+  assert.equal(reviewed, 1)
   assert.equal(next.review?.status, 'overlap')
   assert.deepEqual(next.check.fileTask, run.validation.fileTask)
   const cases = [measured(first), measured(next)]
   assert.equal(resultSummary(cases, 'independent').decision, 'review')
   assert.equal(resultSummary(cases, 'specified').decision, 'recommend')
-  cases[1].review = { status: 'accept', reason: 'legacy file format check' }
-  const old = resultSummary(cases)
-  assert.equal(old.decision, 'review')
-  assert.match(old.limitations.join(''), /未用新任务/)
-  assert.doesNotMatch(JSON.stringify(old), /001|002/)
-  assert.ok(relabeled(question('task', csvTask('alpha')), question('task', csvTask('omega'))))
-  assert.ok(
-    !relabeled(question('task', csvTask('alpha')), question('task', csvTask('omega', 'refund', 'hold'))),
-  )
+})
+
+test('a new boundary can have the same output and still receive independent coverage after review', async (t) => {
+  const maximum = (rows: string) => ({ inputs: { 'items.csv': 'x\n' + rows }, outputs: { 'out.txt': '2' } })
+  const { run, open } = fixture(t, {
+    reviewTask: (input) =>
+      reviewTask(input, async ({ context }) => {
+        assert.equal((context as { inputs: Record<string, string> }).inputs['items.csv'], 'x\n2\n2')
+        return { ...accepted, covers: [1], independentCoverage: [1] }
+      }),
+  })
+  run.goal = '取最大值，并列时只输出一次。'
+  run.trial = '找最大值'
+  run.fileTask = maximum('1\n2')
+  const first = await open().trial()
+  const next = await open().checkIndependent({
+    purpose: '并列最大值',
+    prior: [first.check],
+    draft: {},
+    requirements: [run.goal],
+    check: question(run.trial, maximum('2\n2')),
+  })
+  assert.deepEqual(next.review?.independentCoverage, [run.goal])
+  assert.equal(independentCases([first, next]).has(next), true)
+  assert.equal(independentCases([next, first, { ...first, check: next.check }]).size, 0)
+  assert.equal(resultSummary([measured(first), measured(next)]).decision, 'recommend')
 })
 
 test('specified files need no extra call. Semantic review sees no prior key and reports only approved labels', async (t) => {
@@ -253,7 +281,12 @@ test('planning grounds coverage in public requirements and resumes at the next u
   assert.doesNotMatch(JSON.stringify([reports, coverage, resumed.evaluationPlan]), /HIDDEN|hidden result/)
   resumed.selectedAttempt = 1
   resumed.comparisons[2].candidateVerdict = { status: 'fail', reason: 'private' }
-  assert.equal(assessCoverage(resumed)!.at(-1)?.status, 'failed')
+  assert.equal(assessCoverage(resumed)!.at(-1)?.status, 'unverified')
+  resumed.comparisons[1].candidateVerdict = { status: 'fail', reason: 'private combined task' }
+  const unresolved = assessCoverage(resumed)!
+  assert.deepEqual(unresolved.map((c) => c.status), ['unverified', 'passed', 'unverified', 'unverified'])
+  assert.deepEqual(unresolved[0].checks, [1, 2])
+  assert.equal(resultSummary(resumed.comparisons, 'independent', unresolved).decision, 'review')
   assert.ok(requestRevision(resumed))
   assert.equal(resumed.evaluationPlan, undefined)
   assert.doesNotMatch(resumed.rounds![0].feedback, /HIDDEN|hidden result|private/)
@@ -357,14 +390,14 @@ test('a submitted exact case needs a fresh review of both independence and actua
       requirements: [reference],
       check: question(prompt),
     })
-  await assert.rejects(submit('PUBLIC paid!'), CheckIssue)
+  await assert.rejects(submit(run.trial!), /重复/)
   await assert.rejects(submit('private overlap'), CheckIssue)
   await assert.rejects(submit('private unrelated'), CheckIssue)
   assert.equal(draft.stage, 'review')
   assert.equal(draft.check, undefined)
   assert.deepEqual(
     draft.rejected?.map((c) => c.check?.prompt),
-    ['PUBLIC paid!', 'private overlap', 'private unrelated'],
+    [run.trial!, 'private overlap', 'private unrelated'],
   )
   const row = await submit('private missing field')
   assert.deepEqual(seen, ['private overlap', 'private unrelated', 'private missing field'])
@@ -376,7 +409,7 @@ test('a submitted exact case needs a fresh review of both independence and actua
   assert.doesNotMatch(reports.join(''), /private|hidden result/)
 })
 
-test('a submitted file case cannot replace the grading contract or recycle the same input relationship', async (t) => {
+test('a submitted file case must preserve declared paths, encoding and scoring rules', async (t) => {
   let reviewed = 0
   const { open, run } = fixture(t, {
     reviewTask: async ({ userProvided }) => {
@@ -401,11 +434,15 @@ test('a submitted file case cannot replace the grading contract or recycle the s
   const changed = csvTask('002', 'missing', 'review')
   await assert.rejects(submit(changed), /判定方式/)
   changed.evaluators = files.evaluators
-  await assert.rejects(submit(changed, 'other task'), /沿用原始题面/)
-  await assert.rejects(submit({ ...csvTask('003'), evaluators: files.evaluators }), /替换/)
+  await assert.rejects(submit({ ...changed, inputs: { 'other.csv': 'x' } }), /清单/)
+  await assert.rejects(submit({ ...changed, outputs: { 'other.csv': 'x' } }), /判定方式|格式/)
+  await assert.rejects(submit({ ...changed, encodings: { 'items.csv': 'base64' } }), /文件任务/)
+  await assert.rejects(submit({ ...changed, inputs: files.inputs }), /重复/)
   assert.equal(reviewed, 0)
+  const prompt = '  other task\n'
+  assert.equal((await submit(changed, prompt)).check.prompt, prompt)
   assert.equal((await submit(changed)).review?.status, 'accept')
-  assert.equal(reviewed, 1)
+  assert.equal(reviewed, 2)
 })
 
 test('an impossible scenario returns to authoring, an incorrect answer only repeats derivation and review', async (t) => {
@@ -561,3 +598,139 @@ test('file automation preserves declared evaluators and never sends binary conte
   assert.equal(next.review?.status, 'overlap')
   assert.match(next.review!.reason, /二进制/)
 })
+
+test('planned file validation can vary the request when there are no attachments', async (t) => {
+  const calls: string[] = []
+  const { run, open, reports } = fixture(t, {
+    planEvidence: (input) => planEvidence(input, async () => ({ requirements, targets: [targets[0]] })),
+    createTask: (input) =>
+      createTask(input, async ({ tool }) => {
+        calls.push(tool.name)
+        if (tool.name === 'submit_file_inputs') return { prompt: '  PRIVATE refund\n' }
+        return { outputs: { 'out.txt': 'hold' } }
+      }),
+    reviewTask: (input) =>
+      reviewTask(input, async ({ tool }) => {
+        calls.push(tool.name)
+        return { ...accepted, covers: [3], independentCoverage: [3] }
+      }),
+  })
+  run.fileTask = { inputs: {}, outputs: { 'out.txt': 'ship' } }
+  const tasks = open()
+  const first = await tasks.trial()
+  const [row] = await tasks.validation([first.check])
+  assert.equal(row.check.prompt, '  PRIVATE refund\n')
+  assert.deepEqual(row.review?.independentCoverage, [requirements[2].requirement])
+  assert.deepEqual(calls, ['submit_file_inputs', 'submit_file_outputs', 'submit_file_review'])
+  assert.doesNotMatch(JSON.stringify(reports), /PRIVATE|hold/)
+})
+
+for (const attached of [false, true]) {
+  test(
+    'run_case reviews delegated and explicit file prompts ' +
+      (attached ? 'with' : 'without') +
+      ' attachments',
+    async (t) => {
+      const inputs: FileTask['inputs'] = attached ? { 'items.csv': 'x\n1' } : {}
+      const calls: string[] = []
+      const prompts = ['  PRIVATE auto\n', '  PRIVATE explicit\n', '  PRIVATE complete\n']
+      const { run, open, reports } = fixture(t, {
+        createTask: (input) =>
+          createTask(input, async ({ tool, context }) => {
+            calls.push(tool.name)
+            assert.doesNotMatch(JSON.stringify(context), /OLD-ANSWER|MANUAL/)
+            if (tool.name === 'submit_file_inputs') {
+              assert.deepEqual(tool.parameters.required, [attached ? 'inputs' : 'prompt'])
+              assert.doesNotMatch(JSON.stringify(context), /Missing information|evaluators/)
+              return { prompt: prompts[0], ...(attached && { inputs }) }
+            }
+            assert.equal(tool.name, 'submit_file_outputs')
+            assert.ok(prompts.includes((context as { prompt: string }).prompt))
+            return { outputs: { 'out.txt': 'NEW-ANSWER' } }
+          }),
+        reviewTask: (input) =>
+          reviewTask(input, async ({ tool, context }) => {
+            calls.push(tool.name)
+            assert.equal(tool.name, 'submit_file_review')
+            assert.doesNotMatch(JSON.stringify(context), /OLD-ANSWER/)
+            const { prompt } = context as { prompt: string }
+            if (prompt === 'PRIVATE reworded')
+              return { ...accepted, independence: 'revise', covers: [1], independentCoverage: [] }
+            assert.ok(prompts.includes(prompt))
+            return { ...accepted, covers: [1], independentCoverage: [1] }
+          }),
+      })
+      run.goal = '生成收据'
+      run.trial = '第一份收据'
+      run.selectedAttempt = 1
+      run.fileTask = {
+        inputs,
+        outputs: { 'out.txt': 'OLD-ANSWER' },
+        evaluators: { 'out.txt': { kind: 'text' } },
+      }
+      const tasks = open()
+      run.comparisons = [await tasks.trial()]
+      const space = workspace(run, false)
+      addConditions(run, space, [
+        { requirement: run.goal, description: 'scope', kind: 'behavior', method: 'inspect' },
+      ])
+      space.resources = {
+        projectId: run.projectId!,
+        runId: run.id,
+        spaceId: space.id,
+        sources: [],
+        evidence: [],
+        findings: [],
+        jobs: [],
+        methods: [],
+        applications: [],
+        files: [{ id: 'out', name: 'out.txt', content: 'MANUAL' }],
+      }
+      const tool = caseTool(
+        run,
+        space,
+        {
+          checkIndependent: tasks.checkIndependent,
+          async execute(row) {
+            calls.push('execute')
+            row.candidateVerdict = { status: 'pass', reason: 'fixture' }
+          },
+        },
+        t.signal,
+        (s) => reports.push(s),
+        'fixture',
+      )
+      const conditionIds = ['C1']
+      const proposals = [{}, { prompt: prompts[1] }, { prompt: prompts[2], outputFiles: ['out'] }]
+      for (const [i, proposal] of proposals.entries()) {
+        const result = (await tool.execute({ purpose: 'case ' + i, conditionIds, ...proposal })) as {
+          check: Check
+        }
+        assert.equal(result.check.prompt, prompts[i])
+        assert.deepEqual(result.check.fileTask?.inputs, inputs)
+        assert.deepEqual(result.check.fileTask?.evaluators, run.fileTask.evaluators)
+        assert.equal(result.check.fileTask?.outputs['out.txt'], i === 2 ? 'MANUAL' : 'NEW-ANSWER')
+      }
+      const rejected = (await tool.execute({
+        purpose: 'repeat',
+        conditionIds,
+        prompt: 'PRIVATE reworded',
+        outputFiles: ['out'],
+      })) as { error: string }
+      assert.match(rejected.error, /有区别/)
+      assert.deepEqual(calls, [
+        'submit_file_inputs',
+        'submit_file_outputs',
+        'submit_file_review',
+        'execute',
+        'submit_file_outputs',
+        'submit_file_review',
+        'execute',
+        'submit_file_review',
+        'execute',
+        'submit_file_review',
+      ])
+      assert.doesNotMatch(JSON.stringify(reports), /PRIVATE|OLD-ANSWER|NEW-ANSWER|MANUAL/)
+    },
+  )
+}

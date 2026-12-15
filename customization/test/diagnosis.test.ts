@@ -126,9 +126,11 @@ test('only measured public cases support diagnoses, predictions and probe contra
     assert.throws(() => hypothesis({ ...prediction, candidate: 1, ...change }, 1, [version], rows), /试用/)
   assert.throws(() => diagnosticProbe({ review: 1, finding: 1 }, 1, 2, []), /未找到/)
   assert.throws(
-    () => diagnosticProbe({ purpose, contrast: { expected: ' Q ', alternative: 'Ｑ' } }, 1, 2, []),
+    () => diagnosticProbe({ purpose, contrast: { expected: 'Q', alternative: 'Q' } }, 1, 2, []),
     /相同/,
   )
+  const width = { expected: '输出 Q', alternative: '输出 Ｑ' }
+  assert.deepEqual(diagnosticProbe({ purpose, contrast: width }, 1, 2, []).contrast, width)
   const { contrast } = finding
   assert.deepEqual(diagnosticProbe({ purpose, contrast }, 1, 2, []), {
     purpose,

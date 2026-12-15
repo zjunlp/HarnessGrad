@@ -3,6 +3,7 @@ import type { Check, Comparison, Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceSpace } from './acceptance-contract.ts'
 import { members, proofIndex, recordResults, text } from './acceptance-evidence.ts'
 import { evaluationFile } from './acceptance-resources.ts'
+import { binary } from './evidence-overlap.ts'
 import { researchSecret } from './research-privacy.ts'
 import { privateContent } from './planner-data.ts'
 import { NeedsClarification } from './checks.ts'
@@ -30,9 +31,13 @@ function submitted(run: Run, space: AcceptanceSpace, purpose: string, a: Args): 
     )
   )
     return
-  const prompt = text(a.prompt)
+  // Whitespace can itself be part of a task. Validate without rewriting it.
+  const prompt = run.fileTask && a.prompt === undefined ? run.trial : a.prompt
+  if (typeof prompt !== 'string' || !prompt.trim() || !prompt.isWellFormed() || prompt.includes('\0'))
+    throw new CheckIssue('请提供完整题面。')
   const base = { purpose, prompt, label: purpose }
   if (run.fileTask) {
+    if (binary(run.fileTask)) throw new CheckIssue('二进制文件须由用户指定验收输入和期望。')
     if (a.expected !== undefined || a.expectedFile !== undefined || a.match !== undefined)
       throw new CheckIssue('文件任务请使用 inputFiles、outputFiles。')
     const files = (ids: unknown) => {
@@ -42,11 +47,8 @@ function submitted(run: Run, space: AcceptanceSpace, purpose: string, a: Args): 
         throw new CheckIssue('同名文件只能选择一个版本。')
       return Object.fromEntries(entries.map((f) => [f.name, f.content]))
     }
-    const inputs = files(a.inputFiles ?? [])
-    if (a.outputFiles === undefined) {
-      if (prompt !== run.trial) throw new CheckIssue('委托推导时请沿用原始文件任务的题面。')
-      return { prompt, inputs }
-    }
+    const inputs = a.inputFiles === undefined ? { ...run.fileTask.inputs } : files(a.inputFiles)
+    if (a.outputFiles === undefined) return { prompt, inputs }
     return {
       ...base,
       match: 'exact',
@@ -89,7 +91,7 @@ export function caseTool(
   return {
     name: 'run_case',
     description:
-      '在锁定的版本上执行独立新任务。只给 purpose、conditionIds 时委托独立会话设计输入并推导答案。只附 prompt（文件任务另附 inputFiles）时，将指定输入交给看不到候选和答卷的独立会话推导结果。也可自己先核算，再同时提交 prompt、match 和原样 expected 或 expectedFile（文件编号）。文件任务填写 prompt 和 inputFiles、outputFiles（文件编号数组），沿用既有路径及判据。独立验题通过才执行。沿用同一目的和条件重试，只补未完成的步骤；改题可重新给完整内容。已执行结果不可覆盖。',
+      '在锁定的版本上执行独立新任务。只给 purpose、conditionIds 时委托独立会话设计输入并推导答案。也可自己给输入，由看不到候选和答卷的独立会话推导结果，或连同独立核算的期望一起提交。文本题给 prompt，自拟期望时另给 match 和原样 expected 或 expectedFile（文件编号）。文件题可给新题面 prompt 或同名 inputFiles（文件编号数组），省略的部分沿用首例。没有输入文件时给新题面。自拟交付时另给 outputFiles，沿用既有路径及判据。独立验题通过才执行。沿用同一目的和条件重试只补未完成的步骤。已执行结果不可覆盖。',
     parameters: {
       type: 'object',
       required: ['purpose', 'conditionIds'],

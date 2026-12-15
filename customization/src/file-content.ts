@@ -1,6 +1,4 @@
-import { isUtf8 } from 'node:buffer'
-import { createHash, type Hash } from 'node:crypto'
-import { extname } from 'node:path'
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { FileEvaluator } from '../contract.ts'
 import { Decimal, equalCell, equalNumber, fileEvaluator, isBase64, type Structured } from './file-evaluator.ts'
@@ -245,55 +243,10 @@ function compareJson(expected: string, actual: string, rule: Structured) {
   }
 }
 
-// Keep identity and grading on the same parser. Object order and the spelling
-// of decimal numbers do not create new evidence. Delimiters preserve types,
-// array order and the boundary between adjacent values.
-function hashJson(hash: Hash, value: unknown) {
-  if (value instanceof Decimal) {
-    hash.update(value.coefficient + 'e' + value.exponent)
-  } else if (Array.isArray(value)) {
-    hash.update('[')
-    for (const element of value) {
-      hashJson(hash, element)
-      hash.update(',')
-    }
-    hash.update(']')
-  } else if (value && typeof value === 'object') {
-    hash.update('{')
-    for (const key of Object.keys(value).sort()) {
-      hash.update(JSON.stringify(key)).update(':')
-      hashJson(hash, (value as Record<string, unknown>)[key])
-      hash.update(',')
-    }
-    hash.update('}')
-  } else {
-    hash.update(JSON.stringify(value))
-  }
-}
-
-export function inputDigest(path: string, body: string, encoding?: 'base64'): string {
-  if (encoding === 'base64') {
-    const bytes = Buffer.from(body, 'base64')
-    if (!isUtf8(bytes) || bytes.includes(0)) return createHash('sha256').update('bytes:').update(bytes).digest('hex')
-    // Relabelling the same input as binary must not create new evidence.
-    body = bytes.toString('utf8')
-  }
-  const extension = extname(path).toLowerCase()
-  try {
-    if (extension === '.csv') {
-      const hash = createHash('sha256').update('csv:')
-      for (const row of csv(body)) hash.update(JSON.stringify(row)).update('\n')
-      return hash.digest('hex')
-    }
-    if (extension === '.json') {
-      const hash = createHash('sha256').update('json:')
-      hashJson(hash, json(body))
-      return hash.digest('hex')
-    }
-  } catch {
-    // Malformed input can itself be the subject of a repair task.
-  }
-  return createHash('sha256').update('text:').update(body).digest('hex')
+// Identity uses the bytes seen by the actor. The caller binds each digest
+// to its path. CSV and JSON comparison rules apply only to the delivery.
+export function inputDigest(body: string, encoding?: 'base64'): string {
+  return createHash('sha256').update(body, encoding ?? 'utf8').digest('hex')
 }
 
 // Native JSON parser errors can contain snippets of the private reference.
@@ -338,88 +291,4 @@ export function compareFile(path: string, expected: string, actual: string, rule
     position++
   }
   if (!received.next().done) return `文本从第 ${position} 个字符起有多余内容。`
-}
-
-// Repeated JSON records may vary in number. Preserve the set of record shapes,
-// including nested fields and primitive types, independently of object order.
-function shape(value: unknown): string {
-  if (value instanceof Decimal) return 'number'
-  if (Array.isArray(value)) return '[' + [...new Set(value.map(shape))].sort().join(',') + ']'
-  if (!value || typeof value !== 'object') return value === null ? 'null' : typeof value
-  return '{' + Object.keys(value).sort().map(key =>
-    JSON.stringify(key) + ':' + shape((value as Record<string, unknown>)[key])).join(',') + '}'
-}
-
-type InputPair = { sample: Record<string, string>; proposed: Record<string, string> }
-
-function dictionary(value: unknown) {
-  const object = (v: unknown): v is Record<string, unknown> =>
-    !!v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Decimal)
-  if (!object(value)) return
-  let signature: string | undefined
-  const keys = new Set<string>()
-  for (const [key, row] of Object.entries(value)) {
-    if (!key.trim() || !object(row) || !Object.keys(row).length) return
-    const current = shape(row)
-    if (signature !== undefined && current !== signature) return
-    signature = current
-    keys.add(key)
-  }
-  if (signature !== undefined) return { keys, signature }
-}
-
-// Keep only columns whose entire contents match dictionary keys as written.
-// A varying column provides evidence of a relationship. A constant alone
-// might be a coincidental match to a fixed JSON field.
-function linkedColumns(source: string, keys: Set<string>) {
-  const rows = csv(source)
-  rows.next() // Header
-  const first = rows.next().value
-  const columns = new Map<number, boolean>()
-  if (!first) return columns
-  first.forEach((cell, i) => {
-    if (keys.has(cell)) columns.set(i, false)
-  })
-  for (const row of rows) {
-    for (const i of columns.keys()) {
-      if (!keys.has(row[i])) columns.delete(i)
-      else if (row[i] !== first[i]) columns.set(i, true)
-    }
-  }
-  return columns
-}
-
-function sameLinkedDictionary(before: unknown, after: unknown, inputs: InputPair) {
-  const original = dictionary(before)
-  const next = dictionary(after)
-  if (!original || !next || original.signature !== next.signature) return false
-  let linked = false
-  for (const [name, body] of Object.entries(inputs.sample)) {
-    if (extname(name).toLowerCase() !== '.csv') continue
-    const links = [...linkedColumns(body, original.keys)].filter(([, varies]) => varies)
-    if (!links.length) continue
-    const current = linkedColumns(inputs.proposed[name], next.keys)
-    if (links.some(([column]) => !current.has(column))) return false
-    linked = true
-  }
-  return linked
-}
-
-export function sameInputShape(path: string, sample: string, proposed: string, inputs?: InputPair): boolean {
-  try {
-    const extension = extname(path).toLowerCase()
-    if (extension === '.json') {
-      const before = json(sample)
-      const after = json(proposed)
-      return shape(before) === shape(after) || (!!inputs && sameLinkedDictionary(before, after, inputs))
-    }
-    if (extension === '.csv') {
-      const rows = csv(proposed)
-      if (!isDeepStrictEqual(csv(sample).next().value, rows.next().value)) return false
-      for (const _ of rows) { /* check each record width */ }
-    }
-    return true
-  } catch {
-    return false
-  }
 }

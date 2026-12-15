@@ -3,9 +3,10 @@ import { conditionTitle } from './acceptance-contract.ts'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { checkFileContract, fileExamples, InvalidTaskInput } from './file-probes.ts'
-import { binary, relabeled } from './evidence-overlap.ts'
+import { binary } from './evidence-overlap.ts'
+import { sameRules } from './knowledge-state.ts'
 import { caseKey, type Records } from './records.ts'
-import { inspectPrompt, NeedsClarification, normalizePrompt, readCheck } from './checks.ts'
+import { NeedsClarification, readCheck } from './checks.ts'
 import { SubmissionIssue, type DecisionInput } from './planner.ts'
 import type { Engines } from './experiment.ts'
 import type { EvaluationPlan } from './evaluation-contract.ts'
@@ -34,17 +35,14 @@ function key(c: Pick<Check, 'prompt' | 'fileTask'>) {
 }
 
 // Recheck full submissions, including those loaded from a previous process.
-function validateDraft(check: Check, prior: Check[], run: Run, validation: boolean): Check {
+function validateDraft(check: Check, prior: Check[], run: Run): Check {
   const { fileTask } = check
   if (!!fileTask !== !!run.fileTask) throw new CheckIssue('请沿用原始任务的输入和交付类型。')
   try {
     const fields = readCheck(check)
-    if (!fileTask) {
-      if (validation) inspectPrompt(fields, run.goal, run.reference)
-      return fields
-    }
+    if (!fileTask) return fields
     const examples = fileExamples(prior)
-    if (!examples.length) throw new CheckIssue('请先提供一份含输入文件的试用任务。')
+    if (!examples.length) throw new CheckIssue('请先提供一份文件试用任务。')
     checkFileContract(check, examples)
     return { ...fields, fileTask }
   } catch (error) {
@@ -73,8 +71,7 @@ function specified(
 }
 
 export function previousExamples(run: Run, previous?: Run): Check[] {
-  if (previous?.goal !== run.goal || previous.reference !== run.reference || previous.sources?.length)
-    return []
+  if (!previous || !sameRules(previous, run, previous.selectedAttempt ?? 0)) return []
   return (previous.comparisons ?? [])
     .filter(
       (c) =>
@@ -109,7 +106,6 @@ export function trials(
       .join('\n\n') || undefined
   const inputs = (validation = false) => ({ ...request, goal: run.goal, reference: reference(validation) })
   const reserved = run.validation ? [run.validation, ...(run.additionalValidations ?? [])] : []
-  const history = previousExamples(run, previous)
   let feedback: string | undefined
   let trialFeedback: string | undefined
   const inspect = async (
@@ -131,16 +127,11 @@ export function trials(
       )
       return { check, source, kind }
     }
-    const overlap = (reason: string): Comparison => {
+    if (binary(check.fileTask) || (check.fileTask && prior.some((p) => binary(p.fileTask)))) {
+      const reason = '二进制文件不交给验题模型。仍按指定文件核对，未确认独立性。'
       if (!userProvided) throw new CheckIssue(reason)
       report(reason)
       return { check, source, kind, review: { status: 'overlap', reason } }
-    }
-    if (binary(check.fileTask) || (check.fileTask && prior.some((p) => binary(p.fileTask)))) {
-      return overlap('二进制文件不交给验题模型。仍按指定文件核对，未确认独立性。')
-    }
-    if (check.fileTask && prior.some((p) => relabeled(p, check))) {
-      return overlap('输入中的值发生替换，但结果只沿用对应替换，未体现新的业务情形。')
     }
     report(validation ? '独立验题，核对验收题的依据、答案和场景差异' : '独立验题，核对试用案例与业务要求')
     const requirements =
@@ -316,12 +307,10 @@ export function trials(
         draft.stage = 'review'
         delete draft.issue
       }
-      const check = validateDraft(draft.check, prior, run, validation)
+      const check = validateDraft(draft.check, prior, run)
       draft.check = check
-      const repeats = (other: Pick<Check, 'prompt' | 'fileTask'>) =>
-        check.fileTask
-          ? key(check) === key(other)
-          : !other.fileTask && normalizePrompt(check.prompt) === normalizePrompt(other.prompt)
+      const identity = key(check)
+      const repeats = (other: Pick<Check, 'prompt' | 'fileTask'>) => identity === key(other)
       const duplicate =
         prior.some(repeats) ||
         reserved.some(repeats) ||
@@ -423,8 +412,7 @@ export function trials(
     const independent = (run.policy ?? 'independent') === 'independent'
     if (engines.acceptanceSession && independent && !supplied)
       return [...retired.values(), ...(run.reservedChecks ?? [])]
-    const noInput = run.fileTask && !Object.keys(run.fileTask.inputs).length
-    const noAutomaticFiles = noInput || publicChecks.some((c) => binary(c.fileTask))
+    const noAutomaticFiles = publicChecks.some((c) => binary(c.fileTask))
     if (independent && engines.planEvidence && !noAutomaticFiles) {
       const assessment = { ...inputs(true), publicChecks, generate: !supplied }
       const contextDigest = createHash('sha256')
@@ -493,11 +481,7 @@ export function trials(
     } else if (run.policy === 'repair' || run.policy === 'specified') {
       return [...retired.values()]
     } else if (noAutomaticFiles) {
-      report(
-        noInput
-          ? '没有可变的输入文件，请另提供一组验收输入及期望。'
-          : '二进制文件不自动出题，请提供不同情形的验收输入及期望。',
-      )
+      report('二进制文件不自动出题，请提供不同情形的验收输入及期望。')
     } else {
       publicChecks = [...publicChecks, ...Array.from(retired.values(), (c) => c.check)]
       // Older embedders may supply task creation without a planning engine.
@@ -532,5 +516,14 @@ export function trials(
     }
     return [...retired.values(), ...rows]
   }
-  return { trial, probe, validation, checkIndependent, history }
+  return {
+    trial,
+    probe,
+    validation,
+    checkIndependent,
+    // Selection can change between development, validation and another revision.
+    get history() {
+      return previousExamples(run, previous)
+    },
+  }
 }
