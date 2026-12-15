@@ -1,12 +1,16 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Answer, Comparison, Run } from '../contract.ts'
 import { comparisonOutcome, contrastScope } from './contrast-contract.ts'
 import { publicRepetitions } from './contrast-repeats.ts'
 import { publicResult } from './diagnosis.ts'
+import { sameRules } from './knowledge-state.ts'
 import type { DiscoveryCandidate, Provider, SearchCounts, DiscoverySearch } from './discovery-contract.ts'
 
 type Evidence = {
   imports: Set<string>
+  pinned: Set<string>
   uses: Set<string>
+  otherContext?: boolean
   active: boolean
   better: number
   worse: number
@@ -14,6 +18,35 @@ type Evidence = {
   repeated?: boolean
   varied?: boolean
   scoringConflict?: boolean
+}
+
+// Listing IDs can refer to moving branches or the latest release. Retaining
+// an old import does not prove the next download will contain that version.
+function pinnedVersion(hit: DiscoveryCandidate, receipt: NonNullable<Run['discoveries']>[number]) {
+  const s = hit.source
+  if (!s || hit.unavailable || !isDeepStrictEqual(s, receipt.candidate.source)) return false
+  switch (s.kind) {
+    case 'github':
+      return !!s.ref && /^[a-f0-9]{40}$/.test(s.ref) && s.ref === receipt.version
+    case 'clawhub':
+      return !!s.version && s.version === receipt.version
+    case 'opensauce':
+      return s.version === receipt.version && !!s.sha256 && /^[a-f0-9]{64}$/i.test(s.sha256)
+    default:
+      return false
+  }
+}
+
+function sameEnvironment(run: Run, current: Run) {
+  return (
+    run.mode === current.mode &&
+    (run.harness ?? 'codex') === (current.harness ?? 'codex') &&
+    run.harnessVersion === current.harnessVersion &&
+    run.actor === current.actor &&
+    run.planner === current.planner &&
+    run.modelRoute === current.modelRoute &&
+    run.policy === current.policy
+  )
 }
 
 function observed(answer: Answer | undefined, name: string) {
@@ -48,6 +81,8 @@ function describe(e: Evidence) {
   const notes = ['本项目历史导入 ' + e.imports.size + ' 个组件版本']
   if (e.uses.size) notes.push(e.uses.size + ' 次定制观察到读取、加载或成功调用')
   if (e.active) notes.push('当前启用的组合包含已导入版本')
+  if (e.otherContext) notes.push('其他需求、参考资料或运行环境下的记录仅供参考')
+  if (e.pinned.size !== e.imports.size) notes.push('无法确认是同一版本的历史记录不参与排序')
   if (e.better + e.worse + e.tied) {
     notes.push(
       `公开单项对照中，只有包含该组件的一方通过 ${e.better} 次，只有另一方通过 ${e.worse} 次，双方结果相同 ${e.tied} 次`,
@@ -62,14 +97,16 @@ function describe(e: Evidence) {
 // Stable groups only. Mixed evidence keeps the provider's order. The ordering
 // does not estimate a success rate or attribute a bundle's grade to a member.
 function group(e?: Evidence) {
-  if (!e || e.varied || e.scoringConflict || (e.worse && e.better)) return 4
-  if (e.worse) return 5
-  if (e.better) return 0
-  if (e.active) return 1
-  return e.uses.size ? 2 : 3
+  if (!e || e.varied || e.scoringConflict || (e.worse && e.better)) return 0
+  return e.worse ? 1 : e.better ? -1 : 0
 }
 
-function collect(run: Run, versions: Map<string, Evidence>, repeats: ReturnType<typeof publicRepetitions>) {
+function collect(
+  run: Run,
+  current: Run,
+  versions: Map<string, Evidence>,
+  repeats: ReturnType<typeof publicRepetitions>,
+) {
   const selected = { skills: run.skills ?? (run.skill ? [run.skill] : []), comparisons: run.comparisons }
   for (const trial of [...(run.attempts ?? []), selected]) {
     for (const skill of trial.skills) {
@@ -86,6 +123,11 @@ function collect(run: Run, versions: Map<string, Evidence>, repeats: ReturnType<
     const before = change.before && versions.get(change.before)
     const after = change.after && versions.get(change.after)
     if (before === after) continue
+    const comparable =
+      sameEnvironment(run, current) &&
+      (report.control === 0
+        ? sameRules(run, current)
+        : sameRules(run, current, report.control) && sameRules(run, current, candidate))
     for (const check of report.checks) {
       const row = pair(run, report.control, candidate, check.example - 1)
       if (!row) continue
@@ -93,12 +135,14 @@ function collect(run: Run, versions: Map<string, Evidence>, repeats: ReturnType<
       const repeat = repeats.get(row)
       // A loss after removal favors the original version.
       const sides = [
-        [before, row.original, 'loss'],
-        [after, row.candidate, 'gain'],
+        [before, change.before, row.original, 'loss'],
+        [after, change.after, row.candidate, 'gain'],
       ] as const
-      for (const [e, answer, win] of sides) {
+      for (const [e, id, answer, win] of sides) {
         if (!e || !observed(answer, change.name)) continue
         e.uses.add(run.id)
+        if (!comparable) e.otherContext = true
+        if (!comparable || !id || !e.pinned.has(id)) continue
         if (check.scoringConflict || outcome === 'conflict' || repeat?.conflict) {
           e.scoringConflict = true
           continue
@@ -133,12 +177,15 @@ export function rankDiscoveries(
   // Never join by a component's display name, repository or author alone.
   const sources = new Map<string, Evidence>()
   const versions = new Map<string, Evidence>()
-  const wanted = new Set(candidates.map((c) => c.id))
+  const wanted = new Map(candidates.map((c) => [c.id, c]))
   for (const run of runs.values()) {
-    for (const { candidate, catalogId } of run.discoveries ?? []) {
-      if (!candidate.id || !catalogId || !wanted.has(candidate.id)) continue
+    for (const receipt of run.discoveries ?? []) {
+      const { candidate, catalogId } = receipt
+      const hit = wanted.get(candidate.id)
+      if (!candidate.id || !catalogId || !hit) continue
       const evidence: Evidence = sources.get(candidate.id) ?? {
         imports: new Set(),
+        pinned: new Set(),
         uses: new Set(),
         active: false,
         better: 0,
@@ -146,13 +193,17 @@ export function rankDiscoveries(
         tied: 0,
       }
       evidence.imports.add(catalogId)
+      if (pinnedVersion(hit, receipt)) evidence.pinned.add(catalogId)
+      if (!sameEnvironment(run, current) || !sameRules(run, current)) evidence.otherContext = true
       sources.set(candidate.id, evidence)
       versions.set(catalogId, evidence)
     }
   }
   if (versions.size) {
-    const repeats = publicRepetitions([...runs.values()])
-    for (const run of runs.values()) collect(run, versions, repeats)
+    const repeats = publicRepetitions(
+      [...runs.values()].filter((run) => sameEnvironment(run, current) && sameRules(run, current)),
+    )
+    for (const run of runs.values()) collect(run, current, versions, repeats)
   }
   return candidates
     .map(({ feedback: _, ...candidate }) => {
@@ -216,10 +267,7 @@ export function sourceOrder(enabled: Provider[], current: Run, history: Run[]) {
         counted.add(key)
       }
     }
-  const priority = (provider: Provider) => {
-    const row = stats.get(provider)!
-    if (row.activeVersions) return 0
-    return row.searches && row.searches === row.failures && !row.withResults ? 2 : 1
-  }
-  return { order: [...enabled].sort((a, b) => priority(a) - priority(b)), stats }
+  // Platform activity can inform a deliberate selection. It does not measure
+  // the quality of other components on that platform.
+  return { order: [...enabled], stats }
 }

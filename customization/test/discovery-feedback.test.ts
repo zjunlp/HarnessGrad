@@ -5,6 +5,8 @@ import { contrastReport } from '../src/contrast.ts'
 import type { DiscoveryCandidate } from '../src/discovery-contract.ts'
 import { rankDiscoveries, recordSearch, sourceOrder } from '../src/discovery-feedback.ts'
 
+const pin = 'a'.repeat(40)
+
 function hit(id: string): DiscoveryCandidate {
   const listing = { provider: 'github' as const, id, url: 'https://github.com/org/' + id }
   return {
@@ -13,15 +15,15 @@ function hit(id: string): DiscoveryCandidate {
     listings: [listing],
     name: 'route',
     description: 'Route tickets',
-    source: { kind: 'github', repo: 'org/' + id },
+    source: { kind: 'github', repo: 'org/' + id, ref: pin },
   }
 }
 
-function receipt(id: string, version = '1') {
+function receipt(id: string, version = pin) {
   return { candidate: hit(id), catalogId: id + '/route@' + version, version, subdir: 'route' }
 }
 
-function skill(id: string, version = '1'): Skill {
+function skill(id: string, version = pin): Skill {
   return { name: 'route', origin: { id: receipt(id, version).catalogId, version }, markdown: id, summary: id }
 }
 
@@ -60,7 +62,7 @@ function pair(kind: Comparison['kind'], passed: boolean): Comparison {
   }
 }
 
-test('exact project imports, named use and current activation stay distinct, with stable provider ties', () => {
+test('importing, observing use or activating a version supplies hints without changing provider order', () => {
   const current = task('now', { stage: 'designing', discoveries: [receipt('new')] })
   const imports = task('project', {
     projectId: undefined,
@@ -89,14 +91,92 @@ test('exact project imports, named use and current activation stay distinct, wit
   const result = rankDiscoveries(hits, current, history)
   assert.deepEqual(
     result.map((h) => h.id),
-    ['selected', 'seen', 'new', 'first', 'second'],
+    hits.map((h) => h.id),
   )
-  assert.match(result[0].feedback!, /当前启用/)
-  assert.match(result[1].feedback!, /导入 2 .*1 次定制/)
-  assert.doesNotMatch(result[2].feedback!, /读取|启用/)
-  assert.ok(result.slice(3).every((h) => !h.feedback))
+  assert.match(result[4].feedback!, /当前启用/)
+  assert.match(result[2].feedback!, /导入 2 .*1 次定制/)
+  assert.doesNotMatch(result[1].feedback!, /读取|启用/)
+  assert.ok(!result[0].feedback && !result[3].feedback)
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE/)
   assert.deepEqual({ hits, history }, copy)
+})
+
+test('a change of goal, reference, cited material or runtime makes old results informational only', () => {
+  const current = task('now')
+  const hits = [hit('first'), hit('a'), hit('last')]
+  const rows = [pair('ablation', false)]
+  const report = contrastReport(0, [skill('a')], [], rows)
+  const old = task('old', {
+    discoveries: [receipt('a')],
+    comparisons: rows,
+    contrasts: [{ candidate: 1, report }],
+  })
+  const changed: Partial<Run>[] = [
+    { goal: 'revised' },
+    { reference: 'revised' },
+    { actor: 'new' },
+    { planner: 'new' },
+    { modelRoute: 'new' },
+    { harness: 'pi' },
+    { harnessVersion: 'new' },
+    { mode: 'live' },
+    { policy: 'trial' },
+    {
+      selectedAttempt: 1,
+      attempts: [
+        {
+          reason: '',
+          changes: [],
+          skills: [skill('a')],
+          citations: [{ component: 'route', evidenceId: 'missing', claim: 'PRIVATE' }],
+        },
+      ],
+    },
+  ]
+  for (const extra of changed) {
+    const ranked = rankDiscoveries(hits, { ...current, ...extra }, [old])
+    assert.deepEqual(
+      ranked.map((c) => c.id),
+      hits.map((c) => c.id),
+    )
+    assert.match(ranked[1].feedback!, /仅供参考/)
+    assert.doesNotMatch(ranked[1].feedback!, /通过|PRIVATE/)
+  }
+  assert.equal(rankDiscoveries(hits, current, [old])[0].id, 'a')
+})
+
+test('moving refs and unverified releases never transfer a past win to a current search result', () => {
+  function ranked(source: DiscoveryCandidate['source'], version: string) {
+    const entry = { ...receipt('a', version), candidate: { ...hit('a'), source } }
+    const rows = [pair('ablation', false)]
+    const report = contrastReport(0, [skill('a', version)], [], rows)
+    const old = task('old', {
+      discoveries: [entry],
+      comparisons: rows,
+      contrasts: [{ candidate: 1, report }],
+    })
+    return rankDiscoveries([hit('first'), entry.candidate, hit('last')], task('now'), [old])
+  }
+  const git = { kind: 'github' as const, repo: 'org/a' }
+  const claw = { kind: 'clawhub' as const, owner: 'org', slug: 'a' }
+  const sauce = { kind: 'opensauce' as const, id: 'OS-000001', version: '1.0.0' }
+  for (const results of [
+    ranked(git, pin),
+    ranked({ ...git, ref: 'main' }, pin),
+    ranked({ ...git, ref: 'v1.0' }, pin),
+    ranked({ ...git, ref: pin }, 'b'.repeat(40)),
+    ranked(claw, '1.0.0'),
+    ranked(sauce, '1.0.0'),
+  ]) {
+    assert.deepEqual(
+      results.map((c) => c.id),
+      ['first', 'a', 'last'],
+    )
+    assert.match(results[1].feedback!, /不参与排序/)
+    assert.doesNotMatch(results[1].feedback!, /通过/)
+  }
+  assert.equal(ranked({ ...claw, version: '1.0.0' }, '1.0.0')[0].id, 'a')
+  assert.equal(ranked({ ...sauce, sha256: 'c'.repeat(64) }, '1.0.0')[0].id, 'a')
 })
 
 test('private, disputed and unobserved trials and joint changes cannot supply individual wins', () => {
@@ -226,7 +306,7 @@ test('repeat fluctuations keep provider order, and conflicting text grades inval
   assert.deepEqual(rankDiscoveries(hits, current, [first, questioned]), one)
 })
 
-test('provider order favors active versions, keeps unexplored sources and does not cross project boundaries', () => {
+test('provider activity stays project-local and never overrides source order', () => {
   const current = task('now', { stage: 'designing' })
   const used = task('used', {
     active: true,
@@ -246,7 +326,7 @@ test('provider order favors active versions, keeps unexplored sources and does n
     other,
     used,
   ])
-  assert.deepEqual(order, ['github', 'clawhub', 'marketplace', 'skillsmp'])
+  assert.deepEqual(order, ['skillsmp', 'clawhub', 'marketplace', 'github'])
   assert.equal(stats.get('github')?.activeVersions, 1)
   assert.equal(stats.get('clawhub')?.searches, 0)
   assert.deepEqual(stats.get('marketplace'), { searches: 1, withResults: 1, failures: 1, activeVersions: 0 })

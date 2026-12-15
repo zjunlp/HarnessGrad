@@ -13,12 +13,12 @@ import {
   type DiscoveryInspection,
   type DiscoverySettings,
 } from './discovery-contract.ts'
-import { publicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
+import { checkPublicTerms, researchSecret, safeOutbound } from './research-privacy.ts'
 import { inspectSource, importSkills, importByteLimit, type GitReader } from './registry-source.ts'
 import type { ImportInput } from './registry-contract.ts'
 import { manualSkillNet, type DiscoveryTransport } from './discovery-http.ts'
 import { packageSnapshot } from './dependency-runtime.ts'
-import { dependencyStatus } from './dependency-check.ts'
+import { previewAvailability } from './dependency-check.ts'
 
 export function defaults(): DiscoverySettings {
   return {
@@ -31,6 +31,24 @@ function providerList(value: unknown): value is Provider[] {
   return (
     Array.isArray(value) && value.every((v) => providers.includes(v)) && new Set(value).size === value.length
   )
+}
+
+function searchTarget(query: string, selected: Provider[] | undefined, privateInput?: unknown) {
+  const repo = githubSource(query)
+  const normalized = query.normalize('NFKC')
+  // A slash between words can denote either a repository or a pair of
+  // keywords. Only an explicit platform choice permits sending the terms.
+  const divided = /^[\p{L}\p{M}\p{N}_ -]+\/[\p{L}\p{M}\p{N}_ -]+$/u.test(normalized)
+  if ((repo || divided) && !safeOutbound(query, privateInput))
+    throw new Error('已阻止外发，请使用公开关键词，移除私有资料、真实标识和凭据。')
+  if (divided && (!selected?.length || (selected.includes('github') && selected.length !== 1)))
+    throw new Error(
+      '斜杠可能表示仓库或关键词。请单选 GitHub 打开仓库，或选择其他平台搜索公开关键词。用空格分词可搜索全部平台。',
+    )
+  if (repo && (!divided || selected?.includes('github'))) return { query, direct: repo }
+  const checked = checkPublicTerms(divided ? normalized.replace('/', ' ') : query, privateInput)
+  if ('error' in checked) throw new Error(checked.error)
+  return { query: checked.terms, direct: undefined }
 }
 
 export function validateSettings(value: DiscoverySettings): DiscoverySettings {
@@ -200,17 +218,14 @@ export class Discovery {
 
   async search(ctx: DiscoveryContext, raw: unknown, selected?: unknown): Promise<DiscoverySearch> {
     const settings = this.#check(ctx)
-    const query = typeof raw === 'string' ? raw.trim() : ''
-    const direct = githubSource(query)
-    if (
-      !query ||
-      !safeOutbound(query, ctx.privateInput) ||
-      (!direct && !publicTerms(query, ctx.privateInput))
-    )
-      throw new Error('请使用公开关键词或 GitHub 仓库地址，不要包含私有资料、案例和凭据。')
     const choices = selected ?? settings.enabled
     if (!providerList(choices) || choices.some((p) => !settings.enabled.includes(p)))
       throw new Error('请选择已启用的插件来源。')
+    const { query, direct } = searchTarget(
+      typeof raw === 'string' ? raw.trim() : '',
+      selected == null ? undefined : choices,
+      ctx.privateInput,
+    )
     // Sending a query over an unauthenticated channel requires an explicit
     // Console selection. Even enabled, this source is excluded from fan-out.
     const manualOnly =
@@ -225,7 +240,11 @@ export class Discovery {
     if (!sources.length && !direct && manualOnly && choices.includes('skillnet'))
       throw new Error('请在 Console 搜索来源中单独选择 SkillNet。')
     if (!sources.length)
-      throw new Error(direct ? '请启用 GitHub 来源。' : '请启用插件搜索平台，或直接提供 GitHub 仓库。')
+      throw new Error(
+        direct
+          ? '请启用并选择 GitHub 来源打开仓库。'
+          : '请启用并选择关键词搜索平台，或在 GitHub 来源中输入 owner/repo 或完整仓库地址。',
+      )
     const groups = await Promise.all(
       sources.map(async (provider) => {
         let hits: DiscoveryHit[] = []
@@ -239,7 +258,7 @@ export class Discovery {
               listing: {
                 provider,
                 id: query,
-                url: query.startsWith('https://') ? query : 'https://github.com/' + query,
+                url: /^https:\/\//i.test(query) ? query : 'https://github.com/' + query,
               },
             })
           } else if (provider === 'marketplace') {
@@ -306,14 +325,7 @@ export class Discovery {
     )
     if (!result.components.length) throw new Error('此版本没有找到匹配的 SKILL.md，无法导入。')
     const packages = packageSnapshot()
-    for (const c of result.components) {
-      const status = dependencyStatus({ dependencies: c.inventory?.dependencies }, packages)
-      c.availability = c.problem
-        ? { status: 'blocked', reasons: [c.problem] }
-        : status.status === 'ready'
-          ? { status: 'unverified', reasons: ['导入时检查附件和运行要求。'] }
-          : status
-    }
+    for (const c of result.components) c.availability = previewAvailability(c, packages)
     if (!isDeepStrictEqual(this.#check(ctx), settings)) throw new Error('来源设置已变更，请重新搜索。')
     const inspectionId = randomUUID()
     const view = { ...result, candidate, inspectionId, ...(release && { ref: release.version }) }

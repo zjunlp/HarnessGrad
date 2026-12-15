@@ -168,7 +168,7 @@ export function discoveryTools({
   return [
     tool(
       'search_plugins',
-      '按公开能力关键词检索已启用的第三方平台，或传公开 GitHub 仓库或目录地址。禁止上传用户描述、样例及私有资料。可按本项目的来源记录选择 providers。只返回候选，用 inspect_plugin 查看详情。',
+      '按公开能力关键词检索已启用的第三方平台，多个词用空格分隔。公开仓库传完整 GitHub 地址，或只选 github 并传 owner/repo。禁止上传用户描述、样例及私有资料。可参考本项目的来源记录选择 providers。只返回候选，用 inspect_plugin 查看详情。',
       {
         query: string,
         providers: {
@@ -184,12 +184,12 @@ export function discoveryTools({
       async ({ query, providers, offset = 0, limit }) => {
         history ??= records.projectHistory(run)
         const settings = ctx.settings()
-        const { order, stats } = sourceOrder(settings.enabled, run, history)
+        const { stats } = sourceOrder(settings.enabled, run, history)
         const key = JSON.stringify([query, providers, settings])
         let found
         if (Number(offset) > 0 && lastPage?.key === key) found = lastPage.result
         else {
-          found = await discovery.search(ctx, query, providers ?? order)
+          found = await discovery.search(ctx, query, providers)
           recordSearch(run, found)
           lastPage = { key, result: found }
         }

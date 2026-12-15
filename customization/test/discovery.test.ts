@@ -134,13 +134,48 @@ test('Console inspects a real-format listing and creates only a private draft', 
   assert.equal((await post('import', selection)).statusCode, 400)
 })
 
+function agentImport(records: Records, run: Run, origin: ReturnType<typeof fixtureOrigin>) {
+  const catalog = new RunCatalog([], run.id, 'codex')
+  const tools = discoveryTools({
+    run,
+    records,
+    catalog,
+    apiKey: 'test',
+    transport: () => origin.io,
+    signal: new AbortController().signal,
+  })
+  const call = async (name: string, args: Record<string, unknown>) =>
+    (await tools.find((t) => t.name === name)!.execute(args)) as any
+  return { call, catalog }
+}
+
+test('inspect_plugin prompts a review of the original instructions without assuming required services', async (t) => {
+  const records = recordsFor(t)
+  const run = { id: 'offline', stage: 'planning', goal: 'check public events' } as Run
+  records.put(run)
+  const origin = fixtureOrigin()
+  const file = 'skills/sample-table/SKILL.md'
+  const markdown =
+    origin.files.get(file) +
+    '\nNo network access is needed. Validate events tagged "com.example.invoice.v1". Never run uv run.'
+  origin.files.set(file, markdown)
+  const { call, catalog } = agentImport(records, run, origin)
+  const { candidates } = await call('search_plugins', { query: repo })
+  const view = await call('inspect_plugin', { id: candidates[0].id })
+  assert.equal(view.components[0].availability.status, 'unverified')
+  assert.match(view.components[0].availability.reasons.join(' '), /SKILL\.md.*离线/)
+  const result = await call('import_plugin', { inspectionId: view.inspectionId })
+  const skill = catalog.read(result.components[0].catalogId)
+  assert.equal(skill.markdown, markdown)
+  assert.equal(skill.dependencies, undefined)
+})
+
 test('unlicensed, incompatible or permission-bearing components cannot enter the automatic trial catalog', async (t) => {
   const records = recordsFor(t)
   const run = { id: 'one', stage: 'planning', goal: 'transform public records' } as Run
   records.put(run)
   for (const issue of ['license', 'network', 'tools', 'MIT', 'Apache', 'app']) {
     const origin = fixtureOrigin()
-    const catalog = new RunCatalog([], run.id, 'codex')
     if (issue === 'license') origin.files.delete('LICENSE')
     const file = 'skills/sample-table/SKILL.md'
     if (issue === 'MIT') {
@@ -153,19 +188,17 @@ test('unlicensed, incompatible or permission-bearing components cannot enter the
       origin.files.set('.app.json', '{}')
       origin.files.set('.codex-plugin/plugin.json', JSON.stringify({ name: 'demo' }))
     }
-    if (issue === 'network') origin.files.set(file, origin.files.get(file) + '\nRequires internet access.')
+    if (issue === 'network')
+      origin.files.set(
+        'skills/sample-table/component.json',
+        JSON.stringify({
+          kind: 'skill',
+          dependencies: { python: [], packages: [], services: [], commands: [], network: true, notes: [] },
+        }),
+      )
     if (issue === 'tools')
       origin.files.set(file, origin.files.get(file)!.replace('name:', 'allowed-tools: Bash\nname:'))
-    const tools = discoveryTools({
-      run,
-      records,
-      catalog,
-      apiKey: 'test',
-      transport: () => origin.io,
-      signal: new AbortController().signal,
-    })
-    const call = async (name: string, args: Record<string, unknown>) =>
-      (await tools.find((t) => t.name === name)!.execute(args)) as any
+    const { call, catalog } = agentImport(records, run, origin)
     const { candidates } = await call('search_plugins', { query: repo })
     const { inspectionId } = await call('inspect_plugin', { id: candidates[0].id })
     const result = await call('import_plugin', { inspectionId })

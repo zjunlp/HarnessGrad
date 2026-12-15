@@ -80,8 +80,13 @@ export function matchSkills(query: string, entries: CatalogEntry[]): CatalogEntr
   const normalize = (value: string) => value.normalize('NFKC').toLowerCase()
   const text = normalize(query).trim()
   if (!text) return entries
-  // Match tags inside unsegmented Chinese requests as well as individual search terms.
-  const words = new Set(text.match(/[a-z][a-z0-9]*|\p{Script=Han}+/gu))
+  // Preserve adjacent terms such as CSV変換. Keep kana together so a single
+  // common syllable in an unrelated description cannot match a whole query.
+  const continuous = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}ー]+/u
+  const boundary = new RegExp(continuous, 'gu')
+  const tokens = (value: string) =>
+    new Set(value.replace(boundary, ' $& ').match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu))
+  const words = tokens(text)
   return entries
     .map((entry) => {
       const tags = (entry.tags ?? []).map(normalize)
@@ -99,9 +104,9 @@ export function matchSkills(query: string, entries: CatalogEntry[]): CatalogEntr
           ...tags,
         ].join(' '),
       )
-      const terms = new Set(fields.match(/[a-z][a-z0-9]*/g))
+      const terms = tokens(fields)
       const hits = [...words].filter(
-        (word) => terms.has(word) || (/^\p{Script=Han}/u.test(word) && fields.includes(word)),
+        (word) => terms.has(word) || (continuous.test(word) && fields.includes(word)),
       ).length
       const matched = tags.filter((tag) => text.includes(tag)).length
       return { entry, score: entry.id === text || entry.name === text ? Infinity : hits + matched }
