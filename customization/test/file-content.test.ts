@@ -73,3 +73,34 @@ test('plain text is exact and diagnostic positions count Unicode code points', (
   assert.match(compareFile('out.txt', 'x', 'x\n')!, /第 2 个字符/)
   assert.match(compareFile('out.txt', 'x\n', 'x\r\n')!, /第 2 个字符/)
 })
+
+test('keyed rows use actual logical CSV record numbers and never repeat the key value', () => {
+  const expected = 'id,note,value\n001,detail,17\n002,"multi\nline",20'
+  const delivered = 'id,note,value\n002,"multi\nline",20\n001,detail,99'
+  const rule = { kind: 'csv', key: 'id' } as const
+  assert.match(compareFile('a', expected, delivered, rule)!, /第 3 行第 3 列/)
+  assert.match(compareFile('a', expected, delivered.replace('001', '002'), rule)!, /第 3 行主键重复/)
+  const unexpected = compareFile('a', expected, delivered.replace('001', 'secret'), rule)!
+  assert.match(unexpected, /第 3 行的主键不匹配/)
+  assert.doesNotMatch(unexpected, /secret|001/)
+})
+
+test('nested JSON locations use source order, escaped field names, code points and logical line endings', () => {
+  const expected = JSON.stringify({ '2': '🍂', '1': [{ 'a"b': 80 }] })
+  const line = '  "2":"🍂", "1":[{"a\\"b":"private-value"}]}'
+  const column = [...line.slice(0, line.indexOf('"private-value"'))].length + 1
+  for (const end of ['\n', '\r\n', '\r']) {
+    const actual = '{' + end + line
+    const reason = compareFile('out.json', expected, actual)!
+    assert.match(reason, /第 2 个字段的第 1 项的第 1 个字段/)
+    assert.ok(reason.includes(`（第 2 行第 ${column} 列）类型不符`), reason)
+    assert.doesNotMatch(reason, /private|a"|🍂|80/)
+  }
+  const actual = '[{"x":["](,}:",{},[]]},{"x":{"secret":[]}}]'
+  const reference = actual.replace('"secret":[]', '"secret":[1]')
+  const reason = compareFile('out.json', reference, actual)!
+  assert.match(reason, /第 2 项的第 1 个字段的第 1 个字段.*数组长度不同/)
+  assert.doesNotMatch(reason, /secret/)
+  assert.match(compareFile('out.json', '{"a":1}', '{}')!, /缺少字段/)
+  assert.match(compareFile('out.json', '{}', '{"b":1}')!, /第 1 个字段.*字段与要求不符/)
+})

@@ -2,13 +2,13 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { json } from 'node:stream/consumers'
 import { requestProgress } from './actor-stream.ts'
 import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
-import { commandEvidence, commandId, scriptKind } from './command-label.ts'
+import { commandEvidence, commandId, directReadPath, scriptKind } from './command-label.ts'
 import { bubblewrap, installations } from './codex.ts'
 import { codexMcpConfig, mcpServerId } from './codex-mcp.ts'
 import type { Model } from './config.ts'
@@ -80,13 +80,7 @@ function entryRead(items: InputItem[], skill: Skill) {
       try {
         const { cmd, workdir = '/work' } = JSON.parse(item.arguments)
         if (typeof cmd !== 'string' || typeof workdir !== 'string') continue
-        const command = cmd.trim()
-        if (/[\r\n]/.test(command)) continue
-        const reader = /^(?:\/bin\/)?(?:cat|(?:head|tail)(?:\s+-n\s*\d+)?|sed\s+-n\s+['"]?\d+(?:,\d+)?p['"]?)\s+(?:--\s+)?/
-        const operand = reader.exec(command)
-        if (!operand) continue
-        const path = command.slice(operand[0].length).match(/^(['"]?)([\p{L}\p{M}\p{N}_.\/-]+)\1$/u)?.[2]
-        if (path && resolve('/work', workdir, path) === expected) calls.add(item.call_id)
+        if (directReadPath(cmd, workdir) === expected) calls.add(item.call_id)
       } catch { /* Incomplete tool arguments are not evidence. */ }
     }
     if (item.type !== 'function_call_output' || !calls.delete(item.call_id) || typeof item.output !== 'string') continue
@@ -210,7 +204,7 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
   })
 }
 
-async function sandbox(root: string, codex: string, bwrap: string, skills: Skill[], files?: ActorFiles) {
+async function sandbox(root: string, codex: string, skills: Skill[], files?: ActorFiles) {
   const vendor = dirname(dirname(codex))
   const bridge = fileURLToPath(new URL('./actor-bridge.ts', import.meta.url))
   const instructions = projectInstructions(skills)
@@ -224,15 +218,17 @@ async function sandbox(root: string, codex: string, bwrap: string, skills: Skill
     '--size', '67108864', '--tmpfs', '/tmp', '--size', '67108864', '--tmpfs', '/home',
     '--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind', '/usr/lib64', '/usr/lib64',
     ...await skillPackageMounts(root, skills),
-    '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
-    ...['prlimit', 'bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'python3'].flatMap(
+    '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--symlink', '../bin', '/usr/bin',
+    ...['prlimit', 'bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'mkdir', 'python3'].flatMap(
       name => ['--ro-bind', '/usr/bin/' + name, '/bin/' + name],
     ),
     '--ro-bind', process.execPath, '/bin/node',
     '--ro-bind', codex, '/bin/codex',
     '--ro-bind', join(vendor, 'bin/codex-code-mode-host'), '/bin/codex-code-mode-host',
     '--ro-bind', join(vendor, 'codex-path/rg'), '/bin/rg',
-    '--ro-bind', bwrap, '/codex-resources/bwrap',
+    // Codex verifies its nested sandbox helper against this release's digest.
+    // HG_BWRAP_BIN selects the outer launcher, which may be a different build.
+    '--ro-bind', join(vendor, 'codex-resources/bwrap'), '/codex-resources/bwrap',
     '--ro-bind', bridge, '/run/actor-bridge.ts',
     '--ro-bind', join(root, 'model.sock'), '/run/model.sock',
     '--ro-bind', join(root, 'config.toml'), '/home/actor/.codex/config.toml',
@@ -256,7 +252,7 @@ async function sandbox(root: string, codex: string, bwrap: string, skills: Skill
 async function invoke(root: string, codex: string, bwrap: string, { prompt, signal, onActivity, files }: ActorInput, state: RelayState) {
   signal.throwIfAborted()
   const task = filePrompt(prompt, files)
-  const args = await sandbox(root, codex, bwrap, state.skills, files)
+  const args = await sandbox(root, codex, state.skills, files)
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
     env: {}, cwd: root, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'],
@@ -393,7 +389,7 @@ ${codexMcpConfig(skills, '/work')}
     onActivity('已创建独立工作目录。')
     const { output, report, ...evidence } = await invoke(root, codex, bwrap, input, state)
     if (privateArtifacts(report, model.apiKey)) throw new Error('交付文件含敏感信息，未展示。')
-    if (output.includes(model.apiKey) || /<\/?(?:think|thinking|reasoning)\b|["']reasoning_content["']\s*:/i.test(output)) {
+    if (privateContent(output, model.apiKey)) {
       throw new Error('模型答复含敏感信息，未展示。')
     }
     const skillRead = skills.length ? state.reads.size > 0 : null

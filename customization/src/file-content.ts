@@ -39,12 +39,14 @@ export function* csv(source: string) {
 
 class KeyError extends Error {}
 
-function keyed<T>(rows: Iterable<T>, key: (row: T) => string | undefined, label: string) {
+function keyed<T>(rows: Iterable<T>, key: (row: T) => string | undefined, kind: 'CSV' | 'JSON') {
   const result = new Map<string, T>()
   for (const row of rows) {
     const id = key(row)
-    if (!id?.trim()) throw new KeyError(label + ' 主键缺失、为空或类型无效。')
-    if (result.has(id)) throw new KeyError(label + ' 主键重复。')
+    if (!id?.trim() || result.has(id)) {
+      const place = kind === 'CSV' ? `CSV 第 ${result.size + 2} 行` : `JSON 第 ${result.size + 1} 项`
+      throw new KeyError(place + (id?.trim() ? '主键重复。' : '主键缺失、为空或类型无效。'))
+    }
     result.set(id, row)
   }
   return result
@@ -72,10 +74,13 @@ function compareCsv(expected: string, actual: string, rule: Structured) {
     if (!isDeepStrictEqual(left.header, right.header)) return 'CSV 表头或列顺序不同。'
     if (left.records.size !== right.records.size) return 'CSV 数据行数不同。'
     let position = 1
-    for (const [id, row] of left.records) {
-      const found = right.records.get(id)
-      if (!found) return 'CSV 主键集合不同。'
-      const reason = different(row, found, ++position)
+    // Report a location in the delivered file. The reference can be sorted
+    // differently, and the tolerance is always relative to its value.
+    for (const [id, row] of right.records) {
+      position++
+      const reference = left.records.get(id)
+      if (!reference) return `CSV 第 ${position} 行的主键不匹配。`
+      const reason = different(reference, row, position)
       if (reason) return reason
     }
     return
@@ -125,36 +130,118 @@ function jsonTable(value: unknown, key: string) {
   }, 'JSON')
 }
 
-function equalJson(a: unknown, b: unknown, rule: Structured): boolean {
-  if (a === b) return true
-  if (a instanceof Decimal || b instanceof Decimal)
-    return a instanceof Decimal && b instanceof Decimal && equalNumber(a, b, rule)
-  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) &&
-    a.length === b.length && a.every((item, i) => equalJson(item, b[i], rule))
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  return Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([name, item]) =>
-    Object.hasOwn(b, name) && equalJson(item, (b as Record<string, unknown>)[name], rule))
+// Compare in delivery order. Only the in-memory trail has field names. A
+// mismatch is rendered using positions in the submitted file, never its data.
+type JsonStep = number | string
+
+function jsonDifference(
+  expected: unknown,
+  actual: unknown,
+  rule: Structured,
+  trail: JsonStep[],
+): string | undefined {
+  if (expected === actual) return
+  if (expected instanceof Decimal && actual instanceof Decimal)
+    return equalNumber(expected, actual, rule) ? undefined : '数值不符。'
+  if (Array.isArray(expected) && Array.isArray(actual)) {
+    if (expected.length !== actual.length) return '数组长度不同。'
+    for (let i = 0; i < actual.length; i++) {
+      trail.push(i)
+      const issue = jsonDifference(expected[i], actual[i], rule, trail)
+      if (issue) return issue
+      trail.pop()
+    }
+    return
+  }
+  if (
+    expected instanceof Decimal ||
+    actual instanceof Decimal ||
+    Array.isArray(expected) ||
+    Array.isArray(actual) ||
+    typeof expected !== typeof actual ||
+    expected === null ||
+    actual === null
+  )
+    return '类型不符。'
+  if (typeof expected !== 'object' || typeof actual !== 'object') return '内容不同。'
+  const names = Object.keys(actual)
+  if (names.length < Object.keys(expected).length) return '对象缺少字段。'
+  for (const name of names) {
+    trail.push(name)
+    if (!Object.hasOwn(expected, name)) return '字段与要求不符。'
+    const issue = jsonDifference(
+      (expected as Record<string, unknown>)[name],
+      (actual as Record<string, unknown>)[name],
+      rule,
+      trail,
+    )
+    if (issue) return issue
+    trail.pop()
+  }
+}
+
+// Follow just the failing path through already validated JSON. Object.keys
+// sorts integer-like properties, so only the original text gives reliable
+// field positions. Skip quoted delimiters and nested siblings in one pass.
+function jsonLocation(source: string, trail: JsonStep[]) {
+  if (!trail.length) return 'JSON '
+  let cursor = 0
+  const steps: string[] = []
+  for (const target of trail) {
+    let depth = 0
+    let index = 0
+    let quoted = ''
+    while (cursor < source.length) {
+      const c = source[cursor++]
+      if (c === '"') {
+        const start = cursor - 1
+        while (cursor < source.length && source[cursor] !== '"') cursor += source[cursor] === '\\' ? 2 : 1
+        cursor++
+        if (depth === 1 && typeof target === 'string') quoted = source.slice(start, cursor)
+        continue
+      }
+      if (c === '{' || c === '[') depth++
+      if (c === '}' || c === ']') depth--
+      if (depth !== 1) continue
+      if (c === ',') index++
+      if (typeof target === 'number' ? index === target : c === ':' && JSON.parse(quoted) === target) break
+    }
+    steps.push(typeof target === 'number' ? `第 ${index + 1} 项` : `第 ${index + 1} 个字段`)
+  }
+  while (cursor < source.length && /\s/.test(source[cursor])) cursor++
+  let line = 1
+  let column = 1
+  for (let i = 0; i < cursor; i++) {
+    if (source[i] === '\r' || source[i] === '\n') {
+      if (source[i] === '\r' && source[i + 1] === '\n') i++
+      line++
+      column = 1
+    } else {
+      if (source.codePointAt(i)! > 0xffff) i++
+      column++
+    }
+  }
+  return 'JSON ' + steps.join('的') + `（第 ${line} 行第 ${column} 列）`
 }
 
 function compareJson(expected: string, actual: string, rule: Structured) {
   const left = json(expected)
   const right = json(actual)
   if (rule.key) {
-    const a = jsonTable(left, rule.key)
-    const b = jsonTable(right, rule.key)
-    if (a.size !== b.size) return 'JSON 数组长度不同。'
+    const reference = jsonTable(left, rule.key)
+    const rows = jsonTable(right, rule.key)
+    if (reference.size !== rows.size) return 'JSON 数组长度不同。'
     let index = 0
-    for (const [id, value] of a) {
-      index++
-      if (!b.has(id)) return 'JSON 主键集合不同。'
-      if (!equalJson(value, b.get(id), rule)) return 'JSON 主键匹配后第 ' + index + ' 项的类型或内容不同。'
+    for (const [id, value] of rows) {
+      const trail: JsonStep[] = [index++]
+      if (!reference.has(id)) return jsonLocation(actual, trail) + '主键不匹配。'
+      const issue = jsonDifference(reference.get(id), value, rule, trail)
+      if (issue) return jsonLocation(actual, trail) + issue
     }
-  } else if (Array.isArray(left) && Array.isArray(right)) {
-    if (left.length !== right.length) return 'JSON 数组长度不同。'
-    const index = left.findIndex((item, i) => !equalJson(item, right[i], rule))
-    if (index !== -1) return 'JSON 数组第 ' + (index + 1) + ' 项的类型或内容不同。'
-  } else if (!equalJson(left, right, rule)) {
-    return 'JSON 的字段、类型或值不同。'
+  } else {
+    const trail: JsonStep[] = []
+    const issue = jsonDifference(left, right, rule, trail)
+    if (issue) return jsonLocation(actual, trail) + issue
   }
 }
 
@@ -263,10 +350,69 @@ function shape(value: unknown): string {
     JSON.stringify(key) + ':' + shape((value as Record<string, unknown>)[key])).join(',') + '}'
 }
 
-export function sameInputShape(path: string, sample: string, proposed: string): boolean {
+type InputPair = { sample: Record<string, string>; proposed: Record<string, string> }
+
+function dictionary(value: unknown) {
+  const object = (v: unknown): v is Record<string, unknown> =>
+    !!v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Decimal)
+  if (!object(value)) return
+  let signature: string | undefined
+  const keys = new Set<string>()
+  for (const [key, row] of Object.entries(value)) {
+    if (!key.trim() || !object(row) || !Object.keys(row).length) return
+    const current = shape(row)
+    if (signature !== undefined && current !== signature) return
+    signature = current
+    keys.add(key)
+  }
+  if (signature !== undefined) return { keys, signature }
+}
+
+// Keep only columns whose entire contents match dictionary keys as written.
+// A varying column provides evidence of a relationship. A constant alone
+// might be a coincidental match to a fixed JSON field.
+function linkedColumns(source: string, keys: Set<string>) {
+  const rows = csv(source)
+  rows.next() // Header
+  const first = rows.next().value
+  const columns = new Map<number, boolean>()
+  if (!first) return columns
+  first.forEach((cell, i) => {
+    if (keys.has(cell)) columns.set(i, false)
+  })
+  for (const row of rows) {
+    for (const i of columns.keys()) {
+      if (!keys.has(row[i])) columns.delete(i)
+      else if (row[i] !== first[i]) columns.set(i, true)
+    }
+  }
+  return columns
+}
+
+function sameLinkedDictionary(before: unknown, after: unknown, inputs: InputPair) {
+  const original = dictionary(before)
+  const next = dictionary(after)
+  if (!original || !next || original.signature !== next.signature) return false
+  let linked = false
+  for (const [name, body] of Object.entries(inputs.sample)) {
+    if (extname(name).toLowerCase() !== '.csv') continue
+    const links = [...linkedColumns(body, original.keys)].filter(([, varies]) => varies)
+    if (!links.length) continue
+    const current = linkedColumns(inputs.proposed[name], next.keys)
+    if (links.some(([column]) => !current.has(column))) return false
+    linked = true
+  }
+  return linked
+}
+
+export function sameInputShape(path: string, sample: string, proposed: string, inputs?: InputPair): boolean {
   try {
     const extension = extname(path).toLowerCase()
-    if (extension === '.json') return shape(json(sample)) === shape(json(proposed))
+    if (extension === '.json') {
+      const before = json(sample)
+      const after = json(proposed)
+      return shape(before) === shape(after) || (!!inputs && sameLinkedDictionary(before, after, inputs))
+    }
     if (extension === '.csv') {
       const rows = csv(proposed)
       if (!isDeepStrictEqual(csv(sample).next().value, rows.next().value)) return false

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import { runActor, type ActorInput } from '../src/actor.ts'
 import { readSkill } from '../src/catalog.ts'
-import { installations } from '../src/codex.ts'
+import { bubblewrap, installations } from '../src/codex.ts'
 
 const native = { skip: process.env.HG_CODEX_BIN ? false : 'Set HG_CODEX_BIN to the native Codex executable' }
 const skill = {
@@ -167,7 +167,9 @@ test('cancellation reaps the actor and closes any in-flight upstream request', n
 })
 
 test('reasoning embedded in a provider answer is not displayed', native, async t => {
-  const { input, activities } = await fixture(t, res => reply(res, '<think>private-thought</think>answer'))
+  const answers = ['<think>private-thought</think>answer', '{"reasoning_details":"private-thought"}']
+  const { input, activities } = await fixture(t, res => reply(res, answers.shift()!))
+  await assert.rejects(runActor(input), /敏感信息/)
   await assert.rejects(runActor(input), /敏感信息/)
   assert.doesNotMatch(activities.join(''), /private-thought/)
 })
@@ -207,6 +209,23 @@ test('empty bundle is a clean baseline and exact answer whitespace is preserved'
     output: answer, skillRead: null, skillReads: [], commands: [],
   })
   assert.doesNotMatch(requests[0].payload, /SKILL\.md/)
+})
+
+test('Codex uses the configured launcher outside and its own verified helper inside', native, async t => {
+  const root = await mkdtemp('/tmp/hg-actor-launcher-')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const launcher = root + '/launch'
+  await symlink(bubblewrap(process.env.HG_CODEX_BIN!), launcher + '.real')
+  await writeFile(launcher, '#!/bin/sh\nprintf used > "$0.used"\nexec "$0.real" "$@"\n', { mode: 0o700 })
+  setEnv(t, 'HG_BWRAP_BIN', launcher)
+  const { input } = await fixture(t, (res, payload) => {
+    if (!payload.includes('function_call_output')) return reply(res, '', 'mkdir -p out && printf done > out/report')
+    reply(res, '已提交')
+  })
+  const result = await runActor({ ...input, files: { inputs: {}, outputs: ['out/report'] } })
+  assert.ok((await readdir(root)).includes('launch.used'))
+  assert.deepEqual(result.artifacts, { 'out/report': 'done' })
+  assert.equal(result.commands?.[0].exitCode, 0)
 })
 
 test('selected native Codex reads multiple Skills and runs an isolated Python helper', native, async t => {
@@ -254,7 +273,7 @@ with data.open(encoding='utf-8') as f:
   ]
   const commands = [
     'cat .agents/skills/colour-report/SKILL.md .agents/skills/sum-reports/SKILL.md',
-    'python3 .agents/skills/sum-reports/scripts/sum.py private-argument',
+    '/usr/bin/python3 .agents/skills/sum-reports/scripts/sum.py private-argument',
     "python3 -c 'import sys; print(\"private-inline\"); sys.exit(7)'",
   ]
   const { input, requests, activities } = await fixture(t, (res, payload) => {
@@ -268,6 +287,9 @@ with data.open(encoding='utf-8') as f:
   assert.equal(result.output, '琥珀色 9')
   assert.equal(result.skillRead, true)
   assert.deepEqual(result.skillReads, ['colour-report', 'sum-reports'])
+  assert.deepEqual(result.executions, [
+    { kind: 'python', component: 'sum-reports', entry: 'scripts/sum.py', status: 'succeeded' },
+  ])
   assert.deepEqual(result.commands, [
     { command: 'cat colour-report/SKILL.md', exitCode: 0 },
     { command: 'python3 sum-reports/scripts/sum.py', exitCode: 0 },

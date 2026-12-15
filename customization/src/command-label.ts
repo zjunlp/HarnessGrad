@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { resolve } from 'node:path'
 import type { Skill } from '../contract.ts'
 import { isNodeHelper, isPythonHelper } from './bundle-files.ts'
 
@@ -8,6 +9,18 @@ const labels = new Set(['python3', 'cat', 'sed', 'grep', 'rg', 'ls', 'head', 'ta
 
 export function isGenericCommandLabel(value: string) {
   return labels.has(value)
+}
+
+// Both harnesses still require a paired result containing the complete entry.
+// Exclude shell expansions, pipelines, redirects and additional file operands.
+export function directReadPath(raw: string, workdir = '/work') {
+  const command = raw.trim()
+  if (/[\r\n]/.test(command)) return
+  const reader = /^(?:\/(?:usr\/)?bin\/)?(?:cat|(?:head|tail)(?:[ \t]+-n[ \t]*\d+)?|sed[ \t]+-n[ \t]+(['"]?)\d+(?:,\d+)?p\1)[ \t]+(?:--[ \t]+)?/
+  const prefix = reader.exec(command)
+  if (!prefix) return
+  const file = command.slice(prefix[0].length).match(/^(['"]?)([\p{L}\p{M}\p{N}._/-]+)\1$/u)?.[2]
+  if (file && !file.startsWith('-')) return resolve('/work', workdir, file)
 }
 
 // The exit code belongs to the script only if this is the entire command.
@@ -51,7 +64,7 @@ export function commandLabel(raw: string, skills: Installed) {
 export function commandEvidence(raw: string, skills: Installed): { command: string, relative?: string } {
   const wrapper = raw.match(/^\/(?:usr\/)?bin\/(?:bash|sh) -l?c (['"])([\s\S]*)\1$/)
   let inner = (wrapper?.[2] ?? raw).replace(/^[ \t]+/, '')
-  const tool = inner.match(/^(?:\/bin\/)?([^ \t\n]+)(?=[ \t]|$)/)?.[1]
+  const tool = inner.match(/^(?:\/(?:usr\/)?bin\/)?([^ \t\n]+)(?=[ \t]|$)/)?.[1]
   if (!tool || !isGenericCommandLabel(tool)) return { command: 'shell' }
   const generic = { command: tool }
   if (tool !== 'python3' && tool !== 'node' && tool !== 'cat') return generic

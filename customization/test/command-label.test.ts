@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { scriptExecution } from '../src/actor.ts'
-import { commandEvidence, commandId, commandLabel } from '../src/command-label.ts'
+import { commandEvidence, commandId, commandLabel, directReadPath } from '../src/command-label.ts'
 
 const component = 'sum-report'
 const entry = 'scripts/calc/合计.py'
 const skills = [{ name: component, files: { [entry]: 'print("private-source")' } }]
 const path = '.agents/skills/' + component + '/' + entry
 const command = 'python3 ' + path
+
+test('single-file reads retain workdir and reject shell expressions or ambiguous operands', () => {
+  const dir = '/work/.agents/skills/report/references'
+  for (const reader of ['cat --', '/bin/head -n 12', '/usr/bin/tail -n7', "sed -n '2,4p'", 'sed -n "1p"']) {
+    assert.equal(directReadPath(reader + " './规则.md'", dir), dir + '/规则.md')
+  }
+  for (const command of ['cat a b', 'cat a | cat', 'cat a\ncat b', 'cat "$HOME"', 'sed -n 1p b > a', "sed -n '1p b"]) {
+    assert.equal(directReadPath(command), undefined)
+  }
+})
 
 test('Node execution requires a literal installed module and keeps relative workdir evidence', () => {
   for (const entry of ['scripts/report.mjs', 'scripts/summary.cjs', 'lib/group/合计.mjs']) {
@@ -17,6 +27,8 @@ test('Node execution requires a literal installed module and keeps relative work
     const label = 'node ' + component + '/' + entry
     assert.deepEqual(commandEvidence(command, installed), { command: label, relative: commandId(command) })
     assert.deepEqual(commandEvidence("/bin/bash -lc '/bin/node /work/" + path + "'", installed), { command: label })
+    assert.deepEqual(commandEvidence('/usr/bin/node /work/' + path, installed), { command: label })
+    assert.equal(commandLabel('/tmp/usr/bin/node /work/' + path, installed), 'shell')
     assert.equal(commandLabel('node "./' + path + '" <<\'DATA\'\nprivate-input\nDATA', installed), label)
     assert.equal(commandLabel(command, []), 'node')
     const expected = { kind: 'node', component, entry }

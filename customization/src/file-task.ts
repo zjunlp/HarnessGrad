@@ -105,29 +105,43 @@ export function gradeFiles(check: Check, answer: Answer): Verdict {
   const { outputs, encodings, evaluators } = check.fileTask
   const actual = answer.artifacts
   if (!record(actual)) return { status: 'fail', reason: '未收到可核对的交付文件。' }
-  const missing = Object.keys(outputs).filter((name) => !Object.hasOwn(actual, name))
+  const missing: string[] = []
+  const differences: string[] = []
   // Count legacy answers which included extra files as well as the current
   // sandbox report, which deliberately omits their names and contents.
-  const extra = (answer.extraArtifactCount ?? 0) +
-    Object.keys(actual).filter((name) => !Object.hasOwn(outputs, name)).length
-  if (missing.length || extra) {
-    const reasons = []
-    if (missing.length) reasons.push('缺少 ' + missing.length + ' 个文件，首个为「' + missing[0] + '」。')
-    if (extra) reasons.push('多交了 ' + extra + ' 个未要求的文件。')
-    return { status: 'fail', reason: reasons.join('') }
-  }
+  const omitted = answer.extraArtifactCount === undefined ? 0 : answer.extraArtifactCount
+  if (!Number.isSafeInteger(omitted) || omitted < 0)
+    return { status: 'uncertain', reason: '交付记录中的额外文件计数无效，无法核对文件清单。' }
+  const extra = omitted + Object.keys(actual).filter((name) => !Object.hasOwn(outputs, name)).length
+  // Finish checking every declared output even if the file set is wrong.
+  // Only requested paths may be named. Never read an unrequested artifact.
   for (const [name, expected] of Object.entries(outputs)) {
-    if (!text(actual[name])) return { status: 'fail', reason: '「' + name + '」不是有效的 UTF-8 文本。' }
+    if (!Object.hasOwn(actual, name)) {
+      missing.push('「' + name + '」')
+      continue
+    }
     const encoding = own(encodings, name)
-    if (answer.artifactEncodings && own(answer.artifactEncodings, name) !== encoding)
-      return { status: 'fail', reason: '「' + name + '」的文件编码不符。' }
-    const rule = fileEvaluator(name, own(evaluators, name), encoding)
-    const difference = compareFile(name, expected, actual[name], rule)
-    if (difference) return { status: 'fail', reason: '「' + name + '」' + difference }
+    let difference: string | undefined
+    if (!text(actual[name])) difference = encoding ? '二进制文件编码无效。' : '不是有效的 UTF-8 文本。'
+    else if (answer.artifactEncodings && own(answer.artifactEncodings, name) !== encoding)
+      difference = '文件编码不符。'
+    else {
+      const rule = fileEvaluator(name, own(evaluators, name), encoding)
+      difference = compareFile(name, expected, actual[name], rule)
+    }
+    if (difference) differences.push('「' + name + '」' + difference)
+  }
+  const total = Object.keys(outputs).length
+  if (missing.length || extra || differences.length) {
+    const passed = total - missing.length - differences.length
+    const reasons = [`要求交付 ${total} 个文件，${passed} 个符合要求。`]
+    if (missing.length) reasons.push(`缺少 ${missing.length} 个文件${missing.join('、')}。`)
+    if (extra) reasons.push(`多交了 ${extra} 个未要求的文件。`)
+    return { status: 'fail', reason: reasons.concat(differences).join('') }
   }
   return {
     status: 'pass',
-    reason: '已核对全部 ' + Object.keys(outputs).length + ' 个文件，文件名和内容均符合要求。',
+    reason: '已核对全部 ' + total + ' 个文件，文件名和内容均符合要求。',
   }
 }
 

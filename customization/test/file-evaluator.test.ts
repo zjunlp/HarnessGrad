@@ -96,6 +96,59 @@ test('decimal tolerances include exact boundaries without float or exponent roun
   assert.ok(compareFile('x', 'n\n42', 'n\n42.0', { kind: 'csv' }))
 })
 
+test('a partial multi-file delivery reports each failure without quoting either side or extra files', () => {
+  const task = check({
+    inputs: { 'raw/rows.csv': 'private-input', 'raw/meta.json': '[]' },
+    outputs: {
+      'result/totals.csv': 'private-key,n\nfirst,100\nsecond,2',
+      'result/detail.json': '[{"k":1,"private-field":[100]},{"k":2,"private-field":[2]}]',
+      'result/summary.txt': 'private-summary',
+      'result/log.txt': 'private-log',
+      'result/image.bin': 'AP8=',
+      'result/valid.txt': 'done',
+    },
+    evaluators: {
+      'result/totals.csv': { kind: 'csv', key: 'private-key', relativeTolerance: 0.1 },
+      'result/detail.json': { kind: 'json', key: 'k', relativeTolerance: 0.1 },
+    },
+    encodings: { 'result/image.bin': 'base64' },
+  })
+  const delivered = answer({
+    'result/totals.csv': 'private-key,n\nsecond,2\nfirst,111',
+    'result/detail.json': '[{"k":2,"private-field":[2]},\r\n{"private-field":[111],"k":1}]',
+    'result/image.bin': 'AAE=',
+    'result/valid.txt': 'done',
+  })
+  delivered.artifactEncodings = { 'result/image.bin': 'base64' }
+  delivered.extraArtifactCount = 1
+  const before = structuredClone({ task, delivered })
+  const { status, reason } = gradeFiles(task, delivered)
+  assert.equal(status, 'fail')
+  assert.match(reason, /要求交付 6 个文件，1 个符合要求/)
+  assert.match(reason, /缺少 2 个文件.*summary\.txt.*log\.txt/)
+  assert.match(reason, /多交了 1 个/)
+  assert.match(reason, /totals\.csv」CSV 第 3 行第 2 列/)
+  assert.match(reason, /detail\.json」JSON 第 2 项的第 1 个字段的第 1 项（第 2 行第 19 列）数值不符/)
+  assert.match(reason, /image\.bin」二进制文件的字节内容不同/)
+  assert.doesNotMatch(reason, /private|first|second|0\.1|111|100|AP8=|AAE=|done/)
+  assert.deepEqual({ task, delivered }, before)
+})
+
+test('extra files are counted without reading their contents or accepting contradictory counts', () => {
+  const task = check({ inputs: {}, outputs: { a: 'ok' } })
+  const received = answer({ a: 'ok' })
+  Object.defineProperty(received.artifacts, 'private-path', {
+    enumerable: true,
+    get() { throw new Error('must not read extra artifacts') },
+  })
+  const verdict = gradeFiles(task, received)
+  assert.equal(verdict.status, 'fail')
+  assert.match(verdict.reason, /多交了 1 个/)
+  assert.doesNotMatch(verdict.reason, /private/)
+  for (const extraArtifactCount of [-1, NaN, Infinity, 1.5])
+    assert.equal(gradeFiles(task, { ...received, extraArtifactCount }).status, 'uncertain')
+})
+
 test('invalid comparators, malformed primary keys and wrong paths fail before execution', () => {
   const task = { inputs: { in: 'public' }, outputs: { out: '1' } }
   for (const rule of [

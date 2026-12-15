@@ -8,7 +8,7 @@ import { json } from 'node:stream/consumers'
 import { requestProgress } from './actor-stream.ts'
 import type { Answer, Skill } from '../contract.ts'
 import { scriptExecution, type ActorInput } from './actor.ts'
-import { commandLabel } from './command-label.ts'
+import { commandLabel, directReadPath } from './command-label.ts'
 import { validateComponents } from './components.ts'
 import { skillPackageMounts } from './dependency-runtime.ts'
 import { observedResource, projectInstructions } from './project-instructions.ts'
@@ -74,18 +74,13 @@ function observedProject(messages: Message[], instructions?: string) {
   return messages.some((message) => message.role === 'system' && messageText(message).includes(block))
 }
 
-// Match only direct reads and unambiguous single-file cat commands. Guessing
+// Match only direct reads and unambiguous single-file commands. Guessing
 // paths in arbitrary shell expressions would misattribute identical resources.
 function resourcePath(call: ToolCall) {
   try {
     const args = JSON.parse(call.function.arguments)
     if (call.function.name === 'read' && typeof args.path === 'string') return resolve('/work', args.path)
-    if (call.function.name === 'bash' && typeof args.command === 'string') {
-      const cat = args.command
-        .trim()
-        .match(/^(?:\/(?:usr\/)?bin\/)?cat\s+(?:--\s+)?(['"]?)([\p{L}\p{M}\p{N}._/-]+)\1$/u)
-      if (cat) return resolve('/work', cat[2])
-    }
+    if (call.function.name === 'bash' && typeof args.command === 'string') return directReadPath(args.command)
   } catch {
     /* Invalid calls cannot establish resource use. */
   }
@@ -271,14 +266,18 @@ async function stage(root: string, input: ActorInput, state: State, bin: string,
     ...size,
     '--tmpfs',
     '/tmp',
-    // Keep terminal scratch files across commands, separate from Pi's home and /tmp.
+    // Pi's file tools and bash share the task's /tmp. Keep runtime scratch
+    // and the terminal's home on a separate mount outside the task's /tmp.
     ...size,
     '--tmpfs',
     '/scratch',
     '--dir',
     '/scratch/home',
     '--dir',
-    '/scratch/tmp',
+    '/scratch/runtime',
+    '--setenv',
+    'TMPDIR',
+    '/scratch/runtime',
     ...(options.includes('--disable-userns') ? ['--setenv', 'PI_DISABLE_USERNS', '1'] : []),
     ...(await skillPackageMounts(root, skills)),
     ...[
@@ -355,6 +354,7 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   const commands: NonNullable<Answer['commands']> = []
   const executions: NonNullable<Answer['executions']> = []
   let output = ''
+  let completed = false
   let settled = false
   let report: ReturnType<typeof artifactReport>
   let invalid = false
@@ -368,13 +368,13 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
         if (!line) continue
         const event = JSON.parse(line)
         if (event.type === 'message_end' && event.message.role === 'assistant') {
-          output =
-            event.message.stopReason === 'stop'
-              ? event.message.content
-                  .filter((block: { type: string }) => block.type === 'text')
-                  .map((block: { text: string }) => block.text)
-                  .join('')
-              : ''
+          completed = event.message.stopReason === 'stop'
+          output = completed
+            ? event.message.content
+                .filter((block: { type: string }) => block.type === 'text')
+                .map((block: { text: string }) => block.text)
+                .join('')
+            : ''
         } else if (event.type === 'tool_execution_start' && event.toolName === 'bash') {
           labels.set(event.toolCallId, commandLabel(event.args.command ?? '', state.skills))
         } else if (event.type === 'tool_execution_end' && labels.has(event.toolCallId)) {
@@ -401,7 +401,7 @@ async function invoke(root: string, input: ActorInput, state: State, bin: string
   if (state.failure) throw new Error(state.failure)
   if (!state.started) throw new Error('Pi 隔离环境或终端启动检查失败，请检查 Pi、Bubblewrap 和系统权限。')
   if (invalid) throw new Error('交付文件不安全或格式无效，请核对文件编码并仅提交普通文件。')
-  if (!settled || code !== 0 || pending || !output.trim())
+  if (!settled || !completed || code !== 0 || pending || (!files && !output.trim()))
     throw new Error('Pi 未返回完整答复，请检查答题模型的 Chat Completions 接口。')
   if (files && !report) throw new Error('未收到 Pi 的交付文件清单。')
   if (privateContent(output, input.model.apiKey) || privateArtifacts(report, input.model.apiKey))

@@ -98,7 +98,7 @@ function reply(res: ServerResponse, n: number, tool?: { name: string; args: obje
 test('Pi uses native Skill discovery, a private terminal and read-only file inputs', native, async (t) => {
   const calls = [
     { name: 'read', args: { path: '.agents/skills/sum-report/SKILL.md' } },
-    { name: 'bash', args: { command: 'python3 .agents/skills/sum-report/scripts/sum.py' } },
+    { name: 'bash', args: { command: '/usr/bin/python3 .agents/skills/sum-report/scripts/sum.py' } },
     {
       name: 'bash',
       args: { command: 'test $(cat /tmp/sum) = 32 || exit 1; echo PRIVATE_TERMINAL_CONTENT; exit 13' },
@@ -139,6 +139,37 @@ test('Pi uses native Skill discovery, a private terminal and read-only file inpu
     JSON.stringify([activities, result]),
     /private-thinking|PRIVATE_TERMINAL_CONTENT|local-model-fixture-key/,
   )
+})
+
+test('Pi file tools and bash share only task scratch and can deliver without a prose answer', native, async (t) => {
+  const calls = [
+    { name: 'write', args: { path: '/tmp/rows', content: 'A,42' } },
+    {
+      name: 'bash',
+      args: {
+        command: [
+          'test ! -e /scratch/runtime && test ! -e /run/model.sock && test ! -e "$HOME/.pi"',
+          'mkdir -p reports',
+          'cat /tmp/rows > reports/data.csv',
+          'printf scratch-only > /tmp/receipt',
+        ].join(' && '),
+      },
+    },
+    { name: 'read', args: { path: '/tmp/receipt' } },
+  ]
+  const { input, requests, activities } = await fixture(t, (res, n) => {
+    const fresh = { name: 'bash', args: { command: 'test ! -e /tmp/rows && test ! -e /tmp/receipt && echo clean' } }
+    reply(res, n, n === 5 ? fresh : calls[n - 1], '')
+  })
+  const result = await runPiActor({ ...input, files: { inputs: {}, outputs: ['reports/data.csv'] } })
+  assert.equal(result.output, '')
+  assert.deepEqual(result.artifacts, { 'reports/data.csv': 'A,42' })
+  assert.equal(result.extraArtifactCount ?? 0, 0)
+  assert.equal(result.commands?.[0].exitCode, 0)
+  assert.equal(JSON.parse(requests[3].payload).messages.at(-1).content.trim(), 'scratch-only')
+  assert.doesNotMatch(JSON.stringify([activities, result]), /scratch-only|\/tmp\/rows|\/tmp\/receipt/)
+  await assert.rejects(runPiActor(input), /未返回完整答复/)
+  assert.equal(JSON.parse(requests[5].payload).messages.at(-1).content.trim(), 'clean')
 })
 
 test('Pi records direct Node module executions separately from reads and checks', native, async (t) => {
@@ -328,7 +359,11 @@ test('Pi does not accept an incomplete answer stream', native, async (t) => {
     res.end('data: ' + JSON.stringify(chunk) + '\n\n')
   })
   await assert.rejects(runPiActor(input), /未返回完整答复/)
-  assert.equal(requests.length, 1)
+  await assert.rejects(
+    runPiActor({ ...input, files: { inputs: {}, outputs: ['report'] } }),
+    /未返回完整答复/,
+  )
+  assert.equal(requests.length, 2)
 })
 
 function component(name: string, kind: 'instruction' | 'reference' | 'template', body: string): Skill {
@@ -412,6 +447,18 @@ test(
     assert.doesNotMatch(JSON.stringify(activities), /copy-form|前导零|17 号仓/)
   },
 )
+
+test('Pi counts only complete single-resource head, tail and sed reads', native, async (t) => {
+  const commands = ['head -n 20', 'tail', "sed -n '1,2p'", 'head -n1', 'cat']
+  const skills = commands.map((_, i) => component('guide-' + i, 'reference', '相同内容\n第二行'))
+  const calls = commands.map((cmd, i) => ({
+    name: 'bash',
+    args: { command: cmd + ' .agents/skills/' + skills[i].name + '/' + skills[i].entry + (i === 4 ? ' | cat' : '') },
+  }))
+  const { input } = await fixture(t, (res, n) => reply(res, n, calls[n - 1]))
+  const result = await runPiActor({ ...input, skills })
+  assert.deepEqual(result.skillReads, ['guide-0', 'guide-1', 'guide-2'])
+})
 
 test('Pi does not count resource metadata or user-supplied file text as a read', native, async (t) => {
   const contents = '示例标记 2026-HG-MATCH'

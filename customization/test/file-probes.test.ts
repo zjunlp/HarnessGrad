@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import { text } from 'node:stream/consumers'
 import { test } from 'node:test'
 import type { Check } from '../contract.ts'
-import { createFileProbe, reviewFileProbe } from '../src/file-probes.ts'
+import { independentCases } from '../src/evidence-overlap.ts'
+import { checkFileContract, createFileProbe, fileExamples, reviewFileProbe } from '../src/file-probes.ts'
 import { SubmissionIssue, type DecisionInput } from '../src/planner.ts'
 
 const original = {
@@ -113,6 +114,65 @@ test('wrong input names, fields, types and semantic repeats are retryable before
     createFileProbe({ ...probe, previous: [previous, check] }, async () => ({ inputs })),
     SubmissionIssue,
   )
+})
+
+test('station codes in a linked JSON dictionary can change in generation and review without numeric coercion', async () => {
+  const sample = {
+    'rules.json': '{"01":{"k":1,"b":2,"max":8},"02":{"k":2,"b":0,"max":9},"03":{"k":1,"b":0,"max":1}}',
+    'readings.csv': 'id,sid,raw,flag\na,01,1,OK\nb,02,2,OK\nc,03,3,OK',
+  }
+  const changed = {
+    'rules.json': '{"007":{"b":3,"max":8,"k":1},"07":{"k":2,"b":0,"max":9},"04":{"k":3,"b":0,"max":1}}',
+    'readings.csv': 'id,sid,raw,flag\r\na,"007",4,OK\r\nb,07,5,OK',
+  }
+  const original = {
+    ...previous,
+    prompt: 'Multiply by k and add b for each station.',
+    fileTask: { inputs: sample, outputs: { 'values.json': '[3,4,3]' } },
+  }
+  const request = { ...probe, previous: [original] }
+  const derived = await createFileProbe(request, async ({ tool }) =>
+    tool.name === 'submit_file_inputs' ? { inputs: changed } : { outputs: { 'values.json': '[7,10]' } },
+  )
+  assert.deepEqual(derived.fileTask?.inputs, changed)
+  assert.equal((await reviewFileProbe({ ...request, check: derived }, async () => accepted)).status, 'accept')
+  const broken = { ...changed, 'readings.csv': changed['readings.csv'].replace('b,07,', 'b,7,') }
+  await assert.rejects(
+    createFileProbe(request, async ({ tool }) => {
+      assert.equal(tool.name, 'submit_file_inputs')
+      return { inputs: broken }
+    }),
+    /关联/,
+  )
+})
+
+test('only varying, fully linked CSV identifiers can relax JSON key names, never the shape of the records', () => {
+  const fixture = (table: string, json: string): Check => ({
+    ...previous,
+    fileTask: { inputs: { 'dir/list.CSV': table, 'lookup.JSON': json }, outputs: { 'out.txt': 'same' } },
+  })
+  const dictionary = '{"alpha":{"items":[{"price":1}]},"beta":{"items":[{"price":2}]}}'
+  const sample = fixture('code,n\nalpha,1\nbeta,2', dictionary)
+  const next = fixture('code,n\n新,3', '{"新":{"items":[{"price":2}]}}')
+  const examples = fileExamples([sample])
+  assert.doesNotThrow(() => checkFileContract(next, examples))
+  for (const malformed of [
+    '{"新":{"items":[{"price":"2"}]}}',
+    '{"新":{"items":[{"amount":2}]}}',
+    '{"新":{"items":[{"price":2}]},"other":{}}',
+    '{"新":{"items":[{"price":2}]},"新":{"items":[{"price":3}]}}',
+    '{"新":{"items":[{"price":2}]}," ":{"items":[{"price":3}]}}',
+  ])
+    assert.throws(() => checkFileContract(fixture('code,n\n新,3', malformed), examples), /关联/)
+  for (const unlinked of ['code,n\nalpha,1\nalpha,2', 'code,n\nalpha,1\nbeta,2\nmissing,3', 'code,n\na,1\nb,2'])
+    assert.throws(() => checkFileContract(next, fileExamples([fixture(unlinked, dictionary)])), /关联/)
+  assert.throws(() => checkFileContract(fixture('code,n\n3,新', next.fileTask!.inputs['lookup.JSON']), examples), /关联/)
+  const renamed = fixture('code,n\ngamma,1\ndelta,2', dictionary.replace('alpha', 'gamma').replace('beta', 'delta'))
+  assert.doesNotThrow(() => checkFileContract(renamed, examples))
+  assert.equal(independentCases([
+    { kind: 'development', source: 'user', check: sample },
+    { kind: 'validation', source: 'agent', check: renamed, review: { status: 'accept', reason: 'fixture' } },
+  ]).size, 0)
 })
 
 test('a solver cannot change the output set, return malformed files or claim ambiguous rules', async () => {

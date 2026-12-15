@@ -45,6 +45,29 @@ Specify nonnegative finite `absoluteTolerance` or `relativeTolerance` to compare
 
 Only the declared built-in rules run. Additional executable comparators cannot be included in a request.
 
+## Generating related file checks
+
+Generated examples preserve the input paths, CSV headers and column order, JSON record fields and value types. A top-level JSON object can also serve as a lookup table. The generator can change its identifiers and number of entries when the original values are nonempty records of the same shape and a CSV column refers to different keys across its rows. Every value in that column must match a key exactly in the original and in the revised files. Unused lookup entries are allowed.
+
+For example, `007` and `07` can identify separate records. Changing one to `7` only in the CSV breaks the link. The rule applies only when generating or reviewing related inputs. It leaves output comparison unchanged. A consistent renaming alone does not establish independent coverage.
+
+## Reading a failed file check
+
+The verdict covers the entire delivery. Every requested file must pass, and an extra file fails the check even when all requested files match. The failure message gives the number that matched, names missing outputs, counts unexpected files and identifies one issue per mismatched output. A missing report therefore leaves the results for the other files visible. Saved verdicts from previous runs retain their original messages.
+
+Use the downloaded **actual output** to follow the locations. All positions start at one, including when a key allows the rows to be reordered.
+
+- CSV counts the header as row 1. A line break inside a quoted cell belongs to the same logical row.
+- JSON counts array items and object fields in the order written in the submitted file. For a nested mismatch, the line and column point to the start of the affected value. Columns count Unicode code points. CRLF counts as one line break. A missing field is reported on its containing object.
+- Text positions count Unicode code points. Binary checks report a byte mismatch without printing the bytes.
+
+The diagnostic omits key values, JSON field names, cell contents, comparison parameters and the names and contents of unrequested files.
+
 ## What execution records mean
 
-`executions` lists a recognized direct Python invocation or an advertised native MCP tool by component and entry. A successful Python status means exit code zero. For MCP it means the CLI reported successful completion. Neither status alone establishes that a file passed. Ambiguous shell expressions may appear only in `commands`. The records omit raw arguments, tool responses and terminal output.
+`executions` lists a recognized direct Python or Node.js invocation or an advertised native MCP tool by component and entry. A successful script status means exit code zero. For MCP it means the CLI reported successful completion. Neither status alone establishes that a file passed. Ambiguous shell expressions may appear only in `commands`. The records omit raw arguments, tool responses and terminal output.
+
+
+A cleanly completed Pi file task may deliver its files without a final message. A missing required file still fails the file check. A terminated process or incomplete model response does not count as a completed submission. For a text trial the harness must still return text.
+
+Pi's file tools and terminal share the task workspace and scratch directory. Temporary runtime files stay on a separate mount. A partial view of a file such as a preview of the first lines cannot establish a complete read. Codex runs its nested sandbox with the helper shipped with the selected CLI. `HG_BWRAP_BIN` selects the outer launcher.
