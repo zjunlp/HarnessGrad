@@ -19,6 +19,8 @@ uv pip install -e .
 ./install.sh --check
 ```
 
+For a non-editable installation, use `python -m pip install .` in place of `uv pip install -e .`.
+
 Keep the venv and its base Python outside the checkout, run/work directories and
 `/tmp`. The sandbox must be able to mount their runtime without exposing private
 platform or task files. `--check` changes no system packages; if a prerequisite
@@ -215,8 +217,7 @@ measurement with missing context reusable.
 Point the Console at the same result root used by the command above:
 
 ```bash
-export HG_CONSOLE_RUNS="$PWD/runs"
-python console/server.py --port 4460
+HG_CONSOLE_RUNS="$PWD/runs" python console/server.py --port 4460
 ```
 
 Open `http://127.0.0.1:4460/`. If the port is occupied, choose a different port;

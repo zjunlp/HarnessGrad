@@ -1325,9 +1325,10 @@ def main() -> int:
     # Route normal service-manager shutdown through server_close(), just like Ctrl+C.
     previous_term = signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        print(f"hg-console on http://{args.host}:{args.port}  (runs={RUNS})", flush=True)
         if os.environ.get('HG_CONSOLE_SUBMISSIONS_ROOT'):
             submission_service(httpd).start()
+        page = '/launch.html' if BUDGET_DIR else '/'
+        print(f"hg-console on http://{args.host}:{httpd.server_port}{page}  (runs={RUNS})", flush=True)
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass

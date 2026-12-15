@@ -9,11 +9,10 @@
 #     git          every checkpoint is a commit in the run's workspace
 #     python3      >= 3.12 (the minimum declared by pyproject.toml)
 #
-# `openai` is NOT installed here. It is imported only by a harness entrypoint that
-# talks to a model (`base_harness/loop/agent.py:105`, lazily, inside the call), so a
-# harness written in another language or against another provider never needs it.
-# Install it yourself if you use the reference harness against an OpenAI-compatible
-# endpoint.
+# On Linux or WSL 2, --console uses uv to prepare a separate Python 3.12
+# environment and Loop's locked dependencies. It can download Python and
+# packages. It checks Git and bubblewrap without installing system packages.
+# Start an experiment from the printed URL when ready.
 #
 # Why the last step is a self-check rather than a version check: having bubblewrap
 # installed is not the same as the sandbox working. A kernel with unprivileged user
@@ -26,8 +25,54 @@
 #     ./install.sh            install what is missing, then verify
 #     ./install.sh --check    verify only; change nothing
 #     ./install.sh --yes      do not ask before installing (for CI)
+#     ./install.sh --console [--port 4460]  prepare Loop and serve on localhost
 #
 set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+cd "$ROOT" || exit 1
+
+CONSOLE_PORT=
+if [[ ${1:-} == --console ]]; then
+    if (( $# == 1 )); then
+        CONSOLE_PORT=4460
+    elif [[ $# == 3 && $2 == --port && $3 =~ ^[1-9][0-9]{0,4}$ && $3 -le 65535 ]]; then
+        CONSOLE_PORT=$3
+    else
+        echo "usage: ./install.sh --console [--port 1-65535]" >&2
+        exit 2
+    fi
+    if [[ $(uname -s) != Linux ]] || ! command -v uv >/dev/null; then
+        echo "Console setup requires Linux (including WSL 2) and uv on PATH. See docs/getting-started.md." >&2
+        exit 1
+    fi
+    # A launched driver can outlive the Console. Keep its interpreter outside
+    # the checkout and avoid changing the caller's active environment.
+    # Inherited paths can load a different Python's standard library.
+    unset PYTHONHOME PYTHONPATH
+    VIRTUAL_ENV="$HOME/.venvs/harnessgrad-console"
+    if [[ ! -e $VIRTUAL_ENV ]]; then
+        uv venv --python cpython@3.12 "$VIRTUAL_ENV" || exit 1
+    fi
+    if [[ ! -f $VIRTUAL_ENV/pyvenv.cfg ]] ||
+       ! "$VIRTUAL_ENV/bin/python" -c 'import sys; sys.exit(sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12))'; then
+        echo "Loop requires a CPython 3.12 virtual environment at $VIRTUAL_ENV. The existing directory was left intact." >&2
+        exit 1
+    fi
+    export VIRTUAL_ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+    # Avoid package installs on a busy port. The real bind can still race.
+    python -c '
+import errno, socket, sys
+port = int(sys.argv[1])
+try:
+    socket.create_server(("127.0.0.1", port)).close()
+except OSError as exc:
+    if exc.errno == errno.EADDRINUSE:
+        sys.exit(f"Port {port} is already in use. Choose a free port with --port.")
+    sys.exit(f"Cannot listen on port {port} ({exc.strerror}). Choose a free port with --port.")
+' "$CONSOLE_PORT" || exit 1
+    set -- --check
+fi
 
 CHECK_ONLY=0
 ASSUME_YES=0
@@ -35,13 +80,10 @@ for arg in "$@"; do
     case "$arg" in
         --check) CHECK_ONLY=1 ;;
         --yes|-y) ASSUME_YES=1 ;;
-        -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,$ { /^#/!q; s/^# \{0,1\}//p; }' "$ROOT/install.sh"; exit 0 ;;
         *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
     esac
 done
-
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$ROOT"
 
 if [ -t 1 ]; then
     BOLD=$'\033[1m'; RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; OFF=$'\033[0m'
@@ -253,12 +295,40 @@ fi
 step "Summary"
 
 if [ "$FAILED" = 0 ]; then
-    printf '  %sready.%s Next:\n\n' "$GREEN$BOLD" "$OFF"
-    printf '  Local demo only; no model credentials needed. No production/H0 authorization.\n\n'
-    printf '      HG_AGENT_BACKEND=mock python3 driver.py --dataset demo --sampling all \\\n'
-    printf '          --harness loop --mode A --rounds 2 \\\n'
-    printf -v method_command '%q %q' "$PY" "$ROOT/methods/noop/run.py"
-    printf '          --run-id control --method-entrypoint %q\n\n' "$method_command"
+    if [[ -n $CONSOLE_PORT ]]; then
+        # Inspect the venv, not the current directory's importable source tree.
+        # Reinstall if the checkout or its packaging configuration changed.
+        if [[ -x $VIRTUAL_ENV/bin/harnessgrad ]] && python -I - <<'PY'
+import json
+import sys
+from importlib import metadata, util
+from pathlib import Path
+try:
+    dist = metadata.distribution("harnessgrad")
+    record = next(f.locate() for f in dist.files or () if f.name == "direct_url.json")
+    source = json.loads(record.read_text())
+    driver = util.find_spec("driver")
+    current = (source.get("dir_info", {}).get("editable") is True
+               and source.get("url") == Path.cwd().as_uri()
+               and driver and driver.origin == str(Path.cwd() / "driver.py")
+               and record.stat().st_mtime_ns >= Path("pyproject.toml").stat().st_mtime_ns)
+except (metadata.PackageNotFoundError, StopIteration, OSError, ValueError, AttributeError):
+    current = False
+sys.exit(0 if current else 1)
+PY
+        then
+            ok "Reusing HarnessGrad from $ROOT"
+        else
+            uv pip install --python "$VIRTUAL_ENV/bin/python" -e . || exit 1
+        fi
+        python tools/configure_harness.py --harness base_harness/loop --fetch || exit 1
+        echo 'For Python commands in another terminal, run: source ~/.venvs/harnessgrad-console/bin/activate'
+        exec python -m console.quickstart --port "$CONSOLE_PORT"
+    fi
+    printf '  %sready.%s Platform checks passed. Loop dependencies are prepared separately.\n\n' "$GREEN$BOLD" "$OFF"
+    printf '  To prepare Loop and start the local Console with uv (may download dependencies):\n\n'
+    printf '      ./install.sh --console\n\n'
+    printf '  For a CLI-only mock demo, follow docs/getting-started.md with Python 3.12.\n\n'
     exit 0
 fi
 
