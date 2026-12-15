@@ -9,6 +9,7 @@ import type { Run } from '../contract.ts'
 import { knowledgeTools, registerKnowledge } from '../src/knowledge.ts'
 import { memoryTool } from '../src/project-memory.ts'
 import { Records } from '../src/records.ts'
+import { citedDocuments } from './knowledge-rules-fixture.ts'
 
 const summary = {
   title: '优先级检查',
@@ -583,17 +584,40 @@ test('method evidence is a per-project count of complete public pairs only', asy
   assert.equal((await http('/project/other-task/' + saved.id)).item.publicResult, undefined)
 })
 
-test('re-reading unchanged source bytes preserves validity and a changed digest requires review', async (t) => {
+test('the active candidate binds a method to cited versions, independent of browsing and reading offsets', async (t) => {
   directory(t)
-  const source = { url: 'https://example.org/docs', title: '政策', excerpt: '公开文档', sha256: 'unchanged' }
-  const { a, agent } = fixture(t, { sources: [source] })
+  const { a, agent } = fixture(t, citedDocuments('unchanged'))
   const saved = await a('save_knowledge', method)
-  const second = run('next-task', 'private-project', {
-    sources: [{ ...source, accessedAt: 42, id: 'download-b' }],
-  })
-  assert.equal((await agent(second)('apply_method', saved)).result, 'referenced')
-  second.sources![0].sha256 = 'correction'
-  assert.match((await agent(second)('apply_method', saved)).error, /重新确认/)
+  const next = citedDocuments('unchanged', 'unchanged', 'correction')
+  const passage = next.evidence[1]
+  Object.assign(passage, { kind: 'passage', sha256: next.sources[1].textSha256, offset: 20, length: 5 })
+  next.attempts[0].citations!.push(...next.attempts[1].citations!)
+  const second = run('next-task', 'private-project', { ...next, stage: 'improving' })
+  const apply = () => agent(second)('apply_method', saved)
+  assert.equal((await apply()).result, 'referenced')
+  second.selectedAttempt = 2
+  assert.equal((await apply()).result, 'referenced')
+  second.selectedAttempt = 3
+  assert.match((await apply()).error, /重新确认/)
+  second.pendingSelection = 1
+  assert.equal((await apply()).result, 'referenced')
+  second.pendingSelection = 0
+  assert.match((await apply()).error, /重新确认/)
+})
+
+test('missing or mismatched citations cannot silently become an empty rule set or a valid review', async (t) => {
+  directory(t)
+  const { a, agent, records, http } = fixture(t)
+  const saved = await a('save_knowledge', method)
+  const next = run('changed', 'private-project', citedDocuments('current'))
+  next.sources![0].sha256 = 'changed'
+  records.put(next)
+  assert.match((await agent(next)('apply_method', saved)).error, /重新确认/)
+  await http('/' + saved.id + '/review', { runId: next.id, version: 1, enabled: true }, 409)
+  next.evidence = []
+  assert.match((await agent(next)('apply_method', saved)).error, /重新确认/)
+  next.selectedAttempt = undefined
+  assert.equal((await agent(next)('apply_method', saved)).result, 'referenced')
 })
 
 test(

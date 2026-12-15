@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test'
 import type { Answer, Comparison, Run, Skill } from '../contract.ts'
 import { memoryTool } from '../src/project-memory.ts'
 import { Records } from '../src/records.ts'
+import { citedDocuments } from './knowledge-rules-fixture.ts'
 
 function run(id: string, extras: Partial<Run> = {}): Run {
   return {
@@ -149,16 +150,35 @@ test('paginate within scope, preserve access to a legacy project root, reject ma
   }
 })
 
-test('changed source snapshots invalidate earlier cases without exposing the external material', async t => {
+test('cited snapshots invalidate earlier cases without exposing the external material', async t => {
   const { db, query } = fixture(t)
   db.put(run('past', {
-    sources: [{ title: 'PRIVATE title', url: 'PRIVATE link', excerpt: 'PRIVATE source' }],
+    ...citedDocuments('earlier'),
     comparisons: [comparison('development', 'PRIVATE outdated')],
   }))
   const [detail] = (await query({ runId: 'past' })).records
   assert.equal(detail.sameRules, false)
   assert.equal(detail.referenceChanged, true)
   assert.ok(!('examples' in detail))
+})
+
+test('recall compares the requested candidate with the current choice and ignores unrelated downloads', async t => {
+  const current = run('current', { ...citedDocuments('current'), stage: 'improving' })
+  const { db, query } = fixture(t, current)
+  const past = citedDocuments('earlier', 'current')
+  past.attempts[1].comparisons = [comparison('development', 'same version')]
+  db.put(run('past', {
+    ...past,
+    comparisons: [comparison('development', 'PRIVATE obsolete case')],
+  }))
+  assert.equal((await query({ runId: 'past' })).records[0].sameRules, false)
+  const [matching] = (await query({ runId: 'past', candidate: 2 })).records
+  assert.equal(matching.sameRules, true)
+  assert.equal((matching.examples as { prompt: string }[])[0].prompt, 'same version')
+  current.selectedAttempt = undefined
+  db.put(run('browsed', { sources: past.sources, comparisons: [comparison('development', 'open')] }))
+  assert.equal((await query({ runId: 'browsed' })).records[0].sameRules, true)
+  assert.equal((await query({ runId: 'past', candidate: 2 })).records[0].sameRules, false)
 })
 
 test('normalization prevents a stale public label from disclosing a reserved prompt', async t => {

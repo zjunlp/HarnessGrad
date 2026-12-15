@@ -61,7 +61,7 @@ function open() {
   `,
       methodTables,
       evidenceTables,
-      // A run can acquire new source material after the agent cites a note.
+      // A run can adopt another candidate after the agent cites a note.
       // Retain every observed ruleset without backfilling old uses from the
       // final run, which cannot tell us what was known at the time.
       `
@@ -255,9 +255,12 @@ class KnowledgeStore {
           .prepare('INSERT OR REPLACE INTO method_grants VALUES(?,?,?,?)')
           .run(id, version, project, Number(enabled))
       } else {
+        const context = rules(run)
+        if (enabled && item.appliesTo !== 'general' && !context)
+          throw new KnowledgeError(409, '当前候选的引用资料缺失或不一致，请先核对引用。')
         this.db
           .prepare('INSERT OR REPLACE INTO method_reviews VALUES(?,?,?,?,?,?,?)')
-          .run(id, version, project, run.id, rules(run), Number(enabled), Date.now())
+          .run(id, version, project, run.id, context, Number(enabled), Date.now())
         if (!enabled) {
           if (item.projectId === project) this.unshare(item)
           else

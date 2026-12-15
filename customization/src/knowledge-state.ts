@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Comparison, Run } from '../contract.ts'
+import { isDeepStrictEqual } from 'node:util'
+import type { Comparison, ResearchEvidence, Run, Source } from '../contract.ts'
 import { caseKey } from './records.ts'
 import { comparisonOutcome } from './contrast-contract.ts'
 import type { KnowledgeItem, MethodObservation, MethodResult, PublicPairs } from './knowledge-contract.ts'
@@ -31,23 +32,65 @@ export function methodTables(db: DatabaseSync) {
   `)
 }
 
-// A repeated download has a new id and access time. For source documents
-// with known digests, compare publisher location and content, not read offsets.
-export function sourceVersions(run: Run) {
-  return (run.sources ?? [])
-    .map((source) =>
-      JSON.stringify([
-        source.url,
-        source.sha256 ?? source.textSha256 ?? [source.id, source.title, source.excerpt],
-      ]),
+function digest(value: string) {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+function citedVersion(item: ResearchEvidence, sources: Source[]) {
+  if (item.kind === 'analysis') {
+    // sourceIds lists every mounted document. Only the cited calculation
+    // and its recorded result are known to have been selected.
+    if (!item.code || !item.excerpt || item.sha256 !== digest(item.code)) return
+    return JSON.stringify(['analysis', item.sha256, digest(item.excerpt)])
+  }
+  if (!item.url) return
+  if (item.kind === 'abstract') {
+    const saved = sources.some(
+      (s) => !s.id && s.url === item.url && s.title === item.title && s.excerpt === item.excerpt,
     )
-    .sort()
+    if (saved && item.excerpt) return JSON.stringify([item.url, [null, item.title, item.excerpt]])
+    return
+  }
+  const source = sources.find((s) => s.id && s.id === item.sourceId)
+  if (!source || source.url !== item.url || source.title !== item.title || !item.sha256) return
+  const expected = item.kind === 'passage' ? source.textSha256 : source.sha256
+  if (item.sha256 !== expected) return
+  // A document and its passages refer to the same published version.
+  return JSON.stringify([source.url, source.sha256 ?? expected])
+}
+
+// The run's research log also contains discarded alternatives. Scope each
+// comparison to the citations attached to the actual candidate under review.
+export function sourceVersions(run: Run, candidate = run.pendingSelection ?? run.selectedAttempt) {
+  if (!candidate) return []
+  const attempt = run.attempts?.[candidate - 1]
+  if (!attempt) return
+  const versions = new Set<string>()
+  for (const { evidenceId } of attempt.citations ?? []) {
+    const item = run.evidence?.find((e) => e.id === evidenceId)
+    const version = item && citedVersion(item, run.sources ?? [])
+    if (!version) return
+    versions.add(version)
+  }
+  return [...versions].sort()
+}
+
+export function sameReferences(a: Run, b: Run, aCandidate?: number, bCandidate?: number) {
+  if (a.reference !== b.reference) return false
+  const before = sourceVersions(a, aCandidate)
+  return before !== undefined && isDeepStrictEqual(before, sourceVersions(b, bCandidate))
+}
+
+export function sameRules(a: Run, b: Run, aCandidate?: number, bCandidate?: number) {
+  return a.goal === b.goal && sameReferences(a, b, aCandidate, bCandidate)
 }
 
 export function rules(run: Run) {
-  return createHash('sha256')
-    .update(JSON.stringify([run.goal, run.reference, sourceVersions(run)]))
-    .digest('hex')
+  const versions = sourceVersions(run)
+  // An unresolved citation cannot match an empty reference set, another
+  // unresolved citation, or an earlier valid approval.
+  if (!versions) return ''
+  return digest(JSON.stringify([run.goal, run.reference, versions]))
 }
 
 // Preserve the previous last-test gate while retaining different outcomes of
@@ -134,7 +177,7 @@ export function state(db: DatabaseSync, item: KnowledgeItem, scope?: Run, origin
     .get(id, version, project)
   const general = spec?.scope === 'general'
   const baseline = review?.rules ?? spec?.rules ?? (original && rules(original))
-  const active = general || (scope && rules(scope) === baseline)
+  const active = general || (scope && !!baseline && rules(scope) === baseline)
   function last(operation: string) {
     const value = db
       .prepare(

@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../contract.ts'
 import type { KnowledgeEffectiveness, KnowledgeItem, PublicPairs } from './knowledge-contract.ts'
 import { visibleText } from './knowledge-filter.ts'
-import { publicPairs, rules } from './knowledge-state.ts'
+import { publicPairs, rules, sameRules } from './knowledge-state.ts'
 import { normalize, type Records } from './records.ts'
 
 // Compare only active, visible revisions. Never provide an equality oracle
@@ -47,7 +47,7 @@ function explain(item: KnowledgeItem, value: KnowledgeEffectiveness) {
   const { findings, reasons, tests, uses, tasks, feedback, related } = value
   if (item.state === 'review') {
     findings.push('stale')
-    reasons.push('业务规则或资料版本已变化，需由用户重新确认适用性。')
+    reasons.push('需求、参考文本或候选引用的资料不同或无法核对，请检查引用并由用户重新确认适用性。')
   } else if (item.state === 'inactive') {
     findings.push('inactive')
     reasons.push('用户已在本项目停用该版本。')
@@ -118,7 +118,7 @@ export function evaluator(db: DatabaseSync, records: Records, items: KnowledgeIt
       run &&
       run.id === runId &&
       (run.projectId ?? run.id) === project &&
-      rules(run) === rules(current) &&
+      sameRules(run, current) &&
       (run.stage === 'ready' || run.stage === 'unchanged')
     ) {
       if (!visible.has(project)) visible.set(project, visibleText([current], records))
@@ -164,7 +164,7 @@ export function evaluator(db: DatabaseSync, records: Records, items: KnowledgeIt
     let applications = 0
     let untracked = 0
     if (current && item.applications) {
-      // One task may have several references as its source set grows. Count
+      // One task may have several references as its candidate changes. Count
       // the task once and require evidence of a use under the final rules.
       const links = new Map(
         db

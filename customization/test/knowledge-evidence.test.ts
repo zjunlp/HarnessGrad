@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,11 +8,12 @@ import { test, type TestContext } from 'node:test'
 import Fastify from 'fastify'
 import type { Comparison, Run } from '../contract.ts'
 import type { KnowledgeItem } from '../src/knowledge-contract.ts'
-import { methodTables } from '../src/knowledge-state.ts'
+import { methodTables, rules, sameRules } from '../src/knowledge-state.ts'
 import { closeKnowledge, knowledgeStore } from '../src/knowledge-store.ts'
 import { knowledgeTools, registerKnowledge } from '../src/knowledge.ts'
 import { memoryTool } from '../src/project-memory.ts'
 import { Records } from '../src/records.ts'
+import { citedDocuments } from './knowledge-rules-fixture.ts'
 
 const note = {
   kind: 'method' as const,
@@ -200,13 +202,15 @@ test('optional experience citations are self-reported once per run and never rev
   assert.equal((await get(saved.id)).applications, 1)
 })
 
-test('a method used before new source material cannot claim the final task results without a matching use', async (t) => {
+test('only adopting a new citation separates earlier method use from the final results', async (t) => {
   const { first, records, call, get } = fixture(t)
   const saved = await call(first, 'save_knowledge', { ...note, appliesTo: 'general' })
   const apply = (run: Run) => call(run, 'apply_method', saved)
   assert.equal((await apply(first)).result, 'referenced')
-  const source = { url: 'https://example.invalid/guide', title: 'Policy', sha256: 'updated', excerpt: 'Rule' }
-  const changed = { ...first, sources: [source], comparisons: [pair('case', 'fail', 'pass')] }
+  const changed = { ...first, ...citedDocuments('updated'), comparisons: [pair('case', 'fail', 'pass')] }
+  const browsed = { ...changed, selectedAttempt: undefined }
+  records.put(browsed)
+  assert.equal((await get(saved.id, browsed)).effectiveness!.tasks.improved, 1)
   records.put(changed)
   const unverified = await get(saved.id, changed)
   assert.equal(unverified.applications, 1)
@@ -219,6 +223,59 @@ test('a method used before new source material cannot claim the final task resul
   assert.equal(matched.effectiveness!.uses.referenced, 1)
   assert.equal(matched.effectiveness!.tasks.improved, 1)
   assert.equal((await call(first, 'read_knowledge', { id: saved.id })).effectiveness.tasks.total, 0)
+})
+
+test('rule versions track the cited URL and bytes, without depending on the order or number of citations', () => {
+  const left = { ...task('left'), ...citedDocuments('old', 'new') }
+  const right = { ...task('right'), ...citedDocuments('new', 'old') }
+  for (const run of [left, right]) run.attempts[0].citations!.push(...run.attempts[1].citations!)
+  right.attempts[0].citations!.push(...right.attempts[1].citations!)
+  assert.equal(sameRules(left, right), true)
+  assert.equal(rules(left), rules(right))
+  assert.equal(sameRules(left, right, 2, 2), false)
+  right.sources[1].url = right.evidence[1].url = 'https://example.invalid/unrelated'
+  assert.equal(sameRules(left, right), false)
+  assert.notEqual(rules(left), rules(right))
+  right.sources.length = 0
+  assert.equal(sameRules(right, right), false)
+})
+
+test('a finding alone is exploratory, while a cited abstract follows its archived text', () => {
+  const source = { title: 'Research note', url: 'https://example.invalid/abstract', excerpt: 'Original' }
+  const material = {
+    sources: [source],
+    evidence: [{ ...source, id: 'evidence-0', at: 1, kind: 'abstract' as const }],
+  }
+  const current = task('reading', {
+    ...material,
+    selectedAttempt: 1,
+    attempts: [{ skills: [], changes: [], reason: 'No research adopted' }],
+    findings: [{ id: 'f', at: 3, relation: 'supports', claim: 'rule', rationale: 'text', evidenceId: 'evidence-0' }],
+  })
+  const version = task('version', { ...citedDocuments('original'), ...material })
+  assert.equal(sameRules(task('empty'), current), true)
+  assert.equal(sameRules(version, current), false)
+  const newer = structuredClone(version)
+  newer.sources![0].excerpt = newer.evidence![0].excerpt = 'Correction'
+  assert.ok(rules(newer))
+  assert.equal(sameRules(version, newer), false)
+})
+
+test('a cited calculation identifies its code and output without adopting every mounted document', () => {
+  const code = 'print(1)'
+  const original = { ...task('original'), ...citedDocuments('old') }
+  original.evidence[0] = {
+    id: 'evidence-0', kind: 'analysis', sourceIds: ['source-0'], title: 'Calculation', at: 1,
+    code, sha256: createHash('sha256').update(code).digest('hex'), excerpt: '1',
+  }
+  const refreshed = structuredClone(original)
+  refreshed.sources = citedDocuments('refreshed', 'other').sources
+  refreshed.evidence[0].sourceIds!.push('source-1')
+  assert.equal(sameRules(original, refreshed), true)
+  refreshed.evidence[0].excerpt = '2'
+  assert.equal(sameRules(original, refreshed), false)
+  refreshed.evidence[0].code = 'print(2)'
+  assert.equal(rules(refreshed), '')
 })
 
 test('task context aggregates all complete matching public runs without rating the method', async (t) => {
@@ -349,6 +406,32 @@ test('discovery names duplicate and competing active entries without exposing st
   assert.equal((await get(copy.id)).effectiveness, undefined)
   assert.equal((await get(own.id)).effectiveness!.related.length, 0)
   await http('/' + copy.id + '/feedback', { version: 1, runId: first.id, result: 'effective' }, 404)
+})
+
+test('a stored rule digest that counted an uncited download needs review and cannot be reattributed', async (t) => {
+  const { records, first, get, call, dir, http } = fixture(t)
+  const { sources } = citedDocuments('downloaded')
+  const current = { ...first, sources, comparisons: [pair('public', 'fail', 'pass')] }
+  records.put(current)
+  const saved = await call(current, 'save_knowledge', note)
+  await call(current, 'apply_method', saved)
+  closeKnowledge(records)
+  const db = new DatabaseSync(join(dir, 'knowledge.sqlite'))
+  try {
+    const before = createHash('sha256')
+      .update(JSON.stringify([first.goal, first.reference, [JSON.stringify([sources[0].url, 'downloaded'])]]))
+      .digest('hex')
+    db.prepare('UPDATE method_specs SET rules=? WHERE id=?').run(before, saved.id)
+    db.prepare('UPDATE application_context SET rules=? WHERE id=?').run(before, saved.id)
+  } finally {
+    db.close()
+  }
+  assert.equal((await get(saved.id)).state, 'review')
+  await http('/' + saved.id + '/review', { version: 1, runId: current.id, enabled: true })
+  const reviewed = await get(saved.id)
+  assert.equal(reviewed.state, 'active')
+  assert.equal(reviewed.applications, 1)
+  assert.equal(reviewed.effectiveness!.tasks.total, 0)
 })
 
 test('version 3 references survive migration without inferred historical rules or outcomes', async (t) => {
