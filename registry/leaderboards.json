@@ -1,6 +1,6 @@
 {
   "schema": "harnessgrad.leaderboards.v2",
-  "updated": "2026-12-01",
+  "updated": "2026-12-15",
   "comment": "One entry per contributed harness, method, benchmark or result. `adoption` counts independent reproductions reported to us (a run id or a link in the pull request that adds the entry); it is a declared number, not a scraped metric. The results board admits an entry only with a comparable (benchmark, metric) group and a receipt in this repository -- see docs/leaderboards.md for the admission rule.",
   "boards": {
     "harness": [
@@ -166,6 +166,13 @@
         "note": "declared adapter"
       },
       {
+        "name": "apex_agents",
+        "adapter": "data/datasets/apex_agents.py",
+        "contributor": "Ylr9933",
+        "since": "2026-12-15",
+        "note": "Evaluation-only APEX-Agents adapter with private Archipelago worlds and grading."
+      },
+      {
         "name": "appworld",
         "adapter": "data/datasets/appworld.py",
         "contributor": "Xubqpanda",
@@ -237,11 +244,25 @@
         "note": "declared adapter"
       },
       {
+        "name": "engdesign",
+        "adapter": "data/datasets/engdesign.py",
+        "contributor": "Ylr9933",
+        "since": "2026-12-15",
+        "note": "EngDesign-Open adapter for the 61-task engineering evolution cohort."
+      },
+      {
         "name": "fever",
         "adapter": "data/datasets/fever.py",
         "contributor": "Xubqpanda",
         "since": "2026-11-03",
         "note": "declared adapter"
+      },
+      {
+        "name": "frontier_eng",
+        "adapter": "data/datasets/frontier_eng.py",
+        "contributor": "Ylr9933",
+        "since": "2026-12-15",
+        "note": "Frontier-Eng v1 adapter with published medal thresholds and explicit missing scores."
       },
       {
         "name": "gaia",
@@ -251,12 +272,26 @@
         "note": "declared adapter"
       },
       {
+        "name": "gdpval",
+        "adapter": "data/datasets/gdpval.py",
+        "contributor": "Ylr9933",
+        "since": "2026-12-15",
+        "note": "GDPval expert deliverables with a local two-order document preview panel."
+      },
+      {
         "name": "gsm8k",
         "adapter": "data/datasets/gsm8k.py",
         "contributor": "trancefornow",
         "since": "2026-10-24",
         "adoption": 1,
         "note": "gold answers, cheap to score"
+      },
+      {
+        "name": "harvey_lab",
+        "adapter": "data/datasets/harvey_lab.py",
+        "contributor": "Ylr9933",
+        "since": "2026-12-15",
+        "note": "Harvey LAB adapter with criterion scoring and a fixed 120/40 split."
       },
       {
         "name": "hotpotqa",
@@ -400,6 +435,13 @@
         "note": "repository-level patches, per-task images; HarnessGrad integration: Xubqpanda"
       },
       {
+        "name": "swe_bench_verified",
+        "adapter": "data/datasets/swe_bench_verified.py",
+        "contributor": "Ylr9933",
+        "since": "2026-12-15",
+        "note": "SWE-bench Verified adapter with Harbor tests and an offline parser."
+      },
+      {
         "name": "tau2_bench",
         "adapter": "data/datasets/tau2_bench.py",
         "contributor": "harbor-framework",
@@ -479,6 +521,12 @@
       "name": "Harbor",
       "joined": "2026-10-26",
       "note": "Harbor framework and benchmark adapter contributions; original benchmark and dataset authors retain their respective attribution and licenses."
+    },
+    {
+      "handle": "Ylr9933",
+      "name": "xuezirui",
+      "joined": "2026-12-15",
+      "note": "Six benchmark adapters for the Codex DGM study."
     }
   ],
   "platform": [
