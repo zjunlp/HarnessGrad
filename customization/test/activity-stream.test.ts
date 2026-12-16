@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import type { Activity, Run } from '../contract.ts'
+import { api } from '../src/api.ts'
+import { example, type Runtime } from '../src/config.ts'
+import { Records } from '../src/records.ts'
+import { Workflow, type Engines } from '../src/workflow.ts'
+
+const activity = (text: string): Activity => ({ at: 12, role: 'planner', text, model: { phase: 'started' } })
+
+function fixture(changes: Partial<Run> = {}): Run {
+  return {
+    id: 'fixture', projectId: 'project', harness: 'codex', harnessVersion: 'version',
+    mode: 'offline', title: 'Fixture', goal: 'Run example', planner: 'fixture', actor: 'fixture',
+    createdAt: 10, updatedAt: 20, stage: 'paused', resumable: true, activities: [],
+    ...changes,
+  }
+}
+
+test('legacy activity history survives migration and backup alongside selected evidence and its ZIP', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'harnessgrad-run-activity-'))
+  const home = join(dir, 'home')
+  mkdirSync(home, { mode: 0o700 })
+  const path = join(home, 'customization.sqlite')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  new Records(path).close()
+  const activities = [activity('首次\n访问'), activity('重复'), activity('重复'), activity('最后一次')]
+  const run = fixture({ stage: 'ready', resumable: false, activities, parentId: 'parent', reuseSkill: true })
+  const zip = Buffer.from([1, 2, 3])
+  const legacy = new DatabaseSync(path)
+  try {
+    legacy.exec('DROP TABLE run_activities; PRAGMA user_version=4')
+    legacy.prepare('INSERT INTO runs(id,data,archive) VALUES(?,?,?)').run(run.id, JSON.stringify(run), zip)
+    legacy.prepare('INSERT INTO selections(project, selected) VALUES(?,?)').run(run.projectId!, run.id)
+  } finally {
+    legacy.close()
+  }
+
+  const records = new Records(path)
+  try {
+    assert.deepEqual(records.get(run.id), { ...run, active: true })
+    assert.deepEqual(records.replayHistory(fixture({ id: 'other', parentId: 'parent' })), [run])
+    assert.deepEqual(records.projectHistory(fixture({ id: 'other' })), [{ ...run, active: true }])
+    assert.deepEqual(records.archive(run.id), zip)
+    assert.equal(records.list()[0]?.active, true)
+
+    const db = new DatabaseSync(path)
+    try {
+      assert.equal(db.prepare("SELECT data->>'activities' AS repeated FROM runs").get()?.repeated, null)
+      assert.deepEqual(db.prepare('SELECT position FROM run_activities ORDER BY position').all().map(row => row.position), [0, 1, 2, 3])
+    } finally {
+      db.close()
+    }
+  } finally {
+    records.close()
+  }
+
+  const backup = join(dir, 'backup')
+  const restored = join(dir, 'restored')
+  const script = fileURLToPath(new URL('../src/backup.ts', import.meta.url))
+  for (const args of [['create', backup], ['restore', backup, restored]]) {
+    const result = spawnSync(process.execPath, [script, ...args], {
+      env: { HOME: dir, HG_CUSTOMIZATION_DIR: home }, encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  const copy = new Records(join(restored, 'customization.sqlite'))
+  try {
+    assert.deepEqual(copy.get(run.id), { ...run, active: true })
+    assert.deepEqual(copy.archive(run.id), zip)
+  } finally {
+    copy.close()
+  }
+})
+
+test('activity appends and run snapshots commit together, with no rewrites of earlier activity', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'harnessgrad-run-activity-'))
+  const path = join(dir, 'customization.sqlite')
+  const records = new Records(path)
+  const db = new DatabaseSync(path)
+  t.after(() => {
+    db.close()
+    records.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const run = fixture({ activities: [activity('first')] })
+  records.enqueue(undefined, () => run)
+  db.exec(`
+    CREATE TRIGGER reject_rewrite BEFORE UPDATE ON run_activities BEGIN SELECT RAISE(ABORT, 'rewritten'); END;
+    CREATE TRIGGER reject_delete BEFORE DELETE ON run_activities BEGIN SELECT RAISE(ABORT, 'deleted'); END;
+    CREATE TRIGGER reject_append BEFORE INSERT ON run_activities WHEN NEW.position=1
+      BEGIN SELECT RAISE(ABORT, 'append failed'); END;
+  `)
+  const next = { ...run, stage: 'queued' as const, updatedAt: 30, activities: [...run.activities, activity('second')] }
+  assert.throws(() => records.claimResume(next, 'paused', 20), /append failed/)
+  assert.throws(() => records.put(next), /append failed/)
+  assert.deepEqual(records.get(run.id)?.activities, run.activities)
+  assert.equal(records.get(run.id)?.stage, 'paused')
+  assert.deepEqual(records.queuedIds(), [])
+
+  db.exec('DROP TRIGGER reject_append')
+  assert.equal(records.claimResume(next, 'paused', 20), true)
+  assert.deepEqual(records.queuedIds(), [run.id])
+  assert.deepEqual(records.claimNext()?.activities, next.activities)
+  records.put({ ...run, stage: 'paused', activities: next.activities })
+  assert.deepEqual(records.get(run.id)?.activities, next.activities)
+  assert.equal(db.prepare('SELECT count(*) AS count FROM run_activities').get()?.count, 2)
+})
+
+test('Console event streams append filtered deltas, reconnect from current state and close on completion', { timeout: 5_000 }, async (t) => {
+  const records = new Records(':memory:')
+  const model = { model: 'fixture', baseUrl: 'https://example.invalid', apiKey: 'unused' }
+  const runtime: Runtime = {
+    actor: model, planner: model,
+    status: { example, mode: 'offline', planner: 'fixture', actor: 'fixture', available: true, harnesses: [] },
+  }
+  const app = api(new Workflow(runtime, records, {} as Engines, { deferDispatch: true }))
+  const opened: AbortController[] = []
+  t.after(async () => {
+    for (const stream of opened) stream.abort()
+    await app.close()
+    records.close()
+  })
+  const server = await app.listen({ host: '127.0.0.1', port: 0 })
+  const url = server + '/api/customization/runs/fixture/events'
+  async function stream(query: string) {
+    const controller = new AbortController()
+    opened.push(controller)
+    const response = await fetch(url + query, { signal: controller.signal })
+    assert.match(response.headers.get('content-type')!, /^text\/event-stream/)
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    let buffered = ''
+    return {
+      stop: () => controller.abort(),
+      async read() {
+        let separator = buffered.indexOf('\n\n')
+        while (separator < 0) {
+          const chunk = await reader.read()
+          if (chunk.done) return
+          buffered += decoder.decode(chunk.value, { stream: true })
+          separator = buffered.indexOf('\n\n')
+        }
+        const frame = JSON.parse(buffered.slice(6, separator))
+        buffered = buffered.slice(separator + 2)
+        return frame
+      },
+    }
+  }
+
+  const first = activity('initial')
+  const run = fixture({
+    stage: 'planning', active: false, activities: [first], trial: 'A large unchanged field', error: 'earlier issue',
+    usage: { calls: 0, input: 0, output: 0 },
+  })
+  records.put(run)
+  const client = await stream('?delta=1')
+  const legacy = await stream('')
+  assert.deepEqual((await client.read()).activities, [first])
+  assert.deepEqual((await legacy.read()).activities, [first])
+
+  const second = activity('new activity')
+  run.activities.push(second)
+  run.updatedAt = 21
+  run.usage!.calls++
+  delete run.error
+  run.reservedChecks = [{
+    kind: 'validation', source: 'agent',
+    check: { label: 'secret', prompt: 'PRIVATE', expected: 'PRIVATE', purpose: '', match: 'exact' },
+  }]
+  records.put(run)
+  const delta = await client.read()
+  assert.deepEqual(delta, {
+    kind: 'delta', id: run.id, sequence: 1, from: 1, activities: [second],
+    changes: { updatedAt: 21, usage: { calls: 1, input: 0, output: 0 } }, unset: ['error'],
+  })
+  const legacyUpdate = await legacy.read()
+  assert.deepEqual(legacyUpdate.activities, [first, second])
+  assert.equal(legacyUpdate.trial, run.trial)
+  assert.equal(legacyUpdate.reservedChecks, undefined)
+  client.stop()
+  legacy.stop()
+
+  const third = activity('while disconnected')
+  run.activities.push(third)
+  records.put(run)
+  const resumed = await stream('?delta=1')
+  const latest = await resumed.read()
+  assert.deepEqual(latest.activities, [first, second, third])
+  assert.equal(latest.error, undefined)
+  assert.equal(latest.reservedChecks, undefined)
+
+  run.stage = 'unchanged'
+  records.put(run)
+  assert.deepEqual(await resumed.read(), {
+    kind: 'delta', id: run.id, sequence: 1, from: 3, activities: [], changes: { stage: 'unchanged' }, unset: [],
+  })
+  assert.equal(await resumed.read(), undefined)
+  const finished = await stream('?delta=1')
+  assert.equal((await finished.read()).stage, 'unchanged')
+  assert.equal(await finished.read(), undefined)
+})

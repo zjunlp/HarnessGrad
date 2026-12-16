@@ -5,6 +5,25 @@ export const finished = (stage: Stage) => stage === 'ready' || stage === 'unchan
 
 export const canResume = (run: Run) => run.resumable === true && (run.stage === 'paused' || run.stage === 'failed');
 
+type RunEventState = { run: Run; sequence: number };
+
+export function applyRunEvent(frame: unknown, id: string, previous?: RunEventState): RunEventState | undefined {
+  if (!frame || typeof frame !== 'object') return;
+  const { kind, sequence, from, activities, changes, unset, id: runId } = frame as Record<string, unknown>;
+  if (runId !== id || !Array.isArray(activities)) return;
+  if (kind !== 'delta') return { run: frame as Run, sequence: 0 };
+  if (!previous || previous.run.id !== id || sequence !== previous.sequence + 1 || from !== previous.run.activities.length
+    || !changes || typeof changes !== 'object' || Array.isArray(changes)
+    || !Array.isArray(unset) || unset.some(key => typeof key !== 'string')) return;
+  const run = {
+    ...previous.run,
+    ...changes,
+    activities: activities.length ? [...previous.run.activities, ...activities] : previous.run.activities,
+  };
+  for (const key of unset) delete (run as unknown as Record<string, unknown>)[key];
+  return { run, sequence };
+}
+
 // A pause, resume, event and fallback read can cross in flight. A completed
 // stream can start again on the same run ID after a pause or interruption.
 export function newest(current?: Run, next?: Run) {

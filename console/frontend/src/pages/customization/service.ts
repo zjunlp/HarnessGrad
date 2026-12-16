@@ -3,7 +3,7 @@ import { ApiError, asRecord, getJson, postJson } from '../../core/http';
 import { usePollingResource } from '../../core/resources';
 import { navigate } from '../../core/navigation';
 import type { Run, Stage } from '../../../../../customization/contract';
-import { canResume, finished, newest } from './customizationState';
+import { applyRunEvent, canResume, finished, newest } from './customizationState';
 export { finished };
 
 export const customizationHref = '/domain.html';
@@ -105,16 +105,24 @@ export function useCustomizationRun(id: string, initial?: Run) {
         retry = window.setTimeout(connect, 5000);
       }
       try {
-        const events = new EventSource(path + '/events');
+        const events = new EventSource(path + '/events?delta=1');
+        // Apply deltas only to this connection's preceding event. A poll can
+        // finish in the meantime, and a new stream starts at a fresh snapshot.
+        let current: ReturnType<typeof applyRunEvent>;
         stream = events;
         events.onerror = () => { if (stream === events) disconnected(); };
         events.onmessage = event => {
           if (stream !== events) return;
           try {
-            const update: Run = JSON.parse(event.data);
-            if (!validSnapshot(update, id)) return disconnected();
-            setSnapshot(previous => newest(previous, update));
+            const next = applyRunEvent(JSON.parse(event.data), id, current);
+            if (!next || !validSnapshot(next.run, id)) return disconnected();
+            current = next;
+            setSnapshot(previous => newest(previous, next.run));
             setFallback(false);
+            if (finished(next.run.stage)) {
+              events.close();
+              stream = undefined;
+            }
           } catch {
             disconnected();
           }

@@ -530,7 +530,7 @@ test('a recorded stop request between cancellation and shutdown cannot be resume
   })
   await before.flow.cancel(id)
   assert.ok(requested)
-  before.db.put(requested)
+  before.db.put({ ...requested, activities: before.db.get(id)!.activities })
   await before.close()
   const after = service(t, path)
   assert.equal((await after.post(start)).json().stage, 'cancelled')

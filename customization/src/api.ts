@@ -1,5 +1,6 @@
 import { variantFields } from './contrast.ts'
 import Fastify from 'fastify'
+import { isDeepStrictEqual } from 'node:util'
 import { terminal } from './records.ts'
 import { RequestError, type Workflow } from './workflow.ts'
 import type { Run, StartRequest } from '../contract.ts'
@@ -219,14 +220,51 @@ export function api(flow: Workflow, settings?: Settings) {
       .header('Content-Disposition', `attachment; filename="${run.skill!.name}.zip"`)
       .send(bytes)
   })
-  app.get<ById>(route + '/events', async (req, reply) => {
+  app.get<ById & { Querystring: { delta?: string } }>(route + '/events', async (req, reply) => {
     const initial = get(req.params.id)
+    const delta = req.query.delta === '1'
     reply.hijack()
     const res = reply.raw
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' })
+    let previous: Record<string, unknown> | undefined
+    let count = 0
+    let sequence = 0
+    function send(frame: unknown) {
+      res.write('data: ' + JSON.stringify(frame) + '\n\n')
+    }
     function update(run: Run) {
       if (res.destroyed || res.writableEnded) return
-      res.write('data: ' + JSON.stringify(snapshot(run)) + '\n\n')
+      const visible = snapshot(run)
+      if (!delta) send(visible)
+      else {
+        const { activities, ...fields } = visible
+        if (!previous || activities.length < count) {
+          send(visible)
+          previous = structuredClone(Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)))
+          count = activities.length
+          sequence = 0
+        } else {
+          const changes: Record<string, unknown> = {}
+          const unset: string[] = []
+          for (const [key, value] of Object.entries(fields)) {
+            if (value !== undefined && !isDeepStrictEqual(previous[key], value)) {
+              changes[key] = value
+              previous[key] = structuredClone(value)
+            }
+          }
+          for (const key of Object.keys(previous)) {
+            if (fields[key as keyof typeof fields] === undefined) {
+              unset.push(key)
+              delete previous[key]
+            }
+          }
+          const appended = activities.slice(count)
+          if (appended.length || unset.length || Object.keys(changes).length) {
+            send({ kind: 'delta', id: visible.id, sequence: ++sequence, from: count, activities: appended, changes, unset })
+            count = activities.length
+          }
+        }
+      }
       if (terminal(run.stage)) res.end()
     }
     // Each subscription starts with the latest Console snapshot. No async gap

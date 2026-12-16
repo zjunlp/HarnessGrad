@@ -66,6 +66,18 @@ export class Records {
         catalog_id TEXT NOT NULL, skill TEXT NOT NULL,
         PRIMARY KEY (run_id, catalog_id)
       ) STRICT;`,
+        `
+      CREATE TABLE run_activities(
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY (run_id, position)
+      ) STRICT;
+      INSERT INTO run_activities(run_id, position, data)
+        SELECT r.id, activity.key, r.data->activity.fullkey
+        FROM runs r, json_each(r.data, '$.activities') activity
+        WHERE json_type(r.data, '$.activities')='array';
+      UPDATE runs SET data=json_remove(data, '$.activities')
+        WHERE json_type(data, '$.activities')='array';`,
       ])
     } catch (error) {
       this.db.close()
@@ -106,6 +118,25 @@ export class Records {
       }
     }
   }
+  private appendActivities(id: string, activities: Run['activities'] | undefined) {
+    if (!activities) return
+    const latest = this.db
+      .prepare('SELECT position FROM run_activities WHERE run_id=? ORDER BY position DESC LIMIT 1')
+      .get(id)
+    const start = Number(latest?.position ?? -1) + 1
+    if (start > activities.length) throw new Error('运行活动记录不可缩短。')
+    if (start === activities.length) return
+    const insert = this.db.prepare('INSERT INTO run_activities(run_id, position, data) VALUES (?, ?, ?)')
+    for (let position = start; position < activities.length; position++) {
+      insert.run(id, position, JSON.stringify(activities[position]))
+    }
+  }
+  private activities(id: string): Run['activities'] {
+    return this.db
+      .prepare('SELECT data FROM run_activities WHERE run_id=? ORDER BY position')
+      .all(id)
+      .map(({ data }) => JSON.parse(String(data)))
+  }
   // The queued snapshot is the durable work item. Reserve a client request
   // and create its run together, before the first asynchronous action.
   enqueue(operation: { id: string; digest: string } | undefined, prepare: () => Run) {
@@ -122,7 +153,9 @@ export class Records {
         }
       }
       const run = prepare()
-      this.db.prepare('INSERT INTO runs(id, data) VALUES (?, ?)').run(run.id, JSON.stringify(run))
+      const { activities, ...data } = run
+      this.db.prepare('INSERT INTO runs(id, data) VALUES (?, ?)').run(run.id, JSON.stringify(data))
+      this.appendActivities(run.id, activities)
       if (operation) {
         this.db
           .prepare('INSERT INTO start_requests(operation_id, digest, run_id) VALUES (?, ?, ?)')
@@ -174,14 +207,23 @@ export class Records {
   // caller checked. Never overwrite a newer attempt or its completed ZIP.
   claimResume(run: Run, stage: Stage, updatedAt: number) {
     if (run.stage !== 'queued' || (stage !== 'paused' && stage !== 'failed')) return false
-    const result = this.db
-      .prepare(
-        `UPDATE runs SET data=? WHERE id=? AND archive IS NULL
+    const { activities, ...data } = run
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = this.db
+        .prepare(
+          `UPDATE runs SET data=? WHERE id=? AND archive IS NULL
        AND data->>'stage'=? AND data->>'updatedAt'=? AND data->>'resumable'=1`,
-      )
-      .run(JSON.stringify(run), run.id, stage, updatedAt)
-    if (!result.changes) return false
-    this.updates.emit(run.id, run)
+        )
+        .run(JSON.stringify(data), run.id, stage, updatedAt)
+      if (result.changes) this.appendActivities(run.id, activities)
+      this.db.exec('COMMIT')
+      if (!result.changes) return false
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+    this.updates.emit(run.id, activities ? run : this.get(run.id)!)
     return true
   }
   list(): RunSummary[] {
@@ -212,6 +254,7 @@ export class Records {
         harness: saved.harness ?? 'codex',
         harnessVersion: saved.harnessVersion ?? codexVersion,
         active: !!row.active,
+        activities: this.activities(id),
       }
     }
   }
@@ -334,21 +377,25 @@ export class Records {
     if (!run.parentId) return []
     const rows = this.db
       .prepare(
-        `SELECT data FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
+        `SELECT id, data FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
         AND data->>'parentId'=? AND data->>'stage'='ready' AND data->>'reuseSkill'=1`,
       )
       .all(run.projectId ?? run.id, run.id, run.parentId)
-    return rows.map((row) => JSON.parse(String(row.data)))
+    return rows.map((row) => ({ ...JSON.parse(String(row.data)), activities: this.activities(String(row.id)) }))
   }
   projectHistory(run: Run): Run[] {
     const rows = this.db
       .prepare(
-        `SELECT data, EXISTS(SELECT 1 FROM selections WHERE selected=runs.id) AS active
+        `SELECT id, data, EXISTS(SELECT 1 FROM selections WHERE selected=runs.id) AS active
       FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
       AND data->>'stage' IN ('ready','unchanged')`,
       )
       .all(run.projectId ?? run.id, run.id)
-    return rows.map((row) => ({ ...JSON.parse(String(row.data)), active: !!row.active }))
+    return rows.map((row) => ({
+      ...JSON.parse(String(row.data)),
+      active: !!row.active,
+      activities: this.activities(String(row.id)),
+    }))
   }
   archive(id: string): Buffer | undefined {
     const b = this.db.prepare('SELECT archive FROM runs WHERE id=?').get(id)?.archive
@@ -356,14 +403,22 @@ export class Records {
   }
   put(run: Run, archive?: Uint8Array) {
     if ((run.stage === 'ready') !== Boolean(archive?.length)) throw new Error('交付包与记录不匹配')
-    const data = JSON.stringify(run)
-    this.db
-      .prepare(
-        `INSERT INTO runs VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
+    const { activities, ...data } = run
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO runs(id, data, archive) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
       data=excluded.data, archive=excluded.archive`,
-      )
-      .run(run.id, data, archive ?? null)
-    this.updates.emit(run.id, run)
+        )
+        .run(run.id, JSON.stringify(data), archive ?? null)
+      this.appendActivities(run.id, activities)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+    this.updates.emit(run.id, activities ? run : this.get(run.id)!)
   }
   watch(id: string, fn: (run: Run) => void) {
     this.updates.on(id, fn)
