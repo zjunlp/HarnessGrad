@@ -1,7 +1,7 @@
 # OpenClaw harness
 
-Harness adapter `0.7.0` has verified **OpenClaw 2026.12.10 (`0f68edc`)**,
-**2026.12.8 (`d62c572`)**, **2026.12.6 (`d2bdde9`)**,
+Harness adapter `0.7.0` has verified **OpenClaw 2026.12.12 (`7ee53db`)**,
+**2026.12.10 (`0f68edc`)**, **2026.12.8 (`d62c572`)**, **2026.12.6 (`d2bdde9`)**,
 **2026.12.4 (`ba32dcf`)**, **2026.12.1 (`6a27c35`)**, **2026.11.3 (`847611d`)**, and
 **2026.11.2 (`b556fdf`)**. The checked-in
 Harness is a portable adapter template. OpenClaw
@@ -26,7 +26,7 @@ harnessgrad harness install openclaw
 ```
 
 The installer defaults to the latest verified release in `harnessgrad harness list`,
-currently `2026.12.10`. It reports the selected version on stderr. Use `--version`
+currently `2026.12.12`. It reports the selected version on stderr. Use `--version`
 to select an exact `YYYY.M.D` release. An unlisted release produces a warning
 on stderr and is tried with the latest verified release's adapter profile.
 The binding records the exact release and its unverified status. Its config
