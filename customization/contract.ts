@@ -1,3 +1,4 @@
+import type { StepDetails } from './src/step-contract.ts'
 import type { AcceptanceSpace } from './src/acceptance-contract.ts'
 import type { IndependentDraft } from './src/task-draft.ts'
 import type { Variant, ContrastReport } from './src/contrast-contract.ts'
@@ -109,7 +110,24 @@ export interface Status {
   problem?: string
   example: { goal: string; trial: string }
 }
+export type Work = 'planner' | 'authoring' | 'review' | 'acceptance' | 'answer' | 'grading' | 'delivery' | 'recovery'
+export interface ActivityTrace {
+  work?: Work
+  stage?: Stage
+  operationId?: string
+  parentId?: string
+  stepId?: string
+  round?: number
+  candidate?: number
+  caseNo?: number
+  tool?: string
+  request?: number
+  reusedFrom?: number
+  state?: 'started' | 'receiving' | 'completed' | 'rejected' | 'failed' | 'resumed'
+  durationMs?: number
+}
 export interface Activity {
+  trace?: ActivityTrace
   at: number
   role: 'service' | 'planner' | 'original' | 'candidate' | 'reviewer'
   text: string
@@ -174,7 +192,8 @@ export interface Verdict {
 }
 export interface TaskReview {
   covers?: string[]
-  independentCoverage?: string[]
+  // A subset of covers to guide further exploration. Independence belongs to the case.
+  novelCoverage?: string[]
   status: 'accept' | 'revise' | 'clarify' | 'overlap'
   reason: string
 }
@@ -221,6 +240,7 @@ export interface AcceptanceCase {
 }
 export type EvaluationPolicy = 'trial' | 'specified' | 'repair' | 'independent'
 export interface ReviewRound {
+  coverage?: RequirementCoverage[]
   acceptance?: AcceptanceSpace
   evaluationPlan?: EvaluationPlan
   candidate: number
@@ -249,13 +269,13 @@ export interface Inputs {
   variant?: Variant
 }
 export type StartRequest = Inputs & { operationId?: string }
-export interface AgentStep {
+export interface AgentStep extends StepDetails {
   tool: string
   summary: string
   startedAt: number
   catalogRead?: { id: string; path: string }
   endedAt?: number
-  outcome?: 'done' | 'error' | 'waiting'
+  outcome?: 'done' | 'error' | 'waiting' | 'interrupted'
   detail?: string
   result?: string
 }
@@ -319,4 +339,5 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   conclusion?: string
   limitations?: string[]
   usage?: { calls: number; input: number; output: number }
+  usageByWork?: Partial<Record<Work, NonNullable<Run['usage']>>>
 }

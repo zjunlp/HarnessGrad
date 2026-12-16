@@ -201,15 +201,20 @@ export function discoveryTools({
           total: rows.length,
           candidates: rows
             .slice(start, end)
-            .map(({ id, name, description, author, listings, unavailable, feedback }) => ({
-              id,
-              name,
-              description,
-              author,
-              platforms: listings.map((l) => l.provider),
-              unavailable,
-              feedback,
-            })),
+            .map(({ id, name, description, author, listings, unavailable, feedback }) => {
+              const item = {
+                id,
+                name,
+                description,
+                author,
+                platforms: listings.map((l) => l.provider),
+                unavailable,
+                feedback,
+              }
+              // The host can link the listing from the step. Keep it out of
+              // the JSON returned to the model, including on paged requests.
+              return Object.defineProperty(item, 'url', { value: listings[0]?.url })
+            }),
           ...(end < rows.length && { nextOffset: end }),
         }
       },

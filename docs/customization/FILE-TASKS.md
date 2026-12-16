@@ -51,7 +51,7 @@ Related checks keep the input and output paths, encodings, comparison rules, key
 
 The input writer sees previous requests, input files and output names. A separate session derives the expected files from the fixed input and the user’s requirements. The evaluator can also supply an input or a complete case. Independent review checks the request, the result and the relevance of any differences before a generated case runs. Binary cases require user-supplied checks.
 
-An exact replay has the same prompt, input paths and input bytes. Changing the expected answer alone cannot create a new case. The service preserves whitespace, CSV quoting and JSON key order when checking for replays. The reviewer decides whether a change tests a different condition under the user’s requirements. For example, an empty JSON array can test an explicit empty-input rule even when the first example contains records. The output comparison rules above still apply.
+An exact replay has the same prompt, input paths and input bytes. Changing the expected answer alone cannot create a new case. The service preserves whitespace, CSV quoting and JSON key order when checking for replays. The reviewer checks whether a task reuses development inputs. An independent file can validate the same requirements. The reviewer separately identifies any new scenarios that may guide further testing. For example, an empty JSON array can test an explicit empty-input rule even when the first example contains records. The output comparison rules above still apply.
 
 ## Reading a failed file check
 

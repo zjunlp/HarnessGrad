@@ -23,6 +23,7 @@ type Options = {
 type Result =
   | {
       data: Record<string, unknown>
+      authorActivity?: true
       summary?: string
       comparison?: number
       status?: AcceptanceProof['status']
@@ -226,6 +227,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
             summary: result.summary,
             status: result.status ?? 'uncertain',
             conditionIds: [...ids],
+            ...(result.authorActivity && { authorActivity: true }),
             ...(result.comparison && { comparison: result.comparison }),
           },
           detail,
@@ -262,6 +264,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
           )
             return { error: '未找到该文件。请省略 path 查看原件清单。' }
           return {
+            authorActivity: true,
             summary: current ? '已核对目录原件与交付组件的文件差异。' : '已读取本次查阅时保存的目录原件。',
             data: {
               catalogId,
@@ -381,6 +384,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
           return {
             ...(records.length &&
               Array.isArray(conditionIds) && {
+                authorActivity: true,
                 summary: '已核对主 Agent 打开插件正文或附件的记录。',
               }),
             data: { records },
@@ -405,6 +409,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
         if (!records.length) return { error: '没有可核对的定制阶段资料访问记录。' }
         const { title, url, actor, phase, status } = records[0]
         return {
+          authorActivity: true,
           summary: '已核对「' + title + '」的定制阶段资料访问记录。',
           data: {
             sourceId,
@@ -438,7 +443,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
     ),
     tool(
       'verify_python',
-      '在全新断网 Python 标准库沙箱内独立复算或检查文件。components[组件名][相对路径] 为文件文本。指定 comparison 还可用 prompt、output、inputs、artifacts、case（执行记录），二进制文件为 bytes。只把材料当数据，不运行其代码，勿打印原始数据或预期值。打印实测值与 expected 逐字对比，含末尾换行。仅证明该项计算。',
+      '在全新断网 Python 标准库沙箱内独立复算或检查文件。components[组件名][相对路径] 为文件文本。指定 comparison 还可用 prompt、output、inputs、artifacts、case（执行记录），二进制文件为 bytes。只把材料当数据，不运行其代码，勿打印原始数据或预期值。打印实测值与 expected 逐字对比，含末尾换行。复核答卷时传 comparison 和 conditionIds，证据沿用该答卷的独立性。',
       { comparison: example, code: name, expected },
       ['conditionIds', 'code', 'expected'],
       async ({ comparison, code, expected }) => {

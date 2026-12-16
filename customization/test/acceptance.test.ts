@@ -58,7 +58,8 @@ function tools(session: SessionInput) {
 async function review(session: SessionInput) {
   const call = tools(session)
   await call('add_conditions', { conditions: [condition] })
-  await call('inspect_component', { component: 'format', conditionIds: ['C1'] })
+  const result = await call('inspect_component', { component: 'format', conditionIds: ['C1'] })
+  assert.ok(result.proof && !('operationId' in result.proof))
   assert.deepEqual((await call('record_assessment', { results: [pass] })).saved, ['C1'])
   return call
 }
@@ -87,12 +88,12 @@ test('finite behavior can stop at public observations without inventing a case o
     const item = { ...pass, proofIds: ['V1P1', 'V1P2'], reason: '甲、乙已全部试用，换措辞无法增加情形。' }
     const invalid = await call('record_assessment', { results: [item] })
     assert.deepEqual(invalid.pending, ['C1'])
-    const record = await call('record_assessment', { results: [{ ...item, status: 'no_new_case' }] })
+    const record = await call('record_assessment', { results: [{ ...item, status: 'unverified', stopReason: '已穷尽输入' }] })
     assert.deepEqual(record.saved, ['C1'])
     assert.deepEqual(record.pending, [])
-    await call('submit_assessment', { summary: '已有输入均已核对，无可区分的新输入。' })
+    await call('submit_assessment', {})
   })
-  assert.equal(run.acceptance?.conditions[0].noNewCase, true)
+  assert.equal(run.acceptance?.conditions[0].stopReason, '已穷尽输入')
   assert.equal(run.acceptance?.conditions[0].status, 'unverified')
   assert.deepEqual(run.coverage, [
     { requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
@@ -131,9 +132,9 @@ test('an answer inspection links existing public and private answers to a later 
     }
     const item = { ...pass, proofIds, reason: '两个允许的输入均已核对。' }
     assert.deepEqual((await call('record_assessment', { results: [item] })).pending, ['C1'])
-    const results = [{ ...item, status: 'no_new_case' }]
+    const results = [{ ...item, status: 'unverified', stopReason: '已穷尽输入' }]
     assert.deepEqual((await call('record_assessment', { results })).saved, ['C1'])
-    await call('submit_assessment', { summary: '没有可区分的新输入。' })
+    await call('submit_assessment', {})
   })
   const { conditions, proofs } = run.acceptance!
   assert.deepEqual(
@@ -141,7 +142,7 @@ test('an answer inspection links existing public and private answers to a later 
     [[], []],
   )
   assert.deepEqual(new Set(conditions[0].proofIds), new Set(proofs.map((p) => p.id)))
-  assert.equal(conditions[0].noNewCase, true)
+  assert.equal(conditions[0].stopReason, '已穷尽输入')
   assert.deepEqual(run.coverage, [
     { requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
   ])
@@ -196,7 +197,7 @@ test('a failed answer can be attributed to a condition discovered after grading'
     })
     assert.deepEqual(record.saved, ['C1', 'C2', 'C3'])
     assert.equal(record.canReturnForRevision, true)
-    await call('submit_assessment', { summary: '已定位缺陷。', returnForRevision: true })
+    await call('submit_assessment', { returnForRevision: true })
   })
   assert.deepEqual(space.proofs[0].conditionIds, ['C1'])
   assert.deepEqual(space.conditions[1].proofIds, [space.proofs[1].id, space.proofs[0].id])
@@ -224,11 +225,12 @@ test('diagnostics cannot replace user requirements or create gates from punctuat
       conditions: [{ ...condition, requirement: '。', description: '必须使用脚本' }],
     })
     assert.match(invalid.error, /具体要求/)
-    await call('submit_assessment', { summary: '已核对' })
+    await call('submit_assessment', {})
   })
   assert.equal(run.acceptance?.conditions.length, 1)
   assert.equal(run.acceptance?.conditions[0].status, 'passed')
   assert.deepEqual(run.acceptance?.notes, [])
+  assert.ok(run.acceptance?.proofs[0].operationId)
 })
 
 test('the evaluator sees what an earlier task tested without receiving a previous answer key', async () => {
@@ -251,18 +253,17 @@ test('the evaluator sees what an earlier task tested without receiving a previou
       { index: 1, kind: 'validation', source: 'history', prompt: '已签 5000', purpose: '等于门槛' },
     ])
     const call = await review(session)
-    await call('submit_assessment', { summary: '已核对' })
+    await call('submit_assessment', {})
   })
 })
 
-test('a corrected opinion survives an invalid summary and a restart', async () => {
+test('a correction survives restart and only condition outcomes determine the summary', async () => {
   const run = fixture()
   const correction = { ...pass, status: 'failed', reason: '未明确前导零规则' }
   await assert.rejects(
     verify(run, async (session) => {
       const call = await review(session)
-      const result = await call('submit_assessment', { summary: ' ', results: [correction] })
-      assert.match(result.error, /summary/)
+      const result = await call('record_assessment', { results: [correction] })
       assert.deepEqual(result.saved, ['C1'])
       assert.deepEqual(result.pending, [])
       assert.equal(session.isDone(), false)
@@ -276,27 +277,27 @@ test('a corrected opinion survives an invalid summary and a restart', async () =
   await verify(restored, async (session) => {
     const state = session.context as { conditions: unknown[] }
     assert.deepEqual(state.conditions[0], { ...condition, ...correction })
-    await dispatchTool(session, { kind: 'tool', name: 'submit_assessment', args: { summary: '已复核' } })
+    await dispatchTool(session, { kind: 'tool', name: 'submit_assessment', args: { summary: '全部通过' } })
     assert.ok(session.isDone())
   })
   assert.equal(restored.acceptance?.status, 'completed')
   assert.equal(restored.coverage?.[0].status, 'failed')
+  assert.match(restored.acceptance!.summary!, /未通过 1 项/)
+  assert.doesNotMatch(restored.acceptance!.summary!, /全部通过/)
 })
 
-test('a rejected correction reopens the opinion even when the summary is also blank', async () => {
+test('a rejected correction reopens the opinion before completion', async () => {
   const run = fixture()
   await verify(run, async (session) => {
     const call = await review(session)
     const rejected = await call('submit_assessment', {
-      summary: ' ',
       results: [{ ...pass, proofIds: ['V1P999'] }],
     })
     assert.deepEqual(rejected.pending, ['C1'])
-    const retry = await call('submit_assessment', { summary: '已复核' })
+    const retry = await call('submit_assessment', {})
     assert.deepEqual(retry.pending, ['C1'])
     assert.equal(session.isDone(), false)
     await call('submit_assessment', {
-      summary: '未核实',
       results: [{ id: 'C1', status: 'unverified', proofIds: [], reason: '格式未核实' }],
     })
   })
@@ -309,13 +310,12 @@ test('a missing question keeps the clarification pending until the reviewer supp
     verify(run, async (session) => {
       const call = await review(session)
       const clarify = await call('submit_assessment', {
-        summary: '缺少规则',
         results: [{ id: 'C1', status: 'clarify', proofIds: [], reason: '缺少格式说明' }],
       })
       assert.match(clarify.error, /question/)
       assert.deepEqual(clarify.saved, ['C1'])
       assert.equal(session.isDone(), false)
-      await call('submit_assessment', { summary: '缺少规则', question: '请确认是否有固定位数要求？' })
+      await call('submit_assessment', { question: '请确认是否有固定位数要求？' })
     }),
     NeedsClarification,
   )
@@ -329,12 +329,12 @@ test('a supported defect can return early without inventing results for the rema
   await verify(run, async (session) => {
     const call = await review(session)
     await call('add_conditions', { conditions: [{ ...condition, description: '另查输出顺序' }] })
-    const handBack = { summary: '需修订', returnForRevision: true }
+    const handBack = { returnForRevision: true }
     const invalid = await call('submit_assessment', handBack)
     assert.equal(invalid.canReturnForRevision, false)
     assert.equal(session.isDone(), false)
     const failed = { ...pass, status: 'failed', reason: '未规定前导零' }
-    const partial = await call('submit_assessment', { summary: '需修订', results: [failed] })
+    const partial = await call('submit_assessment', { results: [failed] })
     assert.equal(partial.canReturnForRevision, true)
     assert.deepEqual(partial.pending, ['C2'])
     assert.equal(session.isDone(), false)
@@ -356,12 +356,11 @@ test('a fixed installation cannot request a revision to skip remaining checks', 
     const failed = { ...pass, status: 'failed', reason: '前导零处理有误' }
     const rejected = await call('submit_assessment', {
       results: [failed],
-      summary: '需修订',
       returnForRevision: true,
     })
     assert.equal(rejected.canReturnForRevision, false)
     assert.equal(session.isDone(), false)
-    await call('submit_assessment', { summary: '不通过' })
+    await call('submit_assessment', {})
   })
   assert.equal(run.acceptance?.deferred, undefined)
   assert.equal(run.coverage?.[0].status, 'failed')

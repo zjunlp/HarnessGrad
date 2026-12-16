@@ -11,6 +11,7 @@ import { registerKnowledge } from './knowledge.ts'
 import { searchSkills } from './catalog.ts'
 import { openResearchFile } from './research.ts'
 import { researchFindings } from './research-findings.ts'
+import { acceptanceCheck, consoleSnapshot } from './console-snapshot.ts'
 
 const files = { type: 'object', additionalProperties: { type: 'string' } }
 const fileTask = {
@@ -52,83 +53,6 @@ const acceptanceCase = {
 
 type ById = { Params: { id: string } }
 
-// The service keeps drafts, research files and raw tool receipts for recovery.
-// Report links can only point to material already available on the run.
-// Never forward a tool response, private file or reviewer workspace ID.
-function researchLinks(kind: string, detail: string | undefined, visible: Set<string>) {
-  if (!detail || (kind !== 'inspect_research' && kind !== 'inspect_citation')) return {}
-  try {
-    const data = JSON.parse(detail)
-    const refs: unknown[] =
-      kind === 'inspect_citation'
-        ? [data.evidence?.id]
-        : data.records.map((r: { evidenceId?: unknown }) => r.evidenceId)
-    const ids = refs.filter((id): id is string => typeof id === 'string' && visible.has(id))
-    return ids.length ? { sourceEvidenceIds: [...new Set(ids)] } : {}
-  } catch {
-    return {}
-  }
-}
-
-// Console receives progress until the evaluator releases its report.
-function acceptanceReport(space: Run['acceptance'], stage: Run['stage'], visible: Set<string>) {
-  if (!space) return
-  const { id, candidate, startedAt, updatedAt, status, conditions, proofs, cases } = space
-  const header = { id, candidate, startedAt, updatedAt, status }
-  if (status !== 'completed' || (stage !== 'ready' && stage !== 'unchanged')) {
-    return {
-      ...header,
-      ...(stage === 'waiting' && status === 'waiting' && { question: space.question }),
-      conditions: [],
-      proofs: [],
-      cases: [],
-      progress: {
-        reviewed: conditions.filter((item) => item.reason).length,
-        conditions: conditions.length,
-        cases: cases.length,
-        proofs: proofs.length,
-        lastKind: proofs.at(-1)?.kind,
-      },
-    }
-  }
-  return {
-    ...header,
-    summary: space.summary,
-    deferred: space.deferred,
-    conditions,
-    proofs: proofs.map(({ id, at, kind, summary, status, conditionIds, comparison, detail }) => ({
-      ...researchLinks(kind, detail, visible),
-      id,
-      at,
-      kind,
-      summary,
-      status,
-      conditionIds,
-      comparison,
-    })),
-    cases: cases.map(({ id, purpose, conditionIds, comparison }) => ({
-      id,
-      purpose,
-      conditionIds,
-      comparison,
-    })),
-  }
-}
-
-function snapshot(run: Run) {
-  const visible = new Set(
-    run.evidence?.filter((e) => e.kind === 'passage' || e.kind === 'document').map((e) => e.id),
-  )
-  return {
-    ...run,
-    acceptance: acceptanceReport(run.acceptance, run.stage, visible),
-    rounds: run.rounds?.map((round) => ({
-      ...round,
-      acceptance: acceptanceReport(round.acceptance, run.stage, visible),
-    })),
-  }
-}
-
 export function api(flow: Workflow, settings?: Settings) {
   const app = Fastify({
     // The launcher checkpoints work before closing this local API.
@@ -140,6 +64,7 @@ export function api(flow: Workflow, settings?: Settings) {
   })
   const root = '/api/customization'
   const records = flow.records
+  const snapshot = (run: Run) => consoleSnapshot(run, flow.runtime)
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof RequestError) return reply.code(err.statusCode).send({ message: err.message })
     if (err && typeof err === 'object' && 'statusCode' in err && Number(err.statusCode) < 500)
@@ -214,6 +139,15 @@ export function api(flow: Workflow, settings?: Settings) {
   }
   const route = root + '/runs/:id'
   app.get<ById>(route, async (req) => snapshot(get(req.params.id)))
+  app.get<{ Params: { id: string; round: string; proofId: string } }>(
+    route + '/acceptance/:round/checks/:proofId',
+    async (req, reply) => {
+      const { id, round, proofId } = req.params
+      const check = acceptanceCheck(get(id), round, proofId, flow.runtime)
+      if (!check) throw new RequestError(404, '此项检查没有可展示的执行记录')
+      return reply.header('Cache-Control', 'no-store').send(check)
+    },
+  )
   app.post<ById & { Body: Required<Pick<StartRequest, 'variant'>> }>(
     route + '/preview-variant',
     {

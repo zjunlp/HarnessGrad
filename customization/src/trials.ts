@@ -1,3 +1,4 @@
+import { observe, type Progress } from './activity.ts'
 import type { Check, Comparison, Run } from '../contract.ts'
 import { conditionTitle } from './acceptance-contract.ts'
 import { createHash } from 'node:crypto'
@@ -89,9 +90,10 @@ export function trials(
   records: Records,
   engines: Engines,
   request: Request,
-  report: (text: string) => void,
+  report: Progress,
 ) {
   const { signal } = request
+  const projectId = run.projectId ?? run.id
   // Development analyses may contain worked solutions. The evaluator derives
   // its answer independently from the user's reference and source documents.
   const reference = (validation = false) =>
@@ -133,21 +135,30 @@ export function trials(
       report(reason)
       return { check, source, kind, review: { status: 'overlap', reason } }
     }
-    report(validation ? '独立验题，核对验收题的依据、答案和场景差异' : '独立验题，核对试用案例与业务要求')
+    const label = validation
+      ? '独立验题，核对验收题的依据、答案和输入是否复用'
+      : '独立验题，核对试用案例与业务要求'
     const requirements =
       requested ??
       (validation && !run.evaluationPlan?.unavailable
         ? run.evaluationPlan?.requirements.map((r) => r.requirement)
         : undefined)
-    const review = await engines.reviewTask({
-      ...inputs(validation),
-      check,
-      userProvided,
-      previous: prior.map((c) => c.prompt),
-      ...(check.fileTask && { files: fileExamples(prior) }),
-      ...(requirements && { requirements }),
-      kind,
-    })
+    const review = await observe(
+      report,
+      { work: 'review' },
+      label,
+      () =>
+        engines.reviewTask({
+          ...inputs(validation),
+          check,
+          userProvided,
+          previous: prior.map((c) => c.prompt),
+          ...(check.fileTask && { files: fileExamples(prior) }),
+          ...(requirements && { requirements }),
+          kind,
+        }),
+      (review) => review.status === 'revise' || review.status === 'clarify',
+    )
     signal.throwIfAborted()
     if (
       requested?.length &&
@@ -163,11 +174,12 @@ export function trials(
         status: review.status,
         reason: review.reason,
         ...(requirements && { covers: requirements.filter((r) => review.covers?.includes(r)) }),
-        ...(requirements && review.independentCoverage && {
-          independentCoverage: requirements.filter(
-            (r) => review.covers?.includes(r) && review.independentCoverage?.includes(r),
-          ),
-        }),
+        ...(requirements &&
+          review.novelCoverage && {
+            novelCoverage: requirements.filter(
+              (r) => review.covers?.includes(r) && review.novelCoverage?.includes(r),
+            ),
+          }),
       },
     }
     // An explicit public example can be tried even when its coverage is in
@@ -214,14 +226,16 @@ export function trials(
               ? ['按文件名和内容核对 ' + Object.keys(run.fileTask.outputs).join('、')]
               : ['按给定期望检查试用结果'],
           }
-        : await engines.designChecks({
-            ...inputs(),
-            trial,
-            expected,
-            exact: run.exact,
-            developmentOnly: true,
-            ...(trialFeedback && { feedback: trialFeedback }),
-          })
+        : await observe(report, { work: 'authoring' }, '设计公开试用及核对方法', () =>
+            engines.designChecks({
+              ...inputs(),
+              trial,
+              expected,
+              exact: run.exact,
+              developmentOnly: true,
+              ...(trialFeedback && { feedback: trialFeedback }),
+            }),
+          )
     const check = result.development
     if (reserved.some((c) => key(c) === key(check)))
       throw new CheckIssue('试用与保留案例重合，请用另一条试用案例。')
@@ -245,13 +259,15 @@ export function trials(
   ) => {
     if (run.fileTask && prior.some((c) => binary(c.fileTask)))
       throw new CheckIssue('二进制文件不自动出题，请给出独立的验收输入和期望文件。')
-    return engines.createTask({
-      ...inputs(validation),
-      ...progress,
-      purpose,
-      previous: prior.map((c) => c.prompt),
-      ...(run.fileTask && { files: fileExamples(prior) }),
-    })
+    return observe(report, { work: 'authoring' }, validation ? '生成独立验收任务' : '生成补充试用', () =>
+      engines.createTask({
+        ...inputs(validation),
+        ...progress,
+        purpose,
+        previous: prior.map((c) => c.prompt),
+        ...(run.fileTask && { files: fileExamples(prior) }),
+      }),
+    )
   }
   const prepare = async (
     { purpose, prior, draft, check: submitted, input, requirements }: IndependentRequest,
@@ -314,15 +330,13 @@ export function trials(
       const duplicate =
         prior.some(repeats) ||
         reserved.some(repeats) ||
-        records.previouslyChecked(run.projectId ?? run.id, check.prompt, check.fileTask) ||
-        (validation && records.usedForDevelopment(run.projectId ?? run.id, check.prompt, check.fileTask))
-      if (duplicate) throw new CheckIssue('与已有任务重复，请改用其他场景。')
+        records.previouslyChecked(projectId, check.prompt, check.fileTask) ||
+        (validation && records.usedForDevelopment(projectId, check.prompt, check.fileTask))
+      if (duplicate) throw new CheckIssue('与已有任务重复，请改用独立输入。')
       report(label + '题稿已保存，等待验题')
       const result = await inspect(check, 'agent', prior, kind, validation ? requirements : undefined)
       if (requirements.length && !result.review?.covers?.length)
         throw new CheckIssue('验题未确认此题检验了列出的要求，请调整输入条件。')
-      if (requirements.length && result.review?.independentCoverage?.length === 0)
-        throw new CheckIssue('这道题对所选要求只重复了已有场景。请换用新的条件组合或边界。')
       delete draft.issue
       return result
     } catch (error) {
@@ -420,7 +434,9 @@ export function trials(
         .digest('hex')
       if (contextDigest !== run.evaluationPlan?.contextDigest) {
         try {
-          const plan = await engines.planEvidence(assessment)
+          const plan = await observe(report, { work: 'acceptance' }, '规划独立验收', () =>
+            engines.planEvidence!(assessment),
+          )
           signal.throwIfAborted()
           run.evaluationPlan = { ...plan, contextDigest }
           report('已按需求和公开案例整理验收要求。')
@@ -442,8 +458,8 @@ export function trials(
       const duplicate =
         publicChecks.some((c) => key(c) === key(check)) ||
         rows.some((c) => key(c.check) === key(check)) ||
-        records.usedForDevelopment(run.projectId!, check.prompt, check.fileTask)
-      if (duplicate) throw new CheckIssue('验证场景与已用于改进的案例重合，需要另一条独立任务。')
+        records.usedForDevelopment(projectId, check.prompt, check.fileTask)
+      if (duplicate) throw new CheckIssue('验证输入与已有任务重复，需要另一条独立任务。')
       const c = await inspect(
         check,
         userProvided ? 'user' : 'agent',
@@ -453,11 +469,10 @@ export function trials(
           ? run.acceptance?.conditions.filter((c) => c.kind === 'behavior').map(conditionTitle)
           : undefined,
       )
-      if (records.previouslyChecked(run.projectId!, check.prompt, check.fileTask)) c.source = 'history'
+      if (records.previouslyChecked(projectId, check.prompt, check.fileTask)) c.source = 'history'
       if (target) {
         target.status =
-          c.source !== 'history' && target.requirements.every((r) =>
-            (c.review?.independentCoverage ?? c.review?.covers)?.includes(r))
+          c.source !== 'history' && target.requirements.every((r) => c.review?.covers?.includes(r))
             ? 'verified'
             : 'unverified'
       }
@@ -481,7 +496,7 @@ export function trials(
     } else if (run.policy === 'repair' || run.policy === 'specified') {
       return [...retired.values()]
     } else if (noAutomaticFiles) {
-      report('二进制文件不自动出题，请提供不同情形的验收输入及期望。')
+      report('二进制文件不自动出题，请提供独立的验收输入及期望。')
     } else {
       publicChecks = [...publicChecks, ...Array.from(retired.values(), (c) => c.check)]
       // Older embedders may supply task creation without a planning engine.
@@ -489,7 +504,7 @@ export function trials(
       const targets: EvaluationPlan['targets'] =
         run.evaluationPlan?.targets ??
         [...new Set(run.criteria)].map((purpose) => ({ purpose, requirements: [] })).slice(rows.length)
-      if (!targets.length && !rows.length) report('没有找到可独立判定的新情形，请核对验收覆盖范围。')
+      if (!targets.length && !rows.length) report('没有找到可独立判定的输入，请核对验收覆盖范围。')
       for (const target of targets) {
         if (target.status) continue
         report('独立会话依据尚需检验的业务条件设计新任务。')

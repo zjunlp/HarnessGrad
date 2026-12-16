@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
-import type { Run, StartRequest } from '../contract.ts'
+import type { Comparison, Run, StartRequest } from '../contract.ts'
 import { api } from '../src/api.ts'
 import { example, type Runtime } from '../src/config.ts'
 import { designTool } from '../src/designer.ts'
@@ -120,6 +120,7 @@ test('run snapshots expose progress and final evidence links while retaining pri
         kind: 'verify_python',
         status: 'pass',
         summary: 'verified',
+        operationId: 'check-operation',
         conditionIds: ['c'],
         comparison: 2,
         detail: '{"stdout":"RAW output"}',
@@ -150,22 +151,59 @@ test('run snapshots expose progress and final evidence links while retaining pri
     },
   }
   const report = { ...space, id: 'prior', status: 'completed' as const, summary: 'private-review-summary' }
-  const rounds = [{ at: 2, candidate: 1, comparisons: [], feedback: 'retry', acceptance: report }]
-  db.put({ ...run, stage: 'paused', resumable: true, acceptance: space, rounds })
+  const answer = { output: 'RAW answer', durationMs: 1, skillRead: null }
+  const row: Comparison = {
+    kind: 'validation', source: 'agent',
+    review: { status: 'accept', reason: 'RAW review' },
+    check: { label: 'RAW label', prompt: 'RAW input', expected: 'RAW key', purpose: 'RAW purpose', match: 'exact' },
+    candidate: answer, candidateVerdict: { status: 'pass', reason: 'RAW verdict' },
+  }
+  const publicRow: Comparison = {
+    kind: 'development', source: 'user',
+    check: { label: 'Public', prompt: 'Public task', expected: 'A', purpose: 'Public check', match: 'exact' },
+  }
+  const comparisons = [publicRow, row, { ...publicRow, kind: 'regression' as const }]
+  const rounds = [{ at: 2, candidate: 1, comparisons, feedback: 'retry', acceptance: report }]
+  const paused: Run = {
+    ...run, stage: 'paused', resumable: true, acceptance: space, rounds, comparisons, candidate: answer,
+    attempts: [{ reason: 'try', changes: [], skills: [], comparisons: [row], answer, verdict: row.candidateVerdict }],
+    delivery: { trial: row, trials: [row] },
+    contrasts: [{ candidate: 1, report: {
+      control: 0, changes: [], checks: [{ example: 2, before: ['RAW contrast'], after: [], outcome: 'gain' }],
+    } }],
+    reservedChecks: [row], probeDraft: { purpose: 'RAW draft', check: row.check },
+    evaluationPlan: { requirements: [], targets: [{ purpose: 'RAW plan', requirements: [] }] },
+    coverage: [{ requirement: 'RAW goal', status: 'passed', source: 'goal', checks: [2], independent: [2] }],
+  }
+  db.put(paused)
   const get = async () => (await app.inject({ method: 'GET', url })).json()
   const events = await app.inject({ method: 'GET', url: url + '/events' })
+  const delta = await app.inject({ method: 'GET', url: url + '/events?delta=1' })
   for (const view of [
     await get(),
     JSON.parse(events.payload.slice('data: '.length)),
+    JSON.parse(delta.payload.slice('data: '.length)),
     (await post(start)).json(),
     (await post({}, url + '/pause')).json(),
     (await post({}, url + '/cancel')).json(),
   ]) {
     assert.doesNotMatch(JSON.stringify(view), /RAW|pending verdict|verified|boundary|private-review-summary/)
+    assert.deepEqual(view.acceptance.proofs, [])
+    assert.deepEqual(view.rounds[0].acceptance.proofs, [])
+    assert.equal(view.comparisons[0].check.label, 'Public')
+    assert.equal(view.comparisons[1].kind, 'validation')
+    assert.equal(view.comparisons[2].kind, 'regression')
+    assert.equal(view.probeDraft, undefined)
+    assert.equal(view.reservedChecks, undefined)
+    assert.deepEqual(view.validation, start.validation)
     assert.deepEqual(view.acceptance.progress, {
       reviewed: 1,
       conditions: 1,
       cases: 1,
+      reviewedCases: 1,
+      rejectedDrafts: 0,
+      executedCases: 1,
+      gradedCases: 1,
       proofs: 1,
       lastKind: 'verify_python',
     })
@@ -174,7 +212,9 @@ test('run snapshots expose progress and final evidence links while retaining pri
   assert.equal(calls(), 1)
   assert.deepEqual(db.get(run.id)?.acceptance, space)
   assert.deepEqual(db.get(run.id)?.rounds, rounds)
-  db.put({ ...run, stage: 'paused', resumable: true, acceptance: space, rounds })
+  assert.deepEqual(db.get(run.id)?.comparisons, comparisons)
+  assert.deepEqual(db.get(run.id)?.reservedChecks, [row])
+  db.put({ ...run, activities: db.get(run.id)!.activities, stage: 'paused', resumable: true, acceptance: space, rounds })
   const resumed = await post({}, url + '/resume')
   assert.equal(resumed.statusCode, 202)
   assert.equal(resumed.json().acceptance.progress.cases, 1)
@@ -192,25 +232,151 @@ test('run snapshots expose progress and final evidence links while retaining pri
   report.proofs = [...report.proofs, access]
   db.put({
     ...run,
+    activities: db.get(run.id)!.activities,
     evidence: [{ id: 'source', kind: 'document', title: 'guide', at: 1, excerpt: 'sample' }],
     stage: 'unchanged',
     acceptance: report,
-    rounds,
+    rounds: [{ ...rounds[0], comparisons: [] }],
   })
   const activated = (await post({}, url + '/activate')).json()
   for (const final of [activated.acceptance, activated.rounds[0].acceptance]) {
     assert.equal(final.summary, 'private-review-summary')
     assert.equal(final.proofs[0].comparison, 2)
     assert.equal(final.proofs[0].summary, 'verified')
+    assert.equal(final.proofs[0].operationId, 'check-operation')
     assert.deepEqual(final.proofs[1].sourceEvidenceIds, ['source'])
     assert.deepEqual(final.conditions[0].proofIds, ['p'])
     assert.equal(final.cases[0].comparison, 2)
   }
   assert.doesNotMatch(JSON.stringify(activated), /RAW/)
-  db.put({ ...run, acceptance: { ...space, status: 'waiting', question: 'Please confirm the rule' } })
+  db.put({
+    ...run,
+    activities: db.get(run.id)!.activities,
+    acceptance: { ...space, status: 'waiting', question: 'Please confirm the rule' },
+  })
   const waiting = (await get()).acceptance
   assert.equal(waiting.question, 'Please confirm the rule')
   assert.doesNotMatch(JSON.stringify(waiting), /RAW|pending verdict|verified|boundary/)
+})
+
+test('finished reviews expose checked outputs on demand and filtered draft feedback, never raw receipts', async (t) => {
+  const { app, db, post, completed } = service(t)
+  const run = await completed((await post(start)).json().id)
+  const url = route + '/' + run.id
+  const check = (id: string, round = '0') => app.inject({ url: url + '/acceptance/' + round + '/checks/' + id })
+  const result = { code: 'print(3)', expected: '3\n', stdout: '3\n' }
+  const receipt = { ...result, executed: true, stderr: 'RAW stderr', ignored: 'RAW inputs' }
+  const proof = {
+    at: 2, kind: 'verify_python', status: 'pass' as const, summary: 'Result', conditionIds: [],
+  }
+  const acceptance: NonNullable<Run['acceptance']> = {
+    id: 'RAW workspace', candidate: 0, startedAt: 1, updatedAt: 2, status: 'completed',
+    conditions: [], notes: ['RAW notes'],
+    proofs: [
+      { ...proof, id: 'ok', detail: JSON.stringify(receipt) },
+      { ...proof, id: 'sensitive', detail: JSON.stringify({ ...receipt, stdout: model.apiKey }) },
+      { ...proof, id: 'copy', detail: JSON.stringify({ ...receipt, code: 'print("RAW notes")' }) },
+      { ...proof, id: 'broken', detail: 'RAW' },
+      { ...proof, id: 'wrong', detail: JSON.stringify(receipt), kind: 'inspect_component' },
+    ],
+    cases: [{
+      id: 'T1', purpose: 'Sort', conditionIds: [], draft: {
+        rejected: [
+          { stage: 'input', reason: 'Duplicate input', input: { prompt: 'RAW rejected' } },
+          { stage: 'review', reason: 'Authorization: Bearer abc' },
+        ],
+      },
+    }],
+  }
+  const previous = {
+    ...acceptance,
+    proofs: [{ ...proof, id: 'ok', kind: 'probe_script', detail: JSON.stringify({
+      ...receipt, component: 'sort', path: 'scripts/sort.py', stdin: 'RAW stdin',
+    }) }],
+  }
+  const rounds = [{ at: 2, candidate: 1, feedback: 'retry', comparisons: [], acceptance: previous }]
+  db.put({ ...run, stage: 'paused', acceptance, rounds })
+  assert.equal((await check('ok')).statusCode, 404)
+  assert.equal((await check('ok', '1')).statusCode, 404)
+  db.put({ ...run, stage: 'unchanged', acceptance, rounds })
+  const view = (await app.inject({ url })).json()
+  assert.doesNotMatch(JSON.stringify(view), /RAW|abc|print|stderr|stdout|rejected"/)
+  assert.equal(view.acceptance.progress.rejectedDrafts, 2)
+  assert.equal(view.acceptance.proofs[0].hasCheck, true)
+  assert.deepEqual(view.acceptance.cases[0].rejections, [
+    { stage: 'input', reason: 'Duplicate input' }, { stage: 'review' },
+  ])
+  const response = await check('ok')
+  assert.equal(response.headers['cache-control'], 'no-store')
+  assert.deepEqual(response.json(), result)
+  assert.deepEqual((await check('ok', '1')).json(), {
+    script: 'sort/scripts/sort.py', expected: result.expected, stdout: result.stdout,
+  })
+  for (const id of ['sensitive', 'copy', 'broken', 'wrong', 'unknown']) {
+    const hidden = await check(id)
+    assert.equal(hidden.statusCode, 404)
+    assert.doesNotMatch(hidden.payload, /RAW|local-test-key/)
+  }
+  assert.equal((await check('ok', '01')).statusCode, 404)
+  assert.equal((await check('ok', '2')).statusCode, 404)
+  db.put({ ...run, stage: 'unchanged', acceptance: { ...acceptance, status: 'running' } })
+  assert.equal((await check('ok')).statusCode, 404)
+})
+
+test('rejected draft answers and files stay out of feedback and check receipts across reviews', async (t) => {
+  const { app, db, post, completed } = service(t)
+  const run = await completed((await post(start)).json().id)
+  const url = route + '/' + run.id
+  const result = { code: 'print(3)', expected: '3\n', stdout: '3\n' }
+  const proof = (id: string, fields: Partial<typeof result>) => ({
+    id, at: 2, kind: 'verify_python', status: 'pass' as const, summary: 'Result', conditionIds: [],
+    detail: JSON.stringify({ ...result, ...fields, executed: true }),
+  })
+  const acceptance: NonNullable<Run['acceptance']> = {
+    id: 'current', candidate: 0, startedAt: 1, updatedAt: 2, status: 'completed',
+    conditions: [], notes: [],
+    proofs: [
+      proof('safe', {}),
+      proof('code', { code: 'print("Raw rejected input")' }),
+      proof('expected', { expected: 'value: 042\n' }),
+      proof('stdout', { stdout: 'actual: discarded result\n' }),
+      proof('previous', { code: 'print("A")' }),
+    ],
+    cases: [
+      { id: 'T1', purpose: 'Sort', conditionIds: [], draft: { rejected: [{
+        stage: 'review', reason: '预期结果 ０４２ 不符合条件',
+        check: { label: 'Case', prompt: 'Raw rejected input', purpose: 'Sort', match: 'exact', expected: '042' },
+      }] } },
+      { id: 'T2', purpose: 'Format', conditionIds: [], draft: { rejected: [
+        { stage: 'review', reason: '不能使用其他题稿的答案 042', check: {
+          label: 'File', prompt: 'Write file', purpose: 'Format', match: 'exact', expected: '',
+          fileTask: { inputs: { 'in.txt': '原稿' }, outputs: { 'out.txt': 'discarded result' } },
+        } },
+        { stage: 'input', reason: '不能复制原稿内容' },
+        { stage: 'input', reason: 'Duplicate data' },
+      ] } },
+    ],
+  }
+  const previous = {
+    ...acceptance, id: 'previous', proofs: [proof('old', { code: "print('042')" })],
+    cases: [{ id: 'T1', purpose: 'Route', conditionIds: [], draft: { rejected: [{
+      stage: 'review' as const, reason: '答案A有误',
+      check: { label: 'Old', prompt: 'Route order', purpose: 'Route', match: 'exact' as const, expected: 'A' },
+    }] } }],
+  }
+  const rounds = [{ at: 2, candidate: 1, feedback: 'retry', comparisons: [], acceptance: previous }]
+  db.put({ ...run, stage: 'unchanged', acceptance, rounds })
+  const view = (await app.inject({ url })).json()
+  assert.deepEqual(view.acceptance.cases[0].rejections, [{ stage: 'review' }])
+  assert.deepEqual(view.acceptance.cases[1].rejections, [
+    { stage: 'review' }, { stage: 'input' }, { stage: 'input', reason: 'Duplicate data' },
+  ])
+  assert.deepEqual(view.rounds[0].acceptance.cases[0].rejections, [{ stage: 'review' }])
+  const check = (id: string, round = '0') => app.inject({ url: url + '/acceptance/' + round + '/checks/' + id })
+  assert.deepEqual((await check('safe')).json(), result)
+  for (const id of ['code', 'expected', 'stdout', 'previous']) assert.equal((await check(id)).statusCode, 404)
+  assert.equal((await check('old', '1')).statusCode, 404)
+  assert.deepEqual(db.get(run.id)?.acceptance, acceptance)
 })
 
 test('concurrent starts with the same UUID and reordered JSON execute just once', async (t) => {

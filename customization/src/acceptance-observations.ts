@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { currentActivity } from './activity.ts'
 import type { ResearchEvidence } from '../contract.ts'
 import type { AcceptanceProof, AcceptanceSpace } from './acceptance-contract.ts'
 
@@ -18,6 +19,7 @@ export function recordProof(
       (p) =>
         p.kind === kind &&
         p.status === status &&
+        p.authorActivity === observation.authorActivity &&
         p.comparison === comparison &&
         p.summary === summary &&
         p.conditionIds.length === conditionIds.length &&
@@ -25,12 +27,13 @@ export function recordProof(
         p.detail === detail,
     )
     if (saved) {
-      const { detail: _, ...proof } = saved
+      const { detail: _, operationId: _operation, ...proof } = saved
       return proof
     }
   }
   const proof = { ...observation, id: prefix + randomUUID(), at: Date.now() }
-  space.proofs.push({ ...proof, detail })
+  const operationId = currentActivity()?.operationId
+  space.proofs.push({ ...proof, detail, ...(operationId && { operationId }) })
   space.updatedAt = proof.at
   onCreate()
   return proof

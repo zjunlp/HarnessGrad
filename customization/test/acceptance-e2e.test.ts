@@ -103,7 +103,7 @@ function plan(body: Payload): Call {
         independence: 'accept',
         answer: 'accept',
         format: 'accept',
-        ...(review.parameters?.required?.includes('covers') && { covers: [1], independentCoverage: [1] }),
+        ...(review.parameters?.required?.includes('covers') && { covers: [1], novelCoverage: [1] }),
       },
     }
   const outputs = body.input
@@ -159,7 +159,6 @@ function plan(body: Payload): Call {
   return {
     name: 'submit_assessment',
     args: {
-      summary: '新分支逐字核对通过。',
       results: [{ id, status: 'passed', proofIds: [proof.id], reason: '自取代码正确。' }],
     },
   }

@@ -181,7 +181,7 @@ function relay(input: ActorInput, state: State, endpoint: URL) {
       }
       res.end()
     } finally {
-      progress?.end()
+      progress?.end(!!state.failure)
     }
   })
 }

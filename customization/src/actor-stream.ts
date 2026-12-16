@@ -9,10 +9,17 @@ export function requestProgress(signal: AbortSignal, notify: ActorInput['onActiv
   return () => {
     const index = ++count
     const start = Date.now()
-    const log = (text: string) => {
-      if (!signal.aborted) notify('答题模型请求 ' + index + '，' + text)
+    const operationId = crypto.randomUUID()
+    const log = (text: string, state: 'started' | 'receiving' | 'completed' | 'failed') => {
+      if (!signal.aborted)
+        notify('答题模型请求 ' + index + '，' + text, {
+          request: index,
+          operationId,
+          state,
+          durationMs: Math.max(0, Date.now() - start),
+        })
     }
-    log('等待响应')
+    log('等待响应', 'started')
     return {
       async stream(body: NonNullable<Response['body']>, res: ServerResponse) {
         let first = true
@@ -21,7 +28,7 @@ export function requestProgress(signal: AbortSignal, notify: ActorInput['onActiv
           async function* (source) {
             for await (const chunk of source) {
               if (first && chunk.length) {
-                log('已开始接收数据')
+                log('已开始接收数据', 'receiving')
                 first = false
               }
               yield chunk
@@ -31,8 +38,8 @@ export function requestProgress(signal: AbortSignal, notify: ActorInput['onActiv
           { signal },
         )
       },
-      end() {
-        log('请求结束，耗时 ' + (Date.now() - start) / 1000 + ' 秒')
+      end(failed = false) {
+        log('请求结束，耗时 ' + (Date.now() - start) / 1000 + ' 秒', failed ? 'failed' : 'completed')
       },
     }
   }

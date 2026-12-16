@@ -4,6 +4,12 @@ Use **Independent** when you want to know whether a customized harness handles n
 
 Suppose you want a harness to route orders and keep their identifiers in input order. A private task with one order can show that the routing decision is correct. It tells you very little about order preservation. The reviewer can keep the routing result, then prepare a second task with several orders in a distinctive sequence. Both conditions appear under the same request in Console.
 
+## What the comparison measures
+
+Start with the ability the user wants to change. Write down in the check method what both versions receive and what the customized harness should already know. The task purpose describes the input and comparison assumptions. Both versions see the same prompt, files and output paths.
+
+For example, to test whether the harness calculates fees from a supplied rate table, include the table in both requests. To test whether it can apply an internal rate policy during routine use, give both versions an ordinary order and let the installed component supply the policy. A gain in the second experiment shows that the customized version applied the policy on those orders. It says little about general calculation ability.
+
 ## Who does what
 
 | Participant | Responsibilities | Information available |
@@ -41,9 +47,9 @@ The default scope is `required` for compatibility. A diagnostic entry cannot rep
 | Research during customization | `inspect_research` checks which sources the main agent downloaded or read during this run. Pass `catalog: true` to check successful plugin reads by version and relative file path. | A read proves access. A successful download proves retrieval. Neither establishes that the agent used the material |
 | Answer execution | `inspect_execution` displays inputs, delivered files and observed commands and component use | An ambiguous command or missing event leaves the exact invocation uncertain |
 
-A request can require both consulting an authority during customization and leaving a usable citation in the delivery. Record separate research and source conditions even when both quote the same sentence. An answer-time command or an independent lookup cannot prove what the main agent read. Only behavior requirements need fresh task evidence for a passing assessment. A recommendation to adopt a new version still needs independent improvement.
+A request can require both consulting an authority during customization and leaving a usable citation in the delivery. Record separate research and source conditions even when both quote the same sentence. An answer-time command or an independent lookup cannot prove what the main agent read. A passing behavior assessment requires evidence from an independent task. A recommendation to adopt a new version still needs independent improvement.
 
-An inspection provides an observation. The reviewer must explain its significance. The service checks evidence references and the selected version, keeps failed measurements and rejects unsupported claims of success. Python checks compare standard output exactly, including final whitespace. File tasks retain their [file-specific comparison rules](FILE-TASKS.md). Binary content stays out of model prompts. Independent generation of binary cases is unavailable.
+The evaluator chooses how to check each condition and can combine evidence from different tools. It must explain how the cited observations support the verdict. Claims about the author’s actions require records of those actions. Claims about execution need the actual run. A reference to a tool by name proves neither. The service checks evidence references and the selected version, keeps failed measurements and rejects unsupported claims of success. Python checks compare standard output exactly, including final whitespace. File tasks retain their [file-specific comparison rules](FILE-TASKS.md). Binary content stays out of model prompts. Independent generation of binary cases is unavailable.
 
 The evaluator can list the selected components with `inspect_component` and attach the inventory to the relevant artifact conditions. Each entry identifies direct catalog selection, a derived component or a project creation. The tool returns the recorded version and source identifiers where available. A file inspection carries the same provenance. The default inventory includes only the selected combination.
 
@@ -53,7 +59,19 @@ The run database keeps one copy per opened version alongside the run’s importe
 
 Treat reuse of a published version as an artifact condition. Only add a separate research condition when the user requires inspecting particular sources or alternatives. The catalog read log contains successful opens by the main agent in this run, including versions it later discarded. Searching a listing or inspecting files during acceptance produces no author read receipt. Earlier runs without structured receipts cannot establish which files the author opened.
 
-For each reviewed task, `covers` records the conditions it exercises. The reviewer separately reports `independentCoverage`, the subset supported by new evidence. For example, a batch can repeat a known parcel and add a previously unseen return. A pass supplies new evidence for returns alone if the known parcel is the only check of its rule. The service validates this subset, excludes replays and exposes `independentFor` in the proof index. The `remainingConditions` returned by `run_case` accounts for earlier independent passes on this version, including results saved before an interruption. A failed replay can still identify a regression.
+## Coverage, independence and new scenarios
+
+The reviewer records three separate facts for a task.
+
+| Question | Record | How it is used |
+| --- | --- | --- |
+| Which conditions did the task check? | The case review lists `covers`. The measurement links the corresponding `conditionIds`. | Relate the task to the relevant requirements. |
+| Was this an independent task? | The service checks the task’s origin, its review and previous inputs. The proof reports `independent` and `independentFor`. | A held-out task can support every condition it checked. Public trials, previous measurements and disguised replays can reveal failures but cannot establish an independent pass. |
+| Which conditions involved a new situation? | The reviewer lists a subset of `covers` in `novelCoverage`. The tool returns the matching IDs in `novelFor`. | Help the evaluator decide whether a different boundary or combination warrants another task. This list can be empty. |
+
+For example, a private order batch might exercise the first return in a series of trials. Its answer must also keep leading zeros and include a fixed file header. If the reviewer confirms all three checks, the task can independently verify all three even when only returns appear in `novelFor`.
+
+The evaluator lists each intended behavior in `run_case`, including fixed constraints. The response and `acceptance_state` show the proof ID and which conditions can use it. The evaluator checks the outcome and decides whether the evidence suffices. The returned `remainingConditions` takes earlier measurements and explicit stopping reasons on this version into account.
 
 ## Locating a failure
 
@@ -63,19 +81,19 @@ The evaluator cites the failed measurement when reporting `failed`. For a condit
 
 When the cause is unclear, use `unverified`. Runs without an acceptance session also report the linked requirements as unverified. The original result stays in the comparison record.
 
-## When there is no distinct new case
+## Checking actual answers
 
-The evaluator decides whether another task can distinguish behavior the user cares about. The task reviewer checks each proposed case against the goal and the available evidence. An earlier example alone does not restrict later inputs.
+Use `inspect_execution` to inspect the chosen version’s actual answer. When a requirement needs an additional executable check, call `verify_python` with its `comparison` number, `conditionIds`, code and independently calculated expected output. For example, parse a delivered file to check the field count and header. Cite the observation in the opinion. The service links the measurement automatically and keeps the original case review intact.
 
-Suppose the user allows exactly two inputs and gives a fixed output for each. Both inputs have already passed in public trials. Renaming them, changing incidental numbers or inventing a third input would add no evidence about the agreed behavior. The evaluator can stop here without running another task. It explains which situations it checked and why no meaningful alternative remains.
+A successful check on a measured independent answer can establish coverage for an additional condition. Reading the answer alone preserves its original scope. Checking public or replayed outputs keeps their original provenance. A calculation without a measured answer cannot establish independent behavior. The service retains both the task verdict and the follow-up result. A failed check can reopen a previously accepted condition, even when the task passed.
 
-For a behavior condition, `record_assessment` and `submit_assessment` accept `status: "no_new_case"` with a reason and proof IDs from this version. The evaluator can cite a passing replay linked to the condition or a passing public comparison marked `priorContext`. The opinion is stored as `unverified` with `noNewCase: true`. The run stays subject to review even if another condition improved independently.
+## Deciding when to stop
 
-When the condition was added after the task ran, use `inspect_execution` with its `comparison` number and the relevant `conditionIds`. Cite the returned observation. The service attaches the original passing measurement to the opinion. A successful `verify_python` check of the same answer can accompany it. This preserves the original scope and independent coverage of the task. An inspection alone cannot establish a pass or override a linked failure.
+Use `record_assessment` to save or revise opinions. Each entry records a condition, status, evidence references and a reason. The evaluator may continue testing after recording a pass. When it decides to stop, it can add a separate `stopReason` to any verdict. The service derives the final summary from the conditions when the evaluator calls `submit_assessment`. A separate preparation summary stays in the private workspace.
 
-The reviewer judges whether the possible inputs are exhausted. The service checks the cited observations and reopens the opinion if later measurements supply independent evidence or a linked counterexample. An untested condition remains `missing`. The next version starts with its own assessment.
+For example, if a user allows exactly two inputs and both have only been tried during development, the evaluator can cite these public results as context, report `unverified` for independent acceptance and explain why it stopped. Inventing a third input would change the user’s request. A fixed requirement already checked on an independent input can receive `passed` with the same decision to stop. An untested condition remains `missing`. The next version starts with its own observations and verdicts.
 
-Open **Acceptance review** in Console. While the review runs, the panel shows how many conditions have an opinion, including unresolved and failed conditions. The activity stream shows when the reviewer starts and finishes a model request. The service withholds the text of the review until completion. After completion, expand a condition to see its method, result, explanation and linked evidence. For linked public documents, the panel shows the cited checks first. Open a passage to load the exact text read at the time, visit the original URL or download the saved copy. Other review records are available separately. Links in an earlier review open the case in that round. Use the filter to focus on failures and unresolved items. A task can exercise several conditions. A failed combined task blocks a recommendation even when the reviewer cannot yet identify which condition caused it.
+Open **Acceptance** in the [Console run view](PROCESS.md). While the review runs, the panel shows how many conditions have an opinion, including unresolved and failed conditions. The activity stream shows when the reviewer starts and finishes a model request. The service withholds the text of the review until completion. After completion, expand a condition to see its method, result, explanation and linked evidence. For linked public documents, the panel shows the cited checks first. Open a passage to load the exact text read at the time, visit the original URL or download the saved copy. Other review records are available separately. Links in an earlier review open the case in that round. Use the filter to focus on failures and unresolved items. A task can exercise several conditions. A failed combined task blocks a recommendation even when the reviewer cannot yet identify which condition caused it.
 
 Keep three questions separate.
 

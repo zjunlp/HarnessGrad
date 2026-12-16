@@ -5,7 +5,10 @@ import type { AgentTool } from './planner.ts'
 export type CancellableTool = Omit<AgentTool, 'execute'> & {
   execute: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 }
-type Options = { signal: AbortSignal; idPrefix?: string; onJob?: (job: ResearchJob) => void }
+// The listener can project a settled result onto the originating author step.
+// The job itself never contains a query, parameters or tool output.
+export type JobListener = (job: ResearchJob, result?: unknown, query?: unknown) => void
+type Options = { signal: AbortSignal; idPrefix?: string; onJob?: JobListener }
 type Pending = { job: ResearchJob; cancel: AbortController; settled: Promise<void>; result?: unknown }
 const waitMs = {
   type: 'integer',
@@ -35,7 +38,6 @@ export function researchJobs(input: Options) {
   const foreground = new Set<Promise<unknown>>()
   const ending = new AbortController()
   const signal = AbortSignal.any([input.signal, ending.signal])
-  const update = (job: ResearchJob) => input.onJob?.({ ...job })
 
   async function report(item: Pending, ms?: number) {
     if (ms === undefined) await item.settled
@@ -90,7 +92,7 @@ export function researchJobs(input: Options) {
         }
         const item: Pending = { job, cancel, settled: Promise.resolve() }
         jobs.set(job.id, item)
-        update(job)
+        input.onJob?.({ ...job })
         item.settled = (async () => {
           try {
             const value = await tool.execute(args, stop)
@@ -102,7 +104,7 @@ export function researchJobs(input: Options) {
             if (job.status === 'error') item.result = { error: '研究任务未完成，未获取可用结果。' }
           }
           job.endedAt = Date.now()
-          update(job)
+          input.onJob?.({ ...job }, item.result, args.query)
         })()
         return report(item, typeof ms === 'number' ? ms : 0)
       },

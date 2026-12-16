@@ -8,7 +8,7 @@ import type { Run, Stage } from '../../../../../customization/contract';
 import type { AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
 
 // Render the actual panel, including collapsed content, without browser preferences.
-const { module: { CustomizationAcceptance } } = await runnerImport<typeof import('./CustomizationAcceptance')>(
+const { module: { AcceptanceProgress, CustomizationAcceptance } } = await runnerImport<typeof import('./CustomizationAcceptance')>(
   fileURLToPath(new URL('./CustomizationAcceptance.tsx', import.meta.url)), {
     plugins: [{
       name: 'test-language',
@@ -25,39 +25,77 @@ const review: AcceptanceSpace = {
   summary: 'Private summary',
   conditions: [{
     id: 'C1', kind: 'research', requirement: 'Private goal', description: 'Private condition', method: 'Private method',
-    status: 'unverified', reason: 'Private reason', proofIds: ['P1'],
+    status: 'unverified', reason: 'Private reason', stopReason: 'Private stopping reason', proofIds: ['P1'],
   }],
   proofs: [{
-    id: 'P1', at: 2, kind: 'inspect_research', status: 'uncertain', summary: 'Private observation', conditionIds: ['C1'],
+    id: 'P1', at: 2, kind: 'inspect_research', authorActivity: true, status: 'uncertain',
+    summary: 'Private observation', conditionIds: ['C1'],
   }],
 };
 
-function render(stage: Stage, space: AcceptanceSpace, round?: number) {
+function render(stage: Stage, space: AcceptanceSpace, round?: number, standalone = false) {
   const run: Run = {
     id: 'run', stage, title: 'Fixture', goal: 'Read a source', createdAt: 1, updatedAt: 2, activities: [],
     mode: 'offline', harnessVersion: 'test', planner: 'fake', actor: 'fake',
     sources: [{ id: 'doc', url: 'https://example.org/guide', filename: 'guide.txt', excerpt: 'Guidance', title: 'Guide' }],
     evidence: [{ id: 'saved', kind: 'passage', sourceId: 'doc', at: 1000, title: 'Guide', excerpt: 'Private excerpt' }],
   };
-  return renderToStaticMarkup(createElement(CustomizationAcceptance, { run, space, round }));
+  return renderToStaticMarkup(createElement(CustomizationAcceptance, { run, space, round, standalone }));
 }
 
-test('live and archived reviews show counts only, including zero submitted opinions', () => {
-  const progress = { conditions: 9, cases: 1, proofs: 12, lastKind: 'inspect_research' };
+test('live and archived reviews show counts and the latest check type without private text', () => {
+  const progress = { conditions: 9, cases: 3, proofs: 12, lastKind: 'inspect_research',
+    reviewedCases: 2, rejectedDrafts: 4, executedCases: 2, gradedCases: 1 };
   for (const reviewed of [0, 8]) {
     const space = { ...review, progress: { ...progress, reviewed } };
     for (const html of [render('validating', { ...space, status: 'running' }), render('paused', space, 1)]) {
       assert.match(html, new RegExp('Conditions reviewed ' + reviewed + '/9'));
       assert.match(html, /Evidence records 12/);
-      assert.doesNotMatch(html, /Private|Source access|Latest record|Conditions passed|inspect_research/);
+      assert.match(html, /Case review passed 2/);
+      assert.match(html, /Drafts returned 4/);
+      assert.match(html, /Answers received 2/);
+      assert.match(html, /Cases graded 1/);
+      assert.match(html, /Latest check \/ Source access by the main agent/);
+      assert.doesNotMatch(html, /Private|Conditions passed|inspect_research/);
     }
   }
   assert.doesNotMatch(render('validating', { ...review, progress }), /Conditions reviewed/);
 });
 
+test('compact progress hides private fields and disappears when a review is released', () => {
+  const run: Run = {
+    id: 'run', stage: 'validating', title: 'Fixture', goal: 'Read', createdAt: 1, updatedAt: 2, activities: [],
+    mode: 'offline', harnessVersion: 'test', planner: 'fake', actor: 'fake',
+    acceptance: { ...review, status: 'running',
+      progress: { conditions: 4, cases: 2, reviewed: 0, proofs: 3, gradedCases: 1, lastKind: 'Private kind' } },
+  };
+  const html = renderToStaticMarkup(createElement(AcceptanceProgress, { run }));
+  assert.match(html, /Conditions reviewed 0\/4/);
+  assert.match(html, /Cases graded 1/);
+  assert.doesNotMatch(html, /Private/);
+  assert.equal(renderToStaticMarkup(createElement(AcceptanceProgress, { run: { ...run, stage: 'ready' } })), '');
+});
+
+test('the standalone report starts expanded, with design revisions and a lazy check link after release', () => {
+  const space: AcceptanceSpace = {
+    ...review,
+    proofs: [{ ...review.proofs[0], kind: 'verify_python', hasCheck: true, detail: 'Raw output' }],
+    cases: [{ id: 'T1', purpose: 'Private task', conditionIds: ['C1'], draft: { input: { prompt: 'Raw draft' } },
+      rejections: [{ stage: 'review', reason: 'Private revision' }, { stage: 'input' }] }],
+  };
+  const html = render('ready', space, undefined, true);
+  assert.match(html, /^<details[^>]*open=""/);
+  assert.match(html, /Case design and revisions/);
+  assert.match(html, /Private revision/);
+  assert.match(html, /Details unavailable/);
+  assert.match(html, /Check and output/);
+  assert.doesNotMatch(html, /Raw|Expected stdout/);
+  assert.doesNotMatch(render('paused', space, 1), /Private|Raw|Check and output|Case design and revisions/);
+});
+
 test('reviewers can link the exact saved original and passage in a completed report', () => {
   const linked = { ...review.proofs[0], sourceEvidenceIds: ['saved'] };
-  const space = { ...review, proofs: [{ ...linked, id: 'P2', kind: 'inspect_citation' }, linked] };
+  const space = { ...review, proofs: [{ ...linked, id: 'P2', kind: 'inspect_citation', authorActivity: undefined }, linked] };
   const html = render('ready', space);
   assert.match(html, /https:\/\/example.org\/guide/);
   assert.match(html, /runs\/run\/sources\/doc/);
@@ -74,14 +112,27 @@ test('a read-only source access record leaves the condition verdict to the revie
   assert.match(html, /Inspected by reviewer/);
   assert.match(html, /Insufficient evidence/);
   assert.match(html, /Conditions passed 0\/1/);
-  assert.doesNotMatch(html, /has no record|text-ok/);
+  assert.doesNotMatch(html, /does not confirm|text-ok/);
 });
 
-test('neither citations nor answer execution stand in for source access during customization', () => {
-  const proofs = ['inspect_citation', 'inspect_execution'].map((kind, i) => ({ ...review.proofs[0], id: 'P' + i, kind }));
+test('stopping further tests does not change the condition verdict or replace its explanation', () => {
+  for (const status of ['passed', 'unverified'] as const) {
+    const condition = { ...review.conditions[0], kind: 'behavior' as const, status };
+    const html = render('ready', { ...review, conditions: [condition], proofs: [] });
+    assert.match(html, status === 'passed' ? /Conditions passed 1\/1/ : /Conditions passed 0\/1/);
+    assert.match(html, /Private reason/);
+    assert.match(html, /Why testing stopped<\/span>Private stopping reason/);
+  }
+});
+
+test('source access depends on recorded author activity across inspection tools', () => {
+  const catalog = { ...review.proofs[0], kind: 'inspect_component' };
+  assert.doesNotMatch(render('unchanged', { ...review, proofs: [catalog] }), /does not confirm/);
+  const proofs = ['inspect_citation', 'inspect_execution', 'inspect_research'].map((kind, i) =>
+    ({ ...review.proofs[0], id: 'P' + i, kind, authorActivity: undefined }));
   for (const linked of [[], proofs]) {
     const html = render('unchanged', { ...review, proofs: linked });
-    assert.match(html, /has no record of the main agent reading or downloading/);
+    assert.match(html, /does not confirm that the main agent accessed the source/);
     assert.doesNotMatch(html, /text-ok/);
   }
 });

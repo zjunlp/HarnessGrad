@@ -403,7 +403,7 @@ export function stopClock(run: Run, at: number) {
   for (const step of run.steps ?? [])
     if (!step.endedAt) {
       step.endedAt = at
-      step.outcome = 'error'
+      step.outcome = 'interrupted'
       step.result = '执行中断'
     }
 }

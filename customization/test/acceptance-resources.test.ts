@@ -178,18 +178,18 @@ test('acceptance research checks live private material before any request and is
   const receipt = await session.call('read_source', { id: doc.id })
   const inspect = (conditionIds: string[]) =>
     session.call('check_evidence', { evidenceId: receipt.evidenceId, conditionIds })
-  for (const ids of [[], ['C2'], ['other'], ['C1', 'C1']]) assert.ok((await inspect(ids)).error)
+  for (const ids of [[], ['other'], ['C1', 'C1']]) assert.ok((await inspect(ids)).error)
   assert.equal(run.acceptance!.proofs.length, 0)
-  const { proof } = await inspect(['C1'])
+  const { proof } = await inspect(['C1', 'C2'])
   assert.equal(proof?.kind, 'check_evidence')
   assert.equal(proof?.status, 'uncertain')
-  assert.deepEqual(proof?.conditionIds, ['C1'])
+  assert.deepEqual(proof?.conditionIds, ['C1', 'C2'])
   assert.equal(proof?.id, run.acceptance!.proofs[0].id)
   assert.match(proof!.summary, /核对下载原件/)
   assert.doesNotMatch(proof!.summary, /reading|observation/)
   assert.match(run.acceptance!.proofs[0].detail!, /public observation/)
   assert.doesNotMatch(run.acceptance!.proofs[0].detail!, /sha256/i)
-  assert.deepEqual((await inspect(['C1'])).proof, proof)
+  assert.deepEqual((await inspect(['C1', 'C2'])).proof, proof)
   assert.equal(run.acceptance!.proofs.length, 1)
   await session.call('record_finding', {
     claim: 'Observation exists',
@@ -208,7 +208,7 @@ test('acceptance research checks live private material before any request and is
   process.env.HG_CUSTOMIZATION_RESEARCH = 'off'
   const resumed = open(JSON.parse(JSON.stringify(run)))
   assert.ok(!resumed.tools.some((t) => t.name.startsWith('search_')))
-  const check = () => resumed.call('check_evidence', { evidenceId: receipt.evidenceId, conditionIds: ['C1'] })
+  const check = () => resumed.call('check_evidence', { evidenceId: receipt.evidenceId, conditionIds: ['C1', 'C2'] })
   const review = await check()
   assert.equal(review.status, 'available')
   assert.deepEqual(review.proof, proof)

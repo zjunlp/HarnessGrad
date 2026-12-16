@@ -339,6 +339,7 @@ export class Workflow {
     delete run.error
     run.activities.push({
       role: 'service',
+      trace: { work: 'recovery', state: 'resumed', stage: 'queued' },
       text: '已排队等待继续，复用已完成的回答和评分',
       at: run.updatedAt,
     })

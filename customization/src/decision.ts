@@ -41,7 +41,14 @@ function evidence(
   const disputed = cases.some(
     (c) => c.review && c.review.status !== 'accept' && c.review.status !== 'overlap',
   )
-  const fresh = Array.from(independentCases(cases))
+  // An unrelated private task cannot supply the gain for a different
+  // requirement. A later check may establish coverage on its actual answer.
+  const independent = independentCases(cases)
+  const fresh = cases.filter(
+    (c, i) =>
+      independent.has(c) &&
+      (c.review?.covers?.length !== 0 || coverage?.some((r) => r.independent.includes(i + 1))),
+  )
   const gaps = coverage?.filter((row) => row.status === 'missing' || row.status === 'unverified') ?? []
   const publicOnly =
     coverage?.filter(
@@ -59,7 +66,8 @@ function evidence(
     if (cases.some((c) => binary(c.check.fileTask)))
       limitations.push('二进制文件按指定内容核对，未交给模型生成独立用例或判断场景差异。')
     // Only aggregate counts enter the portable delivery summary.
-    if (gaps.length) limitations.push('有 ' + gaps.length + ' 项要求缺测或未能核实。请核对已有证据和适用范围。')
+    if (gaps.length)
+      limitations.push('有 ' + gaps.length + ' 项要求缺测或未能核实。请核对已有证据和适用范围。')
     if (publicOnly.length)
       limitations.push('有 ' + publicOnly.length + ' 项行为要求只在已有场景核对过，仍缺少独立验证。')
     if (!fresh.length) limitations.push('未用新任务验证，已有案例和重复场景不能作为独立证据。')
@@ -84,7 +92,8 @@ function evidence(
   else if (policy === 'independent' && coverage?.some((r) => r.status === 'failed'))
     issue = '有验收条件未通过，请查看对应证据。'
   else if (policy === 'independent' && gaps.length) issue = '尚有要求缺测或未能核实，请查看覆盖情况。'
-  else if (policy === 'independent' && !fresh.length) issue = '仍需未参与改进的新场景验证。'
+  else if (policy === 'independent' && publicOnly.length) issue = '仍有行为要求缺少独立验证。'
+  else if (policy === 'independent' && !fresh.length) issue = '仍需未参与改进的任务验证。'
   return { summary, cases, fresh, prefix, issue }
 }
 
@@ -139,9 +148,9 @@ export function resultSummary(
       if (!preserved) return '已知错误已修复。请另提供起始版本已通过的不同案例，核对有无退步。'
     }
     if (policy === 'independent') {
-      if (!fresh.some(gained)) return '未在独立新场景观察到从未通过变为通过的改善。'
+      if (!fresh.some(gained)) return '未在独立任务观察到从未通过变为通过的改善。'
       if (!fresh.some((c) => gained(c) && c.candidate?.skillRead))
-        return '新场景中有改善，但未确认这些任务使用了插件，请复测。'
+        return '独立任务中有改善，但未确认这些任务使用了插件，请复测。'
     }
   }
   const reason = assess()
@@ -151,7 +160,7 @@ export function resultSummary(
       ? '已满足本次指定要求，可按这些要求试用。'
       : policy === 'repair'
         ? '已修复首个已知错误，所测对照未见退步，建议试用。'
-        : '在独立新场景中观察到改善，建议试用此版本。')
+        : '在独立任务中观察到改善，建议试用此版本。')
   return {
     ...summary,
     decision: reason ? ('review' as const) : ('recommend' as const),

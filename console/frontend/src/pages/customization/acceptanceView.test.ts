@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Comparison, Stage } from '../../../../../customization/contract';
+import type { Comparison, Run, Stage } from '../../../../../customization/contract';
 import type { AcceptanceCondition, AcceptanceProof } from '../../../../../customization/src/acceptance-contract';
 
 const { groupEvidence, evidenceScope } =
@@ -46,21 +46,27 @@ test('a reviewer can cite a case without the case author assigning a condition',
   assert.deepEqual(result.other, []);
 });
 
-test('one mixed case can replay one condition and independently test another in the same requirement', () => {
+test('independent task links use reported coverage, including checks of the answer, regardless of novelty', () => {
   const row: Comparison = {
     kind: 'validation', source: 'user',
     check: { label: 'Parcel', prompt: 'Cold,Returned', expected: 'C,R', match: 'exact', purpose: 'Sort' },
-    review: { status: 'accept', reason: 'Cold was public', covers: ['Sort（Cold）', 'Sort（Returned）'],
-      independentCoverage: ['Sort（Returned）'] },
+    review: { status: 'accept', reason: 'Previously tested rules', covers: ['Sort（Cold）'], novelCoverage: [] },
   };
-  const condition: AcceptanceCondition = {
-    id: 'C1', requirement: 'Sort', description: 'Cold', kind: 'behavior', status: 'passed', method: 'Check',
-  };
-  assert.equal(evidenceScope(row, condition, true), 'replay');
-  const other = { ...condition, description: 'Returned' };
-  assert.equal(evidenceScope(row, other, true), 'independent');
-  assert.equal(evidenceScope(row, other, false), 'other');
-  assert.equal(evidenceScope({ ...row, source: 'history' }, other, true), 'replay');
+  const coverage: Run['coverage'] = [
+    { requirement: 'Sort', source: 'goal', status: 'passed', checks: [2], independent: [2] },
+    { requirement: 'Order', source: 'goal', status: 'passed', checks: [2], independent: [2] },
+    { requirement: 'Format', source: 'goal', status: 'unverified', checks: [2], independent: [] },
+  ];
+  assert.equal(evidenceScope(row, 2, coverage), 'independent');
+  assert.equal(evidenceScope(row, 2, coverage, 'Sort'), 'independent');
+  assert.equal(evidenceScope(row, 2, coverage, 'Order'), 'independent');
+  assert.equal(evidenceScope(row, 2, coverage, 'Format'), 'other');
+  assert.equal(evidenceScope({ ...row, source: 'history' }, 2, coverage), 'replay');
+  assert.equal(evidenceScope({ ...row, kind: 'development' }, 2, coverage), 'public');
+  assert.equal(evidenceScope({ ...row, review: { status: 'overlap', reason: 'Repeated input' } }, 2, coverage), 'replay');
+  const novel = { ...row, review: { ...row.review!, novelCoverage: ['Sort（Cold）'] } };
+  assert.equal(evidenceScope(novel, 1, coverage, 'Sort'), 'other');
+  assert.equal(evidenceScope(novel, 2, undefined), 'other');
 });
 
 test('unreleased validation cases stay hidden, including replays, without renumbering links', () => {

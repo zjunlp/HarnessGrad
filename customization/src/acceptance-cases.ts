@@ -1,3 +1,4 @@
+import { currentActivity } from './activity.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { Check, Comparison, Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceSpace } from './acceptance-contract.ts'
@@ -91,7 +92,7 @@ export function caseTool(
   return {
     name: 'run_case',
     description:
-      '在锁定的版本上执行独立新任务。只给 purpose、conditionIds 时委托独立会话设计输入并推导答案。也可自己给输入，由看不到候选和答卷的独立会话推导结果，或连同独立核算的期望一起提交。文本题给 prompt，自拟期望时另给 match 和原样 expected 或 expectedFile（文件编号）。文件题可给新题面 prompt 或同名 inputFiles（文件编号数组），省略的部分沿用首例。没有输入文件时给新题面。自拟交付时另给 outputFiles，沿用既有路径及判据。独立验题通过才执行。沿用同一目的和条件重试只补未完成的步骤。已执行结果不可覆盖。',
+      '在锁定的版本上执行独立任务。只给 purpose、conditionIds 时委托独立会话设计输入并推导答案。也可自己给输入，由看不到候选和答卷的独立会话推导结果，或连同独立核算的期望一起提交。文本题给 prompt，自拟期望时另给 match 和原样 expected 或 expectedFile（文件编号）。文件题可给新题面 prompt 或同名 inputFiles（文件编号数组），省略的部分沿用首例。没有输入文件时给新题面。自拟交付时另给 outputFiles，沿用既有路径及判据。独立验题通过才执行。沿用同一目的和条件重试只补未完成的步骤。已执行结果不可覆盖。',
     parameters: {
       type: 'object',
       required: ['purpose', 'conditionIds'],
@@ -100,7 +101,7 @@ export function caseTool(
         purpose: str,
         conditionIds: {
           ...ids,
-          description: '只填 behavior（答题行为）条件的编号。文件、来源、查阅和执行记录由检查工具单独核对。',
+          description: '填写本题要检查的所有 behavior 条件编号，含每次都要满足的格式等要求。',
         },
         prompt: str,
         expected: str,
@@ -184,12 +185,15 @@ export function caseTool(
       if (!row) throw new Error('验收任务与执行记录不一致。')
       if (!(space.candidate ? row.candidateVerdict : row.originalVerdict)) await runner.execute(row)
       signal.throwIfAborted()
-      recordResults(run, space)
-      const proof = space.proofs.find((p) => p.kind === 'comparison' && p.comparison === task.comparison)!
-      // A mixed case may only replay a condition that a different task has
-      // already checked independently. Do not ask for a third example.
+      recordResults(run, space, { comparison: task.comparison, operationId: currentActivity()?.operationId })
+      const index = proofIndex(run, space)
+      const proof = index.find((p) => p.kind === 'comparison' && p.comparison === task.comparison)!
       const verified = new Set(
-        proofIndex(run, space).flatMap((p) => (p.status === 'pass' ? (p.independentFor ?? []) : [])),
+        index.flatMap((p) =>
+          p.status === 'pass' && (space.candidate ? p.candidate : p.original) === 'pass'
+            ? (p.independentFor ?? [])
+            : [],
+        ),
       )
       // Let the private evaluator localize a failed text check in the same
       // turn. File contents and execution details stay behind inspect_execution.
@@ -211,7 +215,7 @@ export function caseTool(
         remainingConditions: controls
           .filter(
             (c) =>
-              !c.noNewCase &&
+              !c.stopReason &&
               !verified.has(c.id) &&
               !(proof.status === 'fail' && proof.conditionIds.includes(c.id)),
           )

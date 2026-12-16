@@ -49,6 +49,7 @@ export function requestRevision(run: Run): boolean {
     candidate,
     feedback,
     comparisons,
+    ...(run.coverage && { coverage: run.coverage }),
     ...(run.acceptance && { acceptance: run.acceptance }),
     ...(run.evaluationPlan && { evaluationPlan: run.evaluationPlan }),
   })

@@ -255,7 +255,7 @@ export function acceptanceResources({ run, space, request, codexBin, log }: Opti
   const check = session.tools.find((t) => t.name === 'check_evidence')!
   const inspect = check.execute
   check.description +=
-    ' 默认只展示摘要或短片段，完整原文用 read_source 分段读。可传来源条件 conditionIds，将可用摘要、原件或片段记录为独立核对材料。不能证明交付组件实际采用或引用过该资料。'
+    ' 默认只展示摘要或短片段，完整原文用 read_source 分段读。可传关联条件 conditionIds，将可用摘要、原件或片段记录为独立核对材料。不能证明交付组件实际采用或引用过该资料。'
   check.parameters.properties = {
     ...(check.parameters.properties as object),
     conditionIds: { ...ids, minItems: 1 },
@@ -266,10 +266,10 @@ export function acceptanceResources({ run, space, request, codexBin, log }: Opti
       (!Array.isArray(conditionIds) ||
         !conditionIds.length ||
         new Set(conditionIds).size !== conditionIds.length ||
-        !conditionIds.every((id) => space.conditions.some((c) => c.id === id && c.kind === 'source')) ||
+        !conditionIds.every((id) => space.conditions.some((c) => c.id === id)) ||
         Object.keys(args).some((key) => key !== 'evidenceId'))
     )
-      return { error: '请使用本轮已有且不重复的来源条件编号。' }
+      return { error: '请使用本轮已有且不重复的验收条件编号。' }
     const result = (await inspect(args)) as Args
     signal.throwIfAborted()
     if (unsafe(result)) return invalid
@@ -277,7 +277,7 @@ export function acceptanceResources({ run, space, request, codexBin, log }: Opti
     const data = evidencePreview(result)
     if (conditionIds === undefined) return data
     const item = state.evidence.find((e) => e.id === args.evidenceId)
-    if (!item || item.kind === 'analysis') return { error: '来源条件仅可关联摘要、原件或原文片段。' }
+    if (!item || item.kind === 'analysis') return { error: '请关联摘要、原件或原文片段。' }
     const proof = recordProof(
       space,
       {

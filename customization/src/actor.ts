@@ -26,7 +26,7 @@ export type ActorInput = {
   harnessBin?: string
   signal: AbortSignal
   model: Model
-  onActivity: (text: string) => void
+  onActivity: import('./activity.ts').Progress
 }
 
 type ActorResult = Omit<Answer, 'durationMs'>
@@ -199,7 +199,7 @@ function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState
       if (!res.headersSent) res.writeHead(502)
       res.end()
     } finally {
-      progress?.end()
+      progress?.end(!!state.failure)
     }
   })
 }

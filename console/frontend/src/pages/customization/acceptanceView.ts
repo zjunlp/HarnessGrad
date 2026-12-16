@@ -1,14 +1,15 @@
-import type { Comparison } from '../../../../../customization/contract';
-import { conditionTitle, type AcceptanceCondition, type AcceptanceProof, type AcceptanceSpace } from '../../../../../customization/src/acceptance-contract.ts';
+import type { Comparison, Run } from '../../../../../customization/contract';
+import type { AcceptanceCondition, AcceptanceProof, AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
 
-export function evidenceScope(row: Comparison, condition: AcceptanceCondition | undefined, independent: boolean) {
-  if (row.source === 'history') return 'replay';
+// The review can link a condition to the measured answer after the task was
+// written. Use the coverage saved for this version, including those links.
+export function evidenceScope(row: Comparison, number: number, coverage: Run['coverage'], requirement?: string) {
   if (row.kind === 'development') return 'public';
-  if (row.kind !== 'validation' || condition?.kind !== 'behavior') return 'other';
-  const title = conditionTitle(condition);
-  const review = row.review;
-  if (!review?.covers?.includes(title)) return 'other';
-  if (review.independentCoverage && !review.independentCoverage.includes(title)) return 'replay';
+  if (row.source === 'history') return 'replay';
+  if (row.kind !== 'validation') return 'other';
+  if (row.review?.status === 'overlap') return 'replay';
+  const independent = coverage?.some(r =>
+    (requirement === undefined || r.requirement === requirement) && r.independent.includes(number));
   return independent ? 'independent' : 'other';
 }
 

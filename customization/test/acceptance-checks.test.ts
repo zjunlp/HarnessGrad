@@ -6,6 +6,12 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Run, Skill } from '../contract.ts'
 import { acceptanceChecks } from '../src/acceptance-checks.ts'
+import {
+  acceptanceCoverage,
+  assessConditions,
+  proofIndex,
+  recordResults,
+} from '../src/acceptance-evidence.ts'
 import type { AcceptanceProof, AcceptanceSpace } from '../src/acceptance-contract.ts'
 import { researchEvidence } from '../src/research-evidence.ts'
 
@@ -220,6 +226,7 @@ test('catalog evidence only reports completed author reads and keeps the selecte
     { tool: 'read_skill_file', at: 2, catalogId: 'old@1', path: 'guide.md' },
   ])
   assert.equal(report.proof.status, 'uncertain')
+  assert.equal(report.proof.authorActivity, true)
   assert.doesNotMatch(JSON.stringify(report), /private-|Never auto-execute/)
   assert.deepEqual(await call('inspect_research', args), report)
   assert.equal(space.proofs.length, 1)
@@ -332,6 +339,7 @@ test('research inspection lists sources but records only verified author actions
   const args = { sourceId: source.id, conditionIds }
   const result = await call('inspect_research', args)
   assert.equal(result.actor, 'planner')
+  assert.equal(result.proof.authorActivity, true)
   assert.equal(result.phase, 'agent')
   assert.equal(result.status, 'succeeded')
   assert.deepEqual(
@@ -423,6 +431,59 @@ print(len(inputs['input.bin']))`
     assert.deepEqual(run, original)
   },
 )
+
+test('a Python check inherits the measured answer scope and keeps its own failure', native, async (t) => {
+  const { call, space, run } = fixture(t)
+  const row = run.comparisons![0]
+  delete row.check.fileTask
+  row.review = { status: 'accept', reason: 'reviewed', covers: [], novelCoverage: [] }
+  row.candidateVerdict = { status: 'pass', reason: 'task passed' }
+  space.conditions[0].kind = 'behavior'
+  recordResults(run, space)
+  const assess = (proof: AcceptanceProof, status = 'passed') =>
+    assessConditions(
+      run,
+      space,
+      [{ id: 'c1', status, proofIds: [proof.id], reason: 'length check' }],
+      'complete',
+    )
+  const args = { conditionIds, code: 'print(len(output))', expected: '4\n' }
+
+  const view = await call('inspect_execution', { conditionIds, comparison: 1 })
+  assert.ok(assess(view.proof).error)
+  const files = await call('verify_python', { ...args, code: 'print(len(components))', expected: '1\n' })
+  assert.equal(files.proof.status, 'pass')
+  assert.ok(assess(files.proof).error)
+  const good = await call('verify_python', { ...args, comparison: 1 })
+  assert.equal(good.proof.status, 'pass')
+  assert.equal(assess(good.proof).error, undefined)
+  assert.deepEqual(space.conditions[0].proofIds, [good.proof.id, space.proofs[0].id])
+  assert.deepEqual(space.proofs[0].conditionIds, [])
+  assert.deepEqual(proofIndex(run, space).at(-1)?.independentFor, ['c1'])
+  assert.deepEqual(acceptanceCoverage(run, space)[0].independent, [1])
+
+  for (const source of ['history', 'agent'] as const) {
+    row.source = source
+    row.kind = source === 'agent' ? 'development' : 'validation'
+    assert.ok(assess(good.proof).error)
+    assert.deepEqual(acceptanceCoverage(run, space)[0].independent, [])
+  }
+  row.kind = 'validation'
+  row.source = 'user'
+  assert.equal(assess(good.proof).error, undefined)
+  const bad = await call('verify_python', {
+    ...args,
+    comparison: 1,
+    code: 'print(output.isupper())',
+    expected: 'True\n',
+  })
+  assert.equal(bad.proof.status, 'fail')
+  assert.deepEqual(assessConditions(run, space, [], 'complete').pending, ['c1'])
+  assert.ok(assess(good.proof).error)
+  assert.equal(assess(bad.proof, 'failed').error, undefined)
+  assert.equal(space.proofs[0].status, 'pass')
+  assert.equal(acceptanceCoverage(run, space)[0].status, 'failed')
+})
 
 test('portable probes preserve sibling imports and data without treating data as code', native, async (t) => {
   const { run, space, open } = fixture(t)
@@ -538,6 +599,7 @@ test('compares only successfully inspected originals from this run and never acc
     added: ['scripts/report.py', 'scripts/helper.py'],
   })
   assert.equal(report.proof.status, 'uncertain')
+  assert.equal(report.proof.authorActivity, true)
   assert.doesNotMatch(JSON.stringify(space.proofs), /private-host-path/)
   const removed = await call('inspect_component', { ...args, path: 'old-file' })
   assert.equal(removed.text, 'gone')

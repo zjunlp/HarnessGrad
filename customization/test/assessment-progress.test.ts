@@ -69,13 +69,13 @@ test('a failed submission keeps valid opinions across a restart and accepts just
     [pass('C1', 'V1P1'), pass('C2', 'V1P1', 'V1P2', 'V1P3'), pass('C3', 'V1P4')],
     'complete',
   )
-  assert.match(partial.error!, /C2 .*inspect_research/)
+  assert.match(partial.error!, /C2 .*查阅记录/)
   assert.deepEqual(partial.saved, ['C1', 'C3'])
   assert.deepEqual(partial.pending, ['C2'])
   assert.deepEqual(space.conditions[0].proofIds, [citation])
   assert.deepEqual(conditionView(space, space.conditions[0]).proofIds, ['V1P1'])
   assert.equal(acceptanceCoverage(run, space)[0].status, 'unverified')
-  const receipt = proof('inspect_research', ['C2'])
+  const receipt = proof('inspect_research', ['C2'], { authorActivity: true })
   const restored = JSON.parse(JSON.stringify(run)) as Run
   const resumed = workspace(restored, false)
   assert.deepEqual(assessConditions(restored, resumed, [pass('C2', 'V1P5')], 'complete'), {
@@ -87,9 +87,9 @@ test('a failed submission keeps valid opinions across a restart and accepts just
   assert.deepEqual(assessConditions(restored, resumed, [], 'complete'), { saved: [], pending: [] })
 })
 
-test('a later failed script invalidates its saved pass even if also linked to a source', () => {
+test('a later failed check reopens all linked passes until the evaluator locates the defect', () => {
   const { run, space, proof } = fixture()
-  proof('inspect_research', ['C2'])
+  proof('inspect_research', ['C2'], { authorActivity: true })
   const saved = assessConditions(
     run,
     space,
@@ -100,14 +100,19 @@ test('a later failed script invalidates its saved pass even if also linked to a 
   proof('probe_script', ['C1', 'C3'], { status: 'fail' })
   const later = assessConditions(run, space, [], 'complete')
   assert.match(later.error!, /C3 有未通过/)
-  assert.deepEqual(later.pending, ['C3'])
+  assert.deepEqual(later.pending, ['C1', 'C3'])
   assert.deepEqual(
     space.conditions.map((c) => c.status),
-    ['passed', 'passed', 'missing'],
+    ['missing', 'passed', 'missing'],
   )
   assert.equal(space.conditions[2].reason, undefined)
   assert.deepEqual(
-    assessConditions(run, space, [{ ...pass('C3', 'V1P6'), status: 'failed' }], 'complete').pending,
+    assessConditions(
+      run,
+      space,
+      [pass('C1', 'V1P1'), { ...pass('C3', 'V1P6'), status: 'failed' }],
+      'complete',
+    ).pending,
     [],
   )
   assert.equal(space.conditions[2].status, 'failed')
@@ -122,6 +127,6 @@ test('a guessed proof from this model turn, a different version, or an unrelated
   assert.match(assessConditions(run, space, [pass('C1', 'V1P1', 'V1P4')], 'record').error!, /未关联/)
   assert.match(assessConditions(run, space, [pass('C9', 'V1P1')], 'complete').error!, /未知/)
   const other = { ...structuredClone(space), candidate: 2 }
-  assert.match(assessConditions(run, other, [edit], 'record').error!, /证据编号/)
-  assert.deepEqual(assessConditions(run, other, [pass('C3', 'V2P4')], 'record').saved, ['C3'])
+  assert.throws(() => assessConditions(run, other, [edit], 'record'), /选定版本/)
+  assert.match(assessConditions(run, space, [pass('C3', 'V2P4')], 'record').error!, /证据编号/)
 })

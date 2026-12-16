@@ -3,9 +3,9 @@ import { checkPublicTerms, publicTerms, researchSecret, safeOutbound } from './r
 import { webSearch, publicUrl, search, work } from './research-client.ts'
 import { searchPages } from './research-pages.ts'
 import { searchSelection, type SearchConfig } from './search-config.ts'
-import type { ResearchFinding, ResearchJob, Source } from '../contract.ts'
+import type { ResearchFinding, Source } from '../contract.ts'
 import { analysisTool, type AnalysisFile } from './analysis-tool.ts'
-import { researchJobs, type CancellableTool } from './research-jobs.ts'
+import { researchJobs, type CancellableTool, type JobListener } from './research-jobs.ts'
 import { researchEvidence, type AnalysisEvidence } from './research-evidence.ts'
 import { researchFindings } from './research-findings.ts'
 import { download, passage } from './research-files.ts'
@@ -399,7 +399,7 @@ type SessionInput = ResearchInput & {
   onAnalysis?: (args: Record<string, unknown>, value: unknown) => unknown
   findings?: ResearchFinding[]
   onFinding?: (entry: ResearchFinding) => void
-  onJob?: (job: ResearchJob) => void
+  onJob?: JobListener
   onEvidence?: (entry: AnalysisEvidence) => void
 }
 

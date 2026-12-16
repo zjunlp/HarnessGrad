@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { useI18n } from '../../core/preferences';
+import { useResource } from '../../core/resources';
 import type { Run, ResearchEvidence, Source } from '../../../../../customization/contract';
-import type { AcceptanceCondition, AcceptanceProof, AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
+import type { AcceptanceCheck, AcceptanceCondition, AcceptanceProof, AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
 import { SavedPassage, SourceLink } from './CustomizationFindings';
 import { evidenceScope, groupEvidence } from './acceptanceView';
 import { caseId, reviewComplete, showCase } from './caseLinks';
+import { runsPath } from './service';
 
-type Props = { run: Run; space: AcceptanceSpace; round?: number };
+type Props = { run: Run; space: AcceptanceSpace; round?: number; standalone?: boolean };
 type Translate = ReturnType<typeof useI18n>['t'];
 
 function evidenceLabel(kind: string, t: Translate) {
@@ -22,6 +24,98 @@ function evidenceLabel(kind: string, t: Translate) {
     review: t('Reviewer assessment', '验收判断'),
   };
   return Object.hasOwn(labels, kind) ? labels[kind] : t('Check', '核对记录');
+}
+
+function phaseLabel(status: AcceptanceSpace['status'], t: Translate) {
+  return {
+    preparing: t('Preparing checks', '正在准备核对'), prepared: t('Checks prepared', '已准备好核对任务'),
+    running: t('Checking results', '正在核对结果'), completed: t('Review complete', '本轮核对结束'),
+    waiting: t('Needs your input', '需要你确认'),
+  }[status];
+}
+
+function ProgressCounts({ space, compact = false }: { space: AcceptanceSpace; compact?: boolean }) {
+  const { t } = useI18n();
+  const progress: NonNullable<AcceptanceSpace['progress']> = space.progress ?? {
+    conditions: space.conditions.length, cases: space.cases.length, proofs: space.proofs.length,
+  };
+  return <div className="flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
+    {compact && <strong className="font-medium text-ink">{t('Acceptance', '需求验收')} / {phaseLabel(space.status, t)}</strong>}
+    {compact && progress.reviewed != null && progress.conditions > 0
+      ? <span>{t('Conditions reviewed', '已提交验收意见')} {progress.reviewed}/{progress.conditions}</span>
+      : <span>{t('Conditions', '核对条件')} {progress.conditions}</span>}
+    {!compact && <span>{t('Planned cases', '计划用例')} {progress.cases}</span>}
+    {progress.reviewedCases != null && <span>{t('Case review passed', '验题通过')} {progress.reviewedCases}</span>}
+    {progress.rejectedDrafts != null && (!compact || progress.rejectedDrafts > 0) &&
+      <span>{t('Drafts returned', '退回题稿')} {progress.rejectedDrafts}</span>}
+    {progress.executedCases != null && <span>{t('Answers received', '已收到答卷')} {progress.executedCases}</span>}
+    {progress.gradedCases != null && <span>{t('Cases graded', '已判定用例')} {progress.gradedCases}</span>}
+    {!compact && <span>{t('Evidence records', '依据记录')} {progress.proofs}</span>}
+    {progress.lastKind && <span>{t('Latest check', '最近核对')} / {evidenceLabel(progress.lastKind, t)}</span>}
+  </div>;
+}
+
+export function AcceptanceProgress({ run }: { run: Run }) {
+  if (!run.acceptance || reviewComplete(run.stage)) return null;
+  return <ProgressCounts space={run.acceptance} compact />;
+}
+
+function CheckDetails({ run, round, proof }: Pick<Props, 'run' | 'round'> & { proof: AcceptanceProof }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const url = runsPath + '/' + encodeURIComponent(run.id) + '/acceptance/' + (round ?? 0) +
+    '/checks/' + encodeURIComponent(proof.id);
+  const check = useResource<AcceptanceCheck>(open ? url : null);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="text-accent-ink">{t('Check and output', '查看检查方式与输出')}</summary>
+    {open && (check.data ? <div className="mt-2 grid min-w-0 gap-1.5">
+      {check.data.code && <pre className="max-h-64 overflow-auto rounded-md bg-panel p-2" tabIndex={0}>
+        <code>{check.data.code}</code>
+      </pre>}
+      {check.data.script && <code className="break-all">{check.data.script}</code>}
+      <div className="grid min-w-0 gap-1 text-muted">
+        <span>{t('Expected stdout', '预期标准输出')}</span>
+        <code className="max-h-40 overflow-auto whitespace-pre-wrap break-all text-ink">{JSON.stringify(check.data.expected)}</code>
+        <span>{t('Actual stdout', '实际标准输出')}</span>
+        {check.data.stdout === undefined ? t('No output recorded', '未记录输出') :
+          <code className="max-h-40 overflow-auto whitespace-pre-wrap break-all text-ink">{JSON.stringify(check.data.stdout)}</code>}
+      </div>
+    </div> : check.error ? <p className="text-muted">
+      {t('Execution details unavailable', '执行详情不可用')}
+      <button type="button" className="ms-2 text-accent-ink" onClick={check.refresh}>{t('Retry', '重试')}</button>
+    </p> : <span role="status">{t('Loading…', '正在读取…')}</span>)}
+  </details>;
+}
+
+function CaseDesign({ run, space, round }: Props) {
+  const { t } = useI18n();
+  if (!space.cases.length) return null;
+  const rows = round ? run.rounds?.[round - 1]?.comparisons : run.comparisons;
+  const stages = { input: t('Input', '设计输入'), answer: t('Expected answer', '推导预期'), review: t('Case review', '验题') };
+  return <details className="min-w-0 text-xs">
+    <summary className="text-accent-ink">{t('Case design and revisions', '用例设计与返工')} ({space.cases.length})</summary>
+    <ol className="mt-2 grid min-w-0 gap-3 rounded-lg bg-inset p-3">
+      {space.cases.map(item => {
+        const target = item.comparison && rows?.[item.comparison - 1] && caseId(item.comparison, round);
+        const result = item.comparison && space.proofs.find(p => p.kind === 'comparison' && p.comparison === item.comparison);
+        return <li key={item.id} className="grid min-w-0 gap-1">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <strong className="font-medium">{item.id} / {item.purpose}</strong>
+            {target ? <button type="button" aria-controls={target} className="text-accent-ink hover:underline"
+              onClick={() => showCase(target)}>{t('Case', '用例')} {item.comparison}</button>
+              : <span className="text-muted">{t('No linked case', '未关联执行用例')}</span>}
+          </div>
+          <p className="text-muted">{t('Planned conditions', '计划核对')} {item.conditionIds.join(', ')}
+            {result && <span className="ms-3">{t('Confirmed coverage', '验题确认覆盖')} {result.conditionIds.join(', ') || '—'}</span>}
+          </p>
+          {item.rejections?.map(({ stage, reason }, i) => <p key={i} className="whitespace-pre-wrap">
+            <span className="me-2 text-muted">{t('Returned', '退回')} {i + 1} / {stages[stage]}</span>
+            {reason ?? t('Details unavailable', '详情不可用')}
+          </p>)}
+        </li>;
+      })}
+    </ol>
+  </details>;
 }
 
 function SourceRecord({ run, source, item, version }: {
@@ -44,7 +138,7 @@ function SourceRecord({ run, source, item, version }: {
   </details>;
 }
 
-function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 'round'> &
+export function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 'round'> &
   { proofs: AcceptanceProof[]; condition?: AcceptanceCondition }) {
   const { t } = useI18n();
   if (!proofs.length) return null;
@@ -59,7 +153,7 @@ function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 'round'
       if (!materials.has(id)) materials.set(id, proof);
     }
   }
-  const cases = round ? run.rounds?.[round - 1]?.comparisons : run.comparisons;
+  const report = round ? run.rounds?.[round - 1] : run;
   const labels = {
     pass: t('Passed', '通过'), fail: t('Failed', '未通过'),
     uncertain: t('Inconclusive', '未判定'), error: t('Check error', '核对出错'),
@@ -69,10 +163,9 @@ function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 'round'
     return <ul className="mt-1 grid min-w-0 gap-2 rounded-lg bg-inset p-3">
       {items.map(proof => {
         const number = proof.comparison;
-        const row = number && cases?.[number - 1];
+        const row = number && report?.comparisons?.[number - 1];
         const target = number && caseId(number, round);
-        const scope = row && evidenceScope(row, condition, !!(!round && number && run.coverage?.some(r =>
-          r.requirement === condition?.requirement && r.independent.includes(number))));
+        const scope = row && evidenceScope(row, number, report?.coverage, condition?.requirement);
         const observation = proof.status === 'uncertain' && (proof.kind.startsWith('inspect_') || proof.kind === 'check_evidence');
         return <li key={proof.id} className="grid min-w-0 gap-1">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -88,6 +181,7 @@ function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 'round'
             </button>}
           </div>
           <p className="whitespace-pre-wrap text-muted">{proof.summary}</p>
+          {proof.hasCheck && <CheckDetails run={run} round={round} proof={proof} />}
           {proof.sourceEvidenceIds?.map(id => {
             if (materials.get(id) !== proof) return null;
             const item = run.evidence?.find(e => e.id === id);
@@ -121,27 +215,20 @@ function ConditionStatus({ status, deferred }: { status: AcceptanceCondition['st
     (status === 'passed' ? 'text-ok' : status === 'failed' ? 'text-bad' : 'text-warn')}>{label}</span>;
 }
 
-export function CustomizationAcceptance({ run, space, round }: Props) {
+export function CustomizationAcceptance({ run, space, round, standalone }: Props) {
   const { t } = useI18n();
   const [attentionOnly, setAttentionOnly] = useState(false);
   // Keep all free-form evidence out of the DOM until revision is over,
   // including evidence from previous rounds and collapsed sections.
   const results = reviewComplete(run.stage) && space.status === 'completed' ? groupEvidence(space) : undefined;
   const mixed = results && results.passed > 0 && results.passed < space.conditions.length;
-  const progress: NonNullable<AcceptanceSpace['progress']> = space.progress ?? {
-    conditions: space.conditions.length, cases: space.cases.length, proofs: space.proofs.length,
-  };
-  const phase = {
-    preparing: t('Preparing checks', '正在准备核对'), prepared: t('Checks prepared', '已准备好核对任务'),
-    running: t('Checking results', '正在核对结果'), completed: t('Review complete', '本轮核对结束'),
-    waiting: t('Needs your input', '需要你确认'),
-  }[space.status];
+  const progress = space.progress;
   const kind = {
     behavior: t('Behavior', '实际表现'), artifact: t('Deliverable', '交付文件'),
     source: t('Source', '引用来源'), execution: t('Task execution', '答题执行记录'),
     research: t('Source access during customization', '定制时查阅或下载资料'),
   };
-  return <details id={round ? undefined : 'customization-acceptance'} data-acceptance={space.status}
+  return <details id={round ? undefined : 'customization-acceptance'} data-acceptance={space.status} open={standalone}
     className="customization-goal-details min-w-0 text-sm">
     <summary className="text-accent-ink">
       {t('Acceptance review', '需求验收')}
@@ -155,8 +242,8 @@ export function CustomizationAcceptance({ run, space, round }: Props) {
         </span>
         {!!results.failed && <span className="ms-3 text-xs text-bad">{t('Failed', '未通过')} {results.failed}</span>}
         {!!results.unresolved && <span className="ms-3 text-xs text-warn">{t('Unresolved', '待确认')} {results.unresolved}</span>}
-      </> : <span className="ms-3 text-xs text-muted">{phase}</span>}
-      {!results && progress.reviewed != null && progress.conditions > 0 &&
+      </> : <span className="ms-3 text-xs text-muted">{phaseLabel(space.status, t)}</span>}
+      {!results && progress?.reviewed != null && progress.conditions > 0 &&
         <span className="ms-3 inline-block text-xs text-muted tabular-nums">
           {t('Conditions reviewed', '已提交验收意见')} {progress.reviewed}/{progress.conditions}
         </span>}
@@ -164,16 +251,13 @@ export function CustomizationAcceptance({ run, space, round }: Props) {
     <div className="mt-2 grid min-w-0 gap-2 text-ink">
       {space.status === 'waiting' && run.stage === 'waiting' && space.question && space.question !== run.question &&
         <p className="whitespace-pre-wrap text-warn">{space.question}</p>}
+      <ProgressCounts space={space} />
       {!results ? <>
-        <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted tabular-nums">
-          <span>{t('Conditions', '核对条件')} {progress.conditions}</span>
-          <span>{t('Planned cases', '计划用例')} {progress.cases}</span>
-          <span>{t('Evidence records', '依据记录')} {progress.proofs}</span>
-        </p>
         <p className="text-xs text-muted">{t('Validation inputs and evidence stay private until the run is complete.',
           '运行完成后可查看验收用例和核对依据。')}</p>
       </> : <>
         {space.summary && space.summary !== run.conclusion && <p className="whitespace-pre-wrap">{space.summary}</p>}
+        <CaseDesign run={run} space={space} round={round} />
         {space.deferred && space.deferred.length > 0 && <p className="text-muted">{t(
           `Returned for revision after a confirmed failure. Conditions left to check: ${space.deferred.length}.`,
           `已确认问题并交回修改。本版还有 ${space.deferred.length} 项尚未核对。`,
@@ -193,6 +277,7 @@ export function CustomizationAcceptance({ run, space, round }: Props) {
                 key={condition.id} data-condition={condition.status}>
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <ConditionStatus status={condition.status} deferred={space.deferred?.includes(condition.id)} />
+                  <span className="text-xs text-muted">{condition.id}</span>
                   {condition.description !== requirement && <span className="min-w-0 flex-[1_1_18rem] whitespace-pre-wrap">
                     {condition.description}
                   </span>}
@@ -201,10 +286,13 @@ export function CustomizationAcceptance({ run, space, round }: Props) {
                   <span className="me-2 text-xs">{condition.kind ? kind[condition.kind] : t('Method', '核对方式')}</span>{condition.method}
                 </p>
                 {condition.reason && <p className="whitespace-pre-wrap">{condition.reason}</p>}
-                {condition.kind === 'research' && !proofs.some(proof => proof.kind === 'inspect_research') &&
+                {condition.stopReason && <p className="whitespace-pre-wrap text-muted">
+                  <span className="me-2 text-xs">{t('Why testing stopped', '停止补测原因')}</span>{condition.stopReason}
+                </p>}
+                {condition.kind === 'research' && !proofs.some(proof => proof.authorActivity) &&
                   <p className="text-xs text-warn">{t(
-                    'This condition has no record of the main agent reading or downloading the source during customization.',
-                    '此项未关联主 Agent 在定制时阅读或下载资料的记录。',
+                    'The linked evidence does not confirm that the main agent accessed the source during customization.',
+                    '现有依据未能确认主 Agent 在定制时查阅过相关资料。',
                   )}</p>}
                 <Evidence proofs={proofs} condition={condition} run={run} round={round} />
               </li>)}

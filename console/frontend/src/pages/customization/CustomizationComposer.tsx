@@ -26,8 +26,8 @@ type ComposerProps = Edit & {
 
 export function policyOptions(t: ReturnType<typeof useI18n>['t']) {
   return [
-    { value: 'independent', label: t('New scenarios', '独立验证'),
-      detail: t('Check for improvement on unseen cases.', '用未参与定制的新场景检验改善。') },
+    { value: 'independent', label: t('Independent validation', '独立验证'),
+      detail: t('Check for improvement on tasks held back during customization.', '用未参与定制的任务检验改善。') },
     { value: 'specified', label: t('Specified checks', '指定验收'),
       detail: t('Assess only the requirements you provide.', '只核对你给出的验收项和试用预期。') },
     { value: 'repair', label: t('Fix a failure', '修复错误'),

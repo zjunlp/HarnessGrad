@@ -49,7 +49,7 @@ test('offline script and execution checks can refer to public tasks without a co
           status: 'accept',
           reason: 'The new input checks the expected answer.',
           covers: ['PRIVATE task.（answer）'],
-          independentCoverage: ['PRIVATE task.（answer）'],
+          novelCoverage: [],
         },
       },
     ],
@@ -117,10 +117,22 @@ test('only behavior and legacy coverage get case warnings, including in mixed re
   ]
   for (const summarize of [originalSummary, resultSummary]) {
     const summary = summarize([trial, validation], 'independent', coverage)
+    assert.equal(summary.decision, 'review')
     assert.match(summary.limitations.join(''), /2 项行为要求只在已有场景核对过/)
     const filesOnly = summarize([trial], 'independent', [{ ...linked, kinds: ['artifact'] }])
     assert.equal(filesOnly.decision, 'review')
     assert.match(filesOnly.limitations.join(''), /未用新任务验证/)
     assert.doesNotMatch(filesOnly.limitations.join(''), /只在已有场景核对过/)
   }
+})
+
+test('unrelated independent improvement cannot supply evidence for another condition', () => {
+  const unrelated: Comparison = {
+    ...validation,
+    review: { status: 'accept', reason: 'different requirement', covers: [] },
+  }
+  assert.equal(resultSummary([trial, unrelated]).decision, 'review')
+  assert.equal(resultSummary([trial, unrelated], 'independent', [linked]).decision, 'review')
+  const checked = { ...linked, checks: [2], independent: [2] }
+  assert.equal(resultSummary([trial, unrelated], 'independent', [checked]).decision, 'recommend')
 })

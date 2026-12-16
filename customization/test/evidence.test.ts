@@ -80,7 +80,7 @@ function fixture(t: TestContext, overrides: Partial<Engines> = {}) {
       reports.push(text)
       checkpoint?.()
     })
-  return { run, open, reports }
+  return { run, open, reports, records }
 }
 
 function measured(c: Comparison): Comparison {
@@ -102,6 +102,52 @@ function csvTask(code: string, state = 'paid', dispatch = 'ship'): FileTask {
 function question(prompt: string, fileTask?: FileTask): Check {
   return { prompt, label: 'fixture', expected: 'hidden result', purpose: 'check', match: 'exact', fileTask }
 }
+
+test('independence follows reviewed inputs and provenance even without a new branch', () => {
+  const task: Comparison = {
+    kind: 'validation',
+    source: 'agent',
+    check: question('route orders', csvTask('A')),
+    review: { status: 'accept', reason: 'checked', covers: [goal], novelCoverage: [] },
+  }
+  const other: Comparison = { ...task, source: 'user', check: question('route orders', csvTask('B')) }
+  const copy = { ...task, check: { ...task.check, fileTask: csvTask('A', 'paid', 'another answer') } }
+  assert.deepEqual([...independentCases([task, copy, other])], [task, other])
+  const unlinked = { ...other, review: { ...other.review!, covers: [] } }
+  assert.ok(independentCases([unlinked]).has(unlinked))
+  for (const prior of [
+    { ...copy, kind: 'development' },
+    { ...copy, kind: 'regression' },
+    { ...copy, source: 'history' },
+    { ...copy, review: { ...task.review!, status: 'overlap' } },
+  ] satisfies Comparison[]) {
+    assert.equal(independentCases([task, prior]).size, 0)
+    assert.equal(independentCases([prior, task]).size, 0)
+  }
+})
+
+test('a previous run in the same project excludes development inputs and marks old measurements as history', async (t) => {
+  const { run, open, records } = fixture(t, {
+    reviewTask: async () => ({ status: 'accept', reason: 'checked', covers: [goal], novelCoverage: [] }),
+  })
+  delete run.projectId
+  records.put({
+    ...run,
+    id: 'earlier',
+    projectId: run.id,
+    comparisons: [
+      { kind: 'development', source: 'agent', check: question('public probe') },
+      measured({ kind: 'validation', source: 'agent', check: question('already measured') }),
+    ],
+  })
+  const prior = [question(run.trial!)]
+  run.validation = { prompt: 'public probe', expected: 'new answer' }
+  await assert.rejects(open().validation(prior), /重复/)
+  run.validation = { prompt: 'already measured', expected: 'new answer' }
+  const rows = await open().validation(prior)
+  assert.equal(rows[0].source, 'history')
+  assert.equal(independentCases(rows).size, 0)
+})
 
 test('the reviewer can flag a renamed record without changing a user-supplied check', async (t) => {
   let reviewed = 0
@@ -132,7 +178,7 @@ test('a new boundary can have the same output and still receive independent cove
     reviewTask: (input) =>
       reviewTask(input, async ({ context }) => {
         assert.equal((context as { inputs: Record<string, string> }).inputs['items.csv'], 'x\n2\n2')
-        return { ...accepted, covers: [1], independentCoverage: [1] }
+        return { ...accepted, covers: [1], novelCoverage: [1] }
       }),
   })
   run.goal = '取最大值，并列时只输出一次。'
@@ -146,7 +192,7 @@ test('a new boundary can have the same output and still receive independent cove
     requirements: [run.goal],
     check: question(run.trial, maximum('2\n2')),
   })
-  assert.deepEqual(next.review?.independentCoverage, [run.goal])
+  assert.deepEqual(next.review?.novelCoverage, [run.goal])
   assert.equal(independentCases([first, next]).has(next), true)
   assert.equal(independentCases([next, first, { ...first, check: next.check }]).size, 0)
   assert.equal(resultSummary([measured(first), measured(next)]).decision, 'recommend')
@@ -165,8 +211,8 @@ test('specified files need no extra call. Semantic review sees no prior key and 
         assert.equal(tool.name, 'submit_file_review')
         assert.doesNotMatch(JSON.stringify(context), /001,ship/)
         assert.match(JSON.stringify(context), /PRIVATE/)
-        assert.ok((tool.parameters.required as string[]).includes('independentCoverage'))
-        return { ...accepted, covers: [1, 3], independentCoverage: [3], note: 'PRIVATE' }
+        assert.ok((tool.parameters.required as string[]).includes('novelCoverage'))
+        return { ...accepted, covers: [1, 3], novelCoverage: [3], note: 'PRIVATE' }
       }),
   })
   run.fileTask = csvTask('001')
@@ -181,7 +227,11 @@ test('specified files need no extra call. Semantic review sees no prior key and 
   const [next] = await open().validation([first.check])
   assert.equal(next.review?.status, 'accept')
   assert.deepEqual(next.review?.covers, [requirements[0].requirement, requirements[2].requirement])
-  assert.deepEqual(next.review?.independentCoverage, [requirements[2].requirement])
+  assert.deepEqual(next.review?.novelCoverage, [requirements[2].requirement])
+  run.comparisons = [first, next].map(measured)
+  const coverage = assessCoverage(run)!
+  assert.deepEqual(coverage[0].independent, [2])
+  assert.deepEqual(coverage[2].independent, [2])
   assert.doesNotMatch(JSON.stringify(next.review), /PRIVATE/)
 })
 
@@ -250,8 +300,13 @@ test('planning grounds coverage in public requirements and resumes at the next u
     },
     reviewTask: (input) =>
       reviewTask(input, async () => {
-        const covers = input.check.prompt === 'HIDDEN-1' ? [1, 3] : [4]
-        return { ...accepted, prompt: 'accept', covers, independentCoverage: covers }
+        const first = input.check.prompt === 'HIDDEN-1'
+        return {
+          ...accepted,
+          prompt: 'accept',
+          covers: first ? [1, 2, 3] : [4],
+          novelCoverage: first ? [3] : [4],
+        }
       }),
   })
   const tasks = open()
@@ -272,7 +327,7 @@ test('planning grounds coverage in public requirements and resumes at the next u
     coverage.map((c) => [c.checks, c.independent, c.status]),
     [
       [[1, 2], [2], 'passed'],
-      [[1], [], 'passed'],
+      [[1, 2], [2], 'passed'],
       [[2], [2], 'passed'],
       [[3], [3], 'passed'],
     ],
@@ -284,7 +339,7 @@ test('planning grounds coverage in public requirements and resumes at the next u
   assert.equal(assessCoverage(resumed)!.at(-1)?.status, 'unverified')
   resumed.comparisons[1].candidateVerdict = { status: 'fail', reason: 'private combined task' }
   const unresolved = assessCoverage(resumed)!
-  assert.deepEqual(unresolved.map((c) => c.status), ['unverified', 'passed', 'unverified', 'unverified'])
+  assert.deepEqual(unresolved.map((c) => c.status), ['unverified', 'unverified', 'unverified', 'unverified'])
   assert.deepEqual(unresolved[0].checks, [1, 2])
   assert.equal(resultSummary(resumed.comparisons, 'independent', unresolved).decision, 'review')
   assert.ok(requestRevision(resumed))
@@ -333,7 +388,7 @@ for (const files of [false, true]) {
           assert.doesNotMatch(JSON.stringify(context), /hidden result|001,ship|DEVELOPMENT/)
           assert.match(JSON.stringify(context), /NEW-ANSWER/)
           if (calls.length === 4) return {} // A malformed review is not a rejection.
-          return { ...accepted, prompt: 'accept', covers: [2], independentCoverage: [2] }
+          return { ...accepted, prompt: 'accept', covers: [2], novelCoverage: [] }
         }),
     })
     if (files) run.fileTask = csvTask('001')
@@ -360,6 +415,8 @@ for (const files of [false, true]) {
     assert.equal(result.kind, 'validation')
     assert.equal(result.review?.status, 'accept')
     assert.deepEqual(result.review?.covers, [anchors[1]])
+    assert.deepEqual(result.review?.novelCoverage, [])
+    assert.ok(independentCases([result]).has(result))
     assert.deepEqual(calls, [author, solver, solver, reviewer, reviewer])
     assert.doesNotMatch(JSON.stringify(reports), /NEW-INPUT|NEW-ANSWER|DEVELOPMENT|hidden result|001,ship/)
   })
@@ -474,7 +531,7 @@ test('an impossible scenario returns to authoring, an incorrect answer only repe
           ...accepted,
           prompt: 'accept',
           covers: [1],
-          independentCoverage: [1],
+          novelCoverage: [1],
           answer: calls.length === 5 ? 'revise' : 'accept',
           reason: 'reviewer note',
         }
@@ -599,28 +656,35 @@ test('file automation preserves declared evaluators and never sends binary conte
   assert.match(next.review!.reason, /二进制/)
 })
 
-test('planned file validation can vary the request when there are no attachments', async (t) => {
+test('a planned file task without attachments can verify a known branch using another request', async (t) => {
   const calls: string[] = []
   const { run, open, reports } = fixture(t, {
-    planEvidence: (input) => planEvidence(input, async () => ({ requirements, targets: [targets[0]] })),
+    planEvidence: (input) =>
+      planEvidence(input, async () => ({
+        requirements,
+        targets: [{ purpose: 'several paid parcels', requirements: [2] }],
+      })),
     createTask: (input) =>
       createTask(input, async ({ tool }) => {
         calls.push(tool.name)
-        if (tool.name === 'submit_file_inputs') return { prompt: '  PRIVATE refund\n' }
-        return { outputs: { 'out.txt': 'hold' } }
+        if (tool.name === 'submit_file_inputs') return { prompt: '  PRIVATE paid parcels X and Y\n' }
+        return { outputs: { 'out.txt': 'X ship\nY ship' } }
       }),
     reviewTask: (input) =>
       reviewTask(input, async ({ tool }) => {
         calls.push(tool.name)
-        return { ...accepted, covers: [3], independentCoverage: [3] }
+        return { ...accepted, covers: [2], novelCoverage: [] }
       }),
   })
   run.fileTask = { inputs: {}, outputs: { 'out.txt': 'ship' } }
   const tasks = open()
   const first = await tasks.trial()
   const [row] = await tasks.validation([first.check])
-  assert.equal(row.check.prompt, '  PRIVATE refund\n')
-  assert.deepEqual(row.review?.independentCoverage, [requirements[2].requirement])
+  assert.equal(row.check.prompt, '  PRIVATE paid parcels X and Y\n')
+  assert.deepEqual(row.review?.novelCoverage, [])
+  assert.equal(run.evaluationPlan?.targets[0].status, 'verified')
+  run.comparisons = [first, row].map(measured)
+  assert.deepEqual(assessCoverage(run)?.[1].independent, [2])
   assert.deepEqual(calls, ['submit_file_inputs', 'submit_file_outputs', 'submit_file_review'])
   assert.doesNotMatch(JSON.stringify(reports), /PRIVATE|hold/)
 })
@@ -655,9 +719,9 @@ for (const attached of [false, true]) {
             assert.doesNotMatch(JSON.stringify(context), /OLD-ANSWER/)
             const { prompt } = context as { prompt: string }
             if (prompt === 'PRIVATE reworded')
-              return { ...accepted, independence: 'revise', covers: [1], independentCoverage: [] }
+              return { ...accepted, independence: 'revise', covers: [1], novelCoverage: [] }
             assert.ok(prompts.includes(prompt))
-            return { ...accepted, covers: [1], independentCoverage: [1] }
+            return { ...accepted, covers: [1], novelCoverage: [1] }
           }),
       })
       run.goal = '生成收据'
@@ -717,7 +781,7 @@ for (const attached of [false, true]) {
         prompt: 'PRIVATE reworded',
         outputFiles: ['out'],
       })) as { error: string }
-      assert.match(rejected.error, /有区别/)
+      assert.match(rejected.error, /复用/)
       assert.deepEqual(calls, [
         'submit_file_inputs',
         'submit_file_outputs',

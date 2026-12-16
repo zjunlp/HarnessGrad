@@ -81,6 +81,7 @@ test('main session publishes each wait before the reply, including retries, with
   })
   assert.equal(run.stage, 'waiting')
   assert.deepEqual(run.usage, { calls: 1, input: 12, output: 3 })
+  assert.deepEqual(run.usageByWork, { planner: run.usage })
   assert.deepEqual(
     run.steps?.map((step) => step.tool),
     ['list_plugins', 'ask_user'],

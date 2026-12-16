@@ -204,6 +204,21 @@ test('answers stay separate, both actors receive the same input, export is verif
     ],
   )
   assert.doesNotMatch(visible.join(''), /new task/)
+  const spans = run.activities.filter(e => e.trace?.state === 'started')
+  const comparison = spans.filter(e => e.trace?.caseNo === 2)
+  assert.deepEqual(comparison.map(e => [e.role, e.trace?.work]), [
+    ['original', 'answer'], ['candidate', 'answer'], ['reviewer', 'grading'],
+  ])
+  assert.equal(new Set(comparison.map(e => e.trace?.operationId)).size, comparison.length)
+  for (const span of comparison) {
+    assert.equal(span.trace?.candidate, 1)
+    assert.ok(run.activities.some(e => e.trace?.operationId === span.trace?.operationId &&
+      e.trace?.state === 'completed' && e.role === span.role))
+  }
+  assert.doesNotMatch(JSON.stringify(comparison), /new task/)
+  const restore = spans.find(e => e.trace?.work === 'delivery')
+  assert.ok(restore?.trace?.operationId)
+  assert.ok(spans.some(e => e.trace?.work === 'answer' && e.trace.parentId === restore.trace?.operationId))
   assert.equal(run.restored, true)
   await assert.rejects(stat(installed), { code: 'ENOENT' })
   const archive = await app.inject({ url: run.downloadUrl! })
@@ -1320,8 +1335,11 @@ test('resume after pausing during a private answer keeps the frozen candidate, c
   assert.equal(paused.stage, 'paused')
   assert.equal(paused.phase, 'evaluation')
   assert.equal(paused.resumable, true)
-  assert.ok(paused.comparisons[1].original)
-  assert.equal(paused.comparisons[1].candidate, undefined)
+  assert.equal(paused.comparisons[1].kind, 'validation')
+  assert.doesNotMatch(JSON.stringify(paused), /new task/)
+  const saved = flow.records.get(id)!.comparisons![1]
+  assert.ok(saved.original)
+  assert.equal(saved.candidate, undefined)
   const before = visible.length
   flow.runtime.status.actor = 'different'
   assert.equal((await action('resume')).statusCode, 409)
@@ -1364,6 +1382,7 @@ test('resume a public trial in another service process from the saved candidate 
   const paused = flow.records.get(run.id)!
   assert.equal(paused.stage, 'paused')
   assert.equal(paused.selectedAttempt, 1)
+  assert.equal(paused.steps?.at(-1)?.outcome, 'interrupted')
   // A crash leaves the last pre-abort snapshot. Recovery must not call the model.
   flow.records.put({ ...paused, stage: 'comparing', resumedAt: paused.updatedAt })
   const records = new Records(db)
@@ -1640,7 +1659,6 @@ test('author can start a private preparation; reviewer supplements only the unco
       assert.deepEqual(one.remainingConditions, ['C2'])
       const first = reviewResult('C1', one.proof.id)
       const attempted = await call('submit_assessment', {
-        summary: 'premature',
         results: [first, reviewResult('C2', one.proof.id)],
       })
       assert.match(attempted.error, /C2/)
@@ -1649,7 +1667,6 @@ test('author can start a private preparation; reviewer supplements only the unco
       assert.deepEqual((await call('acceptance_state', {})).pendingOpinions, ['C2'])
       const two = await run('private-B', ['C2'])
       await call('submit_assessment', {
-        summary: '完成逐项复核',
         results: [reviewResult('C2', two.proof.id)],
       })
       assert.equal(session.isDone(), true)
@@ -1713,7 +1730,6 @@ test('only an observed failure returns the public requirement to the author; nex
         match: 'exact',
       })
       await call('submit_assessment', {
-        summary: 'private-summary',
         results: [reviewResult('C1', proof.id, n === 1 ? 'failed' : 'passed')],
       })
     },
@@ -1761,7 +1777,6 @@ test('a review interrupted after scoring resumes with proof and never asks the a
       const state = await call('acceptance_state', {})
       const proof = state.proofs.find((p: { comparison: number }) => p.comparison === 2)
       await call('submit_assessment', {
-        summary: '已测分流，编号证据不足',
         results: [reviewResult('C1', proof.id), reviewResult('C2', undefined, 'missing')],
       })
     },
@@ -1824,7 +1839,6 @@ test('a user check is reviewed once for the conditions it actually exercises, be
       })
       assert.ok(wrong.error)
       await call('submit_assessment', {
-        summary: '顺序已核对',
         results: [reviewResult('C1', measured.id), reviewResult('C2', second.proof.id)],
       })
     },
