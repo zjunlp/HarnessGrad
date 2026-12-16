@@ -435,8 +435,15 @@ def test_run_process_and_trace_share_the_timeline_in_desktop_themes(desktop, vis
     page.route('**/api/**', serve)
     page.goto(BASE + CUSTOMIZATION_PATH)
     expect(page.locator('html')).to_have_attribute('data-theme', theme)
-    page.locator('#customization-agent-toggle').click()
-    actions = page.locator('#customization-agent-steps .customization-timeline')
+    expect(page.locator('#hg-tab-overview')).to_have_attribute('aria-selected', 'true')
+    page.locator('#hg-tab-process').click()
+    actions = page.locator('.hg-process-list')
+    expect(page.locator('.hg-operation')).to_contain_text('Keep existing behavior.')
+    actions.locator('[data-status="error"]').click()
+    expect(page.locator('.hg-operation')).to_contain_text('example.org')
+    page.get_by_role('button', name='Issues only').click()
+    expect(actions.get_by_role('button')).to_have_count(1)
+    page.get_by_role('button', name='Issues only').click()
     expect(actions).to_contain_text('Keep existing behavior.')
     expect(actions).to_contain_text('example.org')
     marker_colors = {}
@@ -460,6 +467,74 @@ def test_run_process_and_trace_share_the_timeline_in_desktop_themes(desktop, vis
     expect(failure.get_by_text('Synthetic error detail')).to_be_visible()
     assert_no_page_overflow(page)
     visual_snapshot(page, width, theme, 'default', 'trace-timeline')
+
+
+def test_customization_process_pauses_following_history_and_applies_parallel_updates(desktop):
+    page = desktop
+    expect = playwright.expect
+    run = {**CUSTOMIZATION_RUN, 'stage': 'validating', 'steps': []}
+    start = run['updatedAt']
+    page.route(BASE + '/api/customization/runs/' + run['id'], lambda route: route.fulfill(json=run))
+    page.add_init_script('''window.EventSource = class {
+        constructor(url) { this.url = url; window.runEvents = this; }
+        close() { if (window.runEvents === this) window.runEvents = null; }
+    }''')
+    page.goto(BASE + CUSTOMIZATION_PATH)
+    page.wait_for_function('() => window.runEvents?.onmessage && window.runEvents.url.endsWith("/events?delta=1")')
+
+    def send(frame):
+        page.evaluate('''frame => window.runEvents.onmessage(
+            new MessageEvent("message", {data: JSON.stringify(frame)}))''', frame)
+
+    def append(sequence, offset, activities):
+        send({'kind': 'delta', 'id': run['id'], 'sequence': sequence, 'from': offset, 'activities': activities,
+              'changes': {'updatedAt': activities[-1]['at']}, 'unset': []})
+
+    def operation(offset, tool, state):
+        return {'at': start + offset, 'role': 'reviewer', 'text': tool,
+                'trace': {'operationId': tool, 'work': 'acceptance', 'tool': tool, 'state': state}}
+
+    initial = [{'at': start + i, 'role': 'service', 'text': f'Checkpoint {i}'} for i in range(50)]
+    initial.extend([operation(50, 'verify_python', 'started'), operation(51, 'inspect_execution', 'started')])
+    send({**run, 'activities': initial, 'updatedAt': initial[-1]['at']})
+    jobs = page.locator('.hg-live-job')
+    timeline = page.locator('.hg-process-list')
+    rows = timeline.get_by_role('button')
+    follow = page.get_by_role('button', name='Follow latest')
+    at_bottom = 'el => el.scrollHeight > el.clientHeight && Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1'
+    expect(jobs).to_have_count(2)
+    expect(timeline.locator('[data-status="live"]')).to_have_count(2)
+    expect(follow).to_have_attribute('aria-pressed', 'true')
+    assert timeline.evaluate(at_bottom)
+
+    position = timeline.evaluate('el => { el.scrollTop = el.scrollHeight / 3; return el.scrollTop; }')
+    expect(follow).to_have_attribute('aria-pressed', 'false')
+    updates = [operation(52, 'verify_python', 'completed'),
+               {'at': start + 53, 'role': 'service', 'text': 'New checkpoint while browsing'}]
+    append(1, len(initial), updates)
+    expect(rows.last).to_contain_text('New checkpoint while browsing')
+    expect(jobs).to_have_count(1)
+    expect(jobs).to_contain_text('Inspect an answer')
+    expect(timeline.locator('[data-tool="verify_python"]')).to_have_attribute('data-status', 'done')
+    expect(timeline.locator('[data-tool="inspect_execution"]')).to_have_attribute('data-status', 'live')
+    expect(follow).to_have_attribute('aria-pressed', 'false')
+    assert abs(timeline.evaluate('el => el.scrollTop') - position) <= 1
+
+    follow.click()
+    expect(follow).to_have_attribute('aria-pressed', 'true')
+    assert timeline.evaluate(at_bottom)
+    append(2, len(initial) + len(updates), [{'at': start + 54, 'role': 'service', 'text': 'Newest checkpoint'}])
+    expect(rows.last).to_contain_text('Newest checkpoint')
+    expect(rows.last).to_have_attribute('aria-pressed', 'true')
+    assert timeline.evaluate(at_bottom)
+
+    search = page.get_by_role('searchbox', name='Search activity')
+    search.fill('Checkpoint 17')
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text('Checkpoint 17')
+    search.fill('')
+    expect(rows.last).to_contain_text('Newest checkpoint')
+    expect(jobs).to_have_count(1)
 
 
 def test_command_panel_pointer_and_keyboard_share_one_active_result(desktop):

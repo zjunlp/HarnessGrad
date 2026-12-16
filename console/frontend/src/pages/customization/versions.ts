@@ -1,0 +1,121 @@
+import type { Answer, Attempt, Comparison, Run, Skill, Verdict } from '../../../../../customization/contract';
+import { comparisonOutcome } from '../../../../../customization/src/contrast-contract.ts';
+import { publicTrial } from './contrastView.ts';
+
+export interface VersionResult {
+  answer?: Answer;
+  verdict?: Verdict;
+  error?: string;
+  disputed?: boolean;
+}
+
+export interface Version {
+  revision: number;
+  attempt?: Attempt;
+  results: VersionResult[];
+}
+
+export interface Trial {
+  number: number;
+  row: Comparison;
+}
+
+function result(row: Comparison | undefined, side: 'original' | 'candidate'): VersionResult {
+  if (!row) return {};
+  return {
+    answer: row[side],
+    verdict: side === 'original' ? row.originalVerdict : row.candidateVerdict,
+    error: row.error,
+    disputed: !!row.review && !['accept', 'overlap'].includes(row.review.status),
+  };
+}
+
+export function versionGrid(run: Pick<Run, 'attempts' | 'comparisons' | 'reuseSkill'>) {
+  const attempts = run.attempts ?? [];
+  // A direct replay stores its answers on the run, not in the single attempt.
+  // Its first public trial may be labelled as an ablation.
+  const replay = run.reuseSkill && attempts.length === 1;
+  const trials: Trial[] = (run.comparisons ?? []).flatMap((row, index) =>
+    row.kind === 'development' || (replay && row.kind === 'ablation')
+      ? [{ row, number: index + 1 }] : []);
+  const roster = trials.map(trial => trial.row);
+  const versions: Version[] = [{ revision: 0, results: roster.map(row => result(row, 'original')) }];
+  attempts.forEach((attempt, index) => {
+    const results = roster.map((row, i) => result(
+      replay && !attempt.comparisons?.length ? row : publicTrial(attempt, roster, i), 'candidate'));
+    versions.push({ revision: index + 1, attempt, results });
+  });
+  return { trials, versions };
+}
+
+export function referenceRevision(run: Run, revision: number) {
+  const reference = run.attempts?.[revision - 1]?.hypothesis?.candidate
+    ?? run.contrasts?.find(item => item.candidate === revision)?.report.control;
+  return reference && reference !== revision && run.attempts?.[reference - 1] ? reference : 0;
+}
+
+export function versionPair(row: Comparison, left: VersionResult, right: VersionResult): Comparison {
+  return {
+    kind: row.kind, source: row.source, check: row.check, review: row.review,
+    original: left.answer, originalVerdict: left.verdict,
+    candidate: right.answer, candidateVerdict: right.verdict,
+    error: left.error || right.error,
+  };
+}
+
+export function cellStatus(row: Comparison, reference: VersionResult, value: VersionResult) {
+  if (value.error) return 'error';
+  if (!value.answer) return 'missing';
+  if (value.disputed || (row.review && !['accept', 'overlap'].includes(row.review.status))
+    || !value.verdict || value.verdict.status === 'uncertain') return 'unresolved';
+  if (reference === value || !reference.answer || reference.disputed || reference.error) return value.verdict.status;
+  const outcome = comparisonOutcome(versionPair(row, reference, value));
+  if (outcome === 'gain' || outcome === 'loss' || outcome === 'conflict') return outcome;
+  return value.verdict.status;
+}
+
+export type CellStatus = ReturnType<typeof cellStatus>;
+
+export function versionUsage(version: Version) {
+  const entries = (version.attempt?.skills ?? []).map(skill => ({
+    skill, reads: 0, succeeded: 0, failed: 0, unknown: 0,
+  }));
+  const byName = new Map(entries.map(entry => [entry.skill.name, entry]));
+  let answered = 0;
+  for (const { answer } of version.results) {
+    if (!answer) continue;
+    answered++;
+    // A successful MCP call can also appear in skillReads. It isn't a file read.
+    for (const name of new Set(answer.skillReads)) {
+      const item = byName.get(name);
+      if (item && item.skill.kind !== 'mcp') item.reads++;
+    }
+    for (const { component, status } of answer.executions ?? []) {
+      const item = byName.get(component);
+      if (item) item[status]++;
+    }
+  }
+  return { entries, answered };
+}
+
+function componentFiles(skills: Skill[]) {
+  const result = new Map<string, string>();
+  for (const skill of skills) {
+    result.set(skill.name + '/SKILL.md', skill.markdown);
+    for (const [path, content] of Object.entries(skill.files ?? {})) result.set(skill.name + '/' + path, content);
+  }
+  return result;
+}
+
+export function changedFiles(run: Run, from: Version, to: Version) {
+  // A previously delivered package can be the baseline. Its contents do not
+  // belong to this snapshot, so we cannot treat it as an empty installation.
+  if (!from.revision && (run.baselineId || run.omitSkill || run.variant)) return;
+  const before = componentFiles(from.attempt?.skills ?? []);
+  const after = componentFiles(to.attempt?.skills ?? []);
+  return [...new Set([...before.keys(), ...after.keys()])].sort().flatMap(path => {
+    const left = before.get(path);
+    const right = after.get(path);
+    return left === right ? [] : [{ path, left, right }];
+  });
+}

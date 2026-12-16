@@ -54,13 +54,6 @@
 
 .customization-output--candidate h3 { color: var(--accent-ink); }
 
-.customization-timeline {
-  --timeline-gap: .55rem;
-  --timeline-marker-size: .5rem;
-  --timeline-marker-offset: .4rem;
-  --timeline-gutter: 1.1rem;
-}
-
 #customization-skill-view { inline-size: min(46rem, 100%); }
 #customization-library-view { inline-size: min(46rem, 100%); }
 #customization-knowledge-view { inline-size: min(36rem, 100%); }

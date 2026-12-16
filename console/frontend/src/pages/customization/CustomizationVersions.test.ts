@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { runnerImport } from 'vite';
+import type { Attempt, Comparison, Run, Skill } from '../../../../../customization/contract';
+import { cellStatus, changedFiles, referenceRevision, versionGrid, versionPair, versionUsage } from './versions.ts';
+
+const { module: { CustomizationVersions, VersionSummary } } = await runnerImport<typeof import('./CustomizationVersions')>(
+  fileURLToPath(new URL('./CustomizationVersions.tsx', import.meta.url)), {
+    plugins: [{
+      name: 'versions-ssr',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id.endsWith('.css')) return '\0test-css';
+      },
+      load(id) {
+        if (id === '\0test-css') return 'export {};';
+        if (id.endsWith('/primitives/Toast.tsx')) return 'export const useToast = () => () => {};';
+        if (id.endsWith('/core/navigation.ts')) return 'export const navigate = () => {};';
+        if (id.endsWith('/core/preferences.tsx')) return 'export const useI18n = () => ({ language: "en", t: en => en });';
+      },
+    }],
+  },
+);
+
+const skill: Skill = { name: 'sort', markdown: 'Route', summary: 'Sort', files: { 'scripts/main.py': 'first' } };
+function trial(prompt: string, output: string, pass: boolean): Comparison {
+  return {
+    kind: 'development', source: 'user',
+    check: { label: prompt, purpose: 'Sort', prompt, expected: 'yes', match: 'exact' },
+    original: { output: 'baseline', durationMs: 30, skillRead: false },
+    originalVerdict: { status: 'fail', reason: 'Incomplete' },
+    candidate: { output, durationMs: 60, skillRead: true },
+    candidateVerdict: { status: pass ? 'pass' : 'fail', reason: 'Checked' },
+  };
+}
+function attempt(...comparisons: Comparison[]): Attempt {
+  return { skills: [skill], reason: 'Sort out postal codes', changes: ['Add sorting'], comparisons };
+}
+const first = trial('Parcel', 'yes', true);
+const second = trial('Parcel', 'no', false);
+const extra = trial('Letter', 'yes', true);
+const hidden: Comparison = { ...trial('Private check', 'hidden answer', true), kind: 'validation' };
+const run: Run = {
+  id: 'run', goal: 'Sort', title: 'Route', stage: 'ready', mode: 'offline', createdAt: 1, updatedAt: 2,
+  harnessVersion: 'test', planner: 'fixture', actor: 'fixture', activities: [],
+  comparisons: [first, hidden, extra], selectedAttempt: 2,
+  attempts: [attempt(first), {
+    ...attempt(second, extra), hypothesis: { candidate: 1, examples: [1], cause: 'Leading zeros', prediction: 'Keep digits' },
+    skills: [{ ...skill, files: { 'scripts/new.py': 'second' } }],
+  }],
+};
+
+function render(changes: Partial<Run> = {}, summary = false) {
+  return renderToStaticMarkup(createElement(summary ? VersionSummary : CustomizationVersions, {
+    run: { ...run, ...changes }, onOpen() {}, onCase() {},
+  }));
+}
+
+test('only public trials enter the matrix and retain the original one-based case numbers', () => {
+  const { trials, versions } = versionGrid(run);
+  assert.deepEqual(trials.map(trial => trial.number), [1, 3]);
+  assert.equal(referenceRevision(run, 2), 1);
+  const [baseline, left, right] = versions;
+  assert.equal(cellStatus(first, baseline.results[0], left.results[0]), 'gain');
+  assert.equal(cellStatus(first, left.results[0], right.results[0]), 'loss');
+  assert.equal(cellStatus(extra, right.results[1], left.results[1]), 'missing');
+  const pair = versionPair(first, left.results[0], right.results[0]);
+  assert.equal(pair.original, first.candidate);
+  assert.equal(pair.candidate, second.candidate);
+  assert.doesNotMatch(JSON.stringify(pair), /baseline|hidden/);
+  const html = render();
+  for (const value of ['Revision history', 'Reference revision', 'Compared revision', '3. Letter',
+    'Leading zeros', 'Keep digits', 'Regressed', 'Not tested', 'Selected', 'View diff']) assert.ok(html.includes(value), value);
+  assert.doesNotMatch(html, /Private check|hidden answer/);
+});
+
+test('changed criteria, hidden rows and an unbound legacy answer never fill a missing trial', () => {
+  const wrong = { ...first, check: { ...first.check, expected: 'different' } };
+  const prior = { ...attempt(hidden, wrong), answer: first.candidate, verdict: first.candidateVerdict };
+  const versions = versionGrid({ ...run, attempts: [prior, attempt(hidden, first)] }).versions;
+  assert.equal(versions[1].results[0].answer, undefined);
+  assert.equal(versions[2].results[0].answer, first.candidate);
+  const value = versions[2].results[0];
+  assert.equal(cellStatus(first, value, { ...value, verdict: second.candidateVerdict }), 'conflict');
+  assert.equal(cellStatus(first, value, { ...value, disputed: true }), 'unresolved');
+  assert.equal(cellStatus({ ...first, review: { status: 'revise', reason: 'Disputed' } }, value, value), 'unresolved');
+  assert.equal(cellStatus(first, value, { ...value, error: 'Failed' }), 'error');
+});
+
+test('a direct replay uses the measured run responses while a historical attempt cannot borrow them', () => {
+  const record: Run = { ...run, reuseSkill: true, omitSkill: 'other', attempts: [attempt()], selectedAttempt: 1,
+    comparisons: [{ ...first, kind: 'ablation' }, hidden, extra] };
+  const { trials, versions } = versionGrid(record);
+  assert.equal(trials.length, 2);
+  assert.equal(versions[1].results[0].answer, first.candidate);
+  assert.equal(versions[1].results[1].answer, extra.candidate);
+  assert.equal(changedFiles(record, versions[0], versions[1]), undefined);
+  assert.match(render(record), /Full set/);
+  assert.equal(versionGrid({ ...record, reuseSkill: false }).versions[1].results[0].answer, undefined);
+});
+
+test('component observations deduplicate reads per answer, distinguish failed calls and exclude private records', () => {
+  const observed: Comparison = { ...first, candidate: { ...first.candidate!, skillReads: ['sort', 'sort', 'external'],
+    executions: [
+      { kind: 'python', component: 'sort', entry: 'scripts/main.py', status: 'failed' },
+      { kind: 'python', component: 'sort', entry: 'scripts/main.py', status: 'unknown' },
+      { kind: 'mcp', component: 'external', entry: 'query', status: 'succeeded' },
+    ] } };
+  const row = { ...attempt(observed, { ...observed, kind: 'validation' as const }),
+    skills: [skill, { ...skill, name: 'external', kind: 'mcp' as const }] };
+  const stats = versionUsage(versionGrid({ ...run, attempts: [row] }).versions[1]);
+  assert.equal(stats.answered, 1);
+  assert.deepEqual(stats.entries.map(({ reads, succeeded, failed, unknown }) => [reads, succeeded, failed, unknown]),
+    [[1, 0, 1, 1], [0, 1, 0, 0]]);
+});
+
+test('diffs distinguish removed, modified and empty new files without inventing the contents of a baseline', () => {
+  const { versions } = versionGrid(run);
+  const changed = { ...versions[2], attempt: { ...attempt(), skills: [{ ...skill, markdown: 'new', files: { 'empty': '' } }] } };
+  assert.deepEqual(changedFiles(run, versions[1], changed), [
+    { path: 'sort/SKILL.md', left: 'Route', right: 'new' },
+    { path: 'sort/empty', left: undefined, right: '' },
+    { path: 'sort/scripts/main.py', left: 'first', right: undefined },
+  ]);
+  assert.equal(changedFiles({ ...run, baselineId: 'prior' }, versions[0], changed), undefined);
+});
+
+test('single-version, retained, paused and pre-trial views never promote a working pointer to a final choice', () => {
+  const single: Partial<Run> = { selectedAttempt: 1, attempts: [attempt(first, hidden)] };
+  assert.doesNotMatch(render(single), /Reference revision|Compared revision/);
+  assert.match(render(single, true), /Selected/);
+  for (const stage of ['paused', 'failed', 'waiting', 'validating', 'cancelled', 'unchanged'] as const) {
+    for (const summary of [true, false])
+      assert.doesNotMatch(render({ ...single, stage }, summary), /Selected|Private check|hidden answer/);
+  }
+  assert.match(render({ stage: 'unchanged', attempts: [] }), /starting version was kept/);
+  assert.match(render({ stage: 'planning', attempts: [], comparisons: [] }), /No candidate revisions/);
+  assert.equal(render({ attempts: [] }, true), '');
+});
+
+test('a submission reason belongs to the matching completed revision request only', () => {
+  const finish = { tool: 'finish', startedAt: 0, summary: 'Submit', candidate: 2, outcome: 'done' as const };
+  const html = render({ steps: [
+    { ...finish, detail: 'Matches both trials' }, { ...finish, candidate: 1, detail: 'Other revision' },
+    { ...finish, outcome: 'error', detail: 'Rejected request' },
+  ] });
+  assert.match(html, /Matches both trials/);
+  assert.doesNotMatch(html, /Other revision|Rejected request/);
+});

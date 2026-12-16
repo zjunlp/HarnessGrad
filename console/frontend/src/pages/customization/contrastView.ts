@@ -16,7 +16,7 @@ function equalValue(a: unknown, b: unknown): boolean {
     equalValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 }
 
-function publicTrial(attempt: Attempt | undefined, trials: Comparison[], index: number) {
+export function publicTrial(attempt: Attempt | undefined, trials: Comparison[], index: number) {
   const records = attempt?.comparisons;
   if (!records) return;
   const { check } = trials[index];

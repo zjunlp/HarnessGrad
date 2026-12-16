@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { runnerImport, type Plugin } from 'vite';
+import type { Answer, Comparison, FileTask, Run } from '../../../../../customization/contract';
+import { diffRows, previewImage } from './caseDiff.ts';
+
+const plugins: Plugin[] = [{
+  name: 'case-diff-ssr',
+  enforce: 'pre',
+  resolveId(id) {
+    if (id.endsWith('.css')) return '\0test-css';
+  },
+  load(id) {
+    if (id === '\0test-css') return 'export {};';
+    if (id.endsWith('/primitives/Toast.tsx')) return 'export const useToast = () => () => {};';
+    if (id.endsWith('/core/navigation.ts')) return 'export const navigate = () => {};';
+    if (id.endsWith('/core/preferences.tsx')) return 'export const useI18n = () => ({ language: "en", t: en => en });';
+  },
+}];
+const { module: { DifferenceView } } = await runnerImport<typeof import('./CaseDifferences')>(
+  fileURLToPath(new URL('./CaseDifferences.tsx', import.meta.url)), { plugins },
+);
+const { module: { default: Cases, ReviewRounds, DeliveryChecks, Pair } } = await runnerImport<typeof import('./CustomizationCases')>(
+  fileURLToPath(new URL('./CustomizationCases.tsx', import.meta.url)), { plugins },
+);
+const run: Run = {
+  id: 'fixture', stage: 'ready', title: 'Example', goal: 'Example', createdAt: 1, updatedAt: 2, activities: [],
+  mode: 'offline', harnessVersion: 'test', planner: 'test', actor: 'test',
+};
+const answer: Answer = { output: 'public', skillRead: true, durationMs: 10 };
+const row: Comparison = {
+  kind: 'development', source: 'user',
+  check: { label: 'Public example', purpose: 'Check', prompt: 'Input', expected: 'expected', match: 'exact' },
+  original: answer, candidate: { ...answer, output: 'expected' },
+};
+
+test('line comparisons preserve exact endings and align both answers around insertions and deletions', () => {
+  const values = ['a\nb\nc\n', 'a\nextra\nb\nc\n', 'a\nc\n'];
+  const result = diffRows(values);
+  assert.deepEqual(result.rows.map(row => row.cells.map(c => c?.line)),
+    [[1, 1, 1], [undefined, 2, undefined], [2, 3, undefined], [3, 4, 2]]);
+  for (const [index, source] of values.entries()) {
+    assert.equal(result.rows.map(row => row.cells[index]?.value).join(''), source);
+  }
+  const html = renderToStaticMarkup(createElement(DifferenceView, {
+    expected: 'a\r\n', sources: [{ label: 'Original', answer: { ...answer, output: 'a \n' } }],
+  }));
+  assert.match(html, /CRLF/);
+  assert.match(html, /a·/);
+  assert.match(html, /data-different="true"/);
+  assert.equal(diffRows(['', 'b\n'.repeat(1001)]).clipped, true);
+  assert.equal(diffRows(['1', 'x'.repeat(140000)]).clipped, true);
+});
+
+test('structured previews align declared keys without regrading tolerated differences', () => {
+  const files: FileTask = {
+    inputs: {}, outputs: { 'r.csv': 'id,x\n01,1.1\n02,2' },
+    evaluators: { 'r.csv': { kind: 'csv', key: 'id', absoluteTolerance: 0.1 } },
+  };
+  const sources = [
+    { label: 'Original', answer: { ...answer, artifacts: { 'r.csv': 'id,x\n02,2\n01,1.12' } } },
+    { label: 'Candidate', answer: { ...answer, artifacts: files.outputs } },
+  ];
+  const html = renderToStaticMarkup(createElement(DifferenceView, { files, sources }));
+  assert.match(html, /Fields with differences 1/);
+  assert.match(html, /1\.12/);
+  assert.doesNotMatch(html, /02|Pass|Fail/);
+  assert.match(html, /service verdict/);
+  const fieldRows = diffRows(['{"a":1}', '{"b":2}'], 'json');
+  assert.deepEqual(fieldRows.rows.map(row => row.cells.map(c => c?.value)), [['1', undefined], [undefined, '2']]);
+  assert.equal(diffRows(['{"a":1}', 'invalid'], 'json').fields, false);
+});
+
+test('missing and extra files stay distinct from empty files, legacy binary data stays opaque', () => {
+  const files: FileTask = { inputs: {}, outputs: { 'empty.txt': '', 'doc.bin': 'AP8=' }, encodings: { 'doc.bin': 'base64' } };
+  const old = { ...answer, extraArtifactCount: 2, artifacts: { 'doc.bin': 'AP8=', 'secret-path': 'secret-data' } };
+  const comparison = { ...row, check: { ...row.check, fileTask: files }, original: old, candidate: undefined };
+  const html = renderToStaticMarkup(createElement(Pair, { run, row: comparison }));
+  assert.match(html, /1 missing, 3 extra/);
+  assert.doesNotMatch(html, /AP8=|secret|different content/);
+  assert.equal(old.artifacts['secret-path'], 'secret-data');
+  const fields = renderToStaticMarkup(createElement(DifferenceView, { files, sources: [{ label: 'Old', answer: old }] }));
+  assert.match(fields, /Missing file/);
+});
+
+test('raster previews require matching signatures and never render remote or active content', () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const svg = btoa('<svg onload="alert(1)"></svg>');
+  for (const value of [svg, 'https://example.com/file.png', 'iVBORw0KGgo!', 'A'.repeat(4200000)]) {
+    assert.equal(previewImage('x.png', value), undefined);
+  }
+  assert.equal(previewImage('x.svg', png), undefined);
+  const files: FileTask = { inputs: {}, outputs: { 'image.png': png }, encodings: { 'image.png': 'base64' } };
+  const html = renderToStaticMarkup(createElement(DifferenceView, {
+    files, sources: [
+      { label: 'Original', answer: { ...answer, artifacts: { 'image.png': svg } } },
+      { label: 'Candidate', answer: { ...answer, artifacts: files.outputs } },
+    ],
+  }));
+  assert.equal(html.match(/<img /g)?.length, 2);
+  assert.ok(!html.includes(svg));
+  assert.match(html, /Different bytes/);
+  assert.match(html, /Same bytes/);
+});
+
+test('rubrics are never compared to an answer and private cases remain hidden until release', () => {
+  const single = { ...row, original: undefined };
+  const rubric = { ...single, check: { ...single.check, match: 'rubric' as const } };
+  assert.doesNotMatch(renderToStaticMarkup(createElement(Pair, { run, row: rubric })), /Compare answers/);
+  assert.match(renderToStaticMarkup(createElement(Pair, { run, row: single })), /Compare answers/);
+  const comparisons: Comparison[] = [
+    { ...row, kind: 'validation', check: { ...row.check, label: 'Private label', expected: 'Private answer' } }, row,
+  ];
+  const hidden: Run = {
+    ...run, stage: 'paused', comparisons, delivery: { trials: comparisons },
+    rounds: [{ at: 10, candidate: 1, feedback: 'Update', comparisons }],
+  };
+  const html = renderToStaticMarkup(createElement(Cases, { run: hidden }));
+  assert.doesNotMatch(html, /Private|id="customization-case-1"/);
+  assert.match(html, /id="customization-case-2"/);
+  for (const Component of [DeliveryChecks, ReviewRounds]) {
+    const panel = renderToStaticMarkup(createElement(Component, { run: hidden, standalone: true }));
+    assert.match(panel, /^<details [^>]+ open=""/);
+    assert.doesNotMatch(panel, /Private/);
+  }
+  const published = renderToStaticMarkup(createElement(ReviewRounds, { run: { ...hidden, stage: 'ready' } }));
+  assert.match(published, /id="customization-round-1-case-1"/);
+  assert.match(published, /Private answer/);
+});

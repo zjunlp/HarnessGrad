@@ -62,9 +62,9 @@ function PlannedScenarios({ targets, complete }: { targets: Plan['targets']; com
   </details>;
 }
 
-export function CustomizationCoverage({ run }: { run: Run }) {
+export function CustomizationCoverage({ run, standalone = false }: { run: Run; standalone?: boolean }) {
   const { t } = useI18n();
-  if (run.acceptance) return <CustomizationAcceptance run={run} space={run.acceptance} />;
+  if (run.acceptance) return <CustomizationAcceptance run={run} space={run.acceptance} standalone={standalone} />;
   const plan = run.evaluationPlan;
   const coverage = run.coverage ?? [];
   if (!plan && !coverage.length) return null;
@@ -72,7 +72,7 @@ export function CustomizationCoverage({ run }: { run: Run }) {
   const gaps = coverage.filter(row => row.status === 'missing' || row.status === 'unverified').length;
   const failed = coverage.filter(row => row.status === 'failed').length;
   const pending = !coverage.length && !!plan;
-  return <details id="customization-coverage" className="customization-goal-details min-w-0 text-sm">
+  return <details open={standalone} id="customization-coverage" className="customization-goal-details min-w-0 text-sm">
     <summary className="text-accent-ink">
       {pending ? t('Acceptance plan', '验收计划') : t('Requirement coverage', '需求覆盖')}
       <span className="ms-2 text-xs text-muted">
@@ -90,8 +90,8 @@ export function CustomizationCoverage({ run }: { run: Run }) {
       </ul>}
       {!!coverage.length && <>
         <p className="text-xs text-muted">{t(
-          'Numbers follow the case list. Results apply to each linked case as a whole. One case can test several requirements.',
-          '编号对应下方用例列表。判定以整条用例为单位，一条用例可以核对多项要求。',
+          'Numbers follow the experiment list. Results apply to each linked case as a whole. One case can test several requirements.',
+          '编号对应「实验与评测」中的用例。判定以整条用例为单位，一条用例可以核对多项要求。',
         )}</p>
         <ul className="grid min-w-0">{coverage.map((row, index) => <Requirement row={row} run={run} key={index} />)}</ul>
       </>}

@@ -1,0 +1,212 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Run, Work } from '../../../../../customization/contract';
+import { useI18n } from '../../core/preferences';
+import { TimelineMarker } from '../../components/primitives/Timeline';
+import Select from '../../components/primitives/Select';
+import { AcceptanceProgress } from './CustomizationAcceptance';
+import { ProcessDetails, type Inspect } from './ProcessDetails';
+import { busy, executionTotals, processItems, processText, type ProcessItem } from './processView';
+import { activityLabels, type ProcessLabels } from './processLabels';
+import { finished } from './customizationState';
+
+function LiveStatus({ run, items, labels, onSelect }: {
+  run: Run; items: ProcessItem[]; labels: ProcessLabels; onSelect: (item: ProcessItem) => void;
+}) {
+  const { t } = useI18n();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!busy(run)) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [run.stage]);
+  if (!busy(run)) return null;
+  const running = items.filter(item => item.state === 'live');
+  const nested = new Set(running.map(item => item.parent));
+  const foreground = running.filter(item => !nested.has(item.id));
+  const last = run.activities.at(-1);
+  return <div className="hg-current grid gap-2" aria-label={t('In progress', '当前工作')}>
+    {foreground.map(item => {
+      const waiting = item.tool === 'model' || item.events[0]?.trace?.request != null;
+      const lastState = item.events.at(-1)?.trace?.state;
+      const age = Math.max(0, now - item.at);
+      const seconds = Math.floor(age / 1000);
+      return <button key={item.id} type="button" className="hg-live-job" onClick={() => onSelect(item)}>
+        <span className="font-medium">{labels.owner(item)}</span>
+        {item.caseNo != null && <span>{t('Case ', '用例 ')}{item.caseNo}</span>}
+        {!!item.candidate && item.role !== 'original' && <span>{t('Rev. ' + item.candidate, '第 ' + item.candidate + ' 版')}</span>}
+        <span className="min-w-0 flex-1 truncate" id={waiting && item.role === 'planner' ? 'customization-model-wait' : undefined}>
+          {waiting ? lastState === 'receiving' ? t('Receiving model response', '正在接收模型回复')
+            : t(`Waiting for a model response (${seconds}s)`, `正在等待模型回复，已等 ${seconds} 秒`)
+            : labels.title(item)}
+        </span>
+        {(!waiting || lastState === 'receiving') && <span className="text-xs tabular-nums text-muted">{labels.duration(age)}</span>}
+      </button>;
+    })}
+    {last && last.role !== 'planner' && !foreground.some(item => item.events.includes(last)) &&
+      <div id="customization-current-activity" className="flex min-w-0 flex-wrap items-baseline gap-2 text-sm">
+        <span className="text-muted">{t('Last update', '最近更新')}</span>
+        <span className="min-w-0 flex-[1_1_15rem]">{labels.activityText(last)}</span>
+        <span className="text-xs tabular-nums text-muted">{now - last.at < 1000 ? t('Just now', '刚刚') :
+          t('Last seen ', '') + labels.duration(now - last.at) + t(' ago', '前')}</span>
+      </div>}
+    <AcceptanceProgress run={run} />
+  </div>;
+}
+
+export function Resources({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const labels = activityLabels(t, run);
+  const items = useMemo(() => processItems(run), [run]);
+  const totals = executionTotals(items);
+  const requests = items.filter(i => i.events[0]?.trace?.request);
+  const errors = items.filter(i => i.state === 'error');
+  const rejected = items.filter(i => i.state === 'rejected');
+  const fmt = (value?: number) => value == null ? '—' : value.toLocaleString();
+  return <details className="customization-goal-details min-w-0 text-sm">
+    <summary className="text-accent-ink">{t('Time and usage', '耗时与用量')}</summary>
+    <div className="mt-3 overflow-x-auto">
+      <table className="hg-usage w-full text-end text-xs tabular-nums">
+        <thead><tr><th>{t('Work', '工作')}</th><th>{t('Recorded time', '已记录用时')}</th>
+          <th>{t('Pi calls', 'Pi 调用')}</th><th>{t('Input tokens', '输入 token')}</th><th>{t('Output tokens', '输出 token')}</th>
+        </tr></thead>
+        <tbody>{(Object.keys(labels.works) as Work[]).map(work => {
+          const usage = run.usageByWork?.[work];
+          const timing = totals.get(work);
+          if (!timing && !usage) return null;
+          return <tr key={work}><td>{labels.works[work]}</td>
+            <td>{timing ? labels.duration(timing.ms) : '—'}</td>
+            <td>{fmt(usage?.calls)}</td><td>{fmt(usage?.input)}</td><td>{fmt(usage?.output)}</td></tr>;
+        })}
+        {run.usage && <tr><th>{t('All Pi calls', 'Pi 合计')}</th><td>—</td><td>{fmt(run.usage.calls)}</td>
+          <td>{fmt(run.usage.input)}</td><td>{fmt(run.usage.output)}</td></tr>}
+        </tbody>
+      </table>
+    </div>
+    <p className="mt-2 flex flex-wrap gap-4 text-xs">
+      {!!requests.length && <span>{t('Answer model requests', '答题模型请求')} {requests.length}</span>}
+      {!!run.steps?.length && <span>{t('Main agent tools', '主 Agent 工具调用')} {run.steps.length}</span>}
+      {!!errors.length && <span>{t('Failed operations', '失败操作')} {errors.length}</span>}
+      {!!rejected.length && <span>{t('Checks returned', '退回核对')} {rejected.length}</span>}
+    </p>
+    <p className="mt-2 text-xs text-muted">{t('Time covers recorded operations. Concurrent work may overlap across categories. Pi totals exclude the answering harness. Dashes mean no measurement.',
+      '只统计记录了起止时间的操作。不同工作可以并行。Pi 用量不含答题底座，横线表示未记录。')}</p>
+  </details>;
+}
+
+type Props = Inspect & { active: boolean };
+export default function CustomizationProcess(props: Props) {
+  const { run, active } = props;
+  const { t, language } = useI18n();
+  const labels = useMemo(() => activityLabels(t, run), [t, run]);
+  const time = useMemo(() => new Intl.DateTimeFormat(language, { timeStyle: 'medium', hour12: false }), [language]);
+  const items = useMemo(() => processItems(run), [run]);
+  const [selection, select] = useState<string>();
+  const [filter, setFilter] = useState('');
+  const [role, setRole] = useState('');
+  const [tool, setTool] = useState('');
+  const [revision, setRevision] = useState('');
+  const [problems, setProblems] = useState(false);
+  const [all, setAll] = useState(false);
+  const [follow, setFollow] = useState(!finished(run.stage));
+  const list = useRef<HTMLDivElement>(null);
+  const query = filter.trim().toLocaleLowerCase();
+  const filtered = useMemo(() => items.filter(item =>
+    (all || !!query || !!role || !!tool || !!revision || !item.lowLevel || item.state !== 'done' || item.id === selection) &&
+    (!role || item.role === role || item.work === role) && (!tool || item.tool === tool) &&
+    (!revision || String(item.candidate) === revision) &&
+    (!problems || ['rejected', 'error', 'interrupted', 'waiting'].includes(item.state)) &&
+    (!query || [labels.title(item), labels.owner(item), processText(item)].join(' ').toLocaleLowerCase().includes(query))
+  ), [all, query, role, tool, revision, items, problems, labels, selection]);
+  const focus = filtered.find(item => item.id === selection)
+    ?? (follow ? filtered.at(-1) : filtered.slice().reverse().find(item => item.step) ?? filtered.at(-1));
+  function pick(item: ProcessItem) {
+    if (!filtered.includes(item)) {
+      setRole(''); setTool(''); setRevision(''); setProblems(false); setFilter(''); setAll(true);
+    }
+    setFollow(false);
+    select(item.id);
+  }
+  const tools = new Map(items.filter(item => item.tool).map(item => [item.tool!, labels.title(item)]));
+  const availableRoles = Object.entries({ ...labels.roles, acceptance: labels.works.acceptance, review: labels.works.review,
+    authoring: labels.works.authoring, grading: labels.works.grading })
+    .filter(([key]) => items.some(i => i.role === key || i.work === key));
+  const revisions = [...new Set(items.flatMap(item => item.candidate != null ? [item.candidate] : []))].sort((a, b) => a - b);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (active && el && follow) el.scrollTop = el.scrollHeight;
+  }, [active, follow, filtered.length, run.updatedAt]);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!active || !el || follow) return;
+    const row = el.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (row && (row.offsetTop < el.scrollTop || row.offsetTop + row.offsetHeight > el.scrollTop + el.clientHeight))
+      el.scrollTop = row.offsetTop - el.clientHeight / 3;
+  }, [active, focus?.id]);
+  const frozen = () => {
+    if (follow) { setFollow(false); select(focus?.id); }
+  };
+  return <section className="card grid min-w-0 gap-4 text-sm" id="customization-process">
+    {active && <LiveStatus run={run} items={items} labels={labels} onSelect={pick} />}
+    <div className="hg-process-filters">
+      <input type="search" className="input text-sm" aria-label={t('Search activity', '搜索定制过程')}
+        placeholder={t('Search activity', '搜索定制过程')} value={filter} onChange={event => setFilter(event.target.value)} />
+      {availableRoles.length > 1 && <Select aria-label={t('Agent', '执行者')} className="input text-sm" value={role} onValueChange={setRole}
+        options={[{ value:'', label:t('All roles','所有角色') }, ...availableRoles.map(([value,label]) => ({value,label}))]} />}
+      {!!tools.size && <Select aria-label={t('Tool','工具')} className="input text-sm" value={tool} onValueChange={setTool}
+        options={[{ value:'', label:t('All tools','所有工具') }, ...Array.from(tools, ([value,label]) => ({value,label}))]} />}
+      {!!revisions.length && <Select aria-label={t('Revision','版本')} className="input text-sm" value={revision} onValueChange={setRevision}
+        options={[{value:'',label:t('All versions','所有版本')}, ...revisions.map(v => ({
+          value:String(v),label:v ? t('Revision '+v,'第 '+v+' 版') : t('Baseline','起始版'),
+        }))]} />}
+      <button type="button" aria-pressed={problems} className="btn btn--ghost btn--sm" onClick={() => setProblems(!problems)}>
+        {t('Issues only', '只看异常')}</button>
+      <button type="button" aria-pressed={all} className="btn btn--ghost btn--sm" onClick={() => setAll(!all)}>
+        {t('Model requests', '模型请求')}</button>
+      {!finished(run.stage) && <button type="button" aria-pressed={follow} className="btn btn--ghost btn--sm"
+        onClick={() => { if (follow) frozen(); else { select(undefined); setFollow(true); } }}>
+        {t('Follow latest', '跟随最新')}</button>}
+    </div>
+    {focus ? <div className="hg-process-grid">
+      <div className="hg-process-list" ref={list} role="group" aria-label={t('Process timeline','过程时间线')}
+        onScroll={e => { const el = e.currentTarget; if (el.scrollTop + el.clientHeight + 1 < el.scrollHeight) frozen(); }}
+        onWheel={event => { if (event.deltaY < 0) frozen(); }}>
+        {filtered.map(item => {
+          const title = labels.title(item);
+          const note = item.step?.result || item.step?.query || item.step?.detail || item.step?.summary
+            || (item.state === 'recorded' && item.events.length > 1 ? labels.activityText(item.events.at(-1)!) : undefined);
+          return <button type="button" key={item.id} data-tool={item.tool} data-status={item.state}
+            aria-pressed={focus.id === item.id} onClick={() => pick(item)}>
+            <TimelineMarker tone={item.state === 'error' ? 'bad' : item.state === 'rejected' || item.state === 'interrupted'
+              ? 'warn' : item.state === 'live' ? 'live' : 'muted'} compact={item.state === 'done' || item.state === 'recorded'} />
+            <span className="grid min-w-0 gap-1">
+              <span className="flex flex-wrap items-baseline gap-x-3 text-xs text-muted">
+                <time className="tabular-nums">{time.format(item.at)}</time>
+                <span>{labels.owner(item)}</span>
+                {item.candidate != null && <span>{item.candidate ? t('Rev. '+item.candidate,'第 '+item.candidate+' 版') : t('Baseline','起始版')}</span>}
+                {item.caseNo != null && <span>{t('Case ', '用例 ')}{item.caseNo}</span>}
+                <span className="hg-operation-status ms-auto">{item.state === 'done' && item.end != null
+                  ? labels.duration(item.end - item.at) : item.state !== 'recorded' && labels.states[item.state]}</span>
+              </span>
+              <span className="line-clamp-2 font-medium">{title}</span>
+              {note && note !== title && <span className="line-clamp-1 text-xs text-muted">{note}</span>}
+            </span>
+          </button>;
+        })}
+      </div>
+      <ProcessDetails key={focus.id} {...props} item={focus} items={items} onSelect={pick} labels={labels} time={time} />
+    </div> : <p className="py-6 text-center text-muted">{items.length ? t('No matching activities','没有符合条件的活动') : t('Waiting for activity','等待开始')}</p>}
+    <div className="flex flex-wrap items-start gap-x-6 gap-y-3 border-t border-line pt-3">
+      <Resources run={run} />
+      <details className="customization-goal-details min-w-0">
+        <summary className="text-accent-ink">{t('Activity log','运行记录')} {run.activities.length}</summary>
+        <ol className="mt-2 max-h-96 overflow-auto text-xs">
+          {run.activities.map((e, i) => <li key={i} className="flex items-baseline gap-4 border-b border-line py-2">
+            <time className="tabular-nums text-muted">{time.format(e.at)}</time>
+            <span className="min-w-16 text-muted">{labels.roles[e.role]}</span>
+            <span className="min-w-0 whitespace-pre-wrap">{labels.activityText(e)}</span>
+          </li>)}
+        </ol>
+      </details>
+    </div>
+  </section>;
+}

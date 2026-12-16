@@ -3,22 +3,26 @@ import { Copyable } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
 import type { Answer, Comparison, Run, Skill, TaskReview, Verdict } from '../../../../../customization/contract';
 import { comparisonOutcome } from '../../../../../customization/src/contrast-contract';
+import { requiresIndependentCase } from '../../../../../customization/src/evaluation-contract';
+import { evidenceScope } from './acceptanceView';
 import { components, deliveryConfigs, usageLabel } from './componentTypes';
 import { caseId, reviewComplete, visibleCases } from './caseLinks';
 import { CustomizationAcceptance } from './CustomizationAcceptance';
 import { finished } from './service';
 import { FileContents } from './CustomizationFiles';
+import { caseAnswer } from './caseDiff';
+import { CaseDifferences } from './CaseDifferences';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
-function caseKind(row: Comparison, t: Translate, index: number, policy?: Run['policy'], independent = true) {
-  if (index > 0 && row.kind === 'development') return t('Additional trial', '补充试用');
-  if (row.kind === 'validation' && row.source === 'history') return t('Replayed validation', '验证复测');
-  if (row.kind === 'validation' && row.review?.status === 'overlap') return t('Specified recheck', '指定复测');
+function caseKind(row: Comparison, t: Translate, number: number, policy: Run['policy'], coverage: Run['coverage']) {
+  const scope = evidenceScope(row, number, coverage);
+  if (number > 1 && row.kind === 'development') return t('Additional trial', '补充试用');
+  if (row.kind === 'validation' && scope === 'replay') return t('Replayed validation', '验证复测');
   if (row.kind === 'validation' && policy === 'specified') return t('Specified check', '指定验收');
   return {
     development: t('Development', '开发试用'),
-    validation: independent ? t('Independent validation', '独立验证') : t('Validation case', '验收用例'),
+    validation: scope === 'independent' ? t('Independent validation', '独立验证') : t('Validation case', '验收用例'),
     regression: t('Regression check', '历史复测'),
     ablation: t('Component test', '组件对照'),
   }[row.kind];
@@ -32,17 +36,29 @@ function verdictLabel(status: Verdict['status'], t: Translate) {
   }[status];
 }
 
-function ReviewNote({ review }: { review: TaskReview }) {
+function ReviewNote({ review, showCoverage }: { review: TaskReview; showCoverage: boolean }) {
   const { t } = useI18n();
   const label = {
     accept: t('Case review passed', '审题通过'),
     revise: t('Case needs revision', '审题要求修改'),
-    overlap: t('Scenario already covered', '场景已覆盖'),
+    overlap: t('Not counted as independent', '未计入独立验证'),
     clarify: t('Clarification requested', '审题待澄清'),
   }[review.status];
   return <details className="customization-review text-xs" data-status={review.status} open={review.status !== 'accept'}>
     <summary>{label}</summary>
     <p className="mt-1 text-sm/6 whitespace-pre-wrap text-muted">{review.reason}</p>
+    {showCoverage && !!review.covers?.length && <>
+      <p className="mt-2 font-medium">{t('Conditions checked by this task', '本题实际检查的条件')}</p>
+      <ul className="mt-1 grid list-disc gap-1 ps-5">
+        {review.covers.map((item, index) => <li key={index} className="whitespace-pre-wrap">
+          {item}
+          {review.novelCoverage?.includes(item) && <span className="ms-2 text-muted">{t('New scenario', '新场景')}</span>}
+        </li>)}
+      </ul>
+      {review.novelCoverage?.length === 0 && <p className="mt-1 text-muted">
+        {t('The reviewer identified no new scenarios.', '审题时未发现新场景。')}
+      </p>}
+    </>}
   </details>;
 }
 
@@ -133,14 +149,15 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
   revisions?: { before: string; after: string; beforeSkills?: Skill[] };
 }) {
   const { t } = useI18n();
+  if (row?.kind === 'validation' && !reviewComplete(run.stage)) return null;
   const ablation = row?.kind === 'ablation' || Boolean(run.omitSkill || run.variant);
   const prompt = row ? row.check.prompt : run.trial;
   const files = row ? row.check.fileTask : run.fileTask;
-  const expected = !files && (row ? row.check.expected : run.expected);
+  const expected = files ? undefined : row ? row.check.expected : run.expected;
   const exact = row ? row.check.match === 'exact' : run.exact;
   const active = !archived && !finished(run.stage);
-  const original = row ? row.original : run.original;
-  const candidate = row ? row.candidate : run.candidate;
+  const original = caseAnswer(row ? row.original : run.original, files);
+  const candidate = caseAnswer(row ? row.candidate : run.candidate, files);
   const before = run.variant ? t('Before adjustment', '调整前') : ablation ? t('Full combination', '完整组合') : run.baselineId
     ? t('Baseline', '对照版') + ' #' + run.baselineId.slice(0, 7) : t('Before customization', '定制前');
   const originalOnly = !revisions && !candidate && (archived && !!original || !archived && checkingOriginal(run));
@@ -149,6 +166,11 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
     ? t('Without', '移除') + ' ' + (run.omitSkill || t('one component', '一个组件'))
       + (run.pruneUnusedTools ? t(' and unused tools or services', ' 及不再被引用的工具或服务') : '')
     : archived || run.stage === 'unchanged' ? t('Candidate', '候选版本') : t('After customization', '定制后');
+  const labels = [
+    revisions?.before ?? (originalOnly && !run.baselineId ? t('Original answer', '原版回答') : before),
+    revisions?.after ?? after,
+  ];
+  const answers = [original, candidate];
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h3 className="text-sm font-semibold">{originalOnly || candidateOnly ? t('Input', '输入') : t('Shared input', '同一条输入')}</h3>
@@ -159,7 +181,7 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
       }[row.source]}</span>}
       {row?.check.purpose && <span className="text-xs text-muted">{row.check.purpose}</span>}
       {row?.review && !(run.policy === 'specified' && exact && row.source === 'user' && row.review.status === 'accept') &&
-        <ReviewNote review={row.review} />}
+        <ReviewNote review={row.review} showCoverage={row.kind === 'validation' && row.source !== 'history'} />}
     </div>
     <div className={expected ? 'customization-check' : undefined}>
       <div className="max-h-52 overflow-auto border-s-2 border-[var(--accent-line)] ps-3 text-sm/6 whitespace-pre-wrap" id={archived ? undefined : 'customization-input'}>
@@ -176,14 +198,14 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
       <FileContents files={files.outputs} encodings={files.encodings} evaluators={files.evaluators} label={t('Expected output files', '预期交付文件')} />
     </div>}
     {row?.error && <p role="alert" className="error">{row.error}</p>}
+    <CaseDifferences files={files} expected={exact ? expected : undefined}
+      sources={answers.flatMap((answer, i) => answer ? [{ label: labels[i], answer }] : [])} />
     <div className={originalOnly || candidateOnly ? undefined : 'customization-comparison'}>
-      {[original, candidate].map((answer, index) => {
+      {answers.map((answer, index) => {
         if (index ? originalOnly : candidateOnly) return null;
-        const heading = revisions ? (index ? revisions.after : revisions.before)
-          : originalOnly && !run.baselineId ? t('Original answer', '原版回答') : index ? after : before;
         const verdict = index ? row?.candidateVerdict : row?.originalVerdict;
         return <article key={index} data-verdict={verdict?.status} className={'card customization-output ' + (index ? 'customization-output--candidate' : '')}>
-          <h3 className="mb-3 border-b border-line pb-3 text-base font-semibold">{heading}</h3>
+          <h3 className="mb-3 border-b border-line pb-3 text-base font-semibold">{labels[index]}</h3>
           {answer ? <AnswerBody id={archived ? undefined : index ? 'customization-candidate' : 'customization-original'} answer={answer} original={!index}
             verdict={verdict} skills={index ? skills : revisions?.beforeSkills} />
             : <p className="py-6 text-center text-sm text-muted" role="status">
@@ -209,10 +231,11 @@ export function RevisionCases({ run, rows, skills }: { run: Run; rows: Compariso
 
 function SavedCases({ run, rows, skills, round }: { run: Run; rows: Comparison[]; skills?: Skill[]; round?: number }) {
   const { t } = useI18n();
+  const coverage = round ? run.rounds?.[round - 1]?.coverage : run.coverage;
   return <>{visibleCases(run.stage, rows).map(({ row, number }) => <details key={number}
       id={round ? caseId(number, round) : undefined} className="customization-revision-case">
       <summary>
-        <span>{round && number + '. '}{caseKind(row, t, number - 1, run.policy, !round || !run.rounds?.[round - 1]?.acceptance)}</span>
+        <span>{round && number + '. '}{caseKind(row, t, number, run.policy, coverage)}</span>
         <strong className="min-w-0 font-medium text-ink">{row.check.label || row.check.prompt}</strong>
         <span className="ms-auto shrink-0">
           <Outcome row={row} active={false} originalOnly={!row.candidate} />
@@ -222,11 +245,11 @@ function SavedCases({ run, rows, skills, round }: { run: Run; rows: Comparison[]
     </details>)}</>;
 }
 
-export function ReviewRounds({ run }: { run: Run }) {
+export function ReviewRounds({ run, standalone = false }: { run: Run; standalone?: boolean }) {
   const { t, language } = useI18n();
   if (!run.rounds?.length) return null;
   const time = new Intl.DateTimeFormat(language, { timeStyle: 'medium', hour12: false });
-  return <details id="customization-rounds" className="customization-goal-details text-sm">
+  return <details id="customization-rounds" className="customization-goal-details text-sm" open={standalone}>
     <summary className="text-accent-ink">{t('Review and revision history', '复核与返修记录')} {run.rounds.length}</summary>
     <ol className="mt-3 grid min-w-0 gap-4">
       {run.rounds.map(({ at, feedback, candidate, comparisons, acceptance }, index) => <li key={index} data-round={index + 1}
@@ -244,15 +267,16 @@ export function ReviewRounds({ run }: { run: Run }) {
   </details>;
 }
 
-export function DeliveryChecks({ run }: { run: Run }) {
+export function DeliveryChecks({ run, standalone = false }: { run: Run; standalone?: boolean }) {
   const { t } = useI18n();
   if (!run.delivery) return null;
   const checks = { install: t('Install', '安装'), smoke: t('Test run', '实测'), remove: t('Remove', '卸载') };
   const { trial, smoke } = run.delivery;
-  const trials = run.delivery.trials?.length ? run.delivery.trials : trial ? [trial] : [];
+  const trials = visibleCases(run.stage, run.delivery.trials?.length ? run.delivery.trials : trial ? [trial] : [])
+    .map(item => item.row);
   const configs = deliveryConfigs(run);
   const failed = Object.values(run.delivery).includes('fail') || trials.some(row => row.error || row.candidateVerdict?.status === 'fail');
-  return <details id="customization-delivery" className="customization-goal-details text-sm">
+  return <details id="customization-delivery" className="customization-goal-details text-sm" open={standalone}>
     <summary className={failed ? 'text-bad' : 'text-accent-ink'}>
       {failed ? t('Delivery check failed', '交付检查未通过') : t('Delivery checks', '交付检查')}
     </summary>
@@ -312,7 +336,6 @@ export default function CustomizationCases({ run }: { run: Run }) {
   if (!row && (run.comparisons?.length || !run.trial || run.stage === 'waiting' && !run.original && !run.candidate)) return null;
   const improvements = rows.filter(item => comparisonOutcome(item) === 'gain').length;
   const regressions = rows.filter(item => comparisonOutcome(item) === 'loss').length;
-  const independent = run.acceptance && new Set(run.coverage?.flatMap(row => row.independent));
   return <section className="grid min-w-0 gap-3" id="customization-cases" aria-labelledby="customization-cases-heading">
     <div className="flex flex-wrap items-center gap-3">
       <h2 className="text-base font-semibold" id="customization-cases-heading">
@@ -321,17 +344,15 @@ export default function CustomizationCases({ run }: { run: Run }) {
       {!!improvements && <span className="text-ok">{t('Improved', '改善')} {improvements}</span>}
       {!!regressions && <span className="text-bad">{t('Regressed', '退步')} {regressions}</span>}
       {reviewComplete(run.stage) && (!run.policy || run.policy === 'independent') &&
-        !rows.some(item => item.kind === 'validation' && item.source !== 'history' && item.review?.status !== 'overlap'
-          && item.originalVerdict) && <span className="text-xs text-muted">
-        {t('No independent case', '暂无独立用例')}
-      </span>}
+        run.coverage?.some(requiresIndependentCase) && !run.coverage.some(item => item.independent.length) &&
+        <span className="text-xs text-muted">{t('No independent case', '暂无独立用例')}</span>}
     </div>
     <div className={rows.length ? 'customization-case-grid' : undefined}>
       {!!rows.length && <div className="grid min-w-0 content-start gap-2" role="group" aria-label={t('Select a case', '选择用例')}>
         {cases.map(({ row: item, number }, index) => <button key={keys[index]} type="button" id={caseId(number)} data-kind={item.kind}
           className="customization-case" aria-pressed={current === index} onClick={() => setSelected(keys[index])}>
           <span className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted">
-            {number}. {caseKind(item, t, index, run.policy, independent?.has(number))}
+            {number}. {caseKind(item, t, number, run.policy, run.coverage)}
             <Outcome row={item} active={active} originalOnly={checkingOriginal(run)} />
           </span>
           <span className="line-clamp-2 text-sm font-medium">{item.check.label || item.check.prompt}</span>

@@ -50,36 +50,16 @@
   .customization-case-grid [role="group"] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 }
 
-.customization-step {
-  display: grid;
-  min-inline-size: 0;
-  grid-template-columns: 4.25rem minmax(6.5rem, 14%) minmax(0, 1fr) auto;
-  gap: .3rem .75rem;
-  align-items: baseline;
-  overflow-wrap: anywhere;
-}
-
-.customization-step-result {
-  min-inline-size: 0;
-  white-space: pre-wrap;
-  line-height: 1.55;
-}
-
-.customization-step summary, .customization-review summary {
+.customization-review summary {
   cursor: pointer;
   width: fit-content;
   color: var(--accent-ink);
 }
 
-.customization-step summary:hover, .customization-review summary:hover { text-decoration: underline; }
+.customization-review summary:hover { text-decoration: underline; }
 .customization-review[open] { flex-basis: 100%; }
 .customization-review[data-status="revise"] summary,
 .customization-review[data-status="clarify"] summary { color: var(--warn); }
-
-@container (width < 43rem) {
-  .customization-step { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .customization-step > div { grid-area: 2 / 1 / auto / -1; }
-}
 
 .customization-revision-case {
   container-type: inline-size;

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { runnerImport } from 'vite';
+import type { ProcessTab } from './processView.ts';
 import type { Activity, Run, Stage } from '../../../../../customization/contract';
 
 const { module: { default: CustomizationRun } } = await runnerImport<typeof import('./CustomizationRun')>(
@@ -26,7 +27,7 @@ const { module: { default: CustomizationRun } } = await runnerImport<typeof impo
 
 const started: Activity = { role: 'planner', at: 2000, text: 'model event', model: { phase: 'started' } };
 const action: Activity = { role: 'planner', at: 1500, text: 'listed plugins' };
-function render(activities: Activity[], stage: Stage = 'planning', firstTurn = false, changes: Partial<Run> = {}) {
+function render(activities: Activity[], stage: Stage = 'planning', firstTurn = false, changes: Partial<Run> = {}, initialTab?: ProcessTab) {
   const run: Run = {
     id: 'fixture', stage, title: 'Fixture', goal: 'Task', createdAt: 1000, updatedAt: 3000, activities,
     mode: 'offline', harnessVersion: 'test', planner: 'fixture', actor: 'fixture',
@@ -36,7 +37,7 @@ function render(activities: Activity[], stage: Stage = 'planning', firstTurn = f
     ...changes,
   };
   return renderToStaticMarkup(createElement(CustomizationRun, {
-    run, onCreated() {}, control() {}, activate() {}, activating: false,
+    run, initialTab, onCreated() {}, control() {}, activate() {}, activating: false,
   }));
 }
 
@@ -67,11 +68,14 @@ test('completed runs keep rejected revisions inspectable and show missing probes
       { reason: 'Sort', skills: [], changes: ['Edit routing rules'], comparisons: [first, second] },
     ],
   };
-  const html = render([], 'unchanged', true, snapshot);
-  assert.match(html, /id="customization-evidence"/);
-  assert.match(html, /data-revision="1"[^]*?aria-haspopup="dialog"[^]*?Add routing rules[^]*?1 \/ 1[^]*?Missing 1/);
-  assert.match(html, /data-revision="2"[^]*?Edit routing rules[^]*?2 \/ 2/);
-  assert.doesNotMatch(render([], 'paused', true, snapshot), /id="customization-evidence"/);
+  const overview = render([], 'unchanged', true, snapshot);
+  assert.match(overview, /id="customization-version-summary"/);
+  assert.doesNotMatch(overview, /id="customization-versions"/);
+  const html = render([], 'unchanged', true, snapshot, 'versions');
+  assert.match(html, /id="customization-versions"/);
+  assert.match(html, /data-version="1"[^]*?aria-haspopup="dialog"[^]*?Add routing rules[^]*?data-result="pass"[^]*?data-result="missing"/);
+  assert.match(html, /data-version="2"[^]*?Edit routing rules[^]*?data-result="pass"[^]*?data-result="pass"/);
+  assert.doesNotMatch(render([], 'paused', true, snapshot), /id="customization-versions"/);
 });
 
 test('agent actions and saved imports preserve the upstream link and the exact component revision', () => {
@@ -109,7 +113,7 @@ test('answer evidence distinguishes Node.js and Python scripts, including failed
       { kind: 'node', component: 'report', entry: 'lib/convert.cjs', status: 'failed' },
       { kind: 'python', component: 'report', entry: 'helpers/total.py', status: 'succeeded' },
     ],
-  } });
+  } }, 'experiments');
   assert.equal(html.match(/Node\.js script/g)?.length, 2);
   assert.equal(html.match(/Python script/g)?.length, 1);
   assert.match(html, /data-execution="node" data-status="failed"/);
@@ -127,10 +131,42 @@ test('an early review separates deferred conditions from other missing evidence'
         conditions: [{ ...item, id: 'C1', status: 'failed' }, { ...item, id: 'C2' }, { ...item, id: 'C3' }],
       },
     }],
-  });
+  }, 'acceptance');
   assert.match(html, /Conditions left to check: 1/);
   assert.equal(html.match(/>Deferred</g)?.length, 1);
   assert.equal(html.match(/>Not checked</g)?.length, 1);
+});
+
+test('case labels and answer evidence use each review round’s own coverage', () => {
+  const comparisons: Run['comparisons'] = [{
+    kind: 'validation', source: 'agent',
+    check: { label: 'Parcel', prompt: 'Private task', expected: 'B', match: 'exact', purpose: 'Route' },
+    review: { status: 'accept', reason: 'Private review', covers: ['Route（Cold）'], novelCoverage: [] },
+    originalVerdict: { status: 'pass', reason: 'OK' },
+  }];
+  const acceptance: Run['acceptance'] = {
+    id: 'review', startedAt: 1200, updatedAt: 2000, status: 'completed', candidate: 1, notes: [], cases: [],
+    conditions: [{ id: 'C1', requirement: 'Order', description: 'Keep order', method: 'Compare rows',
+      kind: 'behavior', status: 'passed', proofIds: ['P1'] }],
+    proofs: [{ id: 'P1', at: 1900, kind: 'verify_python', status: 'pass', summary: 'Private answer',
+      comparison: 1, conditionIds: ['C1'] }],
+  };
+  const item = { requirement: 'Order', source: 'goal' as const, checks: [1] };
+  const run: Partial<Run> = {
+    policy: 'independent', comparisons,
+    coverage: [{ ...item, status: 'unverified', independent: [] }],
+    rounds: [{ at: 2000, candidate: 1, feedback: 'Revise', comparisons, acceptance,
+      coverage: [{ ...item, status: 'passed', independent: [1] }] }],
+  };
+  const html = render([], 'ready', true, run, 'acceptance') + render([], 'ready', true, run, 'experiments');
+  assert.match(html, /aria-controls="customization-round-1-case-1"[^>]*>Independent case 1/);
+  assert.match(html, /1\. Independent validation/);
+  assert.match(html, /1\. Validation case/);
+  assert.match(html, /No independent case/);
+  assert.match(html, /Conditions checked by this task/);
+  assert.match(html, /The reviewer identified no new scenarios/);
+  for (const tab of ['acceptance', 'experiments', 'versions', 'process', 'overview'] as const)
+    assert.doesNotMatch(render([], 'paused', true, run, tab), /Private|Route（Cold）|identified no new scenarios/);
 });
 
 test('queue time, accumulated work and deadlines are distinct on the run page', (t) => {
@@ -166,4 +202,67 @@ test('reply, failure and interruption end the live indicator without losing requ
   }
   const resumed = render([started, { at: 2200, role: 'service', text: 'resumed' }, action]);
   assert.doesNotMatch(resumed, /customization-model-wait/);
+});
+
+test('case grades and the reviewer’s assessment remain separate on the overview', () => {
+  const comparisons: Run['comparisons'] = Array.from({ length: 6 }, (_, i) => ({
+    kind: i < 2 ? 'development' : 'validation', source: 'agent',
+    check: { label: 'Task ' + i, prompt: 'Classify', expected: 'B', match: 'exact', purpose: 'Route' },
+    original: { output: 'A', durationMs: 10, skillRead: null },
+    candidate: { output: 'B', durationMs: 10, skillRead: true },
+    originalVerdict: { status: 'fail', reason: 'A' },
+    candidateVerdict: { status: 'pass', reason: 'B' },
+  }));
+  const acceptance: Run['acceptance'] = {
+    id: 'review', startedAt: 1200, updatedAt: 2000, status: 'completed', candidate: 1, notes: [], cases: [],
+    conditions: Array.from({ length: 14 }, (_, i) => ({
+      id: 'C' + i, requirement: 'Sort', description: 'Rule ' + i, method: 'Review',
+      status: i < 12 ? 'passed' : 'unverified', reason: i < 12 ? 'OK' : 'Missing evidence',
+    })),
+    proofs: [],
+  };
+  const html = render([], 'ready', true, { comparisons, acceptance });
+  for (const label of ['Starting version passed<b>0 / 6', 'Candidate passed<b>6 / 6', 'Conditions passed<b>12 / 14',
+    'Public trials 2', 'Validation 4', 'Conditions to review 2', 'Missing evidence']) assert.ok(html.includes(label), label);
+  comparisons[2].error = 'Interrupted';
+  assert.match(render([], 'ready', true, { comparisons }), /Candidate passed<b>5 \/ 5/);
+});
+
+test('a packaging operation links to the reinstallation check and cannot open the first trial instead', () => {
+  const html = render([{ at: 2000, role: 'candidate', text: 'Reinstalled',
+    trace: { work: 'answer', operationId: 'smoke', caseNo: 1, stage: 'packaging', state: 'started' } }],
+  'packaging', true, { comparisons: [{ kind: 'development', source: 'user',
+    check: { label: 'Initial answer', prompt: 'Question', expected: 'A', match: 'exact', purpose: 'Example' },
+  }] });
+  assert.match(html, /View delivery/);
+  assert.doesNotMatch(html, /Case 1 Initial answer/);
+});
+
+test('the main agent can explain an interrupted operation without counting a user pause as a failure', () => {
+  const html = render([], 'paused', true, { steps: [{ tool: 'prepare_trial', summary: 'Trial',
+    startedAt: 1200, endedAt: 8200, outcome: 'interrupted', understanding: 'Match routing rules',
+    next: 'Compare the retained answers' }] });
+  assert.match(html, /Match routing rules/);
+  assert.match(html, /Compare the retained answers/);
+  assert.match(html, /Interrupted/);
+  assert.match(html, /7s/);
+  assert.doesNotMatch(html, /Failed operations/);
+});
+
+test('an acceptance operation only exposes its own proof after completion', () => {
+  const activity: Activity = { role: 'reviewer', at: 1600, text: 'Checking',
+    trace: { operationId: 'review', work: 'acceptance', tool: 'verify_python', state: 'started' } };
+  const acceptance: Run['acceptance'] = {
+    id: 'review', startedAt: 1200, updatedAt: 1900, status: 'completed', candidate: 1, notes: [], cases: [], conditions: [],
+    proofs: ['review', 'other'].map(operationId => ({
+      id: operationId, at: 1700, operationId, kind: 'verify_python', status: 'pass',
+      summary: 'Calculation for ' + operationId, conditionIds: [], hasCheck: true,
+    })),
+  };
+  const events: Activity[] = [activity, { ...activity, at: 2000, trace: { ...activity.trace, state: 'completed' } }];
+  const html = render(events, 'ready', true, { acceptance }, 'process');
+  assert.match(html, /Calculation for review/);
+  assert.match(html, /Check and output/);
+  assert.doesNotMatch(html, /Calculation for other/);
+  assert.doesNotMatch(render(events, 'validating', true, { acceptance }), /Calculation for |Check and output/);
 });
