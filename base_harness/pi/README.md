@@ -16,9 +16,12 @@ The default release is [Pi v1.10.0](https://github.com/earendil-works/pi/release
 - **Editable (`--mode editable`, Linux x86-64).** The installer verifies the upstream
   source archive and places it under `pi/` in the H0 harness. The improve agent
   can edit Pi itself. Each round launches its own TypeScript source with the
-  upstream source resolver on Node.js `24.22.2`. npm `11.19.1` installs the
-  upstream lock with `npm ci --ignore-scripts`. The sandbox attaches dependencies
-  read-only, and candidate preparation reuses the install cache offline.
+  upstream source resolver on the Node.js version recorded for the installation.
+  New editable installations use Node.js `26.15.0` and npm `11.21.3`. Existing
+  installations retain their recorded Node.js and npm versions. The installer
+  runs `npm ci --ignore-scripts` against the upstream lockfile. The sandbox
+  attaches dependencies read-only, and candidate preparation reuses the install
+  cache offline.
 
 To edit Pi source, use `harnessgrad harness install pi --mode editable`.
 For a standalone answering runtime, `harnessgrad harness install pi --runtime-only`

@@ -65,6 +65,7 @@ def test_fixed_claude_reuses_only_the_original_native_payload(monkeypatch):
     monkeypatch.setattr(install_harness.platform, 'system', lambda: 'Linux')
     monkeypatch.setattr(install_harness.platform, 'machine', lambda: 'x86_64')
     monkeypatch.setattr(install_harness, '_toolchain', lambda root: root / 'node')
+    monkeypatch.setattr(install_harness, '_installed_toolchain', lambda root, toolchain: root / toolchain.dist)
     monkeypatch.setattr(install_harness, '_install_package', install_package)
     monkeypatch.setattr(install_harness.claude, 'configure', configure)
     with tempfile.TemporaryDirectory(prefix='hg-claude-installer-', dir='/var/tmp') as directory:
@@ -77,6 +78,16 @@ def test_fixed_claude_reuses_only_the_original_native_payload(monkeypatch):
         assert install_harness.installation_store.versions(root, 'claude-code', 'fixed') == {version}
         assert install_harness.install_harness('claude-code', version, root, mode='fixed') == harness
         assert len(installed) == 1
+        # The native launcher is identical for both supported toolchains.
+        # A disagreement between same-instance receipts must still fail.
+        receipt = package.parent.parent / 'x86_64/runtime.json'
+        original = json.loads(receipt.read_bytes())
+        stale = {**original, 'node_version': '24.22.2', 'npm_version': '11.19.1'}
+        install_harness.atomic_json(receipt, stale)
+        with pytest.raises(ValueError, match=r'different Node\.js toolchains'):
+            install_harness.install_harness('claude-code', version, root)
+        assert json.loads(receipt.read_bytes()) == stale
+        install_harness.atomic_json(receipt, original)
         installed[0].write_bytes(installed[0].read_bytes() + b'changed')
         with pytest.raises(ValueError, match='changed|differs|mismatch'):
             install_harness.install_harness('claude-code', version, root)

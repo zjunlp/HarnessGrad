@@ -12,6 +12,7 @@ from urllib.request import urlopen
 
 from base_harness.pi import pi_runtime
 from eval.containers import npm_runtime, sandbox
+from harnessgrad.execution import node_toolchain
 from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, digest, locked
 from harnessgrad.execution.python_runtime.python_harness_runtime import source_fingerprint
 from harnessgrad.paths import main_checkout
@@ -97,8 +98,7 @@ def _editable(version: str, root: Path, provision_node) -> Path:
         if release.resolve() != release:
             raise ValueError("Pi editable installation must belong to the installation root")
         release.mkdir(parents=True, exist_ok=True)
-        node = provision_node(root)
-        node_receipt = json.loads((node / ".harnessgrad-node.json").read_text())
+        toolchain = node_toolchain.DEFAULT
         receipt = release / ("installation.json" if verified else pi_runtime.UNVERIFIED_RECEIPT)
         if receipt.is_symlink():
             raise ValueError("Pi editable installation receipt must be an owned file")
@@ -108,10 +108,16 @@ def _editable(version: str, root: Path, provision_node) -> Path:
             name = saved.get("instance")
             if not isinstance(name, str) or not name.startswith("install-") or Path(name).name != name:
                 raise ValueError("Invalid Pi editable installation receipt")
-            if saved.get("template_sha256") == template_sha:
-                harness = release / name / "harness"
-                if harness.resolve() != harness or saved.get("source_sha256") != source_fingerprint(harness):
-                    raise ValueError("Pi editable seed changed after installation")
+            harness = release / name / "harness"
+            if harness.resolve() != harness or saved.get("source_sha256") != source_fingerprint(harness):
+                raise ValueError("Pi editable seed changed after installation")
+            manifest = json.loads((harness / "harness.json").read_text())
+            installed = pi_runtime.editable(harness, manifest)
+            if installed["version"] != version or Path(installed["runtime_paths"][0]).parent != root:
+                raise ValueError("Pi editable seed differs from its installation location")
+            installed_toolchain = node_toolchain.recorded(installed["node_version"], installed["npm_version"])
+            # Keep the registered seed and its bound toolchain across default Node upgrades.
+            if saved.get("template_sha256") == template_sha or installed_toolchain != toolchain:
                 try:
                     npm_runtime.identity(harness)
                 except npm_runtime.DependenciesMissing:
@@ -119,6 +125,8 @@ def _editable(version: str, root: Path, provision_node) -> Path:
                     npm_runtime.identity(harness)
                 return harness
 
+        node = provision_node(root)
+        node_receipt = json.loads((node / ".harnessgrad-node.json").read_text())
         if verified:
             commit, sha = pi_runtime.SOURCE_RELEASES[version]
         elif saved:
@@ -147,7 +155,7 @@ def _editable(version: str, root: Path, provision_node) -> Path:
                              pi_runtime.RECORD: {
                                  "schema": pi_runtime.EDITABLE_SCHEMA, "version": version,
                                  **release_info,
-                                 "node_version": pi_runtime.NODE_VERSION, "npm_version": pi_runtime.NPM_VERSION,
+                                 "node_version": toolchain.node_version, "npm_version": toolchain.npm_version,
                                  "node_sha256": node_receipt["node_sha256"], "npm_sha256": node_receipt["npm_sha256"],
                              }})
             manifest["components"]["delegation"].append("pi")

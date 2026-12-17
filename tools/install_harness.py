@@ -15,6 +15,7 @@ import tempfile
 from urllib.request import urlopen
 
 from eval.containers import sandbox
+from harnessgrad.execution import node_toolchain
 from harnessgrad.paths import main_checkout
 from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, digest, locked
 from harnessgrad.execution.python_runtime.python_harness_runtime import source_fingerprint
@@ -29,8 +30,8 @@ from tools.harness_setup import install_opencode_harness as opencode
 from tools.harness_setup import install_pi_harness as pi
 from tools.harness_setup import installation_store, npm_release
 from tools.harness_setup.npm_release import (
-    CLAUDE_RELEASES, CODEX_PACKAGE, CODEX_RELEASES, DSH_RELEASES, NODE_DIST, NODE_SHA256, NODE_VERSION,
-    NPM_VERSION, NpmRelease, locked_integrity as _locked_integrity, recipe_for as _recipe,
+    CLAUDE_RELEASES, CODEX_PACKAGE, CODEX_RELEASES, DSH_RELEASES, NpmRelease,
+    locked_integrity as _locked_integrity, recipe_for as _recipe,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,45 +53,52 @@ def _npm_argv(node_root: Path) -> list[str]:
     return [str(node_root / "bin/node"), str(node_root / "lib/node_modules/npm/bin/npm-cli.js")]
 
 
-def _check_toolchain(node_root: Path) -> None:
+def _check_toolchain(node_root: Path, toolchain: node_toolchain.NodeToolchain) -> None:
     npm = _npm_argv(node_root)
     with tempfile.TemporaryDirectory(prefix="hg-node-version-") as home:
         env = {"PATH": os.defpath, "HOME": home, "NODE_DISABLE_COMPILE_CACHE": "1"}
-        for argv, version in ((npm[:1], f"v{NODE_VERSION}"), (npm, NPM_VERSION)):
+        for argv, version in ((npm[:1], f"v{toolchain.node_version}"), (npm, toolchain.npm_version)):
             actual = subprocess.check_output([*argv, "--version"], cwd=home, env=env,
                                              text=True, errors="strict", timeout=20).strip()
             if actual != version:
                 raise ValueError(f"{Path(argv[-1]).name} version mismatch: expected {version}, found {actual}")
 
 
+def _installed_toolchain(root: Path, toolchain: node_toolchain.NodeToolchain) -> Path:
+    target = root / toolchain.dist
+    if target.is_symlink() or not target.is_dir():
+        raise ValueError(f"Recorded Node.js installation must be an owned directory: {target}")
+    node, npm = map(Path, _npm_argv(target))
+    receipt = json.loads((target / ".harnessgrad-node.json").read_text())
+    expected = {"archive_sha256": toolchain.archive_sha256, "node_sha256": digest(node), "npm_sha256": digest(npm)}
+    if receipt != expected:
+        raise ValueError(f"installed Node executable or npm launcher changed: {target}")
+    _check_toolchain(target, toolchain)
+    return target
+
+
 def _toolchain(root: Path) -> Path:
-    target = root / NODE_DIST
+    toolchain = node_toolchain.DEFAULT
+    target = root / toolchain.dist
     if target.exists() or target.is_symlink():
-        if target.is_symlink():
-            raise ValueError(f"Node installation must be an owned directory: {target}")
-        node, npm = map(Path, _npm_argv(target))
-        receipt = json.loads((target / ".harnessgrad-node.json").read_text())
-        if receipt != {"archive_sha256": NODE_SHA256, "node_sha256": digest(node), "npm_sha256": digest(npm)}:
-            raise ValueError(f"installed Node executable or npm launcher changed: {target}")
-        _check_toolchain(target)
-        return target
+        return _installed_toolchain(root, toolchain)
 
     with tempfile.TemporaryDirectory(prefix=".node-download-", dir=root) as temporary:
         staging = Path(temporary)
-        archive = staging / f"{NODE_DIST}.tar.xz"
-        url = f"https://nodejs.org/dist/v{NODE_VERSION}/{archive.name}"
-        print(f"Downloading Node.js {NODE_VERSION}", file=sys.stderr)
+        archive = staging / f"{toolchain.dist}.tar.xz"
+        url = f"https://nodejs.org/dist/v{toolchain.node_version}/{archive.name}"
+        print(f"Downloading Node.js {toolchain.node_version}", file=sys.stderr)
         with urlopen(url, timeout=45) as response, archive.open("wb") as stream:
             shutil.copyfileobj(response, stream)
-        if digest(archive) != NODE_SHA256:
+        if digest(archive) != toolchain.archive_sha256:
             raise ValueError("Node release archive SHA-256 mismatch")
         with tarfile.open(archive) as source:
             source.extractall(staging, filter="data")
-        extracted = staging / NODE_DIST
-        _check_toolchain(extracted)
+        extracted = staging / toolchain.dist
+        _check_toolchain(extracted, toolchain)
         node, npm = map(Path, _npm_argv(extracted))
         atomic_json(extracted / ".harnessgrad-node.json",
-                    {"archive_sha256": NODE_SHA256, "node_sha256": digest(node), "npm_sha256": digest(npm)})
+                    {"archive_sha256": toolchain.archive_sha256, "node_sha256": digest(node), "npm_sha256": digest(npm)})
         extracted.rename(target)
     return target
 
@@ -154,9 +162,7 @@ def _publish_npm_runtime(path: Path, record: dict) -> None:
 def _existing(receipt_path: Path, release: NpmRelease) -> tuple[Path, dict]:
     receipt = json.loads(receipt_path.read_text())
     name = receipt.get("instance")
-    if (receipt.get("schema") != 1 or receipt.get("version") != release.version
-            or receipt.get("node_version") != NODE_VERSION
-            or receipt.get("npm_version") != NPM_VERSION or not isinstance(name, str)
+    if (receipt.get("schema") != 1 or receipt.get("version") != release.version or not isinstance(name, str)
             or not name.startswith("install-") or Path(name).name != name):
         raise ValueError(f"invalid installation receipt: {receipt_path}")
     instance = receipt_path.parent / name
@@ -322,12 +328,10 @@ def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> 
             print(f"Warning: {LABELS[name]} {version} is unverified. Trying its adapter.", file=sys.stderr)
         native_path = release / platform.machine() / "runtime.json"
         native = npm_release.read_runtime(native_path, name, recipe)
-        if runtime_only and native and name in ("codex", "claude-code"):
-            return release / native["instance"] / "package"
-        node_root = _toolchain(root)
-        node = node_root / "bin/node"
-        prefix = [] if name == "claude-code" else [str(node)]
         if runtime_only and native:
+            # The native Codex and Claude executables run without Node.
+            if name not in ("codex", "claude-code"):
+                _installed_toolchain(root, npm_release.receipt_toolchain(native))
             return release / native["instance"] / "package"
 
         archived_receipt = None
@@ -343,13 +347,18 @@ def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> 
                         or not archived.is_file() or json.loads(archived.read_bytes()).get("instance") != native["instance"]):
                     raise ValueError(f"{name} runtime and experiment adapter use different installations")
                 native = None
+            toolchain = npm_release.receipt_toolchain(receipt)
+            if native and npm_release.receipt_toolchain(native) != toolchain:
+                raise ValueError(f"{name} runtime and experiment adapter use different Node.js toolchains")
+            node = _installed_toolchain(root, toolchain) / "bin/node"
+            prefix = [] if name == "claude-code" else [str(node)]
             record = helper(harness).resolve(harness, {})
             argv = [*prefix, str(instance / launcher_path)]
             _check_binding(record, argv, expected_version)
             installed_source = record.get("source_identity")
             if runtime_only or source is None or recipe.integrity is None or installed_source == source:
                 if native is None:
-                    payload = npm_release.runtime_record(name, recipe, instance)
+                    payload = npm_release.runtime_record(name, recipe, instance, toolchain)
                     if source is not None and installed_source.get("verified") is False:
                         payload["verified"] = False
                     _publish_npm_runtime(native_path, payload)
@@ -373,6 +382,14 @@ def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> 
         # A previous runtime-only install already owns its npm tree. Binding a
         # new adapter must neither download nor delete that tree on failure.
         reuse = native is not None and archived_receipt is None
+        if reuse:
+            toolchain = npm_release.receipt_toolchain(native)
+            node_root = _installed_toolchain(root, toolchain)
+        else:
+            toolchain = node_toolchain.DEFAULT
+            node_root = _toolchain(root)
+        node = node_root / "bin/node"
+        prefix = [] if name == "claude-code" else [str(node)]
         instance = release / native["instance"] if reuse else Path(tempfile.mkdtemp(prefix="install-", dir=release))
         harness = instance / "harness"
         if reuse and os.path.lexists(harness):
@@ -380,7 +397,7 @@ def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> 
         try:
             lockfile = instance / "package/package-lock.json" if reuse else _install_package(instance, node_root, recipe)
             if runtime_only:
-                _publish_npm_runtime(native_path, npm_release.runtime_record(name, recipe, instance))
+                _publish_npm_runtime(native_path, npm_release.runtime_record(name, recipe, instance, toolchain))
                 return instance / "package"
             launcher = instance / launcher_path
             shutil.copytree(template, harness, ignore=shutil.ignore_patterns(*TEMPLATE_IGNORES))
@@ -396,7 +413,7 @@ def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> 
                 record = openclaw.configure(harness, str(launcher), node=str(node),
                                              runtime_paths=(lockfile.parent,), env=env, version=version, warn=False)
             _check_binding(record, [*prefix, str(launcher)], expected_version)
-            payload = native if reuse else npm_release.runtime_record(name, recipe, instance)
+            payload = native if reuse else npm_release.runtime_record(name, recipe, instance, toolchain)
             receipt = {key: payload[key] for key in ("schema", "version", "node_version", "npm_version",
                                                       "instance", "package_integrity", "lock_sha256")}
             receipt["manifest_sha256"] = digest(harness / "harness.json")
@@ -462,6 +479,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps({name: list(versions) for name, versions in catalogs.items()}))
             return 0
+        toolchain = node_toolchain.DEFAULT
+        node_summary = f"Node.js {toolchain.node_version}, npm {toolchain.npm_version}"
         for name, releases in catalogs.items():
             for version in releases:
                 if name == "loop":
@@ -469,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
                 elif name == "pi":
                     modes = []
                     if version in pi.pi_runtime.SOURCE_RELEASES:
-                        modes.append(f"editable Node.js {NODE_VERSION} on Linux x86-64")
+                        modes.append(f"editable {node_summary} on Linux x86-64")
                     if version in pi.RELEASES:
                         modes.append("fixed standalone release on Linux x86-64 and ARM64")
                     print(f"{name} {version} ({'; '.join(modes)})")
@@ -485,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
                 elif name == "hermes-agent":
                     print(f"{name} {version} (editable or fixed, CPython {hermes.hermes_runtime.PYTHON}, Linux x86-64)")
                 else:
-                    print(f"{name} {version} (Node.js {NODE_VERSION}, npm {NPM_VERSION}, Linux x86-64)")
+                    print(f"{name} {version} ({node_summary}, Linux x86-64)")
         return 0
     try:
         if args.action != "install":

@@ -26,10 +26,7 @@ SOURCE_RELEASES = {
     "1.10.0": ("23b38e60d3506a7fefc2b31db65e680f4d7a8350",
               "72f70d8e9cfa430a7ab26761655e6e240fb706e7641af8377c481e2166b1a612"),
 }
-NODE_VERSION = "24.22.2"
-NPM_VERSION = "11.19.1"
-NODE_DIST = f"node-v{NODE_VERSION}-linux-x64"
-NODE_ARCHIVE_SHA256 = "48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75"
+TOOL_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 SOURCE_CLI = "packages/coding-agent/src/cli.ts"
 SOURCE_RESOLVER = "packages/coding-agent/src/experimental/source-resolver.ts"
 REMEDY = "prepare a copy with harnessgrad harness install pi"
@@ -136,8 +133,11 @@ def editable(harness, manifest):
     if (manifest.get("runtime") != {"kind": "npm", "source": "pi"} or not isinstance(paths, list)
             or len(paths) != 1 or not isinstance(paths[0], str)):
         raise ValueError("Invalid Pi editable runtime binding")
+    node_version, npm_version = record.get("node_version"), record.get("npm_version")
+    if any(not isinstance(v, str) or not TOOL_VERSION.fullmatch(v) for v in (node_version, npm_version)):
+        raise ValueError("Invalid Pi Node.js/npm toolchain versions")
     node = Path(paths[0])
-    if (not node.is_absolute() or node.name != NODE_DIST or node.resolve(strict=True) != node
+    if (not node.is_absolute() or node.name != f"node-v{node_version}-linux-x64" or node.resolve(strict=True) != node
             or not (node / "bin/node").is_file()):
         raise ValueError("Invalid Pi Node.js toolchain directory")
     if record.get("verified") is False:
@@ -152,7 +152,7 @@ def editable(harness, manifest):
         commit, sha = SOURCE_RELEASES[version]
         verification = {}
     expected = {"schema": EDITABLE_SCHEMA, "version": version, "release_commit": commit,
-                "source_archive_sha256": sha, "node_version": NODE_VERSION, "npm_version": NPM_VERSION,
+                "source_archive_sha256": sha, "node_version": node_version, "npm_version": npm_version,
                 "node_sha256": record.get("node_sha256"), "npm_sha256": record.get("npm_sha256"),
                 **verification}
     if record != expected or any(

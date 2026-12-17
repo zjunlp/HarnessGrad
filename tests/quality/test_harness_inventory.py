@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from harnessgrad.cli import main
+from harnessgrad.execution import node_toolchain
 from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, digest
 from tools import loop_releases as loop
 from tools.harness_setup import installation_store as store, native_release, npm_release
@@ -40,7 +41,7 @@ def _runtime(root, name="pi", version="1.10.0", *, verified=True):
         lock.write_text(json.dumps({"packages": {"node_modules/openclaw": {
             "version": version, "integrity": recipe.integrity,
         }}}))
-        receipt = npm_release.runtime_record(name, recipe, release / "install-fixture")
+        receipt = npm_release.runtime_record(name, recipe, release / "install-fixture", node_toolchain.DEFAULT)
     path = native / "runtime.json"
     atomic_json(path, receipt)
     return path, entry

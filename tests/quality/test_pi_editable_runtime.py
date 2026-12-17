@@ -11,14 +11,17 @@ import pytest
 from base_harness.pi import pi_runtime
 from eval.containers import npm_runtime
 from eval.run import runner
+from harnessgrad.execution import node_toolchain
 from harnessgrad.execution.python_runtime import python_artifacts
 from tools.harness_setup import install_pi_harness as installer
 
 
 @pytest.fixture
-def installed_pi(monkeypatch):
+def installed_pi(monkeypatch, request):
     monkeypatch.delenv("HARNESSGRAD_WORK_ROOT", raising=False)
     version = "1.6.0"
+    legacy = getattr(request, "param", False)
+    toolchain = node_toolchain.recorded("24.22.2", "11.19.1") if legacy else node_toolchain.DEFAULT
     with tempfile.TemporaryDirectory(prefix="hg-pi-runtime-", dir=Path.home()) as directory:
         root = Path(directory).resolve()
         release = root / "pi" / version / "x86_64" / "editable"
@@ -31,7 +34,7 @@ def installed_pi(monkeypatch):
         lock = source / "package-lock.json"
         lock.write_text('{"lockfileVersion":3,"packages":{}}')
 
-        node = root / pi_runtime.NODE_DIST
+        node = root / toolchain.dist
         for name in ("bin/node", "lib/node_modules/npm/bin/npm-cli.js"):
             executable = node / name
             executable.parent.mkdir(parents=True, exist_ok=True)
@@ -39,7 +42,7 @@ def installed_pi(monkeypatch):
         pin = npm_runtime.digest(node / "bin/node")
         node_metadata = {"node_sha256": pin, "npm_sha256": pin}
         (node / ".harnessgrad-node.json").write_text(json.dumps({
-            "archive_sha256": pi_runtime.NODE_ARCHIVE_SHA256, **node_metadata,
+            "archive_sha256": toolchain.archive_sha256, **node_metadata,
         }))
         commit, archive_sha = pi_runtime.SOURCE_RELEASES[version]
         (repo / "harness.json").write_text(json.dumps({
@@ -47,7 +50,7 @@ def installed_pi(monkeypatch):
             "runtime_paths": [str(node)],
             pi_runtime.RECORD: {"schema": pi_runtime.EDITABLE_SCHEMA, "version": version,
                 "release_commit": commit, "source_archive_sha256": archive_sha,
-                "node_version": pi_runtime.NODE_VERSION, "npm_version": pi_runtime.NPM_VERSION, **node_metadata},
+                "node_version": toolchain.node_version, "npm_version": toolchain.npm_version, **node_metadata},
         }))
         (repo / "agent.py").write_text("raise AssertionError('fixture must not launch a real actor')\n")
         _, _, store, key, _ = npm_runtime._binding(repo)
@@ -59,7 +62,7 @@ def installed_pi(monkeypatch):
         write_dependency_receipt(artifact)
         (release / "installation.json").write_text(json.dumps({
             "instance": repo.parent.name, "source_sha256": installer.source_fingerprint(repo),
-            "template_sha256": installer.source_fingerprint(installer.TEMPLATE),
+            "template_sha256": "0" * 64 if legacy else installer.source_fingerprint(installer.TEMPLATE),
         }))
         yield repo, root, node, artifact, dependency, lock
 
@@ -98,6 +101,16 @@ def test_pi_dependency_check_reuses_unchanged_file_bytes(installed_pi, reusable_
     assert first["dependency_tree_sha256"] == receipt["tree_sha256"]
     assert npm_runtime.identity(repo) == first
     assert reads == [dependency]
+
+
+def test_pi_rejects_mismatched_bundled_npm(installed_pi):
+    repo, *_ = installed_pi
+    manifest_path = repo / "harness.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest[pi_runtime.RECORD]["npm_version"] = "11.19.1"
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="Unknown installed Node.js/npm toolchain"):
+        npm_runtime.identity(repo)
 
 
 @pytest.mark.parametrize("condition", ["unsupported-filesystem", "writable", "hard-linked", "recent"])
@@ -237,6 +250,7 @@ def test_pi_rejects_a_different_valid_runtime(installed_pi, monkeypatch, when):
     assert launches == (["t"] if when == "during" else [])
 
 
+@pytest.mark.parametrize("installed_pi", [False, True], indirect=True, ids=["default", "legacy"])
 def test_reinstall_rebuilds_only_missing_dependencies_from_existing_lock(installed_pi, monkeypatch):
     repo, root, node, artifact, dependency, lock = installed_pi
     identity = npm_runtime.identity(repo)
@@ -247,6 +261,7 @@ def test_reinstall_rebuilds_only_missing_dependencies_from_existing_lock(install
 
     def npm_ci(argv, *, cwd, **kwargs):
         assert "ci" in argv and "--ignore-scripts" in argv
+        assert argv[0] == str(node / "bin/node")
         calls.append((cwd / lock.name).read_bytes())
         prepared = cwd / "node_modules" / dependency.name
         prepared.parent.mkdir()
@@ -254,17 +269,17 @@ def test_reinstall_rebuilds_only_missing_dependencies_from_existing_lock(install
         return SimpleNamespace(returncode=0)
 
     def unexpected_download(*args):
-        pytest.fail("recovery should use the original source snapshot")
+        pytest.fail("recovery should use the original source snapshot and toolchain")
 
     monkeypatch.setattr(installer, "_extract", unexpected_download)
     monkeypatch.setattr(npm_runtime.sandbox, "run", npm_ci)
     artifact.rename(root / "held-fixture-artifact")
-    assert installer.install("1.6.0", root, mode="editable", provision_node=lambda _: node) == repo
+    assert installer.install("1.6.0", root, mode="editable", provision_node=unexpected_download) == repo
     assert calls == [lock_bytes]
     assert npm_runtime.identity(repo) == identity and receipt.read_bytes() == original_receipt
-    assert installer.install("1.6.0", root, mode="editable", provision_node=lambda _: node) == repo
+    assert installer.install("1.6.0", root, mode="editable", provision_node=unexpected_download) == repo
     dependency.chmod(0o644)
     dependency.write_bytes(b"corrupt dependency")
     with pytest.raises(ValueError, match="contents changed"):
-        installer.install("1.6.0", root, mode="editable", provision_node=lambda _: node)
+        installer.install("1.6.0", root, mode="editable", provision_node=unexpected_download)
     assert calls == [lock_bytes]

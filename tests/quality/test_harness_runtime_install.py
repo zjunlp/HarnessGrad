@@ -7,6 +7,7 @@ import tempfile
 
 import pytest
 
+from harnessgrad.execution import node_toolchain
 from tools import install_harness as installer
 from tools.harness_setup import runtime_receipt
 
@@ -18,7 +19,8 @@ def store(monkeypatch):
         monkeypatch.setenv("HG_CONSOLE_HARNESS_INSTALL_ROOT", str(root))
         monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
         monkeypatch.setattr(installer.platform, "machine", lambda: "x86_64")
-        monkeypatch.setattr(installer, "_toolchain", lambda _: root / "node")
+        monkeypatch.setattr(installer, "_toolchain", lambda root: root / node_toolchain.DEFAULT.dist)
+        monkeypatch.setattr(installer, "_installed_toolchain", lambda root, toolchain: root / toolchain.dist)
         yield root
 
 
@@ -65,7 +67,11 @@ def test_runtime_is_independent_and_rejects_tampering(store, name, monkeypatch, 
     assert not (root.parent.parent / "installation.json").exists()
     record, entry = runtime_receipt.read(store, name, version)
     assert record["verified"] and entry.is_relative_to(root)
+    assert node_toolchain.recorded(record["node_version"], record["npm_version"]) == node_toolchain.DEFAULT
     monkeypatch.setattr(installer, "_install_package", lambda *_: pytest.fail("downloaded twice"))
+    monkeypatch.setattr(installer, "_toolchain", lambda *_: pytest.fail("reprovisioned Node"))
+    if name in ("codex", "claude-code"):
+        monkeypatch.setattr(installer, "_installed_toolchain", lambda *_: pytest.fail("native runtime needs no Node"))
     assert installer.main([*args, "--mode", "fixed"]) == 0
     assert Path(capsys.readouterr().out.strip()) == root
     assert installer.main(["list", "--json"]) == 0
@@ -79,13 +85,17 @@ def test_runtime_is_independent_and_rejects_tampering(store, name, monkeypatch, 
     assert installer.main(["doctor", name]) == 1
 
 
-def test_add_adapter_after_runtime_and_recover_failure(store, monkeypatch):
+def test_add_adapter_after_legacy_runtime_and_recover_failure(store, monkeypatch):
     monkeypatch.setattr(installer, "_install_package", _package)
     version = "0.178.0"
-    runtime = installer.install_harness("codex", version, store, runtime_only=True)
+    legacy = node_toolchain.recorded("24.22.2", "11.19.1")
+    with monkeypatch.context() as previous:
+        previous.setattr(node_toolchain, "DEFAULT", legacy)
+        runtime = installer.install_harness("codex", version, store, runtime_only=True)
     receipt_path = store / "codex" / version / "x86_64/runtime.json"
     initial = receipt_path.read_bytes()
     monkeypatch.setattr(installer, "_install_package", lambda *_: pytest.fail("downloaded twice"))
+    monkeypatch.setattr(installer, "_toolchain", lambda *_: pytest.fail("provisioned a new Node for an old runtime"))
 
     def broken(*args, **kwargs):
         raise ValueError("adapter probe failed")
@@ -97,6 +107,7 @@ def test_add_adapter_after_runtime_and_recover_failure(store, monkeypatch):
     assert receipt_path.read_bytes() == initial
 
     def bind(harness, launcher, *, node, **kwargs):
+        assert node == str(store / legacy.dist / "bin/node")
         path = harness / "harness.json"
         manifest = json.loads(path.read_text())
         record = {"version": "codex-cli " + version, "argv": [node, launcher]}
@@ -107,6 +118,8 @@ def test_add_adapter_after_runtime_and_recover_failure(store, monkeypatch):
     harness = installer.install_harness("codex", version, store, mode="fixed")
     assert harness.parent == runtime.parent
     assert (store / ".launchable/x86_64/codex/fixed" / f"{version}.json").is_file()
+    adapter = json.loads((runtime.parent.parent / "installation.json").read_bytes())
+    assert node_toolchain.recorded(adapter["node_version"], adapter["npm_version"]) == legacy
     assert receipt_path.read_bytes() == initial
     (harness / "harness.json").unlink()
     assert installer.install_harness("codex", version, store, runtime_only=True) == runtime

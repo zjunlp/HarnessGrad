@@ -17,8 +17,8 @@ which are removed on exit. Gateway startup and child work count against the task
 ## Prepare a local installation
 
 On Linux x86-64 with Bubblewrap and network access, install a dedicated copy
-with the bundled HarnessGrad command. All supported releases use Node.js
-24.22.2 and npm 11.19.1.
+with the bundled HarnessGrad command. New installations use Node.js `26.15.0`
+and npm `11.21.3`. Existing installations keep their recorded toolchain.
 
 ```sh
 harnessgrad harness list --available

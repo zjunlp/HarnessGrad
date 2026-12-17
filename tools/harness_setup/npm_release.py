@@ -7,13 +7,10 @@ import os
 from pathlib import Path
 import re
 
+from harnessgrad.execution import node_toolchain
 from harnessgrad.execution.python_runtime.python_artifacts import digest
 from tools.harness_setup import configure_openclaw_harness as openclaw
 
-NODE_VERSION = "24.22.2"
-NPM_VERSION = "11.19.1"
-NODE_DIST = f"node-v{NODE_VERSION}-linux-x64"
-NODE_SHA256 = "48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75"
 CODEX_PACKAGE = "@openai/codex"
 CODEX_NATIVE_PACKAGE = "@openai/codex-linux-x64"
 CODEX_RELEASES = {
@@ -152,7 +149,11 @@ def launcher(name: str, recipe: NpmRelease) -> Path:
     return Path("package/node_modules") / recipe.package / script
 
 
-def runtime_record(name: str, recipe: NpmRelease, instance: Path) -> dict:
+def receipt_toolchain(receipt: dict) -> node_toolchain.NodeToolchain:
+    return node_toolchain.recorded(receipt.get("node_version"), receipt.get("npm_version"))
+
+
+def runtime_record(name: str, recipe: NpmRelease, instance: Path, toolchain: node_toolchain.NodeToolchain) -> dict:
     """Identify the payload without depending on an experiment adapter."""
     script = instance / launcher(name, recipe)
     entrypoint = script
@@ -173,7 +174,8 @@ def runtime_record(name: str, recipe: NpmRelease, instance: Path) -> dict:
     return {"schema": 1, "name": name, "version": recipe.version, "mode": "fixed",
             "verified": recipe.integrity is not None, "base": "release", "instance": instance.name,
             "entrypoint": entrypoint.relative_to(instance.parent).as_posix(), "sha256": entry_digest,
-            "node_version": NODE_VERSION, "npm_version": NPM_VERSION, "package_integrity": integrity,
+            "node_version": toolchain.node_version, "npm_version": toolchain.npm_version,
+            "package_integrity": integrity,
             "lock_sha256": digest(lockfile),
             "launcher_sha256": entry_digest if entrypoint == script else digest(script)}
 
@@ -187,7 +189,7 @@ def read_runtime(path: Path, name: str, recipe: NpmRelease) -> dict | None:
     instance = receipt.get("instance") if isinstance(receipt, dict) else None
     if not isinstance(instance, str) or not re.fullmatch(r"install-[a-zA-Z0-9_-]+", instance):
         raise ValueError(f"invalid runtime receipt: {path}")
-    current = runtime_record(name, recipe, path.parent.parent / instance)
+    current = runtime_record(name, recipe, path.parent.parent / instance, receipt_toolchain(receipt))
     # A newly pinned version may have an old unverified receipt. Preserve its
     # status until the installation policy for this provider has been applied.
     if receipt.get("verified") is False:

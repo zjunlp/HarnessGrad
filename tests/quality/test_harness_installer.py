@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from harnessgrad.cli import main
+from harnessgrad.execution import node_toolchain
 from harnessgrad.execution.harness_validation import check, source_identity
 from tools import install_harness
 
@@ -37,7 +38,8 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "codex 0.175.0" in supported
     assert "codex 0.177.0" in supported
     assert "codex 0.177.3" in supported
-    assert "codex 0.178.0" in supported
+    assert "codex 0.178.0 (Node.js 26.15.0, npm 11.21.3, Linux x86-64)" in supported
+    assert "pi 1.10.0 (editable Node.js 26.15.0, npm 11.21.3 on Linux x86-64;" in supported
     assert "opencode 1." not in supported
     for version in ("2.2.6", "2.2.7", "2.3.0", "2.4.0", "2.4.1"):
         assert f"opencode {version} (fixed GitHub Release, Linux x86-64)" in supported
@@ -436,6 +438,8 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
     installs, preparations = [], []
     fail_refresh = False
     atomic_json = install_harness.atomic_json
+    default_toolchain = node_toolchain.DEFAULT
+    legacy_toolchain = node_toolchain.recorded("24.22.2", "11.19.1")
 
     def install_package(instance, node_root, release):
         installs.append(instance)
@@ -476,7 +480,6 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
 
     monkeypatch.setattr(install_harness.platform, "system", lambda: "Linux")
     monkeypatch.setattr(install_harness.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(install_harness, "_toolchain", lambda root: root / "node")
     monkeypatch.setattr(install_harness, "_install_package", install_package)
     monkeypatch.setattr(install_harness, "atomic_json", publish_receipt)
     monkeypatch.setattr(install_harness.codex, "configure", configure)
@@ -500,10 +503,31 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         manifest_path.write_text(json.dumps(old_manifest))
         (template / "agent.py").write_text("# legacy adapter\n")
 
+        node, npm = map(Path, install_harness._npm_argv(root / legacy_toolchain.dist))
+        node.parent.mkdir(parents=True)
+        npm.parent.mkdir(parents=True)
+        node.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo v24.22.2; else echo 11.19.1; fi\n')
+        node.chmod(0o755)
+        npm.write_text("// npm fixture\n")
+        atomic_json(node.parents[1] / ".harnessgrad-node.json", {
+            "archive_sha256": legacy_toolchain.archive_sha256,
+            "node_sha256": install_harness.digest(node), "npm_sha256": install_harness.digest(npm),
+        })
+        monkeypatch.setattr(node_toolchain, "DEFAULT", legacy_toolchain)
         old = install_harness.install_harness("codex", version, root)
+        monkeypatch.setattr(node_toolchain, "DEFAULT", default_toolchain)
+        monkeypatch.setattr(install_harness, "_toolchain", lambda _: pytest.fail("unexpected Node provisioning"))
         initial_manifest = (old / "harness.json").read_bytes()
         receipt = old.parent.parent / "installation.json"
         initial_receipt = receipt.read_bytes()
+        # Older stores can have only the experiment adapter receipt. Backfill
+        # the native receipt with the same binding, even after a Node upgrade.
+        runtime = receipt.parent / "x86_64/runtime.json"
+        initial_runtime = runtime.read_bytes()
+        runtime.unlink()
+        assert install_harness.install_harness("codex", version, root, runtime_only=True) == old.parent / "package"
+        assert runtime.read_bytes() == initial_runtime
+        assert receipt.read_bytes() == initial_receipt
         lock = old.parent / "package/package-lock.json"
         initial_lock = lock.read_bytes()
         adapter_version = "0.10.0" if refresh_for == "version" else old_manifest["version"]
@@ -527,6 +551,7 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         published = json.loads(updated_receipt)
         assert updated == old.parent / f"harness-{published['manifest_sha256']}"
         assert published["seed"] == updated.name
+        assert (published["node_version"], published["npm_version"]) == ("24.22.2", "11.19.1")
         assert (old / "harness.json").read_bytes() == initial_manifest
         assert (old / "agent.py").read_text() == "# legacy adapter\n"
         assert (updated / "agent.py").read_text() == "# refreshed adapter\n"

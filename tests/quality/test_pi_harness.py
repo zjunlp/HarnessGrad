@@ -15,6 +15,7 @@ import pytest
 from base_harness.pi import pi_runtime, task_support
 from eval.containers import external_runtime, npm_runtime
 from harnessgrad.cli import main
+from harnessgrad.execution import node_toolchain
 from methods import bun_workspace
 from harnessgrad.evidence_reports.evidence_stats import actor_runtime
 from tools.harness_setup import install_omp_harness as omp_installer
@@ -262,13 +263,13 @@ def test_unverified_pi_source_records_both_release_pins(monkeypatch, capsys):
     monkeypatch.setattr(installer, "_probe_editable", lambda harness, record: probes.append(record))
 
     def provision(root):
-        node = root / pi_runtime.NODE_DIST
+        node = root / node_toolchain.DEFAULT.dist
         for executable in (node / "bin/node", node / "lib/node_modules/npm/bin/npm-cli.js"):
             executable.parent.mkdir(parents=True, exist_ok=True)
             executable.write_bytes(b"fixture")
         pin = hashlib.sha256(b"fixture").hexdigest()
         (node / ".harnessgrad-node.json").write_text(json.dumps({
-            "archive_sha256": pi_runtime.NODE_ARCHIVE_SHA256, "node_sha256": pin, "npm_sha256": pin,
+            "archive_sha256": node_toolchain.DEFAULT.archive_sha256, "node_sha256": pin, "npm_sha256": pin,
         }))
         return node
 
@@ -278,6 +279,7 @@ def test_unverified_pi_source_records_both_release_pins(monkeypatch, capsys):
         assert installer.install(version, root, mode="editable", provision_node=provision) == harness
         assert len(probes) == 1
         identity = npm_runtime.identity(harness)
+        assert (identity["node_version"], identity["npm_version"]) == ("26.15.0", "11.21.3")
         assert (identity["release_commit"], identity["source_archive_sha256"], identity["verified"]) == (
             commit, checksum, False)
         assert capsys.readouterr().err.count(f"Warning: Pi {version} is unverified.") == 2

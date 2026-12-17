@@ -688,6 +688,7 @@ def test_install_reuses_unverified_version_then_promotes_it(installed, monkeypat
     version = "2099.1.1"
     integrity = preparation.RELEASES["2026.11.2"].integrity
     monkeypatch.setattr(install_harness, "_toolchain", lambda _root: node.parent.parent)
+    monkeypatch.setattr(install_harness, "_installed_toolchain", lambda _root, _release: node.parent.parent)
 
     installs = []
 
