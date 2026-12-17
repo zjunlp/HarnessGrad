@@ -45,7 +45,8 @@ def native(root, version="fixture-1"):
     program = root / "bin/codex"
     program.parent.mkdir(parents=True)
     program.with_name("codex-exec-server").write_text("fixture helper")
-    program.write_text(f'''#!{Path(sys.executable).resolve()}
+    # The mock native CLI must run without the test runner's Python installation.
+    program.write_text(f'''#!/usr/bin/python3
 import json, os, sys
 from pathlib import Path
 assert Path(__file__).with_name('codex-exec-server').read_text() == 'fixture helper'
@@ -346,7 +347,7 @@ def test_npm_launcher_binds_node_and_native_package(installed, layout):
     script.chmod(0o755)
     node = base / "node/bin/node-custom"
     node.parent.mkdir(parents=True)
-    node.write_text(f'''#!{Path(sys.executable).resolve()}
+    node.write_text('''#!/usr/bin/python3
 from pathlib import Path
 import sys
 backend = Path(sys.argv[1]).read_text().splitlines()[1]

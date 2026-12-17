@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 from harnessgrad.env_file import read_env_file
 from harnessgrad.paths import main_checkout
 from eval.containers import sandbox
+from tools.harness_setup.probe import probe_command, stdlib_python
 
 TEMPLATE = ROOT / "base_harness/openclaw"
 
@@ -136,9 +137,8 @@ def _probe(selected: dict, *, native: bool) -> tuple[str, str]:
         outputs = []
         for argv in ([selected["node"], "--version"], [*selected["argv"], "--version"]):
             if native:
-                argv = sandbox.command(argv, platform=ROOT, work_root=work, task_dir=task,
-                                       repo=work, env=env, network="none",
-                                       runtime_paths=tuple(Path(p) for p in selected["runtime_paths"]))
+                argv = probe_command(argv, work=work, task=task, env=env,
+                                     runtime_paths=selected["runtime_paths"])
             ran = subprocess.run(argv, cwd=task, env=env, input="", capture_output=True,
                                  text=True, encoding='utf-8', errors='strict', timeout=20)
             if ran.returncode or not ran.stdout.strip():
@@ -154,10 +154,10 @@ def _probe(selected: dict, *, native: bool) -> tuple[str, str]:
             # This is trusted platform source, never candidate Python code.
             code = (ROOT / "base_harness/openclaw/openclaw_runtime.py").read_text(encoding="utf-8")
             code += "\ncheck_files(json.loads(__import__('sys').stdin.read()))\n"
-            argv = sandbox.command([str(Path(sys.executable).resolve()), "-c", code],
-                                   platform=ROOT, work_root=work, task_dir=task, repo=work,
-                                   env=env, network="none",
-                                   runtime_paths=tuple(Path(p) for p in selected["runtime_paths"]))
+            python, prefixes = stdlib_python()
+            argv = probe_command([*python, "-c", code],
+                                 work=work, task=task, env=env,
+                                 runtime_paths=(*selected["runtime_paths"], *prefixes))
             ran = subprocess.run(argv, cwd=task, env=env, input=json.dumps(selected),
                                  capture_output=True, text=True, encoding='utf-8', errors='strict', timeout=20)
             if ran.returncode:

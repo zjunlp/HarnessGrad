@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
 from harnessgrad.env_file import read_env_file
 from harnessgrad.paths import main_checkout
 from eval.containers import sandbox
+from tools.harness_setup.probe import probe_command
 
 
 def _adapter(harness: Path):
@@ -58,9 +59,7 @@ def _version(selected: dict, *, native: bool) -> str:
                "TMPDIR": str(task), "PYTHONDONTWRITEBYTECODE": "1"}
         argv = [*selected["argv"], "--version"]
         if native:
-            argv = sandbox.command(argv, platform=ROOT, work_root=work, task_dir=task,
-                                   repo=work, env=env, network="none",
-                                   runtime_paths=tuple(Path(p) for p in selected["runtime_paths"]))
+            argv = probe_command(argv, work=work, task=task, env=env, runtime_paths=selected["runtime_paths"])
         result = subprocess.run(argv, cwd=task, env=env, input="", capture_output=True,
                                 text=True, errors="replace", timeout=15)
         if result.returncode or not result.stdout.strip():

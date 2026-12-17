@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from eval.containers import sandbox
 from harnessgrad.paths import main_checkout
+from tools.harness_setup.probe import probe_command
 
 TEMPLATE = ROOT / "base_harness/deepseek-harness"
 
@@ -47,9 +47,8 @@ def _probe_npm(record: dict) -> None:
                "DSH_HOME": str(task / ".dsh"), "NARB_DISABLE_NATIVE_CACHE": "1",
                "DSH_TELEMETRY_DISABLED": "1"}
         for options in (["--version"], ["--profile", "headless", "--help"]):
-            command = sandbox.command([*record["argv"], *options], platform=ROOT,
-                                      work_root=work, repo=work, task_dir=task, env=env, network="none",
-                                      runtime_paths=tuple(map(Path, record["runtime_paths"])))
+            command = probe_command([*record["argv"], *options], work=work, task=task, env=env,
+                                    runtime_paths=record["runtime_paths"])
             result = subprocess.run(command, cwd=task, env=env, input="", capture_output=True,
                                     text=True, errors="replace", timeout=45)
             if result.returncode or not result.stdout.strip():

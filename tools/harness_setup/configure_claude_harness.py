@@ -5,8 +5,8 @@ import argparse,importlib.util,json,os,subprocess,sys,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
-from eval.containers import sandbox
 from harnessgrad.paths import main_checkout
+from tools.harness_setup.probe import probe_command
 TEMPLATE=ROOT/'base_harness/claude-code'
 
 def _helper(harness):
@@ -26,7 +26,7 @@ def configure(harness:Path,binary:Path,*,expected_version:str|None=None)->dict:
  if expected_version and record['version']!=expected_version:raise ValueError('Claude version differs from requested release')
  with tempfile.TemporaryDirectory(prefix='hg-claude-sandbox-version-') as tmp:
   root=Path(tmp);work=root/'work';task=root/'task';work.mkdir();task.mkdir();env={'PATH':os.defpath,'HOME':str(task),'CLAUDE_CONFIG_DIR':str(task), 'DISABLE_AUTOUPDATER':'1','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC':'1'}
-  cmd=sandbox.command([*record['argv'],'--version'],platform=ROOT,work_root=work,repo=work,task_dir=task,env=env,network='none',runtime_paths=tuple(map(Path,record['runtime_paths'])))
+  cmd=probe_command([*record['argv'],'--version'],work=work,task=task,env=env,runtime_paths=record['runtime_paths'])
   r=subprocess.run(cmd,cwd=task,env=env,input='',capture_output=True,text=True,encoding='utf-8',errors='strict',timeout=30)
   if r.returncode or r.stdout.strip()!=record['version']+' (Claude Code)':raise ValueError('Native sandbox Claude version probe failed: '+(r.stderr or r.stdout)[-500:])
  if p.read_bytes()!=original or helper.installation(binary,forbidden=forbidden,version=record['version'])!=record:raise ValueError('Claude binding changed during preparation')
