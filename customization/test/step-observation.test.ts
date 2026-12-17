@@ -155,8 +155,7 @@ test('a late research completion updates the originating step, never the current
   })
   const unexpected = async () => assert.fail('unexpected model call')
   const engines: Engines = {
-    answer: async () => ({ output: 'observed', skillRead: null }),
-    verify: unexpected,
+    actors: { codex: { answer: async () => ({ output: 'observed', skillRead: null }), verify: unexpected } },
     createTask: unexpected,
     reviewTask: unexpected,
     grade: unexpected,

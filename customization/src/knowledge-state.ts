@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import type { Comparison, ResearchEvidence, Run, Source } from '../contract.ts'
-import { caseKey } from './records.ts'
+import { caseKey, type Records } from './records.ts'
+import { effectiveStatus } from './assessment-score.ts'
 import { comparisonOutcome } from './contrast-contract.ts'
 import type { KnowledgeItem, MethodObservation, MethodResult, PublicPairs } from './knowledge-contract.ts'
 
@@ -81,16 +82,82 @@ export function sameReferences(a: Run, b: Run, aCandidate?: number, bCandidate?:
   return before !== undefined && isDeepStrictEqual(before, sourceVersions(b, bCandidate))
 }
 
-export function sameRules(a: Run, b: Run, aCandidate?: number, bCandidate?: number) {
-  return a.goal === b.goal && sameReferences(a, b, aCandidate, bCandidate)
+// Input identity remains independent of the answer for overlap checks. Only
+// public user contracts belong here. Never fingerprint a holdout for recall.
+function specification(value: unknown) {
+  return digest(JSON.stringify(value, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]]))
+      : v,
+  ))
 }
 
-export function rules(run: Run) {
-  const versions = sourceVersions(run)
-  // An unresolved citation cannot match an empty reference set, another
-  // unresolved citation, or an earlier valid approval.
+function publicContracts(run: Run, records?: Records) {
+  const cases: Record<string, string> = {}
+  const seen = new Set<string>()
+  // A correction applies to descendants, even when a later trial exercises
+  // another input. Follow only this branch and this project's public records.
+  let current: Run | undefined = run
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id)
+    if ((current.projectId ?? current.id) !== (run.projectId ?? run.id) ||
+        current.goal !== run.goal || current.reference !== run.reference) break
+    const { trial, fileTask, expected, scoring, exact }: Run = current
+    // Older runs may retain a user-supplied contract only on the comparison.
+    // Prefer the submitted inputs over a subsequently bound review plan.
+    const trialKey = trial && digest(caseKey(trial, fileTask))
+    if (trialKey && (expected !== undefined || scoring || fileTask || exact)) {
+      cases[trialKey] ??= specification([
+        expected ?? '', exact || (!!fileTask && !scoring) ? 'exact' : 'rubric', scoring,
+        fileTask?.outputs, fileTask?.evaluators, fileTask?.encodings,
+      ])
+    }
+    for (const { check, kind, source } of current.comparisons ?? []) {
+      if (kind !== 'regression' && !(kind === 'development' && source === 'user')) continue
+      const files = check.fileTask
+      cases[digest(caseKey(check.prompt, files))] ??= specification([
+        check.expected, check.match, check.scoring, files?.outputs, files?.evaluators, files?.encodings,
+      ])
+    }
+    // Removing the expected result from an existing trial is also a change.
+    if (trialKey) cases[trialKey] ??= specification(['', 'rubric', null, null, null, null])
+    current = current.parentId ? records?.get(current.parentId) : undefined
+  }
+  return cases
+}
+
+export function rules(run: Run, records?: Records, candidate?: number) {
+  const versions = sourceVersions(run, candidate)
   if (!versions) return ''
-  return digest(JSON.stringify([run.goal, run.reference, versions]))
+  const base = digest(JSON.stringify([run.goal, run.reference, versions]))
+  const cases = publicContracts(run, records)
+  return JSON.stringify([base, Object.fromEntries(Object.entries(cases).sort())])
+}
+
+// An unrelated public example is compatible. A changed answer or comparator
+// on the same input invalidates reuse. Legacy hashes lack the case contracts.
+export function compatibleRules(a: string, b: string): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const read = (s: string): [string, Record<string, string>] =>
+    s.startsWith('[') ? JSON.parse(s) : [s, {}]
+  const [left, before] = read(a)
+  const [right, after] = read(b)
+  if (left !== right) return false
+  if (!a.startsWith('[') || !b.startsWith('['))
+    return !Object.keys(before).length && !Object.keys(after).length
+  return Object.entries(before).every(([key, value]) => !(key in after) || after[key] === value)
+}
+
+export function sameRules(a: Run, b: Run, aCandidate?: number, bCandidate?: number) {
+  return compatibleRules(rules(a, undefined, aCandidate), rules(b, undefined, bCandidate))
+}
+
+export function sameExecution(a: Run, b: Run) {
+  return a.mode === b.mode && (a.harness ?? 'codex') === (b.harness ?? 'codex') &&
+    a.harnessVersion === b.harnessVersion && a.actor === b.actor && a.modelRoute === b.modelRoute &&
+    a.actorThinkingLevel === b.actorThinkingLevel && a.planner === b.planner &&
+    a.plannerThinkingLevel === b.plannerThinkingLevel
 }
 
 // Preserve the previous last-test gate while retaining different outcomes of
@@ -148,8 +215,8 @@ export function publicPairs(
     }
     const prior = pairs.get(key)
     const pair = {
-      original: row.originalVerdict?.status === 'pass',
-      candidate: row.candidateVerdict?.status === 'pass',
+      original: effectiveStatus(row, 'original') === 'pass',
+      candidate: effectiveStatus(row, 'candidate') === 'pass',
     }
     if (prior === undefined) pairs.set(key, pair)
     else if (prior && (prior.original !== pair.original || prior.candidate !== pair.candidate))
@@ -168,7 +235,7 @@ export function publicPairs(
   return result
 }
 
-export function state(db: DatabaseSync, item: KnowledgeItem, scope?: Run, original?: Run): KnowledgeItem {
+export function state(db: DatabaseSync, item: KnowledgeItem, scope?: Run, original?: Run, context?: string): KnowledgeItem {
   const { id, version } = item
   const spec = db.prepare('SELECT * FROM method_specs WHERE id=? AND version=?').get(id, version)
   const project = scope ? (scope.projectId ?? scope.id) : item.projectId
@@ -177,7 +244,7 @@ export function state(db: DatabaseSync, item: KnowledgeItem, scope?: Run, origin
     .get(id, version, project)
   const general = spec?.scope === 'general'
   const baseline = review?.rules ?? spec?.rules ?? (original && rules(original))
-  const active = general || (scope && !!baseline && rules(scope) === baseline)
+  const active = general || (scope && typeof baseline === 'string' && compatibleRules(context ?? rules(scope), baseline))
   function last(operation: string) {
     const value = db
       .prepare(
@@ -200,7 +267,9 @@ export function state(db: DatabaseSync, item: KnowledgeItem, scope?: Run, origin
       .get(id, version, project)
     result.script = spec.script
     result.authorized = grant ? !!grant.allowed : project === item.projectId
-    result.lastTest = last('test')
+    const access = db.prepare('SELECT tested FROM method_access WHERE id=? AND version=? AND project=?')
+      .get(id, version, project)
+    if (!access || access.tested) result.lastTest = last('test')
     result.lastUse = last('apply')
   }
   return result

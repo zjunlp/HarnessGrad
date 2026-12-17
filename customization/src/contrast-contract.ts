@@ -1,4 +1,8 @@
-import type { Answer, Comparison } from '../contract.ts'
+import type { Comparison } from '../contract.ts'
+import { differentScope, effectiveStatus, scoringConflict, type MetricPair } from './assessment-score.ts'
+import type { Metric } from './evaluation/types.ts'
+
+export { sameFiles, metricPairs, type MetricPair } from './assessment-score.ts'
 
 export interface Variant {
   remove?: string[]
@@ -6,44 +10,25 @@ export interface Variant {
   pruneUnusedTools?: boolean
 }
 
-// A file task is graded on the submission, even if both chat replies are
-// "done". An old result without an artifact record cannot prove identity.
-export function sameFiles(a: Answer, b: Answer) {
-  const left = a.artifacts
-  const right = b.artifacts
-  if (!left || !right || (a.extraArtifactCount ?? 0) !== (b.extraArtifactCount ?? 0)) return false
-  const names = Object.keys(left)
-  return (
-    names.length === Object.keys(right).length &&
-    names.every(
-      (name) =>
-        typeof left[name] === 'string' &&
-        Object.hasOwn(right, name) &&
-        left[name] === right[name] &&
-        a.artifactEncodings?.[name] === b.artifactEncodings?.[name],
-    )
-  )
-}
-
 // The Console and both kinds of comparison must interpret the same pair alike.
 export function comparisonOutcome(
   row: Comparison,
 ): 'gain' | 'loss' | 'bothPass' | 'bothFail' | 'unresolved' | 'conflict' {
-  const a = row.originalVerdict?.status
-  const b = row.candidateVerdict?.status
+  if (scoringConflict(row)) return 'conflict'
+  const a = effectiveStatus(row, 'original')
+  const b = effectiveStatus(row, 'candidate')
   if (
+    row.reassessment?.outcome === 'unresolved' ||
+    (row.review && !['accept', 'overlap'].includes(row.review.status)) ||
     row.error ||
     !row.original ||
     !row.candidate ||
+    differentScope(row) ||
     (a !== 'pass' && a !== 'fail') ||
     (b !== 'pass' && b !== 'fail')
   )
     return 'unresolved'
   if (a === b) return a === 'pass' ? 'bothPass' : 'bothFail'
-  if (
-    row.check.fileTask ? sameFiles(row.original, row.candidate) : row.original.output === row.candidate.output
-  )
-    return 'conflict'
   return b === 'pass' ? 'gain' : 'loss'
 }
 
@@ -51,6 +36,17 @@ export interface ComponentObservation {
   name: string
   access?: 'loaded' | 'read'
   calls?: Partial<Record<'succeeded' | 'failed' | 'unknown', number>>
+}
+
+export interface RepeatedMetric extends Metric {
+  id: string
+  count: number
+  unresolved: number
+  meanDelta?: number
+  minDelta?: number
+  maxDelta?: number
+  // Sample standard deviation of observed differences, only with two or more pairs.
+  sdDelta?: number
 }
 
 // Counts include the current pair. Each run contributes once for this case.
@@ -62,6 +58,7 @@ export interface RepeatSummary {
   unresolved: number
   scoringConflict: boolean
   varied: boolean
+  metrics?: RepeatedMetric[]
 }
 
 export interface ContrastReport {
@@ -83,6 +80,7 @@ export interface ContrastReport {
     observations?: { before: ComponentObservation[]; after: ComponentObservation[] }
     scoringConflict?: boolean
     repeats?: RepeatSummary
+    metrics?: MetricPair[]
     beforeMs?: number
     afterMs?: number
   }[]

@@ -197,10 +197,10 @@ function validateState(root: string, entries: Entry[]) {
           const text = files.get(prefix + 'text.txt')
           ensure(
             original &&
-              text &&
+              (text || (source.sha256 && source.extraction && ['unsupported', 'failed', 'skipped'].includes(source.extraction))) &&
               (source.bytes === undefined || original.bytes === source.bytes) &&
               (!source.sha256 || source.sha256 === original.sha256) &&
-              (!source.textSha256 || source.textSha256 === text.sha256),
+              (!source.textSha256 || source.textSha256 === text?.sha256),
             '研究材料丢失或与运行记录不一致。',
           )
         }

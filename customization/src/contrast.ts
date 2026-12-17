@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
+import { sameCheck } from './evidence-overlap.ts'
 import type { Answer, Attempt, Comparison, Component, Harness } from '../contract.ts'
 import { removedComponents } from './component-selection.ts'
-import { assembleComponents } from './components.ts'
+import { assembleComponents, componentDigest } from './components.ts'
 import { readSkill } from './catalog.ts'
 import {
   comparisonOutcome,
+  metricPairs,
   contrastScope,
   type ComponentObservation,
   type ContrastReport,
@@ -84,18 +86,22 @@ export function componentChanges(before: Component[], after: Component[]) {
       right = b.get(name)
     const parts: string[] = []
     if (left && right) {
-      if (left.origin?.id !== right.origin?.id || !isDeepStrictEqual(left.plugin, right.plugin))
+      if (!isDeepStrictEqual(left.origin, right.origin) || !isDeepStrictEqual(left.plugin, right.plugin))
         parts.push('source')
-      if (left.markdown !== right.markdown) parts.push('instructions')
-      if (left.entry !== right.entry || (left.kind ?? 'skill') !== (right.kind ?? 'skill'))
-        parts.push('entry')
-      if (!isDeepStrictEqual(left.files ?? {}, right.files ?? {})) parts.push('files')
-      if (
-        !isDeepStrictEqual(left.requires ?? [], right.requires ?? []) ||
-        !isDeepStrictEqual(left.dependencies, right.dependencies)
-      )
-        parts.push('dependencies')
-      if (!isDeepStrictEqual(left.runtime, right.runtime)) parts.push('runtime')
+      // Match the installer: e.g. reordering dependency declarations does
+      // not change the execution contract. Keep attribution changes visible.
+      if (componentDigest(left) !== componentDigest(right)) {
+        if (left.markdown !== right.markdown) parts.push('instructions')
+        if (left.entry !== right.entry || (left.kind ?? 'skill') !== (right.kind ?? 'skill'))
+          parts.push('entry')
+        if (!isDeepStrictEqual(left.files ?? {}, right.files ?? {})) parts.push('files')
+        if (
+          !isDeepStrictEqual(left.requires ?? [], right.requires ?? []) ||
+          !isDeepStrictEqual(left.dependencies, right.dependencies)
+        )
+          parts.push('dependencies')
+        if (!isDeepStrictEqual(left.runtime, right.runtime)) parts.push('runtime')
+      }
       if (!parts.length) continue
     }
     changes.push({
@@ -133,14 +139,30 @@ function observations(answer: Answer | undefined, components: Component[], chang
     // MCP successful calls also appear in skillReads. They are not file reads.
     if (kind !== 'mcp') items.set(name, { name, access: kind === 'instruction' ? 'loaded' : 'read' })
   }
-  for (const { component: name, status } of answer?.executions ?? []) {
-    if (!installed.has(name)) continue
+  for (const { component: name, kind, status } of answer?.executions ?? []) {
+    // A command that happens to execute the server script is evidence of
+    // running Python. It cannot confirm a call through the MCP client.
+    if (!installed.has(name) || (installed.get(name) === 'mcp') !== (kind === 'mcp')) continue
     const item: ComponentObservation = items.get(name) ?? { name }
     item.calls ??= {}
     item.calls[status] = (item.calls[status] ?? 0) + 1
     items.set(name, item)
   }
   return [...items.values()]
+}
+
+// A removed component can have influenced the baseline. Do not infer an
+// effect from a common component or from an unattributed legacy boolean.
+export function observedChange(
+  row: Comparison,
+  baseline: Component[],
+  candidate: Component[],
+  changed: Set<string>,
+) {
+  return [
+    ...observations(row.original, baseline, changed),
+    ...observations(row.candidate, candidate, changed),
+  ].some((item) => item.access || item.calls?.succeeded)
 }
 
 // For an in-session comparison use public observations only. Pair by the
@@ -157,17 +179,19 @@ export function contrastReport(
   // Direct replays have no author and include the original held-out checks.
   const compared = reference ? rows.filter((c) => c.kind === 'development') : rows
   const checks = compared.map((row, i) => {
-    const matches = (c: Comparison) => c.kind === 'development' && isDeepStrictEqual(row.check, c.check)
+    const matches = (c: Comparison) => c.kind === 'development' && sameCheck(row, c)
     const sameIndex = reference?.comparisons?.[i]
     const matched = sameIndex && matches(sameIndex) ? sameIndex : reference?.comparisons?.find(matches)
     const before = reference ? matched?.candidate : row.original
     const verdict = reference ? matched?.candidateVerdict : row.originalVerdict
-    const result = comparisonOutcome({
+    const pair: Comparison = {
       ...row,
       original: before,
       originalVerdict: verdict,
       error: row.error ?? matched?.error,
-    })
+    }
+    const result = comparisonOutcome(pair)
+    const metrics = metricPairs(pair)
     const details = {
       before: observations(before, baseline, touched),
       after: observations(row.candidate, variant, touched),
@@ -176,6 +200,7 @@ export function contrastReport(
       example: i + 1,
       outcome: result === 'conflict' ? ('unresolved' as const) : result,
       ...(result === 'conflict' && { scoringConflict: true }),
+      ...(metrics.length && { metrics }),
       before: details.before.map((d) => d.name),
       after: details.after.map((d) => d.name),
       observations: details,

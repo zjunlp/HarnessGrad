@@ -36,8 +36,7 @@ function fixture(t: TestContext) {
   const unexpected = async () => assert.fail('no model or harness calls')
   async function execute(session: Engines['session']) {
     const engines: Engines = {
-      answer: unexpected,
-      verify: unexpected,
+      actors: { codex: { answer: unexpected, verify: unexpected } },
       createTask: unexpected,
       reviewTask: unexpected,
       grade: unexpected,

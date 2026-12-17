@@ -87,7 +87,7 @@ test('a failed submission keeps valid opinions across a restart and accepts just
   assert.deepEqual(assessConditions(restored, resumed, [], 'complete'), { saved: [], pending: [] })
 })
 
-test('a later failed check reopens all linked passes until the evaluator locates the defect', () => {
+test('a later failed script check reopens only the delivery condition it actually tests', () => {
   const { run, space, proof } = fixture()
   proof('inspect_research', ['C2'], { authorActivity: true })
   const saved = assessConditions(
@@ -100,10 +100,10 @@ test('a later failed check reopens all linked passes until the evaluator locates
   proof('probe_script', ['C1', 'C3'], { status: 'fail' })
   const later = assessConditions(run, space, [], 'complete')
   assert.match(later.error!, /C3 有未通过/)
-  assert.deepEqual(later.pending, ['C1', 'C3'])
+  assert.deepEqual(later.pending, ['C3'])
   assert.deepEqual(
     space.conditions.map((c) => c.status),
-    ['missing', 'passed', 'missing'],
+    ['passed', 'passed', 'missing'],
   )
   assert.equal(space.conditions[2].reason, undefined)
   assert.deepEqual(
@@ -116,6 +116,43 @@ test('a later failed check reopens all linked passes until the evaluator locates
     [],
   )
   assert.equal(space.conditions[2].status, 'failed')
+})
+
+test('an unrelated document cannot approve or reject an artifact or the execution of a command', () => {
+  const { run, space, proof } = fixture()
+  run.comparisons![0].candidate = { output: 'ok', durationMs: 1, skillRead: true }
+  const [execution] = addConditions(run, space, [
+    {
+      kind: 'execution',
+      requirement: '提供可离线运行的工具。',
+      method: '查执行记录',
+      description: '运行工具',
+    },
+  ])
+  const ids = ['C3', execution.id]
+  const citation = proof('inspect_citation', ids)
+  const catalog = proof('inspect_component', ids, { authorActivity: true })
+  const computation = proof('verify_python', ids, { comparison: 1, status: 'pass' })
+  for (const id of ids) {
+    const item = pass(id, citation, catalog, computation)
+    assert.ok(assessConditions(run, space, [item], 'record').error)
+    assert.ok(assessConditions(run, space, [{ ...item, status: 'failed' }], 'record').error)
+  }
+  const compared = proof('inspect_component', ids, { authorActivity: true, comparedDelivery: true })
+  const executed = proof('inspect_execution', ids, { comparison: 1 })
+  assert.deepEqual(
+    proofIndex(run, space)
+      .slice(-2)
+      .map((p) => p.usableFor),
+    [['C3'], [execution.id]],
+  )
+  const earlier = space.proofs.at(-2)!
+  delete earlier.comparedDelivery
+  earlier.detail = JSON.stringify({ delivery: { component: 'tool' } })
+  assert.deepEqual(
+    assessConditions(run, space, [pass('C3', compared), pass(execution.id, executed)], 'record').saved,
+    ids,
+  )
 })
 
 test('a guessed proof from this model turn, a different version, or an unrelated item cannot approve an edit', () => {

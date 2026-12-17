@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Attempt, Comparison, Component } from '../contract.ts'
 import { assembleComponents } from '../src/components.ts'
-import { makeVariant, contrastReport, componentChanges } from '../src/contrast.ts'
+import { makeVariant, contrastReport, componentChanges, observedChange } from '../src/contrast.ts'
 import { modelJSON } from '../src/planner-data.ts'
 import { pluginPlan, projectPlugin, packageChoices } from '../src/plugins.ts'
 
@@ -133,7 +133,7 @@ test('reports match the exact same case and count direct tool invocation separat
     executions: [{ kind: 'mcp', component: 'rule', entry: 'server', status: 'succeeded' }],
   }
   passed.candidateVerdict = { status: 'pass', reason: 'ok' }
-  const base = [part('other'), part('rule')]
+  const base = [part('other'), part('rule', { kind: 'mcp' })]
   const first: Attempt = { skills: base, reason: 'first', changes: [], comparisons: [passed] }
   const report = contrastReport(1, base, [base[0]], [make('priority no'), make('priority yes')], first)
   assert.deepEqual(
@@ -179,6 +179,30 @@ test('distinguishes loading, reading, failed calls and inconsistent scoring on i
   ])
   row.check.fileTask = { inputs: {}, outputs: { 'code.txt': 'Q' } }
   assert.equal(report().outcome, 'gain')
+})
+
+test('MCP use requires a successful native call, even when the server script ran directly', () => {
+  const services = [part('server', { kind: 'mcp' })]
+  const changed = new Set(['server'])
+  const row: Comparison = {
+    kind: 'development',
+    source: 'agent',
+    check: { prompt: 'Route', label: 'Route', purpose: 'priority', match: 'exact', expected: 'Q' },
+    candidate: {
+      output: 'Q', durationMs: 2, skillRead: true, skillReads: ['server'],
+      executions: [
+        { kind: 'python', component: 'server', entry: 'scripts/server.py', status: 'succeeded' },
+        { kind: 'mcp', component: 'server', entry: 'run', status: 'failed' },
+      ],
+    },
+  }
+  const observed = () => observedChange(row, [], services, changed)
+  assert.equal(observed(), false)
+  assert.deepEqual(contrastReport(0, [], services, [row]).checks[0].observations?.after, [
+    { name: 'server', calls: { failed: 1 } },
+  ])
+  row.candidate!.executions!.push({ kind: 'mcp', component: 'server', entry: 'run', status: 'succeeded' })
+  assert.equal(observed(), true)
 })
 
 test('binary case and answer bodies stay out of model prompts and tool responses, even on resume', () => {

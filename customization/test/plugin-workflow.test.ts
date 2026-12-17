@@ -5,9 +5,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { strFromU8, unzipSync } from 'fflate'
 import type { Harness, Run, StartRequest } from '../contract.ts'
+import type { AnswerAdapter } from '../src/answer-adapters.ts'
 import { grade } from '../src/checks.ts'
 import { componentDigest } from '../src/components.ts'
 import { designTool } from '../src/designer.ts'
+import { HARNESSES, harnessName } from '../src/harness.ts'
+import { receipts } from '../src/registry-manifest.ts'
 import { Records, terminal } from '../src/records.ts'
 import { dispatchTool } from '../src/session-tools.ts'
 import { Workflow, type Engines } from '../src/workflow.ts'
@@ -46,7 +49,7 @@ const author = [
   },
 ]
 
-const verify: Engines['verify'] = async ({ project, names }) => {
+const verify: AnswerAdapter['verify'] = async ({ project, names }) => {
   const rules = join(project, 'AGENTS.md')
   if (names?.includes('routing-policy')) assert.ok((await readFile(rules, 'utf8')).includes(policy))
   else await assert.rejects(access(rules), { code: 'ENOENT' })
@@ -63,9 +66,11 @@ function checkDelivery(run: Run, archive: Uint8Array) {
   assert.equal(run.delivery?.remove, 'pass')
   const zip = unzipSync(archive)
   const files = Object.fromEntries(Object.entries(zip).map(([path, data]) => [path, strFromU8(data)]))
-  assert.doesNotMatch(Object.values(files).join('\n'), /HOLD-|PUBLIC-|offline-fixture-key/)
+  assert.doesNotMatch(Object.values(files).join('\n'), /HOLD-|PUBLIC-|offline-fixture-key|method-probe/)
   const manifest = JSON.parse(files['manifest.json'])
   assert.equal(manifest.harness, run.harness)
+  assert.equal(receipts(files['manifest.json']).size, run.skills!.length)
+  assert.ok(files['README.md'].includes(harnessName(manifest.harness)))
   assert.equal(manifest.harnessVersion, manifest.harness + '-test')
   assert.equal(manifest.components.length, run.skills!.length)
   for (const [i, skill] of run.skills!.entries()) {
@@ -123,10 +128,10 @@ test(
     const visible: string[] = []
     const answered: Record<Harness, string[]> = { codex: [], pi: [], opencode: [] }
     // Simulate the answering model from the actual supplied components, including those recovered from disk.
-    function answer(harness: Harness): Engines['answer'] {
+    function answer(harness: Harness): AnswerAdapter['answer'] {
       return async (input) => {
         const { prompt, skills = [] } = input
-        assert.doesNotMatch(JSON.stringify(input), /(?:HOLD|PUBLIC)-\d+\|/)
+        assert.doesNotMatch(JSON.stringify(input), /(?:HOLD|PUBLIC)-\d+\||method-probe/)
         answered[harness].push(prompt)
         const [ticket, tier] = prompt.split(' ')
         const rule = skills.find((s) => s.kind === 'instruction')?.markdown.includes(policy)
@@ -141,6 +146,14 @@ test(
         return { output, skillRead: skills.length ? true : null }
       }
     }
+    function adapter(harness: Harness): AnswerAdapter {
+      const inspect: AnswerAdapter['verify'] = async (input) => {
+        assert.equal(input.version, harness + '-test')
+        await verify(input)
+      }
+      inspect.verifyRemoved = verify.verifyRemoved
+      return { answer: answer(harness), verify: inspect }
+    }
     let sessions = 0
     const engines: Engines = {
       designTool,
@@ -153,6 +166,19 @@ test(
           visible.push(output)
           return JSON.parse(output)
         }
+        const method = await call('save_knowledge', {
+          kind: 'method',
+          title: 'Component review',
+          body: 'method-probe checks the consistency of a proposed assembly.',
+          basis: 'Fixture for the private design procedure.',
+        })
+        const [choice] = await call('list_plugins')
+        assert.equal(choice.purpose, 'method')
+        assert.equal(choice.select, 'apply_method')
+        assert.equal(choice.components[0].id, method.id)
+        assert.equal(choice.components[0].version, method.version)
+        assert.doesNotMatch(JSON.stringify(choice), /method-probe/)
+        assert.equal((await call(choice.select, { id: method.id, version: method.version })).ok, true)
         await call('prepare_trial')
         const result = await call('propose_candidate', {
           reason: 'Missing tier mapping and label format',
@@ -167,10 +193,7 @@ test(
       createTask: async () => assert.fail('Acceptance case already specified'),
       reviewTask: async () => ({ status: 'accept', reason: 'checked' }),
       grade: (input) => grade(input, async () => assert.fail('Only exact comparisons expected')),
-      answer: answer('codex'),
-      piAnswer: answer('pi'),
-      verify,
-      piVerify: verify,
+      actors: { codex: adapter('codex'), pi: adapter('pi'), opencode: adapter('opencode') },
     }
     const flow = new Workflow(
       {
@@ -182,10 +205,7 @@ test(
           example: { goal, trial },
           planner: model.model,
           actor: model.model,
-          harnesses: [
-            { id: 'codex', versions: ['codex-test'] },
-            { id: 'pi', versions: ['pi-test'] },
-          ],
+          harnesses: HARNESSES.map((id) => ({ id, versions: [id + '-test'] })),
         },
       },
       records,
@@ -242,30 +262,36 @@ test(
     assert.doesNotMatch(visible.join('\n'), /HOLD-/)
 
     const reuse = { goal, parentId: first.id, reuseSkill: true }
-    const next = await completed({
-      ...reuse,
-      harness: 'pi',
-      trial: 'PUBLIC-08 home',
-      expected: 'PUBLIC-08|H5',
-      exact: true,
-      validation: { prompt: 'HOLD-13 pickup', expected: 'HOLD-13|P4', exact: true },
-    })
-    assert.deepEqual(next.skills, first.skills)
-    assert.deepEqual(scores(next), [
-      ['development', next.trial, 'fail', 'pass'],
-      ['validation', next.validation!.prompt, 'fail', 'pass'],
-      ['regression', trial, 'fail', 'pass'],
-    ])
-    assert.deepEqual(
-      answered.pi.filter((prompt) => prompt.startsWith('HOLD-')),
-      ['HOLD-13 pickup', 'HOLD-13 pickup'],
-    )
+    // Separate holdouts keep one run's evidence out of the other's assessment.
+    for (const [harness, ticket, holdout] of [
+      ['pi', 'PUBLIC-08', 'HOLD-13'],
+      ['opencode', 'PUBLIC-15', 'HOLD-21'],
+    ] as const) {
+      const next = await completed({
+        ...reuse,
+        harness,
+        trial: ticket + ' home',
+        expected: ticket + '|H5',
+        exact: true,
+        validation: { prompt: holdout + ' pickup', expected: holdout + '|P4', exact: true },
+      })
+      assert.deepEqual(next.skills, first.skills)
+      assert.deepEqual(scores(next), [
+        ['development', next.trial, 'fail', 'pass'],
+        ['validation', next.validation!.prompt, 'fail', 'pass'],
+        ['regression', trial, 'fail', 'pass'],
+      ])
+      assert.deepEqual(
+        answered[harness].filter((prompt) => prompt.startsWith('HOLD-')),
+        [holdout + ' pickup', holdout + ' pickup'],
+      )
+    }
 
     assert.throws(
       () => flow.start({ ...reuse, trial, omitSkill: 'routing-table' }),
       /routing-policy.*routing-table/,
     )
-    assert.equal(records.list().length, 2)
+    assert.equal(records.list().length, 3)
     const reduced = await completed({ ...reuse, trial, omitSkill: 'routing-policy' })
     assert.deepEqual(reduced.skills, first.skills!.slice(1))
     assert.deepEqual(scores(reduced), [

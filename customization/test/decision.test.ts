@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Comparison, Verdict } from '../contract.ts'
+import type { Comparison, Skill, Verdict } from '../contract.ts'
 import { originalSummary, resultSummary } from '../src/decision.ts'
 
 function pair(
@@ -25,6 +25,14 @@ const fixed = pair('已知问题')
 const control = pair('对照', 'regression', 'pass')
 const fresh = pair('新场景', 'validation')
 
+test('the conclusion cannot imply all tasks passed when a public result is unresolved', () => {
+  const incomplete = pair('unresolved', 'development', 'pass', 'uncertain')
+  const summary = resultSummary([control, incomplete, fresh])
+  assert.equal(summary.decision, 'review')
+  assert.match(summary.conclusion, /通过 2 项，未通过 0 项，未核实 1 项/)
+  assert.doesNotMatch(summary.conclusion, /2 \/ 2/)
+})
+
 test('trial records observations without endorsing a candidate or an unchanged baseline', () => {
   for (const summarize of [resultSummary, originalSummary]) {
     const observed = summarize([control], 'trial')
@@ -47,6 +55,8 @@ test('specified checks judge user requirements, including an intentional retest,
   assert.equal(result.decision, 'recommend')
   assert.equal(result.checked, 2)
   assert.match(result.conclusion, /指定要求/)
+  assert.match(result.limitations.join(''), /指定范围外另有未通过/)
+  assert.equal(result.assessment.independentGains, 0)
   assert.doesNotMatch(result.conclusion, /独立|提升|泛化/)
   assert.equal(resultSummary([optional], 'specified').decision, 'review')
   assert.equal(
@@ -73,13 +83,14 @@ test('repair requires the original public failure and a distinct passing control
   assert.equal(originalSummary([control], 'repair').decision, 'review')
 })
 
-test('independent evidence needs a gain and a confirmed read on the same new task', () => {
+test('a legacy aggregate read flag cannot change the assessment of a measured improvement', () => {
   assert.deepEqual(resultSummary([fixed, fresh]), resultSummary([fixed, fresh], 'independent'))
   assert.equal(resultSummary([fixed, fresh]).decision, 'recommend')
   const tied = pair('未改善', 'validation', 'pass')
   const unread = { ...fresh, candidate: { ...fresh.candidate!, skillRead: false } }
   assert.equal(resultSummary([fixed, tied]).decision, 'review')
-  assert.equal(resultSummary([fixed, tied, unread]).decision, 'review')
+  assert.deepEqual(resultSummary([fixed, tied, unread]), resultSummary([fixed, tied, fresh]))
+  assert.equal(resultSummary([fixed, tied, unread]).assessment.contribution, 'unverified')
   assert.equal(resultSummary([fixed, { ...fresh, review: undefined }]).decision, 'review')
   assert.equal(resultSummary([fixed, { ...fresh, source: 'history' }]).decision, 'review')
   assert.equal(
@@ -88,6 +99,67 @@ test('independent evidence needs a gain and a confirmed read on the same new tas
   )
   assert.equal(originalSummary([control, tied]).decision, 'keep')
   assert.equal(originalSummary([control]).decision, 'review')
+})
+
+function grouped(prompt: string, before: Verdict['status'][], after: Verdict['status'][]): Comparison {
+  const covers = ['identifier', 'amount']
+  const grade = (statuses: Verdict['status'][]): Verdict => ({
+    status: statuses.includes('fail') ? 'fail' : statuses.includes('uncertain') ? 'uncertain' : 'pass',
+    findings: statuses.map((status, i) => ({ requirement: covers[i], status, reason: 'PRIVATE' })),
+    reason: 'PRIVATE',
+  })
+  return {
+    ...pair(prompt, 'validation'),
+    review: { status: 'accept', reason: 'checked', covers, independentCoverage: ['amount'] },
+    originalVerdict: grade(before),
+    candidateVerdict: grade(after),
+  }
+}
+
+test('a gain must be attributable to an independently checked requirement on that task', () => {
+  const mixed = grouped('mixed', ['fail', 'pass'], ['pass', 'pass'])
+  const control = grouped('another', ['pass', 'pass'], ['pass', 'pass'])
+  control.review!.independentCoverage = ['identifier']
+  assert.equal(resultSummary([mixed, control]).decision, 'review')
+  delete mixed.originalVerdict!.findings
+  assert.equal(resultSummary([mixed, control]).decision, 'review')
+  const improved = grouped('gain', ['pass', 'fail'], ['pass', 'pass'])
+  improved.candidateVerdict!.findings!.reverse()
+  assert.equal(resultSummary([improved, control]).decision, 'recommend')
+  improved.review!.independentCoverage = []
+  assert.equal(resultSummary([improved, control]).decision, 'review')
+})
+
+test('a withdrawn criterion requires a replacement without erasing any valid counterexample', () => {
+  const partial = grouped('first', ['uncertain', 'fail'], ['uncertain', 'pass'])
+  partial.reassessment = { outcome: 'invalid', reason: 'PRIVATE', affected: ['identifier'] }
+  assert.equal(resultSummary([partial]).decision, 'review')
+  const replacement = grouped('another', ['fail', 'pass'], ['pass', 'pass'])
+  assert.equal(resultSummary([partial, replacement]).decision, 'review')
+  replacement.review!.independentCoverage = ['identifier']
+  const result = resultSummary([partial, replacement])
+  assert.equal(result.decision, 'recommend')
+  assert.equal(result.checked, 2)
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|identifier/)
+  partial.candidateVerdict = grouped('other', [], ['uncertain', 'fail']).candidateVerdict
+  assert.equal(resultSummary([partial, replacement]).decision, 'review')
+  partial.reassessment.outcome = 'unresolved'
+  assert.equal(resultSummary([partial, replacement]).decision, 'review')
+})
+
+test('a fully retired task has no score and cannot be replaced by an unrelated improvement', () => {
+  const retired = pair('withdrawn', 'validation', 'uncertain', 'uncertain')
+  retired.review!.covers = ['identifier']
+  retired.reassessment = { outcome: 'invalid', reason: 'PRIVATE', affected: ['identifier'] }
+  const replacement = grouped('another', ['fail', 'fail'], ['pass', 'pass'])
+  assert.equal(resultSummary([retired, replacement]).decision, 'review')
+  replacement.review!.independentCoverage = ['identifier', 'amount']
+  const summary = resultSummary([retired, replacement])
+  assert.equal(summary.checked, 1)
+  assert.equal(summary.passed, 1)
+  assert.equal(summary.decision, 'recommend')
+  replacement.reassessment = { outcome: 'unresolved', reason: 'PRIVATE' }
+  assert.equal(resultSummary([retired, replacement]).decision, 'review')
 })
 
 test('exact file replays are blocked and distinct bytes require review of the actual condition', () => {
@@ -113,13 +185,11 @@ test('exact file replays are blocked and distinct bytes require review of the ac
   }
 })
 
-test('questionable or incomplete evidence never automatically qualifies', () => {
+test('questionable or incomplete evidence for the submitted answer never qualifies', () => {
   for (const policy of ['independent', 'specified', 'repair'] as const) {
     for (const invalid of [
       { ...fresh, error: 'PRIVATE' },
       { ...fresh, candidateVerdict: undefined },
-      { ...fresh, originalVerdict: undefined },
-      pair('不明', 'validation', 'uncertain'),
       pair('缺测', 'validation', 'pass', 'uncertain'),
       { ...fresh, review: { status: 'clarify' as const, reason: 'PRIVATE' } },
     ]) {
@@ -130,4 +200,121 @@ test('questionable or incomplete evidence never automatically qualifies', () => 
     assert.equal(resultSummary([], policy).decision, 'review')
     assert.equal(resultSummary([pair('移除', 'ablation'), fixed, fresh], policy).decision, 'review')
   }
+})
+
+const shared: Skill = { name: 'common', markdown: 'Common guidance.', summary: 'common' }
+const rule: Skill = { name: 'rule', markdown: 'An extra rule.', summary: 'rule' }
+const setup = { baseline: [shared], candidate: [shared, rule] }
+
+test('a specified target can be met even if only the baseline judgment is missing', () => {
+  for (const row of [
+    { ...fresh, originalVerdict: undefined },
+    pair('inconclusive', 'validation', 'uncertain'),
+  ]) {
+    const result = resultSummary([row], 'specified', undefined, setup)
+    assert.equal(result.decision, 'recommend')
+    assert.equal(result.assessment.fulfillment, 'met')
+    assert.equal(result.assessment.comparison, 'inconclusive')
+    assert.equal(result.assessment.gains, 0)
+    for (const policy of ['independent', 'repair'] as const)
+      assert.equal(resultSummary([fixed, control, row], policy, undefined, setup).decision, 'review')
+  }
+})
+
+test('an identical deployment cannot turn sampling variation into a reason to change versions', () => {
+  for (const [candidate, scope] of [
+    [[{ ...shared, summary: 'new summary' }], 'unchanged'],
+    [[{ ...shared, origin: { id: 'new/common@1', version: '1' } }], 'sourceOnly'],
+  ] as const) {
+    for (const policy of ['independent', 'repair', 'specified'] as const) {
+      const result = resultSummary([fixed, control, fresh], policy, undefined, {
+        baseline: [shared],
+        candidate: [...candidate],
+      })
+      assert.equal(result.decision, 'review')
+      assert.deepEqual(result.assessment, {
+        fulfillment: policy === 'repair' ? 'unverified' : 'met',
+        comparison: 'repeat',
+        scope,
+        contribution: 'unchanged',
+        gains: 0,
+        losses: 0,
+        independentGains: 0,
+      })
+      assert.doesNotMatch(JSON.stringify(result), /PRIVATE|new\/common/)
+    }
+  }
+})
+
+test('a public fix, a new tie and a new gain answer different questions', () => {
+  const tied = pair('new', 'validation', 'pass')
+  const result = resultSummary([fixed, tied], 'independent', undefined, setup)
+  assert.equal(result.assessment.fulfillment, 'met')
+  assert.equal(result.assessment.gains, 1)
+  assert.equal(result.assessment.independentGains, 0)
+  assert.match(result.conclusion, /公开试用.*独立核对已达标.*尚未确认/)
+  const noGain = resultSummary([control, tied], 'independent', undefined, setup)
+  assert.equal(noGain.assessment.fulfillment, 'met')
+  assert.equal(noGain.assessment.comparison, 'tie')
+  assert.notEqual(noGain.decision, 'recommend')
+  assert.match(noGain.conclusion, /保留起始版本/)
+  assert.equal(resultSummary([fixed], 'independent', undefined, setup).assessment.fulfillment, 'unverified')
+  assert.equal(originalSummary([tied]).assessment.comparison, 'notCompared')
+  assert.equal(resultSummary([fresh], 'trial').assessment.fulfillment, 'notAssessed')
+})
+
+test('only observations of a changed component on the improved pair count as contribution evidence', () => {
+  const gain = structuredClone(fresh)
+  gain.candidate!.skillReads = ['common']
+  const tied = pair('another', 'validation', 'pass')
+  tied.candidate!.skillReads = ['rule']
+  const summary = () => resultSummary([gain, tied], 'independent', undefined, setup)
+  assert.equal(summary().assessment.contribution, 'unverified')
+  assert.equal(summary().assessment.independentGains, 1)
+  gain.candidate!.executions = [{ component: 'rule', entry: 'tool.py', kind: 'python', status: 'failed' }]
+  assert.equal(summary().assessment.contribution, 'unverified')
+  gain.candidate!.executions[0].status = 'succeeded'
+  assert.equal(summary().assessment.contribution, 'observed')
+  gain.candidate!.executions = []
+  gain.candidate!.skillReads = ['rule']
+  assert.equal(summary().assessment.contribution, 'observed')
+})
+
+test('removing interference may help without a candidate-side call', () => {
+  const gain = structuredClone(fresh)
+  gain.candidate!.skillRead = false
+  const result = () =>
+    resultSummary([gain], 'independent', undefined, {
+      baseline: setup.candidate,
+      candidate: setup.baseline,
+    })
+  assert.equal(result().decision, 'recommend')
+  assert.equal(result().assessment.contribution, 'unverified')
+  gain.original!.skillReads = ['rule']
+  assert.equal(result().assessment.contribution, 'observed')
+  assert.equal(result().assessment.comparison, 'gain')
+})
+
+test('reordering active project instructions changes the deployment even with matching component bytes', () => {
+  const first = { ...shared, kind: 'instruction' as const }
+  const second = { ...rule, kind: 'instruction' as const }
+  const result = resultSummary([fresh], 'independent', undefined, {
+    baseline: [first, second],
+    candidate: [second, first],
+  })
+  assert.equal(result.assessment.scope, 'joint')
+  assert.equal(result.assessment.comparison, 'gain')
+  const noFix = resultSummary([pair('same', 'development', 'pass')], 'repair', undefined, setup)
+  assert.equal(noFix.assessment.fulfillment, 'unverified')
+})
+
+test('mixed requirement movements remain visible and block a positive recommendation', () => {
+  const row = grouped('mixed', ['pass', 'fail'], ['fail', 'pass'])
+  const result = resultSummary([row], 'independent', undefined, setup)
+  assert.equal(result.decision, 'review')
+  assert.equal(result.assessment.fulfillment, 'unmet')
+  assert.equal(result.assessment.comparison, 'mixed')
+  assert.equal(result.assessment.independentGains, 1)
+  assert.equal(result.assessment.losses, 1)
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|identifier|amount/)
 })

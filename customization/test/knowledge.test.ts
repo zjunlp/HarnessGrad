@@ -127,7 +127,7 @@ test('explicit sharing, recheck on every use, revision invalidation and history 
   assert.deepEqual((await http('/project/other-task')).items, [])
   await http('/project/other-task/' + id, undefined, 404)
   await http('/project/missing', undefined, 404)
-  await http(url, { version: 1, shared: true })
+  await http(url, { targetProjectId: 'other-project', version: 1, shared: true })
   const shared = await c('read_knowledge', { id })
   assert.equal(shared.body, summary.body)
   assert.equal(shared.scope, 'shared')
@@ -139,14 +139,14 @@ test('explicit sharing, recheck on every use, revision invalidation and history 
   assert.equal((await c('apply_method', created)).method.title, summary.title)
   assert.equal((await http('/' + id)).item.applications, 1)
   assert.ok(!JSON.stringify(first).includes(summary.body))
-  await http(url, { version: 1, shared: false })
+  await http(url, { targetProjectId: 'other-project', version: 1, shared: false })
   assert.ok((await c('apply_method', created)).error)
   assert.ok((await c('read_knowledge', { id })).error)
-  await http(url, { version: 1, shared: true })
+  await http(url, { targetProjectId: 'other-project', version: 1, shared: true })
   const revised = await b('revise_knowledge', { ...created, ...summary, body: '新版步骤' })
   assert.deepEqual(await c('search_knowledge'), { items: [] })
-  await http(url, { version: 1, shared: true }, 409)
-  await http(url, { version: 2, shared: true })
+  await http(url, { targetProjectId: 'other-project', version: 1, shared: true }, 409)
+  await http(url, { targetProjectId: 'other-project', version: 2, shared: true })
   assert.ok((await c('apply_method', created)).error)
   assert.equal((await c('apply_method', revised)).method.body, '新版步骤')
   const visible = await http('/project/other-task/' + id)
@@ -155,7 +155,9 @@ test('explicit sharing, recheck on every use, revision invalidation and history 
     [2],
   )
   assert.equal((await http('/project/original-task')).items[0].shared, true)
-  await b('delete_knowledge', revised)
+  assert.ok((await b('delete_knowledge', revised)).error)
+  assert.equal((await c('read_knowledge', { id })).body, '新版步骤')
+  await http('/' + id + '/delete', { version: 2 })
   assert.deepEqual(await c('search_knowledge'), { items: [] })
 })
 
@@ -246,8 +248,24 @@ test('rejects secrets, raw trials, private checks, file contents and raw answers
   records.put(
     run('later', 'private-project', { validation: { prompt: '后续材料', expected: '后来受保护的内容' } }),
   )
-  await http('/' + foreign.id + '/share', { version: 1, shared: true }, 400)
+  await http('/' + foreign.id + '/share', { targetProjectId: 'private-project', version: 1, shared: true }, 400)
   assert.deepEqual(await a('search_knowledge'), { items: [] })
+})
+
+test('private scoring controls and programs are excluded on save and checked again on read', async (t) => {
+  directory(t)
+  const { a, first, records } = fixture(t)
+  const body = 'synthetic-control-answer'
+  const saved = await a('save_knowledge', { ...method, body })
+  const scoring = {
+    criteria: [{ id: 'c1', kind: 'text' as const, requirement: 'correct result', expected: 'hidden-reference' }],
+    tests: [{ name: 'first', output: body, expected: { c1: 'pass' as const } }],
+    scripts: { judge: 'print("private verifier")' },
+  }
+  records.put({ ...first, validation: { prompt: 'reserved task', scoring } })
+  assert.ok((await a('read_knowledge', { id: saved.id })).error)
+  for (const secret of ['hidden-reference', body, scoring.scripts.judge])
+    assert.ok((await a('save_knowledge', { ...method, body: 'raw ' + secret })).error)
 })
 
 test('experience retrieval, normalized index, paging, strict input types and valid user creation', async (t) => {
@@ -271,9 +289,9 @@ test('experience retrieval, normalized index, paging, strict input types and val
   await http('', { ...method, runId: 'original-task', shared: true }, 400)
   await http('', { ...method, runId: 'missing' }, 404)
   const saved = await http('', { ...method, runId: 'original-task' })
-  await http('/' + saved.id + '/share', { version: 1, shared: 'yes' }, 400)
+  await http('/' + saved.id + '/share', { targetProjectId: 'other-project', version: 1, shared: 'yes' }, 400)
   assert.deepEqual(await c('search_knowledge'), { items: [] })
-  await http('/' + saved.id + '/share', { version: 1, shared: true })
+  await http('/' + saved.id + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   assert.equal((await c('search_knowledge')).items[0].title, summary.title)
   assert.ok((await b('search_knowledge', { offset: -1 })).error)
   assert.ok((await b('save_knowledge', { ...method, basis: '  ' })).error)
@@ -361,7 +379,7 @@ test('rule-bound entries require a per-project review, while unrelated methods r
   const { a, c, records, agent, http } = fixture(t)
   const scoped = await a('save_knowledge', { ...method, appliesTo: 'rules' })
   const other = await a('save_knowledge', { ...method, title: '独立方法', appliesTo: 'general' })
-  await http('/' + scoped.id + '/share', { version: 1, shared: true })
+  await http('/' + scoped.id + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   const changed = run('revised', 'private-project', { reference: '新的处理要求' })
   records.put(changed)
   const next = agent(changed)
@@ -417,7 +435,7 @@ test('an existing note cannot be used as an alias for later reserved data', asyn
   directory(t)
   const { a, first, http, records, agent } = fixture(t)
   const saved = await a('save_knowledge', { ...method, body: '后来独立验收的内容' })
-  await http('/' + saved.id + '/share', { shared: true, version: 1 })
+  await http('/' + saved.id + '/share', { targetProjectId: 'other-project', shared: true, version: 1 })
   const row = {
     kind: 'validation' as const,
     source: 'agent' as const,
@@ -460,7 +478,7 @@ test('only the target project can grant script usage, tied to the exact method v
   const { id } = saved
   assert.equal((await a('read_knowledge', { id })).script, script)
   await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true }, 404)
-  await http(url + '/share', { version: 1, shared: true })
+  await http(url + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   assert.equal((await c('read_knowledge', { id })).script, undefined)
   assert.equal((await c('read_knowledge', { id })).authorized, false)
   const probe = { ...saved, trial: 'abc', expected: 'ABC' }
@@ -469,13 +487,13 @@ test('only the target project can grant script usage, tied to the exact method v
   await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true })
   assert.equal((await c('read_knowledge', { id })).authorized, true)
   assert.match((await c('apply_method', saved)).error, /test_method/)
-  await http(url + '/share', { version: 1, shared: false })
-  await http(url + '/share', { version: 1, shared: true })
+  await http(url + '/share', { targetProjectId: 'other-project', version: 1, shared: false })
+  await http(url + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   assert.equal((await c('read_knowledge', { id })).authorized, false)
   await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true })
   await a('revise_knowledge', { ...saved, ...summary, script: 'print(123)' })
   assert.ok((await c('read_knowledge', { id })).error)
-  await http(url + '/share', { version: 2, shared: true })
+  await http(url + '/share', { targetProjectId: 'other-project', version: 2, shared: true })
   assert.equal((await c('read_knowledge', { id })).authorized, false)
   await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true }, 409)
   assert.ok((await a('save_knowledge', { ...method, script, kind: 'experience' })).error)
@@ -514,7 +532,7 @@ test(
     assert.equal(item.lastUse.result, 'completed')
     assert.doesNotMatch(JSON.stringify(item), /synthetic|private-public-test|私有示例/i)
     assert.doesNotMatch(JSON.stringify(first), /trial\.upper/)
-    await http(url + '/share', { version: 1, shared: true })
+    await http(url + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
     await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: true })
     assert.match((await c('apply_method', saved)).error, /test_method/)
     assert.equal((await c('test_method', probe)).result, 'pass')
@@ -540,7 +558,7 @@ test(
     assert.equal((await http('/' + saved.id)).item.lastTest.result, 'pass')
     await http(url, { ...sample, script: 'print(123)' }, 400)
     await http(url, { ...sample, runId: 'other-task' }, 404)
-    await http('/' + saved.id + '/share', { version: 1, shared: true })
+    await http('/' + saved.id + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
     await http(url, { ...sample, runId: 'other-task' }, 403)
     await http('/' + saved.id + '/authorize', { version: 1, enabled: false, runId: 'original-task' })
     await http(url, sample, 403)
@@ -580,7 +598,7 @@ test('method evidence is a per-project count of complete public pairs only', asy
   const item = (await http('/project/next-task/' + saved.id)).item
   assert.deepEqual(item.publicResult, { runId: first.id, original: 0, candidate: 1, total: 1 })
   assert.doesNotMatch(JSON.stringify(item), /内部|独立输入甲/)
-  await http('/' + saved.id + '/share', { version: 1, shared: true })
+  await http('/' + saved.id + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   assert.equal((await http('/project/other-task/' + saved.id)).item.publicResult, undefined)
 })
 
@@ -667,7 +685,7 @@ test('a later private round on a third run blocks older shared text, including f
   directory(t)
   const { a, b, c, http, records } = fixture(t)
   const saved = await a('save_knowledge', { ...method, basis: '旧时公开的证据' })
-  await http('/' + saved.id + '/share', { version: 1, shared: true })
+  await http('/' + saved.id + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   assert.equal((await c('read_knowledge', { id: saved.id })).basis, '旧时公开的证据')
   records.put(
     run('future', 'private-project', {
@@ -684,7 +702,7 @@ test('unfinished and archived acceptance work cannot surface as project examples
   directory(t)
   const { a, b, c, first, http, records } = fixture(t)
   const saved = await a('save_knowledge', { ...method, body: 'earlier private output' })
-  await http('/' + saved.id + '/share', { version: 1, shared: true })
+  await http('/' + saved.id + '/share', { targetProjectId: 'other-project', version: 1, shared: true })
   assert.equal((await c('read_knowledge', { id: saved.id })).body, 'earlier private output')
   const space: NonNullable<Run['acceptance']> = {
     id: 'current-space',
@@ -801,7 +819,7 @@ test('revoking permission during an execution discards its output and result', n
     script: 'import time\ntime.sleep(0.3)\nprint("TRANSIENT-OUTPUT")',
   })
   const url = '/' + saved.id
-  await http(url + '/share', { shared: true, version: 1 })
+  await http(url + '/share', { targetProjectId: 'other-project', shared: true, version: 1 })
   const target = { runId: 'other-task', version: 1 }
   await http(url + '/authorize', { ...target, enabled: true })
   const start = Promise.withResolvers<void>()

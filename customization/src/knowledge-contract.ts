@@ -14,6 +14,13 @@ export interface MethodObservation {
   runId: string
 }
 export type KnowledgeFeedback = 'effective' | 'not_applicable'
+export interface RetiredKnowledge {
+  id: string
+  version: number
+  applications: number
+  observations: number
+  feedback: { effective: number; notApplicable: number; current?: KnowledgeFeedback }
+}
 export const knowledgeFindings = [
   'duplicate',
   'conflict',
@@ -51,6 +58,8 @@ export interface KnowledgeItem extends KnowledgeText {
   author: 'agent' | 'user'
   version: number
   shared: boolean
+  sharedWith?: string[]
+  agentCanDelete?: boolean
   createdAt: number
   updatedAt: number
   applications: number

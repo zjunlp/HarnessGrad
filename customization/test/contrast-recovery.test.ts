@@ -77,6 +77,27 @@ test('resuming a joint removal preserves private receipts and reports new contro
   stale.candidate!.output = 'STALE output'
   const control = version(full, [result('first'), result('second'), structuredClone(hidden)])
   const variant = version(reduced, [structuredClone(hidden), structuredClone(stale)])
+  const publicExample = result('second')
+  publicExample.check.scoring = {
+    criteria: [{ id: 'route', kind: 'python', requirement: 'route', script: 'routing' }],
+    scripts: { routing: 'PRIVATE script' },
+    tests: [{ name: 'PRIVATE author test', output: 'Q', expected: { route: 'pass' } }],
+  }
+  publicExample.review = {
+    status: 'accept',
+    reason: 'checked',
+    controls: [{ name: 'PRIVATE independent control', output: 'X', expected: { route: 'fail' } }],
+  }
+  publicExample.grading = {
+    status: 'validated',
+    version: 'v1',
+    methods: [{ id: 'route', kind: 'python', requirement: 'route' }],
+    checks: [],
+  }
+  publicExample.candidateVerdict!.findings = [{
+    id: 'route', requirement: 'route', kind: 'python', status: 'pass', reason: 'correct',
+  }]
+  control.comparisons![1] = structuredClone(publicExample)
   const run: Run = {
     id: 'recover',
     title: 'test',
@@ -95,7 +116,7 @@ test('resuming a joint removal preserves private receipts and reports new contro
     steps: [{ tool: 'prepare_trial', startedAt: 1, summary: 'trial' }],
     selectedAttempt: 1,
     attempts: [control, variant],
-    comparisons: [result('first'), result('second')],
+    comparisons: [result('first'), publicExample],
     contrasts: [{ candidate: 2, report: contrastReport(0, full, reduced, [hidden]) }],
   }
   const calls: string[] = []
@@ -109,13 +130,15 @@ test('resuming a joint removal preserves private receipts and reports new contro
       signal: new AbortController().signal,
     },
     engines: {
-      designTool,
+      designTool(input) {
+        assert.doesNotMatch(JSON.stringify(input.examples), /PRIVATE|STALE/)
+        return designTool(input)
+      },
       designChecks: unexpected,
       createTask: unexpected,
       reviewTask: unexpected,
       grade: unexpected,
-      answer: unexpected,
-      verify: unexpected,
+      actors: {},
       async session(session) {
         assert.doesNotMatch(JSON.stringify(session.context), /PRIVATE|STALE/)
         const call = async (name: string, args: Record<string, unknown>) => {
@@ -124,6 +147,7 @@ test('resuming a joint removal preserves private receipts and reports new contro
           return JSON.parse(output)
         }
         const choice = { candidate: 2, reason: 'use routing only' }
+        await call('prepare_trial', { understanding: 'Check routing.' })
         assert.match((await call('finish', choice)).error, /check_candidate/)
         const diff = await call('compare_variant', {
           candidate: 1,
@@ -150,7 +174,7 @@ test('resuming a joint removal preserves private receipts and reports new contro
     },
     tasks: {
       trial: unexpected,
-      history: [],
+      history: [publicExample.check],
       probe: async () => ({ kind: 'development', source: 'agent', check: result('third').check }),
       validation: async () => [hidden],
     },
@@ -160,7 +184,7 @@ test('resuming a joint removal preserves private receipts and reports new contro
     },
     async candidate(row, skills) {
       calls.push(skills.length + '/' + row.check.prompt)
-      const source = result(row.check.prompt)
+      const source = row.check.scoring ? publicExample : result(row.check.prompt)
       const missed = skills.length === 1 && row.check.prompt === 'third'
       row.candidate = missed ? source.original : source.candidate
       row.candidateVerdict = missed ? source.originalVerdict : source.candidateVerdict
@@ -170,4 +194,7 @@ test('resuming a joint removal preserves private receipts and reports new contro
   assert.deepEqual(tested.map((c) => c.check.prompt), ['first', 'second', 'third', 'PRIVATE input'])
   assert.deepEqual(control.comparisons!.slice(3), [hidden])
   assert.deepEqual(variant.comparisons!.slice(3), [stale, hidden])
+  assert.equal(tested[1].check.scoring?.scripts?.routing, 'PRIVATE script')
+  assert.equal(tested[1].review?.controls?.[0].name, 'PRIVATE independent control')
+  assert.deepEqual(tested[1].grading, publicExample.grading)
 })

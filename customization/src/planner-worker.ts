@@ -1,3 +1,4 @@
+import { piThinking } from './thinking.ts'
 import type { PlannerReply, PlannerRequest } from './planner.ts'
 import type { ToolResponse, WorkerEvent } from './session-tools.ts'
 import { nativeTranscript, type NativeSearchEvent } from './native-events.ts'
@@ -56,7 +57,7 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
   await resourceLoader.reload()
 
   const modelRuntime = await pi.ModelRuntime.create({ modelsPath: null, refreshOnCreate: false })
-  // Keep Pi's DeepSeek thinking and token settings even when a relay uses a model alias.
+  // Reuse the transport defaults, not DeepSeek's aliases for reasoning levels.
   const flash = modelRuntime.getModel('deepseek', 'deepseek-flash')
   const provider = 'customization'
   const { wire, profile, hosted } = request
@@ -83,6 +84,7 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
     models: [
       {
         ...flash,
+        thinkingLevelMap: undefined,
         api: wire,
         id: config.model,
         name: config.model,
@@ -141,7 +143,7 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
     resourceLoader,
     modelRuntime,
     model,
-    thinkingLevel: 'high',
+    thinkingLevel: piThinking(config.thinkingLevel),
     sessionManager: pi.SessionManager.inMemory(cwd),
     tools: tools.map((t) => t.name),
     customTools,

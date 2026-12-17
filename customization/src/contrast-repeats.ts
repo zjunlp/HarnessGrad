@@ -1,8 +1,14 @@
-import { isDeepStrictEqual } from 'node:util'
-import type { Answer, Comparison, Component, Run } from '../contract.ts'
+import { sameCheck } from './evidence-overlap.ts'
+import type { Comparison, Component, Run } from '../contract.ts'
 import { componentDigest } from './components.ts'
-import { comparisonOutcome, sameFiles, type RepeatSummary } from './contrast-contract.ts'
+import {
+  comparisonOutcome,
+  metricPairs,
+  type RepeatedMetric,
+  type RepeatSummary,
+} from './contrast-contract.ts'
 import { contrastReport } from './contrast.ts'
+import { conflicts } from './assessment-score.ts'
 
 // A repeated tool call within one session can reuse both answers. Only a new
 // replay of the same parent runs both sides again. Preserve installation order.
@@ -16,6 +22,8 @@ function replayKey(run: Run) {
     run.harnessVersion,
     run.actor,
     run.planner,
+    run.actorThinkingLevel,
+    run.plannerThinkingLevel,
     run.modelRoute,
     run.policy,
     run.skills.map((s) => [
@@ -30,39 +38,38 @@ function replayKey(run: Run) {
 
 type Repetition = { summary: RepeatSummary; conflict: boolean }
 
+// Descriptive statistics over paired differences, never a composite score.
+// Scale the observations before squaring to avoid overflow for large values.
+function differences(deltas: number[], total: number) {
+  const count = deltas.length
+  const samples = { count, unresolved: total - count }
+  if (!count) return samples
+  const minDelta = deltas.reduce((a, b) => Math.min(a, b))
+  const maxDelta = deltas.reduce((a, b) => Math.max(a, b))
+  const scale = Math.max(Math.abs(minDelta), Math.abs(maxDelta)) || 1
+  const mean = deltas.reduce((sum, x) => sum + x / scale, 0) / count
+  const measured = { ...samples, minDelta, maxDelta, meanDelta: mean * scale }
+  if (count < 2) return measured
+  const squares = deltas.reduce((sum, x) => sum + (x / scale - mean) ** 2, 0)
+  const sdDelta = scale * Math.sqrt(squares / (count - 1))
+  return Number.isFinite(sdDelta) ? { ...measured, sdDelta } : measured
+}
+
 function summarize(rows: Comparison[], result: Map<Comparison, Repetition>) {
-  // Use the first artifact as a lookup key, then check the complete submission.
-  // Never concatenate or hash large files to count a repeat.
-  const groups = new Map<string, Answer[]>()
-  const identity = (row: Comparison, answer: Answer) => {
-    if (!row.check.fileTask) return answer.output
-    if (!answer.artifacts) return answer
-    const key = answer.artifacts[Object.keys(row.check.fileTask.outputs)[0]] ?? ''
-    const choices = groups.get(key) ?? []
-    const same = choices.find((a) => sameFiles(a, answer))
-    if (same) return same
-    choices.push(answer)
-    groups.set(key, choices)
-    return answer
-  }
-  const grades = new Map<string | Answer, string>()
-  const disputed = new Set<string | Answer>()
-  const submitted = new Map<Comparison, (string | Answer)[]>()
-  const outcomes = rows.map((row) => {
-    if (row.review && !['accept', 'overlap'].includes(row.review.status)) return 'unresolved'
-    const outcome = comparisonOutcome(row)
-    if (outcome !== 'unresolved') {
-      const pair = (['original', 'candidate'] as const).map((side) => {
-        const key = identity(row, row[side]!)
-        const grade = row[side === 'original' ? 'originalVerdict' : 'candidateVerdict']!.status
-        if (grades.has(key) && grades.get(key) !== grade) disputed.add(key)
-        grades.set(key, grade)
-        return key
-      })
-      submitted.set(row, pair)
+  const disputed = conflicts(rows)
+  const observations = new Map<string, number[]>()
+  for (const row of rows) {
+    for (const { id, delta } of metricPairs(row)) {
+      if (disputed.get(row)?.has(id)) continue
+      const deltas = observations.get(id) ?? []
+      deltas.push(delta)
+      observations.set(id, deltas)
     }
-    return outcome
-  })
+  }
+  const metrics: RepeatedMetric[] = []
+  for (const { id, metric } of rows[0].check.scoring?.criteria ?? []) {
+    if (metric) metrics.push({ id, ...metric, ...differences(observations.get(id) ?? [], rows.length) })
+  }
   const summary: RepeatSummary = {
     gain: 0,
     loss: 0,
@@ -71,12 +78,13 @@ function summarize(rows: Comparison[], result: Map<Comparison, Repetition>) {
     unresolved: 0,
     scoringConflict: disputed.size > 0,
     varied: false,
+    ...(metrics.length && { metrics }),
   }
   const measured = new Set<string>()
-  rows.forEach((row, i) => {
-    const outcome = outcomes[i]
+  rows.forEach((row) => {
+    const outcome = comparisonOutcome(row)
     // Revisit earlier pairs too. A later conflicting grade affects both.
-    const conflict = submitted.get(row)?.some((key) => disputed.has(key)) ?? false
+    const conflict = disputed.has(row)
     if (conflict || outcome === 'unresolved' || outcome === 'conflict') summary.unresolved++
     else {
       summary[outcome]++
@@ -104,7 +112,7 @@ function repetitions(history: readonly Run[], current?: Run) {
       if (!current && (row.kind === 'validation' || (row.review && row.review.status !== 'accept'))) return
       const id = key + '/' + index + '/' + row.kind
       const cases = groups.get(id) ?? []
-      const group = cases.find(([first]) => isDeepStrictEqual(first.check, row.check))
+      const group = cases.find(([first]) => sameCheck(first, row))
       if (group) group.push(row)
       else cases.push([row])
       groups.set(id, cases)

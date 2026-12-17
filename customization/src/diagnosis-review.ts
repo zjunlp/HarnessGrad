@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Attempt, Comparison, Run } from '../contract.ts'
 import { contrast, contrastSchema, description, publicResult } from './diagnosis.ts'
+import { publicExample } from './designer.ts'
 import type { ImplementationReview } from './diagnosis-contract.ts'
 import { requestDecision, type AgentTool } from './planner.ts'
 import { privateContent } from './planner-data.ts'
@@ -75,7 +76,7 @@ export function reviewImplementation(
         return [
           {
             example: i + 1,
-            check: row.check,
+            check: publicExample(row.check),
             original: row.original,
             originalVerdict: row.originalVerdict,
             candidate: result.candidate,

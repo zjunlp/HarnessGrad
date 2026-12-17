@@ -432,7 +432,7 @@ print(len(inputs['input.bin']))`
   },
 )
 
-test('a Python check inherits the measured answer scope and keeps its own failure', native, async (t) => {
+test('a Python diagnostic cannot overrule a measured answer', native, async (t) => {
   const { call, space, run } = fixture(t)
   const row = run.comparisons![0]
   delete row.check.fileTask
@@ -454,35 +454,50 @@ test('a Python check inherits the measured answer scope and keeps its own failur
   const files = await call('verify_python', { ...args, code: 'print(len(components))', expected: '1\n' })
   assert.equal(files.proof.status, 'pass')
   assert.ok(assess(files.proof).error)
-  const good = await call('verify_python', { ...args, comparison: 1 })
+  const unlinked = await call('verify_python', { ...args, comparison: 1 })
+  assert.equal(unlinked.proof.status, 'pass')
+  assert.ok(assess(unlinked.proof).error)
+  assert.deepEqual(space.proofs[0].conditionIds, [])
+  assert.deepEqual(proofIndex(run, space).at(-1)?.independentFor, [])
+  assert.deepEqual(acceptanceCoverage(run, space)[0].independent, [])
+
+  const reviewed = structuredClone(row)
+  reviewed.check.prompt = 'Separate input'
+  reviewed.review!.covers = ['user（Check）']
+  run.comparisons!.push(reviewed)
+  recordResults(run, space)
+  const parent = space.proofs.at(-1)!
+  const good = await call('verify_python', { ...args, comparison: 2 })
   assert.equal(good.proof.status, 'pass')
   assert.equal(assess(good.proof).error, undefined)
-  assert.deepEqual(space.conditions[0].proofIds, [good.proof.id, space.proofs[0].id])
-  assert.deepEqual(space.proofs[0].conditionIds, [])
+  assert.deepEqual(space.conditions[0].proofIds, [good.proof.id, parent.id])
   assert.deepEqual(proofIndex(run, space).at(-1)?.independentFor, ['c1'])
-  assert.deepEqual(acceptanceCoverage(run, space)[0].independent, [1])
+  assert.deepEqual(acceptanceCoverage(run, space)[0].independent, [2])
 
   for (const source of ['history', 'agent'] as const) {
-    row.source = source
-    row.kind = source === 'agent' ? 'development' : 'validation'
+    reviewed.source = source
+    reviewed.kind = source === 'agent' ? 'development' : 'validation'
     assert.ok(assess(good.proof).error)
     assert.deepEqual(acceptanceCoverage(run, space)[0].independent, [])
   }
-  row.kind = 'validation'
-  row.source = 'user'
+  reviewed.kind = 'validation'
+  reviewed.source = 'user'
   assert.equal(assess(good.proof).error, undefined)
   const bad = await call('verify_python', {
     ...args,
-    comparison: 1,
+    comparison: 2,
     code: 'print(output.isupper())',
     expected: 'True\n',
   })
   assert.equal(bad.proof.status, 'fail')
   assert.deepEqual(assessConditions(run, space, [], 'complete').pending, ['c1'])
   assert.ok(assess(good.proof).error)
-  assert.equal(assess(bad.proof, 'failed').error, undefined)
+  assert.ok(assess(bad.proof, 'failed').error)
+  assert.equal(assess(bad.proof, 'unverified').error, undefined)
+  assert.deepEqual(proofIndex(run, space).at(-1)?.failedFor, [])
+  assert.deepEqual(proofIndex(run, space).at(-1)?.unresolvedFor, ['c1'])
   assert.equal(space.proofs[0].status, 'pass')
-  assert.equal(acceptanceCoverage(run, space)[0].status, 'failed')
+  assert.equal(acceptanceCoverage(run, space)[0].status, 'unverified')
 })
 
 test('portable probes preserve sibling imports and data without treating data as code', native, async (t) => {

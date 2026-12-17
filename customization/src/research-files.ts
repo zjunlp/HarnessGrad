@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, open, realpath, rm, type FileHandle } from 'node:f
 import { join } from 'node:path'
 import { getDefaultHighWaterMark } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import type { Source } from '../contract.ts'
+import type { ResearchAccess, Source } from '../contract.ts'
 import { firstSentence } from './research-evidence.ts'
 import { researchSecret } from './research-privacy.ts'
 import { documentResponse } from './research-client.ts'
@@ -12,6 +12,23 @@ import { extractSource } from './research-extract.ts'
 import { customizationHome } from './state-paths.ts'
 
 type Part = 'original' | 'text.txt'
+class SensitiveSource extends Error {}
+
+// Legacy downloads always included text.txt. Only explicitly raw snapshots
+// can omit it. A disappearing projection must never look like a raw download.
+export function hasProjection(source: Source) {
+  return !!source.textSha256 || !source.extraction || ['ready', 'empty'].includes(source.extraction)
+}
+
+function parts(source: Source): Part[] {
+  return hasProjection(source) ? ['original', 'text.txt'] : ['original']
+}
+
+// These are virtual paths in the analysis sandbox, never host paths.
+export function analysisPaths(source: Source) {
+  const root = '/sources/' + source.id
+  return { path: root + '/original', ...(hasProjection(source) && { text_path: root + '/text.txt' }) }
+}
 
 async function directory(runId: string, id?: string, create = false) {
   if (!/^[a-zA-Z0-9_-]+$/.test(runId) || !id || !/^[a-f0-9-]+$/.test(id)) throw new Error()
@@ -87,7 +104,7 @@ export async function openResearchFile(runId: string, source: Source) {
 // Reuse the same descriptor, identity and digest checks as a download, without
 // streaming file contents to the caller or mounting a whole set at once.
 export async function checkResearchFile(runId: string, source: Source, signal: AbortSignal) {
-  for (const part of ['original', 'text.txt'] as const) {
+  for (const part of parts(source)) {
     signal.throwIfAborted()
     const { file } = await openPart(runId, source, part, signal)
     await file.close()
@@ -103,7 +120,7 @@ export async function sourceMounts(runId: string, sources: Source[], signal?: Ab
       signal?.throwIfAborted()
       if (!source.id) continue
       const root = '/sources/' + source.id
-      for (const part of ['original', 'text.txt'] as const) {
+      for (const part of parts(source)) {
         const { file } = await openPart(runId, source, part, signal)
         // Child stdio slots 0–2 are reserved for the analysis worker.
         args.push('--ro-bind-fd', String(3 + handles.length), root + '/' + part)
@@ -117,8 +134,9 @@ export async function sourceMounts(runId: string, sources: Source[], signal?: Ab
         filename,
         mediaType,
         bytes,
-        path: root + '/original',
-        text_path: root + '/text.txt',
+        ...analysisPaths(source),
+        extraction: source.extraction,
+        sha256: source.sha256,
       })
     }
     return { args, items, handles }
@@ -138,6 +156,7 @@ export async function passage(
   length = getDefaultHighWaterMark(false),
   signal?: AbortSignal,
 ) {
+  if (!hasProjection(source)) throw new Error()
   const { file, size } = await openPart(runId, source, 'text.txt', signal)
   try {
     if (offset > size) throw new Error()
@@ -145,7 +164,8 @@ export async function passage(
     const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
     const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
     const text = decoder.decode(buffer.subarray(0, bytesRead), { stream: offset + bytesRead < size })
-    if ((!text && offset < size) || researchSecret(text)) throw new Error()
+    if (researchSecret(text)) throw new SensitiveSource()
+    if (!text && offset < size) throw new Error()
     const next = offset + Buffer.byteLength(text)
     return {
       id: source.id,
@@ -176,58 +196,162 @@ const types: Record<string, string> = {
   yml: 'application/yaml',
 }
 
+function supportsText(mime: string) {
+  return /^(?:text\/(?:plain|csv|tab-separated-values|markdown|html|xml|yaml)|application\/(?:pdf|csv|json|xml|yaml|x-ndjson|[\w.-]+\+(?:xml|json)))$/.test(
+    mime,
+  )
+}
+
 function format(url: URL, header = '') {
   const name = decodeURIComponent(url.pathname.split('/').pop() || '')
-  const extension = name.split('.').pop()?.toLowerCase() ?? ''
+  const extension = name.includes('.') ? name.split('.').pop()!.toLowerCase() : ''
   let mime = header.split(';')[0].trim().toLowerCase()
-  if (!mime || mime === 'application/octet-stream' || (mime === 'text/plain' && extension in types))
-    mime = types[extension]
+  if (!mime || mime === 'application/octet-stream' || mime === 'text/plain')
+    mime = Object.hasOwn(types, extension) ? types[extension] : mime || 'application/octet-stream'
+  // A downloaded filename is metadata only. Never expose active program
+  // formats as a binary data file or install or unpack an attachment.
   if (
-    !mime ||
-    !/^(?:text\/(?:plain|csv|tab-separated-values|markdown|html|xml|yaml)|application\/(?:pdf|csv|json|xml|yaml|x-ndjson|[\w.-]+\+(?:xml|json)))$/.test(
+    !/^[\w.+-]+\/[\w.+-]+$/.test(mime) ||
+    /(?:executable|javascript|x-sharedlib|x-msdownload|x-shellscript|x-dosexec|x-python|x-sh$|wasm)/.test(
       mime,
-    )
+    ) ||
+    /^(exe|com|bat|cmd|dll|so|msi|scr|sh|bash|ps1|vbs|js|mjs|cjs|py|pyc|jar|wasm)$/.test(extension)
   )
     throw new Error()
-  const suffix = Object.keys(types).find((key) => types[key] === mime) ?? 'txt'
+  const suffix =
+    Object.keys(types).find((key) => types[key] === mime) ??
+    (/^[a-z0-9]{1,16}$/.test(extension) ? extension : 'bin')
   const base = name
     .replace(/\.[^.]*$/, '')
     .replace(/[^\p{L}\p{N}_-]+/gu, '-')
     .replace(/^[-_]+|[-_]+$/g, '')
   const filename = (base || 'source') + '.' + suffix
   const charset = /;\s*charset\s*=\s*["']?([\w.-]+)/i.exec(header)?.[1]
-  return { filename, mime, type: charset ? mime + '; charset=' + charset : mime }
+  return { filename, mime, charset }
+}
+
+// Extract only from a complete original. Never overwrite a recorded
+// projection or publish an incomplete one. A retry may follow a parser
+// installation or an interrupted extraction without contacting the origin.
+export async function projectText(
+  runId: string,
+  source: Source,
+  signal: AbortSignal,
+  charset = source.charset,
+  initial = false,
+) {
+  if (hasProjection(source)) return
+  if (!supportsText(source.mediaType ?? '')) {
+    source.extraction = 'unsupported'
+    return
+  }
+  if (!initial) await checkResearchFile(runId, source, signal)
+  const dir = await directory(runId, source.id)
+  const raw = join(dir, 'original')
+  const text = join(dir, 'text.txt')
+  const mediaType = source.mediaType! + (charset ? '; charset=' + charset : '')
+  let created = false
+  try {
+    const metadata = await extractSource({ raw, text, mediaType, signal })
+    created = true
+    await chmod(text, 0o400)
+    const extracted = await open(text, constants.O_RDONLY | constants.O_NOFOLLOW)
+    const textSha256 = await digest(extracted, signal).finally(() => extracted.close())
+    const projected: Source = { ...source, textSha256 }
+    const first = await passage(runId, projected, 0, undefined, signal)
+    signal.throwIfAborted()
+    // Download receipts retain the original title and excerpt on later reads.
+    if (initial) {
+      const title = metadata.title?.replace(/\s+/g, ' ').trim()
+      if (title && !researchSecret(title)) source.title = title
+      source.excerpt = firstSentence(first.text)
+    }
+    source.textSha256 = textSha256
+    if (charset) source.charset = charset
+    source.extraction = first.totalBytes ? 'ready' : 'empty'
+  } catch (error) {
+    if (created) await rm(text, { force: true })
+    signal.throwIfAborted()
+    if (error instanceof SensitiveSource) throw error
+    source.extraction = 'failed'
+  }
+}
+
+// Streaming literal search with byte coordinates. Keep only enough overlap
+// to find matches split across reads, including multi-byte characters.
+export async function locate(
+  runId: string,
+  source: Source,
+  needle: string,
+  offset: number,
+  signal: AbortSignal,
+) {
+  if (!hasProjection(source)) throw new Error()
+  const target = Buffer.from(needle)
+  const { file } = await openPart(runId, source, 'text.txt', signal)
+  try {
+    const buffer = Buffer.alloc(getDefaultHighWaterMark(false))
+    let tail = Buffer.alloc(0)
+    for (;;) {
+      signal.throwIfAborted()
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
+      if (!bytesRead) return
+      const next = Buffer.concat([tail, buffer.subarray(0, bytesRead)])
+      const index = next.indexOf(target)
+      if (index !== -1) return offset - tail.length + index
+      offset += bytesRead
+      tail = next.subarray(Math.max(0, next.length - target.length + 1))
+    }
+  } finally {
+    await file.close()
+  }
 }
 
 export async function download(
   runId: string,
   value: string,
   signal: AbortSignal,
-  codexBin?: string,
   privateInput?: unknown,
   proxy?: URL,
   idPrefix = '',
+  attempt?: ResearchAccess,
+  extract = true,
 ): Promise<Source> {
+  const access: ResearchAccess = attempt ?? {
+    host: new URL(value).hostname,
+    route: proxy ? 'proxy' : 'direct',
+    stage: 'configuration',
+    at: Date.now(),
+  }
   const limit = Number(process.env.HG_CUSTOMIZATION_DOWNLOAD_BYTES?.trim() || Number.MAX_SAFE_INTEGER)
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error()
-  const { response, url } = await documentResponse(value, signal, privateInput, proxy)
+  const { response, url } = await documentResponse(value, signal, privateInput, proxy, access)
   const id = idPrefix + randomUUID()
   let dir: string | undefined
   try {
-    const { filename, mime, type } = format(url, response.headers['content-type'])
+    access.stage = 'format'
+    const { filename, mime, charset } = format(url, response.headers['content-type'])
+    if (researchSecret([filename, mime, charset])) throw new Error()
     const declared = Number(response.headers['content-length'])
+    access.stage = 'quota'
     if (declared > limit) throw new Error()
+    access.stage = 'storage'
     dir = await directory(runId, id, true)
     const raw = join(dir, 'original')
-    const text = join(dir, 'text.txt')
     const rawHash = createHash('sha256')
     let bytes = 0
+    let prefix = Buffer.alloc(0)
+    access.stage = 'transfer'
     await pipeline(
       response,
       async function* count(chunks) {
         for await (const chunk of chunks) {
           bytes += chunk.length
-          if (bytes > limit) throw new Error()
+          if (bytes > limit) {
+            access.stage = 'quota'
+            throw new Error()
+          }
+          if (prefix.length < 4) prefix = Buffer.concat([prefix, chunk.subarray(0, 4 - prefix.length)])
           rawHash.update(chunk)
           yield chunk
         }
@@ -236,28 +360,28 @@ export async function download(
       { signal },
     )
     if (!bytes || (Number.isFinite(declared) && bytes !== declared)) throw new Error()
-    const metadata = await extractSource({ raw, text, mediaType: type, signal, codexBin })
+    access.stage = 'format'
+    if (/^(7f454c46|0061736d|feedfa(?:ce|cf)|cffaedfe|cefaedfe|4d5a|2321)/.test(prefix.toString('hex')))
+      throw new Error()
+    access.stage = 'storage'
     await chmod(raw, 0o400)
-    await chmod(text, 0o400)
-    const title = metadata.title?.replace(/\s+/g, ' ').trim() || filename
-    if (researchSecret(title)) throw new Error()
-    const extracted = await open(text, constants.O_RDONLY | constants.O_NOFOLLOW)
-    const textSha256 = await digest(extracted, signal).finally(() => extracted.close())
-    const source = {
+    const source: Source = {
       id,
-      title,
+      title: filename,
       url: url.href,
       filename,
       mediaType: mime,
+      ...(charset && { charset }),
       bytes,
       excerpt: '',
       sha256: rawHash.digest('hex'),
-      textSha256,
+      extraction: 'skipped',
       accessedAt: Date.now(),
+      access,
     }
-    const first = await passage(runId, source, 0, undefined, signal)
-    source.excerpt = firstSentence(first.text)
+    if (extract) await projectText(runId, source, signal, charset, true)
     signal.throwIfAborted()
+    access.stage = 'complete'
     return source
   } catch (error) {
     if (dir) await rm(dir, { force: true, recursive: true })

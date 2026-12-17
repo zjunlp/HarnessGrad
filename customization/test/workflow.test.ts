@@ -1,7 +1,9 @@
+import type { AnswerAdapter } from '../src/answer-adapters.ts'
 import { citedDocuments } from './knowledge-rules-fixture.ts'
 import { trials } from '../src/trials.ts'
 import { fixtureOrigin } from './discovery-fixture.ts'
 import assert from 'node:assert/strict'
+import { requirementLink } from '../src/protocol.ts'
 import { test, type TestContext } from 'node:test'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -18,9 +20,28 @@ import { dispatchTool, type SessionInput } from '../src/session-tools.ts'
 import { SubmissionIssue } from '../src/planner.ts'
 import { createTask } from '../src/task-review.ts'
 import type { Run, Answer, Check, Skill, Verdict } from '../contract.ts'
+import type { ThinkingLevel } from '../src/thinking.ts'
 
 const runs = '/api/customization/runs'
 const model = { model: 'fixture', baseUrl: 'https://example.invalid', apiKey: 'secret-fixture-key' }
+
+function chooseLevels(
+  flow: Workflow,
+  plannerLevel: ThinkingLevel,
+  actorLevel: ThinkingLevel,
+  actor = 'gpt-6.2-sol',
+) {
+  const planner = 'gpt-6.2-sol'
+  flow.runtime.planner = { ...model, model: planner, wireApi: 'openai-responses', thinkingLevel: plannerLevel }
+  flow.runtime.actor = { ...model, model: actor, thinkingLevel: actorLevel }
+  Object.assign(flow.runtime.status, {
+    planner,
+    actor,
+    plannerThinkingLevel: plannerLevel,
+    actorThinkingLevel: actorLevel,
+  })
+}
+
 const plan = {
   name: 'sort-tickets',
   summary: '按规则分流',
@@ -118,7 +139,7 @@ function scriptedAgent(decide: typeof design, visible: string[]): Pick<Engines, 
   }
 }
 
-async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: typeof design } = {}) {
+async function fixture(t: TestContext, overrides: Partial<Engines & AnswerAdapter> & { design?: typeof design } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'hg-customization-test-'))
   const db = join(dir, 'customization.db')
   const records = new Records(db)
@@ -134,7 +155,13 @@ async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: 
       actor: model.model,
     },
   }
-  const { design: decide = async () => change(plan), ...custom } = overrides
+  const {
+    design: decide = async () => change(plan),
+    actors,
+    answer,
+    verify,
+    ...custom
+  } = overrides
   const visible: string[] = []
   const engines: Engines = {
     ...scriptedAgent(decide, visible),
@@ -146,11 +173,16 @@ async function fixture(t: TestContext, overrides: Partial<Engines> & { design?: 
     reviewTask: async () => ({ status: 'accept', reason: 'checked' }),
     grade: async ({ outputs, check }) =>
       outputs.map((o) => ({ status: o === check.expected ? 'pass' : 'fail', reason: 'checked' })),
-    answer: async ({ prompt, skills }) => ({
-      output: prompt + (skills?.length ? ' A' : ' ?'),
-      skillRead: skills?.length ? true : null,
-    }),
-    verify: async () => {},
+    actors: {
+      codex: {
+        answer: answer ?? (async ({ prompt, skills }) => ({
+          output: prompt + (skills?.length ? ' A' : ' ?'),
+          skillRead: skills?.length ? true : null,
+        })),
+        verify: verify ?? (async () => {}),
+      },
+      ...actors,
+    },
     ...custom,
   }
   const flow = new Workflow(runtime, records, engines)
@@ -850,6 +882,8 @@ test('component removal compares the full combination against the remainder, wit
     },
   })
   const first = await completed(flow.start(privateCheck).id)
+  assert.equal(first.plannerThinkingLevel, 'default')
+  assert.equal(first.actorThinkingLevel, 'default')
   counts.length = 0
   const next = await completed(
     flow.start({ ...example, parentId: first.id, reuseSkill: true, omitSkill: extra.name }).id,
@@ -879,6 +913,82 @@ test('component removal compares the full combination against the remainder, wit
       }),
     /相同/,
   )
+})
+
+test('thinking levels belong to each run, including preview and component contrasts with unchanged model names', async (t) => {
+  const extra = { ...plan, name: 'extra', markdown: plan.markdown.replace(plan.name, 'extra') }
+  const actors = new Set<ThinkingLevel | undefined>()
+  const planners = new Set<ThinkingLevel | undefined>()
+  const { flow, completed, app } = await fixture(t, {
+    design: async ({ model }) => {
+      planners.add(model.thinkingLevel)
+      return { ...change(plan), skills: [plan, extra] }
+    },
+    answer: async ({ prompt, skills, model }) => {
+      actors.add(model.thinkingLevel)
+      return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
+    },
+  })
+  chooseLevels(flow, 'high', 'low')
+  const first = await completed(flow.start(privateCheck).id)
+  assert.equal(first.stage, 'ready', first.error)
+  assert.deepEqual([...planners], ['high'])
+  assert.deepEqual([...actors], ['low'])
+  const variant = { remove: [extra.name] }
+  const reuse = { ...example, parentId: first.id, reuseSkill: true }
+  for (const [planner, actor, message] of [
+    ['medium', 'low', /定制模型.*思考强度.*high/],
+    ['high', 'high', /答题模型.*思考强度.*low/],
+  ] as const) {
+    chooseLevels(flow, planner, actor)
+    assert.throws(() => flow.previewVariant(first, variant), message)
+    assert.throws(() => flow.start({ ...reuse, variant }), message)
+    assert.throws(() => flow.start({ ...reuse, omitSkill: extra.name }), message)
+    const saved = (await app.inject({ method: 'GET', url: runs + '/' + first.id })).json()
+    assert.equal(saved.plannerThinkingLevel, 'high')
+    assert.equal(saved.actorThinkingLevel, 'low')
+  }
+  // Ordinary reuse executes both sides from scratch with the current settings.
+  assert.equal((await completed(flow.start(reuse).id)).actorThinkingLevel, 'high')
+  chooseLevels(flow, 'high', 'low')
+  const replay = await completed(flow.start({ ...reuse, variant }).id)
+  assert.equal(replay.stage, 'ready', replay.error)
+  assert.equal(replay.actorThinkingLevel, 'low')
+  assert.equal(replay.plannerThinkingLevel, 'high')
+  chooseLevels(flow, 'default', 'default')
+  const legacy = { ...first }
+  delete legacy.plannerThinkingLevel
+  delete legacy.actorThinkingLevel
+  flow.records.put(legacy, flow.records.archive(first.id))
+  assert.throws(() => flow.previewVariant(legacy, variant), /旧记录.*思考强度/)
+  assert.throws(() => flow.start({ ...reuse, variant }), /旧记录.*思考强度/)
+  const saved = (await app.inject({ method: 'GET', url: runs + '/' + legacy.id })).json()
+  assert.equal(saved.id, legacy.id)
+  assert.equal(saved.actorThinkingLevel, undefined)
+})
+
+test('actor thinking support follows the selected harness on start and resume', async (t) => {
+  const levels: (ThinkingLevel | undefined)[] = []
+  const { flow, completed, records } = await fixture(t, {
+    actors: {
+      pi: {
+        answer: async ({ model, prompt, skills }) => {
+          levels.push(model.thinkingLevel)
+          return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
+        },
+        verify: async () => {},
+      },
+    },
+  })
+  flow.runtime.status.harnesses.push({ id: 'pi', versions: ['fixture'] })
+  chooseLevels(flow, 'default', 'on', 'mimo-v2.6-flash')
+  assert.throws(() => flow.start({ ...example, harness: 'codex' }), /Codex.*Responses.*思考强度/)
+  assert.deepEqual(records.list(), [])
+  const run = await completed(flow.start({ ...example, harness: 'pi' }).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.ok(levels.length && levels.every((level) => level === 'on'))
+  records.put({ ...run, id: 'old-wire', harness: 'codex', stage: 'paused', resumable: true })
+  assert.throws(() => flow.resume('old-wire'), /Codex.*Responses.*思考强度/)
 })
 
 test('history is opt-in, and withdrawing an inspected release leaves the session usable', async (t) => {
@@ -1242,19 +1352,23 @@ test('file trial and private acceptance can share instructions, never expected a
     answer: async () => {
       throw new Error('wrong harness')
     },
-    piAnswer: async (input) => {
-      seen.push(JSON.stringify(input))
-      assert.deepEqual(input.files!.outputs, ['out.csv'])
-      const id = input.files!.inputs['id.txt']
-      return {
-        output: '',
-        skillRead: !!input.skills?.length,
-        artifacts: input.skills?.length
-          ? { 'out.csv': 'result\n' + (id === 'x' ? 'PUBLIC_RESULT' : 'PRIVATE_RESULT') }
-          : undefined,
-      }
+    actors: {
+      pi: {
+        answer: async (input) => {
+          seen.push(JSON.stringify(input))
+          assert.deepEqual(input.files!.outputs, ['out.csv'])
+          const id = input.files!.inputs['id.txt']
+          return {
+            output: '',
+            skillRead: !!input.skills?.length,
+            artifacts: input.skills?.length
+              ? { 'out.csv': 'result\n' + (id === 'x' ? 'PUBLIC_RESULT' : 'PRIVATE_RESULT') }
+              : undefined,
+          }
+        },
+        verify: async () => {},
+      },
     },
-    piVerify: async () => {},
     verify: async () => {
       throw new Error('wrong installer')
     },
@@ -1327,6 +1441,7 @@ test('resume after pausing during a private answer keeps the frozen candidate, c
     },
   })
   flow.runtime.modelRoute = 'original'
+  chooseLevels(flow, 'high', 'low')
   const id = flow.start(example).id
   await waiting.promise
   const action = (method: string) =>
@@ -1343,10 +1458,15 @@ test('resume after pausing during a private answer keeps the frozen candidate, c
   const before = visible.length
   flow.runtime.status.actor = 'different'
   assert.equal((await action('resume')).statusCode, 409)
-  flow.runtime.status.actor = model.model
+  chooseLevels(flow, 'high', 'low')
   flow.runtime.modelRoute = 'another service'
   assert.equal((await action('resume')).statusCode, 409)
   flow.runtime.modelRoute = 'original'
+  chooseLevels(flow, 'default', 'low')
+  assert.equal((await action('resume')).statusCode, 409)
+  chooseLevels(flow, 'high', 'default')
+  assert.equal((await action('resume')).statusCode, 409)
+  chooseLevels(flow, 'high', 'low')
   assert.equal((await action('resume')).statusCode, 202)
   const ready = await completed(id)
   assert.equal(ready.stage, 'ready', ready.error)
@@ -1423,9 +1543,9 @@ test('retry after installer failure resumes at installation and runs only the pu
   flow.engines.session = async () => {
     throw new Error('must not restart')
   }
-  const answer = flow.engines.answer
+  const answer = flow.engines.actors.codex!.answer
   const calls: string[] = []
-  flow.engines.answer = async (input) => {
+  flow.engines.actors.codex!.answer = async (input) => {
     calls.push(input.prompt)
     assert.equal(input.skills?.length, 1)
     return answer(input)
@@ -1687,7 +1807,7 @@ test('author can start a private preparation; reviewer supplements only the unco
   assert.equal(run.decision, 'recommend')
   assert.equal(run.acceptance!.status, 'completed')
   assert.deepEqual(run.coverage, [
-    { requirement: deliveryGoal, source: 'goal', checks: [2, 3], independent: [2, 3], status: 'passed' },
+    { ...requirementLink(run, 'goal', deliveryGoal), requirement: deliveryGoal, source: 'goal', checks: [2, 3], independent: [2, 3], status: 'passed' },
   ])
   assert.doesNotMatch(visible.join(''), /private-(A|B|note|method)/)
   assert.ok(run.acceptance!.notes.includes('private-note'))
@@ -1731,6 +1851,7 @@ test('only an observed failure returns the public requirement to the author; nex
       })
       await call('submit_assessment', {
         results: [reviewResult('C1', proof.id, n === 1 ? 'failed' : 'passed')],
+        ...(n === 1 && { returnForRevision: true, revisionItems: [{ id: 'C1', cause: 'format' }] }),
       })
     },
   })
@@ -1744,6 +1865,7 @@ test('only an observed failure returns the public requirement to the author; nex
   assert.equal(run.acceptance!.conditions[0].status, 'passed')
   assert.deepEqual(run.coverage![0].independent, [3])
   assert.match(first.feedback, /保留业务编号/)
+  assert.match(first.feedback, /输出格式不符/)
   assert.doesNotMatch(visible.join(''), /private-(scope|strategy|summary|example)/)
 })
 
@@ -1807,8 +1929,9 @@ test('a user check is reviewed once for the conditions it actually exercises, be
     reviewTask: async (input) => {
       if (input.kind !== 'validation') return checkCoverage(input)
       reviews++
-      assert.ok(input.requirements?.length)
-      return { status: 'accept', reason: '范围已核对', covers: input.requirements.slice(0, 1) }
+      assert.equal(input.requirements?.length, 2)
+      const condition = input.check.prompt === 'held-out A' ? '分流规则' : '顺序要求'
+      return { status: 'accept', reason: '范围已核对', covers: input.requirements.filter((r) => r.includes(condition)) }
     },
     createTask: async (input) => {
       assert.equal(input.resumeInput?.prompt, 'held-out B')
@@ -1832,6 +1955,7 @@ test('a user check is reviewed once for the conditions it actually exercises, be
         purpose: '顺序变化',
       })
       assert.equal(second.proof.status, 'pass')
+      assert.deepEqual(second.proof.conditionIds, ['C2'])
       const wrong = await call('run_case', {
         prompt: 'held-out C',
         conditionIds: ['C2'],
@@ -2065,4 +2189,462 @@ test('a discovered component survives a session restart, trial, restore and expo
   assert.equal(origin.license, 'MIT')
   assert.doesNotMatch((await app.inject({ url: '/api/customization/catalog' })).body, /sample-table/)
   assert.doesNotMatch((await app.inject({ url: '/api/customization/library' })).body, /sample-table/)
+})
+
+test(
+  'one validated mixed plan scores both actors, a private check and the reinstalled ZIP',
+  {
+    skip: process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN ? false : 'Requires Bubblewrap',
+  },
+  async (t) => {
+    const prompts: string[] = []
+    const { app, completed, visible } = await fixture(t, {
+      answer: async ({ prompt, skills }) => {
+        prompts.push(prompt)
+        return {
+          output: 'A',
+          skillRead: skills?.length ? true : null,
+          executions: skills?.length
+            ? [{ kind: 'python', status: 'succeeded', entry: 'code.py', component: 'derived' }]
+            : [],
+        }
+      },
+    })
+    const scoring = {
+      criteria: [
+        { id: 'result', kind: 'text', requirement: 'return A', expected: 'A' },
+        { id: 'used', kind: 'python', requirement: 'use provided utility', script: 'tool', trace: true },
+      ],
+      scripts: {
+        tool: `# grading-source-marker
+def grade(task, answer, params):
+    calls = answer["executions"]
+    ok = any(item["status"] == "succeeded" for item in calls)
+    return {"used":{"status":"pass" if ok else "fail","reason":"execution required","evidence":str(len(calls))+" calls"}}`,
+      },
+      tests: [
+        {
+          name: 'used',
+          output: 'private-control-marker',
+          executions: [{ kind: 'python', status: 'succeeded' }],
+          expected: { used: 'pass' },
+        },
+        { name: 'skipped', output: 'A', expected: { used: 'fail' } },
+      ],
+    }
+    const posted = await app.inject({
+      method: 'POST',
+      url: runs,
+      payload: {
+        goal: 'Return A using a utility',
+        trial: 'first',
+        scoring,
+        validation: { prompt: 'second', scoring },
+        policy: 'specified',
+      },
+    })
+    assert.equal(posted.statusCode, 202, posted.body)
+    const run = await completed(posted.json().id)
+    assert.equal(run.stage, 'ready', run.error)
+    assert.deepEqual(prompts.sort(), ['first', 'first', 'first', 'second', 'second'])
+    for (const item of run.comparisons!) {
+      assert.equal(item.originalVerdict?.status, 'fail')
+      assert.equal(item.candidateVerdict?.status, 'pass')
+      assert.equal(item.grading?.checks.length, 2)
+      assert.equal(item.originalVerdict?.version, item.grading?.version)
+      assert.equal(item.candidateVerdict?.version, item.grading?.version)
+    }
+    assert.notEqual(run.comparisons![0].grading?.version, run.comparisons![1].grading?.version)
+    assert.equal(run.delivery?.trial?.candidateVerdict?.version, run.comparisons![0].grading?.version)
+    const published = await app.inject({ method: 'GET', url: runs + '/' + run.id })
+    assert.doesNotMatch(published.body, /grading-source-marker|private-control-marker/)
+    assert.doesNotMatch(visible.join(''), /grading-source-marker|private-control-marker/)
+  },
+)
+
+test('a completed empty answer is a failed submission, not a lost actor connection', async (t) => {
+  const { flow, completed } = await fixture(t, {
+    answer: async ({ skills }) => ({ output: skills?.length ? 'A' : '', skillRead: null }),
+  })
+  const run = await completed(
+    flow.start({ goal: 'return the code', trial: 'one', policy: 'specified', expected: 'A', exact: true }).id,
+  )
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(run.comparisons?.[0].originalVerdict?.status, 'fail')
+  assert.equal(run.comparisons?.[0].candidateVerdict?.status, 'pass')
+  assert.equal(run.delivery?.smoke, 'pass')
+})
+
+test('rejected user controls stop before either harness and leave a public validation report', async (t) => {
+  let actors = 0
+  const { flow, completed, app } = await fixture(t, {
+    answer: async () => {
+      actors++
+      return { output: 'A', skillRead: null }
+    },
+  })
+  const run = await completed(
+    flow.start({
+      goal: 'classify',
+      trial: 'one',
+      policy: 'specified',
+      scoring: {
+        criteria: [{ id: 'code', requirement: 'return A', kind: 'text', expected: 'A' }],
+        tests: [{ name: 'unmatched', output: 'sensitive-control', expected: { code: 'pass' } }],
+      },
+    }).id,
+  )
+  assert.equal(actors, 0)
+  assert.equal(run.stage, 'failed')
+  assert.equal(run.resumable, false)
+  assert.equal(run.rejectedGrading?.status, 'invalid')
+  const response = await app.inject({ method: 'GET', url: runs + '/' + run.id })
+  assert.equal(response.json().rejectedGrading.checks[0].actual.code, 'fail')
+  assert.doesNotMatch(response.body, /sensitive-control/)
+})
+
+const fixedRequest = { ...example, policy: 'specified' as const, exact: true, expected: example.trial + ' A' }
+const messageId = '22000000-aaaa-4aaa-8aaa-000000000001'
+const anotherId = '22000000-aaaa-4aaa-8aaa-000000000002'
+
+test('the inbox answers public progress once, without cancelling or disclosing a holdout', async (t) => {
+  const entered = Promise.withResolvers<void>()
+  const proceed = Promise.withResolvers<void>()
+  let calls = 0
+  const { flow, completed, app } = await fixture(t, {
+    respond: async ({ context }) => {
+      assert.doesNotMatch(JSON.stringify(context), /held-out|secret-fixture-key/)
+      calls++
+      return { action: 'answer', reply: '正在核对公开试用。' }
+    },
+    answer: async ({ prompt, skills }) => {
+      entered.resolve()
+      await proceed.promise
+      return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: true }
+    },
+  })
+  const { id } = flow.start(privateCheck)
+  await entered.promise
+  const send = (text: string) =>
+    app.inject({
+      method: 'POST',
+      url: runs + '/' + id + '/messages',
+      payload: { operationId: messageId, text },
+    })
+  try {
+    assert.equal((await send(model.apiKey)).statusCode, 400)
+    const received = await send('现在做什么？')
+    assert.equal(received.statusCode, 202)
+    assert.equal(received.json().conversation.messages[0].state, 'received')
+    assert.equal((await send('现在做什么？')).json().conversation.messages.length, 1)
+    assert.equal((await send('其他内容')).statusCode, 409)
+  } finally {
+    proceed.resolve()
+  }
+  const run = await completed(id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(calls, 1)
+  assert.equal(run.conversation?.messages[0].state, 'answered')
+  assert.equal((await send('现在做什么？')).json().conversation.messages[0].reply, '正在核对公开试用。')
+  assert.equal(run.conversation?.nextRunId, undefined)
+})
+
+test('a change received during packaging supersedes the old release before publication', async (t) => {
+  const entered = Promise.withResolvers<void>()
+  const proceed = Promise.withResolvers<void>()
+  const { flow, completed, records } = await fixture(t, {
+    respond: async () => ({ action: 'revise', reply: '补充例外。' }),
+    verify: async () => {
+      entered.resolve()
+      await proceed.promise
+    },
+  })
+  const { id } = flow.start(fixedRequest)
+  await entered.promise
+  try {
+    flow.message(id, { operationId: messageId, text: '补充一个工单类别，已有规则不变。' })
+  } finally {
+    proceed.resolve()
+  }
+  const parent = await completed(id)
+  assert.equal(parent.stage, 'cancelled')
+  assert.equal(records.archive(id), undefined)
+  const next = await completed(parent.conversation!.nextRunId!)
+  assert.equal(next.stage, 'ready', next.error)
+  assert.equal(next.projectId, id)
+  assert.equal(next.parentId, id)
+  assert.equal(next.conversation?.revision, 2)
+  assert.ok(next.goal.endsWith('已有规则不变。'))
+  assert.equal(next.conversation?.messages[0].state, 'applied')
+  assert.equal(next.executionHistory?.filter((e) => e.status === 'reused').length, 2)
+  assert.equal(
+    next.executionHistory?.filter((e) => e.scope === 'installation' && e.status === 'completed').length,
+    1,
+  )
+  assert.equal(records.list().find((item) => item.id === id)?.nextRunId, next.id)
+  assert.throws(() => flow.resume(id))
+})
+
+test('a paused message creates no paid work and a possible grading conflict needs explicit review', async (t) => {
+  let calls = 0
+  const { flow, completed, records } = await fixture(t, {
+    respond: async () => {
+      calls++
+      return { action: 'confirm', reply: '请更新旧预期。' }
+    },
+  })
+  const { id } = flow.start(fixedRequest)
+  await flow.pause(id)
+  flow.message(id, { operationId: messageId, text: '原规则改为转给蓝组。' })
+  assert.equal(calls, 0)
+  const parent = await completed(flow.resume(id).id)
+  assert.equal(calls, 1)
+  const next = records.get(parent.conversation!.nextRunId!)!
+  assert.equal(next.stage, 'waiting')
+  assert.equal(next.executionHistory, undefined)
+  assert.throws(() => flow.message(next.id, { operationId: anotherId, text: '好的' }), /请先编辑/)
+  const update = { ...fixedRequest, goal: next.goal, parentId: next.id, expected: 'B' }
+  const edit = flow.start({ ...update, operationId: messageId })
+  assert.equal(flow.start({ ...update, operationId: anotherId }).id, edit.id)
+  assert.throws(() => flow.start({ ...update, expected: 'C' }), /已有答复/)
+  await completed(edit.id)
+})
+
+test('two clients replying to one question enqueue one successor, conflicting replies have no effect', async (t) => {
+  const { flow, completed, records, app } = await fixture(t, {
+    design: async () => ({
+      action: 'clarify',
+      skills: [],
+      changes: [],
+      reason: '确认',
+      question: '应交给哪个组？',
+    }),
+  })
+  const parent = await completed(flow.start(example).id)
+  assert.equal(parent.stage, 'waiting')
+  const send = (operationId: string, text: string) =>
+    app.inject({ method: 'POST', url: runs + '/' + parent.id + '/messages', payload: { operationId, text } })
+  const [first, second] = await Promise.all([send(messageId, '蓝组'), send(anotherId, '蓝组')])
+  assert.equal(first.statusCode, 202)
+  assert.equal(second.statusCode, 202)
+  const id = first.json().conversation.nextRunId
+  assert.ok(id)
+  assert.equal(second.json().conversation.nextRunId, id)
+  assert.equal((await send(anotherId, '绿组')).statusCode, 409)
+  assert.equal(records.list().length, 2)
+  const next = await completed(id)
+  assert.match(next.goal, /应交给哪个组？[\s\S]*蓝组/)
+  assert.equal(next.conversation!.previousRunId, parent.id)
+})
+
+test('a saved public submission can be regraded across requirement revisions but changed input executes again', async (t) => {
+  const calls: string[] = []
+  const { flow, completed, records } = await fixture(t, {
+    answer: async ({ prompt, skills }) => {
+      calls.push(prompt)
+      return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: true }
+    },
+  })
+  const first = await completed(flow.start(fixedRequest).id)
+  assert.equal(first.stage, 'ready', first.error)
+  const before = calls.length
+  const update = await completed(
+    flow.start({ ...fixedRequest, parentId: first.id, reuseSkill: true, expected: 'new reference' }).id,
+  )
+  assert.equal(update.stage, 'ready', update.error)
+  assert.equal(calls.length, before)
+  assert.equal(update.executionHistory?.filter((e) => e.status === 'reused').length, 2)
+  assert.equal(update.comparisons![0].candidateVerdict?.status, 'fail')
+  assert.equal(records.get(first.id)!.comparisons![0].candidateVerdict?.status, 'pass')
+  const changed = await completed(
+    flow.start({ ...fixedRequest, parentId: first.id, reuseSkill: true, trial: 'another input' }).id,
+  )
+  assert.equal(changed.stage, 'ready', changed.error)
+  assert.equal(calls.filter((c) => c === 'another input').length, 2)
+  assert.notEqual(update.conversation!.revision, changed.conversation!.revision)
+  assert.ok(changed.executionHistory!.every((e) => !e.reusedFrom))
+})
+
+test('the agent can save a draft, skip baseline for a specified task and recover from a failed attempt', async (t) => {
+  const calls: string[] = []
+  const { flow, completed } = await fixture(t, {
+    designTool,
+    session: async (session) => {
+      const call = agentCalls(session, [])
+      const propose = (name: string) =>
+        call('propose_candidate', {
+          reason: '有明确要求',
+          author: [{ name, description: '分流工单', body: '按规则分流工单。', summary: '客服处理' }],
+        })
+      const draft = await propose('faulty')
+      assert.equal(draft.draft, true)
+      assert.equal(calls.length, 0)
+      await call('prepare_trial', { baseline: false })
+      assert.equal(calls.length, 0)
+      const failure = await call('check_candidate', { candidate: draft.candidate })
+      assert.ok(failure.execution)
+      assert.match(failure.next, /换版/)
+      assert.doesNotMatch(JSON.stringify(failure), /fixture-key/)
+      assert.match(
+        (await call('finish', { candidate: draft.candidate, reason: 'skip' })).error,
+        /check_candidate/,
+      )
+      const result = await propose('replacement')
+      assert.equal(result.verdict.status, 'pass')
+      const lock = await call('finish', { candidate: result.candidate, reason: '候选符合指定要求' })
+      if (lock?.error) throw new Error('核对失败' + lock.error)
+    },
+    answer: async ({ skills, prompt }) => {
+      calls.push(skills?.[0]?.name ?? 'baseline')
+      if (skills?.[0]?.name === 'faulty') throw new Error('失败 secret-fixture-key')
+      return { output: prompt + ' A', skillRead: true }
+    },
+  })
+  const result = await completed(flow.start(fixedRequest).id)
+  assert.equal(result.stage, 'ready', result.error)
+  assert.deepEqual(calls, ['faulty', 'replacement', 'replacement'])
+  assert.equal(result.assessment?.fulfillment, 'met')
+  assert.equal(result.assessment?.gains, 0)
+  assert.equal(result.executionHistory?.[0].status, 'failed')
+  assert.equal(result.attempts![0].comparisons![0].candidateVerdict, undefined)
+})
+
+test('a complete late result remains private while paused and is verified only on resume', async (t) => {
+  const entered = Promise.withResolvers<void>()
+  let calls = 0
+  const { flow, app, completed } = await fixture(t, {
+    answer: async ({ signal, prompt, skills }) => {
+      if (!skills?.length) {
+        calls++
+        entered.resolve()
+        await new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true }),
+        )
+        return { output: 'late submission', skillRead: null }
+      }
+      return { output: prompt + ' A', skillRead: true }
+    },
+  })
+  const { id } = flow.start(fixedRequest)
+  await entered.promise
+  const paused = await flow.pause(id)
+  assert.equal(paused.stage, 'paused')
+  assert.equal(paused.executionHistory![0].late?.output, 'late submission')
+  assert.equal(paused.comparisons![0].original, undefined)
+  const view = await app.inject({ method: 'GET', url: runs + '/' + id })
+  assert.doesNotMatch(view.body, /late submission/)
+  const run = await completed(flow.resume(id).id)
+  assert.equal(run.stage, 'ready', run.error)
+  assert.equal(calls, 1)
+  assert.equal(run.original?.output, 'late submission')
+  assert.equal(run.executionHistory![1].reusedFrom?.id, paused.executionHistory![0].id)
+})
+
+test('a global actor configuration fault pauses without asking the author to edit a plugin', async (t) => {
+  const { ActorUnavailable } = await import('../src/trial-failure.ts')
+  let attempts = 0
+  const { flow, completed } = await fixture(t, {
+    answer: async () => {
+      attempts++
+      throw new ActorUnavailable(new Error('答题模型接口返回 HTTP 401。'))
+    },
+  })
+  const run = await completed(flow.start(fixedRequest).id)
+  assert.equal(run.stage, 'paused')
+  assert.equal(attempts, 1)
+  assert.equal(run.attempts?.length, 0)
+  assert.match(run.error!, /401/)
+  assert.equal(run.executionHistory![0].status, 'failed')
+})
+
+test('changed public answers cannot silently retain a passing grade when delivery resumes', async (t) => {
+  const { flow, records, completed } = await fixture(t, {
+    verify: async () => {
+      throw new Error('安装失败')
+    },
+  })
+  const failed = await completed(flow.start(fixedRequest).id)
+  assert.equal(failed.phase, 'packaging')
+  failed.comparisons![0].candidate!.output = 'not the measured submission'
+  records.put(failed)
+  await new Promise((resolve) => setImmediate(resolve))
+  const run = await completed(flow.resume(failed.id).id)
+  assert.equal(run.stage, 'failed')
+  assert.match(run.error!, /回执不一致/)
+  assert.equal(records.archive(run.id), undefined)
+})
+
+test('an optional unmeasured development probe is still public and never becomes an independent task', async (t) => {
+  const { flow, records, completed } = await fixture(t)
+  const run = await completed(flow.start(fixedRequest).id)
+  const id = 'unmeasured'
+  records.put({
+    ...run,
+    id,
+    stage: 'cancelled',
+    unmeasuredProbes: [{ kind: 'development', source: 'agent', check: task('exposed') }],
+  })
+  assert.equal(records.usedForDevelopment(run.id, 'exposed'), true)
+  assert.throws(
+    () =>
+      flow.start({
+        ...fixedRequest,
+        parentId: run.id,
+        validation: { prompt: 'exposed', expected: 'different' },
+      }),
+    /参与试用/,
+  )
+})
+
+test('a generated trial stays out of user requirements when a message changes the goal', async (t) => {
+  const seen: (string | undefined)[] = []
+  const entered = Promise.withResolvers<void>(),
+    proceed = Promise.withResolvers<void>()
+  const { flow, records, completed } = await fixture(t, {
+    designChecks: async ({ trial }) => {
+      seen.push(trial)
+      return { development: task('generated ' + seen.length), criteria: ['A'] }
+    },
+    respond: async ({context}) => {
+      assert.equal((context as {trial?: string}).trial, undefined)
+      return { action: 'revise', reply: '调整业务范围。' }
+    },
+    verify: async () => {
+      entered.resolve()
+      await proceed.promise
+    },
+  })
+  const started = flow.start({ goal: '分流工单。' })
+  const first = completed(started.id)
+  await Promise.race([
+    entered.promise,
+    first.then((run) => {
+      throw new Error(run.error ?? run.stage)
+    }),
+  ])
+  try {
+    flow.message(started.id, { operationId: messageId, text: '增加运费退款场景。' })
+  } finally {
+    proceed.resolve()
+  }
+  const older = await first
+  const next = await completed(older.conversation!.nextRunId!)
+  assert.equal(next.stage, 'ready', next.error)
+  assert.equal(records.requirements(older)?.trial, undefined)
+  assert.equal(records.requirements(next)?.trial, undefined)
+  assert.deepEqual(seen, [undefined, undefined])
+  assert.equal(older.trial, 'generated 1')
+  assert.equal(next.trial, 'generated 2')
+  assert.equal(next.comparisons![0].check.inputSource, 'agent')
+})
+
+test('repeating the same requirements makes a separate run without inventing a user change', async (t) => {
+  const { flow, records, completed } = await fixture(t)
+  const first = await completed(flow.start(fixedRequest).id)
+  const repeat = await completed(flow.start({ ...fixedRequest, parentId: first.id }).id)
+  assert.equal(repeat.stage, 'ready', repeat.error)
+  assert.notEqual(repeat.id, first.id)
+  assert.equal(repeat.conversation!.revision, first.conversation!.revision)
+  assert.deepEqual(records.requirements(first), records.requirements(repeat))
+  assert.ok(repeat.executionHistory!.every((e) => e.status !== 'reused'))
 })

@@ -111,7 +111,8 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
       kind: item.kind,
       title: item.title,
       scope: local ? 'project' : 'shared',
-      editable: local && item.author === 'agent' && item.state !== 'inactive',
+      editable: local && item.author === 'agent' && item.state === 'active',
+      deletable: local && !!item.agentCanDelete && item.state === 'active',
       state: item.state,
       appliesTo: item.appliesTo,
       effectiveness: item.effectiveness,
@@ -243,7 +244,7 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
     ),
     tool(
       'delete_knowledge',
-      '仅当本项目中 editable 的条目确已失效或重复时删除它和全部版本。可修正的条目优先修订。',
+      '仅当本项目中 deletable 的条目确已失效或重复时删除其内容。涉及共享或用户反馈的条目由用户管理删除。',
       target,
       (input) => store().change(run, { id: required(input.id), version: version(input.version) }, 'agent'),
     ),
@@ -275,7 +276,11 @@ export function registerKnowledge(app: FastifyInstance, flow: { records: Records
     return run
   }
   function list(scope?: Run) {
-    return { projectId: scope?.projectId ?? scope?.id, items: store().catalog(scope) }
+    return {
+      projectId: scope?.projectId ?? scope?.id,
+      items: store().catalog(scope),
+      ...(scope && { retired: store().retired(scope) }),
+    }
   }
   function detail(id: string, scope?: Run) {
     const versions = store()
@@ -354,9 +359,9 @@ export function registerKnowledge(app: FastifyInstance, flow: { records: Records
   }
   app.post<ById>(path + '/:id/share', (req, reply) =>
     respond(reply, () => {
-      const input = args(req.body, ['version', 'shared'])
+      const input = args(req.body, ['version', 'shared', 'targetProjectId'])
       if (typeof input.shared !== 'boolean') invalid()
-      store().share(req.params.id, version(input.version), input.shared)
+      store().share(req.params.id, version(input.version), input.shared, required(input.targetProjectId))
       return { ok: true }
     }),
   )

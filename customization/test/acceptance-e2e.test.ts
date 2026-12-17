@@ -7,24 +7,18 @@ import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { test } from 'node:test'
 import { strFromU8, unzipSync } from 'fflate'
-import { runActor } from '../src/actor.ts'
+import { answerAdapters } from '../src/answer-adapters.ts'
+import { HARNESSES, actorWire, harnessName, mcpPaths, type Harness } from '../src/harness.ts'
+import { api } from '../src/api.ts'
 import { designChecks, grade } from '../src/checks.ts'
 import { configuration } from '../src/config.ts'
 import { designTool } from '../src/designer.ts'
 import { runSession } from '../src/planner.ts'
 import { Records, terminal } from '../src/records.ts'
 import { createTask, reviewTask } from '../src/task-review.ts'
-import { verifyInstall } from '../src/verify-install.ts'
 import { Workflow } from '../src/workflow.ts'
 
-const native = {
-  skip:
-    process.env.HG_CUSTOMIZATION_PI_BIN && process.env.HG_CODEX_BIN
-      ? false
-      : 'Requires Pi 1.10.0 and native Codex with bundled Bubblewrap',
-  timeout: 90_000,
-}
-const goal = '按书店规则分流，补寄用 E4，自取用 L2，只输出代码。'
+const goal = '按书店规则分流，补寄用 E4，自取用 L2，只输出代码，逐字一致，无额外空白和换行。'
 const trial = '按书店规则分流：申请补寄。'
 const holdout = '按书店规则分流：顾客周五自取。'
 const skill = {
@@ -34,14 +28,27 @@ const skill = {
   summary: '根据处理方式选择分流代码。',
 }
 
+const service = {
+  ...skill, kind: 'mcp',
+  body: '将客户的售后请求交给本地分流服务，原样返回它给出的处理代码。',
+  handler: [
+    'def handle(text):',
+    '    for kind, code in [("补寄", "E4"), ("自取", "L2")]:',
+    '        if kind in text:',
+    '            return code',
+    '    return "未知"',
+  ].join('\n'),
+}
+
 type Payload = {
   model: string
-  tools: { name?: string; parameters?: { required?: string[] } }[]
+  reasoning?: { effort: string }
+  tools: { name?: string; function?: { name: string }; tools?: { name: string }[]; parameters?: { required?: string[] } }[]
   input: { type?: string; output?: string }[]
 }
-type Call = { name: string; args: object }
+type Call = { name: string; namespace?: string; args: object }
 
-// Both native clients use Responses. Only the model is scripted.
+// Only the model is scripted. The planner uses Responses for every target.
 function reply(res: ServerResponse, model: string, step: number, action: Call | string) {
   const id = 'resp_' + step
   const output =
@@ -59,6 +66,7 @@ function reply(res: ServerResponse, model: string, step: number, action: Call | 
           call_id: 'call_' + step,
           status: 'completed',
           name: action.name,
+          namespace: action.namespace,
           arguments: JSON.stringify(action.args),
         }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -91,7 +99,7 @@ function reply(res: ServerResponse, model: string, step: number, action: Call | 
   res.end()
 }
 
-function plan(body: Payload): Call {
+function plan(body: Payload, mcp: boolean): Call {
   const review = body.tools.find((t) => t.name === 'submit_task_review')
   if (review)
     return {
@@ -103,7 +111,12 @@ function plan(body: Payload): Call {
         independence: 'accept',
         answer: 'accept',
         format: 'accept',
-        ...(review.parameters?.required?.includes('covers') && { covers: [1], novelCoverage: [1] }),
+        ...(review.parameters?.required?.includes('covers') && {
+          covers: [1],
+          independentCoverage: [1],
+          novelCoverage: [1],
+          literalBasis: '只输出代码，逐字一致，无额外空白和换行。',
+        }),
       },
     }
   const outputs = body.input
@@ -119,7 +132,7 @@ function plan(body: Payload): Call {
         name: 'propose_candidate',
         args: {
           reason: '原版缺少书店代码表。',
-          author: [skill],
+          author: [mcp ? service : skill],
           hypothesis: { examples: [1], cause: '没有店内规则。', prediction: '补寄请求可按代码表分流。' },
         },
       }
@@ -179,124 +192,241 @@ function answer(body: Payload): Call | string {
     : '未知'
 }
 
-test('native Pi and Codex take an independent text case through verified ZIP delivery', native, async (t) => {
-  const env = process.env
-  const home = await mkdtemp(join(tmpdir(), 'hg-acceptance-e2e-'))
-  const cwd = process.cwd()
-  process.chdir(home)
-  const calls: string[] = []
-  const server = createServer(async (req, res) => {
-    try {
-      const body = (await json(req)) as Payload
-      const actor = req.url === '/actor/responses'
-      assert.ok(actor || req.url === '/planner/responses')
-      assert.equal(req.headers.authorization, actor ? 'Bearer synthetic-actor' : 'Bearer synthetic-planner')
-      const action = actor ? answer(body) : plan(body)
-      calls.push(typeof action === 'string' ? 'answer' : action.name)
-      reply(res, body.model, calls.length, action)
-    } catch (error) {
-      t.diagnostic(String(error))
-      res.writeHead(400).end()
-    }
-  })
-  t.after(async () => {
-    server.close()
-    server.closeAllConnections()
-    process.env = env
-    process.chdir(cwd)
-    await rm(home, { recursive: true, force: true })
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  assert.ok(address && typeof address !== 'string')
-  const base = 'http://127.0.0.1:' + address.port
-  process.env = {
-    PATH: env.PATH,
-    HOME: home,
-    TMPDIR: home,
-    HG_CUSTOMIZATION_DIR: home,
-    HG_CODEX_BIN: env.HG_CODEX_BIN,
-    HG_CUSTOMIZATION_PI_BIN: env.HG_CUSTOMIZATION_PI_BIN,
-    HG_CUSTOMIZATION_RESEARCH: 'off',
-    HG_CUSTOMIZATION_TIMEOUT_SECONDS: '75',
-    HG_CUSTOMIZATION_PI_WIRE_API: 'openai-responses',
-    HG_CUSTOMIZATION_MODEL: 'gpt-6-luna',
-    HG_CUSTOMIZATION_API_KEY: 'synthetic-planner',
-    HG_CUSTOMIZATION_BASE_URL: base + '/planner',
-    HG_CUSTOMIZATION_ACTOR_MODEL: 'glm-5.3-flash',
-    HG_CUSTOMIZATION_ACTOR_API_KEY: 'synthetic-actor',
-    HG_CUSTOMIZATION_ACTOR_BASE_URL: base + '/actor',
+type ChatPayload = {
+  messages: { role: string; content: unknown }[]
+  reasoning_effort?: string
+  model: string
+}
+
+function chatAnswer(body: ChatPayload, harness: Harness): string | Call {
+  const input = JSON.stringify(body.messages)
+  assert.ok(input.includes(trial) || input.includes(holdout))
+  assert.ok(!input.includes(goal))
+  const read = body.messages.find((m) => m.role === 'tool')
+  if (read) {
+    const output = JSON.stringify(read.content)
+    assert.ok(output.includes(skill.body))
+    return output.match(input.includes(holdout) ? /自取返回 (\w+)/ : /补寄返回 (\w+)/)?.[1] ?? '未知'
   }
-  const runtime = configuration()
-  assert.ok(runtime.status.available, runtime.status.problem)
-  const records = new Records(join(home, 'customization.sqlite'))
-  const flow = new Workflow(runtime, records, {
-    session: runSession,
-    acceptanceSession: runSession,
-    designChecks,
-    grade,
-    designTool,
-    reviewTask,
-    createTask,
-    answer: runActor,
-    verify: verifyInstall,
+  if (!JSON.stringify(body).includes(skill.name)) return '未知'
+  return harness === 'pi'
+    ? { name: 'read', args: { path: '/work/.agents/skills/shop-route/SKILL.md' } }
+    : { name: 'skill', args: { id: skill.name } }
+}
+
+// Drive the same authored handler through each native MCP client. Select
+// only an advertised tool, and derive the answer from its real return value.
+function mcpAnswer(body: Payload & ChatPayload, harness: Harness): string | Call {
+  const codex = harness === 'codex'
+  const input = JSON.stringify(codex ? body.input : body.messages)
+  assert.ok(input.includes(trial) || input.includes(holdout))
+  assert.ok(!input.includes(goal))
+  const response = codex
+    ? body.input.find((item) => item.type === 'function_call_output')?.output
+    : body.messages.find((item) => item.role === 'tool')?.content
+  if (response !== undefined) {
+    const code = JSON.stringify(response).match(/E4|L2/)
+    assert.ok(code, 'Expected a code from the MCP service')
+    return code[0]
+  }
+  const args = { input: input.includes(holdout) ? holdout : trial }
+  if (codex) {
+    const namespace = 'mcp__hg_shop_route'
+    const server = body.tools.find((tool) => tool.name === namespace)
+    return server?.tools?.some((fn) => fn.name === 'run') ? { namespace, name: 'run', args } : '未知'
+  }
+  const name = harness === 'pi' ? 'mcp__hg_shop_route__run' : 'hg_shop-route_run'
+  return body.tools.some((tool) => tool.function?.name === name) ? { name, args } : '未知'
+}
+
+function chatReply(res: ServerResponse, model: string, n: number, action: string | Call) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  function send(delta: object, finish_reason: string | null = null) {
+    const chunk = {
+      id: 'completion-' + n, model, created: 123, object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta, finish_reason }],
+    }
+    res.write('data: ' + JSON.stringify(chunk) + '\n\n')
+  }
+  send({ role: 'assistant' })
+  if (typeof action === 'string') send({ content: action })
+  else send({
+    tool_calls: [{
+      index: 0, id: 'call_' + n, type: 'function',
+      function: { name: action.name, arguments: JSON.stringify(action.args) },
+    }],
   })
-  try {
-    const { id } = flow.start({
-      goal,
-      trial,
-      expected: 'E4',
-      exact: true,
-      policy: 'independent',
-      harness: 'codex',
-    })
-    await new Promise<void>((resolve) => {
-      const off = records.watch(id, (run) => {
-        if (terminal(run.stage)) {
-          off()
-          resolve()
+  send({}, typeof action === 'string' ? 'stop' : 'tool_calls')
+  res.end('data: [DONE]\n\n')
+}
+
+for (const harness of HARNESSES) {
+  exercise(harness, false)
+  exercise(harness, true)
+}
+
+function exercise(harness: Harness, mcp: boolean) {
+  const enabled = process.env.HG_CUSTOMIZATION_PI_BIN &&
+    (process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT || (harness === 'codex' && process.env.HG_CODEX_BIN))
+  test('Pi planner and native ' + harnessName(harness) + ' take an independent case through ZIP delivery with ' + (mcp ? 'MCP' : 'a Skill'), {
+    skip: enabled ? false : 'Requires the Pi planner SDK and a local answer runtime store',
+    timeout: 90_000,
+  }, async (t) => {
+    const env = process.env
+    const home = await mkdtemp(join(tmpdir(), 'hg-acceptance-e2e-'))
+    const cwd = process.cwd()
+    process.chdir(home)
+    const calls: string[] = []
+    const server = createServer(async (req, res) => {
+      try {
+        const body = (await json(req)) as Payload & ChatPayload
+        const chat = actorWire(harness) === 'openai-completions'
+        const actor = req.url === (chat ? '/actor/chat/completions' : '/actor/responses')
+        assert.ok(actor || req.url === '/planner/responses')
+        assert.equal(req.headers.authorization, actor ? 'Bearer synthetic-actor' : 'Bearer synthetic-planner')
+        // Every call, including private review and reinstallation, must use
+        // the setting for its own role.
+        if (actor && chat) {
+          assert.equal(body.reasoning_effort, 'max')
+          const action = mcp ? mcpAnswer(body, harness) : chatAnswer(body, harness)
+          calls.push(typeof action === 'string' ? 'answer' : mcp ? 'mcp' : action.name)
+          chatReply(res, body.model, calls.length, action)
+          return
         }
-      })
+        assert.equal(body.reasoning?.effort, actor ? 'max' : 'medium')
+        const action = actor ? (mcp ? mcpAnswer(body, harness) : answer(body)) : plan(body, mcp)
+        calls.push(typeof action === 'string' ? 'answer' : actor && mcp ? 'mcp' : action.name)
+        reply(res, body.model, calls.length, action)
+      } catch (error) {
+        t.diagnostic(String(error))
+        res.writeHead(400).end()
+      }
     })
-    const run = records.get(id)!
-    assert.equal(run.stage, 'ready', JSON.stringify({ calls, error: run.error, steps: run.steps }))
-    assert.deepEqual(
-      calls.filter((name) => !['answer', 'exec_command'].includes(name)),
-      [
-        'prepare_trial',
-        'submit_task_review',
-        'propose_candidate',
-        'finish',
-        'add_conditions',
-        'run_case',
-        'submit_task_review',
-        'submit_assessment',
-      ],
-    )
-    assert.equal(run.decision, 'recommend')
-    assert.equal(run.acceptance?.status, 'completed')
-    const condition = run.acceptance.conditions[0]
-    assert.equal(condition.status, 'passed')
-    const proof = run.acceptance.proofs.find((p) => p.comparison === 2)
-    assert.ok(proof)
-    assert.deepEqual(condition.proofIds, [proof.id])
-    assert.deepEqual(run.coverage?.[0].independent, [2])
-    assert.equal(run.comparisons?.[1].check.prompt, holdout)
-    for (const row of run.comparisons!) {
-      assert.equal(row.originalVerdict?.status, 'fail')
-      assert.equal(row.candidateVerdict?.status, 'pass')
-      assert.equal(row.candidate?.skillRead, true)
+    t.after(async () => {
+      server.close()
+      server.closeAllConnections()
+      process.env = env
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const base = 'http://127.0.0.1:' + address.port
+    process.env = {
+      PATH: env.PATH,
+      HOME: home,
+      TMPDIR: home,
+      HG_CUSTOMIZATION_DIR: home,
+      HG_CODEX_BIN: env.HG_CODEX_BIN,
+      HG_BWRAP_BIN: env.HG_BWRAP_BIN,
+      HG_CONSOLE_HARNESS_INSTALL_ROOT: env.HG_CONSOLE_HARNESS_INSTALL_ROOT,
+      HG_CUSTOMIZATION_PI_BIN: env.HG_CUSTOMIZATION_PI_BIN,
+      HG_CUSTOMIZATION_RESEARCH: 'off',
+      HG_CUSTOMIZATION_TIMEOUT_SECONDS: '75',
+      HG_CUSTOMIZATION_PI_WIRE_API: 'openai-responses',
+      HG_CUSTOMIZATION_MODEL: 'gpt-6-luna',
+      HG_CUSTOMIZATION_THINKING_LEVEL: 'medium',
+      HG_CUSTOMIZATION_API_KEY: 'synthetic-planner',
+      HG_CUSTOMIZATION_BASE_URL: base + '/planner',
+      HG_CUSTOMIZATION_ACTOR_MODEL: 'glm-5.3-flash',
+      HG_CUSTOMIZATION_ACTOR_THINKING_LEVEL: 'max',
+      HG_CUSTOMIZATION_ACTOR_API_KEY: 'synthetic-actor',
+      HG_CUSTOMIZATION_ACTOR_BASE_URL: base + '/actor',
     }
-    assert.equal(run.delivery?.install, 'pass')
-    assert.equal(run.delivery?.smoke, 'pass')
-    assert.equal(run.delivery?.trial?.candidate?.skillRead, true)
-    assert.equal(run.delivery?.remove, 'pass')
-    const archive = unzipSync(records.archive(id)!)
-    assert.equal(strFromU8(archive['skills/shop-route/SKILL.md']), run.skill?.markdown)
-    assert.ok(!Object.values(archive).some((data) => strFromU8(data).includes(holdout)))
-  } finally {
-    await flow.close()
-    records.close()
-  }
-})
+    const runtime = configuration()
+    const version = runtime.status.harnesses.find((h) => h.id === harness)?.versions[0]
+    if (!version) return t.skip('No verified fixed ' + harnessName(harness) + ' installation')
+    assert.ok(runtime.status.available, runtime.status.problem)
+    const records = new Records(join(home, 'customization.sqlite'))
+    const flow = new Workflow(runtime, records, {
+      session: runSession,
+      acceptanceSession: runSession,
+      designChecks,
+      grade,
+      designTool,
+      reviewTask,
+      createTask,
+      actors: answerAdapters,
+    })
+    const app = api(flow)
+    try {
+      const url = '/api/customization/runs'
+      const status = await app.inject({ url: '/api/customization/status' })
+      assert.deepEqual(status.json().harnesses, runtime.status.harnesses)
+      const response = await app.inject({
+        method: 'POST', url,
+        payload: {
+          goal, trial, expected: 'E4', exact: true, policy: 'independent',
+          harness, harnessVersion: version,
+        },
+      })
+      assert.equal(response.statusCode, 202, response.body)
+      const { id } = response.json()
+      await new Promise<void>((resolve) => {
+        const off = records.watch(id, (run) => {
+          if (terminal(run.stage)) {
+            off()
+            resolve()
+          }
+        })
+      })
+      const run = records.get(id)!
+      assert.equal(run.stage, 'ready', JSON.stringify({ calls, error: run.error, steps: run.steps }))
+      assert.deepEqual(
+        calls.filter((name) => !['answer', 'exec_command', 'read', 'skill', 'mcp'].includes(name)),
+        [
+          'prepare_trial',
+          'submit_task_review',
+          'propose_candidate',
+          'finish',
+          'add_conditions',
+          'run_case',
+          'submit_task_review',
+          'submit_assessment',
+        ],
+      )
+      assert.equal(run.plannerThinkingLevel, 'medium')
+      assert.equal(run.actorThinkingLevel, 'max')
+      assert.equal(run.decision, 'recommend')
+      assert.equal(run.acceptance?.status, 'completed')
+      const condition = run.acceptance.conditions[0]
+      assert.equal(condition.status, 'passed')
+      const proof = run.acceptance.proofs.find((p) => p.comparison === 2)
+      assert.ok(proof)
+      assert.deepEqual(condition.proofIds, [proof.id])
+      assert.deepEqual(run.coverage?.[0].independent, [2])
+      assert.equal(run.comparisons?.[1].check.prompt, holdout)
+      for (const row of run.comparisons!) {
+        assert.equal(row.originalVerdict?.status, 'fail')
+        assert.equal(row.candidateVerdict?.status, 'pass')
+        assert.equal(row.candidate?.skillRead, true)
+      }
+      assert.equal(run.delivery?.install, 'pass')
+      assert.equal(run.delivery?.smoke, 'pass')
+      assert.equal(run.delivery?.trial?.candidate?.skillRead, true)
+      assert.equal(run.delivery?.remove, 'pass')
+      const archive = unzipSync(records.archive(id)!)
+      const manifest = JSON.parse(strFromU8(archive['manifest.json']))
+      assert.equal(manifest.harness, harness)
+      assert.equal(manifest.harnessVersion, version)
+      if (mcp) {
+        const files = Object.keys(archive).filter((file) => file.includes('-mcp.'))
+        assert.deepEqual(files, [mcpPaths(harness).archive])
+        assert.equal(calls.filter((call) => call === 'mcp').length, 3)
+        for (const answer of [...run.comparisons!.map(row => row.candidate), run.delivery?.trial?.candidate]) {
+          assert.deepEqual(answer?.executions, [
+            { kind: 'mcp', component: skill.name, entry: 'run', status: 'succeeded' },
+          ])
+        }
+      }
+      assert.equal(strFromU8(archive['skills/shop-route/SKILL.md']), run.skill?.markdown)
+      assert.ok(!Object.values(archive).some((data) => strFromU8(data).includes(holdout)))
+    } finally {
+      await app.close()
+      await flow.close()
+      records.close()
+    }
+  })
+}

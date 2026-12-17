@@ -145,12 +145,18 @@ test('the independent review uses installed files and matched public rows only, 
   const hidden = row()
   hidden.kind = 'validation'
   hidden.check.prompt = 'private-holdout'
-  const version = attempt(row(), hidden)
+  const example = row()
+  example.check.scoring = {
+    criteria: [{ id: 'code', kind: 'python', requirement: '分流', script: 'route' }],
+    scripts: { route: 'private-source' },
+    tests: [{ name: 'private-example', output: 'H', expected: { code: 'fail' } }],
+  }
+  const version = attempt(structuredClone(example), hidden)
   run.rounds = [{ candidate: 1, at: 2, comparisons: [hidden], feedback: 'feedback-marker' }]
   const options = {
     run,
     attempts: [version],
-    publicCases: [row(), row()],
+    publicCases: [example, row()],
     request: { signal: new AbortController().signal, model },
   }
   let calls = 0
@@ -321,8 +327,7 @@ test(
         grade: unexpected,
         createTask: unexpected,
         reviewTask: unexpected,
-        answer: unexpected,
-        verify: unexpected,
+        actors: {},
       },
       tasks: {
         history: [],

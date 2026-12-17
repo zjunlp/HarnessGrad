@@ -131,7 +131,7 @@ test('user feedback is reversible per run, scoped to the visible version, and ca
   })
   await rate(second, 'clear')
   assert.deepEqual((await get(id, second)).effectiveness!.feedback, { effective: 1, notApplicable: 0 })
-  await http('/' + id + '/share', { version: 1, shared: true })
+  await http('/' + id + '/share', { targetProjectId: 'different', version: 1, shared: true })
   assert.deepEqual((await get(id, other)).effectiveness!.feedback, { effective: 0, notApplicable: 0 })
   await rate(other, 'not_applicable')
   const foreign = await call(other, 'read_knowledge', { id })
@@ -156,6 +156,106 @@ test('user feedback is reversible per run, scoped to the visible version, and ca
   assert.equal(versions[1].effectiveness.uses.referenced, 1)
 })
 
+test('sharing targets a single recipient and deletion preserves each project’s own receipts without the content', async (t) => {
+  const { first, other, records, call, http, get } = fixture(t)
+  const third = task('third', { projectId: 'third-project' })
+  records.put(third)
+  const saved = await call(first, 'save_knowledge', { ...note, appliesTo: 'general' })
+  const url = '/' + saved.id
+  const request = { version: 1, shared: true }
+  await http(url + '/share', request, 400)
+  await http(url + '/share', { ...request, targetProjectId: first.projectId }, 400)
+  await http(url + '/share', { ...request, targetProjectId: 'absent' }, 404)
+  const share = (row: Run, shared: boolean) =>
+    http(url + '/share', { version: 1, shared, targetProjectId: row.projectId })
+  await share(other, true)
+  assert.deepEqual((await get(saved.id)).sharedWith, [other.projectId])
+  assert.deepEqual((await call(third, 'search_knowledge')).items, [])
+  assert.ok((await call(third, 'apply_method', saved)).error)
+  await http('/project/third' + url, undefined, 404)
+  await share(third, true)
+  assert.equal((await get(saved.id, other)).sharedWith, undefined)
+  assert.doesNotMatch(JSON.stringify(await call(other, 'read_knowledge', { id: saved.id })), /third-project/)
+  assert.equal((await call(other, 'apply_method', saved)).result, 'referenced')
+  await http(url + '/feedback', { runId: other.id, version: 1, result: 'not_applicable' })
+  await http(url + '/feedback', { runId: third.id, version: 1, result: 'effective' })
+  assert.ok((await call(first, 'delete_knowledge', saved)).error)
+  await share(other, false)
+  assert.deepEqual((await get(saved.id)).sharedWith, [third.projectId])
+  assert.ok((await call(other, 'read_knowledge', { id: saved.id })).error)
+  assert.equal((await call(third, 'read_knowledge', { id: saved.id })).body, note.body)
+  const before = await http('/project/other')
+  assert.deepEqual(before.retired, [{
+    ...saved, applications: 1, observations: 0,
+    feedback: { effective: 0, notApplicable: 1, current: 'not_applicable' },
+  }])
+  assert.deepEqual((await http('/project/third')).retired, [])
+  await share(other, true)
+  assert.deepEqual((await http('/project/other')).retired, [])
+  assert.equal((await get(saved.id, other)).effectiveness!.feedback.notApplicable, 1)
+  await http(url + '/delete', { version: 1 })
+  assert.deepEqual(await http('/project/other'), before)
+  const thirdHistory = await http('/project/third')
+  assert.equal(thirdHistory.retired[0].feedback.current, 'effective')
+  assert.equal(thirdHistory.retired[0].feedback.notApplicable, 0)
+  assert.equal(thirdHistory.retired[0].applications, 0)
+  assert.doesNotMatch(JSON.stringify(thirdHistory), /分组前检查|事件时间|different|local/)
+  assert.deepEqual((await http('/project/first')).retired, [])
+  await http(url + '/feedback', { runId: other.id, version: 1, result: 'effective' }, 404)
+  await http(url + '/feedback', { runId: other.id, version: 1, result: 'clear' })
+  assert.equal((await http('/project/other')).retired[0].feedback.notApplicable, 0)
+  assert.equal((await http('/project/third')).retired[0].feedback.effective, 1)
+  assert.deepEqual(await call(other, 'search_knowledge'), { items: [] })
+})
+
+test('a revoked script cannot reuse a test or return an old execution after reauthorization', async (t) => {
+  const { first, other, records, call, http, get } = fixture(t)
+  const saved = await call(first, 'save_knowledge', { ...note, script: 'print(123)' })
+  const store = knowledgeStore(records)
+  const { id, version } = saved
+  const grant = () => http('/' + id + '/authorize', { runId: other.id, version, enabled: true })
+  const share = (shared: boolean) => http('/' + id + '/share', { version, shared, targetProjectId: other.projectId })
+  const sample = { operation: 'test' as const, result: 'pass' as const, fingerprint: 'test' }
+  await share(true)
+  await grant()
+  const firstGrant = store.generation(other, id, version)
+  store.finish(other, id, version, sample, firstGrant)
+  await share(true)
+  assert.equal(store.ready(other, id, version).lastTest?.result, 'pass')
+  await share(false)
+  await share(true)
+  assert.equal((await get(id, other)).authorized, false)
+  await grant()
+  assert.equal((await get(id, other)).effectiveness!.tests.pass, 1)
+  assert.throws(() => store.ready(other, id, version), /test_method/)
+  assert.throws(() => store.finish(other, id, version, sample, firstGrant), /授权发生变更/)
+  store.finish(other, id, version, sample, store.generation(other, id, version))
+  assert.equal(store.ready(other, id, version).lastTest?.result, 'pass')
+})
+
+test('legacy global sharing requires a specific new destination and a fresh script grant', async (t) => {
+  const { first, other, records, call, http, get, dir } = fixture(t)
+  const saved = await call(first, 'save_knowledge', { ...note, script: 'print(123)' })
+  const url = '/' + saved.id
+  const consent = { version: 1, shared: true, targetProjectId: other.projectId }
+  await http(url + '/share', consent)
+  await http(url + '/authorize', { runId: other.id, version: 1, enabled: true })
+  await http(url + '/feedback', { runId: other.id, version: 1, result: 'effective' })
+  closeKnowledge(records)
+  const old = new DatabaseSync(join(dir, 'knowledge.sqlite'))
+  try {
+    old.exec('DROP TABLE method_access; DROP TABLE method_removed; PRAGMA user_version=4')
+  } finally {
+    old.close()
+  }
+  assert.equal((await get(saved.id)).shared, false)
+  assert.deepEqual((await call(other, 'search_knowledge')).items, [])
+  assert.equal((await http('/project/other')).retired[0].feedback.effective, 1)
+  await http(url + '/share', consent)
+  assert.equal((await get(saved.id, other)).authorized, false)
+  assert.equal((await get(saved.id, other)).effectiveness!.feedback.effective, 1)
+})
+
 test('optional experience citations are self-reported once per run and never reveal other projects’ use', async (t) => {
   const { first, second, other, records, call, get, http } = fixture(t)
   const saved = await call(first, 'save_knowledge', { ...note, kind: 'experience' })
@@ -172,7 +272,7 @@ test('optional experience citations are self-reported once per run and never rev
   assert.equal((await cite(first)).result, 'referenced')
   assert.equal((await cite(first)).result, 'referenced')
   records.put({ ...first, comparisons: [pair('source public task', 'fail', 'pass')] })
-  const share = (shared: boolean) => http('/' + saved.id + '/share', { version: 1, shared })
+  const share = (shared: boolean) => http('/' + saved.id + '/share', { version: 1, shared, targetProjectId: 'different' })
   await share(true)
   const empty = await get(saved.id, other)
   assert.equal(empty.applications, 0)
@@ -223,6 +323,97 @@ test('only adopting a new citation separates earlier method use from the final r
   assert.equal(matched.effectiveness!.uses.referenced, 1)
   assert.equal(matched.effectiveness!.tasks.improved, 1)
   assert.equal((await call(first, 'read_knowledge', { id: saved.id })).effectiveness.tasks.total, 0)
+})
+
+test('a changed public answer needs review, stays changed on descendants and never inherits the old gain', async (t) => {
+  const { first, second, records, get, call, http } = fixture(t)
+  const trial = 'priority support'
+  const source = { ...first, trial, exact: true, expected: 'PRIVATE answer', comparisons: [pair(trial, 'fail', 'pass')] }
+  records.put(source)
+  const saved = await call(source, 'save_knowledge', { ...note, kind: 'experience' })
+  const generic = await call(source, 'save_knowledge', { ...note, appliesTo: 'general' })
+  await call(source, 'cite_knowledge', saved)
+  await call(source, 'apply_method', generic)
+  assert.equal((await get(saved.id)).effectiveness!.tasks.improved, 1)
+  const corrected = { ...second, parentId: source.id, trial, exact: true, expected: 'PRIVATE incorrect output' }
+  const otherTrial = task('different-public-input', { trial: 'another issue', parentId: source.id })
+  const child = task('later', { trial: 'another issue', parentId: corrected.id })
+  for (const run of [corrected, child, otherTrial]) records.put(run)
+  assert.equal((await get(saved.id, otherTrial)).state, 'active')
+  assert.equal((await get(saved.id, otherTrial)).effectiveness!.tasks.improved, 1)
+  for (const current of [corrected, child]) {
+    const seen = await call(current, 'read_knowledge', { id: saved.id })
+    assert.equal(seen.state, 'review')
+    assert.equal(seen.body, undefined)
+    assert.equal(seen.editable, false)
+    assert.equal(seen.deletable, false)
+    assert.equal(seen.effectiveness.tasks.total, 0)
+    assert.ok((await call(current, 'cite_knowledge', saved)).error)
+    const { kind: _, ...fields } = note
+    assert.ok((await call(current, 'revise_knowledge', { ...saved, ...fields })).error)
+    assert.ok((await call(current, 'revise_knowledge', { ...saved, ...fields, appliesTo: 'general' })).error)
+    assert.ok((await call(current, 'delete_knowledge', saved)).error)
+    assert.equal((await get(generic.id, current)).state, 'active')
+    assert.equal((await get(generic.id, current)).effectiveness!.tasks.total, 0)
+    const result = await memoryTool(current, records).execute({ runId: source.id }) as any
+    assert.equal(result.records[0].publicCheckChanged, true)
+    assert.equal(result.records[0].examples, undefined)
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|improved/)
+  }
+  await http('/' + saved.id + '/review', { runId: corrected.id, version: 1, enabled: true })
+  assert.equal((await call(child, 'cite_knowledge', saved)).result, 'referenced')
+  assert.equal((await get(saved.id, corrected)).effectiveness!.tasks.total, 0)
+  assert.equal((await get(saved.id, source)).state, 'review')
+})
+
+test('public comparator identity includes the plan, exactness and file outputs without treating new inputs as edits', () => {
+  const trial = 'public user example'
+  const first = task('original', { trial, expected: 'answer', exact: true })
+  const scoring = { criteria: [{ id: 'score', kind: 'text' as const, requirement: 'result', expected: 'abc' }] }
+  const revised = { ...first, exact: false, scoring }
+  assert.equal(sameRules(first, { ...first, exact: false }), false)
+  assert.equal(sameRules(first, { ...first, expected: 'correction' }), false)
+  assert.equal(sameRules(first, { ...first, expected: 'correction', trial: 'another task' }), true)
+  const previous = task('prior', { trial, comparisons: [pair(trial, 'fail', 'pass')] })
+  const modified = structuredClone(previous)
+  modified.comparisons![0].check.expected = 'different user expectation'
+  assert.equal(sameRules(previous, modified), false)
+  assert.equal(sameRules(first, task('removed', { trial })), false)
+  assert.equal(sameRules(first, revised), false)
+  assert.equal(sameRules(revised, { ...revised, scoring: { criteria: [
+    { expected: 'abc', requirement: 'result', id: 'score', kind: 'text' },
+  ] } }), true)
+  assert.equal(sameRules(revised, { ...revised, scoring: { criteria: [
+    { ...scoring.criteria[0], expected: 'changed' },
+  ] } }), false)
+  const fileTask = { inputs: { 'data.txt': 'one' }, outputs: { 'out.csv': '1,2' } }
+  const file = task('file', { trial, fileTask })
+  assert.equal(sameRules(file, { ...file, fileTask: { ...fileTask, outputs: { 'out.csv': '2,1' } } }), false)
+  assert.equal(sameRules(file, { ...file, fileTask: {
+    ...fileTask, evaluators: { 'out.csv': { kind: 'csv', absoluteTolerance: 1 } },
+  } }), false)
+  assert.equal(sameRules(file, { ...file, fileTask: {
+    inputs: { 'data.txt': 'two' }, outputs: { 'out.csv': '2,1' },
+  } }), true)
+  assert.equal(rules(first), rules({ ...first, validation: { prompt: trial, expected: 'private key' } }))
+  assert.doesNotMatch(rules(revised), /public user example|abc|answer/)
+})
+
+test('a new answering environment keeps methods available but excludes earlier comparisons', async (t) => {
+  const { first, second, records, get, call } = fixture(t)
+  const saved = await call(first, 'save_knowledge', note)
+  await call(first, 'apply_method', saved)
+  records.put({ ...first, comparisons: [pair('same task', 'fail', 'pass')] })
+  const another = { ...second, harness: 'pi' as const, harnessVersion: 'other version' }
+  records.put(another)
+  const item = await get(saved.id, another)
+  assert.equal(item.state, 'active')
+  assert.equal(item.effectiveness!.tasks.total, 0)
+  assert.equal(item.applications, 1)
+  const result = await memoryTool(another, records).execute({ runId: first.id }) as any
+  assert.equal(result.records[0].executionChanged, true)
+  assert.equal(result.records[0].publicPairs, undefined)
+  assert.equal(result.records[0].examples[0].assessment, 'unmeasured')
 })
 
 test('rule versions track the cited URL and bytes, without depending on the order or number of citations', () => {
@@ -507,10 +698,12 @@ test('version 2 migration retains the latest test gate and all distinct retry ou
   closeKnowledge(records)
   const db = new DatabaseSync(file, { readOnly: true })
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 4)
-    assert.equal(db.prepare('SELECT count(*) AS n FROM application_context').get()!.n, 0)
-    assert.equal(db.prepare('SELECT count(*) AS n FROM method_observations').get()!.n, 0)
-    assert.equal(db.prepare('SELECT count(*) AS n FROM method_feedback').get()!.n, 0)
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 5)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM application_context').get()!.n, 1)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM method_observations').get()!.n, 5)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM method_feedback').get()!.n, 1)
+    assert.equal(db.prepare('SELECT script FROM method_specs').get()!.script, null)
+    assert.equal(db.prepare('SELECT body FROM revisions').get()!.body, '')
   } finally {
     db.close()
   }

@@ -145,7 +145,7 @@ function submit(res: ServerResponse, args: object, reason = 'tool_calls', name =
 
 test('real Pi calls only submit_skill with thinking enabled and returns no transcript', realPi, async (t) => {
   const { input, requests, activity } = await simulate(t, (res) => submit(res, draft))
-  const result = await planSkill(input)
+  const result = await planSkill({ ...input, model: { ...input.model, thinkingLevel: 'max' } })
   assert.equal(requests.length, 1)
   const [{ path, authorization, payload }] = requests
   assert.equal(path, '/v1/chat/completions')
@@ -154,6 +154,7 @@ test('real Pi calls only submit_skill with thinking enabled and returns no trans
   assert.equal(body.model, input.model.model)
   assert.equal(body.stream, true)
   assert.deepEqual(body.thinking, { type: 'enabled' })
+  assert.equal(body.reasoning_effort, 'max')
   assert.deepEqual(
     body.tools.map((tool: { function: { name: string } }) => tool.function.name),
     ['submit_skill'],
@@ -280,7 +281,7 @@ test(
     const { input, requests } = await simulate(t, (res) =>
       submit(res, nested, 'tool_calls', decision.tool.name),
     )
-    const model = { ...input.model, apiKey: 'k', model: 'deepseek-v4.1-flash-1017' }
+    const model = { ...input.model, apiKey: 'k', model: 'deepseek-v4.1-flash-1017', thinkingLevel: 'high' as const }
     const usage: DecisionUsage[] = []
     const result = await requestDecision({ ...input, ...decision, model, onUsage: (u) => usage.push(u) })
     assert.deepEqual(result, nested)
@@ -352,3 +353,53 @@ test('host tool names and private fields are refused before starting a worker', 
   cyclic.push(cyclic)
   await assert.rejects(requestDecision({ ...input, context: cyclic }), /工具/)
 })
+
+test(
+  'Pi can respond to a running project without tools for dispatch or access to reserved inputs',
+  realPi,
+  async (t) => {
+    const { readMessage } = await import('../src/conversation.ts')
+    const response = { action: 'confirm', reply: '请核对原有的验收规则。' }
+    const { input, requests } = await simulate(t, (res) => submit(res, response, 'tool_calls', 'respond'))
+    const result = await readMessage(
+      {
+        id: 'active',
+        harnessVersion: 'fixture',
+        mode: 'offline',
+        stage: 'validating',
+        title: '整理工单',
+        goal,
+        actor: 'fixture',
+        planner: 'fixture',
+        createdAt: 1,
+        updatedAt: 2,
+        activities: [],
+        validation: { prompt: 'PRIVATE-TASK', expected: 'PRIVATE-ANSWER' },
+        comparisons: [
+          {
+            kind: 'validation',
+            source: 'user',
+            check: {
+              label: 'PRIVATE-LABEL',
+              prompt: 'PRIVATE-TASK',
+              expected: 'PRIVATE-ANSWER',
+              match: 'exact',
+              purpose: 'test',
+            },
+          },
+        ],
+      },
+      { id: 'message', runId: 'active', text: '需要保留订单号开头的零。', state: 'read', createdAt: 3 },
+      input,
+    )
+    assert.deepEqual(result, response)
+    assert.equal(requests.length, 1)
+    const { payload } = requests[0]
+    assert.match(payload, /需要保留订单号开头的零/)
+    assert.doesNotMatch(payload, /PRIVATE-/)
+    assert.deepEqual(
+      JSON.parse(payload).tools.map((tool: { function: { name: string } }) => tool.function.name),
+      ['respond'],
+    )
+  },
+)

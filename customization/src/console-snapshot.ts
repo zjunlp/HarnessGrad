@@ -1,4 +1,5 @@
-import type { Comparison, Run } from '../contract.ts'
+import type { AcceptanceCase, Comparison, Run, Verdict } from '../contract.ts'
+import type { GradingRecord } from './evaluation/types.ts'
 import type { AcceptanceCheck, AcceptanceSpace } from './acceptance-contract.ts'
 import type { Runtime } from './config.ts'
 import { privateContent } from './planner-data.ts'
@@ -68,10 +69,17 @@ function rejectedText(run: Run) {
       for (const { input, check } of draft?.rejected ?? []) {
         const files = [input?.inputs, check?.fileTask?.inputs, check?.fileTask?.outputs]
         for (const field of [
-          input?.prompt, check?.prompt, check?.expected, check?.label, check?.purpose,
+          ...(input?.deliverables ?? []),
+          ...(check?.fileTask?.deliverables ?? []),
+          input?.prompt,
+          check?.prompt,
+          check?.expected,
+          check?.label,
+          check?.purpose,
           ...files.flatMap((items) => Object.entries(items ?? {}).flat()),
         ]) {
-          if (typeof field === 'string' && field.trim()) fields.add(field.normalize('NFKC').trim().toLowerCase())
+          if (typeof field === 'string' && field.trim())
+            fields.add(field.normalize('NFKC').trim().toLowerCase())
         }
       }
     }
@@ -82,9 +90,15 @@ function rejectedText(run: Run) {
 // A saved calculation can contain multiline code and exact output. Check the
 // text without rewriting the whitespace used to grade it. Never return raw
 // receipts, stderr, workspace files, or rejected questions and answer keys.
-function safeText(value: unknown, space: AcceptanceSpace, runtime: Runtime, rejected: string[]): value is string {
+function safeText(
+  value: unknown,
+  space: AcceptanceSpace,
+  runtime: Runtime,
+  rejected: string[],
+): value is string {
   if (typeof value !== 'string') return false
-  if (privateContent(value, runtime.planner.apiKey) || privateContent(value, runtime.actor.apiKey)) return false
+  if (privateContent(value, runtime.planner.apiKey) || privateContent(value, runtime.actor.apiKey))
+    return false
   if (!value.trim()) return !/[^\n\t\r ]/u.test(value)
   if (rejected.length) {
     // The outbound filter skips short substrings. Check short answer tokens
@@ -178,72 +192,195 @@ function acceptanceReport(
   }
 }
 
-// Keep one-based links stable without exposing a held-out prompt or verdict.
-// The caller's validation inputs remain editable when a run asks for clarification.
-function hideCase(row: Comparison): Comparison {
-  if (row.kind !== 'validation') return row
+// A report presents the method and control outcomes, never its executable
+// plan, test answers, sample files or proposed replacement code.
+function gradingSnapshot(record: GradingRecord): GradingRecord {
+  const { version, explicit, status, reason, methods, checks } = record
   return {
-    kind: row.kind,
-    source: row.source,
-    check: { label: '', prompt: '', expected: '', purpose: '', match: row.check.match },
+    version,
+    explicit,
+    status,
+    reason,
+    methods: methods.map(({ id, requirement, kind, path, trace }) => ({
+      id,
+      requirement,
+      kind,
+      path,
+      trace,
+    })),
+    checks: checks.map(({ name, passed, expected, actual, expectedValues, actualValues }) => ({
+      name,
+      passed,
+      expected,
+      actual,
+      ...(expectedValues && { expectedValues, actualValues }),
+    })),
   }
 }
 
+// A custom criterion's reference is private. Its line numbers are not
+// coordinates in check.expected. Preserve citations to answers and artifacts.
+function customVerdict(verdict: Verdict | undefined) {
+  if (!verdict) return
+  const findings = (rows: Verdict['findings']) =>
+    rows?.map((item) => (item.evidence?.source === 'expected' ? { ...item, evidence: undefined } : item))
+  return {
+    ...verdict,
+    evidence: verdict.evidence?.source === 'answer' ? verdict.evidence : undefined,
+    findings: findings(verdict.findings),
+    initialFindings: findings(verdict.initialFindings),
+  }
+}
+
+// Keep one-based links stable without exposing a held-out prompt or verdict.
+// All aliases of a comparison, including delivery and rescore reports, use
+// this projection even after the full set of results has been released.
+export function comparisonSnapshot(row: Comparison, full: boolean): Comparison {
+  if (!full && row.kind === 'validation') {
+    return {
+      kind: row.kind,
+      source: row.source,
+      check: { label: '', prompt: '', expected: '', purpose: '', match: row.check.match },
+    }
+  }
+  const {
+    check: { scoring, originalRequirements: _wording, ...check },
+    review,
+    grading,
+    revisions,
+    ...fields
+  } = row
+  const result: Comparison = { ...fields, check }
+  if (scoring) {
+    result.originalVerdict = customVerdict(row.originalVerdict)
+    result.candidateVerdict = customVerdict(row.candidateVerdict)
+    if (row.reassessment) {
+      result.reassessment = {
+        ...row.reassessment,
+        original: customVerdict(row.reassessment.original),
+        candidate: customVerdict(row.reassessment.candidate),
+      }
+    }
+  }
+  if (review) {
+    const { status, reason, literalBasis, independentCoverage, covers, novelCoverage } = review
+    const sourceEvidenceIds = review.sourceEvidenceIds?.filter((id) => !id.startsWith('ace-'))
+    result.review = {
+      status,
+      reason,
+      literalBasis,
+      independentCoverage,
+      covers,
+      novelCoverage,
+      ...(sourceEvidenceIds?.length && { sourceEvidenceIds }),
+    }
+  }
+  if (grading) result.grading = gradingSnapshot(grading)
+  if (full && revisions) {
+    result.revisions = revisions.map(({ scoring: prior, pendingScript: _patch, grading, ...item }) => ({
+      ...item,
+      ...(prior && { original: customVerdict(item.original), candidate: customVerdict(item.candidate) }),
+      ...(grading && { grading: gradingSnapshot(grading) }),
+    }))
+  }
+  return result
+}
+
+function caseSnapshot({ scoring, ...row }: AcceptanceCase): AcceptanceCase {
+  return scoring ? { ...row, hasScoring: true } : row
+}
+
 export function consoleSnapshot(run: Run, runtime: Runtime) {
-  const { probeDraft: _draft, reservedChecks: _reserved, ...view } = run
+  const {
+    responseDigest: _response,
+    probeDraft: _draft,
+    reservedChecks: _reserved,
+    manualRegrades: _history,
+    researchCache: _research,
+    scoring,
+    ...view
+  } = run
+  if (scoring) view.hasScoring = true
+  if (run.rejectedGrading) view.rejectedGrading = gradingSnapshot(run.rejectedGrading)
+  if (run.validation) view.validation = caseSnapshot(run.validation)
+  if (run.additionalValidations) view.additionalValidations = run.additionalValidations.map(caseSnapshot)
   const visible = new Set(
     run.evidence?.filter((e) => e.kind === 'passage' || e.kind === 'document').map((e) => e.id),
   )
   const rejected = released(run) ? rejectedText(run) : []
   const report = (space: Run['acceptance'], cases: Comparison[] = []) =>
     acceptanceReport(run, space, cases, visible, runtime, rejected)
-  if (!released(run, run.acceptance)) {
+  const full = released(run, run.acceptance)
+  view.executionHistory = run.executionHistory
+    ?.filter((e) => full || e.scope !== 'validation')
+    .map(({ unconfirmed: _files, late: _late, ...receipt }) => receipt)
+  if (!full && run.stage !== 'failed' && run.stage !== 'paused') delete view.assessment
+  const project = (row: Comparison) => comparisonSnapshot(row, full)
+  view.unmeasuredProbes = run.unmeasuredProbes?.map(project)
+  view.comparisons = run.comparisons?.map(project)
+  const hasValidation = (rows?: Comparison[]) => rows?.some((row) => row.kind === 'validation')
+  const withheld =
+    !full &&
+    (hasValidation(run.comparisons) ||
+      run.reservedChecks?.length ||
+      run.rounds?.some((round) => hasValidation(round.comparisons)))
+  view.attempts = run.attempts?.map((attempt) => {
+    const comparisons = attempt.comparisons?.map(project)
+    if (full || (!withheld && !hasValidation(attempt.comparisons))) {
+      const verdict = attempt.comparisons?.[0]?.check.scoring
+        ? customVerdict(attempt.verdict)
+        : attempt.verdict
+      return { ...attempt, comparisons, verdict }
+    }
+    return {
+      ...attempt,
+      comparisons,
+      answer: comparisons?.[0]?.candidate,
+      verdict: comparisons?.[0]?.candidateVerdict,
+    }
+  })
+  if (run.delivery) {
+    const { trial, trials, history, ...checks } = run.delivery
+    view.delivery = {
+      ...checks,
+      trial: trial && (full || trial.kind !== 'validation') ? project(trial) : undefined,
+      trials: trials?.filter((row) => full || row.kind !== 'validation').map(project),
+      history: history?.map(({ trials, ...attempt }) => ({
+        ...attempt,
+        trials: trials?.filter((row) => full || row.kind !== 'validation').map(project),
+      })),
+    }
+    if (!full && run.stage !== 'failed' && run.stage !== 'paused') delete view.delivery.assessment
+  }
+  if (!full) {
     delete view.coverage
     delete view.evaluationPlan
-    const hasValidation = (rows?: Comparison[]) => rows?.some((row) => row.kind === 'validation')
-    const withheld = hasValidation(run.comparisons) || run.reservedChecks?.length ||
-      run.rounds?.some((round) => hasValidation(round.comparisons))
-    view.comparisons = run.comparisons?.map(hideCase)
     // The first answer and verdict can be duplicated outside the comparison
     // list. Only show these aliases when backed by a public comparison.
     if (withheld) {
       view.original = view.comparisons?.[0]?.original
       view.candidate = view.comparisons?.[0]?.candidate
     }
-    view.attempts = run.attempts?.map((attempt) => {
-      if (!withheld && !hasValidation(attempt.comparisons)) return attempt
-      const comparisons = attempt.comparisons?.map(hideCase)
-      return {
-        ...attempt,
-        comparisons,
-        answer: comparisons?.[0]?.candidate,
-        verdict: comparisons?.[0]?.candidateVerdict,
-      }
-    })
     // A component replay can also store the private outcome in its contrast.
     view.contrasts = run.contrasts?.map(({ candidate, report }) => ({
       candidate,
-      report: report.control ? report : {
-        ...report,
-        checks: report.checks.filter(({ example }) => run.comparisons?.[example - 1]?.kind !== 'validation'),
-      },
+      report: report.control
+        ? report
+        : {
+            ...report,
+            checks: report.checks.filter(
+              ({ example }) => run.comparisons?.[example - 1]?.kind !== 'validation',
+            ),
+          },
     }))
-    if (run.delivery) {
-      const { trial, trials, ...checks } = run.delivery
-      view.delivery = {
-        ...checks,
-        trial: trial?.kind === 'validation' ? undefined : trial,
-        trials: trials?.filter((row) => row.kind !== 'validation'),
-      }
-    }
   }
   return {
     ...view,
     acceptance: report(run.acceptance, run.comparisons),
     rounds: run.rounds?.map((round) => ({
       ...round,
+      comparisons: round.comparisons.map((row) => comparisonSnapshot(row, released(run, round.acceptance))),
       ...(!released(run, round.acceptance) && {
-        comparisons: round.comparisons.map(hideCase),
         coverage: undefined,
         evaluationPlan: undefined,
       }),

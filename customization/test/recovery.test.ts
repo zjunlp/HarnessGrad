@@ -51,8 +51,7 @@ function service(t: TestContext, path = ':memory:', block = false) {
     designChecks: unexpected,
     createTask: unexpected,
     reviewTask: unexpected,
-    answer: unexpected,
-    verify: unexpected,
+    actors: { codex: { answer: unexpected, verify: unexpected } },
     grade: unexpected,
     session: async ({ tools, signal }) => {
       calls++
@@ -423,7 +422,7 @@ test('a failed validation reserves nothing, while fresh or omitted UUIDs allow i
   const initial = await post(start)
   const parent = await completed(initial.json().id)
   assert.equal(parent.stage, 'waiting', parent.error)
-  const repeat = { goal: '补充', parentId: parent.id }
+  const repeat = { goal: '新项目' }
   const responses = await Promise.all([
     post(repeat),
     post(repeat),
@@ -431,10 +430,31 @@ test('a failed validation reserves nothing, while fresh or omitted UUIDs allow i
   ])
   for (const res of responses) {
     const run = await completed(res.json().id)
-    assert.equal(run.projectId, parent.id)
+    assert.equal(run.projectId, run.id)
   }
   assert.equal(db.list().length, 4)
   assert.equal(calls(), 4)
+})
+
+test('concurrent replies to a waiting question share one successor even with different transport IDs', async (t) => {
+  const { post, lookup, db, calls, completed } = service(t)
+  const parent = await completed((await post(start)).json().id)
+  const input = { goal: '补充', parentId: parent.id }
+  const ids = [randomUUID(), randomUUID()]
+  const responses = await Promise.all([
+    post(input),
+    ...ids.map((operationId) => post({ ...input, operationId })),
+  ])
+  const child = await completed(responses[0].json().id)
+  assert.equal(child.projectId, parent.id)
+  for (const res of responses) assert.equal(res.json().id, child.id)
+  for (const operationId of ids) {
+    assert.equal((await lookup(operationId)).json().id, child.id)
+    assert.equal((await post({ goal: 'unrelated', operationId })).statusCode, 409)
+  }
+  assert.equal((await post({ ...input, goal: '冲突' })).statusCode, 409)
+  assert.equal(db.list().length, 2)
+  assert.equal(calls(), 2)
 })
 
 test('a waiting question survives restart and identical retries retrieve it even when the model is unavailable', async (t) => {

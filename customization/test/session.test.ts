@@ -18,6 +18,7 @@ type Payload = {
   messages: { role: string; content: string; reasoning_content?: string; tool_call_id?: string }[]
   model: string
   thinking: { type: string }
+  reasoning_effort?: string
   tools: { function: { name: string } }[]
 }
 
@@ -94,6 +95,7 @@ async function simulation(
     model: {
       apiKey: token,
       model: 'deepseek-v4.1-flash-1017',
+      thinkingLevel: 'low' as const,
       baseUrl: `http://127.0.0.1:${address.port}/v1`,
     },
     finish: 'finish',
@@ -142,6 +144,7 @@ test(
     )
     for (const body of requests) {
       assert.equal(body.thinking.type, 'enabled')
+      assert.equal(body.reasoning_effort, 'low')
       assert.equal(body.messages[0].content, input.instructions)
       assert.doesNotMatch(JSON.stringify(body), /<cwd>|hg-session-|local-fake-secret/)
     }

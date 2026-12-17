@@ -1,9 +1,19 @@
+import {
+  projectSchema,
+  requirements,
+  keepRevision,
+  saveRequirements,
+  saveExecutions,
+  executions,
+} from './project-journal.ts'
+import { recoverInterrupted } from './execution.ts'
 import { migrate } from './migrations.ts'
 import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import type { DiscoverySettings } from './discovery-contract.ts'
-import type { Run, RunSummary, Stage, FileTask, Skill } from '../contract.ts'
+import type { Comparison, ManualRegrade, Run, RunSummary, Stage, FileTask, Skill } from '../contract.ts'
 import { inputDigest } from './file-content.ts'
 
 export function terminal(stage: Stage) {
@@ -15,6 +25,15 @@ export function terminal(stage: Stage) {
     stage === 'unchanged' ||
     stage === 'failed'
   )
+}
+
+// Attach a manual report to one published pair of answers, never to a new
+// measurement that happens to occupy the same position in a restored run.
+function publicDigest(run: Run, comparison: number) {
+  if (run.stage !== 'ready' && run.stage !== 'unchanged') return
+  const row = run.comparisons?.[comparison - 1]
+  if (row?.kind !== 'development') return
+  return createHash('sha256').update(JSON.stringify(row)).digest('hex')
 }
 
 // One transaction publishes both the visible snapshot and the tested ZIP.
@@ -78,6 +97,47 @@ export class Records {
         WHERE json_type(r.data, '$.activities')='array';
       UPDATE runs SET data=json_remove(data, '$.activities')
         WHERE json_type(data, '$.activities')='array';`,
+        `
+      CREATE TABLE IF NOT EXISTS manual_regrades(
+        id INTEGER PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        comparison INTEGER NOT NULL CHECK(comparison > 0),
+        digest TEXT NOT NULL, data TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS manual_regrades_run ON manual_regrades(run_id, id);`,
+        // Preserve historical snapshots and exact ZIP bytes. For older runs
+        // integrity can only be checked from the date of this migration.
+        (db) => {
+          db.exec(`CREATE TABLE IF NOT EXISTS delivery_archives(
+            run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+            sha256 TEXT NOT NULL
+          ) STRICT`)
+          const save = db.prepare('INSERT OR IGNORE INTO delivery_archives VALUES(?,?)')
+          for (const { id, archive } of db
+            .prepare('SELECT id, archive FROM runs WHERE archive IS NOT NULL')
+            .iterate())
+            if (archive instanceof Uint8Array)
+              save.run(id, createHash('sha256').update(archive).digest('hex'))
+        },
+        `
+      ${projectSchema}
+      -- Two users may answer the same question using different request IDs.
+      -- Both receipts must resolve to the single successor.
+      ALTER TABLE start_requests RENAME TO prior_start_requests;
+      CREATE TABLE start_requests(
+        operation_id TEXT PRIMARY KEY, digest TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id)
+      ) STRICT;
+      INSERT INTO start_requests SELECT operation_id,digest,run_id FROM prior_start_requests;
+      DROP TABLE prior_start_requests;
+      CREATE TABLE IF NOT EXISTS manual_regrade_requests(
+        operation_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        comparison INTEGER NOT NULL CHECK(comparison > 0),
+        row_digest TEXT NOT NULL, input_digest TEXT NOT NULL, started_at INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('started','completed','unknown','failed')),
+        receipt INTEGER UNIQUE REFERENCES manual_regrades(id),
+        CHECK((state='completed') = (receipt IS NOT NULL))
+      ) STRICT;`,
       ])
     } catch (error) {
       this.db.close()
@@ -88,6 +148,7 @@ export class Records {
       if (row.stage === 'queued' && pending.has(row.id)) continue
       if (!terminal(row.stage)) {
         const run = this.get(row.id)!
+        recoverInterrupted(run)
         if (run.stage === 'pausing' && run.resumable === false) {
           stopClock(run, run.updatedAt)
           run.stage = 'cancelled'
@@ -139,7 +200,7 @@ export class Records {
   }
   // The queued snapshot is the durable work item. Reserve a client request
   // and create its run together, before the first asynchronous action.
-  enqueue(operation: { id: string; digest: string } | undefined, prepare: () => Run) {
+  enqueue(operation: { id: string; digest: string } | undefined, prepare: () => Run, handoff?: Run) {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       if (operation) {
@@ -153,8 +214,24 @@ export class Records {
         }
       }
       const run = prepare()
-      const { activities, ...data } = run
+      if (handoff) {
+        // Link the old question and its reply to one new run in the same
+        // transaction as enqueue. A competing reply cannot enqueue a sibling.
+        const { activities, executionHistory: _history, ...parent } = handoff
+        const linked = this.db
+          .prepare(
+            `UPDATE runs SET data=? WHERE id=?
+          AND json_extract(data, '$.conversation.nextRunId') IS NULL AND archive IS NULL`,
+          )
+          .run(JSON.stringify(parent), parent.id)
+        if (!linked.changes) throw new Error('这项需求已有后续版本。')
+        saveExecutions(this.db, handoff)
+        this.appendActivities(parent.id, activities)
+      }
+      const { activities, executionHistory: _history, ...data } = run
       this.db.prepare('INSERT INTO runs(id, data) VALUES (?, ?)').run(run.id, JSON.stringify(data))
+      saveRequirements(this.db, run)
+      saveExecutions(this.db, run)
       this.appendActivities(run.id, activities)
       if (operation) {
         this.db
@@ -162,11 +239,17 @@ export class Records {
           .run(operation.id, operation.digest, run.id)
       }
       this.db.exec('COMMIT')
+      if (handoff) this.updates.emit(handoff.id, handoff)
       return { run, created: true }
     } catch (error) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }
+  }
+  recordRepeat(operation: { id: string; digest: string }, run: Run) {
+    this.db
+      .prepare('INSERT INTO start_requests(operation_id, digest, run_id) VALUES (?, ?, ?)')
+      .run(operation.id, operation.digest, run.id)
   }
   operationRunId(operationId: string): string | undefined {
     const row = this.db
@@ -207,7 +290,7 @@ export class Records {
   // caller checked. Never overwrite a newer attempt or its completed ZIP.
   claimResume(run: Run, stage: Stage, updatedAt: number) {
     if (run.stage !== 'queued' || (stage !== 'paused' && stage !== 'failed')) return false
-    const { activities, ...data } = run
+    const { activities, executionHistory: _history, ...data } = run
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const result = this.db
@@ -226,6 +309,21 @@ export class Records {
     this.updates.emit(run.id, activities ? run : this.get(run.id)!)
     return true
   }
+  requirements(run: Run) {
+    return requirements(this.db, run)
+  }
+  keepRevision(previous: Run, next: Run) {
+    return keepRevision(this.db, previous, next)
+  }
+  nextRevision(projectId: string) {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(coalesce(json_extract(data, '$.conversation.revision'),1)) AS version
+      FROM runs WHERE coalesce(data->>'projectId',id)=?`,
+      )
+      .get(projectId)
+    return Number(row?.version ?? 0) + 1
+  }
   list(): RunSummary[] {
     return this.db
       .prepare(
@@ -233,12 +331,19 @@ export class Records {
       coalesce(data->>'harness','codex') AS harness,
       coalesce(data->>'harnessVersion',data->>'codexVersion') AS harnessVersion,
       EXISTS(SELECT 1 FROM selections WHERE selected = runs.id) AS active,
+      json_extract(data, '$.conversation.revision') AS revision,
+      json_extract(data, '$.conversation.nextRunId') AS nextRunId,
       data->>'title' AS title, data->>'parentId' AS parentId, data->>'stage' AS stage, data->>'mode' AS mode,
       data->>'createdAt' AS createdAt, data->>'updatedAt' AS updatedAt
       FROM runs ORDER BY rowid DESC`,
       )
       .all()
-      .map((row) => ({ ...row, active: !!row.active })) as unknown as RunSummary[]
+      .map(({ revision, nextRunId, ...row }) => ({
+        ...row,
+        active: !!row.active,
+        ...(revision && { revision }),
+        ...(nextRunId && { nextRunId }),
+      })) as unknown as RunSummary[]
   }
   get(id: string): Run | undefined {
     const row = this.db
@@ -249,16 +354,132 @@ export class Records {
     if (row) {
       // Read pre-multi-harness receipts without rewriting their tested ZIPs.
       const { codexVersion, ...saved } = JSON.parse(row.data as string)
+      const executionHistory = executions(this.db, id)
       return {
         ...saved,
         harness: saved.harness ?? 'codex',
         harnessVersion: saved.harnessVersion ?? codexVersion,
         active: !!row.active,
         activities: this.activities(id),
+        ...(executionHistory && { executionHistory }),
       }
     }
   }
+  // Commit the intent before entering any grader. A started operation with
+  // no live owner is ambiguous after a crash and must never be reclaimed.
+  beginRegrade(run: Run, comparison: number, operationId: string, inputDigest: string) {
+    const row = publicDigest(run, comparison)
+    if (!row) throw new Error('该项复评没有可核对的原始记录。')
+    return !!this.db
+      .prepare(
+        `
+      INSERT INTO manual_regrade_requests
+        (operation_id,run_id,comparison,row_digest,input_digest,started_at,state)
+      VALUES(?,?,?,?,?,?,'started') ON CONFLICT(operation_id) DO NOTHING
+    `,
+      )
+      .run(operationId, run.id, comparison, row, inputDigest, Date.now()).changes
+  }
+  regradeRequest(run: Run, operationId: string, inputDigest?: string) {
+    const row = this.db
+      .prepare(
+        `
+      SELECT q.run_id,q.comparison,q.row_digest,q.input_digest,q.state,q.receipt,r.data
+      FROM manual_regrade_requests q LEFT JOIN manual_regrades r ON
+        r.id=q.receipt AND r.run_id=q.run_id AND r.comparison=q.comparison AND r.digest=q.row_digest
+      WHERE q.operation_id=?
+    `,
+      )
+      .get(operationId)
+    if (!row) return
+    const comparison = Number(row.comparison)
+    if (row.run_id !== run.id && inputDigest === undefined) return
+    if (
+      row.run_id !== run.id ||
+      row.row_digest !== publicDigest(run, comparison) ||
+      (inputDigest !== undefined && inputDigest !== row.input_digest)
+    )
+      return 'conflict'
+    if (row.state === 'started' || row.state === 'failed') return row.state
+    if (row.state !== 'completed' || typeof row.data !== 'string') return 'unknown'
+    const report: ManualRegrade = { ...JSON.parse(row.data), id: Number(row.receipt), comparison }
+    return report
+  }
+  stopRegrade(operationId: string, state: 'failed' | 'unknown') {
+    this.db
+      .prepare("UPDATE manual_regrade_requests SET state=? WHERE operation_id=? AND state='started'")
+      .run(state, operationId)
+  }
+  // Only the public API attaches these reports. Normal reads for recovery,
+  // future comparisons, acceptance and delivery always see the original run.
+  saveRegrade(
+    run: Run,
+    comparison: number,
+    reason: string,
+    report: Comparison,
+    operationId: string,
+  ): ManualRegrade {
+    const digest = publicDigest(run, comparison)
+    if (!digest || report.kind !== 'development' || report.grading?.status !== 'validated')
+      throw new Error('无法保存该项复评。')
+    const data = {
+      operationId,
+      at: Date.now(),
+      reason,
+      priorVersion: run.comparisons![comparison - 1].grading?.version,
+      grading: report.grading,
+      originalVerdict: report.originalVerdict,
+      candidateVerdict: report.candidateVerdict,
+    }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const original = this.get(run.id)
+      if (!original || publicDigest(original, comparison) !== digest) throw new Error('原始答卷已变更。')
+      const { lastInsertRowid } = this.db
+        .prepare('INSERT INTO manual_regrades(run_id, comparison, digest, data) VALUES (?, ?, ?, ?)')
+        .run(run.id, comparison, digest, JSON.stringify(data))
+      const result = this.db
+        .prepare(
+          `
+        UPDATE manual_regrade_requests SET state='completed',receipt=?
+        WHERE operation_id=? AND state='started' AND run_id=? AND comparison=? AND row_digest=?
+      `,
+        )
+        .run(lastInsertRowid, operationId, run.id, comparison, digest)
+      if (!result.changes) throw new Error('复评请求已失效。')
+      this.db.exec('COMMIT')
+      return { ...data, id: Number(lastInsertRowid), comparison }
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  manualRegrades(run: Run): ManualRegrade[] {
+    const reports: ManualRegrade[] = []
+    const checks = new Map<number, string | undefined>()
+    const rows = this.db.prepare('SELECT * FROM manual_regrades WHERE run_id=? ORDER BY id').iterate(run.id)
+    for (const row of rows) {
+      const comparison = Number(row.comparison)
+      if (!checks.has(comparison)) checks.set(comparison, publicDigest(run, comparison))
+      if (checks.get(comparison) !== row.digest) continue
+      const data = JSON.parse(String(row.data))
+      reports.push({ ...data, id: Number(row.id), comparison })
+    }
+    return reports
+  }
   select(run: Run) {
+    // Check the bytes and pin the selected version under the same lock.
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const selected = this.selectVerified(run)
+      this.db.exec('COMMIT')
+      return selected
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  private selectVerified(run: Run) {
     const project = run.projectId ?? run.id
     // Keeping an installed baseline refers to its existing tested bundle.
     // The unchanged comparison itself has no ZIP and must not replace it.
@@ -283,16 +504,19 @@ export class Records {
     const key = caseKey(prompt, files)
     const rows = this.db
       .prepare(
-        `SELECT r.data->>'trial' AS trial,r.data->'fileTask' AS files, c.value->'check'->>'prompt' AS probe,c.value->'check'->'fileTask' AS probeFiles
-         FROM runs AS r LEFT JOIN json_each(r.data,'$.comparisons') AS c
-           ON c.value->>'kind'='development'
-         WHERE coalesce(r.data->>'projectId',r.id)=?`,
+        `WITH project AS (SELECT data FROM runs WHERE coalesce(data->>'projectId',id)=?),
+          cases AS (
+            SELECT c.value AS row FROM project p,json_each(p.data,'$.comparisons') c
+            UNION ALL SELECT c.value FROM project p,json_each(p.data,'$.unmeasuredProbes') c
+            UNION ALL SELECT c.value FROM project p,json_each(p.data,'$.rounds') r,json_each(r.value,'$.comparisons') c
+          )
+          SELECT data->>'trial' AS prompt,data->'fileTask' AS files FROM project
+          UNION ALL SELECT row->'check'->>'prompt',row->'check'->'fileTask' FROM cases
+            WHERE row->>'kind'='development'`,
       )
       .iterate(projectId)
-    for (const { trial, probe, files, probeFiles } of rows) {
-      if (typeof trial === 'string' && caseKey(trial, parseFiles(files)) === key) return true
-      if (typeof probe === 'string' && caseKey(probe, parseFiles(probeFiles)) === key) return true
-    }
+    for (const { prompt: prior, files } of rows)
+      if (typeof prior === 'string' && caseKey(prior, parseFiles(files)) === key) return true
     return false
   }
   previouslyChecked(projectId: string, prompt: string, files?: FileTask) {
@@ -381,7 +605,10 @@ export class Records {
         AND data->>'parentId'=? AND data->>'stage'='ready' AND data->>'reuseSkill'=1`,
       )
       .all(run.projectId ?? run.id, run.id, run.parentId)
-    return rows.map((row) => ({ ...JSON.parse(String(row.data)), activities: this.activities(String(row.id)) }))
+    return rows.map((row) => ({
+      ...JSON.parse(String(row.data)),
+      activities: this.activities(String(row.id)),
+    }))
   }
   projectHistory(run: Run): Run[] {
     const rows = this.db
@@ -398,20 +625,37 @@ export class Records {
     }))
   }
   archive(id: string): Buffer | undefined {
-    const b = this.db.prepare('SELECT archive FROM runs WHERE id=?').get(id)?.archive
-    if (b instanceof Uint8Array) return Buffer.from(b)
+    const row = this.db
+      .prepare(
+        `SELECT archive, sha256, data->>'$.delivery.archiveSha256' AS tested
+        FROM runs JOIN delivery_archives ON run_id=id
+        WHERE id=? AND data->>'stage'='ready'`,
+      )
+      .get(id)
+    if (!row || !(row.archive instanceof Uint8Array) || !row.archive.length) return
+    if (row.tested != null && row.tested !== row.sha256) return
+    if (createHash('sha256').update(row.archive).digest('hex') === row.sha256) return Buffer.from(row.archive)
   }
   put(run: Run, archive?: Uint8Array) {
     if ((run.stage === 'ready') !== Boolean(archive?.length)) throw new Error('交付包与记录不匹配')
-    const { activities, ...data } = run
+    const { activities, executionHistory: _history, ...data } = run
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      const stored = this.db.prepare('SELECT sha256 FROM delivery_archives WHERE run_id=?').get(run.id)
+      const digest = archive && createHash('sha256').update(archive).digest('hex')
+      if (
+        (stored && stored.sha256 !== digest) ||
+        (archive && run.delivery?.archiveSha256 && run.delivery.archiveSha256 !== digest)
+      )
+        throw new Error('交付包与已验证的内容不匹配。')
       this.db
         .prepare(
           `INSERT INTO runs(id, data, archive) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
       data=excluded.data, archive=excluded.archive`,
         )
         .run(run.id, JSON.stringify(data), archive ?? null)
+      if (digest && !stored) this.db.prepare('INSERT INTO delivery_archives VALUES(?,?)').run(run.id, digest)
+      saveExecutions(this.db, run)
       this.appendActivities(run.id, activities)
       this.db.exec('COMMIT')
     } catch (error) {

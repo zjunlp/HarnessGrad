@@ -15,9 +15,7 @@ import { runSession } from './planner.ts'
 import { createTask, reviewTask } from './task-review.ts'
 import { designTool } from './designer.ts'
 import { designChecks, grade } from './checks.ts'
-import { runActor } from './actor.ts'
-import { verifyInstall } from './verify-install.ts'
-import { runPiActor, verifyPiInstall } from './pi-actor.ts'
+import { answerAdapters } from './answer-adapters.ts'
 import { api } from './api.ts'
 import { customizationHome, lockAddress, runDatabase } from './state-paths.ts'
 
@@ -61,10 +59,7 @@ const flow = new Workflow(
     acceptanceSession: runSession,
     designChecks,
     grade,
-    answer: runActor,
-    piAnswer: runPiActor,
-    piVerify: verifyPiInstall,
-    verify: verifyInstall,
+    actors: answerAdapters,
   },
   { deferDispatch: true },
 )

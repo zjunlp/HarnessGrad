@@ -8,8 +8,11 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
-import type { ResearchEvidence, Source } from '../contract.ts'
+import type { ResearchCache, ResearchEvidence, Source } from '../contract.ts'
 import { analysisTool } from '../src/analysis-tool.ts'
+import { researchFindings } from '../src/research-findings.ts'
+import { researchReference, reviewLibrary } from '../src/research-review.ts'
+import { reviewTask } from '../src/task-review.ts'
 import { openResearchFile, researchTools, researchSession } from '../src/research.ts'
 
 const url = 'https://data.example.org/tide.csv'
@@ -191,6 +194,201 @@ test('failed responses, executable types and over-budget downloads leave no regi
   await f.execute('download_source', { url })
   assert.equal(f.sources.length, 0)
   assert.deepEqual(await readdir(join(f.dir, 'sources/run-1')), [])
+})
+
+test(
+  'data downloads are independent of text extraction and can be read by an offline scientific tool',
+  {
+    skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'set HG_BWRAP_BIN or HG_CODEX_BIN',
+  },
+  async (t) => {
+    const f = await fixture(t)
+    const evidence: ResearchEvidence[] = []
+    const session = researchSession({ ...f.input, evidence, onEvidence: (entry) => evidence.push(entry) })
+    t.after(() => session.close())
+    const call = async (name: string, args: object) =>
+      (await session.tools.find((t) => t.name === name)!.execute({ ...args })) as Record<string, unknown>
+    f.options.body = 'CDF\x01' + '\0'.repeat(28)
+    for (const media of ['application/x-netcdf', 'application/octet-stream']) {
+      f.options.media = media
+      const raw = await call('download_source', { url: url.replace('csv', 'nc'), refresh: true })
+      assert.equal(raw.filename, 'tide.nc')
+      assert.equal(raw.path, '/sources/' + raw.id + '/original')
+      assert.equal(raw.text_path, undefined)
+      assert.equal(raw.extraction, 'unsupported')
+      assert.equal(raw.textSha256, undefined)
+      assert.equal((await call('check_evidence', { evidenceId: raw.evidenceId })).status, 'available')
+      assert.ok((await call('read_source', { id: raw.id })).error)
+    }
+    const read = await call('analyze_python', {
+      sourceIds: [f.sources[0].id],
+      code: `
+from pathlib import Path
+import struct
+s = sources[0]
+assert 'text_path' not in s
+content = Path(s['path']).read_bytes()
+assert content[:4] == b'CDF\\x01'
+print(struct.unpack('>I', content[4:8])[0])
+`,
+    })
+    assert.equal(read.stdout, '0\n')
+    assert.equal((await call('check_evidence', { evidenceId: read.evidenceId })).status, 'available')
+    f.options.body = '\x7fELF' + '\0'.repeat(32)
+    assert.ok((await call('download_source', { url: url.replace('csv', 'bin') })).error)
+    assert.equal(f.sources.length, 2)
+  },
+)
+
+test('a failed or deferred projection retains the original, can be retried offline and preserves the receipt', async (t) => {
+  const f = await fixture(t)
+  f.options.media = 'text/plain; charset=unsupported-fixture'
+  const evidence: ResearchEvidence[] = []
+  const session = researchSession({ ...f.input, evidence, onEvidence: (entry) => evidence.push(entry) })
+  t.after(() => session.close())
+  const tool = session.tools.find((t) => t.name === 'download_source')!
+  await tool.execute({ url })
+  await tool.execute({ url, refresh: true, extract: false })
+  assert.deepEqual(
+    f.sources.map((s) => s.extraction),
+    ['failed', 'skipped'],
+  )
+  process.env.HG_CUSTOMIZATION_RESEARCH = 'off'
+  const read = researchTools(f.input).find((t) => t.name === 'read_source')!
+  const { inspect } = researchFindings({ ...f.input, evidence })
+  for (const [i, source] of f.sources.entries()) {
+    assert.equal(await text(await openResearchFile(f.input.runId, source)), csv)
+    assert.equal((await inspect(evidence[i].id)).status, 'available')
+    assert.partialDeepStrictEqual(await read.execute({ id: source.id, extract: true }), {
+      extraction: 'failed',
+    })
+    assert.partialDeepStrictEqual(await read.execute({ id: source.id, extract: true, charset: 'utf-8' }), {
+      text: csv,
+    })
+    assert.equal(source.extraction, 'ready')
+    assert.equal((await inspect(evidence[i].id)).status, 'available')
+  }
+  assert.equal(f.requests.length, 2)
+})
+
+test('the agent can distinguish HTTP, quota, DNS and format failures and recover per-site routes', async (t) => {
+  const f = await fixture(t)
+  const cache: ResearchCache = { owner: f.input.runId }
+  const download = researchTools({ ...f.input, cache }).find((t) => t.name === 'download_source')!
+  const access = async () => {
+    const value = (await download.execute({ url, refresh: true })) as { access: { stage: string } }
+    return value.access.stage
+  }
+  f.options.status = 404
+  assert.equal(await access(), 'http')
+  assert.equal(cache.routes?.[0].httpStatus, 404)
+  f.options.status = 200
+  f.options.media = 'application/x-executable'
+  assert.equal(await access(), 'format')
+  f.options.media = 'text/csv'
+  process.env.HG_CUSTOMIZATION_DOWNLOAD_BYTES = '1'
+  assert.equal(await access(), 'quota')
+  f.addresses.set('data.example.org', '127.0.0.1')
+  assert.equal(await access(), 'dns')
+  const resumed = researchTools({ ...f.input, cache: structuredClone(cache) }).find(
+    (t) => t.name === 'list_sources',
+  )!
+  assert.partialDeepStrictEqual(await resumed.execute({}), {
+    routes: [{ host: 'data.example.org', route: 'direct', stage: 'dns' }],
+  })
+  assert.doesNotMatch(JSON.stringify(cache), /tide.csv|127\.0\.0\.1/)
+})
+
+test('a reviewer can inspect surrounding lines and cite them only from the selected document', async (t) => {
+  const f = await fixture(t)
+  const evidence: ResearchEvidence[] = []
+  const session = researchSession({ ...f.input, evidence, onEvidence: (entry) => evidence.push(entry) })
+  t.after(() => session.close())
+  const call = async (name: string, args: object) =>
+    (await session.tools.find((t) => t.name === name)!.execute({ ...args })) as {
+      id: string
+      evidenceId: string
+    }
+  const first = await call('download_source', { url })
+  const second = await call('download_source', { url, refresh: true })
+  const cited = await call('read_source', { id: first.id, length: 13 })
+  const other = await call('read_source', { id: second.id })
+  const library = reviewLibrary(t.signal, async ({ tools, finish, isDone }) => {
+    assert.equal(finish, 'submit_task_review')
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ['read_review_context', finish],
+    )
+    const read = tools[0]
+    assert.match(JSON.stringify(await read.execute({ evidenceId: other.evidenceId })), /error/)
+    const page = (await read.execute({ evidenceId: cited.evidenceId, find: '另站' })) as {
+      source: string
+      text: string
+    }
+    assert.match(page.text, /\[1\] 另站,8/)
+    assert.ok(page.source.startsWith('research/'))
+    await tools[1].execute({
+      evidence: 'accept',
+      prompt: 'accept',
+      information: 'accept',
+      independence: 'accept',
+      answer: 'revise',
+      format: 'accept',
+      counterexample: {
+        dimension: 'answer',
+        basis: { source: page.source, lines: [1] },
+        excerpt: { source: 'expected', lines: [1] },
+        conflict: '另站为八米。',
+      },
+    })
+    assert.ok(isDone())
+  })
+  const run = { id: f.input.runId, sources: f.sources, evidence }
+  const reference = await researchReference(run, t.signal, true, [cited.evidenceId], library)
+  assert.doesNotMatch(reference!, /另站/)
+  const result = await reviewTask({
+    reference,
+    reviewLibrary: library,
+    goal: '报告观测值',
+    signal: t.signal,
+    userProvided: false,
+    model: { model: 'offline', apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
+    check: { label: '测站', purpose: '检验潮位', prompt: '另站多高？', expected: '五米', match: 'rubric' },
+  })
+  assert.equal(result.counterexample?.basis, '另站,8')
+  assert.equal(f.requests.length, 2)
+})
+
+test('locate a UTF-8 phrase spanning buffers and review the entire recorded range with no unrelated analysis', async (t) => {
+  const f = await fixture(t)
+  f.options.media = 'text/plain'
+  const prefix = 'x'.repeat(65534)
+  const passage = '潮位站。校正后的读数是八米。'
+  f.options.body = prefix + passage
+  const evidence: ResearchEvidence[] = []
+  const session = researchSession({ ...f.input, evidence, onEvidence: (entry) => evidence.push(entry) })
+  t.after(() => session.close())
+  await session.tools.find((t) => t.name === 'download_source')!.execute({ url })
+  const id = f.sources[0].id
+  const tool = session.tools.find((t) => t.name === 'read_source')!
+  const read = (await tool.execute({ id, find: '潮位站。' })) as {
+    evidenceId: string
+    text: string
+    offset: number
+  }
+  assert.equal(read.offset, prefix.length)
+  assert.equal(read.text, passage)
+  const run = { id: f.input.runId, sources: f.sources, evidence }
+  const original = await researchReference(run, t.signal, true, [read.evidenceId])
+  assert.ok(original && original.includes('校正后的读数是八米。'))
+  assert.ok(!original.includes('xxxx'))
+  assert.equal(await researchReference(run, t.signal, false, []), undefined)
+  await assert.rejects(researchReference(run, t.signal, false, [evidence[0].id]))
+  await assert.rejects(researchReference(run, t.signal, false, ['ace-private']))
+  const path = join(f.dir, 'sources/run-1', id!, 'text.txt')
+  await unlink(path)
+  await writeFile(path, prefix + passage.replace('八', '九'))
+  await assert.rejects(researchReference(run, t.signal, true, [read.evidenceId]))
 })
 
 test(

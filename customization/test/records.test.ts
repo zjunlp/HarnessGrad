@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { zipSync } from 'fflate'
 import type { Comparison, FileTask, Run } from '../contract.ts'
 import { caseKey, Records } from '../src/records.ts'
 
@@ -129,6 +134,40 @@ test('retaining an installed baseline selects that same verified project version
   assert.equal(db.get(baseline.id)?.active, false)
 })
 
+test('published archives cannot be replaced or selected after corruption, including a retained baseline', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hg-archive-check-'))
+  const path = join(dir, 'test.sqlite')
+  const db = new Records(path)
+  const faults = new DatabaseSync(path)
+  t.after(() => {
+    faults.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const published: Run = { ...run('base'), stage: 'ready', restored: true }
+  const keep = { ...run('keep'), baselineId: published.id, projectId: published.id }
+  const selected = { ...run('blank'), projectId: published.id }
+  const original = zipSync({ 'README.md': Uint8Array.of(1) })
+  const replacement = zipSync({ 'README.md': Uint8Array.of(2) })
+  db.put(keep)
+  db.put(selected)
+  assert.throws(() => db.put({ ...published, delivery: { archiveSha256: 'wrong' } }, original), /交付包/)
+  assert.equal(db.get(published.id), undefined)
+  db.put(published, original)
+  assert.throws(() => db.put(published, replacement), /交付包/)
+  assert.deepEqual(db.archive(published.id), Buffer.from(original))
+  assert.ok(db.select(selected)?.active)
+  for (const corrupt of [Buffer.from('broken'), replacement, null]) {
+    faults.prepare('UPDATE runs SET archive=? WHERE id=?').run(corrupt, published.id)
+    assert.equal(db.archive(published.id), undefined)
+    assert.equal(db.select(published), undefined)
+    assert.equal(db.select(keep), undefined)
+    assert.equal(db.get(selected.id)?.active, true)
+  }
+  faults.prepare('UPDATE runs SET archive=? WHERE id=?').run(original, published.id)
+  assert.equal(db.select(keep)?.id, published.id)
+})
+
 test('the review archive stays local to one run and cannot install a viewed component on resume', (t) => {
   const db = new Records(':memory:')
   t.after(() => db.close())
@@ -170,4 +209,43 @@ test('replay history loads only finished sibling replays from this project', (t)
     ['matched'],
   )
   assert.deepEqual(db.replayHistory(run('new')), [])
+})
+
+test('execution receipts survive a stale projection and an interrupted attempt retains a terminal record', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hg-execution-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'db')
+  const before = new Records(path)
+  const subject = run('run')
+  subject.stage = 'comparing'
+  subject.resumable = true
+  subject.executionHistory = [
+    {
+      id: 'one',
+      side: 'original',
+      task: 'first',
+      version: 'test',
+      at: 1,
+      status: 'running',
+      scope: 'development',
+      revision: 1,
+      input: 'input',
+      environment: 'env',
+      components: 'none',
+    },
+  ]
+  before.put(subject)
+  before.close()
+  const after = new Records(path)
+  try {
+    const paused = after.get(subject.id)!
+    assert.equal(paused.stage, 'paused')
+    assert.equal(paused.executionHistory![0].status, 'interrupted')
+    after.put({ ...paused, executionHistory: undefined })
+    assert.equal(after.get(subject.id)!.executionHistory![0].status, 'interrupted')
+    after.put({ ...paused, executionHistory: subject.executionHistory })
+    assert.equal(after.get(subject.id)!.executionHistory![0].status, 'interrupted')
+  } finally {
+    after.close()
+  }
 })

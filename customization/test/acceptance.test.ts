@@ -7,6 +7,7 @@ import { addConditions, workspace } from '../src/acceptance-evidence.ts'
 import { NeedsClarification } from '../src/checks.ts'
 import { resultSummary } from '../src/decision.ts'
 import { requestRevision } from '../src/review-round.ts'
+import { requirementLink } from '../src/protocol.ts'
 import type { SessionInput } from '../src/planner.ts'
 import { dispatchTool } from '../src/session-tools.ts'
 
@@ -96,7 +97,7 @@ test('finite behavior can stop at public observations without inventing a case o
   assert.equal(run.acceptance?.conditions[0].stopReason, '已穷尽输入')
   assert.equal(run.acceptance?.conditions[0].status, 'unverified')
   assert.deepEqual(run.coverage, [
-    { requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
+    { ...requirementLink(run, 'goal', run.goal), requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
   ])
   assert.equal(requestRevision(run), false)
   const summary = resultSummary(run.comparisons, 'independent', run.coverage)
@@ -144,11 +145,11 @@ test('an answer inspection links existing public and private answers to a later 
   assert.deepEqual(new Set(conditions[0].proofIds), new Set(proofs.map((p) => p.id)))
   assert.equal(conditions[0].stopReason, '已穷尽输入')
   assert.deepEqual(run.coverage, [
-    { requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
+    { ...requirementLink(run, 'goal', run.goal), requirement: run.goal, source: 'goal', checks: [1, 2], independent: [], status: 'unverified' },
   ])
 })
 
-test('a failed answer can be attributed to a condition discovered after grading', async () => {
+test('an inspection cannot transfer a failed grade to a condition discovered after grading', async () => {
   const run = fixture()
   run.goal = '保留前导零，末尾换行。答题时读取组件。'
   const item = (requirement: string, kind = 'behavior') => ({
@@ -187,7 +188,7 @@ test('a failed answer can be attributed to a condition discovered after grading'
     assert.equal(read.output, '001')
     assert.equal(read.skillRead, true)
     const proofIds = [read.proof.id]
-    assert.deepEqual((await call('acceptance_state', {})).proofs[1].usableFor, ['C1', 'C2', 'C3'])
+    assert.deepEqual((await call('acceptance_state', {})).proofs[1].usableFor, ['C3'])
     const record = await call('record_assessment', {
       results: [
         { ...unsure, proofIds, reason: '编号正确，缺少另一个独立通过结果。' },
@@ -195,9 +196,10 @@ test('a failed answer can be attributed to a condition discovered after grading'
         { id: 'C3', status: 'passed', proofIds, reason: '已确认读取。' },
       ],
     })
-    assert.deepEqual(record.saved, ['C1', 'C2', 'C3'])
-    assert.equal(record.canReturnForRevision, true)
-    await call('submit_assessment', { returnForRevision: true })
+    assert.deepEqual(record.saved, ['C1', 'C3'])
+    assert.deepEqual(record.pending, ['C2'])
+    assert.equal(record.canReturnForRevision, false)
+    await call('submit_assessment', { results: [{ ...unsure, id: 'C2', proofIds }] })
   })
   assert.deepEqual(space.proofs[0].conditionIds, ['C1'])
   assert.deepEqual(space.conditions[1].proofIds, [space.proofs[1].id, space.proofs[0].id])
@@ -205,14 +207,12 @@ test('a failed answer can be attributed to a condition discovered after grading'
     run.coverage?.map((c) => [c.status, c.independent]),
     [
       ['unverified', [1]],
-      ['failed', []],
+      ['unverified', []],
       ['passed', []],
     ],
   )
   assert.equal(resultSummary(run.comparisons, 'independent', run.coverage).decision, 'review')
-  assert.equal(requestRevision(run), true)
-  assert.match(run.rounds![0].feedback, /末尾换行/)
-  assert.doesNotMatch(run.rounds![0].feedback, /前导零|读取组件|private-|001/)
+  assert.equal(requestRevision(run), false)
 })
 
 test('diagnostics cannot replace user requirements or create gates from punctuation', async () => {
@@ -276,7 +276,9 @@ test('a correction survives restart and only condition outcomes determine the su
   const restored: Run = JSON.parse(JSON.stringify(run))
   await verify(restored, async (session) => {
     const state = session.context as { conditions: unknown[] }
-    assert.deepEqual(state.conditions[0], { ...condition, ...correction })
+    assert.deepEqual(state.conditions[0], {
+      ...condition, ...correction, source: 'goal', ...requirementLink(restored, 'goal', goal),
+    })
     await dispatchTool(session, { kind: 'tool', name: 'submit_assessment', args: { summary: '全部通过' } })
     assert.ok(session.isDone())
   })

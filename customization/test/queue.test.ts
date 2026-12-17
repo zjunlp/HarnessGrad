@@ -229,7 +229,7 @@ test('startup runs compatible pending work in FIFO order, skips incompatible dep
       job('first'),
       job('second'),
     ])
-      seed.enqueue(undefined, () => run)
+      seed.enqueue(undefined, () => ({ ...run, actorThinkingLevel: 'default', plannerThinkingLevel: 'default' }))
     seed.claimNext()
   } finally {
     seed.close()
@@ -251,8 +251,7 @@ test('startup runs compatible pending work in FIFO order, skips incompatible dep
   const calls: string[] = []
   const unexpected = async () => assert.fail('no external calls in recovery')
   const engines: Engines = {
-    answer: unexpected,
-    verify: unexpected,
+    actors: { codex: { answer: unexpected, verify: unexpected } },
     grade: unexpected,
     createTask: unexpected,
     reviewTask: unexpected,
@@ -294,4 +293,61 @@ test('startup runs compatible pending work in FIFO order, skips incompatible dep
   assert.deepEqual(calls, ['first', 'second'])
   assert.equal(db.get('second')?.stage, 'waiting')
   assert.deepEqual(db.queuedIds(), [])
+})
+
+test('queue recovery keeps unknown legacy and changed thinking levels separate from explicit defaults', async (t) => {
+  const { path } = directory(t)
+  const records = new Records(path)
+  const levels = { plannerThinkingLevel: 'default', actorThinkingLevel: 'default' } as const
+  for (const run of [
+    job('legacy'),
+    { ...job('other-actor'), ...levels, actorThinkingLevel: 'high' as const },
+    { ...job('other-planner'), ...levels, plannerThinkingLevel: 'low' as const },
+  ])
+    records.enqueue(undefined, () => run)
+  const model = {
+    model: 'fixture',
+    baseUrl: 'https://example.invalid',
+    apiKey: 'fixture-key',
+    thinkingLevel: 'default',
+  } as const
+  const runtime: Runtime = {
+    actor: model,
+    planner: model,
+    status: {
+      ...levels,
+      actor: model.model,
+      planner: model.model,
+      example,
+      mode: 'offline',
+      available: true,
+      harnesses: [{ id: 'codex', versions: ['fixture'] }],
+    },
+  }
+  const unexpected = async () => assert.fail('incompatible work must not start')
+  const flow = new Workflow(runtime, records, {
+    actors: { codex: { answer: unexpected, verify: unexpected } },
+    grade: unexpected,
+    createTask: unexpected,
+    reviewTask: unexpected,
+    designChecks: unexpected,
+    session: unexpected,
+    designTool,
+  })
+  t.after(async () => {
+    await flow.close()
+    records.close()
+  })
+  assert.equal(flow.busy, false)
+  assert.equal(records.get('legacy')!.plannerThinkingLevel, undefined)
+  for (const [id, message] of [
+    ['legacy', /旧记录.*思考强度/],
+    ['other-planner', /定制模型.*思考强度.*low/],
+    ['other-actor', /答题模型.*思考强度.*high/],
+  ] as const) {
+    const row = records.get(id)!
+    assert.equal(row.stage, 'paused')
+    assert.match(row.activities.at(-1)!.text, message)
+    assert.throws(() => flow.resume(id), message)
+  }
 })

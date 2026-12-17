@@ -203,11 +203,14 @@ test('development task review receives the passage without host receipt metadata
   }
   const reviewTask: Engines['reviewTask'] = async ({ reference }) => {
     assert.ok(reference && reference.includes(evidenceId))
+    assert.ok(reference.includes('采样'.repeat(200)))
     assert.doesNotMatch(reference, /receipt|runId|run-1/)
     return { status: 'accept', reason: 'fixture' }
   }
   const tasks = trials(state, undefined, records, { reviewTask } as Engines, request, () => {})
-  assert.equal((await tasks.trial()).review?.status, 'accept')
+  const reviewed = await tasks.trial([evidenceId])
+  assert.equal(reviewed.review?.status, 'accept')
+  assert.deepEqual(reviewed.review?.sourceEvidenceIds, [evidenceId])
   assert.equal((await researchReceipts(state, t.signal)).length, 2)
 })
 

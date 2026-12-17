@@ -3,7 +3,8 @@ import { access, lstat, readFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { text } from 'node:stream/consumers'
 import { parseArgs, stripVTControlCharacters } from 'node:util'
-import type { Run, RunSummary, StartRequest, Status } from '../contract.ts'
+import type { AcceptanceCase, Comparison, Run, RunSummary, StartRequest, Status } from '../contract.ts'
+import type { ScoringPlan } from './evaluation/types.ts'
 import {
   CliError,
   descriptor,
@@ -20,16 +21,20 @@ const help = `用法  node customization/src/cli.ts 命令 [选项]
   status                       查看可用的答题底座和版本
   list [--project 项目编号]    列出版本，* 表示当前选用版本
   start --input 文件           从请求 JSON 新建项目，用 - 读取标准输入
-  start --goal 需求            也可直接传入 --trial、--expected、--exact、--reference
+  start --goal 需求            可用 --trial、--expected、--exact、--reference、--scoring 文件、--file-task 文件
+  message 编号 消息 [--operation-id UUID]  向当前版本提问、补充要求或回答待澄清的问题
   continue 编号 [--answer 答复]  根据已有版本创建新版本，可使用 start 参数
   show 编号                    查看运行详情
+  regrade 编号 --input 文件 [--operation-id UUID]  复评已完成的公开案例，原始记录保持不变
   events 编号                  持续跟踪进度，Ctrl+C 仅退出跟踪
+  regrade 编号 --operation-id UUID  只查询这次复评
   pause | resume | stop 编号   暂停、恢复或停止这次运行
   select 编号                  选用已完成版本
   download 编号 目标文件       下载 ZIP，不覆盖已有文件
 
-start 和 continue 可用 --harness codex|pi、--version 版本、--policy 策略、
+start 和 continue 可用 --harness codex|pi|opencode、--version 版本、--policy 策略、
 --operation-id UUID。start、continue 和 resume 支持 --follow。
+复评 JSON 需填写 comparison（从 1 开始）、reason 和 scoring，使用 - 从标准输入读取。
 加入 --json 输出 JSON，跟踪时每行一份完整快照。详见 docs/customization/CLI.md。`
 
 function argumentsOf(args: string[]) {
@@ -49,6 +54,8 @@ function argumentsOf(args: string[]) {
         answer: string,
         trial: string,
         expected: string,
+        scoring: string,
+        'file-task': string,
         exact: boolean,
         reference: string,
         harness: string,
@@ -84,10 +91,29 @@ function details(run: Run) {
     summary(run),
     '项目 ' + (run.projectId ?? run.id),
     run.parentId && '上个版本 ' + run.parentId,
+    run.conversation && '需求版本 ' + run.conversation.revision,
+    run.conversation?.nextRunId && '后续版本 ' + run.conversation.nextRunId,
+    ...(run.conversation?.messages ?? []).map((m) =>
+      [
+        '消息 ' + m.text,
+        m.reply || (m.state === 'received' ? '待处理' : m.state === 'read' ? '已读' : '已应用'),
+      ].join('\n'),
+    ),
     run.question,
     run.conclusion,
     run.error,
     ...(run.limitations ?? []),
+    ...(run.manualRegrades ?? []).map(
+      (entry) =>
+        '单独复评 #' +
+        entry.id +
+        '  案例 ' +
+        entry.comparison +
+        '  ' +
+        [entry.originalVerdict?.status, entry.candidateVerdict?.status].filter(Boolean).join(' / ') +
+        '  ' +
+        entry.reason,
+    ),
     run.downloadUrl && '下载命令  download ' + run.id + ' 目标文件.zip',
   ]
     .filter(Boolean)
@@ -111,7 +137,7 @@ async function follow(id: string, json?: boolean) {
   if (last.stage === 'failed' || last.stage === 'cancelled') process.exitCode = 1
 }
 
-async function readInput(path: string): Promise<Draft> {
+async function readInput<T extends object = Draft>(path: string): Promise<T> {
   try {
     const value = JSON.parse(path === '-' ? await text(process.stdin) : await readFile(path, 'utf8'))
     if (value && typeof value === 'object' && !Array.isArray(value)) return value
@@ -121,9 +147,18 @@ async function readInput(path: string): Promise<Draft> {
   throw new CliError('请提供可读取的 UTF-8 JSON 请求对象。')
 }
 
+function retained({ hasScoring, ...row }: AcceptanceCase): AcceptanceCase {
+  return hasScoring ? { ...row, reuseScoring: true } : row
+}
+
 async function submit(options: Options, parentId?: string) {
+  if ([options.input, options.scoring, options['file-task']].filter((path) => path === '-').length > 1)
+    throw new CliError('请求、文件任务和评分方案只能有一个从标准输入读取。')
   const draft = options.input === undefined ? {} : await readInput(options.input)
   const { answer = options.answer, ...body } = draft
+  if (options.scoring !== undefined) body.scoring = await readInput<ScoringPlan>(options.scoring)
+  if (options['file-task'] !== undefined)
+    body.fileTask = await readInput<NonNullable<StartRequest['fileTask']>>(options['file-task'])
   for (const key of ['goal', 'trial', 'expected', 'reference', 'exact', 'harness', 'policy'] as const) {
     if (options[key] !== undefined) Object.assign(body, { [key]: options[key] })
   }
@@ -143,9 +178,10 @@ async function submit(options: Options, parentId?: string) {
     if (body.trial === undefined && !body.fileTask) {
       body.trial = previous.trial
       body.fileTask = previous.fileTask
-      if (body.expected === undefined) {
+      if (body.expected === undefined && !body.scoring) {
         body.expected = previous.expected
         body.exact ??= previous.exact
+        if (previous.hasScoring && !body.exact) body.reuseScoring ??= true
       }
     }
     if (answer !== undefined) {
@@ -154,8 +190,8 @@ async function submit(options: Options, parentId?: string) {
       body.policy ??= previous.policy
       body.baselineId ??= previous.baselineId
       if (!body.validation && body.policy !== 'trial') {
-        body.validation = previous.validation
-        body.additionalValidations ??= previous.additionalValidations
+        body.validation = previous.validation && retained(previous.validation)
+        body.additionalValidations ??= previous.additionalValidations?.map(retained)
       }
     }
   }
@@ -237,14 +273,21 @@ async function main() {
   if (values.help || !command || command === 'help') return console.log(help)
   const creating = command === 'start' || command === 'continue'
   const followable = creating || command === 'resume'
-  const count = ['doctor', 'status', 'list', 'start'].includes(command) ? 1 : command === 'download' ? 3 : 2
+  const count = ['doctor', 'status', 'list', 'start'].includes(command)
+    ? 1
+    : ['download', 'message'].includes(command)
+      ? 3
+      : 2
   const flags = Object.keys(values).filter(
     (key) =>
-      key !== 'json' && !(key === 'follow' && followable) && !(key === 'project' && command === 'list'),
+      key !== 'json' &&
+      !(key === 'operation-id' && ['message', 'regrade'].includes(command)) &&
+      !(key === 'follow' && followable) &&
+      !(key === 'project' && command === 'list'),
   )
   if (
     positionals.length !== count ||
-    (!creating && flags.length) ||
+    (!creating && flags.length && !(command === 'regrade' && flags.length === 1 && flags[0] === 'input')) ||
     flags.includes('follow') ||
     flags.includes('project')
   )
@@ -265,9 +308,46 @@ async function main() {
     return print({ id, file }, '已保存 ' + file, values.json)
   }
   if (command === 'events') return follow(id, values.json)
+  if (command === 'regrade') {
+    const path = runPath(id) + '/regrade'
+    if (!values.input && !values['operation-id']) throw new CliError('请提供复评请求或指定要查询的操作编号。')
+    const body = values.input
+      ? await readInput<{ comparison: number; reason: string; scoring: ScoringPlan; operationId?: string }>(
+          values.input,
+        )
+      : undefined
+    if (body?.operationId && values['operation-id'] && values['operation-id'] !== body.operationId)
+      throw new CliError('复评操作编号不一致。')
+    const operationId = values['operation-id'] ?? body?.operationId ?? randomUUID()
+    if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(operationId))
+      throw new CliError('复评操作编号必须为 UUID。')
+    console.error('operationId=' + operationId)
+    const row = await query<Comparison & { manualRegrade?: { comparison: number } }>(
+      body ? path : path + '/' + operationId,
+      body && { ...body, operationId },
+    )
+    const lines = [
+      '公开案例 ' + (body?.comparison ?? row.manualRegrade?.comparison) + ' 复评，原始记录保持不变。',
+    ]
+    for (const [name, verdict] of [
+      ['原版', row.originalVerdict],
+      ['候选', row.candidateVerdict],
+    ] as const) {
+      if (!verdict) continue
+      lines.push(name + '  ' + verdict.status + '  ' + verdict.reason)
+      for (const { metric } of verdict.findings ?? []) {
+        if (metric) lines.push('  ' + metric.name + '  ' + metric.value + ' ' + metric.unit)
+      }
+    }
+    return print(row, lines.join('\n'), values.json)
+  }
   let run: Run
   if (creating) run = await submit(values, id)
-  else if (command === 'show') run = await query<Run>(runPath(id))
+  else if (command === 'message') {
+    const operationId = values['operation-id'] ?? randomUUID()
+    console.error('operationId=' + clean(operationId))
+    run = await query<Run>(runPath(id) + '/messages', { operationId, text: file })
+  } else if (command === 'show') run = await query<Run>(runPath(id))
   else if (Object.hasOwn(controls, command))
     run = await query<Run>(runPath(id) + '/' + controls[command as keyof typeof controls], {})
   else throw new CliError('未知命令，请用 --help 查看用法。')

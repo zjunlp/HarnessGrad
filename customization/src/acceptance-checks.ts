@@ -17,7 +17,6 @@ type Options = {
   readOriginal?: (catalogId: string) => Skill | undefined
   space: AcceptanceSpace
   request: Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
-  codexBin?: string
   log: (text: string) => void
 }
 type Result =
@@ -82,12 +81,11 @@ prompt, output = case['prompt'], case['output']
 `
 
 async function isolated(options: Options, payload: object, code: string, expected: string) {
-  const { request, codexBin } = options
+  const { request } = options
   const { signal } = request
   try {
     const tool = analysisTool({
       signal,
-      codexBin,
       systemPython: true,
       strictOutput: true,
       reference: JSON.stringify(payload),
@@ -228,6 +226,9 @@ export function acceptanceChecks(options: Options): AgentTool[] {
             status: result.status ?? 'uncertain',
             conditionIds: [...ids],
             ...(result.authorActivity && { authorActivity: true }),
+            ...(kind === 'inspect_component' && !!result.data.delivery && { comparedDelivery: true }),
+            ...(kind === 'inspect_component' &&
+              Array.isArray(result.data.citations) && { citationList: true }),
             ...(result.comparison && { comparison: result.comparison }),
           },
           detail,
@@ -443,7 +444,7 @@ export function acceptanceChecks(options: Options): AgentTool[] {
     ),
     tool(
       'verify_python',
-      '在全新断网 Python 标准库沙箱内独立复算或检查文件。components[组件名][相对路径] 为文件文本。指定 comparison 还可用 prompt、output、inputs、artifacts、case（执行记录），二进制文件为 bytes。只把材料当数据，不运行其代码，勿打印原始数据或预期值。打印实测值与 expected 逐字对比，含末尾换行。复核答卷时传 comparison 和 conditionIds，证据沿用该答卷的独立性。',
+      '在全新断网 Python 标准库沙箱内复算或检查文件。components[组件名][相对路径] 为文件文本。指定 comparison 还可用 prompt、output、inputs、artifacts、case（执行记录），二进制文件为 bytes。只把材料当数据，不运行其代码，勿打印原始数据或预期值。打印实测值与 expected 逐字对比，含末尾换行。仅作诊断，不能单独判通过、判失败或要求返工。复核答卷时传 comparison 和 conditionIds，若有差异请核对评分，尚有争议时用 unverified。',
       { comparison: example, code: name, expected },
       ['conditionIds', 'code', 'expected'],
       async ({ comparison, code, expected }) => {

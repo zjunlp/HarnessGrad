@@ -18,6 +18,9 @@ const marker = 'synthetic-private'
 type Payload = {
   model: string
   stream: boolean
+  reasoning?: { effort: string }
+  reasoning_effort?: string
+  thinking?: { type: string }
   store?: boolean
   tools: { type: string; name?: string; strict?: boolean; function?: { name: string } }[]
   include?: string[]
@@ -230,7 +233,10 @@ for (const responses of [true, false]) {
         responses,
         responses ? response : chat,
       )
-      await runSession(input)
+      await runSession({
+        ...input,
+        model: { ...input.model, thinkingLevel: responses ? 'medium' : 'off' },
+      })
       assert.deepEqual(executed, [name, 'finish'])
       assert.equal(bodies.length, 2)
       assert.deepEqual(usage, [
@@ -253,6 +259,9 @@ for (const responses of [true, false]) {
           [name, 'finish', responses ? 'web_search' : 'deepseek_web_search'],
         )
         assert.equal(body.stream, true)
+        if (responses) assert.equal(body.reasoning?.effort, 'medium')
+        else assert.deepEqual(body.thinking, { type: 'disabled' })
+        assert.equal(body.reasoning_effort, undefined)
         assert.doesNotMatch(JSON.stringify(body), /private-fixture-token|hg-session-|<cwd>/)
         if (responses) {
           assert.equal(body.store, false)
@@ -290,6 +299,9 @@ for (const responses of [true, false]) {
       ['function'],
     )
     assert.ok(!bodies[0].include?.includes('web_search_call.action.sources'))
+    assert.equal(bodies[0].reasoning, undefined)
+    assert.equal(bodies[0].thinking, undefined)
+    assert.equal(bodies[0].reasoning_effort, undefined)
     assert.deepEqual(observed, [])
   })
 }

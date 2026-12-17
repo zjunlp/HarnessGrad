@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test'
 import type { Run } from '../contract.ts'
 import { preparation, prepareAcceptance, verifyAcceptance } from '../src/acceptance.ts'
 import { runSession } from '../src/planner.ts'
+import { requirementLink } from '../src/protocol.ts'
 
 const realPi = {
   skip: process.env.HG_CUSTOMIZATION_PI_BIN ? false : 'Set HG_CUSTOMIZATION_PI_BIN to Pi 1.10.0',
@@ -279,7 +280,7 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   assert.equal(proof.id, 'V1P1')
   assert.deepEqual(run.acceptance.conditions[0].proofIds, [run.acceptance.proofs[0].id])
   assert.deepEqual(run.coverage, [
-    { source: 'goal', requirement: goal, status: 'failed', checks: [1], independent: [1] },
+    { ...requirementLink(run, 'goal', goal), source: 'goal', requirement: goal, status: 'failed', checks: [1], independent: [1] },
   ])
 })
 
@@ -327,7 +328,7 @@ test(
     checkAcceptanceTurns(bodies, calls)
     assert.equal(ctx.run.acceptance?.conditions[0].stopReason, '没有其他允许的输入')
     assert.deepEqual(ctx.run.coverage, [
-      { source: 'goal', requirement, status: 'unverified', checks: [1], independent: [] },
+      { ...requirementLink(ctx.run, 'goal', requirement), source: 'goal', requirement, status: 'unverified', checks: [1], independent: [] },
     ])
   },
 )

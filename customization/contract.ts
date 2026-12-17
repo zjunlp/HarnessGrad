@@ -84,7 +84,25 @@ export interface ResearchJob {
   startedAt: number
   endedAt?: number
 }
+export interface ResearchAccess {
+  host: string
+  route: 'direct' | 'proxy'
+  stage: 'configuration' | 'dns' | 'connect' | 'redirect' | 'http' | 'encoding' | 'format' | 'quota' | 'transfer' | 'storage' | 'complete' | 'cancelled'
+  httpStatus?: number
+  redirects?: { host: string; status: number }[]
+  at: number
+}
+// Private to one authoring run or acceptance workspace. Never project the
+// saved job results to Console, actor requests or task construction.
+export interface ResearchCache {
+  owner: string
+  results?: { job: ResearchJob; result: unknown }[]
+  routes?: ResearchAccess[]
+}
 export interface Source {
+  access?: ResearchAccess
+  charset?: string
+  extraction?: 'ready' | 'empty' | 'unsupported' | 'skipped' | 'failed'
   sha256?: string
   textSha256?: string
   passages?: { offset: number; length: number; excerpt: string }[]
@@ -302,9 +320,12 @@ export interface RunSummary {
   mode: Status['mode']
 }
 export interface AcceptanceCase {
+  hasScoring?: true
+  reuseScoring?: boolean
+  scoring?: ScoringPlan
   fileTask?: FileTask
   prompt: string
-  expected: string
+  expected?: string
   exact?: boolean
 }
 export type EvaluationPolicy = 'trial' | 'specified' | 'repair' | 'independent'
@@ -318,6 +339,9 @@ export interface ReviewRound {
   at: number
 }
 export interface Inputs {
+  hasScoring?: true
+  reuseScoring?: boolean
+  scoring?: ScoringPlan
   policy?: EvaluationPolicy
   baselineId?: string
   pruneUnusedTools?: boolean
@@ -348,7 +372,26 @@ export interface AgentStep extends StepDetails {
   detail?: string
   result?: string
 }
+// Separate, user-requested evaluations. These never enter the adoption decision.
+export interface ManualRegrade {
+  operationId?:string
+  id: number
+  comparison: number
+  at: number
+  reason: string
+  priorVersion?: string
+  grading: GradingRecord
+  originalVerdict?: Verdict
+  candidateVerdict?: Verdict
+}
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion'> {
+  responseDigest?: string
+  conversation?: import('./src/project-contract.ts').Conversation
+  executionHistory?: import('./src/project-contract.ts').Execution[]
+  assessment?: import('./src/decision-contract.ts').Assessment
+  manualRegrades?: ManualRegrade[]
+  rejectedGrading?: GradingRecord
+  protocol?: EvaluationProtocol
   pluginSearches?: import('./src/discovery-contract.ts').SearchHistory
   discoveries?: {
     candidate: import('./src/discovery-contract.ts').DiscoveryCandidate
@@ -368,13 +411,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   evaluationPlan?: EvaluationPlan
   findings?: ResearchFinding[]
   rounds?: ReviewRound[]
-  delivery?: {
-    install?: Verdict['status']
-    smoke?: Verdict['status']
-    remove?: Verdict['status']
-    trials?: Comparison[]
-    trial?: Comparison
-  }
+  delivery?: import('./src/delivery-contract.ts').Delivery
   planner: string
   actor: string
   // Older receipts have no recorded levels. Do not infer "default" from a missing field.
@@ -396,8 +433,10 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   sources?: Source[]
   evidence?: ResearchEvidence[]
   researchJobs?: ResearchJob[]
+  researchCache?: ResearchCache
   phase?: 'agent' | 'evaluation' | 'packaging'
   probeDraft?: { purpose: string } & IndependentDraft
+  unmeasuredProbes?: Comparison[]
   pendingSelection?: number
   reservedChecks?: Comparison[]
   resumable?: boolean

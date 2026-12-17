@@ -21,7 +21,6 @@ type Options = {
   run: Run
   space: AcceptanceSpace
   request: Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
-  codexBin?: string
   log: (text: string) => void
 }
 type Args = Record<string, unknown>
@@ -87,7 +86,7 @@ function describeMethod({ id, version, title, script, at }: Method) {
   return { id, version, title, at, hasScript: !!script }
 }
 
-export function acceptanceResources({ run, space, request, codexBin, log }: Options) {
+export function acceptanceResources({ run, space, request, log }: Options) {
   const projectId = run.projectId ?? run.id
   const state: AcceptanceResourcesState = (space.resources ??= {
     projectId,
@@ -151,11 +150,12 @@ export function acceptanceResources({ run, space, request, codexBin, log }: Opti
     return files
   }
 
+  const owner = acceptanceSourceDirectory(run.id, space.id)
   const session = researchSession({
-    runId: acceptanceSourceDirectory(run.id, space.id),
+    runId: owner,
+    cache: (state.researchCache ??= { owner }),
     idPrefix,
     signal,
-    codexBin,
     trial: run.trial,
     reference: run.reference,
     sources: state.sources,

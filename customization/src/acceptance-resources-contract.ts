@@ -1,4 +1,4 @@
-import type { ResearchEvidence, ResearchFinding, ResearchJob, Source } from '../contract.ts'
+import type { ResearchCache, ResearchEvidence, ResearchFinding, ResearchJob, Source } from '../contract.ts'
 
 // Host-generated identifiers only. One private directory is shared by all
 // revisions within this acceptance workspace, including after restore.
@@ -32,6 +32,7 @@ export interface AcceptanceResourcesState {
   evidence: (ResearchEvidence & { fileIds?: string[] })[]
   findings: ResearchFinding[]
   jobs: ResearchJob[]
+  researchCache?: ResearchCache
   files: EvaluationFile[]
   methods: EvaluationMethod[]
   applications: {

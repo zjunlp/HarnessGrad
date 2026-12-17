@@ -1,26 +1,34 @@
+import { ActorUnavailable, TrialFailure } from './trial-failure.ts'
+import { inbox, readMessage } from './conversation.ts'
+import type { ProjectMessage } from './project-contract.ts'
+import { digest, execution, matchingAnswer, priorSubmission } from './execution.ts'
+import { UnconfirmedArtifacts } from './unconfirmed-artifacts.ts'
 import { currentActivity, observe, withActivity, type Progress } from './activity.ts'
+import { beginDelivery } from './delivery-attempt.ts'
 import { componentChanges } from './contrast.ts'
 import { replayReport } from './contrast-repeats.ts'
 import { preparation, verifyAcceptance } from './acceptance.ts'
 import { assessCoverage } from './evidence.ts'
 import { coordinate } from './coordinator.ts'
-import { trials } from './trials.ts'
+import { replayable, trials } from './trials.ts'
 import type { runSession } from './planner.ts'
 import type { createTask, reviewTask } from './task-review.ts'
 import type { Run, Activity, Answer, Comparison, Skill, Verdict } from '../contract.ts'
-import { gradeFiles, publicFiles } from './file-task.ts'
+import { evaluateAnswers, prepareGrading, currentGrading } from './evaluation/engine.ts'
+import { publicFiles } from './file-task.ts'
 import { caseKey, stopClock, terminal, type Records } from './records.ts'
 import type { Runtime } from './config.ts'
-import { deliverBundle, type Reinstall } from './delivery.ts'
+import type { AnswerAdapter } from './answer-adapters.ts'
 import { publicResult } from './diagnosis.ts'
 import { NeedsClarification, type designChecks, type grade } from './checks.ts'
 import type { designTool } from './designer.ts'
-import type { runActor } from './actor.ts'
+import { harnessName, type Harness } from './harness.ts'
 import { requestRevision } from './review-round.ts'
 import { withoutComponent, validateComponents } from './components.ts'
 import { components, originalSummary, resultSummary } from './decision.ts'
 
 export type Engines = {
+  respond?: typeof import('./planner.ts').requestDecision
   discoveryTransport?: typeof import('./discovery-http.ts').discoveryTransport
   planEvidence?: typeof import('./evidence.ts').planEvidence
   designChecks: typeof designChecks
@@ -30,10 +38,7 @@ export type Engines = {
   acceptanceSession?: typeof runSession
   createTask: typeof createTask
   reviewTask: typeof reviewTask
-  answer: typeof runActor
-  verify: Reinstall
-  piAnswer?: typeof runActor
-  piVerify?: Reinstall
+  actors: Partial<Record<Harness, AnswerAdapter>>
 }
 
 function safeError(error: unknown, runtime: Runtime) {
@@ -51,14 +56,26 @@ function safeError(error: unknown, runtime: Runtime) {
 // The actor still runs for each combination. Reuse only the text judgment,
 // leaving duration, component use and execution evidence on the new answer.
 function publicVerdict(run: Run, row: Comparison, output: string) {
-  if (row.kind !== 'development' || row.check.fileTask || row.error) return
+  if (
+    row.kind !== 'development' ||
+    row.check.fileTask ||
+    row.error ||
+    row.check.scoring?.criteria.some((c) => c.trace)
+  )
+    return
   if (!row.check.expected.trim() || !output.trim()) return
   const index = run.comparisons?.indexOf(row) ?? -1
   if (index < 0) return
   let result: { candidate: number; verdict: Verdict } | undefined
   for (const [i, attempt] of (run.attempts ?? []).entries()) {
     const prior = publicResult(attempt, row, index)
-    if (!prior || prior.error || prior.candidate?.output !== output) continue
+    if (
+      !prior ||
+      prior.error ||
+      prior.candidate?.output !== output ||
+      prior.grading?.version !== row.grading?.version
+    )
+      continue
     const verdict = prior.candidateVerdict
     if ((verdict?.status !== 'pass' && verdict?.status !== 'fail') || !verdict.reason?.trim()) continue
     // Conflicting legacy records require a fresh review.
@@ -75,12 +92,12 @@ export async function runExperiment(
   engines: Engines,
   records: Records,
   signal: AbortSignal,
+  advance?: (updates: ProjectMessage[]) => void,
 ) {
-  const pi = run.harness === 'pi'
-  const harnessBin = runtime.binaries?.[run.harness ?? 'codex'].get(run.harnessVersion)
-  const answerWith = pi ? engines.piAnswer : engines.answer
-  const verifyWith = pi ? engines.piVerify : engines.verify
-  const label = pi ? 'Pi' : 'Codex'
+  const harness = run.harness ?? 'codex'
+  const harnessBin = runtime.binaries?.[harness].get(run.harnessVersion)
+  const { answer: answerWith, verify: verifyWith } = engines.actors[harness] ?? {}
+  const label = harnessName(harness)
   let closed = false
   const log = (
     role: Activity['role'],
@@ -90,9 +107,9 @@ export async function runExperiment(
     if (closed || (signal.aborted && !terminal(run.stage))) return
     run.updatedAt = Date.now()
     if (terminal(run.stage)) {
-      closed = true
       stopClock(run, run.updatedAt)
-      run.resumable = run.stage === 'paused' || run.stage === 'failed'
+      run.resumable =
+        run.stage === 'paused' || (run.stage === 'failed' && run.rejectedGrading?.status !== 'invalid')
     }
     run.activities.push({
       at: run.updatedAt,
@@ -107,7 +124,13 @@ export async function runExperiment(
         ...trace,
       },
     })
-    records.put(run, zip)
+    try {
+      records.put(run, zip)
+    } catch (error) {
+      run.activities.pop()
+      throw error
+    }
+    if (terminal(run.stage)) closed = true
   }
   const progress =
     (role: Activity['role']): Progress =>
@@ -129,6 +152,37 @@ export async function runExperiment(
       }
     },
   }
+  const checkpoint = async () => {
+    signal.throwIfAborted()
+    const changes: ProjectMessage[] = []
+    // Process arrivals during this turn in order before committing a new
+    // revision. Persist each decision so pause does not replay answered turns.
+    for (;;) {
+      const message = inbox(run).find((m) => !changes.includes(m))
+      if (!message) break
+      if (message.reply) {
+        changes.push(message)
+        continue
+      }
+      message.state = 'read'
+      log('planner', '正在处理用户消息')
+      const result = await readMessage(run, message, request, engines.respond)
+      signal.throwIfAborted()
+      message.reply = result.reply
+      if (result.action === 'answer') message.state = 'answered'
+      else {
+        changes.push(message)
+        if (result.action === 'confirm') message.checkCriteria = true
+      }
+      log('planner', message.state === 'answered' ? '已回复用户' : '已记录需求变更')
+    }
+    if (changes.length) {
+      if (!advance) throw new Error('等待服务为需求变更创建新版本。')
+      advance(changes)
+      closed = true
+      signal.throwIfAborted()
+    }
+  }
   const prior = components(previous)
   const contrast = !!(run.variant || run.omitSkill)
   const baseline = contrast ? prior : components(run.baselineId ? records.get(run.baselineId) : undefined)
@@ -140,42 +194,119 @@ export async function runExperiment(
       candidate: run.selectedAttempt ?? 0,
     }
   }
+  const grading = {
+    ...request,
+    grade: engines.grade,
+  }
+  const ensurePlan = async (c: Comparison) => {
+    const record = await prepareGrading(c, grading)
+    if (record.status !== 'validated') throw new Error(record.reason ?? '评分方案未通过验证。')
+    if ([c.originalVerdict, c.candidateVerdict].some((v) => v?.version && v.version !== record.version))
+      throw new Error('已有成绩和评分版本不匹配，请重新复核。')
+  }
   const ask = async (c: Comparison, side: 'original' | 'candidate', skills: Skill[]) => {
     signal.throwIfAborted()
+    await ensurePlan(c)
     const start = Date.now()
     // The answering process only sees the public task, never the expected answer or project notes.
-    if (c[side]) {
+    const ticket = execution(run, runtime, c, side, skills)
+    const history = (run.executionHistory ??= [])
+    const saved = history.find((e) => e.id === c.executionIds?.[side])
+    if (c[side] && matchingAnswer(saved, ticket, c[side])) {
       log(side, '继续使用已保存的答卷', { trace: { work: 'answer', ...target(c), state: 'resumed' } })
       return c[side]
     }
+    if (c[side]) {
+      delete c[side]
+      delete c[side === 'original' ? 'originalVerdict' : 'candidateVerdict']
+    }
     delete c.error
     if (!answerWith) throw new Error('答题底座尚未安装')
+    history.push(ticket)
+    c.executionIds = { ...c.executionIds, [side]: ticket.id }
+    const complete = (result: Answer, status: 'reused' | 'completed') => {
+      ticket.status = status
+      ticket.endedAt = Date.now()
+      ticket.answerDigest = digest(result)
+      c[side] = result
+      if (c === run.comparisons?.[0]) run[side] = result
+    }
+    if (
+      saved?.status === 'interrupted' &&
+      saved.late &&
+      saved.version === ticket.version &&
+      saved.scope === ticket.scope &&
+      ticket.scope !== 'installation' &&
+      saved.side === side &&
+      saved.answerDigest === digest(saved.late)
+    ) {
+      ticket.reusedFrom = { runId: run.id, id: saved.id }
+      complete(structuredClone(saved.late), 'reused')
+      log(side, '继续时已核对暂停后返回的完整答卷，保留原中断记录。')
+      return c[side]!
+    }
+    const prior = priorSubmission(run, previous, c, ticket)
+    if (prior && previous) {
+      ticket.reusedFrom = { runId: previous.id, id: prior.id }
+      complete(structuredClone(prior.answer), 'reused')
+      log(side, '公开任务、答题环境与组件一致，沿用原答卷，按本版要求核对。')
+      return c[side]!
+    }
     return observe(
       progress(side),
       { work: 'answer', ...target(c) },
       c.kind === 'validation' ? '执行独立验收用例' : '执行用例',
       async () => {
         const span = currentActivity()!
-        const answer = await answerWith({
-          files: publicFiles(c.check),
-          model: runtime.actor,
-          prompt: c.check.prompt,
-          skills,
-          harnessBin,
-          signal,
-          onActivity: (text, request) =>
-            progress(side)(text, {
-              ...span,
-              ...(request?.operationId && { parentId: span.operationId }),
-              ...request,
-            }),
-        })
-        signal.throwIfAborted()
-        if (!c.check.fileTask && !answer.output.trim()) throw new Error('没有收到完整答复')
+        let answer
+        try {
+          signal.throwIfAborted()
+          answer = await answerWith({
+            files: publicFiles(c.check),
+            model: runtime.actor,
+            prompt: c.check.prompt,
+            skills,
+            harnessBin,
+            harnessVersion: run.harnessVersion,
+            signal,
+            onActivity: (text, request) =>
+              progress(side)(text, {
+                ...span,
+                ...(request?.operationId && { parentId: span.operationId }),
+                ...request,
+              }),
+          })
+          signal.throwIfAborted()
+        } catch (error) {
+          ticket.status = signal.aborted ? 'interrupted' : 'failed'
+          ticket.endedAt = Date.now()
+          const cause = error instanceof ActorUnavailable ? error.cause : error
+          if (cause instanceof UnconfirmedArtifacts) ticket.unconfirmed = cause.files
+          if (answer) {
+            ticket.late = { ...answer, durationMs: Date.now() - start }
+            ticket.answerDigest = digest(ticket.late)
+          }
+          ticket.reason = signal.aborted ? '执行中断，未采纳本次结果。' : safeError(error, runtime)
+          if (
+            !(error instanceof ActorUnavailable) &&
+            !signal.aborted &&
+            c.kind === 'development' &&
+            run.phase === 'agent'
+          ) {
+            throw new TrialFailure(ticket.reason, ticket.id)
+          }
+          throw error
+        }
         const result: Answer = { ...answer, durationMs: Date.now() - start }
-        c[side] = result
-        if (c === run.comparisons?.[0]) run[side] = result
-        log(side, c.kind === 'validation' ? '已收到验收任务的回答' : '已收到「' + c.check.label + '」的回答')
+        complete(result, 'completed')
+        log(
+          side,
+          !c.check.fileTask && !answer.output.trim()
+            ? '底座已完成，未提交回答正文'
+            : c.kind === 'validation'
+              ? '已收到验收任务的回答'
+              : '已收到「' + c.check.label + '」的回答',
+        )
         return result
       },
     )
@@ -184,7 +315,12 @@ export async function runExperiment(
     signal.throwIfAborted()
     sides = sides.filter((side) => !c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'])
     if (!sides.length) return
-    if (run.policy === 'trial' && !c.check.expected && !c.check.fileTask) {
+    if (
+      run.policy === 'trial' &&
+      !c.check.expected &&
+      !c.check.scoring &&
+      !Object.keys(c.check.fileTask?.outputs ?? {}).length
+    ) {
       for (const side of sides)
         c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] = {
           status: 'uncertain',
@@ -196,21 +332,17 @@ export async function runExperiment(
     await observe(
       progress('reviewer'),
       { work: 'grading', ...target(c) },
-      c.check.fileTask
-        ? '核对交付文件的路径和内容'
-        : c.check.match === 'exact'
-          ? '按预先给出的答案逐字核对'
-          : c.kind === 'validation'
-            ? '独立评审正在核对匿名答卷'
-            : '独立评审正在核对「' + c.check.label + '」的匿名回答',
+      c.check.scoring
+        ? '按已验证的评分方案逐项核对'
+        : c.check.fileTask
+          ? '核对交付文件的路径和内容'
+          : c.check.match === 'exact'
+            ? '按预先给出的答案逐字核对'
+            : c.kind === 'validation'
+              ? '独立评审正在核对匿名答卷'
+              : '独立评审正在核对「' + c.check.label + '」的匿名回答',
       async () => {
-        const grades = c.check.fileTask
-          ? sides.map((side) => gradeFiles(c.check, c[side]!))
-          : await engines.grade({
-              ...request,
-              check: c.check,
-              outputs: sides.map((side) => c[side]!.output),
-            })
+        const grades = await evaluateAnswers(c, sides, grading)
         signal.throwIfAborted()
         for (const [i, side] of sides.entries()) {
           const verdict = grades[i]
@@ -222,8 +354,16 @@ export async function runExperiment(
     )
   }
   const compare = async (c: Comparison, skills: Skill[]) => {
+    await ensurePlan(c)
+    if (c.candidateOnly && !contrast && run.policy !== 'repair') {
+      await ask(c, 'candidate', skills)
+      await evaluate(c, ['candidate'])
+      return
+    }
     const results = await Promise.allSettled([ask(c, 'original', baseline), ask(c, 'candidate', skills)])
     signal.throwIfAborted()
+    for (const result of results)
+      if (result.status === 'rejected' && result.reason instanceof ActorUnavailable) throw result.reason
     const errors = results.flatMap((r, i) =>
       r.status === 'rejected' ? [(i ? '定制版' : '原版') + '试用失败。' + safeError(r.reason, runtime)] : [],
     )
@@ -240,7 +380,52 @@ export async function runExperiment(
   }
   try {
     signal.throwIfAborted()
-    if (!verifyWith || !answerWith) throw new Error('答题底座不可用')
+    if (!verifyWith || !answerWith || (runtime.binaries && !harnessBin))
+      throw new Error('所选 ' + label + ' 答题版本不可用，请检查安装记录。')
+    // Even after a worker restart, verify already-graded rows before any
+    // verdict can bypass ask(). Never patch a frozen comparison in place.
+    const receipts = new Map(run.executionHistory?.map((e) => [e.id, e]))
+    const savedIssue = (row: Comparison, skills: Skill[]) => {
+      if (!row.originalVerdict && !row.candidateVerdict) return
+      for (const side of ['original', 'candidate'] as const) {
+        if (!row[side === 'original' ? 'originalVerdict' : 'candidateVerdict']) continue
+        const saved = receipts.get(row.executionIds?.[side] ?? '')
+        if (!saved) return '已评分答卷缺少执行回执，请另开版本核对。'
+        const check = execution(
+          { ...run, phase: 'evaluation' },
+          runtime,
+          row,
+          side,
+          side === 'original' ? baseline : skills,
+        )
+        if (!matchingAnswer(saved, check, row[side]))
+          return '已评分答卷、组件或执行环境与留存回执不一致，请恢复原环境或另开版本。'
+      }
+      if (
+        !currentGrading(row, grading) ||
+        [row.originalVerdict, row.candidateVerdict].some(
+          (v) => v?.version && v.version !== row.grading?.version,
+        )
+      )
+        return '已有成绩和评分版本不匹配，请重新复核。'
+    }
+    const comparisons = run.comparisons ?? []
+    for (const row of comparisons) {
+      const issue = savedIssue(row, run.skills ?? [])
+      if (issue) throw new Error(issue)
+    }
+    if (run.phase === 'agent')
+      for (const attempt of run.attempts ?? []) {
+        for (const [index, row] of comparisons.entries()) {
+          const saved = publicResult(attempt, row, index)
+          // An unselected candidate cannot veto recovery. Keep its old row
+          // for inspection while excluding it from active evidence and reuse.
+          if (saved) {
+            const issue = savedIssue(saved, attempt.skills)
+            if (issue) saved.error = issue
+          }
+        }
+      }
     if (run.baselineId && !baseline.length) throw new Error('起始版本已不可用')
     if (baseline.length) validateComponents(baseline, run.harness)
     for (const job of run.researchJobs ?? [])
@@ -249,14 +434,28 @@ export async function runExperiment(
         job.endedAt = Date.now()
       }
     run.stage = 'planning'
-    const tasks = trials(run, previous, records, engines, request, progress('reviewer'))
+    if (inbox(run).length) await checkpoint()
+    const tasks = trials(
+      run,
+      previous,
+      records,
+      engines,
+      request,
+      progress('reviewer'),
+    )
     const original = async (c: Comparison) => {
       await ask(c, 'original', baseline)
       await evaluate(c, ['original'])
     }
     const candidate = async (c: Comparison, skills: Skill[]) => {
       const result = await ask(c, 'candidate', skills)
-      if (!c.check.fileTask && c.original?.output === result.output) {
+      if (
+        !c.check.fileTask &&
+        !c.check.scoring?.criteria.some((m) => m.trace) &&
+        c.original?.output === result.output &&
+        c.originalVerdict &&
+        c.originalVerdict.version === c.grading?.version
+      ) {
         c.candidateVerdict = c.originalVerdict
         log('reviewer', '与起始版答卷相同，沿用核对结果。', {
           trace: { ...target(c), work: 'grading', reusedFrom: 0 },
@@ -280,7 +479,6 @@ export async function runExperiment(
             deadline,
             request,
             baseline,
-            codexBin: runtime.binaries?.codex.values().next().value,
             log: progress('reviewer'),
           }
         : undefined
@@ -301,12 +499,16 @@ export async function runExperiment(
           log('service', reason)
           if (contrast) {
             if (!previous?.comparisons?.length) throw new Error('没有可复测的案例')
-            run.comparisons = previous.comparisons.map(({ check, kind, review }, i) => ({
-              kind: i === 0 ? 'ablation' : kind,
-              check,
-              review,
-              source: 'history',
-            }))
+            run.protocol = previous.protocol
+            run.comparisons = previous.comparisons
+              .map(replayable)
+              .filter((c) => !!c)
+              .map(({ check, kind, review }, i) => ({
+                kind: i === 0 ? 'ablation' : kind,
+                check,
+                review,
+                source: 'history',
+              }))
           } else {
             const first = run.comparisons?.[0] ?? (await tasks.trial())
             run.comparisons = [first]
@@ -330,6 +532,8 @@ export async function runExperiment(
           try {
             run.comparisons = await withActivity({ work: 'planner' }, () =>
               coordinate({
+                checkpoint,
+                preparePlan: ensurePlan,
                 acceptanceTools: helper?.tools,
                 beforeChecks: helper?.beforeChecks,
                 run,
@@ -337,7 +541,6 @@ export async function runExperiment(
                 engines,
                 request,
                 records,
-                codexBin: runtime.binaries?.codex.values().next().value,
                 tasks,
                 original,
                 candidate,
@@ -351,13 +554,14 @@ export async function runExperiment(
         }
       }
       signal.throwIfAborted()
+      if (inbox(run).length) await checkpoint()
       if (!run.comparisons?.length) throw new Error('未找到本次锁定的验收案例')
       delete run.reservedChecks
       if (!contrast) {
         const prompts = new Set(run.comparisons.map((c) => caseKey(c.check.prompt, c.check.fileTask)))
-        for (const check of tasks.history) {
+        for (const { check, review } of tasks.regressions) {
           if (prompts.has(caseKey(check.prompt, check.fileTask))) continue
-          run.comparisons.push({ kind: 'regression', source: 'history', check })
+          run.comparisons.push({ kind: 'regression', source: 'history', check, ...(review && { review }) })
         }
       }
       if (run.phase === 'packaging') break
@@ -365,7 +569,9 @@ export async function runExperiment(
       run.phase = 'evaluation'
       log('service', run.policy === 'trial' ? '已锁定试用结果' : '已锁定方案，核对剩余案例')
       for (const c of run.comparisons) {
-        if (c.originalVerdict && (!run.skills || c.candidateVerdict)) continue
+        if (inbox(run).length) await checkpoint()
+        if ((c.originalVerdict || (run.skills && c.candidateOnly)) && (!run.skills || c.candidateVerdict))
+          continue
         log(
           'reviewer',
           (c.kind === 'regression' ? '复测之前的试用案例' : '执行独立核对') + '，结果不交给编写插件的 Agent',
@@ -373,6 +579,7 @@ export async function runExperiment(
         if (run.skills) await compare(c, run.skills)
         else await original(c)
       }
+      if (inbox(run).length) await checkpoint()
       if (acceptance) {
         await verifyAcceptance(acceptance, {
           checkIndependent: tasks.checkIndependent,
@@ -380,6 +587,7 @@ export async function runExperiment(
         })
         signal.throwIfAborted()
       }
+      while (inbox(run).length) await checkpoint()
       if (!requestRevision(run)) break
       log('planner', run.rounds!.at(-1)!.feedback + '主 Agent 正在结合公开案例重新判断。')
     }
@@ -392,6 +600,7 @@ export async function runExperiment(
     if (!acceptance) run.coverage = assessCoverage(run)
     if (!run.skills) {
       const summary = originalSummary(run.comparisons, run.policy, run.coverage)
+      run.assessment = summary.assessment
       run.decision = summary.decision
       run.limitations = summary.limitations
       run.conclusion = summary.conclusion
@@ -399,60 +608,31 @@ export async function runExperiment(
       log('service', run.conclusion)
       return
     }
-    const summary = resultSummary(run.comparisons, run.policy, run.coverage)
+    const summary = resultSummary(run.comparisons, run.policy, run.coverage, {
+      baseline,
+      candidate: run.skills,
+    })
+    run.assessment = summary.assessment
     run.limitations = summary.limitations
     run.stage = 'packaging'
     run.phase = 'packaging'
-    const samples = run.comparisons.filter(
-      (c) => (c.kind === 'development' || c.kind === 'ablation') && c.candidateVerdict?.status === 'pass',
-    )
-    const delivery = (run.delivery ??= {})
-    // An interrupted check may have an answer already. Never reuse a failed check.
-    if (delivery.smoke === 'fail' || delivery.smoke === 'uncertain') delete delivery.trial
-    delete delivery.install
-    delete delivery.remove
-    delete delivery.smoke
+    const deliver = beginDelivery(run, summary, runtime)
     const archive = await observe(
       progress('service'),
       { work: 'delivery', candidate: run.selectedAttempt },
       '从 ZIP 重装全部组件，核对 ' + label + ' 版本和启用位置',
       () =>
-        deliverBundle(run.skills!, run.harnessVersion, signal, verifyWith, {
-          harness: run.harness,
-          policy: run.policy,
-          smoke: samples.length
-            ? async (restored) => {
-                const trials = (delivery.trials ??= delivery.trial ? [delivery.trial] : [])
-                for (const [i, sample] of samples.entries()) {
-                  if (trials[i]?.candidateVerdict?.status === 'pass') continue
-                  if (trials[i]?.candidateVerdict) trials.splice(i)
-                  const trial = (trials[i] ??= {
-                    kind: 'development',
-                    source: sample.source,
-                    check: sample.check,
-                  })
-                  delivery.trial = trials[0]
-                  log(
-                    'service',
-                    '重装后复测试用案例 ' + (i + 1) + '/' + samples.length + '「' + sample.check.label + '」',
-                  )
-                  await ask(trial, 'candidate', restored)
-                  await evaluate(trial, ['candidate'])
-                  if (trial.candidateVerdict!.status !== 'pass') return trial.candidateVerdict!
-                }
-                return trials.at(-1)!.candidateVerdict!
-              }
-            : undefined,
-          onCheck(step, status) {
-            delivery[step] = status
-            const name = { install: '安装识别', smoke: '重装试用', remove: '卸载核对' }[step]
-            log('service', name + { pass: '通过', fail: '失败', uncertain: '未确认' }[status])
-          },
-          ...summary,
+        deliver({
+          signal,
           harnessBin,
+          verify: verifyWith,
+          ask,
+          evaluate,
+          log: (text) => log('service', text),
         }),
     )
     signal.throwIfAborted()
+    while (inbox(run).length) await checkpoint()
     run.decision = summary.decision
     run.conclusion = summary.conclusion
     run.stage = 'ready'
@@ -460,7 +640,17 @@ export async function runExperiment(
     run.restored = true
     log('service', '重装检查通过，已保存本次对照与交付包', { zip: archive })
   } catch (error) {
-    if (!signal.aborted && error instanceof NeedsClarification) {
+    if (closed && run.conversation?.nextRunId) return
+    // A message may have arrived during the model turn that requested clarification.
+    if (!signal.aborted && error instanceof NeedsClarification && inbox(run).length) {
+      try {
+        while (inbox(run).length) await checkpoint()
+      } catch (pendingError) {
+        if (closed && run.conversation?.nextRunId) return
+        error = pendingError
+      }
+    }
+    if (!signal.aborted && error instanceof NeedsClarification && !inbox(run).length) {
       run.stage = 'waiting'
       run.question = error.message
       run.decision = 'clarify'
@@ -468,7 +658,7 @@ export async function runExperiment(
       return
     }
     const timedOut = signal.aborted && signal.reason?.name === 'TimeoutError'
-    const paused = signal.aborted && signal.reason?.name === 'PauseError'
+    const paused = signal.aborted ? signal.reason?.name === 'PauseError' : error instanceof ActorUnavailable
     run.stage = paused ? 'paused' : signal.aborted && !timedOut ? 'cancelled' : 'failed'
     if (timedOut) {
       const limit =
@@ -484,7 +674,7 @@ export async function runExperiment(
     delete run.conclusion
     log(
       'service',
-      paused ? '已暂停，继续时接着处理未完成的步骤' : run.error || '本次定制已停止，已保留完成的步骤',
+      run.error || (paused ? '已暂停，继续时接着处理未完成的步骤' : '本次定制已停止，已保留完成的步骤'),
     )
   }
 }

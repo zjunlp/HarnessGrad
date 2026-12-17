@@ -3,7 +3,7 @@ import type { Run } from '../contract.ts'
 import { analysisTool } from './analysis-tool.ts'
 import { KnowledgeError, type knowledgeStore } from './knowledge-store.ts'
 
-export type MethodHost = Pick<Parameters<typeof analysisTool>[0], 'signal' | 'codexBin' | 'onActivity'>
+export type MethodHost = Pick<Parameters<typeof analysisTool>[0], 'signal' | 'onActivity'>
 export type MethodTrial = { trial: string; expected: string; reference?: string }
 
 export async function useMethod(
@@ -20,6 +20,7 @@ export async function useMethod(
     return { ok: true, result: 'referenced' }
   }
   if (!host) throw new KnowledgeError(409, '当前会话未配置隔离执行环境。')
+  const generation = store.generation(run, id, version)
   host.signal.throwIfAborted()
   const trial = (test ? test.trial : run.trial) ?? ''
   const reference = (test ? test.reference : run.reference) ?? ''
@@ -34,7 +35,6 @@ export async function useMethod(
     signal: host.signal,
     systemPython: true,
     onActivity: host.onActivity,
-    codexBin: host.codexBin,
     trial,
     reference,
   })
@@ -52,7 +52,7 @@ export async function useMethod(
   const fingerprint = createHash('sha256')
     .update(JSON.stringify([trial, reference, test?.expected]))
     .digest('hex')
-  store.finish(run, id, version, { operation: test ? 'test' : 'apply', result, fingerprint })
+  store.finish(run, id, version, { operation: test ? 'test' : 'apply', result, fingerprint }, generation)
   if (result === 'error')
     return { ok: false, result, error: '隔离执行失败或输出含受保护内容。请检查方法脚本和执行环境。' }
   return {

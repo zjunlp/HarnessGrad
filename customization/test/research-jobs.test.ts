@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import https, { type RequestOptions } from 'node:https'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
-import type { ResearchEvidence, ResearchJob, Source } from '../contract.ts'
+import type { ResearchCache, ResearchEvidence, ResearchJob, Source } from '../contract.ts'
 import { researchSession } from '../src/research.ts'
 
 function fixture(t: TestContext) {
@@ -121,6 +121,67 @@ test('cancel a single request, join the rest on close and never publish partial 
   await assert.rejects(f.execute('search_web', { query: 'ocean' }), { name: 'AbortError' })
   assert.equal(f.requests.length, 2)
 })
+
+test('completed lookup jobs resume in their original workspace without repeating a request', async (t) => {
+  const f = fixture(t)
+  const cache: ResearchCache = { owner: 'case-1' }
+  const input = { ...f.input, runId: cache.owner, cache }
+  const first = researchSession(input)
+  t.after(() => first.close())
+  const lookup = first.tools.find((tool) => tool.name === 'search_web')!
+  const { job } = (await lookup.execute({ query: 'tide stations', background: true })) as { job: ResearchJob }
+  const paper = { DOI: '10.1000/sample', title: ['Water levels'], abstract: 'A result.' }
+  f.requests[0].respond({ items: [paper] })
+  const result = await first.tools.find((t) => t.name === 'wait_research_job')!.execute({ id: job.id })
+  await first.close()
+  const restored = JSON.parse(JSON.stringify(cache))
+  assert.doesNotMatch(JSON.stringify(restored), /tide stations/)
+  const resumed = researchSession({ ...input, cache: restored })
+  t.after(() => resumed.close())
+  const saved = await resumed.tools.find((t) => t.name === 'wait_research_job')!.execute({ id: job.id })
+  assert.deepEqual(saved, JSON.parse(JSON.stringify(result)))
+  assert.equal(f.requests.length, 1)
+  const fetched = resumed.tools
+    .find((t) => t.name === 'fetch_source')!
+    .execute({ url: 'https://doi.org/' + paper.DOI })
+  f.requests[1].respond(paper)
+  assert.partialDeepStrictEqual(await fetched, { excerpt: paper.abstract })
+  assert.throws(() => researchSession({ ...input, runId: 'case-2', cache: restored }), /工作区/)
+})
+
+test(
+  'resuming a completed analysis never exposes raw stderr or promotes an incomplete result',
+  {
+    skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'set HG_BWRAP_BIN or HG_CODEX_BIN',
+  },
+  async (t) => {
+    const f = fixture(t)
+    const cache: ResearchCache = { owner: 'case-1' }
+    const input = { ...f.input, runId: cache.owner, cache }
+    const session = researchSession(input)
+    t.after(() => session.close())
+    const analyze = session.tools.find((tool) => tool.name === 'analyze_python')!
+    const wait = session.tools.find((tool) => tool.name === 'wait_research_job')!
+    const jobs = []
+    for (const suffix of ['', '\nraise RuntimeError("private-fault")']) {
+      const code = 'import sys\nprint("private-stderr",file=sys.stderr)\nprint(12)' + suffix
+      const { job } = (await analyze.execute({ code, background: true })) as { job: ResearchJob }
+      await wait.execute({ id: job.id })
+      jobs.push(job)
+    }
+    await session.close()
+    assert.doesNotMatch(JSON.stringify(cache), /private|RuntimeError|stderr/)
+    const resumed = researchSession({ ...input, cache: structuredClone(cache) })
+    t.after(() => resumed.close())
+    const read = resumed.tools.find((tool) => tool.name === 'wait_research_job')!
+    assert.partialDeepStrictEqual(await read.execute({ id: jobs[0].id }), {
+      result: { ok: true, stdout: '12\n' },
+    })
+    const failed = await read.execute({ id: jobs[1].id })
+    assert.partialDeepStrictEqual(failed, { job: { status: 'error' } })
+    assert.doesNotMatch(JSON.stringify(failed), /stdout|stderr/)
+  },
+)
 
 test('validation, failed jobs and run-wide cancellation do not start extra requests', async (t) => {
   const f = fixture(t)

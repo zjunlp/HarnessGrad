@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Run } from '../contract.ts'
 import type { KnowledgeEffectiveness, KnowledgeItem, PublicPairs } from './knowledge-contract.ts'
 import { visibleText } from './knowledge-filter.ts'
-import { publicPairs, rules, sameRules } from './knowledge-state.ts'
+import { compatibleRules, publicPairs, rules, sameExecution } from './knowledge-state.ts'
 import { normalize, type Records } from './records.ts'
 
 // Compare only active, visible revisions. Never provide an equality oracle
@@ -47,7 +47,7 @@ function explain(item: KnowledgeItem, value: KnowledgeEffectiveness) {
   const { findings, reasons, tests, uses, tasks, feedback, related } = value
   if (item.state === 'review') {
     findings.push('stale')
-    reasons.push('需求、参考文本或候选引用的资料不同或无法核对，请检查引用并由用户重新确认适用性。')
+    reasons.push('需求、资料或相同公开输入的期望与判据不同或无法核对，请由用户重新确认适用性。')
   } else if (item.state === 'inactive') {
     findings.push('inactive')
     reasons.push('用户已在本项目停用该版本。')
@@ -107,22 +107,28 @@ function explain(item: KnowledgeItem, value: KnowledgeEffectiveness) {
 export function evaluator(db: DatabaseSync, records: Records, items: KnowledgeItem[], scope?: Run) {
   const related = relationships(items, scope)
   const visible = new Map<string, ReturnType<typeof visibleText>>()
-  const pairs = new Map<string, PublicPairs | undefined>()
+  const pairs = new Map<string, { context: string; result: PublicPairs } | undefined>()
+  const contexts = new Map<string, string>()
+  function context(run: Run) {
+    if (!contexts.has(run.id)) contexts.set(run.id, rules(run, records))
+    return contexts.get(run.id)!
+  }
   let summaries: ReturnType<Records['list']> | undefined
   function measurements(runId: string, current: Run) {
     if (pairs.has(runId)) return pairs.get(runId)
     const run = records.get(runId)
     const project = current.projectId ?? current.id
-    let result: PublicPairs | undefined
+    let result: { context: string; result: PublicPairs } | undefined
     if (
       run &&
       run.id === runId &&
       (run.projectId ?? run.id) === project &&
-      sameRules(run, current) &&
+      sameExecution(run, current) &&
+      compatibleRules(rules(run, records), context(current)) &&
       (run.stage === 'ready' || run.stage === 'unchanged')
     ) {
       if (!visible.has(project)) visible.set(project, visibleText([current], records))
-      result = publicPairs(run.comparisons ?? [], visible.get(project)!)
+      result = { context: rules(run, records), result: publicPairs(run.comparisons ?? [], visible.get(project)!) }
     }
     pairs.set(runId, result)
     return result
@@ -166,27 +172,29 @@ export function evaluator(db: DatabaseSync, records: Records, items: KnowledgeIt
     if (current && item.applications) {
       // One task may have several references as its candidate changes. Count
       // the task once and require evidence of a use under the final rules.
-      const links = new Map(
-        db
-          .prepare(
-            `SELECT a.run, count(c.run) AS tracked, max(c.project=?) AS local,
-              max(c.project=? AND c.rules=?) AS matched
-            FROM applications a LEFT JOIN application_context c USING (id,version,run)
-            WHERE a.id=? AND a.version=? GROUP BY a.run`,
-          )
-          .all(project, project, rules(current), id, version)
-          .map((row) => [row.run, row]),
+      const links = Map.groupBy(
+        db.prepare(`SELECT a.run, c.rules FROM applications a
+          LEFT JOIN application_context c USING (id,version,run)
+          WHERE a.id=? AND a.version=? AND (c.project=? OR c.project IS NULL)`)
+          .all(id, version, project),
+        (row) => row.run,
       )
       summaries ??= records.list()
       for (const row of summaries) {
         if ((row.projectId ?? row.id) !== project) continue
         const use = links.get(row.id)
-        if (!use || (use.tracked && !use.local)) continue
+        if (!use) continue
         applications++
         if (!item.script) uses.referenced++
-        if (!use.tracked) untracked++
-        if (!use.matched) continue
-        const pair = measurements(row.id, current)
+        if (use[0].rules === null) {
+          untracked++
+          continue
+        }
+        const measured = measurements(row.id, current)
+        if (!measured || !use.some(({ rules: saved }) =>
+          typeof saved === 'string' && compatibleRules(saved, context(current)) && compatibleRules(saved, measured.context),
+        )) continue
+        const pair = measured.result
         if (!pair?.total) continue
         const { total, original, candidate, improved, regressed } = pair
         publicResult ??= { runId: row.id, total, original, candidate }
@@ -203,7 +211,7 @@ export function evaluator(db: DatabaseSync, records: Records, items: KnowledgeIt
     const unmatched = applications - untracked - tasks.runs
     if (unmatched)
       effectiveness.reasons.push(
-        `有 ${unmatched} 次引用的规则或资料版本不匹配，或任务缺少完整公开对照，未计入结果。`,
+        `有 ${unmatched} 次引用的规则或资料版本不匹配、公开判据或执行环境有变化，或任务缺少完整公开对照，未计入结果。`,
       )
     explain(item, effectiveness)
     return { ...item, applications: scope ? applications : item.applications, effectiveness, publicResult }

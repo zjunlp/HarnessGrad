@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { nativeFixture } from './native-fixture.ts'
 import { once } from 'node:events'
 import { createServer, type ServerResponse } from 'node:http'
 import { text } from 'node:stream/consumers'
 import { test } from 'node:test'
 import type { Check, Skill } from '../contract.ts'
 import { runActor } from '../src/actor.ts'
+import { runOpenCodeActor } from '../src/opencode-actor.ts'
 import { runPiActor } from '../src/pi-actor.ts'
 import { gradeFiles, publicFiles } from '../src/file-task.ts'
 
@@ -82,39 +84,70 @@ function codex(res: ServerResponse, n: number, cmd?: string) {
   res.end()
 }
 
-function pi(res: ServerResponse, n: number, command?: string) {
-  const delta = command
-    ? {
-        tool_calls: [
-          {
-            index: 0,
-            id: 'tc' + n,
-            type: 'function',
-            function: { name: 'bash', arguments: JSON.stringify({ command }) },
-          },
-        ],
-      }
-    : { content: 'done' }
-  const chunk = { id: 'req' + n, object: 'chat.completion.chunk', model: 'glm-5.3-flash', created: 123 }
-  for (const choice of [
-    { delta: { role: 'assistant' } },
-    { delta },
-    { delta: {}, finish_reason: command ? 'tool_calls' : 'stop' },
-  ])
-    res.write('data: ' + JSON.stringify({ ...chunk, choices: [{ index: 0, ...choice }] }) + '\n\n')
-  res.end('data: [DONE]\n\n')
+function chat(name: string) {
+  return (res: ServerResponse, n: number, command?: string) => {
+    const delta = command
+      ? {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'tc' + n,
+              type: 'function',
+              function: { name, arguments: JSON.stringify({ command }) },
+            },
+          ],
+        }
+      : { content: 'done' }
+    const chunk = { id: 'req' + n, object: 'chat.completion.chunk', model: 'glm-5.3-flash', created: 123 }
+    for (const choice of [
+      { delta: { role: 'assistant' } },
+      { delta },
+      { delta: {}, finish_reason: command ? 'tool_calls' : 'stop' },
+    ])
+      res.write('data: ' + JSON.stringify({ ...chunk, choices: [{ index: 0, ...choice }] }) + '\n\n')
+    res.end('data: [DONE]\n\n')
+  }
 }
 
 for (const [harness, invoke, respond] of [
   ['codex', runActor, codex],
-  ['pi', runPiActor, pi],
+  ['pi', runPiActor, chat('bash')],
+  ['opencode', runOpenCodeActor, chat('shell')],
 ] as const) {
-  const enabled = harness === 'codex' ? process.env.HG_CODEX_BIN : process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT
+  test(harness + ' reads a binary attachment for a written reply with no requested output files',
+    nativeFixture(harness),
+    async (t) => {
+      const requests: string[] = []
+      const server = createServer(async (req, res) => {
+        requests.push(await text(req))
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        respond(res, requests.length, requests.length === 1 ? 'echo bytes=$(wc -c < raw.dat)' : undefined)
+      })
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      t.after(() => { server.close(); server.closeAllConnections() })
+      const address = server.address()
+      assert.ok(address && typeof address !== 'string')
+      const task: Check = {
+        ...check, prompt: 'Check the length and acknowledge.',
+        fileTask: { inputs: { 'raw.dat': data }, outputs: {}, encodings: { 'raw.dat': 'base64' } },
+      }
+      const answer = await invoke({
+        files: publicFiles(task), prompt: task.prompt, signal: t.signal,
+        onActivity: () => {},
+        model: { baseUrl: 'http://127.0.0.1:' + address.port, apiKey: 'fixture-key', model: 'glm-5.3-flash' },
+      })
+      assert.equal(requests.length, 2)
+      assert.match(requests[0], /raw\.dat/)
+      assert.match(requests[1], /bytes=72/)
+      assert.ok(!requests.join('').includes(data))
+      assert.doesNotMatch(requests.join(''), /private-expectation|private-purpose|完成后简短说明/)
+      assert.deepEqual(answer.artifacts, {})
+      assert.ok(answer.output.trim())
+    })
   test(
     harness + ' handles immutable raw bytes and returns a binary+text mixed delivery',
-    {
-      skip: !enabled && 'Install the native answering CLI to run this test',
-    },
+    nativeFixture(harness),
     async (t) => {
       const requests: string[] = []
       const activities: string[] = []

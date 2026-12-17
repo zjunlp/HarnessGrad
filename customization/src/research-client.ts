@@ -8,6 +8,7 @@ import { json } from 'node:stream/consumers'
 import { domainToUnicode } from 'node:url'
 import { publicTerms, safeOutbound } from './research-privacy.ts'
 import { proxyDocument } from './web-proxy.ts'
+import type { ResearchAccess } from '../contract.ts'
 
 const userAgent = 'HarnessGrad/1.0 (public research)'
 
@@ -92,10 +93,18 @@ async function request(
   headers: Record<string, string>,
   body?: string,
   configuredServer = false,
+  attempt?: ResearchAccess,
 ) {
   signal.throwIfAborted()
   const client = url.protocol === 'https:' ? https : http
   if (client === http && !configuredServer) throw new Error()
+  const lookup: LookupFunction = (host, options, done) => {
+    if (attempt) attempt.stage = 'dns'
+    publicAddress(host, options, (error, address, family) => {
+      if (attempt && !error && !signal.aborted) attempt.stage = 'connect'
+      done(error, address, family)
+    })
+  }
   const options = {
     hostname: url.hostname.replace(/^\[|\]$/g, ''),
     port: url.port || undefined,
@@ -105,7 +114,7 @@ async function request(
     rejectUnauthorized: true,
     // Only a server-configured SearXNG instance can be private. A URL from
     // the model or a search result never opts into this exception.
-    ...(!configuredServer && { family: 4, lookup: publicAddress }),
+    ...(!configuredServer && { family: 4, lookup }),
     headers: {
       ...headers,
       'User-Agent': userAgent,
@@ -144,6 +153,7 @@ export async function documentResponse(
   signal: AbortSignal,
   privateInput?: unknown,
   proxy?: URL,
+  attempt?: ResearchAccess,
 ) {
   let url = publicUrl(value, undefined, privateInput)
   const visited = new Set<string>()
@@ -151,14 +161,32 @@ export async function documentResponse(
   while (!visited.has(url.href) && visited.size <= 20) {
     visited.add(url.href)
     const headers = { Accept: '*/*', 'Accept-Encoding': 'identity', 'User-Agent': userAgent }
-    const response = proxy
-      ? await proxyDocument(proxy, url, await publicDestination(url.hostname, signal), signal, headers)
-      : await request(url, signal, headers)
+    if (attempt) {
+      attempt.host = url.hostname
+      delete attempt.httpStatus
+      attempt.stage = proxy ? 'dns' : 'connect'
+    }
+    let response: IncomingMessage
+    if (proxy) {
+      const address = await publicDestination(url.hostname, signal)
+      if (attempt) attempt.stage = 'connect'
+      response = await proxyDocument(proxy, url, address, signal, headers)
+    } else {
+      response = await request(url, signal, headers, undefined, false, attempt)
+    }
+    if (attempt) {
+      attempt.httpStatus = response.statusCode
+      attempt.stage = response.statusCode === 200 ? 'encoding' : 'http'
+    }
     if (response.statusCode === 200 && (response.headers['content-encoding'] ?? 'identity') === 'identity')
       return { response, url }
     response.destroy()
     if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0) || !response.headers.location)
       throw new Error()
+    if (attempt) {
+      attempt.stage = 'redirect'
+      ;(attempt.redirects ??= []).push({ host: url.hostname, status: response.statusCode! })
+    }
     url = publicUrl(response.headers.location, url, privateInput)
   }
   throw new Error()

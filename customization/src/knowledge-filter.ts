@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Answer, Comparison, FileTask, Run } from '../contract.ts'
 import type { KnowledgeText } from './knowledge-contract.ts'
+import type { Control, ScoringPlan } from './evaluation/types.ts'
 import { isGenericCommandLabel } from './command-label.ts'
 import { privateContent } from './planner-data.ts'
 import { normalize, type Records } from './records.ts'
@@ -28,7 +29,8 @@ export function publicText(value: unknown) {
 // Only summaries authored separately from a run may be stored. The values below are
 // exclusively deny-list inputs, never material for the search index, receipts or errors.
 function files(input?: FileTask) {
-  return [...Object.entries(input?.inputs ?? {}).flat(), ...Object.entries(input?.outputs ?? {}).flat()]
+  return [...Object.entries(input?.inputs ?? {}).flat(), ...Object.entries(input?.outputs ?? {}).flat(),
+    ...(input?.deliverables ?? [])]
 }
 
 function answer(input?: Answer) {
@@ -55,8 +57,30 @@ function check(row: Comparison) {
   ]
 }
 
+function controls(tests: Control[] = []) {
+  return tests.flatMap((test) => [test.output, ...Object.values(test.artifacts ?? {})])
+}
+
+function evaluatorText(plan?: ScoringPlan) {
+  if (!plan) return []
+  return [
+    ...Object.values(plan.scripts ?? {}),
+    ...plan.criteria.flatMap((rule) => [rule.expected, ...Object.values(rule.modules ?? {})]),
+    ...controls(plan.tests),
+  ]
+}
+
 function privateCheck(row: Comparison) {
-  return [row.check.label, row.check.purpose, ...check(row)]
+  return [
+    row.check.label,
+    row.check.purpose,
+    ...check(row),
+    ...evaluatorText(row.check.scoring),
+    ...controls(row.review?.controls),
+    ...(row.revisions ?? []).flatMap((prior) => [
+      ...evaluatorText(prior.scoring), prior.pendingScript?.code,
+    ]),
+  ]
 }
 
 // Reinstallation replays successful public checks on the candidate alone.
@@ -127,7 +151,7 @@ function reservedText(run: Run) {
     run.question,
     ...acceptanceText(run.acceptance, run.goal),
     ...[run.validation, ...(run.additionalValidations ?? [])].flatMap((test) =>
-      test ? [test.prompt, test.expected, ...files(test.fileTask)] : [],
+      test ? [test.prompt, test.expected, ...files(test.fileTask), ...evaluatorText(test.scoring)] : [],
     ),
     ...(run.reservedChecks ?? []).flatMap(privateCheck),
     ...(run.rounds ?? []).flatMap((round) => [
@@ -152,10 +176,13 @@ function protectedText(run: Run) {
     run.trial,
     run.expected,
     ...files(run.fileTask),
+    ...evaluatorText(run.scoring),
     ...answer(run.original),
     ...answer(run.candidate),
     ...reservedText(run),
-    ...(run.comparisons ?? []).flatMap(check),
+    ...(run.comparisons ?? []).flatMap((row) => [
+      ...check(row), ...controls(row.review?.controls), ...evaluatorText(row.check.scoring),
+    ]),
     ...(run.attempts ?? []).flatMap((attempt) => [
       ...answer(attempt.answer),
       attempt.verdict?.reason,

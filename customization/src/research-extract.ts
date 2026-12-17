@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process'
 import { constants, realpathSync } from 'node:fs'
 import { open, unlink, type FileHandle } from 'node:fs/promises'
-import { basename, isAbsolute } from 'node:path'
+import { basename } from 'node:path'
 import type { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { MIMEType } from 'node:util'
-import { bubblewrap } from './codex.ts'
+import { nativeBubblewrap } from './sandbox-launcher.ts'
 import { privateContent } from './planner-data.ts'
 
-type Extraction = { raw: string; text: string; mediaType: string; signal: AbortSignal; codexBin?: string }
+type Extraction = { raw: string; text: string; mediaType: string; signal: AbortSignal }
 
 // HTMLParser decodes character references without rendering, resolving external
 // entities or requesting embedded resources. Only the title travels separately.
@@ -147,9 +147,7 @@ async function parse(input: Extraction, raw: FileHandle, output: FileHandle, mim
     return {}
   }
 
-  const codex = input.codexBin ?? process.env.HG_CODEX_BIN
-  const bwrap = process.env.HG_BWRAP_BIN ?? (codex ? bubblewrap(codex) : '/usr/bin/bwrap')
-  if (!isAbsolute(bwrap)) throw new Error()
+  const bwrap = nativeBubblewrap()
   // Pass the already-open, read-only input on stdin. No download directory,
   // host configuration, model credentials or writable host mounts are visible.
   signal.throwIfAborted()

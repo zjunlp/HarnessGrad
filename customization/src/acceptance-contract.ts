@@ -1,8 +1,10 @@
-import type { IndependentDraft } from './task-draft.ts'
+import type { RequirementLink } from '../contract.ts'
+import type { IndependentDraft, Verification } from './task-draft.ts'
 import type { AcceptanceResourcesState } from './acceptance-resources-contract.ts'
 
-export interface AcceptanceCondition {
+export interface AcceptanceCondition extends RequirementLink {
   id: string
+  source?: 'goal' | 'reference'
   requirement: string
   description: string
   method: string
@@ -13,7 +15,8 @@ export interface AcceptanceCondition {
   reason?: string
   proofIds?: string[]
 }
-export const conditionTitle = (c: AcceptanceCondition) => c.requirement + '（' + c.description + '）'
+export const conditionTitle = (c: AcceptanceCondition) =>
+  (c.source === 'reference' ? '【用户指定资料】' : '') + c.requirement + '（' + c.description + '）'
 export interface AcceptanceProof {
   id: string
   // Console link to the operation that produced this proof, excluded from agent context.
@@ -25,6 +28,10 @@ export interface AcceptanceProof {
   detail?: string
   // Set by the service only when it inspected a recorded action by the author.
   authorActivity?: true
+  // Distinguish a catalog original from a comparison with the delivery,
+  // and a file read from the inventory containing the citation list.
+  comparedDelivery?: true
+  citationList?: true
   // Report-only references to the author's already visible materials.
   sourceEvidenceIds?: string[]
   // The Console can request a filtered execution receipt after release.
@@ -38,6 +45,10 @@ export interface AcceptanceCheck {
   script?: string
   expected: string
   stdout?: string
+}
+export interface RevisionItem {
+  id: string
+  cause: 'incorrect' | 'missing' | 'extra' | 'order' | 'format' | 'execution' | 'evidence'
 }
 export interface AcceptanceSpace {
   id: string
@@ -58,7 +69,7 @@ export interface AcceptanceSpace {
   }
   conditions: AcceptanceCondition[]
   proofs: AcceptanceProof[]
-  cases: {
+  cases: (Verification & {
     id: string
     purpose: string
     conditionIds: string[]
@@ -67,10 +78,14 @@ export interface AcceptanceSpace {
     rejections?: { stage: 'input' | 'answer' | 'review'; reason?: string }[]
     comparison?: number
     error?: string
-  }[]
+  })[]
   notes: string[]
   resources?: AcceptanceResourcesState
   summary?: string
+  // An explicit request from the reviewer, separate from the verdict.
+  revision?: RevisionItem[]
+  // Material the author can change while keeping the same installed version.
+  authorBasis?: { source: string; research: string }
   deferred?: string[]
   question?: string
 }

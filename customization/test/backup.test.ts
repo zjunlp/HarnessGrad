@@ -69,6 +69,23 @@ function fixture(t: TestContext) {
   return { root, home, snapshot, restored, env, ok, fail }
 }
 
+test('backups verify raw-only downloads without requiring or inventing a text projection', (t) => {
+  const { home, snapshot, restored, ok, fail } = fixture(t)
+  const dir = 'sources/first-run/aabbccdd'
+  mkdirSync(join(home, dir))
+  writeFileSync(join(home, dir, 'original'), file)
+  const db = new DatabaseSync(join(home, 'customization.sqlite'))
+  const raw = { id: 'aabbccdd', bytes: file.length, sha256: digest(file), extraction: 'unsupported' }
+  db.prepare("UPDATE runs SET data=json_insert(data, '$.sources[#]', json(?))").run(JSON.stringify(raw))
+  db.close()
+  ok('create', snapshot)
+  ok('restore', snapshot, restored)
+  assert.deepEqual(readFileSync(join(restored, dir, 'original')), file)
+  assert.equal(existsSync(join(restored, dir, 'text.txt')), false)
+  writeFileSync(join(home, dir, 'original'), Buffer.alloc(file.length))
+  fail('create', snapshot + '-changed')
+})
+
 test('private snapshot restores records, research, knowledge and both libraries without host configuration', (t) => {
   const { home, snapshot, restored, ok } = fixture(t)
   const databases = ['knowledge.sqlite', 'library/library.sqlite', 'project-library/library.sqlite']

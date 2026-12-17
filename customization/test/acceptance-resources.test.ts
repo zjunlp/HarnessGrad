@@ -10,6 +10,9 @@ import type { Run } from '../contract.ts'
 import type { AcceptanceProof, AcceptanceSpace } from '../src/acceptance-contract.ts'
 import { acceptanceResources, evaluationFile } from '../src/acceptance-resources.ts'
 import type { EvaluationFile, EvaluationMethod } from '../src/acceptance-resources-contract.ts'
+import { researchReference } from '../src/research-review.ts'
+import { consoleSnapshot } from '../src/console-snapshot.ts'
+import type { Runtime } from '../src/config.ts'
 
 const native = { skip: !(process.env.HG_BWRAP_BIN || process.env.HG_CODEX_BIN) && 'Requires Bubblewrap' }
 const model = { apiKey: 'fixture-credential', model: 'offline', baseUrl: 'https://example.org' }
@@ -176,6 +179,22 @@ test('acceptance research checks live private material before any request and is
   assert.match(doc.evidenceId, /^ace-/)
   assert.equal((await session.call('download_source', { url })).id, doc.id)
   const receipt = await session.call('read_source', { id: doc.id })
+  const selected = [receipt.evidenceId]
+  assert.equal(await researchReference(run, t.signal, true), undefined)
+  assert.equal(await researchReference(run, t.signal, false), undefined)
+  await assert.rejects(researchReference(run, t.signal, false, selected))
+  const another = structuredClone(run)
+  another.acceptance!.id = 'elsewhere'
+  await assert.rejects(researchReference(another, t.signal, true, selected))
+  const reference = await researchReference(run, t.signal, true, selected)
+  assert.match(reference!, /public observation/)
+  assert.doesNotMatch(reference!, /hidden-answer|redacted record|red-team-note|author-source/)
+  run.researchCache = { owner: run.id, results: [{
+    job: { id: 'done', tool: 'analyze_python', status: 'done', startedAt: 0 },
+    result: { stdout: 'fixture-stdout-marker' },
+  }] }
+  const snapshot = consoleSnapshot(run, {} as Runtime)
+  assert.doesNotMatch(JSON.stringify(snapshot), /public observation|fixture-stdout-marker|researchCache|ace-/)
   const inspect = (conditionIds: string[]) =>
     session.call('check_evidence', { evidenceId: receipt.evidenceId, conditionIds })
   for (const ids of [[], ['other'], ['C1', 'C1']]) assert.ok((await inspect(ids)).error)

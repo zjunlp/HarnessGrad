@@ -65,6 +65,20 @@ async function localService(t: TestContext) {
     }
     if (path === '/api/customization/status')
       return reply({ available: true, harnesses: [{ id: 'pi', versions: ['1.10.0'] }] })
+    if (path.endsWith('/regrade'))
+      return reply({
+        originalVerdict: { status: 'pass', reason: 'checked' },
+        revisions: [{ reason: body.reason }],
+      })
+    if (path.endsWith('/scored'))
+      return reply({
+        ...fixture,
+        id: 'scored',
+        expected: undefined,
+        exact: undefined,
+        hasScoring: true,
+        validation: { prompt: 'C', hasScoring: true },
+      })
     if (path === '/api/customization/runs') {
       if (!body) return reply([fixture, { ...fixture, id: 'other', projectId: 'other' }])
       if (body.goal === 'conflict') return reply({ message: '重复操作冲突' }, 409)
@@ -146,6 +160,57 @@ test('continue carries forward a clarification but never reuses old criteria on 
   assert.equal(draft.harnessVersion, '0.177.3')
   assert.equal(draft.reference, fixture.reference)
   assert.ok(!('validation' in draft || 'expected' in draft || 'exact' in draft))
+})
+
+test('CLI can submit an attachment-only trial or a named deliverable without a reference file', async (t) => {
+  const { cli, requests } = await localService(t)
+  for (const fileTask of [
+    { inputs: { 'in.txt': 'example' }, outputs: {}, reply: 'required' },
+    { inputs: {}, outputs: {}, deliverables: ['report.csv'], reply: 'forbidden' },
+  ]) {
+    const result = await cli(
+      ['start', '--goal', 'G', '--trial', 'A', '--file-task', '-'],
+      JSON.stringify(fileTask),
+    )
+    assert.equal(result.code, 0, result.stderr)
+    assert.deepEqual(requests.at(-1)?.body?.fileTask, fileTask)
+  }
+  assert.equal((await cli(['start', '--input', '-', '--file-task', '-'], '{}')).code, 1)
+})
+
+test('CLI submits plans, opts into a matching saved plan and requests a separate regrade', async (t) => {
+  const { cli, requests } = await localService(t)
+  const scoring = { criteria: [{ id: 'one', kind: 'text', expected: 'OK', requirement: 'code' }] }
+  const plan = JSON.stringify(scoring)
+  assert.equal((await cli(['start', '--goal', 'G', '--trial', 'A', '--scoring', '-'], plan)).code, 0)
+  assert.deepEqual(requests.at(-1)?.body?.scoring, scoring)
+  assert.equal((await cli(['continue', 'scored', '--answer', 'Blue'])).code, 0)
+  assert.equal(requests.at(-1)?.body?.reuseScoring, true)
+  assert.deepEqual(requests.at(-1)?.body?.validation, { prompt: 'C', reuseScoring: true })
+  assert.equal((await cli(['continue', 'scored', '--trial', 'new'])).code, 0)
+  assert.equal(requests.at(-1)?.body?.reuseScoring, undefined)
+  const input = { comparison: 1, reason: 'changed rule', scoring }
+  const result = await cli(['regrade', 'first', '--input', '-', '--json'], JSON.stringify(input))
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).revisions[0].reason, input.reason)
+  const id = result.stderr.match(/operationId=([a-f0-9-]+)/)?.[1]
+  assert.ok(id)
+  assert.deepEqual(requests.at(-1), {
+    path: '/api/customization/runs/first/regrade',
+    method: 'POST',
+    body: { ...input, operationId: id },
+  })
+  assert.equal((await cli(['regrade', 'first', '--operation-id', id])).code, 0)
+  assert.equal(requests.at(-1)?.path, '/api/customization/runs/first/regrade/' + id)
+  assert.equal(requests.at(-1)?.method, 'GET')
+  assert.equal((await cli(['message', 'first', 'Need more detail', '--operation-id', id])).code, 0)
+  assert.deepEqual(requests.at(-1), {
+    path: '/api/customization/runs/first/messages',
+    method: 'POST',
+    body: { operationId: id, text: 'Need more detail' },
+  })
+  assert.equal((await cli(['regrade', 'first', '--goal', 'x'])).code, 1)
+  assert.equal((await cli(['start', '--input', '-', '--scoring', '-'], plan)).code, 1)
 })
 
 test('status, listing, snapshots, controls and event following share the service socket', async (t) => {

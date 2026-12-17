@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
+import { deliveryPaths } from './file-contract.ts'
 import { comparisonOutcome } from './contrast-contract.ts'
+import { effectiveStatus } from './assessment-score.ts'
+import { sameCheck } from './evidence-overlap.ts'
 import type { Attempt, Comparison } from '../contract.ts'
 import type {
   DiagnosticProbe,
@@ -58,7 +61,12 @@ function positive(value: unknown) {
 export function contrast(value: unknown): ProbeContrast {
   const item = record(value)
   const { expected, alternative } = item
-  if (typeof expected !== 'string' || !expected.trim() || typeof alternative !== 'string' || !alternative.trim())
+  if (
+    typeof expected !== 'string' ||
+    !expected.trim() ||
+    typeof alternative !== 'string' ||
+    !alternative.trim()
+  )
     throw new CheckIssue('请用非空文字说明两种做法。')
   if (expected === alternative) throw new CheckIssue('两种做法相同，请指出会影响结果的区别。')
   return { expected, alternative }
@@ -68,11 +76,7 @@ export function contrast(value: unknown): ProbeContrast {
 // interrupted run can never become a diagnosis or a reviewer input.
 export function publicResult(attempt: Attempt, row: Comparison, index: number) {
   const actual = attempt.comparisons?.[index]
-  if (
-    row.kind === 'development' &&
-    actual?.kind === 'development' &&
-    isDeepStrictEqual(actual.check, row.check)
-  )
+  if (row.kind === 'development' && actual?.kind === 'development' && !actual.error && sameCheck(actual, row))
     return actual
 }
 
@@ -150,17 +154,19 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
     const verdict = attempt ? candidate?.candidateVerdict : row.originalVerdict
     if (!answer || !verdict) return
     const observations: string[] = []
-    let result: TrialDiagnosis['result'] = verdict.status
-    if (!row.check.expected && !row.check.fileTask) result = 'ungraded'
-    else if (
-      candidate &&
-      comparisonOutcome({ ...row, candidate: answer, candidateVerdict: verdict }) === 'conflict'
-    ) {
+    const pair = candidate
+      ? { ...row, candidate: answer, candidateVerdict: verdict, error: candidate.error ?? row.error }
+      : row
+    const outcome = candidate && comparisonOutcome(pair)
+    let result: TrialDiagnosis['result'] =
+      effectiveStatus(pair, attempt ? 'candidate' : 'original') ?? 'uncertain'
+    if (!row.check.expected && !row.check.scoring && !Object.keys(row.check.fileTask?.outputs ?? {}).length)
+      result = 'ungraded'
+    else if (outcome === 'conflict') {
       result = 'uncertain'
-      observations.push(row.check.fileTask ? '相同的交付文件得到了不同判定，需核对评分。' : '相同的文本答案得到了不同判定，需核对评分。')
-    } else if (attempt && row.originalVerdict?.status === 'pass' && verdict.status === 'fail')
-      result = 'regression'
-    else if (attempt && row.originalVerdict?.status === 'fail' && verdict.status === 'pass') result = 'gain'
+      observations.push('评分依据相同却得到了不同的判定，需核对评分。')
+    } else if (outcome === 'loss') result = 'regression'
+    else if (outcome === 'gain') result = 'gain'
     if (row.review && row.review.status !== 'accept') observations.push('案例验题存在疑问，先核对依据。')
     if (answer.skillRead === false) observations.push('未确认组件加载或调用，可先核对触发条件。')
     if (answer.skillReads?.length) observations.push('记录到加载、读取或调用 ' + answer.skillReads.join('、'))
@@ -177,7 +183,7 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
         )
     }
     if (row.check.fileTask) {
-      const missing = Object.keys(row.check.fileTask.outputs).filter(
+      const missing = deliveryPaths(row.check.fileTask).filter(
         (path) => !Object.hasOwn(answer.artifacts ?? {}, path),
       )
       if (missing.length) observations.push('缺少交付文件 ' + missing.join('、'))

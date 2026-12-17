@@ -1,3 +1,4 @@
+import { withThinking } from './thinking.ts'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -95,6 +96,7 @@ export async function openRelay(
         return res.writeHead(400).end()
       if (wire === 'openai-responses') body.store = false
       if (isDone?.()) return res.writeHead(409).end()
+      const payload = withThinking(body, model, wire, 'pi')
       const response = await fetch(endpoint, {
         method: 'POST',
         signal: active,
@@ -104,7 +106,7 @@ export async function openRelay(
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
         },
-        body: JSON.stringify(hosted ? nativeRequest(hosted, body) : body),
+        body: JSON.stringify(hosted ? nativeRequest(hosted, payload) : payload),
       })
       if (!response.ok || !response.body) {
         await response.body?.cancel()
@@ -125,7 +127,12 @@ export async function openRelay(
     wire,
     profile: native && canRequestNative(native.state) ? native.provider : undefined,
     hosted: hosted?.provider,
-    model: { model: model.model, baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: token },
+    model: {
+      model: model.model,
+      thinkingLevel: model.thinkingLevel,
+      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+      apiKey: token,
+    },
     close() {
       done.abort()
       server.close()

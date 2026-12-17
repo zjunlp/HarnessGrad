@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Check } from '../contract.ts'
+import type { Check, EvaluationProtocol } from '../contract.ts'
 import { NeedsClarification } from '../src/checks.ts'
+import { SubmissionIssue } from '../src/planner.ts'
+import { numbered } from '../src/protocol.ts'
 import { createTask, reviewTask } from '../src/task-review.ts'
 
 const input = {
@@ -29,6 +31,12 @@ const accepted = {
   format: 'accept',
 }
 const noCall = async () => assert.fail('unexpected model call')
+const counterexample = (dimension: string) => ({
+  dimension,
+  basis: { source: dimension === 'independence' ? 'previous/1/prompt' : 'reference', lines: [1] },
+  excerpt: { source: dimension === 'answer' ? 'expected' : 'prompt', lines: [1] },
+  conflict: '私有验题记录，退款未完成时不能按已完成处理。',
+})
 
 test('separate author and reviewer receive minimal inputs and preserve usage and cancellation hooks', async () => {
   const usage: number[] = []
@@ -56,7 +64,18 @@ test('separate author and reviewer receive minimal inputs and preserve usage and
   const request = { ...review, ...extra, check: { ...created, transcript: 'private' } }
   const result = await reviewTask(request, async ({ context, signal, onUsage, tool }) => {
     const { goal, reference, previous } = input
-    assert.deepEqual(context, { goal, reference, check, userProvided: false, previous })
+    assert.deepEqual(context, {
+      sources: {
+        goal: numbered(goal),
+        reference: numbered(reference),
+        prompt: numbered(check.prompt),
+        expected: numbered(check.expected),
+        'previous/1/prompt': numbered(previous[0]),
+      },
+      purpose: check.purpose,
+      match: check.match,
+      userProvided: false,
+    })
     assert.equal(tool.name, 'submit_task_review')
     assert.deepEqual(tool.parameters.required, Object.keys(accepted))
     assert.equal(signal, task.signal)
@@ -68,23 +87,91 @@ test('separate author and reviewer receive minimal inputs and preserve usage and
   assert.doesNotMatch(JSON.stringify(result), /1067|7032|私有|丙|private/)
 })
 
-test('novel coverage is an optional finding within the actual coverage of the reviewed case', async () => {
+test('the protocol is shared by derivation and review, never by the input author', async () => {
+  const protocol: EvaluationProtocol = {
+    scenario: 'retained',
+    basis: 'inferred',
+    information: '日常请求不附私有规则。',
+    requirements: [{ id: 'R1', source: 'reference', quote: input.reference, comparison: '按优先级判定' }],
+  }
+  const actual = await createTask({ ...task, protocol }, async ({ context, tool }) => {
+    if (tool.name === 'submit_input') {
+      assert.doesNotMatch(JSON.stringify(context), /protocol|私有规则|丙/)
+      return { prompt: check.prompt }
+    }
+    assert.partialDeepStrictEqual(context, { protocol })
+    return { check }
+  })
+  assert.deepEqual(actual, check)
+  await reviewTask({ ...review, check: actual, protocol }, async ({ context }) => {
+    assert.partialDeepStrictEqual(context, { protocol })
+    return accepted
+  })
+})
+
+test('a generated exact comparison can only cite literal user text from the goal or reference', async () => {
+  const basis = '输出必须逐字一致，包括空白和换行。'
+  const exact = { ...review, check: { ...check, match: 'exact' as const } }
+  for (const userText of [{ goal: basis }, { reference: input.reference + basis }]) {
+    const res = await reviewTask({ ...exact, ...userText }, async ({ tool }) => {
+      assert.ok(Object.hasOwn(tool.parameters.properties as object, 'literalBasis'))
+      return { ...accepted, literalBasis: basis }
+    })
+    assert.equal(res.literalBasis, basis)
+  }
+  for (const literalBasis of [basis, undefined, ' ', check.expected, check.prompt]) {
+    const res = await reviewTask(exact, async () => ({ ...accepted, literalBasis }))
+    assert.equal(res.status, 'accept')
+    assert.equal(res.literalBasis, undefined)
+  }
+  const external = await reviewTask(
+    { ...exact, reference: input.reference + basis, userReference: input.reference },
+    async () => ({ ...accepted, literalBasis: basis }),
+  )
+  assert.equal(external.literalBasis, undefined)
+  for (const example of [{ ...exact, userProvided: true }, review]) {
+    await reviewTask(example, async ({ tool }) => {
+      assert.ok(!Object.hasOwn(tool.parameters.properties as object, 'literalBasis'))
+      return accepted
+    })
+  }
+})
+
+test('independence and exploration each select a subset of the actual coverage', async () => {
   const requirements = ['按状态标记', '保留编号']
   const task = { ...review, kind: 'validation', requirements }
   const mixed = await reviewTask(task, async ({ tool }) => {
     assert.ok((tool.parameters.required as string[]).includes('novelCoverage'))
-    return { ...accepted, covers: [1, 2], novelCoverage: [1] }
+    assert.ok((tool.parameters.required as string[]).includes('independentCoverage'))
+    return { ...accepted, covers: [1, 2], independentCoverage: [2], novelCoverage: [1] }
   })
   assert.deepEqual(mixed.novelCoverage, [requirements[0]])
+  assert.deepEqual(mixed.independentCoverage, [requirements[1]])
   assert.deepEqual(mixed.covers, requirements)
-  const known = await reviewTask(task, async () => ({ ...accepted, covers: [1, 2], novelCoverage: [] }))
+  const known = await reviewTask(task, async () => ({
+    ...accepted,
+    covers: [1, 2],
+    independentCoverage: [1, 2],
+    novelCoverage: [],
+  }))
   assert.equal(known.status, 'accept')
   assert.deepEqual(known.covers, requirements)
   assert.deepEqual(known.novelCoverage, [])
+  assert.deepEqual(known.independentCoverage, requirements)
+  for (const invalid of [
+    { covers: [1], novelCoverage: [] },
+    { covers: [1], novelCoverage: [], independentCoverage: [2] },
+    { covers: [1], novelCoverage: [], independentCoverage: [1], independence: 'revise' },
+  ])
+    await assert.rejects(
+      reviewTask(task, async () => ({ ...accepted, ...invalid })),
+      SubmissionIssue,
+    )
   await assert.rejects(
     reviewTask(task, async () => ({
       ...accepted,
       covers: [1],
+      independentCoverage: [],
       novelCoverage: [2],
     })),
     /必须属于/,
@@ -142,11 +229,17 @@ test('review sees the original differences and distinguishes a new boundary from
   ]) {
     const current = { ...review, previous: [previous], check: { ...check, prompt } }
     const verdict = await reviewTask(current, async ({ context }) => {
-      assert.partialDeepStrictEqual(context, { previous: [previous], check: current.check })
+      assert.partialDeepStrictEqual(context, {
+        sources: { 'previous/1/prompt': numbered(previous), prompt: numbered(prompt) },
+      })
       return accepted
     })
     assert.equal(verdict.status, 'accept')
-    const overlap = await reviewTask(current, async () => ({ ...accepted, independence: 'revise' }))
+    const overlap = await reviewTask(current, async () => ({
+      ...accepted,
+      independence: 'revise',
+      counterexample: counterexample('independence'),
+    }))
     assert.equal(overlap.status, 'revise')
   }
 })
@@ -157,47 +250,127 @@ test('literal text and headings in raw material reach review, which can reject a
     ['提取开头两行', '一\n二\n三', '一\n二'],
     ['提取访谈时间', 'Question: 何时出发？\nAnswer: 明天九点', '明天九点'],
   ]) {
-    const created = await createTask(
-      { ...task, goal, resumeInput: { prompt } },
-      async () => ({ check: { ...check, expected } }),
-    )
+    const created = await createTask({ ...task, goal, resumeInput: { prompt } }, async () => ({
+      check: { ...check, expected },
+    }))
     assert.equal(created.prompt, prompt)
     assert.equal(created.expected, expected)
-    assert.equal((await reviewTask({ ...review, goal, check: created }, async () => accepted)).status, 'accept')
+    assert.equal(
+      (await reviewTask({ ...review, goal, check: created }, async () => accepted)).status,
+      'accept',
+    )
   }
   const hinted = { ...check, prompt: check.prompt + '\n参考答案：' + check.expected }
-  const result = await reviewTask({ ...review, check: hinted }, async () => ({ ...accepted, prompt: 'revise' }))
+  const result = await reviewTask({ ...review, check: hinted }, async () => ({
+    ...accepted,
+    prompt: 'revise',
+    counterexample: counterexample('prompt'),
+  }))
   assert.equal(result.status, 'revise')
 })
 
 test('any semantic, evidence, answer, format or independence defect prevents acceptance without leaking reviewer text', async () => {
   for (const field of Object.keys(accepted)) {
-    const decision = { ...accepted, [field]: 'revise', reason: check.prompt, question: check.expected }
+    const decision = {
+      ...accepted,
+      [field]: 'revise',
+      reason: check.prompt,
+      question: check.expected,
+      counterexample: counterexample(field),
+    }
     const result = await reviewTask(review, async () => decision)
     assert.equal(result.status, 'revise')
     assert.equal(result.question, undefined)
     assert.doesNotMatch(result.reason, /1067|丙/)
+    assert.deepEqual(result.counterexample, {
+      ...decision.counterexample,
+      basis: field === 'independence' ? input.previous[0] : input.reference,
+      excerpt: field === 'answer' ? check.expected : check.prompt,
+    })
     const user = await reviewTask({ ...review, userProvided: true }, async () => decision)
     assert.equal(user.status, 'clarify')
     assert.ok(user.question)
-    assert.doesNotMatch(JSON.stringify(user), /1067|丙/)
+    assert.doesNotMatch(JSON.stringify(user), /1067|丙|私有验题/)
   }
 })
 
+test('a reviewer cannot discard an answer with a missing, invented or mismatched counterexample', async () => {
+  const valid = counterexample('answer')
+  for (const invalid of [
+    undefined,
+    {},
+    'wrong',
+    { ...valid, conflict: ' ' },
+    { ...valid, basis: 'private invented' },
+    { ...valid, basis: { source: 'expected', lines: [1] } },
+    { ...valid, basis: { source: 'previous/1/prompt', lines: [1] } },
+    { ...valid, excerpt: { source: 'prompt', lines: [1] } },
+    { ...valid, excerpt: { source: 'unknown', lines: [1] } },
+    ...[[], [0], [1, 2], [1.5], ['1']].map((lines) => ({ ...valid, excerpt: { source: 'expected', lines } })),
+    { ...valid, excerpt: 'private invented' },
+    counterexample('format'),
+  ]) {
+    await assert.rejects(
+      reviewTask(review, async () => ({ ...accepted, answer: 'revise', counterexample: invalid })),
+      (error) => error instanceof SubmissionIssue && !/1067|private|私有/.test(error.message),
+    )
+  }
+  await assert.rejects(
+    reviewTask(review, async () => ({ ...accepted, counterexample: valid })),
+    SubmissionIssue,
+  )
+})
+
+test('review chooses an actual problem at the highest priority and cites contiguous original lines', async () => {
+  const expected = '标题\n  1067  丙\r\n\r\n  1068  甲  \n'
+  const request = { ...review, check: { ...check, expected } }
+  const issues = { ...accepted, answer: 'revise', format: 'revise' }
+  const format = { ...counterexample('format'), excerpt: { source: 'expected', lines: [2, 4] } }
+  const result = await reviewTask(request, async () => ({ ...issues, counterexample: format }))
+  assert.equal(result.revise, 'answer')
+  assert.equal(result.counterexample?.dimension, 'format')
+  assert.equal(result.counterexample?.excerpt, '  1067  丙\r\n\r\n  1068  甲  ')
+  const mixed = { ...issues, evidence: 'revise', information: 'revise' }
+  const problem = { ...mixed, counterexample: counterexample('information') }
+  const input = await reviewTask(request, async () => problem)
+  assert.equal(input.status, 'revise')
+  assert.equal(input.revise, undefined)
+  assert.equal(input.counterexample?.dimension, 'information')
+  const clarify = { ...problem, evidence: 'clarify', information: 'clarify' }
+  assert.equal((await reviewTask(request, async () => clarify)).status, 'clarify')
+  for (const decision of [
+    { ...issues, counterexample: { ...format, excerpt: { source: 'expected', lines: [3] } } },
+    { ...mixed, counterexample: format },
+    { ...problem, evidence: 'clarify' },
+  ])
+    await assert.rejects(
+      reviewTask(request, async () => decision),
+      SubmissionIssue,
+    )
+})
+
 test('unresolved business ambiguity takes precedence and a copied question is withheld', async () => {
-  const decision = { ...accepted, prompt: 'revise', evidence: 'clarify' }
+  const decision = {
+    ...accepted,
+    prompt: 'revise',
+    evidence: 'clarify',
+    counterexample: counterexample('evidence'),
+  }
   const question = '退款和发货冲突时，以哪个状态为准？'
   const result = await reviewTask(review, async () => ({ ...decision, question }))
   assert.equal(result.status, 'clarify')
   assert.equal(result.question, question)
-  for (const copied of [check.prompt, check.expected, '１０６７  丙', input.previous[0]]) {
+  const multiline = { ...review, check: { ...check, expected: '标题\n' + check.expected + '\n末行' } }
+  const quoted = await reviewTask(multiline, async () => ({ ...decision, question: '确认 [2] 1067 丙？' }))
+  assert.doesNotMatch(JSON.stringify(quoted), /1067|丙/)
+  for (const copied of [check.prompt, check.expected, '１０６７  丙', input.previous[0], input.reference]) {
     const withheld = await reviewTask(review, async () => ({
       ...decision,
       question: '确认 ' + copied + '？',
     }))
     assert.equal(withheld.status, 'clarify')
     assert.ok(withheld.question)
-    assert.doesNotMatch(JSON.stringify(withheld), /1067|7032|丙/)
+    assert.doesNotMatch(JSON.stringify(withheld), /1067|7032|丙|私有验题/)
   }
 })
 
@@ -247,7 +420,7 @@ test('pre-cancelled and late replies do not produce checks or approvals', async 
 
 test('a disguised replay of a private user case can be scored but cannot count as independent', async () => {
   const request = { ...review, kind: 'validation', userProvided: true }
-  const overlap = { ...accepted, independence: 'clarify' }
+  const overlap = { ...accepted, independence: 'clarify', counterexample: counterexample('independence') }
   const observed = await reviewTask(request, async () => overlap)
   assert.equal(observed.status, 'overlap')
   assert.equal((await reviewTask(request, async () => ({ ...overlap, answer: 'revise' }))).status, 'clarify')

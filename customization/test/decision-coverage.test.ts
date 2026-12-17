@@ -121,9 +121,23 @@ test('only behavior and legacy coverage get case warnings, including in mixed re
     assert.match(summary.limitations.join(''), /2 项行为要求只在已有场景核对过/)
     const filesOnly = summarize([trial], 'independent', [{ ...linked, kinds: ['artifact'] }])
     assert.equal(filesOnly.decision, 'review')
-    assert.match(filesOnly.limitations.join(''), /未用新任务验证/)
+    assert.match(filesOnly.limitations.join(''), /核对范围限于所列实物或记录/)
     assert.doesNotMatch(filesOnly.limitations.join(''), /只在已有场景核对过/)
   }
+})
+
+test('verified non-behavior conditions need no invented task but cannot hide a counterexample', () => {
+  const coverage = [{ ...linked, kinds: ['source', 'artifact', 'execution'] }] satisfies RequirementCoverage[]
+  const inspected = resultSummary([], 'independent', coverage)
+  assert.equal(inspected.assessment.fulfillment, 'met')
+  assert.equal(inspected.assessment.comparison, 'inconclusive')
+  assert.equal(inspected.decision, 'review')
+  const failed = { ...trial, candidateVerdict: { status: 'fail' as const, reason: 'wrong' } }
+  assert.equal(resultSummary([failed], 'independent', coverage).assessment.fulfillment, 'unmet')
+  const pending = { ...trial, candidateVerdict: undefined }
+  assert.equal(resultSummary([pending], 'independent', coverage).assessment.fulfillment, 'unverified')
+  const behavior = [{ ...linked, kinds: ['behavior'] }] satisfies RequirementCoverage[]
+  assert.equal(resultSummary([], 'independent', behavior).assessment.fulfillment, 'unverified')
 })
 
 test('unrelated independent improvement cannot supply evidence for another condition', () => {
@@ -134,5 +148,5 @@ test('unrelated independent improvement cannot supply evidence for another condi
   assert.equal(resultSummary([trial, unrelated]).decision, 'review')
   assert.equal(resultSummary([trial, unrelated], 'independent', [linked]).decision, 'review')
   const checked = { ...linked, checks: [2], independent: [2] }
-  assert.equal(resultSummary([trial, unrelated], 'independent', [checked]).decision, 'recommend')
+  assert.equal(resultSummary([trial, unrelated], 'independent', [checked]).decision, 'review')
 })

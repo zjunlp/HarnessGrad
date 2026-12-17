@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import type { ResearchJob } from '../contract.ts'
+import type { ResearchCache, ResearchJob } from '../contract.ts'
 import type { AgentTool } from './planner.ts'
+import { researchSecret } from './research-privacy.ts'
 
 export type CancellableTool = Omit<AgentTool, 'execute'> & {
   execute: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
@@ -8,7 +9,14 @@ export type CancellableTool = Omit<AgentTool, 'execute'> & {
 // The listener can project a settled result onto the originating author step.
 // The job itself never contains a query, parameters or tool output.
 export type JobListener = (job: ResearchJob, result?: unknown, query?: unknown) => void
-type Options = { signal: AbortSignal; idPrefix?: string; onJob?: JobListener }
+type Options = {
+  signal: AbortSignal
+  idPrefix?: string
+  onJob?: JobListener
+  cache?: ResearchCache
+  runId?: string
+  restore?: (job: ResearchJob, value: unknown) => unknown
+}
 type Pending = { job: ResearchJob; cancel: AbortController; settled: Promise<void>; result?: unknown }
 const waitMs = {
   type: 'integer',
@@ -16,7 +24,7 @@ const waitMs = {
   maximum: 2 ** 31 - 1,
   description: '最多等待的毫秒数。0 立即返回。',
 }
-const id = { type: 'string', description: '本次会话中的后台任务编号。' }
+const id = { type: 'string', description: '本次工作区中的后台任务编号。' }
 
 function invalidWait(value: unknown) {
   return (
@@ -31,10 +39,55 @@ function failed(result: unknown) {
   )
 }
 
-// Each operation gets its own cancellation signal. Keep settled results local
-// to this session so a quick poll cannot discard a late answer.
+// Save only tool results, never request arguments, stderr or incomplete output.
+// The private cache is written before onJob persists the terminal job status.
+function retain(job: ResearchJob, value: unknown) {
+  if (!value || typeof value !== 'object' || researchSecret(value)) return
+  if (job.status === 'error' && !('error' in value)) return { error: '上次计算未完成，未保存部分输出。' }
+  const fields =
+    job.status === 'error'
+      ? ['error', 'access', 'routes']
+      : job.tool === 'analyze_python'
+        ? ['ok', 'stdout', 'evidenceId', 'file']
+        : job.tool === 'search_web' || job.tool === 'search_public_web'
+          ? ['provider', 'results', 'nextOffset', 'related']
+          : [
+              'id',
+              'title',
+              'url',
+              'filename',
+              'mediaType',
+              'charset',
+              'bytes',
+              'excerpt',
+              'accessedAt',
+              'sha256',
+              'textSha256',
+              'access',
+              'extraction',
+              'path',
+              'text_path',
+              'evidenceId',
+              'note',
+            ]
+  return structuredClone(Object.fromEntries(Object.entries(value).filter(([k]) => fields.includes(k))))
+}
+
 export function researchJobs(input: Options) {
   const jobs = new Map<string, Pending>()
+  const archive = input.cache
+  if (archive && (!input.runId || input.runId !== archive.owner)) throw new Error('研究任务不属于本工作区。')
+  for (const { job, result } of archive?.results ?? []) {
+    if (job.status !== 'done' && job.status !== 'error') continue
+    const saved = retain(job, result)
+    if (!saved || !!input.idPrefix !== job.id.startsWith('ace-')) continue
+    jobs.set(job.id, {
+      job: { ...job },
+      cancel: new AbortController(),
+      settled: Promise.resolve(),
+      result: input.restore ? input.restore(job, saved) : saved,
+    })
+  }
   const foreground = new Set<Promise<unknown>>()
   const ending = new AbortController()
   const signal = AbortSignal.any([input.signal, ending.signal])
@@ -104,6 +157,10 @@ export function researchJobs(input: Options) {
             if (job.status === 'error') item.result = { error: '研究任务未完成，未获取可用结果。' }
           }
           job.endedAt = Date.now()
+          if (archive && job.status !== 'cancelled') {
+            const result = retain(job, item.result)
+            if (result) (archive.results ??= []).push({ job: { ...job }, result })
+          }
           input.onJob?.({ ...job }, item.result, args.query)
         })()
         return report(item, typeof ms === 'number' ? ms : 0)
@@ -114,34 +171,33 @@ export function researchJobs(input: Options) {
   const controls: AgentTool[] = [
     {
       name: 'list_research_jobs',
-      description: '列出本会话全部后台检索、下载和计算任务的编号与状态。用 wait_research_job 读取结果。',
+      description:
+        '列出本工作区的后台检索、下载和计算任务，含恢复后的已完成记录。用 wait_research_job 读取结果。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       async execute() {
         signal.throwIfAborted()
         return { jobs: Array.from(jobs.values(), ({ job }) => ({ ...job })) }
       },
     },
-    ...[false, true].map(
-      (cancel): AgentTool => ({
-        name: cancel ? 'cancel_research_job' : 'wait_research_job',
-        description: cancel
-          ? '取消指定的后台任务。已完成的结果不受影响。'
-          : '读取后台任务的状态和结果。默认等到完成，waitMs=0 只检查当前状态。',
-        parameters: {
-          type: 'object',
-          required: ['id'],
-          properties: cancel ? { id } : { id, waitMs },
-          additionalProperties: false,
-        },
-        async execute({ id, waitMs: ms }) {
-          signal.throwIfAborted()
-          const item = typeof id === 'string' && jobs.get(id)
-          if (!item || invalidWait(ms)) return { error: '请检查本会话的任务编号和等待时间。' }
-          if (cancel && item.job.status === 'running') item.cancel.abort()
-          return report(item, !cancel && typeof ms === 'number' ? ms : undefined)
-        },
-      }),
-    ),
+    ...[false, true].map((cancel): AgentTool => ({
+      name: cancel ? 'cancel_research_job' : 'wait_research_job',
+      description: cancel
+        ? '取消指定的后台任务。已完成的结果不受影响。'
+        : '读取后台任务的状态和结果。默认等到完成，waitMs=0 只检查当前状态。',
+      parameters: {
+        type: 'object',
+        required: ['id'],
+        properties: cancel ? { id } : { id, waitMs },
+        additionalProperties: false,
+      },
+      async execute({ id, waitMs: ms }) {
+        signal.throwIfAborted()
+        const item = typeof id === 'string' && jobs.get(id)
+        if (!item || invalidWait(ms)) return { error: '请检查本会话的任务编号和等待时间。' }
+        if (cancel && item.job.status === 'running') item.cancel.abort()
+        return report(item, !cancel && typeof ms === 'number' ? ms : undefined)
+      },
+    })),
   ]
 
   async function close() {

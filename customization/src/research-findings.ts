@@ -3,7 +3,7 @@ import type { ResearchFinding, Source } from '../contract.ts'
 import type { AnalysisFile } from './analysis-tool.ts'
 import type { AgentTool } from './planner.ts'
 import { firstSentence, modelEvidence, type AnalysisEvidence } from './research-evidence.ts'
-import { checkResearchFile, passage } from './research-files.ts'
+import { checkResearchFile, hasProjection, passage } from './research-files.ts'
 import { researchSecret } from './research-privacy.ts'
 
 type Options = {
@@ -84,7 +84,7 @@ export function researchFindings(input: Options) {
         if (!id) continue
         if (!runId) return broken
         await checkResearchFile(runId, file, signal)
-        if (!sha256 || !textSha256)
+        if (!sha256 || (hasProjection(file) && !textSha256))
           return { status: 'incomplete', error: '旧记录缺少文件摘要，请重新取得材料。' } as const
         originals.push({ id, title, url, accessedAt, sha256, textSha256 })
       }
@@ -103,12 +103,15 @@ export function researchFindings(input: Options) {
             length < 0)
         )
           return broken
-        const read = await passage(runId!, source, range ? offset : 0, range ? length : undefined, signal)
-        if (firstSentence(read.text) !== item.excerpt) return broken
-        if (range) {
-          if (Buffer.byteLength(read.text) !== length) return broken
-          text = read.text
-        } else if (source.excerpt !== item.excerpt) return broken
+        if (!range && source.excerpt !== item.excerpt) return broken
+        if (range || item.excerpt) {
+          const read = await passage(runId!, source, range ? offset : 0, range ? length : undefined, signal)
+          if (firstSentence(read.text) !== item.excerpt) return broken
+          if (range) {
+            if (Buffer.byteLength(read.text) !== length) return broken
+            text = read.text
+          }
+        }
       }
     } catch {
       signal.throwIfAborted()
