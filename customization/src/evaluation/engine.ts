@@ -22,7 +22,7 @@ import {
 import { runScript } from './script.ts'
 import type { Control, Criterion, Finding, GradingRecord, ScoringPlan } from './types.ts'
 
-export type GradingContext = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> & {
+export type GradingContext = Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'> & {
   grade?: typeof grade
   receipts?: Execution[]
   verifySaved?: () => void
@@ -120,6 +120,7 @@ async function judge(method: Criterion, task: Check, answers: Answer[], ctx: Gra
         model: ctx.model,
         signal: ctx.signal,
         onUsage: ctx.onUsage,
+        onMetrics: ctx.onMetrics,
         check,
         outputs,
       })
@@ -223,6 +224,7 @@ async function run(check: Check, answers: Answer[], ctx: GradingContext, ids?: s
         model: ctx.model,
         signal: ctx.signal,
         onUsage: ctx.onUsage,
+        onMetrics: ctx.onMetrics,
       })
     : []
   if (outputs.length !== verdicts.length) throw new SubmissionIssue('未收到完整的检查结果。')

@@ -16,7 +16,7 @@ type Options = {
   baseline?: Skill[]
   readOriginal?: (catalogId: string) => Skill | undefined
   space: AcceptanceSpace
-  request: Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
+  request: Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'>
   log: (text: string) => void
 }
 type Result =

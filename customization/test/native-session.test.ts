@@ -92,6 +92,7 @@ async function harness(t: TestContext, responses: boolean, script: (index: numbe
   }
   const input = {
     instructions: role,
+    hostedSearch: true,
     model,
     signal: AbortSignal.timeout(30_000),
     context: { task: '检查并提交。' },
@@ -393,3 +394,45 @@ test('a truncated Responses reply cannot commit even complete-looking arguments'
   assert.deepEqual(executed, [])
   assert.equal(bodies.length, 1)
 })
+
+for (const responses of [true, false]) {
+  test('multi-turn ' + (responses ? 'Responses' : 'Chat') + ' sessions need explicit search permission', realPi, async (t) => {
+    const { input, bodies, observed } = await harness(t, responses, () => responses ? response(1) : chat(1))
+    const { hostedSearch: _permission, ...privateSession } = input
+    await runSession(privateSession)
+    assert.equal(bodies.length, 1)
+    assert.deepEqual(bodies[0].tools.map(tool => tool.type), ['function', 'function'])
+    assert.doesNotMatch(JSON.stringify(bodies[0]), /web_search|enable_search|search_options|include_tool_usage/)
+    assert.deepEqual(observed, [])
+  })
+}
+
+for (const responses of [true, false]) {
+  test('Pi compacts a long ' + (responses ? 'Responses' : 'Chat') + ' session without a summary model request', realPi, async t => {
+    const script = responses ? response : chat
+    const { input, bodies, executed, observed } = await harness(t, responses, index => {
+      const data = script(index)
+      if (index !== 1) return data
+      return data.replaceAll('finish"', name + '"').replaceAll(/"(input_tokens|prompt_tokens)":12/g, '"$1":7800')
+        .replaceAll('"total_tokens":20', '"total_tokens":7808')
+    })
+    input.tools[0].execute = async ({ item }) => {
+      executed.push(name)
+      return { item, body: 'abc'.repeat(2700) }
+    }
+    const metrics: Partial<import('../contract.ts').PlannerMetrics>[] = []
+    await runSession({
+      ...input, model: { ...input.model, contextWindow: 8192, maxTokens: 2048 },
+      onMetrics(update) { metrics.push(update) },
+    })
+    assert.equal(bodies.length, 3)
+    assert.deepEqual(executed, [name, name, 'finish'])
+    assert.equal(observed.length, 1)
+    assert.ok(metrics.some(m => m.compactions === 1), JSON.stringify(metrics))
+    assert.equal(metrics.some(m => m.compactionFailures), false)
+    const context = JSON.stringify(responses ? bodies[2].input : bodies[2].messages)
+    assert.match(context, /returnedToolCalls/)
+    assert.match(context, /检查并提交/)
+    assert.doesNotMatch(context, /private-source-title|private-query|server_tool_calls/)
+  })
+}

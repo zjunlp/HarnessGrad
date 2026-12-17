@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { json } from 'node:stream/consumers'
-import { pipeline } from 'node:stream/promises'
+import { resolvePlannerProfile, type PlannerProfile } from './planner-model.ts'
+import { forwardPlannerRequest, type RelayAttempt } from './planner-transport.ts'
 import type { Model } from './config.ts'
 import {
   canRequestNative,
@@ -13,6 +14,8 @@ import {
   type ModelBody,
   type WireApi,
 } from './native-search.ts'
+
+export type { RelayAttempt } from './planner-transport.ts'
 
 export function plannerWire(model: Model) {
   const api = wireApi(model.wireApi ?? process.env.HG_CUSTOMIZATION_PI_WIRE_API)
@@ -45,26 +48,83 @@ export function modelEndpoint(baseUrl: string, wire: WireApi = 'openai-completio
   return url
 }
 
+// Only a host-authorized search can add a hosted tool or a vendor search flag.
+// An allowlist here also covers new provider controls that Pi may introduce.
+const fields = new Set([
+  'model', 'messages', 'input', 'stream', 'stream_options', 'store', 'tools', 'include',
+  'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'prompt_cache_options',
+  'thinking', 'enable_thinking', 'reasoning', 'reasoning_effort', 'tool_stream',
+])
+
+function plannerPayload(body: ModelBody, model: Model, wire: WireApi, profile: PlannerProfile, hosted: boolean) {
+  const responses = wire === 'openai-responses'
+  const items = responses ? body.input : body.messages
+  if (
+    body.model !== model.model || body.stream !== true ||
+    Object.keys(body).some((key) => !fields.has(key)) ||
+    !Array.isArray(items) || (responses ? 'messages' in body : 'input' in body) ||
+    !Array.isArray(body.tools) || body.tools.some((tool) => tool?.type !== 'function') ||
+    (body.include && (!Array.isArray(body.include) || body.include.some((field) => field !== 'reasoning.encrypted_content'))) ||
+    items.some(item => item?.type === 'additional_tools' || item?.type === 'tool_search_output' ||
+      (!hosted && (item?.type === 'web_search_call' || item?.server_tool_calls !== undefined)))
+  ) return
+  if (responses || 'store' in body) body.store = false
+  // Pi may impose its own minimum (e.g. 16 for Responses). Never silently
+  // raise a smaller limit supplied by the operator at the last hop.
+  for (const field of ['max_tokens', 'max_completion_tokens', 'max_output_tokens']) {
+    if (!Object.hasOwn(body, field)) continue
+    const value = body[field]
+    if (profile.source.maxTokens === 'fallback') delete body[field]
+    else if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+      body[field] = Math.min(value, profile.maxTokens)
+    else return
+  }
+  // Preserve Pi's provider-specific translation for a verified route. A
+  // provider-managed default must omit the SDK's explicit off instruction.
+  if (profile.source.protocol === 'pi' && model.thinkingLevel && model.thinkingLevel !== 'default')
+    return body
+  return withThinking(body, model, wire, 'pi')
+}
+
+function detail(event: RelayAttempt) {
+  switch (event.failure) {
+    case 'connect': return '无法与模型服务建立连接。'
+    case 'network': return '未收到模型服务的响应头。'
+    case 'http':
+    case 'redirect': return '模型服务返回 HTTP ' + event.status +
+      (event.retryAfterMs === undefined ? '。' : '，建议 ' + Math.ceil(event.retryAfterMs / 1000) + ' 秒后重试。')
+    case 'empty': return '模型服务返回空响应。'
+    case 'stream': return '模型响应流传输中断。'
+    case 'cancelled': return '模型请求已取消。'
+    default: return '连接已结束，Pi 未解析出完整结果。'
+  }
+}
+
+type RelayOptions = { sdk?: string } & (
+  | { kind: 'session'; isDone: () => boolean; hostedSearch?: boolean; onAttempt?: (event: RelayAttempt) => void }
+  | { kind: 'decision'; onAttempt?: (event: RelayAttempt) => void }
+  | { kind: 'probe'; capture: (body: ModelBody) => void }
+)
+
 // The SDK receives only a per-session loopback token. Neither the upstream address
 // nor the real API key enters the child process, its files, or any Pi messages.
 export async function openRelay(
   model: Model,
   endpoint: URL,
   signal: AbortSignal,
-  isDone?: () => boolean,
-  hostedSearch = true,
+  options: RelayOptions,
 ) {
   const wire = plannerWire(model)
   if (endpoint.href !== modelEndpoint(model.baseUrl, wire).href)
     throw new Error('定制模型地址与所选请求协议不匹配。')
+  const profile = await resolvePlannerProfile(model, wire, options.sdk)
   const native =
+    options.kind === 'session' && options.hostedSearch === true &&
     process.env.HG_CUSTOMIZATION_SEARCH_PROVIDER?.trim().toLowerCase() === 'native' &&
     process.env.HG_CUSTOMIZATION_RESEARCH?.trim().toLowerCase() !== 'off'
       ? nativeRoute(model.baseUrl, model.model, wire)
       : undefined
-  // Multi-turn assessment sessions need repeated requests, but their private
-  // evidence must never be forwarded to a provider's hosted search tool.
-  const hosted = hostedSearch && isDone && native && canRequestNative(native.state) ? native : undefined
+  const hosted = native && canRequestNative(native.state) ? native : undefined
   const token = randomUUID()
   const done = new AbortController()
   const active = AbortSignal.any([signal, done.signal])
@@ -72,7 +132,7 @@ export async function openRelay(
   let condition = ''
   const server = createServer(async (req, res) => {
     if (
-      (used && !isDone) ||
+      (used && options.kind !== 'session') ||
       req.method !== 'POST' ||
       req.url !== '/v1' + suffix(wire) ||
       req.headers.authorization !== 'Bearer ' + token
@@ -81,46 +141,27 @@ export async function openRelay(
     used = true
     condition = '请求未通过本地转发检查。'
     try {
-      const body = (await json(req)) as ModelBody
-      if (
-        body.model !== model.model ||
-        body.stream !== true ||
-        !Array.isArray(body.tools) ||
-        body.tools.some((t) => t?.type !== 'function') ||
-        [
-          'previous_response_id',
-          'conversation',
-          'enable_search',
-          'web_search_options',
-          'search_options',
-        ].some((k) => Object.hasOwn(body, k))
-      )
+      const body = plannerPayload((await json(req)) as ModelBody, model, wire, profile, !!hosted)
+      if (!body) return res.writeHead(400).end()
+      // Preflight captures the actual Pi request before any upstream I/O. The
+      // caller owns its separate DNS-checked connection and public test prompt.
+      if (options.kind === 'probe') {
+        options.capture(body)
         return res.writeHead(400).end()
-      if (wire === 'openai-responses') body.store = false
-      if (isDone?.()) return res.writeHead(409).end()
-      const payload = withThinking(body, model, wire, 'pi')
-      condition = '未收到模型服务的响应头。'
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        signal: active,
-        redirect: 'error',
-        headers: {
-          Authorization: 'Bearer ' + model.apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        body: JSON.stringify(hosted ? nativeRequest(hosted, payload) : payload),
-      })
-      if (!response.ok || !response.body) {
-        condition = '模型服务返回 HTTP ' + response.status + (response.ok ? '，响应体为空。' : '。')
-        await response.body?.cancel()
-        return res.writeHead(502).end()
       }
-      condition = '模型响应流传输中断。'
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      await pipeline(response.body, res, { signal: active })
-      condition = '连接已结束，Pi 未解析出完整结果。'
+      await forwardPlannerRequest(res, {
+        endpoint,
+        apiKey: model.apiKey,
+        payload: JSON.stringify(hosted ? nativeRequest(hosted, body) : body),
+        signal: active,
+        isDone: options.kind === 'session' ? options.isDone : undefined,
+        report(event) {
+          condition = detail(event)
+          options.onAttempt?.(event)
+        },
+      })
     } catch {
+      if (res.destroyed || res.writableEnded) return
       if (!res.headersSent) res.writeHead(502)
       res.end()
     }
@@ -131,7 +172,7 @@ export async function openRelay(
   if (!address || typeof address === 'string') throw new Error('无法启动本地模型服务。')
   return {
     wire,
-    profile: native && canRequestNative(native.state) ? native.provider : undefined,
+    profile,
     hosted: hosted?.provider,
     model: {
       model: model.model,

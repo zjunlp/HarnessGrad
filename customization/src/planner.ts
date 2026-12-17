@@ -1,3 +1,7 @@
+import type { PlannerMetrics } from '../contract.ts'
+import type { PlannerProfile } from './planner-model.ts'
+import type { PlannerCheckpoint } from './planner-checkpoint.ts'
+import { plannerSkills, withPlannerResults, type PlannerSkill } from './planner-tools.ts'
 import { fork } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
@@ -7,9 +11,9 @@ import { pathToFileURL } from 'node:url'
 import type { Model } from './config.ts'
 import { dispatchTool, type SessionInput as BaseSession, type WorkerEvent } from './session-tools.ts'
 import { modelJSON, privateContent } from './planner-data.ts'
-import { modelEndpoint, openRelay, plannerWire } from './planner-relay.ts'
+import { modelEndpoint, openRelay, plannerWire, type RelayAttempt } from './planner-relay.ts'
 import { createSubmissionTool, instructions } from './planner-skill.ts'
-import type { NativeProvider, WireApi } from './native-search.ts'
+import type { NativeProvider, WireApi, ModelBody } from './native-search.ts'
 import type { NativeSearchEvent } from './native-events.ts'
 
 export type { AgentTool } from './session-tools.ts'
@@ -36,6 +40,7 @@ export type DecisionInput = {
   instructions: string
   context: unknown
   tool: { name: string; description: string; parameters: Record<string, unknown> }
+  onMetrics?: (update: Partial<PlannerMetrics>) => void
   onUsage?: (usage: DecisionUsage) => void
 }
 
@@ -44,7 +49,9 @@ export type PlannerRequest = Pick<DecisionInput, 'instructions' | 'model'> & {
   finish?: string
   watchModel?: boolean
   wire: WireApi
-  profile?: NativeProvider
+  profile: PlannerProfile
+  checkpoint?: PlannerCheckpoint
+  skills?: PlannerSkill[]
   hosted?: NativeProvider
   sdk: string
   prompt: string
@@ -64,7 +71,7 @@ const failures = {
 // failures must never be presented to the coordinator as evidence about it.
 export class SubmissionIssue extends Error {}
 
-export type PlannerReply = { usage?: DecisionUsage } & (
+export type PlannerReply = { usage?: DecisionUsage; hint?: string } & (
   { result: Record<string, unknown> } | { failure: keyof typeof failures }
 )
 
@@ -92,6 +99,7 @@ async function runWorker(
   cwd: string,
   request: PlannerRequest,
   signal: AbortSignal,
+  onMetrics?: DecisionInput['onMetrics'],
   session?: SessionInput,
 ): Promise<PlannerReply> {
   signal.throwIfAborted()
@@ -106,16 +114,26 @@ async function runWorker(
   let reply: PlannerReply | undefined
   let fatal: { error: unknown } | undefined
   const hosts = new Set<Promise<unknown>>()
+  let unsubscribe: (() => void) | undefined
   const code = await new Promise<number | null>((done) => {
-    // Pi is configured for sequential calls and awaits each reply. A host
-    // exception must stop the worker before it can make another model request.
+    // One listener per worker. Concurrent reads complete in any order.
+    // Only the matching numbered reply can resume a waiting tool.
     worker.on(
       'message',
       async (message: PlannerReply | WorkerEvent | { kind: 'native'; event: NativeSearchEvent }) => {
         if (fatal || signal.aborted) return
         try {
           if (!('kind' in message)) reply = message
+          else if (message.kind === 'metrics') onMetrics?.(message.update)
           else if (!session) throw new Error(failures.startup)
+          else if (message.kind === 'ready') {
+            unsubscribe = session.subscribeNotices?.((notice) => {
+              if (!worker.connected || signal.aborted || session.isDone() || privateContent(notice, session.model.apiKey)) return
+              worker.send({ kind: 'notice', notice }, (error) => {
+                if (error) worker.kill('SIGKILL')
+              })
+            })
+          } else if (message.kind === 'delivered') session.onNoticeDelivered?.(message.id)
           else if (message.kind === 'native') session.onNativeSearch?.(message.event)
           else if (message.kind === 'usage') session.onUsage?.(message.usage)
           else if (message.kind === 'rejected') session.onToolRejection?.(message.hint)
@@ -125,7 +143,7 @@ async function runWorker(
             hosts.add(flight)
             const response = await flight.finally(() => hosts.delete(flight))
             if (worker.connected && !signal.aborted)
-              worker.send(response, (error) => {
+              worker.send({ kind: 'response', id: message.id, ...response }, (error) => {
                 if (error) worker.kill('SIGKILL')
               })
           }
@@ -141,6 +159,7 @@ async function runWorker(
       if (error) worker.kill('SIGKILL')
     })
   })
+  unsubscribe?.()
   // Do not release a paused run while an old tool can still write its state.
   if (!signal.aborted || signal.reason?.name === 'PauseError') await Promise.allSettled(hosts)
   signal.throwIfAborted()
@@ -180,17 +199,30 @@ function prepare(input: Omit<DecisionInput, 'tool'>, definitions: DecisionInput[
   }
 }
 
+function attempts(input: DecisionInput | SessionInput) {
+  return ({ attempt, requestBytes, failure }: RelayAttempt) => input.onMetrics?.({
+    requests: 1,
+    requestBytes,
+    retries: Number(attempt > 1),
+    failures: Number(!!failure),
+  })
+}
+
 export async function runSession(input: SessionInput): Promise<void> {
   const { model, signal, instructions, finish, isDone } = input
   signal.throwIfAborted()
   if (isDone()) return
+  input = withPlannerResults(input)
+  if (privateContent(input.checkpoint, model.apiKey)) throw new Error(failures.startup)
   const endpoint = modelEndpoint(model.baseUrl, plannerWire(model))
   const { tools, prompt } = prepare(input, input.tools)
   if (!tools.some((t) => t.name === finish)) throw new Error('请指定可用的收尾工具。')
   const sdk = await resolveSdk()
   const cwd = await mkdtemp(join(tmpdir(), 'hg-session-'))
   try {
-    const relay = await openRelay(model, endpoint, signal, isDone, input.hostedSearch)
+    const relay = await openRelay(model, endpoint, signal, {
+      kind: 'session', sdk, isDone, hostedSearch: input.hostedSearch, onAttempt: attempts(input),
+    })
     try {
       const reply = await runWorker(
         cwd,
@@ -198,6 +230,8 @@ export async function runSession(input: SessionInput): Promise<void> {
           sdk,
           tools,
           finish,
+          checkpoint: input.checkpoint,
+          skills: plannerSkills(input.tools, model.apiKey),
           watchModel: !!input.onModelActivity,
           prompt,
           wire: relay.wire,
@@ -207,6 +241,7 @@ export async function runSession(input: SessionInput): Promise<void> {
           instructions,
         },
         signal,
+        input.onMetrics,
         input,
       )
       if (isDone()) return
@@ -230,7 +265,7 @@ export async function requestDecision(input: DecisionInput): Promise<Record<stri
   const cwd = await mkdtemp(join(tmpdir(), 'hg-planner-'))
   async function submit(role: string) {
     signal.throwIfAborted()
-    const relay = await openRelay(model, endpoint, signal)
+    const relay = await openRelay(model, endpoint, signal, { kind: 'decision', sdk, onAttempt: attempts(input) })
     try {
       const reply = await runWorker(
         cwd,
@@ -244,7 +279,9 @@ export async function requestDecision(input: DecisionInput): Promise<Record<stri
           instructions: role,
         },
         signal,
+        input.onMetrics,
       )
+      if (reply.usage) onUsage?.(reply.usage)
       if ('failure' in reply && reply.failure === 'provider')
         throw new Error(failures.provider + relay.failureDetail())
       return reply
@@ -255,16 +292,15 @@ export async function requestDecision(input: DecisionInput): Promise<Record<stri
 
   try {
     // Give a schema-invalid call one fresh submission. The malformed arguments,
-    // previous reasoning, and tool validation diagnostics never become context.
+    // previous reasoning and raw diagnostics stay out of the repair prompt.
     let reply = await submit(instructions)
     if ('failure' in reply && reply.failure === 'schema') {
-      if (reply.usage) onUsage?.(reply.usage)
+      input.onMetrics?.({ corrections: 1 })
       reply = await submit(
         instructions +
-          '\n上次提交的参数格式有误。请核对必填字段、类型、取值和数组长度后，只调用一次指定工具。',
+          '\n上次提交的参数格式有误。' + (reply.hint ?? '') + '请核对必填字段、类型、取值和数组长度后，只调用一次指定工具。',
       )
     }
-    if (reply.usage) onUsage?.(reply.usage)
     if ('failure' in reply) {
       if (reply.failure === 'schema' || reply.failure === 'submission')
         throw new SubmissionIssue(failures[reply.failure])
@@ -272,6 +308,38 @@ export async function requestDecision(input: DecisionInput): Promise<Record<stri
     }
     if (privateContent(reply.result, model.apiKey)) throw new Error(failures.submission)
     return reply.result
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+}
+
+// Build the probe with the same SDK and transport transformations as a real
+// decision. The relay captures the request locally, before opening any socket
+// to the provider. The connection tester owns the only upstream request.
+export async function buildPlannerProbe(model: Model, prompt: string, signal: AbortSignal): Promise<ModelBody> {
+  signal.throwIfAborted()
+  const sdk = await resolveSdk()
+  const endpoint = modelEndpoint(model.baseUrl, plannerWire(model))
+  let observed: ModelBody | undefined
+  const cwd = await mkdtemp(join(tmpdir(), 'hg-probe-'))
+  try {
+    const relay = await openRelay(model, endpoint, signal, {
+      kind: 'probe', sdk, capture(body) { observed = body },
+    })
+    try {
+      await runWorker(cwd, {
+        sdk, prompt, wire: relay.wire, profile: relay.profile, model: relay.model,
+        instructions: 'Follow the user’s public connection test instructions.',
+        tools: [{
+          name: 'local_test_function', description: 'Check function calling without executing an action.',
+          parameters: { type: 'object', properties: {}, additionalProperties: false },
+        }],
+      }, signal)
+      if (!observed) throw new Error(failures.startup)
+      return observed
+    } finally {
+      relay.close()
+    }
   } finally {
     await rm(cwd, { recursive: true, force: true })
   }

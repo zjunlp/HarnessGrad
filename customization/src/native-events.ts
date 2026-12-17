@@ -155,5 +155,12 @@ export function nativeTranscript(provider: NativeProvider, { probe = false } = {
     status = undefined
     return result
   }
-  return { feed, restore, finish }
+  // Restoring indices from the pre-compaction projection could attach hosted
+  // results to a different turn. Start a fresh continuation at this boundary.
+  function reset() {
+    chatHistory.clear()
+    responseHistory.clear()
+    next = 0
+  }
+  return { feed, restore, finish, reset }
 }

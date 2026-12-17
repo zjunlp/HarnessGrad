@@ -10,7 +10,7 @@ import { requestDecision, SubmissionIssue, type DecisionInput } from './planner.
 import { effectiveStatus } from './assessment-score.ts'
 import { binary, independentCases, independentRequirements, markFeedbackInputs, needsReplacement } from './evidence-overlap.ts'
 
-type AssessmentInput = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> & {
+type AssessmentInput = Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'> & {
   goal: string
   reference?: string
   publicChecks: Check[]
@@ -44,7 +44,7 @@ function references(value: unknown, total: number) {
 }
 
 export async function planEvidence(input: AssessmentInput, ask = requestDecision): Promise<EvaluationPlan> {
-  const { model, signal, onUsage, goal, reference, publicChecks, generate } = input
+  const { model, signal, onUsage, onMetrics, goal, reference, publicChecks, generate } = input
   signal.throwIfAborted()
   if (publicChecks.some((c) => binary(c.fileTask))) invalid()
   // No validation inputs, actor outputs, past verdicts, or candidate components.
@@ -52,6 +52,7 @@ export async function planEvidence(input: AssessmentInput, ask = requestDecision
     model,
     signal,
     onUsage,
+    onMetrics,
     instructions,
     context: {
       goal,

@@ -403,6 +403,19 @@ export interface ManualRegrade {
   originalVerdict?: Verdict
   candidateVerdict?: Verdict
 }
+export type PlannerMetrics = {
+  requests: number
+  requestBytes: number
+  retries: number
+  failures: number
+  cacheRead: number
+  cacheWrite: number
+  missingUsage: number
+  corrections: number
+  compactions: number
+  compactionFailures: number
+}
+
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion'> {
   trialPlan?: import('./src/case-plan-contract.ts').CasePlan
   responseDigest?: string
@@ -472,6 +485,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   decision?: 'recommend' | 'keep' | 'review' | 'clarify'
   conclusion?: string
   limitations?: string[]
+  plannerMetrics?: PlannerMetrics
   usage?: { calls: number; input: number; output: number }
   actorUsage?: AnswerUsage & { attempts: number; reportedAttempts: number }
   usageByWork?: Partial<Record<Work, NonNullable<Run['usage']>>>

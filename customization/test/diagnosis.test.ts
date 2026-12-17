@@ -233,11 +233,14 @@ test(
     const calls: [string, object][] = [
       ['prepare_trial', {}],
       ['propose_candidate', { reason: 'writer-marker', author: [author], hypothesis: prediction }],
+      ['tool_search', { query: 'review_implementation', limit: 1 }],
       ['review_implementation', { candidate: 1 }],
       ['submit_implementation_review', report],
       ['ask_user', { question: '确认复核条件的适用范围？' }],
+      ['tool_search', { query: 'review_implementation', limit: 1 }],
       ['review_implementation', { candidate: 1 }],
       ['add_probe', { review: 1, finding: 1 }],
+      ['tool_search', { query: 'read_candidate', limit: 1 }],
       ['read_candidate', { candidate: 1, name }],
       [
         'propose_candidate',
@@ -370,7 +373,10 @@ test(
     )
     assert.equal(uses, calls.length)
     assert.equal(requests.length, calls.length)
-    const reviewer = requests[3]
+    for (const [i, [method]] of calls.entries()) {
+      assert.ok(requests[i].tools.some(t => t.function.name === method), method)
+    }
+    const reviewer = requests[calls.findIndex(([name]) => name === 'submit_implementation_review')]
     assert.deepEqual(
       reviewer.tools.map((t) => t.function.name),
       ['submit_implementation_review'],
@@ -384,8 +390,8 @@ test(
     assert.match(JSON.stringify(reviewer), /工单 #0007/)
     assert.doesNotMatch(JSON.stringify(requests), /private-holdout|private-key/)
     assert.doesNotMatch(JSON.stringify(ctx.run), /synthetic-private-|synthetic-fixture-key/)
-    assert.match(JSON.stringify(requests[5].messages), /implementationReviews/)
-    assert.match(JSON.stringify(requests[6].messages), /reused/)
+    assert.match(JSON.stringify(requests[calls.findLastIndex(([tool]) => tool === 'review_implementation')].messages), /implementationReviews/)
+    assert.match(JSON.stringify(requests[calls.findIndex(([tool]) => tool === 'add_probe')].messages), /reused/)
     assert.deepEqual(purposes, [purpose])
     assert.deepEqual(ctx.run.diagnosticProbes, [
       { example: 2, candidate: 1, review: 1, finding: 1, purpose, contrast: finding.contrast },

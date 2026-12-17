@@ -12,6 +12,7 @@ import type { AnalysisFile } from './analysis-tool.ts'
 import { isBase64 } from './file-evaluator.ts'
 import { cleanText, publicText } from './knowledge-filter.ts'
 import type { AgentTool, DecisionInput } from './planner.ts'
+import { methodAccess, type MethodProvider } from './planner-tools.ts'
 import { privateContent } from './planner-data.ts'
 import { researchSession } from './research.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -20,7 +21,7 @@ export type { AcceptanceResourcesState } from './acceptance-resources-contract.t
 type Options = {
   run: Run
   space: AcceptanceSpace
-  request: Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
+  request: Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'>
   log: (text: string) => void
 }
 type Args = Record<string, unknown>
@@ -295,6 +296,15 @@ export function acceptanceResources({ run, space, request, log }: Options) {
 
   const files = () => state.files.map(describeFile)
   const methods = () => state.methods.map(describeMethod)
+  const owned = () => !signal.aborted && run.acceptance === space && space.resources === state &&
+    state.runId === run.id && state.spaceId === space.id && state.projectId === (run.projectId ?? run.id)
+  const privateMethods: MethodProvider = {
+    current: owned,
+    skills: () => [...new Map(state.methods.map((item) => [item.id, item])).values()]
+      .filter((method) => cleanText(method) && !unsafe(method))
+      .map(({ id, version, title }) => ({ scope: 'evaluation', id, version, title })),
+    permission: () => owned,
+  }
   const revision = ({ id, version }: Args) => state.methods.find((m) => m.id === id && m.version === version)
   const local = [
     tool('list_evaluation_files', '列出本轮验收的输入文件及已保存的各版工作文件。', {}, () => ({
@@ -329,10 +339,10 @@ export function acceptanceResources({ run, space, request, log }: Options) {
       methods: methods(),
       applications: state.applications,
     })),
-    tool('read_evaluation_method', '核对指定方法的依据、正文和可选脚本。', target, (args) => {
+    Object.assign(tool('read_evaluation_method', '核对指定方法的依据、正文和可选脚本。', target, (args) => {
       const method = revision(args)
       return method ? { method: { ...method } } : invalid
-    }),
+    }), { [methodAccess]: privateMethods }),
     tool(
       'save_evaluation_method',
       '编写私有验收方法插件。title 名称，body 步骤与边界，basis 依据。可附离线 Python script，变量同 analyze_python。修订时提交原 id、最新 version 和完整新版，旧版可查。禁止粘贴凭据、题目或答案。',

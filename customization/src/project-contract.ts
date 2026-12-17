@@ -9,6 +9,8 @@ export type ProjectMessage = {
   reply?: string
   checkCriteria?: boolean
   revision?: number
+  // An advisory belongs to its original run. A worker enqueue is not a receipt.
+  delivery?: 'pending' | 'delivered' | 'superseded'
 }
 export type Conversation = {
   revision: number

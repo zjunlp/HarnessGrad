@@ -53,12 +53,13 @@ async function decide(
   ask: typeof requestDecision,
 ): Promise<Ruling> {
   const { prompt, expected, match, protocol, requirements = [] } = row.check
-  const { signal, model, onUsage } = request
+  const { signal, model, onUsage, onMetrics } = request
   const rules = userRules(run)
   const { outcome, reason, ruleLines, expectedLines, affected, reconciliation } = await ask({
     signal,
     model,
     onUsage,
+    onMetrics,
     instructions,
     // No proposed correction, tool messages, answers, grades, or candidate identity.
     context: {

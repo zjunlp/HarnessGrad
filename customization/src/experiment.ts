@@ -1,8 +1,11 @@
+import type { PlannerMetrics } from '../contract.ts'
 import { EnvironmentPending, EnvironmentIntegrityError, runWorkspace } from './environments/index.ts'
 import { recoverSubmission, verifySubmission } from './sealed-submission.ts'
 import { DependencyError } from './dependency-runtime.ts'
 import { ActorUnavailable, TrialFailure } from './trial-failure.ts'
-import { inbox, readMessage } from './conversation.ts'
+import { canSupplement, inbox, readMessage, supplements } from './conversation.ts'
+import { plannerSession } from './planner-checkpoint.ts'
+import { publicAdvisory } from './planner-notices.ts'
 import type { ProjectMessage } from './project-contract.ts'
 import {
   digest, execution, lockEnvironment, matchingAnswer, prepareExecution, priorSubmission, retriesExecution,
@@ -149,6 +152,13 @@ export async function runExperiment(
   const request = {
     model: runtime.planner,
     signal,
+    onMetrics: (update: Partial<PlannerMetrics>) => {
+      const totals = (run.plannerMetrics ??= {
+        requests: 0, requestBytes: 0, retries: 0, failures: 0, cacheRead: 0, cacheWrite: 0,
+        missingUsage: 0, corrections: 0, compactions: 0, compactionFailures: 0,
+      })
+      for (const key of Object.keys(totals) as (keyof PlannerMetrics)[]) totals[key] += update[key] ?? 0
+    },
     onUsage: ({ input, output }: { input: number; output: number }) => {
       const usage = (run.usage ??= { calls: 0, input: 0, output: 0 })
       const work = currentActivity()?.work ?? 'planner'
@@ -161,7 +171,18 @@ export async function runExperiment(
       }
     },
   }
-  const checkpoint = async () => {
+  const queueAdvisory = (message: ProjectMessage) => {
+    message.revision = run.conversation!.revision
+    if (canSupplement(run) && publicAdvisory(run, records, request.model.apiKey, message)) {
+      message.delivery = 'pending'
+      message.reply = '等待向本版本主 Agent 投递公开补充。'
+    } else {
+      message.delivery = 'superseded'
+      message.state = 'answered'
+      message.reply = '未转发这条说明。请仅补充公开背景，若需调整要求请明确说明。'
+    }
+  }
+  const processMessages = async () => {
     signal.throwIfAborted()
     const changes: ProjectMessage[] = []
     // Process arrivals during this turn in order before committing a new
@@ -179,11 +200,13 @@ export async function runExperiment(
       signal.throwIfAborted()
       message.reply = result.reply
       if (result.action === 'answer') message.state = 'answered'
+      else if (result.action === 'supplement') queueAdvisory(message)
       else {
         changes.push(message)
         if (result.action === 'confirm') message.checkCriteria = true
       }
-      log('planner', message.state === 'answered' ? '已回复用户' : '已记录需求变更')
+      const status = message.state === 'answered' ? '已回复用户' : '已记录需求变更'
+      log('planner', message.delivery === 'pending' ? '已登记公开补充' : status)
     }
     if (changes.length) {
       if (!advance) throw new Error('等待服务为需求变更创建新版本。')
@@ -191,6 +214,22 @@ export async function runExperiment(
       closed = true
       signal.throwIfAborted()
     }
+  }
+  // Concurrent Pi reads share the same ordered inbox pass, including its
+  // failure. No tool may commit a stale decision while steering is in flight.
+  let processing: Promise<void> | undefined
+  const checkpoint = async (): Promise<void | false> => {
+    signal.throwIfAborted()
+    while (processing || inbox(run).length) {
+      processing ??= Promise.resolve()
+        .then(processMessages)
+        .finally(() => {
+          processing = undefined
+        })
+      await processing
+      signal.throwIfAborted()
+    }
+    if (supplements(run, 'pending').length) return false
   }
   const prior = components(previous)
   const contrast = !!(run.variant || run.omitSkill)
@@ -493,6 +532,9 @@ export async function runExperiment(
         job.endedAt = Date.now()
       }
     run.stage = 'planning'
+    // A pause can span changes to which material is reserved. Recheck pending
+    // messages before any tool is gated on a receipt we cannot safely obtain.
+    for (const message of supplements(run, 'pending')) queueAdvisory(message)
     if (inbox(run).length) await checkpoint()
     const tasks = trials(
       run,
@@ -565,7 +607,7 @@ export async function runExperiment(
       !contrast && (run.policy ?? 'independent') === 'independent' && engines.acceptanceSession
         ? {
             run,
-            session: engines.acceptanceSession,
+            session: plannerSession(run, records, 'acceptance', engines.acceptanceSession),
             environmentRoot: root,
             readOriginal: (catalogId: string) => records.savedComponent(run.id, catalogId),
             deadline,
@@ -630,7 +672,7 @@ export async function runExperiment(
                 beforeChecks: helper?.beforeChecks,
                 run,
                 previous,
-                engines,
+                engines: { ...engines, session: plannerSession(run, records, 'author', engines.session) },
                 request,
                 records,
                 tasks,

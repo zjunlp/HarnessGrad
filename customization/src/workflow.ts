@@ -523,9 +523,17 @@ export class Workflow {
     parent.updatedAt = Date.now()
     const next = this.prepare(continuation(run, updates, this.records.requirements(run)), parent)
     const revision = next.conversation!.revision
-    const messages = thread.messages.map((m) =>
-      updates.includes(m) ? { ...m, state: 'applied' as const, revision } : m,
-    )
+    const messages = thread.messages.map((m) => {
+      if (updates.includes(m)) return { ...m, state: 'applied' as const, revision }
+      if (m.runId === run.id && m.delivery === 'pending')
+        return {
+          ...m,
+          state: 'answered' as const,
+          delivery: 'superseded' as const,
+          reply: '原版本已停止，这条公开补充未确认送达，也未转给新版本。',
+        }
+      return m
+    })
     parent.conversation = { ...thread, nextRunId: next.id, messages }
     next.conversation = { revision, previousRunId: run.id, messages }
     if (updates.some((m) => m.checkCriteria)) {

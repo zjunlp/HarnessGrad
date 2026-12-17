@@ -21,7 +21,7 @@ import type { GenerationProgress, IndependentDraft, ReviewFocus } from './task-d
 
 export type { IndependentDraft } from './task-draft.ts'
 
-export type Request = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
+export type Request = Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'>
 
 export class CheckIssue extends Error {}
 class RejectedTask extends CheckIssue {

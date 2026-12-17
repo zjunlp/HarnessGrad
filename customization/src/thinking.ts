@@ -61,6 +61,24 @@ export function piThinking(level: ThinkingLevel = 'default') {
   return level === 'default' ? 'off' : level === 'on' ? 'high' : level
 }
 
+// Pi constructs assistant/tool history before our relay applies the selected
+// thinking effort. Keep provider-specific history rules out of unrelated IDs.
+export function piChatCompat(model: string): Record<string, unknown> {
+  const name = model.trim().toLowerCase()
+  const deepseek = /^deepseek-/.test(name)
+  const thinkingFormat = deepseek || /^ling-/.test(name) ? 'deepseek'
+    : /^glm-/.test(name) ? 'zai'
+    : /^qwen/.test(name) ? 'qwen' : 'openai'
+  return {
+    supportsStore: false,
+    supportsDeveloperRole: false,
+    supportsReasoningEffort: false,
+    thinkingFormat,
+    ...(deepseek && { requiresReasoningContentOnAssistantMessages: true }),
+    ...(!/^(?:gpt-|o[134](?:-|$))/.test(name) && { maxTokensField: 'max_tokens' }),
+  }
+}
+
 type Selection = { model: string; thinkingLevel?: ThinkingLevel }
 
 export function withThinking<T extends object>(

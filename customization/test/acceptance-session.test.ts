@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +11,8 @@ import { preparation, prepareAcceptance, verifyAcceptance } from '../src/accepta
 import { createPlan } from '../src/case-plan.ts'
 import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { runSession } from '../src/planner.ts'
+import { reviewLibrary } from '../src/research-review.ts'
+import { reviewTask } from '../src/task-review.ts'
 import { requirementLink } from '../src/protocol.ts'
 
 const realPi = {
@@ -156,6 +158,7 @@ test(
     const file = { name: 'acceptance-only.txt', content: '00072' }
     const calls = [
       { name: 'add_conditions', args: { conditions: [condition] } },
+      { name: 'tool_search', args: { query: 'save_evaluation_file' } },
       { name: 'save_evaluation_file', args: file },
       { name: 'submit_assessment', args: { summary: '已准备编号格式检查。', plan } },
       { name: 'acceptance_status', args: {} },
@@ -169,9 +172,9 @@ test(
     assert.equal(run.acceptance.conditions[0].requirement, goal)
     assert.equal(run.acceptance.casePlan?.items[0].id, 'V1')
     assert.equal(run.acceptance.resources?.files[0].content, file.content)
-    checkAcceptanceTurns(bodies, calls.slice(0, 3))
+    checkAcceptanceTurns(bodies, calls.slice(0, 4))
     assert.equal(toolResult(bodies[1], 0).conditions[0].id, run.acceptance.conditions[0].id)
-    assert.equal(toolResult(bodies[2], 1).file.id, run.acceptance.resources?.files[0].id)
+    assert.equal(toolResult(bodies[3], 2).file.id, run.acceptance.resources?.files[0].id)
 
     // The main session can query the same workspace's progress, never its private data.
     const main = preparation(ctx)
@@ -180,6 +183,7 @@ test(
     await runSession({
       ...request,
       instructions: '选择方案。',
+      hostedSearch: true,
       context: { goal },
       finish: 'finish',
       isDone: () => done,
@@ -195,9 +199,9 @@ test(
         },
       ],
     })
-    assert.equal(bodies.length, 5)
-    assert.equal(toolResult(bodies[4], 3).status, 'prepared')
-    for (const body of bodies.slice(3)) {
+    assert.equal(bodies.length, 6)
+    assert.equal(toolResult(bodies[5], 4).status, 'prepared')
+    for (const body of bodies.slice(4)) {
       assert.ok(body.tools.some((tool) => tool.type === 'web_search'))
       assert.ok(body.include?.includes('web_search_call.action.sources'))
       assert.doesNotMatch(JSON.stringify(body), /acceptance-only|00072|已准备编号格式检查|前导零个数|验收只涉及一种格式/)
@@ -446,4 +450,39 @@ test('Pi can repair a nested scorer error from the receipt without retransmittin
   checkAcceptanceTurns(bodies, calls)
   assert.equal(reviewed, 1)
   assert.equal(ctx.run.acceptance?.conditions[0].status, 'failed')
+})
+
+test('text and file reviews can reopen a saved passage without acquiring web search', realPi, async (t) => {
+  const accept = {
+    evidence: 'accept', information: 'accept', independence: 'accept', answer: 'accept', format: 'accept',
+  }
+  const read = { name: 'read_review_context', args: { evidenceId: 'ref1', find: 'second-row' } }
+  const calls = [
+    read, { name: 'submit_task_review', args: { ...accept, prompt: 'accept' } },
+    read, { name: 'submit_file_review', args: accept },
+  ]
+  const { ctx, bodies } = await loopback(t, calls)
+  const library = reviewLibrary(ctx.request.signal)
+  const id = 'abc123'
+  const root = join(process.env.HG_CUSTOMIZATION_DIR!, 'sources', ctx.run.id, id)
+  const data = 'code,value\nsecond-row,00072\n'
+  await mkdir(root, { recursive: true })
+  for (const part of ['original', 'text.txt']) await writeFile(join(root, part), data)
+  library.register('ref1', ctx.run.id, {
+    id, bytes: Buffer.byteLength(data), title: 'sample', url: 'https://example.invalid/saved.csv', excerpt: 'code,value',
+  })
+  const review = { ...ctx.request, goal, reviewLibrary: library, userProvided: true, reference: 'ref1 code,value' }
+  const check = {
+    label: '编号', purpose: '核对编号', prompt: 'private-task-marker', expected: '00072', match: 'rubric' as const,
+  }
+  assert.equal((await reviewTask({ ...review, check })).status, 'accept')
+  const fileTask = { inputs: { 'input.txt': 'private-file-marker' }, outputs: { 'out.txt': '00072' } }
+  assert.equal((await reviewTask({ ...review, check: { ...check, match: 'exact', fileTask } })).status, 'accept')
+  checkAcceptanceTurns(bodies, calls)
+  assert.match(JSON.stringify(bodies[0]), /private-task-marker/)
+  assert.match(JSON.stringify(bodies[2]), /private-file-marker/)
+  for (const index of [0, 2]) {
+    assert.doesNotMatch(JSON.stringify(bodies[index]), /second-row,00072/)
+    assert.match(toolResult(bodies[index + 1], index).text, /second-row,00072/)
+  }
 })

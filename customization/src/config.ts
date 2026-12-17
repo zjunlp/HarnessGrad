@@ -1,6 +1,7 @@
 import { customizationTimeoutMs } from './resource-limits.ts'
 import { createHash } from 'node:crypto'
 import { privateContent } from './planner-data.ts'
+import { plannerLimits } from './planner-model.ts'
 import { searchStatus } from './search-config.ts'
 import { wireApi, type WireApi } from './native-search.ts'
 import { isThinkingLevel, thinkingLevels, type ThinkingLevel } from './thinking.ts'
@@ -12,6 +13,8 @@ import type { Status } from '../contract.ts'
 
 export type Model = {
   wireApi?: WireApi
+  contextWindow?: number
+  maxTokens?: number
   model: string
   baseUrl: string
   apiKey: string
@@ -59,6 +62,7 @@ export function supportsThinking(
 
 export function configuredModels(env: NodeJS.ProcessEnv) {
   const planner = model('HG_CUSTOMIZATION_', env)
+  Object.assign(planner, plannerLimits(env))
   planner.wireApi = wireApi(env.HG_CUSTOMIZATION_PI_WIRE_API)
   return { planner, actor: model('HG_CUSTOMIZATION_ACTOR_', env) }
 }
@@ -112,7 +116,10 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
   // Model names alone do not identify an endpoint. Keep private addresses and
   // rotatable credentials out of run records and calculate this once per config.
   const modelRoute = createHash('sha256')
-    .update(JSON.stringify([planner.baseUrl, planner.wireApi, actor.baseUrl]))
+    .update(JSON.stringify([
+      planner.baseUrl, planner.wireApi, actor.baseUrl,
+      ...(planner.contextWindow || planner.maxTokens ? [planner.contextWindow, planner.maxTokens] : []),
+    ]))
     .digest('hex')
   return { planner, actor, status, timeoutMs, binaries, launchers, modelRoute }
 }

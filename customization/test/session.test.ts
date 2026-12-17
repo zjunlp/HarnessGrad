@@ -26,6 +26,7 @@ async function simulation(
   t: TestContext,
   turns: string[][],
   argumentsFor?: (name: string, payload: Payload) => object,
+  promptTokens?: number[],
 ) {
   const requests: Payload[] = []
   const events: number[] = []
@@ -65,7 +66,7 @@ async function simulation(
       send({ content: '还有一步。' })
       send({}, 'stop')
     }
-    const counters = { prompt_tokens: 16 + index, completion_tokens: 7 }
+    const counters = { prompt_tokens: promptTokens?.[index] ?? 16 + index, completion_tokens: 7 }
     res.end('data: ' + JSON.stringify({ choices: [], usage: counters }) + '\n\ndata: [DONE]\n\n')
   })
   server.listen(0, '127.0.0.1')
@@ -301,4 +302,99 @@ test('an unchanged invalid batch cannot spin silently without dispatching any to
   await assert.rejects(runSession(input), /重复提交相同/)
   assert.equal(requests.length, 2)
   assert.deepEqual(events, [])
+})
+
+test('Pi correlates out-of-order reads and steering while preserving the order of writes', realPi, async t => {
+  const { input, requests, events } = await simulation(t, [
+    ['inspect_trial_execution', 'inspect_trial_execution'],
+    ['prepare_trial', 'prepare_trial'],
+    ['finish'],
+  ])
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const delivered: string[] = []
+  let push: ((notice: import('../src/planner-checkpoint.ts').PlannerNotice) => void) | undefined
+  let detached = false
+  const [item, finish] = input.tools
+  const read = { ...item, name: 'inspect_trial_execution', async execute({ item }: Record<string, unknown>) {
+    if (item === 1) await promise
+    else {
+      push?.({ id: 'notice', mode: 'steer', text: '追加说明：只查看公开案例。' })
+      resolve()
+    }
+    events.push(100 + Number(item))
+    return { item }
+  } }
+  await runSession({
+    ...input,
+    subscribeNotices(send) {
+      push = send
+      return () => { detached = true }
+    },
+    onNoticeDelivered(id) { delivered.push(id) },
+    tools: [read, { ...item, name: 'prepare_trial' }, { ...item, name: 'propose_candidate' }, finish],
+  })
+  assert.deepEqual(events, [102, 101, 1, -1, 2, -2, 10])
+  assert.deepEqual(delivered, ['notice'])
+  assert.equal(detached, true)
+  assert.equal(requests.length, 3)
+  assert.match(JSON.stringify(requests[1].messages), /只查看公开案例/)
+  const replies = requests[1].messages.filter(m => m.role === 'tool')
+  assert.deepEqual(replies.map(r => [r.tool_call_id, JSON.parse(r.content).item]), [['call_0_0', 1], ['call_0_1', 2]])
+})
+
+test('Pi restores the approved checkpoint and acknowledges no queued follow-up after submission', realPi, async t => {
+  const { input, requests } = await simulation(t, [['inspect_item'], ['finish']])
+  const delivered: string[] = []
+  let sendLater: (() => void) | undefined
+  const finish = input.tools[1]
+  const submit = finish.execute
+  finish.execute = (args) => {
+    sendLater?.()
+    return submit(args)
+  }
+  await runSession({
+    ...input,
+    checkpoint: {
+      schema: 1, identity: 'approved-checkpoint', role: 'author', revision: 2,
+      round: 1, candidate: 1, confirmed: { inspect_item: 1 },
+    },
+    subscribeNotices(send) {
+      sendLater = () => send({ id: 'late', mode: 'followUp', text: '后台下载完成' })
+      return () => {}
+    },
+    onNoticeDelivered(id) { delivered.push(id) },
+  })
+  assert.deepEqual(delivered, [])
+  assert.equal(requests.length, 2)
+  assert.match(JSON.stringify(requests[0]), /approved-checkpoint/)
+  assert.match(JSON.stringify(requests[0]), /核对两项记录/)
+})
+
+test('after Pi compaction an author can inspect a previous result without repeating a trial', realPi, async t => {
+  const calls = ['prepare_trial', 'inspect_trial_execution', 'read_session_history', 'finish']
+  const { input, requests } = await simulation(t, calls.map(name => [name]),
+    name => name === 'read_session_history' ? { sequence: 1 } : { item: 1 }, [25, 7800, 85, 100])
+  const [item, finish] = input.tools
+  let trials = 0
+  let compactions = 0
+  await runSession({
+    ...input, model: { ...input.model, contextWindow: 8192, maxTokens: 2048 },
+    onMetrics(delta) { compactions += delta.compactions ?? 0 },
+    tools: [
+      { ...item, name: 'prepare_trial', async execute() {
+        trials++
+        return { planId: 'P1', verdict: { status: 'pass' }, record: 'measured-first-' + 'p'.repeat(7600) }
+      } },
+      { ...item, name: 'inspect_trial_execution', async execute() { return { record: 'z'.repeat(7600) } } },
+      { ...item, name: 'propose_candidate' }, finish,
+    ],
+  })
+  assert.equal(trials, 1)
+  assert.ok(compactions > 0)
+  assert.equal(requests.length, calls.length)
+  const third = requests[2]
+  assert.ok(third.tools.some(t => t.function.name === 'read_session_history'))
+  assert.match(JSON.stringify(third.messages), /latestResults.*P1/)
+  assert.doesNotMatch(JSON.stringify(third.messages), /measured-first-/)
+  assert.match(requests[3].messages.at(-1)!.content, /measured-first-/)
 })

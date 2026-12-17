@@ -11,7 +11,7 @@ import { commandLabel } from './command-label.ts'
 import { localMcpConfig } from './mcp.ts'
 import { piMcpServers, piMcpTool, recordPiMcp, type PiToolResult } from './pi-mcp.ts'
 import { piFlags, piInstallation, piSandbox } from './pi-runtime.ts'
-import { piThinking } from './thinking.ts'
+import { piChatCompat, piThinking } from './thinking.ts'
 
 export { piVersions } from './pi-runtime.ts'
 export { verifyPiInstall } from './pi-verify.ts'
@@ -90,13 +90,7 @@ async function configure(root: string, input: ActorInput, instructions: string |
             id: model,
             name: model,
             reasoning: true,
-            compat: {
-              supportsStore: false,
-              supportsDeveloperRole: false,
-              thinkingFormat: 'zai',
-              supportsReasoningEffort: false,
-              maxTokensField: 'max_tokens',
-            },
+            compat: piChatCompat(model),
           },
         ],
       },

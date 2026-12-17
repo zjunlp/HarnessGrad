@@ -8,7 +8,7 @@ import { deliveryPaths } from './file-contract.ts'
 import { numbered, protocolInstructions, protocolSchema, readProtocol } from './protocol.ts'
 import { requestDecision, SubmissionIssue, type DecisionInput } from './planner.ts'
 
-type Decision = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'>
+type Decision = Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'>
 type Design = Decision & {
   research?: string
   goal: string
@@ -142,7 +142,7 @@ export async function designChecks(
   criteria: string[]
   protocol?: EvaluationProtocol
 }> {
-  const { goal, reference, model, signal, onUsage } = input
+  const { goal, reference, model, signal, onUsage, onMetrics } = input
   signal.throwIfAborted()
   const trial = hasText(input.trial) ? input.trial : undefined
   const expected = hasText(input.expected) ? input.expected : undefined
@@ -152,6 +152,7 @@ export async function designChecks(
     model,
     signal,
     onUsage,
+    onMetrics,
     instructions: designInstructions(!!input.developmentOnly) +
       (input.purpose ? '\n按 purpose 选择能区分目标行为的输入。已有试用输入时保留用户原题。不要将验证目的写进题面。' : ''),
     context: {
@@ -303,7 +304,7 @@ export async function grade(
   input: Decision & { check: Check; outputs: string[] },
   ask = requestDecision,
 ): Promise<Verdict[]> {
-  const { check, outputs, model, signal, onUsage } = input
+  const { check, outputs, model, signal, onUsage, onMetrics } = input
   signal.throwIfAborted()
   if (!hasText(check.expected)) return outputs.map(() => uncertain('缺少期望答案或判据。'))
   const missing = () => uncertain('没有可核对的回答。')
@@ -331,6 +332,7 @@ export async function grade(
     model,
     signal,
     onUsage,
+    onMetrics,
     instructions: judgeInstructions,
     context: {
       prompt: check.prompt,

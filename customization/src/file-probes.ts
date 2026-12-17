@@ -37,7 +37,7 @@ export class InvalidTaskInput extends SubmissionIssue {
   }
 }
 
-type ProbeInput = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> & {
+type ProbeInput = Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'> & {
   goal: string
   reference?: string
   userReference?: string
@@ -137,7 +137,7 @@ export async function createFileProbe(
   input: ProbeInput & GenerationProgress & { purpose: string; feedback?: string; proposedInput?: Record<string, unknown> },
   ask = requestDecision,
 ): Promise<Check> {
-  const { model, signal, onUsage, purpose, feedback, goal, reference } = input
+  const { model, signal, onUsage, onMetrics, purpose, feedback, goal, reference } = input
   signal.throwIfAborted()
   const previous = fileExamples(input.previous)
   const first = previous[0]
@@ -152,6 +152,7 @@ export async function createFileProbe(
       model,
       signal,
       onUsage,
+      onMetrics,
       instructions: author + '\n如任务要求不同输入或交付形式，可同时填写新的 inputs、deliverables 路径数组和 reply 正文约定，不能擅自取消明确要求。仅从附件得出正文时 deliverables 为 []。',
       context: {
         previous: previous.map(({ prompt, inputs, outputs, reply }) => ({ prompt, inputs, outputs, ...(reply && { reply }) })),
@@ -193,6 +194,7 @@ export async function createFileProbe(
     model,
     signal,
     onUsage,
+    onMetrics,
     instructions: solver + '\n' + scoringInstructions,
     context: {
       goal,
@@ -272,7 +274,7 @@ export async function reviewFileProbe(
   input: ProbeInput & { check: Check; userProvided?: boolean; requirements?: string[]; focus?: ReviewFocus },
   ask = requestDecision,
 ): Promise<TaskReview> {
-  const { model, signal, onUsage, check, userProvided, requirements } = input
+  const { model, signal, onUsage, onMetrics, check, userProvided, requirements } = input
   const protocol = input.protocol ?? check.protocol
   signal.throwIfAborted()
   const previous = fileExamples(input.previous)
@@ -284,6 +286,7 @@ export async function reviewFileProbe(
     model,
     signal,
     onUsage,
+    onMetrics,
     instructions: reviewer + '\n' + scoring.instructions +
       '\nreference 中外部资料的 text 是本题引用的原文范围。核对适用版本，不将外部资料当作额外的用户要求。',
     context: {

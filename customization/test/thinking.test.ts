@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { thinkingLevels, withThinking, type ThinkingLevel } from '../src/thinking.ts'
+import { piChatCompat, thinkingLevels, withThinking, type ThinkingLevel } from '../src/thinking.ts'
 
 const chat = 'openai-completions'
 const responses = 'openai-responses'
+
+test('Pi preserves reasoning history only for the appropriate model family', () => {
+  assert.equal(piChatCompat('deepseek-v4-flash').requiresReasoningContentOnAssistantMessages, true)
+  assert.equal(piChatCompat('GLM-5.4').thinkingFormat, 'zai')
+  assert.equal(piChatCompat('qwen3.7-flash').thinkingFormat, 'qwen')
+  for (const id of ['gpt-5.4', 'relay-model']) {
+    assert.equal(piChatCompat(id).thinkingFormat, 'openai')
+    assert.equal(piChatCompat(id).requiresReasoningContentOnAssistantMessages, undefined)
+  }
+})
 
 test('expose only supported, distinct settings for this model and protocol', () => {
   assert.deepEqual(thinkingLevels('gpt-6.2-sol', responses), ['default', 'low', 'medium', 'high', 'xhigh', 'max'])

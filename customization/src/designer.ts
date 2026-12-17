@@ -15,7 +15,7 @@ import { checkScripts, scriptChanges, filesSchema } from './designer-scripts.ts'
 import { requestDecision, type DecisionInput } from './planner.ts'
 import { createSubmissionTool } from './planner-skill.ts'
 
-export interface DesignerInput extends Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> {
+export interface DesignerInput extends Pick<DecisionInput, 'model' | 'signal' | 'onUsage' | 'onMetrics'> {
   goal: string
   projectId?: string
   harness?: Harness
@@ -422,7 +422,7 @@ export function designTool(input: ToolInput): DecisionInput['tool'] & {
 }
 
 export async function design(input: DesignerInput, ask = requestDecision): Promise<Design> {
-  const { model, signal, onUsage, goal, reference, check, attempt, previous = [], harness = 'codex' } = input
+  const { model, signal, onUsage, onMetrics, goal, reference, check, attempt, previous = [], harness = 'codex' } = input
   signal.throwIfAborted()
   const entries = searchSkills('', input.projectId, { includeHistory: true })
   const current = attempt?.skills ?? previous
@@ -495,6 +495,7 @@ export async function design(input: DesignerInput, ask = requestDecision): Promi
     model,
     signal,
     onUsage,
+    onMetrics,
     instructions: instructions(harness),
     context,
     tool: {

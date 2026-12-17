@@ -9,6 +9,7 @@ import {
 import { type MethodHost, useMethod } from './knowledge-execution.ts'
 import { closeKnowledge, KnowledgeError, knowledgeStore } from './knowledge-store.ts'
 import type { AgentTool } from './planner.ts'
+import { methodAccess, type MethodProvider } from './planner-tools.ts'
 import { normalize, type Records } from './records.ts'
 
 type Args = Record<string, unknown>
@@ -78,8 +79,44 @@ function testCase(input: Args) {
 }
 
 export function knowledgeTools(run: Run, records: Records, host?: MethodHost): AgentTool[] {
+  const runId = run.id
   const project = run.projectId ?? run.id
   const store = () => knowledgeStore(records)
+  const visible = () => store().list(run).filter(store().visibility(run))
+  const methods: MethodProvider = {
+    current: () => run.id === runId && (run.projectId ?? run.id) === project && !host?.signal.aborted,
+    skills: () => visible().flatMap((item) =>
+      item.kind === 'method' && item.state === 'active' && (!item.script || item.authorized)
+        ? [{ scope: 'project', id: item.id, version: item.version, title: item.title }]
+        : []),
+    permission(value, args) {
+      // A later reservation can make a formerly public example private.
+      // Check only the fields actually projected by project-memory.
+      const excerpts: string[] = []
+      function collect(item: unknown, field = '') {
+        if (Array.isArray(item)) item.forEach((v) => collect(v, field))
+        else if (item && typeof item === 'object')
+          for (const [key, entry] of Object.entries(item)) collect(entry, key)
+        else if (typeof item === 'string' && item.trim() &&
+            ['goal', 'reference', 'prompt', 'expected', 'original', 'candidate', 'skills', 'omitted', 'stdout'].includes(field))
+          excerpts.push(item)
+      }
+      collect(value)
+      // Include links to related entries, shared methods inside list_plugins
+      // and the script version behind test_method, even without an output id.
+      const text = JSON.stringify(value ?? null)
+      const evidence = (item: KnowledgeItem) =>
+        [item.version, item.state, item.authorized, store().generation(run, item.id, item.version)].join('/')
+      const visibleAtRead = visible().filter((item) => item.id === args.id || text.includes(item.id))
+        .map((item) => [item.id, evidence(item)] as const)
+      return () => {
+        if (excerpts.length && !excerpts.every(store().projectText(run))) return false
+        if (!visibleAtRead.length) return true
+        const current = new Map(visible().map((item) => [item.id, item]))
+        return visibleAtRead.every(([id, grant]) => current.has(id) && evidence(current.get(id)!) === grant)
+      }
+    },
+  }
   function tool(
     name: string,
     description: string,
@@ -185,12 +222,12 @@ export function knowledgeTools(run: Run, records: Records, host?: MethodHost): A
       },
       [],
     ),
-    tool(
+    Object.assign(tool(
       'read_knowledge',
       '查看当前正文、依据、试用与失败记录、用户反馈及相关条目。比较 related 中的版本和适用范围，勿直接合并、删除或以旧规则覆盖新需求。查阅不计作引用。',
       { id: string },
       (input) => read(required(input.id)),
-    ),
+    ), { [methodAccess]: methods }),
     tool(
       'cite_knowledge',
       '可选。仅在实际参考某条经验（experience）后，按 id 和 version 记录本次引用。搜索、阅读无需登记。引用是自报，不能证明有效。方法请用 apply_method。',
