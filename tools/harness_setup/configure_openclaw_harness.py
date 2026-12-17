@@ -49,6 +49,8 @@ RELEASES = {
                           adapter_profile="entries", rebuild=True),
     "2026.12.12": Release("7ee53db", "sha512-fpkRbk1bUZhC4sZEOLn6um01Jvrp7rylwTLWS2FPFmOY6cV+R/uwB1r0AmwCgSS7sVGDoNJebOZheTJXJG4Qfg==",
                           adapter_profile="entries", rebuild=True),
+    "2026.12.13": Release("f3484c0", "sha512-VZ68nIhFMUZyaABdaCT4Th8ptJwcQEyoHiirrOnWn/wELty20HLeHTm/yQGm2wZJlxn+fzViNia4yfriLkSkaA==",
+                          adapter_profile="entries", rebuild=True),
 }
 
 

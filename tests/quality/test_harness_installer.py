@@ -27,6 +27,7 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "openclaw 2026.12.8" in supported
     assert "openclaw 2026.12.10" in supported
     assert "openclaw 2026.12.12" in supported
+    assert "openclaw 2026.12.13" in supported
     assert "codex 0.166.0" in supported
     assert "codex 0.167.0" in supported
     assert "codex 0.167.1" in supported
@@ -51,12 +52,13 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
     assert "opencode 2.5.1 (editable Bun 1.4.4; fixed GitHub Release" in supported
     for name, versions in (("pi", ("1.6.0", "1.7.0", "1.8.0", "1.9.1", "1.10.0")),
                            ("oh-my-pi", ("19.2.0", "19.4.1", "19.4.8", "19.4.9", "19.4.11", "19.5.1", "19.7.0")),
-                           ("hermes-agent", ("0.23.4", "0.23.6", "1.0.0", "1.0.1", "1.0.2", "1.0.4"))):
+                           ("hermes-agent", ("0.23.4", "0.23.6", "1.0.0", "1.0.1", "1.0.2", "1.0.4", "1.0.6"))):
         for version in versions:
             assert f"{name} {version} (" in supported
     assert "deepseek-harness 0.2.2-rc.1" in supported
     assert "deepseek-harness 0.2.2-rc.3" in supported
     assert "deepseek-harness 0.2.2-rc.5" in supported
+    assert "deepseek-harness 0.3.0-rc.3" in supported
     root = tmp_path / "store"
     assert main(["harness", "install", "openclaw", "--version", "latest",
                  "--install-root", str(root)]) == 1
@@ -65,7 +67,7 @@ def test_invalid_version_never_creates_installation(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("name, latest, earlier, label", [
-    ("openclaw", "2026.12.12", "2026.12.10", "OpenClaw"),
+    ("openclaw", "2026.12.13", "2026.12.12", "OpenClaw"),
     ("codex", "0.178.0", "0.177.3", "Codex"),
     ("opencode", "2.5.1", "2.5.0", "OpenCode"),
     ("oh-my-pi", "19.7.0", "19.5.1", "Oh My Pi"),
@@ -95,7 +97,7 @@ def test_install_selects_latest_verified_version_only_when_omitted(tmp_path, cap
 
 
 def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeypatch):
-    version = "0.2.2-rc.5"
+    version = "0.3.0-rc.3"
     release = install_harness._recipe("deepseek-harness", version)
     assert release.package == "@deepseek-ai/dsh"
     assert release.integrity == install_harness.DSH_RELEASES[version]
@@ -114,7 +116,7 @@ def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeyp
 
 def test_hermes_defaults_to_fixed_and_accepts_editable(tmp_path, monkeypatch, capsys):
     def install(version, root, *, mode):
-        assert version == "1.0.4"
+        assert version == "1.0.6"
         return root / mode
 
     monkeypatch.setattr(install_harness.hermes, "install", install)

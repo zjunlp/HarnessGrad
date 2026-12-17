@@ -17,7 +17,7 @@ harnessgrad run --harness-path /path/to/claude-harness ...
 On Linux x86-64, `harnessgrad harness install claude-code` installs the official
 `@anthropic-ai/claude-code-linux-x64` package from npm and prints the prepared
 harness path. Omitting `--version` selects the latest verified release,
-currently `2.1.348`. The installed native executable is a fixed runtime.
+currently `2.1.351`. The installed native executable is a fixed runtime.
 
 The binding checks executable contents and permissions, optional official npm
 package metadata, the host version and a network-isolated native sandbox version

@@ -9,7 +9,7 @@ harnessgrad run --harness-path "$HARNESS_DIR" ...
 ```
 
 Omit `--version` to select the latest verified release, currently the
-`0.2.2-rc.5` prerelease. The installer prints its selection on stderr. Explicit
+`0.3.0-rc.3` prerelease. The installer prints its selection on stderr. Explicit
 versions outside the verified list emit a warning and go through the same
 installation and sandbox probes.
 

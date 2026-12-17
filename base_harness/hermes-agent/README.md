@@ -4,7 +4,7 @@ Install on Linux x86-64 with Git and uv on `PATH`.
 
 The default mode (`--mode fixed`) lets the improver edit the adapter against a
 fixed Hermes runtime. Use `--mode editable` to edit Hermes source as well.
-Omitting `--version` selects the latest verified release, currently `1.0.4`.
+Omitting `--version` selects the latest verified release, currently `1.0.6`.
 An exact unverified version prints a warning to stderr and attempts to use that
 release's Git tag and `uv.lock`. The installer records the resolved commit and selects exact
 public registry pins for the Linux x86-64 Python environment. A successful
@@ -21,8 +21,8 @@ HarnessGrad copies the candidate into the run's round 0 workspace. For improveme
 rounds, pass your experiment method to `--method-entrypoint` and select a
 configured `--improver`.
 
-The installer verifies tag `v1.0.4` against commit
-`3158e0779add50282a6fa69e16e4eb2a26a9a623` in a bare Git cache. The headless
+The installer verifies tag `v1.0.6` against commit
+`bfc3c81caa2837c53baa6930c3c9a458b1c0acc0` in a bare Git cache. The headless
 source includes the upstream license, Python packages and runtime resources. The
 export excludes upstream CI, tests, evaluations, the website, contributor
 assets, and the desktop and mobile apps.
@@ -44,7 +44,7 @@ The installer provisions CPython 3.14.10 and prepares the base dependencies
 through HarnessGrad's managed Python runtime. The selected
 `requirements.lock` pins the Linux x86-64 base dependencies selected from the
 upstream release's `hermes/uv.lock`, including the `cryptography` and `pillow`
-overrides. Versions `1.0.0` through `1.0.2` and `1.0.4` use the same lockfile.
+overrides. Versions `1.0.0`, `1.0.1`, `1.0.2`, `1.0.4`, and `1.0.6` use the same lockfile.
 A source-only edit reuses the dependency environment in either mode.
 To change Python dependencies for an editable candidate, update
 its `requirements.lock`. Any new wheels must be available in the operator's

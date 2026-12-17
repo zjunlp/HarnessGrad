@@ -157,8 +157,8 @@ STRICT_IDENTITY_SITES = {
     'base_harness/claude-code/claude_runtime.py:40': 'Native Claude version output must exactly identify the bound release.',
     'tools/harness_setup/configure_claude_harness.py:30': 'Sandboxed Claude version output must exactly match the bound native executable.',
     'tools/harness_setup/configure_opencode_harness.py:59': 'OpenCode version output must match the selected installation.',
-    'tools/harness_setup/configure_openclaw_harness.py:140': 'OpenClaw and Node version output must match the selected installation.',
-    'tools/harness_setup/configure_openclaw_harness.py:159': 'OpenClaw runtime projection must fail on malformed subprocess output.',
+    'tools/harness_setup/configure_openclaw_harness.py:142': 'OpenClaw and Node version output must match the selected installation.',
+    'tools/harness_setup/configure_openclaw_harness.py:161': 'OpenClaw runtime projection must fail on malformed subprocess output.',
     'tools/launch_appworld_harness_baselines.py:118': 'Git commit output must be an exact ASCII source identity.',
 }
 

@@ -10,7 +10,7 @@ from tools import install_harness
 from eval.containers import external_runtime
 
 
-@pytest.mark.parametrize('version', ['2.1.201', '2.1.335', '2.1.337', '2.1.341', '2.1.346', '2.1.348'])
+@pytest.mark.parametrize('version', ['2.1.201', '2.1.335', '2.1.337', '2.1.341', '2.1.346', '2.1.348', '2.1.351'])
 def test_native_claude_recipe_checks_integrity_without_install_scripts(tmp_path, version):
     release = install_harness._recipe('claude-code', version)
     assert release.package == '@anthropic-ai/claude-code-linux-x64'
@@ -33,8 +33,8 @@ def test_claude_cli_selects_explicit_verified_default(tmp_path, monkeypatch, cap
     monkeypatch.setattr(install_harness, 'install_harness',
                         lambda name, version, root: seen.append((name, version, root)) or root)
     assert install_harness.main(['install', 'claude-code', '--install-root', str(tmp_path)]) == 0
-    assert seen == [('claude-code', '2.1.348', tmp_path)]
-    assert 'Using latest verified Claude Code version 2.1.348' in capsys.readouterr().err
+    assert seen == [('claude-code', '2.1.351', tmp_path)]
+    assert 'Using latest verified Claude Code version 2.1.351' in capsys.readouterr().err
 
 
 def test_fixed_claude_reuses_only_the_original_native_payload(monkeypatch):

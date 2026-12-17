@@ -18,6 +18,7 @@ RELEASES = {
     "1.0.1": "1432f26bd6df5474ce36fb3c77acf4555de283c7",
     "1.0.2": "750c82d8c6ea29fe0d431cd71d4baef86692eb64",
     "1.0.4": "3158e0779add50282a6fa69e16e4eb2a26a9a623",
+    "1.0.6": "bfc3c81caa2837c53baa6930c3c9a458b1c0acc0",
 }
 RELEASE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 PYTHON = "3.14.10"
