@@ -100,12 +100,13 @@ const planning = `
 首次 plan_cases 或提前提交计划时可用 basis 指定目的。只有需要返回缺陷时选 diagnostic，本轮不作终审。默认 final，终审不能要求返工。登记的必要条件缺测、未通过或同题复测失败都不能推荐。把用户目标中明确希望改善的指标与允许的取舍分别记入 objectives 和 tradeoffs。不要自行增加容忍度。
 先用 add_conditions 登记要求。在看答卷和分数之前，用 plan_cases 提交私有 plan。可在同一回复依次登记条件和计划，准备阶段也能在 submit_assessment 一并提交 plan。无 behavior 时不必出题。
 按用户目标、风险和可用输入决定不同任务数。考虑日常代表场景 routine、可能推翻结论的关键反例 targeted、尚有疑问的探索场景 exploratory 和工具触发条件 trigger。可以合并，但要说明如何分别判断。简单且范围单一时说明为何一题已足够，不凑类别或数量。用户预留的输入见 reservedInputs。首次计划用各组 reservedInputs 填预留输入编号，从 1 开始，依序占本组前几个 sample，计入 count，每个编号只能用一次。实际独立覆盖按验题和实测结果确认。
-每组列出需要同时核实的 behavior 条件编号，合起来涵盖全部行为。按用户明确的题量、时限和目标分配任务。先考虑哪些错误实现仍能通过已知样例，再选能区分这些错误的输入。可用便宜的脚本批量核实规则，脚本样本不计为答题任务，也不能代替底座实际执行。paired 同题比较两版，selected 只核实选定版。count 统计不同真实输入，检查稳定性才填 repeats。若允许的输入已经穷尽，plan_cases 只填 stopReason 说明没有独立新题的原因，如实报告未核实。
+每组只列出本组每个样本都要独立核实的 behavior 条件编号，合起来涵盖全部行为。区分跨输入不变的约束与本次要改变的情形，只有确需共同检验才把它们绑定到每一组。按用户明确的题量、时限和目标分配任务。先考虑哪些错误实现仍能通过已知样例，再选能区分这些错误的输入。可用便宜的脚本批量核实规则，脚本样本不计为答题任务，也不能代替底座实际执行。paired 同题比较两版，selected 只核实选定版。count 统计不同真实输入，检查稳定性才填 repeats。若允许的输入已经穷尽，plan_cases 只填 stopReason 说明没有独立新题的原因，如实报告未核实。
 首次计划锁定后只能用 plan_cases 的 addition 提交单组补测，reason 说明新证据或新增要求暴露的缺口。run_case 用 planId 选择组，多个输入时明确指定 sample。每组下一个未测序号见 pendingSamples。旧样本未满足覆盖时用 replacementReason 说明原因并换题，保留旧证据。先检查 progress.remaining、复测完成数 measuredRepeats 与计划数 plannedRepeats、未规划条件 unplannedConditions，再决定收尾。repeatFailed 表示出现复测失败，unstableConditions 是受影响的条件，failedRepeatsFor 只列出能明确定位的失败项。不得据首次通过断言稳定。确实无法完成时在 submit_assessment 顶层用 stopReason 说明缺口，保留复核。私有计划和补测原因不得写进题面。`
 const verify = `
 proof.contrasts 列出针对错误假设的实际验证范围。indistinguishable 表示本输入无法区分正确和错误行为，joint 表示只做了联合检查，unverified 表示没有核实目标判项。换可区分的输入或单独核对该项。判项通过控制也要看独立推导是否成立。unknownOriginFor 标出来源不明的项，usedInReview 标出曾参与选版的轮次。
 自拟文件题要给完整 prompt 和 inputFiles，无附件时填 []。评分出错时查看返回的 task、revision 和 issue，使用 inspect_case 核对并以 update_case 局部修复。用 case 指定任务号、baseRevision 指定当前修订号。勿重新提交其他字段。
 先明确用户要验证的能力。按 protocol 约定两版共同获得的信息与定制成果需提供的规则，说明比较范围，不因某一版表现改变场景。验证计算能力时向两版提供相同的必要规则。验证是否掌握内部规范时可让两版都只看到日常输入，结论限定在已测试的规范和任务上。
+验题后若出现 missingIndependentFor，表示无法为这些计划项提供独立证据。尚未执行时先考虑 update_case 调整题稿。若部分测量本身值得做，可明确传 executeWhenReady=true。不会因此获得独立证据。没有可补充的材料时用 stopReason 说明缺口。
 run_case 的 proof.conditionIds 是实际检查项。passedFor 是该项独立通过，failedFor 是已明确的反例，unresolvedFor 仍待定位或未核实。replacementFor 需要在原判据撤销后另出独立新题，旧通过不能替代。independentFor 表示在哪些行为上有独立测量，不表示通过。novelFor 只提示新分支、边界或组合。独立任务即使没有新分支，仍能检验固定要求。将本次要核对的固定要求也列入 conditionIds。
 根据用户目标、已测任务和尚存的不确定性决定何时补测。需要独立验证时使用未参与改进的真实新输入。换措辞或重排相同记录不能制造独立性。无需为每个固定要求另出一道题。若值得继续测试，可先保存当前结论再探索新情形。
 停止补测时可附 stopReason，独立给出 status 与依据。已有充分独立证据可 passed。只有公开试用或历史复测时用 unverified，说明实测范围，可引用 priorContext 为真的通过记录。未测用 missing。若旧答卷未关联本条件，可用 inspect_execution 核对原答卷或 verify_python 传入 comparison 和 conditionIds 执行针对该项的检查。读取和诊断仅关联原答卷，不能扩大验题范围或给新条件指派失败。
@@ -220,6 +221,7 @@ async function assess(ctx: Context, runner?: Runner) {
         stage: draft.stage,
         revision: draft.revisions?.at(-1)?.revision ?? 0,
         field: draft.revisions?.at(-1)?.issue?.path,
+        missingIndependentFor: draft.revisions?.at(-1)?.missingIndependentFor,
         issue: error ?? draft.issue,
         input: draft.input,
       })),

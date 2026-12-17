@@ -4,7 +4,7 @@ import type { Check, Comparison, Run } from '../contract.ts'
 import { conditionTitle, type AcceptanceSpace } from './acceptance-contract.ts'
 import { members, proofIndex, recordResults, text } from './acceptance-evidence.ts'
 import { evaluationFile } from './acceptance-resources.ts'
-import { binary } from './evidence-overlap.ts'
+import { binary, independentCases, independentRequirements } from './evidence-overlap.ts'
 import { deliveryPaths, retainedEvaluators } from './file-contract.ts'
 import type { IndependentDraft } from './task-draft.ts'
 import { scoringInstructions } from './evaluation/authoring.ts'
@@ -154,7 +154,7 @@ export function caseTools(
 ): AgentTool[] {
   const options = {
     requestId: { ...str, description: '可选，重复请求沿用同一编号，修订请换新编号。' },
-    executeWhenReady: { type: 'boolean', description: '默认验题通过后执行。设 false 只验题。' },
+    executeWhenReady: { type: 'boolean', description: '默认验题通过且没有已知计划覆盖缺口时执行。false 只验题。true 允许部分覆盖时仍执行，不补记缺失的证据。' },
   }
   const runCase: AgentTool = {
     name: 'run_case',
@@ -426,6 +426,7 @@ export function caseTools(
       if (citations) draft.evidenceIds = citations
       else if (previous?.fields.evidenceIds !== undefined) delete draft.evidenceIds
       delete task.error
+      delete revision.missingIndependentFor
       if (revision.issue) {
         revision.earlierFailures ??= []
         revision.earlierFailures.push({
@@ -511,11 +512,24 @@ export function caseTools(
       }
       signal.throwIfAborted()
       stamp(revision, row.check)
-      if (args.executeWhenReady === false) {
+      // The review can rule out a planned measurement before either side runs.
+      // A positive review alone can never establish a pass or fill a plan slot.
+      if (planned) {
+        const independent = independentCases([...rows, row]).has(row) ? independentRequirements(row) : []
+        const missing = controls
+          .filter((c) => planned.group.conditionIds?.includes(c.id) && !independent?.includes(conditionTitle(c)))
+          .map((c) => c.id)
+        if (missing.length) revision.missingIndependentFor = missing
+      }
+      if (args.executeWhenReady === false || (revision.missingIndependentFor && args.executeWhenReady !== true)) {
         log('验题完成，已保留评分检查，尚未执行。')
         return finish({
           ...describeCase(task),
           validated: true,
+          executed: false,
+          ...(revision.missingIndependentFor && {
+            guidance: '此稿无法独立核实全部计划项。可用 update_case 修订，仍有测量价值时传 executeWhenReady=true。继续操作请换新 requestId。无法补足时可提交 stopReason。',
+          }),
           actions: ['update_case'],
           grading: row.grading,
           scoringInputs: scoringInputs(row.check),

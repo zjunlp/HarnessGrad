@@ -110,6 +110,7 @@ export function describeCase(task: Task, revision = currentRevision(task)) {
     ...(task.comparison && revision === currentRevision(task) && { comparison: task.comparison }),
     ...(revision && {
       changed: revision.changed,
+      ...(revision.missingIndependentFor && { missingIndependentFor: revision.missingIndependentFor }),
       inputDigest: revision.inputDigest,
       referenceDigest: revision.referenceDigest,
       scoringDigest: revision.scoringDigest,

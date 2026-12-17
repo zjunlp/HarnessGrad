@@ -30,6 +30,8 @@ export interface CaseRevision {
   // A retry can leave the proposed fields unchanged while the reviewer or
   // a calibration check produces a different outcome. Keep both observations.
   earlierFailures?: { issue: NonNullable<CaseRevision['issue']>; grading?: GradingRecord }[]
+  // Private preflight observation only. Never count it as a measurement.
+  missingIndependentFor?: string[]
   failedGrading?: GradingRecord
   issue?: { path: string; error: string; actualType?: string; allowed?: string[]; reads?: string[] }
 }

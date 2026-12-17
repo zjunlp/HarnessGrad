@@ -85,6 +85,10 @@ After selection, call `run_case` for each new input the evaluator needs to creat
 
 For the second input, use `sample: 2` with a different purpose, such as interleaving orders across routes. A same-input repeat cannot fill this position. In `acceptance_state`, check `pendingSamples` for the next input in each unfinished group and `unplannedConditions` for behavior conditions still missing from the plan.
 
+Each input in a plan group must independently cover all conditions of that group. Group only the checks that need to be demonstrated together. Make sure the plan as a whole includes every required behavior.
+
+For new Agent-authored cases, the private acceptance session sees `missingIndependentFor` if review already rules out independent coverage of any planned conditions. By default the draft is saved without asking either version to answer. Use `update_case` to revise it. If a partial measurement is useful, explicitly set `executeWhenReady: true` with the current revision and a fresh request ID. This cannot bypass review, restore independence or fill an incomplete slot. The session can also finish with a documented gap using `stopReason`. Reserved user inputs retain their original execution rules.
+
 If an executed case lacks valid measurements for one or more planned conditions, use `replacementReason` when supplying a replacement. The earlier observation remains in the record. A measured failure counts as a measurement and cannot be replaced merely because it failed.
 
 When a new condition or observation exposes a gap, call `plan_cases` with one `addition` containing the group fields and a `reason` for the extra work. The initial groups remain fixed even when the first answers all pass. Use `method: "selected"` when only the chosen version’s behavior matters. That case supplies no evidence of a gain or loss against another version.

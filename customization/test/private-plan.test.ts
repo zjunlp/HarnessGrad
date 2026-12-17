@@ -506,3 +506,88 @@ test('execution-only inspection resumes without revealing scores or inventing an
   assert.equal(restored.coverage?.[0].status, 'passed')
   assert.deepEqual(actions, [])
 })
+
+test('known independence gaps return to the assessor before either answer is requested', async () => {
+  const run = fixture()
+  const actions: string[] = []
+  const base = runner(actions)
+  const partial: Runner = {
+    ...base,
+    async checkIndependent(args) {
+      const row = await base.checkIndependent(args)
+      row.review!.independentCoverage = row.review!.covers!.slice(1)
+      return row
+    },
+  }
+  await assert.rejects(
+    verifyAcceptance(
+      context(run, async (session) => {
+        const use = call(session)
+        await use('add_conditions', { conditions })
+        await use('plan_cases', { plan })
+        const args = { ...sample, requestId: 'preview' }
+        const preview = await use('run_case', args)
+        assert.equal(preview.validated, true)
+        assert.equal(preview.executed, false)
+        assert.deepEqual(preview.missingIndependentFor, ['C1'])
+        assert.deepEqual(await use('run_case', args), preview)
+        assert.deepEqual(actions, ['review'])
+        assert.equal(run.comparisons?.length, 1)
+      }),
+      partial,
+    ),
+    /尚未提交/,
+  )
+  const resumed = structuredClone(run)
+  await assert.rejects(
+    verifyAcceptance(
+      context(resumed, async (session) => {
+        const use = call(session)
+        const state = await use('acceptance_state')
+        assert.deepEqual(state.pending[0].missingIndependentFor, ['C1'])
+        const edited = await use('update_case', { case: 'T1', baseRevision: 1, executeWhenReady: true })
+        assert.equal(edited.progress.measured, 0)
+        assert.equal(edited.pendingSamples[0].needsReplacement, true)
+        assert.deepEqual(actions, ['review', 'review', 'original', 'candidate'])
+      }),
+      partial,
+    ),
+    /尚未提交/,
+  )
+})
+
+test('a revised draft can fill the planned check without requiring unrelated coverage', async () => {
+  const run = fixture()
+  const actions: string[] = []
+  const base = runner(actions)
+  await assert.rejects(
+    verifyAcceptance(
+      context(run, async (session) => {
+        const use = call(session)
+        await use('add_conditions', { conditions })
+        await use('plan_cases', {
+          plan: { ...plan, items: conditionIds.map((id) => ({ ...group, count: 1, conditionIds: [id] })) },
+        })
+        const preview = await use('run_case', sample)
+        assert.deepEqual(preview.missingIndependentFor, ['C1'])
+        const fixed = await use('update_case', {
+          case: 'T1', baseRevision: 1, set: { prompt: '输出 01、003、08', expected: '01、003、08' },
+        })
+        assert.equal(fixed.progress.measured, 1)
+        assert.equal(fixed.missingIndependentFor, undefined)
+        assert.deepEqual((await use('inspect_case', { case: 'T1', revision: 1 })).missingIndependentFor, ['C1'])
+        assert.deepEqual(actions, ['review', 'review', 'original', 'candidate'])
+      }),
+      {
+        ...base,
+        async checkIndependent(args) {
+          const row = await base.checkIndependent(args)
+          const covered = row.check.prompt === sample.prompt ? 1 : 0
+          row.review!.independentCoverage = [row.review!.covers![covered]]
+          return row
+        },
+      },
+    ),
+    /尚未提交/,
+  )
+})
