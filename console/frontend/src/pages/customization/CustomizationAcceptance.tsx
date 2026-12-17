@@ -12,6 +12,7 @@ import { RequirementSource } from './RequirementSource';
 import { SavedPassage, SourceLink } from './CustomizationFindings';
 import { evidenceScope, groupEvidence } from './acceptanceView';
 import { caseId, reviewComplete, showCase } from './caseLinks';
+import { AcceptancePlan } from './CasePlans';
 import { runsPath } from './service';
 
 type Props = { run: Run; space: AcceptanceSpace; round?: number; standalone?: boolean };
@@ -50,7 +51,7 @@ function ProgressCounts({ space, compact = false }: { space: AcceptanceSpace; co
     {compact && progress.reviewed != null && progress.conditions > 0
       ? <span>{t('Conditions reviewed', '已提交验收意见')} {progress.reviewed}/{progress.conditions}</span>
       : <span>{t('Conditions', '核对条件')} {progress.conditions}</span>}
-    {!compact && <span>{t('Planned cases', '计划用例')} {progress.cases}</span>}
+    {!compact && <span>{space.casePlan ? t('Cases created', '已创建用例') : t('Planned cases', '计划用例')} {progress.cases}</span>}
     {progress.reviewedCases != null && <span>{t('Case review passed', '验题通过')} {progress.reviewedCases}</span>}
     {progress.rejectedDrafts != null && (!compact || progress.rejectedDrafts > 0) &&
       <span>{t('Drafts returned', '退回题稿')} {progress.rejectedDrafts}</span>}
@@ -281,6 +282,7 @@ export function CustomizationAcceptance({ run, space, round, standalone }: Props
     <div className="mt-2 grid min-w-0 gap-2 text-ink">
       {space.status === 'waiting' && run.stage === 'waiting' && space.question && space.question !== run.question &&
         <p className="whitespace-pre-wrap text-warn">{space.question}</p>}
+      {round != null && <AcceptancePlan run={run} space={space} round={round} />}
       <ProgressCounts space={space} />
       {!results ? <>
         <p className="text-xs text-muted">{t('Validation inputs and evidence stay private until the run is complete.',

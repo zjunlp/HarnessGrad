@@ -9,6 +9,9 @@ export const needsCriteriaReview = (run?: Run) => run?.stage === 'waiting' && !!
   item => item.checkCriteria && item.revision === run.conversation?.revision,
 );
 
+export const canMessage = (run: Run) => !run.conversation?.nextRunId && !needsCriteriaReview(run) &&
+  (run.stage === 'waiting' || canResume(run) || !finished(run.stage));
+
 type RunEventState = { run: Run; sequence: number };
 
 export function applyRunEvent(frame: unknown, id: string, previous?: RunEventState): RunEventState | undefined {

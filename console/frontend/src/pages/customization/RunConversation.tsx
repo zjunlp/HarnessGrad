@@ -4,8 +4,8 @@ import type { ProjectMessage } from '../../../../../customization/src/project-co
 import { useI18n } from '../../core/preferences';
 import { useNavigationGuard } from '../../core/navigation';
 import { readTextFile } from './CustomizationFields';
-import { canResume, needsCriteriaReview } from './customizationState';
-import { finished, problem, runHref } from './service';
+import { canMessage, canResume } from './customizationState';
+import { problem, runHref } from './service';
 
 export type SendMessage = (text: string, signal: AbortSignal) => Promise<void>;
 
@@ -43,7 +43,7 @@ export function RunConversation({ run, sendMessage }: { run: Run; sendMessage: S
   const busy = reading || sending;
   const { revision, previousRunId, nextRunId, messages = [] } = run.conversation ?? {};
   const waiting = run.stage === 'waiting';
-  const open = !nextRunId && !needsCriteriaReview(run) && (waiting || canResume(run) || !finished(run.stage));
+  const open = canMessage(run);
   const paused = canResume(run) || run.stage === 'pausing';
   const latest = messages.at(-1);
   useNavigationGuard(text || busy ? () => sending
@@ -103,6 +103,8 @@ export function RunConversation({ run, sendMessage }: { run: Run; sendMessage: S
         <textarea id="customization-message" className="textarea min-w-0 flex-[1_1_20rem] bg-inset text-sm" rows={waiting ? 2 : 1}
           aria-label={open ? t('Message to the customization agent', '给定制 Agent 的消息') : t('Unsent text', '未发送的文字')}
           aria-describedby="customization-message-note" placeholder={waiting ? t('Answer the question above', '回复上面的问题')
+            : run.trialPlan || run.acceptance?.casePlan
+              ? t('Ask about progress or adjust tests', '询问进展、调整评测范围或数量')
             : t('Ask a question or update your requirements', '询问进展、补充资料或修改需求')}
           value={text} readOnly={busy || !open} onChange={event => { setText(event.currentTarget.value); setError(''); }} />
         {open && <>

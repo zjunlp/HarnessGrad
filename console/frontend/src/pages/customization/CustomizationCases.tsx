@@ -92,7 +92,8 @@ function Outcome({ row, active, originalOnly }: { row: Comparison; active: boole
   if (outcome === 'loss') return <span className="text-bad">{t('Regressed', '退步')}</span>;
   if (outcome === 'bothPass') return <span>{t('Both pass', '均通过')}</span>;
   if (outcome === 'bothFail') return <span className="text-bad">{t('Both fail', '均未通过')}</span>;
-  if (active && (!row.original || (!row.candidate && !originalOnly))) return <span>{t('Pending', '等待结果')}</span>;
+  if (active && ((!row.original && !row.candidateOnly) || (!row.candidate && !originalOnly)))
+    return <span>{t('Pending', '等待结果')}</span>;
   if (!row.original && !row.candidate) return <span>{t('Not run', '未测')}</span>;
   if (!row.candidate && row.originalVerdict)
     return <span>{t('Baseline', '对照')} {verdictLabel(score(row, row.originalVerdict) ?? 'uncertain', t)}</span>;
@@ -167,6 +168,19 @@ export function AnswerBody({ answer, verdict, id, skills, original = false, reas
   </>;
 }
 
+function RepeatResult({ run, row, skills, round, number }: {
+  run: Run; row: Comparison; skills?: Skill[]; round?: number; number: number;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  return <details className="min-w-0 border-t border-line py-2" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{t('Repeat ', '复测 ')}{number} · <Outcome row={row} active={false} originalOnly={!row.candidate} /></summary>
+    {open && (row.original || row.candidate
+      ? <Pair run={run} row={{ ...row, repetitions: undefined, candidateOnly: !row.original }} skills={skills} archived round={round} />
+      : row.error && <p className="error">{row.error}</p>)}
+  </details>;
+}
+
 export function Pair({ run, row, skills, archived = false, delivery = false, revisions, round, number, onRegraded }: {
   run: Run; row?: Comparison; skills?: Skill[]; archived?: boolean; delivery?: boolean; round?: number;
   number?: number;
@@ -191,8 +205,11 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
   const candidate = caseAnswer(row ? row.candidate : run.candidate, files);
   const before = run.variant ? t('Before adjustment', '调整前') : ablation ? t('Full combination', '完整组合') : run.baselineId
     ? t('Baseline', '对照版') + ' #' + run.baselineId.slice(0, 7) : t('Before customization', '定制前');
-  const originalOnly = !revisions && !candidate && (archived && !!original || !archived && checkingOriginal(run));
-  const candidateOnly = delivery && !original;
+  const candidateOnly = !original && (delivery || !revisions && row?.candidateOnly);
+  const originalOnly = !candidateOnly && !revisions && !candidate && (archived && !!original || !archived && checkingOriginal(run));
+  const repeats = row?.repetitions?.filter(sample => sample.kind === row.kind);
+  const failedRepeats = repeats?.filter(sample => (!sample.review || sample.review.status === 'accept') &&
+    (sample.candidate || sample.original) && score(sample, sample.candidate ? sample.candidateVerdict : sample.originalVerdict) === 'fail').length;
   const after = delivery ? t('Reinstalled version', '重装后') : run.variant ? t('After adjustment', '调整后') : ablation
     ? t('Without', '移除') + ' ' + (run.omitSkill || t('one component', '一个组件'))
       + (run.pruneUnusedTools ? t(' and unused tools or services', ' 及不再被引用的工具或服务') : '')
@@ -205,6 +222,10 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
   return <div className="grid min-w-0 gap-3">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h3 className="text-sm font-semibold">{originalOnly || candidateOnly ? t('Input', '输入') : t('Shared input', '同一条输入')}</h3>
+      {row?.planId && <span className="text-xs text-muted">
+        {t('Plan group', '计划分组')} <code>{row.planId}</code>
+      </span>}
+      {candidateOnly && !delivery && <span className="text-xs text-muted">{t('Selected version only', '仅选定版')}</span>}
       {row && <span className="text-xs text-muted">
         {row.check.inputSource && <>{row.check.inputSource === 'user' ? t('Your input', '用户输入')
           : t('Model-generated input', '模型拟题')} · </>}
@@ -281,6 +302,13 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
         </article>;
       })}
     </div>
+    {!!repeats?.length && <details className="customization-goal-details min-w-0 text-sm">
+      <summary className="text-accent-ink">{t('Same-input repeats', '同一输入的额外复测')} {repeats.length}
+        {!!failedRepeats && <span className="ms-3 text-bad">{t('Failed', '未通过')} {failedRepeats}</span>}
+      </summary>
+      <p className="my-2 text-xs text-muted">{t('All runs of this input count as one case.', '同一输入的多次答题合计为一个用例。')}</p>
+      {repeats.map((repeat, index) => <RepeatResult key={index} run={run} row={repeat} skills={skills} round={round} number={index + 1} />)}
+    </details>}
     {released && row && number && onRegraded &&
       <RegradeCase run={run} row={row} labels={labels} number={number} onRegraded={onRegraded} />}
   </div>;

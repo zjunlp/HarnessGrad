@@ -43,6 +43,7 @@ export function activityLabels(t: Translate, run: Run) {
     ask_user: t('Ask for clarification', '请求补充'),
     check_candidate: t('Retest a candidate', '复测已有版本'),
     model: t('Model request', '请求模型'),
+    plan_cases: t('Plan independent cases', '规划独立验收用例'),
     run_case: t('Run a private case', '执行独立用例'),
     add_conditions: t('Define checks', '确定验收条件'),
     verify_python: t('Verify with Python', '用 Python 复核'),

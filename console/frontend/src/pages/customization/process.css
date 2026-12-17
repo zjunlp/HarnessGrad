@@ -24,6 +24,45 @@
 .hg-run-panel:not([hidden]) { display: grid; min-inline-size: 0; gap: 1rem; }
 .hg-run-panel[hidden], .hg-experiment-tools:empty, .hg-current:empty { display: none; }
 .hg-run-panel #customization-decision:first-child { border: none; padding: 0; }
+.hg-plan { min-inline-size: 0; container-type: inline-size; }
+.hg-plan > summary { list-style: none; cursor: pointer; }
+.hg-plan > summary::-webkit-details-marker { display: none; }
+.hg-plan-row {
+  display: grid;
+  grid-template-columns: 12rem minmax(11rem, 1fr) 6rem 8rem 9rem 6.5rem;
+  align-items: center;
+  padding-block: .35rem;
+  gap: .5rem;
+}
+.hg-plan-inputs, .hg-plan-scope { display: flex; align-items: center; gap: .75rem; }
+.hg-plan-inputs progress {
+  flex: 1;
+  min-inline-size: 2rem;
+  block-size: .38rem;
+  border: none;
+  border-radius: .5rem;
+  background: var(--n-200);
+  overflow: hidden;
+}
+.hg-plan-inputs progress::-webkit-progress-bar { background: var(--n-200); }
+.hg-plan-inputs progress::-webkit-progress-value { background: var(--accent); }
+.hg-plan-inputs progress::-moz-progress-bar { background: var(--accent); }
+.hg-plan-unavailable { grid-column: 2 / -2; }
+.hg-plan-scope { justify-self: end; gap: .375rem; }
+.hg-plan > summary .hg-plan-scope { color: var(--accent-ink); }
+.hg-plan > summary:hover .hg-plan-scope { text-decoration: underline; }
+.hg-plan[open] > summary [data-chevron] { transform: rotate(180deg); }
+@container (width < 56rem) {
+  .hg-plan-row { grid-template-columns: 12rem 1fr auto; gap: .3rem 1rem; }
+  .hg-plan-scope { grid-area: 1 / 3; }
+  .hg-plan-unavailable { grid-column: 2; }
+}
+@container (width < 36rem) {
+  .hg-plan-row { grid-template-columns: 1.5fr 1fr; gap: .3rem .5rem; }
+  .hg-plan-scope { grid-area: 1 / 2; text-align: end; }
+  .hg-plan-inputs, .hg-plan-unavailable { grid-column: 1 / -1; }
+  .hg-plan-calls { grid-column: 1 / -1; }
+}
 .hg-run-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

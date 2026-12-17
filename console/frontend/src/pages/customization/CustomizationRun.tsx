@@ -15,6 +15,7 @@ import { ConditionStatus } from './CustomizationAcceptance';
 import { CustomizationAnalysis } from './CustomizationAnalysis';
 import { CustomizationFindings } from './CustomizationFindings';
 import { RunConversation, type SendMessage } from './RunConversation';
+import { CasePlans } from './CasePlans';
 import { ExecutionHistory, RunAssessment } from './RunAssessment';
 import DiscoverySource from './DiscoverySource';
 import { listingUrl, providerName } from './discovery';
@@ -267,7 +268,7 @@ function Decision({ run }: { run: Run }) {
   </section>;
 }
 
-function CaseCounts({ counts }: { counts: ReturnType<typeof trialScores> }) {
+function CaseCounts({ counts, notPlanned }: { counts: ReturnType<typeof trialScores>; notPlanned?: number }) {
   const { t } = useI18n();
   return <td className="py-2 align-top">
     <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
@@ -276,6 +277,7 @@ function CaseCounts({ counts }: { counts: ReturnType<typeof trialScores> }) {
       {!!counts.unresolved && <span className="text-warn">{t('Unverified', '未核实')} {counts.unresolved}</span>}
       {!!counts.missing && <span className="text-muted">{t('Not tested', '未测')} {counts.missing}</span>}
       {!!counts.excluded && <span className="text-muted">{t('Excluded', '不计分')} {counts.excluded}</span>}
+      {!!notPlanned && <span className="text-muted">{t('Not planned', '未安排')} {notPlanned}</span>}
     </div>
   </td>;
 }
@@ -301,6 +303,7 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
     </thead>
     <tbody>{[...groups].map(([group, items]) => {
       const cases = items.map(item => item.row);
+      const baseline = cases.filter(row => !row.candidateOnly || row.original);
       const target = items.find(({ row }) => row.error ||
         (candidate ? row.candidateVerdict : row.originalVerdict)?.status !== 'pass') ?? items[0];
       return <tr key={group} data-case-group={group} className="border-t border-line">
@@ -309,7 +312,7 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
             {caseGroupLabel(group, t)} {items.length}
           </button>
         </th>
-        <CaseCounts counts={trialScores(cases, 'original')} />
+        <CaseCounts counts={trialScores(baseline, 'original')} notPlanned={cases.length - baseline.length} />
         {candidate && <CaseCounts counts={trialScores(cases)} />}
       </tr>;
     })}</tbody>
@@ -518,6 +521,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
       <div className="grid gap-3 border-t border-line pt-3">
         <Progress run={run} {...progress} />
       </div>
+      <CasePlans run={run} />
       <RunConversation key={run.id} run={run} sendMessage={sendMessage} />
     </div>
 

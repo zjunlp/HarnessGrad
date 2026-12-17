@@ -99,6 +99,95 @@ test('completed packages link to the customization API', () => {
   assert.doesNotMatch(render([], 'ready', true, { downloadUrl: '/api/other/download' }), /id="customization-download"/);
 });
 
+const trialPlan: NonNullable<Run['trialPlan']> = {
+  rationale: 'Check ordering and preserve IDs',
+  items: [
+    { id: 'a', capability: 'Sort', purpose: 'Match sort order', evidence: 'Check adjacent pairs',
+      category: 'routine', method: 'paired', count: 3 },
+    { id: 'b', capability: 'IDs', purpose: 'Keep prefixes', evidence: 'Compare leading zeros',
+      category: 'targeted', method: 'selected', count: 2, repeats: 2, reason: 'One ID was truncated' },
+  ],
+  progress: { planned: 5, measured: 2, remaining: 3, plannedCalls: 12, plannedRepeats: 4, measuredRepeats: 1,
+    items: [
+      { id: 'b', measured: 1, remaining: 1, measuredRepeats: 1, comparisons: [1] },
+      { id: 'a', measured: 1, remaining: 2, measuredRepeats: 0, comparisons: [4] },
+    ] },
+};
+
+const acceptancePlan: NonNullable<Run['acceptance']> = {
+  id: 'review', candidate: 1, startedAt: 1, updatedAt: 2, status: 'completed',
+  notes: [], cases: [], proofs: [], conditions: [],
+  casePlan: {
+    rationale: 'Withheld rationale', stopReason: 'Withheld stopping reason',
+    items: [{ id: 'hidden', capability: 'Withheld capability', purpose: 'Withheld purpose',
+      evidence: 'Withheld evidence', category: 'trigger', method: 'selected', count: 4, reason: 'Withheld reason' }],
+    progress: { planned: 4, measured: 0, remaining: 4, plannedCalls: 4, plannedRepeats: 0, measuredRepeats: 0,
+      items: [{ id: 'hidden', measured: 0, remaining: 4, measuredRepeats: 0, comparisons: [2] }] },
+  },
+};
+
+test('evaluation progress distinguishes groups, different inputs, repeat runs and estimated answer calls', () => {
+  const html = render([], 'planning', true, { trialPlan });
+  for (const label of ['Evaluation plan', 'Public trials', '2 groups', '2/5', 'Pending verification 3', 'Extra repeats 1/4',
+    'Est. answer calls 12', 'Routine 3', 'Targeted 2', 'Paired comparison', 'Selected version only',
+    'Check adjacent pairs', 'Compare leading zeros', 'Why added', 'One ID was truncated', 'Adjust tests in chat'])
+    assert.ok(html.includes(label), label);
+  assert.match(html, /Sort<[^]*?Inputs measured 1\/3[^]*?IDs<[^]*?Inputs measured 1\/2/);
+  assert.equal(html.match(/id="customization-message"/g)?.length, 1);
+  assert.doesNotMatch(render([], 'ready', true, { trialPlan }), /Adjust tests in chat/);
+  assert.doesNotMatch(render([], 'planning', true), /customization-case-plans/);
+  const noProgress = render([], 'ready', true, { trialPlan: { ...trialPlan, progress: undefined } });
+  assert.match(noProgress, /No progress recorded/);
+  assert.doesNotMatch(noProgress, /Pending verification 0|Conditions passed|text-ok/);
+});
+
+test('live and archived independent plans withhold all group data until release, even inside closed details', () => {
+  const acceptance = acceptancePlan;
+  const rounds = [{ at: 2, feedback: '', candidate: 1, acceptance, comparisons: [] }];
+  for (const stage of ['validating', 'waiting', 'paused', 'cancelled', 'failed'] as const) {
+    const html = render([], stage, true, { trialPlan, acceptance, rounds }, 'acceptance');
+    assert.match(html, /Independent validation[^]*?0\/4[^]*?Pending verification 4[^]*?Scope withheld/);
+    assert.doesNotMatch(html, /Withheld|Trigger 4|Conditions passed/);
+  }
+  assert.doesNotMatch(render([], 'ready', true, { acceptance: { ...acceptance, status: 'running' } }), /Withheld/);
+  const released = render([], 'unchanged', true, { acceptance, rounds }, 'acceptance');
+  assert.match(released, /Withheld rationale[^]*?Trigger 4[^]*?Withheld stopping reason[^]*?Withheld capability/);
+  assert.equal(released.match(/Withheld evidence/g)?.length, 2);
+  assert.doesNotMatch(released, /Scope withheld|Conditions passed/);
+});
+
+test('an empty independent plan records its stopping reason once and does not imply success', () => {
+  const reason = 'All permitted inputs were used in public trials';
+  const acceptance = { ...acceptancePlan, casePlan: { rationale: reason, stopReason: reason, items: [],
+    progress: { planned: 0, measured: 0, remaining: 0, plannedCalls: 0, plannedRepeats: 0, measuredRepeats: 0 } } };
+  const html = render([], 'ready', true, { acceptance });
+  assert.match(html, /No inputs planned/);
+  assert.doesNotMatch(html, /0\/0|Conditions passed|text-ok/);
+  assert.equal(html.split(reason).length, 2);
+  assert.ok(!render([], 'planning', true, { acceptance }).includes(reason));
+});
+
+test('selected-only cases skip the baseline and count extra repeats separately from case outcomes', () => {
+  const row: Comparison = {
+    kind: 'development', source: 'agent', candidateOnly: true,
+    check: { label: 'Sort', prompt: 'B A', expected: 'A B', purpose: 'Sort', match: 'exact' },
+    candidate: { output: 'A B', durationMs: 10, skillRead: true }, candidateVerdict: { status: 'pass', reason: 'Sorted' },
+  };
+  const comparisons = [{ ...row, repetitions: [
+    { ...row, candidate: { ...row.candidate!, output: 'B A' }, candidateVerdict: { status: 'fail' as const, reason: 'Unsorted' } },
+    { ...row, candidate: undefined, candidateVerdict: undefined },
+  ] }];
+  const result = render([], 'comparing', true, { comparisons }, 'experiments');
+  assert.match(result, /Selected version only/);
+  assert.doesNotMatch(result, /Before customization|Waiting for an answer|Pending|customization-original/);
+  assert.match(result, /Same-input repeats 2[^]*?Failed 1[^]*?Repeat 1[^]*?Candidate Fail[^]*?Repeat 2[^]*?Not run/);
+  const summary = render([], 'ready', true, { comparisons });
+  assert.match(summary, /Public trials 1[^]*?Not planned 1[^]*?Passed 1/);
+  assert.doesNotMatch(summary, /Failed 1|Not tested 1/);
+  const privateCase = { ...comparisons[0], kind: 'validation' as const };
+  assert.doesNotMatch(render([], 'paused', true, { comparisons: [privateCase] }, 'experiments'), /Same-input repeats|Selected version only/);
+});
+
 test('completed runs keep rejected revisions inspectable and show missing probes beside measured grades', () => {
   const first = {
     kind: 'development' as const, source: 'user' as const,
