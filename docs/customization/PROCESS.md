@@ -11,9 +11,24 @@ Open **Customize Harness** and choose a run from **Run history**. Inside a run, 
 | Acceptance | Requirements, review progress, prior rounds, unresolved issues and supporting evidence |
 | Delivery | Packaged components, installation and removal checks, replay results and earlier attempts |
 
+## Read the case plans
+
+When a plan is available, look for **Evaluation plan** near the run status. **Public trials** are visible to the component author. **Independent validation** checks the selected version against requirements separately. While the private scope is withheld, Console shows only the totals for that plan. Expand a visible row to see the capabilities, reasons for the input mix, planned observations, [test methods](DIAGNOSIS.md#planning-public-trials) and links to available cases. Check **Why added** for work prompted by new evidence and **Why testing stopped** for open gaps.
+
+| Field | How to read it |
+| --- | --- |
+| **Inputs measured** | Distinct requests measured out of those planned. A measured failure advances progress. One batch can exercise several conditions and still count as one request. |
+| **Pending verification** | Planned inputs that still lack a usable measurement, including inconclusive grades. Also check outstanding repeats and unresolved requirements. |
+| **Extra repeats** | Additional answers from the selected version on the same inputs. Use them to look for variation. |
+| **Est. answer calls** | With a candidate selected, a paired input needs two answers and a selected-only input needs one. With just the starting version, each input needs one answer. Each extra repeat adds one. Design, grading and retries can incur additional calls. |
+
+For example, comparing two versions on two inputs with one extra repeat each means two distinct inputs and six planned answers. This estimate sets no spending limit. The observed results cannot predict a success rate for future work. Check the [results and independent evidence](EVIDENCE.md#coverage-independence-and-new-scenarios) before deciding whether to use a version.
+
 ## Ask a question or change the requirements
 
 Use the message box below the run status while work is queued or running. **Append text file** adds the contents of a UTF-8 TXT, Markdown or CSV file to the draft. Review the text before choosing **Send**. The customization agent can read it. Put private checks and their answers in the case editor.
+
+**Adjust tests in chat** focuses the same message box. Asking “Which routing rules still need checks?” keeps the current requirements. A change such as “Also check mixed requests with the flags in both orders” creates a linked requirements revision when applied. Follow **Continue in new run** to inspect the revised plan. Earlier observations stay with their original run.
 
 | Message status | What happens next |
 | --- | --- |

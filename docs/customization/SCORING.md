@@ -8,7 +8,7 @@ For example, an export can contain the correct total and omit one required recor
 
 Leave the scoring field empty to let the task author and reviewer choose checks. A specified answer can use literal comparison when the user requires it. An open answer can use an anonymous model review. Each output file has a [built-in content comparator](FILE-TASKS.md). In a trial with no expectation or scoring method, Console can show the answer without a grade.
 
-To supply a plan, paste or import JSON in the scoring editor for the trial or a private check. Console also offers downloadable templates. In the [CLI](CLI.md), use `--scoring plan.json` for a public trial. The API accepts a `scoring` object next to `trial` or alongside `prompt` in an acceptance case. Give each case its own plan. Omit the outer `exact` flag when using a plan.
+A [case plan](PROCESS.md#read-the-case-plans) specifies which inputs to try and which versions should answer. A scoring plan defines how to assess one answer. To supply a scoring plan, paste or import JSON in the scoring editor for the trial or a private check. Console also offers downloadable templates. In the [CLI](CLI.md), use `--scoring plan.json` for a public trial. The API accepts a `scoring` object next to `trial` or alongside `prompt` in an acceptance case. Give each case its own scoring plan. Omit the outer `exact` flag when using a plan.
 
 This example asks for a JSON response containing the total and a currency. The numeric spelling can vary. The two controls test the same comparison on a correct delivery and a wrong currency.
 

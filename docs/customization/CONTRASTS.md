@@ -20,7 +20,7 @@ The service first fills in missing public trials for the control, then tests the
 
 A new public probe can leave one side of an earlier comparison unmeasured. That pair stays `unresolved`. Use `check_candidate` to fill the gap. If the agent [selects a version with an unmeasured probe](DIAGNOSIS.md#selecting-a-version), that test remains visible separately and earns no credit. A probe already measured on the selected version stays in the run even when another version has no result.
 
-Check which versions the report compares. If **Specified** skipped the starting trial, candidates 1 and 2 can still be compared with each other. A gain over candidate 1 provides no evidence that candidate 2 improved on the unmeasured starting version.
+Check which versions the report compares. If **Specified** skipped the starting trial, candidates 1 and 2 can still be compared with each other. A gain over candidate 1 provides no evidence that candidate 2 improved on the unmeasured starting version. Likewise, a [planned case](DIAGNOSIS.md#planning-public-trials) with `method: "selected"` can establish how one version performed. Only matched measurements on both sides support a claim of relative improvement or regression.
 
 ## In Console or the CLI
 
@@ -81,6 +81,8 @@ New reports record `scope` as `single`, `joint`, `sourceOnly` or `unchanged`. A 
 Reordering project instructions changes the assembled instruction file. Reordering dependency declarations alone preserves the execution contract. Identical deployments and source-only changes produce `comparison: "repeat"`. The original task results remain visible, but different answers in those runs count as variation and supply no reason to switch versions.
 
 ### Checking for variation
+
+An agent can plan extra answers to the same request during a run. The [case plan](PROCESS.md#read-the-case-plans) records `repeats` per input for the selected version only. These answers can reveal inconsistent behavior. They add no new input and supply no additional pair for the component comparison below.
 
 To repeat a comparison, open the **same starting run** and submit the same change again, or repeat the CLI command above with the original `RUN`. Each new comparison runs both combinations again. Reopening a result, [resuming an interrupted run](RECOVERY.md#after-an-interruption), rechecking a candidate in the same session and testing a reinstalled package add no repetitions. A resume can complete missing calls. Calculating the repeat summary itself makes no model calls.
 

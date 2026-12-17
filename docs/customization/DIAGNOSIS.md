@@ -1,6 +1,6 @@
 # Designing and improving a candidate
 
-The coordinator decides which observations would change its choice. It can start with a draft, try the starting version, ask a second Pi session to inspect an implementation or test a case that separates two possible explanations. It can stop when the evidence supports a choice, report remaining gaps or ask the user to clarify a rule.
+The coordinator decides which observations would change its choice. It can start with a draft, try the starting version, ask a second Pi session to inspect an implementation or test a case that separates two possible explanations. In **Independent** mode it plans the public trials before seeing their outcomes. A separate evaluator plans [independent checks](EVIDENCE.md#planning-independent-cases).
 
 ## Choosing what to run
 
@@ -9,11 +9,60 @@ Public examples are numbered from 1 in the order they enter the trial. Candidate
 | Goal | Agent action | Evidence available |
 | --- | --- | --- |
 | Write a draft first | Call `propose_candidate` before preparing a trial, or pass `test: false` when a public trial exists. | The service validates and saves the combination and returns its number. This call dispatches no trial. |
-| Observe the starting version | Call `prepare_trial`. | The service prepares or reuses example 1 and returns the starting answer and diagnostics when available. |
+| Observe the starting version | Call `prepare_trial`. Include the public `plan` on the first call in **Independent** mode. | The service prepares or reuses example 1 and returns the starting answer and diagnostics when available. |
 | Check a specified result or try an output | In **Specified** or **Trial**, the agent can call `prepare_trial({"baseline":false})` to prepare example 1 without running the starting version. | A candidate can satisfy a specified check on its own. The missing pair supplies no evidence of improvement. |
 | Measure a saved candidate | After preparing the trial, call `check_candidate({"candidate":1})` with the desired number. | The service selects that combination, reuses completed public results and runs missing public cases. |
 
-The baseline option applies to the first public case. Supplemental probes and retained checks can still run both versions. Calling `prepare_trial` again with its default settings can fill in the starting result. **Repair** and **Independent** require the starting trial.
+The baseline option applies to the first public case. Supplemental probes and retained checks can still run both versions. Calling `prepare_trial` again with its default settings can fill in the starting result. **Repair** and **Independent** require the starting trial. A public case plan also requires that first starting answer, so omit `baseline: false` when providing a plan.
+
+## Planning public trials
+
+Start from the user’s rules and ask which plausible mistakes would survive an ordinary example. For a dispatcher, a request with only one flag cannot distinguish a priority rule from a procedure that always uses the first flag. Two requests with both flags in opposite orders can separate those behaviors. If the procedure might depend on a keyword, try an ordinary paraphrase without that keyword. The necessary inputs depend on the task. These examples set no minimum for other runs.
+
+Users can specify the scope and number of tests in the goal or [conversation](PROCESS.md#ask-a-question-or-change-the-requirements). The main agent submits a `plan` to `prepare_trial` that respects those limits and reserves time for revision and independent checks. A narrowly defined task may need only one input if the agent can explain its limits.
+
+```json
+{
+  "plan": {
+    "rationale": "Compare one ordinary request and both flag orders. Repeat one paraphrase on the selected version to check whether recognition varies without the usual keyword.",
+    "items": [
+      {
+        "capability": "Route a single request",
+        "purpose": "Use a pickup order with no competing flag.",
+        "evidence": "Compare the assigned route and preservation of the order ID.",
+        "category": "routine",
+        "method": "paired",
+        "count": 1
+      },
+      {
+        "capability": "Apply routing priority",
+        "purpose": "Include pickup and review in both possible mention orders.",
+        "evidence": "Check whether reversing the mentions changes the assigned route.",
+        "category": "targeted",
+        "method": "paired",
+        "count": 2
+      },
+      {
+        "capability": "Recognize a pickup request",
+        "purpose": "Describe collection at the counter without using the word pickup.",
+        "evidence": "Check whether the selected version still applies the routing rule.",
+        "category": "trigger",
+        "method": "selected",
+        "count": 1,
+        "repeats": 1
+      }
+    ]
+  }
+}
+```
+
+The first public input belongs to the first group and uses `paired`. A user-supplied trial fills that first position. Each group names a capability, the input variation to try and the observation that would distinguish outcomes. Keep answers and private material out of the public plan. Use `routine` for ordinary work, `targeted` for a specific competing behavior, `exploratory` to investigate a less understood interaction, and `trigger` to check when a rule or component is invoked.
+
+`count` is the number of distinct requests to the answering harness. A batch with ten records in one request counts once. A paired input calls for answers from both versions under the same check. A `selected` input checks the chosen version alone. Optional `repeats` specifies how many extra answers to request from the selected version per input. This example plans four distinct inputs and eight answers when comparing two versions. The repeat adds one answer and no new input. A [scoring plan](SCORING.md) separately defines how to grade an answer.
+
+The service assigns IDs such as `P1` and `P2` in group order. Each `add_probe` with a `planId` requests the next distinct input in that group. Activate a candidate before requesting a `selected` group. For an existing case on a different version, use `check_candidate`. Early passes cannot reduce the initial counts.
+
+When new evidence exposes an unplanned risk, use `add_probe` with an `addition` instead of a `planId`. Give the new group’s fields and a `reason` that explains the gap. For example, an implementation review might suggest that a second order inherits the first order’s route. A mixed batch could test that interaction. The review alone leaves it unmeasured.
 
 ## Observations and predictions
 
@@ -61,11 +110,12 @@ When a hypothesis names a different previously tested candidate, testing the rev
 
 `review_implementation({"candidate":1})` requires at least one completed public trial for that candidate. A fresh Pi session with the configured customization model receives the goal, reference, harness, component contents, completed public results and any corresponding starting answers. A `focus` string can direct it to a specific risk. The only tool available submits a review. It cannot run scripts, see the writer's conversation or hypothesis, read a prior review, or inspect private evaluation cases. Findings must identify a real file in the submitted component.
 
-An empty findings list carries no assurance of correctness. For each risk, the reviewer gives an input condition and two competing behaviors. The coordinator can submit `add_probe({"review":1,"finding":1})` using one-based numbers. It can also define a new contrast directly.
+An empty findings list carries no assurance of correctness. For each risk, the reviewer gives an input condition and two competing behaviors. The coordinator can refer to `review` and `finding` by their one-based numbers or define a contrast directly. The examples below use the second group of the public plan above. Omit `planId` when working without a plan.
 
 ```json
 {
-  "purpose": "Include both pickup and review in one work order.",
+  "planId": "P2",
+  "purpose": "Mention review before pickup on one work order.",
   "contrast": {
     "expected": "Review takes priority.",
     "alternative": "Pickup takes priority."
@@ -77,7 +127,8 @@ With only a purpose, a separate session designs a public input. The main agent c
 
 ```json
 {
-  "purpose": "Combine pickup and review on one work order.",
+  "planId": "P2",
+  "purpose": "Mention pickup before review on one work order.",
   "prompt": "Route ticket 0072. Pickup requested. Flagged for review."
 }
 ```
@@ -88,7 +139,9 @@ The main agent cannot set the probe's answer or grading rule. A separate session
 
 `finish` takes a candidate number and a reason. The selected version must have completed the first public trial and any other public cases supplied by the user. To select candidate 0 after skipping the starting trial, run `prepare_trial` first. A draft, an implementation review or a failed execution cannot satisfy this requirement. Selection starts the checks for the chosen policy. The [recommendation](EVIDENCE.md#deciding-when-to-stop) follows those checks.
 
-Suppose candidate 2 ran an extra probe while candidate 1 only ran the original trial. The agent can use `check_candidate` to fill the gap on candidate 1. If the missing result would not change its choice, it can leave that risk open explicitly.
+Check `trialPlan.progress` for the selected version. If distinct inputs remain unmeasured, use `finish.stopReason` to explain why the remaining cases cannot be measured. Passing the first few cases supplies no evidence about the rest. The service runs any planned repeats after selection.
+
+For an unplanned diagnostic in **Specified** mode, suppose candidate 2 ran an extra probe while candidate 1 only ran the original trial. The agent can use `check_candidate` to fill the gap on candidate 1. If the missing result would not change its choice, it can leave that risk open explicitly.
 
 ```json
 {

@@ -64,6 +64,20 @@ node customization/src/cli.ts show "$RUN" --json
 
 运行编号对应一次工作，`conversation.revision` 对应一版用户要求。沿用同一要求重新运行或比较不同组件时，运行编号不同，需求版本号可以相同。用户未指定试用输入时，改需求后可重新构建案例。
 
+## 查看评测计划
+
+默认的独立验收模式下，主 Agent 安排公开试用，验收 Agent 另行安排独立检查。用 `show "$RUN" --json` 查看 `trialPlan` 和 `acceptance.casePlan`。计划尚未建立或旧记录没有计划时，对应字段可能缺失。独立检查未公开前，计划仅显示汇总进度。
+
+每份计划的 `progress` 分开统计输入数和答题次数。
+
+- `measured` 和 `planned` 按不同输入计数。一次请求含多条记录仍算一题，已测包括未通过的题。`remaining` 表示还缺几题。
+- `plannedCalls` 估算答题次数。选中候选版时，配对对照 `paired` 每题两版各答一次，仅测选定版 `selected` 每题答一次。
+- `plannedRepeats` 和 `measuredRepeats` 单列同一输入在选定版上的额外复测。复测计入调用量，不增加独立题数。
+
+计划的 `items` 列出每组要检验的能力、目的、判定依据和输入数量。追加组的 `reason` 解释为何补测，计划的 `stopReason` 说明为何停止。完成计划仍需核对每项要求的结果。只测选定版无法判断相对改进。
+
+需要调整范围或数量时，用 `message` 说明要求，例如“请增加颠倒两个标记顺序的用例，核对优先级”。变更生效后查看新运行。`--scoring` 用于确定每题怎样评分。计划的题量和分组由 Agent 根据要求安排。详见[评测计划](PROCESS.md#read-the-case-plans)。
+
 ## 管理已有版本
 
 以下命令中的 `RUN` 是运行编号，`PROJECT` 是项目编号。通过 `list --json` 查看两者。

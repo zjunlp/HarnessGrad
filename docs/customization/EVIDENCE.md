@@ -28,8 +28,8 @@ The Pi sessions can use the same customization model. Isolation limits informati
 
 ## When the evaluator runs
 
-1. During public trials the author can call `prepare_acceptance`. The evaluator can research the subject, prepare methods and register conditions. The author receives preparation status. The evaluator cannot inspect a candidate during this step.
-2. The author selects a version with `finish` after checking the first public case and any other public cases supplied by the user. Candidate 0 selects the starting version. The service waits for any preparation. It requests preparation for user-supplied private cases so the reviewer can identify which conditions they exercise. The evaluator can plan generated checks during the final session.
+1. Preparing the first planned public case starts independent preparation in the background. The author can also request it with `prepare_acceptance`. The evaluator can research the subject, prepare methods, register conditions and lock the independent plan. The author receives preparation status. The evaluator cannot inspect a candidate during this step.
+2. The author selects a version with `finish` after checking the first public case and any other public cases supplied by the user. Candidate 0 selects the starting version. The service waits for any preparation. It requests preparation for user-supplied private cases so the reviewer can identify which conditions they exercise.
 3. The evaluator can delegate task design, supply a fixed input for separate answer derivation, or submit a complete case with its expectation. An independent case review checks the task against the registered behavior conditions, including applicable constraints outside the proposed focus. The service validates the scoring plan and any required control cases before accepting the proposed method.
 4. The evaluator reviews results, checks gaps and resolves disputes. It can save opinions with `record_assessment` as it works. A failed tool call or a rejected grading program provides no evidence that the candidate failed.
 5. The evaluator normally submits an opinion for every condition with `submit_assessment`. It can explicitly request revision for a supported, repairable failure using `returnForRevision`. Outstanding questions for the user take priority. Unassessed conditions remain deferred in the review history and earn no credit.
@@ -38,6 +38,52 @@ The Pi sessions can use the same customization model. Isolation limits informati
 SQLite retains the private workspace between calls. Conditions, methods, notes and checked sources survive a revision within this run. A new candidate needs its own measurements and opinions. Earlier private inputs can serve as regression cases. A repeat failure can refute a condition, while independent credit requires new material.
 
 Reselecting a reviewed candidate restores its locked answers and case links. Deferred checks, additional regressions and changes to citations or research records can reopen relevant conditions. The service consumes a revision request once. A separate run starts a new acceptance workspace.
+
+## Planning independent cases
+
+In **Independent** mode the evaluator uses `add_conditions` to register requirements, then plans fresh inputs for the behavior conditions. A run that only checks artifacts or recorded actions can use direct inspections. A run reusing a fixed installation can have an independent plan without a new [public trial plan](DIAGNOSIS.md#planning-public-trials). Older runs can lack either record.
+
+Use `plan_cases` with `plan`, or supply the same `plan` object alongside `summary` in `submit_assessment` during preparation. Include every registered behavior condition in at least one group. Explain the number of different inputs for each capability, including any user limits. Consider ordinary work, counterexamples that separate plausible implementations, exploratory combinations and whether the procedure activates under realistic wording. Choose the mix for the task before observing results. There is no fixed number per category.
+
+Suppose `C1` covers routing priority and `C2` requires preserving input order. This example plans two new batches because sorting by identifier and grouping by route can cause different ordering errors. Each batch must allow the reviewer to judge both conditions.
+
+```json
+{
+  "plan": {
+    "rationale": "Use separate batches to expose sorting by identifier and regrouping by route.",
+    "items": [
+      {
+        "capability": "Route a batch without reordering it",
+        "purpose": "Vary identifier order and interleave competing routing flags.",
+        "evidence": "Check the route per ID and compare the output ID sequence with the input separately.",
+        "category": "targeted",
+        "method": "paired",
+        "conditionIds": ["C1", "C2"],
+        "count": 2
+      }
+    ]
+  }
+}
+```
+
+If the user has supplied suitable private cases, assign them once in the initial plan. For example, adding `"reservedInputs": [1, 2]` to the group above would use the first and second private cases as its two inputs. Listed cases fill the first positions of the group in order. The service still runs unassigned user cases and leaves them outside the group counts. A reserved input counts only after review and measurement confirm independent coverage of the planned conditions.
+
+After selection, call `run_case` for each new input the evaluator needs to create. Use the returned group ID and the one-based `sample` within that group. A group with `count: 1` can omit `sample`. Include every planned behavior ID and any other applicable behavior conditions. For the example without reserved inputs, the first call could delegate input design and answer derivation.
+
+```json
+{
+  "planId": "V1",
+  "sample": 1,
+  "conditionIds": ["C1", "C2"],
+  "purpose": "Use distinct, nonmonotonic order IDs with a mixture of single and competing flags."
+}
+```
+
+For the second input, use `sample: 2` with a different purpose, such as interleaving orders across routes. A same-input repeat cannot fill this position. In `acceptance_state`, check `pendingSamples` for the next input in each unfinished group and `unplannedConditions` for behavior conditions still missing from the plan.
+
+If an executed case lacks valid measurements for one or more planned conditions, use `replacementReason` when supplying a replacement. The earlier observation remains in the record. A measured failure counts as a measurement and cannot be replaced merely because it failed.
+
+When a new condition or observation exposes a gap, call `plan_cases` with one `addition` containing the group fields and a `reason` for the extra work. The initial groups remain fixed even when the first answers all pass. Use `method: "selected"` when only the chosen version’s behavior matters. That case supplies no evidence of a gain or loss against another version.
 
 ### Resuming or revising a run
 
@@ -85,7 +131,9 @@ The case reviewer records three facts before the versions answer.
 
 A mixed batch might repeat the returns used in development and introduce new orders without returns. The repeated records can reveal a regression. The new orders provide no independent evidence about returns. A later case with a different return can verify that rule independently.
 
-An extra public probe can be [left unmeasured on the selected version](DIAGNOSIS.md#selecting-a-version). It remains in `unmeasuredProbes`, outside the totals and recommendation. The input was already exposed in development, so it cannot later supply independent evidence. A recorded failure remains a result even if the agent stops exploring.
+An extra public probe can be [left unmeasured on the selected version](DIAGNOSIS.md#selecting-a-version). The record in `unmeasuredProbes` earns no credit. Any gap in the planned scope remains visible. A recorded failure remains a result even if the agent stops exploring.
+
+For a planned independent input to count, the selected version needs a valid verdict and independent measurements for every planned condition. When comparing two versions, the starting version also needs a verdict for each planned condition. The service counts the distinct input once, even if a batch contains many rows or a rubric covers several conditions. Public trials, historical replays, script checks, repeated answers and reinstall checks add no fresh independent inputs.
 
 The evaluator lists the intended behavior conditions in `run_case`, including fixed constraints. The response and `acceptance_state` show proof IDs and the following fields.
 
@@ -135,7 +183,11 @@ The service records the diagnostic and its link to the original measurement. It 
 
 ## Deciding when to stop
 
-An opinion includes the condition, status, evidence references and reason. An optional `stopReason` records why the evaluator stopped exploring. It grants no credit. For example, if the user permits exactly two inputs and both were used for development, the reviewer can cite those results as context, report `unverified` for independent acceptance and explain that the allowed inputs are exhausted. Untested conditions remain `missing`.
+An opinion includes the condition, status, evidence references and reason. Its optional `stopReason` applies to that condition. If the evaluator cannot finish the planned checks, `submit_assessment.stopReason` explains the remaining gap across the plan. If there are no eligible independent inputs from the outset, `plan_cases` can record a `stopReason` instead of inventing cases.
+
+For example, if the user permits exactly two inputs and both were used for development, the reviewer can cite those results as context, report `unverified` for independent acceptance and explain that the allowed inputs are exhausted. Untested conditions remain `missing`. A stopping reason supplies no evidence and an incomplete plan cannot support a positive recommendation.
+
+Check the extra repeats as well as the distinct inputs. A failed repeat blocks a recommendation even if the first answer passed. Even a fully measured plan describes only the observed cases. It cannot establish a future success rate.
 
 Open **Acceptance** in the [Console run view](PROCESS.md). During the review the panel counts submitted opinions, including failures and unresolved items. After completion, expand a condition to see its method, result, explanation and linked evidence. A link from an earlier round opens that round's case. For linked public documents, open a cited passage to inspect the text read at the time, visit the URL or download the saved copy.
 
