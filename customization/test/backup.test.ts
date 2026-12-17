@@ -22,6 +22,20 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import { promisify } from 'node:util'
+import type { Run } from '../contract.ts'
+import {
+  EnvironmentEngine,
+  EnvironmentPending,
+  cartManifest,
+  inspectSuite,
+  recoverWorkspace,
+  runCart,
+  runSuite,
+  runWorkspace,
+} from '../src/environments/index.ts'
+import type { Execution } from '../src/project-contract.ts'
+import { Records } from '../src/records.ts'
+import { verifySubmission } from '../src/sealed-submission.ts'
 
 const script = resolve(import.meta.dirname, '../src/backup.ts')
 const source = 'sources/first-run/dead-beef'
@@ -29,14 +43,13 @@ const file = Buffer.alloc(150_000, 7)
 const extracted = '已提取文本\n'
 const digest = (value: Buffer | string) => createHash('sha256').update(value).digest('hex')
 
-function fixture(t: TestContext) {
+function sandbox(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'hg-backup-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const home = join(root, 'home')
   const snapshot = join(root, '快照 1')
   const restored = join(root, 'restored')
-  mkdirSync(join(home, source), { mode: 0o700, recursive: true })
-  chmodSync(home, 0o700)
+  mkdirSync(home, { mode: 0o700 })
   const env = { HG_CUSTOMIZATION_DIR: home, HG_CUSTOMIZATION_API_KEY: 'excluded-secret', HOME: root }
   const run = (...args: string[]) => spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8' })
   const ok = (...args: string[]) => {
@@ -54,6 +67,13 @@ function fixture(t: TestContext) {
     )
     return result.stderr
   }
+  return { root, home, snapshot, restored, env, ok, fail }
+}
+
+function fixture(t: TestContext) {
+  const box = sandbox(t)
+  const { home } = box
+  mkdirSync(join(home, source), { mode: 0o700, recursive: true })
   const data = JSON.stringify({
     sources: [
       { id: 'dead-beef', bytes: file.length, sha256: digest(file), textSha256: digest(extracted) },
@@ -66,8 +86,257 @@ function fixture(t: TestContext) {
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE runs(id TEXT, data TEXT, archive BLOB)')
   db.prepare('INSERT INTO runs VALUES (?,?,?)').run('first-run', data, Buffer.from('archived'))
   db.close()
-  return { root, home, snapshot, restored, env, ok, fail }
+  return box
 }
+
+const ticket: Execution = {
+  id: 'attempt',
+  side: 'candidate',
+  task: 'copy',
+  version: 'v1',
+  status: 'completed',
+  at: 1,
+  scope: 'development',
+  revision: 1,
+  input: 'input',
+  environment: 'environment',
+  components: 'components',
+}
+
+function project(execution: Execution): Run {
+  return {
+    id: 'project',
+    title: 'copy',
+    goal: 'copy',
+    mode: 'offline',
+    createdAt: 1,
+    updatedAt: 2,
+    stage: 'unchanged',
+    planner: 'fixture',
+    actor: 'fixture',
+    harness: 'pi',
+    harnessVersion: '1',
+    activities: [],
+    executionHistory: [execution],
+  }
+}
+
+async function sealed(t: TestContext) {
+  const box = sandbox(t)
+  const database = join(box.home, 'customization.sqlite')
+  const records = new Records(database)
+  const root = records.environmentRoot
+  const dir = join('environments', digest('project'))
+  try {
+    const { answer, receipt } = await runWorkspace(
+      {
+        root,
+        projectId: 'project',
+        operationId: ticket.id,
+        attemptId: ticket.id,
+        version: ticket.version,
+        prompt: 'copy',
+        files: { inputs: { 'input.txt': 'bytes' }, outputs: ['out.txt'] },
+      },
+      () => ({ output: 'done', skillRead: null, artifacts: { 'out.txt': 'bytes' } }),
+    )
+    const execution = {
+      ...ticket,
+      receipt,
+      dependencies: {
+        format: 1,
+        python: { entry: 'fixture', version: '3', sha256: digest('python') },
+        components: [],
+        sha256: digest('lock'),
+      },
+    }
+    records.put(project(execution))
+    const reused = {
+      ...execution,
+      status: 'reused' as const,
+      id: 'next-attempt',
+      reusedFrom: { runId: 'project', id: ticket.id },
+    }
+    records.put({ ...project(reused), id: 'next', projectId: 'project' })
+    const object = join(dir, 'objects', receipt.evidenceDigest)
+    return { ...box, database, dir, object, receipt, answer }
+  } finally {
+    records.close()
+  }
+}
+
+test('sealed files and reused receipts survive restore without copying partial environment writes', async (t) => {
+  const { home, snapshot, restored, ok, dir, object, receipt, answer } = await sealed(t)
+  const temp = join(dir, 'objects', '.tmp-00aabbcc-1234-4321-abcd-0123456789ab')
+  writeFileSync(join(home, temp), 'partial', { mode: 0o600 })
+  ok('create', snapshot)
+  ok('verify', snapshot)
+  ok('restore', snapshot, restored)
+  assert.equal(existsSync(join(restored, temp)), false)
+  assert.equal(readFileSync(join(home, temp), 'utf8'), 'partial')
+  assert.deepEqual(readFileSync(join(restored, object)), readFileSync(join(home, object)))
+  assert.equal(statSync(join(restored, object)).mode & 0o777, 0o600)
+  assert.equal(statSync(join(restored, dir)).mode & 0o777, 0o700)
+  const records = new Records(join(restored, 'customization.sqlite'))
+  try {
+    for (const id of ['project', 'next']) {
+      const run = records.get(id)!
+      const saved = run.executionHistory![0]
+      assert.deepEqual(saved.receipt, receipt)
+      verifySubmission(records.environmentRoot, run.projectId ?? run.id, saved, { ...answer, durationMs: 1 })
+    }
+    assert.deepEqual(recoverWorkspace(records.environmentRoot, 'project', ticket.id), { answer, receipt })
+  } finally {
+    records.close()
+  }
+  ok('verify', snapshot)
+})
+
+test('restored journal retains issued work and uncollected seals committed only to the WAL', (t) => {
+  const { home, snapshot, restored, ok } = fixture(t)
+  const dir = join('environments', digest('cart'))
+  const journal = join(home, dir, 'journal.sqlite')
+  const engine = new EnvironmentEngine(join(home, 'environments'), 'cart')
+  const request = { initial: [], version: 'v1', manifest: cartManifest }
+  try {
+    engine.start('pending', { ...request, attemptId: 'first' })
+    engine.claim('pending', { dispatch: true })
+    engine.start('done', { ...request, attemptId: 'second' })
+    const session = engine.claim('done')
+    session.record('add', { item: 'plum' }, { defer: true })
+    session.seal('completed', 'delivered', { unresolved: ['external-order'] })
+    const files = [journal, journal + '-wal', journal + '-shm']
+    const bytes = files.map((name) => readFileSync(name))
+    ok('create', snapshot)
+    assert.deepEqual(
+      files.map((name) => readFileSync(name)),
+      bytes,
+    )
+  } finally {
+    engine.dispose()
+  }
+  ok('restore', snapshot, restored)
+  assert.deepEqual(readdirSync(join(restored, dir)).sort(), ['journal.sqlite', 'objects'])
+  const recovered = new EnvironmentEngine(join(restored, 'environments'), 'cart')
+  try {
+    assert.throws(() => recovered.claim('pending'), EnvironmentPending)
+    assert.equal(recovered.lookup('pending')?.phase, 'issued')
+    const saved = recovered.lookup('done')!
+    assert.equal(saved.phase, 'sealed')
+    const evidence = recovered.collect(saved.seal!)
+    assert.equal(evidence.complete, false)
+    assert.deepEqual(evidence.coverage.unresolved, ['external-order'])
+    assert.deepEqual(evidence.events, [{ seq: 1, id: 'add', data: { item: 'plum' } }])
+    assert.equal(evidence.result, 'delivered')
+  } finally {
+    recovered.dispose()
+  }
+})
+
+test('missing or modified environment objects and lost journals block publication', async (t) => {
+  const { home, snapshot, fail, dir, object } = await sealed(t)
+  const path = join(home, object)
+  const bytes = readFileSync(path)
+  writeFileSync(path, Buffer.alloc(bytes.length))
+  assert.match(fail('create', snapshot), /任务环境/)
+  rmSync(path)
+  assert.match(fail('create', snapshot), /任务环境/)
+  writeFileSync(path, bytes, { mode: 0o600 })
+  rmSync(join(home, dir, 'journal.sqlite'))
+  assert.match(fail('create', snapshot), /任务环境/)
+  rmSync(join(home, 'environments'), { recursive: true })
+  assert.match(fail('create', snapshot), /答卷回执/)
+  assert.equal(existsSync(snapshot), false)
+})
+
+test('a suite restored from the journal keeps both sides and rejects a mismatched receipt', async (t) => {
+  const { home, snapshot, restored, ok, fail } = fixture(t)
+  const root = join(home, 'environments')
+  const request = {
+    root,
+    projectId: 'project',
+    suiteId: 'pair',
+    original: 'v1',
+    candidate: 'v2',
+    cases: [{ id: 'one', condition: 'cart', evaluatorVersion: '1' }],
+  }
+  const expected = await runSuite(request, {
+    execute: ({ attempt }) => runCart(attempt, () => 'ok'),
+    assess: () => ({ status: 'pass', reason: 'fixture' }),
+  })
+  ok('create', snapshot)
+  ok('restore', snapshot, restored)
+  assert.deepEqual(inspectSuite(join(restored, 'environments'), 'project', 'pair'), expected)
+  modify(
+    join(root, digest('project'), 'journal.sqlite'),
+    "UPDATE environment_jobs SET body=json_set(body, '$.receipt.attemptId', 'other') WHERE position=1",
+  )
+  assert.match(fail('create', snapshot + '-changed'), /任务环境/)
+})
+
+function modify(path: string, sql: string) {
+  const db = new DatabaseSync(path)
+  try {
+    db.exec(sql)
+  } finally {
+    db.close()
+  }
+}
+
+test('an intact evidence file cannot replace a matching operation and execution receipt', async (t) => {
+  const { home, snapshot, fail, database, dir } = await sealed(t)
+  const before = readFileSync(database)
+  for (const replacement of [
+    "json_set(data, '$.receipt.sessionId', 'another-session')",
+    "json_remove(data, '$.receipt.evidenceDigest')",
+    "json_remove(data, '$.receipt')",
+  ]) {
+    modify(database, 'UPDATE execution_receipts SET data=' + replacement + " WHERE run_id='project'")
+    assert.match(fail('create', snapshot), /答卷回执/)
+    writeFileSync(database, before)
+  }
+  modify(join(home, dir, 'journal.sqlite'), 'DELETE FROM operations')
+  assert.match(fail('create', snapshot), /答卷回执/)
+  assert.equal(existsSync(snapshot), false)
+})
+
+test('verification catches an inconsistent session even after recomputing the backup file manifest', async (t) => {
+  const { snapshot, restored, ok, fail, dir } = await sealed(t)
+  ok('create', snapshot)
+  const path = join(dir, 'journal.sqlite')
+  const journal = join(snapshot, 'data', path)
+  modify(
+    journal,
+    `UPDATE operations SET record=json_set(record,
+    '$.sessionId', 'wrong', '$.seal.sessionId', 'wrong')`,
+  )
+  const file = join(snapshot, 'manifest.json')
+  const manifest = JSON.parse(readFileSync(file, 'utf8'))
+  const entry = manifest.entries.find((row: { path: string }) => row.path === path)
+  const bytes = readFileSync(journal)
+  Object.assign(entry, { bytes: bytes.length, sha256: digest(bytes) })
+  writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n')
+  assert.match(fail('verify', snapshot), /任务环境/)
+  assert.match(fail('restore', snapshot, restored), /任务环境/)
+  assert.equal(existsSync(restored), false)
+})
+
+test('legacy executions without environment receipts still restore without synthesizing evidence', (t) => {
+  const { home, snapshot, restored, ok } = sandbox(t)
+  const records = new Records(join(home, 'customization.sqlite'))
+  records.put(project(ticket))
+  records.close()
+  ok('create', snapshot)
+  ok('verify', snapshot)
+  ok('restore', snapshot, restored)
+  const saved = new Records(join(restored, 'customization.sqlite'))
+  try {
+    assert.deepEqual(saved.get('project')?.executionHistory, [ticket])
+    assert.equal(existsSync(saved.environmentRoot), false)
+  } finally {
+    saved.close()
+  }
+})
 
 test('backups verify raw-only downloads without requiring or inventing a text projection', (t) => {
   const { home, snapshot, restored, ok, fail } = fixture(t)

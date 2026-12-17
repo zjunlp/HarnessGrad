@@ -1,4 +1,6 @@
+import { actorUsage } from './experiment-summary.ts'
 import { planProgress } from './case-plan.ts'
+import { independentRequirements } from './evidence-overlap.ts'
 import type { AcceptanceCase, Comparison, Run, Verdict } from '../contract.ts'
 import type { GradingRecord } from './evaluation/types.ts'
 import type { AcceptanceCheck, AcceptanceSpace } from './acceptance-contract.ts'
@@ -40,6 +42,19 @@ function released(run: Run, space?: AcceptanceSpace) {
   return (run.stage === 'ready' || run.stage === 'unchanged') && (!space || space.status === 'completed')
 }
 
+// During preparation, a zero candidate means selection is still open. Only
+// after that choice can a paired plan be reduced to the baseline alone.
+function projectedPlan(
+  plan: NonNullable<Run['trialPlan']>, rows: Comparison[], candidate: number,
+  selecting: boolean, space?: AcceptanceSpace,
+) {
+  const projectedCandidate = selecting && !candidate
+  return {
+    ...planProgress(plan, rows, projectedCandidate ? 1 : candidate, space),
+    ...(projectedCandidate && { projectedCandidate: true }),
+  }
+}
+
 function progress(space: AcceptanceSpace, rows: Comparison[]) {
   const cases = rows.filter((row) => row.kind === 'validation')
   const executed = cases.filter((row) => (space.candidate ? row.candidate : row.original))
@@ -52,6 +67,10 @@ function progress(space: AcceptanceSpace, rows: Comparison[]) {
     reviewedCases: cases.filter((row) => row.review?.status === 'accept').length,
     rejectedDrafts: space.cases.reduce((n, item) => n + (item.draft?.rejected?.length ?? 0), 0),
     executedCases: executed.length,
+    answers: {
+      original: cases.filter((row) => row.original).length,
+      candidate: cases.filter((row) => row.candidate).length,
+    },
     gradedCases: executed.filter((row) => {
       const verdict = space.candidate ? row.candidateVerdict : row.originalVerdict
       return !row.error && (verdict?.status === 'pass' || verdict?.status === 'fail')
@@ -151,7 +170,7 @@ function acceptanceReport(
   if (!space) return
   const { candidate, startedAt, updatedAt, status, conditions, proofs, cases } = space
   const plan = space.casePlan
-  const counts = plan && planProgress(plan, rows, candidate, space)
+  const counts = plan && projectedPlan(plan, rows, candidate, status === 'preparing' || status === 'prepared', space)
   const label = (value: string) => safeText(value, space, runtime, rejected) ? value : ''
   const header = {
     candidate, startedAt, updatedAt, status, progress: progress(space, rows),
@@ -180,6 +199,15 @@ function acceptanceReport(
   }
   return {
     ...header,
+    ...(space.basis && {
+      basis: {
+        purpose: space.basis.purpose,
+        at: space.basis.at,
+        conditions: space.basis.conditions.map(label).filter(Boolean),
+        objectives: space.basis.objectives.map(label).filter(Boolean),
+        tradeoffs: space.basis.tradeoffs.map(label).filter(Boolean),
+      },
+    }),
     summary: space.summary,
     deferred: space.deferred,
     conditions,
@@ -220,18 +248,22 @@ function gradingSnapshot(record: GradingRecord): GradingRecord {
     explicit,
     status,
     reason,
-    methods: methods.map(({ id, requirement, kind, path, trace }) => ({
+    methods: methods.map(({ id, requirement, kind, path, trace, reads }) => ({
       id,
       requirement,
       kind,
       path,
       trace,
+      ...(reads && { reads }),
     })),
-    checks: checks.map(({ name, passed, expected, actual, expectedValues, actualValues }) => ({
+    checks: checks.map(({ name, passed, expected, actual, expectedValues, actualValues, source, triggered, joint }) => ({
       name,
       passed,
       expected,
       actual,
+      ...(source && { source }),
+      ...(triggered && { triggered }),
+      ...(joint !== undefined && { joint }),
       ...(expectedValues && { expectedValues, actualValues }),
     })),
   }
@@ -290,7 +322,7 @@ export function comparisonSnapshot(row: Comparison, full: boolean): Comparison {
       status,
       reason,
       literalBasis,
-      independentCoverage,
+      independentCoverage: review.origins || row.usedInReview?.length ? independentRequirements(row) : independentCoverage,
       covers,
       novelCoverage,
       ...(sourceEvidenceIds?.length && { sourceEvidenceIds }),
@@ -332,14 +364,21 @@ export function consoleSnapshot(run: Run, runtime: Runtime) {
   const report = (space: Run['acceptance'], cases: Comparison[] = []) =>
     acceptanceReport(run, space, cases, visible, runtime, rejected)
   const full = released(run, run.acceptance)
+  const measured = actorUsage(run.executionHistory)
+  if (measured) view.actorUsage = measured
   view.executionHistory = run.executionHistory
     ?.filter((e) => full || e.scope !== 'validation')
-    .map(({ unconfirmed: _files, late: _late, ...receipt }) => receipt)
+    .map(({ unconfirmed: _files, late: _late, trace, ...receipt }) => ({
+      ...receipt,
+      ...(receipt.scope === 'development' && trace && { trace }),
+    }))
   if (!full && run.stage !== 'failed' && run.stage !== 'paused') delete view.assessment
   const project = (row: Comparison) => comparisonSnapshot(row, full)
   view.unmeasuredProbes = run.unmeasuredProbes?.map(project)
   if (run.trialPlan) view.trialPlan = {
-    ...run.trialPlan, progress: planProgress(run.trialPlan, run.comparisons ?? [], run.selectedAttempt ?? 0),
+    ...run.trialPlan,
+    progress: projectedPlan(run.trialPlan, run.comparisons ?? [], run.selectedAttempt ?? 0,
+      run.phase === 'agent' && !released(run)),
   }
   view.comparisons = run.comparisons?.map(project)
   const hasValidation = (rows?: Comparison[]) => rows?.some((row) => row.kind === 'validation')

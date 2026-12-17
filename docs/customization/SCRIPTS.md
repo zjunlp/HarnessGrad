@@ -91,7 +91,7 @@ Imported Skills can also include Python sources under `lib/`, `src/` and `helper
 
 Imported Skills can carry self-contained `.mjs` and `.cjs` helpers under `scripts/`, `lib/`, `src/` or `helpers/`. Codex, Pi and OpenCode can invoke them with Node.js in the isolated trial. Use supported built-ins or explicit relative imports of included scripts. The importer checks syntax and dependency declarations without running the code or installing npm packages. These files remain read-only in derived components. Independent `probe_script` checks support Python only.
 
-Write for fresh inputs with the standard library. Keep credentials, host paths, network calls, subprocesses, example records and answers out of source.
+Write for fresh inputs. Use the standard library or explicitly provisioned packages. Keep credentials, host paths, network calls, subprocesses, example records and answers out of source.
 
 ## Local MCP services
 
@@ -137,7 +137,27 @@ Omit `sha256` in a new dependency to pin the resolved component automatically. T
 
 Optional dependencies are included only when selected or required elsewhere. A consumer must describe its fallback. In the example, removing `batch-add` while `batch-report` remains fails because that consumer requires the tool. After removing `batch-report`, the reviewer can run with or without the tool. Removal normally keeps all other components. With `pruneUnusedTools` enabled, removal also discards tools that lose their last user in that operation. Originally independent tools stay installed.
 
-Set `runtime.harness` to `codex`, `pi` or `opencode` only when the component depends on that harness. The `python` setting accepts major, exact minor or minimum minor versions such as `3`, `3.10` and `>=3.9`. New scripts use system Python and its standard library. Imported components can declare third-party `packages` and Python version ranges. An operator can provide a [dedicated package directory](LIBRARY.md) with `HG_CUSTOMIZATION_SKILL_PACKAGES`. Runtime checks read distribution metadata without importing the packages. All three answering harnesses mount the whole directory read-only for combinations with matching declarations. Review all packages in this shared directory, including transitive dependencies. The service does not run an installer. MCP servers remain limited to the standard library.
+Set `runtime.harness` to `codex`, `pi` or `opencode` only when the component depends on that harness. The `python` setting accepts major, exact minor or minimum minor versions such as `3`, `3.10` and `>=3.9`. The host uses the fixed system Python. New Python Skills and tools may declare third-party packages already available in the [approved package stores](LIBRARY.md). Derived versions keep upstream requirements. Local MCP servers use the standard library. No installation or download is attempted.
+
+### Dependency scope and probes
+
+Declare each package, including transitive requirements, in `runtime.packages`. For example, `{"packages":["sample-data==2"]}` selects exactly one matching distribution. An operator may supply a colon-separated list of absolute paths in `HG_CUSTOMIZATION_SKILL_PACKAGES` on Linux. Put conflicting versions in separate stores and pin each consumer. Ambiguous matches are rejected. Use a dedicated store containing reviewed files with no hard links, symbolic links, startup hooks or credentials.
+
+During a trial the runner copies selected files from each distribution's `RECORD` into a private read-only snapshot, checking file content, relative paths and the interpreter against the execution lock. The supported records describe installed files within the store. Paths outside the store fail validation. Bytecode, hooks, and installer metadata other than `METADATA` stay out. Without a `RECORD`, provide a pure Python module or package directory named after the normalized distribution with underscores. Use `RECORD` for other import names. Record the content hash of the selected bytes even when an upstream version is unchanged.
+
+A service-written Python site hook selects a search path for the installed file in a direct `python3 .agents/skills/<name>/<path>` call. Standalone Python snippets do not inherit package paths. The shared terminal can read the staged files of other approved components. Put mutually untrusted components in separate environments. A matching metadata record alone cannot establish importability, ABI compatibility or correct answers.
+
+After saving a public candidate with `test: false`, the planner can run `probe_candidate_script` before a full trial. For the example above, the request below prints the sum. Candidate 0 denotes the original.
+
+```json
+{"candidate":1,"component":"batch-add","path":"scripts/add.py","argv":["2","5"]}
+```
+
+For a public development case with text attachments, pass `example: 1` for the first case, or its one-based number. The tool supplies its inputs and requested output paths. Omit `inputs` and `outputs` in that mode. Pass any filenames required by the script in `argv`. The script receives neither the reference files nor the grader. Private cases and binary attachments cannot be selected.
+
+For a custom probe, use `stdin` for text, `inputs` for a map of read-only UTF-8 files, and `outputs` for the paths to collect. Inputs and outputs are relative to a new `/work`. A tool must use its declared entry. The probe runs a separate process using the system Python, the component's own approved packages and explicitly referenced component files. It applies the analysis memory, output and timeout limits, disables sockets and subprocesses, and keeps the analysis-only Python and package overrides out. Only public test data belongs in these arguments. No saved case, reference or evaluator is implicitly passed.
+
+Inspect the exit code, untrusted stdout and stderr, file contents, and component and dependency hashes independently. A resource lookup can fail despite a successful compile. A process can exit zero while omitting an output. A missing exit code can indicate an unavailable sandbox or an interrupted probe. This stricter process check provides diagnostic evidence only. The complete harness still needs a trial through its ordinary CLI and the installed package still needs verification on its target.
 
 ## Revision and checks
 

@@ -1,74 +1,38 @@
-import { createHash } from 'node:crypto'
+import { digest } from '../execution.ts'
+import type { Execution } from '../project-contract.ts'
+import { binding, methods, verifyBindings, version } from './bindings.ts'
+export { rebindVerdict } from './bindings.ts'
 import type { Answer, Check, Comparison, Verdict } from '../../contract.ts'
 import { grade, summarizeFindings } from '../checks.ts'
 import { compareFile } from '../file-content.ts'
-import { fileEvaluator } from '../file-evaluator.ts'
 import { gradeFiles, replyIssue, validateFileTask } from '../file-task.ts'
 import { deliveryPaths } from '../file-contract.ts'
 import { SubmissionIssue, type DecisionInput } from '../planner.ts'
-import { bindScoring, comparator, readControls, validateControls } from './plan.ts'
+import {
+  bindScoring,
+  comparator,
+  controlMethods,
+  fileChecks,
+  implicit,
+  inventory,
+  readControls,
+  validateControls,
+  wholeDelivery,
+} from './plan.ts'
 import { runScript } from './script.ts'
 import type { Control, Criterion, Finding, GradingRecord, ScoringPlan } from './types.ts'
 
 export type GradingContext = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> & {
   grade?: typeof grade
+  receipts?: Execution[]
+  verifySaved?: () => void
 }
 
 type Side = 'original' | 'candidate'
 
-// The version describes the task, evaluator and controls. Neither an answer
-// nor the model's credential is an input to this identity.
-function version(check: Check, controls: Control[], ctx: GradingContext) {
-  const { model, baseUrl, wireApi, thinkingLevel } = ctx.model
-  const needsJudge =
-    check.scoring?.criteria.some((c) => c.kind === 'model') ??
-    ((!check.fileTask || !deliveryPaths(check.fileTask).length) && check.match === 'rubric')
-  const definition = {
-    format: 1,
-    check,
-    controls,
-    judge: needsJudge ? { model, baseUrl, wireApi, thinkingLevel } : undefined,
-  }
-  return createHash('sha256')
-    .update(
-      JSON.stringify(definition, (_, v) =>
-        v && typeof v === 'object' && !Array.isArray(v)
-          ? Object.fromEntries(
-              Object.keys(v)
-                .sort()
-                .map((k) => [k, v[k]]),
-            )
-          : v,
-      ),
-    )
-    .digest('hex')
-}
-
-function implicit(check: Check): Criterion[] {
-  if (check.fileTask) {
-    const files = check.fileTask
-    if (!deliveryPaths(files).length && check.expected.trim())
-      return [{ id: 'Q1', requirement: check.purpose, kind: 'model', expected: check.expected }]
-    return Object.keys(files.outputs).map((path, i) => ({
-      id: 'Q' + (i + 1),
-      path,
-      requirement: path,
-      ...fileEvaluator(path, files.evaluators?.[path], files.encodings?.[path]),
-    }))
-  }
-  const items = check.match === 'rubric' && check.requirements?.length ? check.requirements : [check.purpose]
-  return items.map((requirement, i) => ({
-    id: 'Q' + (i + 1),
-    requirement,
-    kind: check.match === 'exact' ? 'text' : 'model',
-  }))
-}
-
 function info({ id, requirement, kind, path, trace }: Criterion) {
   return { id, requirement, kind, ...(path && { path }), ...(trace && { trace }) }
 }
-
-const inventory = { id: '@delivery', kind: 'files', requirement: '交付文件清单' } as const
 
 function delivery(task: Check, answer: Answer): Finding {
   const files = task.fileTask!
@@ -97,18 +61,6 @@ function delivery(task: Check, answer: Answer): Finding {
     status: errors.length ? 'fail' : 'pass',
     reason: errors.length ? errors.join('，') : '交付形式符合要求。',
   }
-}
-
-// Explicit file contracts remain binding. A script may implement the content
-// checks itself; unattached files still use their declared comparator.
-function fileChecks(task: Check, plan: ScoringPlan): Criterion[] {
-  if (!task.fileTask || !deliveryPaths(task.fileTask).length) return []
-  const files = task.fileTask
-  return implicit(task).flatMap((method) => {
-    const path = method.path!
-    if (!Object.hasOwn(files.evaluators ?? {}, path) && plan.criteria.some((m) => m.path === path)) return []
-    return [{ ...method, id: '@file:' + path, expected: files.outputs[path] }]
-  })
 }
 
 function sampleAnswer(sample: Control, task: Check): Answer {
@@ -236,6 +188,14 @@ async function custom(
   }
   return rows.map((row, i) => {
     const findings = criteria.map((c): Finding => {
+      const missing = c.requiredFiles?.filter((path) => !Object.hasOwn(answers[i].artifacts ?? {}, path))
+      if (missing?.length)
+        return {
+          ...info(c),
+          status: 'fail',
+          reason: '未交付本项要求的文件。',
+          observation: missing.join('、'),
+        }
       if (task.fileTask?.reply === 'optional' && !answers[i].output.trim() && !c.path && c.kind !== 'python')
         return { ...info(c), status: 'uncertain', outcome: 'not_applicable', reason: '本题允许省略正文。' }
       return row.get(c.id)!
@@ -286,35 +246,76 @@ async function run(check: Check, answers: Answer[], ctx: GradingContext, ids?: s
   })
 }
 
+// Inspect other deterministic outcomes and siblings in the exercised script.
+// Never dispatch an unrelated judge or script as a side effect of a control.
+function controlIds(check: Check, test: Control) {
+  const targets = Object.keys(test.expected)
+  const scripts = check.scoring?.criteria
+    .filter((c) => targets.includes(c.id) && c.kind === 'python')
+    .map((c) => c.script)
+  return controlMethods(check)
+    .filter((c) => {
+      if (targets.includes(c.id)) return true
+      if (c.kind === 'model') return false
+      if (c.kind === 'python') return scripts?.includes(c.script)
+      return true
+    })
+    .map((c) => c.id)
+}
+
 async function testControl(
   check: Check,
   test: Control,
   ctx: GradingContext,
+  ids: string[],
+  saved?: GradingRecord['checks'][number],
+  retained: string[] = [],
 ): Promise<GradingRecord['checks'][number]> {
-  const [verdict] = await run(check, [sampleAnswer(test, check)], ctx, Object.keys(test.expected))
-  const findings = verdict.findings
+  const answer = sampleAnswer(test, check)
+  const pending = ids.filter((id) => !retained.includes(id))
+  const verdict = pending.length ? (await run(check, [answer], ctx, pending))[0] : undefined
+  const findings = wholeDelivery(check)
+    ? [...fileChecks(check).map((method) => compare(method, answer)), delivery(check, answer)]
+    : verdict?.findings
   const actual: Control['expected'] = Object.create(null)
   const actualValues: Record<string, number> = Object.create(null)
   const errors: string[] = []
+  if (saved)
+    for (const id of retained) {
+      actual[id] = saved.actual[id]
+      if (saved.actualValues && Object.hasOwn(saved.actualValues, id))
+        actualValues[id] = saved.actualValues[id]
+    }
+  if (verdict && (!findings || wholeDelivery(check))) actual.Q1 = verdict.status
+  for (const result of findings ?? []) {
+    const outcome = result.outcome ?? result.status
+    if (result.id && outcome !== 'error' && !result.invalidCriterion) actual[result.id] = outcome
+  }
   for (const [id, wanted] of Object.entries(test.expected)) {
     const result = findings?.find((item) => item.id === id)
-    const outcome =
-      result?.outcome ?? result?.status ?? (!findings && id === 'Q1' ? verdict.status : undefined)
-    if (outcome === 'error' || !outcome || result?.invalidCriterion || verdict.invalidCriterion) {
+    const outcome = actual[id]
+    if (!outcome || result?.invalidCriterion || verdict?.invalidCriterion) {
+      delete actual[id]
       errors.push(id + ' 未取得可核对的实测结果。')
       continue
     }
-    actual[id] = outcome
     if (outcome !== wanted) errors.push(id + ' 应为 ' + wanted + '，实得 ' + outcome + '。')
     if (test.values && Object.hasOwn(test.values, id)) {
       if (result?.metric) actualValues[id] = result.metric.value
-      if (test.values[id] !== result?.metric?.value) errors.push(id + ' 实测指标与用例不符。')
+      if (test.values[id] !== actualValues[id]) errors.push(id + ' 实测指标与用例不符。')
     }
   }
+  const triggered = Object.keys(actual).filter(
+    (id) =>
+      actual[id] === 'fail' && (id !== 'Q1' || !wholeDelivery(check) || Object.hasOwn(test.expected, id)),
+  )
+  const joint = triggered.filter((id) => !wholeDelivery(check) || id !== 'Q1').length > 1
   return {
     name: test.name,
     expected: test.expected,
     actual,
+    triggered,
+    ...(joint && { joint }),
     passed: !errors.length,
     ...(test.values && { expectedValues: test.values, actualValues }),
     ...(errors.length && { reason: errors.join(' ') }),
@@ -325,10 +326,21 @@ async function testControl(
 // whether a saved verdict can be used.
 export function currentGrading(row: Comparison, ctx: GradingContext) {
   const plan = row.grading
-  return plan?.status === 'validated' && plan.version === version(row.check, row.review?.controls ?? [], ctx)
+  if (plan?.status !== 'validated' || plan.version !== version(row, ctx)) return false
+  try {
+    verifyBindings(row, ctx)
+    return true
+  } catch (error) {
+    if (error instanceof SubmissionIssue) return false
+    throw error
+  }
 }
 
-export async function prepareGrading(row: Comparison, ctx: GradingContext): Promise<GradingRecord> {
+export async function prepareGrading(
+  row: Comparison,
+  ctx: GradingContext,
+  prior?: GradingRecord,
+): Promise<GradingRecord> {
   ctx.signal.throwIfAborted()
   const check = row.check
   const controls = row.review?.controls ?? []
@@ -338,7 +350,7 @@ export async function prepareGrading(row: Comparison, ctx: GradingContext): Prom
     throw new SubmissionIssue('已锁定的评分方法、题目或模型发生变化，请通过复核流程重新评分。')
   const record: GradingRecord = {
     status: 'invalid',
-    version: version(check, controls, ctx),
+    version: version(row, ctx),
     methods: [],
     checks: [],
   }
@@ -346,25 +358,50 @@ export async function prepareGrading(row: Comparison, ctx: GradingContext): Prom
     if (check.fileTask) validateFileTask(check.fileTask)
     const bound = bindScoring(check, row.review?.covers)
     if (bound) check.scoring = bound
-    record.version = version(check, controls, ctx)
-    const criteria = bound?.criteria ?? implicit(check)
+    record.version = version(row, ctx)
     record.explicit = !!bound
-    record.methods = criteria.map(info)
-    if (bound && check.fileTask) record.methods.push(...fileChecks(check, bound).map(info), inventory)
-    if (!bound && check.fileTask && !deliveryPaths(check.fileTask).length && check.expected.trim())
-      record.methods.push(inventory)
+    record.methods = methods(check, ctx)
     const tests = readControls([...(bound?.tests ?? []), ...controls])
-    validateControls(!bound && check.fileTask ? criteria.slice(0, 1) : criteria, tests)
-    for (const test of tests) {
-      const result = await testControl(check, test, ctx)
+    validateControls(controlMethods(check), tests)
+    for (const [i, test] of tests.entries()) {
+      const source = i < (bound?.tests?.length ?? 0) ? 'author' : 'reviewer'
+      const ids = controlIds(check, test)
+      const sample = digest({ test, source })
+      const dependency = digest({ sample, methods: record.methods.filter((m) => ids.includes(m.id)) })
+      const priorRecord = prior ?? previous
+      const saved = priorRecord?.checks.find((c) => c.passed && c.sample === sample)
+      // A single sample can target independent methods. Rechecking its file
+      // comparator must not elicit a fresh vote on an unchanged model rule.
+      const retained =
+        saved && bound
+          ? ids.filter(
+              (id) =>
+                Object.hasOwn(saved.actual, id) &&
+                priorRecord!.methods.find((m) => m.id === id)?.dependency ===
+                  record.methods.find((m) => m.id === id)?.dependency,
+            )
+          : []
+      const complete = saved?.dependency === dependency
+      const result = complete
+        ? structuredClone(saved)
+        : await testControl(check, test, ctx, ids, saved, retained)
       ctx.signal.throwIfAborted()
-      record.checks.push(result)
+      record.checks.push({
+        ...result,
+        source,
+        sample,
+        dependency,
+        ...((complete || retained.length) && {
+          reusedFrom: priorRecord!.version,
+          retained: complete ? ids : retained,
+        }),
+      })
     }
     const failed = record.checks.find((test) => !test.passed)
     if (failed) {
       record.reason =
         '评分检查未通过，第 ' + (record.checks.indexOf(failed) + 1) + ' 个用例。' + failed.reason
-      if (record.checks.some((t) => Object.keys(t.actual).length < Object.keys(t.expected).length))
+      if (record.checks.some((t) => Object.keys(t.expected).some((id) => !Object.hasOwn(t.actual, id))))
         record.status = 'error'
     } else record.status = 'validated'
   } catch (error) {
@@ -384,18 +421,20 @@ export async function evaluateAnswers(
   ids?: string[],
 ): Promise<Verdict[]> {
   const record = row.grading
-  if (
-    !record ||
-    record.status !== 'validated' ||
-    record.version !== version(row.check, row.review?.controls ?? [], ctx)
-  )
+  if (!record || record.status !== 'validated' || record.version !== version(row, ctx))
     throw new SubmissionIssue('需要先验证并固定本次评分方案。')
   const answers = sides.map((side) => {
     if (!row[side]) throw new SubmissionIssue('缺少原始答卷，无法评分。')
     return row[side]
   })
+  const evidence = sides.map((side) => binding(row, side, ctx))
   const result = await run(row.check, answers, ctx, ids)
   ctx.signal.throwIfAborted()
   if (result.length !== sides.length) throw new SubmissionIssue('未收到完整的检查结果。')
-  return result.map((v) => ({ ...v, version: record.version }))
+  if (
+    record.version !== version(row, ctx) ||
+    sides.some((side, i) => digest(evidence[i]) !== digest(binding(row, side, ctx)))
+  )
+    throw new SubmissionIssue('评分期间证据或判据发生变化，已停止写入结果。')
+  return result.map((v, i) => ({ ...v, version: record.version, binding: evidence[i] }))
 }

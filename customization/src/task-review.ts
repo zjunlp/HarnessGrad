@@ -234,7 +234,7 @@ export async function reviewTask(
     const { reason, question } = dimensions.independence
     return userProvided ? { status: 'clarify', reason, question } : { status: 'revise', reason }
   }
-  const { sources, quote, addReference } = reviewSources({ goal, reference, check }, previous)
+  const { sources, quote, addReference, verifyOrigin } = reviewSources({ goal, reference, check }, previous)
   let verification
   if (input.focus?.dimension === 'answer' && input.kind === 'validation' && !userProvided) {
     try {
@@ -311,7 +311,7 @@ export async function reviewTask(
   })
   signal.throwIfAborted()
   const counterexample = reviewCounterexample(result, keys, quote)
-  const coverage = reviewedCoverage(result, requirements)
+  const coverage = reviewedCoverage(result, requirements, verifyOrigin)
   const defect = counterexample?.dimension
   if (
     input.kind === 'validation' &&

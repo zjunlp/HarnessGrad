@@ -69,6 +69,7 @@ export async function openRelay(
   const done = new AbortController()
   const active = AbortSignal.any([signal, done.signal])
   let used = false
+  let condition = ''
   const server = createServer(async (req, res) => {
     if (
       (used && !isDone) ||
@@ -78,6 +79,7 @@ export async function openRelay(
     )
       return res.writeHead(403).end()
     used = true
+    condition = '请求未通过本地转发检查。'
     try {
       const body = (await json(req)) as ModelBody
       if (
@@ -97,6 +99,7 @@ export async function openRelay(
       if (wire === 'openai-responses') body.store = false
       if (isDone?.()) return res.writeHead(409).end()
       const payload = withThinking(body, model, wire, 'pi')
+      condition = '未收到模型服务的响应头。'
       const response = await fetch(endpoint, {
         method: 'POST',
         signal: active,
@@ -109,11 +112,14 @@ export async function openRelay(
         body: JSON.stringify(hosted ? nativeRequest(hosted, payload) : payload),
       })
       if (!response.ok || !response.body) {
+        condition = '模型服务返回 HTTP ' + response.status + (response.ok ? '，响应体为空。' : '。')
         await response.body?.cancel()
         return res.writeHead(502).end()
       }
+      condition = '模型响应流传输中断。'
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       await pipeline(response.body, res, { signal: active })
+      condition = '连接已结束，Pi 未解析出完整结果。'
     } catch {
       if (!res.headersSent) res.writeHead(502)
       res.end()
@@ -133,6 +139,8 @@ export async function openRelay(
       baseUrl: `http://127.0.0.1:${address.port}/v1`,
       apiKey: token,
     },
+    // Never include URLs, provider payloads or SDK errors in an activity.
+    failureDetail: () => condition,
     close() {
       done.abort()
       server.close()

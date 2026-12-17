@@ -1,8 +1,10 @@
 import type { Comparison, Verdict } from '../../contract.ts'
 import { grade, summarizeFindings } from '../checks.ts'
+import { digest } from '../execution.ts'
 import { SubmissionIssue } from '../planner.ts'
+import { binding, verifyBindings } from './bindings.ts'
 import { evaluateAnswers, prepareGrading, type GradingContext } from './engine.ts'
-import type { GradeRevision, ScoringPlan } from './types.ts'
+import type { GradeRevision, GradingRecord, ScoringPlan } from './types.ts'
 
 export function priorGrade(row: Comparison, reason: string): GradeRevision {
   return structuredClone({
@@ -42,6 +44,25 @@ function merge(previous: Verdict | undefined, next: Verdict, scope: Scope): Verd
     ...summarizeFindings(findings),
     findings,
     version: next.version,
+    binding: next.binding,
+    initialFindings: previous.initialFindings ?? previous.findings,
+  }
+}
+
+// Explicit plans have stable IDs. Build the new order from the proposed plan
+// so removed items disappear and new ones cannot accidentally inherit a score.
+function compose(previous: Verdict, next: Verdict, record: GradingRecord, changed: string[]): Verdict {
+  const findings = record.methods.map(({ id }) => {
+    const source = changed.includes(id) ? next : previous
+    const found = source.findings?.filter((item) => item.id === id)
+    if (found?.length !== 1) throw new SubmissionIssue('重评缺少对应的分项结果，已保留原判。')
+    return found[0]
+  })
+  return {
+    ...summarizeFindings(findings),
+    findings,
+    version: record.version,
+    binding: next.binding,
     initialFindings: previous.initialFindings ?? previous.findings,
   }
 }
@@ -73,22 +94,30 @@ async function apply(
 
   active.add(row)
   try {
-    const draft: Comparison = {
+    ctx.verifySaved?.()
+    verifyBindings(row, ctx)
+    const snapshot = digest(row)
+    const draft: Comparison = structuredClone({
       kind: row.kind,
       source: row.source,
       review: row.review,
-      ...(scoring === row.check.scoring && { grading: row.grading }),
-      check: structuredClone({
-        ...row.check,
-        scoring,
-        // A replacement submitted by the user owns its wording, even if
-        // it happens to use the same IDs as the first plan.
-        ...(!scope.affected && scoring !== row.check.scoring && { originalRequirements: undefined }),
-      }),
+      executionIds: row.executionIds,
+      check: { ...row.check, scoring },
       original: row.original,
       candidate: row.candidate,
+    })
+    if (!scope.affected && scoring !== row.check.scoring && draft.check.originalRequirements) {
+      // A reused ID cannot inherit a different criterion's original wording.
+      // Preserve the user's wording for untouched criteria in the same plan.
+      for (const id of Object.keys(draft.check.originalRequirements)) {
+        const before = row.check.scoring?.criteria.find((c) => c.id === id)
+        const after = scoring?.criteria.find((c) => c.id === id)
+        if (!before || !after || digest(before) !== digest(after)) delete draft.check.originalRequirements[id]
+      }
+      if (!Object.keys(draft.check.originalRequirements).length) delete draft.check.originalRequirements
     }
-    const record = await prepareGrading(draft, ctx)
+    for (const side of sides) binding(draft, side, ctx)
+    const record = await prepareGrading(draft, ctx, row.grading)
     ctx.signal.throwIfAborted()
     if (record.status !== 'validated') throw new SubmissionIssue('重评方案未通过验证，已保留原判。')
     if (
@@ -110,10 +139,43 @@ async function apply(
             (ctx.grade ?? grade)({ ...input, check: { ...input.check, requirements: subset } }),
         }
       : ctx
-    const ids = scoring && scope.affected?.length ? scope.affected : undefined
+    let ids = scoring && scope.affected?.length ? scope.affected : undefined
     if (ids?.some((id) => !record.methods.some((method) => method.id === id)))
       throw new SubmissionIssue('原先复核的判项与本次方案不一致，已保留原判。')
-    const verdicts = await evaluateAnswers(draft, sides, grading, ids)
+    const prior = row.grading
+    const replacement = scoring && scoring !== row.check.scoring
+    const partial =
+      replacement &&
+      prior?.status === 'validated' &&
+      prior.explicit &&
+      sides.every((side) => {
+        const old = side === 'original' ? row.originalVerdict : row.candidateVerdict
+        return old?.version === prior.version && old.binding && old.findings?.length
+      })
+    if (partial) {
+      const before = new Map(prior.methods.map((m) => [m.id, m.dependency]))
+      ids = record.methods.filter((m) => !m.dependency || m.dependency !== before.get(m.id)).map((m) => m.id)
+      if (
+        scope.affected &&
+        ids.some(
+          (id) =>
+            !scope.affected!.includes(id) &&
+            !scoring.criteria.some((c) => c.id === id && c.script && c.script === revision.pendingScript?.id),
+        )
+      )
+        throw new SubmissionIssue('复核范围外的评分方法已变化，已保留原判。')
+    } else if (ids && revision.pendingScript) {
+      const script = revision.pendingScript.id
+      ids = scoring!.criteria.filter((c) => c.script === script).map((c) => c.id)
+    }
+    const verdicts =
+      ids?.length === 0
+        ? sides.map((side) => ({
+            ...(side === 'original' ? row.originalVerdict! : row.candidateVerdict!),
+            binding: binding(draft, side, ctx),
+            version: record.version,
+          }))
+        : await evaluateAnswers(draft, sides, grading, ids)
     ctx.signal.throwIfAborted()
     const updated: Partial<Comparison> = {}
     for (const [index, side] of sides.entries()) {
@@ -127,8 +189,18 @@ async function apply(
         throw new SubmissionIssue('重评未返回同一版本的完整结果，已保留原判。')
       if (ids && ids.length < record.methods.length && !row[key]?.findings?.length)
         throw new SubmissionIssue('原判没有分项结果，不能仅以争议项替换整题成绩。')
-      updated[key] = merge(row[key], verdict, { ...scope, named: !!scoring })
+      updated[key] =
+        partial && ids
+          ? compose(row[key]!, verdict, record, ids)
+          : merge(row[key], verdict, { ...scope, ...(ids && { affected: ids }), named: !!scoring })
     }
+    ctx.verifySaved?.()
+    if (snapshot !== digest(row)) throw new SubmissionIssue('重评期间原始记录发生变化，已保留原判。')
+    revision.affected = ids ?? subset ?? record.methods.map((m) => m.id)
+    revision.retained = record.methods
+      .filter((m) => !revision.affected!.includes(subset ? m.requirement : m.id))
+      .map((m) => m.id)
+    revision.authority = scope.affected ? 'reviewer' : 'user'
     revision.status = 'applied'
     revision.version = record.version
     delete revision.pendingScript

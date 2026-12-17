@@ -110,6 +110,28 @@ function runner(actions: string[]): Runner {
   }
 }
 
+test('the private purpose and user tradeoffs are locked before the first grading', async () => {
+  for (const purpose of ['diagnostic', 'final'] as const) {
+    const run = fixture()
+    await prepareAcceptance(context(run, async (session) => {
+      const use = call(session)
+      await use('add_conditions', { conditions })
+      const invalid = await use('plan_cases', { plan, basis: { purpose, tradeoffs: ['未约定的容忍度'] } })
+      assert.match(invalid.error, /逐字/)
+      assert.equal(run.acceptance?.casePlan, undefined)
+      const args = purpose === 'final' ? { plan } : { plan, basis: { purpose, objectives: ['保留前导零'] } }
+      const state = await use('plan_cases', args)
+      assert.equal(state.basis.purpose, purpose)
+      assert.deepEqual(state.basis.conditions, ['C1', 'C2'])
+      const next = purpose === 'diagnostic' ? 'final' : 'diagnostic'
+      assert.match((await use('plan_cases', { plan, basis: { purpose: next } })).error, /锁定/)
+      assert.deepEqual((await use('plan_cases', args)).basis, state.basis)
+      await use('submit_assessment', { summary: '已锁定' })
+    }))
+    assert.equal(run.acceptance!.basis!.purpose, purpose)
+  }
+})
+
 test('the private plan is frozen before scores, and a first pass cannot finish a larger plan', async () => {
   const run = fixture()
   const actions: string[] = []

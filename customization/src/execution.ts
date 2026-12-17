@@ -6,6 +6,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Answer, Comparison, Run, Skill } from '../contract.ts'
 import type { Execution } from './project-contract.ts'
 import type { Runtime } from './config.ts'
+import { DependencyError, matchesVersion, resolveDependencies, skillPackages } from './dependency-runtime.ts'
+import { ActorUnavailable } from './trial-failure.ts'
 import { componentDigest } from './components.ts'
 import { publicFiles, filePrompt } from './file-task.ts'
 
@@ -27,43 +29,96 @@ export function digest(value: unknown) {
 
 // Keep execution, evaluation and provenance identities separate. The visible
 // task has no reference output. Component order can affect project instructions.
-export function execution(
+export function prepareExecution(
   run: Run,
   runtime: Runtime,
   row: Comparison,
   side: Execution['side'],
   skills: Skill[],
-): Execution {
+): { ticket: Execution; error?: DependencyError | ActorUnavailable } {
+  const at = Date.now()
   const files = publicFiles(row.check)
   const input = digest([filePrompt(row.check.prompt, files), files])
   const components = digest(skills.map(componentDigest))
   const environment = environmentDigest(run, runtime)
-  return {
+  let dependencies: Execution['dependencies']
+  let error: DependencyError | ActorUnavailable | undefined
+  try {
+    // No configured store is the ordinary standard-library-only platform.
+    // A configured store that disappeared instead needs operator attention.
+    if (!process.env.HG_CUSTOMIZATION_SKILL_PACKAGES?.trim()) {
+      const external = skills.find(skill => skillPackages(skill).length)
+      if (external) throw new DependencyError(external.name + ' 需要 ' + skillPackages(external).join('、') +
+        '，当前答题环境仅提供 Python 标准库。')
+    }
+    const lock = resolveDependencies(skills)
+    for (const skill of skills) {
+      const specs = new Set(skill.dependencies?.python)
+      if (skill.runtime?.python) specs.add(skill.runtime.python)
+      for (const spec of specs)
+        if (!matchesVersion(lock.python.version, spec))
+          throw new DependencyError(skill.name + ' 需要 Python ' + spec + '，答题环境为 ' + lock.python.version + '。')
+    }
+    dependencies = lock
+  } catch (cause) {
+    // A rejected requirement belongs to the tested version. A missing or
+    // unreadable operator store must stop the run without charging a model.
+    error = cause instanceof DependencyError || cause instanceof ActorUnavailable
+      ? cause : new ActorUnavailable(cause instanceof Error ? cause : new Error('无法核对运行依赖。'))
+  }
+  const ticket: Execution = {
     id: randomUUID(),
-    at: Date.now(),
+    at,
     task: row.check.label,
     side,
     input,
     environment,
     components,
-    version: digest([input, environment, components]),
+    ...(dependencies && { dependencies }),
+    version: dependencies
+      ? digest(['workspace@1', input, environment, components, dependencies.sha256])
+      : digest(['dependency-check@1', input, environment, components]),
     grading: row.grading?.version,
     revision: run.conversation?.revision ?? 1,
-    status: 'running',
+    status: error ? 'failed' : 'running',
     scope: run.phase === 'packaging' ? 'installation' : row.kind,
   }
+  if (error) {
+    ticket.endedAt = Date.now()
+    ticket.failureOrigin = error instanceof DependencyError ? 'candidate' : 'platform'
+  }
+  return { ticket, error }
+}
+
+// Existing verification and cache callers require a complete executable
+// identity. Only the dispatcher may journal a failed preflight ticket.
+export function execution(...args: Parameters<typeof prepareExecution>): Execution {
+  const { ticket, error } = prepareExecution(...args)
+  if (error) throw error
+  return ticket
+}
+
+// A successful retry gets a real dependency lock for the first time. Match
+// its failed preflight by the same visible task, components and platform.
+export function retriesExecution(saved: Execution | undefined, ticket: Execution) {
+  return !!saved && saved.side === ticket.side && saved.scope === ticket.scope && saved.status === 'failed' &&
+    (saved.version === ticket.version ||
+      saved.version === digest(['dependency-check@1', ticket.input, ticket.environment, ticket.components]))
 }
 
 export function matchingAnswer(receipt: Execution | undefined, actual: Execution, answer?: Answer) {
   return (
     !!receipt &&
     !!answer &&
+    actual.status !== 'failed' &&
     (receipt.status === 'completed' || receipt.status === 'reused') &&
     receipt.scope === actual.scope &&
     receipt.side === actual.side &&
     receipt.environment === actual.environment &&
     receipt.input === actual.input &&
     receipt.components === actual.components &&
+    (!receipt.receipt || (receipt.receipt.complete && receipt.receipt.version === actual.version)) &&
+    receipt.dependencies?.sha256 === actual.dependencies?.sha256 &&
     receipt.version === actual.version &&
     receipt.answerDigest === digest(answer)
   )

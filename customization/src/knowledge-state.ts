@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
-import type { Comparison, ResearchEvidence, Run, Source } from '../contract.ts'
+import type { Check, Comparison, ResearchEvidence, Run, Source } from '../contract.ts'
+import { deliveryPaths, replyMode } from './file-contract.ts'
 import { caseKey, type Records } from './records.ts'
 import { effectiveStatus } from './assessment-score.ts'
 import { comparisonOutcome } from './contrast-contract.ts'
@@ -92,6 +93,16 @@ function specification(value: unknown) {
   ))
 }
 
+function publicContract({ expected, match, scoring, fileTask: files }: Pick<Check, 'expected' | 'match' | 'scoring' | 'fileTask'>) {
+  // File tasks can declare outputs without references. A previous digest
+  // lacking the delivery contract cannot certify which path or reply was due.
+  const outputs = files && [...deliveryPaths(files)].sort()
+  return specification([
+    expected, match, scoring, files?.outputs, files?.evaluators, files?.encodings,
+    ...(files && outputs ? [outputs, replyMode({ outputs, reply: files.reply })] : []),
+  ])
+}
+
 function publicContracts(run: Run, records?: Records) {
   const cases: Record<string, string> = {}
   const seen = new Set<string>()
@@ -107,17 +118,13 @@ function publicContracts(run: Run, records?: Records) {
     // Prefer the submitted inputs over a subsequently bound review plan.
     const trialKey = trial && digest(caseKey(trial, fileTask))
     if (trialKey && (expected !== undefined || scoring || fileTask || exact)) {
-      cases[trialKey] ??= specification([
-        expected ?? '', exact || (!!fileTask && !scoring) ? 'exact' : 'rubric', scoring,
-        fileTask?.outputs, fileTask?.evaluators, fileTask?.encodings,
-      ])
+      cases[trialKey] ??= publicContract({
+        expected: expected ?? '', match: exact || (!!fileTask && !scoring) ? 'exact' : 'rubric', scoring, fileTask,
+      })
     }
     for (const { check, kind, source } of current.comparisons ?? []) {
       if (kind !== 'regression' && !(kind === 'development' && source === 'user')) continue
-      const files = check.fileTask
-      cases[digest(caseKey(check.prompt, files))] ??= specification([
-        check.expected, check.match, check.scoring, files?.outputs, files?.evaluators, files?.encodings,
-      ])
+      cases[digest(caseKey(check.prompt, check.fileTask))] ??= publicContract(check)
     }
     // Removing the expected result from an existing trial is also a change.
     if (trialKey) cases[trialKey] ??= specification(['', 'rubric', null, null, null, null])
@@ -193,6 +200,7 @@ export function publicPairs(
   assessments?: Map<Comparison, PublicAssessment>,
 ) {
   const pairs = new Map<string, { original: boolean; candidate: boolean } | null>()
+  const contracts = new Map<string, string>()
   const keys = new Map<Comparison, string>()
   for (const row of rows) {
     if (
@@ -210,10 +218,14 @@ export function publicPairs(
     }
     const key = caseKey(row.check.prompt, row.check.fileTask)
     if (assessments) keys.set(row, key)
-    if (conflict) {
+    // Two outcomes can agree by accident even when different graders or
+    // deliverables applied. A run-level summary cannot pick one of them.
+    const contract = specification([publicContract(row.check), row.check.requirements, row.check.protocol, row.grading?.version])
+    if (conflict || (contracts.has(key) && contracts.get(key) !== contract)) {
       pairs.set(key, null)
       continue
     }
+    contracts.set(key, contract)
     const prior = pairs.get(key)
     const pair = {
       original: effectiveStatus(row, 'original') === 'pass',

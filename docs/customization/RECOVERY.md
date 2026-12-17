@@ -21,6 +21,8 @@ A run ID identifies one attempt. Its `conversation.revision` identifies the subm
 
 Each execution records its input, component and environment digests, side, scope, revision, grading version and outcome. A public answer from the immediate parent can be regraded when the visible task, ordered components, environment and answer digest match unambiguously. An expected-output change alone can preserve the answer. A changed input, an explicit contrast, a private check or an installation trial needs a separate measurement. An interrupted or unconfirmed file does not earn a grade. A complete result received after pause stays private until resume verifies it. Historical results without execution receipts remain viewable. Start a new revision to measure them again.
 
+For new workspace attempts, the [environment journal](ENVIRONMENTS.md#recovery-and-cleanup) ties the dispatched operation to the execution ID. Resume can recover a sealed answer whose run snapshot was interrupted. If the operation is still `issued`, the service waits for confirmation. A trusted operator must verify the actor has stopped before calling `EnvironmentEngine.confirmStopped` with the observed generation. A timeout alone cannot establish that the previous process stopped. An integrity failure requires checking the journal and evidence files together.
+
 ## Waiting for a slot
 
 Set `HG_CUSTOMIZATION_CONCURRENCY` to a positive integer to limit simultaneous runs and manual regrades. Leave it blank or unset to run without an extra limit. Each run or regrade occupies one slot. The two sides of a comparison can still execute in parallel within one run.
@@ -51,7 +53,7 @@ Opening the service preserves completed runs and questions. A clean shutdown pau
 
 Use `GET /api/customization/runs/{id}` to inspect the saved result. Use `POST /api/customization/runs/{id}/resume` to continue a paused or recoverable failed run. The service checks the configured model names, harness version and saved dependencies. New runs also record a fingerprint of the model endpoints and customization protocol. Restore those settings and both [thinking levels](README.md#thinking-levels) before resuming or comparing components. Runs without a record of both levels can be inspected and their components reused in a new run. They cannot be resumed or used for controlled component comparisons. API keys can be rotated separately. Only one request can claim the paused or failed snapshot. A competing request receives HTTP 409.
 
-**Resuming can incur charges.** Saved answers and judgments are reused. If the provider accepted a call before its result was saved, an explicit resume can send that call again. A local request UUID cannot determine whether an external provider billed an interrupted call.
+**Resuming can incur charges.** Saved answers and judgments are reused. If a planner call was interrupted before its result was saved, an explicit resume can send that call again. A local request UUID cannot determine whether an external provider billed an interrupted call.
 
 ## Resuming independent acceptance
 

@@ -1,5 +1,8 @@
 import type { Check, Comparison, Run, Verdict } from '../contract.ts'
 import { priorGrade, regradeReviewed } from './evaluation/regrade.ts'
+import { verifyBindings } from './evaluation/bindings.ts'
+import { verifySubmission } from './sealed-submission.ts'
+import { digest } from './execution.ts'
 import { privateContent } from './planner-data.ts'
 import { conditionTitle, type AcceptanceSpace } from './acceptance-contract.ts'
 import { independentCases } from './evidence-overlap.ts'
@@ -127,7 +130,11 @@ async function decide(
 
 function withdraw(verdict: Verdict, ruling: Ruling): Verdict {
   const reason = '判据经盲审确认不可用，须换新输入核实。'
-  const history = { version: verdict.version, initialFindings: verdict.initialFindings ?? verdict.findings }
+  const history = {
+    version: verdict.version,
+    binding: verdict.binding,
+    initialFindings: verdict.initialFindings ?? verdict.findings,
+  }
   if (!verdict.findings?.length || !ruling.affected?.length)
     return { ...history, status: 'uncertain', reason, invalidCriterion: ruling.reason }
   const findings = verdict.findings.map((f) =>
@@ -153,7 +160,7 @@ const inReview = new WeakSet<Comparison>()
 export function challengeTool(
   run: Run,
   space: AcceptanceSpace,
-  request: Request,
+  { environmentRoot, ...request }: Request & { environmentRoot?: string },
   log: Progress,
   ask = requestDecision,
 ): AgentTool {
@@ -173,6 +180,28 @@ export function challengeTool(
     )
       throw new CheckIssue('请指定本次已有答卷和评分记录的案例。')
 
+    // Check the persisted objects before disclosing either submission to a
+    // reviewer. Recheck after the asynchronous review and before publication.
+    const verifySaved = () => {
+      const receipts = run.executionHistory
+      verifyBindings(row, { ...request, receipts })
+      for (const side of ['original', 'candidate'] as const) {
+        const answer = row[side]
+        const id = row.executionIds?.[side]
+        if (!answer || (!id && !environmentRoot)) continue
+        const ticket = receipts?.find((e) => e.id === id)
+        if (
+          !ticket ||
+          !environmentRoot ||
+          ticket.side !== side ||
+          ticket.answerDigest !== digest(answer) ||
+          (ticket.status !== 'completed' && ticket.status !== 'reused')
+        )
+          throw new SubmissionIssue('留存答卷的执行回执或证据目录不可用，无法复核。')
+        verifySubmission(environmentRoot, run.projectId ?? run.id, ticket, answer)
+      }
+    }
+    verifySaved()
     const focus = citedLines(inputLines, row.check.prompt.split('\n'))
     if (!row.reassessment) {
       if (row.revisions?.length) throw new CheckIssue('该案例已有复核记录，不能再次申请。')
@@ -261,7 +290,12 @@ export function challengeTool(
 
     if (row.reassessment.pendingGrade) {
       try {
-        await regradeReviewed(row, { ...request, grade: (input) => grade(input, ask) })
+        await regradeReviewed(row, {
+          ...request,
+          receipts: run.executionHistory,
+          verifySaved,
+          grade: (input) => grade(input, ask),
+        })
         row.reassessment.outcome = 'confirmed'
         proof.status = (space.candidate ? row.candidateVerdict! : row.originalVerdict).status
         const scoped = row.revisions!.at(-1)!.affected

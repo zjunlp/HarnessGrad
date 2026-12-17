@@ -1,8 +1,6 @@
-import { execFileSync } from 'node:child_process'
-import { statSync } from 'node:fs'
 import type { Skill } from '../contract.ts'
 import type { Availability, RegistryInspection } from './registry-contract.ts'
-import { inspectPackages, matchesVersion, skillPackages, supportedVersionRange } from './dependency-runtime.ts'
+import { inspectPackages, matchesVersion, pythonVersion, skillPackages, supportedVersionRange } from './dependency-runtime.ts'
 import { skillRuntimeFields } from './bundle-files.ts'
 import { blocksInstallation, validateDependencies } from './import-dependencies.ts'
 
@@ -11,26 +9,6 @@ type Declaration = Pick<Skill, 'kind' | 'runtime' | 'dependencies'>
 // Only commands bound into both offline answer environments. PATH on the
 // host and a plugin's own command suggestions cannot extend this set.
 const commands = new Set(['bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'python3', 'node'])
-
-// A symlink like python3.10 omits the patch release. Probe only the fixed
-// actor interpreter, without site hooks, plugin code or the operator's PATH.
-let interpreter: { identity: string; version: string } | undefined
-function pythonVersion() {
-  const path = '/usr/bin/python3'
-  try {
-    const { dev, ino, ctimeNs } = statSync(path, { bigint: true })
-    const identity = [dev, ino, ctimeNs].join(':')
-    if (interpreter?.identity === identity) return interpreter.version
-    const output = execFileSync(path, ['-IBS', '--version'], {
-      cwd: '/', env: {}, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
-    })
-    const version = /^Python (3\.\d+\.\d+)$/.exec(output.trim())?.[1]
-    if (version) interpreter = { identity, version }
-    return version
-  } catch {
-    return undefined
-  }
-}
 
 export function dependencyStatus(
   component: Declaration,
@@ -87,7 +65,7 @@ export function dependencyStatus(
   return {
     status: 'ready',
     reasons: packages.length
-      ? ['已核对发行包名称与版本。试用会只读挂载整个依赖目录，间接依赖和实际兼容性仍需试用确认。']
+      ? ['已核对发行包名称与版本。运行前按组件核对文件摘要，间接依赖须显式声明，实际兼容性仍需试用确认。']
       : [],
   }
 }

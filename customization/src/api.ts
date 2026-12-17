@@ -1,3 +1,5 @@
+import { expandedArchive } from './delivery-export.ts'
+import { inspectZip } from './deploy.ts'
 import { HARNESSES } from './harness.ts'
 import { variantFields } from './contrast.ts'
 import Fastify from 'fastify'
@@ -299,14 +301,39 @@ export function api(flow: Workflow, settings?: Settings) {
       .send(file)
   })
   app.post<ById>(route + '/cancel', async (req) => snapshot(await flow.cancel(req.params.id)))
-  app.get<ById>(route + '/download', async (req, reply) => {
+  app.get<ById & { Querystring: { format?: string } }>(route + '/download', async (req, reply) => {
     const run = get(req.params.id)
+    const format = req.query.format ?? 'lightweight'
+    const report = run.delivery?.report
+    if (format === 'report') {
+      if (!report) throw new RequestError(409, '本次交付没有分项验证报告。')
+      return reply.type('application/json').header('Content-Disposition', 'attachment; filename="delivery-report.json"')
+        .header('Cache-Control', 'no-store').send(report)
+    }
+    if (format !== 'lightweight' && format !== 'environment' && format !== 'standalone')
+      throw new RequestError(400, '未知交付形式。')
     const bytes = run.stage === 'ready' && records.archive(run.id)
     if (!bytes)
       throw new RequestError(
         409,
         run.stage === 'ready' ? '交付包缺失或摘要不符，请核对备份。' : '本次定制还没有通过重装检查的交付包',
       )
+    if (format !== 'lightweight') {
+      if (!report) throw new RequestError(409, '缺少交付报告，请重新验装。')
+      try {
+        const { skills, harness, harnessVersion } = inspectZip(bytes)
+        if (!harness || !harnessVersion || harness !== report.target.harness ||
+            harnessVersion !== report.target.version) throw new Error()
+        const bin = flow.runtime.binaries?.[harness].get(harnessVersion)
+        const result = expandedArchive(bytes, skills, report, format, bin)
+        return reply.type('application/zip')
+          .header('Content-Disposition', `attachment; filename="${run.skill!.name}-${format}.zip"`)
+          .header('X-HarnessGrad-SHA256', result.sha256).send(Buffer.from(result.bytes))
+      } catch {
+        throw new RequestError(409, '该形式缺少兼容运行资源、授权或有效回执，请核对交付条件。')
+      }
+    }
+    if (run.delivery?.archiveSha256) reply.header('X-HarnessGrad-SHA256', run.delivery.archiveSha256)
     return reply
       .type('application/zip')
       .header('Content-Disposition', `attachment; filename="${run.skill!.name}.zip"`)

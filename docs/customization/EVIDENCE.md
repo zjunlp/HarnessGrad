@@ -32,14 +32,18 @@ The Pi sessions can use the same customization model. Isolation limits informati
 2. The author selects a version with `finish` after checking the first public case and any other public cases supplied by the user. Candidate 0 selects the starting version. The service waits for any preparation. It requests preparation for user-supplied private cases so the reviewer can identify which conditions they exercise.
 3. The evaluator can delegate task design, supply a fixed input for separate answer derivation, or submit a complete case with its expectation. An independent case review checks the task against the registered behavior conditions, including applicable constraints outside the proposed focus. The service validates the scoring plan and any required control cases before accepting the proposed method.
 4. The evaluator reviews results, checks gaps and resolves disputes. It can save opinions with `record_assessment` as it works. A failed tool call or a rejected grading program provides no evidence that the candidate failed.
-5. The evaluator normally submits an opinion for every condition with `submit_assessment`. It can explicitly request revision for a supported, repairable failure using `returnForRevision`. Outstanding questions for the user take priority. Unassessed conditions remain deferred in the review history and earn no credit.
+5. The evaluator normally submits an opinion for every condition with `submit_assessment`. A diagnostic plan permits `returnForRevision` for a supported, repairable failure. A final plan seals the results against feedback to the author. Outstanding questions for the user take priority. Unassessed conditions remain deferred in the review history and earn no credit.
 6. The main agent receives the affected wording from the goal or an authorized passage of the user's reference, plus a predefined issue category. Private inputs, answer keys and free-form explanations stay with the evaluator. The service withholds repeated feedback about the same private input.
 
 SQLite retains the private workspace between calls. Conditions, methods, notes and checked sources survive a revision within this run. A new candidate needs its own measurements and opinions. Earlier private inputs can serve as regression cases. A repeat failure can refute a condition, while independent credit requires new material.
 
-Reselecting a reviewed candidate restores its locked answers and case links. Deferred checks, additional regressions and changes to citations or research records can reopen relevant conditions. The service consumes a revision request once. A separate run starts a new acceptance workspace.
+Reselecting a reviewed candidate restores its locked answers and case links. The archived round keeps its original findings. Every private input in a round that informed the author’s selection becomes a regression, including inputs from the version selected again. The current comparison lists those one-based round numbers in `usedInReview`. An old failure can still refute a claim. The service reopens a pass that lost its independent support, and consumes a revision request once. Deferred checks, additional regressions and changes to citations or research records can also reopen conditions.
 
 ## Planning independent cases
+
+The initial `plan_cases` or preparation-only `submit_assessment` can include a top-level `basis` alongside `plan`. The service records the registered condition IDs, time and purpose. The default `final` purpose closes feedback. Use `"basis": {"purpose": "diagnostic"}` to diagnose private failures before final review. Diagnostic results alone cannot support a recommendation or an independent gain. Following a diagnostic handoff the next version inherits the plan for final verification with fresh material. Older plans retain their original feedback behavior.
+
+Optional `basis.objectives` and `basis.tradeoffs` are arrays of exact passages from the user's goal. The service rejects changes to this basis after planning. A stated preference does not relax a required check. Missing measurements, contradictory grades, failed repeats and observed regressions remain visible. The service applies no inferred numerical tolerance.
 
 In **Independent** mode the evaluator uses `add_conditions` to register requirements, then plans fresh inputs for the behavior conditions. A run that only checks artifacts or recorded actions can use direct inspections. A run reusing a fixed installation can have an independent plan without a new [public trial plan](DIAGNOSIS.md#planning-public-trials). Older runs can lack either record.
 
@@ -131,6 +135,27 @@ The case reviewer records three facts before the versions answer.
 
 A mixed batch might repeat the returns used in development and introduce new orders without returns. The repeated records can reveal a regression. The new orders provide no independent evidence about returns. A later case with a different return can verify that rule independently.
 
+For each covered requirement, the private reviewer records an `origins` entry. The service verifies one-based line numbers against the current `prompt` or `inputs/<path>`, stores a digest of the selected records and checks earlier tasks for the same records in any order, preserving multiplicity. A one-line prompt with no attachments can be located automatically. Missing support in a multi-line or file task is `unknown`. Only `original` records can support independence. Mark transformed or reused material `derived` or `reused`. The reviewer checks semantic reuse, including renamed records, and decides which lines genuinely test the rule. Exact-line checks alone cannot establish that.
+
+For a plausible wrong algorithm, include a `contrast` in the origin. This example assumes the reviewer supplies the matching positive and negative controls. Both controls keep the station summary correct.
+
+```json
+{
+  "requirement": 1,
+  "method": "original",
+  "records": [{"source": "inputs/stations.csv", "lines": [2, 3]}],
+  "contrast": {
+    "hypothesis": "Preserve first occurrence",
+    "derivation": "Both stations have events. B appears before A, so first occurrence yields B,A and sorting yields A,B.",
+    "criterion": "@file:events.csv",
+    "positive": 1,
+    "negative": 2
+  }
+}
+```
+
+The two numbers refer to the reviewer's controls, starting at one. If both algorithms yield the same result, give both fields the same index. The service checks the intended criterion's recorded outcomes. It labels identical target outputs `indistinguishable`, simultaneous failures `joint`, missing support `unverified` and an isolated rejection with a matching pass `verified`. The derivation still needs semantic review. A later pass can close the gap when an independent case targets the same requirement and hypothesis, using the same hypothesis text. An unrelated pass cannot close it. A control by itself supplies no evidence of the candidate's performance.
+
 An extra public probe can be [left unmeasured on the selected version](DIAGNOSIS.md#selecting-a-version). The record in `unmeasuredProbes` earns no credit. Any gap in the planned scope remains visible. A recorded failure remains a result even if the agent stops exploring.
 
 For a planned independent input to count, the selected version needs a valid verdict and independent measurements for every planned condition. When comparing two versions, the starting version also needs a verdict for each planned condition. The service counts the distinct input once, even if a batch contains many rows or a rubric covers several conditions. Public trials, historical replays, script checks, repeated answers and reinstall checks add no fresh independent inputs.
@@ -142,6 +167,8 @@ The evaluator lists the intended behavior conditions in `run_case`, including fi
 | `passedFor` | Conditions with a passing independent measurement on this case. Other cases may still contain counterexamples. |
 | `failedFor` | Conditions with a measured failure that the service can attribute to them. |
 | `unresolvedFor` | Items needing review, including an unlocated whole-task failure or a diagnostic discrepancy. |
+| `unknownOriginFor` | Items lacking a verifiable input reference in this review. |
+| `contrasts` | The condition and observed status of each declared error check. |
 | `replacementFor` | Conditions requiring a new independent pass after a criterion was withdrawn. |
 | `remainingConditions` | Requested checks still open across this version's evidence, taking explicit stopping decisions into account. |
 
@@ -199,6 +226,8 @@ In **Independent** mode, keep four questions separate.
 - **Can the package be installed again?** [Delivery checks](DELIVERY.md) cover installation, replay of passing public trials when available and removal. A ZIP may be available for inspection while the adoption decision is open.
 
 Selecting a candidate can yield `fulfillment: "met"` alongside `decision: "review"` when there is no observed benefit. A positive recommendation for a changed candidate uses `recommend`. The service reserves `keep` for a starting version selected and verified on its own.
+
+For paired measurements, each behavior condition's `comparison` links the cases that were `fixed`, `regressed`, `unchanged` or `unknown`. An aggregate file failure leaves its location unknown. The portable `assessment.requirements` reports only counts of distinct checked requirements. A requirement can improve on one input and regress on another, so those counts may overlap. A tie counts as unchanged only when all comparisons for that requirement agree. A fix to ordering and a new omission of a required station therefore remain visible even when both whole answers failed.
 
 **Specified** can support a trial within the supplied checks alone. A failed extra diagnostic outside that scope is reported as a limitation. **Repair** requires a demonstrated fix on the first public case and a different previously passing case that still passes before recommending a trial. **Trial** and standalone [component comparisons](CONTRASTS.md) leave overall fulfillment unassessed.
 

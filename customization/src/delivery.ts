@@ -1,7 +1,8 @@
-import { validText } from './bundle-files.ts'
+import { EnvironmentIntegrityError, EnvironmentPending } from './environments/protocol.ts'
+import { isNodeHelper, isPythonHelper, validText } from './bundle-files.ts'
 import { projectInstructions } from './project-instructions.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
-import { inspectPackages, skillPackages } from './dependency-runtime.ts'
+import { resolveDependencies, skillPackages } from './dependency-runtime.ts'
 import { portableMcpConfig } from './mcp.ts'
 import { harnessName, mcpPaths } from './harness.ts'
 import { strToU8, unzipSync, zipSync } from 'fflate'
@@ -10,10 +11,15 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import type { EvaluationPolicy, Harness, Origin, Skill, Verdict } from '../contract.ts'
+import type { Answer, EvaluationPolicy, Harness, Origin, Skill, Verdict } from '../contract.ts'
 import { assembleComponents, componentDigest, validateComponent, validateComponents } from './components.ts'
+import { check, recordCheck, summarizeEntries } from './delivery-report.ts'
+import { fixedFileDigest, fixedNativeDigest } from './fixed-runtime.ts'
+import { exportOptions } from './delivery-export.ts'
+import type { DeliveryReport } from './delivery-contract.ts'
+import type { Probe } from './delivery-probe.ts'
 
-type Install = {
+export type Install = {
   project: string
   name: string
   names?: string[]
@@ -30,6 +36,11 @@ export type Reinstall = ((input: Install) => Promise<void>) & {
 }
 
 type DeliveryInfo = {
+  report?: DeliveryReport
+  expectedDependencies?: string[]
+  probes?: Probe[]
+  nativeProbes?: boolean
+  executions?: () => Answer['executions']
   harness?: Harness
   harnessBin?: string
   checkedLauncher?: () => string | undefined
@@ -64,12 +75,18 @@ export function projectFiles(skills: Skill[], harness: Harness = projectHarness(
   return files
 }
 
-function dependencyCheck(skills: Skill[]) {
-  const requests = skills.flatMap(skillPackages)
-  if (!requests.length) return
-  const { missing, matched } = inspectPackages(requests)
-  if (missing.length) throw new Error('第三方包环境已发生变化，请重新核对组件依赖。')
-  return { method: 'python-distribution-metadata', mount: 'shared-read-only', packages: matched }
+export function dependencyLock(skills: Skill[]) {
+  if (!skills.some(skill => skillPackages(skill).length || skill.runtime?.python ||
+      Object.keys(skill.files ?? {}).some(path => isPythonHelper(path) || isNodeHelper(path)))) return
+  const lock = resolveDependencies(skills)
+  return skills.some(skill => Object.keys(skill.files ?? {}).some(isNodeHelper))
+    ? { ...lock, node: { version: process.versions.node, sha256: fixedFileDigest(process.execPath) } }
+    : lock
+}
+
+export function verifyDependencyLock(skills: Skill[], lock: unknown) {
+  if (lock !== undefined && !isDeepStrictEqual(lock, dependencyLock(skills)))
+    throw new Error('脚本入口、解释器或包文件与交付锁不一致，请按清单准备依赖后重试。')
 }
 
 function nativeInstructions(skills: Skill[], harness: Harness) {
@@ -77,7 +94,7 @@ function nativeInstructions(skills: Skill[], harness: Harness) {
   const packages = [...new Set(skills.flatMap(skillPackages))]
   if (packages.length) lines.push(
     '本包需要第三方 Python 包 ' + packages.join('、') + '。请在可信的独立环境中准备并核对依赖，确保项目使用的 python3 能加载它们。ZIP 不含运行环境。',
-    '清单 dependencyCheck 只记录打包时对发行名称及版本元数据的静态核对。不能据此判断所有脚本、间接依赖或目标机器兼容性。',
+    '清单 dependencyLock 记录解释器及各组件声明包的文件摘要。受管终端按入口选择只读文件子集，用户项目需另行配置搜索路径并复验。',
   )
   if (skills.some((s) => s.kind === 'instruction'))
     lines.push(
@@ -98,7 +115,7 @@ function nativeInstructions(skills: Skill[], harness: Harness) {
   return lines
 }
 
-const check = '如已安装 HarnessGrad，请在可信的仓库根目录运行 `node customization/src/deploy.ts check 本包.zip 项目目录`，替换文件名和项目目录。该命令只检查文件、依赖和冲突，不执行包内代码。Linux 上审阅通过后可将 check 换成 install 自动安装。保留原 ZIP，卸载时将 install 换成 remove。手动安装不产生卸载回执。'
+const deploymentGuide = '如已安装 HarnessGrad，请在可信的仓库根目录运行 `node customization/src/deploy.ts check 本包.zip 项目目录`，替换文件名和项目目录。该命令只检查文件、依赖和冲突，不执行包内代码。Linux 上审阅通过后可将 check 换成 install 自动安装。保留原 ZIP，卸载时将 install 换成 remove。手动安装不产生卸载回执。'
 
 function instructions(skills: Skill[], version: string, info?: DeliveryInfo) {
   const harness = info?.harness ?? 'codex'
@@ -108,7 +125,8 @@ function instructions(skills: Skill[], version: string, info?: DeliveryInfo) {
     '',
     '目标环境为 ' + app + ' CLI ' + version + '。安装前请检查脚本、资料和许可。',
     '如需导回 HarnessGrad，请保留完整 ZIP。单独复制已安装的子目录会丢失清单中的类型、来源和依赖。',
-    ...(info ? [check,
+    ...(info ? [deploymentGuide,
+      '准备好清单中的依赖后，在可信仓库运行 `node customization/src/deploy.ts verify 本包.zip --json`。该命令在空白项目中启动固定底座并执行隔离检查，不调用线上模型。受管终端的权限限制不会随安装包转移至用户项目。',
       '清单的 plugins 列出本次采用的插件版本。components 是已适配并交付的组件，gaps 记录未适配能力。不要直接执行上游扩展、钩子或启动命令。'] : []),
     ...(info
       ? [
@@ -325,8 +343,9 @@ async function smoke(info: DeliveryInfo, restored: Skill[], signal: AbortSignal)
     const verdict = await info.smoke(restored)
     signal.throwIfAborted()
     status = verdict.status
-  } catch {
+  } catch (error) {
     signal.throwIfAborted()
+    if (error instanceof EnvironmentIntegrityError || error instanceof EnvironmentPending) throw error
     throw new Error('重装后执行代表性任务时出错，请查看交付检查记录并重试。')
   } finally {
     if (!signal.aborted) info.onCheck?.('smoke', status)
@@ -364,46 +383,84 @@ async function publish(
   info?: DeliveryInfo,
 ): Promise<Uint8Array> {
   signal.throwIfAborted()
+  const harness = info?.harness ?? 'codex'
+  skills = assembleComponents(skills, harness)
+  const files = payload(skills, harness)
+  files['README.md'] = strToU8(instructions(skills, version, info))
+  if (info) {
+    const { policy, decision, checked, passed, limitations } = info
+    const lock = dependencyLock(skills)
+    if (lock && info.expectedDependencies?.some(sha256 => sha256 !== lock.sha256))
+      throw new Error('本次依赖与定制时的执行回执不一致，请恢复对应版本后重试。')
+    const manifest = {
+      harness,
+      harnessVersion: version,
+      plugins: pluginPlan(skills, harness),
+      components: skills.map(component),
+      dependencyLock: lock,
+      harnessSha256: info.harnessBin && info.report ? fixedNativeDigest(harness, info.harnessBin) : undefined,
+      policy,
+      decision,
+      checked,
+      passed,
+      limitations,
+    }
+    files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2) + '\n')
+  }
+  const { archive, restored } = roundTrip(files)
+  if (info?.onBundle) {
+    // Include the bytes actually restored and the runtime declarations.
+    // An updated recommendation can change the ZIP without changing the
+    // inputs to a smoke test. The full ZIP has its own integrity receipt.
+    const { decision, checked, passed, limitations, ...manifest } = JSON.parse(
+      Buffer.from(restored['manifest.json']).toString(),
+    )
+    const entries = Object.keys(restored).sort().map((path) => [
+      path,
+      createHash('sha256').update(path === 'manifest.json' ? JSON.stringify(manifest) : restored[path]).digest('hex'),
+    ])
+    info.onBundle(
+      createHash('sha256').update(archive).digest('hex'),
+      createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
+    )
+  }
+  return verifyArchive(skills, version, signal, verify, archive, restored, info)
+}
+
+// Both creation and explicit target verification consume the original ZIP
+// bytes. Callers must first bound and validate all entries (roundTrip or inspectZip).
+export async function verifyArchive(
+  skills: Skill[], version: string, signal: AbortSignal, verify: Reinstall,
+  archive: Uint8Array, restored: Files, info?: DeliveryInfo,
+) {
   let project: string | undefined
   let installed = false
-  try {
-    const harness = info?.harness ?? 'codex'
-    skills = assembleComponents(skills, harness)
-    const names = skills.map((skill) => skill.name)
-    const files = payload(skills, harness)
-    files['README.md'] = strToU8(instructions(skills, version, info))
-    if (info) {
-      const { policy, decision, checked, passed, limitations } = info
-      const manifest = {
-        harness,
-        harnessVersion: version,
-        plugins: pluginPlan(skills, harness),
-        components: skills.map(component),
-        dependencyCheck: dependencyCheck(skills),
-        policy,
-        decision,
-        checked,
-        passed,
-        limitations,
-      }
-      files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2) + '\n')
+  const harness = info?.harness ?? 'codex'
+  const names = skills.map((skill) => skill.name)
+  const report = info?.report
+  if (report && info) {
+    const notify = info.onCheck
+    info = { ...info, onCheck(step, status) { recordCheck(report, step, status); notify?.(step, status) } }
+    if (report.format === 'lightweight') {
+      report.archiveSha256 = createHash('sha256').update(archive).digest('hex')
+      report.build = check('pass', '已核对轻量 ZIP 中的清单、配置和文件。')
+    } else {
+      report.build = check('pass', '完整包逐字节匹配。使用受信任的本机底座复验同一项目，未运行包内启动器。')
     }
-    const { archive, restored } = roundTrip(files)
-    if (info?.onBundle) {
-      // Include the bytes actually restored and the runtime declarations.
-      // An updated recommendation can change the ZIP without changing the
-      // inputs to a smoke test. The full ZIP has its own integrity receipt.
-      const { decision, checked, passed, limitations, ...manifest } = JSON.parse(
-        Buffer.from(restored['manifest.json']).toString(),
-      )
-      const entries = Object.keys(restored).sort().map((path) => [
-        path,
-        createHash('sha256').update(path === 'manifest.json' ? JSON.stringify(manifest) : restored[path]).digest('hex'),
-      ])
-      info.onBundle(
-        createHash('sha256').update(archive).digest('hex'),
-        createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
-      )
+  }
+  try {
+    const manifest = info && JSON.parse(Buffer.from(restored['manifest.json']).toString())
+    const lock = manifest?.dependencyLock
+    const matchRuntime = (current: Skill[]) => {
+      verifyDependencyLock(current, lock)
+      if (manifest?.harnessSha256 !== undefined &&
+          (!info?.harnessBin || fixedNativeDigest(harness, info.harnessBin) !== manifest.harnessSha256))
+        throw new Error('当前底座与交付时的文件摘要不符，请重新核对所选版本。')
+    }
+    matchRuntime(skills)
+    if (report) {
+      if (lock) report.target.dependencySha256 = lock.sha256
+      if (report.format === 'lightweight') exportOptions(skills, report, info?.harnessBin)
     }
     project = await mkdtemp(join(tmpdir(), 'hg-reinstall-'))
     await mkdir(join(project, '.agents/skills'), { recursive: true })
@@ -435,17 +492,36 @@ async function publish(
         throw new Error(mismatch)
     }
     signal.throwIfAborted()
+    matchRuntime(recovered)
     installed = true
     info?.onCheck?.('install', 'pass')
     try {
+      if (info?.nativeProbes && report) {
+        const { probeEntries } = await import('./delivery-probe.ts')
+        await probeEntries({ ...input, launcher: info.checkedLauncher?.(), skills: recovered }, report, info.probes)
+      }
       if (info) await smoke(info, recovered, signal)
+      try {
+        matchRuntime(recovered)
+      } catch (error) {
+        info?.onCheck?.('install', 'fail')
+        throw error
+      }
     } finally {
+      if (report) summarizeEntries(report, info?.executions?.())
       if (!signal.aborted) await remove(input, verify, info)
     }
+    if (report && [report.terminal, report.tools, report.permissions].some(item => item.status === 'fail'))
+      throw new Error('重装后的终端、权限或工具检查失败。任务成绩已单独记录，请查看交付报告。')
     signal.throwIfAborted()
     return archive
   } catch (error) {
     if (!installed && !signal.aborted) info?.onCheck?.('install', 'fail')
+    for (const option of report?.formats ?? []) {
+      if (!option.available) continue
+      option.available = false
+      option.reason = '本次交付检查未通过或未完成。'
+    }
     throw error
   } finally {
     if (project) await rm(project, { recursive: true, force: true })
@@ -473,7 +549,7 @@ export function exportSkill(skill: Skill, target?: Harness): Uint8Array {
   const harness = target ?? projectHarness([skill]) ?? 'codex'
   const files = payload([skill], harness)
   files['manifest.json'] = strToU8(JSON.stringify({
-    harness: target, components: [component(skill)], dependencyCheck: dependencyCheck([skill]),
+    harness: target, components: [component(skill)], dependencyLock: dependencyLock([skill]),
   }, null, 2) + '\n')
   const selected = target
     ? '清单中的 harness 仅表示导出时选择的 ' + harnessName(target) + ' 项目配置格式。此单组件包未验装。\n'
@@ -483,7 +559,7 @@ export function exportSkill(skill: Skill, target?: Harness): Uint8Array {
   files['README.md'] = strToU8(
     '这是单个组件的导出包。请先核对 manifest.json 中的运行环境、依赖、来源和许可，另行安装必要依赖。\n' +
       selected +
-      check + '\n' +
+      deploymentGuide + '\n' +
       '清单中组件的 plugin.gaps 标明未适配能力。不要直接执行上游扩展、钩子或启动命令。\n' +
       '将 skills/' +
       skill.name +

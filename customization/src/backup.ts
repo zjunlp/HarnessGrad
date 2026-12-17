@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
   rmSync,
@@ -21,9 +22,19 @@ import { constants as system } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import type { Source } from '../contract.ts'
 import { acceptanceSourceDirectory } from './acceptance-resources-contract.ts'
 import { CliError, home, privateDirectory } from './cli-client.ts'
+import type {
+  EvidenceManifest,
+  Manifest,
+  OperationStatus,
+  SealReceipt,
+  SessionRef,
+} from './environments/protocol.ts'
+import { sha256 } from './environments/store.ts'
+import type { Execution } from './project-contract.ts'
 import { lockAddress, runDatabase } from './state-paths.ts'
 
 const usage = `node customization/src/backup.ts create <新备份目录>
@@ -35,6 +46,11 @@ const databases = new Set([
   'library/library.sqlite',
   'project-library/library.sqlite',
 ])
+const environmentDatabase = /^environments\/[a-f0-9]{64}\/journal\.sqlite$/
+const environmentObject = /^environments\/[a-f0-9]{64}\/objects\/([a-f0-9]{64})$/
+const knownDatabase = (path: string) => databases.has(path) || environmentDatabase.test(path)
+const brokenSeal = '任务环境日志或封存证据缺失、损坏，或与操作记录不符。'
+const brokenReceipt = '答卷回执与任务环境封存结果不符，或缺少对应的操作记录。'
 const unsafe = '只允许当前用户拥有的普通文件和目录，请排除符号链接、硬链接及特殊文件。'
 const mismatch = '备份的文件清单、大小或 SHA-256 不匹配，请使用完整且可信的备份。'
 const exists = '目标已存在，请另选未使用的目录名。'
@@ -106,16 +122,23 @@ function inventory(root: string, initial: boolean, destination?: string) {
         const path = prefix + name
         const from = join(pinned, name)
         const to = destination && join(destination, path)
-        if (/^(?:library|project-library|sources(?:\/[a-zA-Z0-9_-]+(?:\/[a-f0-9-]+)?)?)$/.test(path)) {
+        if (
+          /^environments(?:\/[a-f0-9]{64}(?:\/objects)?)?$/.test(path) ||
+          /^(?:library|project-library|sources(?:\/[a-zA-Z0-9_-]+(?:\/[a-f0-9-]+)?)?)$/.test(path)
+        ) {
           if (to) mkdirSync(to, { mode: 0o700 })
           entries.push({ path })
           walk(from, path + '/')
           continue
         }
         const db = path.replace(/-(wal|shm|journal)$/, '')
-        const sidecar = databases.has(db) && db !== path
+        const sidecar = knownDatabase(db) && db !== path
+        if (initial && /^environments\/[a-f0-9]{64}\/objects\/\.tmp-[a-f0-9-]+$/.test(path)) {
+          owned(from, false, true)
+          continue
+        }
         const research = /^sources\/[a-zA-Z0-9_-]+\/[a-f0-9-]+\/(original|text\.txt)$/.test(path)
-        if (!databases.has(path) && !research && !(initial && sidecar)) {
+        if (!knownDatabase(path) && !environmentObject.test(path) && !research && !(initial && sidecar)) {
           // Never copy service.json, environment files, import staging,
           // Console settings or unrelated runs from the live data directory.
           ensure(initial && !prefix, mismatch)
@@ -162,9 +185,126 @@ function checkpoint(root: string, entries: Entry[]) {
   }
 }
 
+function hasTable(db: DatabaseSync, name: string) {
+  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)
+}
+
+function sameSession(seal: SealReceipt, other: Partial<SessionRef>) {
+  const keys = ['operationId', 'attemptId', 'sessionId', 'requestDigest', 'version'] as const
+  return keys.every((key) => typeof seal[key] === 'string' && seal[key] && seal[key] === other[key])
+}
+
+function sameSeal(seal: SealReceipt, receipt: SealReceipt) {
+  return (
+    sameSession(seal, receipt) &&
+    seal.evidenceDigest === receipt.evidenceDigest &&
+    seal.complete === receipt.complete
+  )
+}
+
+// Opening an EnvironmentEngine would create tables and WALs in a snapshot.
+// Read only files already admitted by inventory, including seals committed
+// immediately before a crash that prevented the Run from recording a receipt.
+function validateJournal(
+  root: string,
+  path: string,
+  db: DatabaseSync,
+  files: Map<string, Entry>,
+  submissions: Map<string, SealReceipt>,
+) {
+  const project = dirname(path)
+  ensure(!db.prepare('PRAGMA foreign_key_check').get(), brokenSeal)
+  for (const row of db.prepare('SELECT id, attempt, record FROM operations').iterate()) {
+    const op = JSON.parse(String(row.record)) as OperationStatus & { manifest: Manifest }
+    const seal = op.seal
+    ensure(op.operationId === row.id && op.attemptId === row.attempt, brokenSeal)
+    if (seal === undefined) {
+      ensure(['reserved', 'active', 'issued'].includes(op.phase), brokenSeal)
+      continue
+    }
+    ensure(seal && ['sealed', 'collected', 'closed'].includes(op.phase) && sameSession(seal, op), brokenSeal)
+    const object = files.get(project + '/objects/' + seal.evidenceDigest)
+    ensure(object?.sha256 && object.sha256 === seal.evidenceDigest, brokenSeal)
+    const fd = openSync(join(root, object.path), flags)
+    try {
+      const info = fstatSync(fd)
+      ensure(info.isFile() && info.nlink === 1 && info.uid === uid && info.size === object.bytes, brokenSeal)
+      const bytes = readFileSync(fd)
+      ensure(sha256(bytes) === object.sha256, brokenSeal)
+      const evidence = JSON.parse(bytes.toString('utf8')) as EvidenceManifest<{ output?: string }>
+      ensure(
+        evidence.schema === 'environment-evidence-v1' &&
+          evidence.projectDigest === basename(project) &&
+          sameSession(seal, evidence) &&
+          evidence.reason === op.reason &&
+          evidence.initialDigest === op.initialDigest &&
+          isDeepStrictEqual(evidence.manifest, op.manifest) &&
+          typeof seal.complete === 'boolean' &&
+          evidence.complete === seal.complete,
+        brokenSeal,
+      )
+      if (
+        evidence.manifest.id === 'workspace' &&
+        evidence.manifest.version === '1' &&
+        evidence.reason === 'completed' &&
+        evidence.complete &&
+        typeof evidence.result?.output === 'string'
+      ) {
+        submissions.set(object.path, seal)
+      }
+    } finally {
+      closeSync(fd)
+    }
+  }
+  // Suite receipts live in the project journal, outside execution_receipts.
+  if (!hasTable(db, 'environment_jobs')) return
+  const jobs = db.prepare(`SELECT j.body->'receipt' AS receipt, o.record->'seal' AS seal,
+    CASE j.body->>'side' WHEN 'original' THEN s.plan->>'original'
+      WHEN 'candidate' THEN s.plan->>'candidate' END AS version
+    FROM environment_jobs j JOIN environment_suites s ON j.suite=s.id
+    LEFT JOIN operations o ON o.id=j.body->>'operationId'
+    WHERE json_type(j.body, '$.receipt') IS NOT NULL`)
+  for (const row of jobs.iterate()) {
+    const seal = JSON.parse(String(row.seal)) as SealReceipt | null
+    const receipt = JSON.parse(String(row.receipt)) as SealReceipt | null
+    ensure(seal && receipt && seal.version === row.version && sameSeal(seal, receipt), brokenSeal)
+  }
+}
+
+function validateReceipts(db: DatabaseSync, submissions: Map<string, SealReceipt>) {
+  // Legacy databases predate the execution table or contain tickets written
+  // before dependency locks and environment receipts were introduced.
+  if (!hasTable(db, 'execution_receipts')) return
+  const tickets = db.prepare(`SELECT e.id, e.data, coalesce(r.data->>'projectId', r.id) AS project
+    FROM execution_receipts e LEFT JOIN runs r ON r.id=e.run_id
+    WHERE json_type(e.data, '$.receipt') IS NOT NULL OR
+      (e.data->>'dependencies' IS NOT NULL AND e.data->>'status' IN ('completed','reused'))`)
+  for (const row of tickets.iterate()) {
+    const ticket = JSON.parse(String(row.data)) as Execution
+    const receipt = ticket.receipt
+    ensure(receipt && row.id === ticket.id && typeof row.project === 'string', brokenReceipt)
+    const seal = submissions.get('environments/' + sha256(row.project) + '/objects/' + receipt.evidenceDigest)
+    ensure(
+      seal &&
+        sameSeal(seal, receipt) &&
+        ticket.version === seal.version &&
+        seal.attemptId === seal.operationId &&
+        (ticket.reusedFrom || ticket.id === seal.operationId),
+      brokenReceipt,
+    )
+  }
+}
+
 function validateState(root: string, entries: Entry[]) {
   const files = new Map(entries.map((e) => [e.path, e]))
-  for (const path of databases) {
+  const submissions = new Map<string, SealReceipt>()
+  const journals: string[] = []
+  for (const { path, sha256 } of entries) {
+    if (environmentDatabase.test(path)) journals.push(path)
+    const hash = environmentObject.exec(path)?.[1]
+    if (hash) ensure(hash === sha256 && files.has(dirname(dirname(path)) + '/journal.sqlite'), brokenSeal)
+  }
+  for (const path of [...journals, ...databases]) {
     if (!files.has(path)) continue
     const url = pathToFileURL(join(root, path))
     url.search = '?immutable=1'
@@ -175,7 +315,9 @@ function validateState(root: string, entries: Entry[]) {
         db.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok',
         'SQLite 完整性检查未通过。',
       )
+      if (environmentDatabase.test(path)) validateJournal(root, path, db, files, submissions)
       if (path !== runDatabase) continue
+      validateReceipts(db, submissions)
       // Include both the active workspace and older revisions. A previous
       // round may be the last owner of an independently verified source.
       const references = db.prepare(`
@@ -308,7 +450,7 @@ async function main(args: string[]) {
     case 'verify':
       ensure(realpathSync.native(path) === path)
       verify(path)
-      console.log('备份文件、数据库和研究材料校验通过。')
+      console.log('备份文件、数据库、任务环境和研究材料校验通过。')
       return
     case 'restore':
       ensure(realpathSync.native(path) === path)

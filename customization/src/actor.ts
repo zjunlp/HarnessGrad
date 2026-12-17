@@ -10,9 +10,9 @@ import { json } from 'node:stream/consumers'
 import { requestProgress } from './actor-stream.ts'
 import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
-import { commandEvidence, commandId, directReadPath, scriptKind } from './command-label.ts'
+import { commandEvidence, commandId, directReadPath } from './command-label.ts'
 import { bubblewrap, installations } from './codex.ts'
-import { mcpUsage } from './mcp-usage.ts'
+import { executionRecorder, type ExecutionRecorder } from './execution-trace.ts'
 import { codexMcpConfig, mcpServerId } from './mcp.ts'
 import type { Model } from './config.ts'
 import { validateComponents } from './components.ts'
@@ -34,28 +34,18 @@ export type ActorInput = {
   files?: ActorFiles
   skill?: { name: string; markdown: string }
   skills?: Skill[]
+  dependencySha256?: string
   harnessBin?: string
   harnessVersion?: string
   launcher?: string
   signal: AbortSignal
   model: Model
   onActivity: import('./activity.ts').Progress
+  onTrace?: (trace: import('./diagnosis-contract.ts').ExecutionTrace) => void
 }
 
 type ActorResult = Omit<Answer, 'durationMs'>
-type Execution = NonNullable<Answer['executions']>[number]
-
-// commandEvidence has already reduced the command to an installed, literal
-// script operand. Never include argv, tool output or the original command.
-export function scriptExecution(label: string, code: number | null, failed: boolean): Execution | undefined {
-  const match = label.match(/^(python3|node) ([a-z0-9-]+)\/(.+)$/)
-  if (!match) return
-  const [, tool, component, entry] = match
-  const kind = scriptKind(tool, entry)
-  if (!kind) return
-  const status = failed ? 'failed' : code === null ? 'unknown' : code === 0 ? 'succeeded' : 'failed'
-  return { kind, component, entry, status }
-}
+export { scriptExecution } from './command-label.ts'
 
 export function responsesUrl(baseUrl: string) {
   let url: URL
@@ -201,9 +191,7 @@ type AdvertisedTool = { type: string; name: string; tools?: AdvertisedTool[] }
 type RelayState = {
   started: boolean
   skills: Skill[]
-  reads: Set<string>
-  mcp: ReturnType<typeof mcpUsage>
-  projectCommands: Map<string, boolean>
+  recorder: ExecutionRecorder
   unavailable?: boolean
   failure?: string
 }
@@ -230,7 +218,7 @@ function observeWorkdirs(items: InputItem[], projectCommands: Map<string, boolea
 // command sandbox cannot open sockets. Never forward a guest header or redirect.
 function modelRelay({ model, signal, onActivity, prompt }: ActorInput, state: RelayState) {
   const url = responsesUrl(model.baseUrl)
-  const request = requestProgress(signal, onActivity)
+  const request = requestProgress(signal, onActivity, state.recorder.meter)
   return createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/responses') return res.writeHead(404).end()
     let progress
@@ -246,24 +234,24 @@ function modelRelay({ model, signal, onActivity, prompt }: ActorInput, state: Re
       }
       if (!state.started) onActivity('正在处理试用任务。')
       state.started = true
-      observeWorkdirs(body.input, state.projectCommands)
+      observeWorkdirs(body.input, state.recorder.projectCommands)
       for (const tool of body.tools ?? []) {
         if (tool.type !== 'namespace') continue
         const service = state.skills.find((s) => s.kind === 'mcp' && tool.name === 'mcp__' + mcpServerId(s.name))
         if (!service) continue
         for (const fn of tool.tools ?? []) {
           if (fn.type === 'function')
-            state.mcp.advertise(tool.name + '/' + fn.name, { component: service.name, entry: fn.name })
+            state.recorder.mcp.advertise(tool.name + '/' + fn.name, { component: service.name, entry: fn.name })
         }
       }
-      const missing = state.mcp.missing()
+      const missing = state.recorder.mcp.missing()
       if (missing) {
         state.failure = 'Codex ' + missing
         return res.writeHead(400).end()
       }
       for (const skill of state.skills) {
-        if (!state.reads.has(skill.name) && observedSkill(body.input, skill, prompt, state.skills)) {
-          state.reads.add(skill.name)
+        if (!state.recorder.reads.has(skill.name) && observedSkill(body.input, skill, prompt, state.skills)) {
+          state.recorder.reads.add(skill.name)
           if (skill.kind === 'instruction') onActivity('已载入项目指令 ' + skill.name + '。')
           else {
             const entry = readTarget(skill)
@@ -310,7 +298,7 @@ function modelRelay({ model, signal, onActivity, prompt }: ActorInput, state: Re
   })
 }
 
-async function sandbox(root: string, codex: string, skills: Skill[], files?: ActorFiles) {
+async function sandbox(root: string, codex: string, skills: Skill[], files?: ActorFiles, dependencySha256?: string) {
   const vendor = dirname(dirname(codex))
   const bridge = fileURLToPath(new URL('./actor-bridge.ts', import.meta.url))
   const instructions = projectInstructions(skills)
@@ -346,7 +334,7 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--ro-bind',
     '/usr/lib64',
     '/usr/lib64',
-    ...(await skillPackageMounts(root, skills)),
+    ...(await skillPackageMounts(root, skills, dependencySha256)),
     '--symlink',
     'usr/lib',
     '/lib',
@@ -450,12 +438,12 @@ async function invoke(
   root: string,
   codex: string,
   bwrap: string,
-  { prompt, signal, onActivity, files, model }: ActorInput,
+  { prompt, signal, onActivity, files, model, dependencySha256 }: ActorInput,
   state: RelayState,
 ) {
   signal.throwIfAborted()
   const task = filePrompt(prompt, files)
-  const args = await sandbox(root, codex, state.skills, files)
+  const args = await sandbox(root, codex, state.skills, files, dependencySha256)
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
     env: {},
@@ -473,22 +461,28 @@ async function invoke(
   let completed = false
   let report: ReturnType<typeof artifactReport>
   let invalid = false
-  const events: (
-    Execution | { command: string; exitCode: number | null; failed: boolean; relative?: string }
-  )[] = []
-  function reportCommand(command: string, exitCode: number | null) {
-    if (!signal.aborted) onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
-  }
+  const { recorder } = state
   for await (const line of createInterface({ input: child.stdout })) {
     if (!line) continue
-    // Consume only completed answer events. Never return stderr, raw command
-    // output, intermediate messages, or provider reasoning to Console.
+    // Start events establish timing only. Only completed items can count
+    // towards the submitted answer or successful tool evidence.
     try {
       const event = JSON.parse(line)
       const { type, item } = event
       if (files && type === 'file.artifacts') report = artifactReport(files, event)
       if (files && type === 'file.invalid') invalid = true
       if (type === 'turn.completed') completed = true
+      if (type === 'item.started') {
+        if (item.type === 'command_execution') {
+          const label = commandEvidence(item.command ?? '', state.skills)
+          recorder.start(item.id, 'shell', label.relative ? label.command.split(' ')[0] : label.command)
+        }
+        if (item.type === 'mcp_tool_call') recorder.start(item.id, 'mcp')
+        if (item.type === 'file_change') recorder.start(item.id, 'patch')
+      }
+      if (type === 'item.completed' && item.type === 'file_change')
+        recorder.local(item.id, 'patch', item.status === 'completed' ? 'succeeded'
+          : item.status === 'failed' ? 'failed' : 'unknown')
       if (type === 'item.completed' && item.type === 'mcp_tool_call') {
         const failed = item.status === 'failed' || item.error || item.result?.isError || item.result?.is_error
         const status = failed
@@ -496,20 +490,20 @@ async function invoke(
           : item.status === 'completed' && item.result
             ? 'succeeded'
             : 'unknown'
-        const execution = state.mcp.complete('mcp__' + item.server + '/' + item.tool, status)
-        if (execution) events.push(execution)
+        recorder.service(item.id, 'mcp__' + item.server + '/' + item.tool, status, undefined, item.error?.message)
       }
       if (type === 'item.completed' && item.type === 'command_execution') {
         const { command, relative } = commandEvidence(item.command, state.skills)
-        const exitCode = Number.isInteger(item.exit_code) ? item.exit_code : null
-        events.push({ command, exitCode, failed: item.status === 'failed', relative })
-        if (!relative) reportCommand(command, exitCode)
+        const exitCode = Number.isSafeInteger(item.exit_code) ? item.exit_code : null
+        recorder.shell(item.id, {
+          command, relative, exitCode, failed: item.status === 'failed', cwd: 'unknown',
+        }, item.aggregated_output)
       }
       if (type === 'item.completed' && item.type === 'agent_message' && item.phase !== 'commentary') {
         output = item.text
       }
     } catch {
-      // Keep potentially sensitive malformed lines out of parser errors.
+      recorder.gap()
     }
   }
   const code = await closed
@@ -532,22 +526,7 @@ async function invoke(
   // evaluator judge the submission and retain any execution evidence.
   if (code !== 0 || typeof output !== 'string')
     throw incomplete('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
-  const commands: NonNullable<Answer['commands']> = []
-  const executions: Execution[] = []
-  for (const event of events) {
-    if ('kind' in event) {
-      executions.push(event)
-      continue
-    }
-    const { relative, exitCode } = event
-    const command =
-      relative && !state.projectCommands.get(relative) ? event.command.split(' ')[0] : event.command
-    if (relative) reportCommand(command, exitCode)
-    commands.push({ command, exitCode })
-    const script = scriptExecution(command, exitCode, event.failed)
-    if (script) executions.push(script)
-  }
-  return { output, commands, ...(executions.length && { executions }), report }
+  return { output, ...recorder.evidence(), report }
 }
 
 export async function runActor(input: ActorInput): Promise<ActorResult> {
@@ -573,14 +552,9 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
   const done = new AbortController()
   const signal = AbortSignal.any([input.signal, done.signal])
   const skills = input.skills ?? (skill ? [{ name: skill.name, markdown: skill.markdown, summary: '' }] : [])
-  const reads = new Set<string>()
-  const state: RelayState = {
-    started: false,
-    skills,
-    reads,
-    mcp: mcpUsage(skills, reads, input),
-    projectCommands: new Map(),
-  }
+  const recorder = executionRecorder('codex', input, skills)
+  const state: RelayState = { started: false, skills, recorder }
+  let completed = false
   const relay = modelRelay({ ...input, signal }, state)
   const root = await mkdtemp('/tmp/hg-actor-')
   try {
@@ -627,15 +601,20 @@ ${codexMcpConfig(skills, '/work')}
     if (privateContent(output, model.apiKey)) {
       throw new Error('模型答复含敏感信息，未展示。')
     }
-    const skillRead = skills.length ? state.reads.size > 0 : null
+    completed = true
+    const skillRead = skills.length ? state.recorder.reads.size > 0 : null
     if (input.skills || input.harnessBin || input.files) {
-      return { output, skillRead, skillReads: [...state.reads], ...evidence, ...report }
+      return { output, skillRead, skillReads: [...state.recorder.reads], ...evidence, ...report }
     }
-    return { output, skillRead }
+    return { output, skillRead, ...(evidence.usage && { usage: evidence.usage }) }
   } finally {
     done.abort()
     relay.close()
     relay.closeAllConnections()
-    await rm(root, { recursive: true, force: true })
+    try {
+      recorder.publish(state.started, completed)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   }
 }

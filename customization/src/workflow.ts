@@ -10,7 +10,8 @@ import { supportsThinking, type Runtime } from './config.ts'
 import { validateFileTask } from './file-task.ts'
 import { hasFileReference } from './file-contract.ts'
 import type { AcceptanceCase, Comparison, Run, StartRequest, Harness, Status } from '../contract.ts'
-import { bindScoring, validateControls } from './evaluation/plan.ts'
+import { bindScoring, controlMethods, validateControls } from './evaluation/plan.ts'
+import { verifySubmission } from './sealed-submission.ts'
 import { regradeSavedComparison } from './evaluation/regrade.ts'
 import { comparisonSnapshot } from './console-snapshot.ts'
 import { digest, lockEnvironment } from './execution.ts'
@@ -97,7 +98,7 @@ function checkedPlan(scoring: ScoringPlan, fileTask: StartRequest['fileTask'], r
     // bindScoring reads the full plan and checks paths against this task's declared outputs.
     const plan = bindScoring({ fileTask, scoring })
     if (!plan) throw new RequestError(400, '请提供有效的评分方案。')
-    validateControls(plan.criteria, plan.tests ?? [])
+    validateControls(controlMethods({ fileTask, scoring: plan }), plan.tests ?? [])
     return plan
   } catch (error) {
     if (error instanceof SubmissionIssue) throw new RequestError(400, error.message)
@@ -338,6 +339,22 @@ export class Workflow {
     if (!input.reason.trim() || [planner, actor].some(({ apiKey }) => privateContent(input.reason, apiKey)))
       throw new RequestError(400, '请说明复评依据，勿包含受保护内容。')
     const scoring = checkedPlan(input.scoring, row.check.fileTask, this.runtime)
+    const verifySaved = () => {
+      for (const side of ['original', 'candidate'] as const) {
+        const attempt = row.executionIds?.[side]
+        const answer = row[side]
+        if (!attempt || !answer) continue
+        const ticket = run.executionHistory?.find((item) => item.id === attempt)
+        try {
+          if (!ticket || ticket.side !== side || ticket.answerDigest !== digest(answer))
+            throw new Error()
+          verifySubmission(this.records.environmentRoot, run.projectId ?? run.id, ticket, answer)
+        } catch {
+          throw new RequestError(409, '答卷与封存证据不一致或证据缺失，未派发复评。')
+        }
+      }
+    }
+    verifySaved()
     if (this.jobs.size + this.regrades.size >= this.capacity)
       throw new RequestError(409, '当前并发任务已达上限，请稍后再试。')
     const controller = new AbortController()
@@ -359,7 +376,7 @@ export class Workflow {
     const done = regradeSavedComparison(
       preview,
       { reason: input.reason, scoring },
-      { model: planner, signal, grade: this.engines.grade },
+      { model: planner, signal, grade: this.engines.grade, receipts: run.executionHistory, verifySaved },
     )
     this.regrades.set(id, { controller, done })
     try {

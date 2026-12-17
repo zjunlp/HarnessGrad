@@ -13,7 +13,7 @@ import {
 import { basename, delimiter, isAbsolute, join } from 'node:path'
 import type { Harness, Skill } from '../contract.ts'
 import { dependencyStatus } from './dependency-check.ts'
-import { skillPackages } from './dependency-runtime.ts'
+import { resolveDependencies, skillPackages } from './dependency-runtime.ts'
 import { detectDependencies } from './import-dependencies.ts'
 import { HARNESSES } from './harness.ts'
 
@@ -93,13 +93,19 @@ export function checkRuntime(skills: Skill[], target?: Harness, version?: string
     const specs = new Set(checked.dependencies.python)
     if (skill.runtime?.python) specs.add(skill.runtime.python)
     const packages = skillPackages(checked)
-    if (packages.length)
+    if (packages.length && status.status === 'ready') {
+      try {
+        resolveDependencies([checked])
+      } catch {
+        errors.push(skill.name + ' 无法确认 ' + packages.join('、') + ' 的模块文件及内容摘要。')
+      }
       warnings.push(
         skill.name +
           ' 需要第三方包 ' +
           packages.join('、') +
-          '。仅核对指定目录中的发行元数据，请确认项目解释器也能加载这些包。',
+          '。仅静态检查预供包文件，请另外验证项目解释器及对应脚本入口，预检不会改写项目搜索路径。',
       )
+    }
     if (
       !packages.length &&
       !specs.size &&

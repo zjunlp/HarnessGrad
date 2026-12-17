@@ -1,3 +1,4 @@
+import { customizationTimeoutMs } from './resource-limits.ts'
 import { unzipSync } from 'fflate'
 import { createHash } from 'node:crypto'
 import {
@@ -16,24 +17,31 @@ import type { Harness, Skill } from '../contract.ts'
 import { skillRuntimeFields, validateSkillPath } from './bundle-files.ts'
 import { mcpServerId } from './mcp.ts'
 import { componentDigest, validateStoredComponents } from './components.ts'
-import { projectFiles, projectHarness } from './delivery.ts'
+import { projectFiles, projectHarness, verifyArchive, verifyDependencyLock } from './delivery.ts'
+import type { DeliveryFormat } from './delivery-contract.ts'
+import { checkExpandedSize, exportOptions, readExpansion } from './delivery-export.ts'
+import { check, deliveryReport } from './delivery-report.ts'
 import { checkRuntime } from './deploy-runtime.ts'
 import { HARNESSES, isHarness, mcpPaths } from './harness.ts'
 import { applyFiles, receiptPath } from './deploy-files.ts'
 import { parseMetadata, receipts, restoreReceipt } from './registry-manifest.ts'
 import { checkBytes } from './registry-source.ts'
 
-const usage = 'node customization/src/deploy.ts check|install|remove <交付包.zip> <已有项目目录> [--json]'
+const usage = [
+  'node customization/src/deploy.ts check|install|remove <交付包.zip> <已有项目目录> [--json]',
+  'node customization/src/deploy.ts verify <交付包.zip> [--format lightweight|environment|standalone] [--probes <探针.json>] [--json]',
+].join('\n')
 const invalid = '交付包缺少文件、含额外文件或与清单不一致，请重新下载完整 ZIP。'
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const rootFiles = new Set(['manifest.json', 'README.md', 'AGENTS.md', ...HARNESSES.map((id) => mcpPaths(id).archive)])
 
-function regular(path: string) {
+function regular(path: string, expanded = false) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = fstatSync(fd)
     if (!info.isFile()) throw new Error('请选择普通 ZIP 文件。')
-    checkBytes(info.size)
+    if (expanded) checkExpandedSize(info.size)
+    else checkBytes(info.size)
     return readFileSync(fd)
   } finally {
     closeSync(fd)
@@ -42,7 +50,7 @@ function regular(path: string) {
 
 // Keep all bytes in memory. Only accept the portable delivery layout. No
 // extracted path can point at a host file, configuration or executable.
-function inspectZip(bytes: Uint8Array) {
+export function inspectZip(bytes: Uint8Array) {
   const names = new Set<string>()
   let total = 0
   const files = unzipSync(bytes, {
@@ -65,7 +73,9 @@ function inspectZip(bytes: Uint8Array) {
   }
   const text = read('manifest.json')
   read('README.md')
-  const { harness, harnessVersion } = parseMetadata(text) as { harness?: Harness; harnessVersion?: string }
+  const { harness, harnessVersion, dependencyLock } = parseMetadata(text) as {
+    harness?: Harness; harnessVersion?: string; dependencyLock?: unknown
+  }
   if (harness !== undefined && !isHarness(harness)) throw new Error(invalid)
   if (
     harnessVersion !== undefined &&
@@ -92,7 +102,7 @@ function inspectZip(bytes: Uint8Array) {
     native[path === mcp.archive ? mcp.project : path] = expected
   }
   if (names.size) throw new Error(invalid)
-  return { skills, harness, harnessVersion, target, native, sha256: createHash('sha256').update(bytes).digest('hex') }
+  return { skills, harness, harnessVersion, target, native, dependencyLock, files, sha256: createHash('sha256').update(bytes).digest('hex') }
 }
 
 // Do not load the target's configuration. An existing file requires a manual
@@ -159,6 +169,11 @@ function deploy(archive: string, project: string, action: 'check' | 'install' | 
     return { ok: true, action, harness, harnessVersion, paths, errors: [], warnings: [] }
   }
   const { errors, warnings } = checkRuntime(skills, target, harnessVersion)
+  try {
+    verifyDependencyLock(skills, bundle.dependencyLock)
+  } catch {
+    errors.push('无法重现清单中的运行条件，请核对脚本、解释器、包文件和 HG_CUSTOMIZATION_SKILL_PACKAGES。')
+  }
   if (!harness || !harnessVersion) warnings.push('单独导出的组件没有整包重装结论，请核对目标环境并另行试用。')
   const installed = new Set(skills.map((s) => s.name))
   const missing = new Set<string>()
@@ -190,15 +205,71 @@ export function checkDeployment(archive: string, project: string) {
   return deploy(archive, project, 'check')
 }
 
+// Explicit opt-in only. Static inspection and installation never start a
+// harness, project script or model endpoint.
+export async function verifyDeployment(archive: string, probesFile?: string, format: DeliveryFormat = 'lightweight') {
+  const expansion = format === 'lightweight' ? undefined : readExpansion(regular(archive, true), format, checkBytes)
+  const bytes = expansion?.original ?? regular(archive)
+  const { skills, harness, harnessVersion, sha256, files, dependencyLock } = inspectZip(bytes)
+  if (!harness || !harnessVersion) throw new Error('独立复验需要锁定底座和版本的完整交付包。')
+  validateStoredComponents(skills, harness)
+  const report = deliveryReport(harness, harnessVersion, skills)
+  report.build = expansion ? check('uncertain', '等待核对完整环境。') : check('pass', '已核对原始 ZIP 文件与清单。')
+  report.archiveSha256 = expansion?.sha256 ?? sha256
+  report.format = format
+  const { parseProbes } = await import('./delivery-probe.ts')
+  const probes = probesFile ? parseProbes(JSON.parse(decoder.decode(regular(probesFile))), report) : []
+  const { answerRuntimes, launcherFor } = await import('./answer-runtimes.ts')
+  const { answerAdapters } = await import('./answer-adapters.ts')
+  const runtime = answerRuntimes()
+  const harnessBin = runtime.binaries[harness].get(harnessVersion)
+  if (!harnessBin) {
+    report.install = check('fail', '未找到指定版本及兼容隔离工具，请核对受管底座。')
+    return { ok: false, report }
+  }
+  if (expansion) {
+    try {
+      exportOptions(skills, report, harnessBin)
+      verifyDependencyLock(skills, dependencyLock)
+      if (dependencyLock) report.target.dependencySha256 = (dependencyLock as { sha256: string }).sha256
+      expansion.check(skills, report.target, harnessBin)
+    } catch {
+      report.build = check('fail', '完整包与目标形式、项目或受信任的本机运行文件不符。')
+      return { ok: false, report }
+    } finally {
+      report.formats = []
+    }
+  }
+  const timeout = customizationTimeoutMs()
+  const signal = timeout ? AbortSignal.timeout(timeout) : new AbortController().signal
+  try {
+    await verifyArchive(skills, harnessVersion, signal, answerAdapters[harness].verify, bytes, files, {
+      report, nativeProbes: true, probes, harness, harnessBin,
+      checkedLauncher: () => launcherFor(runtime, harness, harnessVersion),
+      decision: 'review', checked: 0, passed: 0, limitations: [],
+    })
+    return { ok: true, report }
+  } catch {
+    return { ok: false, report }
+  }
+}
+
 if (import.meta.main) {
   const json = process.argv.includes('--json')
   try {
     const { positionals, values } = parseArgs({
       allowPositionals: true,
-      options: { json: { type: 'boolean' }, help: { type: 'boolean' } },
+      options: { json: { type: 'boolean' }, probes: { type: 'string' }, format: { type: 'string' }, help: { type: 'boolean' } },
     })
     if (values.help) console.log(usage)
-    else {
+    else if (positionals[0] === 'verify' && positionals.length === 2) {
+      const format = values.format ?? 'lightweight'
+      if (!['lightweight', 'environment', 'standalone'].includes(format)) throw new Error(usage)
+      const result = await verifyDeployment(positionals[1], values.probes, format as DeliveryFormat)
+      console.log(JSON.stringify(result, null, json ? 0 : 2))
+      if (!result.ok) process.exitCode = 1
+    } else {
+      if (values.probes !== undefined || values.format !== undefined) throw new Error(usage)
       const [action, archive, project] = positionals
       if (positionals.length !== 3 || (action !== 'check' && action !== 'install' && action !== 'remove'))
         throw new Error(usage)

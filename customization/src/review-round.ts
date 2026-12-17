@@ -26,6 +26,7 @@ export const causes: Record<RevisionItem['cause'], string> = {
 export function canRevise(run: Run): boolean {
   return (
     !run.reuseSkill &&
+    run.acceptance?.basis?.purpose !== 'final' &&
     run.policy !== 'trial' &&
     run.phase !== 'packaging' &&
     (!!run.acceptance || !run.rounds?.some((r) => r.candidate === (run.selectedAttempt ?? 0)))
@@ -66,7 +67,7 @@ export function revisionOptions(run: Run): RevisionItem[] {
       } else if (proof.status !== 'fail' && proof.status !== 'uncertain') return false
       if (proof.comparison) {
         const row = run.comparisons?.[proof.comparison - 1]
-        if (!row || row.error) return false
+        if (!row || row.error || row.usedInReview?.length) return false
         const key = caseKey(row.check.prompt, row.check.fileTask)
         return !prior.some((r) =>
           r.comparisons.some((p) => caseKey(p.check.prompt, p.check.fileTask) === key),

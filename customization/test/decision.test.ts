@@ -221,6 +221,14 @@ test('a specified target can be met even if only the baseline judgment is missin
   }
 })
 
+test('a selected-only verification cannot endorse an unmeasured starting version', () => {
+  const row = { ...fresh, original: undefined, originalVerdict: undefined, planId: 'V1', candidateOnly: true }
+  const result = resultSummary([row], 'independent', undefined, setup)
+  assert.equal(result.assessment.fulfillment, 'met')
+  assert.equal(result.assessment.comparison, 'inconclusive')
+  assert.doesNotMatch(result.conclusion, /保留起始版本/)
+})
+
 test('an identical deployment cannot turn sampling variation into a reason to change versions', () => {
   for (const [candidate, scope] of [
     [[{ ...shared, summary: 'new summary' }], 'unchanged'],
@@ -316,5 +324,32 @@ test('mixed requirement movements remain visible and block a positive recommenda
   assert.equal(result.assessment.comparison, 'mixed')
   assert.equal(result.assessment.independentGains, 1)
   assert.equal(result.assessment.losses, 1)
+  assert.deepEqual(result.assessment.requirements, { fixed: 1, regressed: 1, unchanged: 0, unknown: 0 })
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE|identifier|amount/)
+})
+
+test('aggregate failure never attributes a fix to every covered requirement', () => {
+  const row = grouped('two unlocated outcomes', ['fail', 'pass'], ['pass', 'pass'])
+  delete row.originalVerdict!.findings
+  const result = resultSummary([row], 'independent', undefined, setup)
+  assert.equal(result.assessment.independentGains, 0)
+  assert.deepEqual(result.assessment.requirements, { fixed: 0, regressed: 0, unchanged: 0, unknown: 2 })
+  assert.equal(result.decision, 'review')
+})
+
+test('feedback and private diagnostic results can measure a repair but cannot establish final gains', () => {
+  const gain = grouped('diagnosis', ['pass', 'fail'], ['pass', 'pass'])
+  for (const row of [gain, { ...gain, usedInReview: [1] }]) {
+    const result = resultSummary([row], 'independent', undefined, setup, {
+      acceptance: {
+        id: 'private', startedAt: 0, updatedAt: 1, candidate: 1, conditions: [], cases: [],
+        proofs: [], notes: [], status: 'completed',
+        basis: { purpose: row.usedInReview ? 'final' : 'diagnostic', objectives: [], tradeoffs: [], conditions: [], at: 0 },
+      },
+    })
+    assert.equal(result.assessment.gains, 1)
+    assert.equal(result.assessment.independentGains, 0)
+    assert.equal(result.assessment.fulfillment, 'unverified')
+    assert.equal(result.decision, 'review')
+  }
 })

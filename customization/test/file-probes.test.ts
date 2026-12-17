@@ -140,7 +140,12 @@ test('file protocol only reaches derivation and review, where independence is ch
     async ({ context, tool }) => {
       assert.partialDeepStrictEqual(context, { protocol })
       assert.ok((tool.parameters.required as string[]).includes('independentCoverage'))
-      return { ...accepted, covers: [1, 2], independentCoverage: [1], novelCoverage: [] }
+      return {
+        ...accepted, covers: [1, 2], independentCoverage: [1], novelCoverage: [],
+        origins: [{ requirement: 1, method: 'original', records: [
+          cite('inputs/data/金额.csv', 2), cite('inputs/rates.json'),
+        ] }],
+      }
     },
   )
   assert.deepEqual(result.covers, requirements)
@@ -304,6 +309,15 @@ test('reviewer sees only the new expectations and cannot return answer text thro
   const review = await reviewFileProbe({ ...probe, check }, async (request) => {
     assert.equal(request.tool.name, 'submit_file_review')
     assert.deepEqual(request.context, {
+      scoringInputs: {
+        deliveryPaths: ['report.json', '备注.txt'],
+        methods: [
+          { id: 'Q1', reads: ['inventory', 'reply', 'artifact:report.json', 'artifact:备注.txt'] },
+          { id: '@file:report.json', reads: ['artifact:report.json'] },
+          { id: '@file:备注.txt', reads: ['artifact:备注.txt'] },
+          { id: '@delivery', reads: ['inventory', 'reply'] },
+        ],
+      },
       sources: {
         goal: numbered(probe.goal),
         reference: numbered(probe.reference),

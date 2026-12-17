@@ -1,6 +1,79 @@
 # 项目组件交付与检查
 
-打开下载包里的 `README.md` 和 `manifest.json`，核对目标环境、版本、依赖、附件和许可。可以用下方命令预检和安装。手动安装时按包内说明把完整的 `skills/<name>/` 目录复制到项目的 `.agents/skills/<name>/`，按需安装[项目指令和 MCP 配置](#哪些组件需要额外安装)。同名旧目录请事先移走并备份。重新打开目标环境，确认列表，再用自己的输入试用。手动卸载时只移除本次新增的配置和目录，恢复旧版备份并再次检查列表。
+轻量包可直接用于安装。打开下载包里的 `README.md` 和 `manifest.json`，核对目标环境、版本、依赖、附件和许可。可以用下方命令预检和安装。手动安装时按包内说明把完整的 `skills/<name>/` 目录复制到项目的 `.agents/skills/<name>/`，按需安装[项目指令和 MCP 配置](#哪些组件需要额外安装)。同名旧目录请事先移走并备份。重新打开目标环境，确认列表，再用自己的输入试用。手动卸载时只移除本次新增的配置和目录，恢复旧版备份并再次检查列表。
+
+## 按部署目标选择交付形式
+
+同一轮定制通过重装检查后，可以反复下载同一版本。下载接口为 `GET /api/customization/runs/<id>/download`。未指定 `format` 时始终返回这次重装使用的原始轻量 ZIP。
+
+| 参数 | 归档内容 | 在目标机器准备 |
+| --- | --- | --- |
+| `?format=lightweight` | 组件、配置、锁和准备命令 | 兼容底座、解释器和声明的依赖 |
+| `?format=environment` | 原轻量 ZIP、已展开的 `project/`、运行清单、校验和、启动器及获准附带的运行文件 | 对应 Linux 架构、兼容系统库、`sh`、`sha256sum` 和指定版本的底座 |
+| `?format=standalone` | 完整环境包加固定底座的原生执行文件和许可说明 | 相同的宿主条件，可省去另装底座这一步 |
+| `?format=report` | 本轮轻量包的验证摘要，独立 JSON | 失败时也可查看已完成的步骤 |
+
+所有形式均需要自行配置模型和凭据。可离线展开不代表模型可离线运行。服务不会附带个人主目录、模型密钥、任务输入、参考答案或私有评分逻辑。下载前仍应审阅组件本身的内容和许可。旧记录没有分项报告时仍可下载通过原检查的轻量包，不补记任何验证结论。
+
+完整包目前支持指令、资料、模板及只依赖已授权 Node.js 和内置模块的脚本。Python 解释器和标准库、第三方包、MCP、外部服务、未封存的命令或待复核依赖会阻止完整包导出。服务不会将请求静默改成其他形式。各 ZIP 在响应头 `X-HarnessGrad-SHA256` 中给出自身摘要，完整包内的 `environment.json` 另列轻量 ZIP 摘要。完整包只继承相同的组件内容，验证范围需逐包查看。
+
+完整包采用 ZIP32，最多 65,535 个条目，每个条目的 UTF-8 路径最多 65,535 字节。服务在内存中生成和核对完整归档。为保证同一工具能重新读入，归档大小含文件头和目录，受 ZIP32、Node.js 的 Buffer 及单文件读取能力共同限制。当前 Node.js 26 的 `fs.readFileSync` 最多读取 2,147,483,647 字节，实际可处理的大小还取决于可用内存。内嵌轻量 ZIP 仍适用下文的导入配置。
+
+将完整包解压到新建的空目录并保留可执行权限。核对来源与下载摘要，审查 `start.sh`、许可和组件后，运行 `sh start.sh --check` 核对文件，再运行 `sh start.sh`。启动器在 `project/` 下启动底座，不接管用户配置。核验前不要在该目录放置其他启动文件。关闭会话、备份新增文件后即可删除该目录。要安装到已有项目或导回插件库，请使用其中的 `lightweight.zip`。
+
+### 管理员批准附带运行文件
+
+默认不允许随包再分发底座或 Node.js。管理员确认授权范围、适用平台及许可附带义务后，可在服务启动前设置 `HG_CUSTOMIZATION_REDISTRIBUTION`。它的值是 JSON 对象，按 `codex`、`pi`、`opencode` 或 `node` 精确指定授权。下例中的占位符不会匹配真实文件。
+
+```json
+{
+  "node": { "sha256": "<target.nodeSha256>", "notice": "<应随包提供的完整许可说明>" },
+  "codex": { "sha256": "<target.harnessSha256>", "notice": "<应随包提供的完整许可说明>" }
+}
+```
+
+摘要取自可信本机报告的 `target`。底座摘要涵盖选定原生文件及其模式，Node.js 摘要对应实际解释器。只允许固定清单中的文件，各条 `notice` 将原样公开附带，请勿填入私有数据。说明须为非空且不含 NUL 的有效 Unicode 文本，随 JSON 一并受操作系统的环境变量容量限制。打包和下载时均需匹配。文件变化、授权撤销或缺少许可说明都会阻止新的分发。配置不接受从插件指定的文件路径。
+
+## 在空白项目独立复验
+
+在可信的 HarnessGrad 仓库中，使用 [已准备的本地答题底座](README.md) 和对应版本的隔离工具执行以下命令。它会在临时项目中执行底座及包内服务，请先审阅来源。复验不修改已有项目，不调用线上模型，也不读取历史验收材料。它可单独重试，无需重新定制。
+
+```sh
+node customization/src/deploy.ts verify plugin.zip --json
+node customization/src/deploy.ts verify plugin.zip --probes probes.json --json
+node customization/src/deploy.ts verify project-environment.zip --format environment --json
+node customization/src/deploy.ts verify project-standalone.zip --format standalone --json
+```
+
+完整包复验需要目标机另有同版本的可信底座。程序先用可信文件重建归档，逐字节核对完整包，再用本机底座和相同项目内容执行重装与卸载。它不会运行下载的启动器或原生二进制文件。报告绑定所传完整包的摘要。用户终端实际加载的个人配置、模型与授权仍需在部署后确认。
+
+独立复验沿用 `HG_CUSTOMIZATION_TIMEOUT_SECONDS` 设置的整体时限。MCP 探针沿用隔离分析的内存、单次时限和输出配置（`HG_CUSTOMIZATION_ANALYSIS_MEMORY_MIB`、`HG_CUSTOMIZATION_ANALYSIS_TIMEOUT_MS`、`HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES`）。未设置时限时，不另外设置计时器。验证可能长时间运行的组件时，请按目标机器的资源预算配置时限。
+
+`--probes` 接收独立的公开测试向量，每个已登记入口最多一项。只提供希望验证的入口即可。脚本输出沿用[文件任务](FILE-TASKS.md)的核对规则。CSV 按行列和字段核对，JSON 按结构核对，可用 `evaluators` 覆盖默认规则，二进制文件还需提供 `encodings`。验收端保留预期输出和判定方式，报告只记录探针的 SHA-256 摘要和核对结果。`argv` 可省略，仅允许简单字面参数。三个底座的本地 MCP 均可用便携 stdio 命令初始化、查找和调用指定工具，逐字核对一条文本结果。下面示例需根据自己的组件名、入口和工具参数调整。
+
+```json
+[
+  {
+    "component": "convert-file",
+    "entry": "scripts/main.py",
+    "inputs": { "in.txt": "public" },
+    "outputs": { "out.txt": "PUBLIC" }
+  },
+  {
+    "component": "convert-service",
+    "tool": "run",
+    "arguments": { "input": "public" },
+    "expectedText": "PUBLIC"
+  }
+]
+```
+
+JSON 的 `ok` 及退出码只说明本次执行是否遇到阻断项。核对 `report` 中的分项结论后再决定是否采用。
+
+- `build`、`install`、`remove` 分别记录归档、空白项目中的安装识别和卸载核对。完整包从用户机器删除的动作需要自行完成。
+- `terminal` 和 `permissions` 记录受管环境的检查。Codex、Pi 和 OpenCode 使用真实 CLI 和本机模拟模型，验证指定文件可读、产物可写，尝试改写输入、读取宿主样本和连接宿主回环服务。各 MCP 入口另外使用相同启动参数和合成项目，核对组件只读、其他项目文件不可见及套接字创建受限。轻量包不会把受管终端的隔离策略带到用户机器。
+- `entries` 和 `tools` 单独记录指定入口及输出。只发现工具、进程成功退出、缺少公开探针时均不认定输出正确。缺少独立工具结论时只能建议复核。已观察到的入口失败会阻止该交付，即使模型绕过工具完成了任务。
+- `task` 仅涵盖交付流程中允许复测的公开任务。独立命令没有任务材料，始终保留未确认状态。报告不会代替用户选择。
 
 ## 在目标项目检查或安装
 
@@ -18,7 +91,7 @@ node customization/src/deploy.ts check "$archive" "$project"
 
 需要检查 Python 版本时，若 `PATH` 中的 `python3` 指向系统解释器，程序使用固定的 `/usr/bin/python3 -IBS --version` 核对完整版本号。自定义解释器或包装程序不会被执行，请根据预检提示在可信环境中手动核对版本和依赖。隔离 MCP 服务使用固定的系统解释器。
 
-如需第三方 Python 包，在预检前按[插件库的运行条件](LIBRARY.md)设置 `HG_CUSTOMIZATION_SKILL_PACKAGES`。预检只读取该目录里的发行版元数据，不会调整项目的 Python 搜索路径。安装前还需确认项目使用的解释器可以加载所有必需包。
+如需第三方 Python 包，在预检前按[插件库的运行条件](LIBRARY.md)设置 `HG_CUSTOMIZATION_SKILL_PACKAGES`。多个预供目录用冒号分隔。清单有 `dependencyLock` 时，预检会比对解释器版本、摘要、各组件脚本入口以及包文件内容摘要。受管终端按入口选择已声明的只读文件子集。预检不改写项目的 Python 搜索路径，安装前还需确认用户项目中的解释器可以加载对应版本。即使原运行环境已不可用，仍可凭完整 ZIP 和安装回执移除。
 
 用 `--json` 读取路径、错误和提醒。退出码 0 表示未发现阻断项，1 表示需要处理。预检沿用 `HG_CUSTOMIZATION_IMPORT_BYTES`，默认 1 MiB，检查 ZIP 和展开后的总大小。较大的可信包可显式调高该值。旧包如缺少组件摘要，请重新导出再检查。
 

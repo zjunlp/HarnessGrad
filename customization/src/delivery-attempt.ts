@@ -1,9 +1,12 @@
+import { verifySubmission } from './sealed-submission.ts'
 import type { Comparison, Run, Skill, Verdict } from '../contract.ts'
 import type { Runtime } from './config.ts'
 import type { Delivery, DeliveryAttempt } from './delivery-contract.ts'
 import { effectiveStatus } from './assessment-score.ts'
+import { componentDigest } from './components.ts'
 import { deliverBundle, type Reinstall } from './delivery.ts'
 import { digest, environmentDigest, execution, matchingAnswer } from './execution.ts'
+import { deliveryReport, check } from './delivery-report.ts'
 import { launcherFor } from './answer-runtimes.ts'
 
 type Summary = {
@@ -32,7 +35,7 @@ function priorAttempts(previous?: Delivery): DeliveryAttempt[] {
   return [...history, { ...attempt, trials: rows?.filter((_, i) => !reused.has(i + 1)) }]
 }
 
-function priorTrial(run: Run, runtime: Runtime, sample: Comparison, skills: Skill[], used: Set<string>) {
+function priorTrial(run: Run, runtime: Runtime, sample: Comparison, skills: Skill[], used: Set<string>, root: string) {
   const delivery = run.delivery!
   const version = sample.grading?.version
   if (!version || sample.grading?.status !== 'validated' || !delivery.packageSha256) return
@@ -48,18 +51,19 @@ function priorTrial(run: Run, runtime: Runtime, sample: Comparison, skills: Skil
       digest([trial.check, trial.review?.controls]) === check)
     if (!row) continue
     // Never reach past a failed or unverifiable observation to an older pass.
-    if (row.error || !row.candidate) return
+    if (row.error || !row.candidate || row.candidate.executions?.some(call => call.status === 'failed')) return
     const receipt = run.executionHistory?.find((e) => e.id === row.executionIds?.candidate)
     if (!receipt || receipt.grading !== version) return
     if (!matchingAnswer(receipt, execution(run, runtime, sample, 'candidate', skills), row.candidate)) return
     if (row.candidateVerdict &&
         (row.candidateVerdict.version !== version || effectiveStatus(row, 'candidate') !== 'pass')) return
+    verifySubmission(root, run.projectId ?? run.id, receipt, row.candidate)
     used.add(receipt.id)
     return { row, from: i + 1 }
   }
 }
 
-export function beginDelivery(run: Run, summary: Summary, runtime: Runtime) {
+export function beginDelivery(run: Run, summary: Summary, runtime: Runtime, root: string) {
   const history = priorAttempts(run.delivery)
   const delivery: Delivery = {
     startedAt: Date.now(),
@@ -85,7 +89,7 @@ export function beginDelivery(run: Run, summary: Summary, runtime: Runtime) {
       delivery.trials = trials
       for (const [i, sample] of samples.entries()) {
         signal.throwIfAborted()
-        const previous = priorTrial(run, runtime, sample, skills, used)
+        const previous = priorTrial(run, runtime, sample, skills, used, root)
         const trial: Comparison = {
           kind: 'development', source: sample.source, check: sample.check,
           grading: sample.grading, review: sample.review,
@@ -112,8 +116,24 @@ export function beginDelivery(run: Run, summary: Summary, runtime: Runtime) {
       }
       return trials.at(-1)!.candidateVerdict!
     }
+    const report = deliveryReport(run.harness ?? 'codex', run.harnessVersion, run.skills!)
+    delivery.report = report
+    // The automated path has no operator-approved examples for individual
+    // tools. Public task passes and successful exits alone cannot certify them.
+    if (report.entries.length) {
+      const warning = '工具输出尚未独立验证，请用公开输入和预期结果复验后再决定是否采用。'
+      summary.limitations.push(warning)
+      summary.conclusion = summary.decision === 'review' ? summary.conclusion + warning : warning
+      summary.decision = 'review'
+    }
+    const components = digest(run.skills!.map(componentDigest))
+    const expectedDependencies = (run.executionHistory ?? []).flatMap(entry =>
+      entry.components === components && entry.side === 'candidate' && entry.dependencies &&
+      (entry.status === 'completed' || entry.status === 'reused') ? [entry.dependencies.sha256] : [])
     try {
       return await deliverBundle(run.skills!, run.harnessVersion, signal, verify, {
+        report, expectedDependencies, nativeProbes: Boolean(runtime.binaries && harnessBin),
+        executions: () => delivery.trials?.flatMap(row => row.candidate?.executions ?? []),
         harness: run.harness, harnessBin, policy: run.policy, ...summary,
         checkedLauncher: () => launcherFor(runtime, run.harness ?? 'codex', run.harnessVersion),
         onBundle(archiveSha256, packageSha256) {
@@ -127,6 +147,9 @@ export function beginDelivery(run: Run, summary: Summary, runtime: Runtime) {
           log(name + { pass: '通过', fail: '失败', uncertain: '未确认' }[status])
         },
       })
+    } catch (error) {
+      if (!signal.aborted && !report.archiveSha256) report.build = check('fail', '构建失败，请核对组件和依赖。')
+      throw error
     } finally {
       delivery.endedAt = Date.now()
       if (delivery.trials && !delivery.smoke) delivery.smoke = 'uncertain'

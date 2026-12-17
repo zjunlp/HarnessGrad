@@ -22,6 +22,7 @@ export interface CasePlanProgress {
   measured: number
   remaining: number
   plannedCalls: number
+  projectedCandidate?: boolean
   plannedRepeats: number
   measuredRepeats: number
   // No private item information in a live Console report.

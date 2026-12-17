@@ -1,18 +1,33 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-} from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Skill } from '../contract.ts'
+import { isNodeHelper, isPythonHelper } from './bundle-files.ts'
+import { type Distribution, lockDistribution, readMetadata, sha256 } from './dependency-files.ts'
+import { fixedFileDigest } from './fixed-runtime.ts'
 import { customizationHome } from './state-paths.ts'
+
+// A symlink like python3.10 omits the patch release. Probe only the fixed
+// actor interpreter, without site hooks, plugin code or the operator's PATH.
+let interpreter: { identity: string; version: string } | undefined
+export function pythonVersion() {
+  const path = '/usr/bin/python3'
+  try {
+    const { dev, ino, ctimeNs } = statSync(path, { bigint: true })
+    const identity = [dev, ino, ctimeNs].join(':')
+    if (interpreter?.identity === identity) return interpreter.version
+    const output = execFileSync(path, ['-IBS', '--version'], {
+      cwd: '/', env: {}, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+    })
+    const version = /^Python (3\.\d+\.\d+)$/.exec(output.trim())?.[1]
+    if (version) interpreter = { identity, version }
+    return version
+  } catch {
+    return undefined
+  }
+}
 
 const distribution = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i
 const normalized = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '-')
@@ -90,9 +105,8 @@ function siteDirectories() {
 
 // The operator supplies a dedicated package directory. Never resolve a package
 // name as a path, execute an interpreter or inspect the host Python search path.
-function prepared() {
-  const configured = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES?.trim()
-  if (!configured || !isAbsolute(configured) || !siteDirectories().length) return
+function prepared(configured: string) {
+  if (!isAbsolute(configured)) return
   const dir = realpathSync(configured)
   const home = homedir()
   const state = customizationHome()
@@ -110,7 +124,7 @@ function prepared() {
     dir.startsWith(join(home, '.local/lib/python'))
   )
     return
-  const versions = new Map<string, string | null>()
+  const versions = new Map<string, Distribution | null>()
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (
       (!entry.isFile() && !entry.isDirectory()) ||
@@ -118,35 +132,40 @@ function prepared() {
     )
       return
     if (!entry.isDirectory() || !entry.name.endsWith('.dist-info')) continue
-    const fd = openSync(
-      join(dir, entry.name, 'METADATA'),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    )
-    try {
-      if (!fstatSync(fd).isFile()) return
-      const headers = readFileSync(fd, 'utf8').split(/\r?\n\r?\n/, 1)[0]
-      const name = /^Name:[ \t]*(.+)$/im.exec(headers)?.[1]?.trim()
-      const version = /^Version:[ \t]*(.+)$/im.exec(headers)?.[1]?.trim()
-      if (!name || !distribution.test(name) || !version || !/^v?\d[a-z0-9._+!-]*$/i.test(version)) return
-      const key = normalized(name)
-      versions.set(key, versions.has(key) ? null : version)
-    } finally {
-      closeSync(fd)
-    }
+    const metadata = entry.name + '/METADATA'
+    const bytes = readMetadata(dir, metadata)
+    const headers = bytes.toString('utf8').split(/\r?\n\r?\n/, 1)[0]
+    const name = /^Name:[ \t]*(.+)$/im.exec(headers)?.[1]?.trim()
+    const version = /^Version:[ \t]*(.+)$/im.exec(headers)?.[1]?.trim()
+    if (!name || !distribution.test(name) || !version || !/^v?\d[a-z0-9._+!-]*$/i.test(version)) return
+    const key = normalized(name)
+    versions.set(key, versions.has(key) ? null : {
+      name: key, version, root: dir, metadata, metadataSha256: sha256(bytes),
+    })
   }
-  return { dir, versions }
+  return versions
 }
 
 function inventory() {
   try {
-    return prepared()
+    const configured = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES?.trim()
+    if (!configured || !siteDirectories().length) return
+    const sources = new Map<string, Distribution[]>()
+    for (const path of new Set(configured.split(delimiter))) {
+      const versions = prepared(path)
+      if (!versions) return
+      for (const [name, item] of versions) {
+        if (item) sources.set(name, [...(sources.get(name) ?? []), item])
+      }
+    }
+    return sources
   } catch {
     // Filesystem errors and operator paths must not reach the model or ZIP.
     return undefined
   }
 }
 
-function inspect(packages: string[], runtime: ReturnType<typeof inventory>) {
+function inspect(packages: string[], runtime: ReturnType<typeof inventory>, selected?: Map<string, Distribution>) {
   const matched: { requirement: string; version: string }[] = []
   const missing: string[] = [],
     available: string[] = [],
@@ -159,10 +178,13 @@ function inspect(packages: string[], runtime: ReturnType<typeof inventory>) {
       missing.push(request)
       continue
     }
-    const installed = runtime?.versions.get(normalized(match[1]))
-    if (installed && check(installed)) {
+    const key = normalized(match[1])
+    const candidates = runtime?.get(key)?.filter((item) => check(item.version))
+    // A second matching store would silently make directory order a resolver.
+    if (candidates?.length === 1 && (!selected?.has(key) || selected.get(key) === candidates[0])) {
       available.push(request)
-      matched.push({ requirement: request, version: installed })
+      selected?.set(key, candidates[0])
+      matched.push({ requirement: request, version: candidates[0].version })
     } else missing.push(request)
   }
   return { missing, available, invalid, matched, configured: !!runtime }
@@ -182,21 +204,79 @@ export function packageSnapshot(): typeof inspectPackages {
   }
 }
 
-export async function skillPackageMounts(root: string, skills: Skill[]) {
-  const requests = skills.flatMap(skillPackages)
+const base = '/opt/skill-packages'
+const packageError = '无法唯一匹配已声明的 Python 包，请检查 HG_CUSTOMIZATION_SKILL_PACKAGES 和版本要求。'
+
+export class DependencyError extends Error {}
+
+function build(skills: Skill[], destination?: string) {
+  const version = pythonVersion()
+  if (!version) throw new Error('隔离环境无法确认 Python 3 版本。')
+  const python = { entry: 'python3', version, sha256: fixedFileDigest('/usr/bin/python3') }
+  const count = skills.filter((s) => skillPackages(s).length).length
+  const runtime = count ? inventory() : undefined
+  const paths = new Map<string, string>()
+  const components = skills.map((skill) => {
+    const { name } = skill
+    const entries = Object.keys(skill.files ?? {}).filter((key) => isPythonHelper(key) || isNodeHelper(key)).sort()
+    const requests = skillPackages(skill)
+    const packages: ReturnType<typeof lockDistribution>[] = []
+    if (requests.length) {
+      if (skill.kind === 'mcp') throw new DependencyError('MCP 隔离服务只支持 Python 标准库。')
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new DependencyError('组件名无效。')
+      if (!runtime) throw new Error(packageError)
+      const selected = new Map<string, Distribution>()
+      const { missing } = inspect(requests, runtime, selected)
+      if (missing.length) throw new DependencyError(name + ' 缺少匹配的包 ' + missing.join('、') + '。' + packageError)
+      const suffix = count === 1 ? '' : '/' + name
+      const owned = new Set<string>()
+      for (const key of [...selected.keys()].sort()) {
+        try {
+          packages.push(lockDistribution(selected.get(key)!, owned, destination && destination + suffix))
+        } catch {
+          throw new Error('无法核对 ' + name + ' 的 ' + key + ' 文件，请检查包清单、权限和模块冲突。')
+        }
+      }
+      for (const entry of entries.filter(isPythonHelper))
+        paths.set('/work/.agents/skills/' + name + '/' + entry, base + suffix)
+    }
+    return { name, entries, packages }
+  })
+  const conditions = { format: 1, python, components }
+  return { lock: { ...conditions, sha256: sha256(JSON.stringify(conditions)) }, paths }
+}
+
+// This lock is safe to include in a receipt. Host source paths stay private.
+// Package byte hashes are recomputed when staging, even for identical versions.
+export function resolveDependencies(skills: Skill[]) {
+  return build(skills).lock
+}
+
+// The probe uses -I -S and a separate process. It mounts only its own
+// distribution files and adds their path after the process policy is active.
+export function probeDependencies(root: string, skill: Skill) {
+  const destination = join(root, 'skill-packages')
+  const { lock, paths } = build([skill], destination)
+  return { lock, mounts: paths.size ? ['--ro-bind', destination, base] : [] }
+}
+
+export async function skillPackageMounts(root: string, skills: Skill[], expected?: string) {
   const targets = siteDirectories()
   const masks = (dir: string) => targets.flatMap((target) => ['--ro-bind', dir, target])
-  if (!requests.length) return masks(join(root, 'empty'))
-  if (skills.some((s) => s.kind === 'mcp' && skillPackages(s).length))
-    throw new Error('MCP 隔离服务只支持 Python 标准库。')
-  const runtime = inventory()
-  if (!runtime || !targets.length || inspect(requests, runtime).missing.length)
-    throw new Error('未找到匹配的受信任 Python 包，请检查 HG_CUSTOMIZATION_SKILL_PACKAGES 和版本要求。')
+  if (!expected && !skills.some((s) => skillPackages(s).length)) return masks(join(root, 'empty'))
+  const destination = join(root, 'skill-packages')
+  const { lock, paths } = build(skills, destination)
+  if (expected && expected !== lock.sha256) throw new Error('脚本入口或运行依赖已变化，请重新锁定候选。')
+  if (!paths.size) return masks(join(root, 'empty'))
 
-  // Python processes only this host-written data line. Its target is appended
-  // after the standard library. Nested .pth lines in the package tree never run.
+  // Only the host-written line runs during site initialization. Direct script
+  // invocations get their own dependencies, after the standard library. The
+  // shared terminal is one trust boundary, not a sandbox between components.
   const site = join(root, 'python-site')
+  const table = JSON.stringify(Object.fromEntries(paths))
+  const line = 'import os, sys; p = ' + table +
+    '.get(os.path.abspath(sys.argv[0])) if sys.argv else None; p and p not in sys.path and sys.path.append(p)\n'
   await mkdir(site, { mode: 0o700 })
-  await writeFile(join(site, 'packages.pth'), '/opt/skill-packages\n', { flag: 'wx', mode: 0o400 })
-  return [...masks(site), '--ro-bind', runtime.dir, '/opt/skill-packages']
+  await writeFile(join(site, 'packages.pth'), line, { flag: 'wx', mode: 0o400 })
+  return [...masks(site), '--ro-bind', destination, base]
 }

@@ -250,6 +250,7 @@ export interface Check {
 }
 type GradeEvidence = { source: 'answer' | 'expected'; lines: number[] }
 export interface Verdict {
+  binding?: import('./src/evaluation/types.ts').GradeEvidenceBinding
   // Completed trial requested without a grader. An inconclusive grade is different.
   ungraded?: true
   version?: string
@@ -268,6 +269,8 @@ export interface Verdict {
   reason: string
 }
 export interface TaskReview {
+  // Private input witnesses, indexed against the immutable task materials.
+  origins?: import('./src/acceptance-contract.ts').RequirementOrigin[]
   sourceEvidenceIds?: string[]
   controls?: Control[]
   literalBasis?: string
@@ -279,6 +282,8 @@ export interface TaskReview {
   reason: string
 }
 export interface Comparison {
+  // Earlier private rounds that informed the choice of this version.
+  usedInReview?: number[]
   planId?: string
   planSample?: number
   // Fresh selected-side executions for the same input, excluded from case totals.
@@ -468,5 +473,6 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   conclusion?: string
   limitations?: string[]
   usage?: { calls: number; input: number; output: number }
+  actorUsage?: AnswerUsage & { attempts: number; reportedAttempts: number }
   usageByWork?: Partial<Record<Work, NonNullable<Run['usage']>>>
 }

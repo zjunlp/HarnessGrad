@@ -1,3 +1,4 @@
+import { customizationTimeoutMs } from './resource-limits.ts'
 import { createHash } from 'node:crypto'
 import { privateContent } from './planner-data.ts'
 import { searchStatus } from './search-config.ts'
@@ -107,14 +108,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
     actorThinkingLevel: actor.thinkingLevel,
   }
   if (missing.length) status.problem = '请在定制设置中配置' + missing.join('、')
-  const seconds = process.env.HG_CUSTOMIZATION_TIMEOUT_SECONDS?.trim()
-  const timeoutMs = seconds ? Number(seconds) * 1000 : undefined
-  // Node timers use signed 32-bit millisecond delays.
-  if (
-    timeoutMs !== undefined &&
-    (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2 ** 31 - 1)
-  )
-    throw new Error('HG_CUSTOMIZATION_TIMEOUT_SECONDS 超出 Node 定时器的有效范围')
+  const timeoutMs = customizationTimeoutMs()
   // Model names alone do not identify an endpoint. Keep private addresses and
   // rotatable credentials out of run records and calculate this once per config.
   const modelRoute = createHash('sha256')

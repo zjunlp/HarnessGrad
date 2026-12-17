@@ -1,9 +1,8 @@
-import { constants as bufferLimits } from 'node:buffer'
+import { analysisLimits } from './resource-limits.ts'
 import { spawn } from 'node:child_process'
 import { addAbortListener } from 'node:events'
 import { realpathSync, statSync, existsSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { getDefaultHighWaterMark } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { nativeBubblewrap } from './sandbox-launcher.ts'
 import { researchSecret } from './research-privacy.ts'
@@ -11,6 +10,7 @@ import type { AgentTool } from './planner.ts'
 import type { Source } from '../contract.ts'
 import { pythonIsolation } from './python-isolation.ts'
 import { sourceMounts } from './research-files.ts'
+import { fileCommand, type ActorFiles } from './file-task.ts'
 
 export type AnalysisFile = { id: string; name: string; content: string; encoding?: 'base64' }
 
@@ -24,34 +24,6 @@ type AnalysisInput = {
   reference?: string
   trial?: string
   onActivity: (text: string) => void
-}
-
-const MiB = 1024 ** 2
-function setting(name: string, fallback: number, max: number) {
-  const key = 'HG_CUSTOMIZATION_ANALYSIS_' + name
-  const value = process.env[key]?.trim()
-  if (!value) return fallback
-  const limit = Number(value)
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > max) throw new Error(key + ' 需要有效的正整数。')
-  return limit
-}
-
-function resources() {
-  // Match a single actor scratch mount. Budget four such regions for the
-  // interpreter, decoded input, working data and results. No extra clock by
-  // default: the caller supplies the overall deadline and cancellation signal.
-  const maxMiB = Math.floor(Number.MAX_SAFE_INTEGER / MiB)
-  const scratch = setting('SCRATCH_MIB', 64, maxMiB) * MiB
-  const memory = setting('MEMORY_MIB', 256, maxMiB) * MiB
-  const timeout = setting('TIMEOUT_MS', 0, 2 ** 31 - 1)
-  // One binary stream buffer shared by stdout and stderr. Allow for worst-case
-  // JSON escaping when this result is passed back to Pi.
-  const output = setting(
-    'OUTPUT_BYTES',
-    getDefaultHighWaterMark(false),
-    Math.floor(bufferLimits.MAX_STRING_LENGTH / 6),
-  )
-  return { scratch, memory, timeout, output }
 }
 
 // Trusted bootstrap only. Load the OS's libseccomp via the standard library
@@ -130,9 +102,15 @@ function runtime(systemPython = false) {
   return mounts
 }
 
-function sandbox(scratch: number, memory: number, mounts: string[]) {
+// Only the fixed script probe can supply these host-built read-only mounts.
+// The generic analysis tool has no working project, package or file runner.
+type ScriptProbe = { mounts: string[]; files?: ActorFiles }
+
+function sandbox(scratch: number, memory: number, mounts: string[], probe?: ScriptProbe) {
   const libraries = '/usr/lib/' + (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-linux-gnu'
-  // No host cwd, home, procfs, model socket, tools or writable host mounts.
+  const command = ['/usr/bin/python3', '-I', '-S', '-B', '-u', '-X', 'utf8', '-c', bootstrap, String(memory)]
+  // No host cwd, home, model socket or writable host mounts. Only the file
+  // collector uses /proc/self/fd, in the new PID and network namespaces.
   return [
     '--unshare-user',
     '--unshare-net',
@@ -165,23 +143,19 @@ function sandbox(scratch: number, memory: number, mounts: string[]) {
     '--chdir',
     '/tmp',
     ...mounts,
+    ...(probe ? [
+      '--size', String(scratch), '--tmpfs', '/work', '--chdir', '/work',
+      ...(probe.files ? ['--proc', '/proc', '--ro-bind', process.execPath, '/usr/bin/node'] : []),
+      ...probe.mounts,
+    ] : []),
     '--remount-ro',
     '/',
     '--',
-    '/usr/bin/python3',
-    '-I',
-    '-S',
-    '-B',
-    '-u',
-    '-X',
-    'utf8',
-    '-c',
-    bootstrap,
-    String(memory),
+    ...fileCommand(command, probe?.files),
   ]
 }
 
-async function analyze(input: AnalysisInput, code: string) {
+async function analyze(input: AnalysisInput, code: string, probe?: ScriptProbe) {
   const { signal, onActivity, reference = '', trial = '' } = input
   if (typeof reference !== 'string' || typeof trial !== 'string') {
     return { ok: false, error: '请仅传入公开的参考文本和试用文本。' }
@@ -193,7 +167,7 @@ async function analyze(input: AnalysisInput, code: string) {
   } catch {
     return { ok: false, error: 'Python 隔离环境未配置。' }
   }
-  const limits = resources()
+  const limits = analysisLimits()
   let interpreter
   try {
     interpreter = runtime(input.systemPython)
@@ -218,7 +192,7 @@ async function analyze(input: AnalysisInput, code: string) {
     onActivity(
       input.workspace ? '正在隔离环境中用 Python 核算验收材料。' : '正在隔离环境中用 Python 分析公开材料。',
     )
-    child = spawn(bwrap, sandbox(limits.scratch, limits.memory, [...interpreter, ...mounted.args]), {
+    child = spawn(bwrap, sandbox(limits.scratch, limits.memory, [...interpreter, ...mounted.args], probe), {
       cwd: '/',
       env: {},
       // Start the new session here so the launcher and its early helpers
@@ -299,9 +273,14 @@ async function analyze(input: AnalysisInput, code: string) {
     return { ok: false, truncated, stdout, stderr, error: '输出已截断，结果不完整。请仅打印汇总值。' }
   }
   onActivity(status === 0 ? 'Python 分析已完成。' : 'Python 分析未完成。')
+  const receipt = probe ? { exitCode: status } : {}
   return status === 0
-    ? { ok: true, stdout, stderr }
-    : { ok: false, stdout, stderr, error: 'Python 执行失败，请检查代码及内存使用。' }
+    ? { ok: true, stdout, stderr, ...receipt }
+    : { ok: false, stdout, stderr, ...receipt, error: 'Python 执行失败，请检查代码及内存使用。' }
+}
+
+export function analyzeScript(probe: ScriptProbe, code: string, reference: string, signal: AbortSignal) {
+  return analyze({ systemPython: true, strictOutput: true, signal, reference, onActivity() {} }, code, probe)
 }
 
 export function analysisTool(input: AnalysisInput): AgentTool {

@@ -56,6 +56,7 @@ const failures = {
   provider: 'Pi 未收到完整的模型回复，请检查模型连接和配置。',
   length: '模型输出达到长度上限，结果未提交。请精简需求后重试。',
   submission: 'Pi 未提交一份完整、有效的结果，请重试。',
+  repeated: 'Pi 重复提交相同的无效工具请求，已停止重复调用。请核对工具参数后继续。',
   schema: 'Pi 提交的参数未通过格式检查，请重试。',
 }
 
@@ -117,6 +118,7 @@ async function runWorker(
           else if (!session) throw new Error(failures.startup)
           else if (message.kind === 'native') session.onNativeSearch?.(message.event)
           else if (message.kind === 'usage') session.onUsage?.(message.usage)
+          else if (message.kind === 'rejected') session.onToolRejection?.(message.hint)
           else if (message.kind === 'model') session.onModelActivity?.(message.phase)
           else {
             const flight = dispatchTool(session, message)
@@ -208,7 +210,8 @@ export async function runSession(input: SessionInput): Promise<void> {
         input,
       )
       if (isDone()) return
-      if ('failure' in reply) throw new Error(failures[reply.failure])
+      if ('failure' in reply) throw new Error(failures[reply.failure] +
+        (reply.failure === 'provider' ? relay.failureDetail() : ''))
       throw new Error(failures.submission)
     } finally {
       relay.close()
@@ -229,7 +232,7 @@ export async function requestDecision(input: DecisionInput): Promise<Record<stri
     signal.throwIfAborted()
     const relay = await openRelay(model, endpoint, signal)
     try {
-      return await runWorker(
+      const reply = await runWorker(
         cwd,
         {
           sdk,
@@ -242,6 +245,9 @@ export async function requestDecision(input: DecisionInput): Promise<Record<stri
         },
         signal,
       )
+      if ('failure' in reply && reply.failure === 'provider')
+        throw new Error(failures.provider + relay.failureDetail())
+      return reply
     } finally {
       relay.close()
     }

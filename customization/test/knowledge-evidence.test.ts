@@ -389,6 +389,18 @@ test('public comparator identity includes the plan, exactness and file outputs w
   ] } }), false)
   const fileTask = { inputs: { 'data.txt': 'one' }, outputs: { 'out.csv': '1,2' } }
   const file = task('file', { trial, fileTask })
+  assert.equal(sameRules(file, { ...file, fileTask: {
+    ...fileTask, deliverables: ['out.csv'], reply: 'optional',
+  } }), true)
+  assert.equal(sameRules(file, { ...file, fileTask: { ...fileTask, reply: 'forbidden' } }), false)
+  const withoutReference = { ...fileTask, outputs: {}, deliverables: ['out.csv', 'readme.txt'] }
+  const declared = { ...file, fileTask: withoutReference }
+  assert.equal(sameRules(declared, { ...file, fileTask: {
+    ...withoutReference, deliverables: ['readme.txt', 'out.csv'],
+  } }), true)
+  assert.equal(sameRules(declared, { ...file, fileTask: {
+    ...withoutReference, deliverables: ['renamed.csv', 'readme.txt'],
+  } }), false)
   assert.equal(sameRules(file, { ...file, fileTask: { ...fileTask, outputs: { 'out.csv': '2,1' } } }), false)
   assert.equal(sameRules(file, { ...file, fileTask: {
     ...fileTask, evaluators: { 'out.csv': { kind: 'csv', absoluteTolerance: 1 } },
@@ -398,6 +410,24 @@ test('public comparator identity includes the plan, exactness and file outputs w
   } }), true)
   assert.equal(rules(first), rules({ ...first, validation: { prompt: trial, expected: 'private key' } }))
   assert.doesNotMatch(rules(revised), /public user example|abc|answer/)
+})
+
+test('identical outcomes with contradictory public grading contracts never count as a gain', async (t) => {
+  const { first, second, records, get, call } = fixture(t)
+  const saved = await call(first, 'save_knowledge', note)
+  await call(first, 'apply_method', saved)
+  const a = pair('disputed contract', 'fail', 'pass')
+  const b = { ...a, check: { ...a.check, expected: 'revised output' } }
+  for (const comparisons of [[a, b], [b, a]]) {
+    records.put({ ...first, comparisons })
+    const item = await get(saved.id, second)
+    assert.equal(item.applications, 1)
+    assert.equal(item.effectiveness!.tasks.total, 0)
+    const recall = await memoryTool(second, records).execute({ runId: first.id }) as any
+    const record = recall.records[0]
+    assert.equal(record.publicPairs?.total ?? 0, 0)
+    assert.deepEqual(record.examples.map((item: any) => item.assessment), ['conflict', 'conflict'])
+  }
 })
 
 test('a new answering environment keeps methods available but excludes earlier comparisons', async (t) => {

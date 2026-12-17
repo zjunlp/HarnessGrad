@@ -6,12 +6,15 @@ Pi runs the customization session. Choose **Codex, Pi or OpenCode** separately a
 | --- | --- |
 | Start a project | [Run locally](#run-locally), [deployment checks](DEPLOYMENT.md), [CLI and headless service](CLI.md) |
 | Follow a run | [Console activity, versions and evidence](PROCESS.md), [questions and changes](RECOVERY.md#messages-and-revisions) |
-| Define tasks | [Trial and acceptance process](#what-a-run-means), [file inputs and outputs](FILE-TASKS.md) |
+| Define tasks | [Trial and acceptance process](#what-a-run-means), [file inputs and outputs](FILE-TASKS.md), [scoring](SCORING.md) |
+| Integrate another environment | [Environment API and recovery](ENVIRONMENTS.md), [browser exercise](BROWSER.md), [simulation exercise](SIMULATION.md) |
 | Find or create plugins | [Catalog and publishing](CATALOG.md), [discovery and dependencies](LIBRARY.md), [authoring components](SCRIPTS.md) |
 | Give the agent more context | [Methods and memory](MEMORY.md), [research and offline analysis](RESEARCH.md) |
 | Assess the result | [Failure diagnosis](DIAGNOSIS.md), [component comparisons](CONTRASTS.md), [acceptance evidence](EVIDENCE.md) |
 | Use a project | [Installation, smoke checks and removal](DELIVERY.md) |
 | Manage the service | [Queue](QUEUE.md), [recovery](RECOVERY.md), [backup and restore](BACKUP.md) |
+
+Console runs text and file tasks in the isolated workspace. A trusted host can also run service, repository, browser and simulation experiments through the TypeScript API. These adapters require host setup and do not appear as Console task choices.
 
 Run the commands in these guides from the [repository root](../../) unless a different directory is specified.
 

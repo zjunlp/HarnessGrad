@@ -1,5 +1,6 @@
 import type { CatalogEntry, Harness, Skill } from '../contract.ts'
 import { isNodeHelper } from './bundle-files.ts'
+import { inspectPackages } from './dependency-runtime.ts'
 import { componentKinds, type ComponentFields, type ComponentRequirement } from './component-contract.ts'
 import { assembleComponents, componentDigest, DependencySelectionError } from './components.ts'
 import { componentHarness, supportsHarness } from './component-selection.ts'
@@ -46,7 +47,7 @@ export const componentSchema = {
   runtime: {
     type: 'object',
     additionalProperties: false,
-    description: '新写脚本请使用 Python 3 标准库。派生版本沿用导入组件已核对的第三方包，不安装新依赖。',
+    description: 'Python 3 默认提供标准库。skill 和 tool 可声明管理员已预供的 packages，连同间接依赖逐项列出，不能联网安装。派生版本保留原依赖。',
     properties: {
       harness: { type: 'string', enum: HARNESSES, description: '仅在组件依赖特定底座时填写。通用组件省略。' },
       python: { type: 'string', description: '如 3 或 >=3.9。' },
@@ -292,9 +293,13 @@ export function authorComponent(
   const requires = draft.requires === undefined ? base?.requires : draft.requires
   let runtime = draft.runtime === undefined && kind === base?.kind ? base?.runtime : draft.runtime
   const approved = base?.runtime?.packages ?? []
-  if (Array.isArray(runtime?.packages) && runtime.packages.some((item) => !approved.includes(item)))
-    throw new Error('新写脚本仅用 Python 标准库，不可自行添加第三方包。')
-  if (approved.length) runtime = { ...runtime, packages: approved }
+  if (Array.isArray(runtime?.packages)) {
+    const added = runtime.packages.filter((item) => !approved.includes(item))
+    if (added.length && (origin || (kind ?? 'skill') !== 'skill' && kind !== 'tool' ||
+        added.some((p) => typeof p !== 'string') || inspectPackages(added).missing.length))
+      throw new Error('默认仅提供 Python 标准库。新工具可声明管理员已预供的包，不可自行添加未核验的包或更改上游依赖。')
+  }
+  if (origin && approved.length) runtime = { ...runtime, packages: approved }
   // Preserve upstream notices without making licenses editable by the model.
   const attachments = Object.entries(base?.files ?? {})
   if (attachments.some(([path]) => isNodeHelper(path)) && (kind ?? 'skill') !== (base?.kind ?? 'skill'))

@@ -441,19 +441,21 @@ test('run_case binds scoring to registered behavior IDs before observing either 
   )
   const invalid = structuredClone(request)
   invalid.scoring.criteria[0].requirement = 'C1'
-  await assert.rejects(async () => tool.execute(invalid), /behavior/)
-  await assert.rejects(async () => tool.execute({ ...request, scoring: { criteria: [] } }), /判项/)
-  await assert.rejects(
-    async () => tool.execute({ ...request, match: undefined, expected: undefined }),
-    /scoring/,
-  )
+  const invalidCase = (args: Record<string, unknown>) =>
+    tool.execute(args) as Promise<{ error: string; issue?: { path: string } }>
+  const wrongRequirement = await invalidCase({ ...invalid, purpose: 'wrong requirement' })
+  assert.match(wrongRequirement.error, /behavior/)
+  assert.equal(wrongRequirement.issue?.path, 'scoring.criteria.0.requirement')
+  assert.match((await invalidCase({ ...request, purpose: 'empty', scoring: { criteria: [] } })).error, /判项/)
+  assert.match((await invalidCase({ ...request, purpose: 'missing', match: undefined, expected: undefined })).error, /scoring/)
+  assert.equal(reviews, 0)
   await tool.execute(request)
   assert.equal(request.scoring.criteria[0].requirement, 'C2')
   assert.deepEqual(proofIndex(run, space)[0].passedFor, ['C2'])
   await tool.execute(request)
   const changed = structuredClone(request)
   changed.scoring.criteria[0].expected = '0'
-  await assert.rejects(async () => tool.execute(changed), /评分方案/)
+  assert.match((await invalidCase(changed)).error, /评分方案/)
   assert.equal(reviews, 1)
   assert.equal(space.proofs.length, 1)
 })

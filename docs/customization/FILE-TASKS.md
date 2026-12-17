@@ -78,6 +78,33 @@ The input writer sees previous requests, input files and output names. A separat
 
 An exact replay has the same prompt, input paths and input bytes. Changing the expected answer alone cannot create a new case. The service preserves whitespace, CSV quoting and JSON key order when checking for replays. The reviewer checks whether a task reuses development inputs. An independent file can validate the same requirements. The reviewer separately identifies any new scenarios that may guide further testing. For example, an empty JSON array can test an explicit empty-input rule even when the first example contains records. The output comparison rules above still apply.
 
+## Repairing a case before execution
+
+When supplying a file task directly, send the complete `prompt` and explicitly select every attachment. Public `add_probe` takes an `inputs` map. Private `run_case` takes `inputFiles` with IDs returned by `save_evaluation_file` in the current acceptance workspace. Use `{}` and `[]` respectively for no attachments. Earlier versions filled in missing material from the public trial. Omit the entire input to delegate writing a case.
+
+In the acceptance session, `run_case` creates the draft, independently reviews it and runs the locked version once the checks pass. Set `executeWhenReady` to `false` to stop after validation. Include `outputFiles` for reference files, or leave the reference to the independent solver. User-defined comparators still apply.
+
+The service checks access to the files and sources before saving the draft. An invalid scoring field returns `task`, `revision`, the input and reference digests, and `issue.path`. It blocks execution. Use `inspect_case` with the task ID in `case` to read the current revision without running anything. Add `revision` to inspect an older draft or `includeFields: true` to read the submitted fields. After a restart, `acceptance_state.pending` also lists the task IDs, revisions and outstanding issues.
+
+For example, if the first criterion contains a misspelled comparison kind, send the following to `update_case`.
+
+```json
+{
+  "case": "T1",
+  "baseRevision": 1,
+  "set": { "scoring.criteria.0.kind": "csv" },
+  "requestId": "fix-csv-1"
+}
+```
+
+Criterion positions start at zero. Replace a whole field with `set` or explicitly remove it with `unset`, an array of field names. For example, `"unset": ["scoring.criteria.2"]` removes the third criterion. Set `scoring.tests` to replace only the check examples, revalidate the evaluator and retain an applicable independent review.
+
+Omitted fields retain their values. When changing the input, explicitly replace or remove dependent reference fields and the scoring plan. A stale revision returns the current revision and changed fields. Reuse an optional `requestId` only to retrieve the result of the same request. Use a new ID for a new change.
+
+To continue a validated draft, send `case` and `baseRevision` to `update_case` without a patch. Measured answers remain sealed. Use `challenge_criterion` to review a disputed score or the acceptance plan to request another sample.
+
+When a check is retried without editing the submitted fields, its revision number stays the same. The independent reviewer can use `inspect_case` to see the current issue and any `earlierIssues` for that revision. The private record preserves the associated failed grading checks. No action or answer is inferred from a retry.
+
 ## Reading a failed file check
 
 The verdict covers the entire delivery. Every requested file must pass, and an extra file fails the check even when all requested files match. The failure message gives the number that matched, names missing outputs, counts unexpected files and identifies one issue per mismatched output. A missing report therefore leaves the results for the other files visible. Saved verdicts from previous runs retain their original messages.

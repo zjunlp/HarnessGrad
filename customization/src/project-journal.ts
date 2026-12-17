@@ -106,6 +106,13 @@ export function saveExecutions(db: DatabaseSync, run: Run) {
       ticket.id !== before.id ||
       ticket.version !== before.version ||
       ticket.side !== before.side ||
+      ticket.input !== before.input ||
+      ticket.task !== before.task ||
+      ticket.components !== before.components ||
+      ticket.environment !== before.environment ||
+      ticket.retryOf !== before.retryOf ||
+      ticket.grading !== before.grading ||
+      digest([ticket.dependencies]) !== digest([before.dependencies]) ||
       ticket.scope !== before.scope ||
       ticket.at !== before.at ||
       ticket.revision !== before.revision

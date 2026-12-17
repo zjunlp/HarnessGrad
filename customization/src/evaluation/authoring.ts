@@ -1,6 +1,6 @@
 import type { Check } from '../../contract.ts'
 import { SubmissionIssue } from '../planner.ts'
-import { readControls, readScoring, validateControls } from './plan.ts'
+import { controlMethods, readControls, readScoring, validateControls } from './plan.ts'
 import type { ScoringPlan } from './types.ts'
 
 const string = { type: 'string' }
@@ -44,6 +44,7 @@ const criterion = {
     requirement: text,
     kind: choices('text', 'bytes', 'csv', 'json', 'model', 'python'),
     path: text,
+    requiredFiles: { type: 'array', minItems: 1, items: text },
     expected: string,
     key: text,
     absoluteTolerance: tolerance,
@@ -74,13 +75,13 @@ export const scoringSchema = {
 
 export const scoringInstructions = `可选 scoring 是两版共用的正式评分方案。简单任务可沿用内置判分。若整题比对会漏掉错误、误伤等价答案或混淆多项要求，按需组合方法。先依据用户规则逐项推导预期，覆盖全部输入，核对遗漏、重复和不应出现的结果。不得用候选实现、参考的偶然写法或自定阈值作标准。
 criteria 逐条写稳定且唯一的 id、关联的 requirement 和 kind。requirement 优先照录 requirements 中已声明的完整标题。也可引用明确给出的要求编号，如公开约定 R1 或验收条件 C1。不要从列表顺序猜测编号。同次拟定 protocol 时，按不重复的要求依次编号 R1、R2 等。一个要求可以拆成多个判据。只列本题实测项，保证每个声称覆盖的要求都有对应判据。
-除 python 外每项须声明 expected。默认核对回答正文，针对交付文件时用 path 指明路径。text 只用于明确规定的逐字结果，bytes 仅用于声明为 base64 的二进制文件。csv、json 比较结构化结果，仅按用户约定使用唯一 key 或数字容差 absoluteTolerance、relativeTolerance。model 核对开放性要求，写清具体可证伪的判断依据。
-当这些方法不足以可靠判定时，可选 python，以 script 引用 scripts 中同名源码，省略 expected。若脚本负责某个文件的内容核对，填 path 以替代该路径的默认比较。未指明的文件继续按默认规则核对，用户显式指定的文件规则仍执行。写纯函数 def grade(task, answer, params)，仅用标准库，禁止网络、外部程序及读写文件。task 含 prompt、inputs、本次须判的 id 数组 criteria，answer 含 output、artifacts、extraArtifactCount，二进制内容为 bytes。仅用户要求过程证据时设 trace=true，可读匿名 executions 的 kind 和 status。params 为指定的 JSON 对象，默认 {}。从输入重算，不要绑定特定案例、身份或测试数据。若提供 reusableScoring，核对适用条件后可按 script 名复用原脚本，不重复抄写源码。仍须为本题填写完整判项、参数和预期。
+除 python 外每项须声明 expected。默认核对回答正文，针对交付文件时用 path 指明路径。requiredFiles 可声明本项必须具备的交付文件，跨文件检查用 python，其他方法只读 path 对应的单个文件或正文。text 只用于明确规定的逐字结果，bytes 仅用于声明为 base64 的二进制文件。csv、json 比较结构化结果，仅按用户约定使用唯一 key 或数字容差 absoluteTolerance、relativeTolerance。model 核对开放性要求，写清具体可证伪的判断依据。
+当这些方法不足以可靠判定时，可选 python，以 script 引用 scripts 中同名源码，省略 expected。若脚本负责某个文件的内容核对，填 path 以替代该路径的默认比较。未指明的文件继续按默认规则核对，用户显式指定的文件规则仍执行。写纯函数 def grade(task, answer, params)，仅用标准库，禁止网络、外部程序及读写文件。task 含 prompt、inputs、本次须判的 id 数组 criteria，answer 含 output、artifacts、extraArtifactCount，二进制内容为 bytes。仅用户要求过程证据时设 trace=true，可读匿名 executions 的 kind 和 status。空列表只说明未观察到调用，不能断言未使用工具。params 为指定的 JSON 对象，默认 {}。从输入重算，不要绑定特定案例、身份或测试数据。若提供 reusableScoring，核对适用条件后可按 script 名复用原脚本，不重复抄写源码。仍须为本题填写完整判项、参数和预期。
 已有纯 Python 评测模块时，可在该项的 modules 中按英文标识符提供独立源码，主脚本通过 evaluators['inventory'] 等名称调用。复用同一脚本且保留判项 id 时会一并复用该项的模块。
 按 task["criteria"] 返回以 id 为键的字典，每值含 status、简短非空 reason 和 evidence 字符串。status 只能用 pass、fail、uncertain、clarify、not_applicable。仅确有量化意义时声明 metric，此时 pass 或 fail 还需给有限数值 value。可用 tests 提交模拟交付，expected 按 id 声明预期状态，values 可写预期指标。`
 
 const reviewScoringInstructions = `先独立从原始数据与用户规则推导结果，再核对参考和拟用的 proposedScoring。检查是否有漏判、误判、越权加严或放宽限制。若方案适用，省略 scoring。对自拟题可在 scoring 提交完整的替代方案，不能修改用户指定的交付或比对规则。若参考有错，按 answer 提交具体反例，不得靠换判法让错误参考通过。原始规则存在影响结论的歧义时按 evidence 处理。
-通过验题时，可在 controls 独立设计评分检查。每个 python 判据都必须有可通过及应失败的用例。按需构造等价正确表达和外观合理但有实质错误的完整交付，遗漏、重复等错误应能分别识别。不要只靠空答、缺文件或解析失败来验证业务规则。一次用例可检验多项，其他正确项不连带判错。name 简述检验点，output 或 artifacts 放实际模拟交付，expected 按判据 id 指定预期状态。无显式方案时内置分项按确认覆盖的要求顺序用 Q1、Q2 等，整题、逐字和文件核对用 Q1。`
+通过验题时，可在 controls 独立设计评分检查。每个 python 判据都必须有可通过及应失败的用例。按需构造等价正确表达和外观合理但有实质错误的完整交付，遗漏、重复等错误应能分别识别。不要只靠空答、缺文件或解析失败来验证业务规则。一次用例可检验多项，其他正确项不连带判错。name 简述检验点和改变的事实，output 或 artifacts 放实际模拟交付，expected 按判据 id 指定预期状态。无显式方案时内置分项按确认覆盖的要求顺序用 Q1、Q2 等，整题、逐字和文件汇总用 Q1。内置单文件用 @file:交付路径，清单及正文交付约束用 @delivery。逐个改变目标文件，保持其他交付正确，只有无法分开的判项才联合验证。`
 
 export interface CriterionBinding {
   id: string
@@ -131,16 +132,15 @@ export function reviewedScoring(
     result.scoring === undefined ? undefined : readScoring(withScripts(result.scoring, check.scoring))
   const plan = scoring ?? check.scoring
   const controls = result.controls === undefined ? undefined : readControls(result.controls)
-  if (
-    !userProvided &&
-    !literalBasis &&
-    plan?.criteria.some((item) => item.kind === 'text' && !item.path)
-  )
+  if (!userProvided && !literalBasis && plan?.criteria.some((item) => item.kind === 'text' && !item.path))
     throw new SubmissionIssue('自拟题的全文逐字判据缺少用户依据，请按业务要求选择比较方式。')
   // A user-owned check can run on the user's tests. Only separately
   // supplied controls can support independent acceptance of a script.
   if (plan)
-    validateControls(plan.criteria, [...(userProvided ? (plan.tests ?? []) : []), ...(controls ?? [])])
+    validateControls(controlMethods({ ...check, scoring: plan }), [
+      ...(userProvided ? (plan.tests ?? []) : []),
+      ...(controls ?? []),
+    ])
   const bindings = result.criterionBindings
   return {
     ...(scoring && { scoring }),

@@ -565,7 +565,11 @@ test('an identical public answer keeps its rubric verdict across a component rem
   )
   assert.equal(run.stage, 'ready', run.error)
   const [control, variant] = run.attempts!
-  assert.deepEqual(control.verdict, variant.verdict)
+  const { binding: fullEvidence, ...fullVerdict } = control.verdict!
+  const { binding: reducedEvidence, ...reducedVerdict } = variant.verdict!
+  assert.deepEqual(fullVerdict, reducedVerdict)
+  assert.deepEqual(fullEvidence?.observations, reducedEvidence?.observations)
+  assert.notEqual(fullEvidence?.executionId, reducedEvidence?.executionId)
   assert.deepEqual(control.answer?.skillReads, ['routing', 'audit'])
   assert.deepEqual(variant.answer?.skillReads, ['routing'])
   assert.equal(run.contrasts![0].report.checks[0].outcome, 'bothPass')
@@ -1848,7 +1852,10 @@ test('only an observed failure returns the public requirement to the author; nex
       const call = agentCalls(session, [])
       if (!session.tools.some((tool) => tool.name === 'run_case')) {
         if (!assessments) await call('add_conditions', { conditions: [criterion('private-scope')] })
-        await call('submit_assessment', { summary: 'private-strategy', plan: privatePlan({}) })
+        await call('submit_assessment', {
+          summary: 'private-strategy', plan: privatePlan({}),
+          basis: { purpose: assessments ? 'final' : 'diagnostic' },
+        })
         return
       }
       const n = ++assessments
@@ -1878,6 +1885,9 @@ test('only an observed failure returns the public requirement to the author; nex
   assert.equal(authors, 2)
   assert.equal(assessments, 2)
   const first = run.rounds![0]
+  assert.equal(first.acceptance!.basis?.purpose, 'diagnostic')
+  assert.equal(run.acceptance!.basis?.purpose, 'final')
+  assert.deepEqual(run.comparisons![1].usedInReview, [1])
   assert.equal(first.acceptance!.conditions[0].status, 'failed')
   assert.equal(run.acceptance!.conditions[0].status, 'passed')
   assert.deepEqual(run.coverage![0].independent, [3])
@@ -2095,7 +2105,8 @@ test('a fixed file probe only accepts the original input paths and the solver al
     session: async (s) => {
       const call = agentCalls(s, [])
       await call('prepare_trial', {})
-      const args = { purpose: '多行求和' }
+      const args = { purpose: '多行求和', prompt: trial }
+      assert.match((await call('add_probe', { purpose: args.purpose, inputs: next })).error, /prompt/)
       assert.match((await call('add_probe', { ...args, prompt: '  ' })).error, /输入/)
       assert.match(
         (await call('add_probe', { ...args, inputs: { ...next, 'extra.txt': 'new' } })).error,
@@ -2138,7 +2149,8 @@ test('public file probes can change only the request, including when the task ha
       session: async (s) => {
         const call = agentCalls(s, [])
         await call('prepare_trial', {})
-        const probe = { purpose: '更换收据的收件人', prompt }
+        const probe = { purpose: '更换收据的收件人', prompt, inputs }
+        assert.match((await call('add_probe', { purpose: probe.purpose, prompt })).error, /inputs/)
         const result = await call('add_probe', probe)
         assert.deepEqual(result.check.fileTask.outputs, outputs)
         assert.match((await call('add_probe', probe)).error, /重复/)
@@ -2734,3 +2746,93 @@ test('resume a stability check at its interrupted execution and retain a failed 
   assert.equal(run.decision, 'review')
   assert.match(run.limitations!.join(''), /复测未通过/)
 })
+
+for (const origin of ['candidate', 'platform'] as const) {
+  test('preflight records ' + origin + ' dependency failure before any actor dispatch', async t => {
+    const { mkdir, writeFile } = await import('node:fs/promises')
+    const root = await mkdtemp(join(tmpdir(), 'hg-preflight-'))
+    const info = join(root, 'sample-1.dist-info')
+    const previous = process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
+    process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = root
+    t.after(async () => {
+      if (previous === undefined) delete process.env.HG_CUSTOMIZATION_SKILL_PACKAGES
+      else process.env.HG_CUSTOMIZATION_SKILL_PACKAGES = previous
+      await rm(root, { recursive: true, force: true })
+    })
+    async function provide() {
+      await mkdir(info, { recursive: true })
+      await writeFile(join(info, 'METADATA'), 'Name: sample\nVersion: 1\n')
+      await writeFile(join(root, 'sample.py'), 'value=42\n')
+    }
+    await provide()
+    let dispatched = 0
+    let returned = false
+    const { experimentSummary } = await import('../src/experiment-summary.ts')
+    const { flow, completed, records } = await fixture(t, {
+      designTool,
+      session: async session => {
+        const call = agentCalls(session, [])
+        const draft = await call('propose_candidate', {
+          reason: '准备工具',
+          author: [{
+            name: 'distribution', description: '工单分类', body: '运行工单分类。', summary: '分类',
+            runtime: { packages: ['sample==1'] },
+          }],
+        })
+        assert.equal(draft.draft, true, JSON.stringify(draft))
+        await call('prepare_trial', { baseline: false })
+        // A valid empty store rejects this requirement. Removing the entire
+        // configured store instead makes the platform unavailable.
+        await rm(origin === 'platform' ? root : info, { recursive: true })
+        const failure = await call('check_candidate', { candidate: draft.candidate })
+        returned = true
+        assert.equal(dispatched, 0)
+        assert.equal(failure.side, 'candidate')
+        assert.match(failure.error, /执行前.*sample==1/)
+        const diagnostic = await call('inspect_trial_execution', { execution: failure.execution })
+        assert.equal(diagnostic.status, 'failed')
+        assert.equal(diagnostic.failureOrigin, 'candidate')
+        assert.equal(diagnostic.missing, undefined)
+        assert.equal(diagnostic.dependencies, undefined)
+        const current = experimentSummary(records.get(records.list()[0].id)!).candidate
+        assert.equal(current.unavailable, 1)
+        assert.equal(current.assessed, 0)
+        assert.equal(current.pending, 0)
+        await provide()
+        const retried = await call('check_candidate', { candidate: draft.candidate })
+        assert.equal(retried.verdict.status, 'pass')
+        await call('finish', { candidate: draft.candidate, reason: '重试已通过' })
+      },
+      answer: async ({ prompt }) => {
+        dispatched++
+        return { output: prompt + ' A', skillRead: true }
+      },
+    })
+    const result = await completed(flow.start(fixedRequest).id)
+    assert.equal(result.stage, origin === 'platform' ? 'paused' : 'ready', result.error)
+    assert.equal(returned, origin === 'candidate')
+    const [failure, retry] = result.executionHistory!
+    assert.equal(failure.status, 'failed')
+    assert.equal(failure.failureOrigin, origin)
+    assert.ok(failure.endedAt! >= failure.at)
+    assert.match(failure.reason!, /未启动答题底座/)
+    assert.ok(!JSON.stringify(failure).includes(root))
+    assert.equal(failure.receipt, undefined)
+    assert.equal(failure.answerDigest, undefined)
+    const count = experimentSummary(result).candidate
+    assert.equal(count.failedAttempts, 1)
+    assert.equal(count.planned, 1)
+    if (origin === 'candidate') {
+      assert.equal(count.passed, 1)
+      assert.equal(retry.retryOf, failure.id)
+      assert.notEqual(retry.version, failure.version)
+      assert.equal(retry.status, 'completed')
+    } else {
+      assert.equal(count.unknown, 1)
+      assert.equal(count.unavailable, 0)
+      assert.equal(dispatched, 0)
+      assert.equal(result.attempts?.[0].comparisons?.[0].candidateVerdict, undefined)
+      assert.equal(retry, undefined)
+    }
+  })
+}

@@ -3,6 +3,7 @@ import { deliveryPaths } from './file-contract.ts'
 import type { Run, Skill } from '../contract.ts'
 import type { AgentTool, runSession } from './planner.ts'
 import { NeedsClarification } from './checks.ts'
+import { validQuote } from './protocol.ts'
 import { canRevise, causes, checkedRevision, revisionOptions } from './review-round.ts'
 import { challengeTool } from './challenge.ts'
 import { visibleText } from './knowledge-filter.ts'
@@ -10,7 +11,7 @@ import { privateContent } from './planner-data.ts'
 import { CheckIssue, type Request } from './trials.ts'
 import { acceptanceResources } from './acceptance-resources.ts'
 import { acceptanceChecks } from './acceptance-checks.ts'
-import { caseTool, type Runner } from './acceptance-cases.ts'
+import { caseTools, type Runner } from './acceptance-cases.ts'
 import { additionSchema, planSchema } from './case-plan.ts'
 import { awaitingPlan, privateProgress, registerPlan, requirePlan } from './private-plan.ts'
 import {
@@ -32,12 +33,26 @@ type Context = {
   run: Run
   session: typeof runSession
   request: Request
+  environmentRoot?: string
   log: Progress
   baseline?: Skill[]
   readOriginal?: (catalogId: string) => Skill | undefined
   deadline?: number
 }
 const str = { type: 'string', minLength: 1 }
+const basisSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['purpose'],
+  properties: {
+    purpose: {
+      type: 'string', enum: ['diagnostic', 'final'],
+      description: 'diagnostic 允许按公开要求返回缺陷，不能独立推荐。final 用于终审，禁止返工反馈。默认 final。',
+    },
+    objectives: { type: 'array', items: str, description: '逐字引用用户目标中希望改善的指标。' },
+    tradeoffs: { type: 'array', items: str, description: '逐字引用用户明确许可的取舍。未约定时留空。' },
+  },
+}
 const rows = (properties: Record<string, unknown>, optional: Record<string, unknown> = {}) => ({
   type: 'array',
   minItems: 1,
@@ -82,11 +97,14 @@ const common = `你是独立验收 Agent。依据用户原始要求决定要检�
 派生必须更换 SKILL.md 文件头的 name，工具在 entryChanges.requiredRename 单列。核对“最小修改”时区分安装标识、其余文件头、正文和附件，说明实际差异。不得自行把保留业务原文扩大为禁止系统必需的改名。用户明确要求同名或连文件头也须逐字保留时，报告派生限制并用 clarify 请求决定，不要循环要求主 Agent 换名字。
 在本次验收工作区用 save_note 记下已核实的事实和待办，可用已提供的检索和资料工具、analyze_python 独立核算。仅检索公开概念，不外发用户输入、内部规则或验收材料。可保存和应用私有验收方法及脚本。不凭同一模型的重复表态证明独立性。`
 const planning = `
+首次 plan_cases 或提前提交计划时可用 basis 指定目的。只有需要返回缺陷时选 diagnostic，本轮不作终审。默认 final，终审不能要求返工。登记的必要条件缺测、未通过或同题复测失败都不能推荐。把用户目标中明确希望改善的指标与允许的取舍分别记入 objectives 和 tradeoffs。不要自行增加容忍度。
 先用 add_conditions 登记要求。在看答卷和分数之前，用 plan_cases 提交私有 plan。可在同一回复依次登记条件和计划，准备阶段也能在 submit_assessment 一并提交 plan。无 behavior 时不必出题。
 按用户目标、风险和可用输入决定不同任务数。考虑日常代表场景 routine、可能推翻结论的关键反例 targeted、尚有疑问的探索场景 exploratory 和工具触发条件 trigger。可以合并，但要说明如何分别判断。简单且范围单一时说明为何一题已足够，不凑类别或数量。用户预留的输入见 reservedInputs。首次计划用各组 reservedInputs 填预留输入编号，从 1 开始，依序占本组前几个 sample，计入 count，每个编号只能用一次。实际独立覆盖按验题和实测结果确认。
 每组列出需要同时核实的 behavior 条件编号，合起来涵盖全部行为。按用户明确的题量、时限和目标分配任务。先考虑哪些错误实现仍能通过已知样例，再选能区分这些错误的输入。可用便宜的脚本批量核实规则，脚本样本不计为答题任务，也不能代替底座实际执行。paired 同题比较两版，selected 只核实选定版。count 统计不同真实输入，检查稳定性才填 repeats。若允许的输入已经穷尽，plan_cases 只填 stopReason 说明没有独立新题的原因，如实报告未核实。
 首次计划锁定后只能用 plan_cases 的 addition 提交单组补测，reason 说明新证据或新增要求暴露的缺口。run_case 用 planId 选择组，多个输入时明确指定 sample。每组下一个未测序号见 pendingSamples。旧样本未满足覆盖时用 replacementReason 说明原因并换题，保留旧证据。先检查 progress.remaining、复测完成数 measuredRepeats 与计划数 plannedRepeats、未规划条件 unplannedConditions，再决定收尾。repeatFailed 表示出现复测失败，unstableConditions 是受影响的条件，failedRepeatsFor 只列出能明确定位的失败项。不得据首次通过断言稳定。确实无法完成时在 submit_assessment 顶层用 stopReason 说明缺口，保留复核。私有计划和补测原因不得写进题面。`
 const verify = `
+proof.contrasts 列出针对错误假设的实际验证范围。indistinguishable 表示本输入无法区分正确和错误行为，joint 表示只做了联合检查，unverified 表示没有核实目标判项。换可区分的输入或单独核对该项。判项通过控制也要看独立推导是否成立。unknownOriginFor 标出来源不明的项，usedInReview 标出曾参与选版的轮次。
+自拟文件题要给完整 prompt 和 inputFiles，无附件时填 []。评分出错时查看返回的 task、revision 和 issue，使用 inspect_case 核对并以 update_case 局部修复。用 case 指定任务号、baseRevision 指定当前修订号。勿重新提交其他字段。
 先明确用户要验证的能力。按 protocol 约定两版共同获得的信息与定制成果需提供的规则，说明比较范围，不因某一版表现改变场景。验证计算能力时向两版提供相同的必要规则。验证是否掌握内部规范时可让两版都只看到日常输入，结论限定在已测试的规范和任务上。
 run_case 的 proof.conditionIds 是实际检查项。passedFor 是该项独立通过，failedFor 是已明确的反例，unresolvedFor 仍待定位或未核实。replacementFor 需要在原判据撤销后另出独立新题，旧通过不能替代。independentFor 表示在哪些行为上有独立测量，不表示通过。novelFor 只提示新分支、边界或组合。独立任务即使没有新分支，仍能检验固定要求。将本次要核对的固定要求也列入 conditionIds。
 根据用户目标、已测任务和尚存的不确定性决定何时补测。需要独立验证时使用未参与改进的真实新输入。换措辞或重排相同记录不能制造独立性。无需为每个固定要求另出一道题。若值得继续测试，可先保存当前结论再探索新情形。
@@ -95,7 +113,7 @@ run_case 的 proof.conditionIds 是实际检查项。passedFor 是该项独立�
 inspect_component 查清单和实际文件，inspect_citation 查原文和引用。check_evidence 可核对自己找到的来源，不能证明交付内容引用了它，inspect_execution 查实际答卷和底座答题过程。核实主 Agent 在定制时查阅过什么，用 inspect_research 找资料并按 sourceId 查凭证。download_source 表示成功下载，read_source 只表示读取了本地正文。你自己查到的来源不能证明主 Agent 查阅过。需要判断的检查必须填写 conditionIds。verify_python 在副本上复算，仅提供诊断线索。probe_script 可离线试交付脚本，二者均逐字比较 stdout，含末尾换行。脚本单测不能证明答题时实际使用了它。不要用恒定输出制造证据。你负责选择和组合核对方法，逐项判断证据是否充分。不能把环境异常当作功能缺陷。
 整题失败时先查看逐项判定、差异和实际答卷。行为条件只用 failedFor 中明确定位的失败实测报 failed。多项混合失败或文件差异未定位时用 unverified。可在执行前用 run_case 的 scoring 逐项声明评分方案。verify_python 的 stdout 差异不能单独判行为通过、失败或要求返工。发现冲突时请申请复核，尚未核实时选择 unverified，其他条件按各自证据判断。
 发现判据与原要求存在具体冲突时，可对本轮独立自拟文本题调用 challenge_criterion(comparison)。可用 inputLines 标明需核对的原始输入行号。盲审先独立求解再对照判据，不接触双方答卷。判据错误时，保留未受影响的反例，按同一适用条件另作独立补测。若确认原判据有效，仅补核因争议而缺失的评分。若两份已保存答卷的评分应用或评分程序有可核实错误，用 challenge_criterion 传 comparison、kind 和 reason。kind 选 grade（评分应用）或 program（评分程序），reason 说明具体可核实的差异，可用 criterion 指定现有评分项编号。经独立审查确认后对封存答卷重评。每题复用已有裁定。
-你决定是否补测及何时停止。只在下一项检查能消除具体疑问时继续。确认有归因明确且作者可修复的缺陷时，才在 submit_assessment 明确设 returnForRevision=true，并用 revisionItems 列出待修复的条件和现象类别。只传已证实的现象，不猜根因。可暂缓其余项。判据争议、未核实、执行环境异常、已反馈且没有新增依据的问题不交回。省略交回意图表示按当前证据结束，即使有失败项。不能交回时请逐项报告。
+你决定是否补测及何时停止。只在下一项检查能消除具体疑问时继续。终审一律逐项报告，不反馈作者。仅在允许反馈且 canReturnForRevision 为真时，可在 submit_assessment 明确设 returnForRevision=true，并用 revisionItems 列出待修复的条件和现象类别。只传已证实的现象，不猜根因。可暂缓其余项。判据争议、未核实、执行环境异常、已反馈且没有新增依据的问题不交回。省略交回意图表示按当前证据结束，即使有失败项。不能交回时请逐项报告。
 只引用已看到的结果，用 record_assessment 随时保存已核实的意见，按条件引用本版本证据编号（如 V1P1）。提交前对照用户目标排查漏项。最后单独调用 submit_assessment，总结由程序按逐项结果生成。results 只需填写尚未保存或要修改的意见。部分失败只补待办。无法补足时明确报告 missing、unverified 或 error。只有缺少用户才能说明的规则时选 clarify 并给出 question，问题不能包含私有验收数据。只报告证据与缺口，采纳与交付另行决定。`
 
 async function assess(ctx: Context, runner?: Runner) {
@@ -127,7 +145,26 @@ async function assess(ctx: Context, runner?: Runner) {
       : { remainingSeconds: Math.max(0, Math.ceil((ctx.deadline - Date.now()) / 1000)) }
   const planCases = (args: Record<string, unknown>) => {
     const blind = awaitingPlan(run, space)
+    const initial = !space.casePlan
+    const input = args.basis as Record<string, unknown> | undefined
+    const purpose = input?.purpose ?? 'final'
+    if (purpose !== 'diagnostic' && purpose !== 'final') throw new CheckIssue('请选择私有诊断或终审。')
+    const quotes = (raw: unknown) => {
+      if (raw === undefined) return []
+      if (!Array.isArray(raw) || !raw.every((v) => typeof v === 'string' && validQuote(run.goal, v)))
+        throw new CheckIssue('改进目标和允许的取舍只能逐字引用用户目标。')
+      return [...new Set<string>(raw)]
+    }
+    const objectives = quotes(input?.objectives)
+    const tradeoffs = quotes(input?.tradeoffs)
+    if (!initial && input && (!space.basis || purpose !== space.basis.purpose ||
+      JSON.stringify(objectives) !== JSON.stringify(space.basis.objectives) ||
+      JSON.stringify(tradeoffs) !== JSON.stringify(space.basis.tradeoffs)))
+      throw new CheckIssue('验收用途与采纳依据已经锁定。')
     registerPlan(space, args, reservedInputs.length)
+    if (initial) space.basis = {
+      purpose, objectives, tradeoffs, conditions: space.conditions.map((c) => c.id), at: Date.now(),
+    }
     // Previously hidden scores cannot support opinions in the same model reply.
     if (blind && observedCount !== undefined) observedCount = 0
     log(args.addition ? '已记录独立验收补测及依据。' : '已锁定独立验收计划。')
@@ -165,6 +202,7 @@ async function assess(ctx: Context, runner?: Runner) {
   }
   const snapshot = () => ({
     ...timing(),
+    basis: space.basis,
     plan: space.casePlan,
     ...privateProgress(run, space),
     conditions: space.conditions.map((c) => conditionView(space, c)),
@@ -180,6 +218,8 @@ async function assess(ctx: Context, runner?: Runner) {
         sample: planSample,
         replacementReason,
         stage: draft.stage,
+        revision: draft.revisions?.at(-1)?.revision ?? 0,
+        field: draft.revisions?.at(-1)?.issue?.path,
         issue: error ?? draft.issue,
         input: draft.input,
       })),
@@ -222,7 +262,7 @@ async function assess(ctx: Context, runner?: Runner) {
     tool(
       'plan_cases',
       '登记 behavior 后锁定私有 plan。补测只填单组 addition 并说明依据。允许的独立输入已穷尽时可只填 stopReason。',
-      { plan: planSchema(true), addition: additionSchema(true), stopReason: str },
+      { plan: planSchema(true), addition: additionSchema(true), stopReason: str, basis: basisSchema },
       async (a) => {
         planCases(a)
         return snapshot()
@@ -275,8 +315,8 @@ async function assess(ctx: Context, runner?: Runner) {
       : []),
     ...(runner
       ? [
-          caseTool(run, space, runner, signal, log, request.model.apiKey),
-          challengeTool(run, space, request, log),
+          ...caseTools(run, space, runner, signal, log, request.model.apiKey),
+          challengeTool(run, space, { ...request, environmentRoot: ctx.environmentRoot }, log),
           ...acceptanceChecks(options),
         ]
       : []),
@@ -303,11 +343,12 @@ async function assess(ctx: Context, runner?: Runner) {
             }),
             results: { ...results, minItems: 0 },
           }
-        : { summary: str, plan: planSchema(true) },
+        : { summary: str, plan: planSchema(true), basis: basisSchema },
       async (a) => {
         if (!space.conditions.length) throw new CheckIssue('请先登记用户目标与验收条件。')
         const summary = !runner ? text(a.summary) : undefined
-        if (!runner && a.plan !== undefined) planCases({ plan: a.plan })
+        if (!runner && a.plan !== undefined) planCases({ plan: a.plan, basis: a.basis })
+        else if (!runner && a.basis !== undefined) throw new CheckIssue('请随首次计划锁定验收用途和采纳依据。')
         requirePlan(run, space)
         const stopReason = a.stopReason === undefined ? undefined : text(a.stopReason)
         const revise = runner && a.returnForRevision === true
@@ -383,6 +424,9 @@ async function assess(ctx: Context, runner?: Runner) {
     await session({
       ...request,
       hostedSearch: false,
+      onToolRejection(hint) {
+        if (!request.signal.aborted) log('验收工具 ' + hint)
+      },
       onModelActivity(phase) {
         if (phase === 'started') {
           observedCount = space.proofs.length

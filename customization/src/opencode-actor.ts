@@ -4,8 +4,9 @@ import type { Skill } from '../contract.ts'
 import { completeEntry, readCommand, readTarget, type ActorInput, type ReadCheck } from './actor.ts'
 import { skillBody } from './bundle-files.ts'
 import {
-  messageText, observedRead, runChatActor, type Message, type RecordCommand, type RecordMcp, type ToolCall,
+  messageText, observedRead, runChatActor, type Message, type ToolCall,
 } from './chat-actor.ts'
+import { localTool, type ExecutionRecorder } from './execution-trace.ts'
 import { commandEvidence } from './command-label.ts'
 import { openCodeMcpServers, openCodeMcpSettings, openCodeMcpTool } from './opencode-mcp.ts'
 import { opencodeInstallation, opencodeSandbox } from './opencode-runtime.ts'
@@ -112,7 +113,7 @@ type OpenCodeEvent = {
   }
 }
 
-function decoder(skills: Skill[], record: RecordCommand, mcp: RecordMcp) {
+export function openCodeDecoder(skills: Skill[], recorder: ExecutionRecorder) {
   const seen = new Set<string>()
   let session: string | undefined
   let message: string | undefined
@@ -139,25 +140,35 @@ function decoder(skills: Skill[], record: RecordCommand, mcp: RecordMcp) {
       const id = part.messageID + '/' + part.id
       if (seen.has(id)) return
       const tool = part.state
-      if (part.tool !== 'shell') {
-        if (!tool || !openCodeMcpTool(part.tool, skills)) return
-        if (tool.status !== 'completed' && tool.status !== 'error') return
-        if (tool.metadata?.providerCall?.executed || tool.metadata?.providerResult?.executed) return
-        seen.add(id)
+      const kind = part.tool === 'shell' || localTool(part.tool) ? part.tool
+        : openCodeMcpTool(part.tool, skills) ? 'mcp' : undefined
+      if (!kind) return
+      if (!tool) return recorder.gap()
+      if (tool.metadata?.providerCall?.executed || tool.metadata?.providerResult?.executed) return
+      if (tool.status === 'running') return recorder.start(id, kind)
+      if (tool.status === 'pending') return
+      if (tool.status !== 'completed' && tool.status !== 'error') return recorder.gap()
+      seen.add(id)
+      const failed = tool.status === 'error' || !!tool.error
+      const details = tool.error ?? tool.output
+      if (kind === 'mcp') {
         // OpenCode maps a native isError result to the error state.
-        mcp(part.tool, tool.status === 'error' || tool.error ? 'failed'
-          : typeof tool.output === 'string' ? 'succeeded' : 'unknown')
+        recorder.service(id, part.tool, failed ? 'failed'
+          : typeof tool.output === 'string' ? 'succeeded' : 'unknown', undefined, details)
         return
       }
-      if (tool?.status !== 'completed' || typeof tool.input?.command !== 'string') return
-      seen.add(id)
+      if (kind !== 'shell') return recorder.local(id, kind, failed ? 'failed' : 'succeeded', details)
       const metadata = tool.metadata?.metadata ?? tool.metadata
-      const exitCode = typeof metadata?.exit === 'number' && Number.isInteger(metadata.exit) ? metadata.exit : null
-      const label = commandEvidence(tool.input.command, skills)
-      const cwd = resolve('/work', tool.input.workdir ?? '.')
+      const exitCode = typeof metadata?.exit === 'number' && Number.isSafeInteger(metadata.exit) ? metadata.exit : null
+      const raw = tool.input?.command
+      const dir = tool.input?.workdir
+      if (typeof raw !== 'string' && !failed) recorder.gap()
+      const label = commandEvidence(typeof raw === 'string' ? raw : '', skills)
+      const cwd = !tool.input || (dir !== undefined && typeof dir !== 'string') ? 'unknown'
+        : resolve('/work', dir ?? '.') === '/work' ? '/work' : 'other'
       // Relative operands can name a different script after a chdir.
       const command = label.relative && cwd !== '/work' ? label.command.split(' ')[0] : label.command
-      record(command, exitCode)
+      recorder.shell(id, { command, exitCode, failed, cwd }, details)
     },
     result: () => !malformed && complete ? output : undefined,
   }
@@ -166,7 +177,7 @@ function decoder(skills: Skill[], record: RecordCommand, mcp: RecordMcp) {
 export function runOpenCodeActor(input: ActorInput) {
   return runChatActor(input, {
     id: 'opencode', installation: opencodeInstallation, sandbox: opencodeSandbox,
-    localModel: 'answer', bridge, tools, decoder, mcpTool: openCodeMcpTool,
+    localModel: 'answer', bridge, tools, decoder: openCodeDecoder, mcpTool: openCodeMcpTool,
     observed: (messages, skill, state) => observedOpenCodeSkill(messages, skill, state.skills, state.instructions),
     async configure(root, _input, instructions, skills) {
       const config = configuration(skills, instructions)

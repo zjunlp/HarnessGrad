@@ -7,21 +7,19 @@ import { dirname, join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import type { Answer, Skill } from '../contract.ts'
 import { requestProgress } from './actor-stream.ts'
-import { incompleteResponse, readTarget, scriptExecution, type ActorInput, type ReadCheck } from './actor.ts'
+import { incompleteResponse, readTarget, type ActorInput, type ReadCheck } from './actor.ts'
 import { chatEndpoint } from './chat-endpoint.ts'
 import { validateComponents } from './components.ts'
 import { skillPackageMounts } from './dependency-runtime.ts'
 import { artifactReport, fileCommand, filePrompt, privateArtifacts, stageInputFiles } from './file-task.ts'
 import { nativeProjectFiles } from './fixed-runtime.ts'
 import { harnessName } from './harness.ts'
-import { mcpUsage, type RecordMcp } from './mcp-usage.ts'
+import { executionRecorder, type ExecutionRecorder } from './execution-trace.ts'
 import { privateContent } from './planner-data.ts'
 import { projectInstructions } from './project-instructions.ts'
 import { nativeBubblewrap } from './sandbox-launcher.ts'
 import { withThinking } from './thinking.ts'
 import { ActorUnavailable } from './trial-failure.ts'
-
-export type { RecordMcp } from './mcp-usage.ts'
 
 // Read helpers once, so a live process never mixes a sandbox layout and a script from different releases.
 const shell = readFileSync(new URL('./native-shell.sh', import.meta.url))
@@ -36,14 +34,11 @@ export type Message = {
 type State = {
   skills: Skill[]
   instructions?: string
-  reads: Set<string>
-  mcp: ReturnType<typeof mcpUsage>
+  recorder: ExecutionRecorder
   started: boolean
   unavailable?: boolean
   failure?: string
 }
-
-export type RecordCommand = (command: string, exitCode: number | null, failed?: boolean) => void
 
 type Launch = { settings: string[]; argv: string[] }
 
@@ -57,7 +52,7 @@ type ChatTarget<Event> = {
   configure(root: string, input: ActorInput, instructions: string | undefined, skills: Skill[]): Promise<Launch> | Launch
   observed(messages: Message[], skill: Skill, state: State): boolean
   mcpTool(name: string, skills: Skill[]): { component: string; entry: string } | undefined
-  decoder(skills: Skill[], record: RecordCommand, mcp: RecordMcp): {
+  decoder(skills: Skill[], recorder: ExecutionRecorder): {
     accept(event: Event): void
     result(): string | undefined
   }
@@ -95,7 +90,7 @@ export function observedRead(messages: Message[], checkCall: (call: ToolCall) =>
 function modelRelay<E>(input: ActorInput, state: State, target: ChatTarget<E>, endpoint: URL) {
   const name = harnessName(target.id)
   const { signal, model, onActivity } = input
-  const request = requestProgress(signal, onActivity)
+  const request = requestProgress(signal, onActivity, state.recorder.meter)
   return createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return res.writeHead(404).end()
     let progress
@@ -109,9 +104,9 @@ function modelRelay<E>(input: ActorInput, state: State, target: ChatTarget<E>, e
       if (!state.started) onActivity(name + ' 正在处理试用任务。')
       state.started = true
       for (const skill of state.skills) {
-        if (skill.kind === 'mcp' || state.reads.has(skill.name) ||
+        if (skill.kind === 'mcp' || state.recorder.reads.has(skill.name) ||
             !target.observed(body.messages, skill, state)) continue
-        state.reads.add(skill.name)
+        state.recorder.reads.add(skill.name)
         onActivity(skill.kind === 'instruction'
           ? name + ' 已从 AGENTS.md 加载项目指令 ' + skill.name + '。'
           : '已读取 ' + skill.name + '/' + readTarget(skill) + '。')
@@ -121,9 +116,9 @@ function modelRelay<E>(input: ActorInput, state: State, target: ChatTarget<E>, e
       if (body.tools) body.tools = body.tools.filter((tool) => {
         if (tool.type !== 'function' || typeof tool.function?.name !== 'string') return false
         const id = tool.function.name
-        return target.tools.has(id) || state.mcp.advertise(id, target.mcpTool(id, state.skills))
+        return target.tools.has(id) || state.recorder.mcp.advertise(id, target.mcpTool(id, state.skills))
       })
-      const missing = state.mcp.missing()
+      const missing = state.recorder.mcp.missing()
       if (missing) {
         state.failure = name + ' ' + missing
         return res.writeHead(400).end()
@@ -193,7 +188,7 @@ async function stage<E>(
     '--setenv', 'SHELL', '/run/terminal/bash',
     ...settings,
     ...(options.includes('--disable-userns') ? ['--setenv', 'HG_DISABLE_USERNS', '1'] : []),
-    ...(await skillPackageMounts(root, skills)),
+    ...(await skillPackageMounts(root, skills, input.dependencySha256)),
     ...['prlimit', 'bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'mkdir', 'python3']
       .flatMap((name) => ['--ro-bind', '/usr/bin/' + name, '/bin/' + name]),
     '--ro-bind', process.execPath, '/bin/node',
@@ -212,7 +207,7 @@ async function stage<E>(
 
 async function invoke<E>(root: string, input: ActorInput, state: State, bin: string, bwrap: string, target: ChatTarget<E>) {
   const name = harnessName(target.id)
-  const { signal, files, onActivity } = input
+  const { signal, files } = input
   const prompt = filePrompt(input.prompt, files)
   const args = await stage(root, input, state, bin, bwrap, target)
   signal.throwIfAborted()
@@ -224,18 +219,7 @@ async function invoke<E>(root: string, input: ActorInput, state: State, bin: str
   child.once('error', stop)
   child.stdin.once('error', stop).end(prompt)
 
-  const commands: NonNullable<Answer['commands']> = []
-  const executions: NonNullable<Answer['executions']> = []
-  const record: RecordCommand = (command, exitCode, failed = false) => {
-    commands.push({ command, exitCode })
-    const script = scriptExecution(command, exitCode, failed)
-    if (script) executions.push(script)
-    if (!signal.aborted) onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
-  }
-  const decoder = target.decoder(state.skills, record, (tool, status, entry) => {
-    const event = state.mcp.complete(tool, status, entry)
-    if (event) executions.push(event)
-  })
+  const decoder = target.decoder(state.skills, state.recorder)
   let malformed = false
   let invalid = false
   let report: ReturnType<typeof artifactReport>
@@ -272,6 +256,7 @@ async function invoke<E>(root: string, input: ActorInput, state: State, bin: str
     stop()
   }
   const code = await closed
+  if (malformed || pending) state.recorder.gap()
   signal.throwIfAborted()
   const incomplete = (message: string) =>
     incompleteResponse(message, invalid ? undefined : report, input.model.apiKey)
@@ -289,7 +274,7 @@ async function invoke<E>(root: string, input: ActorInput, state: State, bin: str
   if (files && !report) throw new Error('未收到 ' + name + ' 的交付文件清单。')
   if (privateContent(output, input.model.apiKey) || privateArtifacts(report, input.model.apiKey))
     throw new Error('模型答复含敏感信息，未展示。')
-  return { output, commands, ...(executions.length && { executions }), ...report }
+  return { output, ...state.recorder.evidence(), ...report }
 }
 
 export async function runChatActor<E>(input: ActorInput, target: ChatTarget<E>): Promise<Omit<Answer, 'durationMs'>> {
@@ -309,10 +294,9 @@ export async function runChatActor<E>(input: ActorInput, target: ChatTarget<E>):
   }
   const done = new AbortController()
   const signal = AbortSignal.any([input.signal, done.signal])
-  const reads = new Set<string>()
-  const state: State = {
-    started: false, skills, instructions: projectInstructions(skills), reads, mcp: mcpUsage(skills, reads, input),
-  }
+  const recorder = executionRecorder(target.id, input, skills)
+  const state: State = { started: false, skills, instructions: projectInstructions(skills), recorder }
+  let completed = false
   const server = modelRelay({ ...input, signal }, state, target, endpoint)
   const root = await mkdtemp('/tmp/hg-' + target.id + '-answer-')
   try {
@@ -320,11 +304,16 @@ export async function runChatActor<E>(input: ActorInput, target: ChatTarget<E>):
     await once(server, 'listening')
     input.onActivity('已创建 ' + name + ' 独立工作目录。')
     const result = await invoke(root, input, state, bin, bwrap, target)
-    return { ...result, skillRead: skills.length ? state.reads.size > 0 : null, skillReads: [...state.reads] }
+    completed = true
+    return { ...result, skillRead: skills.length ? state.recorder.reads.size > 0 : null, skillReads: [...state.recorder.reads] }
   } finally {
     done.abort()
     server.close()
     server.closeAllConnections()
-    await rm(root, { recursive: true, force: true })
+    try {
+      recorder.publish(state.started, completed)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   }
 }

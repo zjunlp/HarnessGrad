@@ -1,3 +1,4 @@
+import { sha256 } from '../src/environments/store.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,7 @@ import { test, type TestContext } from 'node:test'
 import { strFromU8, unzipSync } from 'fflate'
 import type { Comparison, Run } from '../contract.ts'
 import { api } from '../src/api.ts'
+import { runWorkspace } from '../src/environments/index.ts'
 import { grade } from '../src/checks.ts'
 import { example, type Runtime } from '../src/config.ts'
 import { consoleSnapshot } from '../src/console-snapshot.ts'
@@ -35,7 +37,6 @@ async function sample(prompt: string, signal: AbortSignal): Promise<Comparison> 
   }
   const ctx = { model, signal }
   row.grading = await prepareGrading(row, ctx)
-  ;[row.originalVerdict, row.candidateVerdict] = await evaluateAnswers(row, ['original', 'candidate'], ctx)
   return row
 }
 
@@ -64,8 +65,18 @@ async function fixture(t: TestContext, path = ':memory:') {
       const ticket = execution({ ...pending, phase: 'evaluation' }, runtime, row, side,
         side === 'original' ? [] : pending.skills!)
       row.executionIds[side] = ticket.id
-      pending.executionHistory.push({ ...ticket, status: 'completed', answerDigest: digest(row[side]) })
+      const { durationMs: _elapsed, ...body } = row[side]!
+      const { receipt } = await runWorkspace({
+        root: db.environmentRoot, projectId: pending.id, operationId: ticket.id,
+        attemptId: ticket.id, version: ticket.version, prompt: row.check.prompt,
+      }, () => body)
+      pending.executionHistory.push({
+        ...ticket, receipt, status: 'completed', endedAt: ticket.at + 1, answerDigest: digest(row[side]),
+      })
     }
+    ;[row.originalVerdict, row.candidateVerdict] = await evaluateAnswers(
+      row, ['original', 'candidate'], { model, signal: t.signal, receipts: pending.executionHistory },
+    )
   }
   db.put(pending)
   const answers: string[] = []
@@ -205,4 +216,51 @@ test('HTTP download and selection refuse a damaged archive even after reopening 
     await flow.close()
     reopened.close()
   }
+})
+
+test('download selects a frozen delivery format explicitly, keeps the original ZIP and separates its report', async t => {
+  const { db, attempt } = await fixture(t)
+  const run = await attempt()
+  const flow = new Workflow(runtime, db, {} as Engines, { deferDispatch: true })
+  const app = api(flow)
+  try {
+    assert.equal(run.stage, 'ready', run.error)
+    const route = run.downloadUrl!
+    const original = db.archive(run.id)!
+    for (const url of [route, route + '?format=lightweight']) {
+      const response = await app.inject(url)
+      assert.equal(response.statusCode, 200)
+      assert.deepEqual(response.rawPayload, original)
+      assert.equal(response.headers['x-harnessgrad-sha256'], run.delivery?.archiveSha256)
+    }
+    const report = await app.inject(route + '?format=report')
+    assert.equal(report.json().archiveSha256, run.delivery?.archiveSha256)
+    assert.equal(report.json().task.status, 'pass')
+    assert.doesNotMatch(report.body, /private|offline-fixture|candidateVerdict|executionIds/)
+    const env = await app.inject(route + '?format=environment')
+    assert.equal(env.statusCode, 200)
+    assert.notEqual(env.headers['x-harnessgrad-sha256'], run.delivery?.archiveSha256)
+    const files = unzipSync(env.rawPayload)
+    assert.equal(strFromU8(files['project/.agents/skills/demo/SKILL.md']), run.skill?.markdown)
+    assert.deepEqual(Buffer.from(files['lightweight.zip']), original)
+    assert.equal((await app.inject(route + '?format=standalone')).statusCode, 409)
+    assert.equal((await app.inject(route + '?format=other')).statusCode, 400)
+    assert.deepEqual(db.archive(run.id), original)
+  } finally {
+    await app.close()
+    await flow.close()
+  }
+})
+
+test('a lost installation seal prevents publishing a cached passing verdict on a removal retry', async t => {
+  const { db, attempt, answers } = await fixture(t)
+  const interrupted = await attempt({ remove: true })
+  const trialId = interrupted.delivery!.trials![0].executionIds!.candidate
+  const seal = interrupted.executionHistory!.find(ticket => ticket.id === trialId)!.receipt!
+  rmSync(join(db.environmentRoot, sha256(interrupted.id), 'objects', seal.evidenceDigest))
+  const resumed = await attempt()
+  assert.equal(resumed.stage, 'failed')
+  assert.match(resumed.error!, /证据/)
+  assert.equal(resumed.downloadUrl, undefined)
+  assert.deepEqual(answers, ['first', 'second'])
 })

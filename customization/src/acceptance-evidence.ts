@@ -9,12 +9,16 @@ import {
 import type { RequirementCoverage } from './evaluation-contract.ts'
 import { planGaps } from './case-plan.ts'
 import { effectiveStatus } from './assessment-score.ts'
-import { independentCases, independentRequirements, needsReplacement } from './evidence-overlap.ts'
+import {
+  contrastGaps, contrastStatus, independentCases, independentRequirements, markFeedbackInputs, needsReplacement,
+} from './evidence-overlap.ts'
 import { caseKey } from './records.ts'
 import { CheckIssue } from './trials.ts'
 import { requirementLink, validQuote } from './protocol.ts'
+import { requirementChanges, unassignedFailure } from './requirement-comparison.ts'
 
 export function workspace(run: Run, prepare: boolean): AcceptanceSpace {
+  if (!prepare) markFeedbackInputs(run)
   const candidate = prepare ? 0 : (run.selectedAttempt ?? 0)
   const round = run.rounds?.findLast((r) => r.candidate === candidate && r.acceptance)
   const previous = round?.acceptance
@@ -56,6 +60,8 @@ export function workspace(run: Run, prepare: boolean): AcceptanceSpace {
     // Consume the handoff even when every check was completed. Selecting a
     // version again must not silently send the same request back to its author.
     delete restored.revision
+    if (restored.basis?.purpose === 'diagnostic')
+      restored.basis = { ...restored.basis, purpose: 'final', at: Date.now() }
     const known = new Set(before.map(key))
     const gaps = restored.conditions.some((c) => ['missing', 'unverified', 'error'].includes(c.status))
     const added = run.comparisons?.some(
@@ -64,9 +70,17 @@ export function workspace(run: Run, prepare: boolean): AcceptanceSpace {
         (c.kind === 'validation' || gaps || (candidate ? c.candidateVerdict : c.originalVerdict)?.status === 'fail'),
     )
     const current = basis()
+    const scope = evidenceScope(run, restored)
     const changed = new Set<string>()
     for (const condition of restored.conditions) {
       const kind = condition.kind
+      if (kind === 'behavior' && condition.status === 'passed' && scope.currentStatus(condition) !== 'passed') {
+        condition.status = 'unverified'
+        delete condition.reason
+        delete condition.stopReason
+        changed.add(condition.id)
+        continue
+      }
       if (kind !== 'source' && kind !== 'research') continue
       if (previous.authorBasis?.[kind] === current[kind]) continue
       changed.add(condition.id)
@@ -79,7 +93,8 @@ export function workspace(run: Run, prepare: boolean): AcceptanceSpace {
       // Keep the old receipts in the archive. They must not support claims
       // about a changed set of citations or author actions.
       for (const proof of restored.proofs)
-        proof.conditionIds = proof.conditionIds.filter((id) => !changed.has(id))
+        proof.conditionIds = proof.conditionIds.filter((id) =>
+          !changed.has(id) || restored.conditions.some((c) => c.id === id && c.kind === 'behavior'))
     }
     restored.authorBasis = current
     if (restored.deferred?.length || added || changed.size) {
@@ -100,10 +115,11 @@ export function workspace(run: Run, prepare: boolean): AcceptanceSpace {
       updatedAt: Date.now(),
       status: prepare ? 'preparing' : 'running',
       conditions:
-        last?.conditions.map(({ status: _, proofIds, reason, stopReason, ...condition }) => ({
+        last?.conditions.map(({ status: _, proofIds, reason, stopReason, comparison, contrasts, ...condition }) => ({
           ...condition,
           status: 'missing',
         })) ?? [],
+      ...(last?.basis && { basis: { ...structuredClone(last.basis), purpose: 'final', at: Date.now() } }),
       ...(last?.casePlan && { casePlan: {
         rationale: last.casePlan.rationale,
         items: structuredClone(last.casePlan.items),
@@ -272,6 +288,7 @@ export function evidenceScope(run: Run, space: AcceptanceSpace) {
   const rows = run.comparisons ?? []
   const independent = independentCases(rows)
   const side = space.candidate ? 'candidate' : 'original'
+  const open = contrastGaps(rows, side)
   const replacement = new Set(
     space.conditions
       .filter((c) => c.kind === 'behavior' && needsReplacement(rows, conditionTitle(c), side))
@@ -351,10 +368,7 @@ export function evidenceScope(run: Run, space: AcceptanceSpace) {
     const title = conditionTitle(c)
     if (!row.review?.covers?.includes(title)) return
     const status = effectiveStatus(row, side, title)
-    const verdict = space.candidate ? row.candidateVerdict : row.originalVerdict
-    // Single-assertion text tasks have an unambiguous owner. A file-set
-    // mismatch or compound failure requires an actual per-item finding.
-    if (status === 'fail' && !verdict?.findings && (row.check.fileTask || row.review.covers.length !== 1))
+    if (status === 'fail' && unassignedFailure(row, side))
       return 'unassigned'
     if (status === 'pass' && replacement.has(c.id)) return 'replacement'
     return status
@@ -364,7 +378,8 @@ export function evidenceScope(run: Run, space: AcceptanceSpace) {
     const status = outcome(c, p)
     if (status === 'observation') return true
     if (status === 'fail') return opinion !== 'passed'
-    return opinion !== 'failed' && status === 'pass' && (c.kind !== 'behavior' || independentFor(c, p))
+    return opinion !== 'failed' && status === 'pass' &&
+      (c.kind !== 'behavior' || (!open.has(conditionTitle(c)) && independentFor(c, p)))
   }
 
   // Recompute on each snapshot, including when a ruling changed after a
@@ -395,6 +410,7 @@ export function evidenceScope(run: Run, space: AcceptanceSpace) {
     priorContext,
     parents,
     outcome,
+    open,
     replacement,
     blockers,
     currentStatus,
@@ -412,9 +428,10 @@ export function proofIndex(run: Run, space: AcceptanceSpace) {
     const unresolvedFor: string[] = []
     for (const c of linked) {
       const status = scope.outcome(c, proof)
-      if (status === 'pass' && scope.independentFor(c, proof)) passedFor.push(c.id)
+      if (status === 'pass' && scope.independentFor(c, proof) && !scope.open.has(conditionTitle(c))) passedFor.push(c.id)
       if (status === 'fail') failedFor.push(c.id)
       if (
+        (status === 'pass' && scope.open.has(conditionTitle(c))) ||
         status === 'uncertain' ||
         status === 'unassigned' ||
         status === 'diagnostic' ||
@@ -429,6 +446,16 @@ export function proofIndex(run: Run, space: AcceptanceSpace) {
       ...(proof.kind === 'verify_python' && { diagnostic: true, unresolvedFor }),
       ...(row && {
         independent: scope.independent.has(row),
+        ...(row.usedInReview?.length && { usedInReview: row.usedInReview }),
+        ...(row.review?.origins && {
+          contrasts: linked.flatMap((c) => {
+            const origin = row.review?.origins?.find((o) => o.requirement === conditionTitle(c))
+            return origin?.contrast ? [{ condition: c.id, status: contrastStatus(row, origin) }] : []
+          }),
+          unknownOriginFor: linked.filter((c) => row.review?.origins?.some(
+            (o) => o.requirement === conditionTitle(c) && o.method === 'unknown',
+          )).map((c) => c.id),
+        }),
         replacementFor: linked.filter((c) => scope.replacement.has(c.id)).map((c) => c.id),
         passedFor,
         failedFor,
@@ -437,7 +464,8 @@ export function proofIndex(run: Run, space: AcceptanceSpace) {
         independentFor: linked.filter((c) => scope.independentFor(c, proof)).map((c) => c.id),
         ...(p.kind === 'comparison' && {
           novelFor: scope.independent.has(row)
-            ? linked.filter((c) => row.review?.novelCoverage?.includes(conditionTitle(c))).map((c) => c.id)
+            ? linked.filter((c) => scope.independentFor(c, proof) &&
+                row.review?.novelCoverage?.includes(conditionTitle(c))).map((c) => c.id)
             : [],
         }),
         original: effectiveStatus(row, 'original'),
@@ -531,7 +559,7 @@ export function assessConditions(
   const errors: string[] = []
   // The model cannot have read observations requested in the same reply.
   const observed = space.proofs.slice(0, seen)
-  const { supports, priorContext, parents, blockers, replacement } = evidenceScope(run, space)
+  const { supports, priorContext, parents, blockers, replacement, open } = evidenceScope(run, space)
   const saved = new Set<string>()
   const validate = (c: AcceptanceCondition, entry: Record<string, unknown>): AcceptanceCondition => {
     const status = entry.status
@@ -579,6 +607,8 @@ export function assessConditions(
         throw new CheckIssue('有未通过的实测，请核对反例并定位具体失败项。')
       if (issues.length) throw new CheckIssue('检查存在冲突或尚未核实，请先复核，无法确认时用 unverified。')
       if (replacement.has(c.id)) throw new CheckIssue('判据已撤回，请用新的独立任务补测这一项。')
+      if (open.has(conditionTitle(c)))
+        throw new CheckIssue('本项还有未排除的错误假设。请用能区分该行为的输入和独立正反检查补测，或标为 unverified。')
       if (proofs.some((p) => p.status === 'error')) throw new CheckIssue('执行出错的检查不能作为通过依据。')
       if (!relevant.some((p) => supports(c, p, 'passed'))) {
         if (c.kind === 'behavior') throw new CheckIssue('需要本版本独立任务的实测或对该答卷的有效检查。')
@@ -629,6 +659,19 @@ export function assessConditions(
 
 export function acceptanceCoverage(run: Run, space: AcceptanceSpace): RequirementCoverage[] {
   const scope = evidenceScope(run, space)
+  const changes = space.candidate ? requirementChanges(run.comparisons ?? []) : undefined
+  for (const condition of space.conditions) {
+    const item = changes?.get(conditionTitle(condition))
+    if (item && condition.kind === 'behavior') condition.comparison = item
+    else delete condition.comparison
+    const contrasts = (run.comparisons ?? []).flatMap((row, i) => {
+      const origin = row.review?.origins?.find((o) => o.requirement === conditionTitle(condition))
+      const status = origin && contrastStatus(row, origin)
+      return status ? [{ comparison: i + 1, status }] : []
+    })
+    if (contrasts.length) condition.contrasts = contrasts
+    else delete condition.contrasts
+  }
   const gaps = space.casePlan && planGaps(space.casePlan, run.comparisons ?? [], space.candidate, space)
   const groups = Map.groupBy(space.conditions, (c) =>
     c.requirementVersion ?? JSON.stringify([c.source ?? 'goal', c.requirement]),

@@ -1,4 +1,4 @@
-import { prepareGrading } from './evaluation/engine.ts'
+import { currentGrading, prepareGrading } from './evaluation/engine.ts'
 import { bindScoring } from './evaluation/plan.ts'
 import { remainingComparison } from './evaluation/remaining.ts'
 import { observe, type Progress } from './activity.ts'
@@ -28,6 +28,9 @@ class RejectedTask extends CheckIssue {
   counterexample?: import('./evidence.ts').Counterexample
 }
 class IncorrectAnswer extends RejectedTask {}
+class ScoringIssue extends CheckIssue {
+  grading?: Comparison['grading']
+}
 
 const clarifyValidation = '请确认验收所依据的规则、例外及优先级，现有材料不足以确定结果。'
 
@@ -140,18 +143,18 @@ export function trials(
   const reserved = run.validation ? [run.validation, ...(run.additionalValidations ?? [])] : []
   let feedback: string | undefined
   let trialFeedback: string | undefined
-  const verifyPlan = async (row: Comparison) => {
+  const verifyPlan = async (row: Comparison, prior?: Comparison['grading']) => {
     const { check, review } = row
     if (!check.scoring && !review?.controls?.length) return row
     try {
       const aliases = new Map(run.acceptance?.conditions.map((c) => [c.id, conditionTitle(c)]))
       if (check.scoring) check.scoring = bindScoring(check, review?.covers, aliases)
     } catch (error) {
-      if (error instanceof SubmissionIssue) throw new IncorrectAnswer(error.message)
+      if (error instanceof SubmissionIssue) throw new ScoringIssue(error.message)
       throw error
     }
     const record = await observe(report, { work: 'grading' }, '用检查样例验证评分方案', () =>
-      prepareGrading(row, { ...request, grade: engines.grade }),
+      prepareGrading(row, { ...request, grade: engines.grade }, prior),
     )
     if (record.status !== 'validated') {
       const reason = record.reason ?? '评分方案未通过检查。'
@@ -164,7 +167,9 @@ export function trials(
           row.kind === 'validation' ? '用户提供的验收评分方案未能通过检查，请核对方案和运行环境。' : reason,
         )
       }
-      throw new IncorrectAnswer(reason)
+      const error = new ScoringIssue(reason)
+      error.grading = record
+      throw error
     }
     if (row.kind === 'development' && row.source === 'user') delete run.rejectedGrading
     return row
@@ -234,7 +239,18 @@ export function trials(
           }),
         (review) => review.status === 'revise' || review.status === 'clarify',
       )
-    let review = await inspectDraft(draft?.review?.focus)
+    // The author's scoring tests stay out of the independent review. Changing
+    // only those tests must still revalidate the evaluator, without asking the
+    // reviewer to derive the reference again or invent a fresh set of controls.
+    const reviewDigest = draft && createHash('sha256').update(JSON.stringify([
+      draft.contextDigest, prior.map((item) => key(item)), requirements,
+      request.model.model, request.model.baseUrl, request.model.wireApi, request.model.thinkingLevel,
+      { ...check, scoring: check.scoring && { ...check.scoring, tests: undefined } },
+    ])).digest('hex')
+    const cached = draft?.reviewed && draft.reviewed.digest === reviewDigest &&
+      (!draft.scoringFailure || validation) ? draft.reviewed : undefined
+    let review: Awaited<ReturnType<Engines['reviewTask']>> =
+      cached ? structuredClone(cached.review) : await inspectDraft(draft?.review?.focus)
     signal.throwIfAborted()
     // A matching quote identifies the location, not whether it is wrong.
     // Recheck the untouched draft without the first reviewer's conclusion.
@@ -315,6 +331,7 @@ export function trials(
       review: {
         status: review.status,
         reason: review.reason,
+        ...(review.origins && { origins: review.origins }),
         ...(draft?.evidenceIds?.length && { sourceEvidenceIds: [...draft.evidenceIds] }),
         ...(review.controls?.length && { controls: review.controls }),
         ...(literalBasis && { literalBasis }),
@@ -361,7 +378,14 @@ export function trials(
       error.counterexample = review.counterexample
       throw error
     }
-    return verifyPlan(result)
+    if (!draft || !reviewDigest) return verifyPlan(result)
+    draft.reviewed = { digest: reviewDigest, review: structuredClone(review) }
+    if (cached?.grading && currentGrading({ ...result, grading: cached.grading }, request))
+      result.grading = cached.grading
+    const verified = await verifyPlan(result, draft.scoringFailure?.grading ?? cached?.grading)
+    draft.reviewed.grading = verified.grading
+    delete draft.scoringFailure
+    return verified
   }
   const makeTrial = async (evidenceIds?: string[], purpose?: string): Promise<Comparison> => {
     const { trial, expected } = run
@@ -477,6 +501,8 @@ export function trials(
       delete draft.input
       delete draft.check
       delete draft.issue
+      delete draft.reviewed
+      delete draft.scoringFailure
     }
     draft.contextDigest = contextDigest
     const newInput = input && !isDeepStrictEqual(input, draft.input)
@@ -484,6 +510,8 @@ export function trials(
       draft.input = input
       delete draft.check
       delete draft.issue
+      delete draft.reviewed
+      delete draft.scoringFailure
     }
     const previousCheck = draft.check
     if (submitted) {
@@ -544,7 +572,13 @@ export function trials(
       signal.throwIfAborted()
       // Infrastructure failures propagate unchanged. A malformed submission
       // is retryable at this step. Only an actual rejection retires the draft.
-      if (error instanceof SubmissionIssue && !(error instanceof InvalidTaskInput)) {
+      if (error instanceof ScoringIssue && draft.check) {
+        // An evaluator defect says nothing about the input or answer key.
+        // Retain both, even after a failed control on a complete first draft.
+        draft.issue = error.message
+        draft.scoringFailure = { reason: error.message, grading: error.grading }
+        report(label + '评分方案待修正，已保留输入、参考和审核依据。')
+      } else if (error instanceof SubmissionIssue && !(error instanceof InvalidTaskInput)) {
         draft.issue = error.message
         report(label + '提交未完成，已保留可继续的步骤')
         if (!validation && draft.stage === 'review')
@@ -571,10 +605,17 @@ export function trials(
         })
         if (error instanceof IncorrectAnswer && draft.check) {
           const { prompt, fileTask } = draft.check
-          draft.input = { prompt, ...(fileTask && { inputs: fileTask.inputs }) }
+          draft.input = {
+            prompt,
+            ...(fileTask && { inputs: fileTask.inputs }),
+            ...(fileTask?.deliverables && { deliverables: fileTask.deliverables }),
+            ...(fileTask?.reply && { reply: fileTask.reply }),
+          }
         } else delete draft.input
         delete draft.check
         delete draft.review
+        delete draft.reviewed
+        delete draft.scoringFailure
         report(label + '题稿未通过，已保留未计分的记录')
         if (clarify) throw new NeedsClarification(clarifyValidation)
       }

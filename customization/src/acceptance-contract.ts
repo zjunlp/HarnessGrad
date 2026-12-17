@@ -2,7 +2,29 @@ import type { RequirementLink } from '../contract.ts'
 import type { IndependentDraft, Verification } from './task-draft.ts'
 import type { AcceptanceResourcesState } from './acceptance-resources-contract.ts'
 
+export interface RequirementOrigin {
+  requirement: string
+  method: 'original' | 'derived' | 'reused' | 'unknown'
+  records: { source: string; lines: number[]; digest: string }[]
+  // Private derivation, plus one-based positions in the reviewer's controls.
+  // Equal positions explicitly report that the two behaviors look the same.
+  contrast?: {
+    hypothesis: string
+    derivation: string
+    criterion: string
+    positive: number
+    negative: number
+  }
+}
+
+export type RequirementChange = 'fixed' | 'regressed' | 'unchanged' | 'unknown'
+export type ContrastStatus = 'verified' | 'joint' | 'indistinguishable' | 'unverified'
+
 export interface AcceptanceCondition extends RequirementLink {
+  contrasts?: { comparison: number; status: ContrastStatus }[]
+  // Private, one-based comparison numbers. An item may improve on one
+  // example and regress on another even when both whole answers fail.
+  comparison?: Record<RequirementChange, number[]>
   id: string
   source?: 'goal' | 'reference'
   requirement: string
@@ -51,6 +73,13 @@ export interface RevisionItem {
   cause: 'incorrect' | 'missing' | 'extra' | 'order' | 'format' | 'execution' | 'evidence'
 }
 export interface AcceptanceSpace {
+  basis?: {
+    purpose: 'diagnostic' | 'final'
+    at: number
+    conditions: string[]
+    objectives: string[]
+    tradeoffs: string[]
+  }
   casePlan?: import('./case-plan-contract.ts').CasePlan
   id: string
   candidate: number
@@ -64,6 +93,7 @@ export interface AcceptanceSpace {
     reviewedCases?: number
     rejectedDrafts?: number
     executedCases?: number
+    answers?: { original: number; candidate: number }
     gradedCases?: number
     proofs: number
     lastKind?: string

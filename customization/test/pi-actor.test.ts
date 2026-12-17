@@ -1,3 +1,4 @@
+import { checkTrace, failingCommand } from './trace-fixture.ts'
 import assert from 'node:assert/strict'
 import { nativeFixture, pinnedLauncher } from './native-fixture.ts'
 import { once } from 'node:events'
@@ -64,7 +65,7 @@ async function fixture(t: TestContext, respond: (res: ServerResponse, n: number)
   return { input, requests, activities }
 }
 
-function reply(res: ServerResponse, n: number, tool?: { name: string; args: object }, output = '已完成。') {
+function reply(res: ServerResponse, n: number, tool?: { name: string; args: object }, output = '已完成。', reportUsage = false) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   function push(delta: object, finish_reason: string | null = null) {
     const chunk = {
@@ -93,6 +94,8 @@ function reply(res: ServerResponse, n: number, tool?: { name: string; args: obje
     push({ content: output })
     push({}, 'stop')
   }
+  if (reportUsage)
+    res.write('data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 7, completion_tokens: 2 } }) + '\n\n')
   res.end('data: [DONE]\n\n')
 }
 
@@ -658,4 +661,10 @@ test('Pi reinstalls an instruction and a template, runs them together and verifi
   })
   assert.equal(requests.length, 2)
   assert.deepEqual(checks, ['install-pass', 'smoke-pass', 'remove-pass'])
+})
+
+test('Pi records the failed tool even when the task finishes', native, async t => {
+  const { input } = await fixture(t, (res, n) =>
+    reply(res, n, n === 1 ? { name: 'bash', args: { command: failingCommand } } : undefined, '已完成。', true))
+  await checkTrace(input, 'pi', runPiActor)
 })

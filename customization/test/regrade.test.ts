@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Comparison, Run, Verdict } from '../contract.ts'
 import { recordResults, workspace } from '../src/acceptance-evidence.ts'
 import { challengeTool } from '../src/challenge.ts'
 import { effectiveStatus } from '../src/assessment-score.ts'
 import { grade as builtin, summarizeFindings } from '../src/checks.ts'
-import { prepareGrading } from '../src/evaluation/engine.ts'
+import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
+import { EnvironmentIntegrityError, runWorkspace } from '../src/environments/index.ts'
+import { sha256 } from '../src/environments/store.ts'
+import { digest } from '../src/execution.ts'
 import { regradeSavedComparison } from '../src/evaluation/regrade.ts'
 import type { ScoringPlan } from '../src/evaluation/types.ts'
 import { SubmissionIssue } from '../src/planner.ts'
@@ -167,6 +173,84 @@ test('anonymous independent review authorizes one paired regrade of the disputed
   assert.equal(effectiveStatus(row, 'original', 'spelling'), 'fail')
   assert.equal(effectiveStatus(row, 'candidate', 'digits'), 'pass')
   assert.equal(space.proofs[0].status, 'pass')
+})
+
+test('an appeal verifies both sealed objects before disclosure and again after the reviewer returns', async (t) => {
+  for (const missing of ['before', 'during', 'never']) {
+    const { row, run, space } = sample()
+    const root = mkdtempSync(join(tmpdir(), 'hg-review-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    run.executionHistory = []
+    row.executionIds = {}
+    const context = { ...request(t.signal), grade, receipts: run.executionHistory }
+    await prepareGrading(row, context)
+    for (const side of ['original', 'candidate'] as const) {
+      const id = 'attempt-' + side
+      const { durationMs: _duration, ...body } = row[side]!
+      const { receipt } = await runWorkspace(
+        {
+          root,
+          projectId: run.id,
+          operationId: id,
+          attemptId: id,
+          version: 'v1',
+          prompt: row.check.prompt,
+        },
+        () => body,
+      )
+      row.executionIds[side] = id
+      run.executionHistory.push({
+        id,
+        side,
+        status: 'completed',
+        task: row.check.prompt,
+        revision: 1,
+        version: 'v1',
+        components: 'demo',
+        input: 'prompt',
+        environment: 'demo',
+        scope: 'development',
+        at: 1,
+        endedAt: 2,
+        answerDigest: digest(row[side]),
+        receipt,
+      })
+    }
+    ;[row.originalVerdict, row.candidateVerdict] = await evaluateAnswers(
+      row,
+      ['original', 'candidate'],
+      context,
+    )
+    const old = structuredClone([row.originalVerdict, row.candidateVerdict])
+    const object = join(root, sha256(run.id), 'objects', run.executionHistory[1].receipt!.evidenceDigest)
+    if (missing === 'before') rmSync(object)
+    let calls = 0
+    const tool = challengeTool(
+      run,
+      space,
+      { ...request(t.signal), environmentRoot: root },
+      () => {},
+      async (input) => {
+        calls++
+        assert.doesNotMatch(
+          JSON.stringify(input.context),
+          /hg-review-|answerSha256|executionId|receiptSha256/,
+        )
+        if (missing === 'during') rmSync(object)
+        return { decision: 'correct', reason, ruleLines: [1], affected: ['Q1'] }
+      },
+    )
+    const review = tool.execute({ comparison: 1, kind: 'grade', reason })
+    if (missing === 'never') {
+      await review
+      assert.equal(row.revisions?.[0].status, 'applied')
+      assert.equal(row.candidateVerdict.binding?.integrity, 'verified')
+    } else {
+      await assert.rejects(review, EnvironmentIntegrityError)
+      assert.deepEqual([row.originalVerdict, row.candidateVerdict], old)
+    }
+    assert.equal(calls, missing === 'before' ? 0 : 1)
+  }
 })
 
 test('unsubstantiated, out-of-scope and upheld disputes cannot trigger another grade', async (t) => {

@@ -273,3 +273,32 @@ test('real Pi returns search and inspection identities to import a run-only comp
   assert.equal(catalog.read(response.components[0].catalogId).name, 'sample-table')
   assert.equal(records.loadedComponents(run)[0].origin?.version, remote.rev)
 })
+
+test('Pi reports paths from the declared schema and can correct them in the next message', realPi, async (t) => {
+  const { input, requests, events } = await simulation(t, [['inspect_item'], ['inspect_item'], ['finish']],
+    (name, payload) => name === 'finish' ? { item: 1 } : requests.length === 1
+      ? { plan: { private_field: 'sensitive-data' } }
+      : { plan: { items: ['a'] } })
+  const inspect = input.tools[0]
+  inspect.parameters = {
+    type: 'object', required: ['plan'], properties: { plan: {
+      type: 'object', required: ['items'], additionalProperties: false,
+      properties: { items: { type: 'array', items: { type: 'string' } } },
+    } },
+  }
+  inspect.execute = async () => events.push(20)
+  const problems: string[] = []
+  await runSession({ ...input, onToolRejection: (text) => problems.push(text) })
+  assert.equal(problems.length, 1)
+  assert.match(problems[0], /plan.items 缺少必填字段/)
+  assert.doesNotMatch(problems[0], /private_field|sensitive-data/)
+  assert.equal(requests[1].messages.at(-1)?.content, problems[0])
+  assert.deepEqual(events, [20, 10])
+})
+
+test('an unchanged invalid batch cannot spin silently without dispatching any tool', realPi, async (t) => {
+  const { input, requests, events } = await simulation(t, [['inspect_item'], ['inspect_item']], () => ({}))
+  await assert.rejects(runSession(input), /重复提交相同/)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(events, [])
+})

@@ -4,8 +4,9 @@ import { join, resolve } from 'node:path'
 import type { Skill } from '../contract.ts'
 import { completeEntry, readCommand, readTarget, type ActorInput, type ReadCheck } from './actor.ts'
 import {
-  messageText, observedRead, runChatActor, type Message, type RecordCommand, type RecordMcp, type ToolCall,
+  messageText, observedRead, runChatActor, type Message, type ToolCall,
 } from './chat-actor.ts'
+import { localTool, type ExecutionRecorder } from './execution-trace.ts'
 import { commandLabel } from './command-label.ts'
 import { localMcpConfig } from './mcp.ts'
 import { piMcpServers, piMcpTool, recordPiMcp, type PiToolResult } from './pi-mcp.ts'
@@ -132,12 +133,12 @@ type PiEvent = {
   toolName: string
   toolCallId: string
   args: { command: string }
-  result?: PiToolResult
+  result?: PiToolResult & { content?: { type: string; text?: string }[] }
   isError?: boolean
   aborted?: boolean
 }
 
-function decoder(skills: Skill[], record: RecordCommand, mcp: RecordMcp) {
+export function piDecoder(skills: Skill[], recorder: ExecutionRecorder) {
   const labels = new Map<string, string>()
   let output = ''
   let completed = false
@@ -147,15 +148,33 @@ function decoder(skills: Skill[], record: RecordCommand, mcp: RecordMcp) {
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         completed = event.message.stopReason === 'stop'
         output = event.message.content.filter((part) => part.type === 'text').map((part) => part.text).join('')
-      } else if (event.type === 'tool_execution_start' && event.toolName === 'bash') {
-        labels.set(event.toolCallId, commandLabel(event.args.command ?? '', skills))
-      } else if (event.type === 'tool_execution_end' && event.toolName === 'bash' && labels.has(event.toolCallId)) {
-        const command = labels.get(event.toolCallId)!
-        labels.delete(event.toolCallId)
-        const code = event.result?.structuredContent?.exit_code
-        record(command, typeof code === 'number' && Number.isInteger(code) ? code : null, event.isError)
+      } else if (event.type === 'tool_execution_start') {
+        const { toolName, toolCallId } = event
+        if (toolName === 'bash') {
+          const label = typeof event.args?.command === 'string' ? commandLabel(event.args.command, skills) : undefined
+          recorder.start(toolCallId, 'shell', label)
+          if (label) labels.set(toolCallId, label)
+          else recorder.gap()
+        } else if (localTool(toolName)) recorder.start(toolCallId, toolName)
+        else if (piMcpTool(toolName, skills)) recorder.start(toolCallId, 'mcp')
       } else if (event.type === 'tool_execution_end') {
-        recordPiMcp(event.toolName, event.result, event.isError, skills, mcp)
+        const { toolName, toolCallId, result, isError } = event
+        const text = result?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n')
+        if (toolName === 'bash') {
+          const command = labels.get(toolCallId)
+          labels.delete(toolCallId)
+          if (!command) recorder.gap()
+          const code = result?.structuredContent?.exit_code
+          recorder.shell(toolCallId, {
+            command: command ?? 'shell', cwd: '/work', failed: isError,
+            exitCode: typeof code === 'number' && Number.isSafeInteger(code) ? code : null,
+          }, text)
+        } else if (localTool(toolName)) {
+          recorder.local(toolCallId, toolName, isError ? 'failed' : isError === false ? 'succeeded' : 'unknown', text)
+        } else {
+          recordPiMcp(toolName, result, isError, skills, (tool, status, entry) =>
+            recorder.service(toolCallId, tool, status, entry, text))
+        }
       } else if (event.type === 'agent_settled') settled = !event.aborted
     },
     result: () => settled && completed ? output : undefined,
@@ -164,7 +183,7 @@ function decoder(skills: Skill[], record: RecordCommand, mcp: RecordMcp) {
 
 export function runPiActor(input: ActorInput) {
   return runChatActor(input, {
-    id: 'pi', installation: piInstallation, sandbox: piSandbox, bridge, tools, mcpTool: piMcpTool, configure, decoder,
+    id: 'pi', installation: piInstallation, sandbox: piSandbox, bridge, tools, mcpTool: piMcpTool, configure, decoder: piDecoder,
     observed: (messages, skill, state) => observedPiSkill(
       messages, skill, input.prompt, skill.kind === 'instruction' && observedProject(messages, state.instructions), state.skills,
     ),

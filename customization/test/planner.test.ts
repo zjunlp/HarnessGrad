@@ -208,7 +208,7 @@ test('real Pi never forwards provider error details or retries an error', realPi
     res.end(JSON.stringify({ error: { message: 'private-error ' + apiKey } }))
   })
   await assert.rejects(planSkill(input), (error: Error) => {
-    assert.match(error.message, /模型回复/)
+    assert.match(error.message, /模型回复.*HTTP 500/)
     assert.doesNotMatch(error.message + activity.join(''), /private-error|fake-token/)
     return true
   })

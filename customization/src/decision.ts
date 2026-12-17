@@ -1,5 +1,6 @@
 import type { Comparison, EvaluationPolicy, Run, Skill } from '../contract.ts'
-import { conflicts, differentScope, effectiveStatus } from './assessment-score.ts'
+import { differentScope, effectiveStatus } from './assessment-score.ts'
+import { disputedRows, requirementChanges, summarizeChanges } from './requirement-comparison.ts'
 import { componentChanges, observedChange } from './contrast.ts'
 import { contrastScope } from './contrast-contract.ts'
 import type { Assessment } from './decision-contract.ts'
@@ -7,11 +8,12 @@ import { planGaps } from './case-plan.ts'
 import { caseKey } from './records.ts'
 import {
   binary,
+  contrastGaps,
+  contrastStatus,
   needsReplacement,
   independentCases,
   independentRequirements,
   invalidFor,
-  sameCheck,
 } from './evidence-overlap.ts'
 import { requiresIndependentCase, type RequirementCoverage } from './evaluation-contract.ts'
 
@@ -29,22 +31,6 @@ function specified(c: Comparison) {
 
 function key(c: Comparison) {
   return caseKey(c.check.prompt, c.check.fileTask)
-}
-
-// A repeated case can contradict an earlier grade even when neither pair
-// independently contains two identical answers. Different rules are separate.
-function disputedRows(cases: Comparison[]) {
-  const disputed = new Set<Comparison>()
-  for (const group of Map.groupBy(cases, (c) => c.grading?.version ?? key(c)).values()) {
-    const checks: Comparison[][] = []
-    for (const row of group) {
-      const same = checks.find(([first]) => sameCheck(first, row))
-      if (same) same.push(row)
-      else checks.push([row])
-    }
-    for (const rows of checks) for (const row of conflicts(rows).keys()) disputed.add(row)
-  }
-  return disputed
 }
 
 function independentGain(row: Comparison) {
@@ -125,7 +111,8 @@ function evidenceForDecision(
     (c) => c.review && c.review.status !== 'accept' && c.review.status !== 'overlap',
   )
   const independent = policy === 'independent' && !ablation ? independentCases(cases) : new Set<Comparison>()
-  const fresh = new Set(cases.filter((c) => independent.has(c) && independentRequirements(c)?.length !== 0))
+  const diagnostic = policy === 'independent' && plans?.acceptance?.basis?.purpose === 'diagnostic'
+  const fresh = new Set(cases.filter((c) => !diagnostic && independent.has(c) && independentRequirements(c)?.length !== 0))
   // Direct inspections can establish a source, delivery or execution
   // requirement. Unknown legacy kinds still require independent tasks.
   const inspectionsOnly =
@@ -147,8 +134,7 @@ function evidenceForDecision(
       (row) =>
         row.status === 'passed' &&
         requiresIndependentCase(row) &&
-        row.checks.length &&
-        !row.independent.length,
+        !row.independent.some((id) => fresh.has(cases[id - 1])),
     ) ?? []
   const limitations: string[] = []
   if (policy === 'trial') limitations.push('仅供试用，不据此判断是否达标或建议采用。')
@@ -167,6 +153,13 @@ function evidenceForDecision(
   }
   if (policy === 'repair') limitations.push('修复和退步只按本次两版都执行过的任务判断。')
   if (policy === 'independent' && !ablation) {
+    if (diagnostic) limitations.push('本轮只用于私有诊断，不能据此确认终审通过或独立收益。')
+    if (cases.some((c) => c.usedInReview?.length))
+      limitations.push('参与过选版或返工反馈的输入只计入回归，不能再次证明独立收益。')
+    if (cases.some((c) => c.review?.origins?.some((o) => o.method === 'unknown')))
+      limitations.push('有判项的样本来源未核实，已从对应独立证据中排除。')
+    if (cases.some((c) => c.review?.origins?.some((o) => o.contrast && contrastStatus(c, o) !== 'verified')))
+      limitations.push('部分输入或评分检查无法单独排除所列错误假设，已从对应独立证据中排除。')
     if (invalid.length)
       limitations.push('有 ' + invalid.length + ' 项任务存在经复核确认无效的判据，已排除相关判定。')
     if (cases.some((c) => binary(c.check.fileTask)))
@@ -213,6 +206,9 @@ function evidenceForDecision(
   else if (policy === 'independent' && coverage?.some((r) => r.status === 'failed'))
     issue = '有验收条件未通过，请查看对应证据。'
   else if (repeatFailed) issue = '同题复测未通过，请核对多次执行的差异。'
+  else if (diagnostic) issue = '本轮为私有诊断，尚未完成独立终审。'
+  else if (policy === 'independent' && contrastGaps(cases, side).size)
+    issue = '有已登记的错误假设未获得有效的独立对照，请核对验收缺口。'
   else if (planIssue) issue = planIssue
   else if (policy === 'independent' && missingReplacement)
     issue = '被排除的判据仍需其他独立任务验证对应要求。'
@@ -271,6 +267,8 @@ function compareCases(evidence: ReturnType<typeof evidenceForDecision>, configur
   )
   if (changes) assessment.scope = contrastScope(changes)
   const repeat = assessment.scope === 'unchanged' || assessment.scope === 'sourceOnly'
+  const requirements = !repeat && summarizeChanges(requirementChanges(cases, inconsistent))
+  if (requirements) assessment.requirements = requirements
   const gains = new Set<Comparison>()
   const independent = new Set<Comparison>()
   let paired = false
@@ -297,7 +295,7 @@ function compareCases(evidence: ReturnType<typeof evidenceForDecision>, configur
     }
     paired = true
     if (repeat) continue
-    const requirements =
+    const titles =
       row.originalVerdict?.findings && row.candidateVerdict?.findings
         ? (row.review?.covers ??
           row.check.requirements ??
@@ -305,7 +303,7 @@ function compareCases(evidence: ReturnType<typeof evidenceForDecision>, configur
         : []
     const moved = (from: 'pass' | 'fail', to: 'pass' | 'fail') =>
       (before === from && after === to) ||
-      requirements.some(
+      titles.some(
         (r) => effectiveStatus(row, 'original', r) === from && effectiveStatus(row, 'candidate', r) === to,
       )
     if (moved('pass', 'fail')) assessment.losses++
@@ -356,6 +354,8 @@ export function resultSummary(
 
   function assess() {
     if (issue) return issue
+    if (assessment.losses || assessment.requirements?.regressed)
+      return '有已测要求出现退步，请核对差异后再决定。'
     if (repeat) return '两侧使用相同的运行内容，不能据此建议更换版本。'
     if (policy === 'specified') return
     if (incomplete) return '对照证据不完整，请核对两侧的评分范围与结果。'
@@ -373,6 +373,8 @@ export function resultSummary(
     }
     if (policy === 'independent') {
       if (!cases.length) return '已核实所列要求，缺少可比较的两版结果。'
+      if (assessment.comparison === 'inconclusive')
+        return '已核实选定版本的表现，缺少起始版本的可比结果。'
       if (!gains.size) return '独立核对已达标，未观察到新增收益，建议保留起始版本。'
       if (!independent.size && !(configurations && [...gains].some((c) => c.kind === 'development')))
         return '独立核对已达标，未在独立条件上观察到改善。'

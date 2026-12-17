@@ -3,6 +3,9 @@ import type { ContrastReport } from './contrast-contract.ts'
 // Portable, aggregate facts. No case identifiers, condition text or private
 // observations are needed to distinguish fulfillment from comparison.
 export interface Assessment {
+  // Distinct requirements in each direction. A mixed requirement can
+  // contribute once to both fixed and regressed.
+  requirements?: Record<import('./acceptance-contract.ts').RequirementChange, number>
   fulfillment: 'met' | 'unmet' | 'unverified' | 'notAssessed'
   comparison: 'gain' | 'loss' | 'mixed' | 'tie' | 'inconclusive' | 'repeat' | 'notCompared'
   // Count each task at most once per direction. A task can contain both.

@@ -1,3 +1,4 @@
+import { checkTrace, failingCommand } from './trace-fixture.ts'
 import assert from 'node:assert/strict'
 import { nativeFixture } from './native-fixture.ts'
 import { once } from 'node:events'
@@ -92,7 +93,7 @@ async function fixture(t: TestContext, respond: (res: ServerResponse, n: number)
 }
 
 type Tool = { name: string; args: object }
-function reply(res: ServerResponse, n: number, tool?: Tool, output = '已完成。', truncate = false) {
+function reply(res: ServerResponse, n: number, tool?: Tool, output = '已完成。', truncate = false, reportUsage = false) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   function push(delta: object, finish_reason: string | null = null) {
     const chunk = {
@@ -110,6 +111,8 @@ function reply(res: ServerResponse, n: number, tool?: Tool, output = '已完成�
   } else push({ content: output })
   if (truncate) return res.end()
   push({}, tool ? 'tool_calls' : 'stop')
+  if (reportUsage)
+    res.write('data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 7, completion_tokens: 2 } }) + '\n\n')
   res.end('data: [DONE]\n\n')
 }
 
@@ -316,4 +319,10 @@ test('OpenCode cancels the in-flight model request', native, async (t) => {
   await assert.rejects(runOpenCodeActor({ ...input, signal: AbortSignal.any([stop.signal, input.signal]) }),
     { name: 'AbortError' })
   assert.equal(requests.length, 1)
+})
+
+test('OpenCode records the failed tool even when the task finishes', native, async t => {
+  const { input } = await fixture(t, (res, n) =>
+    reply(res, n, n === 1 ? { name: 'shell', args: { command: failingCommand } } : undefined, '已完成。', false, true))
+  await checkTrace(input, 'opencode', runOpenCodeActor)
 })

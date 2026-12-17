@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { Answer, Comparison, FileTask, Run } from '../contract.ts'
+import type { Answer, Comparison, FileTask, Run, Verdict } from '../contract.ts'
 import type { KnowledgeText } from './knowledge-contract.ts'
 import type { Control, ScoringPlan } from './evaluation/types.ts'
 import { isGenericCommandLabel } from './command-label.ts'
@@ -74,6 +74,14 @@ function evaluatorText(plan?: ScoringPlan) {
   ]
 }
 
+function privateReasons(verdict?: Verdict) {
+  return [
+    verdict?.reason,
+    ...(verdict?.findings ?? []).map((finding) => finding.reason),
+    ...(verdict?.initialFindings ?? []).map((finding) => finding.reason),
+  ]
+}
+
 function privateCheck(row: Comparison) {
   return [
     row.check.label,
@@ -81,8 +89,21 @@ function privateCheck(row: Comparison) {
     ...check(row),
     ...evaluatorText(row.check.scoring),
     ...controls(row.review?.controls),
+    ...(row.review?.origins ?? []).flatMap(({ contrast }) =>
+      contrast ? [contrast.hypothesis, contrast.derivation] : [],
+    ),
+    row.reassessment?.reason,
+    ...privateReasons(row.reassessment?.original),
+    ...privateReasons(row.reassessment?.candidate),
+    ...privateReasons(row.originalVerdict),
+    ...privateReasons(row.candidateVerdict),
+    row.grading?.reason,
+    ...(row.grading?.checks ?? []).map((test) => test.reason),
     ...(row.revisions ?? []).flatMap((prior) => [
       ...evaluatorText(prior.scoring), prior.pendingScript?.code,
+      prior.reason, prior.dispute?.reason, prior.basis, prior.grading?.reason,
+      ...(prior.grading?.checks ?? []).map((test) => test.reason),
+      ...privateReasons(prior.original), ...privateReasons(prior.candidate),
     ]),
   ]
 }

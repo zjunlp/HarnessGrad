@@ -1,4 +1,6 @@
+import { hash } from 'node:crypto'
 import type { Check, Run } from '../contract.ts'
+import type { RequirementOrigin } from './acceptance-contract.ts'
 import { deliveryPaths } from './file-contract.ts'
 import type { EvaluationPlan, RequirementCoverage } from './evaluation-contract.ts'
 import { citedLines } from './checks.ts'
@@ -6,7 +8,7 @@ import { numbered } from './protocol.ts'
 import type { Counterexample } from './task-draft.ts'
 import { requestDecision, SubmissionIssue, type DecisionInput } from './planner.ts'
 import { effectiveStatus } from './assessment-score.ts'
-import { binary, independentCases, independentRequirements, needsReplacement } from './evidence-overlap.ts'
+import { binary, independentCases, independentRequirements, markFeedbackInputs, needsReplacement } from './evidence-overlap.ts'
 
 type AssessmentInput = Pick<DecisionInput, 'model' | 'signal' | 'onUsage'> & {
   goal: string
@@ -22,10 +24,13 @@ generate 为真时，按尚未独立验证的实际风险提出检验方向，�
 每个方向用 requirements 列出关联要求的一基序号。purpose 只描述要模拟的输入条件，不得写规则答案、映射、阈值、解法、原始数据或判据。勿解释。`
 
 const indices = { type: 'array', uniqueItems: true, items: { type: 'integer', minimum: 1 } }
-function rows(properties: Record<string, unknown>) {
+function rows(properties: Record<string, unknown>, optional: Record<string, unknown> = {}) {
   return {
     type: 'array',
-    items: { type: 'object', required: Object.keys(properties), additionalProperties: false, properties },
+    items: {
+      type: 'object', required: Object.keys(properties), additionalProperties: false,
+      properties: { ...properties, ...optional },
+    },
   }
 }
 
@@ -200,7 +205,46 @@ export function reviewSources(
     if (!previous) add(source, 'rule', text)
     return { source, text: numbered(text) }
   }
-  return { sources, quote, addReference }
+  // A repeated row can exercise a new boundary when multiplicity changes.
+  // Compare the selected multiset against each earlier task.
+  const counts = (lines: string[]) => {
+    const result = new Map<string, number>()
+    for (const line of lines) result.set(line, (result.get(line) ?? 0) + 1)
+    return result
+  }
+  const earlier = previous.map((item) =>
+    counts((typeof item === 'string' ? [item] : [item.prompt, ...Object.values(item.inputs)])
+      .flatMap((text) => text.split('\n').map((v) => v.replace(/\r$/, '')))),
+  )
+  function verifyOrigin(requirement: string, raw?: Record<string, unknown>): RequirementOrigin {
+    if (!raw && !Object.keys(check.fileTask?.inputs ?? {}).length && !check.prompt.trimEnd().includes('\n'))
+      raw = { method: 'original', records: [{ source: 'prompt', lines: [1] }] }
+    const method = raw?.method ?? 'unknown'
+    const contrast = readContrast(raw?.contrast)
+    if (method !== 'original' && method !== 'derived' && method !== 'reused' && method !== 'unknown')
+      throw new SubmissionIssue('请说明各项依据是新材料、旧材料变换、复用或来源未核实。')
+    const records: RequirementOrigin['records'] = []
+    const values: string[] = []
+    if (raw && !Array.isArray(raw.records)) throw new SubmissionIssue('请列出支持本项的输入记录。')
+    for (const ref of (raw?.records ?? []) as {source?: unknown; lines?: unknown}[]) {
+      const source = ref?.source
+      const input = typeof source === 'string' && originals.get(source)
+      if (typeof source !== 'string' || !input || input.origin !== 'input' || source === 'reply' ||
+          records.some((r) => r.source === source))
+        throw new SubmissionIssue('来源只接受当前题面和输入文件，每个来源的行号请一次列全。')
+      const material = input.text.split('\n')
+      const lines = citedLines(ref.lines, material)
+      if (!lines) throw new SubmissionIssue('样本来源引用了不存在或空白的输入记录。')
+      const selected = lines.map((n) => material[n - 1].replace(/\r$/, ''))
+      records.push({ source, lines, digest: hash('sha256', JSON.stringify(selected)) })
+      for (const value of selected) if (value.trim()) values.push(value)
+    }
+    if (!records.length) return { requirement, method: 'unknown', records, ...contrast }
+    const witness = [...counts(values)]
+    const repeated = earlier.some((prior) => witness.every(([value, count]) => (prior.get(value) ?? 0) >= count))
+    return { requirement, method: repeated && method === 'original' ? 'reused' : method, records, ...contrast }
+  }
+  return { sources, quote, addReference, verifyOrigin }
 }
 
 // Only the private draft may retain these quotes. Never echo them in errors,
@@ -234,11 +278,43 @@ export function reviewCounterexample<K extends string>(
   return { dimension, basis, excerpt, conflict }
 }
 
+function readContrast(raw: unknown): Pick<RequirementOrigin, 'contrast'> {
+  if (raw === undefined) return {}
+  if (!raw || typeof raw !== 'object') throw new SubmissionIssue('请提交完整的错误假设和对照。')
+  const { hypothesis, derivation, criterion, positive, negative } = raw as NonNullable<RequirementOrigin['contrast']>
+  if (![hypothesis, derivation, criterion].every((v) => typeof v === 'string' && v.trim()) ||
+      ![positive, negative].every((v) => Number.isSafeInteger(v) && v > 0))
+    throw new SubmissionIssue('错误对照需要假设、可复核的推导、目标判项和正反检查序号。')
+  return { contrast: { hypothesis, derivation, criterion, positive, negative } }
+}
+
 // Case authors can propose coverage but only a separate review can establish it.
 // Return only exact public anchors chosen by index, never reviewer-authored prose.
 export function coverageFields(requirements?: string[]) {
   return requirements?.length
     ? {
+        origins: {
+          ...rows({
+            requirement: { type: 'integer', minimum: 1 },
+            method: { type: 'string', enum: ['original', 'derived', 'reused', 'unknown'] },
+            records: rows({ source: { type: 'string', minLength: 1 }, lines: { ...indices, minItems: 1 } }),
+          }, {
+            contrast: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['hypothesis', 'derivation', 'criterion', 'positive', 'negative'],
+              description: '能提出具体错误算法时填写。说明其在本输入上的实际结果或可复核推导，criterion 填目标判项 ID，positive、negative 是你提交的 controls 中正确和该错误交付的一基序号。若两种行为相同则填同一序号。只改变目标项。',
+              properties: {
+                hypothesis: { type: 'string', minLength: 1 },
+                derivation: { type: 'string', minLength: 1 },
+                criterion: { type: 'string', minLength: 1 },
+                positive: { type: 'integer', minimum: 1 },
+                negative: { type: 'integer', minimum: 1 },
+              },
+            },
+          }),
+          description: '每个 covers 序号对应一项。仅用 prompt 或 inputs/文件路径指出真正区分行为的最小输入行，不能用表头或无关新记录代替。新材料选 original，从旧材料换名、改写或变换选 derived，复用选 reused，来源不明选 unknown。单行纯文字可填空数组。',
+        },
         covers: {
           ...indices,
           description:
@@ -258,7 +334,11 @@ export function coverageFields(requirements?: string[]) {
     : {}
 }
 
-export function reviewedCoverage(result: Record<string, unknown>, requirements?: string[]) {
+export function reviewedCoverage(
+  result: Record<string, unknown>,
+  requirements: string[] | undefined,
+  verifyOrigin: ReturnType<typeof reviewSources>['verifyOrigin'],
+) {
   if (!requirements?.length) return {}
   if (!Array.isArray(result.independentCoverage))
     throw new SubmissionIssue('请逐项确认哪些要求有独立材料支持，填写 independentCoverage。')
@@ -271,14 +351,22 @@ export function reviewedCoverage(result: Record<string, unknown>, requirements?:
     throw new SubmissionIssue('复用题不能同时声明有独立检验的要求。')
   if (novel.some((i) => !ids.includes(i)))
     throw new SubmissionIssue('检验新情形的要求编号必须属于本题实际覆盖的要求。')
+  const raw = result.origins === undefined ? [] : result.origins
+  if (!Array.isArray(raw) || raw.some((item) => !ids.includes(item?.requirement)) ||
+      new Set(raw.map((item) => item.requirement)).size !== raw.length)
+    throw new SubmissionIssue('每个来源须对应本题实际覆盖的不同要求编号。')
+  const origins = ids.map((i) => verifyOrigin(requirements[i - 1], raw.find((v) => v.requirement === i)))
+  const fresh = new Set(origins.filter((o) => o.method === 'original').map((o) => o.requirement))
   return {
+    origins,
     covers: ids.map((i) => requirements[i - 1]),
-    independentCoverage: independent.map((i) => requirements[i - 1]),
+    independentCoverage: independent.map((i) => requirements[i - 1]).filter((r) => fresh.has(r)),
     novelCoverage: novel.map((i) => requirements[i - 1]),
   }
 }
 
 export function assessCoverage(run: Run): RequirementCoverage[] | undefined {
+  markFeedbackInputs(run)
   const plan = run.evaluationPlan
   if (!plan) return undefined
   const cases = run.comparisons ?? []

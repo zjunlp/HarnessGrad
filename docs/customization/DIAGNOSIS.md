@@ -85,6 +85,27 @@ Once the starting version has answered example 1, a proposal that immediately te
 
 The cited version must have actually answered each cited public example. The source version defaults to the current candidate. Repeating an identical combination preserves its prior results and original hypothesis. A prediction remains a proposal even if the next run passes.
 
+## Inspecting a public execution
+
+Each real harness attempt has its own execution ID. A completed public diagnosis includes that ID when available. A failed attempt can have a receipt even when there is no answer to grade. Use `inspect_trial_execution` to read this run’s public receipts. The lookup never dispatches a new attempt.
+
+| Arguments | Returned evidence |
+| --- | --- |
+| `{}` | Public attempts in dispatch order, including failures, retries and interruptions. |
+| `{"execution":"<id>"}` | Revision, environment and component fingerprints, dependency lock when available, read observations, tool calls, submitted and missing paths. |
+| `{"execution":"<id>","call":1}` | A single observed call. The number starts at 1 for each attempt. |
+| `{"execution":"<id>","artifact":"report.csv"}` | A declared file from a matching public submission after verifying its answer digest. Binary files are represented by size in model requests. |
+
+The service excludes validation, deployment and other non-development receipts, including direct requests with a known private ID. The lookup cannot follow references into other runs or open scratch files, late answers or unconfirmed artifacts. Tool observations live on the execution receipt, separate from the scored answer. Reused submissions have no fresh trace.
+
+The optional `usage` field reports provider-supplied input and output tokens. Compare `reportedRequests` with `requests` to see whether all model requests supplied counts. An absent field means no usable counts were available. Streaming reports for the same request are counted once. A partially completed attempt can retain reported counters even when it has no answer. The trace and the submitted answer refer to the same requests. Count these once and exclude reused answers when totaling fresh work. Token counts alone cannot establish billed cost.
+
+The adapter records its own observation times. Codex emits item events, Pi emits tool execution events and OpenCode can emit only a terminal event. Missing start times stay absent. Command labels identify installed Python or Node entries only for unambiguous direct invocations. A compound shell command that exits 127 gets a shell-level result. The evidence does not identify the failing subprocess. For a failed call the observer can recognize a known exception name and a traceback line in the installed entry. Treat this as a lead from untrusted output. A tool may print a misleading traceback. The observer never stores raw arguments, stdout, stderr, model reasoning or native call IDs.
+
+A completed capture can still contain a call with an unknown result, for example when the CLI gives no exit code. Partial captures list missing or malformed events. A start without an end has an unknown result. If no usable trace exists, detail reports `unavailable`. A confirmed document read, an unobserved read during a complete trial and an unobservable read during an incomplete trial have distinct states. A successful MCP invocation is recorded separately from document reads.
+
+For example, an observed `ZoneInfoNotFoundError` and a script line can guide inspection with `read_candidate`. Use `probe_candidate_script` with public or synthetic arguments to reproduce the issue in isolation. That probe supplies separate evidence. A repaired component still needs an ordinary harness trial. A failed tool call alone leaves the final task verdict open.
+
 ## Revising a small part of a component
 
 Use `inspect_skill` and `read_skill_file` for a catalog original. Use `read_candidate` with a candidate number and component name for a saved version, including a draft. With no path it returns the instructions and the list of attachments. Supplying a path reads that file. Reading a version leaves the active candidate and its results unchanged.

@@ -3,7 +3,9 @@ import { deliveryPaths } from './file-contract.ts'
 import { comparisonOutcome } from './contrast-contract.ts'
 import { effectiveStatus } from './assessment-score.ts'
 import { sameCheck } from './evidence-overlap.ts'
-import type { Attempt, Comparison } from '../contract.ts'
+import type { Attempt, Comparison, Run } from '../contract.ts'
+import type { AgentTool } from './session-tools.ts'
+import { digest } from './execution.ts'
 import type {
   DiagnosticProbe,
   ImplementationReview,
@@ -168,8 +170,10 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
     } else if (outcome === 'loss') result = 'regression'
     else if (outcome === 'gain') result = 'gain'
     if (row.review && row.review.status !== 'accept') observations.push('案例验题存在疑问，先核对依据。')
-    if (answer.skillRead === false) observations.push('未确认组件加载或调用，可先核对触发条件。')
-    if (answer.skillReads?.length) observations.push('记录到加载、读取或调用 ' + answer.skillReads.join('、'))
+    const services = new Set(answer.executions?.filter(c => c.kind === 'mcp').map(c => c.component))
+    const reads = answer.skillReads?.filter(name => !services.has(name))
+    if (answer.skillRead === false) observations.push('未确认文档读取或指令加载，工具调用需单独核对。')
+    if (reads?.length) observations.push('记录到文档读取或指令加载 ' + reads.join('、'))
     for (const call of answer.executions ?? []) {
       if (call.status !== 'succeeded')
         observations.push(
@@ -197,7 +201,79 @@ export function diagnose(rows: Comparison[], attempt?: Attempt): TrialDiagnosis[
       answer.extraArtifactCount === row.original.extraArtifactCount
     )
       observations.push('与起始版本的公开输出相同。')
-    results.push({ example: i + 1, result, observations })
+    const execution = attempt ? candidate?.executionIds?.candidate : row.executionIds?.original
+    results.push({ example: i + 1, result, observations, ...(execution && { execution }) })
   })
   return results
+}
+
+// A project-local lookup, including attempts that failed before submission.
+// Do not dereference reusedFrom or arbitrary run IDs. Answers require a
+// matching public row, side and digest in addition to the receipt scope.
+export function inspectTrialExecution(run: Run, publicCases: Comparison[], attempts: Attempt[]): AgentTool {
+  return {
+    name: 'inspect_trial_execution',
+    description: '只读查询本次公开试用。无参数列出尝试，传 execution 看环境、文档读取、调用和产物清单。'
+      + '再传 call 核对单次调用，或 artifact 查看已确认交付的文件。异常名称来自工具输出，视为待验证线索。不会重试。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        execution: { ...phrase, description: '公开试用回执编号。' },
+        call: { ...number, description: '本次尝试内的调用编号。' },
+        artifact: { ...phrase, description: '本次已提交的交付文件路径。' },
+      },
+    },
+    async execute({ execution, call, artifact }) {
+      const receipts = run.executionHistory?.filter(item => item.scope === 'development') ?? []
+      if (execution === undefined && call === undefined && artifact === undefined) {
+        return {
+          executions: receipts.map(({ id, side, task, status, at, endedAt, trace, retryOf, failureOrigin }) => ({
+            id, side, task, status, at, endedAt, retryOf, failureOrigin,
+            capture: trace?.capture ?? 'unavailable',
+            calls: trace?.calls.length,
+            failures: trace?.calls.filter(c => c.status === 'failed').length,
+          })),
+        }
+      }
+      const item = receipts.find(e => e.id === execution)
+      if (!item) throw new CheckIssue('请先列出本次公开试用，并选择有效的执行编号。')
+      const { id, side, status, environment, revision, input, components, trace } = item
+      if (call !== undefined) {
+        if (artifact !== undefined) throw new CheckIssue('请分别查询工具调用和交付文件。')
+        const observed = trace?.calls.find(c => c.id === call)
+        if (!observed) throw new CheckIssue('本次尝试没有该调用的可用记录。')
+        return { execution: id, source: trace?.source, capture: trace?.capture, call: observed }
+      }
+      const row = publicCases.flatMap((base, index) => {
+        if (base.kind !== 'development') return []
+        const candidates = side === 'original' ? [base] : attempts.map(a => publicResult(a, base, index))
+        return candidates.flatMap(c => c ? [c, ...c.repetitions ?? []] : [])
+      }).find(c => c.kind === 'development' && c.executionIds?.[side] === id)
+      const answer = row?.[side]
+      const submitted = answer && (status === 'completed' || status === 'reused')
+        && item.answerDigest === digest(answer) ? answer : undefined
+      const declared = row?.check.fileTask ? deliveryPaths(row.check.fileTask) : []
+      const files = submitted?.artifacts
+      const artifacts = declared.filter(path => files && Object.hasOwn(files, path))
+      if (artifact !== undefined) {
+        if (!files || typeof artifact !== 'string' || !artifacts.includes(artifact))
+          throw new CheckIssue('没有可核对的已提交文件，请先查阅本次产物清单。')
+        return {
+          execution: id, artifacts: { [artifact]: files[artifact] },
+          ...(submitted?.artifactEncodings?.[artifact] && { artifactEncodings: { [artifact]: 'base64' } }),
+        }
+      }
+      return {
+        execution: id, side, status, revision, input, environment, components, artifacts,
+        retryOf: item.retryOf, failureOrigin: item.failureOrigin, dependencies: item.dependencies,
+        harness: run.harness ?? 'codex', harnessVersion: run.harnessVersion,
+        ...(submitted && { missing: declared.filter(path => !artifacts.includes(path)) }),
+        ...(trace ?? {
+          capture: 'unavailable',
+          gaps: [status === 'reused' ? '本次沿用已核验答卷，没有重新执行。' : '没有可供核对的底座记录。'],
+        }),
+      }
+    },
+  }
 }

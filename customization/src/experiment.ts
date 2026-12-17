@@ -1,7 +1,12 @@
+import { EnvironmentPending, EnvironmentIntegrityError, runWorkspace } from './environments/index.ts'
+import { recoverSubmission, verifySubmission } from './sealed-submission.ts'
+import { DependencyError } from './dependency-runtime.ts'
 import { ActorUnavailable, TrialFailure } from './trial-failure.ts'
 import { inbox, readMessage } from './conversation.ts'
 import type { ProjectMessage } from './project-contract.ts'
-import { digest, execution, lockEnvironment, matchingAnswer, priorSubmission } from './execution.ts'
+import {
+  digest, execution, lockEnvironment, matchingAnswer, prepareExecution, priorSubmission, retriesExecution,
+} from './execution.ts'
 import { launcherFor } from './answer-runtimes.ts'
 import { UnconfirmedArtifacts } from './unconfirmed-artifacts.ts'
 import { currentActivity, observe, withActivity, type Progress } from './activity.ts'
@@ -18,7 +23,7 @@ import { replayable, trials } from './trials.ts'
 import type { runSession } from './planner.ts'
 import type { createTask, reviewTask } from './task-review.ts'
 import type { Run, Activity, Answer, Comparison, Skill, Verdict } from '../contract.ts'
-import { evaluateAnswers, prepareGrading, currentGrading } from './evaluation/engine.ts'
+import { evaluateAnswers, prepareGrading, currentGrading, rebindVerdict } from './evaluation/engine.ts'
 import { publicFiles } from './file-task.ts'
 import { caseKey, stopClock, terminal, type Records } from './records.ts'
 import type { Runtime } from './config.ts'
@@ -201,6 +206,7 @@ export async function runExperiment(
   const grading = {
     ...request,
     grade: engines.grade,
+    get receipts() { return run.executionHistory },
   }
   const ensurePlan = async (c: Comparison) => {
     const record = await prepareGrading(c, grading)
@@ -209,15 +215,36 @@ export async function runExperiment(
       throw new Error('已有成绩和评分版本不匹配，请重新复核。')
   }
   const receipts = new Map(run.executionHistory?.map((e) => [e.id, e]))
+  const projectId = run.projectId ?? run.id
+  const root = records.environmentRoot
   const ask = async (c: Comparison, side: 'original' | 'candidate', skills: Skill[], fresh = false) => {
     signal.throwIfAborted()
     await ensurePlan(c)
     const start = Date.now()
     // The answering process only sees the public task, never the expected answer or project notes.
-    const ticket = execution(run, runtime, c, side, skills)
+    const { ticket, error: preflight } = prepareExecution(run, runtime, c, side, skills)
     const history = (run.executionHistory ??= [])
     const saved = receipts.get(c.executionIds?.[side] ?? '')
+    const register = (bind = true) => {
+      history.push(ticket)
+      receipts.set(ticket.id, ticket)
+      if (bind) c.executionIds = { ...c.executionIds, [side]: ticket.id }
+    }
+    if (saved && retriesExecution(saved, ticket)) ticket.retryOf = saved.id
+    if (preflight) {
+      ticket.reason = '执行前检查未通过，未启动答题底座。' + safeError(preflight, runtime)
+      // Do not displace a previous submission or an interrupted external call
+      // with an attempt that never reached the environment.
+      register(!c[side] && saved?.status !== 'interrupted')
+      log(side, '执行前依赖检查未通过，已保留诊断记录。', {
+        trace: { work: 'answer', ...target(c), state: 'failed' },
+      })
+      if (preflight instanceof DependencyError && c.kind === 'development' && run.phase === 'agent')
+        throw new TrialFailure(ticket.reason, ticket.id)
+      throw preflight
+    }
     if (c[side] && matchingAnswer(saved, ticket, c[side])) {
+      verifySubmission(root, projectId, saved!, c[side])
       log(side, '继续使用已保存的答卷', { trace: { work: 'answer', ...target(c), state: 'resumed' } })
       return c[side]
     }
@@ -227,9 +254,13 @@ export async function runExperiment(
     }
     delete c.error
     if (!answerWith) throw new Error('答题底座尚未安装')
-    history.push(ticket)
-    receipts.set(ticket.id, ticket)
-    c.executionIds = { ...c.executionIds, [side]: ticket.id }
+    const sameSlot = saved && saved.side === side && saved.version === ticket.version &&
+      saved.scope === ticket.scope && saved.status === 'interrupted'
+    // Consult the journal before allocating a replacement. An unknown dispatch
+    // must remain discoverable even if the operator resumes more than once.
+    const recovered = sameSlot ? recoverSubmission(root, projectId, saved) : undefined
+    if (sameSlot) ticket.retryOf = saved.id
+    register()
     const complete = (result: Answer, status: 'reused' | 'completed') => {
       ticket.status = status
       ticket.endedAt = Date.now()
@@ -237,23 +268,18 @@ export async function runExperiment(
       c[side] = result
       if (c === run.comparisons?.[0]) run[side] = result
     }
-    if (
-      saved?.status === 'interrupted' &&
-      saved.environment === ticket.environment &&
-      saved.late &&
-      saved.version === ticket.version &&
-      saved.scope === ticket.scope &&
-      ticket.scope !== 'installation' &&
-      saved.side === side &&
-      saved.answerDigest === digest(saved.late)
-    ) {
+    if (saved && recovered) {
       ticket.reusedFrom = { runId: run.id, id: saved.id }
-      complete(structuredClone(saved.late), 'reused')
-      log(side, '继续时已核对暂停后返回的完整答卷，保留原中断记录。')
+      ticket.receipt = recovered.receipt
+      complete(recovered.answer, 'reused')
+      log(side, '核对任务环境后收回已封存的答卷，未重新执行。')
       return c[side]!
     }
     const prior = fresh ? undefined : priorSubmission(run, previous, c, ticket)
     if (prior && previous) {
+      const source = previous.executionHistory?.find((entry) => entry.id === prior.id)!
+      verifySubmission(root, projectId, source, prior.answer)
+      ticket.receipt = source.receipt
       ticket.reusedFrom = { runId: previous.id, id: prior.id }
       complete(structuredClone(prior.answer), 'reused')
       log(side, '公开任务、答题环境与组件一致，沿用原答卷，按本版要求核对。')
@@ -265,30 +291,43 @@ export async function runExperiment(
       c.kind === 'validation' ? '执行独立验收用例' : '执行用例',
       async () => {
         const span = currentActivity()!
+        ticket.operationId = span.operationId
         let answer
         try {
           signal.throwIfAborted()
-          answer = await answerWith({
-            files: publicFiles(c.check),
+          const result = await runWorkspace({
+            root, projectId, operationId: ticket.id, attemptId: ticket.id,
+            version: ticket.version, prompt: c.check.prompt, files: publicFiles(c.check), signal,
+          }, ({ prompt, files }) => answerWith({
+            files,
             model: runtime.actor,
-            prompt: c.check.prompt,
+            prompt,
+            dependencySha256: ticket.dependencies?.sha256,
             skills,
             harnessBin,
             harnessVersion: run.harnessVersion,
             launcher: launcherFor(runtime, harness, run.harnessVersion),
             signal,
+            onTrace: (trace) => {
+              ticket.trace = trace
+            },
             onActivity: (text, request) =>
               progress(side)(text, {
                 ...span,
                 ...(request?.operationId && { parentId: span.operationId }),
                 ...request,
               }),
-          })
+          }))
+          ticket.receipt = result.receipt
+          answer = result.answer
           signal.throwIfAborted()
         } catch (error) {
           ticket.status = signal.aborted ? 'interrupted' : 'failed'
           ticket.endedAt = Date.now()
           const cause = error instanceof ActorUnavailable ? error.cause : error
+          ticket.failureOrigin = signal.aborted ? 'cancelled'
+            : cause instanceof DependencyError ? 'candidate'
+            : error instanceof ActorUnavailable ? 'platform' : 'unknown'
           if (cause instanceof UnconfirmedArtifacts) ticket.unconfirmed = cause.files
           if (answer) {
             ticket.late = { ...answer, durationMs: Date.now() - start }
@@ -296,7 +335,7 @@ export async function runExperiment(
           }
           ticket.reason = signal.aborted ? '执行中断，未采纳本次结果。' : safeError(error, runtime)
           if (
-            !(error instanceof ActorUnavailable) &&
+            !(error instanceof ActorUnavailable || error instanceof EnvironmentIntegrityError || error instanceof EnvironmentPending) &&
             !signal.aborted &&
             c.kind === 'development' &&
             run.phase === 'agent'
@@ -409,6 +448,7 @@ export async function runExperiment(
         )
         if (!matchingAnswer(saved, check, row[side]))
           return '已评分答卷、组件或执行环境与留存回执不一致，请恢复原环境或另开版本。'
+        if (row[side]) verifySubmission(root, projectId, saved, row[side])
       }
       if (
         !currentGrading(row, grading) ||
@@ -507,7 +547,7 @@ export async function runExperiment(
         c.originalVerdict &&
         c.originalVerdict.version === c.grading?.version
       ) {
-        c.candidateVerdict = c.originalVerdict
+        c.candidateVerdict = rebindVerdict(c, 'candidate', c.originalVerdict, grading)
         log('reviewer', '与起始版答卷相同，沿用核对结果。', {
           trace: { ...target(c), work: 'grading', reusedFrom: 0 },
         })
@@ -515,7 +555,7 @@ export async function runExperiment(
       }
       const prior = publicVerdict(run, c, result.output)
       if (!prior) return evaluate(c, ['candidate'])
-      c.candidateVerdict = { ...prior.verdict }
+      c.candidateVerdict = rebindVerdict(c, 'candidate', prior.verdict, grading)
       log('reviewer', '同一公开案例的回答与候选 ' + prior.candidate + ' 完全一致，沿用该次核对结果。', {
         trace: { ...target(c), work: 'grading', reusedFrom: prior.candidate },
       })
@@ -526,6 +566,7 @@ export async function runExperiment(
         ? {
             run,
             session: engines.acceptanceSession,
+            environmentRoot: root,
             readOriginal: (catalogId: string) => records.savedComponent(run.id, catalogId),
             deadline,
             request,
@@ -662,7 +703,7 @@ export async function runExperiment(
     run.limitations = summary.limitations
     run.stage = 'packaging'
     run.phase = 'packaging'
-    const deliver = beginDelivery(run, summary, runtime)
+    const deliver = beginDelivery(run, summary, runtime, root)
     const archive = await observe(
       progress('service'),
       { work: 'delivery', candidate: run.selectedAttempt },
@@ -704,7 +745,7 @@ export async function runExperiment(
       return
     }
     const timedOut = signal.aborted && signal.reason?.name === 'TimeoutError'
-    const paused = signal.aborted ? signal.reason?.name === 'PauseError' : error instanceof ActorUnavailable
+    const paused = signal.aborted ? signal.reason?.name === 'PauseError' : error instanceof ActorUnavailable || error instanceof EnvironmentPending
     run.stage = paused ? 'paused' : signal.aborted && !timedOut ? 'cancelled' : 'failed'
     if (timedOut) {
       const limit =

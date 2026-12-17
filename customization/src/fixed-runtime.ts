@@ -75,7 +75,7 @@ function single(values: unknown, expected: string | number) {
 
 // Only these files enter the native answer sandbox. Derive every path from
 // the fixed layout, even when a receipt contains additional runtime profiles.
-function nativeFiles(name: Harness, bin: string) {
+export function nativeFiles(name: Harness, bin: string) {
   const files: [string, string][] = [['executable', bin]]
   if (name === 'pi') files.push(['package.json', join(dirname(bin), 'package.json')])
   if (name === 'codex') {

@@ -11,6 +11,7 @@ export interface Criterion {
   requirement: string
   kind: 'text' | 'bytes' | 'csv' | 'json' | 'model' | 'python'
   path?: string
+  requiredFiles?: string[]
   expected?: string
   key?: string
   absoluteTolerance?: number
@@ -43,15 +44,36 @@ export interface FindingDetails {
   metric?: Metric & { value: number }
 }
 export type Finding = NonNullable<Verdict['findings']>[number]
+export interface GradeEvidenceBinding {
+  side: 'original' | 'candidate'
+  executionId?: string
+  reusedFrom?: string
+  answerSha256: string
+  receiptSha256?: string
+  traceCoverage?: 'observed' | 'none_observed'
+  observations: { id: string; sha256: string }[]
+  integrity: 'verified' | 'unverified'
+  startedAt?: number
+  endedAt?: number
+}
 export interface GradingRecord {
   version: string
   status: 'validated' | 'invalid' | 'error'
   explicit?: boolean
   methods: (Pick<Criterion, 'id' | 'requirement' | 'path' | 'trace'> & {
     kind: Criterion['kind'] | 'files'
+    dependency?: string
+    reads?: string[]
   })[]
   checks: {
     name: string
+    source?: 'author' | 'reviewer'
+    reusedFrom?: string
+    sample?: string
+    retained?: string[]
+    dependency?: string
+    triggered?: string[]
+    joint?: boolean
     expected: Control['expected']
     actual: Control['expected']
     expectedValues?: Control['values']
@@ -76,6 +98,8 @@ export interface GradeRevision {
   }
   basis?: string
   affected?: string[]
+  retained?: string[]
+  authority?: 'user' | 'reviewer'
   pendingScript?: { id: string; code: string }
   scoring?: ScoringPlan
   grading?: GradingRecord

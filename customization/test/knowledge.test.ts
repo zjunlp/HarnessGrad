@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import Fastify from 'fastify'
 import type { Run } from '../contract.ts'
+import { grade } from '../src/checks.ts'
 import { knowledgeTools, registerKnowledge } from '../src/knowledge.ts'
 import { memoryTool } from '../src/project-memory.ts'
 import { Records } from '../src/records.ts'
@@ -200,7 +201,23 @@ test('rejects secrets, raw trials, private checks, file contents and raw answers
               label: '保留类别',
             },
             original: { output: '原版输出正文', skillRead: null, durationMs: 3 },
-            review: { status: 'revise', reason: '审查内部细节' },
+            review: {
+              status: 'revise', reason: '审查内部细节',
+              origins: [{
+                requirement: '行顺序',
+                method: 'original',
+                records: [{ source: 'prompt', lines: [1], digest: 'fixture' }],
+                contrast: {
+                  criterion: 'Q1', positive: 1, negative: 2,
+                  hypothesis: '隐藏错误假设甲', derivation: '未公开推导乙',
+                },
+              }],
+            },
+            reassessment: { outcome: 'invalid', reason: '撤销隐私依据丙' },
+            revisions: [{
+              at: 5, reason: '旧版验收记录丁',
+              dispute: { kind: 'grade', reason: '私有异议原文戊' },
+            }],
           },
         ],
       },
@@ -228,6 +245,11 @@ test('rejects secrets, raw trials, private checks, file contents and raw answers
     '独立匹配答案',
     '原版输出正文',
     '审查内部细节',
+    '隐藏错误假设甲',
+    '未公开推导乙',
+    '撤销隐私依据丙',
+    '旧版验收记录丁',
+    '私有异议原文戊',
     '答案为 A7',
     '独 立 匹 配 答 案',
     'Bearer abc12345',
@@ -542,6 +564,92 @@ test(
     assert.doesNotMatch(JSON.stringify(applied), /trial\.upper|private-public-test|original-task/i)
     await http(url + '/authorize', { version: 1, runId: 'other-task', enabled: false })
     assert.match((await c('apply_method', saved)).error, /获准/)
+  },
+)
+
+test(
+  'a shared CSV method runs on the receiver input, loses its test gate on a counterexample and needs a new grant after revision',
+  native,
+  async (t) => {
+    directory(t, true)
+    const { a, records, http, agent } = fixture(t)
+    const trial = '"alpha\nbeta",x\n"delta",y'
+    const target = run('other-task', 'other-project', { trial, expected: '2', exact: true })
+    records.put(target)
+    const receive = agent(target)
+    const method = {
+      title: '统计记录',
+      body: '用物理行数统计文本记录。',
+      basis: '已核对每行一条的示例，尚未检验多行字段。',
+      appliesTo: 'general',
+    }
+    const saved = await a('save_knowledge', { ...method, kind: 'method', script: 'print(len(trial.splitlines()))' })
+    const { id } = saved
+    const url = '/' + id
+    const grant = (version: number) => http(url + '/authorize', { version, runId: target.id, enabled: true })
+    const share = (version: number) => http(url + '/share', { version, targetProjectId: target.projectId, shared: true })
+    const simple = { ...saved, trial: 'one,x\ntwo,y', expected: '2' }
+    const multiline = { ...saved, trial: '"quoted\ntext",z', expected: '1' }
+    assert.equal((await a('test_method', simple)).result, 'pass')
+    await share(1)
+    assert.match((await receive('apply_method', saved)).error, /获准/)
+    await grant(1)
+    assert.match((await receive('apply_method', saved)).error, /test_method/)
+    assert.equal((await receive('test_method', simple)).result, 'pass')
+    const result = await receive('apply_method', saved)
+    assert.equal(result.stdout, '3\n')
+
+    const check = { label: 'CSV', purpose: '记录数', match: 'exact' as const, prompt: trial, expected: '2' }
+    const original = { output: '2', durationMs: 1, skillRead: null }
+    const candidate = { ...original, output: result.stdout.trim() }
+    const [originalVerdict, candidateVerdict] = await grade({
+      check, outputs: [original.output, candidate.output], signal: AbortSignal.timeout(5000),
+      model: { model: 'offline', baseUrl: 'https://fixture.invalid', apiKey: 'fixture' },
+    }, async () => assert.fail('unexpected model call for exact match'))
+    records.put({
+      ...target,
+      comparisons: [{ kind: 'development', source: 'user', check, original, candidate, originalVerdict, candidateVerdict }],
+    })
+    assert.equal((await receive('test_method', multiline)).result, 'mismatch')
+    assert.match((await receive('apply_method', saved)).error, /test_method/)
+    await http(url + '/feedback', { version: 1, runId: target.id, result: 'not_applicable' })
+    const seen = (await receive('read_knowledge', { id })).effectiveness
+    assert.equal(seen.uses.completed, 1)
+    assert.equal(seen.tasks.regressed, 1)
+    assert.deepEqual(seen.tests, { pass: 1, mismatch: 1, error: 0 })
+    assert.equal(seen.feedback.notApplicable, 1)
+    const source = (await a('read_knowledge', { id })).effectiveness
+    assert.equal(source.tasks.total, 0)
+    assert.equal(source.feedback.notApplicable, 0)
+    await http(url + '/review', { version: 1, runId: target.id, enabled: false })
+    assert.equal((await receive('read_knowledge', { id })).body, undefined)
+    assert.ok((await receive('test_method', simple)).error)
+    assert.equal((await a('read_knowledge', { id })).state, 'active')
+
+    const revised = await a('revise_knowledge', {
+      ...saved, ...method, body: '用 CSV 解析器逐条计数。', basis: '引号内换行使物理行计数过多。',
+      script: 'import csv, io\nprint(sum(1 for _ in csv.reader(io.StringIO(trial))))',
+    })
+    assert.deepEqual(revised, { id, version: 2 })
+    assert.deepEqual(await receive('search_knowledge'), { items: [] })
+    const retry = { ...target, id: 'recheck', parentId: target.id }
+    records.put(retry)
+    const retryAgent = agent(retry)
+    await share(2)
+    assert.ok((await receive('apply_method', saved)).error)
+    assert.match((await receive('test_method', { ...multiline, version: 2 })).error, /获准/)
+    await grant(2)
+    assert.match((await receive('apply_method', revised)).error, /test_method/)
+    assert.equal((await receive('test_method', { ...multiline, version: 2 })).result, 'pass')
+    assert.equal((await retryAgent('apply_method', revised)).stdout, '2\n')
+    const project = await http('/project/' + target.id)
+    assert.equal(project.items[0].effectiveness.feedback.notApplicable, 0)
+    assert.equal(project.items[0].effectiveness.tasks.total, 0)
+    assert.equal(project.items[0].effectiveness.uses.completed, 1)
+    assert.deepEqual(project.retired, [{
+      ...saved, applications: 1, observations: 3,
+      feedback: { effective: 0, notApplicable: 1, current: 'not_applicable' },
+    }])
   },
 )
 

@@ -1,3 +1,4 @@
+import { probeScriptTool } from './dependency-probe.ts'
 import { pluginInventory } from './plugin-inventory.ts'
 import { knowledgeStore } from './knowledge-store.ts'
 import { TrialFailure } from './trial-failure.ts'
@@ -39,6 +40,7 @@ import {
   diagnosticProbe,
   hypothesis,
   hypothesisSchema,
+  inspectTrialExecution,
   publicResult,
 } from './diagnosis.ts'
 import type { ImprovementHypothesis } from './diagnosis-contract.ts'
@@ -62,6 +64,7 @@ const instructions = (harness: Harness) => `你负责把用户日常要反复执
 可以先提出插件草稿，或先用 prepare_trial 观察起始版。修复和改善要有实测对照。只需指定任务达标或仅试用时，可在 prepare_trial 明确传 baseline=false，随后 check_candidate 试用候选。若用户给的试用有审题疑问，判断是否需向用户澄清或补充其他案例，禁止把有争议的分数当可靠结论，调用后等结果。答题底座只能看到日常任务、输入文件、交付文件名和装好的技能，读不到 goal、reference、判据。若原版已能胜任，可 finish 选 0。若插件解决不了也可如实结束并说明缺口。
 propose_candidate 提交一套可复用的改动。有公开试用时通常立即实测。传 test=false 或尚无试用时只保存草稿，之后用 check_candidate 实测。可选目录现成组件，增删、保留或重写自编组件。仅为能力缺口选组件，目录通用技能不能代替内部规则。用描述匹配真实用户措辞，正文覆盖用户给出的全部适用条件、优先级、例外和输出格式，不写样例特判或验收答案。适合精确计算、批量处理时，按工具规范在 author.files 中附上可复用的 Python 脚本，正文指明运行方式。${componentGuidance(harness)}只编写可交付的资料和模板，不复制试用数据、验收答案或用户私有参考文件。
 已有组件只差个别规则时优先用 edit 局部修订。用 inspect_skill 或 read_candidate 找原文，保留有效部分。修订后对照 revision 中的实测变化，检查预测是否成立、别处是否退步。缺少同题对照时按需 check_candidate，不要从未测项推断贡献。
+需要定位故障时用 inspect_trial_execution 列出公开尝试、核对指定调用和产物。先区分工具报错、采集缺口和最终任务结果。工具输出仅是线索，不能据此推定故障归属。要验证程序能否运行，可先用 test=false 保存候选，再用 probe_candidate_script 单独试跑已登记的脚本，确认入口和依赖。可传 example 指向已有公开文件案例，不必重写输入。脚本检查不能代替底座试用。
 诊断只描述已观察到的公开事实，不证明原因。公开案例按加入顺序从 1 编号，候选 0 为起始版本。已有公开作答时，propose_candidate 应用 hypothesis 关联依据的版本、案例编号、可能原因和可验证预测。起始版为 0。尚未作答、仅试用或先保存草稿时允许省略。留意起始版本能做而候选退步的输入；未观察到调用不等于没有使用。
 怀疑实现有遗漏时可调用 review_implementation 让独立会话逐文件核对。审查意见不是实测。按需用 add_probe 的 review 和 finding 编号验证反例，或自填 purpose 和 contrast 区分两种做法。只把输入条件写入 purpose。对照实际结果再决定是否修订、换包或停止。简单任务不必增加审查。补测执行失败不计为答错，也不计为已测。
 研究材料可用 check_evidence 核对，用 record_finding 记下支持、矛盾或缺口，用 review_findings 核对冲突与更正。引用请沿用相同的 claim 文字，发现失效时替换该组件的引用。可用 search_knowledge 查找重复、矛盾或相关的研究判断，仅作线索。
@@ -89,6 +92,7 @@ function tool(
 const labels: Record<string, string> = {
   prepare_acceptance: '请验收 Agent 提前准备',
   acceptance_status: '查看验收准备进度',
+  inspect_trial_execution: '核对公开试用执行记录',
   review_implementation: '独立审查候选实现',
   record_finding: '记录研究判断',
   review_findings: '复核研究判断',
@@ -110,6 +114,7 @@ const labels: Record<string, string> = {
   revise_knowledge: '修订经验或方法',
   delete_knowledge: '移除经验或方法',
   apply_method: '应用定制方法',
+  probe_candidate_script: '在目标环境检查候选脚本',
   prepare_trial: '准备试用并检查原版',
   propose_candidate: '提出插件组合并试用',
   search_skills: '检索可用插件',
@@ -576,27 +581,22 @@ export async function coordinate(ctx: Context) {
     if (args.prompt !== undefined && (typeof args.prompt !== 'string' || !args.prompt.trim()))
       throw new CheckIssue('请提供完整的日常输入，或省略 prompt 让独立会话生成。')
     if (binary(run.fileTask)) throw new CheckIssue('二进制文件须由用户指定验收输入和期望。')
-    const input: Parameters<typeof tasks.probe>[2] =
-      args.prompt === undefined && args.inputs === undefined && paths === undefined && !reply
-        ? undefined
-        : {
-            prompt: typeof args.prompt === 'string' ? args.prompt : publicCases[0].check.prompt,
-            ...(paths && { deliverables: paths }),
-            ...(reply && { reply }),
-            ...((run.fileTask || paths) && {
-              inputs:
-                args.inputs === undefined
-                  ? { ...run.fileTask?.inputs }
-                  : submittedFiles(
-                      args.inputs,
-                      Object.keys(
-                        paths && args.inputs && typeof args.inputs === 'object'
-                          ? args.inputs
-                          : (run.fileTask?.inputs ?? {}),
-                      ),
-                    ),
-            }),
-          }
+    let input: Parameters<typeof tasks.probe>[2]
+    if (args.prompt !== undefined || args.inputs !== undefined || paths !== undefined || reply) {
+      if (typeof args.prompt !== 'string') throw new CheckIssue('自拟补测请明确提供完整日常输入 prompt。')
+      if ((run.fileTask || paths) && args.inputs === undefined)
+        throw new CheckIssue('自拟文件任务请明确提供 inputs，无附件时填 {}。不会沿用首例文件。')
+      input = {
+        prompt: args.prompt,
+        ...(paths && { deliverables: paths }),
+        ...(reply && { reply }),
+        ...((run.fileTask || paths) && {
+          inputs: submittedFiles(args.inputs, Object.keys(
+            paths && args.inputs && typeof args.inputs === 'object' ? args.inputs : (run.fileTask?.inputs ?? {}),
+          )),
+        }),
+      }
+    }
     const evidence = evidenceIds(args.evidenceIds)
     const claim = nextProbe(run, request.model.apiKey, publicCases, args)
     const group = claim?.item
@@ -765,6 +765,12 @@ export async function coordinate(ctx: Context) {
     },
   })
   const agentTools: AgentTool[] = [
+    probeScriptTool({
+      signal,
+      publicCases,
+      skills: (n) => n === 0 ? baseline : attempts[n - 1]?.skills,
+      onActivity: (message) => log(message),
+    }),
     tool(
       'prepare_trial',
       '根据已有要求创建或复用公开试用案例，交独立验题人核对，再让原版实际作答，返回回答和评分。',
@@ -782,10 +788,7 @@ export async function coordinate(ctx: Context) {
     tool(
       'add_probe',
       '补充公开试用。按计划用 planId 领取下一个输入，或用 addition 说明新发现并追加一组。purpose 可细化组内输入条件。已有具体案例时直接给出' +
-        (run.fileTask && Object.keys(run.fileTask.inputs).length
-          ? '题面 prompt、同名文本文件 inputs 或两者，只提供其中一项时另一项沿用首例'
-          : '完整日常输入 prompt，含实际边界值') +
-        '，不传则委托独立会话生成。按需提供新 inputs、deliverables 路径数组、reply 正文要求。不要提供答案或评分规则。另一个会话独立推导答案，验题通过后才试用。',
+        '完整日常输入 prompt。文件题同时给 inputs，无附件填 {}。省略整个输入则委托独立会话生成。按需提供 deliverables 路径数组、reply 正文要求。不要提供答案或评分规则。另一个会话独立推导答案，验题通过后才试用。',
       {
         planId: { ...string, description: '本次试用所属的公开组，例如 P2。与 addition 二选一。' },
         addition: additionSchema(false),
@@ -802,6 +805,7 @@ export async function coordinate(ctx: Context) {
       addProbe,
       [],
     ),
+    inspectTrialExecution(run, publicCases, attempts),
     reviewImplementation({ run, attempts, publicCases, request }),
     tool(
       'list_plugins',
@@ -981,6 +985,8 @@ export async function coordinate(ctx: Context) {
           (last?.candidateOnly ? '，仅试用候选' : '，起始版本' + verdict(last?.originalVerdict?.status)) +
           (selected ? '，候选 ' + selected + verdict(run.comparisons?.at(-1)?.candidateVerdict?.status) : '')
         )
+      case 'inspect_trial_execution':
+        return '已查阅公开试用记录，未重新执行'
       case 'review_implementation':
         return (
           '审查 ' +
@@ -1196,6 +1202,9 @@ export async function coordinate(ctx: Context) {
       tools,
       finish: 'finish',
       isDone: () => done,
+      onToolRejection(hint) {
+        if (!signal.aborted && !done) log(hint)
+      },
       onModelActivity(phase) {
         if (signal.aborted || done) return
         if (phase === 'started') {

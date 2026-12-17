@@ -71,6 +71,8 @@ Use more than one criterion to combine methods. Suppose the task asks for `total
 
 Each entry has a unique `id` and one `requirement`. Several checks can measure the same requirement. Each built-in comparison or model review uses its own `expected`. Omit `path` for the reply. A Python method names a script and can read the declared artifacts together. Use it for invariants, derived values or relations between files.
 
+Use the optional `requiredFiles` array to declare which artifacts must be present for a criterion. For example, a Python check can require `["events.csv", "stations.csv"]` to compare station counts to actual events. A text, structured, binary or model check can require only its own `path`. The service rejects undeclared paths and conflicting declarations before grading. The reviewer sees the objects each method can read and checks that the chosen method can evaluate the actual requirement. A script's access to an artifact alone cannot establish that it inspected the relevant records.
+
 The file inventory always checks missing and extra outputs. Explicit `fileTask.evaluators` remain binding. A criterion targeting a path supplies its content rule in place of the implicit default. Set a Python criterion's `path` when it supplies the content check for that file. The script still sees all delivered artifacts. Untargeted files keep their built-in rule. A correct file list alone cannot establish content correctness.
 
 ## Validate and freeze the method
@@ -81,15 +83,47 @@ The file inventory always checks missing and extra outputs. Explicit `fileTask.e
 4. The service fingerprints the task, evaluation settings, program, controls and applicable judge configuration with SHA-256. Credentials and submitted answers stay out of the fingerprint. A saved validated version can be reused on resume. A changed method requires a separate assessment.
 5. The same method applies to the starting version, the candidate, comparable replays and the public tasks repeated after installation. A completed text task with no answer fails a required reply check. A file task may finish without chat text. An interrupted response or failed harness process remains an execution problem. A script may explicitly accept an empty result when the task permits one.
 
+### Check one failure at a time
+
+Suppose both CSV files must be sorted. Start with correct files. Reverse only the events, then restore them and reverse only the stations. For built-in file comparisons the reviewer can supply these controls.
+
+```json
+[
+  {
+    "name": "Both files sorted",
+    "artifacts": { "events.csv": "time\n1\n2", "stations.csv": "id\nA\nB" },
+    "expected": { "@file:events.csv": "pass", "@file:stations.csv": "pass" }
+  },
+  {
+    "name": "Reversed events",
+    "artifacts": { "events.csv": "time\n2\n1", "stations.csv": "id\nA\nB" },
+    "expected": { "@file:events.csv": "fail", "@file:stations.csv": "pass" }
+  },
+  {
+    "name": "Reversed stations",
+    "artifacts": { "events.csv": "time\n1\n2", "stations.csv": "id\nB\nA" },
+    "expected": { "@file:events.csv": "pass", "@file:stations.csv": "fail" }
+  }
+]
+```
+
+Use a custom criterion's ID when it replaces the built-in file comparison. `@delivery` checks the file inventory and reply requirement. `Q1` on a built-in file submission summarizes the whole delivery. Its failure alone says nothing about which table caused the rejection. The service records control origin, expected outcomes, measured outcomes and failed IDs. Simultaneous failures provide joint evidence only. A simulated output checks the scorer. To establish that a particular algorithm would fail on this input, the reviewer also needs a reproducible derivation or an observed run of that algorithm.
+
 ## Interpret a result
 
 Each finding has a status, reason and supporting observation where available. Scripts can also request clarification, report an execution error or say a check does not apply. A case with no applicable checks remains unverified. A real failure on one requirement remains visible even when another requirement is unresolved. The service detects conflicting judgments on identical inputs visible to a criterion. A differing trace matters only when the method uses it.
+
+The service binds each grade to its side, execution ID, answer digest and the evidence visible to each method. When an execution receipt is available, the binding also records its digest, time range and reuse origin. An older answer without a verifiable receipt remains marked unverified. Identical visible text can share a judgment where allowed, while each answer retains its own binding. A changed answer or inconsistent receipt blocks reuse.
+
+For a trace-enabled script, an empty event list means the recorder observed no calls. It cannot establish that a tool was never used. Regrading cannot add a trace requirement to an older answer that lacks both an execution log and a complete workspace receipt. In a scoring dispute the service checks the sealed answers before disclosing them to the reviewer and again before applying a correction.
 
 A numeric measurement keeps its name, unit and direction. The author must justify any acceptance boundary in the business requirements. The service reports paired changes and the spread across [matching repeats](CONTRASTS.md). It does not combine unrelated measurements into a score or infer statistical significance.
 
 For [independent acceptance](EVIDENCE.md), the reviewer must establish what a task actually covers. An unresolved criterion, an unverified check and a diagnostic suggestion cannot justify adoption. A calculation used for diagnosis can flag a disagreement. Only a reviewed correction can change the official result. The policy selected for the run determines which cases and evidence are required.
 
 ## Resolve a dispute
+
+For an approved revision the service compares the dependencies of each named criterion. Updating controls alone revalidates the checks and retains existing findings. Editing shared Python code invalidates every criterion using that script. Independent methods keep their previous findings. The revision records affected and retained IDs and who authorized it. Both sides must complete before the revised scores take effect. A failed revision preserves the earlier results.
 
 An independent review can challenge the reference, the grade or the program. Program corrections are limited to scripts authored by the agent for this run. A user program or an archived script requires a separate user decision. The service keeps the original result and the basis of the ruling. A narrowly approved change rechecks affected criteria against the saved answers under one validated version. If regrading fails on either side, both original records remain available. A withdrawn assertion cannot count as evidence. Independent checks may survive withdrawal when they can be separated without running a shared, disputed script.
 

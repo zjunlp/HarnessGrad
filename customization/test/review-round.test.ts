@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Comparison, Run } from '../contract.ts'
 import { conditionTitle } from '../src/acceptance-contract.ts'
-import { addConditions, assessConditions, recordResults, workspace } from '../src/acceptance-evidence.ts'
+import { acceptanceCoverage, addConditions, assessConditions, proofIndex, recordResults, workspace } from '../src/acceptance-evidence.ts'
 import { checkedRevision, requestRevision, revisionOptions } from '../src/review-round.ts'
 import { Records } from '../src/records.ts'
 import { designTool } from '../src/designer.ts'
@@ -80,6 +80,44 @@ test('reference feedback stays bound to the authorized user passage and retains 
   assert.equal(next.conditions[0].source, 'reference')
   assert.equal(next.conditions[0].status, 'missing')
   assert.equal(run.rounds![0].acceptance!.conditions[0].status, 'failed')
+})
+
+test('final evaluation cannot return private feedback, even on a persisted explicit request', () => {
+  const { run, space } = fixture()
+  space.basis = { purpose: 'final', at: 1, objectives: [], tradeoffs: [], conditions: ['C1'] }
+  space.revision = [{ id: 'C1', cause: 'incorrect' }]
+  assert.deepEqual(revisionOptions(run), [])
+  assert.equal(requestRevision(run), false)
+  assert.equal(run.rounds, undefined)
+})
+
+test('reselecting a version preserves sealed findings but cannot reuse any input used for selection', () => {
+  const { run, space, row } = fixture()
+  const [other] = addConditions(run, space, [{
+    kind: 'behavior', requirement: '按要求排序', description: 'private-sort', method: 'private-method',
+  }])
+  const ordered = structuredClone(row)
+  ordered.check.prompt = 'private-ordered'
+  ordered.review!.covers = [conditionTitle(other)]
+  ordered.candidateVerdict!.status = 'pass'
+  run.comparisons!.push(ordered)
+  recordResults(run, space)
+  assert.equal(assessConditions(run, space, [{
+    id: other.id, status: 'passed', proofIds: ['V1P2'], reason: 'correct order',
+  }], 'complete').error, undefined)
+  assert.deepEqual(acceptanceCoverage(run, space)[1].independent, [2])
+  space.revision = [{ id: 'C1', cause: 'incorrect' }]
+  assert.ok(requestRevision(run))
+  const sealed = structuredClone(run.rounds!)
+  run.comparisons = run.rounds![0].comparisons
+  const reopened = workspace(run, false)
+  assert.equal(reopened.status, 'running')
+  assert.equal(reopened.conditions[1].status, 'unverified')
+  assert.deepEqual(acceptanceCoverage(run, reopened)[1].independent, [])
+  assert.deepEqual(proofIndex(run, reopened).map((p) => p.usedInReview), [[1], [1]])
+  assert.deepEqual(proofIndex(run, reopened)[0].failedFor, ['C1'])
+  assert.deepEqual(revisionOptions(run), [])
+  assert.deepEqual(run.rounds!, sealed)
 })
 
 test('a different candidate cannot elicit another signal on a retired input', () => {

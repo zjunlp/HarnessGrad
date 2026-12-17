@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
-import type { Skill } from '../contract.ts'
+import type { Answer, Skill } from '../contract.ts'
 import { isNodeHelper, isPythonHelper } from './bundle-files.ts'
 
 // A bare activity label comes from this fixed vocabulary. A script path or
@@ -91,4 +91,18 @@ export function commandEvidence(raw: string, skills: Installed): { command: stri
   } else if (!scriptKind(tool, file) || !Object.hasOwn(skill.files ?? {}, file)) return generic
   const command = tool + ' ' + skill.name + '/' + file
   return operand.startsWith('/work/') ? { command } : { command, relative: commandId(inner) }
+}
+
+type Execution = NonNullable<Answer['executions']>[number]
+
+// commandEvidence has already reduced the command to an installed, literal
+// script operand. Never include argv, tool output or the original command.
+export function scriptExecution(label: string, code: number | null, failed: boolean): Execution | undefined {
+  const match = label.match(/^(python3|node) ([a-z0-9-]+)\/(.+)$/)
+  if (!match) return
+  const [, tool, component, entry] = match
+  const kind = scriptKind(tool, entry)
+  if (!kind) return
+  const status = failed ? 'failed' : code === null ? 'unknown' : code === 0 ? 'succeeded' : 'failed'
+  return { kind, component, entry, status }
 }

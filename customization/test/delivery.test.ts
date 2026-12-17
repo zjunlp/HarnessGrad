@@ -8,7 +8,7 @@ import type { Skill } from '../contract.ts'
 import { installations } from '../src/codex.ts'
 import { componentDigest } from '../src/components.ts'
 import { pluginPlan } from '../src/plugins.ts'
-import { deliver, deliverBundle, exportSkill, nativeProject, portableOrigin, type Reinstall } from '../src/delivery.ts'
+import { dependencyLock, deliver, deliverBundle, exportSkill, nativeProject, portableOrigin, type Reinstall } from '../src/delivery.ts'
 import { mcpPaths, portableMcpConfig } from '../src/mcp.ts'
 import { verifyInstall } from '../src/verify-install.ts'
 import { pinnedLauncher } from './native-fixture.ts'
@@ -106,6 +106,7 @@ test('the selected bundle restores every file and publishes only portable metada
     harness: 'codex',
     harnessVersion: '1.2.3',
     plugins: pluginPlan([base, extra], 'codex'),
+    dependencyLock: dependencyLock([base, extra]),
     components: [
       {
         name: 'review',

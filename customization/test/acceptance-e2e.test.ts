@@ -131,6 +131,7 @@ function plan(body: Payload, mcp: boolean): Call {
         format: 'accept',
         ...(review.parameters?.required?.includes('covers') && {
           covers: [1],
+          origins: [],
           independentCoverage: [1],
           novelCoverage: [1],
           literalBasis: '只输出代码，逐字一致，无额外空白和换行。',
@@ -420,7 +421,10 @@ function exercise(harness: Harness, mcp: boolean) {
       )
       assert.equal(run.plannerThinkingLevel, 'medium')
       assert.equal(run.actorThinkingLevel, 'max')
-      assert.equal(run.decision, 'recommend')
+      // Correct task answers support the original assessment. Even three
+      // successful MCP calls lack an independent check of the tool output.
+      assert.equal(run.delivery?.assessment?.decision, 'recommend')
+      assert.equal(run.decision, mcp ? 'review' : 'recommend')
       assert.equal(run.acceptance?.status, 'completed')
       assert.deepEqual(run.trialPlan?.items, [{ id: 'P1', ...publicPlan.items[0] }])
       assert.deepEqual(run.acceptance.casePlan?.items, [{ id: 'V1', ...privatePlan.items[0] }])
@@ -441,11 +445,26 @@ function exercise(harness: Harness, mcp: boolean) {
       assert.equal(run.delivery?.smoke, 'pass')
       assert.equal(run.delivery?.trial?.candidate?.skillRead, true)
       assert.equal(run.delivery?.remove, 'pass')
+      const report = run.delivery?.report
+      assert.ok(report)
+      assert.equal(report.task.status, 'pass')
+      assert.equal(report.terminal.status, 'pass')
+      assert.equal(report.permissions.status, 'pass')
+      assert.equal(report.tools.status, mcp ? 'uncertain' : 'not-applicable')
+      assert.equal(report.entries.length, mcp ? 1 : 0)
       const archive = unzipSync(records.archive(id)!)
       const manifest = JSON.parse(strFromU8(archive['manifest.json']))
       assert.equal(manifest.harness, harness)
       assert.equal(manifest.harnessVersion, version)
+      assert.equal(manifest.decision, run.decision)
       if (mcp) {
+        const [entry] = report.entries
+        assert.equal(entry.kind, 'mcp')
+        assert.equal(entry.component, skill.name)
+        assert.equal(entry.permissions.status, 'pass')
+        assert.equal(entry.tool.status, 'uncertain')
+        assert.match(entry.tool.detail, /调用成功/)
+        assert.match(run.conclusion!, /独立验证/)
         const files = Object.keys(archive).filter((file) => file.includes('-mcp.'))
         assert.deepEqual(files, [mcpPaths(harness).archive])
         assert.equal(calls.filter((call) => call === 'mcp').length, 3)

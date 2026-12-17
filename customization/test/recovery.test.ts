@@ -202,6 +202,7 @@ test('run snapshots expose progress and final evidence links while retaining pri
       reviewedCases: 1,
       rejectedDrafts: 0,
       executedCases: 1,
+      answers: { original: 0, candidate: 1 },
       gradedCases: 1,
       proofs: 1,
       lastKind: 'verify_python',

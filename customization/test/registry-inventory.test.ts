@@ -185,7 +185,7 @@ test('personal originals survive sharing and revision changes without entering t
   assert.deepEqual((await resumed.get(original)).rawPayload, first.rawPayload)
 })
 
-test('metadata-only package validation gates publication, use, release, ZIP and later re-import', async (t) => {
+test('package validation gates publication and locks delivered files without importing them', async (t) => {
   const fx = fixture(t)
   const spec = 'example-tool>=1.2,<2'
   mkdirSync(join(fx.folder, 'lib'))
@@ -246,7 +246,15 @@ test('metadata-only package validation gates publication, use, release, ZIP and 
     },
   )
   const manifest = JSON.parse(strFromU8(unzipSync(archive)['manifest.json']))
-  assert.deepEqual(manifest.dependencyCheck.packages, [{ requirement: spec, version: '1.4' }])
+  const [pkg] = manifest.dependencyLock.components[0].packages
+  assert.equal(pkg.name, 'example-tool')
+  assert.equal(pkg.version, '1.4')
+  assert.match(pkg.sha256, /^[a-f0-9]{64}$/)
+  const frozen = join(fx.root, 'locked.zip')
+  writeFileSync(frozen, archive)
+  writeFileSync(join(fx.root, 'prepared/example_tool.py'), 'raise RuntimeError("modified")')
+  assert.match(checkDeployment(frozen, fx.root).errors.join(' '), /重现清单/)
+  fx.prepare('1.4')
   assert.doesNotMatch(JSON.stringify(manifest), /input\.dat|original\.py|\/prepared/)
   const [item] = await importSkills({ kind: 'zip', source: '' }, '', archive)
   assert.deepEqual(item.skill.dependencies, active.dependencies)

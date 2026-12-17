@@ -111,13 +111,16 @@ export function publicFiles(check: Check): ActorInput['files'] {
   }
 }
 
-export function replyIssue(task: FileTask, answer: Answer) {
+// A host-side entry probe has the same artifacts but no recorded trial duration.
+type FileSubmission = Omit<Answer, 'durationMs'> & { durationMs?: number }
+
+export function replyIssue(task: FileTask, answer: FileSubmission) {
   const mode = replyMode({ outputs: deliveryPaths(task), reply: task.reply })
   if (mode === 'required' && !answer.output.trim()) return '未提交要求的回答正文。'
   if (mode === 'forbidden' && answer.output.trim()) return '要求仅交付文件，但提交了回答正文。'
 }
 
-export function gradeFiles(check: Check, answer: Answer): Verdict {
+export function gradeFiles(check: Pick<Check, 'fileTask'>, answer: FileSubmission): Verdict {
   if (!check.fileTask) return { status: 'uncertain', reason: '缺少文件验收条件。' }
   try {
     validateFileTask(check.fileTask)

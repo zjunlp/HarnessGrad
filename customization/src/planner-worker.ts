@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { rejectionHint } from './tool-rejection.ts'
 import { piThinking } from './thinking.ts'
 import type { PlannerReply, PlannerRequest } from './planner.ts'
 import type { ToolResponse, WorkerEvent } from './session-tools.ts'
@@ -7,6 +9,7 @@ import { compactToolResults } from './planner-history.ts'
 
 type Turn = {
   message: {
+    content?: { type: string; name?: string; arguments?: unknown }[]
     stopReason: string
     usage: { input: number; cacheRead: number; cacheWrite: number; output: number }
   }
@@ -190,6 +193,7 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
       })
     let reply: PlannerReply = { failure: 'submission' }
     let reminded = false
+    const rejected = new Set<string>()
     if (finish) {
       // Usage is known before a tool runs, including a tool that closes the run.
       session.agent.subscribe((event: { type: string; message: Turn['message'] & { role: string } }) => {
@@ -216,8 +220,26 @@ async function run(request: PlannerRequest): Promise<PlannerReply> {
           // Pi's own validation exceptions can include raw arguments. Return
           // only a correction hint to the model when the schema is invalid.
           for (const item of toolResults) {
-            if (item.isError)
-              item.content = [{ type: 'text', text: '工具名或调用参数无效，请检查工具定义。' }]
+            if (!item.isError) continue
+            const hint = rejectionHint(tools.find((t) => t.name === item.toolName), item.content[0]?.text ?? '')
+            item.content = [{ type: 'text', text: hint }]
+            send({ kind: 'rejected', hint })
+          }
+          // An identical invalid batch, with no successful operation in between,
+          // cannot have new effects. Never count differing attempts as repeats.
+          if (toolResults.every((item) => item.isError)) {
+            const calls = message.content?.filter((c) => c.type === 'toolCall')
+              .map((c) => [c.name, c.arguments])
+            if (calls?.length) {
+              const key = createHash('sha256').update(JSON.stringify(calls)).digest('hex')
+              if (rejected.has(key)) {
+                reply = { failure: 'repeated' }
+                return { action: 'end' }
+              }
+              rejected.add(key)
+            }
+          } else {
+            rejected.clear()
           }
           reminded = false
           return undefined

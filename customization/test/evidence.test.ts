@@ -38,6 +38,9 @@ const targets = [
   { purpose: 'required field absent', requirements: [4] },
 ]
 const cite = (source: string, line = 1) => ({ source, lines: [line] })
+const csvOrigin = (requirement: number, lines = [2]) => ({
+  requirement, method: 'original', records: [{ source: 'inputs/items.csv', lines }],
+})
 const accepted = {
   evidence: 'accept',
   information: 'accept',
@@ -344,7 +347,7 @@ test('a new boundary can have the same output and still receive independent cove
     reviewTask: (input) =>
       reviewTask(input, async ({ context }) => {
         assert.partialDeepStrictEqual(context, { sources: { 'inputs/items.csv': numbered('x\n2\n2') } })
-        return { ...accepted, covers: [1], independentCoverage: [1], novelCoverage: [1] }
+        return { ...accepted, covers: [1], independentCoverage: [1], novelCoverage: [1], origins: [csvOrigin(1, [2, 3])] }
       }),
   })
   run.goal = '取最大值，并列时只输出一次。'
@@ -381,6 +384,7 @@ test('specified files need no extra call. Semantic review sees no prior key and 
         return {
           ...accepted,
           covers: [1, 3],
+          origins: [csvOrigin(1), csvOrigin(3)],
           independentCoverage: [1, 3],
           novelCoverage: [3],
           note: 'PRIVATE',
@@ -543,6 +547,7 @@ test('reviewed file scorer bindings allow several user criteria for a single req
         return {
           ...accepted,
           covers: [3],
+          origins: [csvOrigin(3)],
           independentCoverage: [3],
           novelCoverage: [],
           criterionBindings: [...scoring.criteria].reverse().map(({ id }) => ({ id, requirement: 3 })),
@@ -801,7 +806,10 @@ for (const files of [false, true]) {
               independentCoverage: [2],
               novelCoverage: [],
             }
-          return { ...accepted, prompt: 'accept', covers: [2], independentCoverage: [2], novelCoverage: [] }
+          return {
+            ...accepted, prompt: 'accept', covers: [2], independentCoverage: [2], novelCoverage: [],
+            origins: files ? [csvOrigin(2)] : [],
+          }
         }),
     })
     if (files) run.fileTask = csvTask('001')
@@ -1200,7 +1208,10 @@ for (const attached of [false, true]) {
         jobs: [],
         methods: [],
         applications: [],
-        files: [{ id: 'out', name: 'out.txt', content: 'MANUAL' }],
+        files: [
+          { id: 'out', name: 'out.txt', content: 'MANUAL' },
+          { id: 'in', name: 'items.csv', content: 'x\n1' },
+        ],
       }
       const tool = caseTool(
         run,
@@ -1217,7 +1228,9 @@ for (const attached of [false, true]) {
         'fixture',
       )
       const conditionIds = ['C1']
-      const proposals = [{}, { prompt: prompts[1] }, { prompt: prompts[2], outputFiles: ['out'] }]
+      const inputFiles = attached ? ['in'] : []
+      await assert.rejects(tool.execute({ purpose: 'missing', conditionIds, prompt: prompts[1] }), /inputFiles/)
+      const proposals = [{}, { prompt: prompts[1], inputFiles }, { prompt: prompts[2], inputFiles, outputFiles: ['out'] }]
       for (const [i, proposal] of proposals.entries()) {
         const result = (await tool.execute({ purpose: 'case ' + i, conditionIds, ...proposal })) as {
           check: Check
@@ -1231,6 +1244,7 @@ for (const attached of [false, true]) {
         purpose: 'repeat',
         conditionIds,
         prompt: 'PRIVATE reworded',
+        inputFiles,
         outputFiles: ['out'],
       })) as { error: string }
       assert.match(rejected.error, /复用/)

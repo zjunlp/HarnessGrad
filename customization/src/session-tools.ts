@@ -11,12 +11,14 @@ export type SessionInput = Omit<DecisionInput, 'tool'> & {
   tools: AgentTool[]
   finish: string
   isDone: () => boolean
+  onToolRejection?: (hint: string) => void
   onModelActivity?: (phase: ModelActivity) => void
 }
 
 export type WorkerEvent =
   | { kind: 'tool'; name: string; args: Record<string, unknown> }
   | { kind: 'usage'; usage: DecisionUsage }
+  | { kind: 'rejected'; hint: string }
   | { kind: 'model'; phase: ModelActivity }
 
 export type ToolResponse = { done: boolean; output: string }

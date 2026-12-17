@@ -111,8 +111,16 @@ export function readScoring(input: unknown): ScoringPlan {
       text(kind) && ['text', 'bytes', 'csv', 'json', 'model', 'python'].includes(kind),
       id + ' 评分方法无效。',
     )
-    const properties = ['kind', 'id', 'requirement', 'path']
+    const properties = ['kind', 'id', 'requirement', 'path', 'requiredFiles']
     check(path === undefined || key(path), id + ' 文件路径无效。')
+    if (item.requiredFiles !== undefined)
+      check(
+        Array.isArray(item.requiredFiles) &&
+          item.requiredFiles.length &&
+          item.requiredFiles.every(key) &&
+          new Set(item.requiredFiles).size === item.requiredFiles.length,
+        id + ' 的 requiredFiles 应声明不重复的交付文件路径。',
+      )
     if (kind === 'python') {
       fields(item, [...properties, 'script', 'params', 'trace', 'metric', 'modules'], id)
       check(
@@ -188,8 +196,21 @@ export function bindScoring(
     if (item.path !== undefined)
       check(
         task.fileTask && deliveryPaths(task.fileTask).includes(item.path),
-        item.id + ' 只能检查声明过的交付文件。',
+        item.id + ' 的 path 只能检查声明过的交付文件。',
       )
+    for (const path of item.requiredFiles ?? []) {
+      check(
+        task.fileTask && deliveryPaths(task.fileTask).includes(path),
+        item.id + ' 的 requiredFiles 引用了未声明的交付文件。',
+      )
+      check(
+        item.kind === 'python' || item.path === path,
+        item.id +
+          ' 的 requiredFiles 与实际读取对象不符。当前只读取' +
+          (item.path ? '文件 ' + item.path : '正文') +
+          '，跨文件核对可使用 python。',
+      )
+    }
     if (item.kind !== 'python' && !item.path && task.fileTask?.reply === 'forbidden')
       throw new SubmissionIssue(item.id + ' 禁止正文的任务不能要求核对回答正文。')
     if (item.kind !== 'python')
@@ -206,13 +227,86 @@ export function bindScoring(
   return plan
 }
 
-export function validateControls(criteria: Criterion[], samples: Control[]) {
+type Task = Pick<Check, 'scoring' | 'fileTask'> & Partial<Check>
+export const inventory = { id: '@delivery', kind: 'files', requirement: '交付文件清单' } as const
+export const aggregate = { id: 'Q1', kind: 'files', requirement: '整份交付' } as const
+export type Method = Criterion | typeof inventory | typeof aggregate
+
+export function implicit(check: Task): Criterion[] {
+  const items =
+    !check.fileTask && check.match === 'rubric' && check.requirements?.length
+      ? check.requirements
+      : [check.purpose ?? '正文']
+  return items.map((requirement, i) => ({
+    id: 'Q' + (i + 1),
+    requirement,
+    kind: check.match === 'exact' && !check.fileTask ? 'text' : 'model',
+    expected: check.expected,
+  }))
+}
+
+export function fileChecks(task: Task, plan?: ScoringPlan): Criterion[] {
+  const files = task.fileTask
+  if (!files) return []
+  return Object.keys(files.outputs).flatMap((path) => {
+    if (!Object.hasOwn(files.evaluators ?? {}, path) && plan?.criteria.some((m) => m.path === path)) return []
+    return [
+      {
+        id: '@file:' + path,
+        path,
+        requirement: path,
+        expected: files.outputs[path],
+        ...fileEvaluator(path, files.evaluators?.[path], files.encodings?.[path]),
+      },
+    ]
+  })
+}
+
+export function wholeDelivery(task: Task) {
+  return !!task.fileTask && !task.scoring && (!!deliveryPaths(task.fileTask).length || !task.expected?.trim())
+}
+
+export function controlMethods(task: Task): Method[] {
+  const criteria = task.scoring?.criteria ?? (wholeDelivery(task) ? [aggregate] : implicit(task))
+  return task.fileTask ? [...criteria, ...fileChecks(task, task.scoring), inventory] : criteria
+}
+
+export function reads(method: Method, paths: string[]) {
+  if (method.kind === 'files')
+    return method.id === 'Q1'
+      ? ['inventory', 'reply', ...paths.map((path) => 'artifact:' + path)]
+      : ['inventory', 'reply']
+  if (method.kind === 'python')
+    return [
+      'prompt',
+      'inputs',
+      'output',
+      'inventory',
+      ...paths.map((path) => 'artifact:' + path),
+      ...(method.trace ? ['executions'] : []),
+    ]
+  return [...(method.kind === 'model' ? ['prompt'] : []), method.path ? 'artifact:' + method.path : 'output']
+}
+
+export function scoringInputs(check: Task) {
+  const paths = check.fileTask ? deliveryPaths(check.fileTask) : []
+  return {
+    deliveryPaths: paths,
+    methods: controlMethods(check).map((method) => ({
+      id: method.id,
+      reads: reads(method, paths),
+    })),
+  }
+}
+
+export function validateControls(criteria: Method[], samples: Control[]) {
   const methods = new Map(criteria.map((c) => [c.id, c]))
   for (const test of samples) {
     for (const id of Object.keys(test.expected)) {
       const method = methods.get(id)
       check(method, '评分检查引用了未知判项 ' + id + '。')
-      if (test.values && Object.hasOwn(test.values, id)) check(method.metric, id + ' 未声明指标。')
+      if (test.values && Object.hasOwn(test.values, id))
+        check(method.kind !== 'files' && method.metric, id + ' 未声明指标。')
     }
   }
   for (const method of criteria) {

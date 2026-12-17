@@ -1,3 +1,4 @@
+import { checkTrace, failingCommand } from './trace-fixture.ts'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
@@ -108,10 +109,11 @@ test('concurrent native Codex runs isolate the same prompt, exposing only the in
   })
   input.model.thinkingLevel = 'max'
   const [baseline, candidate] = await Promise.all([runActor(input), runActor({ ...input, skill })])
-  assert.deepEqual(baseline, { output: '未知', skillRead: null })
+  const usage = { input: 14, output: 4, reportedRequests: 2, requests: 2 }
+  assert.deepEqual(baseline, { output: '未知', skillRead: null, usage })
   // This compound shell script returns the body but does not provide a
   // verifiable single-file read receipt.
-  assert.deepEqual(candidate, { output: '琥珀色', skillRead: false })
+  assert.deepEqual(candidate, { output: '琥珀色', skillRead: false, usage })
   assert.equal(requests.length, 4)
   const first = requests.filter(({ payload }) => !payload.includes('function_call_output'))
   assert.equal(first.length, 2)
@@ -219,12 +221,17 @@ test('Codex keeps a declared file as unconfirmed when the final stream is interr
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     res.end('event: response.created\ndata: {"type":"response.created","response":{"id":"partial"}}\n\n')
   })
-  await assert.rejects(runActor({ ...input, files: { inputs: {}, outputs: ['report.txt'] } }), error => {
+  const traces: import('../src/diagnosis-contract.ts').ExecutionTrace[] = []
+  await assert.rejects(runActor({
+    ...input, files: { inputs: {}, outputs: ['report.txt'] }, onTrace: trace => traces.push(trace),
+  }), error => {
     assert.ok(error instanceof UnconfirmedArtifacts)
     assert.deepEqual(error.files.artifacts, { 'report.txt': '42' })
     assert.ok(!('output' in error))
     return true
   })
+  assert.equal(traces[0].capture, 'partial')
+  assert.deepEqual(traces[0].usage, { input: 7, output: 2, reportedRequests: 1, requests: 2 })
 })
 
 test('reject ambiguous bundles, unsafe attachments and arbitrary binary overrides before acting', async t => {
@@ -247,6 +254,7 @@ test('empty bundle is a clean baseline and exact answer whitespace is preserved'
   const { input, requests } = await fixture(t, res => reply(res, answer))
   assert.deepEqual(await runActor({ ...input, skills: [] }), {
     output: answer, skillRead: null, skillReads: [], commands: [],
+    usage: { input: 7, output: 2, reportedRequests: 1, requests: 1 },
   })
   assert.doesNotMatch(requests[0].payload, /SKILL\.md/)
 })
@@ -464,4 +472,10 @@ test('reading or mentioning a script cannot count as running it', native, async 
   ])
   assert.deepEqual(labels, ['shell', 'cat', 'python3', 'python3', 'python3', 'python3', 'python3', 'python3'])
   assert.doesNotMatch(activities.join(''), /check\.py/)
+})
+
+test('Codex records the failed tool even when the task finishes', native, async t => {
+  const { input } = await fixture(t, (res, payload) =>
+    reply(res, '已完成。', payload.includes('function_call_output') ? undefined : failingCommand))
+  await checkTrace(input, 'codex', runActor)
 })

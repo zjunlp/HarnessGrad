@@ -8,6 +8,9 @@ import {
 } from './project-journal.ts'
 import { recoverInterrupted } from './execution.ts'
 import { migrate } from './migrations.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -41,8 +44,14 @@ function publicDigest(run: Run, comparison: number) {
 export class Records {
   private db: DatabaseSync
   private updates = new EventEmitter()
+  readonly environmentRoot: string
+  private readonly transient: boolean
   constructor(path: string) {
     this.db = new DatabaseSync(path)
+    this.transient = path === ':memory:' || path === ''
+    this.environmentRoot = this.transient
+      ? mkdtempSync(join(tmpdir(), 'hg-environments-'))
+      : join(dirname(resolve(path)), 'environments')
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;')
       migrate(this.db, [
@@ -672,6 +681,7 @@ export class Records {
   }
   close() {
     this.db.close()
+    if (this.transient) rmSync(this.environmentRoot, { recursive: true, force: true })
   }
 }
 

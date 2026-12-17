@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test'
 import type { Run } from '../contract.ts'
 import { preparation, prepareAcceptance, verifyAcceptance } from '../src/acceptance.ts'
 import { createPlan } from '../src/case-plan.ts'
+import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { runSession } from '../src/planner.ts'
 import { requirementLink } from '../src/protocol.ts'
 
@@ -389,4 +390,60 @@ test('real Pi can save one opinion before its final summary and sees the time le
   assert.equal(ctx.run.coverage?.[0].status, 'missing')
   assert.match(logs.join('\n'), /已保存 1\/1 项验收意见/)
   assert.doesNotMatch(logs.join('\n'), /没有新的样例|仍待补测|编号/)
+})
+
+test('Pi can repair a nested scorer error from the receipt without retransmitting the case', realPi, async (t) => {
+  const calls: Call[] = [
+    { name: 'add_conditions', args: { conditions: [condition] } },
+    { name: 'plan_cases', args: { plan } },
+    {
+      name: 'run_case',
+      args: {
+        purpose: group.purpose, conditionIds: ['C1'], planId: 'V1',
+        prompt: '请输出编号 00072。', expected: '00072', match: 'exact',
+        scoring: { criteria: [{ id: 'number', kind: 'typo', expected: '00072', requirement: 'C1' }] },
+      },
+    },
+    {
+      name: 'update_case',
+      args(body) {
+        const { task, issue, revision } = toolResult(body, 2)
+        assert.equal(issue.path, 'scoring.criteria.0.kind')
+        return { case: task, baseRevision: revision, set: { [issue.path]: 'text' } }
+      },
+    },
+    {
+      name: 'submit_assessment',
+      args(body) {
+        const { proof, revision } = toolResult(body, 3)
+        assert.equal(revision, 2)
+        return { results: [{ id: 'C1', status: 'failed', proofIds: [proof.id], reason: '丢失前导零。' }] }
+      },
+    },
+  ]
+  const { ctx, bodies } = await loopback(t, calls)
+  Object.assign(ctx.run, {
+    stage: 'validating', selectedAttempt: 1, comparisons: [],
+    trialPlan: createPlan({ rationale: '逐字核对编号', items: [group] }),
+  })
+  let reviewed = 0
+  await verifyAcceptance(ctx, {
+    async checkIndependent({ check, requirements }) {
+      reviewed++
+      assert.equal(check?.scoring?.criteria[0].kind, 'text')
+      return {
+        kind: 'validation', source: 'agent', check: check!,
+        review: { status: 'accept', reason: '核实编号。', covers: requirements },
+      }
+    },
+    async execute(row) {
+      row.original = { output: '00072', skillRead: null, durationMs: 1 }
+      row.candidate = { output: '72', skillRead: true, durationMs: 1 }
+      await prepareGrading(row, ctx.request)
+      ;[row.originalVerdict, row.candidateVerdict] = await evaluateAnswers(row, ['original', 'candidate'], ctx.request)
+    },
+  })
+  checkAcceptanceTurns(bodies, calls)
+  assert.equal(reviewed, 1)
+  assert.equal(ctx.run.acceptance?.conditions[0].status, 'failed')
 })
