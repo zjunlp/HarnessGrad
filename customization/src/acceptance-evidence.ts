@@ -7,6 +7,7 @@ import {
   type AcceptanceCondition,
 } from './acceptance-contract.ts'
 import type { RequirementCoverage } from './evaluation-contract.ts'
+import { planGaps } from './case-plan.ts'
 import { effectiveStatus } from './assessment-score.ts'
 import { independentCases, independentRequirements, needsReplacement } from './evidence-overlap.ts'
 import { caseKey } from './records.ts'
@@ -103,6 +104,11 @@ export function workspace(run: Run, prepare: boolean): AcceptanceSpace {
           ...condition,
           status: 'missing',
         })) ?? [],
+      ...(last?.casePlan && { casePlan: {
+        rationale: last.casePlan.rationale,
+        items: structuredClone(last.casePlan.items),
+        ...(!last.casePlan.items.length && {stopReason: last.casePlan.stopReason}),
+      } }),
       notes: [...(last?.notes ?? [])],
       resources: structuredClone(last?.resources),
       proofs: [],
@@ -623,12 +629,17 @@ export function assessConditions(
 
 export function acceptanceCoverage(run: Run, space: AcceptanceSpace): RequirementCoverage[] {
   const scope = evidenceScope(run, space)
+  const gaps = space.casePlan && planGaps(space.casePlan, run.comparisons ?? [], space.candidate, space)
   const groups = Map.groupBy(space.conditions, (c) =>
     c.requirementVersion ?? JSON.stringify([c.source ?? 'goal', c.requirement]),
   )
   return [...groups.values()].map((conditions) => {
     const { requirement, source, requirementId, requirementVersion, authorityQuote } = conditions[0]
-    const statuses = conditions.map(scope.currentStatus)
+    const statuses = conditions.map(condition => {
+      if (gaps?.failed.has(condition.id)) return 'failed'
+      const status = scope.currentStatus(condition)
+      return status === 'passed' && (gaps?.conditions.has(condition.id) || gaps?.unstable.has(condition.id)) ? 'unverified' : status
+    })
     const kinds = [...new Set(conditions.map((c) => c.kind ?? 'behavior'))]
     const checks = [
       ...new Set(

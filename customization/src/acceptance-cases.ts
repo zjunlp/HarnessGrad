@@ -12,6 +12,7 @@ import { readScoring } from './evaluation/plan.ts'
 import { researchSecret } from './research-privacy.ts'
 import { evidenceIds, evidenceSelection } from './research-review.ts'
 import { privateContent } from './planner-data.ts'
+import { awaitingPlan, plannedCase, privateProgress } from './private-plan.ts'
 import { NeedsClarification } from './checks.ts'
 import { SubmissionIssue, type AgentTool } from './planner.ts'
 import { CheckIssue, type trials } from './trials.ts'
@@ -123,13 +124,17 @@ export function caseTool(
   return {
     name: 'run_case',
     description:
+      '已登记计划时须给 planId，同组多个独立输入用 sample 指定序号。重试同一序号沿用原目的、条件和任务。已执行但未覆盖计划条件时可写 replacementReason 换题，旧结果仍保留。' +
       '在锁定的版本上执行独立任务。只给 purpose、conditionIds 时委托独立会话设计输入并推导答案。也可自己给输入，由看不到候选和答卷的独立会话推导结果，或连同独立核算的期望一起提交。文本题给 prompt，自拟期望时另给 match 和原样 expected 或 expectedFile（文件编号）。自拟 exact 仅作建议，事前依据未明确要求逐字匹配时改用 rubric。文件题可给新题面 prompt 或同名 inputFiles（文件编号数组），省略的部分沿用首例。没有输入文件时给新题面。自拟交付时另给 outputFiles，沿用既有路径及判据。独立验题通过才执行。沿用同一目的和条件重试只补未完成的步骤。已执行结果不可覆盖。自行提交完整题面及预期时可附 scoring，requirement 填已登记的 behavior 条件编号。\n' +
       '可用 deliverables 指定本题交付路径，reply 说明是否提交正文。只读附件后回答时 deliverables 填 []，expected 为正文判据。仅交付路径也可按 path 设计评分方案。\n' + scoringInstructions,
     parameters: {
       type: 'object',
-      required: ['purpose', 'conditionIds'],
+      required: ['purpose', 'conditionIds', ...(space.casePlan || awaitingPlan(run, space) ? ['planId'] : [])],
       additionalProperties: false,
       properties: {
+        planId: { ...str, description: 'plan_cases 返回的验收组编号。' },
+        sample: { type: 'integer', minimum: 1, description: '本组第几个不同输入，从 1 开始。count 大于 1 时必填。' },
+        replacementReason: { ...str, description: '仅在该序号已执行但覆盖不足时，说明应另出新题的依据。' },
         purpose: str,
         conditionIds: {
           ...ids,
@@ -160,12 +165,14 @@ export function caseTool(
       )
       const controls = space.conditions.filter((c) => conditionIds.includes(c.id))
       const rows = run.comparisons!
-      let task = space.cases.find(
-        (t) =>
-          t.purpose === purpose &&
-          t.conditionIds.length === controls.length &&
-          t.conditionIds.every((id) => conditionIds.includes(id)),
-      )
+      const planned = plannedCase(run, space, a, conditionIds)
+      const sameTask = (t: AcceptanceSpace['cases'][number]) =>
+        t.purpose === purpose &&
+        t.conditionIds.length === controls.length &&
+        t.conditionIds.every((id) => conditionIds.includes(id))
+      let task = planned ? planned.task : space.cases.find(sameTask)
+      if (task && !sameTask(task))
+        throw new CheckIssue('该样本已有任务，请沿用原目的和条件。补测新场景请先用 addition 追加。')
       const submission = submitted(run, space, purpose, a)
       const check = submission && 'expected' in submission ? submission : undefined
       const input = submission && !('expected' in submission) ? submission : undefined
@@ -204,10 +211,10 @@ export function caseTool(
             input.reply !== prior.fileTask?.reply ||
             !isDeepStrictEqual(input.deliverables, prior.fileTask?.deliverables)))
         )
-          throw new CheckIssue('此目的下的任务已执行。修改了输入、期望或评分方案时，请另写目的并重新验题。')
+          throw new CheckIssue('此目的下的任务已执行。修改了输入、期望或评分方案时，请另选未测样本并重新验题。')
       }
       if (!task) {
-        task = { id: 'T' + (space.cases.length + 1), purpose, conditionIds, draft: {} }
+        task = { id: 'T' + (space.cases.length + 1), ...planned?.binding, purpose, conditionIds, draft: {} }
         space.cases.push(task)
       }
       if (!task.comparison) {
@@ -216,8 +223,12 @@ export function caseTool(
         log('正在独立核对输入、预期结果及实际覆盖的条件。')
         let row: Comparison
         try {
+          // Only input characteristics go to the task writer, never the
+          // expected observation or the reason for adding a private group.
           row = await runner.checkIndependent({
-            purpose,
+            purpose: planned && planned.group.purpose !== purpose
+              ? planned.group.purpose + '\n本次输入还需满足' + purpose
+              : purpose,
             prior: rows.map((c) => c.check),
             draft: task.draft,
             // The author names the focus. Review all applicable constraints
@@ -234,6 +245,7 @@ export function caseTool(
           log('独立任务仍待核对，已保留其他验收结果。')
           return {
             error: task.error,
+            ...privateProgress(run, space),
             stage: task.draft.stage,
             task: task.id,
             input: task.draft.input,
@@ -242,6 +254,11 @@ export function caseTool(
           }
         }
         signal.throwIfAborted()
+        if (planned) {
+          row.planId = planned.binding.planId
+          row.planSample = planned.binding.planSample
+          if (planned.group.method === 'selected') row.candidateOnly = true
+        }
         task.comparison = rows.push(row)
         log('新任务已通过独立验题，开始执行。')
       }
@@ -251,7 +268,9 @@ export function caseTool(
       signal.throwIfAborted()
       recordResults(run, space, { comparison: task.comparison, operationId: currentActivity()?.operationId })
       const index = proofIndex(run, space)
-      const proof = index.find((p) => p.kind === 'comparison' && p.comparison === task.comparison)!
+      const proof = index.find((p) => p.kind === 'comparison' && p.comparison === task.comparison)
+      const feedback = privateProgress(run, space)
+      if (!proof) return { error: '该样本尚无实测判定，请继续原任务。', task: task.id, ...feedback }
       const unresolved = new Set(
         index.flatMap((p) => [...(p.unresolvedFor ?? []), ...(p.replacementFor ?? [])]),
       )
@@ -261,6 +280,10 @@ export function caseTool(
           ...(p.failedFor ?? []),
         ]),
       )
+      // A first pass can settle the opinion on a condition while the group
+      // still needs additional distinct inputs or an explicit stability check.
+      for (const id of feedback.remainingPlanConditions ?? []) settled.delete(id)
+      for (const id of feedback.unstableConditions ?? []) settled.delete(id)
       // Let the private evaluator localize a failed text check in the same
       // turn. File contents and execution details stay behind inspect_execution.
       const output = (space.candidate ? row.candidate : row.original)?.output
@@ -273,6 +296,7 @@ export function caseTool(
       log('独立任务已完成，返回实际覆盖情况。')
       return {
         proof,
+        ...feedback,
         task: task.id,
         check: row.check,
         ...(row.grading && { grading: row.grading }),

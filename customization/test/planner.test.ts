@@ -374,6 +374,11 @@ test(
         createdAt: 1,
         updatedAt: 2,
         activities: [],
+        trialPlan: {
+          rationale: 'Ordinary requests and prefix exceptions',
+          items: [{ id: 'P1', capability: 'Identifiers', purpose: 'Leading zeros', evidence: 'Literal order',
+            category: 'targeted', method: 'paired', count: 2 }],
+        },
         validation: { prompt: 'PRIVATE-TASK', expected: 'PRIVATE-ANSWER' },
         comparisons: [
           {
@@ -396,6 +401,8 @@ test(
     assert.equal(requests.length, 1)
     const { payload } = requests[0]
     assert.match(payload, /需要保留订单号开头的零/)
+    assert.match(payload, /Ordinary requests and prefix exceptions/)
+    assert.match(payload, /plannedCalls/)
     assert.doesNotMatch(payload, /PRIVATE-/)
     assert.deepEqual(
       JSON.parse(payload).tools.map((tool: { function: { name: string } }) => tool.function.name),

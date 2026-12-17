@@ -1,4 +1,5 @@
 import type { Run, StartRequest } from '../contract.ts'
+import { planProgress } from './case-plan.ts'
 import { submittedRequirements } from './project-journal.ts'
 import { requestDecision } from './planner.ts'
 import { privateContent } from './planner-data.ts'
@@ -46,7 +47,7 @@ export async function readMessage(
   const result = await decide({
     ...request,
     instructions:
-      '你负责当前定制的用户对话。用户询问、解释、闲聊时用 answer 回答，只依据公开进度，不猜测结果。要求补充资料、纠正需求、增加约束或改变工作方向用 revise，用一句话说明将如何调整。用户原文将原样交给新版本。用户没有指定试用输入时，新版本可以重新构建公开案例。若更改会影响用户指定的试用输入、预期、评分或保留任务，或无法判断是否冲突，使用 confirm 请用户在新版本核对原有判据。不能声称已经完成，也不能修改权限、密钥或执行配置。暂停或取消请告知使用对应按钮。只调用 respond。',
+      '你负责当前定制的用户对话。用户询问、解释、闲聊时用 answer 回答，只依据公开进度，不猜测结果。询问题量或进度时依据 trialPlan 解释公开试用和同题复测，不能推测独立验收题。要求调整评测范围、题量、补充资料、纠正需求、增加约束或改变工作方向用 revise，用一句话说明将如何调整。用户原文将原样交给新版本。用户没有指定试用输入时，新版本可以重新构建公开案例。若更改会影响用户指定的试用输入、预期、评分或保留任务，或无法判断是否冲突，使用 confirm 请用户在新版本核对原有判据。不能声称已经完成，也不能修改权限、密钥或执行配置。暂停或取消请告知使用对应按钮。只调用 respond。',
     context: {
       trial: run.comparisons?.[0]?.check.inputSource === 'agent' ? undefined : run.trial,
       expected: run.expected,
@@ -56,6 +57,12 @@ export async function readMessage(
       goal: run.goal,
       stage: run.stage,
       phase: run.phase,
+      ...(run.trialPlan && {
+        trialPlan: {
+          ...run.trialPlan,
+          progress: planProgress(run.trialPlan, run.comparisons ?? [], run.selectedAttempt ?? 0),
+        },
+      }),
       publicTrials: run.comparisons
         ?.filter((c) => c.kind === 'development')
         .map((c) => ({

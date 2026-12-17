@@ -21,6 +21,20 @@ import { Workflow } from '../src/workflow.ts'
 const goal = '按书店规则分流，补寄用 E4，自取用 L2，只输出代码，逐字一致，无额外空白和换行。'
 const trial = '按书店规则分流：申请补寄。'
 const holdout = '按书店规则分流：顾客周五自取。'
+const publicPlan = {
+  rationale: '用用户提供的一条请求对照两版，先检查常见业务。',
+  items: [{
+    capability: '按书店规则分流', purpose: '处理补寄请求。', evidence: '逐字比较输出代码和空白字符。',
+    category: 'routine', method: 'paired', count: 1,
+  }],
+}
+const privatePlan = {
+  rationale: '公开案例只涉及补寄，另用一条自取请求排除固定返回同一代码的实现。',
+  items: [{
+    capability: '按书店规则分流', purpose: '核对自取请求能否避开补寄分支。', evidence: '对照两版的实际返回值与自取规则。',
+    category: 'targeted', method: 'paired', count: 1, conditionIds: ['C1'],
+  }],
+}
 const skill = {
   name: 'shop-route',
   description: '为书店售后请求选择内部处理代码。',
@@ -99,6 +113,10 @@ function reply(res: ServerResponse, model: string, step: number, action: Call | 
   res.end()
 }
 
+function preparingAcceptance(body: Payload) {
+  return body.tools.some(t => t.name === 'add_conditions') && !body.tools.some(t => t.name === 'run_case')
+}
+
 function plan(body: Payload, mcp: boolean): Call {
   const review = body.tools.find((t) => t.name === 'submit_task_review')
   if (review)
@@ -125,8 +143,10 @@ function plan(body: Payload, mcp: boolean): Call {
   assert.ok(outputs.length < 3)
   if (body.tools.some((t) => t.name === 'prepare_trial')) {
     assert.ok(!JSON.stringify(body).includes(holdout))
-    if (!outputs.length) return { name: 'prepare_trial', args: {} }
+    assert.ok(!JSON.stringify(body).includes(privatePlan.items[0].purpose))
+    if (!outputs.length) return { name: 'prepare_trial', args: { plan: publicPlan } }
     if (outputs.length === 1) {
+      assert.equal(outputs[0].planId, 'P1')
       assert.equal(outputs[0].verdict.status, 'fail')
       return {
         name: 'propose_candidate',
@@ -140,39 +160,42 @@ function plan(body: Payload, mcp: boolean): Call {
     assert.equal(outputs[1].verdict.status, 'pass')
     return { name: 'finish', args: { candidate: outputs[1].candidate, reason: '候选通过公开案例。' } }
   }
-  assert.ok(body.tools.some((t) => t.name === 'run_case'))
-  if (!outputs.length)
-    return {
+  assert.ok(body.tools.some((t) => t.name === 'submit_assessment'))
+  if (preparingAcceptance(body)) {
+    if (!outputs.length) return {
       name: 'add_conditions',
-      args: {
-        conditions: [
-          {
-            requirement: goal,
-            kind: 'behavior',
-            description: '按处理方式输出代码。',
-            method: '核对另一种业务类型。',
-          },
-        ],
-      },
+      args: { conditions: [{
+        requirement: goal, kind: 'behavior', description: '按处理方式输出代码。', method: '核对另一种业务类型。',
+      }] },
     }
-  const id = outputs[0].conditions[0].id
-  if (outputs.length === 1)
+    assert.equal(outputs.length, 1)
+    assert.equal(outputs[0].conditions[0].id, 'C1')
+    return { name: 'submit_assessment', args: { summary: '已准备独立分流检查。', plan: privatePlan } }
+  }
+  assert.ok(body.tools.some((t) => t.name === 'run_case'))
+  assert.ok(JSON.stringify(body.input).includes(privatePlan.items[0].purpose))
+  if (!outputs.length)
     return {
       name: 'run_case',
       args: {
-        conditionIds: [id],
+        planId: 'V1',
+        conditionIds: ['C1'],
         purpose: '检查自取分支。',
         prompt: holdout,
         expected: 'L2',
         match: 'exact',
       },
     }
-  const { proof } = outputs[1]
+  assert.equal(outputs.length, 1)
+  const { proof, progress } = outputs[0]
   assert.equal(proof.status, 'pass')
+  assert.deepEqual(proof.passedFor, ['C1'])
+  assert.deepEqual(progress.items[0].comparisons, [proof.comparison])
+  assert.equal(progress.remaining, 0)
   return {
     name: 'submit_assessment',
     args: {
-      results: [{ id, status: 'passed', proofIds: [proof.id], reason: '自取代码正确。' }],
+      results: [{ id: 'C1', status: 'passed', proofIds: [proof.id], reason: '自取代码正确。' }],
     },
   }
 }
@@ -295,7 +318,8 @@ function exercise(harness: Harness, mcp: boolean) {
         }
         assert.equal(body.reasoning?.effort, actor ? 'max' : 'medium')
         const action = actor ? (mcp ? mcpAnswer(body, harness) : answer(body)) : plan(body, mcp)
-        calls.push(typeof action === 'string' ? 'answer' : actor && mcp ? 'mcp' : action.name)
+        const name = typeof action === 'string' ? 'answer' : actor && mcp ? 'mcp' : action.name
+        calls.push(!actor && preparingAcceptance(body) ? 'preparation.' + name : name)
         reply(res, body.model, calls.length, action)
       } catch (error) {
         t.diagnostic(String(error))
@@ -323,6 +347,7 @@ function exercise(harness: Harness, mcp: boolean) {
       HG_BWRAP_BIN: env.HG_BWRAP_BIN,
       HG_CONSOLE_HARNESS_INSTALL_ROOT: env.HG_CONSOLE_HARNESS_INSTALL_ROOT,
       HG_CUSTOMIZATION_PI_BIN: env.HG_CUSTOMIZATION_PI_BIN,
+      HG_CUSTOMIZATION_PYTHON: env.HG_CUSTOMIZATION_PYTHON,
       HG_CUSTOMIZATION_RESEARCH: 'off',
       HG_CUSTOMIZATION_TIMEOUT_SECONDS: '75',
       HG_CUSTOMIZATION_PI_WIRE_API: 'openai-responses',
@@ -374,14 +399,18 @@ function exercise(harness: Harness, mcp: boolean) {
       })
       const run = records.get(id)!
       assert.equal(run.stage, 'ready', JSON.stringify({ calls, error: run.error, steps: run.steps }))
+      // The background preparation can interleave with the author's session.
+      // Check both sequences in full without assuming their relative timing.
+      const planner = calls.filter(name => !['answer', 'exec_command', 'read', 'skill', 'mcp'].includes(name))
+      assert.deepEqual(planner.filter(name => name.startsWith('preparation.')),
+        ['preparation.add_conditions', 'preparation.submit_assessment'])
       assert.deepEqual(
-        calls.filter((name) => !['answer', 'exec_command', 'read', 'skill', 'mcp'].includes(name)),
+        planner.filter(name => !name.startsWith('preparation.')),
         [
           'prepare_trial',
           'submit_task_review',
           'propose_candidate',
           'finish',
-          'add_conditions',
           'run_case',
           'submit_task_review',
           'submit_assessment',
@@ -391,6 +420,9 @@ function exercise(harness: Harness, mcp: boolean) {
       assert.equal(run.actorThinkingLevel, 'max')
       assert.equal(run.decision, 'recommend')
       assert.equal(run.acceptance?.status, 'completed')
+      assert.deepEqual(run.trialPlan?.items, [{ id: 'P1', ...publicPlan.items[0] }])
+      assert.deepEqual(run.acceptance.casePlan?.items, [{ id: 'V1', ...privatePlan.items[0] }])
+      assert.deepEqual(run.comparisons?.map(row => [row.planId, row.planSample]), [['P1', 1], ['V1', 1]])
       const condition = run.acceptance.conditions[0]
       assert.equal(condition.status, 'passed')
       const proof = run.acceptance.proofs.find((p) => p.comparison === 2)

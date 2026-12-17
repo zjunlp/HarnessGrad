@@ -50,6 +50,10 @@ function check(row: Comparison) {
     ...files(row.check.fileTask),
     ...answer(row.original),
     ...answer(row.candidate),
+    ...(row.repetitions ?? []).flatMap((repeat) => [
+      ...answer(repeat.original), ...answer(repeat.candidate),
+      repeat.originalVerdict?.reason, repeat.candidateVerdict?.reason, repeat.error,
+    ]),
     row.review?.reason,
     row.originalVerdict?.reason,
     row.candidateVerdict?.reason,

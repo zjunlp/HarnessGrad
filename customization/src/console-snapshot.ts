@@ -1,3 +1,4 @@
+import { planProgress } from './case-plan.ts'
 import type { AcceptanceCase, Comparison, Run, Verdict } from '../contract.ts'
 import type { GradingRecord } from './evaluation/types.ts'
 import type { AcceptanceCheck, AcceptanceSpace } from './acceptance-contract.ts'
@@ -149,7 +150,25 @@ function acceptanceReport(
 ) {
   if (!space) return
   const { candidate, startedAt, updatedAt, status, conditions, proofs, cases } = space
-  const header = { candidate, startedAt, updatedAt, status, progress: progress(space, rows) }
+  const plan = space.casePlan
+  const counts = plan && planProgress(plan, rows, candidate, space)
+  const label = (value: string) => safeText(value, space, runtime, rejected) ? value : ''
+  const header = {
+    candidate, startedAt, updatedAt, status, progress: progress(space, rows),
+    ...(plan && counts && {
+      casePlan: released(run, space)
+        ? {
+            rationale: label(plan.rationale),
+            ...(plan.stopReason && { stopReason: label(plan.stopReason) }),
+            items: plan.items.map(item => ({
+              ...item, capability: label(item.capability), purpose: label(item.purpose),
+              evidence: label(item.evidence), ...(item.reason && { reason: label(item.reason) }),
+            })),
+            progress: counts,
+          }
+        : { rationale: '', items: [], progress: { ...counts, items: undefined } },
+    }),
+  }
   if (!released(run, space)) {
     return {
       ...header,
@@ -248,9 +267,11 @@ export function comparisonSnapshot(row: Comparison, full: boolean): Comparison {
     review,
     grading,
     revisions,
+    repetitions,
     ...fields
   } = row
   const result: Comparison = { ...fields, check }
+  if (repetitions) result.repetitions = repetitions.map(repeat => comparisonSnapshot(repeat, full))
   if (scoring) {
     result.originalVerdict = customVerdict(row.originalVerdict)
     result.candidateVerdict = customVerdict(row.candidateVerdict)
@@ -317,6 +338,9 @@ export function consoleSnapshot(run: Run, runtime: Runtime) {
   if (!full && run.stage !== 'failed' && run.stage !== 'paused') delete view.assessment
   const project = (row: Comparison) => comparisonSnapshot(row, full)
   view.unmeasuredProbes = run.unmeasuredProbes?.map(project)
+  if (run.trialPlan) view.trialPlan = {
+    ...run.trialPlan, progress: planProgress(run.trialPlan, run.comparisons ?? [], run.selectedAttempt ?? 0),
+  }
   view.comparisons = run.comparisons?.map(project)
   const hasValidation = (rows?: Comparison[]) => rows?.some((row) => row.kind === 'validation')
   const withheld =

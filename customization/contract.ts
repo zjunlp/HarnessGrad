@@ -242,6 +242,8 @@ export interface Check {
 }
 type GradeEvidence = { source: 'answer' | 'expected'; lines: number[] }
 export interface Verdict {
+  // Completed trial requested without a grader. An inconclusive grade is different.
+  ungraded?: true
   version?: string
   initialFindings?: Verdict['findings']
   evidence?: GradeEvidence
@@ -269,6 +271,10 @@ export interface TaskReview {
   reason: string
 }
 export interface Comparison {
+  planId?: string
+  planSample?: number
+  // Fresh selected-side executions for the same input, excluded from case totals.
+  repetitions?: Comparison[]
   candidateOnly?: boolean
   executionIds?: Partial<Record<'original' | 'candidate', string>>
   grading?: GradingRecord
@@ -385,6 +391,7 @@ export interface ManualRegrade {
   candidateVerdict?: Verdict
 }
 export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersion'> {
+  trialPlan?: import('./src/case-plan-contract.ts').CasePlan
   responseDigest?: string
   conversation?: import('./src/project-contract.ts').Conversation
   executionHistory?: import('./src/project-contract.ts').Execution[]
@@ -436,7 +443,7 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   researchCache?: ResearchCache
   phase?: 'agent' | 'evaluation' | 'packaging'
   probeDraft?: { purpose: string } & IndependentDraft
-  unmeasuredProbes?: Comparison[]
+  unmeasuredProbes?: (Comparison & { caseNo?: number })[]
   pendingSelection?: number
   reservedChecks?: Comparison[]
   resumable?: boolean

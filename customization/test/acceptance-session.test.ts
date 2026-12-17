@@ -8,6 +8,7 @@ import { json } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import type { Run } from '../contract.ts'
 import { preparation, prepareAcceptance, verifyAcceptance } from '../src/acceptance.ts'
+import { createPlan } from '../src/case-plan.ts'
 import { runSession } from '../src/planner.ts'
 import { requirementLink } from '../src/protocol.ts'
 
@@ -20,6 +21,14 @@ const condition = {
   description: '前导零个数与输入一致。',
   kind: 'behavior',
   method: '用含多个前导零的编号逐字核对输出。',
+}
+const group = {
+  capability: '保留前导零', purpose: '编号以多个零开头。', category: 'routine',
+  method: 'paired', count: 1, evidence: '逐字比较编号。',
+}
+const plan = {
+  rationale: '验收只涉及一种格式，检查一组不同位数的编号。',
+  items: [{ ...group, conditionIds: ['C1'] }],
 }
 type Payload = {
   tools: { type: string; name?: string; strict?: boolean; parameters?: { required: string[] } }[]
@@ -147,15 +156,17 @@ test(
     const calls = [
       { name: 'add_conditions', args: { conditions: [condition] } },
       { name: 'save_evaluation_file', args: file },
-      { name: 'submit_assessment', args: { summary: '已准备编号格式检查。' } },
+      { name: 'submit_assessment', args: { summary: '已准备编号格式检查。', plan } },
       { name: 'acceptance_status', args: {} },
       { name: 'finish', args: {} },
     ]
     const { ctx, bodies } = await loopback(t, calls)
     const { run, request } = ctx
+    run.trialPlan = createPlan({ rationale: '试用编号格式', items: [group] })
     await prepareAcceptance(ctx)
     assert.equal(run.acceptance?.status, 'prepared')
     assert.equal(run.acceptance.conditions[0].requirement, goal)
+    assert.equal(run.acceptance.casePlan?.items[0].id, 'V1')
     assert.equal(run.acceptance.resources?.files[0].content, file.content)
     checkAcceptanceTurns(bodies, calls.slice(0, 3))
     assert.equal(toolResult(bodies[1], 0).conditions[0].id, run.acceptance.conditions[0].id)
@@ -188,7 +199,7 @@ test(
     for (const body of bodies.slice(3)) {
       assert.ok(body.tools.some((tool) => tool.type === 'web_search'))
       assert.ok(body.include?.includes('web_search_call.action.sources'))
-      assert.doesNotMatch(JSON.stringify(body), /acceptance-only|00072|已准备编号格式检查|前导零个数/)
+      assert.doesNotMatch(JSON.stringify(body), /acceptance-only|00072|已准备编号格式检查|前导零个数|验收只涉及一种格式/)
     }
   },
 )
@@ -207,7 +218,7 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
       name: 'submit_assessment',
       args(body) {
         const id = observed(body, 0).conditions[0].id
-        const proofIds = [proof ?? observed(body, 1).proof.id]
+        const proofIds = [proof ?? observed(body, 2).proof.id]
         return {
           results: [{ id, status, proofIds, reason }],
         }
@@ -216,9 +227,11 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   }
   const calls: Call[] = [
     { name: 'add_conditions', args: { conditions: [condition] } },
+    { name: 'plan_cases', args: { plan } },
     {
       name: 'run_case',
       args: (body) => ({
+        planId: observed(body, 1).plan.items[0].id,
         conditionIds: [observed(body, 0).conditions[0].id],
         purpose: '编号以多个零开头。',
         prompt: '请输出编号 00072。',
@@ -234,6 +247,7 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   const { ctx, bodies } = await loopback(t, calls)
   const { run } = ctx
   run.stage = 'validating'
+  run.trialPlan = createPlan({ rationale: '试用编号格式', items: [group] })
   run.selectedAttempt = 1
   run.comparisons = []
   const actions: string[] = []
@@ -263,16 +277,18 @@ test('real Pi retries rejected assessment proofs without rerunning the case', re
   assert.deepEqual(actions, ['review', 'execute'])
   const required = (name: string) =>
     bodies[0].tools.find((tool) => tool.name === name)?.parameters?.required.toSorted()
-  assert.deepEqual(required('run_case'), ['conditionIds', 'purpose'])
+  assert.deepEqual(required('run_case'), ['conditionIds', 'planId', 'purpose'])
   assert.deepEqual(required('submit_assessment'), [])
-  const { proof } = toolResult(bodies[2], 1)
+  const { proof, progress } = toolResult(bodies[3], 2)
+  assert.equal(progress.measured, 1)
+  assert.equal(progress.remaining, 0)
   assert.deepEqual(proof.conditionIds, [toolResult(bodies[1], 0).conditions[0].id])
   assert.equal(proof.status, 'fail')
-  assert.equal(toolResult(bodies[2], 1).selectedOutput, '72')
-  assert.match(toolResult(bodies[3], 2).error, /证据编号/)
-  assert.match(toolResult(bodies[4], 3).error, /未通过的实测/)
-  assert.deepEqual(toolResult(bodies[5], 4).saved, ['C1'])
-  assert.deepEqual(toolResult(bodies[5], 4).pending, [])
+  assert.equal(toolResult(bodies[3], 2).selectedOutput, '72')
+  assert.match(toolResult(bodies[4], 3).error, /证据编号/)
+  assert.match(toolResult(bodies[5], 4).error, /未通过的实测/)
+  assert.deepEqual(toolResult(bodies[6], 5).saved, ['C1'])
+  assert.deepEqual(toolResult(bodies[6], 5).pending, [])
   assert.equal(run.acceptance?.status, 'completed')
   assert.match(run.acceptance.summary!, /未通过 1 项/)
   assert.equal(run.acceptance.proofs.length, 1)
@@ -293,7 +309,7 @@ test(
     const diagnostic = { ...mapping, scope: 'diagnostic', description: '偏好脚本实现', kind: 'artifact' }
     const calls: Call[] = [
       { name: 'add_conditions', args: { conditions: [mapping, diagnostic] } },
-      { name: 'acceptance_state', args: {} },
+      { name: 'plan_cases', args: { stopReason: '没有其他允许的输入' } },
       {
         name: 'submit_assessment',
         args(body) {
@@ -308,6 +324,7 @@ test(
     ]
     const { ctx, bodies } = await loopback(t, calls)
     ctx.run.goal = requirement
+    ctx.run.reuseSkill = true
     ctx.run.stage = 'validating'
     ctx.run.comparisons = [
       {
@@ -327,6 +344,7 @@ test(
     })
     checkAcceptanceTurns(bodies, calls)
     assert.equal(ctx.run.acceptance?.conditions[0].stopReason, '没有其他允许的输入')
+    assert.deepEqual(ctx.run.acceptance?.casePlan?.items, [])
     assert.deepEqual(ctx.run.coverage, [
       { ...requirementLink(ctx.run, 'goal', requirement), source: 'goal', requirement, status: 'unverified', checks: [1], independent: [] },
     ])
@@ -336,14 +354,16 @@ test(
 test('real Pi can save one opinion before its final summary and sees the time left', realPi, async (t) => {
   const calls: Call[] = [
     { name: 'add_conditions', args: { conditions: [condition] } },
+    { name: 'plan_cases', args: { plan } },
     {
       name: 'record_assessment',
       args: { results: [{ id: 'C1', status: 'missing', reason: '没有新的样例。', proofIds: [] }] },
     },
     { name: 'acceptance_state', args: {} },
-    { name: 'submit_assessment', args: {} },
+    { name: 'submit_assessment', args: { stopReason: '当前没有可独立核实的新编号。' } },
   ]
   const { ctx, bodies } = await loopback(t, calls)
+  ctx.run.reuseSkill = true
   ctx.run.comparisons = []
   ctx.run.stage = 'validating'
   const logs: string[] = []
@@ -359,7 +379,9 @@ test('real Pi can save one opinion before its final summary and sees the time le
     },
   )
   checkAcceptanceTurns(bodies, calls)
-  const state = toolResult(bodies[3], 2)
+  const state = toolResult(bodies[4], 3)
+  assert.equal(state.progress.remaining, 1)
+  assert.equal(ctx.run.acceptance?.casePlan?.stopReason, '当前没有可独立核实的新编号。')
   assert.deepEqual(state.pendingOpinions, [])
   assert.equal(state.conditions[0].status, 'missing')
   assert.ok(state.remainingSeconds > 0 && state.remainingSeconds <= 90)

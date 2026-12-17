@@ -363,7 +363,7 @@ export function trials(
     }
     return verifyPlan(result)
   }
-  const makeTrial = async (evidenceIds?: string[]): Promise<Comparison> => {
+  const makeTrial = async (evidenceIds?: string[], purpose?: string): Promise<Comparison> => {
     const { trial, expected } = run
     if (run.policy === 'trial' && trial && !expected && !hasFileReference(run.fileTask) && !run.scoring) {
       run.criteria = ['只展示两版实际输出，未指定评分依据']
@@ -401,6 +401,7 @@ export function trials(
               expected,
               exact: run.exact,
               developmentOnly: true,
+              ...(purpose && { purpose }),
               ...(trialFeedback && { feedback: trialFeedback }),
             }),
           )
@@ -425,9 +426,9 @@ export function trials(
     run.criteria = result.criteria
     return c
   }
-  const trial = async (evidenceIds?: string[]) => {
+  const trial = async (evidenceIds?: string[], purpose?: string) => {
     try {
-      return await makeTrial(evidenceIds)
+      return await makeTrial(evidenceIds, purpose)
     } catch (error) {
       if (error instanceof CheckIssue || error instanceof SubmissionIssue) trialFeedback = error.message
       throw error
@@ -708,6 +709,15 @@ export function trials(
           c.source !== 'history' && target.requirements.every((r) => c.review?.covers?.includes(r))
             ? 'verified'
             : 'unverified'
+      }
+      if (userProvided) {
+        const index = rows.length + 1
+        const group = run.acceptance?.casePlan?.items.find(item => item.reservedInputs?.includes(index))
+        if (group) {
+          c.planId = group.id
+          c.planSample = group.reservedInputs!.indexOf(index) + 1
+          if (group.method === 'selected') c.candidateOnly = true
+        }
       }
       rows.push(c)
       report('已保存独立验题结果')

@@ -14,6 +14,7 @@ type Design = Decision & {
   goal: string
   reference?: string
   developmentOnly?: boolean
+  purpose?: string
   feedback?: string
   trial?: string
   expected?: string
@@ -151,12 +152,14 @@ export async function designChecks(
     model,
     signal,
     onUsage,
-    instructions: designInstructions(!!input.developmentOnly),
+    instructions: designInstructions(!!input.developmentOnly) +
+      (input.purpose ? '\n按 purpose 选择能区分目标行为的输入。已有试用输入时保留用户原题。不要将验证目的写进题面。' : ''),
     context: {
       goal: input.developmentOnly ? numbered(goal) : goal,
       reference: input.developmentOnly && reference ? numbered(reference) : reference,
       ...(input.research && { research: input.research }),
       trial,
+      ...(input.purpose && { purpose: input.purpose }),
       expected,
       exact: input.exact,
       ...(input.feedback && { feedback: input.feedback }),

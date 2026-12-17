@@ -8,7 +8,10 @@ import { beginDelivery } from './delivery-attempt.ts'
 import { componentChanges } from './contrast.ts'
 import { replayReport } from './contrast-repeats.ts'
 import { preparation, verifyAcceptance } from './acceptance.ts'
+import { sameCheck } from './evidence-overlap.ts'
 import { assessCoverage } from './evidence.ts'
+import { planProgress } from './case-plan.ts'
+import { restoreTrialOrder } from './public-plan.ts'
 import { coordinate } from './coordinator.ts'
 import { replayable, trials } from './trials.ts'
 import type { runSession } from './planner.ts'
@@ -204,14 +207,15 @@ export async function runExperiment(
     if ([c.originalVerdict, c.candidateVerdict].some((v) => v?.version && v.version !== record.version))
       throw new Error('已有成绩和评分版本不匹配，请重新复核。')
   }
-  const ask = async (c: Comparison, side: 'original' | 'candidate', skills: Skill[]) => {
+  const receipts = new Map(run.executionHistory?.map((e) => [e.id, e]))
+  const ask = async (c: Comparison, side: 'original' | 'candidate', skills: Skill[], fresh = false) => {
     signal.throwIfAborted()
     await ensurePlan(c)
     const start = Date.now()
     // The answering process only sees the public task, never the expected answer or project notes.
     const ticket = execution(run, runtime, c, side, skills)
     const history = (run.executionHistory ??= [])
-    const saved = history.find((e) => e.id === c.executionIds?.[side])
+    const saved = receipts.get(c.executionIds?.[side] ?? '')
     if (c[side] && matchingAnswer(saved, ticket, c[side])) {
       log(side, '继续使用已保存的答卷', { trace: { work: 'answer', ...target(c), state: 'resumed' } })
       return c[side]
@@ -223,6 +227,7 @@ export async function runExperiment(
     delete c.error
     if (!answerWith) throw new Error('答题底座尚未安装')
     history.push(ticket)
+    receipts.set(ticket.id, ticket)
     c.executionIds = { ...c.executionIds, [side]: ticket.id }
     const complete = (result: Answer, status: 'reused' | 'completed') => {
       ticket.status = status
@@ -245,7 +250,7 @@ export async function runExperiment(
       log(side, '继续时已核对暂停后返回的完整答卷，保留原中断记录。')
       return c[side]!
     }
-    const prior = priorSubmission(run, previous, c, ticket)
+    const prior = fresh ? undefined : priorSubmission(run, previous, c, ticket)
     if (prior && previous) {
       ticket.reusedFrom = { runId: previous.id, id: prior.id }
       complete(structuredClone(prior.answer), 'reused')
@@ -324,6 +329,7 @@ export async function runExperiment(
       for (const side of sides)
         c[side === 'candidate' ? 'candidateVerdict' : 'originalVerdict'] = {
           status: 'uncertain',
+          ungraded: true,
           reason: '未提供判据，仅展示实际输出。',
         }
       log('reviewer', '仅展示实际输出，跳过评分')
@@ -384,7 +390,6 @@ export async function runExperiment(
       throw new Error('所选 ' + label + ' 答题版本不可用，请检查安装记录。')
     // Even after a worker restart, verify already-graded rows before any
     // verdict can bypass ask(). Never patch a frozen comparison in place.
-    const receipts = new Map(run.executionHistory?.map((e) => [e.id, e]))
     const savedIssue = (row: Comparison, skills: Skill[]) => {
       if (!row.originalVerdict && !row.candidateVerdict) return
       for (const side of ['original', 'candidate'] as const) {
@@ -409,10 +414,20 @@ export async function runExperiment(
       )
         return '已有成绩和评分版本不匹配，请重新复核。'
     }
+    if (run.phase === 'agent') restoreTrialOrder(run)
     const comparisons = run.comparisons ?? []
+    const used = new Set(comparisons.flatMap(row => Object.values(row.executionIds ?? {})))
     for (const row of comparisons) {
       const issue = savedIssue(row, run.skills ?? [])
       if (issue) throw new Error(issue)
+      for (const repeat of row.repetitions ?? []) {
+        const id = repeat.executionIds?.[run.skills ? 'candidate' : 'original']
+        if (!sameCheck(row, repeat) || repeat.kind !== row.kind || (id && used.has(id)))
+          throw new Error('复测任务、评分规则或执行记录不匹配。')
+        if (id) used.add(id)
+        const issue = savedIssue(repeat, run.skills ?? [])
+        if (issue) throw new Error(issue)
+      }
     }
     if (run.phase === 'agent')
       for (const attempt of run.attempts ?? []) {
@@ -446,6 +461,38 @@ export async function runExperiment(
     const original = async (c: Comparison) => {
       await ask(c, 'original', baseline)
       await evaluate(c, ['original'])
+    }
+    // Stability checks deliberately request a new answer. Resume only the
+    // exact interrupted slot. Neither a parent submission nor another repeat
+    // substitutes for a fresh execution of this version.
+    const measure = async (row: Comparison) => {
+      const needsOriginal = !row.originalVerdict && !(run.skills && row.candidateOnly)
+      if (needsOriginal || (run.skills && !row.candidateVerdict)) {
+        if (row.source === 'history') log('reviewer', '复测历史案例，单独记录回归结果。')
+        if (run.skills) await compare(row, run.skills)
+        else await original(row)
+      }
+      if (!row.planId || row.source === 'history') return
+      const plan = row.kind === 'validation' ? run.acceptance?.casePlan : run.trialPlan
+      const count = plan?.items.find(item => item.id === row.planId)?.repeats
+      if (!count) return
+      const side = run.skills ? 'candidate' : 'original'
+      const repetitions = (row.repetitions ??= [])
+      for (let i = 0; i < count; i++) {
+        if (inbox(run).length) await checkpoint()
+        signal.throwIfAborted()
+        const repeat = (repetitions[i] ??= {
+          kind: row.kind, source: row.source, check: row.check, review: row.review, grading: row.grading,
+        })
+        if (repeat[run.skills ? 'candidateVerdict' : 'originalVerdict']) {
+          const issue = savedIssue(repeat, run.skills ?? [])
+          if (issue || !sameCheck(row, repeat)) throw new Error(issue ?? '复测任务与锁定的题目不匹配。')
+          continue
+        }
+        log('reviewer', '复测选定版本在同一输入上的稳定性（' + (i + 1) + '/' + count + '）')
+        await ask(repeat, side, run.skills ?? baseline, true)
+        await evaluate(repeat, [side])
+      }
     }
     const candidate = async (c: Comparison, skills: Skill[]) => {
       const result = await ask(c, 'candidate', skills)
@@ -570,20 +617,15 @@ export async function runExperiment(
       log('service', run.policy === 'trial' ? '已锁定试用结果' : '已锁定方案，核对剩余案例')
       for (const c of run.comparisons) {
         if (inbox(run).length) await checkpoint()
-        if ((c.originalVerdict || (run.skills && c.candidateOnly)) && (!run.skills || c.candidateVerdict))
-          continue
-        log(
-          'reviewer',
-          (c.kind === 'regression' ? '复测之前的试用案例' : '执行独立核对') + '，结果不交给编写插件的 Agent',
-        )
-        if (run.skills) await compare(c, run.skills)
-        else await original(c)
+        await measure(c)
       }
+      if (run.trialPlan)
+        run.trialPlan.progress = planProgress(run.trialPlan, run.comparisons, run.selectedAttempt ?? 0)
       if (inbox(run).length) await checkpoint()
       if (acceptance) {
         await verifyAcceptance(acceptance, {
           checkIndependent: tasks.checkIndependent,
-          execute: (c) => (run.skills ? compare(c, run.skills) : original(c)),
+          execute: measure,
         })
         signal.throwIfAborted()
       }
@@ -599,7 +641,7 @@ export async function runExperiment(
     }
     if (!acceptance) run.coverage = assessCoverage(run)
     if (!run.skills) {
-      const summary = originalSummary(run.comparisons, run.policy, run.coverage)
+      const summary = originalSummary(run.comparisons, run.policy, run.coverage, run)
       run.assessment = summary.assessment
       run.decision = summary.decision
       run.limitations = summary.limitations
@@ -611,7 +653,7 @@ export async function runExperiment(
     const summary = resultSummary(run.comparisons, run.policy, run.coverage, {
       baseline,
       candidate: run.skills,
-    })
+    }, run)
     run.assessment = summary.assessment
     run.limitations = summary.limitations
     run.stage = 'packaging'

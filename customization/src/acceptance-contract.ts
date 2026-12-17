@@ -51,6 +51,7 @@ export interface RevisionItem {
   cause: 'incorrect' | 'missing' | 'extra' | 'order' | 'format' | 'execution' | 'evidence'
 }
 export interface AcceptanceSpace {
+  casePlan?: import('./case-plan-contract.ts').CasePlan
   id: string
   candidate: number
   startedAt: number
@@ -73,6 +74,9 @@ export interface AcceptanceSpace {
     id: string
     purpose: string
     conditionIds: string[]
+    planId?: string
+    planSample?: number
+    replacementReason?: string
     draft: IndependentDraft
     // Report only. Rejected inputs and expected answers stay in the draft.
     rejections?: { stage: 'input' | 'answer' | 'review'; reason?: string }[]

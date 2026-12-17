@@ -3,6 +3,7 @@ import { conflicts, differentScope, effectiveStatus } from './assessment-score.t
 import { componentChanges, observedChange } from './contrast.ts'
 import { contrastScope } from './contrast-contract.ts'
 import type { Assessment } from './decision-contract.ts'
+import { planGaps } from './case-plan.ts'
 import { caseKey } from './records.ts'
 import {
   binary,
@@ -62,13 +63,48 @@ function independentGain(row: Comparison) {
   )
 }
 
+type Plans = Pick<Run, 'trialPlan' | 'acceptance'>
 type Configurations = { baseline: Skill[]; candidate: Skill[] }
+
+// The delivery record carries aggregate gaps only. In particular the
+// evaluator's targets and reasoning must not be included in the ZIP.
+function planLimitations(
+  rows: Comparison[],
+  candidate: boolean,
+  plans: Plans | undefined,
+  policy: EvaluationPolicy,
+  limitations: string[],
+) {
+  let planIssue: string | undefined
+  let repeatFailed = false
+  function check(title: string, plan: Plans['trialPlan'], space?: Plans['acceptance']) {
+    if (!plan) return
+    const gaps = planGaps(plan, rows, candidate ? 1 : 0, space)
+    const { remaining, plannedRepeats, measuredRepeats } = gaps.progress
+    const missing: string[] = []
+    if (remaining) missing.push(remaining + ' 个不同输入')
+    if (plannedRepeats > measuredRepeats) missing.push((plannedRepeats - measuredRepeats) + ' 次同题复测')
+    if (!missing.length && gaps.conditions.size) missing.push('未纳入计划的行为条件')
+    if (missing.length) {
+      limitations.push(title + '仍有' + missing.join('、') + '未核实。')
+      planIssue = '评测计划未完成，请核对未测范围。'
+    }
+    if (gaps.repeatFailed) {
+      repeatFailed = true
+      limitations.push(title + '中有同题复测未通过，不能确认稳定满足要求。')
+    }
+  }
+  check('公开试用', plans?.trialPlan)
+  if (policy === 'independent') check('独立验收', plans?.acceptance?.casePlan, plans?.acceptance)
+  return { planIssue, repeatFailed }
+}
 
 function evidenceForDecision(
   comparisons: Comparison[],
   policy: EvaluationPolicy,
   candidate: boolean,
   coverage?: RequirementCoverage[],
+  plans?: Plans,
 ) {
   const ablation = comparisons.some((c) => c.kind === 'ablation')
   const cases = policy === 'specified' && !ablation ? comparisons.filter(specified) : comparisons
@@ -144,6 +180,9 @@ function evidenceForDecision(
     else if (!fresh.size) limitations.push('未用新任务验证，已有案例和重复场景不能作为独立证据。')
     else limitations.push('结果仅覆盖本次任务，不能推断其他场景的平均提升。')
   }
+  const { planIssue, repeatFailed } = planLimitations(
+    comparisons, candidate, ablation ? undefined : plans, policy, limitations,
+  )
   const conflict = inconsistent.size > 0
   if (conflict) limitations.push('相同的评分输入得到了不同判定，相关结果未计入改善。')
   if (uncertain && policy !== 'trial') limitations.push('有任务未完成或无法判断，不能据此确认改善。')
@@ -173,13 +212,15 @@ function evidenceForDecision(
   else if (passed < checked) issue = '仍有未满足的要求，请核对差异后再决定。'
   else if (policy === 'independent' && coverage?.some((r) => r.status === 'failed'))
     issue = '有验收条件未通过，请查看对应证据。'
+  else if (repeatFailed) issue = '同题复测未通过，请核对多次执行的差异。'
+  else if (planIssue) issue = planIssue
   else if (policy === 'independent' && missingReplacement)
     issue = '被排除的判据仍需其他独立任务验证对应要求。'
   else if (policy === 'independent' && gaps.length) issue = '尚有要求缺测或未能核实，请查看覆盖情况。'
   else if (policy === 'independent' && publicOnly.length) issue = '仍有行为要求缺少独立验证。'
   else if (policy === 'independent' && !fresh.size && !inspectionsOnly) issue = '仍需未参与改进的任务验证。'
 
-  const failed =
+  const failed = repeatFailed ||
     cases.some(
       (row, i) => scores[i] === 'fail' && (!row.review || ['accept', 'overlap'].includes(row.review.status)),
     ) ||
@@ -200,8 +241,9 @@ export function originalSummary(
   comparisons: Comparison[],
   policy: EvaluationPolicy = 'independent',
   coverage?: RequirementCoverage[],
+  plans?: Plans,
 ) {
-  const { summary, prefix, issue, assessment } = evidenceForDecision(comparisons, policy, false, coverage)
+  const { summary, prefix, issue, assessment } = evidenceForDecision(comparisons, policy, false, coverage, plans)
   if (policy === 'repair' && assessment.fulfillment === 'met') assessment.fulfillment = 'unverified'
   const reason = issue ?? (policy === 'repair' ? '尚未复现需要修复的错误，请补充可复现的输入。' : undefined)
   return {
@@ -236,6 +278,8 @@ function compareCases(evidence: ReturnType<typeof evidenceForDecision>, configur
   let observed = false
   for (const row of cases) {
     if (invalidFor(row)) continue
+    // A planned single-sided check can establish fulfillment, never a gain.
+    if (row.planId && row.candidateOnly && !row.original && !row.originalVerdict) continue
     const before = effectiveStatus(row, 'original')
     const after = effectiveStatus(row, 'candidate')
     if (
@@ -293,8 +337,9 @@ export function resultSummary(
   policy: EvaluationPolicy = 'independent',
   coverage?: RequirementCoverage[],
   configurations?: Configurations,
+  plans?: Plans,
 ) {
-  const results = evidenceForDecision(comparisons, policy, true, coverage)
+  const results = evidenceForDecision(comparisons, policy, true, coverage, plans)
   const { summary, cases, prefix, issue, assessment } = results
   const { gains, independent, incomplete, repeat } = compareCases(results, configurations)
   const target = cases.find((c) => c.kind === 'development')
