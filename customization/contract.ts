@@ -189,7 +189,15 @@ export interface Component extends ComponentFields {
 // Installer-facing name for components materialized with a Skill entry point.
 export type Skill = Component
 
+export interface AnswerUsage {
+  input: number
+  output: number
+  reportedRequests: number
+  requests: number
+}
+
 export interface Answer {
+  usage?: AnswerUsage
   executions?: {
     kind: 'python' | 'node' | 'mcp'
     component: string
