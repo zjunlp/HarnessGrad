@@ -13,8 +13,10 @@ export function mcpServerId(name: string, harness: Harness = 'codex') {
   // OpenCode joins the server and tool with a single underscore. Retain
   // hyphens there so that "rates" and "rates-us" cannot share a prefix.
   const id = 'hg_' + (harness === 'opencode' ? name : name.replaceAll('-', '_'))
-  // Keep mcp__<id>__ intact even when Pi shortens the tool part.
-  if (harness === 'pi' && id.length > piServerLimit)
-    return 'hg_' + createHash('sha256').update(name).digest('hex').slice(0, piServerLimit - 'hg_'.length)
+  // Pi must retain mcp__<id>__ after tool shortening. DSH independently
+  // restricts the serverName field to 32 characters.
+  const limit = harness === 'pi' ? piServerLimit : harness === 'deepseek-harness' ? 32 : undefined
+  if (limit && id.length > limit)
+    return 'hg_' + createHash('sha256').update(name).digest('hex').slice(0, limit - 'hg_'.length)
   return id
 }

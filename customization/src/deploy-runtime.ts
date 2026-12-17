@@ -16,6 +16,11 @@ import { dependencyStatus } from './dependency-check.ts'
 import { resolveDependencies, skillPackages } from './dependency-runtime.ts'
 import { detectDependencies } from './import-dependencies.ts'
 import { HARNESSES } from './harness.ts'
+import { deepseekLaunchGuide } from './deepseek-mcp.ts'
+
+function command(harness: Harness) {
+  return harness === 'deepseek-harness' ? 'dsh' : harness
+}
 
 // PATH is user controlled. Discovery must never launch a model, a wrapper or
 // a command planted in the project. Only report what static inspection finds.
@@ -69,11 +74,12 @@ export function checkRuntime(skills: Skill[], target?: Harness, version?: string
   const errors: string[] = []
   const warnings: string[] = []
   if (target) {
-    if (!executable(target)) errors.push('请将 ' + target + ' 命令加入 PATH。')
-    if (version) warnings.push('请手动核对 ' + target + ' --version 与交付版本 ' + version + '。')
+    const cli = command(target)
+    if (!executable(cli)) errors.push('请将 ' + cli + ' 命令加入 PATH。')
+    if (version) warnings.push('请手动核对 ' + cli + ' --version 与交付版本 ' + version + '。')
     if (target === 'opencode') warnings.push('请确认 OpenCode 项目发现已开启，并核对 .agents/skills 下同名技能的加载来源。')
-  } else if (!HARNESSES.some(executable)) {
-    errors.push('PATH 中未找到可用的底座命令，请安装 ' + HARNESSES.join('、') + ' 中的一个。')
+  } else if (!HARNESSES.map(command).some(executable)) {
+    errors.push('PATH 中未找到可用的底座命令，请安装 ' + HARNESSES.map(command).join('、') + ' 中的一个。')
   }
   const python = executable('python3')
   // Never probe a wrapper selected by the project's PATH. Only the fixed
@@ -121,6 +127,7 @@ export function checkRuntime(skills: Skill[], target?: Harness, version?: string
   }
   if (skills.some((s) => s.kind === 'mcp')) {
     if (target === 'pi') warnings.push('请审查项目并授予 Pi 项目访问权限，确认已启用 MCP 并核对 pi mcp list --json。')
+    if (target === 'deepseek-harness') warnings.push(deepseekLaunchGuide())
     if (process.platform !== 'linux') errors.push('本地 MCP 服务需要 Linux。')
     if (
       disabled('/proc/sys/kernel/unprivileged_userns_clone') ||

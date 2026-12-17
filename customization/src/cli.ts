@@ -3,6 +3,7 @@ import { access, lstat, readFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { text } from 'node:stream/consumers'
 import { parseArgs, stripVTControlCharacters } from 'node:util'
+import { ACTOR_WIRES, HARNESSES, isHarness, supportsActorWire } from './harness.ts'
 import type { AcceptanceCase, Comparison, Run, RunSummary, StartRequest, Status } from '../contract.ts'
 import type { ScoringPlan } from './evaluation/types.ts'
 import {
@@ -32,7 +33,8 @@ const help = `用法  node customization/src/cli.ts 命令 [选项]
   select 编号                  选用已完成版本
   download 编号 目标文件       下载 ZIP，不覆盖已有文件
 
-start 和 continue 可用 --harness codex|pi|opencode、--version 版本、--policy 策略、
+start 和 continue 可用 --harness ${HARNESSES.join('|')}、--version 版本、
+--actor-wire-api ${ACTOR_WIRES.join('|')}、--policy 策略、
 --operation-id UUID。start、continue 和 resume 支持 --follow。
 复评 JSON 需填写 comparison（从 1 开始）、reason 和 scoring，使用 - 从标准输入读取。
 加入 --json 输出 JSON，跟踪时每行一份完整快照。详见 docs/customization/CLI.md。`
@@ -59,6 +61,7 @@ function argumentsOf(args: string[]) {
         exact: boolean,
         reference: string,
         harness: string,
+        'actor-wire-api': string,
         version: string,
         policy: string,
         'operation-id': string,
@@ -81,7 +84,7 @@ function print(data: unknown, message: string, json = false) {
 }
 
 function summary(row: RunSummary) {
-  return [row.active ? '*' : '', row.id, row.stage, row.harness, row.harnessVersion, row.title]
+  return [row.active ? '*' : '', row.id, row.stage, row.harness, row.harnessVersion, row.actorWireApi, row.title]
     .filter(Boolean)
     .join('  ')
 }
@@ -163,6 +166,13 @@ async function submit(options: Options, parentId?: string) {
     if (options[key] !== undefined) Object.assign(body, { [key]: options[key] })
   }
   if (options.version !== undefined) body.harnessVersion = options.version
+  const protocol = options['actor-wire-api'] ?? body.actorWireApi
+  if (protocol !== undefined) {
+    const wire = ACTOR_WIRES.find(value => value === protocol)
+    if (!wire || (isHarness(body.harness) && !supportsActorWire(body.harness, wire)))
+      throw new CliError('请选择答题底座支持的请求协议。')
+    body.actorWireApi = wire
+  }
   if (
     answer !== undefined &&
     (!parentId || body.goal !== undefined || typeof answer !== 'string' || !answer.trim())
@@ -226,7 +236,8 @@ function statusText(status: Status) {
   return [
     status.available ? '环境就绪' : (status.problem ?? '服务未就绪'),
     ...(search ? ['联网搜索  ' + search.label + '  ' + searchState(search)] : []),
-    ...status.harnesses.map(({ id, versions }) => id + '  ' + versions.join(', ')),
+    ...status.harnesses.map(({ id, versions, wireApis }) =>
+      [id, versions.join(', '), wireApis?.join(' / ')].filter(Boolean).join('  ')),
   ].join('\n')
 }
 

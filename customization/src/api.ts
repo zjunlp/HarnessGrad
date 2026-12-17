@@ -1,6 +1,6 @@
 import { expandedArchive } from './delivery-export.ts'
 import { inspectZip } from './deploy.ts'
-import { HARNESSES } from './harness.ts'
+import { ACTOR_WIRES, HARNESSES } from './harness.ts'
 import { variantFields } from './contrast.ts'
 import Fastify from 'fastify'
 import { isDeepStrictEqual } from 'node:util'
@@ -126,6 +126,7 @@ export function api(flow: Workflow, settings?: Settings) {
             baselineId: { type: 'string', minLength: 1 },
             pruneUnusedTools: { type: 'boolean' },
             harness: { enum: HARNESSES },
+            actorWireApi: { enum: ACTOR_WIRES },
             fileTask,
             goal: { type: 'string' },
             reference: { type: 'string' },

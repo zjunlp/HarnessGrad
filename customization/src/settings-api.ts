@@ -1,6 +1,6 @@
 import { isHarness } from './harness.ts'
 import type { FastifyInstance } from 'fastify'
-import { configuration, configuredModels } from './config.ts'
+import { actorWireSettings, configuration, configuredModels } from './config.ts'
 import { ModelProbeFailure, probeModel } from './model-probe.ts'
 import { canRequestNative } from './native-search.ts'
 import { probeSearch } from './search-probe.ts'
@@ -55,7 +55,12 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
     const budget = flow.runtime.timeoutMs
     const signal = budget ? AbortSignal.any([client.signal, AbortSignal.timeout(budget)]) : client.signal
     function probe(target: Parameters<typeof probeModel>[1]) {
-      const model = target === 'planner' || target === 'native' ? planner : actor
+      const { wireApis, invalidWireApis } = actorWireSettings(env)
+      if (isHarness(target) && invalidWireApis.includes(target))
+        throw new RequestError(400, '请选择当前底座支持的答题协议。')
+      const model = isHarness(target) ? { ...actor, wireApi: wireApis[target] } : planner
+      if (!isHarness(target) && !planner.wireApi)
+        throw new RequestError(400, '请选择定制模型的请求协议。')
       // configuredModels returns an explicit default for an unset level. Only
       // an invalid launch value is absent. probeModel checks the target wire.
       if (!model.thinkingLevel)

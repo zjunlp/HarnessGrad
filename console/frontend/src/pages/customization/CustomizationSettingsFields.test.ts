@@ -62,6 +62,27 @@ test('each thinking selector shows the levels and saved value for its own model'
   assert.match(render('planner', 'codex', { busy: true }).attributes, / disabled=""/);
 });
 
+test('only flexible harnesses expose a default protocol and changing it rechecks the thinking level', () => {
+  const target = 'deepseek-harness';
+  const field = render('actor', target);
+  assert.match(field.html, /id="customization-settings-actor-protocol"/);
+  assert.match(field.html, /value="openai-completions" selected="">Chat Completions</);
+  assert.doesNotMatch(field.attributes, /aria-invalid/);
+  const draft = settingsDraft(saved);
+  draft.actor.wireApis = { [target]: 'openai-responses' };
+  const responses = render('actor', target, { draft });
+  assert.match(responses.html, /value="openai-responses" selected="">Responses</);
+  assert.match(responses.attributes, /aria-invalid="true"/);
+  for (const id of ['codex', 'opencode', 'pi'] as const)
+    assert.doesNotMatch(render('actor', id, { draft }).html, /customization-settings-actor-protocol/);
+});
+
+test('invalid protocol configuration can be corrected without guessing a protocol', () => {
+  const settings: CustomizationSettings = { ...saved, actor: { ...saved.actor, invalidWireApis: ['deepseek-harness', 'pi'] } };
+  assert.match(render('actor', 'deepseek-harness', { settings }).html, /value="" disabled="" selected="">Choose protocol</);
+  assert.match(render('actor', 'pi', { settings }).html, /Restore protocol · Chat Completions/);
+});
+
 test('a missing planner protocol offers no model-specific level until it is selected', () => {
   const draft = settingsDraft(saved);
   draft.planner = { ...draft.planner, model: 'gpt-5', thinkingLevel: 'default', wireApi: '' };

@@ -8,7 +8,16 @@ CLI 和 Console 使用同一服务、项目历史和交付包。命令只通过�
 
 在仓库根目录按 [运行说明](README.md#run-locally) 安装 Linux 依赖，并为服务配置定制模型、答题模型、Pi SDK 和已安装的答题底座。使用 Node.js 26 或更新版本。
 
-答题可选 Codex、Pi 或 OpenCode。Pi 和 OpenCode 使用流式 Chat Completions，Codex 使用流式 Responses。定制端始终需要单独安装的 Pi 1.10.0 npm SDK。若还没有答题底座，可用 `harnessgrad harness install pi --runtime-only` 或 `harnessgrad harness install opencode --runtime-only` 安装已验证的固定版。已有实验安装的固定版可以直接复用。
+定制端需要单独安装的 Pi 1.10.0 npm SDK。答题底座可复用已安装的固定版，也可以通过 `harnessgrad harness install pi --runtime-only` 等命令安装。答题协议与定制端的 `HG_CUSTOMIZATION_PI_WIRE_API` 分开配置。
+
+| 答题底座 | `--harness` | 默认流式协议 | 其他可选协议 |
+|---|---|---|---|
+| Codex | `codex` | `openai-responses` | 无 |
+| Pi | `pi` | `openai-completions` | 无 |
+| OpenCode | `opencode` | `openai-completions` | 无 |
+| DeepSeek Harness | `deepseek-harness` | `openai-completions` | `openai-responses` |
+
+可在服务环境中设置 `HG_CUSTOMIZATION_ACTOR_DEEPSEEK_HARNESS_WIRE_API=openai-responses`，或在定制设置中更改 DeepSeek Harness 的默认值。`status` 在有多个可选协议时列出全部选项，第一项为当前默认值。模型需支持所选协议、流式工具调用和所选思考强度。定制设置的模型测试会发出一次请求并检查返回的工具调用，不执行工具。测试可能计费。
 
 使用自定义安装目录时，启动服务前将 `HG_HARNESS_INSTALL_ROOT` 设为安装时的 `--install-root`，命令打印的运行时目录在它的下层。迁移新版固定安装后，定制服务可直接探测兼容的原生程序。若还要用该版本做实验，请参阅[实验适配器准备和迁移](../getting-started.md#rebuild-an-experiment-adapter-offline)。
 
@@ -44,7 +53,9 @@ JSON
 
 用 `status` 查看服务可用的底座和版本。可在 `start` 时指定 `--harness pi --version 1.10.0` 或 `--harness opencode --version 2.5.1`，也可以在 JSON 中添加 `"harness": "opencode", "harnessVersion": "2.5.1"`。请按实际列表替换版本号。试用、独立验收和交付复跑使用同一底座版本。以已有交付为对照时，底座和版本需与该交付一致。
 
-三个底座都可以使用[本地 Python stdio MCP 组件](LIBRARY.md#使用本地-mcp-服务)。若要在另一个底座上复用同一组件，请选用未限定 `runtime.harness` 的版本，按目标底座另开运行。`download` 取得的完整交付包只含该次运行所需的原生配置。请按[交付说明](DELIVERY.md#安装本地-mcp-服务)核对配置和项目权限。
+`start` 和 `continue` 可指定 `--harness deepseek-harness --actor-wire-api openai-responses`，对应 JSON 字段为 `"harness": "deepseek-harness", "actorWireApi": "openai-responses"`。同底座继续时省略协议会沿用上个版本的协议。切换底座后使用新底座的默认协议。运行记录会保存实际协议，暂停恢复和组件对照保持原协议。服务不会在协议不兼容或请求失败时切换协议重试。
+
+四个底座都可以使用[本地 Python stdio MCP 组件](LIBRARY.md#使用本地-mcp-服务)。若要在另一个底座上复用同一组件，请选用未限定 `runtime.harness` 的版本，按目标底座另开运行。`download` 取得的完整交付包只含该次运行所需的原生配置。请按[交付说明](DELIVERY.md#安装本地-mcp-服务)核对配置和项目权限。
 
 简短的公开内容可直接使用 `--goal`、`--trial`、`--expected`、`--exact`、`--reference`、`--policy`。命令行参数可能进入 shell 历史和进程列表。私有材料请通过文件或标准输入提交。不要在任务中填写凭据。
 

@@ -71,7 +71,7 @@ function fixture(t: TestContext, { compatibleBwrap = false } = {}) {
   const zip = join(root, 'bundle.zip')
   const marker = join(root, 'executed')
   mkdirSync(project)
-  for (const name of ['codex', 'pi', 'opencode', 'bwrap', 'python3']) {
+  for (const name of ['codex', 'pi', 'opencode', 'dsh', 'bwrap', 'python3']) {
     // Preflight may look for the option in executable bytes, but never run the command.
     const flag = name === 'bwrap' && compatibleBwrap ? '# --disable-userns\n' : ''
     writeFileSync(join(root, name), '#!/bin/sh\n' + flag + 'echo invoked > ' + marker + '\n', { mode: 0o700 })
@@ -208,6 +208,7 @@ test('OpenCode ZIP uses project skills and instructions, leaving local configura
 for (const [harness, archiveName, config, id] of [
   ['pi', 'pi-mcp.json', '.pi/mcp.json', 'hg_report_tool'],
   ['opencode', 'opencode-mcp.json', 'opencode.jsonc', 'hg_report-tool'],
+  ['deepseek-harness', 'deepseek-mcp.yml', '.dsh/harnessgrad-mcp.yml', 'hg_report_tool'],
 ] as const) {
   test(harness + ' standalone target selects a configuration without binding the component or claiming verification', (t) => {
     const { project, check, root } = fixture(t, { compatibleBwrap: true })
@@ -242,6 +243,13 @@ for (const [harness, archiveName, config, id] of [
     assert.deepEqual(Object.keys(files).filter((name) => name.includes('-mcp.')), [archiveName])
     const readme = strFromU8(files['README.md'])
     for (const required of [archiveName, config, 'bwrap --disable-userns']) assert.ok(readme.includes(required))
+    if (harness === 'deepseek-harness') {
+      const command = 'dsh --profile headless --patch ' + config
+      assert.ok(readme.includes(command))
+      const report = check(archive, true)
+      assert.ok(report.warnings.some((warning: string) => warning.includes(command)))
+      assert.match(report.warnings.join(' '), /dsh --version/)
+    }
     assert.doesNotMatch(readme, /codex-mcp|\.codex\/config/)
     const expected = ['.agents/skills/report-rule/', '.agents/skills/report-tool/', 'AGENTS.md', config]
     assert.deepEqual(check(archive, true).paths, expected)
@@ -272,14 +280,14 @@ for (const [harness, archiveName, config, id] of [
     for (const changed of [withoutConfig, { ...files, [archiveName]: forged }, { ...files, [other]: forged }])
       assert.match(check(zipSync(changed), false, root, 'install').errors.join(' '), /一致|缺少/)
     assert.deepEqual(readdirSync(project), [])
-    const parent = harness === 'pi' ? '.pi' : '.opencode'
+    const parent = harness === 'opencode' ? '.opencode' : dirname(config)
     symlinkSync(root, join(project, parent))
     assert.match(check(archive, false, root, 'install').errors.join(' '), /符号链接/)
     rmSync(join(project, parent))
     mkdirSync(join(project, parent))
-    const conflicts = harness === 'pi'
-      ? [config]
-      : [config, 'opencode.json', '.opencode/opencode.json', '.opencode/opencode.jsonc']
+    const conflicts = harness === 'opencode'
+      ? [config, 'opencode.json', '.opencode/opencode.json', '.opencode/opencode.jsonc']
+      : [config]
     for (const path of conflicts) writeFileSync(join(project, path), 'private')
     const report = check(archive, false, root, 'install')
     assert.ok(report.paths.includes(config))
@@ -291,6 +299,21 @@ for (const [harness, archiveName, config, id] of [
     assert.equal(existsSync(join(project, '.agents')), false)
   })
 }
+
+test('DSH refuses shadowing skill roots and flat Markdown without executing a project launcher', (t) => {
+  const { project, root, check } = fixture(t)
+  const archive = exportSkill(policy, 'deepseek-harness')
+  assert.match(check(archive, false, '').errors.join(' '), /dsh/)
+  for (const path of ['.dsh/skills/report-rule', '.dsh/skills/report-rule.md', '.agents/skills/report-rule.md']) {
+    const conflict = join(project, path)
+    mkdirSync(dirname(conflict), { recursive: true })
+    writeFileSync(conflict, 'user file')
+    assert.match(check(archive, false, root, 'install').errors.join(' '), /同名技能/)
+    assert.equal(readFileSync(conflict, 'utf8'), 'user file')
+    rmSync(conflict)
+  }
+  assert.equal(existsSync(join(project, 'AGENTS.md')), false)
+})
 
 test('legacy implicit MCP hashes retain the Codex binding through installation and removal', (t) => {
   const { project, check, root } = fixture(t, { compatibleBwrap: true })

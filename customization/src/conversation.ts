@@ -56,6 +56,7 @@ export function continuation(
     parentId: run.id,
     harness: run.harness,
     harnessVersion: run.harnessVersion,
+    actorWireApi: run.actorWireApi,
     baselineId: run.baselineId,
   }
 }

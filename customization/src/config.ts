@@ -6,7 +6,7 @@ import { searchStatus } from './search-config.ts'
 import { wireApi, type WireApi } from './native-search.ts'
 import { isThinkingLevel, thinkingLevels, type ThinkingLevel } from './thinking.ts'
 import { answerRuntimes, type AnswerRuntimes } from './answer-runtimes.ts'
-import { HARNESSES } from './harness.ts'
+import { actorWires, HARNESSES, harnessName, supportsActorWire, type ActorWires, type Harness } from './harness.ts'
 import { accessSync, constants } from 'node:fs'
 import { searchSkills } from './catalog.ts'
 import type { Status } from '../contract.ts'
@@ -60,6 +60,24 @@ export function supportsThinking(
     : thinkingLevels(model, wire).includes(level)
 }
 
+export function actorWireKey(id: Harness) {
+  return 'HG_CUSTOMIZATION_ACTOR_' + id.toUpperCase().replaceAll('-', '_') + '_WIRE_API'
+}
+
+// Do not pass an arbitrary launch value to the browser or interpret a broken
+// override as a request to use the adapter default.
+export function actorWireSettings(env: NodeJS.ProcessEnv) {
+  const wireApis: ActorWires = {}
+  const invalidWireApis: Harness[] = []
+  for (const id of HARNESSES) {
+    const value = env[actorWireKey(id)]?.trim()
+    if (value === undefined) continue
+    if (supportsActorWire(id, value)) wireApis[id] = value
+    else invalidWireApis.push(id)
+  }
+  return { wireApis, invalidWireApis }
+}
+
 export function configuredModels(env: NodeJS.ProcessEnv) {
   const planner = model('HG_CUSTOMIZATION_', env)
   Object.assign(planner, plannerLimits(env))
@@ -69,7 +87,9 @@ export function configuredModels(env: NodeJS.ProcessEnv) {
 
 export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
   const { planner, actor } = configuredModels(env)
+  const { wireApis, invalidWireApis } = actorWireSettings(env)
   const missing: string[] = []
+  for (const id of invalidWireApis) missing.push(harnessName(id) + ' 支持的答题协议')
   if (!planner.wireApi) missing.push('定制模型请求协议（openai-completions 或 openai-responses）')
   for (const [label, cfg, wire] of [
     ['定制模型', planner, planner.wireApi ?? ''],
@@ -92,7 +112,14 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
   const { binaries, launchers } = answerRuntimes()
   const harnesses = HARNESSES
     .filter((id) => binaries[id].size)
-    .map((id) => ({ id, versions: [...binaries[id].keys()] }))
+    .map((id) => {
+      const supported = actorWires(id)
+      const first = wireApis[id] ?? supported[0]
+      return {
+        id, versions: [...binaries[id].keys()],
+        ...(supported.length > 1 && { wireApis: [first, ...supported.filter(wire => wire !== first)] }),
+      }
+    })
   if (!harnesses.length) missing.push('可用的答题底座和 Bubblewrap')
   try {
     accessSync(process.env.HG_CUSTOMIZATION_PI_BIN!, constants.X_OK)

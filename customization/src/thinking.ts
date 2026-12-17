@@ -1,10 +1,9 @@
-import type { Harness } from './harness.ts'
+import type { ActorWire as Wire, Harness } from './harness.ts'
 
 // Shared by the Console, settings validation, and the last hop before each
 // model service. Expose distinct settings, not aliases a provider rounds up.
 const levels = ['default', 'off', 'on', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ThinkingLevel = (typeof levels)[number]
-type Wire = 'openai-completions' | 'openai-responses'
 type Format = 'hy' | 'thinking' | 'zai' | 'qwen'
 type Profile = { names: RegExp; chat: ThinkingLevel[]; responses?: ThinkingLevel[]; format?: Format }
 

@@ -6,9 +6,9 @@ import type { ThinkingLevel } from '../../../../../customization/src/thinking';
 import type { Harness, SearchStatus } from '../../../../../customization/contract';
 import { describeSearch } from './searchStatus';
 import { editions, providerNames } from './settingsMessages';
-import { editSearch, keepKey, searchDraft, searchEndpoint, thinkingOptions, type Section, type SettingsDraft } from './settingsInput';
+import { actorProtocol, editSearch, keepKey, searchDraft, searchEndpoint, thinkingOptions, type Section, type SettingsDraft } from './settingsInput';
 import { thinkingLabel } from './modelThinking';
-import { actorTests } from './answerHarness';
+import { actorTests, actorWires, wireLabel, wireOptions } from './answerHarness';
 
 type Fields = {
   saved: CustomizationSettings;
@@ -53,6 +53,9 @@ export function ModelSettingsFields(props: Fields & { section: 'planner' | 'acto
   const { t } = useI18n();
   const { section, draft, saved, change, busy, harness, chooseHarness } = props;
   const data = draft[section];
+  const wires = actorWires(harness);
+  const wire = actorProtocol(saved, draft, harness);
+  const setWire = (value: Protocol) => change({ actor: { ...draft.actor, wireApis: { ...draft.actor.wireApis, [harness]: value } } });
   const { levels, value, incompatible } = thinkingOptions(saved, draft, section, harness);
   const levelId = 'customization-settings-' + section + '-thinking-level';
   const hint = !value ? t('The configured thinking level is invalid. Choose a level.', '配置的思考强度无效，请重新选择。')
@@ -80,14 +83,27 @@ export function ModelSettingsFields(props: Fields & { section: 'planner' | 'acto
             onValueChange={value => change({ planner: { ...draft.planner, wireApi: value as Protocol } })} />
         </div>
         : <div className="field">
-          <label htmlFor="customization-settings-harness"><FieldLabel>{t('Test protocol', '测试所用协议')}</FieldLabel></label>
+          <label htmlFor="customization-settings-harness"><FieldLabel>{t('Test harness', '测试所用底座')}</FieldLabel></label>
           <Select id="customization-settings-harness" disabled={busy} value={harness}
             options={actorTests}
             onValueChange={value => chooseHarness(value as Harness)} />
-          <p className="field__hint">{t('Tests the model API only. Choose the installed harness and version when starting a run.',
-            '这里只测试模型接口。启动定制时再选择已安装的底座和版本。')}</p>
+          {wires.length === 1 && <p className="field__hint">{t('Choose the installed harness and version when starting a run.',
+            '启动定制时再选择已安装的底座和版本。')}</p>}
         </div>}
     </div>
+    {section === 'actor' && (wires.length > 1 || !wire) && <div className="field">
+      {wires.length > 1 ? <>
+        <label htmlFor="customization-settings-actor-protocol"><FieldLabel>{t('Default API protocol', '默认 API 协议')}</FieldLabel></label>
+        <Select id="customization-settings-actor-protocol" disabled={busy} value={wire} aria-invalid={!wire || undefined}
+          options={[...(!wire ? [{ value: '', label: t('Choose protocol', '请选择协议'), disabled: true }] : []), ...wireOptions(wires)]}
+          onValueChange={value => setWire(value as Protocol)} />
+        <p className="field__hint">{t('Used for this test and, once saved, for new runs. You can override it at launch.',
+          '本次测试使用此协议。保存后，新运行默认使用该协议，启动时可以改选。')}</p>
+      </> : <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setWire(wires[0])}>
+        {t('Restore protocol', '恢复协议')} · {wireLabel(wires[0])}
+      </button>}
+      {!wire && <p className="text-xs text-warn" role="status">{t('The configured protocol is invalid.', '已配置的协议无效，请重新选择。')}</p>}
+    </div>}
     <div className="grid min-w-0 items-start gap-3 sm:grid-cols-2">
       <div className="field">
         <label htmlFor={levelId}><FieldLabel>{t('Thinking level', '思考强度')}</FieldLabel></label>

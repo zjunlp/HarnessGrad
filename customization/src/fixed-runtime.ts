@@ -7,6 +7,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readlinkSync,
   readSync,
   readdirSync,
   realpathSync,
@@ -46,10 +47,10 @@ export function nativeProjectFiles(root: string, instructions?: string) {
   return instructions ? ['--ro-bind', join(root, 'AGENTS.md'), '/work/AGENTS.md'] : []
 }
 
-export function nativeVersion(launcher: string, sandbox: string[], command: string) {
+export function nativeVersion(launcher: string, sandbox: string[], command: string | readonly string[]) {
   return execFileSync(launcher, [
     ...sandbox, '--tmpfs', '/tmp', '--tmpfs', '/home', '--dir', '/home/actor',
-    '--remount-ro', '/', '--', command, '--version',
+    '--remount-ro', '/', '--', ...(typeof command === 'string' ? [command] : command), '--version',
   ], { env: {}, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, killSignal: 'SIGKILL' }).trim()
 }
 
@@ -77,6 +78,8 @@ function single(values: unknown, expected: string | number) {
 // the fixed layout, even when a receipt contains additional runtime profiles.
 export function nativeFiles(name: Harness, bin: string) {
   const files: [string, string][] = [['executable', bin]]
+  // The complete DeepSeek npm tree is checked separately by deepseekPayload.
+  if (name === 'deepseek-harness') files.push(['node', deepseekPaths(bin).node])
   if (name === 'pi') files.push(['package.json', join(dirname(bin), 'package.json')])
   if (name === 'codex') {
     const vendor = dirname(dirname(bin))
@@ -94,6 +97,7 @@ export function fixedFileDigest(file: string): string {
 }
 
 export function fixedNativeDigest(name: Harness, bin: string): string {
+  if (name === 'deepseek-harness') return deepseekPayload(bin).sha256
   const files = nativeFiles(name, bin).map(([role, path]) => {
     const file = name === 'codex' && bin === process.env.HG_CODEX_BIN ? realpathSync.native(path) : path
     const snapshot = identity(file, true)
@@ -104,6 +108,199 @@ export function fixedNativeDigest(name: Harness, bin: string): string {
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+export const deepseekEntry = 'node_modules/@deepseek-ai/dsh/lib/bin.js'
+// The actor relies on this release's tools.guard hook, sandbox runner
+// arguments and completion events. Verify those before admitting another.
+export const deepseekProtocolVersion = '0.3.0-rc.3'
+const deepseekName = 'deepseek-harness'
+
+function requireDsh(ok: unknown): asserts ok {
+  if (!ok) throw new Error('DeepSeek Harness 固定安装与运行时回执不符。')
+}
+
+// Only the release's conventional layout can provide mounts. An absolute
+// path in an older Python adapter receipt is never used for filesystem I/O.
+export function deepseekPaths(bin: string) {
+  requireDsh(arch === 'x86_64' && isAbsolute(bin) && bin.endsWith('/package/' + deepseekEntry))
+  const pkg = bin.slice(0, -deepseekEntry.length - 1)
+  const base = dirname(dirname(pkg))
+  const store = dirname(dirname(base))
+  const info = receipt(join(base, arch, 'runtime.json'))
+  const { instance: id, version, node_version: nodeVersion } = info
+  requireDsh(info.name === deepseekName && info.mode === 'fixed' && info.verified === true &&
+    info.base === 'release' && (info.schema === 1 || info.schema === 2) &&
+    version === deepseekProtocolVersion && join(store, deepseekName, version) === base &&
+    typeof id === 'string' && instance.test(id) && join(base, id, 'package') === pkg &&
+    info.entrypoint === id + '/package/' + deepseekEntry &&
+    typeof nodeVersion === 'string' && /^\d+\.\d+\.\d+$/.test(nodeVersion) &&
+    typeof info.npm_version === 'string' && /^\d+\.\d+\.\d+$/.test(info.npm_version))
+  const nodeDist = 'node-v' + nodeVersion + '-linux-x64'
+  const nodeRoot = join(store, nodeDist)
+  return { base, pkg, nodeRoot, node: join(nodeRoot, 'bin/node'), nodeDist, nodeVersion, info, version, id }
+}
+
+type NpmEntry = {
+  path: string
+  mode: number
+  kind: 'directory' | 'file' | 'symlink'
+  value: string | null
+}
+
+// Match tools/harness_setup/portable.py, including the root ".", directory
+// modes, internal link text and Python's ensure_ascii JSON serialization.
+function canonical(value: unknown) {
+  return JSON.stringify(value).replace(/[\u007f-\uffff]/g,
+    c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+
+type NpmTree = { rows: readonly NpmEntry[]; sha256: string; unchanged: () => boolean }
+const npmTrees = new Map<string, NpmTree>()
+
+function npmTree(root: string) {
+  requireDsh(realpathSync.native(root) === root && lstatSync(root).isDirectory())
+  const cached = npmTrees.get(root)
+  if (cached?.unchanged()) return cached
+  const rows: NpmEntry[] = []
+  // Keep a stat record for every path, including directories. Replacing a
+  // child, changing its mode or adding a new dependency invalidates the tree.
+  const observed: { file: string; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }[] = []
+  const hash = createHash('sha256')
+  function scan(path: string) {
+    const file = join(root, path)
+    const stat = lstatSync(file, { bigint: true })
+    const mode = Number(stat.mode)
+    const { dev, ino, size, mtimeNs, ctimeNs } = stat
+    observed.push({ file, dev, ino, size, mtimeNs, ctimeNs })
+    let kind: NpmEntry['kind']
+    let value: string | null
+    if (stat.isDirectory()) {
+      kind = 'directory'
+      value = null
+    } else if (stat.isFile()) {
+      kind = 'file'
+      if (size <= 65536n) {
+        const fd = openSync(file, constants.O_NOFOLLOW | constants.O_RDONLY)
+        try {
+          value = createHash('sha256').update(readFileSync(fd)).digest('hex')
+        } finally {
+          closeSync(fd)
+        }
+      } else value = digest(file)
+    } else {
+      requireDsh(stat.isSymbolicLink())
+      kind = 'symlink'
+      value = readlinkSync(file)
+      // The sandbox and standalone ZIP have different parent directories.
+      // A relative link must stay inside the package at every component.
+      requireDsh(!isAbsolute(value))
+      let depth = path.split('/').length - 1
+      for (const part of value.split('/')) {
+        if (part === '..') requireDsh(--depth >= 0)
+        else if (part && part !== '.') depth++
+      }
+      const target = realpathSync.native(file)
+      requireDsh(target.startsWith(root + '/') && statSync(target).isFile())
+    }
+    rows.push(Object.freeze({ path, mode, kind, value }))
+    hash.update(canonical([path, mode, value]) + '\n')
+    if (kind === 'directory') {
+      for (const name of readdirSync(file).sort()) {
+        requireDsh(name !== '.git' && !/[\\\r\n]/.test(name))
+        scan(join(path, name))
+      }
+    }
+  }
+  scan('.')
+  const unchanged = () => observed.every(({ file, dev, ino, size, mtimeNs, ctimeNs }) => {
+    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+    return stat && stat.dev === dev && stat.ino === ino && stat.size === size &&
+      stat.mtimeNs === mtimeNs && stat.ctimeNs === ctimeNs
+  })
+  requireDsh(unchanged())
+  const tree = { rows: Object.freeze(rows), sha256: hash.digest('hex'), unchanged }
+  npmTrees.set(root, tree)
+  return tree
+}
+
+const checkedLegacy = new Map<string, string>()
+
+// Schema 1 authenticated the complete package and Node distribution with an
+// absolute-path inventory. Recreate those names over today's local payloads
+// without dereferencing any path supplied by an adapter.
+function checkLegacyDsh(
+  paths: ReturnType<typeof deepseekPaths>, tree: ReturnType<typeof npmTree>,
+) {
+  const { base, id, info, nodeDist, version, pkg, nodeRoot } = paths
+  const install = receipt(join(base, 'installation.json'))
+  for (const key of ['schema', 'instance', 'version', 'lock_sha256', 'package_integrity', 'npm_version', 'node_version'])
+    requireDsh(install[key] === info[key])
+  const manifest = join(base, id, 'harness/harness.json')
+  requireDsh(install.manifest_sha256 === digest(manifest))
+  const seed = receipt(manifest)
+  const record = seed._dsh_runtime
+  requireDsh(seed.name === deepseekName && object(record) && record.version === version &&
+    record.layout === 'npm' && record.schema === 1 && record.system === 'Linux' && record.machine === arch &&
+    record.cacheable === true && typeof record.root === 'string' && isAbsolute(record.root) && object(record.inventory))
+  const prefix = dirname(dirname(dirname(dirname(record.root))))
+  const origin = join(prefix, deepseekName, version, id, 'package')
+  const originalNode = join(prefix, nodeDist)
+  const runtimePaths = [origin, join(originalNode, 'bin/node'), originalNode]
+  requireDsh(record.root === origin && record.node === runtimePaths[1] && record.cli === join(origin, deepseekEntry) &&
+    canonical(record.argv) === canonical([record.node, record.cli]) &&
+    canonical(record.runtime_paths) === canonical(runtimePaths) && canonical(seed.runtime_paths) === canonical(runtimePaths))
+  const toolchain = npmTree(nodeRoot)
+  const key = canonical([install.manifest_sha256, tree.sha256, toolchain.sha256])
+  if (checkedLegacy.get(pkg) === key) return
+  const rows: [string, number, string, ...unknown[]][] = []
+  const counts = { files: 0, directories: 0, symlinks: 0 }
+  for (const [root, old, entries] of [[pkg, origin, tree.rows], [nodeRoot, originalNode, toolchain.rows]] as const) {
+    for (const { path, mode, kind, value } of entries) {
+      const entry: typeof rows[number] = [join(old, path), mode & 0o7777, kind]
+      if (kind === 'file') {
+        counts.files++
+        entry.push(value)
+      } else if (kind === 'symlink') {
+        counts.symlinks++
+        const target = realpathSync.native(join(root, path))
+        entry.push(value, join(old, target.slice(root.length + 1)), digest(target))
+      } else counts.directories++
+      rows.push(entry)
+    }
+  }
+  rows.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+  const inventory = record.inventory
+  requireDsh(inventory.files === counts.files && inventory.directories === counts.directories &&
+    inventory.symlinks === counts.symlinks && single(inventory.excluded_directories, '.git') &&
+    inventory.sha256 === createHash('sha256').update(canonical(rows)).digest('hex'))
+  checkedLegacy.set(pkg, key)
+}
+
+export function deepseekPayload(bin: string) {
+  const paths = deepseekPaths(bin)
+  const { pkg, nodeRoot, node, info, version } = paths
+  const metadata = receipt(join(pkg, 'node_modules/@deepseek-ai/dsh/package.json'))
+  const lock = join(pkg, 'package-lock.json')
+  requireDsh(metadata.name === '@deepseek-ai/dsh' && metadata.version === version &&
+    object(metadata.bin) && metadata.bin.dsh === 'lib/bin.js' &&
+    info.launcher_sha256 === info.sha256 && digest(bin) === info.sha256 && digest(lock) === info.lock_sha256)
+  const packages = receipt(lock).packages
+  const installed = object(packages) && packages['node_modules/@deepseek-ai/dsh']
+  requireDsh(object(installed) && installed.version === version && installed.integrity === info.package_integrity &&
+    typeof installed.integrity === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(installed.integrity))
+  const toolchain = receipt(join(nodeRoot, '.harnessgrad-node.json'))
+  const nodeIdentity = executable(node, true)
+  const nodeSha256 = digest(node, nodeIdentity)
+  requireDsh(toolchain.node_sha256 === nodeSha256 && typeof toolchain.archive_sha256 === 'string' &&
+    checksum.test(toolchain.archive_sha256) && toolchain.npm_sha256 === digest(join(nodeRoot, 'lib/node_modules/npm/bin/npm-cli.js')))
+  const tree = npmTree(pkg)
+  if (info.schema === 1) checkLegacyDsh(paths, tree)
+  else requireDsh(info.platform === 'linux' && info.arch === arch && info.payload_sha256 === tree.sha256)
+  const sha256 = createHash('sha256').update(canonical([
+    deepseekName, version, deepseekEntry, tree.sha256, nodeIdentity.mode, nodeSha256,
+  ])).digest('hex')
+  return { pkg, node, nodeSha256, sha256, entries: tree.rows }
 }
 
 function validProfile(
@@ -204,8 +401,10 @@ function installed(name: Harness, store: string, version: string, machine: strin
   if (name === 'opencode' && (machine !== 'x86_64' || !/^2\.\d+\.\d+$/.test(version))) return
   const dir = join(store, version)
   const native = join(dir, machine)
-  const base = name === 'codex' ? dir : native
+  const npm = name === 'codex' || name === 'deepseek-harness'
+  const base = npm ? dir : native
   const suffix = {
+    'deepseek-harness': 'package/' + deepseekEntry,
     pi: 'pi/pi',
     opencode: 'opencode',
     codex: `package/node_modules/@openai/codex-linux-${process.arch}/vendor/${machine}-unknown-linux-musl/bin/codex`,
@@ -220,13 +419,17 @@ function installed(name: Harness, store: string, version: string, machine: strin
     if (
       (info.schema !== 1 && info.schema !== 2) || info.name !== name || info.version !== version ||
       info.mode !== 'fixed' || info.verified !== true ||
-      (info.base === undefined ? 'arch' : info.base) !== (name === 'codex' ? 'release' : 'arch') ||
+      (info.base === undefined ? 'arch' : info.base) !== (npm ? 'release' : 'arch') ||
       typeof info.sha256 !== 'string' || !checksum.test(info.sha256) ||
       typeof entry !== 'string'
     ) return
     const id = entry.split('/')[0]
     if (!instance.test(id) || entry !== id + '/' + suffix ||
         (info.instance !== undefined && info.instance !== id)) return
+    if (name === 'deepseek-harness') {
+      if (machine !== 'x86_64' || info.instance !== id) return
+      return { bin: join(base, entry), sha256: info.sha256 }
+    }
     if (info.schema === 2) {
       if (info.instance !== id || info.platform !== 'linux' || info.arch !== machine ||
           typeof info.payload_sha256 !== 'string' || !checksum.test(info.payload_sha256) ||
@@ -252,6 +455,7 @@ function installed(name: Harness, store: string, version: string, machine: strin
     return { bin: join(base, entry), sha256: info.sha256 }
   }
 
+  if (name === 'deepseek-harness') return
   const info = receipt(join(base, 'installation.json'))
   if (
     info.schema !== 1 || typeof info.instance !== 'string' || !instance.test(info.instance) ||
@@ -310,6 +514,7 @@ function identify(runtime: Runtime, bin: string, managed: boolean, sha256?: stri
   const helpers = nativeFiles(runtime.name, bin).slice(1)
   const key = JSON.stringify([
     runtime.name, binary, executable(launcher, false),
+    runtime.name === 'deepseek-harness' ? deepseekPayload(bin).sha256 : undefined,
     ...helpers.map(([role, file]) => role === 'package.json' ? identity(file, managed) : executable(file, managed)),
   ])
   const saved = probes.get(bin)

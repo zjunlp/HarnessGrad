@@ -53,6 +53,7 @@ function portableArgs(skill: Skill, harness: Harness): string[] {
   const name = mcpServerId(skill.name, harness)
   if (harness === 'codex') return JSON.parse(config.match(/^args = (.+)$/m)![1])
   const json = JSON.parse(config)
+  if (harness === 'deepseek-harness') return json[0].insert[0].config.args
   return harness === 'pi' ? json.mcpServers[name].args : json.mcp.servers[name].command.slice(1)
 }
 

@@ -1,4 +1,4 @@
-import { actorWire, harnessName, isHarness } from './harness.ts'
+import { actorWire, actorWires, harnessName, isHarness, supportsActorWire, type ActorWire } from './harness.ts'
 import { continuation } from './conversation.ts'
 import type { ProjectMessage } from './project-contract.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -42,9 +42,19 @@ function thinkingSettings({ actor, planner, status }: Runtime) {
 
 // A saved actor setting can be supported by only one of the installed
 // harnesses. Check the actual wire before enqueue and again before dispatch.
-function thinkingProblem(runtime: Runtime, harness: Harness, locked?: Run) {
+function thinkingProblem(runtime: Runtime, harness: Harness, wire: ActorWire, locked?: Run) {
   const levels = thinkingSettings(runtime)
   const { status } = runtime
+  const supported = status.harnesses.find(item => item.id === harness)?.wireApis
+  if (!supportsActorWire(harness, wire) || (supported && !supported.includes(wire)) ||
+      (runtime.actor.wireApi !== undefined && runtime.actor.wireApi !== wire))
+    return harnessName(harness) + ' 不支持所选答题协议，请核对模型和底座设置。'
+  if (locked) {
+    if (locked.actorWireApi === undefined && actorWires(harness).length > 1)
+      return '缺少原答题协议记录，请另开一次运行。'
+    if ((locked.actorWireApi ?? actorWire(harness)) !== wire)
+      return '组件对照需保持原答题协议。'
+  }
   for (const [field, label] of [
     ['plannerThinkingLevel', '定制模型'],
     ['actorThinkingLevel', '答题模型'],
@@ -57,7 +67,6 @@ function thinkingProblem(runtime: Runtime, harness: Harness, locked?: Run) {
       return '旧记录未保存' + label + '的思考强度，无法核对原配置。请另开一次运行。'
     return '请先将' + label + '的思考强度恢复为 ' + locked[field] + '。'
   }
-  const wire = actorWire(harness)
   const level = levels.actorThinkingLevel
   if (!supportsThinking(runtime.actor.model, level, wire)) {
     const name = harnessName(harness) + (wire === 'openai-responses' ? '（Responses）' : '（Chat Completions）')
@@ -217,7 +226,13 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
     (previous && (previous.harness ?? 'codex') === harness ? previous.harnessVersion : choices[0])
   if (!version || !choices.includes(version))
     throw new RequestError(400, '请选择本机已安装的 ' + harnessName(harness) + ' 版本')
-  const problem = thinkingProblem(runtime, harness, input.omitSkill || input.variant ? previous : undefined)
+  // A continuation on the same CLI inherits the recorded wire, not today's
+  // default. A new project or change of CLI starts with its configured wire.
+  const previousWire = previous && (previous.harness ?? 'codex') === harness ? previous.actorWireApi : undefined
+  const defaultWire = status.harnesses.find(item => item.id === harness)?.wireApis?.[0]
+  const actorWireApi = input.actorWireApi !== undefined ? input.actorWireApi
+    : previousWire ?? runtime.actor.wireApi ?? defaultWire ?? actorWire(harness)
+  const problem = thinkingProblem(runtime, harness, actorWireApi, input.omitSkill || input.variant ? previous : undefined)
   if (problem) throw new RequestError(400, problem)
   if (input.baselineId !== undefined) {
     const base = records.get(input.baselineId)
@@ -278,7 +293,7 @@ function validate(input: StartRequest, previous: Run | undefined, runtime: Runti
       throw new RequestError(400, err instanceof Error ? err.message : '所选组件不满足安装要求')
     }
   }
-  return { version, project, harness, variantSkills }
+  return { version, project, harness, actorWireApi, variantSkills }
 }
 
 export class Workflow {
@@ -554,7 +569,7 @@ export class Workflow {
   private prepare(input: StartRequest, previous?: Run): Run {
     const { status } = this.runtime
     input = resolveScoring(input, previous, this.runtime)
-    const { version, project, harness, variantSkills } = validate(input, previous, this.runtime, this.records)
+    const { version, project, harness, actorWireApi, variantSkills } = validate(input, previous, this.runtime, this.records)
     const now = Date.now(),
       id = randomUUID()
     const prepared: Run = {
@@ -598,6 +613,7 @@ export class Workflow {
       mode: status.mode,
       planner: status.planner,
       actor: status.actor,
+      actorWireApi,
       ...thinkingSettings(this.runtime),
       modelRoute: this.runtime.modelRoute,
       harnessVersion: version,
@@ -680,7 +696,8 @@ export class Workflow {
       !versions(status, run.harness ?? 'codex').includes(run.harnessVersion)
     )
       return '请恢复本次使用的模型、服务地址、协议、思考强度及答题底座版本后继续'
-    const problem = thinkingProblem(this.runtime, run.harness ?? 'codex', run)
+    const harness = run.harness ?? 'codex'
+    const problem = thinkingProblem(this.runtime, harness, run.actorWireApi ?? actorWire(harness), run)
     if (problem) return problem
     try {
       lockEnvironment(run, this.runtime)

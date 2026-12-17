@@ -8,7 +8,7 @@ import { plannerSession } from './planner-checkpoint.ts'
 import { publicAdvisory } from './planner-notices.ts'
 import type { ProjectMessage } from './project-contract.ts'
 import {
-  digest, execution, lockEnvironment, matchingAnswer, prepareExecution, priorSubmission, retriesExecution,
+  answerModel, digest, execution, lockEnvironment, matchingAnswer, prepareExecution, priorSubmission, retriesExecution,
 } from './execution.ts'
 import { launcherFor } from './answer-runtimes.ts'
 import { UnconfirmedArtifacts } from './unconfirmed-artifacts.ts'
@@ -339,7 +339,7 @@ export async function runExperiment(
             version: ticket.version, prompt: c.check.prompt, files: publicFiles(c.check), signal,
           }, ({ prompt, files }) => answerWith({
             files,
-            model: runtime.actor,
+            model: answerModel(run, runtime),
             prompt,
             dependencySha256: ticket.dependencies?.sha256,
             skills,

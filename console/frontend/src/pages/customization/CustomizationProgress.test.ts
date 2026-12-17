@@ -62,6 +62,26 @@ test('history retains the actual target on process, overview and delivery screen
   assert.match(render([], 'planning', true), /Codex test/);
 });
 
+test('DeepSeek Harness shows the recorded protocol throughout the run without inferring it for old records', () => {
+  const run: Partial<Run> = { harness: 'deepseek-harness', harnessVersion: 'v1' };
+  for (const tab of ['process', 'overview', 'delivery'] as const) {
+    assert.match(render([], 'ready', true, { ...run, actorWireApi: 'openai-responses' }, tab), /DeepSeek Harness v1 · Responses/);
+    assert.match(render([], 'ready', true, { ...run, actorWireApi: 'openai-completions' }, tab), /DeepSeek Harness v1 · Chat Completions/);
+    assert.doesNotMatch(render([], 'ready', true, run, tab), /DeepSeek Harness v1 · (Responses|Chat)/);
+  }
+});
+
+test('planner details distinguish requests, corrections, local compaction and missing usage from model calls', () => {
+  const plannerMetrics = { requests: 7, requestBytes: 4500, retries: 2, failures: 2, cacheRead: 80, cacheWrite: 12,
+    corrections: 3, compactions: 4, compactionFailures: 1, missingUsage: 1 };
+  const html = render([], 'ready', true, { plannerMetrics, usage: { calls: 5, input: 120, output: 8 } }, 'overview');
+  assert.match(html, /Customization total<\/th><td>—<\/td><td>5<\/td><td>120<\/td><td>8/);
+  for (const value of ['Requests 7', 'Request bytes 4,500', 'Retries 2', 'Request failures 2', 'Cache read tokens 80',
+    'Cache write tokens 12', 'Tool argument corrections 3', 'Local context compactions 4', 'Compaction failures 1',
+    'Missing usage reports 1']) assert.ok(html.includes(value), value);
+  assert.doesNotMatch(render([], 'ready', true, {}, 'overview'), /Customization model requests/);
+});
+
 test('answer usage is separate from the customization total and identifies incomplete request coverage', () => {
   const changes: Partial<Run> = { harness: 'opencode', usage: { calls: 1, input: 10, output: 13 } };
   const actorUsage = { input: 117, output: 25, attempts: 3, reportedAttempts: 2, requests: 5, reportedRequests: 4 };

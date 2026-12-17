@@ -57,6 +57,15 @@ test('relay compatibility stays unverified until an explicit probe, without bloc
 });
 
 test('only fixed probe diagnostics are rendered in either language', () => {
+  for (const protocol of ['Chat Completions', 'Responses']) {
+    const message = protocol + ' 已返回完整的流式工具调用，未执行工具。';
+    assert.equal(settingsMessage(message, zh, 'fallback'), message);
+    assert.match(settingsMessage(message, en, 'fallback'), /complete streamed tool call.*No tool ran/);
+    assert.match(settingsMessage(message + '未配置 Pi，仅核验模型接口。', en, 'fallback'), /Only the model API was checked/);
+    assert.equal(settingsMessage(message + ' private-token', en, 'fallback'), 'fallback');
+  }
+  assert.match(settingsMessage('定制模型请求构造失败，请检查 Pi 安装、协议和模型参数。', en, 'fallback'), /Pi installation/);
+  assert.match(settingsMessage('模型未返回完整的测试工具调用，请检查协议和工具调用支持。', en, 'fallback'), /tool call was incomplete/);
   const diagnostic = '模型已响应，但未收到可确认的检索记录。';
   assert.equal(settingsMessage(diagnostic, zh, 'fallback'), diagnostic);
   assert.match(settingsMessage(diagnostic, en, 'fallback'), /without confirming a search/);

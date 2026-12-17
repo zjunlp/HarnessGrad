@@ -46,6 +46,7 @@ export function contrastPlan(items: Component[], edits: ReadonlyMap<string, stri
 export function contrastInput(run: Run, variant: Variant): StartRequest {
   return {
     reuseSkill: true, parentId: run.id, goal: run.goal, harness: run.harness,
+    ...(run.actorWireApi && { actorWireApi: run.actorWireApi }),
     harnessVersion: run.harnessVersion, trial: run.trial, fileTask: run.fileTask, variant,
   };
 }

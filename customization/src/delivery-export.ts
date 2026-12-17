@@ -1,10 +1,13 @@
 import { strToU8, unzipSync, zipSync, type Zippable } from 'fflate'
 import { constants as bufferConstants } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { constants, closeSync, openSync, readFileSync, readlinkSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Skill } from '../contract.ts'
 import type { DeliveryFormat, DeliveryReport } from './delivery-contract.ts'
-import { fixedFileDigest, fixedNativeDigest, nativeFiles } from './fixed-runtime.ts'
+import {
+  deepseekEntry, deepseekPaths, deepseekPayload, fixedFileDigest, fixedNativeDigest, nativeFiles,
+} from './fixed-runtime.ts'
 import { isPythonHelper } from './bundle-files.ts'
 import { detectDependencies } from './import-dependencies.ts'
 import { isHarness } from './harness.ts'
@@ -52,6 +55,10 @@ function plan(skills: Skill[], target: Target, format: Expanded, license = appro
   if (format === 'standalone') {
     result.harness = license(target.harness, target.harnessSha256)
     if (!result.harness) return '缺少固定底座的分发授权或许可说明。'
+    if (target.harness === 'deepseek-harness') {
+      result.node = license('node', target.nodeSha256)
+      if (!result.node) return 'DeepSeek Harness 需要固定 Node.js 的分发授权和许可说明。'
+    }
   }
   return result
 }
@@ -61,9 +68,13 @@ export function exportOptions(skills: Skill[], report: DeliveryReport, bin?: str
   if (bin) target.harnessSha256 = fixedNativeDigest(target.harness, bin)
   if (skills.some(skill => detectDependencies(skill).commands.includes('node')))
     target.nodeSha256 = fixedFileDigest(process.execPath)
+  const dshNode = bin && target.harness === 'deepseek-harness' && fixedFileDigest(deepseekPaths(bin).node)
+  if (dshNode) target.nodeSha256 ??= dshNode
   report.formats = [{ format: 'lightweight', available: true, reason: '需自备兼容的底座和运行依赖。' }]
   for (const format of ['environment', 'standalone'] as const) {
-    const result = plan(skills, target, format)
+    const result = format === 'standalone' && dshNode && dshNode !== target.nodeSha256
+      ? '底座与组件使用不同的 Node.js，当前独立包只支持同一份解释器。'
+      : plan(skills, target, format)
     report.formats.push({
       format, available: typeof result !== 'string',
       reason: typeof result === 'string' ? result : (format === 'environment'
@@ -92,27 +103,57 @@ function assemble(original: Uint8Array, target: Target, format: Expanded, grant:
   // bytes, each file has a 30-byte local and 46-byte central header.
   let total = 22
   const hashes = new Map<string, string>()
-  const add = (path: string, content: string | Uint8Array, executable = false) => {
+  const linked = new Map<string, string>()
+  const add = (path: string, content: string | Uint8Array, executable = false, mode?: number) => {
     const bytes = typeof content === 'string' ? strToU8(content) : content
     const nameBytes = Buffer.byteLength(path)
+    if (hashes.has(path)) throw new Error(locked)
     if (hashes.size >= 0xffff || nameBytes > 0xffff) throw new Error('文件数量或路径长度超出 ZIP32 上限。')
     total += 30 + 46 + 2 * nameBytes + bytes.byteLength
     checkExpandedSize(total)
     hashes.set(path, digest(bytes))
-    files[path] = [bytes, { os: 3, attrs: (executable ? 0o100755 : 0o100644) << 16 }]
+    files[path] = [bytes, { os: 3, attrs: (mode ?? (executable ? 0o100755 : 0o100644)) << 16 }]
   }
   add('lightweight.zip', original)
   for (const [path, bytes] of Object.entries(unzipSync(original))) {
     if (path.startsWith('skills/')) add('project/.agents/' + path, bytes)
     if (path === 'AGENTS.md') add('project/AGENTS.md', bytes)
   }
+  const isDsh = target.harness === 'deepseek-harness'
+  const dsh = grant.harness && isDsh && bin ? deepseekPayload(bin) : undefined
   if (grant.node) {
-    const bytes = readFileSync(process.execPath)
+    const bytes = readFileSync(dsh?.node ?? process.execPath)
     if (digest(bytes) !== target.nodeSha256) throw new Error(locked)
-    add('runtime/bin/node', bytes, true)
+    add('runtime/bin/node', bytes, true, dsh ? statSync(dsh.node).mode : undefined)
     add('licenses/node.txt', grant.node)
   }
-  if (grant.harness) {
+  if (grant.harness && dsh) {
+    if (dsh.sha256 !== target.harnessSha256 || dsh.nodeSha256 !== target.nodeSha256) throw new Error(locked)
+    // Preserve the verified npm layout including executable modes and
+    // relative links. Do not include the adapter seed, npm cache or user home.
+    for (const entry of dsh.entries) {
+      const path = join(dsh.pkg, entry.path)
+      const name = join('runtime/deepseek-harness/package', entry.path)
+      if (entry.kind === 'directory') add(name + '/', '', false, entry.mode)
+      else if (entry.kind === 'symlink') {
+        if (readlinkSync(path) !== entry.value) throw new Error(locked)
+        add(name, entry.value!, false, entry.mode)
+        // sha256sum follows links on disk. The archive check below hashes
+        // the original link text and Unix mode as stored in the ZIP.
+        linked.set(name, fixedFileDigest(path))
+      } else {
+        const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+        try {
+          const bytes = readFileSync(fd)
+          if (digest(bytes) !== entry.value) throw new Error(locked)
+          add(name, bytes, false, entry.mode)
+        } finally {
+          closeSync(fd)
+        }
+      }
+    }
+    add('licenses/deepseek-harness.txt', grant.harness)
+  } else if (grant.harness) {
     if (!bin || fixedNativeDigest(target.harness, bin) !== target.harnessSha256) throw new Error(locked)
     const paths = new Map([
       ['executable', 'bin/' + target.harness], ['package.json', 'bin/package.json'],
@@ -128,7 +169,10 @@ function assemble(original: Uint8Array, target: Target, format: Expanded, grant:
     if (digest(JSON.stringify(checks)) !== target.harnessSha256) throw new Error(locked)
     add('licenses/' + target.harness + '.txt', grant.harness)
   }
-  const cli = grant.harness ? '"$root/runtime/bin/' + target.harness + '"' : target.harness
+  const cli = isDsh
+    ? (dsh ? '"$root/runtime/bin/node" "$root/runtime/deepseek-harness/package/' + deepseekEntry + '"' : 'dsh') +
+      ' --profile headless'
+    : grant.harness ? '"$root/runtime/bin/' + target.harness + '"' : target.harness
   add('start.sh', [
     '#!/bin/sh', 'set -eu', 'cd -P -- "$(dirname -- "$0")"', 'root=$PWD',
     'sha256sum -c --quiet SHA256SUMS', 'if [ "${1:-}" = "--check" ]; then exit 0; fi',
@@ -149,7 +193,8 @@ function assemble(original: Uint8Array, target: Target, format: Expanded, grant:
     '启动后请验证真实工具和公开任务。这里仅核对归档文件，不继承轻量包在受管环境中的权限和任务结论。',
     '关闭会话、备份新增工作文件后可移除本目录。保留 lightweight.zip 以便导回或重新验装。', '',
   ].join('\n'))
-  add('SHA256SUMS', [...hashes].map(([path, sha]) => sha + '  ' + path + '\n').join(''))
+  add('SHA256SUMS', [...hashes].filter(([path]) => !path.endsWith('/'))
+    .map(([path, sha]) => (linked.get(path) ?? sha) + '  ' + path + '\n').join(''))
   const bytes = zipSync(files, { level: 0, mtime: new Date(2000, 0, 1) })
   if (bytes.byteLength !== total) throw new Error(locked)
   for (const [path, data] of Object.entries(unzipSync(bytes))) {
@@ -175,7 +220,7 @@ export function readExpansion(archive: Uint8Array, format: Expanded, checkBytes:
       if (payload > archive.byteLength || compression !== 0 || originalSize !== size || seen.has(name)) throw invalid
       seen.add(name)
       if (name === 'lightweight.zip') checkBytes(size)
-      else if (/^licenses\/(node|codex|pi|opencode)\.txt$/.test(name)) {
+      else if (/^licenses\/(node|codex|pi|opencode|deepseek-harness)\.txt$/.test(name)) {
         if (!size) throw invalid
       } else return false
       return true

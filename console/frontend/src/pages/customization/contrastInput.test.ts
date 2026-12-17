@@ -24,7 +24,7 @@ test('replacements exclude the installed ID, other names, kinds and incompatible
 test('MCP replacements include portable services and only the matching harness-specific services', () => {
   const component = { ...installed, kind: 'mcp' as const };
   const portable: CatalogEntry = { ...catalog, component: { kind: 'mcp' } };
-  const targets = ['codex', 'pi', 'opencode'] as const;
+  const targets = ['codex', 'pi', 'opencode', 'deepseek-harness'] as const;
   const pinned: CatalogEntry[] = targets.map(harness => ({
     ...catalog, id: harness + '/format@2', component: { kind: 'mcp', runtime: { harness } },
   }));
@@ -63,6 +63,8 @@ test('contrast requests lock the public trial to its parent and omit private acc
     validation: { prompt: 'reserved', expected: 'private' }, additionalValidations: [{ prompt: 'other', expected: 'secret' }],
   };
   const plan = contrastPlan([installed], new Map([['format', catalog.id]]), true);
+  assert.equal(contrastInput({ ...run, harness: 'deepseek-harness', actorWireApi: 'openai-responses' },
+    plan.variant).actorWireApi, 'openai-responses');
   assert.equal(plan.empty, false);
   assert.deepEqual(contrastInput(run, plan.variant), {
     reuseSkill: true, parentId: run.id, goal: run.goal, harness: 'pi', harnessVersion: '1.0', trial: run.trial, fileTask: run.fileTask,

@@ -118,7 +118,7 @@ test('standalone includes only approved native bytes, rechecks authorization and
   assert.throws(build, /分发许可/)
 })
 
-for (const harness of ['codex', 'pi', 'opencode'] as const)
+for (const harness of ['codex', 'pi', 'opencode', 'deepseek-harness'] as const)
   test(harness + ' checks installed script artifacts and portable MCP output with a loopback fixture',
   nativeFixture(harness), async t => {
     const root = directory(t)

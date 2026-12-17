@@ -10,7 +10,7 @@ import type { Harness, Run, RunSummary, Status } from '../../../../../customizat
 import CustomizationCatalog from './CustomizationCatalog';
 import { ContrastPreview, useContrastPreview } from './ContrastPreview';
 import { components, incompatibleWith, requiredHarness } from './componentTypes';
-import { defaultHarness, harnessName, legacyHarness } from './answerHarness';
+import { availableWires, defaultHarness, harnessName, legacyHarness, wireOptions, type ActorWire } from './answerHarness';
 import { CaseFields, ReferenceField } from './CustomizationFields';
 import { baselines, changeTrial, checkIssue, componentRequest, harnessOptions, inheritedExpectations,
   initialInput, startRequest, unusedTools, type Draft, type Edit } from './customizationInput';
@@ -115,6 +115,7 @@ export default function CustomizationComposer(props: ComposerProps) {
   const [version, setVersion] = useState(parent?.harnessVersion || '');
   const parentHarness = parent ? parent.harness ?? legacyHarness : undefined;
   const [choice, setChoice] = useState<Harness | undefined>(parentHarness);
+  const [wireChoice, setWireChoice] = useState<ActorWire>();
   const [pending, setPending] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
@@ -125,6 +126,9 @@ export default function CustomizationComposer(props: ComposerProps) {
   const options = harnessOptions(config);
   const initialHarness = parentHarness ?? defaultHarness(options);
   const harness = choice ?? initialHarness;
+  const wires = availableWires(options, harness);
+  const initialWire = (harness === parentHarness ? parent?.actorWireApi : undefined) ?? wires[0];
+  const wire = wireChoice ?? initialWire;
   const label = harnessName(harness);
   const fixed = reuseSkill && parent ? components(parent) : [];
   function incompatibility(target: Harness) {
@@ -145,13 +149,13 @@ export default function CustomizationComposer(props: ComposerProps) {
       || row.exact !== original.checks[i].exact || row.files !== original.checks[i].files
       || row.scoring !== original.checks[i].scoring || row.reuseScoring !== original.checks[i].reuseScoring)
     : draft[key] !== original[key])
-    || harness !== initialHarness
+    || harness !== initialHarness || wire !== initialWire
     || (!!version && version !== (parent?.harnessVersion || versions[0]));
   const startLabel = clarify ? t('Continue customization', '继续定制')
     : reuseSkill ? t('Compare answers', '开始对比') : t('Start customization', '开始定制');
   const unavailable = status.error ? problem(status.error, t('Could not check service status.', '无法获取服务状态。'))
     : config && !config.available ? config.problem || t('Customization unavailable.', '定制服务暂不可用。') : '';
-  const thinking = config?.available && thinkingIssue(config, harness, t, contrast ? parent : undefined);
+  const thinking = config?.available && thinkingIssue(config, harness, t, contrast ? parent : undefined, wire);
   const invalid = incompatibility(harness) || thinking || (missing ? t(`This ${label} version is no longer installed.`, `这个 ${label} 版本已不在安装列表中。`)
     : missingBaseline ? history.loading ? t('Checking baseline…', '正在核对对照版本…')
       : t('Choose an available baseline.', '请选择可用的对照版本。')
@@ -208,7 +212,7 @@ export default function CustomizationComposer(props: ComposerProps) {
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (request.current || disabled) return;
-    const body = startRequest(draft, edit, selected, t('My answer', '补充说明'), harness);
+    const body = startRequest(draft, edit, selected, t('My answer', '补充说明'), harness, wire);
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
@@ -392,6 +396,7 @@ export default function CustomizationComposer(props: ComposerProps) {
             className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!contrast}
             value={harness} onValueChange={value => {
               setChoice(value as Harness);
+              setWireChoice(undefined);
               setVersion(value === parentHarness ? parent?.harnessVersion ?? '' : '');
               update({ baselineId: '' });
             }}
@@ -406,6 +411,10 @@ export default function CustomizationComposer(props: ComposerProps) {
             value={selected} onValueChange={value => { setVersion(value); update({ baselineId: '' }); }}
             options={[...(missing ? [{ value: selected, label: selected, disabled: true }] : []),
               ...versions.map(value => ({ value, label: value }))]} />}
+          {selected && wires.length > 1 && (!contrast || parent?.actorWireApi) && <Select id="customization-actor-protocol"
+            aria-label={t('Answer model API protocol', '答题模型 API 协议')}
+            className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!contrast}
+            value={wire} onValueChange={value => setWireChoice(value as ActorWire)} options={wireOptions(wires)} />}
           {parent && <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
             {t('Cancel', '取消')}
           </button>}

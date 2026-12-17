@@ -218,7 +218,7 @@ test('a standalone export declares missing dependencies while a complete bundle 
   await assert.rejects(deliverBundle([consumer, provider], '1.2.3', t.signal, verify, info), /版本.*冲突/)
 })
 
-for (const harness of ['pi', 'opencode'] as const) {
+for (const harness of ['pi', 'opencode', 'deepseek-harness'] as const) {
   test(harness + ' compares the ZIP MCP bytes before inspection and rejects residual configuration', async (t) => {
     const service: Skill = { ...extra, kind: 'mcp', entry: 'scripts/inspect.py' }
     const skills = [base, service]
@@ -470,6 +470,9 @@ test('the bundle validator rejects ambiguous names, metadata and helper paths be
     'scripts/.git/hook.py',
     'C:/scripts/a.py',
     '.codex/config.toml',
+    'cordis.patch.yml',
+    'deepseek-mcp.yml',
+    'harnessgrad-mcp.yml',
   ])
     assert.throws(() => validateBundle([{ ...base, files: { [path]: 'example' } }]), /路径/, path)
   assert.throws(() => validateBundle([{ ...base, files: { 'references/a.txt': 'x\0y' } }]))

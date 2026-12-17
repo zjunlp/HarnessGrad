@@ -9,7 +9,7 @@ import type { Model } from './config.ts'
 import { nativeTranscript } from './native-events.ts'
 import { canRequestNative, nativeRequest, nativeRoute, type ModelBody } from './native-search.ts'
 import { chatEndpoint } from './chat-endpoint.ts'
-import { actorWire, isHarness, type Harness } from './harness.ts'
+import { actorWire, isHarness, supportsActorWire, type Harness } from './harness.ts'
 import { modelEndpoint, plannerWire } from './planner-relay.ts'
 import { publicAddress } from './research-client.ts'
 
@@ -23,11 +23,16 @@ const searchPrompt =
   'Use web search once to find the official World Meteorological Organization website. ' +
   'Do not call the local test function. Reply with the link only.'
 
-function prepare(model: Model, target: Target) {
+const toolName = 'local_test_function'
+const toolPrompt = 'Call local_test_function once, using an empty JSON object for arguments. Do not reply in text.'
+
+async function prepare(model: Model, target: Target, signal: AbortSignal) {
   const { baseUrl, apiKey } = model
   if (!model.model?.trim() || /\p{Cc}/u.test(model.model) || !apiKey?.trim() || /\p{Cc}/u.test(apiKey))
     throw new ProbeError('请检查模型名称和密钥。')
-  const wire = isHarness(target) ? actorWire(target) : plannerWire(model)
+  if (isHarness(target) && model.wireApi !== undefined && !supportsActorWire(target, model.wireApi))
+    throw new ProbeError('请选择当前底座支持的答题协议。')
+  const wire = isHarness(target) ? actorWire(target, model.wireApi) : plannerWire(model)
   if (!thinkingLevels(model.model, wire).includes(model.thinkingLevel ?? 'default'))
     throw new ProbeError('请选择当前模型和请求协议支持的思考强度。')
   const responses = wire === 'openai-responses'
@@ -37,27 +42,38 @@ function prepare(model: Model, target: Target) {
   const route = target === 'native' ? nativeRoute(baseUrl, model.model, wire) : undefined
   if (route && !canRequestNative(route.state))
     throw new ProbeError(route.reason ?? '尚未适配该模型的原生搜索。')
-  const prompt = route ? searchPrompt : 'Reply with just OK.'
-  const body: ModelBody = {
-    model: model.model,
-    stream: true,
-    ...(responses ? { store: false, input: prompt } : { messages: [{ role: 'user', content: prompt }] }),
-  }
-  if (route) {
-    // Check coexistence with local functions as in a coordinator turn. This
-    // request has no user context, executable functions or follow-up calls.
-    const fn = {
-      name: 'local_test_function',
-      description: 'A local test function. Do not call it.',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      ...(route.provider === 'openai' && { strict: false }),
+  const local = checkModelAddress(baseUrl, url)
+  const prompt = route ? searchPrompt : toolPrompt
+  let payload: ModelBody
+  if (!isHarness(target) && process.env.HG_CUSTOMIZATION_PI_BIN !== undefined) {
+    // Capture the installed planner's final request before any network I/O.
+    // A construction failure must not trigger a second, simplified request.
+    const { buildPlannerProbe } = await import('./planner.ts')
+    try {
+      payload = await buildPlannerProbe(model, prompt, signal)
+    } catch {
+      throw new ProbeError('定制模型请求构造失败，请检查 Pi 安装、协议和模型参数。')
     }
-    body.tools = [responses ? { type: 'function', ...fn } : { type: 'function', function: fn }]
+  } else {
+    // A single model-service probe with no executable tools or follow-up calls.
+    const fn = {
+      name: toolName,
+      description: 'A local test function.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      ...(responses && /^gpt-/i.test(model.model) && { strict: false }),
+    }
+    const body: ModelBody = {
+      model: model.model,
+      stream: true,
+      ...(responses ? { store: false, input: prompt } : { messages: [{ role: 'user', content: prompt }] }),
+      tools: [responses ? { type: 'function', ...fn } : { type: 'function', function: fn }],
+    }
+    payload = withThinking(body, model, wire, 'probe')
   }
-  const payload = withThinking(body, model, wire, 'probe')
   return {
     url,
-    local: checkModelAddress(baseUrl, url),
+    local,
+    interfaceOnly: target === 'planner' && process.env.HG_CUSTOMIZATION_PI_BIN === undefined,
     responses,
     provider: route?.provider,
     body: JSON.stringify(route ? nativeRequest(route, payload, { probe: true }) : payload),
@@ -72,7 +88,8 @@ export function checkModelAddress(baseUrl: string, url: URL) {
   return kind === 'local'
 }
 
-function post({ url, local, body }: ReturnType<typeof prepare>, model: Model, signal: AbortSignal) {
+type Probe = Awaited<ReturnType<typeof prepare>>
+function post({ url, local, body }: Probe, model: Model, signal: AbortSignal) {
   const client = url.protocol === 'https:' ? https : http
   return new Promise<IncomingMessage>((resolve, reject) => {
     // Validate DNS on the one socket that will carry the credential. No
@@ -113,17 +130,9 @@ type Item = Record<string, unknown>
 function object(value: unknown): Item {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Item) : {}
 }
-function hasText(value: unknown) {
-  return typeof value === 'string' && !!value.trim()
-}
-function outputText(value: unknown) {
-  const item = object(value)
-  return (
-    item.type === 'message' &&
-    (item.role === undefined || item.role === 'assistant') &&
-    Array.isArray(item.content) &&
-    item.content.some((part) => part?.type === 'output_text' && hasText(part.text))
-  )
+function validCall(id: unknown, name: unknown, args: unknown) {
+  return typeof id === 'string' && !!id.trim() && name === toolName &&
+    typeof args === 'string' && /^\s*\{\s*\}\s*$/.test(args)
 }
 
 async function* events(response: IncomingMessage) {
@@ -149,13 +158,16 @@ async function* events(response: IncomingMessage) {
   if (data.length) throw new ProbeError(invalid)
 }
 
-async function inspect(response: IncomingMessage, { responses, provider }: ReturnType<typeof prepare>) {
+async function inspect(response: IncomingMessage, { responses, provider }: Probe) {
   if (response.statusCode !== 200) throw new ProbeError(httpFailure(response.statusCode ?? 0))
   if (response.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'text/event-stream')
     throw new ProbeError(invalid)
   const search = provider && nativeTranscript(provider, { probe: true })
   let completed = false
-  let text = false
+  let called = false
+  let id: unknown
+  let name = ''
+  let args = ''
   for await (const frame of events(response)) {
     if (
       frame.error ||
@@ -165,8 +177,6 @@ async function inspect(response: IncomingMessage, { responses, provider }: Retur
     )
       throw new ProbeError(invalid)
     if (responses) {
-      if (frame.type === 'response.output_text.delta') text ||= hasText(frame.delta)
-      if (frame.type === 'response.output_item.done') text ||= outputText(frame.item)
       if (frame.type === 'response.completed') {
         const result = object(frame.response)
         if (
@@ -175,14 +185,29 @@ async function inspect(response: IncomingMessage, { responses, provider }: Retur
           !Array.isArray(result.output)
         )
           throw new ProbeError(invalid)
-        text ||= result.output.some(outputText)
+        const calls = result.output.map(object).filter(item => item.type === 'function_call')
+        const call = calls[0]
+        called = calls.length === 1 && (call.status === undefined || call.status === 'completed') &&
+          validCall(call.call_id, call.name, call.arguments)
         completed = true
       }
     } else if (Array.isArray(frame.choices) && frame.choices.length) {
       const choice = object(frame.choices[0])
-      text ||= hasText(object(choice.delta).content)
+      const calls = object(choice.delta).tool_calls
+      if (!search && calls !== undefined) {
+        if (!Array.isArray(calls)) throw new ProbeError(invalid)
+        for (const part of calls.map(object)) {
+          if (part.index !== 0 || (part.type !== undefined && part.type !== 'function') ||
+              (part.id !== undefined && id !== undefined && id !== part.id)) throw new ProbeError(invalid)
+          id ??= part.id
+          const fn = object(part.function)
+          if (typeof fn.name === 'string') name += fn.name
+          if (typeof fn.arguments === 'string') args += fn.arguments
+        }
+      }
       if (choice.finish_reason != null) {
-        if (choice.finish_reason !== 'stop') throw new ProbeError(invalid)
+        if (!search && choice.finish_reason === 'tool_calls') called = validCall(id, name, args)
+        else if (choice.finish_reason !== 'stop') throw new ProbeError(invalid)
         completed = true
       }
     }
@@ -198,8 +223,8 @@ async function inspect(response: IncomingMessage, { responses, provider }: Retur
     if (evidence?.status !== 'completed' && !reported) throw new ProbeError(noSearch)
     return '已确认原生搜索完成。'
   }
-  if (!text) throw new ProbeError(invalid)
-  return responses ? 'Responses 已返回完整的流式回复。' : 'Chat Completions 已返回完整的流式回复。'
+  if (!called) throw new ProbeError('模型未返回完整的测试工具调用，请检查协议和工具调用支持。')
+  return (responses ? 'Responses' : 'Chat Completions') + ' 已返回完整的流式工具调用，未执行工具。'
 }
 
 export async function probeModel(model: Model, target: Target, signal: AbortSignal): Promise<string> {
@@ -208,14 +233,15 @@ export async function probeModel(model: Model, target: Target, signal: AbortSign
   let failure = '请检查模型地址和请求协议。'
   try {
     signal.throwIfAborted()
-    const request = prepare(model, target)
+    const request = await prepare(model, target, signal)
+    signal.throwIfAborted()
     failure = '无法连接模型服务，请检查地址和网络。'
     attempted = true
     response = await post(request, model, signal)
     failure = invalid
     const result = await inspect(response, request)
     signal.throwIfAborted()
-    return result
+    return request.interfaceOnly ? result + '未配置 Pi，仅核验模型接口。' : result
   } catch (error) {
     // Never expose the server body, endpoint, abort reason, API key or a raw
     // transport exception to the settings UI.

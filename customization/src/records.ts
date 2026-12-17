@@ -339,6 +339,7 @@ export class Records {
         `SELECT id, coalesce(data->>'projectId',id) AS projectId,
       coalesce(data->>'harness','codex') AS harness,
       coalesce(data->>'harnessVersion',data->>'codexVersion') AS harnessVersion,
+      data->>'actorWireApi' AS actorWireApi,
       EXISTS(SELECT 1 FROM selections WHERE selected = runs.id) AS active,
       json_extract(data, '$.conversation.revision') AS revision,
       json_extract(data, '$.conversation.nextRunId') AS nextRunId,
@@ -347,8 +348,9 @@ export class Records {
       FROM runs ORDER BY rowid DESC`,
       )
       .all()
-      .map(({ revision, nextRunId, ...row }) => ({
+      .map(({ revision, nextRunId, actorWireApi, ...row }) => ({
         ...row,
+        ...(actorWireApi && { actorWireApi }),
         active: !!row.active,
         ...(revision && { revision }),
         ...(nextRunId && { nextRunId }),

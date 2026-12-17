@@ -3,7 +3,7 @@ import type { EvaluationPolicy, FileTask, Harness, Run, RunSummary, Skill, Start
 import { sameFileBytes } from './fileTransport.ts';
 import { scoringFields, scoringInput } from './scoringInput.ts';
 import { needsCriteriaReview } from './customizationState.ts';
-import { legacyHarness } from './answerHarness.ts';
+import { actorWires, legacyHarness, type ActorWire } from './answerHarness.ts';
 
 type FileEvaluator = NonNullable<FileTask['evaluators']>[string];
 export type FileRow = { name: string; content: string; encoding?: 'base64'; evaluator?: FileEvaluator; noReference?: true };
@@ -203,13 +203,15 @@ export function componentRequest({ parent, reuseSkill, omitSkill }: Edit, pruneU
     reuseSkill: true, parentId: retry ? parent.parentId : parent.id,
     goal: parent.goal, trial: parent.trial, harnessVersion: parent.harnessVersion,
     ...(parent.harness && { harness: parent.harness }),
+    ...(parent.actorWireApi && { actorWireApi: parent.actorWireApi }),
     ...(parent.fileTask && { fileTask: parent.fileTask }),
     ...(remove ? { omitSkill: remove, ...(prune && { pruneUnusedTools: true }) } : { variant: parent.variant }),
   };
 }
 
 export function startRequest(input: Draft, edit: Edit,
-  harnessVersion: string, replyLabel: string, harness: Harness | undefined = edit.parent?.harness): StartRequest {
+  harnessVersion: string, replyLabel: string, harness: Harness | undefined = edit.parent?.harness,
+  actorWireApi: ActorWire | undefined = harness === edit.parent?.harness ? edit.parent?.actorWireApi : undefined): StartRequest {
   const contrast = componentRequest(edit, input.pruneUnusedTools);
   if (contrast) return contrast;
   const { parent, reuseSkill, clarify } = edit;
@@ -230,6 +232,7 @@ export function startRequest(input: Draft, edit: Edit,
     ...(parent && input.baselineId && { baselineId: input.baselineId }),
     ...(harnessVersion && { harnessVersion }),
     ...(harness && { harness }),
+    ...(harness && actorWires(harness).length > 1 && actorWireApi && { actorWireApi }),
     ...(trial.trim() && { trial }),
     ...(files && { fileTask: fileTask(files, !!expected.trim() && !scoring.trim() && !reuseScoring) }),
     ...(expected.trim() && { expected, ...(!scoring.trim() && !reuseScoring && { exact }) }),

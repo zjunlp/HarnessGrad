@@ -26,6 +26,39 @@ test('an unknown protocol is never silently tested as Chat Completions', () => {
   assert.equal(prepareSettings(invalid, draft, en).issue, undefined);
 });
 
+test('answer tests use the selected wire and only changed defaults are saved', () => {
+  const actor = { ...saved.actor, baseUrl: 'https://model.test/v1', model: 'mimo-v2.6-flash', hasKey: true };
+  const settings: CustomizationSettings = { ...saved, actor };
+  const draft = settingsDraft(settings);
+  const id = 'deepseek-harness';
+  assert.deepEqual(prepareSettings(settings, draft, en, id).patch.actor?.wireApis, { [id]: 'openai-completions' });
+  draft.actor.wireApis = { [id]: 'openai-responses' };
+  assert.deepEqual(prepareSettings(settings, draft, en, id).patch.actor?.wireApis, draft.actor.wireApis);
+  assert.equal(prepareSettings(settings, draft, en, 'pi').patch.actor?.wireApis, undefined);
+  assert.deepEqual(prepareSettings(settings, draft, en).patch.actor?.wireApis, draft.actor.wireApis);
+  draft.actor.thinkingLevel = 'on';
+  assert.equal(prepareSettings(settings, draft, en, id).issue?.section, 'actor');
+  assert.equal(prepareSettings(settings, draft, en, 'pi').issue, undefined);
+  delete draft.actor.thinkingLevel;
+  draft.actor.wireApis[id] = 'openai-completions';
+  assert.equal(prepareSettings(settings, draft, en).patch.actor, undefined);
+  settings.actor.wireApis = { [id]: 'openai-responses' };
+  assert.deepEqual(prepareSettings(settings, draft, en).patch.actor?.wireApis, { [id]: 'openai-completions' });
+  assert.equal(settingsDraft(settings).actor.wireApis?.[id], 'openai-responses');
+});
+
+test('an invalid answer protocol requires explicit correction even when selecting the built-in default', () => {
+  const id = 'deepseek-harness';
+  const settings: CustomizationSettings = { ...saved,
+    actor: { ...saved.actor, baseUrl: 'https://model.test/v1', model: 'fake', hasKey: true, invalidWireApis: [id] } };
+  const draft = settingsDraft(settings);
+  assert.equal(prepareSettings(settings, draft, en, id).issue?.section, 'actor');
+  draft.actor.wireApis = { [id]: 'openai-completions' };
+  const result = prepareSettings(settings, draft, en, undefined, id);
+  assert.equal(result.issue, undefined);
+  assert.deepEqual(result.patch.actor?.wireApis, draft.actor.wireApis);
+});
+
 test('partial changes and section restores do not rewrite other settings, even with an incomplete model', () => {
   const draft = settingsDraft(saved);
   assert.deepEqual(prepareSettings(saved, draft, en).patch, { revision: 'r1' });

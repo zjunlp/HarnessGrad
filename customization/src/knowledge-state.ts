@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { actorWire } from './harness.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import type { Check, Comparison, ResearchEvidence, Run, Source } from '../contract.ts'
@@ -164,6 +165,7 @@ export function sameExecution(a: Run, b: Run) {
   return !!a.executionEnvironment && a.executionEnvironment === b.executionEnvironment &&
     a.mode === b.mode && (a.harness ?? 'codex') === (b.harness ?? 'codex') &&
     a.harnessVersion === b.harnessVersion && a.actor === b.actor && a.modelRoute === b.modelRoute &&
+    (a.actorWireApi ?? actorWire(a.harness ?? 'codex')) === (b.actorWireApi ?? actorWire(b.harness ?? 'codex')) &&
     a.actorThinkingLevel === b.actorThinkingLevel && a.planner === b.planner &&
     a.plannerThinkingLevel === b.plannerThinkingLevel
 }

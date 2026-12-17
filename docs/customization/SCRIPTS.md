@@ -9,7 +9,7 @@ The planner submits a full combination with `propose_candidate`. Every component
 | `instruction` | Rules that apply across the project | Body only. The host also writes it to project `AGENTS.md` |
 | `reference` | Read-only tables and documents | Text files under `references/` |
 | `template` | A reusable blank output layout | Text files under `assets/` |
-| `mcp` | A local tool exposed through the native MCP client in Codex, Pi or OpenCode | A Python `handler` or a Python stdio server under `scripts/` |
+| `mcp` | A local tool exposed through the native MCP client in Codex, Pi, OpenCode or DeepSeek Harness | A Python `handler` or a Python stdio server under `scripts/` |
 
 ## Project rules, reference data and templates
 
@@ -89,13 +89,13 @@ When using `author`, submit Python files at Skill-relative `scripts/*.py` paths.
 
 Imported Skills can also include Python sources under `lib/`, `src/` and `helpers/`, plus dependency declarations such as `scripts/requirements.txt`. These files remain read-only in `author`. Keep their original layout and use the invocation documented by the Skill. The host does not add these directories to `PYTHONPATH`. During trials, declared third-party packages must already be available in the [approved package directory](LIBRARY.md). Independent `probe_script` checks have only the standard library and the selected component files.
 
-Imported Skills can carry self-contained `.mjs` and `.cjs` helpers under `scripts/`, `lib/`, `src/` or `helpers/`. Codex, Pi and OpenCode can invoke them with Node.js in the isolated trial. Use supported built-ins or explicit relative imports of included scripts. The importer checks syntax and dependency declarations without running the code or installing npm packages. These files remain read-only in derived components. Independent `probe_script` checks support Python only.
+Imported Skills can carry self-contained `.mjs` and `.cjs` helpers under `scripts/`, `lib/`, `src/` or `helpers/`. Codex, Pi, OpenCode and DeepSeek Harness can invoke them with Node.js in the isolated trial. Use supported built-ins or explicit relative imports of included scripts. The importer checks syntax and dependency declarations without running the code or installing npm packages. These files remain read-only in derived components. Independent `probe_script` checks support Python only.
 
 Write for fresh inputs. Use the standard library or explicitly provisioned packages. Keep credentials, host paths, network calls, subprocesses, example records and answers out of source.
 
 ## Local MCP services
 
-Omit `runtime.harness` to share one component across Codex, Pi and OpenCode. If a service depends on one CLI, set that field explicitly. A consuming Skill should declare the component in `requires` and describe which tool to call through the CLI. Keep the tool name short and use letters, digits and underscores for consistent spelling.
+Omit `runtime.harness` to share one component across Codex, Pi, OpenCode and DeepSeek Harness. If a service depends on one CLI, set that field explicitly. A consuming Skill should declare the component in `requires` and describe which tool to call through the CLI. Keep the tool name short and use letters, digits and underscores for consistent spelling.
 
 For a deterministic operation with a single text input, provide a complete Python function named `handle`. The [server generator](../../customization/src/designer-mcp.ts) supplies protocol handling and declares a `run` tool whose argument is `input`, a string. Return a string or a JSON-compatible value. The wrapper formats the result as text and reports handler failures without returning a traceback.
 
@@ -122,8 +122,9 @@ The default file is `scripts/server.py`. Calling `run` with `{"input":"  north  
 | Codex 0.178.0 | `hg_normalize_label` | `run` in the `mcp__hg_normalize_label` namespace |
 | Pi 1.10.0 | `hg_normalize_label` | `mcp__hg_normalize_label__run` |
 | OpenCode 2.5.1 | `hg_normalize-label` | `hg_normalize-label_run` |
+| DeepSeek Harness 0.3.0-rc.3 | `hg_normalize_label` | `mcp__hg_normalize_label__run` |
 
-Use the [generated IDs](../../customization/src/mcp-id.ts) and the CLI's tool list when checking other names. OpenCode keeps hyphens in service IDs. Pi can shorten long names. Do not hard-code one CLI's spelling into a shared caller.
+Use the [generated IDs](../../customization/src/mcp-id.ts) and the CLI's tool list when checking other names. OpenCode keeps hyphens in service IDs. Pi can shorten long names. DeepSeek Harness uses a hashed service ID if the original ID exceeds 32 characters. Do not hard-code one CLI's spelling into a shared caller.
 
 For custom tool schemas, omit `handler` and provide a complete Python stdio MCP server in `files`. Select one `entry` under `scripts/` when including helper modules. Read newline-delimited JSON-RPC requests and reserve stdout for flushed protocol replies. Handle `initialize`, `tools/list` and `tools/call`. Each selected service must expose at least one tool. See the [UTC server](../../customization/examples/catalog/utc-normalizer/scripts/server.py) for an example.
 

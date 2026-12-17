@@ -7,13 +7,13 @@ import { dirname, join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import type { Answer, Skill } from '../contract.ts'
 import { requestProgress } from './actor-stream.ts'
-import { incompleteResponse, readTarget, type ActorInput, type ReadCheck } from './actor.ts'
+import { incompleteResponse, readTarget, responsesUrl, type ActorInput, type ReadCheck } from './actor.ts'
 import { chatEndpoint } from './chat-endpoint.ts'
 import { validateComponents } from './components.ts'
 import { skillPackageMounts } from './dependency-runtime.ts'
 import { artifactReport, fileCommand, filePrompt, privateArtifacts, stageInputFiles } from './file-task.ts'
 import { nativeProjectFiles } from './fixed-runtime.ts'
-import { harnessName } from './harness.ts'
+import { actorWire, harnessName } from './harness.ts'
 import { executionRecorder, type ExecutionRecorder } from './execution-trace.ts'
 import { privateContent } from './planner-data.ts'
 import { projectInstructions } from './project-instructions.ts'
@@ -43,7 +43,7 @@ type State = {
 type Launch = { settings: string[]; argv: string[] }
 
 type ChatTarget<Event> = {
-  id: 'opencode' | 'pi'
+  id: 'opencode' | 'pi' | 'deepseek-harness'
   installation(bin?: string, version?: string, launcher?: string): { bin: string }
   localModel?: string
   tools: Set<string>
@@ -85,27 +85,66 @@ export function observedRead(messages: Message[], checkCall: (call: ToolCall) =>
   return false
 }
 
+// Inspect a Responses request through the same evidence checks as Chat.
+// The original input, including reasoning items and call IDs, goes upstream.
+type ResponseItem = Partial<Message> & {
+  type?: string; call_id?: string; name?: string; arguments?: string; output?: Message['content']
+}
+
+function responseMessages(items: ResponseItem[]) {
+  const messages: Message[] = []
+  for (const item of items) {
+    if (item.type === 'function_call' && item.call_id && item.name && typeof item.arguments === 'string') {
+      const call = { id: item.call_id, function: { name: item.name, arguments: item.arguments } }
+      const last = messages.at(-1)
+      if (last?.tool_calls) last.tool_calls.push(call)
+      else messages.push({ role: 'assistant', content: null, tool_calls: [call] })
+      continue
+    }
+    const result = item.type === 'function_call_output'
+    if (!result && !item.role) continue
+    const content = result ? item.output : item.content
+    messages.push({
+      role: result ? 'tool' : item.role!,
+      tool_call_id: result ? item.call_id : undefined,
+      content: Array.isArray(content)
+        ? content.filter(p => p.type === 'input_text' || p.type === 'output_text')
+          .map(({ text }) => ({ type: 'text', text }))
+        : content ?? null,
+    })
+  }
+  return messages
+}
+
 // The CLI receives a dummy credential. Requests can only reach the selected
 // host endpoint, with the model, tools and credentials chosen by the host.
 function modelRelay<E>(input: ActorInput, state: State, target: ChatTarget<E>, endpoint: URL) {
   const name = harnessName(target.id)
   const { signal, model, onActivity } = input
+  const wire = actorWire(target.id, model.wireApi)
+  const responses = wire === 'openai-responses'
+  const path = responses ? '/v1/responses' : '/v1/chat/completions'
   const request = requestProgress(signal, onActivity, state.recorder.meter)
   return createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return res.writeHead(404).end()
+    if (req.method !== 'POST' || req.url !== path) return res.writeHead(404).end()
     let progress
     try {
       const body = (await json(req)) as {
-        model: string; stream: boolean; messages: Message[]; tools?: { type: string; function: { name: string } }[]
+        model: string; stream: boolean; messages?: Message[]; input?: ResponseItem[]; store?: boolean
+        tools?: { type: string; name?: string; function?: { name: string } }[]
       }
-      if (body.model !== (target.localModel ?? model.model) || body.stream !== true || !Array.isArray(body.messages) || state.failure)
+      if (body.model !== (target.localModel ?? model.model) || body.stream !== true || state.failure ||
+          'previous_response_id' in body || 'conversation' in body)
         return res.writeHead(400).end()
+      const messages = responses ? Array.isArray(body.input) && responseMessages(body.input) : body.messages
+      if (!Array.isArray(messages)) return res.writeHead(400).end()
+      if (responses) body.store = false
       if (signal.aborted) return res.destroy()
       if (!state.started) onActivity(name + ' 正在处理试用任务。')
       state.started = true
       for (const skill of state.skills) {
         if (skill.kind === 'mcp' || state.recorder.reads.has(skill.name) ||
-            !target.observed(body.messages, skill, state)) continue
+            !target.observed(messages, skill, state)) continue
         state.recorder.reads.add(skill.name)
         onActivity(skill.kind === 'instruction'
           ? name + ' 已从 AGENTS.md 加载项目指令 ' + skill.name + '。'
@@ -114,8 +153,8 @@ function modelRelay<E>(input: ActorInput, state: State, target: ChatTarget<E>, e
       body.model = model.model
       // Some CLI builds also advertise worktree management even when denied.
       if (body.tools) body.tools = body.tools.filter((tool) => {
-        if (tool.type !== 'function' || typeof tool.function?.name !== 'string') return false
-        const id = tool.function.name
+        const id = responses ? tool.name : tool.function?.name
+        if (tool.type !== 'function' || typeof id !== 'string') return false
         return target.tools.has(id) || state.recorder.mcp.advertise(id, target.mcpTool(id, state.skills))
       })
       const missing = state.recorder.mcp.missing()
@@ -133,7 +172,7 @@ function modelRelay<E>(input: ActorInput, state: State, target: ChatTarget<E>, e
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
         },
-        body: JSON.stringify(withThinking(body, model, 'openai-completions', target.id)),
+        body: JSON.stringify(withThinking(body, model, wire, target.id)),
       })
       if (!response.ok || !response.body) {
         state.unavailable = [401, 403, 404].includes(response.status)
@@ -270,7 +309,8 @@ async function invoke<E>(root: string, input: ActorInput, state: State, bin: str
   // A normal stop may legitimately have no text, especially after a file write.
   const output = decoder.result()
   if (code !== 0 || pending || malformed || output === undefined)
-    throw incomplete(name + ' 未返回完整答复，请检查答题模型的 Chat Completions 接口。')
+    throw incomplete(name + ' 未返回完整答复，请检查答题模型的' +
+      (input.model.wireApi === 'openai-responses' ? ' Responses' : ' Chat Completions') + ' 接口。')
   if (files && !report) throw new Error('未收到 ' + name + ' 的交付文件清单。')
   if (privateContent(output, input.model.apiKey) || privateArtifacts(report, input.model.apiKey))
     throw new Error('模型答复含敏感信息，未展示。')
@@ -283,7 +323,8 @@ export async function runChatActor<E>(input: ActorInput, target: ChatTarget<E>):
   if (input.skill && input.skills) throw new Error('请只提供一组技能。')
   const skills = input.skills ?? (input.skill ? [{ ...input.skill, summary: '' }] : [])
   if (skills.length) validateComponents(skills, target.id)
-  const endpoint = chatEndpoint(input.model.baseUrl)
+  const endpoint = actorWire(target.id, input.model.wireApi) === 'openai-responses'
+    ? responsesUrl(input.model.baseUrl) : chatEndpoint(input.model.baseUrl)
   let bin: string
   let bwrap: string
   try {

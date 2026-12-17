@@ -137,8 +137,16 @@ function conflicts(project: string, { skills, native, sha256, target }: ReturnTy
       errors.push(file + ' 缺少目录写入权限。')
     }
   }
-  for (const skill of skills)
+  for (const skill of skills) {
     available('.agents/skills/' + skill.name, '请先核对并备份同名目录，避免合并旧文件。')
+    // DSH prefers .dsh/skills over .agents/skills and also loads flat Markdown.
+    if (target === 'deepseek-harness') {
+      const collision = 'DeepSeek Harness 可能加载已有的同名技能，请核对技能来源。'
+      available('.dsh/skills/' + skill.name, collision, false)
+      available('.dsh/skills/' + skill.name + '.md', collision, false)
+      available('.agents/skills/' + skill.name + '.md', collision, false)
+    }
+  }
   available(receiptPath(sha256), '请检查上次安装的回执。')
   if (native['AGENTS.md']) {
     available('AGENTS.md', '请审阅并手动合并项目指令区块。')

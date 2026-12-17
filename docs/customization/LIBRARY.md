@@ -89,7 +89,7 @@ JSON 模板中的授权检查表可以保留。包含密钥或令牌的内容会
 
 ## 使用本地 MCP 服务
 
-Codex、Pi 和 OpenCode 都可以调用同一份本地 Python stdio 服务。以 [UTC 换算样例](../../customization/examples/catalog/utc-normalizer/)为例，在 `SKILL.md` 中说明工具名、参数和失败处理，在同目录的 `component.json` 中声明入口和最低 Python 版本。
+Codex、Pi、OpenCode 和 DeepSeek Harness 都可以调用同一份本地 Python stdio 服务。以 [UTC 换算样例](../../customization/examples/catalog/utc-normalizer/)为例，在 `SKILL.md` 中说明工具名、参数和失败处理，在同目录的 `component.json` 中声明入口和最低 Python 版本。
 
 ```json
 {
@@ -99,7 +99,7 @@ Codex、Pi 和 OpenCode 都可以调用同一份本地 Python stdio 服务。以
 }
 ```
 
-省略 `runtime.harness` 可在三个底座间复用。若明确指定 `codex`、`pi` 或 `opencode`，只有对应底座可选。旧包摘要中已包含 Codex 限制的组件导回时仍保留该限制。需要扩展适用范围时，请从原始源码创建新版本，逐个底座试用。
+省略 `runtime.harness` 可在四个底座间复用。若明确指定 `codex`、`pi`、`opencode` 或 `deepseek-harness`，只有对应底座可选。旧包摘要中已包含 Codex 限制的组件导回时仍保留该限制。需要扩展适用范围时，请从原始源码创建新版本，逐个底座试用。
 
 导入和发布不会启动服务。试用时，底座通过原生 MCP 客户端发现并调用工具。服务由 Bubblewrap 单独隔离，只能使用 Python 标准库，通过参数接收任务数据，在项目内只能读取自己的组件目录。不会接入远程服务、照搬上游启动命令或使用插件指定的环境变量。MCP Registry 只供查看服务信息。上游插件声明的原生 MCP 配置仍按未适配能力处理。
 
@@ -109,7 +109,7 @@ Codex、Pi 和 OpenCode 都可以调用同一份本地 Python stdio 服务。以
 
 ## 使用已有的 Node.js 脚本
 
-Codex、Pi 和 OpenCode 都可在隔离环境中运行导入组件的 `.mjs` 和 `.cjs`。例如，一个组件可以用 `node .agents/skills/table/scripts/format.mjs` 整理表格。试用记录会显示实际调用的脚本和退出状态。脚本成功退出后，仍要检查答案是否符合要求。
+Codex、Pi、OpenCode 和 DeepSeek Harness 都可在隔离环境中运行导入组件的 `.mjs` 和 `.cjs`。例如，一个组件可以用 `node .agents/skills/table/scripts/format.mjs` 整理表格。试用记录会显示实际调用的脚本和退出状态。脚本成功退出后，仍要检查答案是否符合要求。
 
 服务用 Node.js 26 做静态检查，允许可识别的内建模块和指向包内已安装脚本的显式相对引用。外部依赖、动态加载、需要联网或无法核实的脚本都需要人工核对。检查期间不执行上游脚本，也不安装 npm 包。定制 Agent 派生组件时保留原脚本，新写脚本和独立的 `probe_script` 检查仍使用 Python。
 

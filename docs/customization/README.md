@@ -1,10 +1,11 @@
 # Harness customization
 
-Pi runs the customization session. Choose **Codex, Pi or OpenCode** separately as the answering harness and pick an installed version. The session can investigate a task, run trials, combine project components and select a version for independent checks. It can also keep the original harness or ask for missing information. Console shows decisions, answers, delivered files and the project ZIP.
+Pi runs the customization session. Choose **Codex, Pi, OpenCode or DeepSeek Harness** separately as the answering harness and pick an installed version. The session can investigate a task, run trials, combine project components and select a version for independent checks. It can also keep the original harness or ask for missing information. Console shows decisions, answers, delivered files and the project ZIP.
 
 | What you want to do | Guides |
 | --- | --- |
 | Start a project | [Run locally](#run-locally), [deployment checks](DEPLOYMENT.md), [CLI and headless service](CLI.md) |
+| Configure the planner | [Pi model, search, recovery and request limits](PLANNER.md) |
 | Follow a run | [Console activity, versions and evidence](PROCESS.md), [questions and changes](RECOVERY.md#messages-and-revisions) |
 | Define tasks | [Trial and acceptance process](#what-a-run-means), [file inputs and outputs](FILE-TASKS.md), [scoring](SCORING.md) |
 | Integrate another environment | [Environment API and recovery](ENVIRONMENTS.md), [browser exercise](BROWSER.md), [simulation exercise](SIMULATION.md) |
@@ -22,17 +23,18 @@ Run the commands in these guides from the [repository root](../../) unless a dif
 
 ## Run locally
 
-Use a Linux host with unprivileged user namespaces, Bubblewrap, a working Console Python environment, Node.js 26 and pnpm 12. Example versions are Node.js 26.15.0, pnpm 12.29.0, the Pi 1.10.0 npm SDK for customization, and native Pi 1.10.0, OpenCode 2.5.1 or Codex CLI 0.178.0 for answering. Keep the Codex vendor directory intact when using Codex. The isolated runner expects the Linux layout with `/usr/lib`, `/usr/lib64` and common utilities under `/usr/bin`.
+Use a Linux host with unprivileged user namespaces, Bubblewrap, a working Console Python environment, Node.js 26 and pnpm 12. Example versions are Node.js 26.15.0, pnpm 12.29.0, the Pi 1.10.0 npm SDK for customization, and native Pi 1.10.0, OpenCode 2.5.1, Codex CLI 0.178.0 or DeepSeek Harness 0.3.0-rc.3 for answering. Keep the Codex vendor directory intact when using Codex. The isolated runner expects the Linux layout with `/usr/lib`, `/usr/lib64` and common utilities under `/usr/bin`.
 
 **Planner.** Install `@earendil-works/pi-coding-agent@1.10.0` with npm and set `HG_CUSTOMIZATION_PI_BIN` to its executable. The planner loads this SDK for every project, including those that use Pi itself for answering.
 
-**Answering harness.** Choose at least one native CLI. The service discovers verified fixed runtimes in the [shared installation store](../getting-started.md#install-and-check-base-harnesses), including those already installed for experiments. To add one with the [HarnessGrad CLI](../getting-started.md#install-the-platform), run the command in the corresponding row.
+**Answering harness.** Choose at least one verified CLI. The service discovers verified fixed runtimes in the [shared installation store](../getting-started.md#install-and-check-base-harnesses), including those already installed for experiments. To add one with the [HarnessGrad CLI](../getting-started.md#install-the-platform), run the command in the corresponding row.
 
 | Answering harness | Install the runtime alone | Answer model protocol |
 | --- | --- | --- |
 | Pi | `harnessgrad harness install pi --runtime-only` | Streaming Chat Completions |
 | OpenCode v2 on Linux x86-64 | `harnessgrad harness install opencode --runtime-only` | Streaming Chat Completions |
 | Codex | `harnessgrad harness install codex --runtime-only` | Streaming Responses |
+| [DeepSeek Harness](DEEPSEEK_HARNESS.md) 0.3.0-rc.3 on Linux x86-64 | `harnessgrad harness install deepseek-harness --version 0.3.0-rc.3 --runtime-only` | Streaming Chat Completions (default) or Responses |
 
 Use `harnessgrad harness list --available` to find a release and append `--version` to the install command to pin it. For example, `harnessgrad harness install opencode --version 2.5.1 --runtime-only` installs OpenCode 2.5.1. Each runtime must pass the service's isolated version probe. Editable source installations, the planner's Pi npm SDK and an OpenCode npm installation do not register an answering runtime.
 
@@ -48,12 +50,14 @@ Set deployment paths and optional defaults through your process manager or local
 | `HG_CUSTOMIZATION_CATALOG_DIR` | Optional trusted [catalog](CATALOG.md) directory. A clean installation includes no business components. For examples, set this to `"$PWD/customization/examples/catalog"` from the repository root. |
 | `HG_CUSTOMIZATION_SKILLNET_URL` | Optional SkillNet HTTPS API base, without `/v1/search`. The published HTTP endpoint is available only through an explicit manual Console search. See [external sources](LIBRARY.md#发现第三方插件). |
 | `HG_CUSTOMIZATION_SKILL_PACKAGES` | Optional absolute path to a dedicated, trusted directory of dependencies for answering plugins. See [library and runtime checks](LIBRARY.md). |
-| `HG_BWRAP_BIN` | Optional absolute path to Bubblewrap. Pi and OpenCode use this path first, then the launcher bundled with the preferred or discovered Codex installation, then `/usr/bin/bwrap` on a host without Codex. An invalid explicit path fails the probe. [Check support for Python isolation](DEPLOYMENT.md#configure-the-host). |
+| `HG_BWRAP_BIN` | Optional absolute path to Bubblewrap. Pi, OpenCode and DeepSeek Harness use this path first, then the launcher bundled with the preferred or discovered Codex installation, then `/usr/bin/bwrap` on a host without Codex. An invalid explicit path fails the probe. [Check support for Python isolation](DEPLOYMENT.md#configure-the-host). |
 | `HG_CUSTOMIZATION_MODEL`, `HG_CUSTOMIZATION_BASE_URL`, `HG_CUSTOMIZATION_API_KEY` | Pi uses the configured customization model for planning, review and model-based grading. |
 | `HG_CUSTOMIZATION_THINKING_LEVEL` | Requested thinking level for all customization model calls, including grading and independent review. Defaults to `default`. |
 | `HG_CUSTOMIZATION_ACTOR_THINKING_LEVEL` | Independent setting for the answering model. Applies to original, candidate, comparison and reinstallation trials. Defaults to `default`. |
 | `HG_CUSTOMIZATION_PI_WIRE_API` | Use `openai-completions` (default) or `openai-responses` for customization and review sessions. This setting has no effect on the answering harness. |
-| `HG_CUSTOMIZATION_ACTOR_MODEL`, `HG_CUSTOMIZATION_ACTOR_BASE_URL`, `HG_CUSTOMIZATION_ACTOR_API_KEY` | Use the same answer model for the original and customized versions. Match its endpoint to the protocol in the table above. The official GLM service's `/api/paas/v4` root maps to `/api/v1/responses` for Codex. |
+| `HG_CUSTOMIZATION_PI_CONTEXT_WINDOW`, `HG_CUSTOMIZATION_PI_MAX_TOKENS` | Optional token limits for the [planner SDK](PLANNER.md). |
+| `HG_CUSTOMIZATION_ACTOR_DEEPSEEK_HARNESS_WIRE_API` | Default protocol for DeepSeek Harness. Set to `openai-completions` or `openai-responses`. |
+| `HG_CUSTOMIZATION_ACTOR_MODEL`, `HG_CUSTOMIZATION_ACTOR_BASE_URL`, `HG_CUSTOMIZATION_ACTOR_API_KEY` | Use the same answer model for the original and customized versions. Match its endpoint to the protocol in the table above. The official GLM service's `/api/paas/v4` root maps to `/api/v1/responses` when using Responses. |
 | `HG_CUSTOMIZATION_PYTHON` | Python executable for Console. Defaults to `python3`. |
 | `HG_CUSTOMIZATION_DIR` | Private state directory, owned by the service account with permissions 0700. Defaults to `~/.local/share/harnessgrad/customization`. Use a local filesystem that supports SQLite WAL. |
 | `HG_CUSTOMIZATION_CONCURRENCY` | Optional positive limit shared by runs and manual regrades. Runs queue when full. Regrades require a free slot. |
@@ -83,8 +87,8 @@ Open [Plugin library → Discover plugins](http://127.0.0.1:4460/plugins.html?di
 
 Open [Customization settings](http://127.0.0.1:4460/domain.html?settings=1) through **Settings → Customize Harness** or **Models & network** in the composer. Each tab can be restored to the service startup values. Save applies the edited tabs together. Active or queued runs must finish or pause before saving. A stale tab must reload the settings before saving.
 
-- The customization model uses the selected Chat Completions or Responses protocol. In the answer model settings, select Pi or OpenCode to test Chat Completions, or Codex to test Responses. This checks the model endpoint. Use the [deployment check](DEPLOYMENT.md) to check the local installation.
-- **Test** sends a small request with the current draft. It can incur charges. Testing a model checks for a complete streamed response. Testing search uses the selected search API or checks for native search activity in a model response. No task content goes into these probes. Testing does not save changes or guarantee that an entire harness run will succeed.
+- The customization model uses the selected Chat Completions or Responses protocol. In the answer model settings, select Pi or OpenCode to test Chat Completions, or Codex to test Responses. DeepSeek Harness lets you choose either protocol. Save the default in settings or override it for one run. This checks the model endpoint. Use the [deployment check](DEPLOYMENT.md) to check the local installation.
+- **Test** sends a small request with the current draft. It can incur charges. Testing a model requires a complete streamed function call. No function executes. With Pi configured, the [planner test](PLANNER.md) builds the payload through the installed SDK. Testing search uses the selected search API or checks for native search activity in a model response. No task content goes into these probes. Testing does not save changes or guarantee that an entire harness run will succeed.
 - **Model-native search** can be tried through a relay with a known model and protocol. **Unverified** lets you run directly or test the exact configuration first. [Search states and examples](RESEARCH.md#model-native-search)
 - **Network & proxy** controls online research. Turning off web search alone leaves public downloads and literature lookup available. The proxy field checks syntax only. A blank value selects direct access. Model calls and independent search APIs keep their own connections.
 - Saved overrides live in `HG_CUSTOMIZATION_DIR/settings.json` (owner only, `0600`). The service stores explicitly entered keys in plaintext in this file, keeps inherited keys in the launch environment and returns only key presence to the browser. Changing service addresses requires providing the appropriate key. A service restart reapplies the overrides. The [backup](BACKUP.md) excludes this file.
@@ -95,10 +99,10 @@ Choose **Thinking level** separately under **Customization model** and **Answer 
 
 - `default` leaves the choice to the provider or native client. An empty environment variable selects `default`. To require high thinking on a supported model, set `high` explicitly.
 - `off` requests that thinking be disabled. `on` requests thinking for a model with a simple switch. Models with adjustable effort expose the applicable subset of `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. An unrecognized model only offers `default`.
-- For example, `gpt-6.2-sol` offers `low`, `medium`, `high`, `xhigh` and `max`. For `glm-5.3-flash`, choose `high` or `max` on Codex. Pi and OpenCode also offer `low`. See the [model and protocol table](../../customization/src/thinking.ts), [OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning), [GLM Chat Completions](https://docs.bigmodel.cn/api-reference/模型-api/对话补全) and [GLM Responses](https://docs.bigmodel.cn/cn/guide/develop/responses/introduction).
+- For example, `gpt-6.2-sol` offers `low`, `medium`, `high`, `xhigh` and `max`. For `glm-5.3-flash`, choose `high` or `max` on Codex. The Chat Completions route also offers `low`. See the [model and protocol table](../../customization/src/thinking.ts), [OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning), [GLM Chat Completions](https://docs.bigmodel.cn/api-reference/模型-api/对话补全) and [GLM Responses](https://docs.bigmodel.cn/cn/guide/develop/responses/introduction).
 - **Test model** and native search tests send the selected setting. A successful response cannot establish how much reasoning the provider performed or whether a relay honored the setting. Run details record the requested levels. Choose explicit levels when you need to reproduce a comparison across changes to provider defaults.
 
-The settings API accepts `planner.thinkingLevel` and `actor.thinkingLevel` in their respective model sections. Each saved section overrides its startup configuration until restored. Run and status responses expose `plannerThinkingLevel` and `actorThinkingLevel`.
+The settings API stores protocol defaults in `actor.wireApis`, keyed by harness ID. A run records the selected `actorWireApi`. Changing protocols requires a fresh comparison. The settings API accepts `planner.thinkingLevel` and `actor.thinkingLevel` in their respective model sections. Each saved section overrides its startup configuration until restored. Run and status responses expose `plannerThinkingLevel` and `actorThinkingLevel`.
 
 Treat the Console as a trusted single-user interface. Anyone able to use this service can configure it and make billable calls. Keep it private.
 
@@ -110,14 +114,14 @@ Open **Available components** below the prompt to filter the catalog by type. Th
 
 | Component | What changes in the project | Answering harness |
 | --- | --- | --- |
-| Skill (`skill`) | Task-specific procedure, optionally with Python helpers or imported Node.js helpers | Codex, Pi, OpenCode |
-| Shared tool (`tool`) | A Python command other components can depend on | Codex, Pi, OpenCode |
-| Project instruction (`instruction`) | A standing rule loaded from the project's `AGENTS.md` at startup | Codex, Pi, OpenCode |
-| Reference (`reference`) | A read-only lookup file under `references/` | Codex, Pi, OpenCode |
-| Template (`template`) | A reusable output layout under `assets/` | Codex, Pi, OpenCode |
-| Local MCP server (`mcp`) | A Python stdio service called through the selected CLI's native MCP client | Codex, Pi, OpenCode |
+| Skill (`skill`) | Task-specific procedure, optionally with Python helpers or imported Node.js helpers | Codex, Pi, OpenCode, DeepSeek Harness |
+| Shared tool (`tool`) | A Python command other components can depend on | Codex, Pi, OpenCode, DeepSeek Harness |
+| Project instruction (`instruction`) | A standing rule loaded from the project's `AGENTS.md` at startup | Codex, Pi, OpenCode, DeepSeek Harness |
+| Reference (`reference`) | A read-only lookup file under `references/` | Codex, Pi, OpenCode, DeepSeek Harness |
+| Template (`template`) | A reusable output layout under `assets/` | Codex, Pi, OpenCode, DeepSeek Harness |
+| Local MCP server (`mcp`) | A Python stdio service called through the selected CLI's native MCP client | Codex, Pi, OpenCode, DeepSeek Harness |
 
-For example, a project rule can preserve the leading zeros of a station ID while the [UTC service](CATALOG.md#try-the-examples) converts timestamps. The same [local MCP component](SCRIPTS.md#local-mcp-services) can serve all three harnesses when `runtime.harness` is omitted. Each run packages the configuration for its selected CLI. Review the scripts and [project settings](DELIVERY.md#安装本地-mcp-服务) before granting project access. Remote services and arbitrary upstream launch commands are unsupported.
+For example, a project rule can preserve the leading zeros of a station ID while the [UTC service](CATALOG.md#try-the-examples) converts timestamps. The same [local MCP component](SCRIPTS.md#local-mcp-services) can serve all four harnesses when `runtime.harness` is omitted. Each run packages the configuration for its selected CLI. Review the scripts and [project settings](DELIVERY.md#安装本地-mcp-服务) before granting project access. Remote services and arbitrary upstream launch commands are unsupported.
 
 ## What a run means
 
@@ -180,7 +184,7 @@ When generating a follow-up text file task the service separates input variation
 
 ## Runtime and data
 
-The TypeScript service owns orchestration, the SQLite store and model clients. Console uses a private Unix socket. The main Pi session uses multiple tools. Task writing, review and grading use isolated sessions with restricted submission tools. They may share the same underlying model. Python analysis uses Linux Bubblewrap, the configured Python 3 runtime and libseccomp, without network or access to project files. All three answering harnesses can run shell tools and Python 3 in an isolated workspace. A fresh home and project are created for each answer. The network namespace only exposes the configured model bridge. No host API key is installed in the project. The provider receives the material required for its role. Model calls can incur charges.
+The TypeScript service owns orchestration, the SQLite store and model clients. Console uses a private Unix socket. The main Pi session uses multiple tools. Task writing, review and grading use isolated sessions with restricted submission tools. They may share the same underlying model. Python analysis uses Linux Bubblewrap, the configured Python 3 runtime and libseccomp, without network or access to project files. All four answering harnesses can run shell tools and Python 3 in an isolated workspace. A fresh home and project are created for each answer. The network namespace only exposes the configured model bridge. No host API key is installed in the project. The provider receives the material required for its role. Model calls can incur charges.
 
 SQLite stores submitted inputs, raw final answers, selected files, visible decisions, tool arguments selected for display, retained successful analysis code and results, retained abstracts, command labels, timestamps and ZIP bytes. The plugin writer cannot access private acceptance cases. Console shows progress while the review runs and releases completed review material when the run finishes with a delivery or retains the starting version. The database contains private work in progress. Command labels omit arguments other than recognized bundle paths. Usage covers reported Pi decisions and excludes answering-model usage. The service streams saved activity and changed fields to Console over SSE. Each answering-model request reports the wait for a response, first received data and transport end. These events omit the streamed text. A closed stream alone does not establish that the harness finished the task. Closing a tab does not cancel a run. Use the [offline backup command](BACKUP.md) while the service is stopped. Back up any external project library separately.
 
@@ -197,4 +201,4 @@ npm --prefix "$repo/console/frontend" test
 npm --prefix "$repo/console/frontend" run typecheck
 ```
 
-Tests use synthetic inputs and local provider fixtures. For full native coverage, set `HG_CODEX_BIN` to the native Codex executable, `HG_CUSTOMIZATION_PI_BIN` to the planner's npm executable and `HG_HARNESS_INSTALL_ROOT` to a store containing verified fixed Pi and OpenCode releases. Check the test summary for skipped native cases.
+Tests use synthetic inputs and local provider fixtures. For full native coverage, set `HG_CODEX_BIN` to the native Codex executable, `HG_CUSTOMIZATION_PI_BIN` to the planner's npm executable and `HG_HARNESS_INSTALL_ROOT` to a store containing all four verified fixed releases. Check the test summary for skipped native cases.

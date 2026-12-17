@@ -96,7 +96,23 @@ function openCodeConfig(services: Service[]) {
   return JSON.stringify({ mcp: { servers } }, null, 2) + '\n'
 }
 
-const formats = { codex: codexConfig, pi: piConfig, opencode: openCodeConfig } satisfies
+// DSH consumes a Cordis patch list via --patch, not a project MCP registry.
+// Use the JSON subset of YAML so nothing in the package becomes a JS tag.
+function deepseekConfig(servers: Service[], project?: Project) {
+  const insert = servers.map(({ id, command, args }) => ({
+    id: 'harnessgrad-' + id,
+    name: '@deepseek-ai/dsh-mcp-client',
+    inject: ['tools'],
+    config: {
+      transport: 'stdio', serverName: id, command, args,
+      ...(project ? { cwd: project } : {}),
+      toolLoading: 'eager', failOnStartupError: true,
+    },
+  }))
+  return JSON.stringify([{ insert }], null, 2) + '\n'
+}
+
+const formats = { codex: codexConfig, pi: piConfig, opencode: openCodeConfig, 'deepseek-harness': deepseekConfig } satisfies
   Record<Harness, (servers: Service[], project?: Project) => string>
 
 function configuration(skills: Skill[], harness: Harness, project?: Project) {
@@ -108,7 +124,7 @@ export function codexMcpConfig(skills: Skill[], project: Project) {
   return configuration(skills, 'codex', project)
 }
 
-export function localMcpConfig(skills: Skill[], harness: 'pi' | 'opencode') {
+export function localMcpConfig(skills: Skill[], harness: Exclude<Harness, 'codex'>) {
   return configuration(skills, harness, '/work')
 }
 

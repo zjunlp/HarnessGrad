@@ -1,7 +1,7 @@
 import type { Harness, SearchStatus } from '../../../../../customization/contract';
 import { canRequestNative, nativeRoute } from '../../../../../customization/src/native-search.ts';
 import { thinkingLevels } from '../../../../../customization/src/thinking.ts';
-import { actorWire, isHarness, legacyHarness } from './answerHarness.ts';
+import { actorWire, actorWires, isHarness, legacyHarness } from './answerHarness.ts';
 import type { ModelFields, CustomizationSettings, Protocol, SearchFields, SettingsPatch, SettingsTarget }
   from '../../../../../customization/src/settings-contract';
 
@@ -12,7 +12,7 @@ export type SearchDraft = SearchFields & { apiKey: string; clearKey: boolean };
 export type SettingsDraft = {
   planner: ModelDraft & { wireApi: Protocol | '' };
   nativeTest?: SearchStatus['tested'];
-  actor: ModelDraft;
+  actor: ModelDraft & Pick<CustomizationSettings['actor'], 'wireApis'>;
   search: SearchDraft;
   network: { enabled: boolean; proxy: string };
   reset: Partial<Record<Section, boolean>>;
@@ -31,15 +31,19 @@ export function settingsDraft(saved: CustomizationSettings): SettingsDraft {
     ({ model, baseUrl, ...(thinkingLevel && { thinkingLevel }), apiKey: '' });
   return {
     planner: { ...modelDraft(planner), wireApi: planner.wireApi },
-    actor: modelDraft(actor),
+    actor: { ...modelDraft(actor), ...(actor.wireApis && { wireApis: { ...actor.wireApis } }) },
     search: searchDraft(saved, saved.search.provider),
     network: { enabled: network.enabled, proxy: network.proxy },
     reset: {},
   };
 }
 
+export function actorProtocol(saved: CustomizationSettings, draft: SettingsDraft, harness: Harness): Protocol | '' {
+  return draft.actor.wireApis?.[harness] ?? (saved.actor.invalidWireApis?.includes(harness) ? '' : actorWire(harness));
+}
+
 export function thinkingOptions(saved: CustomizationSettings, draft: SettingsDraft, section: 'planner' | 'actor', harness: Harness) {
-  const wire = section === 'planner' ? draft.planner.wireApi : actorWire(harness);
+  const wire = section === 'planner' ? draft.planner.wireApi : actorProtocol(saved, draft, harness);
   const levels = thinkingLevels(draft[section].model.trim(), wire);
   // Never replace a saved value on a protocol switch. An invalid environment
   // value is redacted, so even selecting "Default" must be an explicit edit.
@@ -126,6 +130,18 @@ export function prepareSettings(saved: CustomizationSettings, draft: SettingsDra
   const { reset, search, network } = draft;
   const native = target === 'search' && !reset.search && search.provider === 'native';
   const actorTarget = isHarness(target) ? target : undefined;
+  const wireApis: Partial<Record<Harness, Protocol>> = {};
+  for (const id of Object.keys(draft.actor.wireApis ?? {})) {
+    if (!isHarness(id) || (actorTarget && id !== actorTarget)) continue;
+    const wire = draft.actor.wireApis?.[id];
+    if (wire && (saved.actor.invalidWireApis?.includes(id) || wire !== actorWire(id, saved.actor.wireApis?.[id])))
+      wireApis[id] = wire;
+  }
+  if (actorTarget && actorWires(actorTarget).length > 1) {
+    const wire = actorProtocol(saved, draft, actorTarget);
+    if (wire) wireApis[actorTarget] = wire;
+  }
+  const hasWires = Object.keys(wireApis).length > 0;
   for (const section of ['planner', 'actor'] as const) {
     const testing = section === 'planner' ? target === 'planner' || native : !!actorTarget;
     if (target && !testing) continue;
@@ -138,7 +154,7 @@ export function prepareSettings(saved: CustomizationSettings, draft: SettingsDra
     const fields = { model: model.trim(), baseUrl: baseUrl.trim(), ...(apiKey.trim() && { apiKey: apiKey.trim() }),
       ...(thinkingLevel && { thinkingLevel }) };
     const changed = level.changed || fields.apiKey || fields.model !== saved[section].model || fields.baseUrl !== saved[section].baseUrl
-      || (section === 'planner' && draft.planner.wireApi !== saved.planner.wireApi);
+      || (section === 'planner' ? draft.planner.wireApi !== saved.planner.wireApi : hasWires);
     if (!changed && !testing) continue;
     if (!validAddress(fields.baseUrl)) warn(section, t('Enter an HTTP(S) base URL without credentials or a query.', '请填写不含凭据和查询参数的 HTTP(S) 服务地址。'));
     if (!fields.model || /\s/.test(fields.model)) warn(section, t('Enter a model name without spaces.', '请填写不含空格的模型名称。'));
@@ -146,7 +162,11 @@ export function prepareSettings(saved: CustomizationSettings, draft: SettingsDra
     if (section === 'planner') {
       if (!draft.planner.wireApi) warn(section, t('Choose the API protocol.', '请选择定制模型的请求协议。'));
       patch.planner = { ...fields, wireApi: draft.planner.wireApi };
-    } else patch.actor = fields;
+    } else {
+      if (!actorProtocol(saved, draft, actorTarget ?? harness))
+        warn(section, t('Choose the answer model protocol.', '请选择答题模型的请求协议。'));
+      patch.actor = { ...fields, ...(hasWires && { wireApis }) };
+    }
     if (level.incompatible) warn(section, t('Choose a thinking level supported by this model and protocol.',
       '请选择当前模型和协议支持的思考强度。'));
   }

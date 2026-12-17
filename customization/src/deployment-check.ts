@@ -12,12 +12,16 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { analysisTool } from './analysis-tool.ts'
 import { Settings } from './settings.ts'
-import { configuredModels, supportsThinking } from './config.ts'
+import { plannerLimits, resolvePlannerProfile } from './planner-model.ts'
+import { modelEndpoint } from './planner-relay.ts'
+import { actorWireSettings, configuredModels, supportsThinking } from './config.ts'
 import { privateDirectory } from './cli-client.ts'
 import { answerBinaries } from './answer-runtimes.ts'
+import { deepseekProtocolVersion } from './fixed-runtime.ts'
 import { HARNESSES, harnessName } from './harness.ts'
 import { customizationHome, runDatabase } from './state-paths.ts'
 
@@ -74,7 +78,7 @@ function plannerSdk() {
   const sdk = join(root, 'dist/index.js')
   if (!statSync(sdk).isFile()) throw new Error()
   accessSync(sdk, constants.R_OK)
-  return '定制端 Pi 1.10.0 包、入口文件和执行权限已核对'
+  return pathToFileURL(sdk).href
 }
 
 async function stateDirectory(home: string) {
@@ -178,6 +182,7 @@ function consoleFiles() {
 }
 
 function limits() {
+  plannerLimits(process.env)
   const seconds = process.env.HG_CUSTOMIZATION_TIMEOUT_SECONDS?.trim()
   const ms = Number(seconds) * 1000
   if (seconds && (!Number.isSafeInteger(ms) || ms < 1 || ms > 2 ** 31 - 1)) throw new Error()
@@ -185,7 +190,7 @@ function limits() {
     const value = process.env[key]
     if (value && (!Number.isSafeInteger(Number(value)) || Number(value) < 1)) throw new Error()
   }
-  return '运行时限、导入与下载容量设置格式有效'
+  return '运行时限、定制模型窗口与输出上限、导入与下载容量设置格式有效'
 }
 
 export async function checkDeployment({ headless = false }: { headless?: boolean } = {}) {
@@ -211,11 +216,15 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
     '在仓库根目录运行 pnpm --dir customization install --frozen-lockfile --ignore-scripts。',
     dependencies,
   )
+  let sdk: string | undefined
   await probe(
     'planner',
     '定制端 Pi SDK 不可用',
     '将 HG_CUSTOMIZATION_PI_BIN 设为 Pi 1.10.0 npm 安装的 node_modules/.bin/pi 绝对路径。',
-    plannerSdk,
+    () => {
+      sdk = plannerSdk()
+      return '定制端 Pi 1.10.0 包、入口文件和执行权限已核对'
+    },
   )
   if (headless) skip('console', '无界面模式不需要 Console')
   else
@@ -289,15 +298,19 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
   const binaries = answerBinaries()
   for (const id of HARNESSES) {
     const targets = binaries[id]
+    const requirement = id === 'deepseek-harness'
+      ? '。工具权限和隔离协议目前仅在 Linux x86-64 固定版 ' + deepseekProtocolVersion + ' 上通过验证。'
+      : ''
     if (targets.size)
-      pass(id, harnessName(id) + ' 隔离启动版本 ' + [...targets.keys()].join('、'))
-    else skip(id, harnessName(id) + ' 未发现可隔离启动的答题版本')
+      pass(id, harnessName(id) + ' 隔离启动版本 ' + [...targets.keys()].join('、') + requirement)
+    else skip(id, harnessName(id) + ' 未发现可隔离启动的答题版本' + requirement)
   }
   if (!HARNESSES.some((id) => binaries[id].size))
     fail(
       'harness',
       '没有可启动的答题底座',
-      '请在默认数据目录安装已验证的 fixed 版 Codex、Pi 或 OpenCode，检查安装回执、原生程序和 Bubblewrap。自定义目录可设置 HG_HARNESS_INSTALL_ROOT，也可用 HG_CODEX_BIN 指定原生 Codex。',
+      '请安装已验证的固定版本（' + HARNESSES.map(harnessName).join('、') +
+        '），检查安装回执、运行依赖和 Bubblewrap。DeepSeek Harness 需要配套 Node.js 和完整 npm 目录。自定义目录可设置 HG_HARNESS_INSTALL_ROOT，也可用 HG_CODEX_BIN 指定原生 Codex。',
     )
 
   await probe(
@@ -317,18 +330,36 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
   await probe(
     'limits',
     '运行时限或容量设置无效',
-    '检查 HG_CUSTOMIZATION_TIMEOUT_SECONDS、HG_CUSTOMIZATION_IMPORT_BYTES 和 HG_CUSTOMIZATION_DOWNLOAD_BYTES。',
+    '检查 HG_CUSTOMIZATION_TIMEOUT_SECONDS、HG_CUSTOMIZATION_IMPORT_BYTES、HG_CUSTOMIZATION_DOWNLOAD_BYTES、HG_CUSTOMIZATION_PI_CONTEXT_WINDOW 和 HG_CUSTOMIZATION_PI_MAX_TOKENS。',
     limits,
   )
   const complete = ['HG_CUSTOMIZATION_', 'HG_CUSTOMIZATION_ACTOR_'].every((prefix) =>
     ['MODEL', 'BASE_URL', 'API_KEY'].every((name) => models[prefix + name]?.trim()),
   )
-  const { planner, actor } = configuredModels(models)
-  if (complete && (!supportsThinking(planner.model, planner.thinkingLevel, planner.wireApi ?? '') ||
-                   !supportsThinking(actor.model, actor.thinkingLevel, 'actor'))) {
-    fail('models', '模型或协议与思考强度不匹配', '请检查定制模型和答题模型的思考强度设置。')
-  } else if (complete) pass('models', '已提供定制和答题模型配置，未检查可用性')
-  else
+  if (complete) {
+    await probe(
+      'models',
+      '模型地址、请求协议、思考强度或限额不匹配',
+      '请检查定制和答题模型的地址、协议及思考强度。最大输出不可超过定制模型上下文窗口。',
+      async () => {
+        const { planner, actor } = configuredModels(models)
+        const wire = planner.wireApi
+        const { wireApis, invalidWireApis } = actorWireSettings(models)
+        if (!wire || !supportsThinking(planner.model, planner.thinkingLevel, wire) ||
+            !supportsThinking(actor.model, actor.thinkingLevel, 'actor') || invalidWireApis.length ||
+            Object.values(wireApis).some(api => !supportsThinking(actor.model, actor.thinkingLevel, api))) {
+          throw new Error()
+        }
+        modelEndpoint(planner.baseUrl, wire)
+        const profile = await resolvePlannerProfile(planner, wire, sdk)
+        const origin = { pi: 'Pi 模型表', override: '显式设置', fallback: '本地默认，服务端未确认' }
+        return '定制模型 ' + wire + '，上下文窗口 ' + profile.contextWindow +
+          '（' + origin[profile.source.contextWindow] + '），最大输出 ' + profile.maxTokens +
+          '（' + origin[profile.source.maxTokens] + '），输入 ' + profile.input.join('/') +
+          '（' + origin[profile.source.input] + '）。未调用模型。'
+      },
+    )
+  } else
     checks.push({
       id: 'models',
       status: 'warning',

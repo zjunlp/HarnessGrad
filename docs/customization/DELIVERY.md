@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `?format=lightweight` | 组件、配置、锁和准备命令 | 兼容底座、解释器和声明的依赖 |
 | `?format=environment` | 原轻量 ZIP、已展开的 `project/`、运行清单、校验和、启动器及获准附带的运行文件 | 对应 Linux 架构、兼容系统库、`sh`、`sha256sum` 和指定版本的底座 |
-| `?format=standalone` | 完整环境包加固定底座的原生执行文件和许可说明 | 相同的宿主条件，可省去另装底座这一步 |
+| `?format=standalone` | 完整环境包加固定底座的运行文件和许可说明 | 相同的宿主条件，可省去另装底座这一步 |
 | `?format=report` | 本轮轻量包的验证摘要，独立 JSON | 失败时也可查看已完成的步骤 |
 
 所有形式均需要自行配置模型和凭据。可离线展开不代表模型可离线运行。服务不会附带个人主目录、模型密钥、任务输入、参考答案或私有评分逻辑。下载前仍应审阅组件本身的内容和许可。旧记录没有分项报告时仍可下载通过原检查的轻量包，不补记任何验证结论。
@@ -19,11 +19,11 @@
 
 完整包采用 ZIP32，最多 65,535 个条目，每个条目的 UTF-8 路径最多 65,535 字节。服务在内存中生成和核对完整归档。为保证同一工具能重新读入，归档大小含文件头和目录，受 ZIP32、Node.js 的 Buffer 及单文件读取能力共同限制。当前 Node.js 26 的 `fs.readFileSync` 最多读取 2,147,483,647 字节，实际可处理的大小还取决于可用内存。内嵌轻量 ZIP 仍适用下文的导入配置。
 
-将完整包解压到新建的空目录并保留可执行权限。核对来源与下载摘要，审查 `start.sh`、许可和组件后，运行 `sh start.sh --check` 核对文件，再运行 `sh start.sh`。启动器在 `project/` 下启动底座，不接管用户配置。核验前不要在该目录放置其他启动文件。关闭会话、备份新增文件后即可删除该目录。要安装到已有项目或导回插件库，请使用其中的 `lightweight.zip`。
+将完整包解压到新建的空目录并保留可执行权限和相对符号链接。核对来源与下载摘要，审查 `start.sh`、许可和组件后，运行 `sh start.sh --check` 核对文件，再运行 `sh start.sh`。启动器在 `project/` 下启动底座，不接管用户配置。DeepSeek Harness 使用 `headless` 模式，可用 `sh start.sh "你的任务"` 传入单次任务。环境包从 `PATH` 查找 `dsh`，独立包使用随包的 Node.js 和 DSH。核验前不要在该目录放置其他启动文件。关闭会话、备份新增文件后即可删除该目录。要安装到已有项目或导回插件库，请使用其中的 `lightweight.zip`。
 
 ### 管理员批准附带运行文件
 
-默认不允许随包再分发底座或 Node.js。管理员确认授权范围、适用平台及许可附带义务后，可在服务启动前设置 `HG_CUSTOMIZATION_REDISTRIBUTION`。它的值是 JSON 对象，按 `codex`、`pi`、`opencode` 或 `node` 精确指定授权。下例中的占位符不会匹配真实文件。
+默认不允许随包再分发底座或 Node.js。管理员确认授权范围、适用平台及许可附带义务后，可在服务启动前设置 `HG_CUSTOMIZATION_REDISTRIBUTION`。它的值是 JSON 对象，按 `codex`、`pi`、`opencode`、`deepseek-harness` 或 `node` 精确指定授权。下例中的占位符不会匹配真实文件。
 
 ```json
 {
@@ -32,7 +32,7 @@
 }
 ```
 
-摘要取自可信本机报告的 `target`。底座摘要涵盖选定原生文件及其模式，Node.js 摘要对应实际解释器。只允许固定清单中的文件，各条 `notice` 将原样公开附带，请勿填入私有数据。说明须为非空且不含 NUL 的有效 Unicode 文本，随 JSON 一并受操作系统的环境变量容量限制。打包和下载时均需匹配。文件变化、授权撤销或缺少许可说明都会阻止新的分发。配置不接受从插件指定的文件路径。
+摘要取自可信本机报告的 `target`。底座摘要涵盖选定原生文件及其模式，Node.js 摘要对应实际解释器。DeepSeek Harness 的独立包包含已核验的 npm 包树和固定 Node.js，须分别批准 `deepseek-harness` 和 `node`。当组件与底座需要摘要不同的 Node.js 时，此形式不可用。只允许固定清单中的文件，各条 `notice` 将原样公开附带，请勿填入私有数据。说明须为非空且不含 NUL 的有效 Unicode 文本，随 JSON 一并受操作系统的环境变量容量限制。打包和下载时均需匹配。文件变化、授权撤销或缺少许可说明都会阻止新的分发。配置不接受从插件指定的文件路径。
 
 ## 在空白项目独立复验
 
@@ -49,7 +49,7 @@ node customization/src/deploy.ts verify project-standalone.zip --format standalo
 
 独立复验沿用 `HG_CUSTOMIZATION_TIMEOUT_SECONDS` 设置的整体时限。MCP 探针沿用隔离分析的内存、单次时限和输出配置（`HG_CUSTOMIZATION_ANALYSIS_MEMORY_MIB`、`HG_CUSTOMIZATION_ANALYSIS_TIMEOUT_MS`、`HG_CUSTOMIZATION_ANALYSIS_OUTPUT_BYTES`）。未设置时限时，不另外设置计时器。验证可能长时间运行的组件时，请按目标机器的资源预算配置时限。
 
-`--probes` 接收独立的公开测试向量，每个已登记入口最多一项。只提供希望验证的入口即可。脚本输出沿用[文件任务](FILE-TASKS.md)的核对规则。CSV 按行列和字段核对，JSON 按结构核对，可用 `evaluators` 覆盖默认规则，二进制文件还需提供 `encodings`。验收端保留预期输出和判定方式，报告只记录探针的 SHA-256 摘要和核对结果。`argv` 可省略，仅允许简单字面参数。三个底座的本地 MCP 均可用便携 stdio 命令初始化、查找和调用指定工具，逐字核对一条文本结果。下面示例需根据自己的组件名、入口和工具参数调整。
+`--probes` 接收独立的公开测试向量，每个已登记入口最多一项。只提供希望验证的入口即可。脚本输出沿用[文件任务](FILE-TASKS.md)的核对规则。CSV 按行列和字段核对，JSON 按结构核对，可用 `evaluators` 覆盖默认规则，二进制文件还需提供 `encodings`。验收端保留预期输出和判定方式，报告只记录探针的 SHA-256 摘要和核对结果。`argv` 可省略，仅允许简单字面参数。各底座的本地 MCP 均可用便携 stdio 命令初始化、查找和调用指定工具，逐字核对一条文本结果。请在 `tool` 中填写服务对外提供的原始工具名，例如 `run`，省略底座添加的前缀。下面示例需根据自己的组件名、入口和工具参数调整。
 
 ```json
 [
@@ -71,7 +71,7 @@ node customization/src/deploy.ts verify project-standalone.zip --format standalo
 JSON 的 `ok` 及退出码只说明本次执行是否遇到阻断项。核对 `report` 中的分项结论后再决定是否采用。
 
 - `build`、`install`、`remove` 分别记录归档、空白项目中的安装识别和卸载核对。完整包从用户机器删除的动作需要自行完成。
-- `terminal` 和 `permissions` 记录受管环境的检查。Codex、Pi 和 OpenCode 使用真实 CLI 和本机模拟模型，验证指定文件可读、产物可写，尝试改写输入、读取宿主样本和连接宿主回环服务。各 MCP 入口另外使用相同启动参数和合成项目，核对组件只读、其他项目文件不可见及套接字创建受限。轻量包不会把受管终端的隔离策略带到用户机器。
+- `terminal` 和 `permissions` 记录受管环境的检查。Codex、Pi、OpenCode 和 DeepSeek Harness 使用真实 CLI 和本机模拟接口，验证指定文件可读、产物可写，尝试改写输入、读取宿主样本和连接宿主回环服务。各 MCP 入口另外使用相同启动参数和合成项目，核对组件只读、其他项目文件不可见及套接字创建受限。轻量包不会把受管终端的隔离策略带到用户机器。
 - `entries` 和 `tools` 单独记录指定入口及输出。只发现工具、进程成功退出、缺少公开探针时均不认定输出正确。缺少独立工具结论时只能建议复核。已观察到的入口失败会阻止该交付，即使模型绕过工具完成了任务。
 - `task` 仅涵盖交付流程中允许复测的公开任务。独立命令没有任务材料，始终保留未确认状态。报告不会代替用户选择。
 
@@ -85,9 +85,11 @@ project="$HOME/work/project"
 node customization/src/deploy.ts check "$archive" "$project"
 ```
 
-`check` 只读检查项目，核对 ZIP 文件清单、组件摘要、插件分组、原生配置、必需依赖、安装目录及冲突。它检查目标命令是否存在，并按需检查 Bubblewrap、系统库和用户命名空间的可见设置。它不会启动 Codex、Pi、OpenCode、MCP 或项目代码，也不会读取用户级配置或向模型发送请求。
+`check` 只读检查项目，核对 ZIP 文件清单、组件摘要、插件分组、原生配置、必需依赖、安装目录及冲突。它检查目标命令是否存在，并按需检查 Bubblewrap、系统库和用户命名空间的可见设置。它不会启动底座、MCP 或项目代码，也不会读取用户级配置或向模型发送请求。
 
-在目标机器上，把相应的 `pi`、`opencode` 或 `codex` 命令加入 `PATH`，手动核对 `--version` 输出与清单版本是否一致。Pi 和 OpenCode 都从项目的 `.agents/skills/<name>/SKILL.md` 发现技能。请允许目标 CLI 读取项目技能和根目录的 `AGENTS.md`。使用 OpenCode 时请开启项目发现，并确认同名技能实际加载自本项目。
+在目标机器上，把相应的 `codex`、`pi`、`opencode` 或 `dsh` 命令加入 `PATH`，手动核对 `--version` 输出与清单版本是否一致。技能安装位置为 `.agents/skills/<name>/SKILL.md`。请允许目标 CLI 读取项目技能和根目录的 `AGENTS.md`。使用 OpenCode 时请开启项目发现，并确认同名技能实际加载自本项目。
+
+[DeepSeek Harness](DEEPSEEK_HARNESS.md) 从最近包含 `.git` 的目录发现项目技能。没有该目录时使用当前工作目录。请在项目根目录安装和启动。DSH 优先读取 `.dsh/skills/`，也识别平铺的 Markdown。预检会报告与本包同名的 `.dsh/skills/<name>`、`.dsh/skills/<name>.md` 和 `.agents/skills/<name>.md`。若其他目录的文件头也声明了相同名称，仍需手动核实实际来源。没有 MCP 时，可使用 `dsh --profile headless "你的任务"` 启动。
 
 需要检查 Python 版本时，若 `PATH` 中的 `python3` 指向系统解释器，程序使用固定的 `/usr/bin/python3 -IBS --version` 核对完整版本号。自定义解释器或包装程序不会被执行，请根据预检提示在可信环境中手动核对版本和依赖。隔离 MCP 服务使用固定的系统解释器。
 
@@ -111,7 +113,7 @@ node customization/src/deploy.ts remove "$archive" "$project"
 
 ### 哪些组件需要额外安装
 
-- **项目指令**。根目录的 `AGENTS.md` 按提案顺序组合各条指令。项目已有同名文件时，把本包带有名称标记的区块合并进去。重启 Codex、Pi 或 OpenCode 后生效。卸载时只移除这些区块。
+- **项目指令**。根目录的 `AGENTS.md` 按提案顺序组合各条指令。项目已有同名文件时，把本包带有名称标记的区块合并进去。重新启动底座后核实指令已加载。卸载时只移除这些区块。
 - **本地 MCP 服务**。除组件目录外，还需安装对应底座的项目配置并授予项目访问权限。具体步骤见下节。
 - **其他组件**。Skill、共享 Python 工具、参考资料和输出模板随各自目录安装。入口和依赖见清单。
 
@@ -119,24 +121,33 @@ node customization/src/deploy.ts remove "$archive" "$project"
 
 ### 安装本地 MCP 服务
 
-同一个未限定 `runtime.harness` 的 Python stdio 组件可用于三个底座。完整交付包只生成本次答题底座的配置。请核对包内脚本、启动参数和服务名，确认与项目及用户配置没有冲突。只在审阅通过后授权项目。
+同一个未限定 `runtime.harness` 的 Python stdio 组件可用于四个底座。含 MCP 的轻量包只生成本次答题底座的配置。请核对包内脚本、启动参数和服务名，确认与项目及用户配置没有冲突。只在审阅通过后授权项目。
 
-| 答题底座及示例版本 | ZIP 根目录文件 | 目标项目中的位置 | 手动合并的服务条目 |
+| 答题底座及示例版本 | ZIP 根目录文件 | 目标项目中的位置 | 服务配置 |
 | --- | --- | --- | --- |
 | Codex 0.178.0 | `codex-mcp.toml` | `.codex/config.toml` | `mcp_servers` |
 | Pi 1.10.0 | `pi-mcp.json` | `.pi/mcp.json` | `mcpServers` |
 | OpenCode 2.5.1 | `opencode-mcp.json` | `opencode.jsonc` | `mcp.servers` |
+| DeepSeek Harness 0.3.0-rc.3 | `deepseek-mcp.yml` | `.dsh/harnessgrad-mcp.yml` | Cordis 补丁中的 `insert` 项，启动时指定 `--patch` |
 
 1. 确认目标机器允许 Linux 普通用户创建用户命名空间，并已安装 `/bin/python3`、`/usr/lib` 下的标准库和 `libseccomp.so.2`。运行 `bwrap --disable-userns --version` 核对选项。自动安装需要在 `PATH` 中找到兼容的 `bwrap`。手动安装时可在目标配置中把 `command`（OpenCode 为 `command[0]`）改为可信的 Bubblewrap 绝对路径，例如 Codex 随附的 `codex-resources/bwrap`。保留全部隔离参数和原始 ZIP。
 2. 自动安装会把配置写入表中位置。手动安装时，若项目尚无配置，按表复制并改名。已有配置请只合并所需条目。OpenCode 还可能读取 `opencode.json`、`.opencode/opencode.json` 或 `.opencode/opencode.jsonc`，其中任一文件已存在都会阻止自动安装该配置。Pi 使用 `exposure: "direct"`，请一并核对 `autoEnableCodemode` 对项目其他服务的影响。
 3. 从项目根目录启动对应 CLI，允许读取项目配置并按需授权工具。Pi 需启用 MCP，运行 `pi mcp list --json` 查看服务是否来自项目、状态是否为 `connected`、工具列表是否非空。OpenCode 需开启项目发现。各底座都应核对工具列表，再用一条已知输入调用工具，检查返回值。
 4. 手动卸载时先关闭会话，移除本次新增的配置和组件目录，恢复之前的项目设置。重启后检查工具列表。手动安装没有自动卸载回执。
 
+**DeepSeek Harness 需要在每次启动时显式加载补丁。** 自动安装和手动安装都适用。请在目标项目根目录执行以下命令，替换任务内容。该命令会使用你配置的模型，可能产生费用。只需离线验装时，使用上文的 `deploy.ts verify`。
+
+```sh
+dsh --profile headless --patch .dsh/harnessgrad-mcp.yml "你的任务"
+```
+
+补丁使用 YAML 支持的 JSON 格式，每个服务对应一条随附的 `@deepseek-ai/dsh-mcp-client` 插件配置。无需运行 `dsh plugin`，也无需修改用户的 profile。DSH 协商 stdio 协议时可能先启动探测进程，再启动实际服务，服务应允许重复启动。插件加载失败时 DSH 仍可能正常退出，请检查警告和工具注册。DSH 模型侧工具名形如 `mcp__hg_convert_service__run`，长服务名会缩短，工具名归一化或截断后可能带摘要。卸载后去掉对应的 `--patch` 参数。
+
 ## 怎样核对来源
 
 | 清单字段 | 核对内容 |
 | --- | --- |
-| `harness`、`harnessVersion` | 完整交付包记录检查使用的答题底座（`codex`、`pi` 或 `opencode`）和版本。单组件导出时显式选择的底座只标记配置用途，不含 `harnessVersion` |
+| `harness`、`harnessVersion` | 完整交付包记录检查使用的答题底座（`codex`、`pi`、`opencode` 或 `deepseek-harness`）和版本。单组件导出时显式选择的底座只标记配置用途，不含 `harnessVersion` |
 | `plugins` | 按发布插件分组列出已适配的组件、安装路径和必需依赖。无上游声明的独立组件按目录来源或项目本地组件展示 |
 | `components[].plugin` | 上游格式、名称、版本和可用的修订标识。`gaps` 记录未适配能力。请勿直接执行上游钩子和扩展 |
 | `policy`、`decision`、`checked`、`passed`、`limitations` | 本次评估策略、建议、已判定任务数、通过数及适用范围。旧记录可能没有策略字段 |
@@ -172,9 +183,9 @@ node customization/src/deploy.ts remove "$archive" "$project"
 2. **任务复跑 `smoke`**。使用还原的组件逐项复跑候选已通过的公开试用和组件对照案例，按原有评分方案单独核对。复跑失败或无法判定时停止交付。没有可用任务时会标记 `uncertain`，包内说明也会注明未验证。复跑只检查重装后的候选，不增加两版对照的重复观测次数。
 3. **卸载 `remove`**。服务移除本次安装的目录，核对空白项目的原始目录结构，再启动独立的离线进程确认无项目组件残留。即使任务复跑失败，也会尝试卸载。取消时清理临时项目，未完成的检查不计为通过。此步骤只覆盖空白项目，已有项目的同名备份仍需自行恢复。
 
-Pi 通过离线 RPC 核对项目技能清单及路径，服务另行核对 `AGENTS.md` 的内容。OpenCode 在隔离会话中使用本机模拟接口，检查项目指令是否进入上下文，并逐个调用原生技能读取工具核对目录。安装与卸载检查不请求真实模型。任务复跑会使用配置的答题模型，可能执行 Python 或 Node.js 脚本。
+Pi 通过离线 RPC 核对项目技能清单及路径，服务另行核对 `AGENTS.md` 的内容。OpenCode 和 DeepSeek Harness 在隔离会话中使用本机模拟接口，检查项目指令是否进入上下文，并逐个调用原生技能读取工具核对目录。DeepSeek Harness 的安装与终端探针固定使用本地 Chat Completions 协议。实际任务复跑沿用所选答题协议。安装与卸载检查不请求真实模型。任务复跑会使用配置的答题模型，可能执行 Python 或 Node.js 脚本。
 
-包含 MCP 时，服务端的安装检查还会核对 ZIP 中的原生配置，将原始字节只读挂载到[对应的项目路径](#安装本地-mcp-服务)。**这一步会启动本地服务并检查工具注册**。Codex 在临时会话中查询服务状态，Pi 用 `pi mcp list --json` 检查项目服务和工具，OpenCode 从发给本机模拟接口的工具列表中核对每个服务。安装检查不会调用 MCP 业务工具。任务复跑可能调用这些工具，请另行核对[调用记录](SCRIPTS.md#reading-the-evidence)和任务结果。
+包含 MCP 时，服务端的安装检查还会核对 ZIP 中的原生配置，将原始字节只读挂载到[对应的项目路径](#安装本地-mcp-服务)。**这一步会启动本地服务并检查工具注册**。Codex 在临时会话中查询服务状态，Pi 用 `pi mcp list --json` 检查项目服务和工具，OpenCode 和 DeepSeek Harness 从发给本机模拟接口的工具列表中核对每个服务。安装检查不会调用 MCP 业务工具。任务复跑可能调用这些工具，请另行核对[调用记录](SCRIPTS.md#reading-the-evidence)和任务结果。
 
 交付清单只收录评估汇总。服务不会把私有验收任务、回答、修改说明、用户上传文件或下载的研究原件自动加入 ZIP。组件正文和随附文件会按原样交付，分享前请检查其中是否含有敏感内容。
 

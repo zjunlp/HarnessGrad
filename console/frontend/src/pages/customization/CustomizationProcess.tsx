@@ -60,6 +60,7 @@ export function Resources({ run }: { run: Run }) {
   const labels = activityLabels(t, run);
   const items = useMemo(() => processItems(run), [run]);
   const totals = executionTotals(items);
+  const planner = run.plannerMetrics;
   const actor = run.actorUsage;
   const requests = items.filter(i => i.events[0]?.trace?.request != null);
   const measured = !!actor?.reportedAttempts && !!actor.reportedRequests;
@@ -88,6 +89,26 @@ export function Resources({ run }: { run: Run }) {
         </tbody>
       </table>
     </div>
+    {planner && <section className="mt-3 grid gap-1.5 text-xs tabular-nums">
+      <h4 className="font-medium">{t('Customization model requests', '定制模型请求')}</h4>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>{t('Requests', '请求次数')} {fmt(planner.requests)}</span>
+        <span>{t('Request bytes', '请求总字节数')} {fmt(planner.requestBytes)}</span>
+        <span>{t('Retries', '重试')} {fmt(planner.retries)}</span>
+        <span>{t('Request failures', '请求失败')} {fmt(planner.failures)}</span>
+        {!!planner.missingUsage && <span className="text-warn">{t('Missing usage reports', '缺失用量记录')} {fmt(planner.missingUsage)}</span>}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>{t('Cache read tokens', '缓存读取 token')} {fmt(planner.cacheRead)}</span>
+        <span>{t('Cache write tokens', '缓存写入 token')} {fmt(planner.cacheWrite)}</span>
+        <span>{t('Tool argument corrections', '工具参数格式纠正')} {fmt(planner.corrections)}</span>
+        <span>{t('Local context compactions', '本地上下文压缩')} {fmt(planner.compactions)}</span>
+        {!!planner.compactionFailures && <span className="text-warn">{t('Compaction failures', '压缩失败')} {fmt(planner.compactionFailures)}</span>}
+      </div>
+      <p className="text-muted">{t(
+        'Requests include retries. The table counts calls with reported usage. Input tokens include cache reads and writes.',
+        '请求次数包含重试。上表只统计已上报用量的调用，输入 token 已包含缓存读写。')}</p>
+    </section>}
     <section className="mt-3 grid gap-1.5 border-t border-line pt-3 text-xs tabular-nums">
       <h4 className="font-medium">{t('Answer model', '答题模型')} · {runHarnessLabel(run)}</h4>
       {measured ? <div className="flex flex-wrap gap-x-4 gap-y-1">

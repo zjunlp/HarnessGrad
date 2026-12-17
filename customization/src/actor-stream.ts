@@ -2,16 +2,17 @@ import { pipeline } from 'node:stream/promises'
 import type { ServerResponse } from 'node:http'
 import type { ActorInput } from './actor.ts'
 import type { AnswerUsage, Harness } from '../contract.ts'
+import { actorWire, type ActorWire } from './harness.ts'
 
 type Tokens = Pick<AnswerUsage, 'input' | 'output'>
 
-function reportedTokens(frame: string, harness: Harness): Tokens | undefined {
+function reportedTokens(frame: string, wire: ActorWire): Tokens | undefined {
   const data = frame.split(/\r\n?|\n/).filter(line => line.startsWith('data:'))
     .map(line => line.slice(5)).join('\n')
   if (!data.includes('"usage"')) return
   try {
     const event = JSON.parse(data)
-    const responses = harness === 'codex'
+    const responses = wire === 'openai-responses'
     if (responses && !['response.completed', 'response.incomplete', 'response.failed'].includes(event?.type)) return
     const usage = responses ? event.response?.usage : event?.usage
     const input = responses ? usage?.input_tokens : usage?.prompt_tokens
@@ -26,7 +27,8 @@ function reportedTokens(frame: string, harness: Harness): Tokens | undefined {
 // Decode one SSE event at a time alongside the unchanged byte stream. Only
 // provider counters survive dispatch. A repeated cumulative report replaces
 // the previous one for that request, even with overlapping requests.
-export function usageMeter(harness: Harness) {
+export function usageMeter(harness: Harness, selection?: ActorWire) {
+  const wire = actorWire(harness, selection)
   const requests: (Tokens | undefined)[] = []
   return {
     begin() {
@@ -37,7 +39,7 @@ export function usageMeter(harness: Harness) {
         const frames = (pending + decoder.decode(chunk, { stream: true })).split(/\r?\n\r?\n|\r\r/)
         pending = frames.pop()!
         for (const frame of frames) {
-          const reported = reportedTokens(frame, harness)
+          const reported = reportedTokens(frame, wire)
           if (reported) requests[index] = reported
         }
       }

@@ -1,5 +1,6 @@
 import { ActorUnavailable } from './trial-failure.ts'
 import { withThinking } from './thinking.ts'
+import { actorWire } from './harness.ts'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -531,6 +532,7 @@ async function invoke(
 
 export async function runActor(input: ActorInput): Promise<ActorResult> {
   input.signal.throwIfAborted()
+  actorWire('codex', input.model.wireApi)
   const codex = input.harnessBin ?? process.env.HG_CODEX_BIN
   if (process.platform !== 'linux' || !codex || !isAbsolute(codex))
     throw new ActorUnavailable(new Error('需要 Linux 和 HG_CODEX_BIN 绝对路径。'))

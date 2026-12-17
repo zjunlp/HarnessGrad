@@ -115,6 +115,32 @@ test('thinking levels survive save and restart, can use vendor defaults or reset
   assert.equal(flow.runtime.actor.thinkingLevel, 'high')
 })
 
+test('actor protocols persist by harness and invalid launch or draft values never reach a provider', async (t) => {
+  const env = { ...levels, HG_CUSTOMIZATION_ACTOR_DEEPSEEK_HARNESS_WIRE_API: 'sk-private-invalid' }
+  const { settings, post, home, flow } = service(t, env)
+  const request = t.mock.method(https, 'request', () => assert.fail('invalid setting reached the network'))
+  assert.deepEqual(settings.view().actor.invalidWireApis, ['deepseek-harness'])
+  assert.equal(flow.runtime.status.available, false)
+  assert.match(flow.runtime.status.problem!, /DeepSeek Harness.*答题协议/)
+  assert.doesNotMatch(JSON.stringify(settings.view()) + flow.runtime.status.problem, /sk-private-invalid/)
+  assert.equal((await post({}, 'deepseek-harness')).statusCode, 400)
+  for (const wireApis of [null, [], { codex: 'openai-completions' }, { pi: 'openai-responses' },
+    { opencode: 'openai-responses' }, { 'deepseek-harness': null }, { unknown: 'openai-responses' }]) {
+    assert.equal((await post({ actor: { ...actorWithLevels, wireApis } })).statusCode, 400)
+  }
+  assert.equal(request.mock.callCount(), 0)
+  const wireApis = { 'deepseek-harness': 'openai-responses' }
+  const saved = await post({ actor: { ...actorWithLevels, wireApis } })
+  assert.equal(saved.statusCode, 200, saved.body)
+  assert.deepEqual(saved.json().actor.wireApis, wireApis)
+  assert.equal(saved.json().actor.invalidWireApis, undefined)
+  assert.equal((await post({ actor: actorWithLevels })).statusCode, 200)
+  assert.deepEqual(new Settings(home, env).view().actor.wireApis, wireApis)
+  assert.doesNotMatch(readFileSync(settings.path, 'utf8'), /sk-private-invalid|from-launch/)
+  assert.equal((await post({ actor: null })).statusCode, 200)
+  assert.deepEqual(settings.view().actor.invalidWireApis, ['deepseek-harness'])
+})
+
 test('settings stored before thinking levels use the vendor default on both roles', (t) => {
   const { home, settings, flow } = service(t)
   assert.equal(flow.runtime.status.plannerThinkingLevel, 'default')
@@ -278,9 +304,11 @@ test('testing an unsaved model sends only the requested probe and changes neithe
     const body = (await json(req)) as { model: string; reasoning_effort?: string }
     requests.push([req.url, req.headers.authorization, body.model, body.reasoning_effort])
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-    const frame = {
-      choices: [{ index: 0, delta: { content: 'private upstream response' }, finish_reason: 'stop' }],
-    }
+    const fn = { name: 'local_test_function', arguments: '{}' }
+    const frame = req.url?.endsWith('/responses') ? {
+      type: 'response.completed', response: { output: [{ type: 'function_call', call_id: 'private', ...fn }] },
+    } : { choices: [{ index: 0, finish_reason: 'tool_calls',
+      delta: { tool_calls: [{ index: 0, type: 'function', id: 'private', function: fn }] } }] }
     res.end('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n')
   })
   server.listen(0, '127.0.0.1')
@@ -305,14 +333,20 @@ test('testing an unsaved model sends only the requested probe and changes neithe
     apiKey: 'actor-secret',
     thinkingLevel: 'low',
   }
-  for (const target of ['pi', 'opencode']) {
+  for (const target of ['pi', 'opencode', 'deepseek-harness']) {
     const actorProbe = await post({ actor }, target)
     assert.equal(actorProbe.statusCode, 200, actorProbe.body)
   }
+  const wireApis = { 'deepseek-harness': 'openai-responses' }
+  const responses = await post({ actor: { ...actor, wireApis } }, 'deepseek-harness')
+  assert.equal(responses.statusCode, 200, responses.body)
+  assert.match(responses.body, /Responses/)
   assert.deepEqual(requests, [
     ['/v1/chat/completions', 'Bearer temporary-secret', 'new', undefined],
     ['/v1/chat/completions', 'Bearer actor-secret', actor.model, 'low'],
     ['/v1/chat/completions', 'Bearer actor-secret', actor.model, 'low'],
+    ['/v1/chat/completions', 'Bearer actor-secret', actor.model, 'low'],
+    ['/v1/responses', 'Bearer actor-secret', actor.model, undefined],
   ])
   assert.equal(flow.runtime.planner.model, 'first')
   assert.equal(flow.runtime.actor.thinkingLevel, 'default')
@@ -386,8 +420,9 @@ test('native search tests follow the effective draft through save and refresh wi
   assert.equal(invalid.json().search, undefined)
   assert.deepEqual(await refresh(), result)
 
-  output = [{ type: 'message', content: [{ type: 'output_text', text: 'private-response' }] }]
+  output = [{ type: 'function_call', name: 'local_test_function', call_id: 'private', arguments: '{}' }]
   assert.equal((await post({}, 'planner')).statusCode, 200)
+  output = [{ type: 'message', content: [{ type: 'output_text', text: 'private-response' }] }]
   assert.deepEqual(await refresh(), result)
   const failed = await post({}, 'search')
   assert.equal(failed.statusCode, 400)

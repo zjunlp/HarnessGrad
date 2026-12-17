@@ -8,6 +8,7 @@ const { initialInput, startRequest, changeTrial, checkIssue, inheritedExpectatio
   await import(new URL('./customizationInput.ts', import.meta.url).href) as typeof import('./customizationInput');
 
 const version = 'test-codex';
+const en = (text: string) => text;
 const parent: Run = {
   id: 'prior', title: 'Fixture', goal: 'Sort by code', stage: 'ready', mode: 'offline',
   createdAt: 1, updatedAt: 1, harnessVersion: version, planner: 'fake', actor: 'fake', activities: [],
@@ -16,7 +17,6 @@ const parent: Run = {
 };
 
 test('a run checks its actual harness and only component comparisons require the recorded thinking levels', () => {
-  const en = (english: string) => english;
   const config: Status = {
     harnesses: [], mode: 'live', available: true, example: { goal: '', trial: '' },
     actor: 'mimo-v2.6-flash', actorThinkingLevel: 'on', planner: 'gpt-6.2-sol', plannerThinkingLevel: 'max',
@@ -31,6 +31,31 @@ test('a run checks its actual harness and only component comparisons require the
   assert.match(thinkingIssue({ ...config, plannerThinkingLevel: 'high' }, 'pi', en, replay) ?? '', /customization model.*Maximum/);
   assert.match(thinkingIssue({ ...config, actorThinkingLevel: 'default' }, 'pi', en, parent) ?? '', /not recorded/);
   assert.equal(thinkingIssue({ ...config, actorThinkingLevel: 'default' }, 'codex', en), undefined);
+});
+
+test('DeepSeek Harness uses the selected version and protocol, keeping component comparisons on their original protocol', () => {
+  const id = 'deepseek-harness';
+  const config: Status = {
+    harnesses: [{ id, versions: ['v2', 'v1'], wireApis: ['openai-responses', 'openai-completions'] }],
+    mode: 'live', available: true, example: { goal: '', trial: '' },
+    actor: 'mimo-v2.6-flash', actorThinkingLevel: 'on', planner: 'planner', plannerThinkingLevel: 'default',
+  };
+  assert.match(thinkingIssue(config, id, en) ?? '', /DeepSeek Harness/);
+  assert.equal(thinkingIssue(config, id, en, undefined, 'openai-completions'), undefined);
+  const previous: Run = { ...parent, harness: id, harnessVersion: 'v1', actorWireApi: 'openai-completions',
+    actorThinkingLevel: 'on', plannerThinkingLevel: 'default' };
+  assert.equal(thinkingIssue(config, id, en, previous), undefined);
+  assert.match(thinkingIssue(config, id, en, { ...previous, actorWireApi: undefined }) ?? '', /protocol was not recorded/);
+  const edit = { parent: previous };
+  const input = initialInput(edit);
+  const changed = startRequest(input, edit, 'v2', '', id, 'openai-responses');
+  assert.equal(changed.harnessVersion, 'v2');
+  assert.equal(changed.actorWireApi, 'openai-responses');
+  assert.equal(startRequest(input, edit, 'v2', '').actorWireApi, 'openai-completions');
+  assert.equal(startRequest(input, edit, 'pi-version', '', 'pi').actorWireApi, undefined);
+  const contrast = startRequest(input, { ...edit, reuseSkill: true, omitSkill: 'tool' }, 'v2', '', id, 'openai-responses');
+  assert.equal(contrast.actorWireApi, 'openai-completions');
+  assert.equal(contrast.harnessVersion, 'v1');
 });
 
 test('minimal request contains no implicit test, verdict, reference or private example', () => {
@@ -498,7 +523,6 @@ test('queue time, total runtime and an optional deadline are separate after resu
 const { componentLabel, componentUsage, usageLabel, requiredHarness, harnessLimit, incompatibleWith, matchesComponent, deliveryConfigs } =
   await import(new URL('./componentTypes.ts', import.meta.url).href) as typeof import('./componentTypes');
 const zh = (_en: string, text: string) => text;
-const en = (text: string) => text;
 
 test('catalog and registry distinguish six component types from import sources and handle older Skills', () => {
   const entry = { id: 'doc@1', name: 'doc', version: '1', description: 'Example', source: 'sample-repo', kind: 'github' };
@@ -522,7 +546,7 @@ test('portable MCP services support all targets and explicit runtime restriction
   const service: Skill = { name: 'local', kind: 'mcp', entry: 'scripts/local.py', summary: '', markdown: '' };
   assert.equal(requiredHarness(service), undefined);
   assert.equal(harnessLimit(service, zh), undefined);
-  const targets = [['codex', 'Codex'], ['pi', 'Pi'], ['opencode', 'OpenCode']] as const;
+  const targets = [['codex', 'Codex'], ['pi', 'Pi'], ['opencode', 'OpenCode'], ['deepseek-harness', 'DeepSeek Harness']] as const;
   for (const [target, label] of targets) {
     assert.equal(incompatibleWith([service], target), undefined);
     const pinned = { ...service, runtime: { harness: target } };
@@ -559,6 +583,7 @@ test('component evidence distinguishes loads, reads and calls and describes conf
   assert.deepEqual(deliveryConfigs({ ...delivery, harness: 'codex' }), ['AGENTS.md', 'codex-mcp.toml']);
   assert.deepEqual(deliveryConfigs({ ...delivery, harness: 'pi' }), ['AGENTS.md', 'pi-mcp.json']);
   assert.deepEqual(deliveryConfigs({ ...delivery, harness: 'opencode' }), ['AGENTS.md', 'opencode-mcp.json']);
+  assert.deepEqual(deliveryConfigs({ ...delivery, harness: 'deepseek-harness' }), ['AGENTS.md', 'deepseek-mcp.yml']);
   assert.deepEqual(deliveryConfigs({ ...delivery, stage: 'unchanged' }), []);
   assert.deepEqual(deliveryConfigs({ ...delivery, downloadUrl: undefined }), []);
   assert.deepEqual(deliveryConfigs({ ...parent, skill: mk(undefined), downloadUrl: '/download' }), []);

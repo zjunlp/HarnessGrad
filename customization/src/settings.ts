@@ -10,7 +10,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { configuredModels, supportsThinking } from './config.ts'
+import { actorWireKey, actorWireSettings, configuredModels, supportsThinking } from './config.ts'
+import { HARNESSES, harnessName, supportsActorWire } from './harness.ts'
 import { privateContent } from './planner-data.ts'
 import { responsesUrl } from './actor.ts'
 import { checkModelAddress } from './model-probe.ts'
@@ -34,6 +35,8 @@ const known = [
   'ACTOR_BASE_URL',
   'ACTOR_THINKING_LEVEL',
   'PI_WIRE_API',
+  'PI_CONTEXT_WINDOW',
+  'PI_MAX_TOKENS',
   'RESEARCH',
   'WEB_PROXY',
   'SEARCH_PROVIDER',
@@ -42,7 +45,7 @@ const known = [
   'SEARCH_WORKSPACE',
 ]
   .map((name) => prefix + name)
-  .concat(keys)
+  .concat(keys, HARNESSES.map(actorWireKey))
 const services = searchServices()
 
 export class SettingsError extends Error {}
@@ -114,6 +117,10 @@ function effective(start: Env, overrides: Overrides): Env {
     env[name + 'API_KEY'] = row.apiKey ?? (row.baseUrl === baseUrl(start, key) ? start[name + 'API_KEY'] : '')
   }
   if (overrides.planner) env.HG_CUSTOMIZATION_PI_WIRE_API = overrides.planner.wireApi
+  for (const id of HARNESSES) {
+    const wire = overrides.actor?.wireApis?.[id]
+    if (wire) env[actorWireKey(id)] = wire
+  }
   if (overrides.network) {
     env.HG_CUSTOMIZATION_WEB_PROXY = overrides.network.proxy
     env.HG_CUSTOMIZATION_RESEARCH = overrides.network.enabled ? 'on' : 'off'
@@ -188,7 +195,7 @@ function update(start: Env, prior: Overrides, input: unknown, loading = false): 
       check(selection.config, selection.status.reason ?? '请检查搜索服务和密钥。')
     } else {
       const allowed = ['model', 'baseUrl', 'apiKey', 'thinkingLevel']
-      if (name === 'planner') allowed.push('wireApi')
+      allowed.push(name === 'planner' ? 'wireApi' : 'wireApis')
       record(row, allowed)
       const model = field(row.model)
       const thinkingLevel = row.thinkingLevel === undefined ? 'default' : row.thinkingLevel
@@ -214,7 +221,17 @@ function update(start: Env, prior: Overrides, input: unknown, loading = false): 
         next.planner = { ...fields, wireApi, thinkingLevel }
       } else {
         check(supportsThinking(model, thinkingLevel, 'actor'), '请选择当前答题模型支持的思考强度。')
-        next.actor = { ...fields, thinkingLevel }
+        const wireApis = { ...prior.actor?.wireApis }
+        if (row.wireApis !== undefined) {
+          record(row.wireApis, HARNESSES)
+          for (const id of HARNESSES) {
+            if (!Object.hasOwn(row.wireApis, id)) continue
+            const wire = row.wireApis[id]
+            check(supportsActorWire(id, wire), harnessName(id) + ' 不支持所选答题协议。')
+            wireApis[id] = wire
+          }
+        }
+        next.actor = { ...fields, thinkingLevel, ...(Object.keys(wireApis).length && { wireApis }) }
       }
       try {
         const endpoint = name === 'actor' ? responsesUrl(url) : modelEndpoint(url, next.planner!.wireApi)
@@ -299,6 +316,7 @@ export class Settings {
   view(): CustomizationSettings {
     const env = this.current
     const { planner, actor } = configuredModels(env)
+    const { wireApis, invalidWireApis } = actorWireSettings(env)
     const model = (row: typeof planner) => ({
       model: hidden(row.model, env) ? '' : row.model,
       baseUrl: publicUrl(row.baseUrl, env),
@@ -327,7 +345,11 @@ export class Settings {
         overridden: !!this.overrides.planner,
         wireApi: planner.wireApi ?? '',
       },
-      actor: { ...model(actor), overridden: !!this.overrides.actor },
+      actor: {
+        ...model(actor), overridden: !!this.overrides.actor,
+        ...(Object.keys(wireApis).length && { wireApis }),
+        ...(invalidWireApis.length && { invalidWireApis }),
+      },
       search: {
         ...search,
         overridden: !!this.overrides.search,

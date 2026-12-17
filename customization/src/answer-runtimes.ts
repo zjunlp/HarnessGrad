@@ -1,5 +1,6 @@
 import { accessSync, constants } from 'node:fs'
 import { bubblewrap, installations } from './codex.ts'
+import { deepseekVersions } from './deepseek-runtime.ts'
 import { nativeBubblewrap } from './sandbox-launcher.ts'
 import { opencodeVersions } from './opencode-runtime.ts'
 import { piVersions } from './pi-runtime.ts'
@@ -21,8 +22,8 @@ function unchanged({ path, sha256 }: Launcher) {
   }
 }
 
-// Probe all three targets against a single snapshot. A newer Codex may be
-// installed while a run is active, but cannot replace Pi's or OpenCode's bwrap.
+// Probe targets against one snapshot. A newer Codex cannot replace the
+// shared Bubblewrap launcher selected for a run already in progress.
 export function answerRuntimes(): AnswerRuntimes {
   const probed = new Map<string, Launcher>()
   function select(bin: string, path: string) {
@@ -35,7 +36,9 @@ export function answerRuntimes(): AnswerRuntimes {
     common ??= nativeBubblewrap(codex)
     return select(bin, common)
   }
-  const installed = { codex, pi: piVersions(shared), opencode: opencodeVersions(shared) }
+  const installed = {
+    codex, pi: piVersions(shared), opencode: opencodeVersions(shared), 'deepseek-harness': deepseekVersions(shared),
+  }
   const binaries = {} as AnswerRuntimes['binaries']
   const launchers = {} as AnswerRuntimes['launchers']
   for (const id of HARNESSES) {

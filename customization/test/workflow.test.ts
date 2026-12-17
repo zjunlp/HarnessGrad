@@ -998,8 +998,55 @@ test('actor thinking support follows the selected harness on start and resume', 
   const run = await completed(flow.start({ ...example, harness: 'pi' }).id)
   assert.equal(run.stage, 'ready', run.error)
   assert.ok(levels.length && levels.every((level) => level === 'on'))
-  records.put({ ...run, id: 'old-wire', harness: 'codex', stage: 'paused', resumable: true })
+  records.put({ ...run, id: 'old-wire', harness: 'codex', actorWireApi: undefined, stage: 'paused', resumable: true })
   assert.throws(() => flow.resume('old-wire'), /Codex.*Responses.*思考强度/)
+})
+
+test('actor protocol is validated before enqueue and pinned through dispatch, history, continuations and resume', async (t) => {
+  const harness = 'deepseek-harness'
+  const chat = 'openai-completions'
+  const responses = 'openai-responses'
+  const calls: unknown[] = []
+  const { app, flow, completed, records } = await fixture(t, {
+    actors: {
+      [harness]: {
+        answer: async ({ model, prompt, skills }) => {
+          calls.push(model.wireApi)
+          return { output: prompt + (skills?.length ? ' A' : ' ?'), skillRead: !!skills?.length }
+        },
+        verify: async () => {},
+      },
+    },
+  })
+  const status = flow.runtime.status
+  status.harnesses.unshift({ id: harness, versions: ['fixture'], wireApis: [responses, chat] })
+  chooseLevels(flow, 'default', 'low', 'glm-5.4')
+  assert.throws(() => flow.start({ ...example, harness }), /DeepSeek Harness.*Responses.*思考强度/)
+  for (const [id, actorWireApi] of [['codex', chat], [harness, 'unknown'], [harness, null]]) {
+    assert.equal((await app.inject({ method: 'POST', url: runs, payload: { ...example, harness: id, actorWireApi } })).statusCode, 400)
+  }
+  assert.equal(records.list().length, 0)
+  const created = await app.inject({ method: 'POST', url: runs, payload: { ...example, harness, actorWireApi: chat } })
+  assert.equal(created.statusCode, 202, created.body)
+  const first = await completed(created.json().id)
+  assert.equal(first.stage, 'ready', first.error)
+  assert.equal(first.actorWireApi, chat)
+  assert.equal(records.list()[0].actorWireApi, chat)
+  const continuation = await completed(flow.start({ ...example, parentId: first.id }).id)
+  assert.equal(continuation.actorWireApi, chat)
+  assert.deepEqual([...new Set(calls)], [chat])
+  chooseLevels(flow, 'default', 'high', 'glm-5.4')
+  calls.length = 0
+  const second = await completed(flow.start({ ...example, harness }).id)
+  assert.equal(second.actorWireApi, responses)
+  assert.deepEqual([...new Set(calls)], [responses])
+  const resume = { ...second, stage: 'paused' as const, resumable: true }
+  records.put({ ...resume, id: 'missing-wire', actorWireApi: undefined })
+  assert.throws(() => flow.resume('missing-wire'), /缺少原答题协议/)
+  records.put({ ...resume, id: 'wrong-wire', actorWireApi: chat })
+  assert.throws(() => flow.resume('wrong-wire'), /答题环境/)
+  assert.throws(() => flow.start({ ...example, parentId: second.id, actorWireApi: chat,
+    reuseSkill: true, variant: { remove: [plan.name] } }), /原答题协议/)
 })
 
 test('history is opt-in, and withdrawing an inspected release leaves the session usable', async (t) => {

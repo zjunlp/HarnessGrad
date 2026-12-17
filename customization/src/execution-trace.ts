@@ -59,7 +59,7 @@ export function localTool(value: unknown): value is LocalTool {
 // An attempt has one recorder. The legacy scoring evidence is projected in
 // completion order. Diagnostic IDs instead preserve the first observed event.
 export function executionRecorder(source: ExecutionTrace['source'], input: ActorInput, skills: Skill[]) {
-  const meter = usageMeter(source)
+  const meter = usageMeter(source, input.model.wireApi)
   const reads = new Set<string>()
   const mcp = mcpUsage(skills, reads, input)
   const projectCommands = new Map<string, boolean>()

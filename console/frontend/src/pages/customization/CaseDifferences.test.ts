@@ -184,6 +184,7 @@ test('delivery checks show the matching project path and native MCP receipts for
     ['codex', 'codex-mcp.toml', '.codex/config.toml'],
     ['pi', 'pi-mcp.json', '.pi/mcp.json'],
     ['opencode', 'opencode-mcp.json', 'opencode.jsonc'],
+    ['deepseek-harness', 'deepseek-mcp.yml', '.dsh/harnessgrad-mcp.yml'],
   ] as const) {
     const delivery: Run = { ...run, harness, skills: [service], downloadUrl: '/download', delivery: { trials: [trial] } };
     const html = renderToStaticMarkup(createElement(DeliveryChecks, { run: delivery }));

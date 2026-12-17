@@ -236,7 +236,7 @@ Use separate acceptance checks for examples you want to keep out of plugin devel
 
 ### 📦 Installation
 
-Follow the [Linux setup guide](docs/customization/README.md#run-locally) to prepare Node.js, pnpm, Python, Bubblewrap and the planner's Pi npm SDK. For answering, the service discovers existing fixed Codex, Pi and OpenCode installations. To install just the answering runtime, run `harnessgrad harness install NAME --runtime-only` with `codex`, `pi` or `opencode`. From the repository root, install the service dependencies and [check your deployment](docs/customization/DEPLOYMENT.md).
+Follow the [Linux setup guide](docs/customization/README.md#run-locally) to prepare Node.js, pnpm, Python, Bubblewrap and the planner's Pi npm SDK. For answering, the service discovers existing fixed Codex, Pi, OpenCode and [DeepSeek Harness](docs/customization/DEEPSEEK_HARNESS.md) installations. To install just the answering runtime, run `harnessgrad harness install NAME --runtime-only` with `codex`, `pi`, `opencode` or `deepseek-harness`. From the repository root, install the service dependencies and [check your deployment](docs/customization/DEPLOYMENT.md).
 
 ```bash
 pnpm --dir customization install --frozen-lockfile --ignore-scripts

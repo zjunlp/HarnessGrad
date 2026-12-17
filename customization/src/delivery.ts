@@ -4,6 +4,7 @@ import { projectInstructions } from './project-instructions.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
 import { resolveDependencies, skillPackages } from './dependency-runtime.ts'
 import { portableMcpConfig } from './mcp.ts'
+import { deepseekLaunchGuide } from './deepseek-mcp.ts'
 import { harnessName, mcpPaths } from './harness.ts'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import { createHash } from 'node:crypto'
@@ -103,14 +104,20 @@ function nativeInstructions(skills: Skill[], harness: Harness) {
   if (skills.some((s) => s.kind === 'mcp')) {
     const { archive, project } = mcpPaths(harness)
     const command = harness === 'opencode' ? 'command[0]' : 'command'
-    const section = { codex: 'mcp_servers', pi: 'mcpServers', opencode: 'mcp.servers' }[harness]
-    const verify = harness === 'pi'
-      ? '请核对 `autoEnableCodemode` 设置，明确授予项目访问权限并启用 MCP。运行 `pi mcp list --json`，确认服务已连接且工具列表非空。'
-      : '请核对服务和工具列表后再调用。'
+    const review = '审查脚本和 `' + archive + '`，确认项目和用户配置中的服务名没有冲突。'
+    const remove = '卸载时先关闭会话，移除对应配置，再删除组件目录。'
     lines.push(
       '本地 MCP 服务需要 Linux、可用的用户命名空间、`/bin/python3`、`/usr/lib` 下的标准库和 `libseccomp.so.2`。运行 `bwrap --disable-userns --version` 检查 Bubblewrap。若命令缺失或提示未知参数，请把配置里的 `' + command + '` 改成兼容的 Bubblewrap 绝对路径，保留全部隔离参数。',
-      '审查脚本和 `' + archive + '`，确认项目和用户配置中的服务名没有冲突，再将所需的 `' + section + '` 条目合入项目的 `' + project + '`。请在受信任的项目根目录启动 ' + harnessName(harness) + '。' + verify + '卸载时先关闭会话，移除对应配置，再删除组件目录。',
     )
+    if (harness === 'deepseek-harness') {
+      lines.push(review + '将补丁复制到项目的 `' + project + '`，不要覆盖已有文件。' + deepseekLaunchGuide() + remove)
+    } else {
+      const section = { codex: 'mcp_servers', pi: 'mcpServers', opencode: 'mcp.servers' }[harness]
+      const verify = harness === 'pi'
+        ? '请核对 `autoEnableCodemode` 设置，明确授予项目访问权限并启用 MCP。运行 `pi mcp list --json`，确认服务已连接且工具列表非空。'
+        : '请核对服务和工具列表后再调用。'
+      lines.push(review + '将所需的 `' + section + '` 条目合入项目的 `' + project + '`。请在受信任的项目根目录启动 ' + harnessName(harness) + '。' + verify + remove)
+    }
   }
   return lines
 }
@@ -264,7 +271,7 @@ async function checkTree(project: string, expected: string[]) {
 
 // Inspect the clean project before the native CLI sees it. A configuration
 // file, link, undeclared helper or leftover component invalidates the probe.
-export async function nativeProject(input: Install, phase: 'installed' | 'removed', harness: 'pi' | 'opencode') {
+export async function nativeProject(input: Install, phase: 'installed' | 'removed', harness: Exclude<Harness, 'codex'>) {
   const { project, name, names = [name], skills, signal } = input
   signal.throwIfAborted()
   const manifest = new Set(names)
@@ -554,7 +561,7 @@ export function exportSkill(skill: Skill, target?: Harness): Uint8Array {
   const selected = target
     ? '清单中的 harness 仅表示导出时选择的 ' + harnessName(target) + ' 项目配置格式。此单组件包未验装。\n'
     : skill.kind === 'mcp' && !skill.runtime?.harness
-      ? '此服务未限定答题底座。单独导出时默认提供 Codex 配置，也可指定 Pi 或 OpenCode 后重新导出。\n'
+      ? '此服务未限定答题底座。单独导出时默认提供 Codex 配置，也可指定 Pi、OpenCode 或 DeepSeek Harness 后重新导出。\n'
       : ''
   files['README.md'] = strToU8(
     '这是单个组件的导出包。请先核对 manifest.json 中的运行环境、依赖、来源和许可，另行安装必要依赖。\n' +

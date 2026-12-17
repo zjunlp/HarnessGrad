@@ -126,7 +126,7 @@ test(
     const goal = 'Map home to H5 and pickup to P4. Print ticket|code.'
     const trial = 'PUBLIC-07 home'
     const visible: string[] = []
-    const answered: Record<Harness, string[]> = { codex: [], pi: [], opencode: [] }
+    const answered: Record<Harness, string[]> = { codex: [], pi: [], opencode: [], 'deepseek-harness': [] }
     // Simulate the answering model from the actual supplied components, including those recovered from disk.
     function answer(harness: Harness): AnswerAdapter['answer'] {
       return async (input) => {
@@ -193,7 +193,10 @@ test(
       createTask: async () => assert.fail('Acceptance case already specified'),
       reviewTask: async () => ({ status: 'accept', reason: 'checked' }),
       grade: (input) => grade(input, async () => assert.fail('Only exact comparisons expected')),
-      actors: { codex: adapter('codex'), pi: adapter('pi'), opencode: adapter('opencode') },
+      actors: {
+        codex: adapter('codex'), pi: adapter('pi'), opencode: adapter('opencode'),
+        'deepseek-harness': adapter('deepseek-harness'),
+      },
     }
     const flow = new Workflow(
       {
@@ -266,6 +269,7 @@ test(
     for (const [harness, ticket, holdout] of [
       ['pi', 'PUBLIC-08', 'HOLD-13'],
       ['opencode', 'PUBLIC-15', 'HOLD-21'],
+      ['deepseek-harness', 'PUBLIC-16', 'HOLD-22'],
     ] as const) {
       const next = await completed({
         ...reuse,
@@ -291,7 +295,7 @@ test(
       () => flow.start({ ...reuse, trial, omitSkill: 'routing-table' }),
       /routing-policy.*routing-table/,
     )
-    assert.equal(records.list().length, 3)
+    assert.equal(records.list().length, 4)
     const reduced = await completed({ ...reuse, trial, omitSkill: 'routing-policy' })
     assert.deepEqual(reduced.skills, first.skills!.slice(1))
     assert.deepEqual(scores(reduced), [

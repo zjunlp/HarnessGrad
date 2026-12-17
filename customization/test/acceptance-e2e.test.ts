@@ -233,6 +233,7 @@ function chatAnswer(body: ChatPayload, harness: Harness): string | Call {
     return output.match(input.includes(holdout) ? /自取返回 (\w+)/ : /补寄返回 (\w+)/)?.[1] ?? '未知'
   }
   if (!JSON.stringify(body).includes(skill.name)) return '未知'
+  if (harness === 'deepseek-harness') return { name: 'skill', args: { name: skill.name } }
   return harness === 'pi'
     ? { name: 'read', args: { path: '/work/.agents/skills/shop-route/SKILL.md' } }
     : { name: 'skill', args: { id: skill.name } }
@@ -259,7 +260,7 @@ function mcpAnswer(body: Payload & ChatPayload, harness: Harness): string | Call
     const server = body.tools.find((tool) => tool.name === namespace)
     return server?.tools?.some((fn) => fn.name === 'run') ? { namespace, name: 'run', args } : '未知'
   }
-  const name = harness === 'pi' ? 'mcp__hg_shop_route__run' : 'hg_shop-route_run'
+  const name = harness === 'opencode' ? 'hg_shop-route_run' : 'mcp__hg_shop_route__run'
   return body.tools.some((tool) => tool.function?.name === name) ? { name, args } : '未知'
 }
 
@@ -419,6 +420,9 @@ function exercise(harness: Harness, mcp: boolean) {
           'submit_assessment',
         ],
       )
+      assert.equal(run.plannerMetrics?.requests, planner.length)
+      assert.equal(run.plannerMetrics?.failures, 0)
+      assert.ok(run.plannerMetrics.requestBytes > 0)
       assert.equal(run.plannerThinkingLevel, 'medium')
       assert.equal(run.actorThinkingLevel, 'max')
       // Correct task answers support the original assessment. Even three

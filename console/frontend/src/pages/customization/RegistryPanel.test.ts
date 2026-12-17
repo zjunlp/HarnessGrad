@@ -34,11 +34,12 @@ function render(component: ComponentFields, harness?: Harness, query = '') {
 }
 
 test('portable MCP downloads default to the selected run and preserve its project scope', () => {
-  for (const harness of ['codex', 'pi', 'opencode'] as const) {
+  for (const harness of ['codex', 'pi', 'opencode', 'deepseek-harness'] as const) {
     const { html, href } = render({ kind: 'mcp' }, harness, scope);
     assert.equal(href, path + scope + '&harness=' + harness);
     assert.ok(html.includes(`value="${harness}" selected=""`));
     assert.match(html, /Codex \(codex-mcp\.toml\).*Pi \(pi-mcp\.json\).*OpenCode \(opencode-mcp\.json\)/);
+    assert.match(html, /DeepSeek Harness \(deepseek-mcp\.yml\)/);
   }
   const { html, href } = render({ kind: 'mcp' });
   assert.match(html, /value="codex" selected=""/);

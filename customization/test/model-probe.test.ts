@@ -10,6 +10,16 @@ import { ModelProbeFailure, probeModel } from '../src/model-probe.ts'
 import { publicAddress } from '../src/research-client.ts'
 
 const apiKey = 'sk-private-fixture'
+// The response and DNS matrices test isolated HTTP fixtures. Exercise the
+// installed SDK explicitly below, without forking it for every invalid frame.
+const pi = process.env.HG_CUSTOMIZATION_PI_BIN
+test.beforeEach(() => {
+  delete process.env.HG_CUSTOMIZATION_PI_BIN
+})
+test.afterEach(() => {
+  if (pi === undefined) delete process.env.HG_CUSTOMIZATION_PI_BIN
+  else process.env.HG_CUSTOMIZATION_PI_BIN = pi
+})
 const openai: Model = {
   model: 'gpt-5.4',
   baseUrl: 'https://api.openai.com/v1',
@@ -26,6 +36,16 @@ const glm: Model = {
 const url = 'https://example.org/private-source'
 const content = 'private-output ' + url
 const chat = { choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
+const call = { type: 'function_call', call_id: 'private-id', name: 'local_test_function', arguments: '{}' }
+const functionDone = { type: 'response.completed', response: { status: 'completed', output: [call] } }
+function toolStream(name = call.name) {
+  const delta = (part: object) => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...part }] } }] })
+  return sse(
+    delta({ id: 'private-id', type: 'function', function: { name, arguments: '{' } }),
+    delta({ function: { arguments: '}' } }),
+    { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+  ) + 'data: [DONE]\n\n'
+}
 const done = {
   type: 'response.completed',
   response: {
@@ -87,16 +107,44 @@ async function fixture(t: TestContext, respond: (res: ServerResponse, body: Body
   return { base, bodies, paths, upstream, authorization, signal: AbortSignal.timeout(10_000) }
 }
 
+test('installed Pi constructs the planner and native search payloads for one upstream request each',
+  { skip: pi ? false : 'Set HG_CUSTOMIZATION_PI_BIN to Pi 1.10.0' }, async (t) => {
+    process.env.HG_CUSTOMIZATION_PI_BIN = pi!
+    const { bodies, paths } = await fixture(t, (res, body) => {
+      if (body.tool_choice) return reply(res, sse({ type: 'response.web_search_call.completed', item_id: 'id' }, done))
+      reply(res, body.input ? sse(functionDone) : toolStream())
+    })
+    const signal = AbortSignal.timeout(60_000)
+    for (const model of [openai, glm]) {
+      const message = await probeModel({ ...model, maxTokens: 256 }, 'planner', signal)
+      assert.match(message, /完整的流式工具调用/)
+      assert.doesNotMatch(message, /仅核验模型接口/)
+    }
+    assert.match(await probeModel(openai, 'native', signal), /搜索完成/)
+    assert.deepEqual(paths, ['/v1/responses', '/api/paas/v4/chat/completions', '/v1/responses'])
+    assert.equal((bodies[0] as Body & { max_output_tokens: number }).max_output_tokens, 256)
+    assert.ok(bodies.every(body => body.tools?.[0]?.type === 'function'))
+    assert.deepEqual(bodies[2].tool_choice, { type: 'web_search' })
+    assert.doesNotMatch(JSON.stringify(bodies), /private-fixture/)
+  })
+
+test('failed SDK setup never retries with the simplified payload', async (t) => {
+  const { paths, signal } = await fixture(t, res => reply(res, sse(functionDone)))
+  process.env.HG_CUSTOMIZATION_PI_BIN = '/missing/private-installation'
+  await assert.rejects(probeModel(openai, 'planner', signal), /请求构造失败/)
+  assert.deepEqual(paths, [])
+})
+
 test('planner follows its wire protocol and each actor uses its actual GLM route', async (t) => {
   const { base, signal, bodies, paths, upstream, authorization } = await fixture(t, (res, body) => {
-    reply(res, body.input ? sse(done) : sse(chat) + 'data: [DONE]\n\n')
+    reply(res, body.input ? sse(functionDone) : toolStream())
   })
   const cases: [Model, Parameters<typeof probeModel>[1], RegExp][] = [
     [{ ...openai, baseUrl: base + '/v1/responses' }, 'planner', /Responses/],
     [{ ...glm, baseUrl: base + '/v1/chat/completions/' }, 'planner', /Chat Completions/],
-    [glm, 'codex', /Responses/],
+    [{ ...glm, wireApi: undefined }, 'codex', /Responses/],
     [
-      { ...glm, baseUrl: 'https://open.bigmodel.cn/api/v1', wireApi: 'openai-responses' },
+      { ...glm, baseUrl: 'https://open.bigmodel.cn/api/v1', wireApi: undefined },
       'pi',
       /Chat Completions/,
     ],
@@ -104,6 +152,7 @@ test('planner follows its wire protocol and each actor uses its actual GLM route
   for (const [model, target, expected] of cases) {
     const result = await probeModel(model, target, signal)
     assert.match(result, expected)
+    if (target === 'planner') assert.match(result, /仅核验模型接口/)
     assert.doesNotMatch(result, /private|https:/)
   }
   assert.deepEqual(paths, [
@@ -120,11 +169,32 @@ test('planner follows its wire protocol and each actor uses its actual GLM route
   )
   for (const body of bodies) {
     assert.equal(body.stream, true)
-    assert.equal(body.tools, undefined)
+    assert.equal(body.tools?.length, 1)
+    assert.match(JSON.stringify(body.tools), /local_test_function/)
     if (body.input) assert.equal(body.store, false)
     else assert.ok(body.messages?.[0].content)
     assert.doesNotMatch(JSON.stringify(body), /private|web_search|enable_search/)
   }
+})
+
+test('DeepSeek Harness probes use the chosen wire, reject unsupported combinations locally and never retry', async (t) => {
+  let data = toolStream()
+  const { signal, paths, bodies } = await fixture(t, res => reply(res, data))
+  const model = { ...glm, wireApi: undefined, thinkingLevel: 'low' as const }
+  assert.match(await probeModel(model, 'deepseek-harness', signal), /Chat Completions/)
+  const responses = { ...glm, wireApi: 'openai-responses' as const, thinkingLevel: 'high' as const }
+  data = sse(functionDone)
+  assert.match(await probeModel(responses, 'deepseek-harness', signal), /Responses/)
+  assert.deepEqual(paths, ['/api/paas/v4/chat/completions', '/api/v1/responses'])
+  assert.equal((bodies[0] as Body & { reasoning_effort: string }).reasoning_effort, 'low')
+  assert.deepEqual((bodies[1] as Body & { reasoning: object }).reasoning, { effort: 'high' })
+  await assert.rejects(probeModel({ ...responses, thinkingLevel: 'low' }, 'deepseek-harness', signal), /思考强度/)
+  await assert.rejects(probeModel(glm, 'codex', signal), /答题协议/)
+  for (const target of ['pi', 'opencode'] as const) await assert.rejects(probeModel(responses, target, signal), /答题协议/)
+  assert.equal(paths.length, 2)
+  for (data of [sse(chat), sse(functionDone), toolStream('private-wrong-tool')])
+    await assert.rejects(probeModel(model, 'deepseek-harness', signal), /完整/)
+  assert.equal(paths.length, 5)
 })
 
 test('native probes combine local definitions with the provider search request and recognize structured evidence', async (t) => {
@@ -146,7 +216,7 @@ test('native probes combine local definitions with the provider search request a
   assert.ok(bodies.every((body) => body.tools?.[0]?.type === 'function'))
   assert.equal(bodies[0].tools?.[0]?.strict, false)
   assert.equal(bodies[0].store, false)
-  assert.match(bodies[0].input!, /World Meteorological Organization/)
+  assert.match(JSON.stringify(bodies[0].input), /World Meteorological Organization/)
   assert.deepEqual(bodies[0].tool_choice, { type: 'web_search' })
   assert.deepEqual(bodies[1].tools?.[1].web_search, {
     enable: true,
@@ -234,12 +304,15 @@ test('text, intent, a start event and a failed or truncated stream cannot establ
   assert.equal(bodies.length, cases.length)
 })
 
-test('recognize only complete assistant text on the chosen streaming protocol', async (t) => {
+test('a text reply, incomplete stream or malformed tool call cannot establish usable tools', async (t) => {
   let data = ''
   const { base, signal } = await fixture(t, (res) => reply(res, data))
   const model = { ...openai, baseUrl: base }
   for (const stream of [
     sse(chat),
+    sse(done),
+    sse({ type: 'response.completed', response: { output: [{ ...call, call_id: '' }] } }),
+    sse({ type: 'response.completed', response: { output: [{ ...call, arguments: '{"a":1}' }] } }),
     sse({ type: 'response.completed', response: { status: 'completed', output: [] } }),
     sse({ type: 'response.output_text.delta', delta: content }),
     'data: private-invalid-json\n\n',
@@ -248,7 +321,7 @@ test('recognize only complete assistant text on the chosen streaming protocol', 
     await assert.rejects(probeModel(model, 'planner', signal), /完整/)
   }
   data = sse({ choices: [{ delta: { reasoning_content: content }, finish_reason: 'stop' }] })
-  await assert.rejects(probeModel(model, 'pi', signal), /完整/)
+  await assert.rejects(probeModel({ ...model, wireApi: undefined }, 'pi', signal), /完整/)
 })
 
 test('do not follow redirects, retry with a different protocol or expose any provider diagnostics', async (t) => {

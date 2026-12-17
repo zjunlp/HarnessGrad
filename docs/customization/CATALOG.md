@@ -24,7 +24,7 @@ The [example index](../../customization/examples/catalog/index.json) lists the f
 | [time-offset-guide](../../customization/examples/catalog/time-offset-guide/SKILL.md) | Reference for interpreting time offsets and date boundaries | Local time and offset information |
 | [data-quality-report](../../customization/examples/catalog/data-quality-report/SKILL.md) | Markdown template for a review report | Scope, findings and limitations |
 | [csv-structure](../../customization/examples/catalog/csv-structure/SKILL.md) | Python tool to check headers and record widths | A UTF-8 CSV file |
-| [utc-normalizer](../../customization/examples/catalog/utc-normalizer/SKILL.md) | Local Python stdio MCP service for Codex, Pi and OpenCode | ISO timestamp with explicit offset |
+| [utc-normalizer](../../customization/examples/catalog/utc-normalizer/SKILL.md) | Local Python stdio MCP service for Codex, Pi, OpenCode and DeepSeek Harness | ISO timestamp with explicit offset |
 | [consciousness-council](../../customization/examples/catalog/consciousness-council/SKILL.md) | Compare options through simulated perspectives and separate facts, assumptions and values | Decision, options, constraints and evidence |
 
 The [UTC component](../../customization/examples/catalog/utc-normalizer/component.json) requires Python 3.10 or newer and leaves `runtime.harness` unset. To compare its behavior across CLIs, select `harnessgrad/utc-normalizer@1.1.0` in separate runs. Ask the answering harness to call `normalize_time` with `{"timestamp":"2024-03-01T00:15:00.1234567890+05:30"}`. Check for a [successful native call](SCRIPTS.md#reading-the-evidence) and the result `2024-02-29T18:45:00.1234567890Z`. A timestamp without an offset should produce a tool error. The [offline fixture](../../customization/test/utc-normalizer.test.ts) checks the Python protocol and conversion directly. CLI discovery and use require separate checks.
@@ -104,7 +104,7 @@ The example catalog keeps the same declaration in the index for search and next 
 | `reference` | Read-only material. Include a nonempty `entry` under `references/` and name it in the body. Omit scripts. |
 | `template` | Read-only example or output layout. Include a nonempty `entry` under `assets/` and name it in the body. Omit scripts. |
 | `tool` | Shared Python helper. Provide a nonempty `scripts/*.py` entry and name it in the body. |
-| `mcp` | [Local Python stdio MCP server](SCRIPTS.md#local-mcp-services). Provide a nonempty `scripts/*.py` entry and describe its tools in the body. Omit `runtime.harness` to share it across Codex, Pi and OpenCode. |
+| `mcp` | [Local Python stdio MCP server](SCRIPTS.md#local-mcp-services). Provide a nonempty `scripts/*.py` entry and describe its tools in the body. Omit `runtime.harness` to share it across Codex, Pi, OpenCode and DeepSeek Harness. |
 
 For example, a directory with `SKILL.md`, `assets/rows.csv` and the following `component.json` supplies a template. Its body can say “Use the header in `assets/rows.csv`. Keep all column names and their order.”
 

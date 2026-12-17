@@ -111,6 +111,18 @@ async function localService(t: TestContext) {
   return { cli, dir, requests, descriptor, socket }
 }
 
+test('explicit actor protocol is forwarded for the selected harness and incompatible wires are rejected locally', async (t) => {
+  const { cli, requests } = await localService(t)
+  const start = ['start', '--goal', 'test', '--actor-wire-api', 'openai-responses', '--harness']
+  assert.notEqual((await cli([...start, 'pi'])).code, 0)
+  assert.equal(requests.length, 0)
+  const result = await cli([...start, 'deepseek-harness'])
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(requests[0].body?.actorWireApi, 'openai-responses')
+  assert.equal(requests[0].body?.harness, 'deepseek-harness')
+  assert.match(result.stdout, /openai-responses/)
+})
+
 test('start accepts a complete JSON request and emits a reusable operation ID before dispatch', async (t) => {
   const { cli, dir, requests } = await localService(t)
   const body = {

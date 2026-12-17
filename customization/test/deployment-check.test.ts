@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { HARNESSES } from '../src/harness.ts'
 import type { DeploymentCheck } from '../src/deployment-check.ts'
 
 const command = resolve(import.meta.dirname, '../src/deployment-check.ts')
@@ -142,7 +143,7 @@ test(
     assert.equal(report.ok, true, JSON.stringify(report))
     assert.equal(check('sandbox').status, 'pass')
     assert.equal(check('analysis').status, 'pass')
-    assert(['codex', 'pi', 'opencode'].some((id) => check(id).status === 'pass'))
+    assert(HARNESSES.some((id) => check(id).status === 'pass'))
     const broken = run({ ...host, HG_CUSTOMIZATION_ANALYSIS_PACKAGES: 'relative' })
     assert.equal(broken.check('sandbox').status, 'pass')
     assert.equal(broken.check('analysis').status, 'fail')
@@ -164,4 +165,30 @@ test('deployment check catches an incompatible thinking level without a model re
   assert.equal(invalid.check('models').status, 'fail')
   assert.match(invalid.check('models').message, /思考强度/)
   assert.equal(run({ ...env, HG_CUSTOMIZATION_THINKING_LEVEL: 'medium' }).check('models').status, 'pass')
+  const low = { ...env, HG_CUSTOMIZATION_ACTOR_THINKING_LEVEL: 'low' }
+  for (const [key, value, expected] of [
+    ['HG_CUSTOMIZATION_ACTOR_PI_WIRE_API', 'openai-responses', 'fail'],
+    ['HG_CUSTOMIZATION_ACTOR_DEEPSEEK_HARNESS_WIRE_API', 'openai-responses', 'fail'],
+    ['HG_CUSTOMIZATION_ACTOR_DEEPSEEK_HARNESS_WIRE_API', 'openai-completions', 'pass'],
+  ]) assert.equal(run({ ...low, [key]: value }).check('models').status, expected)
+})
+
+test('the offline check distinguishes local estimates and declared planner limits without loading Pi', (t) => {
+  const { run } = fixture(t)
+  const env = {
+    HG_CUSTOMIZATION_MODEL: 'unknown',
+    HG_CUSTOMIZATION_API_KEY: 'private-credential',
+    HG_CUSTOMIZATION_BASE_URL: 'https://private.example.invalid/v1',
+    HG_CUSTOMIZATION_ACTOR_MODEL: 'fixture',
+    HG_CUSTOMIZATION_ACTOR_API_KEY: 'private-credential',
+    HG_CUSTOMIZATION_ACTOR_BASE_URL: 'https://private.example.invalid/v1',
+  }
+  assert.match(run(env).check('models').message, /本地默认，服务端未确认/)
+  const settings = { ...env, HG_CUSTOMIZATION_PI_CONTEXT_WINDOW: '65536', HG_CUSTOMIZATION_PI_MAX_TOKENS: '4096' }
+  const valid = run(settings)
+  assert.match(valid.check('models').message, /65536（显式设置）.*4096（显式设置）/)
+  const invalid = run({ ...settings, HG_CUSTOMIZATION_PI_MAX_TOKENS: '65537' })
+  assert.equal(invalid.check('models').status, 'fail')
+  assert.equal(invalid.check('limits').status, 'fail')
+  assert.doesNotMatch(invalid.text + valid.text, /private-credential|private\.example|Should never/)
 })

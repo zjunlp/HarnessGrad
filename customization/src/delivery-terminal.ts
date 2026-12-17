@@ -4,7 +4,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import type { ActorInput } from './actor.ts'
 import { answerAdapters } from './answer-adapters.ts'
-import { harnessName, type Harness } from './harness.ts'
+import { actorWire, harnessName, type Harness } from './harness.ts'
 import type { Install } from './delivery.ts'
 import type { DeliveryReport } from './delivery-contract.ts'
 import { check } from './delivery-report.ts'
@@ -32,7 +32,7 @@ function respond(res: ServerResponse, index: number, cmd: string) {
   res.end()
 }
 
-function chat(res: ServerResponse, index: number, cmd: string, harness: 'pi' | 'opencode') {
+function chat(res: ServerResponse, index: number, cmd: string, harness: Exclude<Harness, 'codex'>) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   const emit = (delta: object, finish_reason: string | null = null) => {
     const chunk = {
@@ -45,7 +45,12 @@ function chat(res: ServerResponse, index: number, cmd: string, harness: 'pi' | '
   if (index === 0) {
     emit({ tool_calls: [{
       index: 0, id: 'call_0', type: 'function',
-      function: { name: harness === 'pi' ? 'bash' : 'shell', arguments: JSON.stringify({ command: cmd }) },
+      function: {
+        name: harness === 'opencode' ? 'shell' : 'bash',
+        arguments: JSON.stringify({
+          ...(harness === 'deepseek-harness' ? { description: 'Run the deployment check' } : {}), command: cmd,
+        }),
+      },
     }] })
   } else emit({ content: 'done' })
   emit({}, index ? 'stop' : 'tool_calls')
@@ -70,7 +75,9 @@ export async function terminalCommand(
   const port = address.port
   try {
     const answer = await answerAdapters[target.harness].answer({
-      model: { model: 'glm-5.3-flash', baseUrl: 'http://127.0.0.1:' + port, apiKey },
+      // This fixture speaks the adapter's default protocol independently of
+      // the selected model used by a separate business-task smoke test.
+      model: { model: 'glm-5.3-flash', baseUrl: 'http://127.0.0.1:' + port, apiKey, wireApi: actorWire(target.harness) },
       prompt: 'Run the local deployment check.', files,
       signal: input.signal, skills: input.skills,
       harnessBin: input.harnessBin, harnessVersion: input.version, launcher: input.launcher,

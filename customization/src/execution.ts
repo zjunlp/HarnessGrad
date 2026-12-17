@@ -181,9 +181,17 @@ function installation(file: string, content = fixedFileDigest(file)) {
   return [realpathSync.native(file), content]
 }
 
+// Dispatch and receipt generation must agree even for direct engine callers.
+export function answerModel(run: Run, runtime: Runtime) {
+  const wireApi = actorWire(run.harness ?? 'codex', run.actorWireApi)
+  if (runtime.actor.wireApi !== undefined && runtime.actor.wireApi !== wireApi)
+    throw new Error('答题协议与锁定的执行环境不一致。')
+  return { ...runtime.actor, wireApi }
+}
+
 export function environmentDigest(run: Run, runtime: Runtime) {
   const harness = run.harness ?? 'codex'
-  const { baseUrl, model, thinkingLevel } = runtime.actor
+  const { baseUrl, model, thinkingLevel, wireApi: wire } = answerModel(run, runtime)
   const executable = runtime.binaries?.[harness].get(run.harnessVersion)
   if (!executable && (runtime.binaries || run.mode === 'live')) throw new Error('答题底座不可用。')
   const launcher = launcherFor(runtime, harness, run.harnessVersion)
@@ -195,7 +203,7 @@ export function environmentDigest(run: Run, runtime: Runtime) {
     model,
     baseUrl,
     thinkingLevel: thinkingLevel ?? run.actorThinkingLevel ?? 'default',
-    wire: actorWire(harness),
+    wire,
     platform: process.platform,
     arch: process.arch,
     node: [process.versions.node, installation(process.execPath)],

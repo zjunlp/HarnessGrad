@@ -136,14 +136,27 @@ function installed(t: TestContext) {
   const version = run.harnessVersion
   const config: Runtime = {
     ...runtime,
-    binaries: { codex: new Map([[version, bin]]), opencode: new Map(), pi: new Map() },
+    binaries: { codex: new Map([[version, bin]]), opencode: new Map(), pi: new Map(), 'deepseek-harness': new Map() },
     launchers: {
       codex: new Map([[version, { bin, path, sha256: fixedFileDigest(path) }]]),
-      opencode: new Map(), pi: new Map(),
+      opencode: new Map(), pi: new Map(), 'deepseek-harness': new Map(),
     },
   }
   return { root, config, bin, host, rg, path }
 }
+
+test('the same DeepSeek Harness, endpoint and model cannot reuse receipts across protocols', () => {
+  const base = { ...run, harness: 'deepseek-harness' as const }
+  const responses = { ...base, actorWireApi: 'openai-responses' as const }
+  const chat = { ...base, actorWireApi: 'openai-completions' as const }
+  assert.equal(environmentDigest(base, runtime), environmentDigest(chat, runtime))
+  assert.notEqual(environmentDigest(responses, runtime), environmentDigest(chat, runtime))
+  assert.throws(() => lockEnvironment(responses, { ...runtime, actor: { ...model, wireApi: 'openai-completions' } }),
+    /答题协议/)
+  const old = execution(chat, runtime, row, 'original', [])
+  const current = execution(responses, runtime, row, 'original', [])
+  assert.notEqual(old.version, current.version)
+})
 
 test('environment binds native helpers and the pinned launcher, without persisting metadata churn', (t) => {
   const { root, config, bin, host, rg, path } = installed(t)

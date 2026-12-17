@@ -1,4 +1,5 @@
 import { sameCheck } from './evidence-overlap.ts'
+import { actorWire } from './harness.ts'
 import type { Comparison, Component, Run } from '../contract.ts'
 import { componentDigest } from './components.ts'
 import {
@@ -23,6 +24,7 @@ function replayKey(run: Run) {
     run.harness ?? 'codex',
     run.harnessVersion,
     run.actor,
+    run.actorWireApi ?? actorWire(run.harness ?? 'codex'),
     run.planner,
     run.actorThinkingLevel,
     run.plannerThinkingLevel,

@@ -8,6 +8,7 @@ const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
 
 const hostConfigs = new Set([
   'agents.md', 'claude.md', 'gemini.md', 'plugin.json', 'manifest.json', 'mcp.json', 'opencode.json',
+  'cordis.patch.yml', 'cordis.patch.yaml', 'harnessgrad-mcp.yml',
   ...HARNESSES.flatMap((harness) => Object.values(mcpPaths(harness))),
 ])
 

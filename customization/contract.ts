@@ -1,4 +1,4 @@
-import type { Harness } from './src/harness.ts'
+import type { ActorWire, Harness } from './src/harness.ts'
 import type { ScoringPlan, FindingDetails, GradingRecord, GradeRevision, Control } from './src/evaluation/types.ts'
 import type { StepDetails } from './src/step-contract.ts'
 import type { ThinkingLevel } from './src/thinking.ts'
@@ -126,7 +126,7 @@ export interface SearchStatus {
 export interface Status {
   timeoutMs?: number
   search?: SearchStatus
-  harnesses: { id: Harness; versions: string[] }[]
+  harnesses: { id: Harness; versions: string[]; wireApis?: ActorWire[] }[]
   mode: 'live' | 'offline'
   planner: string
   actor: string
@@ -324,6 +324,7 @@ export interface Attempt {
   verdict?: Verdict
 }
 export interface RunSummary {
+  actorWireApi?: ActorWire
   revision?: number
   nextRunId?: string
   harness?: Harness
@@ -358,6 +359,7 @@ export interface ReviewRound {
   at: number
 }
 export interface Inputs {
+  actorWireApi?: ActorWire
   hasScoring?: true
   reuseScoring?: boolean
   scoring?: ScoringPlan

@@ -33,7 +33,7 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
   const draft = edits ?? (saved && settingsDraft(saved));
   const [section, setSection] = useState<Section>('planner');
   const [testHarness, setTestHarness] = useState<Harness>();
-  const selectedHarness = testHarness ?? harness;
+  const selectedHarness = testHarness ?? saved?.actor.invalidWireApis?.[0] ?? harness;
   const [pending, setPending] = useState<Action>();
   const [notice, setNotice] = useState<Notice>();
   const [discovery, setDiscovery] = useState(false);
@@ -203,7 +203,10 @@ export default function CustomizationSettingsDialog({ harness = legacyHarness, o
           {pending === 'test' && <button type="button" className="btn btn--sm" onClick={cancelTest}>
             {t('Stop waiting', '停止等待')}
           </button>}
-          {!check && <span className="text-xs text-muted">{t('Tests use the form values and may incur charges.', '测试使用当前表单内容，可能产生费用。')}</span>}
+          {!check && <span className="text-xs text-muted">{model
+            ? t('Tests whether the model API returns a tool call. No tool runs. The request may incur charges.',
+              '测试模型接口能否返回工具调用。测试不执行工具，请求可能产生费用。')
+            : t('Tests use the form values and may incur charges.', '测试使用当前表单内容，可能产生费用。')}</span>}
         </div>}
       </>}
       {notice && <div id="customization-settings-message" role={notice.ok ? 'status' : 'alert'}
