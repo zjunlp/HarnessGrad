@@ -1,6 +1,6 @@
 # Following a customization run
 
-Open **Customize Harness** and choose a run from project history. A live run opens **Process**. A completed run or a request for clarification opens **Overview**. While you are inspecting a run, new events leave the selected tab in place.
+Open **Customize Harness** and choose a run from **Run history**. Inside a run, **Project history** lists versions of that project. Select **All projects** to widen the list. A live run opens **Process**. A completed run or a request for clarification opens **Overview**. New events leave your selected tab in place.
 
 | Tab | What to look for |
 | --- | --- |
@@ -9,7 +9,28 @@ Open **Customize Harness** and choose a run from project history. A live run ope
 | Plugins & revisions | Public trial results by revision, changes to components, references and observed use |
 | Experiments & results | Case inputs, answers, expected output, file differences, grades and controlled comparisons |
 | Acceptance | Requirements, review progress, prior rounds, unresolved issues and supporting evidence |
-| Delivery | Verified package, installation checks, replays from the package and removal checks |
+| Delivery | Packaged components, installation and removal checks, replay results and earlier attempts |
+
+## Ask a question or change the requirements
+
+Use the message box below the run status while work is queued or running. **Append text file** adds the contents of a UTF-8 TXT, Markdown or CSV file to the draft. Review the text before choosing **Send**. The customization agent can read it. Put private checks and their answers in the case editor.
+
+| Message status | What happens next |
+| --- | --- |
+| **Delivered** | The service saved your message. The agent can pick it up at a checkpoint. |
+| **Processing** | The agent is handling the message. |
+| **Answered** | Read the reply in the same run. |
+| **Applied** | Check the requirements version on the message. Follow **Continue in new run** to see the revised work. |
+
+Use **Previous requirements** and **Earlier messages** to trace a change. The requirements version follows the project’s history. The candidate revisions under **Plugins & revisions** are component changes tried within one run.
+
+When the agent asks a question, **Reply and continue** starts a follow-up run in the same project. Choose **Edit requirements and cases** to adjust the task or expected results too. On a completed run, use **Refine requirements**.
+
+If you see **Review requirements and cases**, open the editor and correct outdated answers, file references or scoring rules. Confirm the retained expectations that still apply. Editing the draft clears that confirmation. Changing the trial prompt clears inherited answer text or a saved scoring plan. **Restore previous case** restores the original trial.
+
+## Pause and resume
+
+Choose **Pause** and wait for **Paused**. A message sent while paused waits until you resume. **Resume from checkpoint** continues the same run when a pause or failure is recoverable. It returns to the queue and can reuse confirmed answers and grades. An interrupted external request may run again and incur another charge. If the environment changed, check the [resume requirements](RECOVERY.md) before retrying. **Cancel run** ends the run. Closing the page leaves work running.
 
 ## Inspect an operation
 
@@ -21,11 +42,33 @@ A search result establishes that the agent saw a listing. Look for subsequent re
 
 ## Interpret the result
 
-A case and a requirement measure different things. For example, both versions might receive six cases. If the starting version passes none and the candidate passes all six, the reviewer can still find evidence for only twelve of fourteen requirements. Open **Acceptance** to investigate the two outstanding requirements. Follow a linked case to see the actual answers in the relevant round. Unresolved or disputed grades do not count toward the overview pass rate.
+Read **Overview** for the adoption recommendation. **Requirements** reports whether the selected version met the agreed scope. **Comparison** describes changes from the starting version. One task can show both gains and losses on different requirements. Independent gains are a subset of all gains. **Component use** describes observed access to changed components. Access alone cannot establish which change caused an improvement.
 
-In **Plugins & revisions**, select a reference version and a revision, then inspect a public trial. A missing result means that this version has no recorded result for the trial. Changes in performance alone cannot identify which component helped. Use [component comparisons](CONTRASTS.md) to inspect controlled experiments and repeat observations.
+The overview separates public trials, independent acceptance and regressions. Expand **Shared evaluation protocol** to inspect the source passages, what the answering harness received and which assumptions the designer inferred. Where available, expand a requirement ID or revision to see its full value. For rules drawn from reference material, check the cited user authorization.
 
-In **Experiments & results**, check the actual outputs against the [file comparison rules](FILE-TASKS.md). A visible text or byte difference can still satisfy a rule that permits numeric tolerance. **Delivery** shows [fresh installation checks](DELIVERY.md) independently of the original trial.
+A candidate can pass all six cases and still have evidence for only twelve of fourteen requirements. Open **Acceptance** to investigate the two outstanding requirements. Follow a linked case to see the answers in the relevant round. The overview distinguishes confirmed failures, unverified results, untested cases and exclusions.
+
+## Trace an experiment
+
+In **Plugins & revisions**, select a reference version and a revision, then inspect a public trial. A missing result means that this version has no recorded result for the trial. In **Experiments & results**, use **Compare component changes** on an eligible package to start a separate [component comparison](CONTRASTS.md). Repeated observations describe the runs actually measured. **Supplementary diagnostics not measured** lists public probes excluded from result totals and the recommendation.
+
+Open **Answer execution history** to distinguish completed, interrupted, failed and reused attempts. Expand **Version** to inspect the execution ID and recorded fingerprints for the input, environment, components, scoring and answer. A reused answer links to its source run and identifies the source execution. The service keeps any late replies and unconfirmed files outside the displayed answers.
+
+Select a case and expand **Scoring methods** for the recorded methods, version and control results. Under **Grades by requirement**, inspect reasons, measurements and any cited lines. Exact comparisons can distinguish the end of text (`EOF`) from a final line feed (`LF`). For files, a visible difference can still satisfy a [comparison rule](FILE-TASKS.md) with numeric tolerance. A requested path without a reference file does not imply an empty expected file. For a reassessed case, **View original grades** preserves the earlier judgment alongside the effective result. A withdrawn criterion contributes no score.
+
+## Regrade saved answers
+
+In **Experiments & results**, select a completed public trial with saved answers and confirmed criteria. Choose **Regrade saved answers**, give a reason and paste or import a [scoring plan](SCORING.md). Choose **Run regrade** to evaluate the stored answers. Model review can incur charges. Each **Manual regrade** report is separate from the original decision, project selection and ZIP. Keep your plan file. Console shows the report without the program source or control answers.
+
+If the connection drops, reopen the case in the same browser tab and choose **Check original request**. This checks the saved request ID without starting another evaluation. A pending or unknown result may already have incurred charges. To repeat deliberately, confirm the new request and select **Run another regrade**. The browser receipt stores an ID and input fingerprint, so after a reload you may need to reenter the reason and plan for a new evaluation.
+
+## Select or install a version
+
+Open **Delivery** for installation, replays and removal checks. Inspect earlier attempts for failures and look for samples reused from a previous attempt. **Reinstall verified** can appear alongside **Review before adopting**. A successful replay checks the package and adds no independent acceptance cases.
+
+**Adopt version** selects a verified package for the project. If the starting version was retained, you can select the original or the baseline when offered. Use **Project history** to switch back. These controls leave your local installation unchanged. To install locally, choose **Download ZIP** in the run header, review the package and follow the [project installation and removal guide](DELIVERY.md). Retaining the starting version produces no new ZIP.
+
+## What Console can show
 
 The independent reviewer can prepare checks while the main agent is working. During a run, Console shows counts for submitted opinions, draft returns, accepted tasks, answers and grades. A submitted opinion can be negative or unresolved. The service withholds independent cases, answers and detailed reports through pauses, retries and revisions. User-supplied inputs remain available for clarification. When the run reaches `ready` or `unchanged`, completed reports include links to released evidence. The service loads filtered calculation receipts on demand. Private workspaces, rejected draft bodies and raw receipts stay out of the report. See [acceptance evidence](EVIDENCE.md).
 
@@ -35,4 +78,4 @@ The independent reviewer can prepare checks while the main agent is working. Dur
 
 The service persists activity in the SQLite `run_activities` table in the same transaction as the run state. Startup migrates embedded activity lists in existing databases. Use the [offline backup procedure](BACKUP.md) before upgrading a deployment.
 
-Console opens `GET /api/customization/runs/:id/events?delta=1`. The first server-sent event contains the visible snapshot. Later events append activity from the specified offset and replace or remove changed top-level fields. Each stream starts its own sequence. A gap triggers resynchronization. Reconnecting starts with a fresh snapshot. Console also polls the stored run to recover from a stalled stream. Closing the page leaves execution running.
+Console opens `GET /api/customization/runs/:id/events?delta=1`. The first server-sent event contains the visible snapshot. Later events append activity from the specified offset and replace or remove changed top-level fields. Each stream starts its own sequence. A gap triggers resynchronization. Reconnecting starts with a fresh snapshot. Console also polls the stored run to recover from a stalled stream.

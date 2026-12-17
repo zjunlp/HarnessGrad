@@ -9,7 +9,7 @@ The planner submits a full combination with `propose_candidate`. Every component
 | `instruction` | Rules that apply across the project | Body only. The host also writes it to project `AGENTS.md` |
 | `reference` | Read-only tables and documents | Text files under `references/` |
 | `template` | A reusable blank output layout | Text files under `assets/` |
-| `mcp` | A local tool exposed through Codex's native MCP client | A Python `handler` or a stdio server under `scripts/`. Codex only |
+| `mcp` | A local tool exposed through the native MCP client in Codex, Pi or OpenCode | A Python `handler` or a Python stdio server under `scripts/` |
 
 ## Project rules, reference data and templates
 
@@ -89,17 +89,19 @@ When using `author`, submit Python files at Skill-relative `scripts/*.py` paths.
 
 Imported Skills can also include Python sources under `lib/`, `src/` and `helpers/`, plus dependency declarations such as `scripts/requirements.txt`. These files remain read-only in `author`. Keep their original layout and use the invocation documented by the Skill. The host does not add these directories to `PYTHONPATH`. During trials, declared third-party packages must already be available in the [approved package directory](LIBRARY.md). Independent `probe_script` checks have only the standard library and the selected component files.
 
-Imported Skills can carry self-contained `.mjs` and `.cjs` helpers under `scripts/`, `lib/`, `src/` or `helpers/`. Codex and Pi can invoke them with Node.js in the isolated trial. Use supported built-ins or explicit relative imports of included scripts. The importer checks syntax and dependency declarations without running the code or installing npm packages. These files remain read-only in derived components. Independent `probe_script` checks support Python only.
+Imported Skills can carry self-contained `.mjs` and `.cjs` helpers under `scripts/`, `lib/`, `src/` or `helpers/`. Codex, Pi and OpenCode can invoke them with Node.js in the isolated trial. Use supported built-ins or explicit relative imports of included scripts. The importer checks syntax and dependency declarations without running the code or installing npm packages. These files remain read-only in derived components. Independent `probe_script` checks support Python only.
 
 Write for fresh inputs with the standard library. Keep credentials, host paths, network calls, subprocesses, example records and answers out of source.
 
-## Local MCP service for Codex
+## Local MCP services
+
+Omit `runtime.harness` to share one component across Codex, Pi and OpenCode. If a service depends on one CLI, set that field explicitly. A consuming Skill should declare the component in `requires` and describe which tool to call through the CLI. Keep the tool name short and use letters, digits and underscores for consistent spelling.
 
 For a deterministic operation with a single text input, provide a complete Python function named `handle`. The [server generator](../../customization/src/designer-mcp.ts) supplies protocol handling and declares a `run` tool whose argument is `input`, a string. Return a string or a JSON-compatible value. The wrapper formats the result as text and reports handler failures without returning a traceback.
 
 ```json
 {
-  "reason": "Expose repeatable text normalization as a native Codex tool.",
+  "reason": "Expose repeatable text normalization as a local MCP tool.",
   "author": [
     {
       "name": "normalize-label",
@@ -113,9 +115,19 @@ For a deterministic operation with a single text input, provide a complete Pytho
 }
 ```
 
-The default file is `scripts/server.py`. The host generates the launch configuration. The service ID is `hg_` followed by the component name with hyphens replaced by underscores. Here, calling `run` on `hg_normalize_label` with `{"input":"  north   sea "}` returns `NORTH SEA`.
+The default file is `scripts/server.py`. Calling `run` with `{"input":"  north   sea "}` should return `NORTH SEA`. HarnessGrad generates the launch configuration for the selected CLI. Each CLI advertises the tool in its own format.
 
-For custom tool schemas, omit `handler` and provide a complete Python stdio MCP server in `files`. Select one `entry` when including helper modules. Use standard-library Python, read newline-delimited JSON-RPC requests and reserve stdout for flushed protocol replies. Support initialization, tool discovery and tool calls. Keep the operation self-contained. The isolated service receives data through its tool arguments and can read its own component directory. Do not rely on other project files, network access or external commands. Pi projects can use a `tool` component instead.
+| Answering CLI | Service ID for `normalize-label` | Tool advertised to the model |
+| --- | --- | --- |
+| Codex 0.178.0 | `hg_normalize_label` | `run` in the `mcp__hg_normalize_label` namespace |
+| Pi 1.10.0 | `hg_normalize_label` | `mcp__hg_normalize_label__run` |
+| OpenCode 2.5.1 | `hg_normalize-label` | `hg_normalize-label_run` |
+
+Use the [generated IDs](../../customization/src/mcp-id.ts) and the CLI's tool list when checking other names. OpenCode keeps hyphens in service IDs. Pi can shorten long names. Do not hard-code one CLI's spelling into a shared caller.
+
+For custom tool schemas, omit `handler` and provide a complete Python stdio MCP server in `files`. Select one `entry` under `scripts/` when including helper modules. Read newline-delimited JSON-RPC requests and reserve stdout for flushed protocol replies. Handle `initialize`, `tools/list` and `tools/call`. Each selected service must expose at least one tool. See the [UTC server](../../customization/examples/catalog/utc-normalizer/scripts/server.py) for an example.
+
+Use the Python standard library and pass task data through tool arguments. [Bubblewrap](DEPLOYMENT.md#configure-the-host) runs the server with `--disable-userns` and mounts only its own component read-only within the project. It cannot read the task workspace, connect to the network or launch external programs. Remote endpoints, upstream launch commands and custom environment settings are unsupported.
 
 ## Assembly and removal
 
@@ -125,11 +137,11 @@ Omit `sha256` in a new dependency to pin the resolved component automatically. T
 
 Optional dependencies are included only when selected or required elsewhere. A consumer must describe its fallback. In the example, removing `batch-add` while `batch-report` remains fails because that consumer requires the tool. After removing `batch-report`, the reviewer can run with or without the tool. Removal normally keeps all other components. With `pruneUnusedTools` enabled, removal also discards tools that lose their last user in that operation. Originally independent tools stay installed.
 
-Use `runtime.harness` to declare an actual dependency on `codex` or `pi`. The `python` setting accepts major, exact minor or minimum minor versions such as `3`, `3.10` and `>=3.9`. New scripts use system Python and its standard library. Imported components can declare third-party `packages` and Python version ranges. An operator can provide a [dedicated package directory](LIBRARY.md) with `HG_CUSTOMIZATION_SKILL_PACKAGES`. Runtime checks read distribution metadata without importing the packages. Codex and Pi mount the whole directory read-only for combinations with matching declarations. Review all packages in this shared directory, including transitive dependencies. The service does not run an installer. MCP servers remain limited to the standard library.
+Set `runtime.harness` to `codex`, `pi` or `opencode` only when the component depends on that harness. The `python` setting accepts major, exact minor or minimum minor versions such as `3`, `3.10` and `>=3.9`. New scripts use system Python and its standard library. Imported components can declare third-party `packages` and Python version ranges. An operator can provide a [dedicated package directory](LIBRARY.md) with `HG_CUSTOMIZATION_SKILL_PACKAGES`. Runtime checks read distribution metadata without importing the packages. All three answering harnesses mount the whole directory read-only for combinations with matching declarations. Review all packages in this shared directory, including transitive dependencies. The service does not run an installer. MCP servers remain limited to the standard library.
 
 ## Revision and checks
 
-- Use `retain` to keep a component unchanged. To revise one, submit its name and complete replacement text in `author`. A supplied `files` map replaces that kind's editable files. For `skill` and `tool`, include all scripts to keep. For `reference`, `template` and `mcp`, omitting the payload on a same-kind text revision reuses the prior files. To regenerate a service, submit a new `handler`. Existing same-kind `requires` and `runtime` persist unless replaced. Use `[]` and `{}` respectively to clear editable requirements. Derivatives preserve imported package requirements and detected dependencies. An MCP service always requires Codex.
+- Use `retain` to keep a component unchanged. To revise one, submit its name and complete replacement text in `author`. A supplied `files` map replaces that kind's editable files. For `skill` and `tool`, include all scripts to keep. For `reference`, `template` and `mcp`, omitting the payload on a same-kind text revision reuses the prior files. To regenerate a service, submit a new `handler`. Existing same-kind `requires` and `runtime` persist unless replaced. Use `[]` and `{}` respectively to clear editable requirements. Derivatives preserve imported package requirements and detected dependencies.
 - Select compatible packages by versioned `catalogIds`. To create a derivative, set `author[].deriveFrom` to a catalog ID or a previous component name with recorded provenance. Choose a new name and describe the change in `summary`. The writer preserves source license notices and reuses applicable attachments until replaced. Further edits by name preserve `derivedFrom` and append the predecessor's name and content digest to `history`. The ZIP omits private revision summaries. Review upstream permissions before modifying or distributing files.
 - The [proposal parser](../../customization/src/designer.ts) and [delivery checks](../../customization/src/delivery.ts) reject invalid paths, collisions, malformed text and attempts to overwrite catalog Skills. The parser checks sensitive content separately from literal copies of public examples.
 - You can use a shared label or a fallback message inside a rule, a template or a conditional branch. The parser checks for whole example inputs or answers in fields, replacement text, standalone rows and multiline blocks. For file tasks it checks the payloads. It also checks Python scripts and MCP handlers that only output a single literal. Review code and rules for case-specific logic and try fresh inputs to test generalization.
@@ -137,10 +149,17 @@ Use `runtime.harness` to declare an actual dependency on `codex` or `pi`. The `p
 
 ## Reading the evidence
 
-For an instruction, look for the native project context being loaded. For a reference or template, look for a complete read of its declared entry. For an MCP service, look for a successful native tool call. Discovery alone leaves actual use unconfirmed.
+A listing of available Skills establishes discovery. To check use, look for a complete read of the installed `SKILL.md` or the native Skill content loaded by the selected CLI. For an instruction, look for the native project context being loaded. For a reference or template, look for a complete read of its declared entry.
+
+For MCP, check `executions` for `kind: "mcp"`, the expected component and tool, and `status: "succeeded"`. Only a successful native call to an advertised tool confirms use. A listing, a read of `SKILL.md`, a direct Python invocation or a model's claim is insufficient. OpenCode records the tool suffix it exposed, which can differ from the server's original spelling. Check the returned answer separately.
 
 A successful compile establishes syntax only. During a trial the answering agent can run the installed script inside its isolated workspace. A recorded command such as `python3 batch-add/scripts/add.py` with exit code zero establishes that invocation completed successfully. Generic command labels, a Skill read or an answer alone leave script use unconfirmed. Check the result against the expected output and test new inputs independently.
 
-The selected candidate ZIP includes `skills/<name>/SKILL.md`, the script files and the component file list in `manifest.json`. Delivery verifies the archived bytes and checks Skill discovery in a clean project. **The public task replay after reinstallation can execute the delivered scripts** in the isolated answering environment. Review every file before installing or executing generated code elsewhere. The customization sandbox does not travel with the ZIP.
+The selected candidate ZIP includes `skills/<name>/SKILL.md`, the script files and the component file list in `manifest.json`. Delivery verifies the archived bytes and checks Skill discovery in a clean project. **An MCP installation check starts the server to inspect its tools.** The public task replay can call those tools and run scripts. Review every file and confirm the [target project's permissions and runtime](DELIVERY.md#安装本地-mcp-服务) before installing elsewhere.
 
-To exercise the offline fixtures from a temporary directory outside the checkout, set `repo` to the checkout path and run `node --test "$repo"/customization/test/{designer*,components*}.test.ts` in Bash with Node.js 26. Set `HG_CODEX_BIN` and `HG_CUSTOMIZATION_PI_BIN` for the native tests. The fixtures serve synthetic model responses on loopback.
+To exercise the offline fixtures from a temporary directory outside the checkout, set `repo` to the checkout path. Use Bash with Node.js 26. For native tests, set [the runtime paths](README.md#checks) and check the summary for skips. The fixtures serve synthetic model responses on loopback.
+
+```sh
+node --test "$repo"/customization/test/{designer*,components*}.test.ts
+node --test "$repo"/customization/test/{codex-mcp,pi-actor,opencode-actor,opencode-verify,delivery,deploy}.test.ts
+```

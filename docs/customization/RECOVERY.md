@@ -4,14 +4,26 @@ Generate a UUID for each intended run. Include it as `operationId` in `POST /api
 
 - If you saved only the UUID, use `GET /api/customization/operations/{operationId}`. It returns just the run ID as `{"id":"…"}` or HTTP 404 for an unknown request. Lookups never schedule work.
 - Reusing the UUID with different input returns HTTP 409. Object key order is immaterial. String contents, array order, private checks, project references and omitted fields all matter.
-- Use a fresh UUID for a deliberate repeat or a changed request. Omitting the UUID creates a separate run on every accepted submission. Rejected submissions reserve no UUID.
+- Use a fresh UUID for a deliberate repeat or a changed request. For new projects, omitting the UUID creates a separate run on every accepted submission. A reply to an open question has a single successor, even across different request IDs. Rejected submissions reserve no UUID.
 - The association lasts in the same SQLite database. A short transaction saves the request digest, run ID and queued snapshot together before dispatch. The service uses SQLite WAL with full synchronization on local storage. Each data directory has a single service owner.
 
 Console stores an unconfirmed request ID and an input fingerprint in tab-local storage. A reload can recover an accepted run without saving the user's answers or source files in the browser receipt. A lookup that returns 404 does not automatically send another request. Use the same inputs for a manual retry.
 
+## Messages and revisions
+
+Send `POST /api/customization/runs/{id}/messages` with `operationId` (a UUID) and `text`. Retry against the same run with exactly the same pair. Inspect `conversation.messages` on the returned run. The service records the original text before processing. A saved message can be received, read, answered or applied to a new revision. Paused runs wait for an explicit resume.
+
+During active work the service processes messages at checkpoints, including before and after main-agent tools and before publication. An in-flight external request can finish first. Questions use public progress and keep the current version. For a change, the service commits the old run and the successor in one transaction. Read `conversation.nextRunId` on the old run to find the new one. The original cannot publish or resume after that transfer. The successor keeps the project ID, a new revision number and the user's wording. An update that puts saved criteria in doubt waits for review in the editor.
+
+Answering a pending clarification directly creates its successor. Two clients sending the same reply get the same successor. A different reply to the closed question returns HTTP 409. An edit that changes the required output should update the original expected output and any reserved checks at the same time.
+
+A run ID identifies one attempt. Its `conversation.revision` identifies the submitted requirements within the project. Repeating them, including in a controlled component comparison, can produce another run on the same revision. The service keeps the submitted case and reference separate from generated examples. An agent-generated input does not become a user requirement when the user sends an update.
+
+Each execution records its input, component and environment digests, side, scope, revision, grading version and outcome. A public answer from the immediate parent can be regraded when the visible task, ordered components, environment and answer digest match unambiguously. An expected-output change alone can preserve the answer. A changed input, an explicit contrast, a private check or an installation trial needs a separate measurement. An interrupted or unconfirmed file does not earn a grade. A complete result received after pause stays private until resume verifies it. Historical results without execution receipts remain viewable. Start a new revision to measure them again.
+
 ## Waiting for a slot
 
-Set `HG_CUSTOMIZATION_CONCURRENCY` to a positive integer to limit simultaneous runs. Leave it blank or unset to run without an extra limit. The limit applies to runs, so the two sides of a comparison can still execute in parallel within one run.
+Set `HG_CUSTOMIZATION_CONCURRENCY` to a positive integer to limit simultaneous runs and manual regrades. Leave it blank or unset to run without an extra limit. Each run or regrade occupies one slot. The two sides of a comparison can still execute in parallel within one run.
 
 New and resumed runs join the same FIFO queue. SQLite saves the complete queued snapshot and its dispatch order in one transaction. The service claims a slot and removes the ticket before starting the first request. It wakes the next run when an active job finishes, fails or pauses. The elapsed clock and `HG_CUSTOMIZATION_TIMEOUT_SECONDS` start when a slot is granted. Pausing a queued run removes it from the queue. An explicit resume places it at the end. Cancelling it prevents dispatch.
 
@@ -23,11 +35,21 @@ Console also shows how long the main agent has been waiting for a model reply, e
 
 The run database, method database and each library have their own SQLite schema version. Each database upgrades in a transaction on open. A failed step leaves that database at its prior version. A service cannot write a schema newer than the one it understands. Take an [offline backup](BACKUP.md) before upgrading.
 
+Run database schema 8 keeps user requirements in `project_requirements` and execution attempts in `execution_receipts`. It stores manual regrade reports and request identities, supports multiple request receipts for one clarification and verifies stored ZIPs against a digest. When upgrading an older archive the first digest covers the bytes present at migration time. It cannot detect damage that predates the upgrade. The [method database](MEMORY.md) upgrades to version 5. Global sharing and external script permissions are withdrawn. The owner must choose recipient projects again. To roll back, restore the pre-upgrade backup into a new directory and point the older service there. Keep the upgraded directory to retain any later results.
+
+## Manual regrades
+
+`POST /api/customization/runs/{id}/regrade` accepts a one-based `comparison` index into the complete comparison list, a nonempty `reason` and a new `scoring` plan. The [CLI example](CLI.md#手动复评公开案例) uses the same JSON. Only public `development` cases in `ready` or `unchanged` runs are eligible. The service grades stored answers with the new plan's own controls. It never supplies private review samples to the new program. A model criterion uses the current customization model and can incur charges.
+
+The response contains a copy of the comparison with the revised grades, the prior grades in `revisions` and a separate `manualRegrade` receipt. `GET /api/customization/runs/{id}` and `node customization/src/cli.ts show "$RUN" --json` list these receipts in `manualRegrades`. Each receipt links to the original comparison and includes the time, reason, grading version, control outcomes and verdicts. The service stores these reports separately from the original evidence, decision, selection and archive. Keep your plan file to reproduce the check. The receipt omits scripts and sample answers.
+
+Manual regrades require a free slot and return HTTP 409 when the limit is reached. Each request gets its own `HG_CUSTOMIZATION_TIMEOUT_SECONDS` allowance. Disconnecting cancels an in-flight regrade. A timeout returns HTTP 408. A cancelled or failed request saves no partial report. Use a fresh `operationId` UUID in the POST body for each intended regrade. Query it with `GET /api/customization/runs/{id}/regrade/{operationId}`. A repeated, identical POST or a GET returns the saved successful report. Unknown IDs return 404 on lookup. A conflicting payload, a pending request, a failed attempt or an uncertain outcome returns 409 without another model call. A new ID authorizes a new attempt. If the POST omits its ID the service generates one, so repeating an anonymous POST can incur another charge.
+
 ## After an interruption
 
 Opening the service preserves completed runs and questions. A clean shutdown pauses active and queued jobs. After a crash, [unclaimed tickets](QUEUE.md) dispatch automatically in order and can incur charges. Claimed jobs and ambiguous legacy records wait for an explicit resume. A recorded stop request cancels further work. Reopening a browser or retrying the initial POST does not trigger a new model call.
 
-Use `GET /api/customization/runs/{id}` to inspect the saved result. Use `POST /api/customization/runs/{id}/resume` to continue a paused or recoverable failed run. The service checks the configured model names, harness version and saved dependencies. New runs also record a fingerprint of the model endpoints and customization protocol. Restore those settings before resuming or comparing components. API keys can be rotated separately. Only one request can claim the paused or failed snapshot. A competing request receives HTTP 409.
+Use `GET /api/customization/runs/{id}` to inspect the saved result. Use `POST /api/customization/runs/{id}/resume` to continue a paused or recoverable failed run. The service checks the configured model names, harness version and saved dependencies. New runs also record a fingerprint of the model endpoints and customization protocol. Restore those settings and both [thinking levels](README.md#thinking-levels) before resuming or comparing components. Runs without a record of both levels can be inspected and their components reused in a new run. They cannot be resumed or used for controlled component comparisons. API keys can be rotated separately. Only one request can claim the paused or failed snapshot. A competing request receives HTTP 409.
 
 **Resuming can incur charges.** Saved answers and judgments are reused. If the provider accepted a call before its result was saved, an explicit resume can send that call again. A local request UUID cannot determine whether an external provider billed an interrupted call.
 

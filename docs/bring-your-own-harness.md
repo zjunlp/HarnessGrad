@@ -6,7 +6,7 @@ you run.
 
 This page covers the experiment CLI (`harnessgrad run`) and the reusable Harness
 execution contract. To build and compare project components for an installed
-version of Codex or Pi, see [Harness customization](customization/README.md).
+version of Codex, Pi or OpenCode, see [Harness customization](customization/README.md).
 
 ## Five-minute entry
 

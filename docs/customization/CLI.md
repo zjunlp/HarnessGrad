@@ -2,9 +2,13 @@
 
 CLI 和 Console 使用同一服务、项目历史和交付包。命令只通过当前用户的 Unix 套接字访问 `/api/customization`。已运行 Console 时，可直接使用同一用户和同一 `HG_CUSTOMIZATION_DIR` 执行 CLI。客户端无需模型密钥。
 
+**升级前先停服并做[离线备份](BACKUP.md)。** 新版首次打开运行库时会将其升级到[架构版本 8](RECOVERY.md#schema-upgrades)。[方法库](MEMORY.md)升级到版本 5 后，需重新指定共享项目，外部项目需重新试用脚本。需切回旧版时，在新目录恢复升级前的备份。
+
 ## 检查环境与启动
 
 在仓库根目录按 [运行说明](README.md#run-locally) 安装 Linux 依赖，并为服务配置定制模型、答题模型、Pi SDK 和已安装的答题底座。使用 Node.js 26 或更新版本。
+
+答题可选 Codex、Pi 或 OpenCode。Pi 和 OpenCode 使用流式 Chat Completions，Codex 使用流式 Responses。定制端始终需要单独安装的 Pi 1.10.0 npm SDK。若还没有答题底座，可用 `harnessgrad harness install pi --runtime-only` 或 `harnessgrad harness install opencode --runtime-only` 安装已验证的固定版。已有实验安装的固定版可以直接复用。
 
 ```sh
 pnpm --dir customization install --frozen-lockfile --ignore-scripts
@@ -34,11 +38,31 @@ node customization/src/cli.ts start --input - --follow <<'JSON'
 JSON
 ```
 
-也可以把上面的对象保存为仅自己可读的 UTF-8 文件，再用 `start --input request.json` 提交。完整字段见 [StartRequest](../../customization/contract.ts)，支持 `fileTask`、`additionalValidations`、`baselineId`、`reuseSkill`、`variant`、`omitSkill`、`pruneUnusedTools` 等。验收策略可选 `trial`、`specified`、`repair`、`independent`。用 `status` 查看本机底座版本，再通过 `--harness pi --version 1.10.0` 或 JSON 的 `harness` 和 `harnessVersion` 指定已安装的版本。
+也可以把上面的对象保存为仅自己可读的 UTF-8 文件，再用 `start --input request.json` 提交。完整字段见 [StartRequest](../../customization/contract.ts)，支持 `fileTask`、`additionalValidations`、`baselineId`、`reuseSkill`、`variant`、`omitSkill`、`pruneUnusedTools` 等。验收策略可选 `trial`、`specified`、`repair`、`independent`。
+
+用 `status` 查看服务可用的底座和版本。可在 `start` 时指定 `--harness pi --version 1.10.0` 或 `--harness opencode --version 2.5.1`，也可以在 JSON 中添加 `"harness": "opencode", "harnessVersion": "2.5.1"`。请按实际列表替换版本号。试用、独立验收和交付复跑使用同一底座版本。以已有交付为对照时，底座和版本需与该交付一致。
+
+三个底座都可以使用[本地 Python stdio MCP 组件](LIBRARY.md#使用本地-mcp-服务)。若要在另一个底座上复用同一组件，请选用未限定 `runtime.harness` 的版本，按目标底座另开运行。`download` 取得的完整交付包只含该次运行所需的原生配置。请按[交付说明](DELIVERY.md#安装本地-mcp-服务)核对配置和项目权限。
 
 简短的公开内容可直接使用 `--goal`、`--trial`、`--expected`、`--exact`、`--reference`、`--policy`。命令行参数可能进入 shell 历史和进程列表。私有材料请通过文件或标准输入提交。不要在任务中填写凭据。
 
+`start` 和 `continue` 可用 `--scoring plan.json` 指定公开试用的评分方案。文件内容为下方示例中 `scoring` 的值。也可以在请求 JSON 中为试用、`validation` 和每条 `additionalValidations` 分别提供 `scoring`。每项都要有对应的 `trial` 或 `prompt`。采用评分方案时，外层 `expected` 可省略，不能再启用 `exact`。请求和方案文件各自支持用 `-` 读取标准输入，一次只能有一个使用标准输入。
+
 `start` 和 `continue` 在提交前将 `operationId=UUID` 写入标准错误。连接中断后，使用同一份输入并加上 `--operation-id 原UUID` 重试。也可以在 JSON 中预先指定 `operationId`。相同操作编号和请求会取回首次创建的运行，内容不一致会收到 HTTP 409。不同任务请使用新的编号。
+
+## 运行中提问或补充要求
+
+把 `RUN` 设为运行编号。每条新消息使用新的 UUID，断线重发同一条消息时保留编号和原文。
+
+```sh
+op="$(node -p 'crypto.randomUUID()')"
+node customization/src/cli.ts message "$RUN" '订单号必须保留开头的零。' --operation-id "$op"
+node customization/src/cli.ts show "$RUN" --json
+```
+
+查看 `conversation.messages` 中的处理状态。询问进展时可在原版本查看回复。补充要求或回答澄清问题后，按 `conversation.nextRunId` 查看后续版本。如果旧预期可能与新要求冲突，先核对并编辑原任务、预期和验收案例。暂停期间发送消息不会唤醒运行。
+
+运行编号对应一次工作，`conversation.revision` 对应一版用户要求。沿用同一要求重新运行或比较不同组件时，运行编号不同，需求版本号可以相同。用户未指定试用输入时，改需求后可重新构建案例。
 
 ## 管理已有版本
 
@@ -65,6 +89,33 @@ node customization/src/cli.ts download "$RUN" ./plugin.zip
 - 对于 `waiting`，可用 `continue "$RUN" --answer "缺少信息时用 X"` 补充规则，或通过 `--input` 传入带有 `answer` 的 JSON。此时保留原来的独立验收设置。
 - `select` 将已完成的交付版或保留原版的结果记为选用版本，列表中以星号标记。它不会修改本地项目文件。只有已生成交付包的版本可下载。目标文件必须不存在。
 - 加 `--json` 获取结构化结果。事件流每行一份完整快照，可能包含私有案例和原始答案，请保护重定向文件。命令成功返回 0。请求失败、预检未就绪、跟踪到失败或取消时返回 1。
+
+运行快照用 `hasScoring: true` 标记已有评分方案。评分脚本和检查样本留在服务端。`continue` 沿用公开试用且未指定新判据时，会请求沿用上次的方案。用 JSON 直接提交续作时，在相应试用或验收项内传 `reuseScoring: true`，并保持输入、文件和期望答案与父版本一致。要换方案，请改传新的 `scoring`。消融对照自动沿用原评分条件。
+
+## 手动复评公开案例
+
+先用 `show "$RUN" --json` 查看 `comparisons`。仅可复评 `ready` 或 `unchanged` 运行中 `kind` 为 `development` 的案例。编号从完整列表的第 1 项算起。以下示例沿用上面的分流任务。
+
+```sh
+op="$(node -p 'crypto.randomUUID()')"
+node customization/src/cli.ts regrade "$RUN" --operation-id "$op" --input - --json <<'JSON'
+{
+  "comparison": 1,
+  "reason": "核对订单号前导零和分流码之间的空格",
+  "scoring": {
+    "criteria": [
+      { "id": "line", "kind": "text", "requirement": "保留前导零并用单空格分隔", "expected": "001 P" }
+    ],
+    "tests": [
+      { "name": "保留前导零", "output": "001 P", "expected": { "line": "pass" } },
+      { "name": "缺少前导零", "output": "1 P", "expected": { "line": "fail" } }
+    ]
+  }
+}
+JSON
+```
+
+同一 JSON 可提交给 `POST /api/customization/runs/{id}/regrade`。服务只对保存的答卷应用新方案，不重新调用答题底座。模型判据使用当前定制模型，可能计费。成功后返回复评后的对照副本和本次 `manualRegrade`。用 `show "$RUN" --json` 或 `GET /api/customization/runs/{id}` 查看 `manualRegrades` 历史。原分数、验收结论、选用状态和交付包均保持不变。连接中断后用 `node customization/src/cli.ts regrade "$RUN" --operation-id "$op" --json` 查询。用同一编号和相同输入重发能取回成功报告。进行中、已失败或结果不明的操作不会按原编号重新派发。换用新编号可能再次计费。详细行为见[复评与恢复](RECOVERY.md#manual-regrades)。
 
 ## 单用户 systemd 部署
 

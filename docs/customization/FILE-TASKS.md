@@ -1,6 +1,31 @@
 # File tasks
 
-In Console, choose **File task** under a trial or a private check. Enter the task and add at least one expected output. Input files are optional. Give every file a distinct relative path. In **Compare**, choose a rule per output. For CSV or JSON, expand the primary key and tolerance controls if needed. Download an actual output from the comparison to inspect the original bytes.
+In Console, choose **File task** under a trial or a private check. Add an input attachment, declare an output with **Path only**, or upload a reference file. Give every file a distinct relative path. Choose **Written reply** to require or forbid a message alongside the files. For each reference, choose a rule in **Compare**. Download an actual output from the comparison to inspect the original bytes.
+
+For a first look, use the trial policy with just a request and inputs or desired output paths. The run keeps the actual results without certifying their correctness. A specified check needs a written expectation, a reference file or a scoring plan. An empty file is a real expected result. Leave its path out of `outputs` when you have no reference.
+
+## Combining files and replies
+
+Pass the file settings as `fileTask` in the request or use `--file-task task.json` with the CLI. The API fills in omitted `inputs` and `outputs` with empty objects. A file task needs at least one input or delivery path.
+
+| Field | Meaning |
+| --- | --- |
+| `inputs` | Read-only attachments, keyed by relative path. |
+| `deliverables` | Required output paths. An empty array requests no files. If omitted, the keys of `outputs` supply the paths, preserving existing tasks. |
+| `outputs` | Reference contents keyed by declared path. A file can have a path without reference content. Only paths with a reference can use `evaluators`. |
+| `reply` | `required` needs a nonblank final message. `forbidden` requires files alone. With explicit `optional`, ordinary reply checks apply only when a reply is present. Python checks can still inspect the full submission. By default the reply is required for input-only tasks and follows the request with file delivery. |
+
+For a written answer based on an attachment, pass this object as `fileTask`. Add `expected` next to `fileTask` for a written reference. With a written reference and no explicit scoring plan the service defaults the reply to required.
+
+```json
+{
+  "inputs": { "orders.csv": "id,amount\nA,3\nB,5\n" },
+  "outputs": {},
+  "reply": "required"
+}
+```
+
+For a report without a finished example, use `{"deliverables":["report.csv"],"reply":"forbidden"}`. To check its contents, add a scoring criterion with `path` set to `report.csv`. A correct file list alone leaves the contents unverified. A scoring plan can also check a written answer and a file separately, or use Python to compare their totals.
 
 The answering CLI receives the prompt, read-only inputs, requested output names and which paths use binary data. The files under `/work` contain actual bytes. Write intermediate results to `/tmp`. The evaluator rejects missing or extra outputs. The collector checks regular files, rejects links, and counts extra files without publishing their names or contents. Output collection uses the existing private workspace capacity, normally 64 MiB. HTTP request limits also apply to uploads, including Base64 expansion.
 
@@ -43,11 +68,11 @@ The optional `key` selects an exact, unique, nonempty CSV column value or an exa
 
 Specify nonnegative finite `absoluteTolerance` or `relativeTolerance` to compare numbers. The accepted error is at most `max(absoluteTolerance, relativeTolerance × abs(expected))`. Missing tolerances count as zero. A relative tolerance of 0.01 means 1%. Around zero the absolute term determines the allowance. Keys always match exactly. JSON numeric strings remain strings. For CSV, a supplied tolerance (including zero) enables numeric comparison for non-key cells only when both spellings follow JSON number syntax. For example, `2` and `2.0` can match, while `002` and `2` remain distinct.
 
-Only the declared built-in rules run. Additional executable comparators cannot be included in a request.
+To combine these rules with a review of the reply or a calculation across files, supply a [scoring plan](SCORING.md). The file list and explicitly declared comparators remain mandatory. A [Python evaluator](SCRIPT-EVALUATION.md) can take responsibility for a file without an explicit comparator by naming its `path`. Other files retain their own rules. Include positive and negative controls for each Python criterion.
 
 ## Generating related file checks
 
-Related checks keep the input and output paths, encodings, comparison rules, keys and tolerances of the first file task. A new request can change the prompt, the contents of the input files, or both. When the first task has no input files, the new prompt supplies the data. For example, a request to generate a receipt can specify a different set of items in the prompt and still request the same output file.
+When given only a goal, the author can build a trial with simulated text attachments and real file delivery. Related checks normally keep the same input and output paths. If the task calls for another form of delivery, a new case can explicitly declare its inputs, required paths and reply. Independent review checks this choice against the user’s requirements. A case cannot silently change the user's explicit file comparators, keys or tolerances.
 
 The input writer sees previous requests, input files and output names. A separate session derives the expected files from the fixed input and the user’s requirements. The evaluator can also supply an input or a complete case. Independent review checks the request, the result and the relevance of any differences before a generated case runs. Binary cases require user-supplied checks.
 
@@ -67,9 +92,10 @@ The diagnostic omits key values, JSON field names, cell contents, comparison par
 
 ## What execution records mean
 
-`executions` lists a recognized direct Python or Node.js invocation or an advertised native MCP tool by component and entry. A successful script status means exit code zero. For MCP it means the CLI reported successful completion. Neither status alone establishes that a file passed. Ambiguous shell expressions may appear only in `commands`. The records omit raw arguments, tool responses and terminal output.
+`executions` lists recognized direct Python or Node.js invocations and calls to MCP tools advertised by Codex, Pi or OpenCode. Each record identifies the component and entry. A successful script status means exit code zero. A successful MCP status means the CLI confirmed the call to the advertised tool. The file checks still apply. Ambiguous shell expressions may appear only in `commands`. The records omit raw arguments, tool responses and terminal output.
 
+A [local MCP service](SCRIPTS.md#local-mcp-services) can read only its own component within the project. Have the answering harness read the task file, pass the required values as tool arguments and write the returned data to the requested output path.
 
-A cleanly completed Pi file task may deliver its files without a final message. A missing required file still fails the file check. A terminated process or incomplete model response does not count as a completed submission. For a text trial the harness must still return text.
+A completed file task may deliver its files without a final message when the reply is optional or forbidden. A missing required file still fails the file check. A terminated process or incomplete model response does not count as a completed submission. A completed text trial with a required reply fails that check if no text was submitted.
 
-Pi's file tools and terminal share the task workspace and scratch directory. Temporary runtime files stay on a separate mount. A partial view of a file such as a preview of the first lines cannot establish a complete read. Codex runs its nested sandbox with the helper shipped with the selected CLI. `HG_BWRAP_BIN` selects the outer launcher.
+In Pi and OpenCode trials, the file tools and isolated terminal share the task workspace at `/work`. Inputs and installed components are read-only. Write deliverables at the requested paths and use `/tmp` for scratch files in the terminal. Pi's file tools can also use `/tmp`. OpenCode's file tools require project paths. The terminal cannot reach the model bridge. Temporary runtime files stay on a separate mount. A partial view of a file such as a preview of the first lines cannot establish a complete read. Codex runs its nested sandbox with the helper shipped with the selected CLI. `HG_BWRAP_BIN` selects the outer launcher.

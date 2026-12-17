@@ -1,104 +1,153 @@
 # Independent acceptance
 
-Use **Independent** when you want to know whether a customized harness handles new situations. Use **Specified** when you want to check only the cases you supply. A trial, a repair check and a component comparison also have their own [decision rules](README.md#what-a-run-means). These paths do not start an independent acceptance session.
+Use **Independent** to check how a customized harness performs on inputs that the author did not use for development. Use **Specified** to check only the cases you supply. Trials, repairs and component comparisons also have their own [decision rules](README.md#what-a-run-means). These other modes skip the independent acceptance session.
 
-Suppose you want a harness to route orders and keep their identifiers in input order. A private task with one order can show that the routing decision is correct. It tells you very little about order preservation. The reviewer can keep the routing result, then prepare a second task with several orders in a distinctive sequence. Both conditions appear under the same request in Console.
+Suppose the goal is to route orders and preserve their input order. A single order can establish the correct route. To test ordering, the reviewer needs several orders in a distinctive sequence. Console can show separate findings for both conditions under the same user request. A routing error on the batch leaves a valid ordering result intact.
 
 ## What the comparison measures
 
-Start with the ability the user wants to change. Write down in the check method what both versions receive and what the customized harness should already know. The task purpose describes the input and comparison assumptions. Both versions see the same prompt, files and output paths.
+When the service designs the public trial, the designer proposes an evaluation protocol. It identifies passages in the goal or user reference and explains which information an ordinary request supplies. The service saves the original passages, assigns rule IDs and labels the scenario as inferred when the designer has no valid citation for it. Check that assumption before interpreting a gain.
 
-For example, to test whether the harness calculates fees from a supplied rate table, include the table in both requests. To test whether it can apply an internal rate policy during routine use, give both versions an ordinary order and let the installed component supply the policy. A gain in the second experiment shows that the customized version applied the policy on those orders. It says little about general calculation ability.
+For example, include the same rate table in both requests to test fee calculation from supplied rules. To test whether the installed component carries an internal rate policy, give each version the ordinary order alone. A successful answer in the second experiment shows that the version handled that particular order under those conditions.
+
+For a paired check, both versions receive the same task prompt, inputs and requested output paths. The service keeps the grading criteria, expected outputs and grader controls out of the answering harness's task materials. A user can supply a prompt and ask the service to derive the expectation separately.
+
+The author can [save a candidate before preparing a trial](DIAGNOSIS.md#choosing-what-to-run). A draft alone supplies no evidence. **Independent** and **Repair** require a starting trial. In **Specified** or **Trial**, the author may skip the starting answer for the first public case. A valid result for the selected version can then stand on its own, with no gain or loss recorded for that case.
 
 ## Who does what
 
 | Participant | Responsibilities | Information available |
 | --- | --- | --- |
-| Main Pi session | Develop plugins, compare versions on public trials, request preparation, select a candidate and respond to failures | User goal, business reference, public results and a restricted revision notice |
-| Acceptance Pi session | Identify conditions, choose checks, compute expectations, run checks, investigate discrepancies and report gaps | Separate private workspace, user request, references and, after selection, the locked version and observed evidence |
-| Task and grading sessions | Design daily inputs, derive expected answers from fixed inputs, verify generated cases, or grade anonymous answers | Each call receives only its assigned material. The case reviewer sees the proposed expectation. The independent answer derivation receives no candidate outputs. |
-| Answering harness | Perform the actual task with the assigned components | Prompt, supplied inputs and required output paths |
-| Service | Lock versions, isolate files, run tools, perform deterministic comparisons, retain results, validate references and apply the selected adoption policy | Run record and installation state |
+| Main Pi session | Develop plugins, run public trials, select a version and respond to verified failures | User goal, reference, public results and a restricted revision notice |
+| Acceptance Pi session | Register conditions, choose checks, review evidence and report gaps | Private workspace, goal, references and, after selection, the locked version and its observations |
+| Task and grading sessions | Design cases, derive answers, review tasks, grade anonymous answers or resolve disputes | Material for the assigned step. A case reviewer sees the proposal. A blind derivation starts without the proposed answer. |
+| Answering harness | Perform the assigned task with the selected components | Prompt, supplied files and required output paths |
+| Service | Lock versions, run checks, retain evidence, validate references and apply the decision rules | Run records and installation state |
 
-Pi sessions use the configured customization model. Session separation protects the context boundary. A model can still make the same mistake in more than one session.
+The Pi sessions can use the same customization model. Isolation limits information sharing. Separate sessions can still repeat the same mistake.
 
 ## When the evaluator runs
 
-1. The main agent can call `prepare_acceptance` while it works on public trials. During preparation the evaluator can research the subject, save private methods and list conditions. It cannot inspect a candidate or see the author's conversation. The main agent can ask for preparation status. It receives no review notes.
-2. The author selects a version with `finish`. The service joins any preparation. For user-supplied private cases it requests preparation if needed so that case review can identify which conditions each example exercises. When no early preparation was requested for generated cases, the final session plans and checks together.
-3. The service runs available comparisons and opens the evaluator's workspace for the selected version. The evaluator can commission an independent input and answer, submit just a fixed input for separate derivation, or provide an independently calculated expectation. Generated checks go through case review before the harness runs. The reviewer selects which of the requested conditions the case actually covers. Uncovered conditions remain open.
-4. The evaluator decides what further evidence to collect. It can supplement a missing condition, correct a rejected draft, ask the user about a rule or report an unresolved gap. A failed tool call alone does not count as a failed candidate. When a combined text case fails, the evaluator can compare the selected answer with the expectation, subject to content filtering. It identifies which condition actually failed.
-5. The evaluator normally submits an opinion for every condition. If the version can be revised and the evaluator has evidence for a specific failure, it can use `submit_assessment` with `returnForRevision: true`. Outstanding questions for the user must be resolved first. Any unassessed conditions are marked as deferred in the review history. They earn no credit. A missing summary or clarification question leaves valid opinions saved, and a rejected correction reopens that condition.
-6. The main agent receives a failure category and, when available, the affected wording from the original goal. Private tasks, expected answers and free-form reviewer notes stay with the evaluator. The next version starts with the same requirements and no inherited opinions. Its evaluator sees the inputs and purposes of prior comparisons to help choose a distinct test. A failed private replay can refute a condition that the original case review confirmed it tested. A passing replay cannot establish independent improvement. Reselecting a reviewed version restores the locked report and case links while retaining subsequent preparation notes and files from the same private workspace.
+1. During public trials the author can call `prepare_acceptance`. The evaluator can research the subject, prepare methods and register conditions. The author receives preparation status. The evaluator cannot inspect a candidate during this step.
+2. The author selects a version with `finish` after checking the first public case and any other public cases supplied by the user. Candidate 0 selects the starting version. The service waits for any preparation. It requests preparation for user-supplied private cases so the reviewer can identify which conditions they exercise. The evaluator can plan generated checks during the final session.
+3. The evaluator can delegate task design, supply a fixed input for separate answer derivation, or submit a complete case with its expectation. An independent case review checks the task against the registered behavior conditions, including applicable constraints outside the proposed focus. The service validates the scoring plan and any required control cases before accepting the proposed method.
+4. The evaluator reviews results, checks gaps and resolves disputes. It can save opinions with `record_assessment` as it works. A failed tool call or a rejected grading program provides no evidence that the candidate failed.
+5. The evaluator normally submits an opinion for every condition with `submit_assessment`. It can explicitly request revision for a supported, repairable failure using `returnForRevision`. Outstanding questions for the user take priority. Unassessed conditions remain deferred in the review history and earn no credit.
+6. The main agent receives the affected wording from the goal or an authorized passage of the user's reference, plus a predefined issue category. Private inputs, answer keys and free-form explanations stay with the evaluator. The service withholds repeated feedback about the same private input.
 
-There is no continuously running reviewer process. SQLite retains the private workspace between calls. Methods, notes and checked sources stay available across revisions within this run. Each version gets its own results. A separate run gets a new workspace.
+SQLite retains the private workspace between calls. Conditions, methods, notes and checked sources survive a revision within this run. A new candidate needs its own measurements and opinions. Earlier private inputs can serve as regression cases. A repeat failure can refute a condition, while independent credit requires new material.
+
+Reselecting a reviewed candidate restores its locked answers and case links. Deferred checks, additional regressions and changes to citations or research records can reopen relevant conditions. The service consumes a revision request once. A separate run starts a new acceptance workspace.
+
+### Resuming or revising a run
+
+[Resuming the same run](RECOVERY.md#resuming-independent-acceptance) restores the selected version and saved checks. If a complete answer arrived after a pause, the service can verify it against the original task, side, execution environment, installed components and answer digest before using it. Files recovered from an incomplete response remain unconfirmed and receive no grade. An unresolved request may need a new call.
+
+When user instructions change, a new revision can reuse a unique matching public answer from its direct parent in the same project. The visible task, side, execution environment and installed components must match. The service applies the new grading rules. A requirement to measure an execution trace, an explicit component comparison or a reinstall requires fresh execution. Private answers stay out of public trials.
 
 ## Evidence and decisions
 
-Each condition quotes the user's goal and states what to check and how. Reference material can establish a rule or calculation. It does not add another user requirement. For example, a request to preserve leading zeros leaves the choice of algorithm open. A reviewer who prefers a lookup script can use `save_note` or set `scope: "diagnostic"` on that entry in `add_conditions`. The suggestion stays in the private notes and receives no condition ID. It cannot cause a failure or request a revision.
+Each acceptance condition quotes a user requirement and describes the result and the proposed check. By default, `add_conditions` takes the quote from the goal. If the goal says “Apply the attached routing policy”, the reviewer can register each applicable rule separately with `source: "reference"`. Put the exact rule in `requirement` and quote the instruction from the goal in `authorityQuote`. The service verifies both passages against the original user material. The reviewer independently decides which rules the instruction covers. An ambiguous instruction may need clarification.
 
-The default scope is `required` for compatibility. A diagnostic entry cannot replace an existing condition. The service checks for a literal goal excerpt and rejects punctuation-only fragments. The evaluator and the separate case reviewer still have to interpret the wording. Compare the displayed conditions with the original goal.
+Ordinary references and research can help explain a rule or calculate an answer. Citing a passage during trial design gives it no authority over acceptance.
 
-| Condition | Useful evidence | Limit of the evidence |
+Within a project, `requirementId` links the same exact passage from the same source across versions. Editing the quoted text creates a new ID. A change in the surrounding goal, or in the reference or authorization for a reference rule, changes `requirementVersion` even if the quoted passage stays the same. Local labels such as `R1` and `C1` apply only to their own protocol and workspace. Earlier records keep their original labels and results.
+
+For example, preserving leading zeros permits several implementations. An evaluator who prefers a lookup script can use `save_note` or choose `diagnostic` scope in `add_conditions`. The suggestion stays private, receives no condition ID and cannot trigger a revision. The default scope is `required`. A diagnostic suggestion cannot replace a registered requirement.
+
+| Condition | Supporting evidence | What to check |
 | --- | --- | --- |
-| Behavior | `run_case` executes a reviewed new task against the selected version and, for a candidate, its baseline | Replaying a public example or a previous assessment cannot establish independent improvement |
-| Component or file | `inspect_component` reads actual submitted files. `probe_script` runs a bundled Python script offline. `verify_python` checks copies of components and optional task data. | An offline script check alone cannot demonstrate use during an answer |
-| Source | `inspect_citation` checks original material and recorded citations. `check_evidence` can check a source found in the private workspace. | Finding a source independently cannot demonstrate that the author retained or used it |
-| Research during customization | `inspect_research` checks which sources the main agent downloaded or read during this run. Pass `catalog: true` to check successful plugin reads by version and relative file path. | A read proves access. A successful download proves retrieval. Neither establishes that the agent used the material |
-| Answer execution | `inspect_execution` displays inputs, delivered files and observed commands and component use | An ambiguous command or missing event leaves the exact invocation uncertain |
+| Behavior | A reviewed comparison from `run_case` or a supplied case | Check the applicable findings and which inputs qualify as independent for this condition. |
+| Component or script | `inspect_component` reads the selected inventory, files or a comparison with an original. `probe_script` exercises a bundled script offline. | Reading an original alone leaves the delivered component unchecked. A successful offline script run says nothing about its use during an answer. |
+| Retained source | `inspect_citation` reads original material and recorded citations. The inventory contains the selected citation list. `check_evidence` verifies private research material. | Inspect the delivered citation when the user requires attribution. A privately located source alone establishes only what that source says. |
+| Research during customization | `inspect_research` retrieves actual author activity. Pass `catalog: true` for successful plugin reads. | A download proves retrieval and a read proves access. Whether the author followed the material requires separate evidence. |
+| Answer execution | `inspect_execution` retrieves the selected answer, delivered files, component reads and execution records. | A generic command name can leave the exact invocation uncertain. |
 
-A request can require both consulting an authority during customization and leaving a usable citation in the delivery. Record separate research and source conditions even when both quote the same sentence. An answer-time command or an independent lookup cannot prove what the main agent read. A passing behavior assessment requires evidence from an independent task. A recommendation to adopt a new version still needs independent improvement.
+An observation can support several relevant conditions. The service checks the version, links and observed subject. For example, a citation cannot approve a script or justify sending it back for repair. Reading a file yields an observation. The evaluator must explain how its contents support the opinion. A request to consult a source and retain a citation needs separate research and source conditions even if both quote the same sentence.
 
-The evaluator chooses how to check each condition and can combine evidence from different tools. It must explain how the cited observations support the verdict. Claims about the author’s actions require records of those actions. Claims about execution need the actual run. A reference to a tool by name proves neither. The service checks evidence references and the selected version, keeps failed measurements and rejects unsupported claims of success. Python checks compare standard output exactly, including final whitespace. File tasks retain their [file-specific comparison rules](FILE-TASKS.md). Binary content stays out of model prompts. Independent generation of binary cases is unavailable.
+### Comparing a component with its original
 
-The evaluator can list the selected components with `inspect_component` and attach the inventory to the relevant artifact conditions. Each entry identifies direct catalog selection, a derived component or a project creation. The tool returns the recorded version and source identifiers where available. A file inspection carries the same provenance. The default inventory includes only the selected combination.
+Use `inspect_component` to list the selected combination. Each entry identifies a direct catalog selection, a derivative or a project creation. To compare versions, obtain the catalog ID from `inspect_research`, then supply both `catalogId` and the delivered `component` to `inspect_component`. The service uses the original saved at the time of the author's read. An unavailable snapshot leaves the comparison unsupported.
 
-When a requirement depends on the original, use `inspect_research` with `catalog: true` for the IDs the main agent inspected. Use `inspect_component` with a `catalogId` to read the original saved at that time. Supply a delivered `component` name too for a list of added, removed and changed paths and both versions of the requested file. Each side can be absent for a particular path. The default path is `SKILL.md`. For a derivative, `entryChanges` separates the mandatory install name change from other header changes and body edits. The file inventory and raw texts retain every change. Assess preservation of the business text separately from the installation name. An explicit requirement to keep the original name or preserve the entire header conflicts with local derivation. Ask for clarification before attempting another version.
+The result lists added, changed and removed paths. Either side can lack the file at the requested path. The default path is `SKILL.md`. For derivatives, `entryChanges` separates the mandatory installation name change from body edits and other header changes. A requirement to preserve the entire header or name can conflict with local derivation and needs clarification.
 
-The run database keeps one copy per opened version alongside the run’s imported components. Looking up the original requires a successful read receipt for that version in this run. Reading a snapshot neither activates a plugin nor grants access to the current catalog. An unavailable snapshot leaves the comparison unsupported.
-
-Treat reuse of a published version as an artifact condition. Only add a separate research condition when the user requires inspecting particular sources or alternatives. The catalog read log contains successful opens by the main agent in this run, including versions it later discarded. Searching a listing or inspecting files during acceptance produces no author read receipt. Earlier runs without structured receipts cannot establish which files the author opened.
+Treat reuse of a published component as an artifact condition. Add a research condition when the goal also requires inspecting particular sources or alternatives. The catalog log includes versions the author opened and later discarded. A search result, a read during acceptance or an older run without a structured receipt cannot establish an author read in this run.
 
 ## Coverage, independence and new scenarios
 
-The reviewer records three separate facts for a task.
+The case reviewer records three facts before the versions answer.
 
-| Question | Record | How it is used |
+| Question | Review record | Evidence shown to the evaluator |
 | --- | --- | --- |
-| Which conditions did the task check? | The case review lists `covers`. The measurement links the corresponding `conditionIds`. | Relate the task to the relevant requirements. |
-| Was this an independent task? | The service checks the task’s origin, its review and previous inputs. The proof reports `independent` and `independentFor`. | A held-out task can support every condition it checked. Public trials, previous measurements and disguised replays can reveal failures but cannot establish an independent pass. |
-| Which conditions involved a new situation? | The reviewer lists a subset of `covers` in `novelCoverage`. The tool returns the matching IDs in `novelFor`. | Help the evaluator decide whether a different boundary or combination warrants another task. This list can be empty. |
+| Which conditions does this task exercise? | `covers` | The measurement links the reviewed `conditionIds`. |
+| Which conditions have independent material? | `independentCoverage` within `covers` | `independentFor` also accounts for prior inputs and the case's origin. It describes provenance, regardless of success. |
+| Which conditions involve a new branch, boundary or combination? | `novelCoverage` within `covers` | `novelFor` guides further testing. A familiar rule can still receive independent evidence from a new input. |
 
-For example, a private order batch might exercise the first return in a series of trials. Its answer must also keep leading zeros and include a fixed file header. If the reviewer confirms all three checks, the task can independently verify all three even when only returns appear in `novelFor`.
+A mixed batch might repeat the returns used in development and introduce new orders without returns. The repeated records can reveal a regression. The new orders provide no independent evidence about returns. A later case with a different return can verify that rule independently.
 
-The evaluator lists each intended behavior in `run_case`, including fixed constraints. The response and `acceptance_state` show the proof ID and which conditions can use it. The evaluator checks the outcome and decides whether the evidence suffices. The returned `remainingConditions` takes earlier measurements and explicit stopping reasons on this version into account.
+An extra public probe can be [left unmeasured on the selected version](DIAGNOSIS.md#selecting-a-version). It remains in `unmeasuredProbes`, outside the totals and recommendation. The input was already exposed in development, so it cannot later supply independent evidence. A recorded failure remains a result even if the agent stops exploring.
 
-## Locating a failure
+The evaluator lists the intended behavior conditions in `run_case`, including fixed constraints. The response and `acceptance_state` show proof IDs and the following fields.
 
-A failed task blocks a recommendation. Its coverage list identifies what the task exercised. Only the evaluator can identify the cause by checking the actual answer. For example, if the user requires leading zeros and a final newline, the answer `001` can fail an exact comparison solely because it lacks the newline. Even if the original review listed only the leading zeros, the service leaves that condition open.
+| Field | Meaning |
+| --- | --- |
+| `passedFor` | Conditions with a passing independent measurement on this case. Other cases may still contain counterexamples. |
+| `failedFor` | Conditions with a measured failure that the service can attribute to them. |
+| `unresolvedFor` | Items needing review, including an unlocated whole-task failure or a diagnostic discrepancy. |
+| `replacementFor` | Conditions requiring a new independent pass after a criterion was withdrawn. |
+| `remainingConditions` | Requested checks still open across this version's evidence, taking explicit stopping decisions into account. |
 
-The evaluator cites the failed measurement when reporting `failed`. For a condition added later, it calls `inspect_execution` with the comparison number and the new condition ID, then cites that observation. The service links the same failure without granting independent coverage. Other conditions on the task can pass only with separate supporting evidence. Withdrawing or correcting a failure attribution reopens any pass that now has an unresolved counterexample.
+The service counts each case once in the comparison total. It evaluates each requirement separately for acceptance. A case can have several passing findings and one failure. A withdrawn test or an inapplicable finding earns no credit. An identical grading input that receives conflicting judgments under the same rules requires review.
 
-When the cause is unclear, use `unverified`. Runs without an acceptance session also report the linked requirements as unverified. The original result stays in the comparison record.
+## Grading and resolving disputes
+
+### Before the answers are collected
+
+Use the built-in comparison for straightforward cases. For a complete proposed case, `run_case` accepts an optional `scoring` plan. Each criterion has a unique ID and identifies a registered behavior condition such as `C2`. Multiple criteria may address the same condition. Choose a deterministic comparison for a specified value or file and a model judgment for open-ended work. A Python grader must pass control cases before it can determine an outcome. See [scoring methods and controls](SCORING.md) and [file comparison rules](FILE-TASKS.md).
+
+An explicit user choice of exact text comparison applies to that supplied answer. For generated text the reviewer must identify the original wording that requires literal equality. Without that basis the service records the proposed exact match and uses the agreed rubric. Exact differences identify the first differing Unicode character or the end of the answer, including whitespace and trailing newlines.
+
+A reviewer returning a generated draft cites the disputed source lines and explains the conflict. A fresh session checks the unchanged draft using the cited location without the proposed conclusion. For disputed generated text expectations, the service can obtain a separate answer from the fixed input. An interrupted review can reuse a completed calculation. A rejected answer can be derived again from the saved input. Rejected drafts remain private and receive no score.
+
+### After the answers are collected
+
+Model grading uses anonymous answers. The grader cites answer lines for a judgment or reference lines for a suspected defect in a criterion. The service verifies that the cited lines exist. Their relevance still requires judgment.
+
+A failure that covers several conditions needs itemized evidence before the evaluator can request a repair. For example, a whole-task result can report a mismatch in `two.txt` while lacking an association between that file and a particular condition. Keep the affected items unverified. Assigning the error to a condition in a written opinion cannot establish that link. A separate check with a declared mapping can locate the defect. Existing counterexamples remain visible.
+
+The evaluator can request an independent review of a saved comparison with `challenge_criterion`. The service reuses a completed ruling. Choose the type of dispute carefully.
+
+| Concern | Request | Independent review |
+| --- | --- | --- |
+| The generated reference or match mode conflicts with the user's rules | Supply `comparison` and optionally `inputLines` for a newly generated independent text case. | A fresh session derives an answer from the input and rules without seeing the expected answer. A separate session compares the results and accounts for differences. Both sessions work without the two answers or prior scores. |
+| The grader misapplied a valid rule | Supply `kind: "grade"`, `comparison`, a concrete `reason` and optionally a `criterion` ID. | A reviewer checks anonymous answers and the earlier judgments. An approved correction authorizes rescoring the affected items on both saved answers. |
+| The scoring program implements a rule incorrectly | Supply `kind: "program"`, `comparison`, a concrete `reason` and a `criterion` ID to identify the script when needed. | The reviewer examines the rules, script and controls without the answers. A corrected script must pass validation before rescoring. |
+
+A confirmed reference permits completion of judgments withheld because of the dispute. A withdrawn criterion loses credit on both sides. Other valid findings remain in force. The service retains prior grades and rulings and keeps the original input in the history used to detect reuse. The affected requirement needs a fresh independent pass **after** the ruling. An earlier pass cannot satisfy this obligation.
+
+A later version can replay surviving criteria when their definitions, scripts and controls can be isolated safely. A free-form reference containing a withdrawn assertion or a script shared with that assertion can prevent replay. Unresolved disputes block recommendation. A failed review calculation can resume from the recorded code and error.
 
 ## Checking actual answers
 
-Use `inspect_execution` to inspect the chosen version’s actual answer. When a requirement needs an additional executable check, call `verify_python` with its `comparison` number, `conditionIds`, code and independently calculated expected output. For example, parse a delivered file to check the field count and header. Cite the observation in the opinion. The service links the measurement automatically and keeps the original case review intact.
+Use `inspect_execution` to read the chosen version's saved answer. For a diagnostic calculation, call `verify_python` with the comparison number, condition IDs, code and expected output. The service runs the code offline on copies and compares standard output exactly, including final whitespace. A missing newline can cause a mismatch in the diagnostic itself.
 
-A successful check on a measured independent answer can establish coverage for an additional condition. Reading the answer alone preserves its original scope. Checking public or replayed outputs keeps their original provenance. A calculation without a measured answer cannot establish independent behavior. The service retains both the task verdict and the follow-up result. A failed check can reopen a previously accepted condition, even when the task passed.
+The service records the diagnostic and its link to the original measurement. It retains the answer's reviewed scope. A matching diagnostic cannot expand independent coverage or reverse a measured failure. A mismatch can reopen an approval and leave the condition unverified. The mismatch alone cannot determine failure or authorize revision. A later independent grading review can resolve a discrepancy only within the scope it examined.
 
 ## Deciding when to stop
 
-Use `record_assessment` to save or revise opinions. Each entry records a condition, status, evidence references and a reason. The evaluator may continue testing after recording a pass. When it decides to stop, it can add a separate `stopReason` to any verdict. The service derives the final summary from the conditions when the evaluator calls `submit_assessment`. A separate preparation summary stays in the private workspace.
+An opinion includes the condition, status, evidence references and reason. An optional `stopReason` records why the evaluator stopped exploring. It grants no credit. For example, if the user permits exactly two inputs and both were used for development, the reviewer can cite those results as context, report `unverified` for independent acceptance and explain that the allowed inputs are exhausted. Untested conditions remain `missing`.
 
-For example, if a user allows exactly two inputs and both have only been tried during development, the evaluator can cite these public results as context, report `unverified` for independent acceptance and explain why it stopped. Inventing a third input would change the user’s request. A fixed requirement already checked on an independent input can receive `passed` with the same decision to stop. An untested condition remains `missing`. The next version starts with its own observations and verdicts.
+Open **Acceptance** in the [Console run view](PROCESS.md). During the review the panel counts submitted opinions, including failures and unresolved items. After completion, expand a condition to see its method, result, explanation and linked evidence. A link from an earlier round opens that round's case. For linked public documents, open a cited passage to inspect the text read at the time, visit the URL or download the saved copy.
 
-Open **Acceptance** in the [Console run view](PROCESS.md). While the review runs, the panel shows how many conditions have an opinion, including unresolved and failed conditions. The activity stream shows when the reviewer starts and finishes a model request. The service withholds the text of the review until completion. After completion, expand a condition to see its method, result, explanation and linked evidence. For linked public documents, the panel shows the cited checks first. Open a passage to load the exact text read at the time, visit the original URL or download the saved copy. Other review records are available separately. Links in an earlier review open the case in that round. Use the filter to focus on failures and unresolved items. A task can exercise several conditions. A failed combined task blocks a recommendation even when the reviewer cannot yet identify which condition caused it.
+In **Independent** mode, keep four questions separate.
 
-Keep three questions separate.
+- **Did this version satisfy the requirements?** Behavior needs passing independent evidence. If every requirement concerns an artifact or a recorded action, direct inspections can suffice. A known failure still counts. Missing, disputed or inconclusive checks leave acceptance open.
+- **Is there evidence to recommend a change?** A candidate can fix a known public failure and tie the starting version on every independent task. With complete comparisons and all requirements met, the service can suggest a trial within the tested scope. That result shows no extra gain on independent tasks. If both versions pass everything, the service suggests keeping the starting version.
+- **Which component contributed?** A [component comparison](CONTRASTS.md#reading-the-result) can show that a changed component was read, loaded or invoked on an improved task. The observation alone cannot establish cause. A missing receipt leaves use unconfirmed. It affects fulfillment when the user explicitly required that action.
+- **Can the package be installed again?** [Delivery checks](DELIVERY.md) cover installation, replay of passing public trials when available and removal. A ZIP may be available for inspection while the adoption decision is open.
 
-- **Did the version satisfy the requirements?** A missing, inconclusive, errored or failed condition prevents a positive independent recommendation. Reviewers can record a question that needs user input.
-- **Is there evidence to recommend changing versions?** The service also requires a gain on an independent task with observed component use, without failures or unresolved comparisons. The user chooses whether to adopt the result.
-- **Can the package be installed again?** [Delivery checks](DELIVERY.md) verify installation, public trial replay where available and removal. A ZIP can be available for inspection even if adoption is undecided.
+Selecting a candidate can yield `fulfillment: "met"` alongside `decision: "review"` when there is no observed benefit. A positive recommendation for a changed candidate uses `recommend`. The service reserves `keep` for a starting version selected and verified on its own.
+
+**Specified** can support a trial within the supplied checks alone. A failed extra diagnostic outside that scope is reported as a limitation. **Repair** requires a demonstrated fix on the first public case and a different previously passing case that still passes before recommending a trial. **Trial** and standalone [component comparisons](CONTRASTS.md) leave overall fulfillment unassessed.
 
 See [private research tools](RESEARCH.md) and [interruption recovery](RECOVERY.md) for workspace scope, external calls and persistence.

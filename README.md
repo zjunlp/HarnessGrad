@@ -228,7 +228,7 @@ Start with the tasks you want a harness to perform. You can develop reusable com
 
 <p align="center"><a href=".github/assets/showcase/ocean.gif"><img src=".github/assets/showcase/ocean.gif" alt="Ocean Harness assembles research evidence and returns a sourced answer" width="800"></a></p>
 
-Describe the behavior you want, give examples and choose Codex or Pi as the answering harness. The customization agent uses Pi to run trials, investigate failures and try different combinations of plugins. It can also keep the starting version. [How customization works](docs/customization/README.md#what-a-run-means)
+Describe the behavior you want, give examples and choose Codex, Pi or OpenCode as the answering harness. The customization agent uses Pi to run trials, investigate failures and try different combinations of plugins. It can also keep the starting version. [How customization works](docs/customization/README.md#what-a-run-means)
 
 Use separate acceptance checks for examples you want to keep out of plugin development. Inspect the [evidence behind the recommendation](docs/customization/EVIDENCE.md) and the [installation checks for the project ZIP](docs/customization/DELIVERY.md).
 
@@ -236,7 +236,7 @@ Use separate acceptance checks for examples you want to keep out of plugin devel
 
 ### 📦 Installation
 
-Follow the [Linux setup guide](docs/customization/README.md#run-locally) to prepare Node.js, pnpm, Python, Bubblewrap, the Pi SDK and an answering harness. From the repository root, install the service dependencies and [check your deployment](docs/customization/DEPLOYMENT.md).
+Follow the [Linux setup guide](docs/customization/README.md#run-locally) to prepare Node.js, pnpm, Python, Bubblewrap and the planner's Pi npm SDK. For answering, the service discovers existing fixed Codex, Pi and OpenCode installations. To install just the answering runtime, run `harnessgrad harness install NAME --runtime-only` with `codex`, `pi` or `opencode`. From the repository root, install the service dependencies and [check your deployment](docs/customization/DEPLOYMENT.md).
 
 ```bash
 pnpm --dir customization install --frozen-lockfile --ignore-scripts
