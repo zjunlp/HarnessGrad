@@ -1,0 +1,18 @@
+{
+  "dataset": "engdesign",
+  "harness_path": "$HG_STUDY_HARNESS",
+  "agent_backend": "openai",
+  "agent_model": "$HG_AGENT_MODEL",
+  "method": "dgm",
+  "improver": "codex",
+  "improver_model": "$HG_IMPROVER_MODEL",
+  "side": "train",
+  "split": "experiments/splits/engdesign/study.json",
+  "sampling": "all",
+  "rounds": 10,
+  "jobs": 32,
+  "trials": 4,
+  "seed": 42,
+  "run_id": "engdesign-dgm",
+  "fail_on_incomplete": true
+}
