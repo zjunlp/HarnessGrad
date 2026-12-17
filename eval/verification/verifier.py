@@ -845,6 +845,8 @@ def _verify_inner(workdir: Path, verifier: dict | None, answer: str,
             if judge is not None:
                 check_env["HG_JUDGE_SOCKET"] = "/run/harnessgrad-tool/tool.sock"
                 sandbox_options.update(network="none", tool_socket=judge.path)
+            if "nvidia_device" in spec:
+                sandbox_options.update(network="none", verifier_gpu=spec["nvidia_device"])
             proc = sandbox_mod.run(argv, platform=PLATFORM_ROOT, work_root=work_root,
                                    task_dir=workdir, env=check_env,
                                    timeout_s=timeout_s,
