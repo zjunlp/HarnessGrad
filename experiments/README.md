@@ -10,8 +10,7 @@ re-reads `driver.py`'s argparse block, so a key with no flag is refused by name.
 
 ## Start offline, then choose a research workload
 
-* **[EngDesign DGM study](../docs/engdesign-dgm.md)** covers the 61-task evolution pool, frozen Frontier-Eng evaluation and paired results. Use the study launcher to select the transfer subset.
-
+* **[EngDesign DGM](rsi-engdesign.json)** uses the [study launcher](../tools/studies/engdesign.py) for evolution and frozen Frontier-Eng evaluation.
 * **`quickstart.json`** uses the eight-task repository `demo`, the reference
   `echo_base` scripted edit, `loop`, two maximum improvement rounds, one job and
   one trial. For the model-free control, use `HG_AGENT_BACKEND=mock` and `--improver none`.
