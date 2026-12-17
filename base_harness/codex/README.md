@@ -13,9 +13,12 @@ harnessgrad harness install codex
 
 Use the printed Harness directory with `harnessgrad run --harness-path`.
 Without `--version`, the installer selects the latest verified CLI release
-from `harnessgrad harness list` (currently `0.178.0`) and reports it on stderr.
+from `harnessgrad harness list --available` (currently `0.178.0`) and reports it on stderr.
 Use `--version` to pin the CLI release or `--install-root` to choose another
 store. [harness.json](harness.json) declares the adapter version.
+
+For a standalone answering runtime, `harnessgrad harness install codex --runtime-only`
+prints the runtime directory. Customization can discover either installation.
 
 Run the same install command with an explicit CLI version to refresh an existing
 Harness when the adapter template advances. The installer reuses the prepared CLI

@@ -17,7 +17,8 @@ from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, d
 
 
 MODES = {
-    name: ("editable", "fixed") if name in {"pi", "opencode", "hermes-agent"} else ("fixed",)
+    # The first mode is the default even if only another mode is installed.
+    name: ("fixed", "editable") if name in {"pi", "opencode", "hermes-agent"} else ("fixed",)
     for name in external_runtime.INSTALLATION_RECORDS
 }
 _NPM = {"claude-code", "codex", "deepseek-harness", "openclaw"}

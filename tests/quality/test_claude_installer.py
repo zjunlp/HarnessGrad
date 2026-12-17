@@ -1,5 +1,8 @@
 """Claude native payload selection and trusted external-runtime reporting."""
 import json
+from pathlib import Path
+import shutil
+import tempfile
 
 import pytest
 
@@ -32,6 +35,52 @@ def test_claude_cli_selects_explicit_verified_default(tmp_path, monkeypatch, cap
     assert install_harness.main(['install', 'claude-code', '--install-root', str(tmp_path)]) == 0
     assert seen == [('claude-code', '2.1.348', tmp_path)]
     assert 'Using latest verified Claude Code version 2.1.348' in capsys.readouterr().err
+
+
+def test_fixed_claude_reuses_only_the_original_native_payload(monkeypatch):
+    version = '2.1.348'
+    installed = []
+
+    def install_package(instance, node_root, release):
+        package = instance / 'package'
+        binary = package / 'node_modules' / release.package / 'claude'
+        binary.parent.mkdir(parents=True)
+        shutil.copyfile('/bin/true', binary)
+        binary.chmod(0o755)
+        installed.append(binary)
+        lock = package / 'package-lock.json'
+        lock.write_text(json.dumps({'packages': {'node_modules/' + release.package: {
+            'version': version, 'integrity': release.integrity}}}))
+        return lock
+
+    def configure(harness, launcher, *, expected_version):
+        helper = install_harness.claude._helper(harness)
+        record = helper.installation(launcher, version=expected_version)
+        path = harness / 'harness.json'
+        manifest = json.loads(path.read_text())
+        manifest.update(runtime_paths=record['runtime_paths'], _claude_runtime=record)
+        path.write_text(json.dumps(manifest))
+        return record
+
+    monkeypatch.setattr(install_harness.platform, 'system', lambda: 'Linux')
+    monkeypatch.setattr(install_harness.platform, 'machine', lambda: 'x86_64')
+    monkeypatch.setattr(install_harness, '_toolchain', lambda root: root / 'node')
+    monkeypatch.setattr(install_harness, '_install_package', install_package)
+    monkeypatch.setattr(install_harness.claude, 'configure', configure)
+    with tempfile.TemporaryDirectory(prefix='hg-claude-installer-', dir='/var/tmp') as directory:
+        root = Path(directory)
+        package = install_harness.install_harness('claude-code', version, root, runtime_only=True)
+        assert installed[0].is_relative_to(package)
+        assert not install_harness.installation_store.versions(root, 'claude-code', 'fixed')
+        harness = install_harness.install_harness('claude-code', version, root)
+        assert harness == package.parent / 'harness'
+        assert install_harness.installation_store.versions(root, 'claude-code', 'fixed') == {version}
+        assert install_harness.install_harness('claude-code', version, root, mode='fixed') == harness
+        assert len(installed) == 1
+        installed[0].write_bytes(installed[0].read_bytes() + b'changed')
+        with pytest.raises(ValueError, match='changed|differs|mismatch'):
+            install_harness.install_harness('claude-code', version, root)
+        assert len(installed) == 1
 
 
 def test_unprepared_claude_template_cannot_claim_external_identity(tmp_path):

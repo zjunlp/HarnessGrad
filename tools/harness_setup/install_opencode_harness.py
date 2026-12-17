@@ -277,13 +277,15 @@ def _editable(version, root):
         return seed
 
 
-def install(version, root, *, mode=None):
+def install(version: str, root: Path, *, mode: str | None = None, runtime_only: bool = False) -> Path:
     version = release_version(version)
     runtime.require_v2(version)
-    if mode in (None, "editable"):
+    if mode == "editable":
+        if runtime_only:
+            raise ValueError("OpenCode runtime-only installation requires fixed mode")
         return _editable(version, root)
-    if mode != "fixed":
+    if mode not in (None, "fixed"):
         raise ValueError(f"Unknown OpenCode installation mode {mode!r}")
     return install_native_release(version, root, template=TEMPLATE, runtime=runtime, repository=UPSTREAM,
                                   payload_name="opencode", hash_field="archive_sha256",
-                                  download=_fixed_download, probe=_fixed_probe)
+                                  download=_fixed_download, probe=_fixed_probe, runtime_only=runtime_only)

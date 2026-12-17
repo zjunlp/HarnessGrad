@@ -20,8 +20,8 @@ def tree_sha(root):
     return hashlib.sha1(b'tree ' + str(len(content)).encode() + b'\0' + content).hexdigest()
 
 
-def test_list_includes_numbered_loop_versions_and_the_study_source(capsys):
-    assert main(['harness','list']) == 0
+def test_available_includes_numbered_loop_versions_and_the_study_source(capsys):
+    assert main(['harness', 'list', '--available']) == 0
     rows = [x for x in capsys.readouterr().out.splitlines() if x.startswith('loop ')]
     assert [row.split()[1] for row in rows] == ['0.2.0', '0.2.0-study', '0.3.0']
     assert all('Node.js' not in row for row in rows)

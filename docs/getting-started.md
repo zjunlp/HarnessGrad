@@ -37,9 +37,52 @@ tools. Offline installation requires these prerequisites to be available already
 The platform uses only the standard library at runtime. Harnesses, datasets,
 services and scorers can have separate dependencies.
 
+## Install and check base harnesses
+
+Loop is built in. Skip to [component preparation](#prepare-the-components-you-will-use)
+if you only need Loop. For a native CLI such as Pi, check the available releases
+and install the version you want. The first installation can download dependencies.
+
+```bash
+harnessgrad harness list --available     # supported versions and modes
+harnessgrad harness list                 # local installations
+HARNESS_DIR=$(harnessgrad harness install pi --version 1.10.0)
+harnessgrad harness info pi
+harnessgrad harness doctor pi
+```
+
+`info pi` shows the locally installed Pi versions and paths. `doctor pi` checks
+the recorded installation for changes. Run `harnessgrad harness doctor` to check
+all local installations. For scripts, `list`, `info` and `doctor` accept `--json`.
+Use `--version` or `--mode` with `info` and `doctor` to narrow the results.
+
+Store lookups and installs use `--install-root` when supplied, then
+`HG_CONSOLE_HARNESS_INSTALL_ROOT`, then
+`${XDG_DATA_HOME:-$HOME/.local/share}/harnessgrad/base-harnesses`.
+Choose an absolute path outside the checkout and temporary storage. To share a
+custom store with Console and the customization service, export the same
+`HG_CONSOLE_HARNESS_INSTALL_ROOT` in each launch environment.
+
+- **Experiment.** `harnessgrad harness install NAME` prints the prepared harness
+  directory on stdout. Pass it to `harnessgrad run --harness-path "$HARNESS_DIR"`.
+  Omitting `--version` selects the latest verified release for the chosen mode.
+  The default for external harnesses is `--mode fixed`. The adapter remains
+  editable while the runtime stays outside the candidate.
+- **Edit upstream source.** For [Pi](../base_harness/pi/README.md),
+  [OpenCode](../base_harness/opencode/README.md) and
+  [Hermes Agent](../base_harness/hermes-agent/README.md), add `--mode editable`
+  explicitly, including in scripts that previously relied on this default.
+  For example, use `harnessgrad harness install pi --mode editable`.
+- **Runtime only.** `harnessgrad harness install NAME --runtime-only` prints the
+  runtime directory. This option requires a fixed external runtime and excludes
+  Loop and `--mode editable`. Omit the flag to prepare an experiment directory
+  for `--harness-path`. [Customization](customization/README.md#run-locally)
+  discovers fixed Codex, Pi and OpenCode runtimes with or without an experiment adapter.
+
 ## Prepare the components you will use
 
-The bundled Loop is 0.3.0. For a historical 0.2.0 source, use
+The bundled Loop is 0.3.0. Use `harnessgrad harness list --available` for all
+bundled versions, including the study source. For a historical 0.2.0 source, use
 `harnessgrad harness install loop --version 0.2.0`, then pass the printed absolute
 directory through `--harness-path`. See [Loop version selection](../base_harness/loop/README.md#select-a-source-version).
 The installer exports source; dependency preparation follows the selected version.

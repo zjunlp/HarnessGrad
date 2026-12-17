@@ -42,7 +42,7 @@ Run experiments
   {program} run --preset quickstart ...  use a bundled experiment recipe
   {program} preset path NAME             print a bundled recipe path
   {program} split create|check ...      create or validate an experiment partition
-  {program} harness install|list ...    install or list base harness versions
+  {program} harness install|list|info|doctor ...    manage base harness installations
   {program} method list|show ...        inspect method declarations
 
 Customize a harness

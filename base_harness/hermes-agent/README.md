@@ -2,8 +2,8 @@
 
 Install on Linux x86-64 with Git and uv on `PATH`.
 
-The default mode is `editable`. Select `--mode fixed` to improve the adapter
-against a fixed Hermes runtime.
+The default mode (`--mode fixed`) lets the improver edit the adapter against a
+fixed Hermes runtime. Use `--mode editable` to edit Hermes source as well.
 Omitting `--version` selects the latest verified release, currently `1.0.4`.
 An exact unverified version prints a warning to stderr and attempts to use that
 release's Git tag and `uv.lock`. The installer records the resolved commit and selects exact
@@ -16,37 +16,32 @@ harnessgrad run --dataset demo --tasks t01 --harness-path "$hermes_harness" \
   --rounds 0 --improver none
 ```
 
+The install command prints the base candidate path on stdout for `--harness-path`.
+HarnessGrad copies the candidate into the run's round 0 workspace. For improvement
+rounds, pass your experiment method to `--method-entrypoint` and select a
+configured `--improver`.
+
 The installer verifies tag `v1.0.4` against commit
-`3158e0779add50282a6fa69e16e4eb2a26a9a623` in a bare Git cache and exports
-the headless source into the base candidate's `hermes/` directory. The source
-includes the upstream license, Python packages, and runtime resources. The
+`3158e0779add50282a6fa69e16e4eb2a26a9a623` in a bare Git cache. The headless
+source includes the upstream license, Python packages and runtime resources. The
 export excludes upstream CI, tests, evaluations, the website, contributor
 assets, and the desktop and mobile apps.
 
-The editable seed records its exported files in `checkpoint_files`. HarnessGrad
-uses the list to retain source and the release stamp in Git even when upstream
-ignore rules match them. Historical candidates can be reconstructed from their
-Git checkpoints.
+**Fixed.** The installer exports the release into a separate read-only runtime
+and binds it in the launch manifest. Sandbox execution keeps that source outside
+the improver's writable workspace, and the platform rejects changes to the
+runtime binding. Choose an `--install-root` outside `/tmp`. The sandbox uses a
+private `/tmp` during the version check and task execution.
 
-HarnessGrad copies the base candidate into the run's round 0 workspace. The
-improver can edit `hermes/` along with the adapter. HarnessGrad checkpoints
-each candidate and runs its source read-only during evaluation. The install
-command prints the base candidate path on stdout for `--harness-path`.
-For improvement rounds, pass your experiment method to `--method-entrypoint`
-and select a configured `--improver`.
-
-To prepare the fixed mode, run
-`harnessgrad harness install hermes-agent --mode fixed`.
-Pass the printed path to `--harness-path` in the same way. The candidate
-contains the adapter. The installer exports the same release from the bare
-Git cache into a separate read-only runtime and binds it in the launch
-manifest. Sandbox execution keeps that source outside the improver's
-writable workspace, and the platform rejects changes to the runtime binding.
-For a custom fixed installation, choose an `--install-root` outside `/tmp`.
-The sandbox uses a private `/tmp` during the version check and task execution.
+**Editable.** Run `harnessgrad harness install hermes-agent --mode editable`.
+The candidate includes the upstream source in `hermes/` and records its
+exported files in `checkpoint_files`. HarnessGrad uses the list to retain source
+and the release stamp in Git even when upstream ignore rules match them.
+HarnessGrad checkpoints each candidate and runs its source read-only during
+evaluation. Historical candidates can be reconstructed from their Git checkpoints.
 
 The installer provisions CPython 3.14.10 and prepares the base dependencies
-through HarnessGrad's managed Python runtime. The candidate's
+through HarnessGrad's managed Python runtime. The selected
 `requirements.lock` pins the Linux x86-64 base dependencies selected from the
 upstream release's `hermes/uv.lock`, including the `cryptography` and `pillow`
 overrides. Versions `1.0.0` through `1.0.2` and `1.0.4` use the same lockfile.

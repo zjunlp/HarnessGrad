@@ -163,13 +163,16 @@ def _editable(version: str, root: Path, provision_node) -> Path:
         return harness
 
 
-def install(version: str, root: Path, *, mode: str | None = None, provision_node=None) -> Path:
-    if mode in (None, "editable"):
+def install(version: str, root: Path, *, mode: str | None = None, provision_node=None,
+            runtime_only: bool = False) -> Path:
+    if mode == "editable":
+        if runtime_only:
+            raise ValueError("Pi runtime-only installation requires fixed mode")
         if provision_node is None:
             raise ValueError("Pi editable installation requires a Node.js toolchain")
         return _editable(version, root, provision_node)
-    if mode != "fixed":
+    if mode not in (None, "fixed"):
         raise ValueError(f"Unknown Pi installation mode {mode!r}")
     return install_native_release(version, root, template=TEMPLATE, runtime=pi_runtime,
                                   repository=UPSTREAM, payload_name="pi", hash_field="archive_sha256",
-                                  download=_download, probe=_probe)
+                                  download=_download, probe=_probe, runtime_only=runtime_only)

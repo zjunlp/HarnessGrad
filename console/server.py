@@ -169,7 +169,8 @@ def _installed_harness(form, *, environment=None, preview=False):
     if environment is None:
         environment = launch_env(form)
     root, custom = _harness_install_root()
-    mode, version = form.get("harness_mode") or "", form.get("harness_version") or ""
+    mode = form.get("harness_mode") or installation_store.MODES[name][0]
+    version = form.get("harness_version") or ""
     ambient = dict(os.environ)
     if preview:
         # The launch form only overrides backend, model connection and OpenCode wire.

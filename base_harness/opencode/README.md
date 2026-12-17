@@ -4,17 +4,23 @@ Install OpenCode v2 on Linux x86-64 with Bubblewrap.
 
 ```sh
 HARNESS_DIR=$(harnessgrad harness install opencode)
-harnessgrad harness install opencode --mode fixed
-harnessgrad harness install opencode --version 2.4.1
 ```
 
 Use the printed directory with `harnessgrad run --harness-path`. Omitting
 `--version` selects the latest verified release for the selected mode, currently
-`2.5.1`.
-`--install-root` selects the dedicated store, which defaults to
-`harnessgrad/base-harnesses` under the user data directory.
+`2.5.1`. To pin an older release, use `--version 2.4.1`.
+`--install-root` overrides `HG_CONSOLE_HARNESS_INSTALL_ROOT`. The default store
+is `harnessgrad/base-harnesses` under the user data directory.
 
-**Editable** is the default. The installer verifies the source archive, prepares
+**Fixed** is the default (`--mode fixed`). It installs a Linux x86-64 executable
+from GitHub Releases. Verified versions are `2.2.6`, `2.2.7`, `2.3.0`,
+`2.4.0`, `2.4.1`, `2.4.2`, `2.4.3`, `2.4.4`, `2.4.5`, `2.5.0`, and `2.5.1`.
+The installer verifies the archive and executable and probes the CLI version
+with network access disabled. Evaluation mounts the executable read-only, and the
+candidate contains the adapter.
+
+**Editable.** Run `harnessgrad harness install opencode --mode editable`.
+The installer verifies the source archive, prepares
 Bun 1.4.4 and populates a dependency store using the upstream lockfile. The H0
 candidate contains OpenCode source in `opencode/`, where the improve agent can
 edit it. Evaluation uses the current candidate's TypeScript and mounts Bun and
@@ -23,17 +29,10 @@ The installer materializes internal source file links for portable snapshots.
 Both source preparation and the CLI run use locked dependencies. Evaluation
 requires a sandbox and uses no package downloads.
 
-**Fixed** installs a Linux x86-64 executable from GitHub Releases.
-Verified versions are `2.2.6`, `2.2.7`, `2.3.0`,
-`2.4.0`, `2.4.1`, `2.4.2`, `2.4.3`, `2.4.4`, `2.4.5`, `2.5.0`, and `2.5.1`.
-The installer verifies the archive and executable and probes the CLI version
-with network access disabled. Evaluation mounts the executable read-only, and the
-candidate contains the adapter.
-
-Verification is tracked per installation mode. An explicit v2 release
-verified only for `fixed` uses that mode when `--mode` is omitted. If the release
-is unverified for the selected mode, the installer prints a warning and proceeds
-without a confirmation prompt.
+Verification is tracked per installation mode. Run
+`harnessgrad harness list --available` to check which modes have been verified
+for a release. If the release is unverified for the selected mode, the
+installer prints a warning and proceeds without a confirmation prompt.
 
 Existing v2 native npm installations can be selected from their recorded
 installation directories. To bind one manually, run

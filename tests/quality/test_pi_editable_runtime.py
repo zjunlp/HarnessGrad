@@ -259,12 +259,12 @@ def test_reinstall_rebuilds_only_missing_dependencies_from_existing_lock(install
     monkeypatch.setattr(installer, "_extract", unexpected_download)
     monkeypatch.setattr(npm_runtime.sandbox, "run", npm_ci)
     artifact.rename(root / "held-fixture-artifact")
-    assert installer.install("1.6.0", root, provision_node=lambda _: node) == repo
+    assert installer.install("1.6.0", root, mode="editable", provision_node=lambda _: node) == repo
     assert calls == [lock_bytes]
     assert npm_runtime.identity(repo) == identity and receipt.read_bytes() == original_receipt
-    assert installer.install("1.6.0", root, provision_node=lambda _: node) == repo
+    assert installer.install("1.6.0", root, mode="editable", provision_node=lambda _: node) == repo
     dependency.chmod(0o644)
     dependency.write_bytes(b"corrupt dependency")
     with pytest.raises(ValueError, match="contents changed"):
-        installer.install("1.6.0", root, provision_node=lambda _: node)
+        installer.install("1.6.0", root, mode="editable", provision_node=lambda _: node)
     assert calls == [lock_bytes]

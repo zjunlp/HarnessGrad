@@ -21,11 +21,11 @@ with the bundled HarnessGrad command. All supported releases use Node.js
 24.22.2 and npm 11.19.1.
 
 ```sh
-harnessgrad harness list
+harnessgrad harness list --available
 harnessgrad harness install openclaw
 ```
 
-The installer defaults to the latest verified release in `harnessgrad harness list`,
+The installer defaults to the latest verified release in `harnessgrad harness list --available`,
 currently `2026.12.12`. It reports the selected version on stderr. Use `--version`
 to select an exact `YYYY.M.D` release. An unlisted release produces a warning
 on stderr and is tried with the latest verified release's adapter profile.
@@ -33,7 +33,7 @@ The binding records the exact release and its unverified status. Its config
 and session format must work with that profile for evaluation to succeed.
 
 The command prints the prepared directory for `harnessgrad run --harness-path`.
-Use `--install-root` to choose a dedicated runtime store outside the platform
+Use `--install-root` or `HG_CONSOLE_HARNESS_INSTALL_ROOT` to choose a store outside the platform
 checkout and `/tmp`. The default is `harnessgrad/base-harnesses` under the user
 data directory. The installer retains the npm lockfile and rechecks the binding
 when reusing an installation. It uses `npm ci --ignore-scripts` to install from

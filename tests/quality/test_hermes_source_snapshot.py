@@ -133,6 +133,7 @@ def release(tmp_path, monkeypatch):
     monkeypatch.setitem(hermes.RELEASES, "1.0.4", pin)
     artifact = {"python": "/usr/bin/python3", "runtime_paths": ["/usr/bin/python3"]}
     monkeypatch.setattr(hermes, "_prepare_python", lambda _: artifact)
+    monkeypatch.setattr(python_harness_runtime, "admit_external_artifact", lambda *args: artifact)
     monkeypatch.setattr(hermes, "_probe", lambda candidate, artifact:
                         hermes.hermes_runtime.launch(candidate, artifact["python"]))
     with tempfile.TemporaryDirectory(prefix="hg-hermes-install-", dir="/var/tmp") as work:
@@ -170,8 +171,8 @@ def test_fixed_binding_rejects_preexisting_source_under_hidden_tmp(tmp_path):
 
 def test_pinned_export_is_candidate_source_and_reuses_the_bare_cache(tmp_path, release):
     root, _ = release
-    seed = hermes.install("v0.23.4", root)
-    assert hermes.install("0.23.4", root) == seed
+    seed = hermes.install("v0.23.4", root, mode="editable")
+    assert hermes.install("0.23.4", root, mode="editable") == seed
     repository = root / "hermes-agent/0.23.4/source.git"
     assert hermes._git(repository, "worktree", "list", "--porcelain").decode().splitlines() == [
         f"worktree {repository}", "bare", ""]
@@ -214,7 +215,7 @@ def test_pinned_export_is_candidate_source_and_reuses_the_bare_cache(tmp_path, r
 
 def test_legacy_hermes_history_recovers_only_from_its_complete_snapshot(tmp_path, release):
     root, _ = release
-    seed = hermes.install("0.23.4", root)
+    seed = hermes.install("0.23.4", root, mode="editable")
     legacy, workspace = tmp_path / "legacy", tmp_path / "workspace"
     stage_workspace(seed, legacy)
     manifest = json.loads((legacy / "harness.json").read_text())
@@ -245,7 +246,7 @@ def test_fixed_export_keeps_source_and_binding_outside_candidate_edits(tmp_path,
     root, artifact = release
     seed = hermes.install("v0.23.4", root, mode="fixed")
     assert hermes.install("0.23.4", root, mode="fixed") == seed
-    editable = hermes.install("0.23.4", root)
+    editable = hermes.install("0.23.4", root, mode="editable")
     manifest = json.loads((seed / "harness.json").read_text())
     record = hermes.hermes_runtime.resolve(seed, {})
     source = Path(record["runtime_paths"][0])
@@ -309,7 +310,7 @@ def test_verified_hermes_selects_the_release_lock_in_both_modes(release, monkeyp
         ("1.0.4", "requirements-1.0.0.lock", ["cryptography", "pillow"]),
     ):
         expected = (hermes.TEMPLATE / requirements).read_bytes()
-        editable = hermes.install(version, root)
+        editable = hermes.install(version, root, mode="editable")
         assert prepared_locks[-1] == (expected, overrides)
         assert (editable / "requirements.lock").read_bytes() == expected
         assert not list(editable.glob("requirements-*.lock"))
@@ -329,7 +330,7 @@ def test_unverified_hermes_uses_its_own_locked_dependencies(release, monkeypatch
     monkeypatch.setattr(hermes, "_export_requirements", lambda source, uv: "pillow==14.0.0 ; sys_platform == 'linux'\n")
     monkeypatch.setattr(python_harness_runtime, "select_locked_requirements",
                         lambda *args, **kwargs: {"pillow": "14.0.0"})
-    editable = hermes.install("v0.23.5", root)
+    editable = hermes.install("v0.23.5", root, mode="editable")
     fixed = hermes.install("0.23.5", root, mode="fixed")
     stamp = json.loads((editable / "hermes/install-stamp.json").read_text())
     record = hermes.hermes_runtime.resolve(fixed, {})

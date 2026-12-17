@@ -15,7 +15,7 @@ from tools import install_harness
 
 
 def test_invalid_version_never_creates_installation(tmp_path, capsys):
-    assert main(["harness", "list"]) == 0
+    assert main(["harness", "list", "--available"]) == 0
     supported = capsys.readouterr().out
     assert "openclaw 2026.3.13" not in supported
     assert "openclaw 2026.11.2" in supported
@@ -110,7 +110,7 @@ def test_deepseek_default_accepts_verified_prereleases(tmp_path, capsys, monkeyp
                   key=install_harness._version_key) == ["0.2.1", "0.2.2-rc.2", "0.2.2-rc.10", "0.2.2"]
 
 
-def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
+def test_hermes_defaults_to_fixed_and_accepts_editable(tmp_path, monkeypatch, capsys):
     def install(version, root, *, mode):
         assert version == "1.0.4"
         return root / mode
@@ -119,14 +119,25 @@ def test_hermes_fixed_is_opt_in(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
     argv = ["harness", "install", "hermes-agent", "--install-root", str(tmp_path)]
     assert main(argv) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
+    assert main([*argv, "--mode", "editable"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
+
+
+def test_single_mode_accepts_only_fixed_and_loop_has_no_mode(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(install_harness.omp, "install", lambda version, root: root / "fixed")
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
+    argv = ["harness", "install", "oh-my-pi", "--install-root", str(tmp_path)]
     assert main([*argv, "--mode", "fixed"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
-    assert main(["harness", "install", "oh-my-pi", "--mode", "fixed", "--install-root", str(tmp_path)]) == 1
-    assert "--mode is only supported for pi, opencode and hermes-agent" in capsys.readouterr().err
+    assert main([*argv, "--mode", "editable"]) == 1
+    assert "mode" in capsys.readouterr().err
+    for mode in ("fixed", "editable"):
+        assert main(["harness", "install", "loop", "--mode", mode, "--install-root", str(tmp_path)]) == 1
+        assert "mode" in capsys.readouterr().err
 
 
-def test_opencode_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
+def test_opencode_defaults_to_fixed_and_accepts_editable(tmp_path, monkeypatch, capsys):
     def editable(version, root):
         assert version == "2.5.1"
         return root / "editable"
@@ -141,9 +152,9 @@ def test_opencode_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, 
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
     argv = ["harness", "install", "opencode", "--install-root", str(tmp_path)]
     assert main(argv) == 0
-    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
-    assert main([*argv, "--mode", "fixed"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
+    assert main([*argv, "--mode", "editable"]) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
 
 
 @pytest.mark.parametrize("stale_template", [False, True])
@@ -190,7 +201,8 @@ def test_opencode_editable_seed_is_usable_by_harness_path(monkeypatch, capsys, s
     monkeypatch.setattr(installer.sandbox, "run", probe)
 
     with tempfile.TemporaryDirectory(prefix="hg-opencode-seed-", dir=Path.home()) as directory:
-        argv = ["harness", "install", "opencode", "--version", "2.4.3", "--install-root", directory]
+        argv = ["harness", "install", "opencode", "--mode", "editable", "--version", "2.4.3",
+                "--install-root", directory]
         assert main(argv) == 0
         seed = Path(capsys.readouterr().out.strip())
         assert not check(seed)
@@ -268,11 +280,13 @@ def test_opencode_fixed_installs_and_publishes_the_native_release(tmp_path, monk
     assert options["opencode"]["modes"] == {"editable": [], "fixed": [{"version": chosen, "verified": True}]}
 
 
-@pytest.mark.parametrize("name", ["pi", "hermes-agent"])
+@pytest.mark.parametrize("name", ["pi", "opencode", "hermes-agent"])
 @pytest.mark.parametrize("verified_modes, requested_mode, expected_mode", [
     (("fixed",), None, "fixed"),
     (("fixed",), "editable", "editable"),
-    ((), None, "editable"),
+    (("editable",), None, "fixed"),
+    (("editable",), "editable", "editable"),
+    ((), None, "fixed"),
 ])
 def test_install_resolves_a_mode_for_any_multimode_harness(
         tmp_path, monkeypatch, name, verified_modes, requested_mode, expected_mode):
@@ -295,7 +309,7 @@ def test_install_resolves_a_mode_for_any_multimode_harness(
     assert published == [(tmp_path, name, version, expected_mode, seed)]
 
 
-def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys):
+def test_pi_defaults_to_fixed_and_accepts_editable(tmp_path, monkeypatch, capsys):
     def editable(version, root, provision_node):
         assert version == "1.10.0"
         assert provision_node is install_harness._toolchain
@@ -310,9 +324,29 @@ def test_pi_defaults_to_editable_and_accepts_fixed(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
     argv = ["harness", "install", "pi", "--install-root", str(tmp_path)]
     assert main(argv) == 0
-    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
-    assert main([*argv, "--mode", "fixed"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path / "fixed")
+    assert main([*argv, "--mode", "editable"]) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "editable")
+
+
+@pytest.mark.parametrize("name", ["pi", "opencode"])
+def test_default_version_excludes_newer_editable_only_releases(tmp_path, monkeypatch, name):
+    module = install_harness.pi if name == "pi" else install_harness.opencode
+    sources = module.pi_runtime if name == "pi" else module
+    monkeypatch.setattr(sources, "SOURCE_RELEASES", {"9.9.9": None})
+    newest_fixed = max(module.RELEASES, key=install_harness._version_key)
+    selected = []
+
+    def dispatch(harness, version, root, *, mode):
+        selected.append((version, mode))
+        return root
+
+    monkeypatch.setattr(install_harness, "_install_harness", dispatch)
+    monkeypatch.setattr(install_harness.installation_store, "publish", lambda *_: None)
+    argv = ["harness", "install", name, "--install-root", str(tmp_path)]
+    assert main(argv) == 0
+    assert main([*argv, "--mode", "editable"]) == 0
+    assert selected == [(newest_fixed, "fixed"), ("9.9.9", "editable")]
 
 
 def test_npm_install_checks_registry_integrity_before_ci(tmp_path, monkeypatch):
@@ -409,6 +443,10 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         launcher = package / "node_modules/@openai/codex/bin/codex.js"
         launcher.parent.mkdir(parents=True)
         launcher.write_text("// locked Codex fixture\n")
+        native = package / "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"
+        native.parent.mkdir(parents=True)
+        native.write_bytes(b"\x7fELF Codex fixture")
+        native.chmod(0o755)
         lock = package / "package-lock.json"
         lock.write_text(json.dumps({"packages": {
             "node_modules/@openai/codex": {"version": version, "integrity": release.integrity},

@@ -1,8 +1,7 @@
-"""Install base harness releases into an experiment runtime store."""
+"""Manage installed base runtimes and prepare experiment adapters."""
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -28,116 +27,23 @@ from tools.harness_setup import install_hermes_harness as hermes
 from tools.harness_setup import install_omp_harness as omp
 from tools.harness_setup import install_opencode_harness as opencode
 from tools.harness_setup import install_pi_harness as pi
-from tools.harness_setup import installation_store
+from tools.harness_setup import installation_store, npm_release
+from tools.harness_setup.npm_release import (
+    CLAUDE_RELEASES, CODEX_PACKAGE, CODEX_RELEASES, DSH_RELEASES, NODE_DIST, NODE_SHA256, NODE_VERSION,
+    NPM_VERSION, NpmRelease, locked_integrity as _locked_integrity, recipe_for as _recipe,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
-NODE_VERSION = "24.22.2"
-NPM_VERSION = "11.19.1"
-NODE_DIST = f"node-v{NODE_VERSION}-linux-x64"
-NODE_SHA256 = "48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75"
-CODEX_PACKAGE = "@openai/codex"
-CODEX_NATIVE_PACKAGE = "@openai/codex-linux-x64"
-CODEX_RELEASES = {
-    "0.166.0": (
-        "sha512-2Szlp1l1cz5TX1ccpX4Zok3DZrot9xeZe0km+6/1v8JmqxADwyJxKBJah4dBymkwtS25j/u6dipJusTOI97Z8Q==",
-        "sha512-CxDm3+D1cpbGJeHrdzINoG+3wn9BVncP4qpZaaNYkxe8iPtRJOYyCJnnPoVjWRIBvI9vPKbRoifsMSA5xDaUpw==",
-    ),
-    "0.167.0": (
-        "sha512-1FSQgbTIKAdTub5Ln6z36NT4eXDmBRkinfigzycbgn9yLZdJ3UdkQZqr0N7jnl8/D1xxT/Pz3Fl2l7S2dmRaFA==",
-        "sha512-FNc7danfUng9Sp6w+Fh7kofNHHZpA6VMyNKWsWrS3OwHly69gywTWeiuwrUPXpJSho8Df4xqRsHfHRPzj7zYQg==",
-    ),
-    "0.167.1": (
-        "sha512-39uApTRT9bkhE8tMXTIfZxaZ27oi7hPqWoF2Coyp+iQFAD3NVHgH838IYVUfJaX85leMSP2s4JOmVw0mMSCN5Q==",
-        "sha512-qZteglyvMCj1QVymMyPyKdtw38HaXCv5gvw8WN+N0+JJstu3k/d8xiYj9ciL7OwFLhcujgP8bCGJgaREeqrHkw==",
-    ),
-    "0.167.2": (
-        "sha512-6OFkr2ndzTdFb32OEiUlM9BgpeY8+wnMe8vRhuvt+22TnxVR39KnJ22Ghay98IY9OmEltoNgFN4GALUkxFQCOw==",
-        "sha512-2Rw3VkWonMxwCSgOw+NkiKLOuOzyoQNWmxU7x8GniesdMfhKc4asNqOzTgQwJLKCrSlPc4/6fYTaH7fYcuGWGQ==",
-    ),
-    "0.169.0": (
-        "sha512-KhzYlkKPxoNssR8CEm45IjqnFWn7UtlF4CiD3tOJPea51xBs7MaHy0UQG9GSbCqk6Lrjn5QdJDV0QD1/FgWlGw==",
-        "sha512-o05NyAOCDygSPRo1yinzxvkRSdmsZyBD9E7mbpmjRanSfM8lypqWtQgEo4XfNkwhuCR2aFu8mlGOsQGFXVbVww==",
-    ),
-    "0.172.0": (
-        "sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g==",
-        "sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg==",
-    ),
-    "0.173.0": (
-        "sha512-DmeLXq5gNEktKqi4k3/VolB8oS5g36gtGbd5Oovuwj7wk5pRbtRb90KOvtUz4+2nZPh2GKC0apNxkVyYz/OD1A==",
-        "sha512-1iXZmfXdp3fWRIAeqrExaXVubw695SpJS/HEMM7dfwTVkUdbGK1fVLkQIFT68HNwOAUkHZpvjEDargiRzNfBAg==",
-    ),
-    "0.174.0": (
-        "sha512-lPOTUPn9688OtXstkfYbllzTrvOjdQQO5n6Z9k6+H6R4G8Yn6ZIJULBlDoDCEmZkQkRhJB0eohT2i7PjjYjxTQ==",
-        "sha512-QLkH+KleMFfkEZpVojdhbJkjSKpVi01CHu43KM8aeQ/prbp+6q1184cs061kFRdpSVI94xnKG85+iVfXAj0L8Q==",
-    ),
-    "0.175.0": (
-        "sha512-sKjmKQxqx9+m5pQGuh1jfEQpr9J2e5mDd12tIeppLpQmNMVOeNBaX/fjUxzMEw5IXtIBod/HMCQxezB2nNn7pw==",
-        "sha512-Kl0Q6Kb+1/bNJn9p7N08e4bnW0S3vHQVzzJkVOMgamm8CNLs7EqjSb2sNu39LZmR3OibyLWJTakj21trlj99sg==",
-    ),
-    "0.177.0": (
-        "sha512-g7Swxs8DLqN5RvuYSOXpozXUQVyFunwXy5MRIQ2Y+AVzgK4OA7/alAmsagCUSnXc5bJ/WtBaKU0z6L6IEuNdRg==",
-        "sha512-7T1eRVbLPfNmC24jrUDrWBGT6VajwQhW3OfocT5bFGq/0SQt4JWO959EEdH3QVoUoh8r0K9xxMrgV9ULcOP3pQ==",
-    ),
-    "0.177.3": (
-        "sha512-BsV11FZ+jcJCSurNPJjNBellFaer9zdc9V4U5JWDnxWuwxIyk7BiC3oVY8GSk4qF0Byewn3qf55TEDUqb98LPw==",
-        "sha512-l6avzBA53njl5CfebGNa2PN/sYb7QrNMgb598P9SRgpGmemNGVrt3IeW8Ov4ZCsZdMzkoZvl897mBzR+RjzRmg==",
-    ),
-    "0.178.0": (
-        "sha512-DuGFizIjJCu0g9bAfstSBgZDlmAj1IxelDnzWQD0yzRp9AZP/ZSYnf8TcoAUA3znmi+kusmAvqZF+gugeB04AQ==",
-        "sha512-B/+rnXGqC65TJO29PE38R2W/q+fdUe3l/+EMtStML5l2+0RHWO++8U2nOYMz26CYIeXO4b/m6eQluGbi9Upb+g==",
-    ),
-}
-DSH_RELEASES = {
-    "0.2.2-rc.1": "sha512-ijR9UEVYkG15Q/Q79JzvzLBzQOQfc63VLr9n6flpwHPhr5IKn2UxthnSoto/P9l7qGd7pPvI1Ra6TW7LH3oKpg==",
-    "0.2.2-rc.3": "sha512-S+4oUYVKWuc1SCMMp1mpUa2llxVy0o9gIgp7TDg/Ea7PuvXVkAfnykqSH1/oDXVB+y5VzEm0QIJulo1LIB3qRg==",
-    "0.2.2-rc.5": "sha512-cNbp12tLYLUTXaVli7zwwMjzmmEVCD1PRldg4oKtXM4+lFYckcaliMS2PU/FoThB4iAN/fKOSID0nrtRZU4Gjw==",
-}
-# Official Linux/glibc payload. Installing this package directly avoids the
-# wrapper's postinstall download while retaining the registry's exact integrity.
-CLAUDE_RELEASES = {
-    "2.1.201": "sha512-pJaih99BHjY2WvBoPYvDMFhs90DwTXUaC8LIqQe/W+2g4jJr7VYMTVv0C60vIoxg17nxaMUTtlBhY87U3qP5kA==",
-    "2.1.335": "sha512-HOLW4KEPmT7OkedzJgz3D1RnPgNvstmu1LIfZZy65sJR5o/ZP5DPLr4RpD5vu7CbtzBEeKTf8/4Db8ZC+MEavA==",
-    "2.1.337": "sha512-Wce/AADPVSsX4txVsbtajQ8dHgqUZo5JP6DskT91BUHEMsnzlO4oodZMXpc8skllMfIdj6s3sd6ClGQ6ebnOAg==",
-    "2.1.341": "sha512-/RFy7Mpgfj+RNDr8u8FAIYMvC/utAAmJHJ5fvMIi6lkOr7WRV7i+AnbqChSvqWhRfC2kvo7e/nPIKXx1aDB6zQ==",
-    "2.1.346": "sha512-Q6rFxBhRL4snF1iEsAVkDXGYQbSEDjgkbDmmtCBhFHYt1N3v0k7AB0R6MZFbqkUBvRclX5RD9lDNfYMqrPrM8w==",
-    "2.1.348": "sha512-Iv4CYqkqq2qW5HaucNXZxc+iww//KiZqpgjoKRm/uT4NcXxSGJAdCUE5t2MCar7K9L5N+UuRb3G+L3Awvea9qQ==",
-}
-EXACT_SEMVER = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 LABELS = {"loop": "Loop", "openclaw": "OpenClaw", "codex": "Codex", "opencode": "OpenCode",
           "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness", "pi": "Pi", "oh-my-pi": "Oh My Pi",
           "hermes-agent": "Hermes Agent"}
 TEMPLATE_IGNORES = (".git", ".env", ".state", "__pycache__", "*.pyc")
 
 
-@dataclass(frozen=True)
-class NpmRelease:
-    package: str
-    version: str
-    integrity: str | None
-    rebuild: bool = False
-    native_integrity: str | None = None
-
-
-def _recipe(name: str, version: str) -> NpmRelease:
-    if name == "codex":
-        if not re.fullmatch(EXACT_SEMVER, version):
-            raise ValueError("Codex version must be an exact X.Y.Z release")
-        wrapper, native = CODEX_RELEASES.get(version, (None, None))
-        return NpmRelease(CODEX_PACKAGE, version, wrapper, native_integrity=native)
-    if name == "deepseek-harness":
-        if not re.fullmatch(EXACT_SEMVER + r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
-            raise ValueError("DeepSeek Harness version must be an exact X.Y.Z release or prerelease")
-        return NpmRelease("@deepseek-ai/dsh", version, DSH_RELEASES.get(version))
-    if name == "claude-code":
-        if not re.fullmatch(EXACT_SEMVER, version):
-            raise ValueError("Claude Code version must be an exact X.Y.Z release")
-        return NpmRelease("@anthropic-ai/claude-code-linux-x64", version, CLAUDE_RELEASES.get(version))
-    release = openclaw.RELEASES.get(version)
-    return NpmRelease("openclaw", version, release.integrity if release else None,
-                      rebuild=release is None or release.rebuild)
-
-
 def default_root() -> Path:
+    custom = os.environ.get("HG_CONSOLE_HARNESS_INSTALL_ROOT")
+    if custom:
+        return Path(custom).expanduser().resolve()
     data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     return data_home / "harnessgrad" / "base-harnesses"
 
@@ -189,30 +95,6 @@ def _toolchain(root: Path) -> Path:
     return target
 
 
-def _check_locked_package(package: dict, name: str, version: str, expected: str | None) -> str:
-    integrity = package.get("integrity")
-    if expected is None:
-        filename = name.rsplit("/", 1)[-1]
-        url = f"https://registry.npmjs.org/{name}/-/{filename}-{version}.tgz"
-        matches = (package.get("resolved") == url and isinstance(integrity, str)
-                   and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity))
-    else:
-        matches = integrity == expected
-    if package.get("version") != version or not matches:
-        raise ValueError(f"npm lock does not match the published {name}@{version} package")
-    return integrity
-
-
-def _locked_integrity(lockfile: Path, release: NpmRelease) -> str:
-    packages = json.loads(lockfile.read_text())["packages"]
-    integrity = _check_locked_package(packages.get(f"node_modules/{release.package}", {}),
-                                      release.package, release.version, release.integrity)
-    if release.package == CODEX_PACKAGE:
-        _check_locked_package(packages.get(f"node_modules/{CODEX_NATIVE_PACKAGE}", {}),
-                              CODEX_PACKAGE, f"{release.version}-linux-x64", release.native_integrity)
-    return integrity
-
-
 def _install_package(instance: Path, node_root: Path, release: NpmRelease) -> Path:
     project = instance / "package"
     project.mkdir()
@@ -260,6 +142,13 @@ def _install_package(instance: Path, node_root: Path, release: NpmRelease) -> Pa
         if release.rebuild:
             run_npm("rebuild", str(project / "node_modules" / release.package))
     return lockfile
+
+
+def _publish_npm_runtime(path: Path, record: dict) -> None:
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if path.resolve() != path:
+        raise ValueError(f"invalid runtime receipt path: {path}")
+    atomic_json(path, record)
 
 
 def _existing(receipt_path: Path, release: NpmRelease) -> tuple[Path, dict]:
@@ -347,58 +236,70 @@ def _version_key(version: str) -> tuple:
 
 def verified_versions(name, mode=None):
     if name == "pi":
-        return pi.RELEASES if mode == "fixed" else pi.pi_runtime.SOURCE_RELEASES
+        return pi.RELEASES if mode != "editable" else pi.pi_runtime.SOURCE_RELEASES
     if name == "opencode":
-        return opencode.RELEASES if mode == "fixed" else opencode.SOURCE_RELEASES
+        return opencode.RELEASES if mode != "editable" else opencode.SOURCE_RELEASES
     return {"loop": loop.RELEASES, "openclaw": openclaw.RELEASES, "codex": CODEX_RELEASES,
             "claude-code": CLAUDE_RELEASES, "deepseek-harness": DSH_RELEASES, "oh-my-pi": omp.RELEASES,
             "hermes-agent": hermes.RELEASES}[name]
 
 
-def install_harness(name: str, version: str, root: Path, *, mode: str | None = None) -> Path:
+def install_harness(name: str, version: str, root: Path, *, mode: str | None = None,
+                    runtime_only: bool = False) -> Path:
+    """Install a fixed runtime by default. Editable source is always opt-in."""
+    if name not in LABELS:
+        raise ValueError(f"unknown base harness {name!r}")
     modes = installation_store.MODES.get(name, ())
+    if mode is not None and mode not in modes:
+        raise ValueError(f"{name} does not support --mode {mode}")
+    if modes:
+        mode = mode or modes[0]
+    if runtime_only and mode != "fixed":
+        raise ValueError("--runtime-only requires a fixed external harness")
     normalized_version = version.removeprefix("v")
-    if mode is None and len(modes) > 1:
-        verified_modes = (choice for choice in modes if normalized_version in verified_versions(name, choice))
-        mode = next(verified_modes, modes[0])
-    harness = _install_harness(name, version, root, mode=mode)
-    if modes and name != "codex":
-        installation_store.publish(root, name, normalized_version, mode or modes[0], harness)
+    options = {"runtime_only": True} if runtime_only else {}
+    harness = _install_harness(name, version, root, mode=mode, **options)
+    # Only experiment adapters belong in .launchable. Codex publishes while
+    # holding the installation lock to serialize adapter refreshes.
+    if modes and not runtime_only and name != "codex":
+        installation_store.publish(root, name, normalized_version, mode, harness)
     return harness
 
 
-def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -> Path:
-    if name not in LABELS:
-        raise ValueError(f"unknown base harness {name!r}")
-    if mode is not None and len(installation_store.MODES.get(name, ())) != 2:
-        raise ValueError("--mode is only supported for pi, opencode and hermes-agent")
+def _install_harness(name: str, version: str, root: Path, *, mode: str | None,
+                     runtime_only: bool = False) -> Path:
     if name == "loop":
         return loop.install(version, root)
+    options = {"runtime_only": True} if runtime_only else {}
     if name == "pi":
-        return pi.install(version, root, mode=mode, provision_node=_toolchain)
+        return pi.install(version, root, mode=mode, provision_node=_toolchain, **options)
     if name == "opencode":
-        return opencode.install(version, root, mode=mode)
+        return opencode.install(version, root, mode=mode, **options)
     if name == "oh-my-pi":
-        return omp.install(version, root)
+        return omp.install(version, root, **options)
     if name == "hermes-agent":
-        return hermes.install(version, root, mode=mode or "editable")
+        return hermes.install(version, root, mode=mode, **options)
+    return _install_npm(name, version, root, runtime_only=runtime_only)
+
+
+def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> Path:
     recipe = _recipe(name, version)
     if name == "codex":
         template = ROOT / "base_harness/codex"
         helper, source = codex._adapter, None
-        entrypoint, expected_version = "bin/codex.js", f"codex-cli {version}"
+        expected_version = f"codex-cli {version}"
     elif name == "deepseek-harness":
         template = dsh.TEMPLATE
         helper, source = dsh._helper, None
-        entrypoint, expected_version = "lib/bin.js", version
+        expected_version = version
     elif name == "claude-code":
         template = ROOT / "base_harness/claude-code"
         helper, source = claude._helper, None
-        entrypoint, expected_version = "claude", version
+        expected_version = version
     else:
         template = openclaw.TEMPLATE
         helper, source = openclaw._helper, openclaw.source_identity(version)
-        entrypoint, expected_version = "openclaw.mjs", version
+        expected_version = version
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError(f"{name} installation currently supports Linux x86-64")
     root = root.expanduser().resolve()
@@ -416,41 +317,72 @@ def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -
         receipt_path = release / "installation.json"
         if receipt_path.is_symlink():
             raise ValueError(f"{name} installation receipt must be an owned file: {receipt_path}")
-        node_root = _toolchain(root)
-        node = node_root / "bin/node"
-        launcher_path = Path("package/node_modules") / recipe.package / entrypoint
-        prefix = [] if name == "claude-code" else [str(node)]
+        launcher_path = npm_release.launcher(name, recipe)
         if source is None and recipe.integrity is None:
             print(f"Warning: {LABELS[name]} {version} is unverified. Trying its adapter.", file=sys.stderr)
+        native_path = release / platform.machine() / "runtime.json"
+        native = npm_release.read_runtime(native_path, name, recipe)
+        if runtime_only and native and name in ("codex", "claude-code"):
+            return release / native["instance"] / "package"
+        node_root = _toolchain(root)
+        node = node_root / "bin/node"
+        prefix = [] if name == "claude-code" else [str(node)]
+        if runtime_only and native:
+            return release / native["instance"] / "package"
+
         archived_receipt = None
         if receipt_path.exists():
             harness, receipt = _existing(receipt_path, recipe)
+            instance = harness.parent
+            if native and native["instance"] != instance.name:
+                # A process can exit between the two atomic writes when replacing
+                # an unverified OpenClaw installation. Only accept that transition
+                # if the previous active receipt was archived at its own instance.
+                archived = release / native["instance"] / receipt_path.name
+                if (source is None or native["verified"] or archived.resolve() != archived
+                        or not archived.is_file() or json.loads(archived.read_bytes()).get("instance") != native["instance"]):
+                    raise ValueError(f"{name} runtime and experiment adapter use different installations")
+                native = None
             record = helper(harness).resolve(harness, {})
-            argv = [*prefix, str(harness.parent / launcher_path)]
+            argv = [*prefix, str(instance / launcher_path)]
             _check_binding(record, argv, expected_version)
-            if source is None:
+            installed_source = record.get("source_identity")
+            if runtime_only or source is None or recipe.integrity is None or installed_source == source:
+                if native is None:
+                    payload = npm_release.runtime_record(name, recipe, instance)
+                    if source is not None and installed_source.get("verified") is False:
+                        payload["verified"] = False
+                    _publish_npm_runtime(native_path, payload)
+                if runtime_only:
+                    return instance / "package"
                 if name == "codex":
                     if _codex_template_needs_refresh(harness, template):
                         harness = _refresh_codex_template(template, harness, receipt_path, receipt,
                                                           argv, expected_version,
                                                           sandbox_only=recipe.integrity is None)
                     installation_store.publish(root, name, version, "fixed", harness)
-                return harness
-            installed_source = record["source_identity"]
-            if recipe.integrity is None or installed_source == source:
-                openclaw.warn_unverified(installed_source)
+                if source is not None:
+                    openclaw.warn_unverified(installed_source)
                 return harness
             if installed_source.get("verified") is not False or installed_source.get("upstream_commit") is not None:
                 raise ValueError(f"installed OpenClaw source identity differs from the verified release: {harness}")
-            archived_receipt = harness.parent / receipt_path.name
+            archived_receipt = instance / receipt_path.name
             print(f"Preparing a new verified OpenClaw {version} installation.", file=sys.stderr)
         if source is not None:
             openclaw.warn_unverified(source)
-        instance = Path(tempfile.mkdtemp(prefix="install-", dir=release))
+        # A previous runtime-only install already owns its npm tree. Binding a
+        # new adapter must neither download nor delete that tree on failure.
+        reuse = native is not None and archived_receipt is None
+        instance = release / native["instance"] if reuse else Path(tempfile.mkdtemp(prefix="install-", dir=release))
+        harness = instance / "harness"
+        if reuse and os.path.lexists(harness):
+            raise ValueError(f"unregistered experiment adapter at {harness}")
         try:
-            lockfile = _install_package(instance, node_root, recipe)
+            lockfile = instance / "package/package-lock.json" if reuse else _install_package(instance, node_root, recipe)
+            if runtime_only:
+                _publish_npm_runtime(native_path, npm_release.runtime_record(name, recipe, instance))
+                return instance / "package"
             launcher = instance / launcher_path
-            harness = instance / "harness"
             shutil.copytree(template, harness, ignore=shutil.ignore_patterns(*TEMPLATE_IGNORES))
             env = {"PATH": os.defpath}
             if name == "deepseek-harness":
@@ -464,10 +396,10 @@ def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -
                 record = openclaw.configure(harness, str(launcher), node=str(node),
                                              runtime_paths=(lockfile.parent,), env=env, version=version, warn=False)
             _check_binding(record, [*prefix, str(launcher)], expected_version)
-            receipt = {"schema": 1, "version": version, "node_version": NODE_VERSION,
-                       "npm_version": NPM_VERSION, "instance": instance.name,
-                       "package_integrity": _locked_integrity(lockfile, recipe),
-                       "lock_sha256": digest(lockfile), "manifest_sha256": digest(harness / "harness.json")}
+            payload = native if reuse else npm_release.runtime_record(name, recipe, instance)
+            receipt = {key: payload[key] for key in ("schema", "version", "node_version", "npm_version",
+                                                      "instance", "package_integrity", "lock_sha256")}
+            receipt["manifest_sha256"] = digest(harness / "harness.json")
             if archived_receipt is not None:
                 # Keep the original receipt when the active path is atomically replaced.
                 try:
@@ -476,9 +408,22 @@ def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -
                     if archived_receipt.is_symlink() or not archived_receipt.samefile(receipt_path):
                         raise ValueError(f"cannot preserve original OpenClaw receipt: {archived_receipt}")
             atomic_json(receipt_path, receipt)
+            if not reuse:
+                try:
+                    _publish_npm_runtime(native_path, payload)
+                except BaseException:
+                    # Do not leave a promoted adapter paired with the old runtime.
+                    if archived_receipt is not None:
+                        atomic_json(receipt_path, json.loads(archived_receipt.read_bytes()))
+                    else:
+                        receipt_path.unlink()
+                    raise
         except BaseException:
             if not receipt_path.exists() or json.loads(receipt_path.read_text()).get("instance") != instance.name:
-                shutil.rmtree(instance)
+                if reuse:
+                    shutil.rmtree(harness, ignore_errors=True)
+                else:
+                    shutil.rmtree(instance)
             raise
         if name == "codex":
             installation_store.publish(root, name, version, "fixed", harness)
@@ -488,7 +433,18 @@ def _install_harness(name: str, version: str, root: Path, *, mode: str | None) -
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="harnessgrad harness", description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("list", help="list verified harness versions")
+    show = actions.add_parser("list", help="list locally installed versions")
+    show.add_argument("--available", action="store_true", help="show verified releases available for installation")
+    info = actions.add_parser("info", help="show local runtime and adapter details")
+    info.add_argument("harness", choices=LABELS)
+    doctor = actions.add_parser("doctor", help="check local installation integrity")
+    doctor.add_argument("harness", choices=LABELS, nargs="?")
+    for command in (show, info, doctor):
+        command.add_argument("--install-root", type=Path, default=default_root())
+        command.add_argument("--json", action="store_true", help="print the local inventory as JSON")
+    for command in (info, doctor):
+        command.add_argument("--version", help="filter by exact installed version")
+        command.add_argument("--mode", choices=("fixed", "editable"))
     install = actions.add_parser("install", help="install and bind a harness version")
     catalogs = {"loop": loop.RELEASES, "openclaw": openclaw.RELEASES, "codex": CODEX_RELEASES,
                 "opencode": dict.fromkeys((*opencode.RELEASES, *opencode.SOURCE_RELEASES)),
@@ -496,12 +452,16 @@ def main(argv: list[str] | None = None) -> int:
                 "oh-my-pi": omp.RELEASES, "hermes-agent": hermes.RELEASES}
     install.add_argument("harness", choices=catalogs)
     install.add_argument("--version", help="exact release version (default: latest verified version)")
-    install.add_argument("--mode", choices=("editable", "fixed"),
-                         help="installation mode for Pi, OpenCode and Hermes Agent "
-                              "(default: editable unless the version is verified only for fixed)")
+    install.add_argument("--mode", choices=("fixed", "editable"),
+                         help="default: fixed. Pi, OpenCode and Hermes Agent also support editable source")
+    install.add_argument("--runtime-only", action="store_true",
+                         help="install only the fixed runtime, without preparing an experiment adapter")
     install.add_argument("--install-root", type=Path, default=default_root())
     args = parser.parse_args(argv)
-    if args.action == "list":
+    if args.action == "list" and args.available:
+        if args.json:
+            print(json.dumps({name: list(versions) for name, versions in catalogs.items()}))
+            return 0
         for name, releases in catalogs.items():
             for version in releases:
                 if name == "loop":
@@ -528,6 +488,11 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{name} {version} (Node.js {NODE_VERSION}, npm {NPM_VERSION}, Linux x86-64)")
         return 0
     try:
+        if args.action != "install":
+            from tools.harness_setup.inventory import report
+            return report(args.action, args.install_root.expanduser().resolve(), getattr(args, "harness", None),
+                          getattr(args, "version", None), getattr(args, "mode", None), as_json=args.json,
+                          verified_versions=verified_versions, version_key=_version_key)
         version = args.version
         if version is None:
             versions = verified_versions(args.harness, args.mode)
@@ -535,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
             name = LABELS[args.harness]
             print(f"Using latest verified {name} version {version} (--version omitted).", file=sys.stderr)
         mode = {"mode": args.mode} if args.mode is not None else {}
+        if args.runtime_only:
+            mode["runtime_only"] = True
         harness = install_harness(args.harness, version, args.install_root, **mode)
     except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError, subprocess.SubprocessError) as exc:
         print(f"{parser.prog}: {exc}", file=sys.stderr)

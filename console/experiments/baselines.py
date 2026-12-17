@@ -30,6 +30,8 @@ def binding(form, env, paths, argv, installation):
         from harnessgrad.execution.harness_validation import source_identity
         source = source_identity(paths.platform / 'base_harness' / form['harness'])['submission_sha256']
     config = {key: form.get(key) or '' for key in ('dataset', 'harness', 'harness_mode', 'harness_version')}
+    if installation:
+        config['harness_mode'] = installation['mode']
     config.update(sampling=form.get('sampling') or 'all', jobs=int(form['jobs']), trials=int(form['trials']),
                   task_backend=env['HG_AGENT_BACKEND'], task_model=env['HG_AGENT_MODEL'],
                   task_base_url=display_base_url(endpoint))
@@ -116,6 +118,11 @@ def measurement(point):
 
 def require_compatible(paths, run_id, current):
     record = _record(paths, run_id)
+    # Older clients could omit the mode. The installation digest already
+    # binds the actual mode, so only compare like-for-like installations.
+    if (record['config'].get('harness_mode') == '' and record.get('installation')
+            and record['installation'] == current.get('installation')):
+        current = {**current, 'config': {**current['config'], 'harness_mode': ''}}
     if record != current:
         raise BaselineRefused("Evaluation settings or Harness version changed. Run a new baseline.")
     if _result(paths, run_id, record)['status'] != 'ready':

@@ -274,8 +274,8 @@ def test_unverified_pi_source_records_both_release_pins(monkeypatch, capsys):
 
     with tempfile.TemporaryDirectory(prefix="hg-unverified-source-", dir=Path.home()) as directory:
         root = Path(directory)
-        harness = installer.install(version, root, provision_node=provision)
-        assert installer.install(version, root, provision_node=provision) == harness
+        harness = installer.install(version, root, mode="editable", provision_node=provision)
+        assert installer.install(version, root, mode="editable", provision_node=provision) == harness
         assert len(probes) == 1
         identity = npm_runtime.identity(harness)
         assert (identity["release_commit"], identity["source_archive_sha256"], identity["verified"]) == (
