@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { runnerImport } from 'vite';
 import type { ProcessTab } from './processView.ts';
 import type { Activity, Comparison, Run, Stage } from '../../../../../customization/contract';
+import type { Execution } from '../../../../../customization/src/project-contract';
+import type { DeliveryReport } from '../../../../../customization/src/delivery-contract';
 
 const { module: { default: CustomizationRun } } = await runnerImport<typeof import('./CustomizationRun')>(
   fileURLToPath(new URL('./CustomizationRun.tsx', import.meta.url)), {
@@ -58,6 +60,27 @@ test('history retains the actual target on process, overview and delivery screen
   }
   assert.match(render([], 'planning', true, { harness: 'pi' }), /Pi test/);
   assert.match(render([], 'planning', true), /Codex test/);
+});
+
+test('answer usage is separate from the customization total and identifies incomplete request coverage', () => {
+  const changes: Partial<Run> = { harness: 'opencode', usage: { calls: 1, input: 10, output: 13 } };
+  const actorUsage = { input: 117, output: 25, attempts: 3, reportedAttempts: 2, requests: 5, reportedRequests: 4 };
+  const html = render([], 'ready', true, { ...changes, actorUsage }, 'overview');
+  assert.match(html, /Customization total<\/th><td>—<\/td><td>1<\/td><td>10<\/td><td>13/);
+  assert.match(html, /Answer model · OpenCode/);
+  for (const value of ['Input tokens 117', 'Output tokens 25', 'Attempts reporting usage 2/3',
+    'Requests reporting usage 4/5', 'Partial usage', 'including failures', 'Reused answers are excluded']) {
+    assert.ok(html.includes(value), value);
+  }
+  const full = render([], 'ready', true, { ...changes,
+    actorUsage: { ...actorUsage, reportedAttempts: 3, reportedRequests: 5, output: 0 } }, 'overview');
+  assert.doesNotMatch(full, /Partial usage/);
+  assert.match(full, /Output tokens 0/);
+  for (const usage of [undefined, { ...actorUsage, reportedAttempts: 0, reportedRequests: 0, input: 0, output: 0 }]) {
+    const unknown = render([], 'ready', true, { ...changes, actorUsage: usage }, 'overview');
+    assert.match(unknown, /Token usage not reported/);
+    assert.doesNotMatch(unknown, /Input tokens 0|Output tokens 0/);
+  }
 });
 
 test('messages are available during work and waiting, while prior versions keep the history and continuation link', () => {
@@ -128,11 +151,11 @@ const acceptancePlan: NonNullable<Run['acceptance']> = {
 
 test('evaluation progress distinguishes groups, different inputs, repeat runs and estimated answer calls', () => {
   const html = render([], 'planning', true, { trialPlan });
-  for (const label of ['Evaluation plan', 'Public trials', '2 groups', '2/5', 'Pending verification 3', 'Extra repeats 1/4',
+  for (const label of ['Evaluation plan', 'Public trials', '2 groups', '2/5', 'Pending verification 3', 'Repeats counted 1/4',
     'Est. answer calls 12', 'Routine 3', 'Targeted 2', 'Paired comparison', 'Selected version only',
     'Check adjacent pairs', 'Compare leading zeros', 'Why added', 'One ID was truncated', 'Adjust tests in chat'])
     assert.ok(html.includes(label), label);
-  assert.match(html, /Sort<[^]*?Inputs measured 1\/3[^]*?IDs<[^]*?Inputs measured 1\/2/);
+  assert.match(html, /Sort<[^]*?Inputs counted 1\/3[^]*?IDs<[^]*?Inputs counted 1\/2/);
   assert.equal(html.match(/id="customization-message"/g)?.length, 1);
   assert.doesNotMatch(render([], 'ready', true, { trialPlan }), /Adjust tests in chat/);
   assert.doesNotMatch(render([], 'planning', true), /customization-case-plans/);
@@ -711,4 +734,137 @@ test('file-specific model evidence cites the requested artifact and never substi
   assert.match(html, /Line 1<[^]*?>file evidence<\/code>/);
   assert.match(html, /Line unavailable/);
   assert.doesNotMatch(html, /private extra|>chat text<\/code>/);
+});
+
+const execution: Execution = {
+  id: 'answer-1', scope: 'development', side: 'candidate', task: 'Sort IDs',
+  at: 1100, revision: 1, status: 'completed', version: 'version-1',
+  input: 'input-1', environment: 'test', components: 'skills-1',
+};
+
+test('a candidate answer is visible before its baseline and before grading across every tab', () => {
+  const row: Comparison = {
+    kind: 'development', source: 'agent', check: { ...graded.check, fileTask: { inputs: {}, outputs: { 'ids.csv': 'A' } } },
+    candidate: { output: '', artifacts: { 'ids.csv': 'A' }, durationMs: 1, skillRead: false },
+    executionIds: { candidate: execution.id, original: 'baseline' },
+  };
+  const changes: Partial<Run> = {
+    trialPlan: { ...trialPlan, progress: { planned: 2, plannedCalls: 5, plannedRepeats: 1, measuredRepeats: 0, measured: 0, remaining: 2 } },
+    selectedAttempt: 1, comparisons: [row], executionHistory: [execution,
+      { ...execution, side: 'original', id: 'baseline', status: 'running' }],
+  };
+  for (const tab of ['overview', 'process', 'experiments', 'diagnosis', 'acceptance', 'versions', 'delivery'] as const) {
+    const html = render([], 'comparing', true, changes, tab);
+    assert.match(html, /Est. answer calls 5/);
+    assert.match(html, /Starting version 0\/1[^]*?Running 1[^]*?Revision 1 1\/1/);
+    assert.doesNotMatch(html, /Not tested 1|No answer recorded|Missing file|No matching public answer|[0-9]+ missing|Passed among graded/);
+    if (tab === 'experiments') assert.match(html, /Candidate answered · awaiting baseline/);
+  }
+});
+
+test('diagnostics group linked attempts only, suppress nested errors and preserve separate tool failures', () => {
+  const failed: Execution = {
+    ...execution, operationId: 'action', status: 'failed', reason: 'Clock interrupted', failureOrigin: 'platform',
+    trace: { source: 'pi', capture: 'partial', gaps: ['No raw output'], reads: [{ component: 'timezone', status: 'notObserved' }],
+      calls: [{ id: 1, kind: 'python', status: 'failed', command: 'python3', exitCode: 1, line: 3,
+        issue: 'MissingTimezone', component: 'timezone', entry: 'scripts/time.py' }] },
+  };
+  const restored: Execution = { ...execution, id: 'second', retryOf: failed.id,
+    receipt: { operationId: 'task-op', sessionId: 'session', attemptId: 'second', requestDigest: 'req',
+      evidenceDigest: 'evidence', version: 'v1', complete: true, cleanupPending: false } };
+  const changes: Partial<Run> = { executionHistory: [failed, restored,
+    { ...failed, id: 'unrelated', operationId: undefined, status: 'completed', reason: undefined },
+    { ...failed, id: 'private', scope: 'validation', task: 'Private validation', reason: 'Private reason' }],
+    steps: [{ tool: 'prepare_trial', id: 'parent', startedAt: 1, summary: 'Prepare', outcome: 'error' }],
+  };
+  const activities: Activity[] = [
+    { at: 1100, role: 'candidate', text: 'Attempt failed', trace: { operationId: 'action', stepId: 'parent', state: 'failed' } },
+    { at: 1101, role: 'candidate', text: 'Request failed', trace: { operationId: 'child', parentId: 'action', state: 'failed' } },
+  ];
+  const html = render(activities, 'improving', true, changes, 'diagnosis');
+  assert.match(html, /All issues 2[^]*?Unresolved 1[^]*?Recovered 1/);
+  assert.match(html, /First attempt[^]*?Clock interrupted[^]*?Retry 1[^]*?Workspace evidence complete/);
+  assert.match(html, /Partial call history 1[^]*?No raw output[^]*?Not observed/);
+  assert.match(html, /timezone\/scripts\/time.py#3/);
+  assert.doesNotMatch(html, /Private validation|Private reason/);
+  const continuing = render([], 'improving', true, { executionHistory: [failed, { ...restored, status: 'running' }] }, 'diagnosis');
+  assert.match(continuing, /In progress 1/);
+  assert.doesNotMatch(continuing, /Recovered 1/);
+  const separate = render([], 'improving', true, { executionHistory: [failed, { ...restored, version: 'other' }] }, 'diagnosis');
+  assert.match(separate, /Unresolved 1/);
+  assert.doesNotMatch(separate, /Recovered 1/);
+  const privateHistory = render([], 'ready', true, { executionHistory: [{ ...failed, scope: 'validation' }] }, 'experiments');
+  assert.doesNotMatch(privateHistory, /MissingTimezone|No raw output|scripts\/time.py/);
+});
+
+test('request failures are grouped by their own answer attempt, independently of the final run status', () => {
+  const changes: Partial<Run> = { executionHistory: [{ ...execution, operationId: 'attempt' }] };
+  const events: Activity[] = [
+    { at: 1100, role: 'candidate', text: 'Start', trace: { operationId: 'attempt', state: 'started' } },
+    { at: 1101, role: 'candidate', text: 'First', trace: { operationId: 'one', parentId: 'attempt', request: 1, state: 'failed' } },
+    { at: 1102, role: 'candidate', text: 'Second', trace: { operationId: 'two', parentId: 'attempt', request: 2, state: 'failed' } },
+    { at: 1103, role: 'candidate', text: 'Third', trace: { operationId: 'three', parentId: 'attempt', request: 3, state: 'completed' } },
+    { at: 1104, role: 'candidate', text: 'Done', trace: { operationId: 'attempt', state: 'completed' } },
+  ];
+  const html = render(events, 'failed', true, { ...changes, error: 'Delivery failed' }, 'diagnosis');
+  assert.match(html, /All issues 2[^]*?Blocked 1[^]*?Recovered 1/);
+  assert.match(html, /Failed model requests 2/);
+  assert.doesNotMatch(html, /Unresolved 1/);
+  const waiting = render([], 'waiting', true, { question: 'Choose a time zone' }, 'diagnosis');
+  assert.match(waiting, /Needs your input 1[^]*?Choose a time zone/);
+});
+
+test('controls and per-condition changes retain their own scope, including a passing but non-discriminating case', () => {
+  const acceptance: Run['acceptance'] = {
+    ...acceptancePlan, casePlan: undefined,
+    basis: { at: 1100, purpose: 'final', conditions: ['Order'], objectives: ['Sort stations'], tradeoffs: [] },
+    conditions: [{ id: 'C1', method: 'Compare IDs', requirement: 'Sort', description: 'Station order', status: 'passed',
+      comparison: { fixed: [1], regressed: [2], unchanged: [], unknown: [] },
+      contrasts: [{ comparison: 1, status: 'indistinguishable' }, { comparison: 2, status: 'joint' }] }],
+  };
+  const comparisons: Comparison[] = [
+    { ...graded, usedInReview: [2], kind: 'validation', grading: { ...graded.grading!,
+      methods: [{ ...criterion, reads: ['artifacts:table.csv'] }],
+      checks: [{ ...graded.grading!.checks[0], source: 'reviewer', triggered: ['order', 'scale'], joint: true }] } },
+    { ...graded, kind: 'validation' },
+  ];
+  const changes = { comparisons, acceptance };
+  const html = render([], 'ready', true, changes, 'acceptance');
+  assert.match(html, /Final review[^]*?Sort stations/);
+  assert.match(html, /Fixed[^]*?Case 1[^]*?Regressed[^]*?Case 2/);
+  assert.match(html, /Correct and faulty behaviors look identical[^]*?Joint check only/);
+  assert.match(render([], 'ready', true, changes), /Limits of the control checks 1[^]*?Station order/);
+  const results = render([], 'ready', true, changes, 'experiments');
+  assert.match(results, /Regression only[^]*?Prior review rounds 2/);
+  assert.match(results, /Accessible evidence[^]*?artifacts:table.csv[^]*?Reviewer control[^]*?order, scale[^]*?Joint check/);
+  for (const tab of ['overview', 'experiments', 'acceptance', 'diagnosis'] as const)
+    assert.doesNotMatch(render([], 'paused', true, changes, tab), /Station order|Sort stations|Joint check|artifacts:table.csv/);
+});
+
+test('business replay and actual tool verification are separate, with explicit export choices and no silent fallback', () => {
+  const pass = { status: 'pass' as const, detail: 'Verified' };
+  const permissions = { status: 'uncertain' as const, detail: 'No permission probe' };
+  const tools = { status: 'fail' as const, detail: 'Tool returned wrong file' };
+  const report: DeliveryReport = {
+    format: 'lightweight', target: { harness: 'codex', version: '1.0.0', platform: 'linux', arch: 'x64' },
+    formats: [{ format: 'lightweight', available: true, reason: 'External Python' },
+      { format: 'environment', available: false, reason: 'No runtime rights' },
+      { format: 'standalone', available: false, reason: 'No redistribution rights' }],
+    build: pass, install: pass, remove: pass, permissions, tools, task: pass, terminal: pass,
+    entries: [{ component: 'ids', entry: 'scripts/main.py', kind: 'python', tool: tools, permissions }],
+  };
+  const failure = render([], 'failed', true, { delivery: { report } }, 'delivery');
+  assert.match(failure, /Delivery check failed/);
+  assert.match(failure, /data-check="tools" data-status="fail"[^]*?data-check="task" data-status="pass"/);
+  assert.match(failure, /Tool returned wrong file[^]*?ids\/scripts\/main.py/);
+  assert.match(failure, /download\?format=report/);
+  assert.doesNotMatch(failure, /format=lightweight|Reinstall verified/);
+  const prepared = render([], 'ready', true, {
+    downloadUrl: '/api/customization/runs/fixture/download?projectId=a%2Bb',
+    delivery: { report: { ...report, tools: pass, entries: [] } },
+  }, 'delivery');
+  assert.match(prepared, /projectId=a%2Bb&amp;format=lightweight/);
+  assert.match(prepared, /projectId=a%2Bb&amp;format=report/);
+  assert.match(prepared, /No runtime rights[^]*?No redistribution rights/);
+  assert.doesNotMatch(prepared, /format=environment|format=standalone|Reinstall verified/);
 });

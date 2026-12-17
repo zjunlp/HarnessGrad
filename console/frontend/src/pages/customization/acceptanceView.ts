@@ -14,7 +14,7 @@ function requirementKey(item: AcceptanceCondition | NonNullable<Run['coverage']>
 export function evidenceScope(row: Comparison, number: number, coverage: Run['coverage'],
   requirement?: string | AcceptanceCondition, title?: string) {
   if (row.kind === 'development') return 'public';
-  if (row.source === 'history') return 'replay';
+  if (row.source === 'history' || row.usedInReview?.length) return 'replay';
   if (row.kind !== 'validation') return 'other';
   if (row.review?.status === 'overlap') return 'replay';
   if (row.review && row.review.status !== 'accept') return 'other';

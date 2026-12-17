@@ -15,8 +15,10 @@ import { ConditionStatus } from './CustomizationAcceptance';
 import { CustomizationAnalysis } from './CustomizationAnalysis';
 import { CustomizationFindings } from './CustomizationFindings';
 import { RunConversation, type SendMessage } from './RunConversation';
-import { CasePlans } from './CasePlans';
+import { AnswerProgress, CasePlans } from './CasePlans';
 import { ExecutionHistory, RunAssessment } from './RunAssessment';
+import { DeliverySummary, PackageOptions } from './DeliveryReport';
+import { Diagnosis } from './Diagnosis';
 import DiscoverySource from './DiscoverySource';
 import { listingUrl, providerName } from './discovery';
 import { providers } from '../../../../../customization/src/discovery-contract';
@@ -85,7 +87,7 @@ function Progress({ run, control, pending, controlError }: Pick<RunProps, 'run' 
         </span>
       </div>
       <Elapsed run={run} />
-      {run.stage === 'ready' && run.restored !== undefined && <span className="text-xs text-muted">
+      {run.stage === 'ready' && run.restored !== undefined && !run.delivery?.report && <span className="text-xs text-muted">
         {run.restored ? t('Reinstall verified', '重装已核实') : t('Reinstall unverified', '重装未核实')}
       </span>}
       {active && <div className="ms-auto flex items-center gap-2">
@@ -268,14 +270,14 @@ function Decision({ run }: { run: Run }) {
   </section>;
 }
 
-function CaseCounts({ counts, notPlanned }: { counts: ReturnType<typeof trialScores>; notPlanned?: number }) {
+function CaseCounts({ counts, notPlanned, active }: { counts: ReturnType<typeof trialScores>; notPlanned?: number; active: boolean }) {
   const { t } = useI18n();
   return <td className="py-2 align-top">
     <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
       {!!counts.passed && <span className="text-ok">{t('Passed', '通过')} {counts.passed}</span>}
       {!!counts.failed && <span className="text-bad">{t('Failed', '未通过')} {counts.failed}</span>}
       {!!counts.unresolved && <span className="text-warn">{t('Unverified', '未核实')} {counts.unresolved}</span>}
-      {!!counts.missing && <span className="text-muted">{t('Not tested', '未测')} {counts.missing}</span>}
+      {!!counts.missing && <span className="text-muted">{active ? t('Awaiting answers', '等待答卷') : t('Not tested', '未测')} {counts.missing}</span>}
       {!!counts.excluded && <span className="text-muted">{t('Excluded', '不计分')} {counts.excluded}</span>}
       {!!notPlanned && <span className="text-muted">{t('Not planned', '未安排')} {notPlanned}</span>}
     </div>
@@ -292,7 +294,7 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group)!.push(item);
   }
-  const candidate = run.stage !== 'unchanged' || rows.some(({ row }) => row.candidate);
+  const candidate = !!run.selectedAttempt || !!run.skills || rows.some(({ row }) => row.candidate || row.executionIds?.candidate);
   return <table className="w-full table-fixed text-start text-sm" aria-label={t('Case results by source', '按来源统计用例结果')}>
     <thead className="text-xs text-muted">
       <tr>
@@ -312,8 +314,8 @@ function CaseSummary({ run, onCase }: Pick<Inspect, 'run' | 'onCase'>) {
             {caseGroupLabel(group, t)} {items.length}
           </button>
         </th>
-        <CaseCounts counts={trialScores(baseline, 'original')} notPlanned={cases.length - baseline.length} />
-        {candidate && <CaseCounts counts={trialScores(cases)} />}
+        <CaseCounts counts={trialScores(baseline, 'original')} notPlanned={cases.length - baseline.length} active={!finished(run.stage)} />
+        {candidate && <CaseCounts counts={trialScores(cases)} active={!finished(run.stage)} />}
       </tr>;
     })}</tbody>
   </table>;
@@ -324,6 +326,7 @@ function Overview({ run, onCase, onTab, onOpen }: Inspect) {
   const complete = reviewComplete(run.stage, run.acceptance);
   const conditions = complete && run.acceptance?.status === 'completed' ? run.acceptance.conditions : undefined;
   const concerns = conditions?.filter(c => c.status !== 'passed');
+  const gaps = conditions?.filter(c => c.contrasts?.some(item => item.status !== 'verified'));
   const failed = concerns?.filter(c => c.status === 'failed').length ?? 0;
   const count = conditions?.length ?? run.acceptance?.progress?.conditions;
   const explanation = run.steps?.find(item => item.understanding)?.understanding;
@@ -348,6 +351,16 @@ function Overview({ run, onCase, onTab, onOpen }: Inspect) {
       </>}
     </div>
     <CaseSummary run={run} onCase={onCase} />
+    {run.delivery?.report && <DeliverySummary report={run.delivery.report} open={() => onTab('delivery')} />}
+    {!!gaps?.length && <section className="grid gap-1 border-t border-line pt-3">
+      <button type="button" className="justify-self-start text-start font-medium text-accent-ink hover:underline"
+        onClick={() => onTab('acceptance')}>
+        {t('Limits of the control checks', '反例识别仍有限制')} {gaps.length} ↗
+      </button>
+      <p className="text-xs text-warn">{gaps[0].description || gaps[0].requirement} · {t(
+        'At least one input did not independently verify that this error would be caught.',
+        '至少有一份输入尚不能单独证明这项错误会被识别。')}</p>
+    </section>}
     {!!concerns?.length && <details className="customization-goal-details">
       <summary className="text-warn">{t('Conditions to review', '待复核的条件')} {concerns.length}</summary>
       <ul className="mt-2 grid list-disc gap-2 ps-5">
@@ -387,6 +400,7 @@ function Delivery({ run, onOpen }: Pick<Inspect, 'run' | 'onOpen'>) {
     {(run.stage === 'ready' || run.delivery) && <p className="text-muted">
       {t('Target harness', '目标底座')} {runHarnessLabel(run)}
     </p>}
+    <PackageOptions run={run} />
     {run.stage === 'unchanged' ? <p>{t('The starting version was retained. No new package was generated.', '本次保留起始版本，没有生成新包。')}</p>
       : run.stage === 'ready' ? <>
         <h3 className="font-semibold">{t('Packaged components', '交付组件')} {skills.length}</h3>
@@ -443,6 +457,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
   const tabs: [ProcessTab, string][] = [
     ['overview', t('Overview', '概览')], ['process', t('Process', '定制过程')],
     ['versions', t('Plugins & revisions', '插件与版本')], ['experiments', t('Experiments & results', '实验与评测')],
+    ['diagnosis', t('Diagnostics', '诊断')],
     ['acceptance', t('Acceptance', '需求验收')], ['delivery', t('Delivery', '交付')],
   ];
   const inspect: Inspect = {
@@ -485,7 +500,9 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
                 : retained ? t('Use original', '选用原版') : t('Adopt version', '选用此版')}
             </button>}
           </Tooltip>}
-          {download && <a className="btn btn--primary" id="customization-download" href={download} download>
+          {download && run.delivery?.report && tab !== 'delivery' && <button type="button"
+            className="btn btn--primary" onClick={() => browse('delivery')}>{t('Export package', '导出交付包')}</button>}
+          {download && !run.delivery?.report && <a className="btn btn--primary" id="customization-download" href={download} download>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
               strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M8 2v8m-3-3 3 3 3-3M2.5 10.5v2A1 1 0 0 0 3.5 13.5h9a1 1 0 0 0 1-1v-2" />
@@ -522,6 +539,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
         <Progress run={run} {...progress} />
       </div>
       <CasePlans run={run} />
+      <AnswerProgress run={run} />
       <RunConversation key={run.id} run={run} sendMessage={sendMessage} />
     </div>
 
@@ -545,6 +563,7 @@ export default function CustomizationRun({ run, initialTab, onCreated, activate,
         <CustomizationFindings run={run} />
       </>}
       {key === 'versions' && tab === key && <CustomizationVersions {...inspect} />}
+      {key === 'diagnosis' && tab === key && <Diagnosis {...inspect} />}
       {key === 'experiments' && tab === key && <>
         <RunAssessment run={run} />
         <ExecutionHistory run={run} />

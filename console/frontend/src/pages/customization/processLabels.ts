@@ -52,6 +52,7 @@ export function activityLabels(t: Translate, run: Run) {
     inspect_research: t('Check source access', '核对查阅记录'),
     inspect_citation: t('Verify a citation', '核查引用'),
     inspect_execution: t('Inspect an answer', '核查答卷及执行过程'),
+    inspect_trial_execution: t('Inspect a public execution', '查看公开试用执行记录'),
     acceptance_state: t('Check progress', '查看验收进度'),
     save_note: t('Save a note', '保存验收笔记'),
     record_assessment: t('Record findings', '保存验收意见'),

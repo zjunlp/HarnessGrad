@@ -38,7 +38,7 @@ function Contrast({ contrast }: { contrast: ProbeContrast }) {
   </dl>;
 }
 
-export function CustomizationAnalysis({ run }: { run: Run }) {
+export function CustomizationAnalysis({ run, onOpen }: { run: Run; onOpen?: (revision: number) => void }) {
   const { t } = useI18n();
   const attempts = run.attempts ?? [];
   const probes = run.diagnosticProbes ?? [];
@@ -100,6 +100,8 @@ export function CustomizationAnalysis({ run }: { run: Run }) {
           </p>
           <p><span className="me-2 text-xs text-muted">{t('Possible cause', '可能原因')}</span>{hypothesis.cause}</p>
           <p><span className="me-2 text-xs text-muted">{t('Prediction', '可验证的预测')}</span>{hypothesis.prediction}</p>
+          {onOpen && <button type="button" className="justify-self-start text-start text-accent-ink hover:underline" onClick={() => onOpen(candidate)}>
+            {t('View changes', '查看改动')} · {attempts[candidate - 1].changes.join(t(', ', '、'))}</button>}
         </div>)}
       </section>}
 

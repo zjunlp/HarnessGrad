@@ -1,7 +1,7 @@
 import type { Activity, AgentStep, ResearchJob, Run, Work } from '../../../../../customization/contract';
 import { finished } from './customizationState.ts';
 
-export type ProcessTab = 'overview' | 'process' | 'versions' | 'experiments' | 'acceptance' | 'delivery';
+export type ProcessTab = 'overview' | 'process' | 'versions' | 'experiments' | 'diagnosis' | 'acceptance' | 'delivery';
 export type ProcessItem = {
   id: string;
   at: number;

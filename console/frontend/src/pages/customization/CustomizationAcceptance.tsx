@@ -13,6 +13,7 @@ import { SavedPassage, SourceLink } from './CustomizationFindings';
 import { evidenceScope, groupEvidence } from './acceptanceView';
 import { caseId, reviewComplete, showCase } from './caseLinks';
 import { AcceptancePlan } from './CasePlans';
+import { changeLabels } from './RunAssessment';
 import { runsPath } from './service';
 
 type Props = { run: Run; space: AcceptanceSpace; round?: number; standalone?: boolean };
@@ -55,7 +56,13 @@ function ProgressCounts({ space, compact = false }: { space: AcceptanceSpace; co
     {progress.reviewedCases != null && <span>{t('Case review passed', '验题通过')} {progress.reviewedCases}</span>}
     {progress.rejectedDrafts != null && (!compact || progress.rejectedDrafts > 0) &&
       <span>{t('Drafts returned', '退回题稿')} {progress.rejectedDrafts}</span>}
-    {progress.executedCases != null && <span>{t('Answers received', '已收到答卷')} {progress.executedCases}</span>}
+    {progress.answers ? <span>
+      {t('Answers received', '已收到答卷')} · {t('Baseline', '起始版')} {progress.answers.original}
+      {space.candidate > 0 && t(' · Revision ' + space.candidate + ' received ' + progress.answers.candidate,
+        ' · 候选第 ' + space.candidate + ' 版 ' + progress.answers.candidate)}
+    </span> : progress.executedCases != null && <span>{t('Answers received', '已收到答卷')} {progress.executedCases}
+      {progress.executedCases > 0 && (space.candidate ? t(' · Revision ' + space.candidate, ' · 候选第 ' + space.candidate + ' 版')
+        : t(' · Baseline', ' · 起始版'))}</span>}
     {progress.gradedCases != null && <span>{t('Cases graded', '已判定用例')} {progress.gradedCases}</span>}
     {!compact && <span>{t('Evidence records', '依据记录')} {progress.proofs}</span>}
     {progress.lastKind && <span>{t('Latest check', '最近核对')} / {evidenceLabel(progress.lastKind, t)}</span>}
@@ -246,13 +253,47 @@ export function ConditionStatus({ status, deferred }: { status: AcceptanceCondit
     (status === 'passed' ? 'text-ok' : status === 'failed' ? 'text-bad' : 'text-warn')}>{label}</span>;
 }
 
+function ConditionChanges({ condition, run, round }: Pick<Props, 'run' | 'round'> & { condition: AcceptanceCondition }) {
+  const { t } = useI18n();
+  const changes = condition.comparison;
+  if (!changes && !condition.contrasts?.length) return null;
+  const report = round ? run.rounds?.[round - 1] : run;
+  const labels = changeLabels(t);
+  return <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
+    {changes && (Object.keys(labels) as (keyof typeof labels)[]).map(key => !!changes[key]?.length && <div key={key}
+      className="flex flex-wrap gap-x-2 gap-y-1">
+      <strong className={key === 'regressed' ? 'text-bad' : key === 'unknown' ? 'text-warn' : 'font-medium'}>{labels[key]}</strong>
+      {changes[key].map(number => report?.comparisons?.[number - 1] ?
+        <button key={number} type="button" className="text-accent-ink hover:underline"
+          aria-controls={caseId(number, round)} onClick={() => showCase(caseId(number, round))}>
+          {t('Case ', '用例 ')}{number}
+        </button> : <span key={number}>{t('Unavailable', '记录不可用')}</span>)}
+    </div>)}
+    {condition.contrasts?.map(({ comparison, status }) => <div key={comparison} className="flex w-full flex-wrap gap-x-2">
+      <span>{t('Control', '反例检查')}</span>
+      {report?.comparisons?.[comparison - 1] && <button type="button" className="text-accent-ink hover:underline"
+        aria-controls={caseId(comparison, round)} onClick={() => showCase(caseId(comparison, round))}>
+        {t('Case ', '用例 ')}{comparison}
+      </button>}
+      <span className={status === 'verified' ? 'text-ok' : 'text-warn'}>{{
+        verified: t('Target criterion verified', '目标判项已单独验证'),
+        joint: t('Joint check only', '只能联合验证'),
+        indistinguishable: t('Correct and faulty behaviors look identical on this input', '该输入无法区分正确与错误行为'),
+        unverified: t('Discriminating power unknown', '尚未验证能否识别此错误'),
+      }[status]}</span>
+    </div>)}
+  </div>;
+}
+
 export function CustomizationAcceptance({ run, space, round, standalone }: Props) {
   const { t } = useI18n();
   const [attentionOnly, setAttentionOnly] = useState(false);
   // Keep all free-form evidence out of the DOM until revision is over,
   // including evidence from previous rounds and collapsed sections.
   const results = reviewComplete(run.stage) && space.status === 'completed' ? groupEvidence(space) : undefined;
-  const mixed = results && results.passed > 0 && results.passed < space.conditions.length;
+  const attention = (condition: AcceptanceCondition) => condition.status !== 'passed' || !!condition.comparison?.regressed.length ||
+    !!condition.contrasts?.some(item => item.status !== 'verified');
+  const mixed = results && space.conditions.some(attention) && space.conditions.some(item => !attention(item));
   const progress = space.progress;
   const kind = {
     behavior: t('Behavior', '实际表现'), artifact: t('Deliverable', '交付文件'),
@@ -288,6 +329,19 @@ export function CustomizationAcceptance({ run, space, round, standalone }: Props
         <p className="text-xs text-muted">{t('Validation inputs and evidence stay private until the run is complete.',
           '运行完成后可查看验收用例和核对依据。')}</p>
       </> : <>
+        {space.basis && <details className="customization-goal-details text-xs">
+          <summary className="text-accent-ink">{space.basis.purpose === 'final'
+            ? t('Final review · no feedback during selection', '终审 · 选版期间不反馈')
+            : t('Diagnostic review · feedback permitted', '诊断验收 · 允许反馈')}</summary>
+          <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+            {(['conditions', 'objectives', 'tradeoffs'] as const).map(key => !!space.basis?.[key].length &&
+              <div className="contents" key={key}>
+                <dt className="text-muted">{{ conditions: t('Conditions', '条件'), objectives: t('Objectives', '目标'),
+                  tradeoffs: t('Trade-offs', '取舍') }[key]}</dt>
+                <dd className="whitespace-pre-wrap">{space.basis[key].join('\n')}</dd>
+              </div>)}
+          </dl>
+        </details>}
         {space.summary && space.summary !== run.conclusion && <p className="whitespace-pre-wrap">{space.summary}</p>}
         <CaseDesign run={run} space={space} round={round} />
         {space.deferred && space.deferred.length > 0 && <p className="text-muted">{t(
@@ -297,10 +351,10 @@ export function CustomizationAcceptance({ run, space, round, standalone }: Props
         {!space.conditions.length && <p className="text-warn">{t('No conditions recorded.', '尚未记录验收条件。')}</p>}
         {mixed && <label className="flex w-fit cursor-pointer items-center gap-2 text-xs">
           <input type="checkbox" checked={attentionOnly} onChange={event => setAttentionOnly(event.currentTarget.checked)} />
-          {t('Show only failed or unresolved conditions', '只看未通过或待确认的条件')}
+          {t('Show only failures or evidence gaps', '只看未通过或证据不足的条件')}
         </label>}
         {[...results.requirements].map(([key, group]) => {
-          const checks = mixed && attentionOnly ? group.filter(item => item.condition.status !== 'passed') : group;
+          const checks = mixed && attentionOnly ? group.filter(item => attention(item.condition)) : group;
           if (!checks.length) return null;
           const { requirement } = checks[0].condition;
           return <section className="grid min-w-0 gap-2 border-t border-line py-2" key={key}>
@@ -320,6 +374,7 @@ export function CustomizationAcceptance({ run, space, round, standalone }: Props
                   <span className="me-2 text-xs">{condition.kind ? kind[condition.kind] : t('Method', '核对方式')}</span>{condition.method}
                 </p>
                 {condition.reason && <p className="whitespace-pre-wrap">{condition.reason}</p>}
+                <ConditionChanges condition={condition} run={run} round={round} />
                 {condition.stopReason && <p className="whitespace-pre-wrap text-muted">
                   <span className="me-2 text-xs">{t('Why testing stopped', '停止补测原因')}</span>{condition.stopReason}
                 </p>}

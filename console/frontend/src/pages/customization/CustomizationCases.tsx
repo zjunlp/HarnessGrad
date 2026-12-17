@@ -19,6 +19,7 @@ import { ScoringDetails } from './ScoringDetails';
 import { RegradeCase } from './RegradeCase';
 import { MetricChanges } from './MetricChanges';
 import { ExecutionDetails } from './RunAssessment';
+import { DeliveryEvidence, deliveryBlocked } from './DeliveryReport';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -34,12 +35,12 @@ export function caseGroupLabel(group: ReturnType<typeof caseGroup>, t: Translate
   }[group];
 }
 
-function ReviewNote({ row }: { row: Comparison }) {
+function ReviewNote({ row, confirmed }: { row: Comparison; confirmed: boolean }) {
   const { t } = useI18n();
   const { review } = row;
   if (!review) return null;
   const showCoverage = row.kind === 'validation' && row.source !== 'history';
-  const independent = review.independentCoverage?.filter(item => review.status === 'accept' && !invalidFor(row, item));
+  const independent = review.independentCoverage?.filter(item => confirmed && review.status === 'accept' && !row.usedInReview?.length && !invalidFor(row, item));
   const label = {
     accept: t('Case review passed', '审题通过'),
     revise: t('Case needs revision', '审题要求修改'),
@@ -93,7 +94,9 @@ function Outcome({ row, active, originalOnly }: { row: Comparison; active: boole
   if (outcome === 'bothPass') return <span>{t('Both pass', '均通过')}</span>;
   if (outcome === 'bothFail') return <span className="text-bad">{t('Both fail', '均未通过')}</span>;
   if (active && ((!row.original && !row.candidateOnly) || (!row.candidate && !originalOnly)))
-    return <span>{t('Pending', '等待结果')}</span>;
+    return <span>{row.candidate ? t('Candidate answered · awaiting baseline', '候选已答 · 等待起始版')
+      : row.original ? t('Baseline answered · awaiting candidate', '起始版已答 · 等待候选')
+      : t('Pending', '等待结果')}</span>;
   if (!row.original && !row.candidate) return <span>{t('Not run', '未测')}</span>;
   if (!row.candidate && row.originalVerdict)
     return <span>{t('Baseline', '对照')} {verdictLabel(score(row, row.originalVerdict) ?? 'uncertain', t)}</span>;
@@ -159,6 +162,11 @@ export function AnswerBody({ answer, verdict, id, skills, original = false, reas
     </div>}
     <div className="flex flex-wrap items-start justify-between gap-x-2">
       <Execution answer={answer} skills={skills} />
+      {answer.usage && answer.usage.reportedRequests > 0 && <span className="mt-2 text-xs text-muted tabular-nums">
+        {t('Input tokens', '输入 token')} {answer.usage.input.toLocaleString(language)} ·{' '}
+        {t('Output tokens', '输出 token')} {answer.usage.output.toLocaleString(language)} ·{' '}
+        {t('Requests reporting usage', '已上报用量的请求')} {answer.usage.reportedRequests}/{answer.usage.requests}
+      </span>}
       <span className="mt-2 ms-auto text-xs text-muted tabular-nums">
         <Copyable value={answer.output} label={original ? t('Copy original answer', '复制原版回答') : t('Copy candidate answer', '复制候选回答')}>
           {(answer.durationMs / 1000).toLocaleString(language, { maximumFractionDigits: 1 })}{t('s', ' 秒')}
@@ -173,8 +181,11 @@ function RepeatResult({ run, row, skills, round, number }: {
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const running = !round && !finished(run.stage) && run.executionHistory?.some(entry =>
+    entry.status === 'running' && entry.id === row.executionIds?.[entry.side]);
   return <details className="min-w-0 border-t border-line py-2" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{t('Repeat ', '复测 ')}{number} · <Outcome row={row} active={false} originalOnly={!row.candidate} /></summary>
+    <summary>{t('Repeat ', '复测 ')}{number} · {running
+      ? t('Running', '作答中') : <Outcome row={row} active={false} originalOnly={!row.candidate} />}</summary>
     {open && (row.original || row.candidate
       ? <Pair run={run} row={{ ...row, repetitions: undefined, candidateOnly: !row.original }} skills={skills} archived round={round} />
       : row.error && <p className="error">{row.error}</p>)}
@@ -188,7 +199,8 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
   revisions?: { before: string; after: string; beforeSkills?: Skill[] };
 }) {
   const { t } = useI18n();
-  const released = reviewComplete(run.stage, round ? run.rounds?.[round - 1]?.acceptance : run.acceptance);
+  const report = round ? run.rounds?.[round - 1] : run;
+  const released = reviewComplete(run.stage, report?.acceptance);
   if (row?.kind === 'validation' && !released) return null;
   const ablation = row?.kind === 'ablation' || Boolean(run.omitSkill || run.variant);
   const prompt = row ? row.check.prompt : run.trial;
@@ -226,6 +238,9 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
         {t('Plan group', '计划分组')} <code>{row.planId}</code>
       </span>}
       {candidateOnly && !delivery && <span className="text-xs text-muted">{t('Selected version only', '仅选定版')}</span>}
+      {released && !!row?.usedInReview?.length && <span className="text-xs text-warn">
+        {t('Regression only. Prior review rounds', '本次仅作回归验证，曾用于验收轮次')} {row.usedInReview.join(t(', ', '、'))}
+      </span>}
       {row && <span className="text-xs text-muted">
         {row.check.inputSource && <>{row.check.inputSource === 'user' ? t('Your input', '用户输入')
           : t('Model-generated input', '模型拟题')} · </>}
@@ -237,7 +252,8 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
       </span>}
       {row?.check.purpose && <span className="text-xs text-muted">{row.check.purpose}</span>}
       {row?.review && !(run.policy === 'specified' && exact && row.source === 'user' &&
-        row.review.status === 'accept' && !row.review.literalBasis) && <ReviewNote row={row} />}
+        row.review.status === 'accept' && !row.review.literalBasis) && <ReviewNote row={row}
+          confirmed={!report?.coverage || !!number && report.coverage.some(item => item.independent.includes(number))} />}
     </div>
     {released && row?.check.protocol && <ProtocolDetails protocol={row.check.protocol} />}
     {released && !!row?.check.requirements?.length && <details className="customization-goal-details text-xs">
@@ -289,7 +305,10 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
         const status = row?.reassessment?.outcome === 'unresolved' ? 'uncertain' : row && score(row, verdict);
         return <article key={index} data-verdict={status ?? verdict?.status} className={'card customization-output ' + (index ? 'customization-output--candidate' : '')}>
           <h3 className="mb-3 border-b border-line pb-3 text-base font-semibold">{labels[index]}</h3>
-          {entry && answer && <div className="mb-2 text-xs"><ExecutionDetails entry={entry} inline /></div>}
+          {entry && <div className="mb-2 text-xs">
+            <ExecutionDetails entry={entry} inline />
+            {!answer && entry.reason && <p className="text-warn">{entry.reason}</p>}
+          </div>}
           {answer ? <AnswerBody id={archived ? undefined : index ? 'customization-candidate' : 'customization-original'}
             answer={answer} expected={expected} original={!index}
             verdict={verdict} reassessed={released && (row?.grading || row?.reassessment) ? row : undefined}
@@ -297,7 +316,10 @@ export function Pair({ run, row, skills, archived = false, delivery = false, rev
             : <p className="py-6 text-center text-sm text-muted" role="status">
               {revisions ? t('No matching public answer for this revision.', '本版缺少匹配的公开试用回答。')
                 : run.stage === 'paused' ? t('Paused', '已暂停')
-                : active && !row?.error ? t('Waiting for an answer…', '等待回答…') : t('No answer recorded.', '没有收到回答。')}
+                : entry && entry.status === 'interrupted' ? t('Interrupted', '执行中断')
+                : entry && entry.status === 'failed' ? t('Execution failed', '执行失败')
+                : active && !row?.error ? entry && entry.status === 'running' ? t('Running', '作答中') : t('Waiting for an answer…', '等待回答…')
+                : t('No answer recorded.', '没有收到回答。')}
             </p>}
         </article>;
       })}
@@ -336,7 +358,7 @@ function SavedCases({ run, rows, skills, round }: { run: Run; rows: Comparison[]
           <Outcome row={row} active={false} originalOnly={!row.candidate} />
         </span>
       </summary>
-      <Pair run={run} row={row} skills={skills} archived round={round} />
+      <Pair run={run} row={row} skills={skills} archived round={round} number={number} />
     </details>)}</>;
 }
 
@@ -363,7 +385,7 @@ export function ReviewRounds({ run, standalone = false }: { run: Run; standalone
 }
 
 function deliveryFailed(run: Run, attempt: DeliveryAttempt) {
-  return attempt.install === 'fail' || attempt.smoke === 'fail' || attempt.remove === 'fail' ||
+  return (attempt.report && deliveryBlocked(attempt.report)) || attempt.install === 'fail' || attempt.smoke === 'fail' || attempt.remove === 'fail' ||
     visibleCases(run.stage, attempt.trials, run.acceptance).some(({ row }) => score(row, row.candidateVerdict) === 'fail');
 }
 
@@ -379,11 +401,12 @@ function DeliveryRecord({ run, attempt, previous }: { run: Run; attempt: Deliver
     return sample;
   });
   const { archiveSha256, environmentSha256, packageSha256, startedAt, endedAt } = attempt;
-  const digests = [[t('Archive', '压缩包'), archiveSha256], [t('Package contents', '交付内容'), packageSha256],
+  const digests = [[t('Archive', '压缩包'), attempt.report?.archiveSha256 ? undefined : archiveSha256], [t('Package contents', '交付内容'), packageSha256],
     [t('Environment', '运行环境'), environmentSha256]].filter(([, value]) => value);
   return <>
+    {attempt.report && <DeliveryEvidence report={attempt.report} />}
     <div className="mt-3 flex flex-wrap items-center gap-3">
-      {(['install', 'smoke', 'remove'] as const).map(name => {
+      {!attempt.report && (['install', 'smoke', 'remove'] as const).map(name => {
         const status = attempt[name];
         return <span key={name} data-check={name} data-status={status} className="inline-flex items-center gap-2">
           {checks[name]}
@@ -396,6 +419,8 @@ function DeliveryRecord({ run, attempt, previous }: { run: Run; attempt: Deliver
         {new Date(startedAt).toLocaleString(language)}{endedAt != null && ' – ' + new Date(endedAt).toLocaleString(language)}
       </time>}
     </div>
+    {!attempt.report && <p className="mt-1 text-xs text-muted">{t('No separate tool or permission checks recorded.',
+      '没有单独的工具调用与权限验证记录。')}</p>}
     {!!digests.length && <details className="mt-2 text-xs text-muted">
       <summary>{t('Package and environment fingerprints', '交付包与运行环境摘要')} · SHA-256</summary>
       {digests.map(([label, value]) => <p key={label} className="mt-1">{label} <code>{value}</code></p>)}

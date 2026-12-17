@@ -3,6 +3,7 @@ import { useI18n } from '../../core/preferences';
 import type { Run } from '../../../../../customization/contract';
 import type { AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
 import type { CasePlan, CasePlanItem } from '../../../../../customization/src/case-plan-contract';
+import { experimentSummary } from '../../../../../customization/src/experiment-summary';
 import { caseId, reviewComplete, showCase, visibleCases } from './caseLinks';
 import { canMessage } from './customizationState';
 
@@ -11,7 +12,7 @@ type PlanProps = { run: Run; plan: CasePlan; space?: AcceptanceSpace; round?: nu
 function Repeats({ measured, planned }: { measured?: number; planned: number }) {
   const { t } = useI18n();
   return <span className={measured != null && measured < planned ? 'text-warn' : undefined}>
-    {t('Extra repeats', '额外复测')} {planned ? (measured ?? '—') + '/' + planned : 0}
+    {t('Repeats counted', '已计入的复测')} {planned ? (measured ?? '—') + '/' + planned : 0}
   </span>;
 }
 
@@ -46,7 +47,7 @@ function Scope({ run, plan, space, round }: PlanProps) {
             <strong className="text-sm font-medium text-ink">{item.capability}</strong>
             <span>{categories[item.category]}</span>
             <span>{item.method === 'paired' ? t('Paired comparison', '配对对照') : t('Selected version only', '仅选定版')}</span>
-            <span>{t('Inputs measured', '已测输入')} {status?.measured ?? '—'}/{item.count}</span>
+            <span>{t('Inputs counted', '已计入的输入')} {status?.measured ?? '—'}/{item.count}</span>
             {!!status?.remaining && <span className="text-warn">{t('Pending verification', '待核实')} {status.remaining}</span>}
             {!!item.repeats && <Repeats measured={status?.measuredRepeats} planned={item.count * item.repeats} />}
           </div>
@@ -93,12 +94,15 @@ function PlanRow(props: PlanProps) {
     <strong className="text-sm font-medium text-ink">{title}</strong>
     {progress?.planned ? <>
       <span className="hg-plan-inputs">
-        <span>{t('Inputs measured', '已测输入')} <b className="text-ink">{progress.measured}/{progress.planned}</b></span>
+        <span>{t('Inputs counted', '已计入的输入')} <b className="text-ink">{progress.measured}/{progress.planned}</b></span>
         <progress aria-hidden="true" value={progress.measured} max={progress.planned} />
       </span>
       <span className={progress.remaining ? 'text-warn' : undefined}>{t('Pending verification', '待核实')} {progress.remaining}</span>
       <Repeats measured={progress.measuredRepeats} planned={progress.plannedRepeats} />
-      <span className="hg-plan-calls">{t('Est. answer calls', '预计作答次数')} {progress.plannedCalls}</span>
+      <span className="hg-plan-calls">
+        {t('Est. answer calls', '预计作答')} {progress.plannedCalls}{t('', ' 次')}
+        {progress.projectedCandidate && <small className="block">{t('If a candidate is chosen', '按选用候选版估算')}</small>}
+      </span>
     </> : <span className="hg-plan-unavailable">{progress
       ? t('No inputs planned', '未安排输入') : t('No progress recorded', '暂无实测进度')}</span>}
     <span className="hg-plan-scope">{visible
@@ -115,6 +119,38 @@ export function AcceptancePlan({ run, space, round }: { run: Run; space: Accepta
   return space.casePlan && <PlanRow run={run} plan={space.casePlan} space={space} round={round} />;
 }
 
+// A plan may include cases that have not been authored yet. Only show
+// side-by-side execution counts for the cases the user can actually inspect.
+export function AnswerProgress({ run }: { run: Run }) {
+  const { t } = useI18n();
+  const comparisons = visibleCases(run.stage, run.comparisons, run.acceptance).map(item => item.row);
+  if (!comparisons.length) return null;
+  const totals = experimentSummary({ ...run, comparisons });
+  const titles = { original: t('Starting version', '起始版'),
+    candidate: run.selectedAttempt ? t('Revision ' + run.selectedAttempt, '候选第 ' + run.selectedAttempt + ' 版') : t('Candidate', '候选版') };
+  return <section id="customization-answer-counts" className="grid gap-1.5 border-t border-line pt-2 text-xs text-muted tabular-nums">
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h3 className="font-medium text-ink">{t('Answers received', '已收到答卷')}</h3>
+      <span>{t('Visible cases only. Excludes extra repeats and reinstall checks.',
+        '按可查看的用例逐版统计，另计同题复测和重装检查。')}</span>
+    </div>
+    {(['original', 'candidate'] as const).map(side => {
+      const { planned, completed, running, pending, assessed, passed, unavailable, unknown, failedAttempts } = totals[side];
+      if (!planned) return null;
+      return <div key={side} data-side={side} className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <strong className="min-w-40 font-medium text-ink">{titles[side]} {completed}/{planned}</strong>
+        {running > 0 && <span className="text-accent-ink">{t('Running', '作答中')} {running}</span>}
+        {pending > running && <span>{t('Awaiting results', '等待结果')} {pending - running}</span>}
+        {assessed > 0 && <span>{t('Passed among graded answers', '可评分答卷通过')} {passed}/{assessed}</span>}
+        {unavailable > 0 && <span className="text-bad">{t('Candidate could not run', '候选无法执行')} {unavailable}</span>}
+        {unavailable > 0 && !pending && !unknown && <span>{t('End-to-end passes', '端到端通过')} {passed}/{planned}</span>}
+        {unknown > 0 && <span className="text-warn">{t('Outcome unknown', '结果未知')} {unknown}</span>}
+        {failedAttempts > 0 && <span>{t('Failed or interrupted attempts', '含失败或中断尝试')} {failedAttempts}</span>}
+      </div>;
+    })}
+  </section>;
+}
+
 export function CasePlans({ run }: { run: Run }) {
   const { t } = useI18n();
   if (!run.trialPlan && !run.acceptance?.casePlan) return null;
@@ -122,8 +158,8 @@ export function CasePlans({ run }: { run: Run }) {
     aria-labelledby="customization-case-plans-heading">
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h3 id="customization-case-plans-heading" className="text-sm font-semibold">{t('Evaluation plan', '评测计划')}</h3>
-      <span className="text-xs text-muted">{t('Progress counts distinct inputs, regardless of the outcome.',
-        '按不同输入统计进度，包含未通过的用例。')}</span>
+      <span className="text-xs text-muted">{t('Each input counts once it covers the planned checks and has usable grades, including failures.',
+        '覆盖计划要求且能判分的输入才计入进度，答错也计入。')}</span>
       {canMessage(run) && <button type="button" className="ms-auto text-xs text-accent-ink hover:underline"
         aria-controls="customization-message" onClick={() => document.getElementById('customization-message')?.focus()}>
         {t('Adjust tests in chat', '调整评测要求')}

@@ -4,11 +4,20 @@ import type { Execution } from '../../../../../customization/src/project-contrac
 import { reviewComplete } from './caseLinks';
 import { activityLabels } from './processLabels';
 import { runHref } from './service';
+import { ExecutionEvidence } from './ExecutionEvidence';
+import { visibleEntries } from './diagnosisView';
+
+export function changeLabels(t: ReturnType<typeof useI18n>['t']) {
+  return {
+    fixed: t('Fixed', '修复'), regressed: t('Regressed', '退步'),
+    unchanged: t('Unchanged', '未变'), unknown: t('Unknown', '未知'),
+  };
+}
 
 export function RunAssessment({ run }: { run: Run }) {
   const { t } = useI18n();
   if (!run.assessment || !reviewComplete(run.stage, run.acceptance)) return null;
-  const { fulfillment, comparison, contribution, scope, gains, losses, independentGains } = run.assessment;
+  const { fulfillment, comparison, contribution, scope, gains, losses, independentGains, requirements } = run.assessment;
   const fulfilled = {
     met: t('Met', '已满足'), unmet: t('Unmet', '未满足'),
     unverified: t('Unverified', '未核实'), notAssessed: t('Not assessed', '未评估'),
@@ -40,6 +49,18 @@ export function RunAssessment({ run }: { run: Run }) {
       {fulfilled}
     </dd>
     {compared && <>
+      {requirements && <>
+        <dt className="text-xs text-muted">{t('Changes by requirement', '逐项要求对比')}</dt>
+        <dd className="flex flex-wrap items-baseline gap-x-4 gap-y-1 tabular-nums">
+          {(Object.keys(requirements) as (keyof typeof requirements)[]).map(key =>
+            <span key={key} className={key === 'regressed' && requirements[key] ? 'text-bad' :
+              key === 'unknown' && requirements[key] ? 'text-warn' : undefined}>
+              {changeLabels(t)[key]} {requirements[key]}
+            </span>)}
+          <span className="text-xs text-muted">{t('One requirement can change in both directions across cases.',
+            '同一要求在不同用例上可能既有修复也有退步。')}</span>
+        </dd>
+      </>}
       <dt className="text-xs text-muted">{t('Comparison', '版本对比')}</dt>
       <dd className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted tabular-nums">
         <strong className="text-sm font-medium text-ink">{change}</strong>
@@ -75,6 +96,7 @@ export function ExecutionDetails({ entry, inline = false }: { entry: Execution; 
       {t('Version', '版本')} <code>{version.slice(0, 12)}</code>
     </summary>
     <p className="mt-1">{t('Execution ID', '执行编号')} <code>{id}</code></p>
+    <ExecutionEvidence entry={entry} />
     {reusedFrom && <p>
       <a className="me-2 text-accent-ink hover:underline" href={runHref(reusedFrom.runId)}>
         {t('Source run', '来源运行')} #{reusedFrom.runId.slice(0, 7)}
@@ -92,8 +114,7 @@ export function ExecutionDetails({ entry, inline = false }: { entry: Execution; 
 
 export function ExecutionHistory({ run }: { run: Run }) {
   const { t, language } = useI18n();
-  const released = reviewComplete(run.stage, run.acceptance);
-  const entries = run.executionHistory?.filter(entry => released || entry.scope !== 'validation');
+  const entries = visibleEntries(run);
   if (!entries?.length) return null;
   const { roles, duration } = activityLabels(t, run);
   const scopes = {

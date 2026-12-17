@@ -17,10 +17,12 @@ When a plan is available, look for **Evaluation plan** near the run status. **Pu
 
 | Field | How to read it |
 | --- | --- |
-| **Inputs measured** | Distinct requests measured out of those planned. A measured failure advances progress. One batch can exercise several conditions and still count as one request. |
+| **Inputs counted** | Distinct requests that satisfy the plan’s coverage requirements and have usable grades for all required versions. A measured failure advances progress. One batch can exercise several conditions and still count as one request. |
 | **Pending verification** | Planned inputs that still lack a usable measurement, including inconclusive grades. Also check outstanding repeats and unresolved requirements. |
-| **Extra repeats** | Additional answers from the selected version on the same inputs. Use them to look for variation. |
+| **Repeats counted** | Additional usable measurements from the selected version on inputs that count toward the plan. Use them to look for variation. |
 | **Est. answer calls** | With a candidate selected, a paired input needs two answers and a selected-only input needs one. With just the starting version, each input needs one answer. Each extra repeat adds one. Design, grading and retries can incur additional calls. |
+
+Two answers can arrive for a paired task while the input still needs verification. For instance, a task intended to check two output files might only distinguish mistakes in one. The execution records retain both answers. The plan can require a replacement input to cover the missing check.
 
 For example, comparing two versions on two inputs with one extra repeat each means two distinct inputs and six planned answers. This estimate sets no spending limit. The observed results cannot predict a success rate for future work. Check the [results and independent evidence](EVIDENCE.md#coverage-independence-and-new-scenarios) before deciding whether to use a version.
 
@@ -89,7 +91,11 @@ The independent reviewer can prepare checks while the main agent is working. Dur
 
 ## Timing, storage and reconnection
 
-**Time and usage** merges overlapping intervals within each work category. Categories can overlap with one another, for example when a tool waits for an answer. Use the header for total run time. Pi calls and reported input and output tokens exclude the answering harness. Its request count is separate. A received byte indicates transport progress only. A dash means no measurement is available.
+**Time and usage** merges overlapping intervals within each work category. Categories can overlap with one another, for example when a tool waits for an answer. Use the header for total run time. Pi calls and reported input and output tokens exclude the answering harness. The answering harness has separate request and token totals for finished attempts, including failed calls with reported usage. Reused answers do not add a second charge. Check how many requests reported usage before comparing totals. A received byte indicates transport progress only. A dash means no measurement is available.
+
+Read the original and candidate counts separately. If eight of ten planned inputs have a grade and all eight passed, two remain unresolved. A running task, an invalid criterion and an unavailable candidate each need a different follow-up. Inspect the affected execution before deciding whether to wait, revise the scoring rule or repair the candidate. Retries, regrades and clean-install checks do not enlarge the planned set.
+
+When a model submits invalid tool arguments, the activity identifies the tool and the affected schema fields when available. The tool has not run. The agent receives a correction prompt. The service stops repeated identical invalid requests to avoid a loop. These messages omit the rejected argument values.
 
 The service persists activity in the SQLite `run_activities` table in the same transaction as the run state. Startup migrates embedded activity lists in existing databases. Use the [offline backup procedure](BACKUP.md) before upgrading a deployment.
 

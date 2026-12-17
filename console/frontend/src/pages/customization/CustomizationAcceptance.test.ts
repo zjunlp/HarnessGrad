@@ -62,6 +62,17 @@ test('live and archived reviews show counts and the latest check type without pr
   assert.doesNotMatch(render('validating', { ...review, progress }), /Conditions reviewed/);
 });
 
+test('private progress distinguishes the two versions without disclosing individual results', () => {
+  const progress = { conditions: 9, cases: 3, proofs: 12, answers: { original: 1, candidate: 2 }, executedCases: 2 };
+  const html = render('validating', { ...review, status: 'running', progress });
+  assert.match(html, /Answers received · Baseline 1 · Revision 1 received 2/);
+  assert.doesNotMatch(html, /Private|Conditions passed|Answers received 2/);
+  const baseline = render('validating', { ...review, candidate: 0, status: 'running',
+    progress: { ...progress, answers: { original: 1, candidate: 0 } } });
+  assert.match(baseline, /Answers received · Baseline 1/);
+  assert.doesNotMatch(baseline, /Revision 0/);
+});
+
 test('compact progress hides private fields and disappears when a review is released', () => {
   const run: Run = {
     id: 'run', stage: 'validating', title: 'Fixture', goal: 'Read', createdAt: 1, updatedAt: 2, activities: [],

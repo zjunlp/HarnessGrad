@@ -9,6 +9,7 @@ import { busy, executionTotals, processItems, processText, type ProcessItem } fr
 import { activityLabels, type ProcessLabels } from './processLabels';
 import { finished } from './customizationState';
 import { runHarnessLabel } from './answerHarness';
+import { diagnosis } from './diagnosisView';
 
 function LiveStatus({ run, items, labels, onSelect }: {
   run: Run; items: ProcessItem[]; labels: ProcessLabels; onSelect: (item: ProcessItem) => void;
@@ -55,14 +56,18 @@ function LiveStatus({ run, items, labels, onSelect }: {
 }
 
 export function Resources({ run }: { run: Run }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const labels = activityLabels(t, run);
   const items = useMemo(() => processItems(run), [run]);
   const totals = executionTotals(items);
-  const requests = items.filter(i => i.events[0]?.trace?.request);
-  const errors = items.filter(i => i.state === 'error');
+  const actor = run.actorUsage;
+  const requests = items.filter(i => i.events[0]?.trace?.request != null);
+  const measured = !!actor?.reportedAttempts && !!actor.reportedRequests;
+  const partial = actor && (actor.reportedRequests < actor.requests || actor.reportedAttempts < actor.attempts);
+  const issues = useMemo(() => diagnosis(run, items), [run, items]);
+  const recovered = issues.filter(issue => issue.state === 'recovered').length;
   const rejected = items.filter(i => i.state === 'rejected');
-  const fmt = (value?: number) => value == null ? '—' : value.toLocaleString();
+  const fmt = (value?: number) => value == null ? '—' : value.toLocaleString(language);
   return <details className="customization-goal-details min-w-0 text-sm">
     <summary className="text-accent-ink">{t('Time and usage', '耗时与用量')}</summary>
     <div className="mt-3 overflow-x-auto">
@@ -78,19 +83,35 @@ export function Resources({ run }: { run: Run }) {
             <td>{timing ? labels.duration(timing.ms) : '—'}</td>
             <td>{fmt(usage?.calls)}</td><td>{fmt(usage?.input)}</td><td>{fmt(usage?.output)}</td></tr>;
         })}
-        {run.usage && <tr><th>{t('Total', '合计')}</th><td>—</td><td>{fmt(run.usage.calls)}</td>
+        {run.usage && <tr><th>{t('Customization total', '定制模型合计')}</th><td>—</td><td>{fmt(run.usage.calls)}</td>
           <td>{fmt(run.usage.input)}</td><td>{fmt(run.usage.output)}</td></tr>}
         </tbody>
       </table>
     </div>
+    <section className="mt-3 grid gap-1.5 border-t border-line pt-3 text-xs tabular-nums">
+      <h4 className="font-medium">{t('Answer model', '答题模型')} · {runHarnessLabel(run)}</h4>
+      {measured ? <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>{t('Input tokens', '输入 token')} {fmt(actor.input)}</span>
+        <span>{t('Output tokens', '输出 token')} {fmt(actor.output)}</span>
+        {partial && <span className="text-warn">{t('Partial usage', '用量上报不完整')}</span>}
+      </div> : <span className="text-muted">{t('Token usage not reported', '未上报 token 用量')}</span>}
+      {actor ? <>
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          <span>{t('Attempts reporting usage', '已上报用量的执行')} {fmt(actor.reportedAttempts)}/{fmt(actor.attempts)}</span>
+          <span>{t('Requests reporting usage', '已上报用量的请求')} {fmt(actor.reportedRequests)}/{fmt(actor.requests)}</span>
+        </div>
+        <p className="text-muted">{t(
+          'Counts finished attempts that ran, including failures. Request totals cover metered attempts only. Reused answers are excluded.',
+          '只计已结束的实际执行，包含失败尝试，复用答卷不重复计入。请求总数仅涵盖有计量记录的执行。')}</p>
+      </> : !!requests.length && <span>{t('Recorded requests', '已记录请求')} {fmt(requests.length)}</span>}
+    </section>
     <p className="mt-2 flex flex-wrap gap-4 text-xs">
-      {!!requests.length && <span>{runHarnessLabel(run)} · {t('Answer model requests', '答题模型请求')} {requests.length}</span>}
       {!!run.steps?.length && <span>{t('Main agent tools', '主 Agent 工具调用')} {run.steps.length}</span>}
-      {!!errors.length && <span>{t('Failed operations', '失败操作')} {errors.length}</span>}
+      {!!issues.length && <span>{t('Issues', '异常')} {issues.length} · {t('Recovered', '已恢复')} {recovered}</span>}
       {!!rejected.length && <span>{t('Checks returned', '退回核对')} {rejected.length}</span>}
     </p>
-    <p className="mt-2 text-xs text-muted">{t('Operations can overlap. Calls and tokens cover only the customization model. Dashes mean no measurement.',
-      '不同操作可以并行。调用次数和 token 只统计定制模型，横线表示未记录。')}</p>
+    <p className="mt-2 text-xs text-muted">{t('Operations can overlap. Dashes mean no measurement.',
+      '不同操作可以并行，横线表示未记录。')}</p>
   </details>;
 }
 
@@ -149,6 +170,8 @@ export default function CustomizationProcess(props: Props) {
   return <section className="card grid min-w-0 gap-4 text-sm" id="customization-process">
     {active && <LiveStatus run={run} items={items} labels={labels} onSelect={pick} />}
     <div className="hg-process-filters">
+      <button type="button" className="btn btn--sm" onClick={() => props.onTab('diagnosis')}>
+        {t('Issues and retries', '异常与重试')}</button>
       <input type="search" className="input text-sm" aria-label={t('Search activity', '搜索定制过程')}
         placeholder={t('Search activity', '搜索定制过程')} value={filter} onChange={event => setFilter(event.target.value)} />
       {availableRoles.length > 1 && <Select aria-label={t('Agent', '执行者')} className="input text-sm" value={role} onValueChange={setRole}
