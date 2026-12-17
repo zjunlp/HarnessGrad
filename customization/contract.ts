@@ -251,6 +251,20 @@ export interface TaskReview {
   reason: string
 }
 export interface Comparison {
+  candidateOnly?: boolean
+  executionIds?: Partial<Record<'original' | 'candidate', string>>
+  grading?: GradingRecord
+  revisions?: GradeRevision[]
+  reassessment?: {
+    original?: Verdict
+    candidate?: Verdict
+    outcome: 'confirmed' | 'invalid' | 'unresolved'
+    reason: string
+    affected?: string[]
+    priorMeasurements?: number
+    pendingRuling?: boolean
+    pendingGrade?: boolean
+  }
   review?: TaskReview
   kind: 'development' | 'validation' | 'regression' | 'ablation'
   source: 'user' | 'agent' | 'history'
@@ -273,6 +287,8 @@ export interface Attempt {
   verdict?: Verdict
 }
 export interface RunSummary {
+  revision?: number
+  nextRunId?: string
   harness?: Harness
   harnessVersion?: string
   id: string

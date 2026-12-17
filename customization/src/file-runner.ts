@@ -71,12 +71,13 @@ const code = await new Promise<number | null>(resolve => {
   task.once('error', () => resolve(null))
   task.once('close', resolve)
 })
+// Keep the exit status separate from file collection. The host decides
+// whether this report is a submission or evidence of an interrupted turn.
 if (code !== 0) process.exitCode = code ?? 1
-else {
-  try {
-    process.stdout.write(JSON.stringify({ type: 'file.artifacts', ...collectArtifacts() }) + '\n')
-  } catch {
-    process.stdout.write('{"type":"file.invalid"}\n')
-    process.exitCode = 1
-  }
+try {
+  // A crashed command may have left a partial JSON line on stdout.
+  process.stdout.write('\n' + JSON.stringify({ type: 'file.artifacts', ...collectArtifacts() }) + '\n')
+} catch {
+  process.stdout.write('\n{"type":"file.invalid"}\n')
+  process.exitCode ||= 1
 }

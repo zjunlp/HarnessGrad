@@ -1,0 +1,226 @@
+import { SubmissionIssue } from '../planner.ts'
+import { fileEvaluator } from '../file-evaluator.ts'
+import { deliveryPaths } from '../file-contract.ts'
+import { validateExpectedFile } from '../file-content.ts'
+import type { Check, FileEvaluator } from '../../contract.ts'
+import type { Criterion, Control, ScoringPlan } from './types.ts'
+
+function check(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new SubmissionIssue(message)
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    [null, Object.prototype].includes(Object.getPrototypeOf(value))
+  )
+}
+
+function fields(value: unknown, keys: string[], name: string): asserts value is Record<string, unknown> {
+  check(record(value), name + '需要对象。')
+  const extra = Object.keys(value).find((k) => !keys.includes(k))
+  check(extra === undefined, name + '含不适用的字段 ' + extra + '。')
+}
+
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
+}
+
+function key(value: unknown): value is string {
+  return text(value) && !!value && value.trim() === value && !Object.hasOwn(Object.prototype, value)
+}
+
+function stringMap(value: unknown) {
+  return record(value) && Object.entries(value).every(([k, v]) => key(k) && text(v))
+}
+
+export function readControls(input: unknown): Control[] {
+  check(Array.isArray(input), '评分检查用例须为数组。')
+  for (const sample of input) {
+    fields(sample, ['name', 'output', 'artifacts', 'executions', 'expected', 'values'], '检查用例')
+    check(key(sample.name), '请说明检查用例验证什么。')
+    check(sample.output === undefined || text(sample.output), '样例回答应为文本。')
+    check(sample.artifacts === undefined || stringMap(sample.artifacts), '样例文件应为文件名和内容的映射。')
+    if (sample.executions !== undefined) {
+      check(Array.isArray(sample.executions), '样例执行记录应为数组。')
+      for (const item of sample.executions) {
+        fields(item, ['kind', 'status'], '执行记录')
+        check(
+          text(item.kind) &&
+            ['python', 'node', 'mcp'].includes(item.kind) &&
+            text(item.status) &&
+            ['succeeded', 'failed', 'unknown'].includes(item.status),
+          '样例执行记录无效。',
+        )
+      }
+    }
+    const expected = sample.expected
+    check(
+      record(expected) &&
+        Object.keys(expected).length &&
+        Object.entries(expected).every(
+          ([k, v]) =>
+            key(k) && text(v) && ['pass', 'fail', 'uncertain', 'clarify', 'not_applicable'].includes(v),
+        ),
+      '请按判项编号给出检查用例的预期结果。',
+    )
+    check(
+      sample.values === undefined ||
+        (record(sample.values) &&
+          Object.entries(sample.values).every(([k, v]) => Object.hasOwn(expected, k) && Number.isFinite(v))),
+      '样例指标须为对应判项的有限数值。',
+    )
+  }
+  return structuredClone(input) as Control[]
+}
+
+export function comparator(method: Criterion): FileEvaluator {
+  const { kind, key, absoluteTolerance, relativeTolerance } = method
+  check(kind !== 'model' && kind !== 'python', '请指定可直接比较的类型。')
+  return fileEvaluator(
+    method.path ?? 'output',
+    {
+      kind,
+      ...(key && { key }),
+      ...(absoluteTolerance !== undefined && { absoluteTolerance }),
+      ...(relativeTolerance !== undefined && { relativeTolerance }),
+    },
+    kind === 'bytes' ? 'base64' : undefined,
+  )
+}
+
+export function readScoring(input: unknown): ScoringPlan {
+  fields(input, ['criteria', 'scripts', 'tests'], '评分方案')
+  const { criteria, scripts, tests } = input
+  check(Array.isArray(criteria) && criteria.length, '请提供评分方案中的判项。')
+  check(scripts === undefined || stringMap(scripts), '评分脚本应按名称提供源码。')
+  const ids = new Set<string>()
+  const referenced = new Set<string>()
+  for (const item of criteria) {
+    check(record(item), '评分判项应为对象。')
+    const { kind, id, requirement, path, expected, script, params, trace, metric } = item
+    check(
+      key(id) && id !== '@delivery' && !id.startsWith('@file:') && !ids.has(id),
+      '评分判项编号应非空且唯一。',
+    )
+    ids.add(id)
+    check(key(requirement), id + ' 缺少对应要求。')
+    check(
+      text(kind) && ['text', 'bytes', 'csv', 'json', 'model', 'python'].includes(kind),
+      id + ' 评分方法无效。',
+    )
+    const properties = ['kind', 'id', 'requirement', 'path']
+    check(path === undefined || key(path), id + ' 文件路径无效。')
+    if (kind === 'python') {
+      fields(item, [...properties, 'script', 'params', 'trace', 'metric', 'modules'], id)
+      check(
+        key(script) &&
+          record(scripts) &&
+          Object.hasOwn(scripts, script) &&
+          text(scripts[script]) &&
+          scripts[script].trim(),
+        id + ' 缺少可用的评分脚本。',
+      )
+      referenced.add(script)
+      if (item.modules !== undefined) {
+        check(
+          stringMap(item.modules) &&
+            Object.entries(item.modules as Record<string, string>).every(
+              ([k, v]) => /^[A-Za-z_][A-Za-z_0-9]*$/.test(k) && v.trim(),
+            ),
+          id + ' 外部评分模块需要有效名称和源码。',
+        )
+      }
+      check(params === undefined || record(params), id + ' 的脚本参数应为对象。')
+      check(trace === undefined || typeof trace === 'boolean', id + ' 请用布尔值声明是否需要执行记录。')
+      if (metric !== undefined) {
+        fields(metric, ['name', 'unit', 'direction'], '指标')
+        check(
+          key(metric.name) &&
+            text(metric.unit) &&
+            (metric.direction === 'higher' || metric.direction === 'lower'),
+          id + ' 请声明指标名、单位和优劣方向。',
+        )
+      }
+    } else {
+      fields(
+        item,
+        [
+          ...properties,
+          'expected',
+          ...(kind === 'csv' || kind === 'json' ? ['key', 'absoluteTolerance', 'relativeTolerance'] : []),
+        ],
+        id,
+      )
+      check(text(expected) && (kind !== 'model' || expected.trim()), id + ' 请声明预期结果或评价标准。')
+      if (kind !== 'model') {
+        try {
+          validateExpectedFile(path ?? 'output', expected, comparator(item as unknown as Criterion))
+        } catch (error) {
+          throw new SubmissionIssue(id + ' ' + (error instanceof Error ? error.message : '判据无效。'))
+        }
+      }
+    }
+  }
+  check(!scripts || Object.keys(scripts).every((k) => referenced.has(k)), '请移除未引用的评分脚本。')
+  if (tests !== undefined) readControls(tests)
+  return structuredClone(input) as unknown as ScoringPlan
+}
+
+// Resolve aliases once, before running controls. Frozen comparisons keep the reviewed scope.
+export function bindScoring(
+  task: Pick<Check, 'scoring' | 'fileTask' | 'protocol'>,
+  scope?: string[],
+  aliases = new Map<string, string>(),
+): ScoringPlan | undefined {
+  if (!task.scoring) return
+  const plan = readScoring(task.scoring)
+  for (const rule of task.protocol?.requirements ?? [])
+    if (!aliases.has(rule.id)) aliases.set(rule.id, rule.quote + '（' + rule.comparison + '）')
+  for (const item of plan.criteria) {
+    if (scope?.length && !scope.includes(item.requirement)) {
+      const title = aliases.get(item.requirement)
+      check(title && scope.includes(title), item.id + ' 未关联本题已确认的要求。')
+      item.requirement = title
+    }
+    if (item.path !== undefined)
+      check(
+        task.fileTask && deliveryPaths(task.fileTask).includes(item.path),
+        item.id + ' 只能检查声明过的交付文件。',
+      )
+    if (item.kind !== 'python' && !item.path && task.fileTask?.reply === 'forbidden')
+      throw new SubmissionIssue(item.id + ' 禁止正文的任务不能要求核对回答正文。')
+    if (item.kind !== 'python')
+      check(
+        (item.kind === 'bytes') === !!(item.path && task.fileTask?.encodings?.[item.path]),
+        item.id + ' 二进制文件须使用 bytes，其他内容不能使用 bytes。',
+      )
+  }
+  for (const r of scope ?? [])
+    check(
+      plan.criteria.some((item) => item.requirement === r),
+      '评分方案漏掉了已确认的要求 ' + r + '。',
+    )
+  return plan
+}
+
+export function validateControls(criteria: Criterion[], samples: Control[]) {
+  const methods = new Map(criteria.map((c) => [c.id, c]))
+  for (const test of samples) {
+    for (const id of Object.keys(test.expected)) {
+      const method = methods.get(id)
+      check(method, '评分检查引用了未知判项 ' + id + '。')
+      if (test.values && Object.hasOwn(test.values, id)) check(method.metric, id + ' 未声明指标。')
+    }
+  }
+  for (const method of criteria) {
+    if (method.kind !== 'python') continue
+    for (const status of ['pass', 'fail'])
+      check(
+        samples.some((t) => t.expected[method.id] === status),
+        method.id + ' 缺少预期 ' + status + ' 的评分检查用例。',
+      )
+  }
+}
