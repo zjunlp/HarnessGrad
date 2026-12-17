@@ -5,7 +5,7 @@ description: 将含明确时区偏移的 ISO 8601 时间戳统一转成 UTC，�
 
 # 将时间戳统一到 UTC
 
-在 Codex 中调用本地 MCP 服务 `hg_utc_normalizer` 的 `normalize_time` 工具。每次将一条原始时间戳作为字符串参数 `timestamp` 传入。按原顺序处理记录，保留编号和重复项。服务入口为 `scripts/server.py`，运行环境为 Python 3.10 及以上版本的标准库。
+调用本地 MCP 服务的 `normalize_time` 工具。服务名在 Codex 和 Pi 中为 `hg_utc_normalizer`，在 OpenCode 中为 `hg_utc-normalizer`。每次将一条原始时间戳作为字符串参数 `timestamp` 传入。按原顺序处理记录，保留编号和重复项。服务入口为 `scripts/server.py`，运行环境为 Python 3.10 及以上版本的标准库。
 
 输入须有完整的公历日期和时分秒，使用 `YYYY-MM-DDTHH:MM:SS` 或 `YYYYMMDDTHHMMSS` 格式。末尾必须有 Z 或明确的数字偏移，支持 `±HH:MM`、`±HHMM` 和 `±HH`。秒后可用点或逗号引出小数。
 

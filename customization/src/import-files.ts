@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
-import { pythonStartup, scriptControl, skillRuntimeFields, validateSkillPath, validText } from './bundle-files.ts'
+import {
+  isHostConfig, pythonStartup, scriptControl, skillRuntimeFields, validateSkillPath, validText,
+} from './bundle-files.ts'
 import { nodeManifest, testSource, unsupportedScript } from './import-dependencies.ts'
 import type { ImportFile } from './import-contract.ts'
 import { privateContent } from './planner-data.ts'
@@ -8,7 +10,6 @@ import { privateContent } from './planner-data.ts'
 const ignored = /(?:^|\/)(?:\.[^/]+|node_modules|__pycache__|venv|hooks|agents|commands)(?:\/|$)/i
 const sensitive =
   /(?:^|\/)(?:credentials?|secrets?|id_rsa|id_ed25519|token|passwords?)(?:[.\/]|$)|\.(?:pem|pfx|key|p12|keystore)$/i
-const control = /^(?:plugin\.json|manifest\.json|mcp\.json|codex-mcp\.toml|(?:agents|claude|gemini)\.md)$/i
 const executable = /\.(?:exe|com|dll|dylib|so|pyd|pyc|wasm|class|jar)$/i
 const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
 const credential =
@@ -64,7 +65,7 @@ export function sensitiveAttachment(path: string, text: string) {
 
 function classify(path: string): ImportFile {
   if (path === 'SKILL.md') return { path, action: 'install' }
-  if (ignored.test(path) || sensitive.test(path) || control.test(path) || scriptControl(path))
+  if (ignored.test(path) || sensitive.test(path) || isHostConfig(path) || scriptControl(path))
     return { path, action: 'exclude', reason: '隐藏文件、宿主配置、缓存或敏感文件，不读取内容。' }
   if (nodeManifest.test(path))
     return { path, action: 'archive', reason: '不加载 Node.js 安装清单、依赖锁或生命周期命令。' }

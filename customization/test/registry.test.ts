@@ -12,8 +12,9 @@ import type { ReleaseReader } from '../src/registry-release.ts'
 import { importSkills, type GitReader } from '../src/registry-source.ts'
 import { registerRegistry } from '../src/registry.ts'
 import { readSkill, searchSkills } from '../src/catalog.ts'
-import { componentDigest } from '../src/components.ts'
-import { deliverBundle } from '../src/delivery.ts'
+import { assembleComponents, componentDigest } from '../src/components.ts'
+import { deliverBundle, exportSkill } from '../src/delivery.ts'
+import { HARNESSES, mcpPaths } from '../src/harness.ts'
 
 const base = '/api/customization/library'
 const notice = readFileSync(resolve(import.meta.dirname, '../../LICENSE'), 'utf8')
@@ -711,7 +712,7 @@ test('plain source declarations survive review, standalone downloads and public 
     assert.equal(skill.kind, entry.component.kind)
     assert.equal(skill.files?.['component.json'], undefined)
     assert.equal(skill.files?.['.codex/config.toml'], undefined)
-    if (skill.kind === 'mcp') assert.deepEqual(skill.runtime, { harness: 'codex' })
+    if (skill.kind === 'mcp') assert.equal(skill.runtime, undefined)
     assert.equal(componentDigest(skill), entry.componentSha256)
     assert.ok(searchSkills(entry.component.kind).some((item) => item.id === entry.id))
     const output = await app.inject(base + '/' + entry.key + '/download')
@@ -785,7 +786,6 @@ test('a delivery verifies native entries in manifest order even for an individua
   assert.deepEqual(entries.find((item: { name: string }) => item.name === 'check').component, {
     kind: 'mcp',
     entry: server.entry,
-    runtime: { harness: 'codex' },
   })
   const files = unzipSync(archive)
   const ordered = strFromU8(files['AGENTS.md'])
@@ -818,6 +818,101 @@ test('a delivery verifies native entries in manifest order even for an individua
   assert.equal((await app.inject(base)).json().entries.length, 4)
 })
 
+const localService = {
+  name: 'case-service',
+  kind: 'mcp' as const,
+  entry: 'scripts/server.py',
+  markdown: md('case-service', 'Call the service.'),
+  summary: 'Sort records',
+  files: { 'scripts/server.py': 'raise Exception("never run")' },
+}
+
+test('MCP downloads select a native config without altering the component or claiming verification', async (t) => {
+  const { app, post } = fixture(t)
+  for (const locked of [false, true]) {
+    const name = locked ? 'pi-only' : 'portable'
+    const input = zip({
+      [name + '/SKILL.md']: md(name, 'Call the local service.'),
+      [name + '/component.json']: JSON.stringify({
+        kind: 'mcp', entry: localService.entry, ...(locked && { runtime: { harness: 'pi' } }),
+      }),
+      [name + '/' + localService.entry]: localService.files['scripts/server.py'],
+    })
+    const response = await post('import', { kind: 'zip', source: input.toString('base64') })
+    assert.equal(response.statusCode, 200, response.body)
+    const entry = response.json().entries.find((row: { name: string }) => row.name === name)
+    assert.equal((await post(entry.key + '/publish', { reviewed: true })).statusCode, 200)
+    const route = base + '/' + entry.key + '/download?runId=completed&harness='
+    assert.equal((await app.inject(route + 'other')).statusCode, 400)
+    assert.equal((await app.inject(route + 'pi&harness=opencode')).statusCode, 400)
+    for (const harness of HARNESSES) {
+      const download = await app.inject(route + harness)
+      if (locked && harness !== 'pi') {
+        assert.equal(download.statusCode, 409)
+        continue
+      }
+      assert.equal(download.statusCode, 200)
+      assert.ok(download.headers['content-disposition']?.includes('-' + harness + '.zip'))
+      const files = unzipSync(download.rawPayload)
+      const manifest = JSON.parse(strFromU8(files['manifest.json']))
+      assert.equal(manifest.harness, harness)
+      assert.equal(manifest.harnessVersion, undefined)
+      assert.deepEqual(Object.keys(files).filter((f) => f.includes('-mcp.')), [mcpPaths(harness).archive])
+      const [restored] = await importSkills({ kind: 'zip', source: '' }, '', download.rawPayload)
+      assert.equal(restored.componentSha256, entry.componentSha256)
+      assert.equal(restored.skill.runtime?.harness, locked ? 'pi' : undefined)
+    }
+  }
+})
+
+test('only regenerated native config for the declared harness can accompany MCP imports', async (t) => {
+  for (const harness of HARNESSES) {
+    const archive = await deliverBundle(
+      [localService], 'fixture', t.signal, async () => {},
+      { harness, decision: 'review', checked: 1, passed: 1, limitations: [] },
+    )
+    const files = unzipSync(archive)
+    const { archive: config } = mcpPaths(harness)
+    const wrong = mcpPaths(harness === 'pi' ? 'opencode' : 'pi').archive
+    const upload = (content: Record<string, Uint8Array>) =>
+      importSkills({ kind: 'zip', source: '' }, '', zipSync(content))
+    const [item] = await upload(files)
+    assert.equal(item.skill.runtime, undefined)
+    assert.equal(item.componentSha256, componentDigest(localService))
+    assert.deepEqual(item.skill.files, localService.files)
+    const manifest = JSON.parse(strFromU8(files['manifest.json']))
+    assert.equal(manifest.plugins[0].components[0].nativeFile, config)
+    await assert.rejects(upload({ ...files, [config]: strToU8('altered') }), /清单/)
+    await assert.rejects(upload({ ...files, [wrong]: files[config] }), /清单/)
+    delete files[config]
+    await assert.rejects(upload(files), /清单/)
+    const skill = { ...localService, runtime: { harness } }
+    const [locked] = await upload(unzipSync(exportSkill(skill)))
+    assert.deepEqual(locked.skill.runtime, { harness })
+    assert.equal(locked.componentSha256, componentDigest(skill))
+  }
+})
+
+test('legacy implicit Codex receipts restore the original pin without widening it to other harnesses', async (t) => {
+  const server = { ...localService, runtime: { harness: 'codex' as const, python: '3' } }
+  const caller = { name: 'caller', summary: 'Sort records', markdown: md('caller'), requires: [{ name: server.name }] }
+  const files = unzipSync(await deliverBundle(
+    [caller, server], 'fixture', t.signal, async () => {},
+    { harness: 'codex', decision: 'review', checked: 1, passed: 1, limitations: [] },
+  ))
+  const manifest = JSON.parse(strFromU8(files['manifest.json']))
+  delete manifest.components[1].runtime.harness
+  files['manifest.json'] = strToU8(JSON.stringify(manifest))
+  const upload = () => importSkills({ kind: 'zip', source: '', batch: true }, '', zipSync(files))
+  const skills = (await upload()).map((item) => item.skill)
+  assert.deepEqual(skills[1].runtime, server.runtime)
+  assert.equal(skills[0].requires?.[0].sha256, componentDigest(server))
+  assert.deepEqual(assembleComponents(skills, 'codex'), skills)
+  assert.throws(() => assembleComponents(skills, 'pi'), /需要 codex/)
+  files['skills/case-service/scripts/server.py'] = strToU8('pass')
+  await assert.rejects(upload(), /摘要/)
+})
+
 test('invalid or ambiguous component declarations cannot become executable drafts or silently change type', async (t) => {
   const { post, app } = fixture(t)
   for (const metadata of [
@@ -828,7 +923,7 @@ test('invalid or ambiguous component declarations cannot become executable draft
     '{"kind":"instruction","entry":"scripts/server.py"}',
     '{"kind":"mcp","entry":"scripts/server.py","command":"python3"}',
     '{"kind":"mcp","entry":"scripts/server.py","runtime":{"env":{}}}',
-    '{"kind":"mcp","entry":"scripts/server.py","runtime":{"harness":"pi"}}',
+    '{"kind":"mcp","entry":"scripts/server.py","runtime":{"harness":"unknown"}}',
     '{"kind":"mcp","entry":"scripts/../server.py"}',
     '{"kind":"mcp","entry":"scripts/missing.py"}',
     '{"kind":"mcp","entry":"scripts/server.py","requires":[{"name":"check","run":"bad"}]}',

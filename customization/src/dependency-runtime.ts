@@ -71,6 +71,10 @@ export function matchesVersion(version: string, spec: string): boolean {
   return constraints(spec, true)?.(version) ?? false
 }
 
+export function supportedVersionRange(spec: string) {
+  return !!constraints(spec, true)
+}
+
 export function skillPackages(skill: Pick<Skill, 'runtime' | 'dependencies'>) {
   return [...new Set([...(skill.runtime?.packages ?? []), ...(skill.dependencies?.packages ?? [])])]
 }

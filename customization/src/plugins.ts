@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { CatalogEntry, Component, Harness } from '../contract.ts'
 import type { PluginPlan, PluginSource } from './plugin-contract.ts'
+import { requireHarness } from './component-selection.ts'
+import { mcpPaths } from './harness.ts'
 import { privateContent } from './planner-data.ts'
 
 const fields = new Set(['id', 'name', 'version', 'format', 'manifest', 'revision', 'gaps'])
@@ -47,7 +50,7 @@ export function validatePlugin(value: unknown): asserts value is PluginSource {
     throw new Error('请移除插件来源中疑似敏感的内容。')
 }
 
-type Selection = Pick<Component, 'name' | 'kind' | 'entry' | 'origin' | 'plugin' | 'requires' | 'derivedFrom'>
+type Selection = Pick<Component, 'name' | 'kind' | 'entry' | 'origin' | 'plugin' | 'requires' | 'derivedFrom' | 'runtime'>
 
 // Report the locked selection. The live catalog may change or be withdrawn
 // before a reviewer examines it. Never forward local source paths.
@@ -89,9 +92,9 @@ export function pluginPlan(components: readonly Selection[], harness: Harness): 
     if (!isDeepStrictEqual(plan.plugin, plugin))
       throw new Error('同一插件不能混用不同版本或来源。请核对 ' + plugin.name + ' 的全部组件。')
     const { name, kind = 'skill', entry, origin, requires } = component
-    if (kind === 'mcp' && harness !== 'codex') throw new Error(name + ' 需要 Codex 才能启动本地 MCP 服务。')
+    requireHarness(component, harness, name)
     const originId = origin?.id ?? component.derivedFrom?.id
-    const nativeFile = kind === 'instruction' ? 'AGENTS.md' : kind === 'mcp' ? 'codex-mcp.toml' : undefined
+    const nativeFile = kind === 'instruction' ? 'AGENTS.md' : kind === 'mcp' ? mcpPaths(harness).archive : undefined
     plan.components.push({
       name,
       kind,
@@ -106,32 +109,43 @@ export function pluginPlan(components: readonly Selection[], harness: Harness): 
   return [...plans.values()]
 }
 
-// Group only the released entries of one source snapshot. Never silently
-// combine revisions, or load a component whose release is ambiguous.
+// Only a host-assigned namespace can establish common ownership. A legacy
+// component without one stays individually selectable.
+export function packageIdentity(entry: CatalogEntry) {
+  const plugin = entry.plugin ?? entry.component?.plugin
+  if (!plugin) return
+  validatePlugin(plugin)
+  return JSON.stringify([
+    entry.catalogGroup ?? entry.id,
+    plugin.format,
+    plugin.id,
+    plugin.name,
+    plugin.version,
+    plugin.revision,
+    plugin.manifest,
+    plugin.gaps,
+  ])
+}
+
 export function packageChoices(entries: CatalogEntry[]) {
   const options = new Map<string, CatalogEntry[]>()
   for (const entry of entries) {
-    const plugin = entry.plugin ?? entry.component?.plugin
-    if (!plugin) continue
-    validatePlugin(plugin)
-    const key = [
-      entry.catalogGroup ?? '',
-      plugin.format,
-      plugin.id,
-      encodeURIComponent(plugin.version),
-      plugin.revision,
-      plugin.manifest,
-    ]
-      .filter(Boolean)
-      .join(':')
+    const key = packageIdentity(entry)
+    if (!key) continue
     const group = options.get(key) ?? []
     group.push(entry)
     options.set(key, group)
   }
-  // A package with two producers for one path is not an atomic choice.
-  // Its individual catalog IDs are still available to the planner.
+  // The same release can be imported in several batches. A previously
+  // inspected choice must never silently acquire another member. Preserve
+  // order too, as it determines the order of combined project instructions.
+  const selections = new Map<string, CatalogEntry[]>()
   for (const [key, group] of options) {
-    if (new Set(group.map((e) => e.name)).size !== group.length) options.delete(key)
+    // Competing producers for one path require an explicit catalog ID.
+    if (new Set(group.map((e) => e.name)).size !== group.length) continue
+    const members = group.map(({ id, version, componentSha256 }) => [id, version, componentSha256])
+    const digest = createHash('sha256').update(JSON.stringify([key, members])).digest('hex')
+    selections.set('group-' + digest, group)
   }
-  return options
+  return selections
 }

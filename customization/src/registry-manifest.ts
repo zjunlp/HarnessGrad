@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
 import { validateExpectedFile } from './file-content.ts'
 import type { ComponentDeclaration } from './registry-contract.ts'
-import type { Origin, Skill } from '../contract.ts'
+import type { Harness, Origin, Skill } from '../contract.ts'
 import { portableOrigin } from './delivery.ts'
-import { validateStoredComponent, validateStoredDeclaration } from './components.ts'
+import { componentDigest, validateStoredComponent, validateStoredDeclaration } from './components.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
+import { isHarness } from './harness.ts'
+import { supportsHarness } from './component-selection.ts'
 import { validateDependencies } from './import-dependencies.ts'
 import { privateContent } from './planner-data.ts'
 
@@ -72,9 +74,7 @@ export function componentInfo(
     ...(entry !== undefined && { entry }),
     ...(requires !== undefined && { requires }),
     ...(dependencies !== undefined && { dependencies }),
-    ...(kind === 'mcp'
-      ? { runtime: { ...runtime, harness: 'codex' as const } }
-      : runtime !== undefined && { runtime }),
+    ...(runtime !== undefined && { runtime }),
   }
 }
 
@@ -95,12 +95,17 @@ function cleanOrigin(raw: Origin): Origin {
 }
 
 export function receipts(text: string | undefined) {
+  return receiptManifest(text).components
+}
+
+export function receiptManifest(text: string | undefined): { components: Map<string, Receipt>; harness?: Harness } {
   const rows = new Map<string, Receipt>()
-  if (text === undefined) return rows
+  if (text === undefined) return { components: rows }
   const value = parseMetadata(text)
-  if (value?.components === undefined) return rows
+  if (value?.components === undefined) return { components: rows }
   if (!Array.isArray(value.components) || !value.components.length)
     throw new Error('交付清单中的组件列表无效。')
+  if (value.harness !== undefined && !isHarness(value.harness)) throw new Error('交付清单中的答题底座无效。')
   for (const row of value.components) {
     if (
       !fields(row, receiptFields) ||
@@ -112,15 +117,17 @@ export function receipts(text: string | undefined) {
       throw new Error('组件清单路径或文件列表不符。')
     if (row.plugin !== undefined) checkedPlugin(row.plugin)
     if (row.dependencies !== undefined) validateDependencies(row.dependencies)
+    if (value.harness !== undefined && !supportsHarness(row, value.harness))
+      throw new Error('组件与交付清单中的答题底座不兼容。')
     rows.set(row.path, row)
   }
   if (
     value.plugins !== undefined &&
-    (!['codex', 'pi'].includes(value.harness) ||
+    (!isHarness(value.harness) ||
       !isDeepStrictEqual(pluginPlan([...rows.values()], value.harness), value.plugins))
   )
     throw new Error('插件与组件的分组、版本或安装清单不一致。')
-  return rows
+  return { components: rows, harness: value.harness }
 }
 
 export function restoreReceipt(skill: Skill, row?: Receipt, sidecar?: string) {
@@ -146,9 +153,13 @@ export function restoreReceipt(skill: Skill, row?: Receipt, sidecar?: string) {
   if (row.derivedFrom !== undefined) skill.derivedFrom = cleanOrigin(row.derivedFrom)
   if (row.history !== undefined) skill.history = row.history.map(({ name, sha256 }) => ({ name, sha256 }))
   validateStoredComponent(skill)
-  const contract = componentInfo(skill)
-  if (stated && !isDeepStrictEqual(contract, stated))
+  if (stated && !isDeepStrictEqual(componentInfo(skill), stated))
     throw new Error('组件声明 component.json 与交付清单不一致。')
-  if (contract.runtime) skill.runtime = contract.runtime
+  // Older ZIPs omitted an implicit Codex binding from the manifest but
+  // hashed it into the component and its consumers' dependency pins.
+  if (row.sha256 && skill.kind === 'mcp' && skill.runtime?.harness === undefined) {
+    const runtime = { ...skill.runtime, harness: 'codex' as const }
+    if (componentDigest({ ...skill, runtime }) === row.sha256) skill.runtime = runtime
+  }
   return row.origin ? cleanOrigin(row.origin) : undefined
 }

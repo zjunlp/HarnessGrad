@@ -9,6 +9,8 @@ import { validateBundle } from '../src/bundle-files.ts'
 import { componentKinds } from '../src/component-contract.ts'
 import { exportSkill } from '../src/delivery.ts'
 import { importSkills } from '../src/registry-source.ts'
+import { RunCatalog } from '../src/run-catalog.ts'
+import { designTool } from '../src/designer.ts'
 import { componentDigest, validateComponent, validateStoredDeclaration } from '../src/components.ts'
 
 const repo = resolve(import.meta.dirname, '../..')
@@ -27,9 +29,31 @@ function sandbox(t: TestContext) {
     })
   }
   process.env.HG_CUSTOMIZATION_DIR = dir
+  process.env.HG_CUSTOMIZATION_CATALOG_DIR = join(repo, 'customization/examples/catalog')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('a clean service has no business examples, including direct lookup by legacy id', t => {
+  sandbox(t)
+  delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
+  assert.deepEqual(catalog(), [])
+  assert.deepEqual(searchSkills(''), [])
+  for (const id of [water, council]) assert.throws(() => readSkill(id), /不在可用目录/)
+})
+
+test('previously delivered example bytes and attribution survive removal from the active catalog', async t => {
+  sandbox(t)
+  const skill = readSkill(water)
+  const origin = { ...skill.origin!, source: 'customization/catalog/' + skill.name }
+  const archive = exportSkill({ ...skill, origin })
+  delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
+  const [restored] = await importSkills({ kind: 'zip', source: Buffer.from(archive).toString('base64') }, '.')
+  assert.deepEqual(restored.upstream, origin)
+  assert.equal(componentDigest(restored.skill), componentDigest(skill))
+  assert.deepEqual(restored.skill.files, skill.files)
+  assert.deepEqual(searchSkills(''), [])
+})
 
 test('the index carries only public metadata and searches Chinese requests and English tags', t => {
   sandbox(t)
@@ -56,9 +80,9 @@ test('catalog selections and direct imports from the same source agree on type a
   assert.equal(searchSkills('时区偏移')[0].name, 'time-offset-guide')
   for (const { name, component, id } of entries) {
     if (!component) continue
-    const [row] = await importSkills({ kind: 'local', source: name }, join(repo, 'customization/catalog'))
+    const [row] = await importSkills({ kind: 'local', source: name }, join(repo, 'customization/examples/catalog'))
     const selected = readSkill(id)
-    assert.deepEqual(JSON.parse(readFileSync(join(repo, 'customization/catalog', name, 'component.json'), 'utf8')), component)
+    assert.deepEqual(JSON.parse(readFileSync(join(repo, 'customization/examples/catalog', name, 'component.json'), 'utf8')), component)
     assert.equal(row.skill.kind, selected.kind)
     assert.equal(row.skill.entry, selected.entry)
     assert.deepEqual(row.skill.runtime, selected.runtime)
@@ -80,21 +104,21 @@ test('the CSV tool counts quoted newlines and inconsistent rows without returnin
   const dir = sandbox(t)
   const path = join(dir, 'observations.csv')
   writeFileSync(path, 'id,id,,note\n1,2,3,"two\nlines"\n4,5\n')
-  const script = join(repo, 'customization/catalog/csv-structure/scripts/inspect.py')
+  const script = join(repo, 'customization/examples/catalog/csv-structure/scripts/inspect.py')
   const result = execFileSync('/usr/bin/python3', ['-IBS', script, path], { encoding: 'utf8' })
   assert.deepEqual(JSON.parse(result), {
     columns: 4, blank_headers: 1, duplicate_headers: 1, records: 2, width_mismatches: 1,
   })
 })
 
-test('every bundled selection is self-contained with relative references, notices and version identity', t => {
+test('every example selection is self-contained with relative references, notices and version identity', t => {
   sandbox(t)
   const selected = catalog().map(entry => {
     const skill = readSkill(entry.id)
     assert.equal(skill.origin?.id, entry.id)
     assert.equal(skill.origin.version, entry.version)
     assert.equal(skill.origin.author, entry.author)
-    assert.equal(skill.origin.source, 'customization/catalog/' + skill.name)
+    assert.equal(skill.origin.source, 'customization/examples/catalog/' + skill.name)
     assert.match(skill.files!.LICENSE ?? skill.files!['LICENSE.md'], /MIT License[\s\S]+Copyright \(c\)/)
     assert.equal(skill.summary, entry.description)
     for (const [, path] of skill.markdown.matchAll(/\]\((references\/[^)]+)\)/g))
@@ -131,6 +155,42 @@ const custom = {
   id: 'sample/list-check@1.2.3', description: 'Check lists', tags: ['lists'],
   author: 'Sample Team', files: ['references/schema.md'],
 }
+
+test('inspection pins all files and attribution before selection, derivation and resume', async t => {
+  const root = sandbox(t)
+  process.env.HG_CUSTOMIZATION_CATALOG_DIR = root
+  const dir = join(root, 'list-check')
+  mkdirSync(join(dir, 'references'), { recursive: true })
+  const index = join(root, 'index.json')
+  const file = join(dir, 'references/schema.md')
+  writeFileSync(index, JSON.stringify([custom]))
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: list-check\ndescription: Check lists\n---\nUse the schema.')
+  writeFileSync(join(dir, 'LICENSE'), readFileSync(join(repo, 'LICENSE')))
+  writeFileSync(file, 'Approved.')
+  const saved = new Map<string, ReturnType<typeof readSkill>>()
+  const open = () => new RunCatalog(catalog(), 'project', 'pi', {
+    get: (id) => saved.get(id),
+    save: (skill) => saved.set(skill.origin!.id, skill),
+  })
+  const runCatalog = open()
+  runCatalog.read(custom.id).files!['references/schema.md'] = 'Changed by caller.'
+  assert.equal(runCatalog.read(custom.id).files!['references/schema.md'], 'Approved.')
+  writeFileSync(file, 'Changed under the same version.')
+  const writer = designTool({
+    runCatalog, previous: [], examples: [],
+    model: { model: 'offline', apiKey: 'fixture-key', baseUrl: 'https://example.invalid' },
+  })
+  const reason = 'Use a schema.'
+  await assert.rejects(writer.parse({ reason, catalogIds: [custom.id] }), /版本或来源/)
+  const copy = { name: 'local-check', body: reason, description: reason, summary: reason, deriveFrom: custom.id }
+  await assert.rejects(writer.parse({ reason, author: [copy] }), /版本或来源/)
+  assert.throws(() => open().read(custom.id), /版本或来源/)
+  writeFileSync(file, 'Approved.')
+  assert.equal(open().read(custom.id).files!['references/schema.md'], 'Approved.')
+  writeFileSync(index, JSON.stringify([{ ...custom, author: 'Another author' }]))
+  assert.throws(() => open().read(custom.id), /版本或来源/)
+  assert.equal(saved.get(custom.id)?.origin?.author, custom.author)
+})
 
 test('custom indexes replace the default without loading bodies during discovery', t => {
   const root = sandbox(t)

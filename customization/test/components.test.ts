@@ -13,6 +13,8 @@ import {
   withoutComponent,
 } from '../src/components.ts'
 import { designTool } from '../src/designer.ts'
+import { pluginPlan } from '../src/plugins.ts'
+import { receipts } from '../src/registry-manifest.ts'
 
 const root = await mkdtemp(join(tmpdir(), 'hg-components-'))
 const prior = {
@@ -21,7 +23,7 @@ const prior = {
   HG_CUSTOMIZATION_PROJECT_LIBRARY: process.env.HG_CUSTOMIZATION_PROJECT_LIBRARY,
 }
 process.env.HG_CUSTOMIZATION_DIR = root
-delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
+process.env.HG_CUSTOMIZATION_CATALOG_DIR = join(import.meta.dirname, '../examples/catalog')
 delete process.env.HG_CUSTOMIZATION_PROJECT_LIBRARY
 after(async () => {
   for (const [key, value] of Object.entries(prior)) {
@@ -69,6 +71,26 @@ const draft = {
   summary: 'Set local priorities.',
 }
 const reason = 'Support local routing.'
+
+test('component constraints bind the delivery to its target, independently of the plugin source format', () => {
+  const plugin = { id: 'calculation', name: 'Calculation', version: '1.0.0', format: 'codex' as const }
+  const item = tool('compute', { plugin, runtime: { harness: 'opencode' } })
+  const items = assembleComponents([item])
+  const plugins = pluginPlan(items, 'opencode')
+  assert.equal(plugins[0].harness, 'opencode')
+  assert.equal(plugins[0].plugin.format, 'codex')
+  const { name, kind, runtime, entry } = item
+  const components = [{ name, kind, runtime, entry, plugin, path: 'skills/' + name, files: ['SKILL.md', script] }]
+  assert.equal(receipts(JSON.stringify({ harness: 'opencode', components, plugins })).size, 1)
+  assert.equal(receipts(JSON.stringify({ components })).size, 1)
+  for (const harness of ['pi', 'codex'] as const) {
+    assert.throws(() => pluginPlan(items, harness), /OpenCode/)
+    assert.throws(() => receipts(JSON.stringify({ harness, components })), /底座/)
+    assert.throws(() => receipts(JSON.stringify({ harness, components, plugins })), /底座/)
+    assert.throws(() => assembleComponents([item, component('other', { runtime: { harness } })]), /冲突.*OpenCode/)
+  }
+  assert.throws(() => receipts(JSON.stringify({ harness: 'unknown', components })), /底座/)
+})
 
 test('content identity is deterministic and covers executable inputs, excluding attribution and review text', () => {
   const scripts = { ...shared.files, 'scripts/extra.py': 'pass' }
@@ -244,9 +266,11 @@ test('proposals resolve only required previous and catalog components, rejecting
   const writer = designTool(state([previous]))
   const requires = [{ name: previous.name }, { name: source.name }, { name: 'unavailable', optional: true }]
   const submit = (fields: object) => writer.parse({ reason, author: [{ ...draft, ...fields }] })
-  const proposed = await submit({ requires })
-  assert.deepEqual(proposed.skills.slice(1), [previous, source])
-  assert.deepEqual(proposed.skills[0].requires, [
+  await assert.rejects(submit({ requires }), /catalogIds.*ordered-routing/)
+  const proposed = await writer.parse({ reason, catalogIds: [sourceId], author: [{ ...draft, requires }] })
+  assert.deepEqual(proposed.skills[0], source)
+  assert.deepEqual(proposed.skills[2], previous)
+  assert.deepEqual(proposed.skills[1].requires, [
     { ...requires[0], sha256: componentDigest(previous) },
     { ...requires[1], sha256: componentDigest(source) },
     requires[2],

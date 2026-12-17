@@ -15,9 +15,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { analysisTool } from './analysis-tool.ts'
 import { Settings } from './settings.ts'
+import { configuredModels, supportsThinking } from './config.ts'
 import { privateDirectory } from './cli-client.ts'
-import { installations } from './codex.ts'
-import { piVersions } from './pi-runtime.ts'
+import { answerBinaries } from './answer-runtimes.ts'
+import { HARNESSES, harnessName } from './harness.ts'
 import { customizationHome, runDatabase } from './state-paths.ts'
 
 export type DeploymentCheck = {
@@ -137,14 +138,13 @@ p.write_text(json.dumps(rows))
 assert json.loads(p.read_text()) == rows
 `
 
-async function python(codexBin: string | undefined, systemPython: boolean) {
+async function python(systemPython: boolean) {
   const packages = !systemPython && !!process.env.HG_CUSTOMIZATION_ANALYSIS_PACKAGES?.trim()
   const code =
     standardTest + (packages ? 'assert "/opt/packages" in sys.path and os.path.isdir("/opt/packages")\n' : '')
   const tool = analysisTool({
     systemPython,
     signal: new AbortController().signal,
-    codexBin,
     onActivity: () => {},
   })
   const result = (await tool.execute({ code })) as { ok: boolean }
@@ -286,36 +286,32 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
     },
   )
 
-  const codex = installations()
-  const pi = piVersions()
-  for (const [name, targets] of [
-    ['Codex', codex],
-    ['Pi', pi],
-  ] as const) {
-    if (targets.length)
-      pass(name.toLowerCase(), name + ' 隔离启动版本 ' + targets.map((row) => row.version).join('、'))
-    else skip(name.toLowerCase(), name + ' 未发现可隔离启动的答题版本')
+  const binaries = answerBinaries()
+  for (const id of HARNESSES) {
+    const targets = binaries[id]
+    if (targets.size)
+      pass(id, harnessName(id) + ' 隔离启动版本 ' + [...targets.keys()].join('、'))
+    else skip(id, harnessName(id) + ' 未发现可隔离启动的答题版本')
   }
-  if (!codex.length && !pi.length)
+  if (!HARNESSES.some((id) => binaries[id].size))
     fail(
       'harness',
       '没有可启动的答题底座',
-      '设置 HG_CONSOLE_HARNESS_INSTALL_ROOT 或 HG_CODEX_BIN，检查安装回执、原生二进制及 Bubblewrap。',
+      '请在默认数据目录安装已验证的 fixed 版 Codex、Pi 或 OpenCode，检查安装回执、原生程序和 Bubblewrap。自定义目录可设置 HG_CONSOLE_HARNESS_INSTALL_ROOT，也可用 HG_CODEX_BIN 指定原生 Codex。',
     )
 
-  const analysisBin = process.env.HG_CODEX_BIN || codex[0]?.bin
   await probe(
     'sandbox',
     '系统 Python 隔离实测失败',
     '检查 HG_BWRAP_BIN、用户命名空间、/usr/bin/python3、libseccomp.so.2 和 HG_CUSTOMIZATION_ANALYSIS_* 资源设置。',
-    () => python(analysisBin, true),
+    () => python(true),
   )
   if (process.env.HG_CUSTOMIZATION_ANALYSIS_PACKAGES?.trim() || process.env.HG_CUSTOMIZATION_ANALYSIS_PYTHON?.trim())
     await probe(
       'analysis',
       '可选分析环境实测失败',
       '检查 HG_CUSTOMIZATION_ANALYSIS_PYTHON、HG_CUSTOMIZATION_ANALYSIS_PACKAGES 的绝对路径和资源设置。',
-      () => python(analysisBin, false),
+      () => python(false),
     )
   else skip('analysis', '分析环境沿用已检查的系统 Python')
   await probe(
@@ -327,7 +323,11 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
   const complete = ['HG_CUSTOMIZATION_', 'HG_CUSTOMIZATION_ACTOR_'].every((prefix) =>
     ['MODEL', 'BASE_URL', 'API_KEY'].every((name) => models[prefix + name]?.trim()),
   )
-  if (complete) pass('models', '已提供定制和答题模型配置，未检查可用性')
+  const { planner, actor } = configuredModels(models)
+  if (complete && (!supportsThinking(planner.model, planner.thinkingLevel, planner.wireApi ?? '') ||
+                   !supportsThinking(actor.model, actor.thinkingLevel, 'actor'))) {
+    fail('models', '模型或协议与思考强度不匹配', '请检查定制模型和答题模型的思考强度设置。')
+  } else if (complete) pass('models', '已提供定制和答题模型配置，未检查可用性')
   else
     checks.push({
       id: 'models',

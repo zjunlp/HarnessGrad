@@ -12,7 +12,9 @@ import type { ImportInventory } from './import-contract.ts'
 import { detectDependencies, hasDependencies } from './import-dependencies.ts'
 import { asText, checkPlan, collectFiles, planFiles } from './import-files.ts'
 import { componentDigest } from './components.ts'
-import { receipts, restoreReceipt } from './registry-manifest.ts'
+import { receiptManifest, restoreReceipt } from './registry-manifest.ts'
+import { HARNESSES, mcpPaths } from './harness.ts'
+import { requireHarness } from './component-selection.ts'
 import type { Skill, Origin } from '../contract.ts'
 import { projectFiles } from './delivery.ts'
 import { validateBundle, validateSkillPath } from './bundle-files.ts'
@@ -250,7 +252,7 @@ function frontmatter(text: string, field: string) {
 function checkRelease(
   files: FileMap,
   row: ReleasedSkill,
-  components: ReturnType<typeof receipts>,
+  components: ReturnType<typeof receiptManifest>['components'],
   nativeFiles: Record<string, string>,
 ) {
   const component = components.size === 1 ? components.values().next().value : undefined
@@ -350,11 +352,11 @@ async function openSource(input: ImportInput, root: string, archive: Uint8Array 
   const decode = async (path: string) => asText(await read(path))
   const hasManifest =
     files.has('manifest.json') && (bytes || roots.some((path) => path.startsWith('skills/')))
-  const components = receipts(hasManifest ? await decode('manifest.json') : undefined)
+  const manifest = receiptManifest(hasManifest ? await decode('manifest.json') : undefined)
   const source: Pick<Imported, 'source' | 'commit' | 'ref' | 'author'> = origin
   const packages = (selected?: string[]) =>
     nativePackages([...files.keys()].filter(safePath), decode, source, input.kind, dir, selected)
-  return { files, origin: source, roots, components, dir, read, decode, bytes, packages }
+  return { files, origin: source, roots, ...manifest, dir, read, decode, bytes, packages }
 }
 
 // Discovery is read-only. It opens manifests and Skill headers but never
@@ -425,7 +427,7 @@ export async function importSkills(
   get: GitReader = github,
   release?: ReleasedSkill,
 ) {
-  const { files, origin, roots, components, dir, read, decode, bytes, packages } = await openSource(
+  const { files, origin, roots, components, harness, dir, read, decode, bytes, packages } = await openSource(
     input,
     root,
     archive,
@@ -460,6 +462,8 @@ export async function importSkills(
       receipt,
       files.has(sidecar) ? await decode(sidecar) : undefined,
     )
+    // Restoring a legacy receipt can recover a binding absent from its JSON.
+    if (harness) requireHarness(item.skill, harness, item.skill.name)
     const parent = ownerOf(groups, path)
     if (parent && receipt && !isDeepStrictEqual(receipt.plugin, parent.plugin))
       throw new Error('原生插件与交付清单中的来源不一致。')
@@ -494,8 +498,8 @@ export async function importSkills(
     })
   }
   // Treat native files as evidence only. Never persist upstream config.
-  const nativeFiles = components.size ? projectFiles(skills) : {}
-  for (const path of ['AGENTS.md', 'codex-mcp.toml']) {
+  const nativeFiles = components.size ? projectFiles(skills, harness) : {}
+  for (const path of ['AGENTS.md', ...HARNESSES.map((target) => mcpPaths(target).archive)]) {
     if (!components.size && (!bytes || groups.length)) continue
     const supplied = files.has(path) ? await decode(path) : undefined
     if (supplied !== nativeFiles[path]) throw new Error('交付包中的 ' + path + ' 与组件清单不一致。')

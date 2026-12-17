@@ -121,7 +121,7 @@ test(
     const goal = 'Map home to H5 and pickup to P4. Print ticket|code.'
     const trial = 'PUBLIC-07 home'
     const visible: string[] = []
-    const answered: Record<Harness, string[]> = { codex: [], pi: [] }
+    const answered: Record<Harness, string[]> = { codex: [], pi: [], opencode: [] }
     // Simulate the answering model from the actual supplied components, including those recovered from disk.
     function answer(harness: Harness): Engines['answer'] {
       return async (input) => {

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { nativeFixture } from './native-fixture.ts'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
@@ -8,7 +10,10 @@ import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import type { Skill } from '../contract.ts'
 import { runActor } from '../src/actor.ts'
+import { runOpenCodeActor } from '../src/opencode-actor.ts'
 import { runPiActor } from '../src/pi-actor.ts'
+import { dependencyStatus } from '../src/dependency-check.ts'
+import { validateComponent } from '../src/components.ts'
 import {
   inspectPackages,
   matchesVersion,
@@ -74,6 +79,23 @@ async function setup(t: TestContext) {
   }
   return { root, dir, meta, source }
 }
+
+test('Python requirements use the isolated interpreter patch release', () => {
+  const version = execFileSync('/usr/bin/python3', ['-IBS', '-c', 'import sys;print("%d.%d.%d"%sys.version_info[:3])'],
+    { encoding: 'utf8' }).trim()
+  const status = (python: string) => dependencyStatus({
+    dependencies: { python: [python], commands: [], packages: [], services: [], notes: [], network: false },
+  })
+  assert.equal(status('==' + version).status, 'ready')
+  assert.equal(status('>=' + version).status, 'ready')
+  assert.equal(status('!=' + version).status, 'blocked')
+  assert.equal(status('>' + version).status, 'blocked')
+  assert.ok(status('<' + version).reasons.join(' ').includes('隔离环境为 ' + version))
+  const minor = version.split('.').slice(0, 2).join('.')
+  assert.equal(dependencyStatus({ runtime: { python: minor } }).status, 'ready')
+  assert.equal(status('==' + minor + '.*').status, 'ready')
+  assert.doesNotThrow(() => validateComponent({ ...skill, runtime: { python: '>=' + version } }))
+})
 
 test('numeric release ranges use normalized distribution names and reject unsupported specifiers', async (t) => {
   const f = await setup(t)
@@ -163,9 +185,9 @@ test('no implicit mounts, host lookup, startup hooks or symlinked metadata', asy
   assert.deepEqual(inspectPackages([requirement]).missing, [requirement])
 })
 
-function answer(res: ServerResponse, pi: boolean, first: boolean) {
+function answer(res: ServerResponse, shell: string | undefined, first: boolean) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-  if (pi) {
+  if (shell) {
     const push = (delta: object, finish_reason: string | null = null) =>
       res.write(
         'data: ' +
@@ -186,7 +208,7 @@ function answer(res: ServerResponse, pi: boolean, first: boolean) {
             index: 0,
             id: 'call_1',
             type: 'function',
-            function: { name: 'bash', arguments: JSON.stringify({ command }) },
+            function: { name: shell, arguments: JSON.stringify({ command }) },
           },
         ],
       })
@@ -223,19 +245,20 @@ function answer(res: ServerResponse, pi: boolean, first: boolean) {
   res.end()
 }
 
-for (const pi of [false, true]) {
-  const enabled = pi ? process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT : process.env.HG_CODEX_BIN
+for (const [harness, run, shell] of [
+  ['codex', runActor, undefined],
+  ['pi', runPiActor, 'bash'],
+  ['opencode', runOpenCodeActor, 'shell'],
+] as const) {
   test(
-    (pi ? 'Pi' : 'Codex') + ' loads only the prepared package tree read-only through its native shell',
-    {
-      skip: !enabled && 'Set the native harness installation paths',
-    },
+    harness + ' loads only the prepared package tree read-only through its native shell',
+    nativeFixture(harness),
     async (t) => {
       const f = await setup(t)
       const requests: string[] = []
       const server = createServer(async (req, res) => {
         requests.push(await text(req))
-        answer(res, pi, requests.length === 1)
+        answer(res, shell, requests.length === 1)
       })
       t.after(() => {
         server.close()
@@ -255,7 +278,6 @@ for (const pi of [false, true]) {
         signal: AbortSignal.timeout(20_000),
         onActivity() {},
       }
-      const run = pi ? runPiActor : runActor
       async function check(component: Skill, expected: RegExp) {
         requests.length = 0
         const result = await run({ ...input, skills: [component] })
@@ -263,7 +285,7 @@ for (const pi of [false, true]) {
         assert.ok(!requests.join('').includes(f.dir))
         assert.ok(!requests.join('').includes('hidden-package-fixture'))
         const payload = JSON.parse(requests[1])
-        const stdout = pi ? payload.messages.at(-1).content : payload.input.at(-1).output
+        const stdout = shell ? payload.messages.at(-1).content : payload.input.at(-1).output
         assert.match(JSON.stringify(stdout), expected)
         assert.equal(result.executions?.[0].status, 'succeeded')
       }
@@ -279,7 +301,7 @@ for (const pi of [false, true]) {
           notes: [],
         },
       }
-      await check(pi ? declared : skill, /isolated-result 21/)
+      await check(shell ? declared : skill, /isolated-result 21/)
       const standard = [
         'from pathlib import Path',
         'from importlib.util import find_spec',

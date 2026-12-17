@@ -14,10 +14,11 @@ import { join, resolve } from 'node:path'
 import { parseArgs, stripVTControlCharacters } from 'node:util'
 import type { Harness, Skill } from '../contract.ts'
 import { skillRuntimeFields, validateSkillPath } from './bundle-files.ts'
-import { mcpServerId } from './codex-mcp.ts'
-import { componentDigest, validateComponents } from './components.ts'
-import { projectFiles } from './delivery.ts'
+import { mcpServerId } from './mcp.ts'
+import { componentDigest, validateStoredComponents } from './components.ts'
+import { projectFiles, projectHarness } from './delivery.ts'
 import { checkRuntime } from './deploy-runtime.ts'
+import { HARNESSES, isHarness, mcpPaths } from './harness.ts'
 import { applyFiles, receiptPath } from './deploy-files.ts'
 import { parseMetadata, receipts, restoreReceipt } from './registry-manifest.ts'
 import { checkBytes } from './registry-source.ts'
@@ -25,6 +26,7 @@ import { checkBytes } from './registry-source.ts'
 const usage = 'node customization/src/deploy.ts check|install|remove <交付包.zip> <已有项目目录> [--json]'
 const invalid = '交付包缺少文件、含额外文件或与清单不一致，请重新下载完整 ZIP。'
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const rootFiles = new Set(['manifest.json', 'README.md', 'AGENTS.md', ...HARNESSES.map((id) => mcpPaths(id).archive)])
 
 function regular(path: string) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -47,7 +49,7 @@ function inspectZip(bytes: Uint8Array) {
     filter({ name, size, originalSize, compression }) {
       if (names.has(name) || ![0, 8].includes(compression) || (!compression && originalSize !== size))
         throw new Error(invalid)
-      if (!['manifest.json', 'README.md', 'AGENTS.md', 'codex-mcp.toml'].includes(name)) {
+      if (!rootFiles.has(name)) {
         const helper = /^skills\/[a-z0-9-]+\/(.+)$/.exec(name)?.[1]
         if (!helper) throw new Error(invalid)
         if (helper !== 'SKILL.md') validateSkillPath(helper)
@@ -64,7 +66,7 @@ function inspectZip(bytes: Uint8Array) {
   const text = read('manifest.json')
   read('README.md')
   const { harness, harnessVersion } = parseMetadata(text) as { harness?: Harness; harnessVersion?: string }
-  if (harness !== undefined && !['pi', 'codex'].includes(harness)) throw new Error(invalid)
+  if (harness !== undefined && !isHarness(harness)) throw new Error(invalid)
   if (
     harnessVersion !== undefined &&
     (typeof harnessVersion !== 'string' || !/^[a-zA-Z0-9._+-]+$/.test(harnessVersion))
@@ -82,22 +84,25 @@ function inspectZip(bytes: Uint8Array) {
     skills.push(skill)
   }
   if (!skills.length) throw new Error(invalid)
-  const native = projectFiles(skills)
-  for (const [path, expected] of Object.entries(native)) {
+  const target = harness ?? projectHarness(skills)
+  const mcp = mcpPaths(target ?? 'codex')
+  const native: Record<string, string> = {}
+  for (const [path, expected] of Object.entries(projectFiles(skills, target))) {
     if (read(path) !== expected) throw new Error(path + ' 与组件清单不一致。')
+    native[path === mcp.archive ? mcp.project : path] = expected
   }
   if (names.size) throw new Error(invalid)
-  return { skills, harness, harnessVersion, native, sha256: createHash('sha256').update(bytes).digest('hex') }
+  return { skills, harness, harnessVersion, target, native, sha256: createHash('sha256').update(bytes).digest('hex') }
 }
 
 // Do not load the target's configuration. An existing file requires a manual
 // merge even when it contains no conflicting section with an obvious name.
-function conflicts(project: string, { skills, native, sha256 }: ReturnType<typeof inspectZip>) {
+function conflicts(project: string, { skills, native, sha256, target }: ReturnType<typeof inspectZip>) {
   const root = resolve(project)
   if (realpathSync.native(root) !== root || !lstatSync(root).isDirectory())
     throw new Error('请选择已存在且路径不含符号链接的项目目录。')
   const errors: string[] = []
-  function available(relative: string, conflict: string) {
+  function available(relative: string, conflict: string, writing = true) {
     const parts = relative.split('/')
     const file = parts.pop()!
     let dir = root
@@ -115,6 +120,7 @@ function conflicts(project: string, { skills, native, sha256 }: ReturnType<typeo
       errors.push(relative + ' 已存在。' + conflict)
       return
     }
+    if (!writing) return
     try {
       accessSync(dir, constants.W_OK | constants.X_OK)
     } catch {
@@ -129,26 +135,31 @@ function conflicts(project: string, { skills, native, sha256 }: ReturnType<typeo
     if (lstatSync(join(root, 'AGENTS.override.md'), { throwIfNoEntry: false }))
       errors.push('AGENTS.override.md 可能遮蔽项目指令。')
   }
-  if (native['codex-mcp.toml']) {
-    const names = skills.filter((s) => s.kind === 'mcp').map((s) => mcpServerId(s.name))
-    available('.codex/config.toml', '请核对并手动合并 MCP 服务 ' + names.join('、') + '。')
+  if (target && native[mcpPaths(target).project]) {
+    const names = skills.filter((s) => s.kind === 'mcp').map((s) => mcpServerId(s.name, target))
+    const message = '请核对并手动合并 MCP 服务 ' + names.join('、') + '。'
+    available(mcpPaths(target).project, message)
+    // OpenCode can also discover project configuration under these names.
+    if (target === 'opencode')
+      for (const path of ['opencode.json', '.opencode/opencode.json', '.opencode/opencode.jsonc'])
+        available(path, message, false)
   }
   return [...new Set(errors)]
 }
 
 function deploy(archive: string, project: string, action: 'check' | 'install' | 'remove') {
   const bundle = inspectZip(regular(archive))
-  const { skills, harness, harnessVersion, native } = bundle
+  const { skills, harness, harnessVersion, target, native } = bundle
   const paths = [
     ...skills.map((skill) => '.agents/skills/' + skill.name + '/'),
-    ...Object.keys(native).map((path) => (path === 'codex-mcp.toml' ? '.codex/config.toml' : path)),
+    ...Object.keys(native),
   ]
   if (action === 'remove') {
     applyFiles(project, bundle, action)
     return { ok: true, action, harness, harnessVersion, paths, errors: [], warnings: [] }
   }
-  const { errors, warnings } = checkRuntime(skills, harness, harnessVersion)
-  if (!harness) warnings.push('单独导出的组件没有整包重装结论，请核对目标环境并另行试用。')
+  const { errors, warnings } = checkRuntime(skills, target, harnessVersion)
+  if (!harness || !harnessVersion) warnings.push('单独导出的组件没有整包重装结论，请核对目标环境并另行试用。')
   const installed = new Set(skills.map((s) => s.name))
   const missing = new Set<string>()
   for (const skill of skills) {
@@ -161,7 +172,7 @@ function deploy(archive: string, project: string, action: 'check' | 'install' | 
   }
   if (missing.size)
     errors.push('缺少必需组件 ' + [...missing].join('、') + '。请核对外部依赖或下载完整组合。')
-  else if (!errors.length) validateComponents(skills, harness)
+  else if (!errors.length) validateStoredComponents(skills, target)
   errors.push(...conflicts(project, bundle))
   if (!errors.length && action === 'install') applyFiles(project, bundle, action)
   return {
@@ -202,7 +213,7 @@ if (import.meta.main) {
         ...report.paths.map((path) => '项目路径  ' + path),
         ...report.errors.map((error) => '需处理  ' + error),
         ...report.warnings.map((warning) => '请确认  ' + warning),
-        '未运行包内代码或目标命令。',
+        '未运行包内代码或 PATH 中的自定义命令。',
       ]
       console.log(json ? JSON.stringify(report) : stripVTControlCharacters(lines.join('\n')))
       if (!report.ok) process.exitCode = 1

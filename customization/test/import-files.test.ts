@@ -54,6 +54,11 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
     '.env': 'excluded-not-read',
     'secrets/account.txt': 'excluded-not-read',
     'hooks/hooks.json': 'excluded-not-read',
+    '.pi/mcp.json': 'excluded-not-read',
+    'pi-mcp.json': 'excluded-not-read',
+    'opencode-mcp.json': 'excluded-not-read',
+    'opencode.json': 'excluded-not-read',
+    'opencode.jsonc': 'excluded-not-read',
     'private.key': 'excluded-not-read',
     'nested/SKILL.md': doc(),
     'nested/scripts/no.py': 'unselected',
@@ -123,7 +128,7 @@ test('local, ZIP and pinned GitHub imports preserve the same scoped files, hashe
   assert.equal(remote.skill.files?.LICENSE, data.LICENSE)
   assert.equal(remote.skill.files?.['tests/test_draw.py'], undefined)
   assert.deepEqual(Object.keys(remote.archive!).sort(), ['assets/binary.dat', 'tests/test_draw.py'])
-  assert.doesNotMatch(reads.join(' '), /nested|other|\.env|secrets|hooks|private/)
+  assert.doesNotMatch(reads.join(' '), /nested|other|\.env|secrets|hooks|private|opencode|mcp/)
   assert.doesNotMatch(JSON.stringify(remote), /excluded-not-read|not-public/)
   for (const f of remote.inventory!.files) {
     if (f.action !== 'install') assert.ok(f.reason)

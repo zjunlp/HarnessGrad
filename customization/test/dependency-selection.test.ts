@@ -127,7 +127,7 @@ test('ambiguity identifies the available IDs and historical copies never become 
 
 test('incompatible harnesses are distinguished from missing providers and pins are never relaxed', () => {
   const codex = source('c/provider@1.0.0', { ...provider, runtime: { harness: 'codex' } })
-  const mcp = source('m/provider@1.0.0', { ...provider, kind: 'mcp' })
+  const mcp = source('m/provider@1.0.0', { ...provider, kind: 'mcp', runtime: { harness: 'codex' } })
   const pi = source('d/provider@1.0.0', { ...provider, runtime: { harness: 'pi' } })
   const pinned = part('client', { requires: [{ ...edge, sha256: componentDigest(codex.skill) }] })
   assert.throws(() => assemble([free], []), /缺少必需组件 provider/)
@@ -135,6 +135,28 @@ test('incompatible harnesses are distinguished from missing providers and pins a
   assert.throws(() => assemble([free], [pi], [], 'codex'), /provider.*Pi.*codex/)
   assert.throws(() => assemble([pinned], [codex, pi]), /provider.*Codex.*pi/)
   assert.deepEqual(assemble([free], [codex, pi])[1], pi.skill)
+  const open = source('e/provider@1.0.0', { ...provider, runtime: { harness: 'opencode' } })
+  assert.deepEqual(assemble([free], [codex, pi, open], [], 'opencode')[1], open.skill)
+  assert.throws(() => assemble([free], [open], [], 'codex'), /provider.*OpenCode.*codex/)
+  assert.throws(() => assemble([free], [pi], [], 'opencode'), /provider.*Pi.*opencode/)
+  assert.throws(() => assemble([pinned], [pi, codex], [], 'opencode'), /provider 需要 Codex，当前底座是 opencode/)
+})
+
+test('portable MCP pins travel across all harnesses without matching explicit Codex locks', () => {
+  const service = {
+    ...provider, kind: 'mcp' as const, entry: 'scripts/server.py', files: { 'scripts/server.py': 'pass' },
+  }
+  const portable = source('m/provider@1.1.0', service)
+  const codex = source('m/provider@1.0.0', { ...service, runtime: { harness: 'codex' } }, true)
+  const bound = part('bound', { requires: [{ ...edge, sha256: componentDigest(codex.skill) }] })
+  const entries = [portable, codex]
+  assert.deepEqual(assemble([bound], entries, [], 'codex')[1], codex.skill)
+  for (const harness of ['codex', 'pi', 'opencode'] as const) {
+    const [consumer, selected] = assemble([free], entries, [], harness)
+    assert.deepEqual(selected, portable.skill)
+    assert.equal(consumer.requires?.[0].sha256, componentDigest(service))
+    if (harness !== 'codex') assert.throws(() => assemble([bound], entries, [], harness), /需要 Codex/)
+  }
 })
 
 test('the proposal tool can explain a hidden incompatible dependency without loading its contents', async () => {

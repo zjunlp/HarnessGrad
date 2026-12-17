@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { nativeFixture } from './native-fixture.ts'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
@@ -9,13 +10,12 @@ import type { Skill } from '../contract.ts'
 import { projectInstructions } from '../src/project-instructions.ts'
 import type { ActorInput } from '../src/actor.ts'
 import { deliverBundle } from '../src/delivery.ts'
+import { mcpScript } from '../src/designer-mcp.ts'
 import { piVersions, runPiActor, verifyPiInstall } from '../src/pi-actor.ts'
+import { ActorUnavailable } from '../src/trial-failure.ts'
+import { UnconfirmedArtifacts } from '../src/unconfirmed-artifacts.ts'
 
-const native = {
-  skip: process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT
-    ? false
-    : 'Set HG_CONSOLE_HARNESS_INSTALL_ROOT to the base-harnesses store',
-}
+const native = nativeFixture('pi')
 const apiKey = 'local-model-fixture-key'
 const skill = {
   name: 'sum-report',
@@ -107,12 +107,14 @@ test('Pi uses native Skill discovery, a private terminal and read-only file inpu
   const { input, activities, requests } = await fixture(t, (res, n) => reply(res, n, calls[n - 1]))
   const result = await runPiActor({
     ...input,
+    model: { ...input.model, thinkingLevel: 'low' },
     skills: [skill],
     files: { inputs: { 'data/input.csv': '7\n25\n' }, outputs: ['sum.txt'] },
   })
   assert.equal(requests.length, 4)
   for (const { path, authorization, payload } of requests) {
     assert.equal(path, '/api/v1/chat/completions')
+    assert.equal(JSON.parse(payload).reasoning_effort, 'low')
     assert.equal(authorization, 'Bearer ' + apiKey)
     assert.ok(!payload.includes(apiKey))
   }
@@ -168,7 +170,10 @@ test('Pi file tools and bash share only task scratch and can deliver without a p
   assert.equal(result.commands?.[0].exitCode, 0)
   assert.equal(JSON.parse(requests[3].payload).messages.at(-1).content.trim(), 'scratch-only')
   assert.doesNotMatch(JSON.stringify([activities, result]), /scratch-only|\/tmp\/rows|\/tmp\/receipt/)
-  await assert.rejects(runPiActor(input), /未返回完整答复/)
+  const textOnly = await runPiActor(input)
+  assert.equal(textOnly.output, '')
+  assert.equal(textOnly.commands?.[0].exitCode, 0)
+  assert.doesNotMatch(JSON.stringify(textOnly), /private-thinking|clean/)
   assert.equal(JSON.parse(requests[5].payload).messages.at(-1).content.trim(), 'clean')
 })
 
@@ -314,6 +319,15 @@ test('Pi refuses sensitive text in model output or file content', native, async 
   assert.doesNotMatch(JSON.stringify(activities), /local-model-fixture-key|private/)
 })
 
+test('Pi does not silently substitute a different version when a pinned runtime disappears', native, async (t) => {
+  const { input, requests } = await fixture(t, (res) => res.writeHead(500).end())
+  await assert.rejects(
+    runPiActor({ ...input, harnessBin: piVersions()[0].bin, harnessVersion: 'not-installed' }),
+    ActorUnavailable,
+  )
+  assert.equal(requests.length, 0)
+})
+
 test('Pi discards upstream error details and makes a single attempt', native, async (t) => {
   const { input, requests, activities } = await fixture(t, (res) =>
     res.writeHead(401).end('sensitive provider error'),
@@ -344,6 +358,34 @@ test('Pi does not follow model endpoint redirects', native, async (t) => {
   const { input, requests } = await fixture(t, (res) => res.writeHead(307, { Location: '/redirected' }).end())
   await assert.rejects(runPiActor(input), /答题模型连接中断/)
   assert.equal(requests.length, 1)
+})
+
+test('a normal Pi stop without final text yields an empty submission', native, async (t) => {
+  const { input, requests } = await fixture(t, (res, n) => reply(res, n, undefined, ''))
+  assert.deepEqual(await runPiActor(input), { output: '', commands: [], skillRead: null, skillReads: [] })
+  assert.equal(requests.length, 1)
+})
+
+test('a Pi connection closed before a stop is not an empty submission', native, async (t) => {
+  const { input } = await fixture(t, (res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('data: [DONE]\n\n')
+  })
+  await assert.rejects(runPiActor(input), /未返回完整答复/)
+})
+
+test('Pi preserves a safe unconfirmed file after a write followed by an interrupted stream', native, async t => {
+  const { input } = await fixture(t, (res, n) => {
+    if (n === 1) return reply(res, n, { name: 'write', args: { path: 'report.txt', content: '42' } })
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('data: [DONE]\n\n')
+  })
+  await assert.rejects(runPiActor({ ...input, files: { inputs: {}, outputs: ['report.txt'] } }), error => {
+    assert.ok(error instanceof UnconfirmedArtifacts)
+    assert.deepEqual(error.files.artifacts, { 'report.txt': '42' })
+    assert.ok(!('output' in error))
+    return true
+  })
 })
 
 test('Pi does not accept an incomplete answer stream', native, async (t) => {
@@ -504,9 +546,89 @@ test(
 
 test('Pi refuses a Codex-only MCP component before any model request', async (t) => {
   const { input, requests, activities } = await fixture(t, () => assert.fail())
-  const mcp: Skill = { ...skill, kind: 'mcp', entry: 'scripts/sum.py' }
+  const mcp: Skill = { ...skill, kind: 'mcp', entry: 'scripts/sum.py', runtime: { harness: 'codex' } }
   await assert.rejects(runPiActor({ ...input, skills: [mcp] }), /MCP|Codex/i)
   assert.deepEqual([requests, activities], [[], []])
+})
+
+const script = 'scripts/server.py'
+const service: Skill = {
+  name: 'case-tool', kind: 'mcp', summary: '大写', entry: script,
+  markdown: '---\nname: case-tool\ndescription: Convert text to uppercase.\n---\n\nUse the native service.\n',
+  files: {
+    [script]: mcpScript('case-tool', 'Convert text to uppercase.', `def handle(text):
+    import os, socket
+    from pathlib import Path
+    from convert import upper
+    if text == "bad":
+        raise ValueError("private-detail")
+    assert not any(Path(p).exists() for p in ["/proc", "/home", "/run", "/bin/bash", "/opt/pi", "input.txt"])
+    assert not (set(os.environ) - {"LANG", "LC_CTYPE", "PWD"})
+    assert os.statvfs(__file__).f_flag & os.ST_RDONLY
+    assert list(Path(".agents/skills").iterdir()) == [Path(".agents/skills/case-tool")]
+    try:
+        with socket.socket():
+            raise AssertionError("socket creation allowed")
+    except PermissionError:
+        pass
+    return "isolated:" + upper(text)`),
+    'scripts/convert.py': 'def upper(text):\n    return text.upper()\n',
+  },
+}
+const runTool = 'mcp__hg_case_tool__run'
+
+test('Pi lists, calls and removes a private native MCP service alongside its ordinary tools', native, async (t) => {
+  const calls = [
+    { name: runTool, args: { input: 'private-argument' } },
+    { name: 'read', args: { path: '.agents/skills/sum-report/SKILL.md' } },
+    { name: 'bash', args: { command: 'cat input.txt > result.txt' } },
+  ]
+  const { input, requests, activities } = await fixture(t, (res, n) => reply(res, n, calls[n - 1]))
+  const { version, bin } = piVersions()[0]
+  const checks: string[] = []
+  await deliverBundle([service, skill], version, input.signal, verifyPiInstall, {
+    harness: 'pi', harnessBin: bin, checked: 0, passed: 0, limitations: [], decision: '核对本地服务',
+    onCheck: (step, status) => checks.push(step + '-' + status),
+    async smoke(skills) {
+      const files = { inputs: { 'input.txt': 'report' }, outputs: ['result.txt'] }
+      const result = await runPiActor({ ...input, harnessBin: bin, harnessVersion: version, skills, files })
+      assert.deepEqual(result.skillReads, [service.name, skill.name])
+      assert.deepEqual(result.executions, [{ kind: 'mcp', component: service.name, entry: 'run', status: 'succeeded' }])
+      assert.deepEqual(result.artifacts, { 'result.txt': 'report' })
+      assert.doesNotMatch(JSON.stringify([activities, result]), /private-|PRIVATE-|isolated:|local-model-fixture-key/)
+      return { status: 'pass', reason: '核对调用记录和交付文件' }
+    },
+  })
+  assert.deepEqual(checks, ['install-pass', 'smoke-pass', 'remove-pass'])
+  assert.equal(requests.length, 4)
+  const first = JSON.parse(requests[0].payload)
+  assert.deepEqual(first.tools.map((tool: { function: { name: string } }) => tool.function.name).sort(),
+    ['bash', 'edit', runTool, 'read', 'write'])
+  assert.doesNotMatch(requests[0].payload, /local-model-fixture-key|bwrap|def handle/)
+  assert.match(JSON.parse(requests[1].payload).messages.at(-1).content, /isolated:PRIVATE-ARGUMENT/)
+})
+
+test('Pi ignores MCP documentation and invented calls and records server errors without credit', native, async (t) => {
+  const calls = [
+    { name: 'read', args: { path: '.agents/skills/case-tool/SKILL.md' } },
+    { name: 'mcp__hg_case_tool__invented', args: {} },
+    { name: runTool, args: { input: 'bad' } },
+  ]
+  const { input, requests, activities } = await fixture(t, (res, n) => reply(res, n, calls[n - 1]))
+  const result = await runPiActor({ ...input, prompt: '/skill:case-tool check', skills: [service] })
+  assert.match(requests[1].payload, /Use the native service/)
+  assert.match(JSON.parse(requests[3].payload).messages.at(-1).content, /could not process/)
+  assert.equal(result.skillRead, false)
+  assert.deepEqual(result.skillReads, [])
+  assert.deepEqual(result.executions, [{ kind: 'mcp', component: service.name, entry: 'run', status: 'failed' }])
+  assert.doesNotMatch(JSON.stringify([activities, result]), /private-|成功调用|invented/)
+})
+
+test('Pi blocks a missing service before contacting the model', native, async (t) => {
+  const { input, requests } = await fixture(t, () => assert.fail())
+  const broken = { ...service, files: { [script]: 'raise RuntimeError("private-detail")' } }
+  await assert.rejects(runPiActor({ ...input, skills: [broken] }), /MCP.*tools\/list/)
+  assert.deepEqual(requests, [])
 })
 
 test('Pi reinstalls an instruction and a template, runs them together and verifies removal', native, async (t) => {

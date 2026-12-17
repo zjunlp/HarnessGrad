@@ -1,4 +1,5 @@
-import { removedComponents } from './component-selection.ts'
+import { componentHarness, removedComponents } from './component-selection.ts'
+import { harnessName, isHarness } from './harness.ts'
 import { createHash } from 'node:crypto'
 import { requireDependencies } from './dependency-check.ts'
 import { hasDependencies, nodeIssue, validateDependencies } from './import-dependencies.ts'
@@ -33,7 +34,7 @@ export function componentDigest(skill: Skill): string {
     requires: (skill.requires ?? [])
       .map(({ name, sha256, optional }) => [name, sha256, optional ?? false])
       .sort(([a], [b]) => (a === b ? 0 : String(a) < String(b) ? -1 : 1)),
-    harness: runtime?.harness ?? (skill.kind === 'mcp' ? 'codex' : undefined),
+    harness: componentHarness(skill),
     python: runtime?.python,
     packages: [...(runtime?.packages ?? [])].sort(),
     // Keep pre-inventory hashes for components with no new requirements.
@@ -51,7 +52,7 @@ export function componentDigest(skill: Skill): string {
 
 function checkRuntime(label: string, runtime: ComponentRuntime, harness?: Harness) {
   if (!fields(runtime, ['harness', 'python', 'packages'])) throw new Error(label + ' 的运行环境声明无效。')
-  if (runtime.harness !== undefined && !['pi', 'codex'].includes(runtime.harness))
+  if (runtime.harness !== undefined && !isHarness(runtime.harness))
     throw new Error(label + ' 声明了不支持的答题底座。')
   if (harness && runtime.harness && runtime.harness !== harness)
     throw new Error(label + ' 需要 ' + runtime.harness + '，当前底座是 ' + harness + '。')
@@ -67,10 +68,10 @@ function checkRuntime(label: string, runtime: ComponentRuntime, harness?: Harnes
     runtime.python !== undefined &&
     (typeof runtime.python !== 'string' || !pythonSpec.test(runtime.python))
   )
-    throw new Error(label + ' 的 Python 版本需写成 3、3.10 或 >=3.10 等格式。')
+    throw new Error(label + ' 的 Python 版本需写成 3、3.10 或 >=3.10.1 等格式。')
 }
 
-const pythonSpec = /^(>=)?(\d+)(?:\.(\d+))?$/
+const pythonSpec = /^(?:>=)?\d+(?:\.\d+){0,2}$/
 
 // A catalog listing can describe an entry without transferring its files.
 type Declaration = Pick<Skill, 'name' | 'entry' | 'kind' | 'requires' | 'runtime' | 'dependencies'>
@@ -81,8 +82,7 @@ export function validateStoredDeclaration(
   const { kind = 'skill', entry, runtime, requires = [] } = skill
   if (!name(skill.name)) throw new Error('组件名称不能作为目录名。')
   if (!componentKinds.includes(kind)) throw new Error('组件类型仅支持 ' + componentKinds.join('、') + '。')
-  if (kind === 'mcp' && (harness === 'pi' || runtime?.harness === 'pi'))
-    throw new Error(skill.name + ' 需要 Codex 才能启动本地 MCP 服务，Pi 暂未适配。')
+  if (harness !== undefined && !isHarness(harness)) throw new Error('不支持该答题底座。')
   if (kind === 'skill' || kind === 'instruction') {
     if (entry !== undefined) throw new Error('仅共享工具、资料、模板和 MCP 服务可以指定 entry。')
   } else {
@@ -263,22 +263,19 @@ function completeDependencies(explicit: Map<string, Skill>, harness: Harness | u
 
 // Resolve bottom-up so a lock also covers the provider's own locked dependencies.
 // Preserve proposal order (it controls presentation and the primary Skill).
-export function assembleComponents(skills: Skill[], harness?: Harness, resolve?: Resolve): Skill[] {
+function assemble(skills: Skill[], harness: Harness | undefined, resolve: Resolve | undefined, actor: boolean) {
   validateBundle(skills)
   const explicit = new Map(skills.map((skill) => [skill.name, skill]))
   for (const skill of skills) {
     checkFields(skill, harness)
-    requireRuntime(skill)
+    if (actor) requireRuntime(skill)
   }
   const installed = resolve ? completeDependencies(explicit, harness, resolve) : explicit
-  const targets = new Set(
-    Array.from(installed.values(), (skill) =>
-      skill.kind === 'mcp' ? 'codex' : skill.runtime?.harness,
-    ).filter(Boolean),
-  )
-  if (targets.size > 1) throw new Error('底座要求冲突，组合中有仅支持 Pi 和仅支持 Codex 的组件。')
-  if (Array.from(installed.values()).some((item) => item.plugin))
-    pluginPlan(Array.from(installed.values()), harness ?? 'codex')
+  const items = [...installed.values()]
+  const targets = [...new Set(items.map(componentHarness).filter(isHarness))]
+  if (targets.length > 1)
+    throw new Error('底座要求冲突，组合中的组件分别需要 ' + targets.map(harnessName).join('、') + '。')
+  if (items.some((item) => item.plugin)) pluginPlan(items, harness ?? targets[0] ?? 'codex')
   const visiting = new Set<string>()
   const resolved = new Map<string, Skill>()
   const hashes = new Map<string, string>()
@@ -314,6 +311,16 @@ export function assembleComponents(skills: Skill[], harness?: Harness, resolve?:
     return pinned
   }
   return Array.from(installed.values(), visit)
+}
+
+export function assembleComponents(skills: Skill[], harness?: Harness, resolve?: Resolve): Skill[] {
+  return assemble(skills, harness, resolve, true)
+}
+
+// The installer checks the target runtime separately. Do not reapply the
+// actor's interpreter constraints to a project using another Python.
+export function validateStoredComponents(skills: Skill[], harness?: Harness): void {
+  assemble(skills, harness, undefined, false)
 }
 
 export function validateComponents(skills: Skill[], harness?: Harness): void {

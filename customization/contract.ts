@@ -1,4 +1,7 @@
+import type { Harness } from './src/harness.ts'
+import type { ScoringPlan, FindingDetails, GradingRecord, GradeRevision, Control } from './src/evaluation/types.ts'
 import type { StepDetails } from './src/step-contract.ts'
+import type { ThinkingLevel } from './src/thinking.ts'
 import type { AcceptanceSpace } from './src/acceptance-contract.ts'
 import type { IndependentDraft } from './src/task-draft.ts'
 import type { Variant, ContrastReport } from './src/contrast-contract.ts'
@@ -30,11 +33,15 @@ export type Stage =
   | 'waiting'
   | 'failed'
   | 'cancelled'
-export type Harness = 'codex' | 'pi'
+export type { Harness }
 export type FileEvaluator =
   | { kind: 'text' | 'bytes' }
   | { kind: 'csv' | 'json'; absoluteTolerance?: number; relativeTolerance?: number; key?: string }
 export interface FileTask {
+  // Declared paths are public. Only the evaluator receives output references.
+  // Older tasks implicitly declare exactly the reference paths.
+  deliverables?: string[]
+  reply?: 'optional' | 'required' | 'forbidden'
   evaluators?: Record<string, FileEvaluator>
   encodings?: Record<string, 'base64'>
   inputs: Record<string, string>
@@ -105,6 +112,8 @@ export interface Status {
   mode: 'live' | 'offline'
   planner: string
   actor: string
+  plannerThinkingLevel?: ThinkingLevel
+  actorThinkingLevel?: ThinkingLevel
   catalog?: CatalogEntry[]
   available: boolean
   problem?: string
@@ -178,7 +187,34 @@ export interface Answer {
   skillReads?: string[]
   commands?: { command: string; exitCode: number | null }[]
 }
+// Older records retain their original local IDs. New references are scoped
+// to the project and identify the cited requirement independently of R1/C1.
+export interface RequirementLink {
+  requirementId?: string
+  requirementVersion?: string
+  authorityQuote?: string
+}
+export interface EvaluationProtocol {
+  scenario: 'given' | 'retained'
+  basis: 'explicit' | 'inferred'
+  scenarioEvidence?: { source: 'goal' | 'reference'; quote: string }
+  information: string
+  requirements: (RequirementLink & {
+    id: string
+    source: 'goal' | 'reference'
+    quote: string
+    comparison: string
+  })[]
+}
 export interface Check {
+  // A case reviewer can bind a user criterion to an acceptance condition.
+  // The model still grades the user's original wording.
+  originalRequirements?: Record<string, string>
+  scoring?: ScoringPlan
+  inputSource?: 'user' | 'agent'
+  protocol?: EvaluationProtocol
+  requirements?: string[]
+  requestedMatch?: 'exact' | 'rubric'
   fileTask?: FileTask
   label: string
   prompt: string
@@ -186,13 +222,30 @@ export interface Check {
   match: 'exact' | 'rubric'
   purpose: string
 }
+type GradeEvidence = { source: 'answer' | 'expected'; lines: number[] }
 export interface Verdict {
+  version?: string
+  initialFindings?: Verdict['findings']
+  evidence?: GradeEvidence
+  findings?: (FindingDetails & {
+    evidence?: GradeEvidence
+    requirement: string
+    status: 'pass' | 'fail' | 'uncertain'
+    reason: string
+    invalidCriterion?: string
+  })[]
+  invalidCriterion?: string
+  difference?: { position: number; actual: string; expected: string }
   status: 'pass' | 'fail' | 'uncertain'
   reason: string
 }
 export interface TaskReview {
+  sourceEvidenceIds?: string[]
+  controls?: Control[]
+  literalBasis?: string
+  independentCoverage?: string[]
   covers?: string[]
-  // A subset of covers to guide further exploration. Independence belongs to the case.
+  // A new branch and an independent input are different properties.
   novelCoverage?: string[]
   status: 'accept' | 'revise' | 'clarify' | 'overlap'
   reason: string
@@ -308,6 +361,9 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   }
   planner: string
   actor: string
+  // Older receipts have no recorded levels. Do not infer "default" from a missing field.
+  plannerThinkingLevel?: ThinkingLevel
+  actorThinkingLevel?: ThinkingLevel
   modelRoute?: string
   harnessVersion: string
   activities: Activity[]

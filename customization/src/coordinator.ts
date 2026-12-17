@@ -183,7 +183,6 @@ export async function coordinate(ctx: Context) {
     catalog: runCatalog,
     signal,
     apiKey: request.model.apiKey,
-    codexBin: ctx.codexBin,
     transport: engines.discoveryTransport,
   })
   function inspect(id: unknown) {

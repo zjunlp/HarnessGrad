@@ -1,3 +1,4 @@
+import { isHarness } from './harness.ts'
 import type { FastifyInstance } from 'fastify'
 import { configuration, configuredModels } from './config.ts'
 import { ModelProbeFailure, probeModel } from './model-probe.ts'
@@ -18,7 +19,7 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
     if (revision !== settings.revision) throw new RequestError(412, '设置已在其他地方更新，请刷新后再试。')
     if (
       testing
-        ? typeof target !== 'string' || !['planner', 'codex', 'pi', 'search'].includes(target)
+        ? target !== 'planner' && target !== 'search' && !isHarness(target)
         : target !== undefined
     )
       throw new RequestError(400, '请选择测试对象。')
@@ -53,6 +54,14 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
     reply.raw.once('close', disconnect)
     const budget = flow.runtime.timeoutMs
     const signal = budget ? AbortSignal.any([client.signal, AbortSignal.timeout(budget)]) : client.signal
+    function probe(target: Parameters<typeof probeModel>[1]) {
+      const model = target === 'planner' || target === 'native' ? planner : actor
+      // configuredModels returns an explicit default for an unset level. Only
+      // an invalid launch value is absent. probeModel checks the target wire.
+      if (!model.thinkingLevel)
+        throw new RequestError(400, '请选择当前模型和请求协议支持的思考强度。')
+      return probeModel(model, target, signal)
+    }
     try {
       if (target === 'search') {
         const { config, status } = searchSelection(env)
@@ -67,7 +76,7 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
         let message: string
         let passed = false
         try {
-          message = await probeModel(planner, 'native', signal)
+          message = await probe('native')
           passed = true
         } catch (error) {
           if (!(error instanceof ModelProbeFailure) || client.signal.aborted) throw error
@@ -77,7 +86,7 @@ export function registerSettings(app: FastifyInstance, flow: Workflow, settings:
         if (!search) throw new RequestError(412, '配置或测试结果已更新，请刷新后再试。')
         return reply.code(passed ? 200 : 400).send({ message, search })
       }
-      return { message: await probeModel(target === 'planner' ? planner : actor, target, signal) }
+      return { message: await probe(target) }
     } catch (error) {
       // Both probes return fixed diagnostics; never include a vendor response.
       if (error instanceof RequestError) throw error

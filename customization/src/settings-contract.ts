@@ -1,19 +1,21 @@
-import type { SearchStatus } from '../contract.ts'
+import type { Harness, SearchStatus } from '../contract.ts'
+import type { ThinkingLevel } from './thinking.ts'
 
 export type Protocol = 'openai-completions' | 'openai-responses'
-export type ModelFields = { model: string; baseUrl: string }
+export type ModelFields = { model: string; baseUrl: string; thinkingLevel?: ThinkingLevel }
 export type SearchFields = { provider: string; engine: string; url: string; workspace: string }
 type Saved = { overridden: boolean }
 type Credential = { hasKey: boolean }
+type ModelSettings = ModelFields & Credential & Saved & { invalidThinkingLevel?: true }
 export interface CustomizationSettings {
   revision: string
-  planner: ModelFields & Credential & Saved & { wireApi: Protocol | '' }
-  actor: ModelFields & Credential & Saved
+  planner: ModelSettings & { wireApi: Protocol | '' }
+  actor: ModelSettings
   search: SearchFields & Credential & Saved & { status: SearchStatus }
   network: Saved & { enabled: boolean; proxy: string }
   services: { id: string; label: string; engines: { id: string; label: string }[] }[]
 }
-export type SettingsTarget = 'planner' | 'codex' | 'pi' | 'search'
+export type SettingsTarget = 'planner' | Harness | 'search'
 // Omit a section to keep it, null resets it to service defaults. Keys are write-only.
 export interface SettingsPatch {
   revision: string

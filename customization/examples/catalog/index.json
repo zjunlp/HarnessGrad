@@ -61,14 +61,14 @@
     "files": ["scripts/inspect.py"]
   },
   {
-    "id": "harnessgrad/utc-normalizer@1.0.0",
+    "id": "harnessgrad/utc-normalizer@1.1.0",
     "description": "通过本地 MCP 服务将带明确偏移的 ISO 时间戳换算为 UTC，保留小数秒。",
     "author": "HarnessGrad",
     "tags": ["时间换算", "偏移量", "时间戳", "utc", "mcp"],
     "component": {
       "kind": "mcp",
       "entry": "scripts/server.py",
-      "runtime": { "harness": "codex", "python": ">=3.10" }
+      "runtime": { "python": ">=3.10" }
     },
     "files": ["scripts/server.py"]
   },

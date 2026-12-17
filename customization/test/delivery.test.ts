@@ -1,14 +1,15 @@
 import { validateBundle } from '../src/bundle-files.ts'
 import assert from 'node:assert/strict'
-import { readFile, readdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, readdir, rmdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { strFromU8, unzipSync } from 'fflate'
 import type { Skill } from '../contract.ts'
 import { installations } from '../src/codex.ts'
 import { componentDigest } from '../src/components.ts'
 import { pluginPlan } from '../src/plugins.ts'
-import { deliver, deliverBundle, exportSkill, portableOrigin, type Reinstall } from '../src/delivery.ts'
+import { deliver, deliverBundle, exportSkill, nativeProject, portableOrigin, type Reinstall } from '../src/delivery.ts'
+import { mcpPaths, portableMcpConfig } from '../src/mcp.ts'
 import { verifyInstall } from '../src/verify-install.ts'
 
 const info = {
@@ -215,6 +216,63 @@ test('a standalone export declares missing dependencies while a complete bundle 
   await assert.rejects(deliverBundle([consumer, provider], '1.2.3', t.signal, verify, info), /版本.*冲突/)
 })
 
+for (const harness of ['pi', 'opencode'] as const) {
+  test(harness + ' compares the ZIP MCP bytes before inspection and rejects residual configuration', async (t) => {
+    const service: Skill = { ...extra, kind: 'mcp', entry: 'scripts/inspect.py' }
+    const skills = [base, service]
+    const { archive, project } = mcpPaths(harness)
+    const config = Buffer.from(portableMcpConfig(skills, harness))
+    const verify: Reinstall = Object.assign(async (input: Install) => {
+      assert.ok(input.mcpConfig && config.equals(input.mcpConfig))
+      for (const replacement of [undefined, Buffer.from(''), Buffer.from(config.toString().replace('bwrap', 'other'))])
+        await assert.rejects(nativeProject({ ...input, mcpConfig: replacement }, 'installed', harness), /MCP.*不一致/)
+      await assert.rejects(nativeProject({ ...input, skills: [base, extra] }, 'installed', harness), /MCP.*不一致/)
+      const current = await nativeProject(input, 'installed', harness)
+      assert.deepEqual(current.skills, skills)
+      assert.deepEqual(current.names, ['review', 'inspect'])
+      // The native probe gets its own copy. Mutations cannot change the ZIP.
+      input.mcpConfig.fill(0)
+      current.skills[1].files!['scripts/inspect.py'] = 'mutated'
+    }, {
+      async verifyRemoved(input: Install) {
+        assert.equal(input.mcpConfig, undefined)
+        assert.deepEqual(input.skills, skills)
+        const removed = await nativeProject(input, 'removed', harness)
+        assert.deepEqual(removed, { names: input.names, instructions: undefined, skills: [] })
+        await assert.rejects(nativeProject({ ...input, mcpConfig: config }, 'removed', harness), /MCP.*不一致/)
+        const stale = join(input.project, project)
+        await mkdir(dirname(stale), { recursive: true })
+        await writeFile(stale, config)
+        await assert.rejects(nativeProject(input, 'removed', harness), /卸载.*残留/)
+        await unlink(stale)
+        if (dirname(stale) !== input.project) await rmdir(dirname(stale))
+      },
+    })
+    const zip = await deliverBundle(skills, '1.2.3', t.signal, verify, {
+      ...info, harness,
+      async smoke(restored) {
+        assert.equal(restored[1].kind, 'mcp')
+        assert.deepEqual(restored[1].files, helpers)
+        return { status: 'pass', reason: 'synthetic' }
+      },
+    })
+    assert.ok(config.equals(unzipSync(zip)[archive]))
+  })
+}
+
+test('a verification process leaving new activation files behind blocks release', async (t) => {
+  const checks: string[] = []
+  const verify = Object.assign(async () => {}, {
+    async verifyRemoved(input: Install) {
+      await writeFile(join(input.project, 'opencode.jsonc'), '{}')
+    },
+  })
+  await assert.rejects(deliverBundle([base], '1.2.3', t.signal, verify, {
+    ...info, harness: 'opencode', onCheck: (step, status) => checks.push(step + ':' + status),
+  }), /不一致/)
+  assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:fail'])
+})
+
 test('tampered bytes, symlinks or unexpected files fail before any task is repeated', async (t) => {
   for (const change of ['corrupt', 'link', 'add']) {
     const checks: string[] = []
@@ -260,7 +318,7 @@ test('a failed or inconclusive repeat blocks release but still checks removal', 
     )
     assert.deepEqual(checks, [
       'install:pass',
-      status === 'uncertain' ? 'smoke:uncertain' : 'smoke:fail',
+      status === 'fail' ? 'smoke:fail' : 'smoke:uncertain',
       'remove:pass',
     ])
   }

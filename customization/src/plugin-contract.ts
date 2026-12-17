@@ -1,5 +1,6 @@
 import type { Harness } from '../contract.ts'
 import type { ComponentKind } from './component-contract.ts'
+import type { mcpPaths } from './harness.ts'
 
 // A publisher's package and the installable items it contains have independent
 // identities. Version and revision pin the upstream snapshot, not a local edit.
@@ -22,7 +23,7 @@ export interface PluginPlan {
     originId?: string
     installPath: string
     entry?: string
-    nativeFile?: 'AGENTS.md' | 'codex-mcp.toml'
+    nativeFile?: 'AGENTS.md' | ReturnType<typeof mcpPaths>['archive']
     requires: string[]
   }[]
 }

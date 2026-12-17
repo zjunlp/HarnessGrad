@@ -8,6 +8,7 @@ import { analysisTool } from '../src/analysis-tool.ts'
 import { componentDigest } from '../src/components.ts'
 import { componentKinds } from '../src/component-contract.ts'
 import { designTool } from '../src/designer.ts'
+import { HARNESSES } from '../src/harness.ts'
 import { projectInstructions } from '../src/project-instructions.ts'
 import { Registry } from '../src/registry-store.ts'
 
@@ -91,7 +92,7 @@ test('one proposal can create and update native instructions, data and templates
     if (saved === undefined) delete process.env.HG_BWRAP_BIN
     else process.env.HG_BWRAP_BIN = saved
   })
-  for (const harness of ['codex', 'pi'] as const) {
+  for (const harness of HARNESSES) {
     const input = state(harness)
     const writer = designTool(input)
     const first = await writer.parse({
@@ -195,11 +196,12 @@ test('schema, catalog selection and derivation preserve the component contract a
       const schema = JSON.parse(JSON.stringify(writer.parameters)).properties
       return schema.author.items.properties
     }
-    const all = describe(writer)
-    assert.deepEqual(all.kind.enum, componentKinds)
-    assert.match(all.handler.description, /def handle/)
-    const pi = describe(designTool(state('pi')))
-    assert.ok(!pi.kind.enum.includes('mcp') && !pi.handler)
+    for (const harness of HARNESSES) {
+      const fields = describe(designTool(state(harness)))
+      assert.deepEqual(fields.kind.enum, componentKinds)
+      assert.deepEqual(fields.runtime.properties.harness.enum, [harness])
+      assert.match(fields.handler.description, /def handle/)
+    }
     assert.deepEqual((await writer.parse({ reason, catalogIds: ids })).skills, installed)
     const other = designTool({ ...state(), projectId: 'different' })
     await assert.rejects(other.parse({ reason, catalogIds: ids }), /目录/)
@@ -219,8 +221,13 @@ test('schema, catalog selection and derivation preserve the component contract a
 test('MCP authoring rejects conflicting code, forged server configuration and incompatible runtimes', async () => {
   const writer = designTool(state())
   const submit = (value: object) => writer.parse({ reason, author: [{ ...server, ...value }] })
-  await assert.rejects(designTool(state('pi')).parse({ reason, author: [server] }), /Codex/)
-  await assert.rejects(submit({ runtime: { harness: 'pi' } }), /Codex/)
+  for (const harness of HARNESSES)
+    for (const other of HARNESSES.filter((id) => id !== harness))
+      await assert.rejects(designTool(state(harness)).parse({
+        reason, author: [{ ...server, runtime: { harness: other } }],
+      }), /当前底座/)
+  await assert.rejects(submit({ runtime: { harness: 'invalid' } }), /答题底座/)
+  await assert.rejects(submit({ runtime: { command: 'python3' } }), /运行环境/)
   await assert.rejects(submit({ handler: 'return 2' }), /handler/)
   await assert.rejects(submit({ handler: 'def handle(text):\n    return "5002 URGENT"' }), /样例/)
   await assert.rejects(submit({ files: { 'scripts/other.py': 'pass' } }), /handler/)
@@ -236,6 +243,22 @@ test('MCP authoring rejects conflicting code, forged server configuration and in
     await assert.rejects(submit(invalid), /无效|附件|路径|入口/)
 })
 
+test('OpenCode can author a skill with a shared Python command and pin the dependency', native, async () => {
+  const writer = designTool({ ...state('opencode'), catalog: [] })
+  const result = await writer.parse({
+    reason,
+    author: [
+      { ...policy, kind: 'skill', requires: [{ name: 'normalize' }] },
+      { ...policy, kind: 'tool', name: 'normalize', runtime: { harness: 'opencode' },
+        files: { 'scripts/format.py': 'print(input().strip())' } },
+    ],
+  })
+  const [skill, command] = result.skills
+  assert.deepEqual(skill.requires, [{ name: command.name, sha256: componentDigest(command) }])
+  assert.match(command.markdown, /python3 \.agents\/skills\/normalize\/scripts\/format\.py/)
+  assert.equal(command.runtime?.harness, 'opencode')
+})
+
 test(
   'generated MCP service handles discovery, valid calls and errors in the isolated interpreter',
   native,
@@ -246,8 +269,8 @@ test(
     const skill = first.skills[0]
     assert.equal(skill.kind, 'mcp')
     assert.equal(skill.entry, 'scripts/server.py')
-    assert.equal(skill.runtime?.harness, 'codex')
-    assert.match(skill.markdown, /hg_text_cleaner.*run.*input/)
+    assert.equal(skill.runtime, undefined)
+    assert.match(skill.markdown, /hg_text_cleaner.*hg_text-cleaner.*run.*input/)
     assert.doesNotMatch(skill.markdown, /python3/)
     const source = skill.files![skill.entry!]
     const messages = [
@@ -307,13 +330,33 @@ test(
       assert.equal(registry.change(key, 'published'), true)
       const published = registry.get(key)!.skill
       const id = published.origin!.id
-      const codex = designTool(state('codex'))
-      const pi = designTool(state('pi'))
-      assert.deepEqual((await codex.parse({ reason, catalogIds: [id] })).skills, [published])
-      assert.ok(!JSON.stringify(pi.parameters).includes(id))
-      await assert.rejects(pi.parse({ reason, catalogIds: [id] }), /Codex/)
+      for (const harness of HARNESSES) {
+        const target = designTool(state(harness))
+        assert.ok(JSON.stringify(target.parameters).includes(id))
+        assert.deepEqual((await target.parse({ reason, catalogIds: [id] })).skills, [published])
+      }
     } finally {
       registry.close()
     }
   },
 )
+
+test('all harnesses author identical portable MCP components and preserve explicit locks', native, async () => {
+  const hashes = new Set<string>()
+  for (const harness of HARNESSES) {
+    const writer = designTool({ ...state(harness), catalog: [] })
+    const author = { ...server, body: '整理输入文本。' }
+    const result = await writer.parse({
+      reason, author: [{ ...policy, requires: [{ name: server.name }] }, author],
+    })
+    const [consumer, service] = result.skills
+    assert.equal(service.runtime, undefined)
+    assert.match(service.markdown, /调用本地 MCP 服务.*hg_text_cleaner.*hg_text-cleaner.*run.*input/)
+    assert.equal(consumer.requires?.[0].sha256, componentDigest(service))
+    hashes.add(componentDigest(service))
+    const locked = await writer.parse({ reason, author: [{ ...author, runtime: { harness } }] })
+    assert.deepEqual(locked.skills[0].runtime, { harness })
+    assert.notEqual(componentDigest(locked.skills[0]), componentDigest(service))
+  }
+  assert.equal(hashes.size, 1)
+})

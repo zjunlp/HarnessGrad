@@ -1,12 +1,21 @@
 import { dirname } from 'node:path'
 import type { Skill } from '../contract.ts'
+import { HARNESSES, mcpPaths } from './harness.ts'
 
 const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 const reference = /^.+\.(?:md|txt|csv|tsv|json|jsonl|ya?ml|rst|toml)$/i
 const notice = /^(?:licen[sc]e|notice|copying|copyright)(?:\.(?:md|txt))?$/i
 
-const config =
-  /^(?:agents\.md|claude\.md|gemini\.md|codex-mcp\.toml|plugin\.json|component\.json|manifest\.json|mcp\.json|pyproject\.toml|package(?:-lock)?\.json|config\.toml)$/i
+const hostConfigs = new Set([
+  'agents.md', 'claude.md', 'gemini.md', 'plugin.json', 'manifest.json', 'mcp.json', 'opencode.json',
+  ...HARNESSES.flatMap((harness) => Object.values(mcpPaths(harness))),
+])
+
+export function isHostConfig(path: string) {
+  return hostConfigs.has(path.toLowerCase())
+}
+
+const config = /^(?:component\.json|pyproject\.toml|package(?:-lock)?\.json|config\.toml)$/i
 const managed = /^(?:scripts|hooks|commands|agents|tests?|node_modules|__pycache__|venv)\//i
 export const pythonStartup = /(?:^|\/)(?:sitecustomize|usercustomize)(?:\.py$|\/)/i
 const scriptData = /\.(?:txt|csv|tsv|json)$/i
@@ -22,7 +31,7 @@ export function scriptControl(path: string) {
     path
       .split('/')
       .slice(1)
-      .some((part) => config.test(part) || settings.test(part))
+      .some((part) => isHostConfig(part) || config.test(part) || settings.test(part))
   )
 }
 
@@ -55,10 +64,10 @@ export function isNodeHelper(path: string) {
 }
 
 // Paths are relative to one Skill. Keep nested references and Python helpers
-// portable across case-insensitive filesystems and out of Codex's config paths.
+// portable across case-insensitive filesystems and out of host config paths.
 export function validateSkillPath(path: string): void {
   if (isPythonHelper(path) || isNodeHelper(path)) return
-  const data = reference.test(path) && !config.test(path) && !managed.test(path)
+  const data = reference.test(path) && !isHostConfig(path) && !config.test(path) && !managed.test(path)
   const resource = path.startsWith('scripts/') && scriptData.test(path) && !scriptControl(path)
   if (!(data || resource || notice.test(path)) || !path.split('/').every(validPart))
     throw new Error('技能附件路径无效，请检查数据资料、scripts 和许可文件。')

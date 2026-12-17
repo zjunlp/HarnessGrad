@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { join } from 'node:path'
 import type { Run, Skill } from '../contract.ts'
 import { catalog, readSkill } from '../src/catalog.ts'
 import { componentDigest } from '../src/components.ts'
@@ -7,6 +8,8 @@ import { makeVariant } from '../src/contrast.ts'
 import { designTool } from '../src/designer.ts'
 import { checkScripts } from '../src/designer-scripts.ts'
 import { packageChoices } from '../src/plugins.ts'
+import { pluginInventory } from '../src/plugin-inventory.ts'
+import { knowledgeStore, closeKnowledge } from '../src/knowledge-store.ts'
 import { Records } from '../src/records.ts'
 import { RunCatalog } from '../src/run-catalog.ts'
 
@@ -33,9 +36,10 @@ function session(runCatalog: RunCatalog) {
 
 test('a run freezes the initial allowlist and atomically adds private copies of checked releases', (t) => {
   const previous = process.env.HG_CUSTOMIZATION_CATALOG_DIR
-  delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
+  process.env.HG_CUSTOMIZATION_CATALOG_DIR = join(import.meta.dirname, '../examples/catalog')
   t.after(() => {
-    if (previous !== undefined) process.env.HG_CUSTOMIZATION_CATALOG_DIR = previous
+    if (previous === undefined) delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
+    else process.env.HG_CUSTOMIZATION_CATALOG_DIR = previous
   })
   const snapshot = catalog()
   const local = snapshot[0].id
@@ -98,10 +102,8 @@ test('failed persistence exposes none of the new components, and a retry publish
   run.add([{ ...one, runtime: undefined }], () => assert.fail('Already persisted'))
 })
 
-test('a stored ID is immutable within its run, including across a crash before recording its receipt', (t) => {
-  const records = new Records(':memory:')
-  t.after(() => records.close())
-  const run: Run = {
+function fixtureRun(): Run {
+  return {
     id: 'one',
     stage: 'paused',
     title: 'Format',
@@ -115,6 +117,12 @@ test('a stored ID is immutable within its run, including across a crash before r
     harnessVersion: 'fixture',
     activities: [],
   }
+}
+
+test('a stored ID is immutable within its run, including across a crash before recording its receipt', (t) => {
+  const records = new Records(':memory:')
+  t.after(() => records.close())
+  const run = fixtureRun()
   const other = { ...run, id: 'two' }
   records.put(run)
   records.put(other)
@@ -207,11 +215,94 @@ test('matching plugin labels stay separate across snapshots and a same-name depe
   assert.throws(() => makeVariant([one], variant, 'pi', 'project', other.read), /目录/)
 })
 
+test('the common inventory exposes authorized method metadata without granting install rights', async (t) => {
+  const env = process.env
+  process.env = { ...env }
+  delete process.env.HG_CUSTOMIZATION_DIR
+  const records = new Records(':memory:')
+  t.after(() => {
+    closeKnowledge(records)
+    records.close()
+    process.env = env
+  })
+  const run = { ...fixtureRun(), id: 'private-run', projectId: 'private-project' }
+  records.put(run)
+  const store = knowledgeStore(records)
+  const text = { title: 'Check dependencies', body: 'Check the members first.', basis: 'Fixture notes.' }
+  const method = store.change(run, { kind: 'method', text }, 'user')
+  const script = store.change(run, { kind: 'method', text: { ...text, title: 'Prepare', script: 'print(9)' } }, 'user')
+  store.change(run, { kind: 'experience', text: { ...text, title: 'Experience' } }, 'user')
+  const catalog = new RunCatalog([], run.projectId, 'codex')
+  const standalone = { ...remote('standalone'), plugin: undefined }
+  catalog.add([standalone])
+  const choices = () => pluginInventory(catalog.entries(), store.catalog(run), catalog.harness)
+  const rows = choices()
+  assert.equal(rows.length, 3)
+  assert.doesNotMatch(JSON.stringify(rows), /private-project|private-run|print\(9\)|Fixture notes|Experience|Check the members/)
+  const choice = rows.find((item) => item.plugin.id === method.id)!
+  assert.equal(choice.purpose, 'method')
+  assert.equal(choice.select, 'apply_method')
+  assert.equal(choice.components[0].available, true)
+  assert.equal(choice.components[0].version, method.version)
+  assert.equal(rows.find((item) => item.plugin.id === script.id)?.components[0].available, false)
+  const writer = session(catalog)
+  await assert.rejects(writer.parse({ reason, pluginIds: [choice.id] }), /插件版本/)
+  await assert.rejects(writer.parse({ reason, catalogIds: [method.id] }), /目录/)
+  const entry = rows.find((item) => item.purpose === 'target')!
+  assert.equal(entry.select, 'catalogIds')
+  assert.equal(entry.components[0].id, standalone.origin.id)
+  const selected = await writer.parse({ reason, catalogIds: [entry.id] })
+  assert.deepEqual(selected.skills.map((skill) => skill.name), [standalone.name])
+  store.control(run, method.id, method.version, 'review', false)
+  assert.ok(!choices().some((item) => item.plugin.id === method.id))
+  assert.deepEqual(pluginInventory([], store.catalog(run).map((item) => ({ ...item, effectiveness: undefined })), 'pi'), [])
+})
+
+test('a group token binds its reviewed members even across incremental imports of one upstream version', async () => {
+  const catalog = new RunCatalog([], 'project', 'codex')
+  const writer = session(catalog)
+  const table = remote('table')
+  const rule = remote('rule')
+  catalog.add([table])
+  const [before] = pluginInventory(catalog.entries(), [], catalog.harness)
+  assert.equal(before.select, 'pluginIds')
+  catalog.add([rule])
+  const [after] = pluginInventory(catalog.entries(), [], catalog.harness)
+  assert.notEqual(before.id, after.id)
+  await assert.rejects(writer.parse({ reason, pluginIds: [before.id] }), /成员已变化/)
+  assert.deepEqual((await writer.parse({ reason, pluginIds: [after.id] })).skills, [table, rule])
+  assert.deepEqual((await writer.parse({ reason, catalogIds: [table.origin.id] })).skills, [table])
+  const other = new RunCatalog([], 'project', 'codex')
+  other.add([table, { ...rule, markdown: rule.markdown + 'Different.' }])
+  await assert.rejects(session(other).parse({ reason, pluginIds: [after.id] }), /成员已变化/)
+})
+
+test('a transitive dependency from a different archive cannot silently join a selected package', async () => {
+  const catalog = new RunCatalog([], 'project', 'pi')
+  const external = remote('data', 'another')
+  const helper = { ...remote('helper'), requires: [{ name: external.name }] }
+  const report = { ...remote('report'), requires: [{ name: helper.name }] }
+  catalog.add([report, helper, external])
+  const writer = session(catalog)
+  await assert.rejects(writer.parse({ reason, catalogIds: [report.origin.id] }), /helper.*catalogIds.*remote-another/)
+  const selected = await writer.parse({ reason, catalogIds: [report.origin.id, external.origin.id] })
+  assert.deepEqual(selected.skills[2].requires, [{ name: external.name, sha256: componentDigest(external) }])
+  assert.deepEqual(selected.skills[0].requires, [{ name: helper.name, sha256: componentDigest(selected.skills[2]) }])
+  writer.input.previous = [external]
+  await assert.rejects(writer.parse({ reason, catalogIds: [report.origin.id] }), /helper.*retain.*data/)
+  const kept = await writer.parse({ reason, catalogIds: [report.origin.id], retain: [external.name] })
+  assert.deepEqual(kept.skills[0], external)
+})
+
 test('incompatible temporary components stay unavailable through every proposal path', async () => {
   const run = new RunCatalog([], 'project', 'pi')
   const writer = session(run)
   const restricted = { ...remote('restricted'), runtime: { harness: 'codex' as const } }
   run.add([remote('common'), restricted])
+  const [choice] = pluginInventory(run.entries(), [], run.harness)
+  assert.equal(choice.select, 'catalogIds')
+  assert.deepEqual(choice.components.map((item) => item.available), [true, false])
+  assert.deepEqual((await writer.parse({ reason, catalogIds: [choice.components[0].id] })).skills, [remote('common')])
   const id = restricted.origin.id
   const [key] = packageChoices(run.entries()).keys()
   assert.throws(() => run.read(id), /Codex/)
@@ -233,6 +324,30 @@ test('authors cannot supply imported helper paths or scripts dependency manifest
     'scripts/requirements.txt',
   ])
     await assert.rejects(writer.parse({ reason, author: [{ ...draft, files: { [path]: 'pass' } }] }), /附件/)
+})
+
+test('OpenCode selections allow portable MCP and OpenCode components while rejecting Pi members', async () => {
+  const run = new RunCatalog([], 'project', 'opencode')
+  const writer = session(run)
+  const common = remote('common')
+  const open = { ...remote('specific'), runtime: { harness: 'opencode' as const } }
+  const pi = { ...remote('pi-only'), runtime: { harness: 'pi' as const } }
+  const mcp = {
+    ...remote('service'), kind: 'mcp' as const,
+    entry: 'scripts/service.py', files: { 'scripts/service.py': 'pass' },
+  }
+  run.add([common, open, pi, mcp])
+  const [choice] = pluginInventory(run.entries(), [], run.harness)
+  assert.equal(choice.select, 'catalogIds')
+  assert.deepEqual(choice.components.map((item) => item.available), [true, true, false, true])
+  const pair = await writer.parse({ reason, catalogIds: [common.origin.id, open.origin.id] })
+  assert.deepEqual(pair.skills, [common, open])
+  await assert.rejects(writer.parse({ reason, pluginIds: [choice.id] }), /不兼容/)
+  await assert.rejects(writer.parse({ reason, catalogIds: [pi.origin.id] }), /需要 Pi/)
+  assert.deepEqual(run.read(mcp.origin.id), mcp)
+  writer.input.previous = [pi]
+  await assert.rejects(writer.parse({ reason, retain: [pi.name] }), /保留/)
+  await assert.rejects(writer.parse({ reason, author: [{ ...draft, deriveFrom: pi.name, runtime: {} }] }), /目录/)
 })
 
 test(

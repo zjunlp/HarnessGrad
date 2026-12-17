@@ -1,3 +1,4 @@
+import { withThinking, thinkingLevels } from './thinking.ts'
 import http, { type IncomingMessage } from 'node:http'
 import https from 'node:https'
 import type { LookupFunction } from 'node:net'
@@ -7,11 +8,12 @@ import { responsesUrl } from './actor.ts'
 import type { Model } from './config.ts'
 import { nativeTranscript } from './native-events.ts'
 import { canRequestNative, nativeRequest, nativeRoute, type ModelBody } from './native-search.ts'
-import { chatEndpoint } from './pi-actor.ts'
+import { chatEndpoint } from './chat-endpoint.ts'
+import { actorWire, isHarness, type Harness } from './harness.ts'
 import { modelEndpoint, plannerWire } from './planner-relay.ts'
 import { publicAddress } from './research-client.ts'
 
-type Target = 'planner' | 'codex' | 'pi' | 'native'
+type Target = 'planner' | Harness | 'native'
 class ProbeError extends Error {}
 // Distinguish failures after initiating a request from local validation errors.
 export class ModelProbeFailure extends Error {}
@@ -25,15 +27,13 @@ function prepare(model: Model, target: Target) {
   const { baseUrl, apiKey } = model
   if (!model.model?.trim() || /\p{Cc}/u.test(model.model) || !apiKey?.trim() || /\p{Cc}/u.test(apiKey))
     throw new ProbeError('请检查模型名称和密钥。')
-  const wire =
-    target === 'codex' ? 'openai-responses' : target === 'pi' ? 'openai-completions' : plannerWire(model)
+  const wire = isHarness(target) ? actorWire(target) : plannerWire(model)
+  if (!thinkingLevels(model.model, wire).includes(model.thinkingLevel ?? 'default'))
+    throw new ProbeError('请选择当前模型和请求协议支持的思考强度。')
   const responses = wire === 'openai-responses'
-  const url =
-    target === 'codex'
-      ? responsesUrl(baseUrl)
-      : target === 'pi'
-        ? chatEndpoint(baseUrl)
-        : modelEndpoint(baseUrl, wire)
+  const url = isHarness(target)
+    ? responses ? responsesUrl(baseUrl) : chatEndpoint(baseUrl)
+    : modelEndpoint(baseUrl, wire)
   const route = target === 'native' ? nativeRoute(baseUrl, model.model, wire) : undefined
   if (route && !canRequestNative(route.state))
     throw new ProbeError(route.reason ?? '尚未适配该模型的原生搜索。')
@@ -54,12 +54,13 @@ function prepare(model: Model, target: Target) {
     }
     body.tools = [responses ? { type: 'function', ...fn } : { type: 'function', function: fn }]
   }
+  const payload = withThinking(body, model, wire, 'probe')
   return {
     url,
     local: checkModelAddress(baseUrl, url),
     responses,
     provider: route?.provider,
-    body: JSON.stringify(route ? nativeRequest(route, body, { probe: true }) : body),
+    body: JSON.stringify(route ? nativeRequest(route, payload, { probe: true }) : payload),
   }
 }
 

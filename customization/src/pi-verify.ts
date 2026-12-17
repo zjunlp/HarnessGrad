@@ -1,40 +1,26 @@
 import { spawn } from 'node:child_process'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
-import { validateComponents } from './components.ts'
-import { projectInstructions } from './project-instructions.ts'
-import type { Reinstall } from './delivery.ts'
-import { piBubblewrap, piFlags, piInstallation, piProjectFiles, piSandbox } from './pi-runtime.ts'
+import type { Skill } from '../contract.ts'
+import { nativeProject, type Reinstall } from './delivery.ts'
+import { nativeProjectFiles } from './fixed-runtime.ts'
+import { mcpMounts, mcpPaths } from './mcp.ts'
+import { piMcpServers } from './pi-mcp.ts'
+import { nativeBubblewrap } from './sandbox-launcher.ts'
+import { piFlags, piInstallation, piSandbox } from './pi-runtime.ts'
 
 type Install = Parameters<Reinstall>[0]
 
-// Both checks use the original manifest and start a new offline Pi process.
-async function inspect(input: Install, phase: 'installed' | 'removed') {
-  const { project, name, names = [name], harnessBin, version, signal } = input
+// Each lookup gets a fresh offline Pi process, with no provider or task.
+async function probe({ project, signal }: Install, bin: string, mounts: string[], args: string[], request?: string) {
   signal.throwIfAborted()
-  const manifest = new Set(names)
-  if (!manifest.has(name) || manifest.size !== names.length) throw new Error('请检查重装清单中的技能名称。')
-  const remaining = phase === 'installed' ? manifest : new Set<string>()
-  if (input.skills?.length) validateComponents(input.skills, 'pi')
-  const instructions = phase === 'installed' ? projectInstructions(input.skills ?? []) : undefined
-  const agents = join(project, 'AGENTS.md')
-  if (instructions) {
-    const info = await lstat(agents).catch(() => undefined)
-    if (!info?.isFile() || info.nlink !== 1 || !(await readFile(agents)).equals(Buffer.from(instructions)))
-      throw new Error('Pi 重装后的 AGENTS.md 与项目指令不一致。')
-  } else if ((await readdir(project)).includes('AGENTS.md')) {
-    throw new Error('Pi 项目目录中存在未清理的 AGENTS.md。')
-  }
-  signal.throwIfAborted()
-  const { bin } = piInstallation(harnessBin, version)
   const child = spawn(
-    piBubblewrap(),
+    nativeBubblewrap(),
     [
       ...piSandbox(bin), '--tmpfs', '/home', '--tmpfs', '/tmp', '--dir', '/home/actor',
-      '--ro-bind', join(project, '.agents'), '/work/.agents', ...piProjectFiles(project, instructions),
-      '--remount-ro', '/', '--chdir', '/work',
-      '--', '/opt/pi/pi', ...piFlags(instructions), '--mode', 'rpc', '--no-tools',
+      '--ro-bind', join(project, '.agents/skills'), '/work/.agents/skills', ...mounts,
+      '--remount-ro', '/', '--chdir', '/work', '--', '/opt/pi/pi', ...args,
     ],
     { env: {}, cwd: project, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'] },
   )
@@ -42,14 +28,56 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
   const stop = () => child.kill('SIGKILL')
   child.once('error', stop)
   child.stdin.once('error', stop)
-  // A native RPC lookup needs no model, prompt, terminal or script execution.
-  child.stdin.end('{"type":"get_commands","id":"inspect"}\n')
+  child.stdin.end(request)
   const result = await text(child.stdout).catch(() => '')
   const code = await closed
   signal.throwIfAborted()
+  if (code !== 0) throw new Error()
+  return JSON.parse(result)
+}
+
+async function inspectMcp(input: Install, bin: string, skills: Skill[]) {
+  const remaining = new Set(piMcpServers(skills))
+  const root = await mkdtemp('/tmp/hg-pi-mcp-')
+  const source = join('/work', mcpPaths('pi').project)
   try {
-    const message = JSON.parse(result)
-    if (code !== 0 || message.type !== 'response' || message.id !== 'inspect' || message.success !== true ||
+    // Only trust the disposable project. Mount the exact ZIP bytes already
+    // checked by nativeProject, so Pi starts the portable command itself.
+    const mounts = [...mcpMounts(skills), '--ro-bind', join(root, 'trust.json'), '/home/actor/.pi/agent/trust.json']
+    await writeFile(join(root, 'trust.json'), '{"/work":true}', { flag: 'wx', mode: 0o400 })
+    if (input.mcpConfig) {
+      await writeFile(join(root, 'mcp.json'), input.mcpConfig, { flag: 'wx', mode: 0o400 })
+      mounts.push('--ro-bind', join(root, 'mcp.json'), source)
+    }
+    const report = await probe(input, bin, mounts, ['mcp', 'list', '--json'])
+    if (!Array.isArray(report.servers) || !Array.isArray(report.errors) || report.errors.length) throw new Error()
+    for (const server of report.servers) {
+      if (!remaining.delete(server.name) || server.scope !== 'project' || server.source !== source ||
+          server.enabled !== true || server.state !== 'connected' || server.exposure !== 'direct' ||
+          !Array.isArray(server.tools) || !server.tools.length ||
+          !server.tools.every((name: unknown) => typeof name === 'string' && name.trim()))
+        throw new Error()
+    }
+    if (remaining.size) throw new Error()
+  } catch {
+    input.signal.throwIfAborted()
+    throw new Error('Pi 未能确认 MCP 服务与工具清单，请检查脚本入口、初始化和 tools/list。')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+async function inspect(input: Install, phase: 'installed' | 'removed') {
+  // Keep the bytes checked by nativeProject stable across both CLI lookups.
+  input = { ...input, mcpConfig: input.mcpConfig && Buffer.from(input.mcpConfig) }
+  const { project, harnessBin, version, signal } = input
+  const { names, instructions, skills } = await nativeProject(input, phase, 'pi')
+  const remaining = new Set(phase === 'installed' ? names : [])
+  const { bin } = piInstallation(harnessBin, version)
+  try {
+    const message = await probe(input, bin, nativeProjectFiles(project, instructions),
+      [...piFlags(instructions), '--mode', 'rpc', '--no-tools'], '{"type":"get_commands","id":"inspect"}\n')
+    if (message.type !== 'response' || message.id !== 'inspect' || message.success !== true ||
         message.command !== 'get_commands' || !Array.isArray(message.data.commands))
       throw new Error()
     for (const item of message.data.commands) {
@@ -64,13 +92,12 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
         throw new Error()
     }
     if (remaining.size) throw new Error()
-    // A leftover helper or malformed Skill may not appear in get_commands.
-    if (phase === 'removed' && (await readdir(join(project, '.agents/skills'))).length) throw new Error()
   } catch {
     signal.throwIfAborted()
     if (phase === 'removed') throw new Error('Pi 未能确认技能已卸载，请检查项目技能目录是否有残留文件。')
     throw new Error('Pi 重装后的技能与清单不符，请检查所有 SKILL.md 的名称、描述和安装目录。')
   }
+  if (input.skills?.some((skill) => skill.kind === 'mcp')) await inspectMcp(input, bin, skills)
   signal.throwIfAborted()
 }
 

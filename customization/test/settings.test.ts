@@ -39,9 +39,9 @@ const start = {
 const planner = { model: 'new', baseUrl: 'https://example.org/v1', wireApi: 'openai-responses' }
 const url = '/api/customization/settings'
 
-function service(t: TestContext) {
+function service(t: TestContext, env: NodeJS.ProcessEnv = start) {
   const home = mkdtempSync(join(tmpdir(), 'hg-settings-'))
-  const settings = new Settings(home, start)
+  const settings = new Settings(home, env)
   const previous = process.env
   process.env = { ...previous, HG_CUSTOMIZATION_DIR: home }
   settings.install()
@@ -70,6 +70,126 @@ test('an invalid launch protocol requires a real selection in Console', (t) => {
   const invalid = new Settings(home, { ...start, HG_CUSTOMIZATION_PI_WIRE_API: 'invalid' })
   assert.equal(invalid.view().planner.wireApi, '')
   assert.throws(() => invalid.preview({ planner: { ...planner, wireApi: '' } }), /请求协议/)
+})
+
+const levels = {
+  ...start,
+  HG_CUSTOMIZATION_MODEL: 'gpt-6.2-sol',
+  HG_CUSTOMIZATION_PI_WIRE_API: 'openai-responses',
+  HG_CUSTOMIZATION_THINKING_LEVEL: ' medium ',
+  HG_CUSTOMIZATION_ACTOR_MODEL: 'gpt-6.2-sol',
+  HG_CUSTOMIZATION_ACTOR_THINKING_LEVEL: 'high',
+}
+const plannerWithLevels = { ...planner, model: levels.HG_CUSTOMIZATION_MODEL }
+const actorWithLevels = {
+  model: levels.HG_CUSTOMIZATION_ACTOR_MODEL,
+  baseUrl: start.HG_CUSTOMIZATION_ACTOR_BASE_URL,
+}
+
+test('thinking levels survive save and restart, can use vendor defaults or reset to each launch value', async (t) => {
+  const { app, settings, home, post, flow } = service(t, levels)
+  const route = flow.runtime.modelRoute
+  assert.equal(settings.view().planner.thinkingLevel, 'medium')
+  assert.equal(settings.view().actor.thinkingLevel, 'high')
+  const saved = await post({
+    planner: { ...plannerWithLevels, thinkingLevel: 'xhigh' },
+    actor: { ...actorWithLevels, thinkingLevel: 'default' },
+  })
+  assert.equal(saved.statusCode, 200, saved.body)
+  assert.equal(saved.json().planner.thinkingLevel, 'xhigh')
+  assert.equal(saved.json().actor.thinkingLevel, 'default')
+  assert.equal(flow.runtime.planner.thinkingLevel, 'xhigh')
+  assert.equal(flow.runtime.actor.thinkingLevel, 'default')
+  assert.equal(flow.runtime.modelRoute, route)
+  const status = (await app.inject({ url: '/api/customization/status' })).json()
+  assert.equal(status.plannerThinkingLevel, 'xhigh')
+  assert.equal(status.actorThinkingLevel, 'default')
+  assert.equal(process.env.HG_CUSTOMIZATION_THINKING_LEVEL, 'xhigh')
+  assert.equal(process.env.HG_CUSTOMIZATION_ACTOR_THINKING_LEVEL, 'default')
+  assert.deepEqual(new Settings(home, levels).current, settings.current)
+  assert.doesNotMatch(readFileSync(settings.path, 'utf8'), /from-launch|apiKey/)
+  assert.equal((await post({ planner: null })).statusCode, 200)
+  assert.equal(flow.runtime.planner.thinkingLevel, 'medium')
+  assert.equal(flow.runtime.actor.thinkingLevel, 'default')
+  assert.equal((await post({ actor: null })).statusCode, 200)
+  assert.equal(flow.runtime.actor.thinkingLevel, 'high')
+})
+
+test('settings stored before thinking levels use the vendor default on both roles', (t) => {
+  const { home, settings, flow } = service(t)
+  assert.equal(flow.runtime.status.plannerThinkingLevel, 'default')
+  assert.equal(flow.runtime.status.actorThinkingLevel, 'default')
+  writeFileSync(settings.path, JSON.stringify({ planner, actor: actorWithLevels }), { mode: 0o600 })
+  const saved = new Settings(home, start).view()
+  assert.equal(saved.planner.thinkingLevel, 'default')
+  assert.equal(saved.actor.thinkingLevel, 'default')
+})
+
+test('invalid launch levels can be repaired without exposing their values or sending a probe', async (t) => {
+  const { app, settings, flow, post } = service(t, {
+    ...levels,
+    HG_CUSTOMIZATION_THINKING_LEVEL: 'sk-private-planner',
+    HG_CUSTOMIZATION_ACTOR_THINKING_LEVEL: 'sk-private-actor',
+  })
+  const request = t.mock.method(https, 'request', () => assert.fail('invalid setting reached the network'))
+  const status = await app.inject({ url: '/api/customization/status' })
+  const current = await app.inject({ url })
+  assert.equal(status.json().available, false)
+  assert.match(status.json().problem, /定制模型支持的思考强度.*答题模型支持的思考强度/)
+  assert.equal(current.json().planner.invalidThinkingLevel, true)
+  assert.equal(current.json().actor.invalidThinkingLevel, true)
+  assert.doesNotMatch(status.body + current.body, /sk-private|from-launch/)
+  for (const target of ['planner', 'codex', 'pi', 'opencode']) {
+    const result = await post({}, target)
+    assert.equal(result.statusCode, 400)
+    assert.match(result.body, /思考强度/)
+    assert.doesNotMatch(result.body, /sk-private|from-launch/)
+  }
+  assert.equal(request.mock.callCount(), 0)
+  const saved = await post({ planner: plannerWithLevels, actor: actorWithLevels })
+  assert.equal(saved.statusCode, 200, saved.body)
+  assert.equal(settings.view().planner.thinkingLevel, 'default')
+  assert.equal(settings.view().actor.thinkingLevel, 'default')
+  assert.doesNotMatch(saved.body, /invalidThinkingLevel|sk-private/)
+  assert.doesNotMatch(flow.runtime.status.problem ?? '', /思考强度/)
+})
+
+test('unsupported model thinking levels and malformed patches never install a partial change', async (t) => {
+  const { settings, post } = service(t, levels)
+  const revision = settings.revision
+  for (const thinkingLevel of ['sk-private', '', 1, ['low'], null, 'on']) {
+    for (const row of [
+      { planner: { ...plannerWithLevels, thinkingLevel } },
+      { actor: { ...actorWithLevels, thinkingLevel } },
+    ]) {
+      const result = await post(row)
+      assert.equal(result.statusCode, 400)
+      assert.match(result.body, /思考强度/)
+      assert.doesNotMatch(result.body, /sk-private|from-launch/)
+    }
+  }
+  assert.equal(settings.revision, revision)
+  assert.equal(existsSync(settings.path), false)
+})
+
+test('the actor may save a Chat-only level but Responses probes reject it before connecting', async (t) => {
+  const { post, flow, settings } = service(t, levels)
+  const request = t.mock.method(https, 'request', () => assert.fail('incompatible probe reached the network'))
+  const selection = { model: 'glm-5.4', thinkingLevel: 'low' }
+  const incompatible = await post({ planner: { ...plannerWithLevels, ...selection } })
+  assert.equal(incompatible.statusCode, 400)
+  assert.match(incompatible.body, /思考强度/)
+  const saved = await post({
+    planner: { ...plannerWithLevels, ...selection, wireApi: 'openai-completions' },
+    actor: { ...actorWithLevels, ...selection },
+  })
+  assert.equal(saved.statusCode, 200, saved.body)
+  assert.equal(settings.view().actor.thinkingLevel, 'low')
+  assert.doesNotMatch(flow.runtime.status.problem ?? '', /思考强度/)
+  const incompatibleProbe = await post({}, 'codex')
+  assert.equal(incompatibleProbe.statusCode, 400)
+  assert.match(incompatibleProbe.body, /思考强度/)
+  assert.equal(request.mock.callCount(), 0)
 })
 
 test('Console changes take effect, survive restart and reset independently without copying launch keys', async (t) => {
@@ -155,8 +275,8 @@ test('testing an unsaved model sends only the requested probe and changes neithe
   const { settings, post, flow } = service(t)
   const requests: unknown[] = []
   const server = createServer(async (req, res) => {
-    const body = (await json(req)) as { model: string }
-    requests.push([req.url, req.headers.authorization, body.model])
+    const body = (await json(req)) as { model: string; reasoning_effort?: string }
+    requests.push([req.url, req.headers.authorization, body.model, body.reasoning_effort])
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const frame = {
       choices: [{ index: 0, delta: { content: 'private upstream response' }, finish_reason: 'stop' }],
@@ -179,8 +299,23 @@ test('testing an unsaved model sends only the requested probe and changes neithe
   const probe = await post({ planner: { ...draft, apiKey: 'temporary-secret' } }, 'planner')
   assert.equal(probe.statusCode, 200, probe.body)
   assert.doesNotMatch(probe.body, /secret|upstream|from-launch/)
-  assert.deepEqual(requests, [['/v1/chat/completions', 'Bearer temporary-secret', 'new']])
+  const actor = {
+    ...actorWithLevels,
+    baseUrl: draft.baseUrl,
+    apiKey: 'actor-secret',
+    thinkingLevel: 'low',
+  }
+  for (const target of ['pi', 'opencode']) {
+    const actorProbe = await post({ actor }, target)
+    assert.equal(actorProbe.statusCode, 200, actorProbe.body)
+  }
+  assert.deepEqual(requests, [
+    ['/v1/chat/completions', 'Bearer temporary-secret', 'new', undefined],
+    ['/v1/chat/completions', 'Bearer actor-secret', actor.model, 'low'],
+    ['/v1/chat/completions', 'Bearer actor-secret', actor.model, 'low'],
+  ])
   assert.equal(flow.runtime.planner.model, 'first')
+  assert.equal(flow.runtime.actor.thinkingLevel, 'default')
   assert.equal(existsSync(settings.path), false)
 })
 
@@ -192,11 +327,13 @@ test('native search tests follow the effective draft through save and refresh wi
     search: { provider: 'native' },
   }
   const requests: string[] = []
+  const efforts: (string | undefined)[] = []
   let output: object[] = [{ type: 'web_search_call', status: 'completed', id: 'private-id' }]
   t.mock.method(https, 'request', (endpoint: URL, _options: unknown, receive: Function) =>
     Object.assign(new EventEmitter(), {
-      end() {
+      end(body: string) {
         requests.push(endpoint.href)
+        efforts.push(JSON.parse(body).reasoning?.effort)
         const frame = { type: 'response.completed', response: { status: 'completed', output } }
         receive(
           Object.assign(Readable.from(['data: ' + JSON.stringify(frame) + '\n\n']), {
@@ -262,9 +399,10 @@ test('native search tests follow the effective draft through save and refresh wi
   // A test of a different draft replaces the one in memory, without persisting that draft.
   const official = {
     ...planner,
-    model: 'gpt-5.4',
+    model: 'gpt-6.2-sol',
     baseUrl: 'https://api.openai.com/v1',
     apiKey: 'private-key',
+    thinkingLevel: 'medium',
   }
   output = [{ type: 'web_search_call', status: 'completed' }]
   const latest = await post({ planner: official }, 'search')
@@ -274,6 +412,11 @@ test('native search tests follow the effective draft through save and refresh wi
   assert.doesNotMatch(latest.body + readFileSync(settings.path, 'utf8'), /private-|from-launch|apiKey/)
   assert.equal((await refresh()).tested, undefined)
   assert.equal(requests.length, 4)
+  assert.deepEqual(efforts, [undefined, undefined, undefined, 'medium'])
+  assert.equal((await post({ planner: official })).json().search.status.tested, 'passed')
+  const changed = await post({ planner: { ...official, thinkingLevel: 'high' } })
+  assert.equal(changed.statusCode, 200, changed.body)
+  assert.equal((await refresh()).tested, undefined)
 })
 
 test('an older probe completing out of order cannot replace a newer failure', () => {

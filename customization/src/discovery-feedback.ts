@@ -44,12 +44,18 @@ function sameEnvironment(run: Run, current: Run) {
     run.harnessVersion === current.harnessVersion &&
     run.actor === current.actor &&
     run.planner === current.planner &&
+    run.actorThinkingLevel === current.actorThinkingLevel &&
+    run.plannerThinkingLevel === current.plannerThinkingLevel &&
     run.modelRoute === current.modelRoute &&
     run.policy === current.policy
   )
 }
 
-function observed(answer: Answer | undefined, name: string) {
+function observed(answer: Answer | undefined, name: string, service = false) {
+  if (service)
+    return answer?.executions?.some(
+      (call) => call.component === name && call.kind === 'mcp' && call.status === 'succeeded',
+    )
   return (
     answer?.skillReads?.includes(name) ||
     answer?.executions?.some((call) => call.component === name && call.status === 'succeeded')
@@ -113,7 +119,7 @@ function collect(
       const e = skill.origin && versions.get(skill.origin.id)
       if (!e) continue
       if (trial === selected && run.active && run.stage === 'ready' && run.restored) e.active = true
-      if (trial.comparisons?.some((row) => visible(row) && observed(row.candidate, skill.name)))
+      if (trial.comparisons?.some((row) => visible(row) && observed(row.candidate, skill.name, skill.kind === 'mcp')))
         e.uses.add(run.id)
     }
   }
@@ -135,11 +141,14 @@ function collect(
       const repeat = repeats.get(row)
       // A loss after removal favors the original version.
       const sides = [
-        [before, change.before, row.original, 'loss'],
-        [after, change.after, row.candidate, 'gain'],
+        [before, change.before, row.original, 'loss', check.observations?.before],
+        [after, change.after, row.candidate, 'gain', check.observations?.after],
       ] as const
-      for (const [e, id, answer, win] of sides) {
+      for (const [e, id, answer, win, observations] of sides) {
         if (!e || !observed(answer, change.name)) continue
+        if (observations && !observations.some((item) =>
+          item.name === change.name && (item.access || item.calls?.succeeded),
+        )) continue
         e.uses.add(run.id)
         if (!comparable) e.otherContext = true
         if (!comparable || !id || !e.pinned.has(id)) continue

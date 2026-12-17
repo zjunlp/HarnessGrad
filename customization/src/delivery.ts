@@ -2,8 +2,10 @@ import { validText } from './bundle-files.ts'
 import { projectInstructions } from './project-instructions.ts'
 import { pluginPlan, validatePlugin } from './plugins.ts'
 import { inspectPackages, skillPackages } from './dependency-runtime.ts'
-import { portableMcpConfig } from './codex-mcp.ts'
+import { portableMcpConfig } from './mcp.ts'
+import { harnessName, mcpPaths } from './harness.ts'
 import { strToU8, unzipSync, zipSync } from 'fflate'
+import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -35,19 +37,27 @@ type DeliveryInfo = {
   passed: number
   limitations: string[]
   smoke?: (restored: Skill[]) => Promise<Verdict>
+  onBundle?: (archiveSha256: string, packageSha256: string) => void
   onCheck?: (step: 'install' | 'smoke' | 'remove', status: Verdict['status']) => void
+}
+
+// Standalone exports lack a tested harness. Preserve the historical Codex
+// configuration for portable services unless a runtime explicitly targets a CLI.
+export function projectHarness(skills: Skill[]) {
+  return skills.find((s) => s.runtime?.harness)?.runtime?.harness ??
+    (skills.some((s) => s.kind === 'mcp') ? 'codex' : undefined)
 }
 
 // Ship inspectable native configuration separately. Never unpack a user's
 // supplied config into a trusted harness configuration directory.
-export function projectFiles(skills: Skill[]) {
+export function projectFiles(skills: Skill[], harness: Harness = projectHarness(skills) ?? 'codex') {
   const files: Record<string, string> = {}
   const rules = projectInstructions(skills)
   if (rules) files['AGENTS.md'] = rules
   if (skills.some((s) => s.kind === 'mcp')) {
-    const toml = portableMcpConfig(skills)
-    if (!toml) throw new Error('未能生成 MCP 配置。')
-    files['codex-mcp.toml'] = toml
+    const config = portableMcpConfig(skills, harness)
+    if (!config) throw new Error('未能生成 MCP 配置。')
+    files[mcpPaths(harness).archive] = config
   }
   return files
 }
@@ -60,7 +70,7 @@ function dependencyCheck(skills: Skill[]) {
   return { method: 'python-distribution-metadata', mount: 'shared-read-only', packages: matched }
 }
 
-function nativeInstructions(skills: Skill[]) {
+function nativeInstructions(skills: Skill[], harness: Harness) {
   const lines: string[] = []
   const packages = [...new Set(skills.flatMap(skillPackages))]
   if (packages.length) lines.push(
@@ -71,18 +81,26 @@ function nativeInstructions(skills: Skill[]) {
     lines.push(
       '项目指令会在会话开始时加载。请将 `AGENTS.md` 放到项目根目录。已有该文件时先审阅并合并有名称标记的区块，避免覆盖已有规则。卸载时只删除本包添加的区块。',
     )
-  if (skills.some((s) => s.kind === 'mcp'))
+  if (skills.some((s) => s.kind === 'mcp')) {
+    const { archive, project } = mcpPaths(harness)
+    const command = harness === 'opencode' ? 'command[0]' : 'command'
+    const section = { codex: 'mcp_servers', pi: 'mcpServers', opencode: 'mcp.servers' }[harness]
+    const verify = harness === 'pi'
+      ? '请核对 `autoEnableCodemode` 设置，明确授予项目访问权限并启用 MCP。运行 `pi mcp list --json`，确认服务已连接且工具列表非空。'
+      : '请核对服务和工具列表后再调用。'
     lines.push(
-      '本地 MCP 服务需要 Linux、可用的用户命名空间、`/bin/python3`、`/usr/lib` 下的标准库和 `libseccomp.so.2`。运行 `bwrap --disable-userns --version` 检查 Bubblewrap。若命令缺失或提示未知参数，请把下述配置里的 `command` 改成支持该选项的 Bubblewrap 绝对路径，例如 Codex 随附的 `codex-resources/bwrap`。保留全部隔离参数。',
-      '审查脚本和 `codex-mcp.toml`，确认组件名没有冲突，再将所需服务段合入项目的 `.codex/config.toml`。请在受信任的项目根目录启动 Codex，核对工具列表后再调用。卸载时先移除对应配置并关闭会话，再删除组件目录。',
+      '本地 MCP 服务需要 Linux、可用的用户命名空间、`/bin/python3`、`/usr/lib` 下的标准库和 `libseccomp.so.2`。运行 `bwrap --disable-userns --version` 检查 Bubblewrap。若命令缺失或提示未知参数，请把配置里的 `' + command + '` 改成兼容的 Bubblewrap 绝对路径，保留全部隔离参数。',
+      '审查脚本和 `' + archive + '`，确认项目和用户配置中的服务名没有冲突，再将所需的 `' + section + '` 条目合入项目的 `' + project + '`。请在受信任的项目根目录启动 ' + harnessName(harness) + '。' + verify + '卸载时先关闭会话，移除对应配置，再删除组件目录。',
     )
+  }
   return lines
 }
 
 const check = '如已安装 HarnessGrad，请在可信的仓库根目录运行 `node customization/src/deploy.ts check 本包.zip 项目目录`，替换文件名和项目目录。该命令只检查文件、依赖和冲突，不执行包内代码。Linux 上审阅通过后可将 check 换成 install 自动安装。保留原 ZIP，卸载时将 install 换成 remove。手动安装不产生卸载回执。'
 
 function instructions(skills: Skill[], version: string, info?: DeliveryInfo) {
-  const app = info?.harness === 'pi' ? 'Pi' : 'Codex'
+  const harness = info?.harness ?? 'codex'
+  const app = harnessName(harness)
   return [
     '# ' + app + ' 项目组件安装说明',
     '',
@@ -100,7 +118,10 @@ function instructions(skills: Skill[], version: string, info?: DeliveryInfo) {
     '',
     '1. 在目标项目根目录创建 `.agents/skills/`。',
     '2. 按下表复制每个完整目录，保留所有子目录和文件。若有同名目录，请先备份并移走旧版，不要合并目录，以免残留旧附件。',
-    ...nativeInstructions(skills).map((line) => '   - ' + line),
+    ...nativeInstructions(skills, harness).map((line) => '   - ' + line),
+    ...(info?.harness === 'opencode'
+      ? ['   - 请在受信任的项目中启用 OpenCode 项目发现，确认项目技能来自 `.agents/skills/`，并检查同名技能是否遮蔽本包。']
+      : []),
     '3. 在该项目重新打开 ' + app + '，检查组件列表，再用自己的输入试用。',
     '4. 卸载时只移除下列本次新增的目标目录。如有旧版备份，请还原并重新打开 ' +
       app +
@@ -173,9 +194,9 @@ type Component = ReturnType<typeof component>
 type Files = Record<string, Uint8Array>
 const mismatch = '交付包与试用版本的文件或清单不一致。'
 
-function payload(skills: Skill[]) {
+function payload(skills: Skill[], harness: Harness) {
   const files: Files = {}
-  for (const [path, text] of Object.entries(projectFiles(skills))) files[path] = strToU8(text)
+  for (const [path, text] of Object.entries(projectFiles(skills, harness))) files[path] = strToU8(text)
   for (const { name, markdown, files: helpers } of skills) {
     const prefix = 'skills/' + name + '/'
     files[prefix + 'SKILL.md'] = strToU8(markdown)
@@ -187,7 +208,7 @@ function payload(skills: Skill[]) {
 // Check every entry of the actual archive, including the manifest, before
 // staging any file. No verification step is allowed to rewrite the ZIP.
 function roundTrip(files: Files) {
-  const archive = zipSync(files)
+  const archive = zipSync(files, { mtime: new Date(2000, 0, 1) })
   const missing = new Set(Object.keys(files))
   const restored = unzipSync(archive, {
     filter({ name, originalSize }) {
@@ -219,6 +240,50 @@ async function checkTree(project: string, expected: string[]) {
     }
   }
   if (files.size || directories.size) throw new Error(mismatch)
+}
+
+// Inspect the clean project before the native CLI sees it. A configuration
+// file, link, undeclared helper or leftover component invalidates the probe.
+export async function nativeProject(input: Install, phase: 'installed' | 'removed', harness: 'pi' | 'opencode') {
+  const { project, name, names = [name], skills, signal } = input
+  signal.throwIfAborted()
+  const manifest = new Set(names)
+  if (!manifest.has(name) || manifest.size !== names.length ||
+      names.some((id) => !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) ||
+      (skills && (skills.length !== names.length || skills.some((item) => !manifest.has(item.name)))))
+    throw new Error('请检查重装清单中的技能名称和项目配置。')
+  if (skills) validateComponents(skills, harness)
+  const active = phase === 'installed' ? skills ?? [] : []
+  const instructions = projectInstructions(active)
+  const config = portableMcpConfig(active, harness)
+  if (config ? !input.mcpConfig || !Buffer.from(config).equals(input.mcpConfig) : input.mcpConfig !== undefined)
+    throw new Error(harnessName(harness) + ' 的 MCP 配置与组件清单不一致。')
+  const files = new Map<string, string | undefined>()
+  if (phase === 'installed') {
+    if (instructions) files.set('AGENTS.md', instructions)
+    for (const id of names) {
+      const dir = '.agents/skills/' + id + '/'
+      const skill = skills?.find((item) => item.name === id)
+      files.set(dir + 'SKILL.md', skill?.markdown)
+      for (const [file, body] of Object.entries(skill?.files ?? {})) files.set(dir + file, body)
+    }
+  }
+  try {
+    await checkTree(project, [...files.keys()])
+    for (const [path, content] of files) {
+      signal.throwIfAborted()
+      const file = join(project, path)
+      const stat = await lstat(file)
+      if (!stat.isFile() || stat.nlink !== 1 ||
+          (content !== undefined && !(await readFile(file)).equals(Buffer.from(content)))) throw new Error(mismatch)
+    }
+  } catch {
+    signal.throwIfAborted()
+    const issue = phase === 'installed' ? '重装后的技能与清单不符' : '卸载后的项目仍有残留或目录异常'
+    throw new Error(harnessName(harness) + ' ' + issue + '，请检查 .agents/skills 和 AGENTS.md。')
+  }
+  signal.throwIfAborted()
+  return { names, instructions, skills: active }
 }
 
 // Reconstruct only the portable fields, from the ZIP manifest and the files
@@ -253,7 +318,7 @@ async function smoke(info: DeliveryInfo, restored: Skill[], signal: AbortSignal)
     info.onCheck?.('smoke', 'uncertain')
     return
   }
-  let status: Verdict['status'] = 'fail'
+  let status: Verdict['status'] = 'uncertain'
   try {
     const verdict = await info.smoke(restored)
     signal.throwIfAborted()
@@ -276,7 +341,10 @@ async function remove(input: Install, verify: Reinstall, info?: DeliveryInfo) {
     for (const name of names) await rm(join(root, name), { recursive: true })
     if (input.skills?.some((skill) => skill.kind === 'instruction')) await rm(join(project, 'AGENTS.md'))
     await checkTree(project, [])
-    await verify.verifyRemoved?.(input)
+    if (verify.verifyRemoved) {
+      await verify.verifyRemoved(input)
+      await checkTree(project, [])
+    }
     signal.throwIfAborted()
   } catch (error) {
     if (!signal.aborted) info?.onCheck?.('remove', 'fail')
@@ -296,12 +364,13 @@ async function publish(
   let project: string | undefined
   let installed = false
   try {
-    skills = assembleComponents(skills, info?.harness ?? 'codex')
+    const harness = info?.harness ?? 'codex'
+    skills = assembleComponents(skills, harness)
     const names = skills.map((skill) => skill.name)
-    const files = payload(skills)
+    const files = payload(skills, harness)
     files['README.md'] = strToU8(instructions(skills, version, info))
     if (info) {
-      const { policy, decision, checked, passed, limitations, harness = 'codex' } = info
+      const { policy, decision, checked, passed, limitations } = info
       const manifest = {
         harness,
         harnessVersion: version,
@@ -317,6 +386,22 @@ async function publish(
       files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2) + '\n')
     }
     const { archive, restored } = roundTrip(files)
+    if (info?.onBundle) {
+      // Include the bytes actually restored and the runtime declarations.
+      // An updated recommendation can change the ZIP without changing the
+      // inputs to a smoke test. The full ZIP has its own integrity receipt.
+      const { decision, checked, passed, limitations, ...manifest } = JSON.parse(
+        Buffer.from(restored['manifest.json']).toString(),
+      )
+      const entries = Object.keys(restored).sort().map((path) => [
+        path,
+        createHash('sha256').update(path === 'manifest.json' ? JSON.stringify(manifest) : restored[path]).digest('hex'),
+      ])
+      info.onBundle(
+        createHash('sha256').update(archive).digest('hex'),
+        createHash('sha256').update(JSON.stringify(entries)).digest('hex'),
+      )
+    }
     project = await mkdtemp(join(tmpdir(), 'hg-reinstall-'))
     await mkdir(join(project, '.agents/skills'), { recursive: true })
     const paths: string[] = []
@@ -334,14 +419,13 @@ async function publish(
     const input = { project, name: names[0], signal, ...selected, skills: structuredClone(skills) }
     await verify({
       ...input, skills: structuredClone(input.skills), ...(input.names && { names: [...input.names] }),
-      mcpConfig: restored['codex-mcp.toml']?.slice(),
+      mcpConfig: restored[mcpPaths(harness).archive]?.slice(),
     })
     signal.throwIfAborted()
     await checkTree(project, paths)
-    const recovered = info ? await installedSkills(project, restored, info.harness) : input.skills
+    const recovered = info ? await installedSkills(project, restored, harness) : input.skills
     // Rebuild the expected native entries from the versions read from disk.
-    // The isolated native probe mounted the ZIP's TOML directly in its project.
-    for (const [path, text] of Object.entries(projectFiles(recovered))) {
+    for (const [path, text] of Object.entries(projectFiles(recovered, harness))) {
       if (!restored[path] || !Buffer.from(restored[path]).equals(Buffer.from(text))) throw new Error(mismatch)
       if (path === 'AGENTS.md' && !(await readFile(join(project, path))).equals(restored[path]))
         throw new Error(mismatch)
@@ -380,20 +464,27 @@ export function deliverBundle(
 
 // Standalone registry exports declare their dependencies without packaging
 // the whole graph. Full combinations are checked again at delivery.
-export function exportSkill(skill: Skill): Uint8Array {
-  validateComponent(skill)
-  const files = payload([skill])
+export function exportSkill(skill: Skill, target?: Harness): Uint8Array {
+  validateComponent(skill, target)
+  const harness = target ?? projectHarness([skill]) ?? 'codex'
+  const files = payload([skill], harness)
   files['manifest.json'] = strToU8(JSON.stringify({
-    components: [component(skill)], dependencyCheck: dependencyCheck([skill]),
+    harness: target, components: [component(skill)], dependencyCheck: dependencyCheck([skill]),
   }, null, 2) + '\n')
+  const selected = target
+    ? '清单中的 harness 仅表示导出时选择的 ' + harnessName(target) + ' 项目配置格式。此单组件包未验装。\n'
+    : skill.kind === 'mcp' && !skill.runtime?.harness
+      ? '此服务未限定答题底座。单独导出时默认提供 Codex 配置，也可指定 Pi 或 OpenCode 后重新导出。\n'
+      : ''
   files['README.md'] = strToU8(
     '这是单个组件的导出包。请先核对 manifest.json 中的运行环境、依赖、来源和许可，另行安装必要依赖。\n' +
+      selected +
       check + '\n' +
       '清单中组件的 plugin.gaps 标明未适配能力。不要直接执行上游扩展、钩子或启动命令。\n' +
       '将 skills/' +
       skill.name +
       '/ 整个目录复制到目标项目的 .agents/skills/ 下。卸载时只移除本次添加的目录。\n' +
-      nativeInstructions([skill]).join('\n'),
+      nativeInstructions([skill], harness).join('\n'),
   )
   return zipSync(files, { mtime: new Date(2000, 0, 1) })
 }

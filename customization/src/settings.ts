@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { configuredModels } from './config.ts'
+import { configuredModels, supportsThinking } from './config.ts'
 import { privateContent } from './planner-data.ts'
 import { responsesUrl } from './actor.ts'
 import { checkModelAddress } from './model-probe.ts'
@@ -29,8 +29,10 @@ const keys = ['API_KEY', 'ACTOR_API_KEY', 'SEARCH_API_KEY'].map((name) => prefix
 const known = [
   'MODEL',
   'BASE_URL',
+  'THINKING_LEVEL',
   'ACTOR_MODEL',
   'ACTOR_BASE_URL',
+  'ACTOR_THINKING_LEVEL',
   'PI_WIRE_API',
   'RESEARCH',
   'WEB_PROXY',
@@ -108,6 +110,7 @@ function effective(start: Env, overrides: Overrides): Env {
     const name = role[key]
     env[name + 'MODEL'] = row.model
     env[name + 'BASE_URL'] = row.baseUrl
+    env[name + 'THINKING_LEVEL'] = row.thinkingLevel ?? 'default'
     env[name + 'API_KEY'] = row.apiKey ?? (row.baseUrl === baseUrl(start, key) ? start[name + 'API_KEY'] : '')
   }
   if (overrides.planner) env.HG_CUSTOMIZATION_PI_WIRE_API = overrides.planner.wireApi
@@ -184,11 +187,11 @@ function update(start: Env, prior: Overrides, input: unknown, loading = false): 
       })
       check(selection.config, selection.status.reason ?? '请检查搜索服务和密钥。')
     } else {
-      record(
-        row,
-        name === 'planner' ? ['model', 'baseUrl', 'apiKey', 'wireApi'] : ['model', 'baseUrl', 'apiKey'],
-      )
+      const allowed = ['model', 'baseUrl', 'apiKey', 'thinkingLevel']
+      if (name === 'planner') allowed.push('wireApi')
+      record(row, allowed)
       const model = field(row.model)
+      const thinkingLevel = row.thinkingLevel === undefined ? 'default' : row.thinkingLevel
       const url = field(row.baseUrl).replace(/\/+$/, '')
       check(
         model && !/\s/.test(model) && !hidden(model, previous),
@@ -204,8 +207,15 @@ function update(start: Env, prior: Overrides, input: unknown, loading = false): 
           wireApi === 'openai-completions' || wireApi === 'openai-responses',
           '请选择定制模型的请求协议。',
         )
-        next.planner = { ...fields, wireApi }
-      } else next.actor = fields
+        check(
+          supportsThinking(model, thinkingLevel, wireApi),
+          '请选择当前定制模型和协议支持的思考强度。',
+        )
+        next.planner = { ...fields, wireApi, thinkingLevel }
+      } else {
+        check(supportsThinking(model, thinkingLevel, 'actor'), '请选择当前答题模型支持的思考强度。')
+        next.actor = { ...fields, thinkingLevel }
+      }
       try {
         const endpoint = name === 'actor' ? responsesUrl(url) : modelEndpoint(url, next.planner!.wireApi)
         if (url !== baseUrl(start, name)) checkModelAddress(url, endpoint)
@@ -292,6 +302,7 @@ export class Settings {
     const model = (row: typeof planner) => ({
       model: hidden(row.model, env) ? '' : row.model,
       baseUrl: publicUrl(row.baseUrl, env),
+      ...(row.thinkingLevel ? { thinkingLevel: row.thinkingLevel } : { invalidThinkingLevel: true as const }),
       hasKey: Boolean(row.apiKey),
     })
     const selected = readSearch(env)

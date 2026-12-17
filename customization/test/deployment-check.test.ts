@@ -140,10 +140,26 @@ test(
     assert.equal(report.ok, true, JSON.stringify(report))
     assert.equal(check('sandbox').status, 'pass')
     assert.equal(check('analysis').status, 'pass')
-    assert(check('codex').status === 'pass' || check('pi').status === 'pass')
+    assert(['codex', 'pi', 'opencode'].some((id) => check(id).status === 'pass'))
     const broken = run({ ...host, HG_CUSTOMIZATION_ANALYSIS_PACKAGES: 'relative' })
     assert.equal(broken.check('sandbox').status, 'pass')
     assert.equal(broken.check('analysis').status, 'fail')
     assert.deepEqual(readdirSync(packages), ['sitecustomize.py'])
   },
 )
+
+test('deployment check catches an incompatible thinking level without a model request', (t) => {
+  const { run } = fixture(t)
+  const env = {
+    HG_CUSTOMIZATION_MODEL: 'gpt-6.2-sol',
+    HG_CUSTOMIZATION_API_KEY: 'offline-test-key',
+    HG_CUSTOMIZATION_BASE_URL: 'https://example.invalid',
+    HG_CUSTOMIZATION_ACTOR_MODEL: 'glm-5.3-flash',
+    HG_CUSTOMIZATION_ACTOR_API_KEY: 'offline-test-key',
+    HG_CUSTOMIZATION_ACTOR_BASE_URL: 'https://example.invalid',
+  }
+  const invalid = run({ ...env, HG_CUSTOMIZATION_ACTOR_THINKING_LEVEL: 'off' })
+  assert.equal(invalid.check('models').status, 'fail')
+  assert.match(invalid.check('models').message, /思考强度/)
+  assert.equal(run({ ...env, HG_CUSTOMIZATION_THINKING_LEVEL: 'medium' }).check('models').status, 'pass')
+})

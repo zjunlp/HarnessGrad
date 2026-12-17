@@ -13,8 +13,9 @@ import {
 import { basename, delimiter, isAbsolute, join } from 'node:path'
 import type { Harness, Skill } from '../contract.ts'
 import { dependencyStatus } from './dependency-check.ts'
-import { matchesVersion, skillPackages } from './dependency-runtime.ts'
+import { skillPackages } from './dependency-runtime.ts'
 import { detectDependencies } from './import-dependencies.ts'
+import { HARNESSES } from './harness.ts'
 
 // PATH is user controlled. Discovery must never launch a model, a wrapper or
 // a command planted in the project. Only report what static inspection finds.
@@ -64,22 +65,29 @@ function disabled(file: string) {
   }
 }
 
-export function checkRuntime(skills: Skill[], harness?: Harness, version?: string) {
+export function checkRuntime(skills: Skill[], target?: Harness, version?: string) {
   const errors: string[] = []
   const warnings: string[] = []
-  const target = harness ?? skills.find((s) => s.runtime?.harness)?.runtime?.harness
   if (target) {
     if (!executable(target)) errors.push('请将 ' + target + ' 命令加入 PATH。')
     if (version) warnings.push('请手动核对 ' + target + ' --version 与交付版本 ' + version + '。')
-  } else if (!executable('codex') && !executable('pi')) {
-    errors.push('PATH 中未找到 codex 或 pi。')
+    if (target === 'opencode') warnings.push('请确认 OpenCode 项目发现已开启，并核对 .agents/skills 下同名技能的加载来源。')
+  } else if (!HARNESSES.some(executable)) {
+    errors.push('PATH 中未找到可用的底座命令，请安装 ' + HARNESSES.join('、') + ' 中的一个。')
   }
   const python = executable('python3')
+  // Never probe a wrapper selected by the project's PATH. Only the fixed
+  // system interpreter may be asked for its complete release number.
+  let systemPython: string | undefined
+  try {
+    systemPython = realpathSync('/usr/bin/python3')
+  } catch {}
   for (const skill of skills) {
     // Recheck actual attachments, including older ZIPs whose manifests
     // predate portable dependency fields. Do not trust a producer's verdict.
     const checked = { ...skill, dependencies: detectDependencies(skill) }
-    const status = dependencyStatus(checked)
+    const external = skill.kind !== 'mcp' && python !== systemPython
+    const status = dependencyStatus(checked, undefined, external ? 'external' : 'system')
     if (status.status !== 'ready') errors.push(...status.reasons.map((reason) => skill.name + ' ' + reason))
     if (skill.kind === 'mcp') continue
     const specs = new Set(checked.dependencies.python)
@@ -95,19 +103,18 @@ export function checkRuntime(skills: Skill[], harness?: Harness, version?: strin
     if (
       !packages.length &&
       !specs.size &&
+      !checked.dependencies.commands.includes('python3') &&
       !Object.keys(skill.files ?? {}).some((path) => path.endsWith('.py'))
     )
       continue
     if (!python) errors.push(skill.name + ' 需要 PATH 中的 python3。')
-    else
-      for (const spec of specs) {
-        const minor = /^python3\.(\d+)$/.exec(basename(python))?.[1]
-        if (!minor) warnings.push('请手动确认 ' + skill.name + ' 所需 Python ' + spec + '。')
-        else if (!matchesVersion('3.' + minor, spec))
-          errors.push(skill.name + ' 需要 Python ' + spec + '，PATH 中识别到 3.' + minor + '。')
-      }
+    else if (external) {
+      const required = [...specs].join('、') || '3'
+      warnings.push('未执行 PATH 中的自定义解释器，请手动确认 ' + skill.name + ' 所需 Python ' + required + '。')
+    }
   }
   if (skills.some((s) => s.kind === 'mcp')) {
+    if (target === 'pi') warnings.push('请审查项目并授予 Pi 项目访问权限，确认已启用 MCP 并核对 pi mcp list --json。')
     if (process.platform !== 'linux') errors.push('本地 MCP 服务需要 Linux。')
     if (
       disabled('/proc/sys/kernel/unprivileged_userns_clone') ||

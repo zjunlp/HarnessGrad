@@ -1,9 +1,25 @@
 import type { Component, Harness } from '../contract.ts'
 import type { ComponentFields } from './component-contract.ts'
+import { harnessName, isHarness, supportsMcp } from './harness.ts'
+
+export function componentHarness(component?: ComponentFields): Harness | undefined {
+  return component?.runtime?.harness
+}
 
 export function supportsHarness(component: ComponentFields | undefined, harness: Harness) {
-  const target = component?.runtime?.harness
-  return (!target || target === harness) && (component?.kind !== 'mcp' || harness === 'codex')
+  const target = componentHarness(component)
+  return (
+    isHarness(harness) &&
+    (target === undefined || target === harness) &&
+    (component?.kind !== 'mcp' || supportsMcp(harness))
+  )
+}
+
+export function requireHarness(component: ComponentFields | undefined, harness: Harness, label: string) {
+  if (supportsHarness(component, harness)) return
+  const target = componentHarness(component)
+  if (!isHarness(target) || !isHarness(harness)) throw new Error(label + ' 的答题底座无效。')
+  throw new Error(label + ' 需要 ' + harnessName(target) + '，当前底座是 ' + harness + '。')
 }
 
 type Item = Pick<Component, 'name' | 'kind' | 'requires'>

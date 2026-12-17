@@ -6,7 +6,7 @@ import { createConnection, createServer } from 'node:net'
 // Test the exact nested sandbox, file mount and interpreter before opening
 // the model connection. A host failure must not become a failed answer.
 const probe = spawnSync(
-  '/run/pi-shell',
+  '/run/terminal/bash',
   ['-c', 'test -w /work && test -w "$HOME" && test -w /tmp && python3 -I -c "import csv,json"'],
   { stdio: 'ignore' },
 )

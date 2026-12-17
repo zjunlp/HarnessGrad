@@ -1,0 +1,369 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { installations } from '../src/codex.ts'
+import { configuration } from '../src/config.ts'
+import { nativeBubblewrap } from '../src/sandbox-launcher.ts'
+import { piInstallation, piSandbox, piVersions } from '../src/pi-runtime.ts'
+import {
+  opencodeInstallation,
+  opencodeSandbox,
+  opencodeVersions,
+} from '../src/opencode-runtime.ts'
+
+const linux = { skip: process.platform !== 'linux' || !['arm64', 'x64'].includes(process.arch) }
+const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
+const instance = 'install-abc_01'
+const discover = { pi: piVersions, codex: installations, opencode: opencodeVersions }
+const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
+
+function executable(path: string, contents: string) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, contents, { mode: 0o700 })
+}
+
+// Read the synthetic release's advertised version from its read-only bind.
+// No real executable, user store, model connection or user namespace is needed.
+const launcher = `#!/bin/sh
+echo probe >> "$0.log"
+for item do
+  case "$item" in
+    /opt/pi/pi|/opt/opencode|/bin/codex) exec /bin/cat "$previous" ;;
+  esac
+  previous="$item"
+done
+exit 1
+`
+
+function fixture(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), 'hg-fixed-runtime-'))
+  const root = join(home, '.local/share/harnessgrad/base-harnesses')
+  const bwrap = join(home, 'bwrap')
+  executable(bwrap, launcher)
+  writeFileSync(bwrap + '.log', '')
+  for (const key of [
+    'HOME', 'XDG_DATA_HOME', 'HG_CODEX_BIN', 'HG_BWRAP_BIN', 'HG_CONSOLE_HARNESS_INSTALL_ROOT',
+    'HG_CUSTOMIZATION_PI_BIN', 'HG_CUSTOMIZATION_TIMEOUT_SECONDS',
+  ]) {
+    const original = process.env[key]
+    delete process.env[key]
+    t.after(() => {
+      if (original !== undefined) process.env[key] = original
+      else delete process.env[key]
+    })
+  }
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  process.env.HOME = home
+  process.env.HG_BWRAP_BIN = bwrap
+
+  function install(name: keyof typeof discover, version: string, store = root) {
+    const dir = join(store, name, version)
+    const native = join(dir, arch)
+    mkdirSync(native, { recursive: true })
+    const entrypoint = instance + '/' + {
+      pi: 'pi/pi', opencode: 'opencode',
+      codex: `package/node_modules/@openai/codex-linux-${process.arch}/vendor/${arch}-unknown-linux-musl/bin/codex`,
+    }[name]
+    const base = name === 'codex' ? dir : native
+    const bin = join(base, entrypoint)
+    const contents = { pi: '', codex: 'codex-cli ', opencode: 'opencode v' }[name] + version + '\n'
+    executable(bin, contents)
+    const metadata = join(dirname(bin), 'package.json')
+    if (name === 'pi') writeFileSync(metadata, JSON.stringify({ name: '@earendil-works/pi-coding-agent', version }))
+    if (name === 'codex') {
+      const vendor = dirname(dirname(bin))
+      executable(join(vendor, 'bin/codex-code-mode-host'), '')
+      executable(join(vendor, 'codex-path/rg'), '')
+      executable(join(vendor, 'codex-resources/bwrap'), launcher)
+    }
+    const record = join(native, 'runtime.json')
+    const legacy = join(base, 'installation.json')
+    const sha256 = hash(contents)
+    const info = {
+      schema: 1, name, version, mode: 'fixed', entrypoint, sha256, verified: true,
+      ...(name === 'codex' ? { base: 'release' } : {}),
+    }
+    writeFileSync(record, JSON.stringify(info))
+    const archive_sha256 = hash('release')
+    const payload = name === 'pi' ? dirname(bin) : bin
+    const runtime = {
+      version, archive_sha256, argv: [bin], runtime_paths: [payload],
+      ...(name === 'pi' ? {
+        schema: 1, architecture: arch,
+        inventory_sha256: hash(JSON.stringify([
+          ['package.json', 'file', statSync(metadata).mode & 0o7777, hash(readFileSync(metadata))],
+          ['pi', 'file', statSync(bin).mode & 0o7777, sha256],
+        ])),
+      } : { schema: 4, sha256: [sha256], verified: true, modes: [statSync(bin).mode & 0o7777] }),
+    }
+    const manifest = join(base, instance, 'harness/harness.json')
+    function adapter() {
+      if (name === 'codex') {
+        writeFileSync(legacy, JSON.stringify({ schema: 1, instance, version }))
+        return
+      }
+      mkdirSync(dirname(manifest), { recursive: true })
+      const body = JSON.stringify({ name, runtime_paths: [payload], ['_' + name + '_runtime']: runtime })
+      writeFileSync(manifest, body)
+      writeFileSync(legacy, JSON.stringify({ schema: 1, instance, archive_sha256, manifest_sha256: hash(body) }))
+    }
+    return {
+      bin, record, info, metadata, adapter, manifest, legacy, contents, expected: { version, bin },
+      publication: { ...info, instance, archive_sha256, runtime },
+    }
+  }
+  return { install, root, home, bwrap, probes: () => readFileSync(bwrap + '.log', 'utf8').split('\n').length - 1 }
+}
+
+test('the service finds standalone CLIs in the user data store and respects root overrides', linux, (t) => {
+  const { install, home } = fixture(t)
+  const pi = install('pi', '1.10.0')
+  const codex = install('codex', '0.177.3')
+  const config = configuration({})
+  assert.equal(config.binaries?.pi.get('1.10.0'), pi.bin)
+  assert.equal(config.binaries?.codex.get('0.177.3'), codex.bin)
+  assert.deepEqual(config.status.harnesses, [
+    { id: 'codex', versions: ['0.177.3'] }, { id: 'pi', versions: ['1.10.0'] },
+  ])
+  const data = join(home, 'data')
+  process.env.XDG_DATA_HOME = data
+  const custom = join(home, 'custom')
+  const newer = install('pi', '1.12.0', join(data, 'harnessgrad/base-harnesses'))
+  assert.deepEqual(piVersions(), [newer.expected])
+  assert.deepEqual(installations(), [])
+  const older = install('pi', '1.2.0', custom)
+  process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT = custom
+  assert.deepEqual(piVersions(), [older.expected])
+  assert.throws(() => piInstallation(newer.bin), /未安装/)
+  process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT = 'relative'
+  assert.deepEqual(piVersions(), [])
+})
+
+test('preferred Codex wins once, other releases keep numeric order and use their bundled launcher', linux, (t) => {
+  const { install, home } = fixture(t)
+  delete process.env.HG_BWRAP_BIN
+  const preferred = install('codex', '0.2.0', join(home, 'manual'))
+  install('codex', '0.2.0')
+  const third = install('codex', '0.9.0')
+  const second = install('codex', '0.10.0')
+  process.env.HG_CODEX_BIN = preferred.bin
+  assert.deepEqual(installations(), [preferred.expected, second.expected, third.expected])
+  process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT = join(home, 'missing')
+  assert.deepEqual(installations(), [preferred.expected])
+})
+
+test('Codex checks the recorded npm files and rejects a symlinked bundled launcher', linux, (t) => {
+  const { install, root } = fixture(t)
+  const { record, info, expected, bin } = install('codex', '0.177.3')
+  const pkg = join(root, 'codex', info.version, instance, 'package')
+  const lock = join(pkg, 'package-lock.json')
+  const wrapper = join(pkg, 'node_modules/@openai/codex/bin/codex.js')
+  executable(wrapper, 'wrapper')
+  writeFileSync(lock, '{}')
+  const lock_sha256 = createHash('sha256').update('{}').digest('hex')
+  const launcher_sha256 = createHash('sha256').update('wrapper').digest('hex')
+  writeFileSync(record, JSON.stringify({ ...info, instance, lock_sha256, launcher_sha256 }))
+  assert.deepEqual(installations(), [expected])
+  writeFileSync(lock, '[]')
+  assert.deepEqual(installations(), [])
+  writeFileSync(lock, '{}')
+  writeFileSync(wrapper, 'changed')
+  assert.deepEqual(installations(), [])
+  writeFileSync(wrapper, 'wrapper')
+  assert.deepEqual(installations(), [expected])
+  const bundled = join(dirname(dirname(bin)), 'codex-resources/bwrap')
+  renameSync(bundled, bundled + '.other')
+  symlinkSync(bundled + '.other', bundled)
+  assert.deepEqual(installations(), [])
+})
+
+for (const name of ['pi', 'codex', 'opencode'] as const) {
+  const list = discover[name]
+  const platform = { skip: linux.skip || (name === 'opencode' && arch !== 'x86_64') }
+  test(name + ' uses a legacy instance only while the independent runtime record is absent', platform, (t) => {
+    const { install } = fixture(t)
+    const older = install(name, '2.2.0')
+    const { record, info, adapter, expected, bin } = install(name, '2.3.0')
+    adapter()
+    rmSync(record)
+    assert.deepEqual(list(), [expected, older.expected])
+    for (const patch of [
+      { name: 'another' }, { version: '2.2.0' }, { mode: 'editable' }, { verified: false },
+      { verified: 1 }, { schema: 2 }, { base: name === 'codex' ? 'arch' : 'release' },
+      { sha256: '0'.repeat(64) }, { sha256: undefined }, { entrypoint: bin },
+      { entrypoint: '../' + info.entrypoint }, { entrypoint: './' + info.entrypoint },
+      { entrypoint: 'editable/' + info.entrypoint }, { entrypoint: info.entrypoint + '/..' },
+      { entrypoint: info.entrypoint.replace(instance, 'not-an-install') }, { instance: 'install-other' },
+    ]) {
+      writeFileSync(record, JSON.stringify({ ...info, ...patch }))
+      assert.deepEqual(list(), [older.expected], JSON.stringify(patch))
+    }
+    writeFileSync(record, '{')
+    assert.deepEqual(list(), [older.expected])
+    renameSync(record, record + '.saved')
+    symlinkSync(record + '.missing', record)
+    assert.deepEqual(list(), [older.expected])
+    writeFileSync(record + '.missing', JSON.stringify(info))
+    assert.deepEqual(list(), [older.expected])
+  })
+
+  test(name + ' rejects redirected files, stale digests and a mismatched isolated CLI version', platform, (t) => {
+    const { install, probes, bwrap } = fixture(t)
+    const { record, info, bin, expected, contents } = install(name, '2.10.0')
+    assert.deepEqual(list(), [expected])
+    assert.deepEqual(list(), [expected])
+    assert.equal(probes(), 1)
+    writeFileSync(bin, contents.replace('2.10.0', '2.11.0'))
+    assert.deepEqual(list(), [])
+    assert.equal(probes(), 1)
+    const sha256 = createHash('sha256').update(readFileSync(bin)).digest('hex')
+    writeFileSync(record, JSON.stringify({ ...info, sha256 }))
+    assert.deepEqual(list(), [])
+    assert.equal(probes(), 2)
+    writeFileSync(bin, contents)
+    writeFileSync(record, JSON.stringify(info))
+    assert.deepEqual(list(), [expected])
+    writeFileSync(bwrap, launcher + '\n')
+    assert.deepEqual(list(), [expected])
+    assert.equal(probes(), 4)
+    chmodSync(bin, 0o600)
+    assert.deepEqual(list(), [])
+    chmodSync(bin, 0o700)
+    renameSync(bin, bin + '.other')
+    symlinkSync(bin + '.other', bin)
+    assert.deepEqual(list(), [])
+    rmSync(bin)
+    renameSync(bin + '.other', bin)
+    const parent = dirname(bin)
+    renameSync(parent, parent + '.other')
+    symlinkSync(parent + '.other', parent)
+    assert.deepEqual(list(), [])
+  })
+}
+
+test('the fixed Pi selector never follows editable installations or SDK settings', linux, (t) => {
+  const { install, root } = fixture(t)
+  const { record } = install('pi', '1.10.0')
+  const native = dirname(record)
+  renameSync(native, join(root, 'moved'))
+  mkdirSync(native)
+  renameSync(join(root, 'moved'), join(native, 'editable'))
+  process.env.HG_CUSTOMIZATION_PI_BIN = join(native, 'editable', instance, 'pi/pi')
+  assert.deepEqual(piVersions(), [])
+  assert.throws(() => piInstallation(), /未安装/)
+})
+
+for (const name of ['pi', 'opencode'] as const) {
+  const list = discover[name]
+  const platform = { skip: linux.skip || (name === 'opencode' && arch !== 'x86_64') }
+  test(name + ' checks the native binding with and without an experiment adapter', platform, (t) => {
+    const { install, probes } = fixture(t)
+    const item = install(name, '2.5.1')
+    const { record, manifest, adapter, bin, publication, expected } = item
+    writeFileSync(record, JSON.stringify(publication))
+    assert.deepEqual(list(), [expected])
+    adapter()
+    for (const broken of [
+      { argv: ['/bin/sh'] }, { version: '2.5.0' }, { verified: false },
+      { runtime_paths: ['/tmp'] }, { archive_sha256: hash('elsewhere') },
+      name === 'pi' ? { inventory_sha256: hash('fake') } : { sha256: [hash('fake')] },
+    ]) {
+      writeFileSync(record, JSON.stringify({ ...publication, runtime: { ...publication.runtime, ...broken } }))
+      assert.deepEqual(list(), [])
+    }
+    rmSync(record)
+    assert.deepEqual(list(), [expected])
+    writeFileSync(manifest, '{}')
+    assert.deepEqual(list(), [])
+    adapter()
+    writeFileSync(bin, item.contents + '\n')
+    assert.deepEqual(list(), [])
+    assert.equal(probes(), 1)
+  })
+}
+
+test('Pi binds only the executable and its own matching package metadata', linux, (t) => {
+  const { install } = fixture(t)
+  const { expected, bin, metadata } = install('pi', '1.10.0')
+  assert.deepEqual(piVersions(), [expected])
+  const args = piSandbox(bin)
+  assert.equal(args.includes(dirname(bin)), false)
+  assert.equal(args[args.indexOf('/opt/pi/pi') - 1], bin)
+  assert.equal(args[args.indexOf('/opt/pi/package.json') - 1], metadata)
+  for (const pkg of [
+    { name: 'unrelated-package', version: '1.10.0' },
+    { name: '@earendil-works/pi-coding-agent', version: '1.11.0' },
+  ]) {
+    writeFileSync(metadata, JSON.stringify(pkg))
+    assert.deepEqual(piVersions(), [])
+  }
+  rmSync(metadata)
+  assert.deepEqual(piVersions(), [])
+  writeFileSync(metadata + '.other', JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.10.0' }))
+  symlinkSync(metadata + '.other', metadata)
+  assert.deepEqual(piVersions(), [])
+})
+
+const x64 = { skip: linux.skip || arch !== 'x86_64' }
+test('only fixed OpenCode v2 is selectable, and its sandbox mounts one executable', x64, (t) => {
+  const { install, probes } = fixture(t)
+  const { bin, expected, record, info } = install('opencode', '2.5.1')
+  install('opencode', '1.0.0')
+  install('opencode', '2.4.0-beta.1')
+  install('opencode', '3.0.0')
+  assert.deepEqual(opencodeVersions(), [expected])
+  const config = configuration({})
+  assert.deepEqual(config.status.harnesses, [{ id: 'opencode', versions: ['2.5.1'] }])
+  assert.equal(config.binaries?.opencode.get('2.5.1'), bin)
+  assert.deepEqual(opencodeInstallation(bin, '2.5.1'), expected)
+  assert.throws(() => opencodeInstallation(bin, '2.4.0'), /未安装/)
+  assert.throws(() => opencodeInstallation('/bin/sh'), /未安装/)
+  assert.equal(probes(), 1)
+  const args = opencodeSandbox(bin)
+  assert.equal(args[args.indexOf('/opt/opencode') - 1], bin)
+  assert.equal(args.includes(dirname(bin)), false)
+  for (const flag of ['--clearenv', '--unshare-net', 'OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_MODELS_FETCH'])
+    assert.ok(args.includes(flag))
+  writeFileSync(bin, '2.5.1\n')
+  writeFileSync(record, JSON.stringify({ ...info, sha256: hash('2.5.1\n') }))
+  assert.deepEqual(opencodeVersions(), [expected])
+  const native = dirname(record)
+  renameSync(native, native + '.old')
+  mkdirSync(native)
+  renameSync(native + '.old', join(native, 'editable'))
+  assert.deepEqual(opencodeVersions(), [])
+})
+
+test('native launchers discover bundled Bubblewrap and respect explicit errors', x64, (t) => {
+  const { install, bwrap, home } = fixture(t)
+  const pi = install('pi', '1.10.0')
+  const opencode = install('opencode', '2.5.1')
+  assert.equal(nativeBubblewrap(), bwrap)
+  delete process.env.HG_BWRAP_BIN
+  assert.equal(nativeBubblewrap(), '/usr/bin/bwrap')
+  const codex = install('codex', '0.178.0')
+  const bundled = join(dirname(dirname(codex.bin)), 'codex-resources/bwrap')
+  assert.equal(nativeBubblewrap(), bundled)
+  assert.deepEqual(piVersions(), [pi.expected])
+  assert.deepEqual(opencodeVersions(), [opencode.expected])
+  process.env.HG_BWRAP_BIN = join(home, 'missing')
+  assert.deepEqual(piVersions(), [])
+  assert.deepEqual(opencodeVersions(), [])
+  process.env.HG_BWRAP_BIN = 'relative'
+  assert.throws(() => nativeBubblewrap(), /绝对路径/)
+  assert.deepEqual(piVersions(), [])
+  assert.deepEqual(opencodeVersions(), [])
+})

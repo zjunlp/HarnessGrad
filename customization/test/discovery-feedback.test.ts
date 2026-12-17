@@ -101,6 +101,27 @@ test('importing, observing use or activating a version supplies hints without ch
   assert.deepEqual({ hits, history }, copy)
 })
 
+test('reading or running an MCP script without calling the service supplies no discovery credit', () => {
+  const service = { ...skill('service'), kind: 'mcp' as const }
+  const row = pair('ablation', true)
+  row.candidate!.executions = [
+    { kind: 'python', component: service.name, entry: 'scripts/server.py', status: 'succeeded' },
+    { kind: 'mcp', component: service.name, entry: 'run', status: 'unknown' },
+  ]
+  const current = task('now', { discoveries: [receipt('service')] })
+  function feedback() {
+    const old = task('old', {
+      skills: [service],
+      comparisons: [row],
+      contrasts: [{ candidate: 1, report: contrastReport(0, [], [service], [row]) }],
+    })
+    return rankDiscoveries([hit('service')], current, [old])[0].feedback!
+  }
+  assert.doesNotMatch(feedback(), /读取|通过/)
+  row.candidate!.executions[1].status = 'succeeded'
+  assert.match(feedback(), /读取.*包含该组件的一方通过 1 次/)
+})
+
 test('a change of goal, reference, cited material or runtime makes old results informational only', () => {
   const current = task('now')
   const hits = [hit('first'), hit('a'), hit('last')]
@@ -116,6 +137,8 @@ test('a change of goal, reference, cited material or runtime makes old results i
     { reference: 'revised' },
     { actor: 'new' },
     { planner: 'new' },
+    { actorThinkingLevel: 'default' },
+    { plannerThinkingLevel: 'default' },
     { modelRoute: 'new' },
     { harness: 'pi' },
     { harnessVersion: 'new' },
@@ -143,6 +166,17 @@ test('a change of goal, reference, cited material or runtime makes old results i
     assert.doesNotMatch(ranked[1].feedback!, /通过|PRIVATE/)
   }
   assert.equal(rankDiscoveries(hits, current, [old])[0].id, 'a')
+  const levels = { plannerThinkingLevel: 'high', actorThinkingLevel: 'low' } as const
+  const configured = { ...old, ...levels }
+  for (const config of [
+    { ...levels, plannerThinkingLevel: 'medium' },
+    { ...levels, actorThinkingLevel: 'medium' },
+  ] as const) {
+    const result = rankDiscoveries(hits, { ...current, ...config }, [configured])
+    assert.equal(result[0].id, 'first')
+    assert.match(result[1].feedback!, /仅供参考/)
+  }
+  assert.equal(rankDiscoveries(hits, { ...current, ...levels }, [configured])[0].id, 'a')
 })
 
 test('moving refs and unverified releases never transfer a past win to a current search result', () => {

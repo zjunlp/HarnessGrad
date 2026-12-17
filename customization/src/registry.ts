@@ -2,6 +2,8 @@ import { registerDiscovery } from './discovery-api.ts'
 import type { discoveryTransport } from './discovery-http.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { readSkill, searchSkills } from './catalog.ts'
+import { isHarness } from './harness.ts'
+import { supportsHarness } from './component-selection.ts'
 import { exportSkill } from './delivery.ts'
 import { Registry, importsRoot } from './registry-store.ts'
 import { packageSnapshot } from './dependency-runtime.ts'
@@ -202,13 +204,17 @@ export function registerRegistry(
       )
       .send(Buffer.from(archive))
   })
-  app.get<ByKey>(byKey + '/download', async (req, reply) => {
+  app.get<ByKey & { Querystring: { harness?: unknown } }>(byKey + '/download', async (req, reply) => {
     const { entry, skill } = get(req.params.key, project(req))
     if (entry.state !== 'published') throw new RequestError(409, '只能下载已发布的版本。')
     requireReady(entry)
+    const { harness } = req.query
+    if (harness !== undefined && !isHarness(harness)) throw new RequestError(400, '请选择有效的目标底座。')
+    if (harness && !supportsHarness(skill, harness)) throw new RequestError(409, '该组件不支持所选底座。')
+    const suffix = harness ? '-' + harness : ''
     return reply
       .type('application/zip')
-      .header('Content-Disposition', 'attachment; filename="' + entry.name + '-' + entry.version + '.zip"')
-      .send(Buffer.from(exportSkill(skill)))
+      .header('Content-Disposition', 'attachment; filename="' + entry.name + '-' + entry.version + suffix + '.zip"')
+      .send(Buffer.from(exportSkill(skill, harness)))
   })
 }

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const script = fileURLToPath(new URL('../catalog/utc-normalizer/scripts/server.py', import.meta.url))
+const script = fileURLToPath(new URL('../examples/catalog/utc-normalizer/scripts/server.py', import.meta.url))
 
 function request(id: number | string, method: string, params: object = {}) {
   return { jsonrpc: '2.0', id, method, params }

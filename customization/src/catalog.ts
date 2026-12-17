@@ -8,7 +8,7 @@ import { checkMit, readRegular as read } from './catalog-files.ts'
 import { registryCatalog, readPublished, type CatalogOptions } from './registry-store.ts'
 
 const repo = resolve(import.meta.dirname, '../..')
-const bundled = join(repo, 'customization/catalog')
+const examples = join(repo, 'customization/examples/catalog')
 const decode = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes)
 
 function label(value: unknown): value is string {
@@ -17,7 +17,9 @@ function label(value: unknown): value is string {
 
 function index() {
   try {
-    const root = realpathSync(process.env.HG_CUSTOMIZATION_CATALOG_DIR || bundled)
+    const path = process.env.HG_CUSTOMIZATION_CATALOG_DIR
+    if (!path) return []
+    const root = realpathSync(path)
     const rows = JSON.parse(decode(read(join(root, 'index.json'))))
     if (!Array.isArray(rows)) throw new Error()
     const seen = new Set<string>()
@@ -42,12 +44,12 @@ function index() {
       const component = raw === undefined ? undefined : declaration(raw, name)
       if (component?.entry && !files.includes(component.entry)) throw new Error()
       const kind = component?.kind ?? 'skill'
-      if (root !== bundled && (kind === 'mcp' || kind === 'tool')) throw new Error()
+      if (root !== examples && (kind === 'mcp' || kind === 'tool')) throw new Error()
       for (const file of files) {
         if (typeof file !== 'string') throw new Error()
         validateSkillPath(file)
         if (file.startsWith('scripts/')) {
-          if (root !== bundled || !['skill', 'tool', 'mcp'].includes(kind)) throw new Error()
+          if (root !== examples || !['skill', 'tool', 'mcp'].includes(kind)) throw new Error()
         } else if (!file.startsWith('references/') && !file.startsWith('assets/')) throw new Error()
       }
       const entry: CatalogEntry = {
@@ -58,7 +60,7 @@ function index() {
         description,
         tags,
         license: 'MIT',
-        source: root === bundled ? 'customization/catalog/' + name : undefined,
+        source: root === examples ? 'customization/examples/catalog/' + name : undefined,
         ...(component && { component }),
       }
       return { entry, root, licenseFile: licenseFile as string | undefined, files: files as string[] }
@@ -129,7 +131,7 @@ export function readSkill(id: string, projectId?: string): Skill {
     const dir = join(root, name)
     const markdown = decode(read(join(dir, 'SKILL.md')))
     const notice = licenseFile ?? 'LICENSE'
-    const noticeDir = root === bundled && !licenseFile ? repo : dir
+    const noticeDir = root === examples && !licenseFile ? repo : dir
     const license = decode(read(join(noticeDir, notice)))
     if (noticeDir !== repo) checkMit(license)
     const files = {

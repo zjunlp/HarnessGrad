@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { nativeFixture } from './native-fixture.ts'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,7 +19,7 @@ test('Pi removal checks respect cancellation and require the original manifest',
 })
 
 test('a fresh Pi must discover no Skills after removal, including unlisted project Skills', {
-  skip: !process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT && 'Set HG_CONSOLE_HARNESS_INSTALL_ROOT to the base-harnesses store',
+  ...nativeFixture('pi'),
 }, async t => {
   const project = await mkdtemp(join(tmpdir(), 'hg-pi-remove-'))
   t.after(() => rm(project, { recursive: true, force: true }))

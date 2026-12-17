@@ -102,7 +102,6 @@ type Options = {
   catalog: RunCatalog
   signal: AbortSignal
   apiKey: string
-  codexBin?: string
   transport?: typeof discoveryTransport
 }
 
@@ -117,7 +116,6 @@ export function discoveryTools({
   catalog,
   signal,
   apiKey,
-  codexBin,
   transport,
 }: Options): AgentTool[] {
   const discovery = new Discovery()
@@ -244,7 +242,7 @@ export function discoveryTools({
           throw new Error('此市场条目声明了额外权限或连接要求，请先人工审核。')
         const skills = items.map((item) => stage(item, catalog.harness))
         if (privateContent(skills, apiKey)) throw new Error('插件内容包含疑似敏感信息。')
-        await checkScripts(skills, signal, codexBin)
+        await checkScripts(skills, signal)
         signal.throwIfAborted()
         if (!isDeepStrictEqual(settings, ctx.settings())) throw new Error('来源设置已变更，请重新搜索。')
         catalog.add(skills, (pending) => records.storeComponents(run.id, pending))

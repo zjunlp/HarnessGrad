@@ -13,11 +13,11 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import type { Skill } from '../contract.ts'
+import type { Harness, Skill } from '../contract.ts'
 import { validateBundle } from './bundle-files.ts'
+import { mcpPaths } from './harness.ts'
 
-type Bundle = { sha256: string; skills: Skill[]; native: Record<string, string> }
-const parents = ['.agents', '.agents/skills', '.codex']
+type Bundle = { sha256: string; skills: Skill[]; target?: Harness; native: Record<string, string> }
 const changed = '缺少安装回执，或文件与安装版本不一致。请保留修改并手动核对，未自动卸载。'
 
 export function receiptPath(sha256: string) {
@@ -71,7 +71,9 @@ export function applyFiles(project: string, bundle: Bundle, action: 'install' | 
     for (const [path, body] of Object.entries(skill.files ?? {})) files.set(dir + path, body)
   }
   if (bundle.native['AGENTS.md']) files.set('AGENTS.md', bundle.native['AGENTS.md'])
-  if (bundle.native['codex-mcp.toml']) files.set('.codex/config.toml', bundle.native['codex-mcp.toml'])
+  const config = mcpPaths(bundle.target ?? 'codex').project
+  if (bundle.native[config]) files.set(config, bundle.native[config])
+  const parents = ['.agents', '.agents/skills', dirname(config)]
   const dirs = new Set<string>()
   for (const path of files.keys())
     for (let dir = dirname(path); dir !== '.'; dir = dirname(dir)) dirs.add(dir)

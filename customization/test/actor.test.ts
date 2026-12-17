@@ -5,6 +5,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { text } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import { runActor, type ActorInput } from '../src/actor.ts'
+import { UnconfirmedArtifacts } from '../src/unconfirmed-artifacts.ts'
 import { readSkill } from '../src/catalog.ts'
 import { bubblewrap, installations } from '../src/codex.ts'
 
@@ -104,9 +105,12 @@ test('concurrent native Codex runs isolate the same prompt, exposing only the in
     ].join('\n')
     reply(res, '', cmd)
   })
+  input.model.thinkingLevel = 'max'
   const [baseline, candidate] = await Promise.all([runActor(input), runActor({ ...input, skill })])
   assert.deepEqual(baseline, { output: '未知', skillRead: null })
-  assert.deepEqual(candidate, { output: '琥珀色', skillRead: true })
+  // This compound shell script returns the body but does not provide a
+  // verifiable single-file read receipt.
+  assert.deepEqual(candidate, { output: '琥珀色', skillRead: false })
   assert.equal(requests.length, 4)
   const first = requests.filter(({ payload }) => !payload.includes('function_call_output'))
   assert.equal(first.length, 2)
@@ -115,6 +119,7 @@ test('concurrent native Codex runs isolate the same prompt, exposing only the in
   for (const { payload } of first) assert.doesNotMatch(payload, /琥珀色/)
   for (const { path, authorization, payload } of requests) {
     assert.equal(path, '/api/v1/responses')
+    assert.equal(JSON.parse(payload).reasoning.effort, 'max')
     assert.equal(authorization, 'Bearer ' + apiKey)
     assert.ok(payload.includes(prompt))
     assert.doesNotMatch(payload, /secret-on-host|local-model-fixture-key|hg-actor-|skill-installer/)
@@ -179,12 +184,46 @@ test('an already completed response does not depend on transport shutdown order'
   assert.equal((await runActor(input)).output, '终稿')
 })
 
+test('a completed Codex turn without final text keeps the answer and tool evidence', native, async t => {
+  const { input, requests } = await fixture(t, (res, payload) => {
+    const usedTool = JSON.parse(payload).input.some((item: { type: string }) => item.type === 'function_call_output')
+    reply(res, '', usedTool ? undefined : 'echo internal-result')
+  })
+  const result = await runActor({ ...input, skills: [] })
+  assert.equal(result.output, '')
+  assert.equal(result.commands?.[0].exitCode, 0)
+  assert.equal(requests.length, 2)
+  assert.doesNotMatch(JSON.stringify(result), /internal-result/)
+})
+
+test('a Codex connection closed without a completed turn is not an empty submission', native, async t => {
+  const { input } = await fixture(t, res => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('event: response.created\ndata: {"type":"response.created","response":{"id":"partial"}}\n\n')
+  })
+  await assert.rejects(runActor(input), /未返回完整答复|连接/)
+})
+
 test('a stream interrupted before response.completed cannot supply an answer', native, async t => {
   const { input } = await fixture(t, res => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     res.end('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n')
   })
   await assert.rejects(runActor(input), /未返回完整答复|连接/)
+})
+
+test('Codex keeps a declared file as unconfirmed when the final stream is interrupted', native, async t => {
+  const { input } = await fixture(t, (res, payload) => {
+    if (!payload.includes('function_call_output')) return reply(res, '', 'printf 42 > report.txt')
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('event: response.created\ndata: {"type":"response.created","response":{"id":"partial"}}\n\n')
+  })
+  await assert.rejects(runActor({ ...input, files: { inputs: {}, outputs: ['report.txt'] } }), error => {
+    assert.ok(error instanceof UnconfirmedArtifacts)
+    assert.deepEqual(error.files.artifacts, { 'report.txt': '42' })
+    assert.ok(!('output' in error))
+    return true
+  })
 })
 
 test('reject ambiguous bundles, unsafe attachments and arbitrary binary overrides before acting', async t => {
@@ -302,6 +341,7 @@ with data.open(encoding='utf-8') as f:
 
 test('the catalog water-level helper can process a private scratch CSV', native, async t => {
   const script = 'scripts/inspect_levels.py'
+  setEnv(t, 'HG_CUSTOMIZATION_CATALOG_DIR', import.meta.dirname + '/../examples/catalog')
   const water = readSkill('harnessgrad/ocean-water-level-qc@0.1.0')
   const commands = [
     'cat .agents/skills/ocean-water-level-qc/SKILL.md',

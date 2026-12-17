@@ -1,8 +1,8 @@
-import { realpathSync } from 'node:fs'
-import { basename } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { statSync } from 'node:fs'
 import type { Skill } from '../contract.ts'
 import type { Availability, RegistryInspection } from './registry-contract.ts'
-import { inspectPackages, matchesVersion, skillPackages } from './dependency-runtime.ts'
+import { inspectPackages, matchesVersion, skillPackages, supportedVersionRange } from './dependency-runtime.ts'
 import { skillRuntimeFields } from './bundle-files.ts'
 import { blocksInstallation, validateDependencies } from './import-dependencies.ts'
 
@@ -12,7 +12,31 @@ type Declaration = Pick<Skill, 'kind' | 'runtime' | 'dependencies'>
 // host and a plugin's own command suggestions cannot extend this set.
 const commands = new Set(['bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'python3', 'node'])
 
-export function dependencyStatus(component: Declaration, inspect = inspectPackages): Availability {
+// A symlink like python3.10 omits the patch release. Probe only the fixed
+// actor interpreter, without site hooks, plugin code or the operator's PATH.
+let interpreter: { identity: string; version: string } | undefined
+function pythonVersion() {
+  const path = '/usr/bin/python3'
+  try {
+    const { dev, ino, ctimeNs } = statSync(path, { bigint: true })
+    const identity = [dev, ino, ctimeNs].join(':')
+    if (interpreter?.identity === identity) return interpreter.version
+    const output = execFileSync(path, ['-IBS', '--version'], {
+      cwd: '/', env: {}, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+    })
+    const version = /^Python (3\.\d+\.\d+)$/.exec(output.trim())?.[1]
+    if (version) interpreter = { identity, version }
+    return version
+  } catch {
+    return undefined
+  }
+}
+
+export function dependencyStatus(
+  component: Declaration,
+  inspect = inspectPackages,
+  interpreter: 'system' | 'external' = 'system',
+): Availability {
   const { dependencies, runtime } = component
   if (dependencies) validateDependencies(dependencies)
   const errors: string[] = []
@@ -20,12 +44,11 @@ export function dependencyStatus(component: Declaration, inspect = inspectPackag
   const packages = skillPackages(component)
   const specs = new Set(dependencies?.python)
   if (runtime?.python) specs.add(runtime.python)
-  if (packages.length || specs.size || dependencies?.commands.includes('python3')) {
-    // The actors expose this interpreter, independent of the service's PATH.
-    let python
-    try {
-      python = /^python(3\.\d+)$/.exec(basename(realpathSync('/usr/bin/python3')))?.[1]
-    } catch {}
+  if (interpreter === 'external') {
+    for (const spec of specs)
+      if (!supportedVersionRange(spec)) errors.push('无法核对 Python 版本要求 ' + spec + '。')
+  } else if (packages.length || specs.size || dependencies?.commands.includes('python3')) {
+    const python = pythonVersion()
     if (!python) errors.push('隔离环境无法确认 Python 3 版本。')
     else
       for (const spec of specs)

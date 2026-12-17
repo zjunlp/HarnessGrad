@@ -289,6 +289,9 @@ export class Registry {
       for (const { skill, archive, inventory, ...origin } of items) {
         validateStoredComponent(skill)
         verifyInventory(skill, inventory, archive)
+        const componentSha256 = componentDigest(skill)
+        if (origin.componentSha256 && origin.componentSha256 !== componentSha256)
+          throw new Error('导入组件与记录的内容摘要不一致。')
         const {
           name,
           summary,
@@ -311,6 +314,7 @@ export class Registry {
         }
         const base = {
           ...origin,
+          componentSha256,
           name,
           scope,
           kind: input.kind,

@@ -1,10 +1,13 @@
 import type { CatalogEntry, Harness, Skill } from '../contract.ts'
 import { isNodeHelper } from './bundle-files.ts'
 import { componentKinds, type ComponentFields, type ComponentRequirement } from './component-contract.ts'
-import { componentDigest, DependencySelectionError } from './components.ts'
-import { supportsHarness } from './component-selection.ts'
+import { assembleComponents, componentDigest, DependencySelectionError } from './components.ts'
+import { componentHarness, supportsHarness } from './component-selection.ts'
+import { HARNESSES, harnessName, isHarness } from './harness.ts'
+import { mcpServerId } from './mcp-id.ts'
 import { isEditableScript, readAttachments, readScripts } from './designer-scripts.ts'
 import { mcpScript } from './designer-mcp.ts'
+import { packageIdentity } from './plugins.ts'
 
 export const componentSchema = {
   kind: {
@@ -12,12 +15,13 @@ export const componentSchema = {
     enum: componentKinds,
     description:
       'skill 按需触发的操作步骤（默认）。tool 共享命令行 Python 脚本。instruction 对所有任务生效的项目规则，body 会写入 AGENTS.md，无 entry 和脚本。' +
-      'reference 只读资料或映射表，template 可复用的空白模板，用 files 提交文本，无脚本。mcp 仅 Codex，使用本地标准库 Python stdio 工具服务。',
+      'reference 只读资料或映射表，template 可复用的空白模板，用 files 提交文本，无脚本。' +
+      'mcp 使用本地标准库 Python stdio 服务，用 handler 或 files 提交。',
   },
   entry: {
     type: 'string',
     description:
-      '与 files 键一致的入口路径。tool 或 mcp 用 scripts/*.py，reference 用 references/，template 用 assets/。只有一个附件时省略。skill 和 instruction 不填。',
+      '与 files 键一致的入口路径。Python 工具用 scripts/*.py，reference 用 references/，template 用 assets/。只有一个附件时省略。skill 和 instruction 不填。',
   },
   handler: {
     type: 'string',
@@ -27,13 +31,13 @@ export const componentSchema = {
   requires: {
     type: 'array',
     description:
-      '依赖的组件名称。正文写明如何用 .agents/skills/<组件名>/<entry> 读取资料或模板、用 python3 调用 tool 或直接调用 MCP 工具。可选依赖要说明回退办法。更新依赖时重新声明，省略 sha256 自动固定。',
+      '依赖的组件名称。正文写明如何用 .agents/skills/<组件名>/<entry> 读取资料或模板、用 python3 调用 tool。mcp 通过底座提供的工具调用，不能直接运行其脚本。可选依赖要说明回退办法。更新依赖时重新声明，省略 sha256 自动固定。',
     items: {
       type: 'object',
       additionalProperties: false,
       required: ['name'],
       properties: {
-        name: { type: 'string', description: '同一组合中的组件名，必需依赖可从上版或目录自动补入。' },
+        name: { type: 'string', description: '同一组合中的组件名。跨来源且未锁定的目录依赖需另用 catalogIds 选入。' },
         optional: { type: 'boolean', description: '缺少此组件仍可独立工作时填 true。' },
         sha256: { type: 'string', description: '已有的固定内容摘要。通常省略，切勿编造。' },
       },
@@ -44,7 +48,7 @@ export const componentSchema = {
     additionalProperties: false,
     description: '新写脚本请使用 Python 3 标准库。派生版本沿用导入组件已核对的第三方包，不安装新依赖。',
     properties: {
-      harness: { type: 'string', enum: ['codex', 'pi'] },
+      harness: { type: 'string', enum: HARNESSES, description: '仅在组件依赖特定底座时填写。通用组件省略。' },
       python: { type: 'string', description: '如 3 或 >=3.9。' },
       packages: { type: 'array', items: { type: 'string' }, description: '必需的第三方包名，标准库无需写。' },
     },
@@ -54,6 +58,25 @@ export const componentSchema = {
     description:
       '基于已有包改写时，填完整目录 ID 或上次有来源的组件名。选新名称，写完整新版正文和改动摘要。系统保留出处、历史、许可及适用附件。传 files 可整体替换该类型的附件。',
   },
+}
+
+export function componentGuidance(harness: Harness) {
+  return '本次答题底座为 ' + harnessName(harness) + '。按需触发的步骤用 skill，每次都要加载的项目规则用 instruction，' +
+    '复用只读资料用 reference（references/），空白输出模板用 template（assets/），共享 Python 脚本用 tool。' +
+    '需要直接调用本地服务时可用 mcp，优先用 handler 提交纯 Python 函数 def handle(text)，返回文本或 JSON 值。' +
+    '系统生成 run(input) 工具并按底座配置。通用服务省略 runtime.harness。禁止联网、外部程序或手填服务配置。' +
+    '仅 executions 中 kind 为 mcp 且 status 为 succeeded 的记录确认服务调用成功。'
+}
+
+export function authorSchema(harness: Harness) {
+  const { runtime } = componentSchema
+  return {
+    ...componentSchema,
+    runtime: {
+      ...runtime,
+      properties: { ...runtime.properties, harness: { ...runtime.properties.harness, enum: [harness] } },
+    },
+  }
 }
 
 // Resolve a required component only when the proposal did not provide it.
@@ -99,12 +122,14 @@ export function dependencyResolver(
         `目录有多个名为 ${name} 的组件，请用 catalogIds 明确选择一个版本。可选 ` +
           choices.map((entry) => entry.id).join('、') + '。',
       )
-    const blocked = named.some(
-      (entry) =>
-        !compatible(entry.component) && (!sha256 || entry.componentSha256 === sha256 || !eligible.length),
-    )
-    if (blocked || (prior && !compatible(prior) && !eligible.length)) {
-      const target = harness === 'pi' ? 'Codex' : 'Pi'
+    const blocked = named
+      .filter((entry) => !compatible(entry.component) && (!sha256 || entry.componentSha256 === sha256))
+      .map((entry) => componentHarness(entry.component))
+    if (prior && !compatible(prior) && (!sha256 || componentDigest(prior) === sha256))
+      blocked.push(componentHarness(prior))
+    const targets = [...new Set(blocked.filter(isHarness))]
+    if (targets.length) {
+      const target = targets.map(harnessName).join(' 或 ')
       throw new DependencySelectionError(
         `依赖组件 ${name} 需要 ${target}，当前底座是 ${harness}。请选择兼容版本或修改使用方的依赖。`,
       )
@@ -113,12 +138,52 @@ export function dependencyResolver(
     // during bottom-up assembly. Never fall back to an unrelated old version.
     if (current.length === 1 && current[0].component?.requires?.some((edge) => !edge.sha256))
       return read(current[0].id)
-    if (sha256 && (prior || eligible.length))
+    if (sha256 && (prior || named.length))
       throw new DependencySelectionError(
         `${name} 的版本锁冲突，找不到匹配摘要 ${sha256} 的组件。请核对使用方的依赖。`,
       )
     return undefined
   }
+}
+
+// Resolve the full graph before enforcing choices. A transitive digest can
+// replace an earlier default. Check the original declarations, as assembly
+// writes content locks even for previously unpinned name-only references.
+export function assembleSelection(
+  selected: Skill[],
+  previous: Map<string, Skill>,
+  entries: CatalogEntry[],
+  load: (id: string) => Skill,
+  harness: Harness,
+) {
+  const resolve = dependencyResolver(previous, entries, load, harness)
+  const implicit = new Map<string, Skill>()
+  const skills = assembleComponents(selected, harness, (edge) => {
+    const provider = resolve(edge)
+    if (provider) implicit.set(edge.name, provider)
+    return provider
+  })
+  if (!implicit.size) return skills
+  const groups = new Map(entries.map((entry) => [entry.id, packageIdentity(entry)]))
+  const declarations = new Map(selected.map((item) => [item.name, item]))
+  for (const { name } of skills) {
+    const consumer = declarations.get(name) ?? implicit.get(name)!
+    const origin = consumer.origin ?? consumer.derivedFrom
+    const parent = origin && groups.get(origin.id)
+    for (const edge of consumer.requires ?? []) {
+      const provider = implicit.get(edge.name)
+      if (!provider || edge.sha256 || edge.optional) continue
+      if (!origin && previous.get(edge.name) === provider) continue
+      if (parent && provider.origin && parent === groups.get(provider.origin.id)) continue
+      const choice = previous.get(edge.name) === provider
+        ? 'retain 明确保留 ' + edge.name
+        : 'catalogIds 明确选入 ' + provider.origin!.id
+      throw new Error(
+        name + ' 未锁定跨来源依赖 ' + edge.name + '，请核对来源后用 ' + choice + '。',
+      )
+    }
+  }
+  return skills
 }
 
 type Draft = Pick<ComponentFields, 'kind' | 'entry' | 'runtime' | 'requires'> & {
@@ -186,12 +251,17 @@ function service(skill: Skill, body: string, description: string, draft: Draft, 
     throw new Error(
       'MCP 需要明确的 Python stdio 服务端入口。请用 entry 指定 scripts/ 下的文件，或改用 handler。',
     )
-  const id = 'hg_' + skill.name.replaceAll('-', '_')
-  const note = /\p{Script=Han}/u.test(body)
-    ? '通过 Codex 调用 MCP 服务 `' + id + '`。' + (generated ? '使用工具 `run`，参数 `input` 为字符串。' : '')
-    : 'Call the Codex MCP service `' +
-      id +
-      '`.' +
+  // A portable SKILL.md must identify the server even when a harness
+  // normalizes punctuation or shortens long names.
+  const chinese = /\p{Script=Han}/u.test(body)
+  const ids = Map.groupBy(HARNESSES, (harness) => mcpServerId(skill.name, harness))
+  const names = Array.from(ids, ([id, targets]) => {
+    const label = ids.size === 1 ? '' : ' (' + targets.map(harnessName).join('/') + ')'
+    return '`' + id + '`' + label
+  }).join(chinese ? ' 或 ' : ' or ')
+  const note = chinese
+    ? '调用本地 MCP 服务 ' + names + '。' + (generated ? '使用工具 `run`，参数 `input` 为字符串。' : '')
+    : 'Call the local MCP service ' + names + '.' +
       (generated ? ' Use its `run` tool with a string `input` argument.' : '')
   return { files, entry, note: body.includes(note) ? '' : '\n' + note + '\n' }
 }
@@ -236,17 +306,6 @@ export function authorComponent(
     if (entry !== undefined || draft.files !== undefined)
       throw new Error('instruction 只需要在 body 提供项目指令，请省略 entry 和 files。')
   } else if (kind === 'reference' || kind === 'template' || kind === 'mcp') {
-    if (kind === 'mcp') {
-      if (
-        runtime !== undefined &&
-        (!runtime ||
-          typeof runtime !== 'object' ||
-          Array.isArray(runtime) ||
-          (runtime.harness !== undefined && runtime.harness !== 'codex'))
-      )
-        throw new Error('MCP 仅支持 Codex 底座。')
-      runtime = { ...runtime, harness: 'codex' }
-    }
     const authored =
       kind === 'mcp'
         ? service(skill, body, description, draft, base)

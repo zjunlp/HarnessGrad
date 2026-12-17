@@ -2,13 +2,20 @@ import { createHash } from 'node:crypto'
 import { privateContent } from './planner-data.ts'
 import { searchStatus } from './search-config.ts'
 import { wireApi, type WireApi } from './native-search.ts'
-import { piVersions } from './pi-actor.ts'
-import { installations } from './codex.ts'
+import { isThinkingLevel, thinkingLevels, type ThinkingLevel } from './thinking.ts'
+import { answerBinaries } from './answer-runtimes.ts'
+import { HARNESSES } from './harness.ts'
 import { accessSync, constants } from 'node:fs'
 import { searchSkills } from './catalog.ts'
 import type { Status, Harness } from '../contract.ts'
 
-export type Model = { wireApi?: WireApi; model: string; baseUrl: string; apiKey: string }
+export type Model = {
+  wireApi?: WireApi
+  model: string
+  baseUrl: string
+  apiKey: string
+  thinkingLevel?: ThinkingLevel
+}
 export type Runtime = {
   planner: Model
   actor: Model
@@ -25,7 +32,29 @@ export const example = {
 
 function model(prefix: string, env: NodeJS.ProcessEnv): Model {
   const val = (key: string) => env[prefix + key]?.trim() ?? ''
-  return { model: val('MODEL'), baseUrl: val('BASE_URL').replace(/\/+$/, ''), apiKey: val('API_KEY') }
+  const level = val('THINKING_LEVEL') || 'default'
+  return {
+    model: val('MODEL'),
+    baseUrl: val('BASE_URL').replace(/\/+$/, ''),
+    apiKey: val('API_KEY'),
+    // Keep an invalid launch setting distinguishable from a deliberate default
+    // without ever putting an arbitrary environment string into the response.
+    thinkingLevel: isThinkingLevel(level) ? level : undefined,
+  }
+}
+
+// The actor's harness is selected per run. A saved setting may be valid for
+// just one of its protocols. A probe or an actual run checks its own wire.
+export function supportsThinking(
+  model: string,
+  level: unknown,
+  wire: WireApi | '' | 'actor',
+): level is ThinkingLevel {
+  if (!isThinkingLevel(level)) return false
+  return wire === 'actor'
+    ? thinkingLevels(model, 'openai-completions').includes(level) ||
+        thinkingLevels(model, 'openai-responses').includes(level)
+    : thinkingLevels(model, wire).includes(level)
 }
 
 export function configuredModels(env: NodeJS.ProcessEnv) {
@@ -38,10 +67,11 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
   const { planner, actor } = configuredModels(env)
   const missing: string[] = []
   if (!planner.wireApi) missing.push('定制模型请求协议（openai-completions 或 openai-responses）')
-  for (const [label, cfg] of [
-    ['定制模型', planner],
-    ['答题模型', actor],
+  for (const [label, cfg, wire] of [
+    ['定制模型', planner, planner.wireApi ?? ''],
+    ['答题模型', actor, 'actor'],
   ] as const) {
+    if (!supportsThinking(cfg.model, cfg.thinkingLevel, wire)) missing.push(label + '支持的思考强度')
     if (
       !cfg.model ||
       !cfg.baseUrl ||
@@ -55,11 +85,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
       cfg.model = ''
     }
   }
-  const binaries = {
-    codex: new Map(installations().map((item) => [item.version, item.bin])),
-    pi: new Map(piVersions().map((item) => [item.version, item.bin])),
-  }
-  const harnesses = (Object.keys(binaries) as Harness[])
+  const binaries = answerBinaries()
+  const harnesses = HARNESSES
     .filter((id) => binaries[id].size)
     .map((id) => ({ id, versions: [...binaries[id].keys()] }))
   if (!harnesses.length) missing.push('可用的答题底座和 Bubblewrap')
@@ -77,6 +104,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
     catalog: searchSkills(''),
     planner: planner.model,
     actor: actor.model,
+    plannerThinkingLevel: planner.thinkingLevel,
+    actorThinkingLevel: actor.thinkingLevel,
   }
   if (missing.length) status.problem = '请在定制设置中配置' + missing.join('、')
   const seconds = process.env.HG_CUSTOMIZATION_TIMEOUT_SECONDS?.trim()

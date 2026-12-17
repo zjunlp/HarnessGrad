@@ -7,9 +7,9 @@ type Verdict = NonNullable<SearchStatus['tested']>
 
 // Compare unsaved drafts with the effective settings without retaining keys.
 // Calculate the identifier on configuration changes and tests, never on polling.
-function route({ model, baseUrl, wireApi, apiKey }: Model) {
+function route({ model, baseUrl, wireApi, apiKey, thinkingLevel }: Model) {
   return createHash('sha256')
-    .update(JSON.stringify([model, baseUrl, wireApi, apiKey]))
+    .update(JSON.stringify([model, baseUrl, wireApi, apiKey, thinkingLevel]))
     .digest('hex')
 }
 

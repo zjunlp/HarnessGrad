@@ -1,23 +1,37 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { CatalogEntry, Harness, Skill } from '../contract.ts'
 import { readSkill } from './catalog.ts'
-import { supportsHarness } from './component-selection.ts'
+import { requireHarness, supportsHarness } from './component-selection.ts'
 import { componentDigest, validateComponent } from './components.ts'
 import { portableOrigin } from './delivery.ts'
 import { componentInfo } from './registry-manifest.ts'
+
+type Snapshots = {
+  get(id: string): Skill | undefined
+  save(skill: Skill): void
+}
 
 // Keep the initial registry ID allowlist. A fetch may add an immutable group
 // of verified components to this run, never a new live registry lookup.
 export class RunCatalog {
   readonly harness: Harness
-  readonly #projectId: string
+  readonly #projectId?: string
   readonly #entries = new Map<string, CatalogEntry>()
   readonly #staged = new Map<string, Skill>()
+  readonly #snapshots: Snapshots
 
-  constructor(snapshot: CatalogEntry[], projectId: string, harness: Harness) {
+  constructor(snapshot: CatalogEntry[], projectId: string | undefined, harness: Harness, snapshots?: Snapshots) {
     this.#projectId = projectId
     this.harness = harness
-    for (const entry of structuredClone(snapshot)) this.#entries.set(entry.id, entry)
+    const local = new Map<string, Skill>()
+    this.#snapshots = snapshots ?? {
+      get: (id) => local.get(id),
+      save: (skill) => local.set(skill.origin!.id, skill),
+    }
+    for (const entry of structuredClone(snapshot)) {
+      if (this.#entries.has(entry.id)) throw new Error('组件目录 ID 冲突，请核对来源和版本。')
+      this.#entries.set(entry.id, entry)
+    }
   }
 
   add(skills: Skill[], persist?: (skills: Skill[]) => void) {
@@ -70,18 +84,34 @@ export class RunCatalog {
   readonly read = (id: string): Skill => {
     const entry = this.#entries.get(id)
     if (!entry) throw new Error('技能不在本次运行的可用目录中。')
-    if (!supportsHarness(entry.component, this.harness))
-      throw new Error(this.harness === 'pi' ? '所选组件需要 Codex。' : '所选组件需要 Pi。')
+    requireHarness(entry.component, this.harness, '所选组件')
     const staged = this.#staged.get(id)
     if (staged) return structuredClone(staged)
+    // Recheck publication and runtime even for pinned reads. A private copy
+    // is evidence of what was seen, never permission to install a withdrawal.
     const skill = readSkill(id, this.#projectId)
+    const prior = this.#snapshots.get(id)
+    const snapshot = JSON.parse(JSON.stringify(skill))
     if (
       skill.origin?.id !== id ||
+      skill.origin.version !== entry.version ||
+      skill.origin.author !== entry.author ||
+      skill.origin.source !== entry.source ||
+      skill.origin.license !== entry.license ||
+      skill.origin.upstreamId !== entry.upstreamId ||
       skill.name !== entry.name ||
+      skill.summary !== entry.description ||
+      !isDeepStrictEqual(componentInfo(skill), componentInfo(entry.component ?? {})) ||
+      !isDeepStrictEqual(skill.plugin, entry.plugin ?? entry.component?.plugin) ||
       !supportsHarness(skill, this.harness) ||
-      (entry.componentSha256 && componentDigest(skill) !== entry.componentSha256)
+      (entry.componentSha256 && componentDigest(skill) !== entry.componentSha256) ||
+      (prior && !isDeepStrictEqual(prior, snapshot))
     )
       throw new Error('组件版本或来源已变更，请重新查阅目录。')
+    if (!prior) this.#snapshots.save(snapshot)
+    // Preserve group tokens for legacy package rows without a published
+    // digest. A standalone text-catalog entry learns its digest on first use.
+    if (!entry.plugin && !entry.component?.plugin) entry.componentSha256 ??= componentDigest(skill)
     return skill
   }
 }

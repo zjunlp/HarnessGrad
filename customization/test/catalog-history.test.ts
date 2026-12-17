@@ -122,7 +122,7 @@ test('exact IDs obey the session snapshot and a republished plugin keeps its cur
   await assert.rejects(writer.parse(choose(old.id)), /目录/)
 })
 
-test('dependency pins resolve history while ordinary proposals and prompts use the latest', async (t) => {
+test('dependency pins resolve history and name-only imports require an explicit source selection', async (t) => {
   const { release } = fixture(t)
   const old = release('Old sorting algorithm.')
   const latest = release('New sorting algorithm.')
@@ -133,7 +133,10 @@ test('dependency pins resolve history while ordinary proposals and prompts use t
   })
   const current = release('Current report.', { name: 'current-report', requires: [edge] })
   const writer = designTool(input)
-  assert.equal((await writer.parse(choose(current.id))).skills[1].origin?.id, latest.id)
+  await assert.rejects(writer.parse(choose(current.id)), /catalogIds/)
+  const selected = await writer.parse({ reason, catalogIds: [current.id, latest.id] })
+  assert.equal(selected.skills[1].origin?.id, latest.id)
+  assert.equal(selected.skills[0].requires?.[0].sha256, latest.componentSha256)
   assert.equal((await writer.parse(choose(locked.id))).skills[1].origin?.id, old.id)
 
   const proposal = await design(

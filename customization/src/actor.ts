@@ -1,3 +1,5 @@
+import { ActorUnavailable } from './trial-failure.ts'
+import { withThinking } from './thinking.ts'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -10,20 +12,30 @@ import { fileURLToPath } from 'node:url'
 import type { Answer, Skill } from '../contract.ts'
 import { commandEvidence, commandId, directReadPath, scriptKind } from './command-label.ts'
 import { bubblewrap, installations } from './codex.ts'
-import { codexMcpConfig, mcpServerId } from './codex-mcp.ts'
+import { mcpUsage } from './mcp-usage.ts'
+import { codexMcpConfig, mcpServerId } from './mcp.ts'
 import type { Model } from './config.ts'
 import { validateComponents } from './components.ts'
 import { skillPackageMounts } from './dependency-runtime.ts'
-import { artifactReport, fileCommand, filePrompt, privateArtifacts, stageInputFiles, type ActorFiles } from './file-task.ts'
+import {
+  artifactReport,
+  fileCommand,
+  filePrompt,
+  privateArtifacts,
+  stageInputFiles,
+  type ActorFiles,
+} from './file-task.ts'
 import { privateContent } from './planner-data.ts'
 import { observedResource, projectInstructions } from './project-instructions.ts'
+import { UnconfirmedArtifacts } from './unconfirmed-artifacts.ts'
 
 export type ActorInput = {
   prompt: string
   files?: ActorFiles
-  skill?: { name: string, markdown: string }
+  skill?: { name: string; markdown: string }
   skills?: Skill[]
   harnessBin?: string
+  harnessVersion?: string
   signal: AbortSignal
   model: Model
   onActivity: import('./activity.ts').Progress
@@ -63,15 +75,65 @@ export function responsesUrl(baseUrl: string) {
 }
 
 type InputItem = {
-  type: string, output?: string, content?: { text?: string }[],
-  call_id?: string, name?: string, arguments?: string,
+  type: string
+  output?: string
+  content?: { text?: string }[]
+  call_id?: string
+  name?: string
+  arguments?: string
 }
 
-// A short template can be identical to a separate file or part of the task.
-// Require a paired, direct read of the immutable entry and its complete body.
-function entryRead(items: InputItem[], skill: Skill) {
-  const expected = '/work/.agents/skills/' + skill.name + '/' + skill.entry
-  const calls = new Set<string>()
+// Ordinary Skills and tools use the installed SKILL.md. For a template
+// or reference only the separately delivered resource counts as a read.
+export function readTarget(skill: Skill) {
+  return skill.kind === 'reference' || skill.kind === 'template' ? skill.entry : 'SKILL.md'
+}
+
+export function completeEntry(skill: Skill, text: string) {
+  if (skill.kind === 'reference' || skill.kind === 'template') return observedResource(skill, text)
+  const body = skill.markdown.replaceAll('\r\n', '\n').trim()
+  return !!body && text.replaceAll('\r\n', '\n').trim() === body
+}
+
+// Preserve safe, declared deliverables on interrupted responses. A partial
+// answer and the provider stream are never returned as task output.
+export function incompleteResponse(message: string, report: ReturnType<typeof artifactReport>, key: string) {
+  if (report && Object.keys(report.artifacts).length && !privateArtifacts(report, key))
+    return new UnconfirmedArtifacts(message, report)
+  return new Error(message)
+}
+
+export type ReadCheck = (text: string) => boolean
+
+// A single cat may name several Skills. Validate every operand and compare
+// the whole concatenation, so a copied body in an unrelated file is useless.
+export function readCommand(
+  cmd: string,
+  skill: Skill,
+  installed: Skill[],
+  workdir = '/work',
+): ReadCheck | undefined {
+  const target = readTarget(skill)
+  if (!target) return
+  const expected = '/work/.agents/skills/' + skill.name + '/' + target
+  if (directReadPath(cmd, workdir) === expected) return (text) => completeEntry(skill, text)
+  if (target !== 'SKILL.md' || /[\r\n]/.test(cmd)) return
+  const [reader, ...files] = cmd.trim().split(/[ \t]+/)
+  if (!/^(?:\/(?:usr\/)?bin\/)?cat$/.test(reader) || files.length < 2 || files.length > installed.length)
+    return
+  const paths = files.map((file) => directReadPath('cat ' + file, workdir))
+  if (!paths.includes(expected) || new Set(paths).size !== paths.length) return
+  const bodies: string[] = []
+  for (const path of paths) {
+    const component = installed.find((s) => path === '/work/.agents/skills/' + s.name + '/SKILL.md')
+    if (!component) return
+    bodies.push(component.markdown)
+  }
+  return (text) => text.replaceAll('\r\n', '\n').trim() === bodies.join('').replaceAll('\r\n', '\n').trim()
+}
+
+function entryRead(items: InputItem[], skill: Skill, installed: Skill[]) {
+  const calls = new Map<string, ReadCheck>()
   for (const item of items) {
     if (!item.call_id) continue
     if (item.type === 'function_call') {
@@ -80,42 +142,69 @@ function entryRead(items: InputItem[], skill: Skill) {
       try {
         const { cmd, workdir = '/work' } = JSON.parse(item.arguments)
         if (typeof cmd !== 'string' || typeof workdir !== 'string') continue
-        if (directReadPath(cmd, workdir) === expected) calls.add(item.call_id)
-      } catch { /* Incomplete tool arguments are not evidence. */ }
+        const check = readCommand(cmd, skill, installed, workdir)
+        if (check) calls.set(item.call_id, check)
+      } catch {
+        /* Incomplete tool arguments are not evidence. */
+      }
     }
-    if (item.type !== 'function_call_output' || !calls.delete(item.call_id) || typeof item.output !== 'string') continue
+    if (item.type !== 'function_call_output') continue
+    const check = calls.get(item.call_id)
+    calls.delete(item.call_id)
+    if (!check || typeof item.output !== 'string') continue
     const separator = '\nOutput:\n'
     const start = item.output.indexOf(separator)
-    if (start >= 0 && /^Process exited with code 0$/m.test(item.output.slice(0, start)) &&
-        observedResource(skill, item.output.slice(start + separator.length))) return true
+    if (
+      start >= 0 &&
+      /^Process exited with code 0$/m.test(item.output.slice(0, start)) &&
+      check(item.output.slice(start + separator.length))
+    )
+      return true
   }
   return false
 }
 
-function observedSkill(items: InputItem[], skill: Skill) {
+export function observedSkill(items: InputItem[], skill: Skill, prompt: string, installed = [skill]) {
   if (skill.kind === 'mcp') return false // Only a successful native MCP event counts.
   if (skill.kind === 'instruction') {
     const marker = projectInstructions([skill])!.trim()
-    return items.some(item => item.type === 'message' && Array.isArray(item.content) &&
-      item.content.some(({ text }) => text?.startsWith('# AGENTS.md instructions for /work\n') && text.includes(marker)) &&
-      item.content.some(({ text }) => text?.startsWith('<environment_context>')))
+    return items.some(
+      (item) =>
+        item.type === 'message' &&
+        Array.isArray(item.content) &&
+        item.content.some(
+          ({ text }) => text?.startsWith('# AGENTS.md instructions for /work\n') && text.includes(marker),
+        ) &&
+        item.content.some(({ text }) => text?.startsWith('<environment_context>')),
+    )
   }
-  if (skill.kind === 'reference' || skill.kind === 'template') return entryRead(items, skill)
-  // Discovery only lists metadata. Count a complete body in a tool result, or
-  // Codex's native <skill> insertion when the user explicitly names a skill.
+  if (entryRead(items, skill, installed)) return true
+  if (skill.kind === 'reference' || skill.kind === 'template') return false
+  // A native expansion must come from a request explicitly invoking this Skill.
+  if (!prompt.includes('$' + skill.name)) return false
   const body = skill.markdown.trim()
   const path = '<path>/work/.agents/skills/' + skill.name + '/SKILL.md</path>'
-  return items.some(item => {
-    if (item.type === 'function_call_output') return typeof item.output === 'string' && item.output.includes(body)
-    return item.type === 'message' && Array.isArray(item.content) && item.content.some(({ text }) =>
-      text?.startsWith('<skill>') && text.includes(path) && text.includes(body))
+  return items.some((item) => {
+    return (
+      item.type === 'message' &&
+      Array.isArray(item.content) &&
+      item.content.some(
+        ({ text }) =>
+          text?.startsWith('<skill>') && text.includes(path) && text.includes(body) && !prompt.includes(text),
+      )
+    )
   })
 }
 
-type AdvertisedTool = { type: string, name: string, tools?: AdvertisedTool[] }
+type AdvertisedTool = { type: string; name: string; tools?: AdvertisedTool[] }
 type RelayState = {
-  started: boolean, skills: Skill[], reads: Set<string>, tools: Set<string>,
-  projectCommands: Map<string, boolean>, failure?: string,
+  started: boolean
+  skills: Skill[]
+  reads: Set<string>
+  mcp: ReturnType<typeof mcpUsage>
+  projectCommands: Map<string, boolean>
+  unavailable?: boolean
+  failure?: string
 }
 
 // Codex's completed command event omits workdir. Match relative operands to
@@ -130,55 +219,71 @@ function observeWorkdirs(items: InputItem[], projectCommands: Map<string, boolea
       // Identical invocations from different directories are ambiguous.
       const project = ['/work', '/work/', '.', './'].includes(workdir)
       projectCommands.set(id, project && projectCommands.get(id) !== false)
-    } catch { /* Incomplete tool arguments cannot establish a working directory. */ }
+    } catch {
+      /* Incomplete tool arguments cannot establish a working directory. */
+    }
   }
 }
 
 // Only the host knows the provider URL and credentials. The nested
 // command sandbox cannot open sockets. Never forward a guest header or redirect.
-function modelRelay({ model, signal, onActivity }: ActorInput, state: RelayState) {
+function modelRelay({ model, signal, onActivity, prompt }: ActorInput, state: RelayState) {
   const url = responsesUrl(model.baseUrl)
   const request = requestProgress(signal, onActivity)
   return createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/responses') return res.writeHead(404).end()
     let progress
     try {
-      const body = await json(req) as { model: string, stream: boolean, input: InputItem[], tools?: AdvertisedTool[] }
+      const body = (await json(req)) as {
+        model: string
+        stream: boolean
+        input: InputItem[]
+        tools?: AdvertisedTool[]
+      }
       if (body.model !== model.model || body.stream !== true || !Array.isArray(body.input)) {
         return res.writeHead(400).end()
       }
       if (!state.started) onActivity('正在处理试用任务。')
       state.started = true
       observeWorkdirs(body.input, state.projectCommands)
-      // Never use a model-supplied tool name as a label unless Codex itself
-      // advertised that tool in this session's native MCP namespace.
       for (const tool of body.tools ?? []) {
-        if (tool.type !== 'namespace' || !tool.name.startsWith('mcp__hg_')) continue
+        if (tool.type !== 'namespace') continue
+        const service = state.skills.find((s) => s.kind === 'mcp' && tool.name === 'mcp__' + mcpServerId(s.name))
+        if (!service) continue
         for (const fn of tool.tools ?? []) {
-          if (fn.type === 'function' && /^[a-zA-Z0-9_.-]+$/.test(fn.name) && !privateContent(fn.name, model.apiKey))
-            state.tools.add(tool.name + '/' + fn.name)
+          if (fn.type === 'function')
+            state.mcp.advertise(tool.name + '/' + fn.name, { component: service.name, entry: fn.name })
         }
       }
+      const missing = state.mcp.missing()
+      if (missing) {
+        state.failure = 'Codex ' + missing
+        return res.writeHead(400).end()
+      }
       for (const skill of state.skills) {
-        if (!state.reads.has(skill.name) && observedSkill(body.input, skill)) {
+        if (!state.reads.has(skill.name) && observedSkill(body.input, skill, prompt, state.skills)) {
           state.reads.add(skill.name)
           if (skill.kind === 'instruction') onActivity('已载入项目指令 ' + skill.name + '。')
           else {
-            const entry = skill.kind === 'reference' || skill.kind === 'template' ? skill.entry : 'SKILL.md'
+            const entry = readTarget(skill)
             onActivity('已读取 ' + skill.name + '/' + entry + '。')
           }
         }
       }
       progress = request()
       const response = await fetch(url, {
-        method: 'POST', signal, redirect: 'error',
+        method: 'POST',
+        signal,
+        redirect: 'error',
         headers: {
           Authorization: 'Bearer ' + model.apiKey,
-          'Content-Type': 'application/json', Accept: 'text/event-stream',
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(withThinking(body, model, 'openai-responses', 'codex')),
       })
       if (!response.ok || !response.body) {
+        state.unavailable = [401, 403, 404].includes(response.status)
         state.failure = '答题模型接口返回 HTTP ' + response.status + '，请检查模型配置。'
         await response.body?.cancel()
         if (!res.destroyed && !res.writableEnded) res.writeHead(502).end()
@@ -212,52 +317,153 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
   // Bind only the runtime and the disposable inputs. The empty skills mount
   // suppresses Codex's bundled skills on both sides of the comparison.
   return [
-    '--unshare-user', '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts',
-    '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--clearenv',
-    '--proc', '/proc', '--dev', '/dev',
-    '--size', '67108864', '--tmpfs', '/tmp', '--size', '67108864', '--tmpfs', '/home',
-    '--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind', '/usr/lib64', '/usr/lib64',
-    ...await skillPackageMounts(root, skills),
-    '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '--symlink', '../bin', '/usr/bin',
-    ...['prlimit', 'bash', 'sh', 'ls', 'cat', 'sed', 'grep', 'wc', 'head', 'tail', 'env', 'mkdir', 'python3'].flatMap(
-      name => ['--ro-bind', '/usr/bin/' + name, '/bin/' + name],
-    ),
-    '--ro-bind', process.execPath, '/bin/node',
-    '--ro-bind', codex, '/bin/codex',
-    '--ro-bind', join(vendor, 'bin/codex-code-mode-host'), '/bin/codex-code-mode-host',
-    '--ro-bind', join(vendor, 'codex-path/rg'), '/bin/rg',
+    '--unshare-user',
+    '--unshare-net',
+    '--unshare-pid',
+    '--unshare-ipc',
+    '--unshare-uts',
+    '--cap-drop',
+    'ALL',
+    '--new-session',
+    '--die-with-parent',
+    '--clearenv',
+    '--proc',
+    '/proc',
+    '--dev',
+    '/dev',
+    '--size',
+    '67108864',
+    '--tmpfs',
+    '/tmp',
+    '--size',
+    '67108864',
+    '--tmpfs',
+    '/home',
+    '--ro-bind',
+    '/usr/lib',
+    '/usr/lib',
+    '--ro-bind',
+    '/usr/lib64',
+    '/usr/lib64',
+    ...(await skillPackageMounts(root, skills)),
+    '--symlink',
+    'usr/lib',
+    '/lib',
+    '--symlink',
+    'usr/lib64',
+    '/lib64',
+    '--symlink',
+    '../bin',
+    '/usr/bin',
+    ...[
+      'prlimit',
+      'bash',
+      'sh',
+      'ls',
+      'cat',
+      'sed',
+      'grep',
+      'wc',
+      'head',
+      'tail',
+      'env',
+      'mkdir',
+      'python3',
+    ].flatMap((name) => ['--ro-bind', '/usr/bin/' + name, '/bin/' + name]),
+    '--ro-bind',
+    process.execPath,
+    '/bin/node',
+    '--ro-bind',
+    codex,
+    '/bin/codex',
+    '--ro-bind',
+    join(vendor, 'bin/codex-code-mode-host'),
+    '/bin/codex-code-mode-host',
+    '--ro-bind',
+    join(vendor, 'codex-path/rg'),
+    '/bin/rg',
     // Codex verifies its nested sandbox helper against this release's digest.
     // HG_BWRAP_BIN selects the outer launcher, which may be a different build.
-    '--ro-bind', join(vendor, 'codex-resources/bwrap'), '/codex-resources/bwrap',
-    '--ro-bind', bridge, '/run/actor-bridge.ts',
-    '--ro-bind', join(root, 'model.sock'), '/run/model.sock',
-    '--ro-bind', join(root, 'config.toml'), '/home/actor/.codex/config.toml',
-    '--ro-bind', join(root, 'empty'), '/home/actor/.codex/skills',
+    '--ro-bind',
+    join(vendor, 'codex-resources/bwrap'),
+    '/codex-resources/bwrap',
+    '--ro-bind',
+    bridge,
+    '/run/actor-bridge.ts',
+    '--ro-bind',
+    join(root, 'model.sock'),
+    '/run/model.sock',
+    '--ro-bind',
+    join(root, 'config.toml'),
+    '/home/actor/.codex/config.toml',
+    '--ro-bind',
+    join(root, 'empty'),
+    '/home/actor/.codex/skills',
     // Python helpers can process task data in scratch space. No writable
     // workspace mount points at the host, and the Skill bundle stays immutable.
-    '--size', '67108864', '--tmpfs', '/work',
-    '--ro-bind', join(root, 'agents'), '/work/.agents',
+    '--size',
+    '67108864',
+    '--tmpfs',
+    '/work',
+    '--ro-bind',
+    join(root, 'agents'),
+    '/work/.agents',
     ...(instructions ? ['--ro-bind', join(root, 'AGENTS.md'), '/work/AGENTS.md'] : []),
-    ...await stageInputFiles(root, files, Boolean(instructions)),
-    '--remount-ro', '/', '--chdir', '/work',
-    '--setenv', 'PATH', '/bin', '--setenv', 'SHELL', '/bin/bash',
-    '--setenv', 'HOME', '/home/actor', '--setenv', 'CODEX_HOME', '/home/actor/.codex',
-    '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'TOKIO_WORKER_THREADS', '2',
-    '--setenv', 'PYTHONDONTWRITEBYTECODE', '1', '--setenv', 'PYTHONNOUSERSITE', '1',
-    '--', '/bin/prlimit', '--nproc=2048',
+    ...(await stageInputFiles(root, files, Boolean(instructions))),
+    '--remount-ro',
+    '/',
+    '--chdir',
+    '/work',
+    '--setenv',
+    'PATH',
+    '/bin',
+    '--setenv',
+    'SHELL',
+    '/bin/bash',
+    '--setenv',
+    'HOME',
+    '/home/actor',
+    '--setenv',
+    'CODEX_HOME',
+    '/home/actor/.codex',
+    '--setenv',
+    'LANG',
+    'C.UTF-8',
+    '--setenv',
+    'TOKIO_WORKER_THREADS',
+    '2',
+    '--setenv',
+    'PYTHONDONTWRITEBYTECODE',
+    '1',
+    '--setenv',
+    'PYTHONNOUSERSITE',
+    '1',
+    '--',
+    '/bin/prlimit',
+    '--nproc=2048',
     ...fileCommand(['/bin/node', '--experimental-strip-types', '/run/actor-bridge.ts', '--scratch'], files),
   ]
 }
 
-async function invoke(root: string, codex: string, bwrap: string, { prompt, signal, onActivity, files }: ActorInput, state: RelayState) {
+async function invoke(
+  root: string,
+  codex: string,
+  bwrap: string,
+  { prompt, signal, onActivity, files, model }: ActorInput,
+  state: RelayState,
+) {
   signal.throwIfAborted()
   const task = filePrompt(prompt, files)
   const args = await sandbox(root, codex, state.skills, files)
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
-    env: {}, cwd: root, signal, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'],
+    env: {},
+    cwd: root,
+    signal,
+    killSignal: 'SIGKILL',
+    stdio: ['pipe', 'pipe', 'ignore'],
   })
-  const closed = new Promise<number | null>(resolve => {
+  const closed = new Promise<number | null>((resolve) => {
     child.once('error', () => child.kill('SIGKILL'))
     child.once('close', resolve)
   })
@@ -266,11 +472,14 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   let completed = false
   let report: ReturnType<typeof artifactReport>
   let invalid = false
-  const events: (Execution | { command: string, exitCode: number | null, failed: boolean, relative?: string })[] = []
+  const events: (
+    Execution | { command: string; exitCode: number | null; failed: boolean; relative?: string }
+  )[] = []
   function reportCommand(command: string, exitCode: number | null) {
     if (!signal.aborted) onActivity('已执行 ' + command + (exitCode === null ? '' : '，退出码 ' + exitCode))
   }
   for await (const line of createInterface({ input: child.stdout })) {
+    if (!line) continue
     // Consume only completed answer events. Never return stderr, raw command
     // output, intermediate messages, or provider reasoning to Console.
     try {
@@ -280,15 +489,14 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
       if (files && type === 'file.invalid') invalid = true
       if (type === 'turn.completed') completed = true
       if (type === 'item.completed' && item.type === 'mcp_tool_call') {
-        const service = state.skills.find(s => s.kind === 'mcp' && mcpServerId(s.name) === item.server)
         const failed = item.status === 'failed' || item.error || item.result?.isError || item.result?.is_error
-        const status = failed ? 'failed' : item.status === 'completed' && item.result ? 'succeeded' : 'unknown'
-        if (service && state.tools.has('mcp__' + item.server + '/' + item.tool))
-          events.push({ kind: 'mcp', component: service.name, entry: item.tool, status })
-        if (service && status === 'succeeded' && !state.reads.has(service.name)) {
-          state.reads.add(service.name)
-          if (!signal.aborted) onActivity('已成功调用 MCP 服务 ' + service.name + '。')
-        }
+        const status = failed
+          ? 'failed'
+          : item.status === 'completed' && item.result
+            ? 'succeeded'
+            : 'unknown'
+        const execution = state.mcp.complete('mcp__' + item.server + '/' + item.tool, status)
+        if (execution) events.push(execution)
       }
       if (type === 'item.completed' && item.type === 'command_execution') {
         const { command, relative } = commandEvidence(item.command, state.skills)
@@ -305,15 +513,24 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
   }
   const code = await closed
   signal.throwIfAborted()
-  if (state.failure) throw new Error(state.failure)
-  if (!state.started) {
-    if (state.skills.some(s => s.kind === 'mcp'))
-      throw new Error('Codex 隔离环境启动失败，请检查 MCP 服务脚本、Python、libseccomp 和 Bubblewrap。')
-    throw new Error('Codex 隔离环境启动失败，请检查 Codex、Bubblewrap 和系统权限。')
+  const incomplete = (message: string) =>
+    incompleteResponse(message, invalid ? undefined : report, model.apiKey)
+  if (state.failure) {
+    const error = incomplete(state.failure)
+    throw state.unavailable ? new ActorUnavailable(error) : error
   }
-  if (!completed) throw new Error('答题模型未返回完整答复，Responses 连接在确认完成前结束。请重新试用。')
-  if (files && (invalid || !report)) throw new Error('无法回收交付文件，请核对文件编码并仅提交普通文件，不要使用链接。')
-  if (code !== 0 || (!files && !output?.trim())) throw new Error('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
+  if (!state.started) {
+    if (state.skills.some((s) => s.kind === 'mcp'))
+      throw new Error('Codex 隔离环境启动失败，请检查 MCP 服务脚本、Python、libseccomp 和 Bubblewrap。')
+    throw new ActorUnavailable(new Error('Codex 隔离环境启动失败，请检查 Codex、Bubblewrap 和系统权限。'))
+  }
+  if (!completed) throw incomplete('答题模型未返回完整答复，Responses 连接在确认完成前结束。请重新试用。')
+  if (files && (invalid || !report))
+    throw new Error('无法回收交付文件，请核对文件编码并仅提交普通文件，不要使用链接。')
+  // A completed turn can legitimately contain no final text. Let the
+  // evaluator judge the submission and retain any execution evidence.
+  if (code !== 0 || typeof output !== 'string')
+    throw incomplete('Codex 未返回完整答复，请检查答题模型的 Responses 接口。')
   const commands: NonNullable<Answer['commands']> = []
   const executions: Execution[] = []
   for (const event of events) {
@@ -322,7 +539,8 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
       continue
     }
     const { relative, exitCode } = event
-    const command = relative && !state.projectCommands.get(relative) ? event.command.split(' ')[0] : event.command
+    const command =
+      relative && !state.projectCommands.get(relative) ? event.command.split(' ')[0] : event.command
     if (relative) reportCommand(command, exitCode)
     commands.push({ command, exitCode })
     const script = scriptExecution(command, exitCode, event.failed)
@@ -334,21 +552,32 @@ async function invoke(root: string, codex: string, bwrap: string, { prompt, sign
 export async function runActor(input: ActorInput): Promise<ActorResult> {
   input.signal.throwIfAborted()
   const codex = input.harnessBin ?? process.env.HG_CODEX_BIN
-  if (process.platform !== 'linux' || !codex || !isAbsolute(codex)) throw new Error('需要 Linux 和 HG_CODEX_BIN 绝对路径。')
-  if (codex !== process.env.HG_CODEX_BIN && !installations().some(item => item.bin === codex)) {
-    throw new Error('所选 Codex 版本未安装。')
+  if (process.platform !== 'linux' || !codex || !isAbsolute(codex))
+    throw new ActorUnavailable(new Error('需要 Linux 和 HG_CODEX_BIN 绝对路径。'))
+  if (codex !== process.env.HG_CODEX_BIN && !installations().some((item) => item.bin === codex)) {
+    throw new ActorUnavailable(new Error('所选 Codex 版本未安装。'))
   }
   const bwrap = bubblewrap(codex)
   const { skill, model, onActivity } = input
   if (skill && input.skills) throw new Error('请只提供一组技能。')
   if (input.skills?.length) validateComponents(input.skills, 'codex')
-  if (skill && (skill.name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name) || !skill.markdown.trim())) {
+  if (
+    skill &&
+    (skill.name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name) || !skill.markdown.trim())
+  ) {
     throw new Error('技能名称或内容无效。')
   }
   const done = new AbortController()
   const signal = AbortSignal.any([input.signal, done.signal])
   const skills = input.skills ?? (skill ? [{ name: skill.name, markdown: skill.markdown, summary: '' }] : [])
-  const state: RelayState = { started: false, skills, reads: new Set(), tools: new Set(), projectCommands: new Map() }
+  const reads = new Set<string>()
+  const state: RelayState = {
+    started: false,
+    skills,
+    reads,
+    mcp: mcpUsage(skills, reads, input),
+    projectCommands: new Map(),
+  }
   const relay = modelRelay({ ...input, signal }, state)
   const root = await mkdtemp('/tmp/hg-actor-')
   try {
@@ -362,7 +591,9 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
         await writeFile(path, content, { mode: 0o400, flag: 'wx' })
       }
     }
-    await writeFile(join(root, 'config.toml'), `model = ${JSON.stringify(model.model)}
+    await writeFile(
+      join(root, 'config.toml'),
+      `model = ${JSON.stringify(model.model)}
 model_provider = "customization"
 developer_instructions = "All task-specific inputs and any installed project Skills are in the prompt or under /work. Search only there for task materials. Other directories contain no additional business data."
 approval_policy = "never"
@@ -383,7 +614,8 @@ wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
 ${codexMcpConfig(skills, '/work')}
-`)
+`,
+    )
     relay.listen(join(root, 'model.sock'))
     await once(relay, 'listening')
     onActivity('已创建独立工作目录。')

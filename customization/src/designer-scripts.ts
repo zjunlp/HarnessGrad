@@ -8,7 +8,8 @@ export const filesSchema = {
   additionalProperties: { type: 'string', minLength: 1 },
   description:
     '相对路径到完整文本的映射，提交时替换该类附件。reference 写 references/ 下的只读资料，template 写 assets/ 下的只读模板，可用 md、txt、csv、tsv、json、yaml 等。instruction 省略。' +
-    'skill、tool 可提交 scripts/*.py，正文说明如何从项目根目录运行 python3 .agents/skills/<组件名>/scripts/<脚本>.py 及参数。mcp 优先用 handler，也可提交标准库 Python stdio MCP 服务端，多个脚本时用 entry 指定服务入口。' +
+    'skill、tool 可提交 scripts/*.py，正文说明如何从项目根目录运行 python3 .agents/skills/<组件名>/scripts/<脚本>.py 及参数。' +
+    'mcp 可用 scripts/*.py 提交完整 stdio 服务，正文说明工具名和参数。使用 handler 时省略 files。' +
     '只使用标准库。禁止联网、启动外部进程、依赖本机文件或硬编码案例和答案。禁止提交配置或许可文件。',
 }
 
@@ -92,7 +93,7 @@ else:
     print("ok")
 `
 
-export async function checkScripts(skills: Skill[], signal?: AbortSignal, codexBin?: string) {
+export async function checkScripts(skills: Skill[], signal?: AbortSignal) {
   for (const skill of skills) {
     signal?.throwIfAborted()
     const issue = nodeIssue(skill)
@@ -106,7 +107,6 @@ export async function checkScripts(skills: Skill[], signal?: AbortSignal, codexB
   if (!scripts.length) return
   const tool = analysisTool({
     signal: signal ?? new AbortController().signal,
-    codexBin,
     systemPython: true,
     reference: JSON.stringify(scripts.map(({ source }) => source)),
     onActivity: () => {},

@@ -13,7 +13,7 @@ const saved = {
   HG_CUSTOMIZATION_CATALOG_DIR: process.env.HG_CUSTOMIZATION_CATALOG_DIR,
 }
 process.env.HG_CUSTOMIZATION_DIR = library
-delete process.env.HG_CUSTOMIZATION_CATALOG_DIR
+process.env.HG_CUSTOMIZATION_CATALOG_DIR = join(import.meta.dirname, '../examples/catalog')
 after(async () => {
   for (const [key, value] of Object.entries(saved)) {
     if (value === undefined) delete process.env[key]
@@ -42,6 +42,24 @@ const routing = {
 }
 const candidate = { action: 'candidate', reason: '原版不知道青岚书店的代码，需补充分流规则。' }
 const libraryId = 'harnessgrad/ordered-routing@1.0.0'
+
+test('the design prompt, catalog and retention choices follow the current answering harness', async () => {
+  const service = readSkill('harnessgrad/utc-normalizer@1.1.0')
+  const locked = { ...service, name: 'locked', runtime: { harness: 'codex' as const } }
+  for (const harness of ['opencode', 'pi'] as const) {
+    const result = await design({ ...input, harness, previous: [service, locked] }, async (request) => {
+      const context = JSON.parse(JSON.stringify(request.context))
+      assert.equal(context.harness, harness)
+      assert.ok(request.instructions.includes(harness === 'opencode' ? 'OpenCode' : 'Pi'))
+      assert.equal(context.available.length, 1)
+      assert.equal(context.available[0].name, service.name)
+      assert.match(request.instructions, /mcp.*handler/)
+      assert.ok(JSON.stringify(request.tool).includes(service.origin!.id))
+      return { ...candidate, retain: [service.name] }
+    })
+    assert.deepEqual(result.skills, [service])
+  }
+})
 
 test('the main agent submits and revises complete bundles through one fixed tool', async () => {
   const state: Parameters<typeof designTool>[0] = { model: input.model, previous: [], examples: [input.check] }
@@ -142,7 +160,12 @@ test('only development evidence reaches Pi, and the selected catalog package is 
     ...input,
     validation: secret,
     check: { ...input.check, hidden: secret },
-    original: { ...input.original, extra: secret, commands: [{ command: 'pwd', exitCode: 0, env: secret }] },
+    original: {
+      ...input.original,
+      extra: secret,
+      commands: [{ command: 'pwd', exitCode: 0, env: secret }],
+      executions: [{ component: 'normalize', kind: 'mcp' as const, entry: secret, status: 'failed' as const }],
+    },
     verdict: { ...input.verdict, evaluator: secret },
   }
   const usage: unknown[] = []
@@ -156,6 +179,7 @@ test('only development evidence reaches Pi, and the selected catalog package is 
     const context = JSON.parse(JSON.stringify(request.context))
     assert.deepEqual(context.check, input.check)
     assert.equal(context.original.output, input.original.output)
+    assert.deepEqual(context.original.executions, [{ component: 'normalize', kind: 'mcp', status: 'failed' }])
     assert.equal(context.verdict.status, 'fail')
     assert.equal(context.reference, input.reference)
     assert.ok(payload.includes(libraryId))
