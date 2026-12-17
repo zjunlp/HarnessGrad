@@ -18,8 +18,18 @@ test('replacements exclude the installed ID, other names, kinds and incompatible
   ];
   assert.deepEqual(replacements(installed, entries), [catalog]);
   assert.deepEqual(replacements(installed, entries, 'pi'), [catalog, entries[4]]);
-  assert.deepEqual(replacements({ ...installed, kind: 'mcp' }, [{ ...catalog, component: { kind: 'mcp' } }], 'pi'), []);
   assert.deepEqual(replacements(installed, entries.slice(1)), []);
+});
+
+test('MCP replacements include portable services and only the matching harness-specific services', () => {
+  const component = { ...installed, kind: 'mcp' as const };
+  const portable: CatalogEntry = { ...catalog, component: { kind: 'mcp' } };
+  const targets = ['codex', 'pi', 'opencode'] as const;
+  const pinned: CatalogEntry[] = targets.map(harness => ({
+    ...catalog, id: harness + '/format@2', component: { kind: 'mcp', runtime: { harness } },
+  }));
+  for (const [index, harness] of targets.entries())
+    assert.deepEqual(replacements(component, [portable, ...pinned], harness), [portable, pinned[index]]);
 });
 
 test('joint removals prune only newly orphaned tools, preserve standalone services and reject removal of the last component', () => {

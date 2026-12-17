@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react';
 import { FieldError } from '../../components/primitives/Feedback';
 import { useI18n } from '../../core/preferences';
-import type { Draft } from './customizationInput';
+import { hasReferences, type Draft } from './customizationInput';
 import { FileFields } from './CustomizationFiles';
+import { ScoringEditor } from './ScoringEditor';
 
 type Props = {
   draft: Draft;
@@ -31,6 +32,10 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
   const expected = check?.expected ?? draft.expected;
   const files = check ? check.files : draft.files;
   const exact = check?.exact ?? draft.exact;
+  const scoring = check?.scoring ?? draft.scoring;
+  const reuseScoring = check?.reuseScoring ?? draft.reuseScoring;
+  const custom = reuseScoring || !!scoring.trim();
+  const needExpected = !custom && !hasReferences(files) && (validation || draft.policy === 'specified' && !draft.checks.length);
   function updateCheck(patch: Partial<Draft['checks'][number]>) {
     update({ checks: draft.checks.map((row, index) => index === validationIndex ? { ...row, ...patch } : row) });
   }
@@ -58,35 +63,69 @@ export function CaseFields({ draft, update, busy, remove, autoFocus, validationI
       aria-describedby={validation ? 'customization-validation-prompt-hint' : 'customization-trial-hint'}
       required={required || validation || !!files || draft.policy === 'repair'} autoFocus={autoFocus}
       autoComplete="off" readOnly={busy} value={check?.prompt ?? draft.trial}
-      onChange={event => validation ? updateCheck({ prompt: event.currentTarget.value }) : onTrial?.(event.currentTarget.value)}
+      onChange={event => validation ? updateCheck({ prompt: event.currentTarget.value, reuseScoring: false }) : onTrial?.(event.currentTarget.value)}
       placeholder={validation ? t('A different input reserved for the final check', '另写一条留给验收的新任务')
         : t('Paste a task you would normally give the agent', '粘贴一条平时会交给 Agent 的任务')} />
     <FileFields id={questionId} busy={busy} files={files} onReading={onReading}
-      onChange={files => (validation ? updateCheck : update)({ files })} />
-    {!files && <>
+      onChange={files => (validation ? updateCheck : update)({ files, reuseScoring: false })} />
+    {(files?.reply !== 'forbidden' || !!expected) && <>
       <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
-        <label htmlFor={answerId} className="field__label">{validation ? t('Expected result for validation', '验收预期结果') + label
+        <label htmlFor={answerId} className="field__label">{files ? needExpected
+          ? t('Expected answer text', '预期答复正文') : t('Expected answer text (optional)', '预期答复正文（选填）')
+          : custom ? t('Expected result (optional)', '预期结果（选填）')
+          : validation ? t('Expected result for validation', '验收预期结果') + label
           : draft.policy === 'specified' && !draft.checks.length
             ? t('Expected result (or add a private check)', '试用预期结果（也可另加验收题）')
             : t('Expected result (optional)', '试用预期结果（选填）')}</label>
         <label className="inline-flex items-center gap-1.5 text-xs text-muted">
           <input type="checkbox" id={validation ? 'customization-validation-exact' + suffix : 'customization-exact'}
-            disabled={busy || !expected.trim()} checked={exact}
+            disabled={busy || custom || !expected.trim()} checked={exact}
             onChange={event => (validation ? updateCheck : update)({ exact: event.currentTarget.checked })} />
           {t('Exact match', '完全匹配')}
         </label>
       </div>
       <textarea className="textarea text-sm" id={answerId} rows={2} value={expected} readOnly={busy}
-        required={validation} autoComplete="off" onChange={event => {
+        required={needExpected} autoComplete="off" onChange={event => {
           const value = event.currentTarget.value;
-          (validation ? updateCheck : update)({ expected: value, exact: !!value.trim() && exact });
+          (validation ? updateCheck : update)({ expected: value, exact: !!value.trim() && exact, reuseScoring: false });
         }} placeholder={t('Describe what counts as correct, or give the exact text to match.',
           '写下判断标准。需要完全匹配时，填入完整的正确输出。')} />
       {exact && <p className="field__hint">
         {t('Spaces and line breaks must also match.', '空格和换行也需要完全一致。')}
       </p>}
     </>}
+    <details className="customization-goal-details min-w-0 text-sm" open={custom || undefined}>
+      <summary className="text-accent-ink">{t('Custom scoring', '自定义评分')}
+        {custom && <span className="ms-2 text-xs text-muted">{t('In use', '已启用')}</span>}
+      </summary>
+      <div className="mt-2 grid gap-2 rounded-lg border border-line p-3">
+        {reuseScoring ? <p className="field__hint">
+          {t('Using the previous scoring plan for this input. Editing the task, expected result or files stops reuse.',
+            '已沿用此题原有的评分方法。修改题面、预期或文件后将停止沿用。')}
+        </p> : <ScoringEditor id={questionId + '-scoring'} value={scoring} outputs={files?.outputs.map(row => row.name)}
+          busy={busy} onReading={onReading} onChange={value => (validation ? updateCheck : update)({
+            scoring: value, ...(value.trim() && { exact: false }),
+          })} />}
+        {custom && <button type="button" className="btn btn--sm btn--ghost justify-self-start text-muted" disabled={busy}
+          onClick={() => (validation ? updateCheck : update)({ scoring: '', reuseScoring: false })}>
+          {reuseScoring ? t('Stop reusing', '取消沿用') : t('Remove custom scoring', '移除自定义评分')}
+        </button>}
+      </div>
+    </details>
   </section>;
+}
+
+export async function readTextFile(file: File, t: (en: string, zh: string) => string) {
+  if (!/\.(txt|md|markdown|csv)$/i.test(file.name))
+    return { error: t('Choose a TXT, Markdown or CSV file.', '请使用 TXT、Markdown 或 CSV 文件。') };
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    if (text.includes('\0')) throw new Error();
+    if (!text.trim()) return { error: t('The file has no text.', '文件没有文字内容。') };
+    return { text };
+  } catch {
+    return { error: t('Could not read this file as UTF-8. Paste the text instead.', '无法按 UTF-8 读取文件，可以直接粘贴文字。') };
+  }
 }
 
 export function ReferenceField({ draft, update, busy, remove, autoFocus, onReading }:
@@ -98,25 +137,13 @@ export function ReferenceField({ draft, update, busy, remove, autoFocus, onReadi
 
   async function read(file: File) {
     setError('');
-    if (!/\.(txt|md|markdown|csv)$/i.test(file.name)) {
-      setError(t('Choose a TXT, Markdown or CSV file.', '请使用 TXT、Markdown 或 CSV 文件。'));
-      return;
-    }
     onReading(true);
-    try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-      if (text.includes('\0')) throw new Error();
-      if (!text.trim()) {
-        setError(t('The file has no text.', '文件没有文字内容。'));
-        return;
-      }
+    const { text, error } = await readTextFile(file, t);
+    onReading(false);
+    if (text) {
       update({ reference: draft.reference ? draft.reference + '\n\n' + text : text });
       setFileName(file.name);
-    } catch {
-      setError(t('Could not read this file as UTF-8. Paste the text instead.', '无法按 UTF-8 读取文件，可以直接粘贴文字。'));
-    } finally {
-      onReading(false);
-    }
+    } else if (error) setError(error);
   }
 
   return <section className="customization-fields" aria-labelledby="customization-reference-label">

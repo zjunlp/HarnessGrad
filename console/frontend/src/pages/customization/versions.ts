@@ -76,9 +76,11 @@ export function cellStatus(row: Comparison, reference: VersionResult, value: Ver
 
 export type CellStatus = ReturnType<typeof cellStatus>;
 
+type ExecutionCounts = Record<NonNullable<Answer['executions']>[number]['status'], number>;
+
 export function versionUsage(version: Version) {
   const entries = (version.attempt?.skills ?? []).map(skill => ({
-    skill, reads: 0, succeeded: 0, failed: 0, unknown: 0,
+    skill, reads: 0, executions: {} as Partial<Record<'mcp' | 'script', ExecutionCounts>>,
   }));
   const byName = new Map(entries.map(entry => [entry.skill.name, entry]));
   let answered = 0;
@@ -90,9 +92,12 @@ export function versionUsage(version: Version) {
       const item = byName.get(name);
       if (item && item.skill.kind !== 'mcp') item.reads++;
     }
-    for (const { component, status } of answer.executions ?? []) {
+    for (const { kind, component, status } of answer.executions ?? []) {
       const item = byName.get(component);
-      if (item) item[status]++;
+      if (!item) continue;
+      // Running a service script directly is not a native MCP call.
+      const counts = item.executions[kind === 'mcp' ? 'mcp' : 'script'] ??= { succeeded: 0, failed: 0, unknown: 0 };
+      counts[status]++;
     }
   }
   return { entries, answered };

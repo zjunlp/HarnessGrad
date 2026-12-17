@@ -110,7 +110,7 @@ test('a read-only source access record leaves the condition verdict to the revie
   assert.match(html, /Source access during customization/);
   assert.match(html, /Source access by the main agent/);
   assert.match(html, /Inspected by reviewer/);
-  assert.match(html, /Insufficient evidence/);
+  assert.match(html, /Unverified/);
   assert.match(html, /Conditions passed 0\/1/);
   assert.doesNotMatch(html, /does not confirm|text-ok/);
 });

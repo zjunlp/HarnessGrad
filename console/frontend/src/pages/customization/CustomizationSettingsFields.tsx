@@ -2,10 +2,13 @@ import { FieldLabel } from '../../components/primitives/Feedback';
 import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import type { CustomizationSettings, Protocol } from '../../../../../customization/src/settings-contract';
+import type { ThinkingLevel } from '../../../../../customization/src/thinking';
 import type { Harness, SearchStatus } from '../../../../../customization/contract';
 import { describeSearch } from './searchStatus';
 import { editions, providerNames } from './settingsMessages';
-import { editSearch, keepKey, searchDraft, searchEndpoint, type Section, type SettingsDraft } from './settingsInput';
+import { editSearch, keepKey, searchDraft, searchEndpoint, thinkingOptions, type Section, type SettingsDraft } from './settingsInput';
+import { thinkingLabel } from './modelThinking';
+import { actorTests } from './answerHarness';
 
 type Fields = {
   saved: CustomizationSettings;
@@ -48,8 +51,18 @@ function Credential({ section, saved, draft, change }: Fields & { section: Exclu
 
 export function ModelSettingsFields(props: Fields & { section: 'planner' | 'actor'; harness: Harness; chooseHarness: (h: Harness) => void }) {
   const { t } = useI18n();
-  const { section, draft, change, busy, harness, chooseHarness } = props;
+  const { section, draft, saved, change, busy, harness, chooseHarness } = props;
   const data = draft[section];
+  const { levels, value, incompatible } = thinkingOptions(saved, draft, section, harness);
+  const levelId = 'customization-settings-' + section + '-thinking-level';
+  const hint = !value ? t('The configured thinking level is invalid. Choose a level.', '配置的思考强度无效，请重新选择。')
+    : incompatible ? t('This model and protocol do not support the selected level.', '当前模型与协议不支持所选强度，请重新选择。')
+    : !data.model.trim() || (section === 'planner' && !draft.planner.wireApi)
+      ? t('Enter the model and protocol to see available levels.', '填写模型和协议后可查看支持的强度。')
+    : levels.length === 1 ? t('Only the default is available for this model and protocol.', '该模型与协议尚未适配思考强度，仅可使用默认值。')
+    : value !== 'default' ? undefined : section === 'actor'
+      ? t('No thinking level is requested in the model test.', '测试模型时不指定思考强度。')
+      : t('Uses the provider default.', '跟随服务商默认设置。');
   return <>
     <Input name={section + '-url'} label={t('Base URL', '服务地址')} value={data.baseUrl} placeholder="https://api.example.com/v1"
       onChange={baseUrl => change({ [section]: { ...data, baseUrl, apiKey: '' } })} />
@@ -69,11 +82,26 @@ export function ModelSettingsFields(props: Fields & { section: 'planner' | 'acto
         : <div className="field">
           <label htmlFor="customization-settings-harness"><FieldLabel>{t('Test protocol', '测试所用协议')}</FieldLabel></label>
           <Select id="customization-settings-harness" disabled={busy} value={harness}
-            options={[{ value: 'codex', label: 'Codex (Responses)' }, { value: 'pi', label: 'Pi (Chat Completions)' }]}
+            options={actorTests}
             onValueChange={value => chooseHarness(value as Harness)} />
+          <p className="field__hint">{t('Tests the model API only. Choose the installed harness and version when starting a run.',
+            '这里只测试模型接口。启动定制时再选择已安装的底座和版本。')}</p>
         </div>}
     </div>
-    <Credential {...props} />
+    <div className="grid min-w-0 items-start gap-3 sm:grid-cols-2">
+      <div className="field">
+        <label htmlFor={levelId}><FieldLabel>{t('Thinking level', '思考强度')}</FieldLabel></label>
+        <Select id={levelId} value={value} disabled={busy || (levels.length === 1 && !incompatible)}
+          aria-invalid={incompatible || undefined} aria-describedby={hint ? levelId + '-hint' : undefined}
+          options={[
+            ...(incompatible ? [{ value, label: value ? thinkingLabel(value, t) : t('Choose a level', '请选择强度'), disabled: true }] : []),
+            ...levels.map(level => ({ value: level, label: thinkingLabel(level, t) })),
+          ]}
+          onValueChange={level => change({ [section]: { ...data, thinkingLevel: level as ThinkingLevel } })} />
+        {hint && <p className={incompatible ? 'text-xs text-warn' : 'field__hint'} id={levelId + '-hint'} role="status">{hint}</p>}
+      </div>
+      <Credential {...props} />
+    </div>
   </>;
 }
 

@@ -23,6 +23,18 @@ test('binary uploads download as the exact same bytes across multiple encoding c
   assert.throws(() => changeFileMode(opaque, 'text', false));
 });
 
+test('a path-only delivery survives a binary mode change without synthesizing an empty reference', () => {
+  const row = { name: 'output.bin', noReference: true as const, content: '' };
+  const binary = changeFileMode(row, 'bytes', false);
+  assert.equal(binary.noReference, true);
+  assert.equal(binary.encoding, 'base64');
+  assert.equal(binary.evaluator, undefined);
+  const restored = changeFileMode(binary, 'text', false);
+  assert.equal(restored.noReference, true);
+  assert.equal(restored.content, '');
+  assert.equal(restored.encoding, undefined);
+});
+
 test('changing file modes preserves BOM, CRLF and multibyte content', async () => {
   const content = '\uFEFF名称,地点\r\n乌梅,台北\r\n';
   const row = await readUpload(new File([content], 'output.CSV'));

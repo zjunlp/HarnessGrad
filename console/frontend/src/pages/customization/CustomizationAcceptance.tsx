@@ -3,6 +3,12 @@ import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import type { Run, ResearchEvidence, Source } from '../../../../../customization/contract';
 import type { AcceptanceCheck, AcceptanceCondition, AcceptanceProof, AcceptanceSpace } from '../../../../../customization/src/acceptance-contract';
+import { conditionTitle } from '../../../../../customization/src/acceptance-contract';
+import { invalidFor } from '../../../../../customization/src/assessment-score';
+import { findingAnswer, findingExpected, LineEvidence } from './EvaluationDetails';
+import { caseAnswer } from './caseDiff';
+import { FindingMeasurement } from './ScoringDetails';
+import { RequirementSource } from './RequirementSource';
 import { SavedPassage, SourceLink } from './CustomizationFindings';
 import { evidenceScope, groupEvidence } from './acceptanceView';
 import { caseId, reviewComplete, showCase } from './caseLinks';
@@ -165,7 +171,14 @@ export function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 
         const number = proof.comparison;
         const row = number && report?.comparisons?.[number - 1];
         const target = number && caseId(number, round);
-        const scope = row && evidenceScope(row, number, report?.coverage, condition?.requirement);
+        const title = condition && conditionTitle(condition);
+        const scope = row && evidenceScope(row, number, report?.coverage, condition, title);
+        const candidate = report?.acceptance?.candidate ?? version;
+        const submission = row && caseAnswer(candidate ? row.candidate : row.original, row.check.fileTask);
+        const verdict = row && (candidate ? row.candidateVerdict : row.originalVerdict);
+        const findings = verdict && proof.kind === 'comparison' && title
+          ? verdict.findings?.filter(item => item.requirement === title) : undefined;
+        const excluded = row && proof.kind === 'comparison' && invalidFor(row, title);
         const observation = proof.status === 'uncertain' && (proof.kind.startsWith('inspect_') || proof.kind === 'check_evidence');
         return <li key={proof.id} className="grid min-w-0 gap-1">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -180,7 +193,24 @@ export function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 
                 ? t('Public trial', '公开试用') : scope === 'independent' ? t('Independent case', '独立用例') : t('Case', '用例')} {number}
             </button>}
           </div>
-          <p className="whitespace-pre-wrap text-muted">{proof.summary}</p>
+          {excluded ? <p className="text-warn">{t('Criterion withdrawn from scoring', '判据已撤回，不计分')}</p>
+            : row && findings?.map((finding, i) => <div key={i} className="grid gap-1">
+              <p className="whitespace-pre-wrap">
+                <strong className="me-2">{t('This condition', '此条件')} · {labels[finding.status]}</strong>{finding.reason}
+              </p>
+              <FindingMeasurement item={finding} />
+              <LineEvidence evidence={finding.evidence}
+                answer={submission ? findingAnswer(finding, submission.output, submission.artifacts) : undefined}
+                expected={findingExpected(finding, row.check.scoring, row.check.expected)} />
+            </div>)}
+          {row && verdict && !verdict.findings && !excluded && proof.kind === 'comparison' && <LineEvidence
+            evidence={verdict.evidence}
+            answer={(candidate ? row.candidate : row.original)?.output} expected={row.check.expected} />}
+          {row && row.reassessment?.outcome === 'invalid' && proof.kind === 'comparison' ?
+            <details className="text-muted">
+              <summary>{t('Original case summary', '原始用例摘要')}</summary>
+              <p className="whitespace-pre-wrap">{proof.summary}</p>
+            </details> : <p className="whitespace-pre-wrap text-muted">{proof.summary}</p>}
           {proof.hasCheck && <CheckDetails run={run} round={round} proof={proof} />}
           {proof.sourceEvidenceIds?.map(id => {
             if (materials.get(id) !== proof) return null;
@@ -203,12 +233,12 @@ export function Evidence({ proofs, run, round, condition }: Pick<Props, 'run' | 
   </details>;
 }
 
-function ConditionStatus({ status, deferred }: { status: AcceptanceCondition['status']; deferred?: boolean }) {
+export function ConditionStatus({ status, deferred }: { status: AcceptanceCondition['status']; deferred?: boolean }) {
   const { t } = useI18n();
   const label = {
     passed: t('Passed', '通过'), failed: t('Failed', '未通过'),
-    missing: deferred ? t('Deferred', '暂缓核对') : t('Not checked', '缺测'),
-    unverified: t('Insufficient evidence', '依据不足'),
+    missing: deferred ? t('Deferred', '暂缓核对') : t('Not checked', '未测'),
+    unverified: t('Unverified', '未核实'),
     error: t('Check error', '核对出错'), clarify: t('Needs your input', '需要你确认'),
   }[status];
   return <span className={'text-xs font-medium ' +
@@ -267,10 +297,12 @@ export function CustomizationAcceptance({ run, space, round, standalone }: Props
           <input type="checkbox" checked={attentionOnly} onChange={event => setAttentionOnly(event.currentTarget.checked)} />
           {t('Show only failed or unresolved conditions', '只看未通过或待确认的条件')}
         </label>}
-        {[...results.requirements].map(([requirement, group]) => {
+        {[...results.requirements].map(([key, group]) => {
           const checks = mixed && attentionOnly ? group.filter(item => item.condition.status !== 'passed') : group;
           if (!checks.length) return null;
-          return <section className="grid min-w-0 gap-2 border-t border-line py-2" key={requirement}>
+          const { requirement } = checks[0].condition;
+          return <section className="grid min-w-0 gap-2 border-t border-line py-2" key={key}>
+            <RequirementSource item={checks[0].condition} />
             <h4 className="font-semibold whitespace-pre-wrap">{requirement}</h4>
             <ul className="grid min-w-0 gap-3">
               {checks.map(({ condition, proofs }) => <li className="grid min-w-0 gap-1 border-s-2 border-line ps-3"

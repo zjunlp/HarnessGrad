@@ -9,13 +9,17 @@ import { closeOnBackdrop, useDialog } from '../../shell/useDialog';
 import type { Harness, Run, RunSummary, Status } from '../../../../../customization/contract';
 import CustomizationCatalog from './CustomizationCatalog';
 import { ContrastPreview, useContrastPreview } from './ContrastPreview';
-import { components, harnessName, incompatibleWith, requiredHarness } from './componentTypes';
+import { components, incompatibleWith, requiredHarness } from './componentTypes';
+import { defaultHarness, harnessName, legacyHarness } from './answerHarness';
 import { CaseFields, ReferenceField } from './CustomizationFields';
-import { baselines, changeTrial, checkIssue, componentRequest, harnessOptions, initialInput, startRequest, unusedTools, type Draft, type Edit } from './customizationInput';
+import { baselines, changeTrial, checkIssue, componentRequest, harnessOptions, inheritedExpectations,
+  initialInput, startRequest, unusedTools, type Draft, type Edit } from './customizationInput';
 import { beginSubmission, completeSubmission, receipts, type Submission } from './customizationOperations';
 import CustomizationSettingsDialog from './CustomizationSettingsDialog';
 import ServiceError from './ServiceError';
 import { describeSearch } from './searchStatus';
+import { thinkingIssue, thinkingLabel } from './modelThinking';
+import { needsCriteriaReview } from './customizationState';
 import { nativeSearchTested, problem, projectStatusPath, runHref, runsPath, settingsSaved } from './service';
 
 type ComposerProps = Edit & {
@@ -39,12 +43,18 @@ export function policyOptions(t: ReturnType<typeof useI18n>['t']) {
 
 export function Models({ config }: { config: Status | Run }) {
   const { t } = useI18n();
-  if (config.mode === 'offline') return <span>{t('Offline simulation, no live model calls', '离线模拟，未调用真实模型')}</span>;
+  const offline = config.mode === 'offline';
+  const model = (label: string, name: string, level: Run['plannerThinkingLevel']) => {
+    if (!name || (offline && !level)) return null;
+    const strength = level && thinkingLabel(level, t);
+    return <span>{label} {name}{strength && t(` (Thinking ${strength})`, `（思考强度 ${strength}）`)}</span>;
+  };
   const native = 'search' in config && config.search?.provider === 'native' && describeSearch(config.search, t);
   return <>
-    {config.planner && <span>{t('Customization', '定制')} {config.planner}</span>}
-    {config.actor && <span>{t('Answers', '答题')} {config.actor}</span>}
-    {native && <Tooltip description={native.detail}><span tabIndex={0}>{native.label} {native.status}</span></Tooltip>}
+    {offline && <span>{t('Offline simulation, no live model calls', '离线模拟，未调用真实模型')}</span>}
+    {model(t('Customization', '定制'), config.planner, config.plannerThinkingLevel)}
+    {model(t('Answers', '答题'), config.actor, config.actorThinkingLevel)}
+    {!offline && native && <Tooltip description={native.detail}><span tabIndex={0}>{native.label} {native.status}</span></Tooltip>}
   </>;
 }
 
@@ -90,6 +100,7 @@ export default function CustomizationComposer(props: ComposerProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [original] = useState(() => initialInput(edit));
   const [draft, setDraft] = useState(original);
+  const [confirmed, setConfirmed] = useState<Draft>();
   const [withTrial, setWithTrial] = useState(Boolean(reuseSkill || original.trial || original.expected));
   const [withReference, setWithReference] = useState(Boolean(original.reference));
   const nextCheck = useRef(original.checks.length);
@@ -97,10 +108,13 @@ export default function CustomizationComposer(props: ComposerProps) {
   const allowChecks = !contrast && draft.policy !== 'trial';
   const withCheck = allowChecks && draft.checks.length > 0;
   const issue = !contrast && checkIssue(draft);
+  const review = clarify && needsCriteriaReview(parent);
+  const inherited = !contrast && parent ? inheritedExpectations(original, draft, review) : [];
   const history = useResource<RunSummary[]>(runsPath, { enabled: !!parent && !contrast });
   const tools = omitSkill ? unusedTools(parent?.skills ?? [], omitSkill) : [];
   const [version, setVersion] = useState(parent?.harnessVersion || '');
-  const [choice, setChoice] = useState<Harness | undefined>(parent ? parent.harness ?? 'codex' : undefined);
+  const parentHarness = parent ? parent.harness ?? legacyHarness : undefined;
+  const [choice, setChoice] = useState<Harness | undefined>(parentHarness);
   const [pending, setPending] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
@@ -109,9 +123,8 @@ export default function CustomizationComposer(props: ComposerProps) {
   const leaving = useRef(false);
   const config = status.data;
   const options = harnessOptions(config);
-  const defaultHarness = options.find(row => row.id === 'codex' && row.versions.length)?.id
-    ?? options.find(row => row.versions.length)?.id ?? 'codex';
-  const harness = choice ?? defaultHarness;
+  const initialHarness = parentHarness ?? defaultHarness(options);
+  const harness = choice ?? initialHarness;
   const label = harnessName(harness);
   const fixed = reuseSkill && parent ? components(parent) : [];
   function incompatibility(target: Harness) {
@@ -129,18 +142,20 @@ export default function CustomizationComposer(props: ComposerProps) {
   const dirty = (Object.keys(draft) as (keyof Draft)[]).some(key => key === 'checks'
     ? draft.checks.length !== original.checks.length || draft.checks.some((row, i) =>
       row.prompt !== original.checks[i].prompt || row.expected !== original.checks[i].expected
-      || row.exact !== original.checks[i].exact || row.files !== original.checks[i].files)
+      || row.exact !== original.checks[i].exact || row.files !== original.checks[i].files
+      || row.scoring !== original.checks[i].scoring || row.reuseScoring !== original.checks[i].reuseScoring)
     : draft[key] !== original[key])
-    || harness !== (parent ? parent.harness ?? 'codex' : defaultHarness)
+    || harness !== initialHarness
     || (!!version && version !== (parent?.harnessVersion || versions[0]));
   const startLabel = clarify ? t('Continue customization', '继续定制')
     : reuseSkill ? t('Compare answers', '开始对比') : t('Start customization', '开始定制');
   const unavailable = status.error ? problem(status.error, t('Could not check service status.', '无法获取服务状态。'))
     : config && !config.available ? config.problem || t('Customization unavailable.', '定制服务暂不可用。') : '';
-  const invalid = incompatibility(harness) || (missing ? t(`This ${label} version is no longer installed.`, `这个 ${label} 版本已不在安装列表中。`)
+  const thinking = config?.available && thinkingIssue(config, harness, t, contrast ? parent : undefined);
+  const invalid = incompatibility(harness) || thinking || (missing ? t(`This ${label} version is no longer installed.`, `这个 ${label} 版本已不在安装列表中。`)
     : missingBaseline ? history.loading ? t('Checking baseline…', '正在核对对照版本…')
       : t('Choose an available baseline.', '请选择可用的对照版本。')
-    : !draft.files && draft.expected.trim() && !draft.trial.trim() ? t('Add the input for this expected result.', '请补充这份预期结果对应的试用输入。')
+    : draft.expected.trim() && !draft.trial.trim() ? t('Add the input for this expected result.', '请补充这份预期结果对应的试用输入。')
       : issue ? {
         specified: t('Add a private check or a trial with an expected result.', '请添加验收题，或填写试用输入和预期结果。'),
         repair: t('Enter the task that previously failed.', '请在试用输入中填写需要修复的任务。'),
@@ -148,7 +163,11 @@ export default function CustomizationComposer(props: ComposerProps) {
         duplicate: t('A check repeats a trial or another check. Change the prompt or input files. Changing only the expected result still repeats the input.',
           '验收题与试用题或另一条验收题输入相同。请更换题面或输入文件，只改预期结果仍是同一输入。'),
         trial: t('Describe the file task.', '请在试用输入中说明要完成的文件任务。'),
-        output: t('Add an expected output file.', '请添加预期文件。'),
+        scoringTrial: t('Add a test input for the custom scoring plan.', '请为自定义评分填写试用输入。'),
+        scoring: t('Check the custom scoring plan for each input.', '请核对各题的自定义评分方法。'),
+        output: t('Add an input file or a deliverable.', '请添加输入文件或交付文件。'),
+        reply: t('With no answer text, remove the expected text and specify a deliverable.',
+          '禁止答复正文时，请清空预期正文并指定交付文件。'),
         path: t('Use a relative file name with no hidden paths.', '请填写文件名或相对路径，不能使用隐藏路径。'),
         collision: t('Use a different path for each input and output file.', '输入文件和预期文件的路径不能重复。'),
         binary: t('Check the uploaded file encoding.', '请检查上传文件的编码。'),
@@ -156,7 +175,8 @@ export default function CustomizationComposer(props: ComposerProps) {
       }[issue] : '');
   const requirement = status.loading ? t('Checking service…', '正在检查服务…')
     : unavailable || invalid || (!draft.goal.trim() ? t('Enter a goal', '请填写定制需求')
-      : clarify && !draft.reply.trim() ? t('Reply to the question', '请补充问题的答案')
+      : clarify && !review && !draft.reply.trim() ? t('Reply to the question', '请补充问题的答案')
+        : inherited.length && confirmed !== draft ? t('Check the previous expectations.', '请核对沿用的预期。')
         : reuseSkill && !draft.trial.trim() ? t('Enter a test input', '请填写试用输入') : '');
   const preview = useContrastPreview(contrast, !status.refreshing && !requirement ? config : undefined);
   const disabled = !config?.available || busy || status.refreshing || Boolean(requirement) || (!!contrast && !preview.components);
@@ -180,7 +200,9 @@ export default function CustomizationComposer(props: ComposerProps) {
   }
 
   function addCheck() {
-    update({ checks: [...draft.checks, { key: nextCheck.current++, prompt: '', expected: '', exact: false, files: undefined }] });
+    update({ checks: [...draft.checks, {
+      key: nextCheck.current++, prompt: '', expected: '', scoring: '', reuseScoring: false, exact: false, files: undefined,
+    }] });
   }
 
   async function start(event: FormEvent<HTMLFormElement>) {
@@ -244,7 +266,7 @@ export default function CustomizationComposer(props: ComposerProps) {
             `写下你希望 ${label} 做的事、要遵守的规则和期望的输出格式…`)}
           onChange={event => update({ goal: event.currentTarget.value })} />
       </label>}
-      {clarify && <label className="field">
+      {clarify && !review && <label className="field">
         <span className="field__label [overflow-wrap:anywhere]">{parent?.question || t('What else should we know?', '还需要补充哪些信息？')}</span>
         <textarea id="customization-reply" className="textarea text-sm" autoFocus rows={3} required value={draft.reply}
           readOnly={busy} onChange={event => update({ reply: event.currentTarget.value })}
@@ -276,12 +298,14 @@ export default function CustomizationComposer(props: ComposerProps) {
         <CaseFields {...fields} required={reuseSkill} autoFocus={Boolean(reuseSkill || !parent && !draft.trial)}
           onTrial={value => update(changeTrial(original, draft, value))} remove={reuseSkill ? undefined : () => {
             setWithTrial(false);
-            update({ trial: '', expected: '', exact: false, files: undefined });
+            update({ trial: '', expected: '', scoring: '', reuseScoring: false, exact: false, files: undefined });
           }} />
-        {!draft.files && original.expected && draft.trial !== original.trial && !draft.expected && <p className="field__hint">
-          {t('The previous expected result was cleared for this input.', '换题后已清空上次的预期结果。')}{' '}
+        {(original.reuseScoring || original.expected) && draft.trial !== original.trial &&
+          !draft.scoring && !draft.expected && <p className="field__hint">
+          {t('The previous answer text or custom plan was cleared for this input.', '换题后已清空上次的预期正文或自定义评分方法。')}{' '}
           <button type="button" className="text-accent-ink" disabled={busy}
-            onClick={() => update({ trial: original.trial, expected: original.expected, exact: original.exact, files: original.files })}>
+            onClick={() => update({ trial: original.trial, expected: original.expected, exact: original.exact,
+              files: original.files, scoring: original.scoring, reuseScoring: original.reuseScoring })}>
             {t('Restore previous case', '恢复原试用题')}</button>
         </p>}
       </>}
@@ -313,6 +337,21 @@ export default function CustomizationComposer(props: ComposerProps) {
         {history.error && <button type="button" className="btn btn--sm" onClick={history.refresh}>{t('Reload versions', '重载版本')}</button>}
       </div>}
       {!pending && <SubmissionRecovery parentId={contrast?.parentId ?? parent?.id} />}
+      {!!inherited.length && <section id="customization-inherited" className="grid gap-2 rounded-lg border border-line p-3 text-sm">
+        <p className="font-medium">{t('The requirements or input changed. Check the previous expectations below.',
+          '需求或输入已改变，请核对以下沿用的预期。')}</p>
+        <ul className="grid gap-1 [overflow-wrap:anywhere]">
+          {inherited.map(({ check, text, paths, scoring }) => <li key={check ?? 0}>
+            <strong className="me-2">{check ? t('Private check ', '验收题 ') + check : t('Test input', '试用输入')}</strong>
+            {[text && t('Expected text', '预期正文'), ...paths, scoring && t('Scoring plan', '评分方法')].filter(Boolean).join(t(', ', '、'))}
+          </li>)}
+        </ul>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={confirmed === draft} disabled={busy} required
+            onChange={event => setConfirmed(event.currentTarget.checked ? draft : undefined)} />
+          {t('I have checked that these still apply', '我已核对，确认这些预期仍然适用')}
+        </label>
+      </section>}
       {unavailable ? <ServiceError error={status.error} message={unavailable} retry={status.refresh} />
         : error && <div className="error" role="alert">{error}</div>}
       {invalid && <span role="status" className="field__hint">{invalid}</span>}
@@ -353,10 +392,11 @@ export default function CustomizationComposer(props: ComposerProps) {
             className="btn btn--ghost min-w-0 max-w-full rounded-full px-2 text-muted" disabled={busy || !!contrast}
             value={harness} onValueChange={value => {
               setChoice(value as Harness);
-              setVersion(value === (parent?.harness ?? 'codex') ? parent?.harnessVersion ?? '' : '');
+              setVersion(value === parentHarness ? parent?.harnessVersion ?? '' : '');
               update({ baselineId: '' });
             }}
-            options={[...(!options.some(row => row.id === harness) ? [{ value: harness, label, disabled: true }] : []),
+            options={[...(!options.some(row => row.id === harness) ? [{ value: harness, disabled: true,
+              label: !parent && !choice ? t('No harness available', '暂无可用底座') : label }] : []),
               ...options.map(({ id, versions }) => {
                 const detail = incompatibility(id);
                 return { value: id, label: harnessName(id), detail, disabled: !versions.length || !!detail };
@@ -418,11 +458,12 @@ export default function CustomizationComposer(props: ComposerProps) {
   return <><dialog ref={dialog} className="dialog customization-edit" aria-labelledby="customization-edit-heading"
     onCancel={event => { event.preventDefault(); dismiss(); }} onClick={event => closeOnBackdrop(event, dismiss)}>
     <h2 className="text-lg font-semibold" id="customization-edit-heading">
-      {clarify ? t('Answer a question', '补充信息') : omitSkill ? t('Check one component', '核对单个组件的作用')
+      {review ? t('Review requirements and cases', '核对需求与用例')
+        : clarify ? t('Answer a question', '补充信息') : omitSkill ? t('Check one component', '核对单个组件的作用')
         : reuseSkill ? parent.stage === 'ready' ? t('Try another input', '换个输入') : t('Retry comparison', '重新对比')
           : t('Refine requirements', '修改需求')}
     </h2>
-    <p className="mt-1 mb-4 text-sm text-muted">{clarify
+    <p className="mt-1 mb-4 text-sm text-muted">{review ? parent.question : clarify
       ? t('Add your answer to continue this project.', '回答下面的问题，继续本项目。')
       : contrast ? t('Rerun the same checks on the original and modified combinations.', '用相同的检查重新对比原组合和调整后的组合。')
         : reuseSkill ? t('Compare this version on a new input using the same components.', '沿用这个版本的组件，换一条输入做对比。')

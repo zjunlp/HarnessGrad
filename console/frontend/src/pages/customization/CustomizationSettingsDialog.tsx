@@ -16,12 +16,13 @@ import { draftSearchStatus, editSettings, prepareSettings, recordNativeTest, sec
 import { settingsMessage } from './settingsMessages';
 import DiscoverySettingsDialog from './DiscoverySettingsDialog';
 import ServiceError from './ServiceError';
+import { legacyHarness } from './answerHarness';
 
 type Props = { harness?: Harness; onClose: () => void; onSaved?: () => void };
 type Notice = { ok: boolean; message: string; stale?: boolean };
 type Action = 'save' | 'test' | 'reload';
 
-export default function CustomizationSettingsDialog({ harness = 'codex', onClose, onSaved }: Props) {
+export default function CustomizationSettingsDialog({ harness = legacyHarness, onClose, onSaved }: Props) {
   const { t } = useI18n();
   const dialog = useDialog(true);
   const query = useResource<CustomizationSettings>(settingsPath, { timeoutMs: 12000,
@@ -32,12 +33,13 @@ export default function CustomizationSettingsDialog({ harness = 'codex', onClose
   const draft = edits ?? (saved && settingsDraft(saved));
   const [section, setSection] = useState<Section>('planner');
   const [testHarness, setTestHarness] = useState<Harness>();
+  const selectedHarness = testHarness ?? harness;
   const [pending, setPending] = useState<Action>();
   const [notice, setNotice] = useState<Notice>();
   const [discovery, setDiscovery] = useState(false);
   const active = useRef<AbortController | null>(null);
   const leaving = useRef(false);
-  const patch = saved && draft && prepareSettings(saved, draft, t).patch;
+  const patch = saved && draft && prepareSettings(saved, draft, t, undefined, selectedHarness).patch;
   const changed = sections.filter(name => patch?.[name] !== undefined);
   const dirty = changed.length > 0;
   const busy = Boolean(pending);
@@ -95,9 +97,9 @@ export default function CustomizationSettingsDialog({ harness = 'codex', onClose
         '请检查代理地址格式。仅填写 HTTP(S) 主机和可选端口，不含凭据、路径或查询参数。') });
       return;
     }
-    const target = action === 'test' ? section === 'actor' ? testHarness ?? harness
+    const target = action === 'test' ? section === 'actor' ? selectedHarness
       : section === 'planner' ? 'planner' : 'search' : undefined;
-    const { patch, issue } = prepareSettings(saved, draft, t, target);
+    const { patch, issue } = prepareSettings(saved, draft, t, target, selectedHarness);
     if (action !== 'reload' && issue) {
       setSection(issue.section);
       setNotice({ ok: false, message: issue.message });
@@ -157,7 +159,7 @@ export default function CustomizationSettingsDialog({ harness = 'codex', onClose
     <header className="mb-4 flex items-start justify-between gap-3">
       <div>
         <h2 className="text-lg font-semibold" id="customization-settings-heading">{t('Harness customization settings', 'Harness 定制设置')}</h2>
-        <p className="mt-1 text-xs text-muted">{t('Applies to new and resumed runs.', '保存后用于新建和恢复的定制任务。')}</p>
+        <p className="mt-1 text-xs text-muted">{t('Resuming a run requires its original models and thinking levels.', '续跑时需沿用原模型和思考强度。')}</p>
       </div>
       <button type="button" id="customization-settings-discovery" className="btn btn--sm ms-auto shrink-0"
         aria-haspopup="dialog" disabled={busy || !saved} onClick={() => setDiscovery(true)}>{t('Plugin sources', '插件来源')}</button>
@@ -187,7 +189,7 @@ export default function CustomizationSettingsDialog({ harness = 'codex', onClose
           '保存后将移除本栏的自定义配置，届时可查看服务启动时的设置。')}
       </p> : <>
         <fieldset key={section} disabled={busy} className="mt-3 grid min-w-0 gap-3" aria-label={titles[section]}>
-          {model ? <ModelSettingsFields {...fields} section={section} harness={testHarness ?? harness}
+          {model ? <ModelSettingsFields {...fields} section={section} harness={selectedHarness}
             chooseHarness={value => { setTestHarness(value); select('actor'); }} />
             : check ? <NetworkSettingsFields {...fields} />
               : <SearchSettingsFields {...fields} showNetwork={() => select('network')}

@@ -136,19 +136,23 @@ function Usage({ version }: { version: Version }) {
   return <section className="grid min-w-0 gap-2">
     <h4 className="font-medium">{t('Component use in public trials', '公开试用中的组件使用')}</h4>
     <ul className="grid gap-1.5 text-xs text-muted">
-      {entries.map(({ skill, reads, succeeded, failed, unknown }) => <li key={skill.name}
+      {entries.map(({ skill, reads, executions }) => <li key={skill.name}
         className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line pt-2">
         <strong className="font-mono font-medium text-ink">{skill.name}</strong>
         <span>{componentLabel(skill.kind, t)}</span>
         {skill.plugin && <span>{skill.plugin.name} {skill.plugin.version}</span>}
         {!!reads && <span>{skill.kind === 'instruction' ? t('Loaded', '已加载') : t('Read', '已读取')}
           {' '}{reads}/{answered} {t('answers', '份回答')}</span>}
-        {succeeded + failed + unknown > 0 ? <>
-          <span>{skill.kind === 'mcp' ? t('MCP calls', 'MCP 调用') : t('Script runs', '脚本执行')}</span>
+        {Object.entries(executions).map(([kind, { succeeded, failed, unknown }]) => <span key={kind}
+          className="inline-flex flex-wrap items-baseline gap-x-2">
+          <span>{kind === 'mcp' ? t('MCP calls', 'MCP 调用') : t('Script runs', '脚本执行')}</span>
           {!!succeeded && <span className="text-ok">{t('Succeeded', '成功')} × {succeeded}</span>}
           {!!failed && <span className="text-bad">{t('Failed', '失败')} × {failed}</span>}
           {!!unknown && <span>{t('Unknown', '未知')} × {unknown}</span>}
-        </> : !reads && <span>{answered ? t('No usage observed', '未观察到使用') : t('No answers recorded', '暂无回答')}</span>}
+        </span>)}
+        {!reads && !executions.script && !executions.mcp && <span>
+          {answered ? t('No usage observed', '未观察到使用') : t('No answers recorded', '暂无回答')}
+        </span>}
       </li>)}
     </ul>
   </section>;

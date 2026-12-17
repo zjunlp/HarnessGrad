@@ -9,7 +9,7 @@ import pytest
 
 from console.uat.dropdowns import choose_option, dropdown_popup
 from test_console_plugins_browser import OCEAN, OCEAN_DETAIL, PLUGINS, STANDALONE_LIBRARY
-from test_console_theme_browser import BASE, RUN, serve_console
+from test_console_theme_browser import BASE, CUSTOMIZATION_SETTINGS, CUSTOMIZATION_STATUS, RUN, serve_console
 
 playwright = pytest.importorskip('playwright.sync_api')
 PREVIEW = {
@@ -148,6 +148,56 @@ def test_customize_harness_submits_once_and_reopens_the_same_run_from_history(de
     request = submissions[0]
     assert request.pop('operationId')
     assert request == {key: CUSTOMIZATION_RUN[key] for key in ('goal', 'harness', 'harnessVersion', 'policy')}
+
+
+def test_customization_preserves_opencode_version_when_testing_both_chat_targets(desktop):
+    page = desktop
+    expect = playwright.expect
+    status = {**CUSTOMIZATION_STATUS, 'harnesses': [
+        {'id': 'pi', 'versions': ['1.10.0']}, {'id': 'opencode', 'versions': ['2.5.1', '2.5.0']},
+    ]}
+    actor = {'model': 'mimo-v2.6-flash', 'baseUrl': 'https://fixture.test/v1', 'thinkingLevel': 'on'}
+    settings = {**CUSTOMIZATION_SETTINGS, 'actor': {**actor, 'hasKey': True, 'overridden': False}}
+    run = {**CUSTOMIZATION_RUN, 'harness': 'opencode', 'harnessVersion': '2.5.0'}
+    page.route('**/api/customization/status', lambda route: route.fulfill(json=status))
+    page.route('**/api/customization/settings', lambda route: route.fulfill(json=settings))
+    page.route('**/api/customization/settings/test',
+               lambda route: route.fulfill(json={'message': 'Chat Completions 已返回完整的流式回复。'}))
+    page.route('**/api/customization/runs',
+               lambda route: route.fulfill(json=run if route.request.method == 'POST' else [run]))
+    page.route('**/api/customization/runs/' + run['id'], lambda route: route.fulfill(json=run))
+    page.goto(BASE + '/domain.html')
+    harness = page.locator('#customization-harness')
+    version = page.locator('#customization-version')
+    expect(harness).to_have_attribute('value', 'pi')
+    expect(version).to_have_attribute('value', '1.10.0')
+    choose_option(harness, 'opencode')
+    expect(harness).to_contain_text('OpenCode')
+    expect(version).to_have_attribute('value', '2.5.1')
+    choose_option(version, '2.5.0')
+    page.locator('#customization-environment-trigger').click()
+    page.locator('#customization-settings-tab-actor').click()
+    target = page.locator('#customization-settings-harness')
+    for name in ('opencode', 'pi'):
+        if name == 'pi':
+            choose_option(target, name)
+        expect(target).to_have_attribute('value', name)
+        expect(target).to_contain_text('Chat Completions')
+        with page.expect_request(BASE + '/api/customization/settings/test') as probe:
+            page.locator('#customization-settings-test').click()
+        assert probe.value.post_data_json == {'target': name, 'revision': 'r1', 'actor': actor}
+        expect(page.locator('#customization-settings-message')).to_contain_text('Chat Completions')
+    page.get_by_role('button', name='Done', exact=True).click()
+    expect(harness).to_have_attribute('value', 'opencode')
+    expect(version).to_have_attribute('value', '2.5.0')
+    page.locator('#customization-goal').fill(run['goal'])
+    with page.expect_request(BASE + '/api/customization/runs') as submission:
+        page.locator('#customization-start').click()
+    for key in ('harness', 'harnessVersion'):
+        assert submission.value.post_data_json[key] == run[key]
+    expect(page).to_have_url(BASE + CUSTOMIZATION_PATH)
+    page.get_by_role('button', name='Project history').click()
+    expect(page.locator('#customization-history').get_by_role('link')).to_contain_text('OpenCode 2.5.0')
 
 
 def test_customization_service_outage_keeps_the_draft_and_standalone_library_available(desktop):

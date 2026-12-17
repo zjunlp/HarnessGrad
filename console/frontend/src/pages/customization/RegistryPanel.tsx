@@ -3,9 +3,10 @@ import { ApiError, getJson, postJson } from '../../core/http';
 import { useI18n } from '../../core/preferences';
 import Select from '../../components/primitives/Select';
 import type { ImportInput, RegistryDetail, RegistryInspection, RegistryList, ReleaseSelection, ReleaseIndex, RegistryEntry } from '../../../../../customization/src/registry-contract';
-import { componentKinds } from '../../../../../customization/src/component-contract';
+import { componentKinds, type ComponentFields } from '../../../../../customization/src/component-contract';
+import { HARNESSES, harnessName, mcpPaths, supportsMcp, type Harness } from '../../../../../customization/src/harness';
 import { ComponentFilters, SourcePath } from './CustomizationCatalog';
-import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent } from './componentTypes';
+import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent, requiredHarness } from './componentTypes';
 import ImportInventoryView, { AvailabilityBadge, AvailabilityReasons, Dependencies } from './ImportInventoryView';
 import { availabilityLabel, canDistribute, importSummary } from './importInventory';
 import DiscoverySource from './DiscoverySource';
@@ -25,18 +26,39 @@ function zipContent(file: File) {
   });
 }
 
-type LibraryContext = { runId?: string; projectId?: string };
+type LibraryContext = { runId?: string; projectId?: string; harness?: Harness };
 
-export default function RegistryPanel({ runId, projectId }: LibraryContext) {
+// Exporting a portable service does not require a local installation of the target CLI.
+const mcpTargets = HARNESSES.filter(supportsMcp).map(value => ({
+  value, label: harnessName(value), detail: mcpPaths(value).archive,
+}));
+
+export function ComponentDownload({ href, component, harness }: {
+  href: string; component: ComponentFields; harness?: Harness;
+}) {
+  const { t } = useI18n();
+  const [choice, setChoice] = useState<string>();
+  const portable = component.kind === 'mcp' && !requiredHarness(component);
+  const target = mcpTargets.find(item => item.value === (choice ?? harness)) ?? mcpTargets[0];
+  const url = portable ? href + (href.includes('?') ? '&' : '?') + 'harness=' + target.value : href;
+  return <>
+    {portable && <Select id="customization-library-download-harness" options={mcpTargets} detailsInMenu
+      aria-label={t('Target harness for component ZIP', '组件 ZIP 的目标底座')}
+      value={target.value} onValueChange={setChoice} />}
+    <a className="btn" href={url} download>{t('Download component ZIP', '下载组件 ZIP')}</a>
+  </>;
+}
+
+export default function RegistryPanel({ runId, projectId, harness }: LibraryContext) {
   // Drop pending reviews and publication selections when the active project changes.
   const params = new URLSearchParams();
   if (runId) params.set('runId', runId);
   if (projectId) params.set('projectId', projectId);
   const query = params.size ? '?' + params.toString() : '';
-  return <ScopedRegistry key={query} query={query} runId={runId} />;
+  return <ScopedRegistry key={query} query={query} runId={runId} harness={harness} />;
 }
 
-function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
+function ScopedRegistry({ query, runId, harness }: { query: string; runId?: string; harness?: Harness }) {
   const endpoint = (suffix = '') => root + suffix + query;
   const { t, language } = useI18n();
   const [list, setList] = useState<RegistryList>();
@@ -257,8 +279,8 @@ function ScopedRegistry({ query, runId }: { query: string; runId?: string }) {
       <div className="flex flex-wrap gap-2">
         {pendingReview && <button type="button" className="btn btn--primary" disabled={!reviewed || busy}
           onClick={() => act('publish', entry.key)}>{t('Publish to ', '发布至') + scopes[entry.scope]}</button>}
-        {distribute && entry.state === 'published' && <a className="btn" href={endpoint('/' + entry.key + '/download')} download>
-          {t('Download component ZIP', '下载组件 ZIP')}</a>}
+        {distribute && entry.state === 'published' && <ComponentDownload href={endpoint('/' + entry.key + '/download')}
+          component={{ kind: type, runtime: skill.runtime ?? entry.component?.runtime }} harness={harness} />}
         {(entry.kind === 'github' || entry.kind === 'local' || entry.kind === 'index') &&
           <button type="button" className="btn" disabled={busy} onClick={() => act('update', entry.key)}>
             {t('Check for updates', '检查更新')}</button>}

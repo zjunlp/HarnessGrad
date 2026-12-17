@@ -108,13 +108,22 @@ test('component observations deduplicate reads per answer, distinguish failed ca
       { kind: 'python', component: 'sort', entry: 'scripts/main.py', status: 'failed' },
       { kind: 'python', component: 'sort', entry: 'scripts/main.py', status: 'unknown' },
       { kind: 'mcp', component: 'external', entry: 'query', status: 'succeeded' },
+      { kind: 'mcp', component: 'external', entry: 'query', status: 'failed' },
+      { kind: 'mcp', component: 'external', entry: 'query', status: 'unknown' },
+      { kind: 'python', component: 'external', entry: 'scripts/main.py', status: 'succeeded' },
     ] } };
   const row = { ...attempt(observed, { ...observed, kind: 'validation' as const }),
     skills: [skill, { ...skill, name: 'external', kind: 'mcp' as const }] };
   const stats = versionUsage(versionGrid({ ...run, attempts: [row] }).versions[1]);
   assert.equal(stats.answered, 1);
-  assert.deepEqual(stats.entries.map(({ reads, succeeded, failed, unknown }) => [reads, succeeded, failed, unknown]),
-    [[1, 0, 1, 1], [0, 1, 0, 0]]);
+  assert.deepEqual(stats.entries.map(({ reads, executions }) => ({ reads, executions })), [
+    { reads: 1, executions: { script: { succeeded: 0, failed: 1, unknown: 1 } } },
+    { reads: 0, executions: {
+      mcp: { succeeded: 1, failed: 1, unknown: 1 }, script: { succeeded: 1, failed: 0, unknown: 0 },
+    } },
+  ]);
+  const html = render({ attempts: [row], selectedAttempt: 1 });
+  assert.match(html, /MCP calls[^]*?Succeeded × 1[^]*?Failed × 1[^]*?Unknown × 1[^]*?Script runs[^]*?Succeeded × 1/);
 });
 
 test('diffs distinguish removed, modified and empty new files without inventing the contents of a baseline', () => {

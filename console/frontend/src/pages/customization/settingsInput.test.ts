@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CustomizationSettings } from '../../../../../customization/src/settings-contract';
+import type { CustomizationSettings, SettingsTarget } from '../../../../../customization/src/settings-contract';
 import { draftSearchStatus, editSearch, editSettings, keepKey, prepareSettings, recordNativeTest, searchDraft,
   sections, settingsDraft, validProxy, type SettingsDraft } from './settingsInput.ts';
 
@@ -56,13 +56,14 @@ test('tests include only their dependencies, and native search follows the unsav
   draft.planner.apiKey = 'synthetic-planner';
   draft.actor = { baseUrl: 'https://actor.example/v1', model: 'actor', apiKey: 'synthetic-actor' };
   draft.search = editSearch(draft.search, { apiKey: 'synthetic-search' });
-  const keys = (target: 'planner' | 'pi' | 'codex' | 'search') => {
+  const keys = (target: SettingsTarget) => {
     const { issue, patch } = prepareSettings(saved, draft, en, target);
     assert.equal(issue, undefined);
     return Object.keys(patch).sort();
   };
   assert.deepEqual(keys('planner'), ['planner', 'revision']);
   assert.deepEqual(keys('pi'), ['actor', 'revision']);
+  assert.deepEqual(keys('opencode'), ['actor', 'revision']);
   assert.deepEqual(keys('codex'), ['actor', 'revision']);
   assert.deepEqual(keys('search'), ['network', 'revision', 'search']);
   draft.search = searchDraft(saved, 'native');
@@ -163,4 +164,68 @@ test('proxy checks permit direct access or an HTTP(S) authority only', () => {
   for (const address of ['', 'http://example.test', 'https://[::1]:8080/', 'http://127.0.0.1:8080']) assert.ok(validProxy(address));
   for (const invalid of ['ftp://host', 'http://@host', 'https://name:pw@host', 'http://host:0', 'http://host:', 'http://host:99999',
     'http://host/query', 'http://host/..', 'https://host?x=1', 'https://host#', 'https://%68ost']) assert.equal(validProxy(invalid), false);
+});
+
+const models: CustomizationSettings = {
+  ...relay,
+  planner: { ...relay.planner, thinkingLevel: 'high' },
+  actor: { ...saved.actor, baseUrl: 'https://actor.example/v1', model: 'mimo-v2.6-flash',
+    hasKey: true, thinkingLevel: 'on' },
+};
+
+test('thinking levels round-trip separately through save, model probes and native search', () => {
+  const draft = settingsDraft(models);
+  assert.equal(draft.planner.thinkingLevel, 'high');
+  assert.equal(draft.actor.thinkingLevel, 'on');
+  assert.deepEqual(prepareSettings(models, draft, en).patch, { revision: 'r1' });
+  const edited = editSettings(draft, { planner: { ...draft.planner, thinkingLevel: 'max' } });
+  assert.equal(status(models, edited)?.tested, undefined);
+  const expected = { model: models.planner.model, baseUrl: models.planner.baseUrl,
+    wireApi: models.planner.wireApi, thinkingLevel: 'max' };
+  assert.deepEqual(prepareSettings(models, edited, en).patch, { revision: 'r1', planner: expected });
+  assert.deepEqual(prepareSettings(models, edited, en, 'planner').patch, { revision: 'r1', planner: expected });
+  assert.deepEqual(prepareSettings(models, edited, en, 'search').patch.planner, expected);
+  assert.deepEqual(prepareSettings(models, edited, en, 'pi').patch, { revision: 'r1',
+    actor: { baseUrl: models.actor.baseUrl, model: models.actor.model, thinkingLevel: 'on' } });
+  const actor = editSettings(draft, { actor: { ...draft.actor, thinkingLevel: 'off' } });
+  assert.equal(status(models, actor)?.tested, 'passed');
+  const savedActor = prepareSettings(models, actor, en, undefined, 'pi');
+  assert.equal(savedActor.issue, undefined);
+  assert.deepEqual(savedActor.patch, { revision: 'r1',
+    actor: { baseUrl: models.actor.baseUrl, model: models.actor.model, thinkingLevel: 'off' } });
+  actor.reset.actor = true;
+  assert.deepEqual(prepareSettings(models, actor, en).patch, { revision: 'r1', actor: null });
+});
+
+test('an incompatible choice stays visible and blocks only the affected probe or edit', () => {
+  const draft = settingsDraft(models);
+  assert.equal(prepareSettings(models, draft, en, 'codex').issue?.section, 'actor');
+  assert.equal(prepareSettings(models, draft, en, 'pi').issue, undefined);
+  assert.equal(prepareSettings(models, draft, en, 'opencode').issue, undefined);
+  assert.equal(prepareSettings(models, draft, en, 'planner').issue, undefined);
+  assert.equal(prepareSettings(models, draft, en).issue, undefined);
+  draft.actor.apiKey = 'synthetic-key';
+  assert.equal(prepareSettings(models, draft, en, undefined, 'codex').issue?.section, 'actor');
+  assert.equal(draft.actor.thinkingLevel, 'on');
+  draft.actor.thinkingLevel = 'default';
+  assert.equal(prepareSettings(models, draft, en, 'codex').issue, undefined);
+  assert.equal(prepareSettings(models, draft, en).patch.actor?.thinkingLevel, 'default');
+  draft.planner.model = 'unknown-model';
+  assert.equal(prepareSettings(models, draft, en, 'search').issue?.section, 'planner');
+  assert.equal(prepareSettings(models, draft, en).issue?.section, 'planner');
+  assert.equal(draft.planner.thinkingLevel, 'high');
+  draft.planner.thinkingLevel = 'default';
+  assert.equal(prepareSettings(models, draft, en).issue, undefined);
+  assert.equal(prepareSettings(models, draft, en).patch.planner?.thinkingLevel, 'default');
+});
+
+test('a redacted invalid startup level needs an explicit replacement, including default', () => {
+  const config: CustomizationSettings = { ...relay, planner: { ...relay.planner, invalidThinkingLevel: true } };
+  const draft = settingsDraft(config);
+  assert.deepEqual(prepareSettings(config, draft, en).patch, { revision: 'r1' });
+  assert.equal(prepareSettings(config, draft, en, 'planner').issue?.section, 'planner');
+  draft.planner.thinkingLevel = 'default';
+  const result = prepareSettings(config, draft, en);
+  assert.equal(result.issue, undefined);
+  assert.equal(result.patch.planner?.thinkingLevel, 'default');
 });

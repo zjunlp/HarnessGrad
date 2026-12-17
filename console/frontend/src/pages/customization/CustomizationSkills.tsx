@@ -9,6 +9,7 @@ import { SourceLabel, SourcePath } from './CustomizationCatalog';
 import { requiredBy } from './customizationInput';
 import { componentLabel, components, componentUsage, groupComponents } from './componentTypes';
 import PluginHeading from './PluginHeading';
+import { harnessName } from './answerHarness';
 
 export function selectedRevision(run: Run) {
   // The coordinator also moves this pointer during trials. Only a completed
@@ -50,7 +51,8 @@ function SkillFiles({ skill, dependencies, omit }: { skill: Skill; dependencies:
           onClick={() => setPath(entry)}>{entry}</button>
       </dd></>}
       {runtime && <><dt>{t('Runtime', '运行环境')}</dt><dd>
-        {[runtime.harness, runtime.python && 'Python ' + runtime.python, ...(runtime.packages ?? [])].filter(Boolean).join(', ')}
+        {[runtime.harness && harnessName(runtime.harness), runtime.python && 'Python ' + runtime.python,
+          ...(runtime.packages ?? [])].filter(Boolean).join(', ')}
       </dd></>}
       {!!requires?.length && <><dt>{t('Dependencies', '依赖组件')}</dt>
         <dd>{requires.map(dep => <div key={dep.name} title={dep.sha256}>{dep.name} {dep.optional ? t('(optional)', '（可选）') : ''}</div>)}</dd></>}

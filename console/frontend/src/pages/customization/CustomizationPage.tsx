@@ -9,6 +9,7 @@ import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import CustomizationComposer, { SubmissionRecovery } from './CustomizationComposer';
 import CustomizationRun from './CustomizationRun';
+import { runHarnessLabel } from './answerHarness';
 import RegistryPanel from './RegistryPanel';
 import KnowledgePanel from './KnowledgePanel';
 import ServiceError from './ServiceError';
@@ -53,9 +54,13 @@ function History({ current }: { current?: string }) {
               </span>
               <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
                 <time className="me-auto">{date.format(run.createdAt)}</time>
+                {(run.harness || run.harnessVersion) && <span>{runHarnessLabel(run)}</span>}
+                {run.revision != null && <span>{t('Requirements v', '需求版本 ')}{run.revision}</span>}
                 <span className="font-mono">#{run.id.slice(0, 7)}</span>
                 {run.mode === 'offline' && <span className="text-warn">{t('Simulation', '离线模拟')}</span>}
-                <span>{stageLabel(run.stage, t)}</span>
+                {run.nextRunId ? <span className="text-accent-ink">
+                  {t('Continued in', '已转入')} #{run.nextRunId.slice(0, 7)} →
+                </span> : <span>{stageLabel(run.stage, t)}</span>}
               </span>
             </a>
           </li>)}
@@ -64,8 +69,8 @@ function History({ current }: { current?: string }) {
   </Popover>;
 }
 
-function Header({ runId, projectId, offline, onRegistryClose }: {
-  runId?: string; projectId?: string; offline?: boolean; onRegistryClose?: () => void;
+function Header({ runId, projectId, harness, offline, onRegistryClose }: {
+  runId?: string; projectId?: string; harness?: Run['harness']; offline?: boolean; onRegistryClose?: () => void;
 }) {
   const { t } = useI18n();
   const title = t('Customize Harness', '定制 Harness');
@@ -87,7 +92,7 @@ function Header({ runId, projectId, offline, onRegistryClose }: {
     </>} />
     {panel && <Drawer open id={'customization-' + panel + '-view'} onClose={close} closeLabel={t('Close', '关闭')}
       labelledBy="customization-manager-heading" header={<h2 id="customization-manager-heading" className="text-lg font-semibold">{titles[panel]}</h2>}>
-      {panel === 'library' ? <RegistryPanel runId={runId} projectId={projectId} /> : <KnowledgePanel runId={runId} />}
+      {panel === 'library' ? <RegistryPanel runId={runId} projectId={projectId} harness={harness} /> : <KnowledgePanel runId={runId} />}
     </Drawer>}
   </>;
 }
@@ -96,7 +101,7 @@ function Session({ id, initial, onCreated }: { id: string; initial?: Run; onCrea
   const { t } = useI18n();
   const session = useCustomizationRun(id, initial);
   return <>
-    <Header runId={id} projectId={session.run?.projectId ?? session.run?.id} offline={session.run?.mode === 'offline'}
+    <Header runId={id} projectId={session.run?.projectId ?? session.run?.id} harness={session.run?.harness} offline={session.run?.mode === 'offline'}
       onRegistryClose={() => window.dispatchEvent(new Event(catalogChanged))} />
     <SubmissionRecovery parentId={id} />
     {session.error && <ServiceError error={session.error} retry={session.refresh}

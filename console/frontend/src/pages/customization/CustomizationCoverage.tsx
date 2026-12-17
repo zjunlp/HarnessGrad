@@ -2,6 +2,7 @@ import { useI18n } from '../../core/preferences';
 import type { Run } from '../../../../../customization/contract';
 import { caseId, reviewComplete, showCase } from './caseLinks';
 import { CustomizationAcceptance } from './CustomizationAcceptance';
+import { RequirementSource } from './RequirementSource';
 
 type Coverage = NonNullable<Run['coverage']>[number];
 type Plan = NonNullable<Run['evaluationPlan']>;
@@ -12,17 +13,17 @@ function Requirement({ row, run }: { row: Coverage; run: Run }) {
     passed: t('Requirement met', '已满足'),
     failed: t('Requirement not met', '未满足'),
     unverified: t('Unverified', '未核实'),
-    missing: t('Not tested', '缺测'),
+    missing: t('Not tested', '未测'),
   }[row.status];
   const tone = { passed: 'text-ok', failed: 'text-bad', unverified: 'text-warn', missing: 'text-warn' }[row.status];
   return <li className="grid min-w-0 gap-1.5 border-t border-line py-2" data-coverage={row.status}>
+    <RequirementSource item={row} />
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      <span className="text-xs text-muted">{row.source === 'goal' ? t('Goal', '需求') : t('Reference', '资料')}</span>
       <span className="min-w-0 flex-[1_1_18rem] whitespace-pre-wrap text-ink">{row.requirement}</span>
       <span className={'text-xs font-medium ' + tone}>{label}</span>
     </div>
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted">
-      {row.checks.map(id => (reviewComplete(run.stage) || run.comparisons?.[id - 1]?.kind !== 'validation') &&
+      {row.checks.map(id => run.comparisons?.[id - 1] &&
         <button key={id} type="button" aria-controls={caseId(id)}
         className="py-0.5 text-accent-ink hover:underline" onClick={() => showCase(caseId(id))}>
         {row.independent.includes(id) ? t('Independent case ', '独立用例 ') : t('Case ', '用例 ')}{id}
@@ -66,10 +67,11 @@ export function CustomizationCoverage({ run, standalone = false }: { run: Run; s
   const { t } = useI18n();
   if (run.acceptance) return <CustomizationAcceptance run={run} space={run.acceptance} standalone={standalone} />;
   const plan = run.evaluationPlan;
-  const coverage = run.coverage ?? [];
-  if (!plan && !coverage.length) return null;
   const complete = reviewComplete(run.stage);
-  const gaps = coverage.filter(row => row.status === 'missing' || row.status === 'unverified').length;
+  const coverage = complete ? run.coverage ?? [] : [];
+  if (!plan && !coverage.length) return null;
+  const missing = coverage.filter(row => row.status === 'missing').length;
+  const unverified = coverage.filter(row => row.status === 'unverified').length;
   const failed = coverage.filter(row => row.status === 'failed').length;
   const pending = !coverage.length && !!plan;
   return <details open={standalone} id="customization-coverage" className="customization-goal-details min-w-0 text-sm">
@@ -78,20 +80,24 @@ export function CustomizationCoverage({ run, standalone = false }: { run: Run; s
       <span className="ms-2 text-xs text-muted">
         {t('Requirements', '要求')} {pending ? plan.requirements.length : coverage.length}
       </span>
-      {!!gaps && <span className="ms-2 text-xs text-warn">{t('Not tested or unverified', '缺测或未核实')} {gaps}</span>}
-      {!!failed && <span className="ms-2 text-xs text-bad">{t('With failures', '有失败用例')} {failed}</span>}
+      {!!missing && <span className="ms-2 text-xs text-muted">{t('Not tested', '未测')} {missing}</span>}
+      {!!unverified && <span className="ms-2 text-xs text-warn">{t('Unverified', '未核实')} {unverified}</span>}
+      {!!failed && <span className="ms-2 text-xs text-bad">{t('Failed', '未通过')} {failed}</span>}
     </summary>
     <div className="mt-3 grid min-w-0 gap-2">
       {plan?.unavailable && <p className="text-warn">
         {t('The checks could not be reliably mapped to the requirements.', '本次未能核实要求与用例的对应关系。')}
       </p>}
-      {pending && <ul className="grid list-disc gap-1 ps-5">
-        {plan.requirements.map((row, index) => <li key={index}>{row.requirement}</li>)}
+      {complete && pending && <ul className="grid list-disc gap-1 ps-5">
+        {plan.requirements.map((row, index) => <li key={index}>
+          <RequirementSource item={row} />
+          <p className="whitespace-pre-wrap">{row.requirement}</p>
+        </li>)}
       </ul>}
       {!!coverage.length && <>
         <p className="text-xs text-muted">{t(
-          'Numbers follow the experiment list. Results apply to each linked case as a whole. One case can test several requirements.',
-          '编号对应「实验与评测」中的用例。判定以整条用例为单位，一条用例可以核对多项要求。',
+          'Open a case to see the recorded grades and evidence.',
+          '点击用例可查看对应判定与依据。',
         )}</p>
         <ul className="grid min-w-0">{coverage.map((row, index) => <Requirement row={row} run={run} key={index} />)}</ul>
       </>}

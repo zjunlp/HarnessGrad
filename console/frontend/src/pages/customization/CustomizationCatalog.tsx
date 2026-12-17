@@ -4,6 +4,7 @@ import Select, { SelectChevron } from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import type { CatalogEntry, Harness, Origin } from '../../../../../customization/contract';
 import { componentKinds } from '../../../../../customization/src/component-contract';
+import { supportsHarness } from '../../../../../customization/src/component-selection';
 import { catalogPlugin, componentLabel, componentUsage, groupComponents, harnessLimit, matchesComponent, requiredHarness } from './componentTypes';
 import { Dependencies } from './ImportInventoryView';
 import PluginHeading from './PluginHeading';
@@ -48,7 +49,7 @@ export default function CustomizationCatalog({ entries, harness }: { entries: Ca
   const [kind, setKind] = useState('');
   const rows = entries.filter(entry => matchesComponent(entry, kind, filter, t));
   const groups = groupComponents(rows, catalogPlugin, entry => entry.catalogGroup ?? '');
-  const available = entries.filter(entry => (requiredHarness(entry.component) ?? harness) === harness);
+  const available = entries.filter(entry => supportsHarness(entry.component, harness));
   return <Popover id="customization-catalog" open={open} onOpenChange={setOpen}
     width={408} maxHeight={434} align="end" anchorClassName="btn btn--ghost btn--sm gap-1 rounded-full text-muted"
     panelClassName="text-sm [overflow-wrap:anywhere]"
@@ -63,7 +64,7 @@ export default function CustomizationCatalog({ entries, harness }: { entries: Ca
           <ul className="divide-y divide-line">
             {items.map(entry => {
               const required = requiredHarness(entry.component);
-              const unavailable = required && required !== harness;
+              const unavailable = !supportsHarness(entry.component, harness);
               return <li key={entry.id} data-component={entry.id} data-kind={entry.component?.kind ?? 'skill'}
                 data-compatible={!unavailable} className="grid min-w-0 gap-1 py-3 data-[compatible=false]:text-muted">
                 <div className="flex flex-wrap items-baseline gap-x-2">

@@ -21,7 +21,8 @@ const { module: { CustomizationContrasts } } = await runnerImport<typeof import(
             const version = { id: 'labels/route@1', name: 'route', historical: true,
               plugin: { name: 'Dispatch', version: '1.0' } };
             const catalog = query.get('includeHistory') === '1' ? [version] : [];
-            return { data: { actor: 'fake', available: true, catalog } };
+            const harnesses = [{ id: 'codex', versions: ['test'] }, { id: 'opencode', versions: ['2.5.1'] }];
+            return { data: { actor: 'fake', available: true, harnesses, catalog } };
           }`;
       },
     }],
@@ -52,6 +53,15 @@ test('a single installed component keeps the retry action on catalog failure', (
   assert.match(html, /Could not load the component catalog/);
   assert.match(html, /Reload component catalog/);
   assert.match(html, /type="submit" disabled/);
+});
+
+test('component comparisons require the original harness version even when a newer one is installed', () => {
+  const html = render('full', undefined, { harness: 'opencode', harnessVersion: '2.5.0' });
+  assert.match(html, /Restore OpenCode 2\.5\.0/);
+  assert.match(html, /Recheck installed versions/);
+  assert.match(html, /type="submit" disabled/);
+  const restored = render('full', undefined, { harness: 'opencode', harnessVersion: '2.5.1' });
+  assert.doesNotMatch(restored, /Restore OpenCode/);
 });
 
 test('a replay links to both answers and separates instruction loading from invocation outcomes', () => {

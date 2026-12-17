@@ -1,6 +1,11 @@
 import type { CatalogEntry, Harness, Run, Skill } from '../../../../../customization/contract';
 import type { ComponentKind } from '../../../../../customization/src/component-contract';
+import { componentHarness as requiredHarness, supportsHarness } from '../../../../../customization/src/component-selection.ts';
+import { mcpPaths } from '../../../../../customization/src/harness.ts';
 import type { PluginSource } from '../../../../../customization/src/plugin-contract';
+import { harnessName, isHarness, legacyHarness } from './answerHarness.ts';
+
+export { requiredHarness };
 
 type Translate = (en: string, zh: string) => string;
 
@@ -8,10 +13,18 @@ export function components(run: Run) {
   return run.skills ?? (run.skill ? [run.skill] : []);
 }
 
-export function deliveryConfigs(run: Run) {
+export function deliveryConfigPaths(run: Run) {
   if (run.stage !== 'ready' || !run.downloadUrl) return [];
+  const harness = run.harness ?? legacyHarness;
   const kinds = new Set(components(run).map(item => item.kind));
-  return [...(kinds.has('instruction') ? ['AGENTS.md'] : []), ...(kinds.has('mcp') ? ['codex-mcp.toml'] : [])];
+  return [
+    ...(kinds.has('instruction') ? [{ archive: 'AGENTS.md', project: 'AGENTS.md' }] : []),
+    ...(kinds.has('mcp') && isHarness(harness) ? [mcpPaths(harness)] : []),
+  ];
+}
+
+export function deliveryConfigs(run: Run) {
+  return deliveryConfigPaths(run).map(item => item.archive);
 }
 
 // Interpret a recorded name only against its own revision. A tool's SKILL.md
@@ -46,15 +59,9 @@ export function componentUsage(kind: ComponentKind = 'skill', t: Translate) {
     reference: t('Consult the reference file as needed.', '按需查阅资料文件。'),
     template: t('Use the template file to format the output.', '按模板文件组织输出。'),
     tool: t('Run the Python script as needed.', '按需运行 Python 脚本。'),
-    mcp: t('Codex only. The local stdio server in codex-mcp.toml requires Linux, Bubblewrap and the Python 3 standard library.',
-      '仅支持 Codex。codex-mcp.toml 中的本地服务通过标准输入输出通信，需要 Linux、Bubblewrap 和 Python 3 标准库。'),
+    mcp: t('The local MCP server uses stdio and requires Linux, Bubblewrap and the Python 3 standard library.',
+      '本地 MCP 服务通过标准输入输出通信，需要 Linux、Bubblewrap 和 Python 3 标准库。'),
   }[kind];
-}
-
-export const harnessName = (harness: Harness) => harness === 'pi' ? 'Pi' : 'Codex';
-
-export function requiredHarness(component?: CatalogEntry['component']) {
-  return component?.kind === 'mcp' ? 'codex' : component?.runtime?.harness;
 }
 
 export function harnessLimit(component: CatalogEntry['component'], t: Translate) {
@@ -63,10 +70,7 @@ export function harnessLimit(component: CatalogEntry['component'], t: Translate)
 }
 
 export function incompatibleWith(skills: Skill[], harness: Harness) {
-  return skills.find(skill => {
-    const required = requiredHarness(skill);
-    return required && required !== harness;
-  });
+  return skills.find(skill => !supportsHarness(skill, harness));
 }
 
 // RegistryEntry.kind describes the import source (GitHub, ZIP, etc.). Only

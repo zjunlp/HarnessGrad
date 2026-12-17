@@ -2,6 +2,7 @@
 
 import http.client
 import os
+import select
 import socket
 
 
@@ -26,6 +27,14 @@ def dispatch(handler, path: str, query: str = ""):
             headers["Content-Type"] = "application/json"
         target = f"{path}?{query}" if query else path
         connection.request(handler.command, target, body=data, headers=headers)
+        if handler.command == "POST" and path.endswith("/regrade"):
+            # A rescore belongs to the requesting client. Close the local
+            # socket on a browser disconnect so the grader can stop promptly.
+            waiter = select.poll()
+            waiter.register(connection.sock, select.POLLIN)
+            waiter.register(handler.connection, select.POLLRDHUP)
+            if any(fd == handler.connection.fileno() for fd, _ in waiter.poll()):
+                return
         with connection.getresponse() as response:
             kind = response.getheader("Content-Type", "application/json")
             if kind.startswith(("application/octet-stream", "application/zip")):

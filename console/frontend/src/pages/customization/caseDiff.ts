@@ -7,7 +7,8 @@ export function caseAnswer(answer?: Answer, task?: FileTask): Answer | undefined
   if (!answer || !task || !answer.artifacts) return answer;
   const { artifacts, extraArtifactCount = 0 } = answer;
   const names = Object.keys(artifacts);
-  const requested = names.filter(name => Object.hasOwn(task.outputs, name));
+  const allowed = new Set(task.deliverables ?? Object.keys(task.outputs));
+  const requested = names.filter(name => allowed.has(name));
   return {
     ...answer,
     artifacts: Object.fromEntries(requested.map(name => [name, artifacts[name]])),
@@ -29,7 +30,7 @@ export function previewImage(path: string, value: string) {
   return type && 'data:image/' + type + ';base64,' + value;
 }
 
-type Cell = { value: string; line?: number };
+type Cell = { value: string; line?: number; truncated?: boolean };
 export type DiffRow = { field?: string; cells: (Cell | undefined)[] };
 
 const maxChars = 128 * 1024;
@@ -74,11 +75,15 @@ function lineRows(values: (string | undefined)[]) {
   let clipped = false;
   const columns = values.map(value => {
     const cells: Cell[] = [];
-    if (value) {
+    if (value !== undefined) {
       for (const match of value.slice(0, maxChars).matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
-        if (!match[0]) break;
+        // An empty answer has a visible EOF. A missing file has no line.
+        if (!match[0] && cells.length) break;
         if (cells.length === maxLines) { clipped = true; break; }
-        cells.push({ value: match[0], line: cells.length + 1 });
+        const cell: Cell = { value: match[0], line: cells.length + 1 };
+        if (value.length > maxChars && match.index + match[0].length === maxChars)
+          cell.truncated = !match[0].endsWith('\n') && (!match[0].endsWith('\r') || value[maxChars] === '\n');
+        cells.push(cell);
       }
       if (value.length > maxChars) clipped = true;
     }

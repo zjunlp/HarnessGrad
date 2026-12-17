@@ -136,7 +136,7 @@ export default function CustomizationLibraryPage() {
     </>}
     {panel && <Drawer open id="customization-library-panel" onClose={close} closeLabel={t('Close', '关闭')}
       labelledBy="customization-library-heading" header={<h2 id="customization-library-heading">{panel === 'manage' ? manage : panel.name}</h2>}>
-      {panel === 'manage' ? <RegistryPanel runId={run || undefined} /> :
+      {panel === 'manage' ? <RegistryPanel runId={run || undefined} harness={history.data?.find(row => row.id === run)?.harness} /> :
         <div className="grid min-w-0 gap-3 text-sm [overflow-wrap:anywhere]">
           <p>{panel.description}</p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">

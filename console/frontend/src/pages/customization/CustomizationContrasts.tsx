@@ -7,9 +7,11 @@ import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import { ContrastResults } from './ContrastResults';
 import { catalogPlugin, componentLabel, components } from './componentTypes';
+import { legacyHarness, runHarnessLabel } from './answerHarness';
 import { contrastInput, contrastPlan, replacements } from './contrastInput';
 import { ContrastPreview, useContrastPreview } from './ContrastPreview';
 import { beginSubmission, completeSubmission, type Submission } from './customizationOperations';
+import { thinkingIssue } from './modelThinking';
 import { catalogChanged, problem, projectStatusPath, runHref, runsPath, settingsSaved } from './service';
 
 type Props = { run: Run; onCreated: (run: Run) => void };
@@ -41,13 +43,18 @@ function NewContrast({ run, onCreated }: Props) {
   const loading = status.loading || status.refreshing;
   const unavailable = rows.find(row => row.unavailable)?.unavailable;
   const plan = contrastPlan(items, edits, prune, status.data?.catalog);
+  const harness = run.harness ?? legacyHarness;
+  const missing = status.data?.harnesses && !status.data.harnesses.some(
+    row => row.id === harness && row.versions.includes(run.harnessVersion));
   const issue = status.error ? problem(status.error, t('Could not load the component catalog.', '无法读取组件目录。'))
     : unavailable ? t(`${unavailable} is no longer available. Choose another action.`, `${unavailable} 已不可用，请重新选择。`)
     : plan.empty ? t('Keep at least one component.', '请保留至少一个组件。')
     : plan.conflict ? t(`Pruning would also remove ${plan.conflict}. Choose one action.`, `清理会移除待替换的 ${plan.conflict}，请保留一种操作。`)
     : plan.dependent ? t(`${plan.dependent} requires ${plan.dependency}.`, `${plan.dependent} 依赖 ${plan.dependency}，请一并移除或保留依赖。`)
     : status.data && !status.data.available ? status.data.problem || t('Service unavailable.', '定制服务不可用。')
-    : status.data && status.data.actor !== run.actor ? t('Restore the original answering model.', '请先恢复原来的答题模型。') : '';
+    : missing ? t(`Restore ${runHarnessLabel(run)} to compare components.`, `请先恢复 ${runHarnessLabel(run)}，再对照组件。`)
+    : status.data && status.data.actor !== run.actor ? t('Restore the original answering model.', '请先恢复原来的答题模型。')
+    : status.data && thinkingIssue(status.data, harness, t, run);
   const input = contrastInput(run, plan.variant);
   const preview = useContrastPreview(input, !loading && !issue && edits.size ? status.data : undefined);
   if (items.length < 2 && !rows[0]?.options.length && !edits.size && !status.error && !loading) return null;
@@ -122,9 +129,9 @@ function NewContrast({ run, onCreated }: Props) {
         {t('Remove newly unused tools and services', '同时移除不再被引用的工具和服务')} {plan.orphans.join(t(', ', '、'))}
       </label>}
       {loading && <p className="text-xs text-muted" role="status">{t('Checking available versions…', '正在核对可用版本…')}</p>}
-      {(status.error || error || unavailable || preview.error) && <button type="button" className="btn btn--sm justify-self-start"
+      {(status.error || error || unavailable || missing || preview.error) && <button type="button" className="btn btn--sm justify-self-start"
         disabled={pending || loading} onClick={() => { setError(''); status.refresh(); }}>
-        {t('Reload component catalog', '重新加载组件目录')}</button>}
+        {missing ? t('Recheck installed versions', '重新检查已安装版本') : t('Reload component catalog', '重新加载组件目录')}</button>}
       {(issue || error) && <p className="text-bad" role="alert">{issue || error}</p>}
       <ContrastPreview preview={preview} />
       <button className="btn btn--primary justify-self-start" type="submit" disabled={disabled}>

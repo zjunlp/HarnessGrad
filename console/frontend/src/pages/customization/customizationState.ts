@@ -5,6 +5,10 @@ export const finished = (stage: Stage) => stage === 'ready' || stage === 'unchan
 
 export const canResume = (run: Run) => run.resumable === true && (run.stage === 'paused' || run.stage === 'failed');
 
+export const needsCriteriaReview = (run?: Run) => run?.stage === 'waiting' && !!run.conversation?.messages.some(
+  item => item.checkCriteria && item.revision === run.conversation?.revision,
+);
+
 type RunEventState = { run: Run; sequence: number };
 
 export function applyRunEvent(frame: unknown, id: string, previous?: RunEventState): RunEventState | undefined {
@@ -31,6 +35,18 @@ export function newest(current?: Run, next?: Run) {
   if (current.id !== next.id) return current;
   if (next.updatedAt !== current.updatedAt) return next.updatedAt > current.updatedAt ? next : current;
   if (next.activities.length !== current.activities.length) return next.activities.length > current.activities.length ? next : current;
+  // Two receipts can share a millisecond. A delayed stream frame must not
+  // undo a message or an already confirmed hand-off to the next run.
+  const previousMessages = current.conversation?.messages ?? [];
+  const messages = next.conversation?.messages ?? [];
+  if (messages.length !== previousMessages.length) return messages.length > previousMessages.length ? next : current;
+  if (!!next.conversation?.nextRunId !== !!current.conversation?.nextRunId) return next.conversation?.nextRunId ? next : current;
+  const rank = { received: 0, read: 1, applied: 2, answered: 2 };
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const before = previousMessages[index], after = messages[index];
+    if (before.id === after.id && before.state !== after.state)
+      return rank[before.state] > rank[after.state] ? current : next;
+  }
   if (finished(current.stage) !== finished(next.stage)) return finished(current.stage) ? current : next;
   if (current.stage === 'pausing' && !finished(next.stage)) return current;
   return next;

@@ -2,18 +2,20 @@ import { Fragment, useState } from 'react';
 import Select from '../../components/primitives/Select';
 import { useI18n } from '../../core/preferences';
 import type { Run, Verdict } from '../../../../../customization/contract';
+import { effectiveStatus } from '../../../../../customization/src/assessment-score';
 import { contrastScope, type ComponentObservation, type RepeatSummary } from '../../../../../customization/src/contrast-contract';
 import { caseId, showCase } from './caseLinks';
 import { contrastCases, outcomes, repeatCount, type Contrast, type Outcome } from './contrastView';
 import { Pair } from './CustomizationCases';
+import { MetricChanges, RepeatMeasurements } from './MetricChanges';
 
-function Observation({ names, ms, details, absent, verdict }: {
-  names: string[]; ms?: number; details?: ComponentObservation[]; absent: boolean; verdict?: Verdict;
+function Observation({ names, ms, details, absent, status }: {
+  names: string[]; ms?: number; details?: ComponentObservation[]; absent: boolean; status?: Verdict['status'];
 }) {
   const { t, language } = useI18n();
   return <td className="p-2 align-top">
-    {verdict && <span className="mb-1 block text-xs font-medium">
-      {{ pass: t('Pass', '通过'), fail: t('Fail', '未通过'), uncertain: t('Uncertain', '待确认') }[verdict.status]}
+    {status && <span className="mb-1 block text-xs font-medium">
+      {{ pass: t('Pass', '通过'), fail: t('Fail', '未通过'), uncertain: t('Unverified', '未核实') }[status]}
     </span>}
     {details?.length ? details.map(({ name, access, calls }) => <div key={name}>
       <code>{name}</code>
@@ -44,6 +46,7 @@ function Repeats({ summary, labels }: { summary: RepeatSummary; labels: Record<O
       {t('Identical answers received conflicting grades. Affected pairs count as inconclusive.',
         '同一回答出现不同评分，冲突的对照已计入未判定。')}
     </span>}
+    <RepeatMeasurements metrics={summary.metrics} />
   </div>;
 }
 
@@ -142,13 +145,14 @@ function Report({ run, contrast }: { run: Run; contrast: Contrast }) {
                 {row.scoringConflict ? t('Same answer, conflicting scores', '答案相同，评分不一致') : labels[row.outcome]}
               </td>
               <Observation names={row.before} ms={row.beforeMs} details={row.observations?.before}
-                verdict={row.comparison.originalVerdict}
+                status={effectiveStatus(row.comparison, 'original')}
                 absent={!!report.changes.length && report.changes.every(c => c.action === 'add')} />
               <Observation names={row.after} ms={row.afterMs} details={row.observations?.after}
-                verdict={row.comparison.candidateVerdict} absent={remove} />
+                status={effectiveStatus(row.comparison, 'candidate')} absent={remove} />
             </tr>
-            {row.repeats && <tr><td colSpan={4} className="px-2 pb-3">
-              <Repeats summary={row.repeats} labels={labels} />
+            {(!!row.metrics?.length || row.repeats) && <tr><td colSpan={4} className="px-2 pb-3">
+              <MetricChanges pairs={row.metrics} />
+              {row.repeats && <Repeats summary={row.repeats} labels={labels} />}
             </td></tr>}
             {expanded && <tr><td id={pairId} colSpan={4} className="p-2 pb-4">
               <Pair run={run} row={row.comparison} skills={attempt?.skills} archived

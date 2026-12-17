@@ -8,7 +8,9 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import json
+import socket
 import threading
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -135,6 +137,38 @@ def test_localhost_host_is_accepted_for_ordinary_api(console):
     status, _ = request(console, "POST", "/api/launch/preview", [("Host", "localhost:{port}")] + JSON_HEADERS, b"{}", host=False)
     assert status == 200
     assert console.calls[0][0] == "preview"
+
+
+def test_customization_regrade_proxy_forwards_json_and_cancels_on_disconnect(console, monkeypatch, tmp_path):
+    path = "/api/customization/runs/test/regrade"
+    body = b'{"comparison":1,"reason":"review","scoring":{"criteria":[]}}'
+    headers = [("Content-Type", "application/json"), ("Content-Length", str(len(body)))]
+    # The local service is a socket fixture and never executes a grading program.
+    socket_name = str(tmp_path / "fixture.sock")
+    monkeypatch.setenv("HG_CUSTOMIZATION_SOCKET", socket_name)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(socket_name)
+        listener.listen()
+        listener.settimeout(3)
+        with closing(http.client.HTTPConnection("127.0.0.1", console.httpd.server_port, timeout=3)) as browser:
+            browser.request("POST", path, body, dict(headers))
+            with listener.accept()[0] as upstream:
+                upstream.settimeout(3)
+                received = b""
+                while not received.endswith(body):
+                    chunk = upstream.recv(4096)
+                    assert chunk
+                    received += chunk
+                assert received.startswith(f"POST {path} HTTP/1.1".encode())
+                upstream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+                assert browser.getresponse().read() == b"{}"
+        browser = http.client.HTTPConnection("127.0.0.1", console.httpd.server_port, timeout=3)
+        browser.request("POST", path, body, dict(headers))
+        with listener.accept()[0] as upstream:
+            upstream.settimeout(3)
+            browser.close()
+            while upstream.recv(4096):
+                pass
 
 
 def test_submission_upload_still_requires_numeric_host(console):

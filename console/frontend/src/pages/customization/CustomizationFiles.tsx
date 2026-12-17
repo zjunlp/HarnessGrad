@@ -81,13 +81,13 @@ function RuleFields({ row, id, title, input, busy, update, setError }: {
 }
 
 function FileGroup({ id, busy, kind, rows, update, onReading }: Pick<FileProps, 'id' | 'busy' | 'onReading'> & {
-  kind: keyof FileDraft; rows: FileRow[]; update: (rows: FileRow[]) => void;
+  kind: 'inputs' | 'outputs'; rows: FileRow[]; update: (rows: FileRow[]) => void;
 }) {
   const { t } = useI18n();
   const picker = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
   const input = kind === 'inputs';
-  const title = input ? t('Input files', '输入文件') : t('Expected files', '预期文件');
+  const title = input ? t('Input files', '输入文件') : t('Deliverables', '交付文件');
   const prefix = id + '-' + kind;
   function edit(index: number, patch: Partial<FileRow>) {
     update(rows.map((row, i) => i === index ? { ...row, ...patch } : row));
@@ -115,13 +115,17 @@ function FileGroup({ id, busy, kind, rows, update, onReading }: Pick<FileProps, 
           void read(files);
         }} />
       <button type="button" className="btn btn--sm" id={prefix + '-choose'} disabled={busy} onClick={() => picker.current?.click()}
-        aria-label={t('Choose ', '选择') + title}>{t('Upload', '上传')}</button>
+        aria-label={t('Choose ', '选择') + title}>{input ? t('Upload', '上传') : t('Upload reference', '上传参考')}</button>
+      {!input && <button type="button" className="btn btn--sm" id={prefix + '-declare'} disabled={busy}
+        onClick={() => { setError(''); update([...rows, { name: '', content: '', noReference: true }]); }}>
+        {t('Path only', '仅填路径')}
+      </button>}
       <button type="button" className="btn btn--ghost btn--sm text-accent-ink" id={prefix + '-add'} disabled={busy}
         aria-label={t('Enter ', '手填') + title} onClick={() => { setError(''); update([...rows, { name: '', content: '' }]); }}>
-        {t('Enter', '手填')}
+        {input ? t('Enter', '手填') : t('Enter reference', '手填参考')}
       </button>
     </div>
-    {rows.map(({ name, content, encoding }, i) => <div key={i} className="grid min-w-0 gap-2 border-t border-line pt-2">
+    {rows.map(({ name, content, encoding, noReference }, i) => <div key={i} className="grid min-w-0 gap-2 border-t border-line pt-2">
       <div className="flex min-w-0 items-center gap-1">
         <input type="text" id={prefix + '-name-' + i} className="input min-w-0 flex-1 font-mono text-sm" required
           placeholder={input ? 'input.csv' : 'result.csv'} spellCheck={false} autoComplete="off"
@@ -131,7 +135,8 @@ function FileGroup({ id, busy, kind, rows, update, onReading }: Pick<FileProps, 
           aria-label={t('Remove ', '移除') + (name || title + ' ' + (i + 1))}
           onClick={() => update(rows.filter((_, index) => index !== i))}>×</button>
       </div>
-      {encoding ? <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+      {noReference ? <p className="field__hint">{t('No reference. Use a scoring plan to check the contents.',
+        '未提供参考文件。需要核对内容时可添加评分方案。')}</p> : encoding ? <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
         <span>{t('Binary', '二进制')}  {byteCount(content).toLocaleString()} {t('bytes', '字节')}</span>
         <button type="button" className="text-accent-ink hover:underline" disabled={busy}
           onClick={() => downloadFile(name, content, true)}>{t('Download', '下载')}</button>
@@ -139,7 +144,7 @@ function FileGroup({ id, busy, kind, rows, update, onReading }: Pick<FileProps, 
         spellCheck={false} value={content} readOnly={busy} aria-label={title + ' ' + (i + 1) + t(' contents', ' 内容')}
         placeholder={input ? t('File content', '输入文件的内容') : t('Expected file content', '期望生成的文件内容')}
         onChange={event => edit(i, { content: event.currentTarget.value })} />}
-      <RuleFields row={rows[i]} id={prefix + '-' + i} input={input} title={title + ' ' + (i + 1)}
+      <RuleFields row={rows[i]} id={prefix + '-' + i} input={input || !!noReference} title={title + ' ' + (i + 1)}
         busy={busy} update={patch => edit(i, patch)} setError={setError} />
     </div>)}
     <FieldError>{error}</FieldError>
@@ -159,8 +164,18 @@ export function FileFields({ id, busy, files, onChange, onReading }: FileProps) 
         {t('Remove files', '移除文件任务')}
       </button>
     </div>
-    <p className="field__hint">{t('Add at least one expected file. Use text, CSV, JSON or binary files such as PNG. Comparison rules stay with the evaluator.',
-      '输入文件选填。至少提供一个预期文件，支持文本、CSV、JSON 和 PNG 等二进制文件。判定方式仅用于评分。')}</p>
+    <p className="field__hint">{t('Add inputs for a written reply, or request files by path. The answering model receives input files and delivery instructions only.',
+      '可只加输入文件并要求正文，也可按路径要求交付文件。答题底座只收到输入和交付要求。')}</p>
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <label htmlFor={id + '-reply'}>{t('Written reply', '回答正文')}</label>
+      <Select id={id + '-reply'} value={files.reply ?? 'auto'} disabled={busy}
+        className="input min-w-0 flex-1" options={[
+          { value: 'auto', label: files.outputs.length ? t('Follow the request', '遵循题面') : t('Required by default', '默认需要正文') },
+          { value: 'required', label: t('Required', '必须提交') },
+          { value: 'optional', label: t('Optional', '可选') },
+          { value: 'forbidden', label: t('Files only', '仅交文件，禁止正文') },
+        ]} onValueChange={value => onChange({ ...files, reply: value === 'auto' ? undefined : value as FileTask['reply'] })} />
+    </div>
     <div className="customization-file-columns">
       {(['inputs', 'outputs'] as const).map(kind => <FileGroup key={kind} id={id} busy={busy} kind={kind}
         rows={files[kind]} onReading={onReading} update={rows => onChange({ ...files, [kind]: rows })} />)}

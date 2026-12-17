@@ -51,6 +51,9 @@ const messages: Record<string, string> = {
   '请检查模型协议和地址。请用公网 HTTPS 域名或明确指定本机回环地址。': 'Check the protocol and URL. Use a public HTTPS domain or a loopback address.',
   '首次配置或更换模型服务地址时，请填写相应的 API 密钥。': 'Enter the API key for this model URL.',
   '请选择定制模型的请求协议。': 'Choose the API protocol for the customization model.',
+  '请选择当前定制模型和协议支持的思考强度。': 'Choose a thinking level supported by the customization model and protocol.',
+  '请选择当前答题模型支持的思考强度。': 'Choose a thinking level supported by the answer model.',
+  '请选择当前模型和请求协议支持的思考强度。': 'Choose a thinking level supported by this model and protocol.',
   '请检查设置字段。': 'Check the settings fields.',
 };
 

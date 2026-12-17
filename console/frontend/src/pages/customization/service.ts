@@ -4,6 +4,7 @@ import { usePollingResource } from '../../core/resources';
 import { navigate } from '../../core/navigation';
 import type { Run, Stage } from '../../../../../customization/contract';
 import { applyRunEvent, canResume, finished, newest } from './customizationState';
+import { beginMessage, completeMessage } from './customizationOperations';
 export { finished };
 
 export const customizationHref = '/domain.html';
@@ -51,6 +52,21 @@ function validSnapshot(run: Run, id: string) {
     && Boolean(stageLabel(run.stage, en => en));
 }
 
+export async function postMessageToRun(id: string, text: string, signal: AbortSignal) {
+  const receipt = beginMessage(id, text);
+  const update = await postJson<Run>(runsPath + '/' + encodeURIComponent(id) + '/messages',
+    { operationId: receipt.id, text }, { signal });
+  const delivered = update?.conversation?.messages.some(message => message.runId === id && message.text === text &&
+    (message.id === receipt.id || (update.conversation?.nextRunId && message.state === 'applied')));
+  if (!validSnapshot(update, id) || !delivered) throw new Error('Invalid message receipt');
+  completeMessage(receipt.id);
+  return update;
+}
+
+function observeRun(run: Run) {
+  return !run.conversation?.nextRunId && (!finished(run.stage) || canResume(run) || run.stage === 'waiting');
+}
+
 export function useCustomizationRun(id: string, initial?: Run) {
   const path = runsPath + '/' + encodeURIComponent(id);
   const [snapshot, setSnapshot] = useState(initial);
@@ -62,7 +78,7 @@ export function useCustomizationRun(id: string, initial?: Run) {
   // A stream can stall without raising onerror. Reconcile from the durable
   // record even while connected, and notice resumes made in another tab.
   const query = usePollingResource<Run>(path, fallback ? 1800 : 15000, {
-    enabled: !snapshot || !finished(snapshot.stage) || canResume(snapshot),
+    enabled: !snapshot || observeRun(snapshot),
     timeoutMs: 12000,
     load: async (url, signal, { data }) => {
       const fresh = await getJson<Run>(url, { signal, cache: 'no-store' });
@@ -71,13 +87,13 @@ export function useCustomizationRun(id: string, initial?: Run) {
     },
     shouldPoll: (data, error) => {
       const current = newest(data, snapshot);
-      return (!current || !finished(current.stage) || canResume(current))
+      return (!current || observeRun(current))
         && !(error instanceof ApiError && error.status === 404) && (Boolean(current) || !serviceUnavailable(error));
     },
   });
   const run = newest(query.data, snapshot);
   const follow = Boolean(run && !finished(run.stage));
-  const observe = follow || Boolean(run && canResume(run));
+  const observe = Boolean(run && observeRun(run));
   const { refresh } = query;
   useEffect(() => {
     if (!observe) return;
@@ -156,6 +172,11 @@ export function useCustomizationRun(id: string, initial?: Run) {
     }
   }
 
+  async function sendMessage(text: string, signal: AbortSignal) {
+    const update = await postMessageToRun(id, text, signal);
+    setSnapshot(previous => newest(previous, update));
+  }
+
   async function activate() {
     if (!run || activating || run.active || (run.stage !== 'ready' && run.stage !== 'unchanged')) return;
     setActivating(true);
@@ -176,5 +197,6 @@ export function useCustomizationRun(id: string, initial?: Run) {
     }
   }
 
-  return { run, control, pending, controlError, activate, activating, activationError, error: !run || observe ? query.error : null, refresh };
+  return { run, control, pending, controlError, sendMessage, activate, activating, activationError,
+    error: !run || observe ? query.error : null, refresh };
 }

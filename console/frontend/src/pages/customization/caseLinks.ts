@@ -1,14 +1,14 @@
-import type { Comparison, Stage } from '../../../../../customization/contract';
+import type { Comparison, Run, Stage } from '../../../../../customization/contract';
 
 // A paused or interrupted run can resume with the same private cases.
-export function reviewComplete(stage: Stage) {
-  return stage === 'ready' || stage === 'unchanged';
+export function reviewComplete(stage: Stage, space?: Run['acceptance']) {
+  return (stage === 'ready' || stage === 'unchanged') && (!space || space.status === 'completed');
 }
 
-export function visibleCases(stage: Stage, rows: Comparison[] = []) {
+export function visibleCases(stage: Stage, rows: Comparison[] = [], space?: Run['acceptance']) {
   // Check numbers refer to the original list, including any withheld rows.
   return rows.flatMap((row, index) =>
-    row.kind === 'validation' && !reviewComplete(stage) ? [] : [{ row, number: index + 1 }]);
+    row.kind === 'validation' && !reviewComplete(stage, space) ? [] : [{ row, number: index + 1 }]);
 }
 
 export function caseId(number: number, round?: number) {

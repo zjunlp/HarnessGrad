@@ -67,6 +67,16 @@ test('file task equality includes the full expected outputs, independent of key 
   }
 });
 
+test('projected trials with different grading versions never substitute for one another', () => {
+  const grading = { version: 'current', status: 'validated' as const, checks: [], methods: [] };
+  const left = { ...one, grading: { ...grading, version: 'prior' } };
+  const right = { ...two, grading };
+  const [pair] = contrastCases({ ...run, comparisons: [right], attempts: [attempt(left), attempt(right)] }, contrast);
+  assert.equal(pair.comparison.original, undefined);
+  assert.equal(pair.outcome, 'unresolved');
+  assert.deepEqual(pair.metrics, []);
+});
+
 test('same textual answer with contradictory grades stays unresolved even in an older report', () => {
   const [row] = contrastCases({ ...run, attempts: [attempt(one), attempt({ ...two, candidate: one.candidate })] }, contrast);
   assert.ok(row.scoringConflict);
@@ -88,10 +98,10 @@ test('hidden or absent replay rows cannot contribute outcomes, repeat counts or 
 test('revision counts keep missing, disputed, erroneous and withheld trials separate from measured results', () => {
   const second = { ...one, check: { ...check, prompt: 'New probe' } };
   assert.deepEqual(revisionScores({ ...run, comparisons: [one, second, hidden] }, attempt(one, hidden)),
-    { passed: 1, failed: 0, missing: 1, unresolved: 0 });
+    { passed: 1, failed: 0, missing: 1, unresolved: 0, excluded: 0 });
   assert.deepEqual(revisionScores({ ...run, comparisons: [one, one] }, attempt(one)),
-    { passed: 1, failed: 0, missing: 1, unresolved: 0 });
+    { passed: 1, failed: 0, missing: 1, unresolved: 0, excluded: 0 });
   assert.deepEqual(trialScores([one, two, undefined, trial('unknown', 'uncertain'), { ...one, error: 'stopped' },
     trial('baseline', 'pass'), { ...one, review: { status: 'revise', reason: 'incomplete' } }]),
-    { passed: 1, failed: 1, missing: 1, unresolved: 4 });
+    { passed: 1, failed: 1, missing: 1, unresolved: 4, excluded: 0 });
 });

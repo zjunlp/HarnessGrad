@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { Run, Skill, Status } from '../../../../../customization/contract';
+import { thinkingIssue } from './modelThinking.ts';
 
-const { initialInput, startRequest, changeTrial, checkIssue, harnessOptions, baselines, requiredBy, unusedTools } =
+const { initialInput, startRequest, changeTrial, checkIssue, inheritedExpectations, harnessOptions, baselines, requiredBy, unusedTools } =
   await import(new URL('./customizationInput.ts', import.meta.url).href) as typeof import('./customizationInput');
 
 const version = 'test-codex';
@@ -13,6 +14,24 @@ const parent: Run = {
   reference: 'A,1\nB,2', trial: 'B A', expected: 'A B', exact: true,
   validation: { prompt: 'held-out-42', expected: 'private-answer-23', exact: true },
 };
+
+test('a run checks its actual harness and only component comparisons require the recorded thinking levels', () => {
+  const en = (english: string) => english;
+  const config: Status = {
+    harnesses: [], mode: 'live', available: true, example: { goal: '', trial: '' },
+    actor: 'mimo-v2.6-flash', actorThinkingLevel: 'on', planner: 'gpt-6.2-sol', plannerThinkingLevel: 'max',
+  };
+  const replay: Run = { ...parent, actorThinkingLevel: 'on', plannerThinkingLevel: 'max' };
+  assert.match(thinkingIssue(config, 'codex', en) ?? '', /Codex/);
+  assert.equal(thinkingIssue(config, 'pi', en), undefined);
+  assert.equal(thinkingIssue(config, 'opencode', en), undefined);
+  assert.match(thinkingIssue({ ...config, actorThinkingLevel: 'xhigh' }, 'opencode', en) ?? '', /OpenCode/);
+  assert.equal(thinkingIssue(config, 'pi', en, replay), undefined);
+  assert.match(thinkingIssue({ ...config, actorThinkingLevel: 'off' }, 'pi', en, replay) ?? '', /answer model.*On/);
+  assert.match(thinkingIssue({ ...config, plannerThinkingLevel: 'high' }, 'pi', en, replay) ?? '', /customization model.*Maximum/);
+  assert.match(thinkingIssue({ ...config, actorThinkingLevel: 'default' }, 'pi', en, parent) ?? '', /not recorded/);
+  assert.equal(thinkingIssue({ ...config, actorThinkingLevel: 'default' }, 'codex', en), undefined);
+});
 
 test('minimal request contains no implicit test, verdict, reference or private example', () => {
   const input = { ...initialInput({}), goal: parent.goal };
@@ -138,12 +157,19 @@ test('harness installations come from service status, with only installed versio
   const codex = { id: 'codex' as const, versions: [version] };
   assert.deepEqual(harnessOptions(status), []);
   const pi = { id: 'pi' as const, versions: ['1.0', '2.0'] };
+  const opencode = { id: 'opencode' as const, versions: ['2.5.1', '2.5.0'] };
   assert.deepEqual(harnessOptions({ ...status, harnesses: [pi] }), [pi]);
   assert.deepEqual(harnessOptions({ ...status, harnesses: [codex, pi] }), [codex, pi]);
+  assert.deepEqual(harnessOptions({ ...status, harnesses: [pi, opencode] }), [pi, opencode]);
   const edit = { parent: { ...parent, harness: pi.id } };
   const input = initialInput(edit);
   assert.equal(startRequest(input, edit, '2.0', '').harness, 'pi');
   assert.equal(startRequest(input, edit, version, '', 'codex').harness, 'codex');
+  const next = startRequest(input, edit, '2.5.0', '', opencode.id);
+  assert.equal(next.harness, 'opencode');
+  assert.equal(next.harnessVersion, '2.5.0');
+  assert.deepEqual(baselines([{ ...parent, harness: 'pi' }, { ...parent, harness: 'opencode' }],
+    parent, 'opencode', version), [{ ...parent, harness: 'opencode' }]);
 });
 
 const trialFiles = {
@@ -162,10 +188,11 @@ test('file tasks preserve names and line endings and isolate private files from 
   assert.equal(checkIssue(input), undefined);
   const { validation, ...rest } = startRequest(input, edit, '1.0', 'Answer', 'pi');
   assert.deepEqual(validation, prior.validation);
-  assert.deepEqual(rest.fileTask, trialFiles);
+  assert.deepEqual(rest.fileTask, { ...trialFiles, reply: 'required' });
   assert.equal(rest.harness, 'pi');
   assert.equal(rest.harnessVersion, '1.0');
-  assert.ok(!('expected' in rest || 'exact' in rest));
+  assert.equal(rest.expected, parent.expected);
+  assert.equal(rest.exact, parent.exact);
   assert.doesNotMatch(JSON.stringify(rest), /private/);
   const omit = { parent: prior, omitSkill: 'sample', reuseSkill: true };
   const replay = startRequest(initialInput(omit), omit, version, '');
@@ -181,6 +208,66 @@ test('duplicate detection ignores output changes and input order but allows diff
   assert.equal(checkIssue(draft), 'duplicate');
   draft.checks[0].prompt = ' Ｂ  A ';
   assert.equal(checkIssue(draft), undefined);
+});
+
+test('input attachments, blank reference files and paths without reference files are distinct', () => {
+  const fileTask = { inputs: trialFiles.inputs, outputs: {} };
+  const edit = { parent: { ...parent, fileTask } };
+  const input = initialInput(edit);
+  assert.equal(checkIssue(input), undefined);
+  assert.deepEqual(startRequest(input, edit, version, '').fileTask, { ...fileTask, reply: 'required' });
+  const paths = { ...fileTask, deliverables: ['empty.txt', 'result.pdf'], reply: 'forbidden' as const,
+    outputs: { 'empty.txt': '' }, encodings: { 'result.pdf': 'base64' as const } };
+  const request = { parent: { ...parent, fileTask: paths, expected: undefined, exact: undefined, policy: 'specified' as const } };
+  const draft = initialInput(request);
+  assert.equal(draft.files?.outputs[0].noReference, undefined);
+  assert.equal(draft.files?.outputs[1].noReference, true);
+  assert.equal(checkIssue(draft), undefined);
+  assert.deepEqual(startRequest(draft, request, version, '').fileTask, paths);
+  assert.equal(checkIssue({ ...draft, expected: 'text' }), 'reply');
+  draft.files!.outputs[0].noReference = true;
+  assert.equal(checkIssue(draft), 'specified');
+  assert.equal(checkIssue({ ...draft, policy: 'trial' }), undefined);
+  const privateInput = { ...draft, policy: 'independent' as const, checks: [{
+    key: 0, prompt: 'another', files: draft.files, scoring: '', reuseScoring: false, expected: '', exact: false,
+  }] };
+  assert.equal(checkIssue(privateInput), 'incomplete');
+  privateInput.checks[0].files = { ...draft.files!, reply: 'required' };
+  privateInput.checks[0].expected = 'answer';
+  assert.equal(checkIssue(privateInput), undefined);
+  assert.equal(startRequest(privateInput, request, version, '').validation?.expected, 'answer');
+});
+
+test('changing requirements, materials, clarifications or task inputs requires reviewing retained expectations', () => {
+  const edit = { parent: { ...parent, fileTask: trialFiles, hasScoring: true as const }, clarify: true };
+  const draft = initialInput(edit);
+  assert.deepEqual(inheritedExpectations(draft, draft), []);
+  const affected = [
+    { check: undefined, text: true, scoring: true, paths: ['counts.json', 'codes.txt'] },
+    { check: 1, text: true, scoring: false, paths: [] },
+  ];
+  for (const change of [{ goal: 'Descending' }, { reference: '' }, { reply: 'New rule' }])
+    assert.deepEqual(inheritedExpectations(draft, { ...draft, ...change }), affected);
+  assert.deepEqual(inheritedExpectations(draft, { ...draft, goal: 'Descending', policy: 'trial' }), affected.slice(0, 1));
+  const files = { ...draft.files!, inputs: [{ name: 'data/events.csv', content: 'new' }] };
+  assert.deepEqual(inheritedExpectations(draft, { ...draft, files }), affected.slice(0, 1));
+  const trial = { ...draft, ...changeTrial(draft, draft, 'new task') };
+  assert.deepEqual(inheritedExpectations(draft, trial), [{ ...affected[0], text: false, scoring: false }]);
+  const changed = { ...draft.checks[0], prompt: 'updated' };
+  assert.deepEqual(inheritedExpectations(draft, { ...draft, checks: [changed] }), affected.slice(1));
+  assert.deepEqual(inheritedExpectations(draft, { ...draft, checks: [{ ...changed, expected: 'changed' }] }), []);
+});
+
+test('a pending criteria review rechecks retained answers without appending the service question to the goal', () => {
+  const edit = { parent: { ...parent, stage: 'waiting' as const, question: 'Check saved answers',
+    conversation: { revision: 2, messages: [{
+      id: '1', runId: 'old', text: 'Descending', createdAt: 0, state: 'applied' as const, revision: 2, checkCriteria: true,
+    }] } }, clarify: true };
+  const draft = initialInput(edit);
+  assert.equal(inheritedExpectations(draft, draft, true).length, 2);
+  assert.equal(startRequest(draft, edit, version, 'Reply').goal, parent.goal);
+  edit.parent.conversation.revision++;
+  assert.match(startRequest({ ...draft, reply: 'Answer' }, edit, version, 'Reply').goal, /Check saved answers\n\nReply\nAnswer/);
 });
 
 test('file identity uses exact paths and original bytes, including across text and binary modes', () => {
@@ -290,7 +377,7 @@ test('removal respects required dependencies and prunes only newly orphaned tool
   assert.deepEqual(unusedTools(skills, 'b'), []);
 });
 
-const { beginSubmission, completeSubmission, receipts } =
+const { beginSubmission, completeSubmission, receipts, beginRegrade, pendingRegrades, completeRegrade } =
   await import(new URL('./customizationOperations.ts', import.meta.url).href) as typeof import('./customizationOperations');
 
 function tab() {
@@ -331,6 +418,24 @@ test('retry receipts survive reload without persisting prompts, private answers 
   assert.equal(receipts(tab()).length, 0);
 });
 
+test('manual regrade receipts survive reload, stay per run and case and use a new UUID on an explicit repeat', () => {
+  const store = tab();
+  const plan = { criteria: [{ kind: 'text' as const, id: 'secret', requirement: 'hidden', expected: 'criterion' }] };
+  const first = beginRegrade('old', 3, ' Fix spacing ', plan, false, store);
+  assert.equal(beginRegrade('old', 3, 'Fix spacing', plan, false, { ...store }), first);
+  assert.match(first, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.doesNotMatch(store.contents(), /spacing|criterion|secret|hidden/);
+  assert.deepEqual(pendingRegrades('new', 3, store), []);
+  assert.deepEqual(pendingRegrades('old', 2, store), []);
+  const repeat = beginRegrade('old', 3, 'Fix spacing', plan, true, store);
+  assert.notEqual(repeat, first);
+  assert.deepEqual(pendingRegrades('old', 3, store), [repeat, first]);
+  completeRegrade('old', 3, first, store);
+  assert.deepEqual(pendingRegrades('old', 3, store), [repeat]);
+  completeRegrade('old', 3, repeat, store);
+  assert.deepEqual(pendingRegrades('old', 3, store), []);
+});
+
 test('each changed request has its own ID, and explicit new work releases only the matching receipt', () => {
   const store = tab();
   const input = { goal: parent.goal, validation: parent.validation!, fileTask: trialFiles };
@@ -360,6 +465,18 @@ test('delayed reads and unrelated SSE snapshots cannot replace a newer result', 
   assert.equal(newest(done, progress), done);
 });
 
+test('same-tick SSE snapshots cannot roll back message progress or lose a follow-up link', () => {
+  const message = { id: '1', runId: parent.id, text: 'why?', createdAt: 1, state: 'received' as const };
+  const conversation = { revision: 1, messages: [message] };
+  const first = { ...parent, conversation };
+  const read = { ...parent, conversation: { revision: 1, messages: [{ ...message, state: 'read' as const }] } };
+  const next = { ...first, conversation: { ...read.conversation, nextRunId: 'new' } };
+  assert.equal(newest(first, parent), first);
+  assert.equal(newest(first, read), read);
+  assert.equal(newest(read, first), read);
+  assert.equal(newest(next, read), next);
+});
+
 test('the queue clock excludes waiting time for new and resumed jobs', () => {
   const queued: Run = { ...parent, stage: 'queued' };
   assert.equal(elapsedTime(queued, 120000), 0);
@@ -378,7 +495,7 @@ test('queue time, total runtime and an optional deadline are separate after resu
   assert.equal(runClock({ ...limited, stage: 'paused' }, 13000).remaining, undefined);
 });
 
-const { componentLabel, componentUsage, usageLabel, requiredHarness, incompatibleWith, matchesComponent, deliveryConfigs } =
+const { componentLabel, componentUsage, usageLabel, requiredHarness, harnessLimit, incompatibleWith, matchesComponent, deliveryConfigs } =
   await import(new URL('./componentTypes.ts', import.meta.url).href) as typeof import('./componentTypes');
 const zh = (_en: string, text: string) => text;
 const en = (text: string) => text;
@@ -401,15 +518,26 @@ test('catalog and registry distinguish six component types from import sources a
   assert.equal(matchesComponent(entryFile, 'reference', 'table.csv', zh), false);
 });
 
-test('MCP requires Codex and pruning follows only newly orphaned services and tools', () => {
+test('portable MCP services support all targets and explicit runtime restrictions remain binding', () => {
+  const service: Skill = { name: 'local', kind: 'mcp', entry: 'scripts/local.py', summary: '', markdown: '' };
+  assert.equal(requiredHarness(service), undefined);
+  assert.equal(harnessLimit(service, zh), undefined);
+  const targets = [['codex', 'Codex'], ['pi', 'Pi'], ['opencode', 'OpenCode']] as const;
+  for (const [target, label] of targets) {
+    assert.equal(incompatibleWith([service], target), undefined);
+    const pinned = { ...service, runtime: { harness: target } };
+    assert.equal(requiredHarness(pinned), target);
+    assert.equal(harnessLimit(pinned, en), label + ' only');
+    for (const [harness] of targets)
+      assert.equal(incompatibleWith([service, pinned], harness), harness === target ? undefined : pinned);
+  }
+});
+
+test('pruning follows only newly orphaned services and tools', () => {
   const service: Skill = { name: 'local', kind: 'mcp', entry: 'scripts/local.py', summary: '', markdown: '' };
   const source: Skill = { name: 'data', kind: 'reference', entry: 'references/a.csv', summary: '', markdown: '' };
   const consumer: Skill = { name: 'report', summary: '', markdown: '', requires: [{ name: 'local' }, { name: 'data' }] };
   const skills = [consumer, source, service];
-  assert.equal(requiredHarness(service), 'codex');
-  assert.equal(incompatibleWith(skills, 'pi'), service);
-  assert.equal(incompatibleWith(skills, 'codex'), undefined);
-  assert.equal(requiredHarness({ runtime: { harness: 'pi' } }), 'pi');
   assert.deepEqual(unusedTools(skills, consumer.name), ['local']);
   assert.deepEqual(unusedTools([...skills, { ...consumer, name: 'other' }], consumer.name), []);
   assert.deepEqual(requiredBy(skills, service.name), [consumer.name]);
@@ -423,9 +551,14 @@ test('component evidence distinguishes loads, reads and calls and describes conf
   assert.match(usageLabel(mk('tool'), en), /instructions read/);
   assert.match(usageLabel(mk('mcp'), en), /MCP called/);
   assert.equal(usageLabel(undefined, en), 'Component used');
-  assert.match(componentUsage('mcp', zh), /Codex/);
+  assert.match(componentUsage('mcp', zh), /标准输入输出.*Bubblewrap.*Python 3/);
+  assert.match(componentUsage('mcp', en), /stdio.*Bubblewrap.*Python 3/);
+  for (const t of [zh, en]) assert.doesNotMatch(componentUsage('mcp', t), /仅支持|only|codex-mcp/);
   const delivery = { ...parent, skills: [mk('instruction'), mk('instruction'), mk('mcp')], downloadUrl: '/download' };
   assert.deepEqual(deliveryConfigs(delivery), ['AGENTS.md', 'codex-mcp.toml']);
+  assert.deepEqual(deliveryConfigs({ ...delivery, harness: 'codex' }), ['AGENTS.md', 'codex-mcp.toml']);
+  assert.deepEqual(deliveryConfigs({ ...delivery, harness: 'pi' }), ['AGENTS.md', 'pi-mcp.json']);
+  assert.deepEqual(deliveryConfigs({ ...delivery, harness: 'opencode' }), ['AGENTS.md', 'opencode-mcp.json']);
   assert.deepEqual(deliveryConfigs({ ...delivery, stage: 'unchanged' }), []);
   assert.deepEqual(deliveryConfigs({ ...delivery, downloadUrl: undefined }), []);
   assert.deepEqual(deliveryConfigs({ ...parent, skill: mk(undefined), downloadUrl: '/download' }), []);

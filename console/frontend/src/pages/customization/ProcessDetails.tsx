@@ -69,13 +69,13 @@ export function ProcessDetails({ item, items, labels, time, onSelect, onOpen, on
   const version = candidate ? run.attempts?.[candidate - 1] : undefined;
   const archived = item.round ? run.rounds?.[item.round - 1] : undefined;
   const record = caseNo ? (archived ?? run).comparisons?.[caseNo - 1] : undefined;
-  const visible = record && (record.kind !== 'validation' || reviewComplete(run.stage));
+  const space = (archived ?? run).acceptance;
+  const visible = record && (record.kind !== 'validation' || reviewComplete(run.stage, space));
   const sameVersion = item.role === 'original' || !candidate || (archived?.candidate ?? run.selectedAttempt ?? 0) === candidate;
   const reason = step?.detail;
   const action = item.events[0]?.trace;
   const delivery = item.work === 'delivery' || action?.stage === 'packaging';
   const firstByte = item.events.find(e => e.trace?.state === 'receiving')?.trace?.durationMs;
-  const space = (archived ?? run).acceptance;
   const proofs = reviewComplete(run.stage) && space?.status === 'completed'
     ? space.proofs.filter(proof => proof.operationId === item.id) : [];
   const review = step?.reviewId == null ? undefined : run.implementationReviews?.find(row => row.id === step.reviewId);

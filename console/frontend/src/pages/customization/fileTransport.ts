@@ -50,7 +50,8 @@ export function changeFileMode(row: FileRow, kind: FileEvaluator['kind'], input:
   let content = row.content;
   if (binary && !row.encoding) content = encode(new TextEncoder().encode(content));
   if (!binary && row.encoding) content = utf8(decode(content));
-  return { name: row.name, content, encoding: binary ? 'base64' : undefined, evaluator: input ? undefined : { kind } };
+  return { name: row.name, content, encoding: binary ? 'base64' : undefined,
+    ...(row.noReference && { noReference: true }), evaluator: input || row.noReference ? undefined : { kind } };
 }
 
 export function byteCount(base64: string) {

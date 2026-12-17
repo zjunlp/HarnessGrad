@@ -1,13 +1,13 @@
-import { removedComponents } from '../../../../../customization/src/component-selection.ts';
+import { removedComponents, supportsHarness } from '../../../../../customization/src/component-selection.ts';
 import type { CatalogEntry, Component, Harness, Run, StartRequest } from '../../../../../customization/contract';
 import type { Variant } from '../../../../../customization/src/contrast-contract';
+import { legacyHarness } from './answerHarness.ts';
 
-export function replacements(component: Component, catalog: CatalogEntry[], harness: Harness = 'codex') {
+export function replacements(component: Component, catalog: CatalogEntry[], harness: Harness = legacyHarness) {
   return catalog.filter(entry => {
     const kind = entry.component?.kind ?? 'skill';
-    const required = kind === 'mcp' ? 'codex' : entry.component?.runtime?.harness;
     return entry.name === component.name && kind === (component.kind ?? 'skill') &&
-      entry.id !== component.origin?.id && (!required || required === harness);
+      entry.id !== component.origin?.id && supportsHarness(entry.component, harness);
   });
 }
 

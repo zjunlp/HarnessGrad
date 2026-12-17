@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { RunSummary } from '../../../../../customization/contract';
-import type { KnowledgeItem, KnowledgeKind } from '../../../../../customization/src/knowledge-contract';
+import type { KnowledgeItem, KnowledgeKind, RetiredKnowledge } from '../../../../../customization/src/knowledge-contract';
 import { knowledgeFindings } from '../../../../../customization/src/knowledge-contract';
 import Select from '../../components/primitives/Select';
 import { postJson } from '../../core/http';
@@ -8,6 +8,7 @@ import { useI18n } from '../../core/preferences';
 import { useResource } from '../../core/resources';
 import { problem, runHref, runsPath } from './service';
 import { KnowledgeAssessment, KnowledgeFlags, findingLabel } from './KnowledgeAssessment';
+import { KnowledgeSharing, RetiredReceipts } from './KnowledgeSharing';
 
 const path = '/api/customization/knowledge';
 const itemPath = (item: KnowledgeItem) => path + '/' + encodeURIComponent(item.id);
@@ -102,7 +103,7 @@ function Content({ item }: { item: KnowledgeItem }) {
     <p className="whitespace-pre-wrap">{item.body}</p>
     <p className="text-xs text-muted">{item.appliesTo === 'general'
       ? t('Independent of project rules', '与业务规则无关')
-      : t('Review after a change in requirements or sources', '需求或资料变化后需复核')}
+      : t('Review after a change in requirements, sources or grading for the same example', '需求、资料或同一试用的期望和判据变化后需复核')}
       {item.reviewedAt && ' / ' + t('Reviewed', '已复核') + ' ' + new Date(item.reviewedAt).toLocaleString()}</p>
     {item.script && <section className="grid min-w-0 gap-2">
       <button type="button" className={small + ' justify-self-start'} aria-expanded={show} onClick={() => setShow(!show)}>
@@ -184,7 +185,7 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const url = runId && !all ? path + '/project/' + encodeURIComponent(runId) : path;
-  const result = useResource<{ projectId?: string; items: KnowledgeItem[] }>(url);
+  const result = useResource<{ projectId?: string; items: KnowledgeItem[]; retired?: RetiredKnowledge[] }>(url);
   const needle = query.trim().toLowerCase();
   const items = (result.data?.items ?? []).filter(item =>
     [item.title, item.body, item.basis].some(value => value.toLowerCase().includes(needle)) &&
@@ -257,13 +258,8 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
         const version = { version: item.version };
         const scope = { ...version, runId: item.scopeRunId };
         const controls = {
-          share: {
-            text: item.shared ? t('Other projects will lose access and permission to execute.', '撤回后，其他项目将失去读取和执行权限。已读取的内容无法收回。')
-              : t('Share this version, including any script, across local projects? Each project must authorize execution separately.',
-                '确认已去除敏感信息，并向本机所有项目共享此版本的正文、依据与附带脚本？每个项目需单独授权执行。'),
-            label: item.shared ? t('Revoke', '确认撤回') : t('Share', '确认共享'), body: { ...version, shared: !item.shared },
-          },
-          delete: { text: t('Permanently delete this entry and all versions?', '永久删除该条目和全部历史版本？'),
+          delete: { text: t('Delete the text and scripts of every version and revoke access? Each project keeps its usage records and feedback.',
+            '永久删除全部版本的正文、依据和脚本并撤回共享？每个项目仍会保留各自的使用记录与反馈。'),
             label: t('Confirm deletion', '确认删除'), body: version },
           authorize: {
             text: item.authorized ? t('Disable this script in this project?', '禁止本项目继续执行此版本的脚本？')
@@ -272,7 +268,7 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
             label: item.authorized ? t('Disable', '确认禁用') : t('Allow execution', '确认授权'),
             body: { ...scope, enabled: !item.authorized },
           },
-          confirm: { text: t('Confirm this version still applies to the selected project rules?', '确认该版本适用于所选运行的需求和资料？'),
+          confirm: { text: t('Have you checked the current requirements, sources and grading rules for this version?', '已确认该版本适用于所选运行的需求、资料和评分要求？'),
             label: t('Confirm', '确认适用'), body: { ...scope, enabled: true } },
           invalidate: { text: foreign ? t('Disable this entry here?', '在当前项目中停用这条共享内容？')
               : t('Disable this entry and withdraw any sharing?', '停用此条目并撤回已有共享？'),
@@ -290,7 +286,7 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
                 ? t('Review needed', '待复核') : t('Inactive', '已失效')}</span>}
               <KnowledgeFlags item={item} />
               <span className={item.shared ? 'text-accent-ink' : ''}>{foreign ? t('From another project', '其他项目共享')
-                : item.shared ? t('Shared across projects', '已跨项目共享') : t('Project only', '仅本项目')}</span>
+                : item.shared ? t('Shared with selected projects', '已与指定项目共享') : t('Project only', '仅本项目')}</span>
             </span>
           </summary>
           <div className="mt-3 grid min-w-0 gap-3">
@@ -312,13 +308,14 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
               {!foreign && <>
                 <button type="button" className={small} disabled={busy || !item.body} onClick={() => choose('edit')}>{t('Edit', '修订')}</button>
                 <button type="button" className={small} disabled={busy || !item.shared && (!item.body || item.state !== 'active')} onClick={() => choose('share')}>
-                  {item.shared ? t('Revoke sharing', '撤回共享') : t('Share across projects', '跨项目共享')}</button>
+                  {item.shared ? t('Manage access', '管理共享') : t('Share with a project', '共享到指定项目')}</button>
                 {item.version > 1 && <button type="button" className={small} disabled={busy} onClick={() => choose('versions')}>
                   {t('Version history', '历史版本')}</button>}
                 <button type="button" className={small + ' ms-auto text-bad'} disabled={busy} onClick={() => choose('delete')}>{t('Delete', '删除')}</button>
               </>}
             </div>
               : selected === 'edit' ? <Editor item={item} save={save} cancel={reset} busy={busy} />
+              : selected === 'share' ? <KnowledgeSharing item={item} url={url} save={save} cancel={reset} busy={busy} />
               : selected === 'test' ? <TestMethod item={item} save={save} cancel={reset} busy={busy} />
               : <>
                 {selected === 'versions' ? <Versions item={item} /> : <p>{control?.text}</p>}
@@ -336,5 +333,7 @@ export default function KnowledgePanel({ runId }: { runId?: string }) {
           </div>
         </details>;
       })}
+    {runId && !all && result.data?.retired &&
+      <RetiredReceipts receipts={result.data.retired} runId={runId} save={save} busy={busy || !!action || creating} />}
   </div>;
 }

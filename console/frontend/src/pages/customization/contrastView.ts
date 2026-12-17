@@ -1,5 +1,6 @@
 import type { Attempt, Comparison, Run } from '../../../../../customization/contract';
-import { comparisonOutcome, type ContrastReport } from '../../../../../customization/src/contrast-contract.ts';
+import { comparisonOutcome, metricPairs, type ContrastReport } from '../../../../../customization/src/contrast-contract.ts';
+import { invalidFor, score } from '../../../../../customization/src/assessment-score.ts';
 import { reviewComplete } from './caseLinks.ts';
 
 export type Contrast = NonNullable<Run['contrasts']>[number];
@@ -20,7 +21,10 @@ export function publicTrial(attempt: Attempt | undefined, trials: Comparison[], 
   const records = attempt?.comparisons;
   if (!records) return;
   const { check } = trials[index];
-  const matches = (item?: Comparison) => item?.kind === 'development' && equalValue(item.check, check);
+  // Executable scoring plans are omitted from Console snapshots. Their
+  // recorded versions must still agree before pairing two saved answers.
+  const matches = (item?: Comparison) => item?.kind === 'development' && equalValue(item.check, check)
+    && item.grading?.version === trials[index].grading?.version;
   if (matches(records[index])) return records[index];
   // Older runs may have extra, withheld cases. Never guess between duplicate matches.
   const matching = records.filter(matches);
@@ -30,7 +34,7 @@ export function publicTrial(attempt: Attempt | undefined, trials: Comparison[], 
 export type ContrastCase = ContrastReport['checks'][number] & { comparison: Comparison };
 
 export function contrastCases(run: Run, { candidate, report }: Contrast): ContrastCase[] {
-  const released = reviewComplete(run.stage);
+  const released = reviewComplete(run.stage, run.acceptance);
   const current = run.comparisons ?? [];
   const trials = report.control ? current.filter(row => row.kind === 'development') : current;
   return report.checks.flatMap<ContrastCase>(item => {
@@ -45,6 +49,8 @@ export function contrastCases(run: Run, { candidate, report }: Contrast): Contra
     const right = publicTrial(run.attempts?.[candidate - 1], trials, index);
     const comparison: Comparison = {
       kind: trial.kind, source: trial.source, check: trial.check, review: trial.review,
+      grading: right?.grading,
+      reassessment: right?.reassessment && { ...right.reassessment, original: left?.reassessment?.candidate },
       original: left?.candidate, originalVerdict: left?.candidateVerdict,
       candidate: right?.candidate, candidateVerdict: right?.candidateVerdict,
       error: left?.error ?? right?.error,
@@ -53,6 +59,7 @@ export function contrastCases(run: Run, { candidate, report }: Contrast): Contra
     const scoringConflict = item.scoringConflict || verified === 'conflict';
     return [{
       ...item, comparison, scoringConflict,
+      metrics: metricPairs(comparison),
       outcome: !scoringConflict && verified === item.outcome ? item.outcome : 'unresolved',
       before: comparison.original ? item.before : [], after: comparison.candidate ? item.after : [],
       beforeMs: comparison.original?.durationMs, afterMs: comparison.candidate?.durationMs,
@@ -68,17 +75,19 @@ export function repeatCount(values: Record<Outcome, number>) {
   return outcomes.reduce((sum, outcome) => sum + values[outcome], 0);
 }
 
-export function trialScores(rows: (Comparison | undefined)[]) {
-  let passed = 0, failed = 0, unresolved = 0, missing = 0;
+export function trialScores(rows: (Comparison | undefined)[], side: 'original' | 'candidate' = 'candidate') {
+  let passed = 0, failed = 0, unresolved = 0, missing = 0, excluded = 0;
   for (const row of rows) {
+    const status = row && score(row, side === 'original' ? row.originalVerdict : row.candidateVerdict);
     if (row?.error || row?.review && !['accept', 'overlap'].includes(row.review.status)) unresolved++;
-    else if (!row?.candidate) missing++;
-    else if (comparisonOutcome(row) === 'conflict') unresolved++;
-    else if (row.candidateVerdict?.status === 'pass') passed++;
-    else if (row.candidateVerdict?.status === 'fail') failed++;
+    else if (!row?.[side]) missing++;
+    else if (invalidFor(row)) excluded++;
+    else if (row.reassessment?.outcome === 'unresolved' || comparisonOutcome(row) === 'conflict') unresolved++;
+    else if (status === 'pass') passed++;
+    else if (status === 'fail') failed++;
     else unresolved++;
   }
-  return { passed, failed, unresolved, missing };
+  return { passed, failed, unresolved, missing, excluded };
 }
 
 export function revisionScores(run: Run, attempt: Attempt) {

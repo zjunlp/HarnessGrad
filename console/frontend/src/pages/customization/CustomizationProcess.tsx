@@ -8,6 +8,7 @@ import { ProcessDetails, type Inspect } from './ProcessDetails';
 import { busy, executionTotals, processItems, processText, type ProcessItem } from './processView';
 import { activityLabels, type ProcessLabels } from './processLabels';
 import { finished } from './customizationState';
+import { runHarnessLabel } from './answerHarness';
 
 function LiveStatus({ run, items, labels, onSelect }: {
   run: Run; items: ProcessItem[]; labels: ProcessLabels; onSelect: (item: ProcessItem) => void;
@@ -67,7 +68,7 @@ export function Resources({ run }: { run: Run }) {
     <div className="mt-3 overflow-x-auto">
       <table className="hg-usage w-full text-end text-xs tabular-nums">
         <thead><tr><th>{t('Work', '工作')}</th><th>{t('Recorded time', '已记录用时')}</th>
-          <th>{t('Pi calls', 'Pi 调用')}</th><th>{t('Input tokens', '输入 token')}</th><th>{t('Output tokens', '输出 token')}</th>
+          <th>{t('Customization model calls', '定制模型调用')}</th><th>{t('Input tokens', '输入 token')}</th><th>{t('Output tokens', '输出 token')}</th>
         </tr></thead>
         <tbody>{(Object.keys(labels.works) as Work[]).map(work => {
           const usage = run.usageByWork?.[work];
@@ -77,19 +78,19 @@ export function Resources({ run }: { run: Run }) {
             <td>{timing ? labels.duration(timing.ms) : '—'}</td>
             <td>{fmt(usage?.calls)}</td><td>{fmt(usage?.input)}</td><td>{fmt(usage?.output)}</td></tr>;
         })}
-        {run.usage && <tr><th>{t('All Pi calls', 'Pi 合计')}</th><td>—</td><td>{fmt(run.usage.calls)}</td>
+        {run.usage && <tr><th>{t('Total', '合计')}</th><td>—</td><td>{fmt(run.usage.calls)}</td>
           <td>{fmt(run.usage.input)}</td><td>{fmt(run.usage.output)}</td></tr>}
         </tbody>
       </table>
     </div>
     <p className="mt-2 flex flex-wrap gap-4 text-xs">
-      {!!requests.length && <span>{t('Answer model requests', '答题模型请求')} {requests.length}</span>}
+      {!!requests.length && <span>{runHarnessLabel(run)} · {t('Answer model requests', '答题模型请求')} {requests.length}</span>}
       {!!run.steps?.length && <span>{t('Main agent tools', '主 Agent 工具调用')} {run.steps.length}</span>}
       {!!errors.length && <span>{t('Failed operations', '失败操作')} {errors.length}</span>}
       {!!rejected.length && <span>{t('Checks returned', '退回核对')} {rejected.length}</span>}
     </p>
-    <p className="mt-2 text-xs text-muted">{t('Time covers recorded operations. Concurrent work may overlap across categories. Pi totals exclude the answering harness. Dashes mean no measurement.',
-      '只统计记录了起止时间的操作。不同工作可以并行。Pi 用量不含答题底座，横线表示未记录。')}</p>
+    <p className="mt-2 text-xs text-muted">{t('Operations can overlap. Calls and tokens cover only the customization model. Dashes mean no measurement.',
+      '不同操作可以并行。调用次数和 token 只统计定制模型，横线表示未记录。')}</p>
   </details>;
 }
 
