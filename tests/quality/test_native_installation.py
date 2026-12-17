@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import struct
 import tarfile
 import tempfile
@@ -11,13 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from eval.containers import external_runtime
 from harnessgrad.cli import main
 from harnessgrad.execution.python_runtime import python_artifacts
 from tools import install_harness
 from tools.harness_setup import install_omp_harness as omp
 from tools.harness_setup import install_opencode_harness as opencode
 from tools.harness_setup import install_pi_harness as pi
-from tools.harness_setup import native_release
+from tools.harness_setup import native_release, runtime_receipt
 
 
 def _archive(files):
@@ -67,10 +69,12 @@ def native(request, monkeypatch):
     monkeypatch.setattr(native_release, "_github_json", lambda *_: pytest.fail("unexpected GitHub request"))
     # Production runtime admission excludes /tmp, /var/tmp and the checkout.
     with tempfile.TemporaryDirectory(prefix="hg-native-", dir=Path.home()) as directory:
-        root = Path(directory)
+        root = Path(directory) / "store"
+        monkeypatch.setenv("HG_HARNESS_BINDINGS_ROOT", str(root.parent / "bindings"))
         release = root / name / version / "x86_64"
+        index = install_harness.installation_store.binding_root(root, name) / version / "binding.json"
         yield SimpleNamespace(module=module, root=root, name=name, version=version, executable=executable, sha=sha,
-                              downloads=downloads, probes=probes, release=release,
+                              downloads=downloads, probes=probes, release=release, index=index,
                               stamp=release / "runtime.json", receipt=release / "installation.json",
                               install=lambda **kwargs: module.install(version, root, **kwargs))
 
@@ -81,16 +85,29 @@ def test_standalone_then_adapter_without_a_second_download(native):
     assert not list(native.release.rglob("harness.json"))
     entry = directory / native.executable
     receipt = json.loads(native.stamp.read_text())
-    assert receipt["schema"] == 1 and receipt["mode"] == "fixed" and receipt["verified"] is True
+    assert receipt["schema"] == 2 and receipt["mode"] == "fixed" and receipt["verified"] is True
     assert (receipt["name"], receipt["version"]) == (native.name, native.version)
+    assert (receipt["platform"], receipt["arch"]) == ("linux", "x86_64")
     assert receipt["entrypoint"] == entry.relative_to(native.release).as_posix()
     assert receipt["sha256"] == native.sha
-    assert receipt["runtime"] == native.probes[0]
-    assert receipt["runtime"]["argv"] == [str(entry)]
+    assert "runtime" not in receipt and str(native.root) not in native.stamp.read_text()
+    if native.module is pi:
+        assert receipt["inventory_sha256"] == native.probes[0]["inventory_sha256"]
+    if native.module is not omp:
+        profile = receipt["profiles"]["native"]
+        assert profile["entrypoint"] == receipt["entrypoint"]
+        assert {file["role"] for file in profile["files"]} == (
+            {"executable", "package.json"} if native.module is pi else {"executable"})
+    assert not native.index.exists()
     seed = native.install()
-    assert seed == native.release / receipt["instance"] / "harness"
+    assert seed.is_relative_to(native.index.parent) and not native.receipt.exists()
     assert native.install(mode="fixed") == seed
-    assert json.loads((seed / "harness.json").read_text())["runtime_paths"] == receipt["runtime"]["runtime_paths"]
+    manifest = json.loads((seed / "harness.json").read_text())
+    assert manifest["runtime_paths"] == native.probes[0]["runtime_paths"]
+    assert manifest[external_runtime.INSTALLATION_RECORDS[native.name]] == native.probes[0]
+    if native.module is omp:
+        assert manifest["components"]["delegation"].count("task_support.py") == 1
+        assert (seed / "task_support.py").is_file()
     assert native.install(runtime_only=True) == directory
     assert len(native.downloads) == len(native.probes) == 1
 
@@ -104,12 +121,96 @@ def test_only_regular_install_registers_an_experiment(native):
     assert not store.versions(native.root, native.name, "fixed")
     seed = install_harness.install_harness(*args)
     assert store.versions(native.root, native.name, "fixed") == {native.version}
-    index = native.root / ".launchable/x86_64" / native.name / "fixed" / f"{native.version}.json"
+    index = native.index
     registration = index.stat()
     assert store.read(native.root, native.name, "fixed", native.version, approved=True).path == seed
     assert install_harness.install_harness(*args, runtime_only=True) == directory
     assert index.stat().st_ino == registration.st_ino and index.stat().st_mtime_ns == registration.st_mtime_ns
     assert len(native.downloads) == len(native.probes) == 1
+
+
+@pytest.mark.parametrize("keep_original", [True, False])
+def test_offline_rebind_uses_only_the_moved_release(native, monkeypatch, keep_original):
+    store = install_harness.installation_store
+    original_seed = native.install()
+    original_stamp = native.stamp.read_bytes()
+    moved = native.root.parent / "moved store"
+    if keep_original:
+        shutil.copytree(native.root, moved)
+    else:
+        native.root.rename(moved)
+    (moved / ".prepare.lock").unlink(missing_ok=True)
+    stamp = moved / native.stamp.relative_to(native.root)
+    before = stamp.stat()
+    assert not store.versions(moved, native.name, "fixed")
+    receipt, entry = runtime_receipt.read(moved, native.name, native.version)
+    assert receipt == json.loads(original_stamp)
+    assert entry == moved / Path(native.probes[0]["argv"][0]).relative_to(native.root)
+    args = native.name, native.version, moved
+    assert install_harness.install_harness(*args, runtime_only=True) == entry.parent
+
+    # The archived adapter must be sufficient without the checkout template.
+    with monkeypatch.context() as patch:
+        patch.setattr(native.module, "TEMPLATE", moved.parent / "absent/base_harness" / native.name)
+        seed = install_harness.install_harness(*args, offline=True)
+    assert seed != original_seed and seed == install_harness.install_harness(*args)
+    selected = store.read(moved, native.name, "fixed", native.version, approved=True)
+    assert selected.path == seed
+    manifest = json.loads((seed / "harness.json").read_text())
+    record = manifest[external_runtime.INSTALLATION_RECORDS[native.name]]
+    assert record["argv"] == [str(entry)]
+    assert record["runtime_paths"] == manifest["runtime_paths"] == [
+        str(entry if native.module is opencode else entry.parent)]
+    assert str(native.root) not in json.dumps(manifest)
+    # Adapter admission reloads the trusted provider in its own module.
+    provider = external_runtime._provider
+
+    def pinned(relative):
+        helper = provider(relative)
+        helper.RELEASES[native.version] = native.module.RELEASES[native.version]
+        return helper
+
+    monkeypatch.setattr(external_runtime, "_provider", pinned)
+    admitted = selected.validate({})[native.name]["installation_sha256"]
+    assert runtime_receipt.read(moved, native.name, native.version, admitted_sha256=admitted) == (receipt, entry)
+    old = hashlib.sha256(python_artifacts.canonical(native.probes[0])).hexdigest()
+    with pytest.raises(ValueError, match="installed adapter"):
+        runtime_receipt.read(moved, native.name, native.version, admitted_sha256=old)
+    assert stamp.read_bytes() == original_stamp and stamp.stat().st_ino == before.st_ino
+    assert not (moved / ".prepare.lock").exists()
+    assert len(native.downloads) == len(native.probes) == 1
+
+
+def test_native_install_refreshes_adapter_without_replacing_the_checked_release(native, monkeypatch):
+    template = native.root.parent / "platform/base_harness" / native.name
+    shutil.copytree(native.module.TEMPLATE, template)
+    if native.module is omp:
+        (template.parent / "pi").mkdir()
+        shutil.copy2(pi.TEMPLATE / "task_support.py", template.parent / "pi")
+    monkeypatch.setattr(native.module, "TEMPLATE", template)
+    original = native.install()
+    stamp = native.stamp.read_bytes()
+    source = (original / "agent.py").read_bytes()
+    revised = source + b"\n# revised adapter\n"
+    (template / "agent.py").write_bytes(revised)
+    assert native.install(offline=True) == original
+    refreshed = native.install()
+    assert refreshed != original and native.install() == refreshed
+    assert (original / "agent.py").read_bytes() == source
+    assert (refreshed / "agent.py").read_bytes() == revised
+    assert native.stamp.read_bytes() == stamp
+    assert len(native.downloads) == len(native.probes) == 1
+
+
+def test_offline_never_downloads_or_prepares_a_missing_template(native):
+    with pytest.raises(ValueError, match="Offline"):
+        native.install(offline=True)
+    assert not native.root.exists() and not native.downloads
+    directory = native.install(runtime_only=True)
+    with pytest.raises(ValueError, match="archived adapter"):
+        native.install(offline=True)
+    assert native.install(runtime_only=True, offline=True) == directory
+    assert not native.index.exists() and len(native.downloads) == 1
 
 
 def _doctor(native, capsys):
@@ -165,8 +266,25 @@ def test_doctor_reuses_adapter_admission_and_requires_matching_receipts(native, 
     assert status == 1 and report["errors"]
 
 
+def _legacy_seed(native):
+    native.install(runtime_only=True)
+    record = native.probes[0]
+    field = "asset_sha256" if native.module is omp else "archive_sha256"
+    receipt = {"schema": 1, "name": native.name, "version": native.version, "mode": "fixed",
+               "verified": True, "instance": Path(record["runtime_paths"][0]).parent.name,
+               "entrypoint": Path(record["argv"][0]).relative_to(native.release).as_posix(),
+               field: record[field], "sha256": native.sha, "runtime": record}
+    python_artifacts.atomic_json(native.stamp, receipt)
+    seed = install_harness.install_harness(native.name, native.version, native.root)
+    assert seed.is_relative_to(native.root)
+    assert json.loads(native.stamp.read_text()) == receipt
+    assert install_harness.installation_store.read(
+        native.root, native.name, "fixed", native.version, approved=True).path == seed
+    return seed
+
+
 def test_adopts_legacy_installation_and_separates_adapter_checks(native):
-    seed = native.install()
+    seed = _legacy_seed(native)
     original = native.receipt.read_bytes()
     stamp = native.stamp.read_bytes()
     native.stamp.unlink()
@@ -195,10 +313,23 @@ def test_adopts_legacy_installation_and_separates_adapter_checks(native):
     assert len(native.downloads) == len(native.probes) == 1
 
 
+def test_copied_v1_cannot_follow_original_bindings_or_be_resealed(native):
+    _legacy_seed(native)
+    moved = native.root.parent / "moved"
+    shutil.copytree(native.root, moved)
+    for runtime_only in (False, True):
+        with pytest.raises(ValueError):
+            native.module.install(native.version, moved, runtime_only=runtime_only)
+    assert (moved / native.stamp.relative_to(native.root)).read_bytes() == native.stamp.read_bytes()
+    assert len(native.downloads) == len(native.probes) == 1
+
+
 def test_rejects_modified_payload_or_runtime_receipt(native):
     entry = native.install(runtime_only=True) / native.executable
     original = json.loads(native.stamp.read_text())
-    for key, changed in [("entrypoint", "../outside"), ("sha256", "0" * 64), ("verified", False)]:
+    for key, changed in [("entrypoint", "../outside"), ("sha256", "0" * 64), ("verified", False),
+                         ("payload_sha256", "0" * 64), ("arch", "unrelated"), ("runtime", native.probes[0]),
+                         ("profiles", {"native": {"files": []}})]:
         python_artifacts.atomic_json(native.stamp, {**original, key: changed})
         with pytest.raises(ValueError):
             native.install()
@@ -247,11 +378,41 @@ def test_pinning_a_matching_release_preserves_the_old_experiment(native, monkeyp
     old_receipt = native.release / "unverified-installation.json"
     original = old_receipt.read_bytes()
     current = native.install()
-    assert current != historical and current.parent == historical.parent
-    assert json.loads(native.stamp.read_text())["verified"] is True
+    assert current != historical and current.is_relative_to(native.index.parent)
+    stamp = json.loads(native.stamp.read_text())
+    assert stamp["schema"] == 2 and stamp["verified"] is True
+    assert stamp["instance"] == historical.parent.name
     assert old_receipt.read_bytes() == original
     assert (historical / "harness.json").read_bytes() == manifest
     assert native.install() == current
+    assert len(native.downloads) == len(native.probes) == 1
+
+
+def test_new_pin_must_match_original_digest_before_promotion(native, monkeypatch):
+    with monkeypatch.context() as patch:
+        _unpin(native, patch)
+        native.install(runtime_only=True)
+    prior = native.stamp.read_bytes()
+    pin = native.module.RELEASES[native.version]
+    changed = ("0" * 64, pin[1]) if native.module is opencode else {"x86_64": (pin["x86_64"][0], "0" * 64)}
+    monkeypatch.setitem(native.module.RELEASES, native.version, changed)
+    with pytest.raises(ValueError, match="Invalid native installation receipt"):
+        native.install()
+    assert native.stamp.read_bytes() == prior and not native.index.exists()
+    assert len(native.downloads) == len(native.probes) == 1
+
+
+def test_matching_archive_pin_cannot_reseal_changed_unverified_payload(native, monkeypatch):
+    with monkeypatch.context() as patch:
+        _unpin(native, patch)
+        directory = native.install(runtime_only=True)
+    prior = native.stamp.read_bytes()
+    target = directory / ("package.json" if native.module is pi else native.executable)
+    with target.open("ab") as stream:
+        stream.write(b"\n")
+    with pytest.raises(ValueError):
+        native.install()
+    assert native.stamp.read_bytes() == prior and not native.index.exists()
     assert len(native.downloads) == len(native.probes) == 1
 
 
@@ -259,18 +420,18 @@ def test_partially_published_adapter_can_be_retried_offline(native, monkeypatch)
     publish = python_artifacts.atomic_json
 
     def interrupt(path, value):
-        if path == native.receipt:
+        if path == native.index:
             raise OSError("interrupted")
         publish(path, value)
 
     with monkeypatch.context() as patch:
-        patch.setattr(python_artifacts, "atomic_json", interrupt)
+        patch.setattr(install_harness.installation_store, "atomic_json", interrupt)
         with pytest.raises(OSError, match="interrupted"):
             native.install()
-    assert not native.receipt.exists()
+    assert not native.index.exists()
     assert native.stamp.is_file()
-    assert native.install().is_dir()
-    assert native.receipt.is_file()
+    assert native.install(offline=True).is_dir()
+    assert native.index.is_file()
     assert len(native.downloads) == len(native.probes) == 1
 
 
@@ -278,7 +439,9 @@ def test_concurrent_runtime_and_adapter_share_one_checked_instance(native):
     with ThreadPoolExecutor(max_workers=2) as pool:
         directory = pool.submit(native.install, runtime_only=True)
         seed = pool.submit(native.install)
-    assert (directory.result() / native.executable).is_relative_to(seed.result().parent)
+    manifest = json.loads((seed.result() / "harness.json").read_text())
+    record = manifest[external_runtime.INSTALLATION_RECORDS[native.name]]
+    assert record["argv"] == [str(directory.result() / native.executable)]
     assert len(native.downloads) == len(native.probes) == 1
 
 
@@ -289,3 +452,5 @@ def test_source_installation_is_explicit_and_cannot_be_runtime_only(module, tmp_
     assert module.install("2.5.1", tmp_path, mode="editable", **options) == tmp_path / "editable"
     with pytest.raises(ValueError, match="requires fixed mode"):
         module.install("2.5.1", tmp_path, mode="editable", runtime_only=True)
+    with pytest.raises(ValueError, match="requires fixed mode"):
+        module.install("2.5.1", tmp_path, mode="editable", offline=True)

@@ -257,9 +257,12 @@ that command again for the same Codex version and installation root. For example
 harnessgrad harness install codex --version 0.172.0 --install-root /path/to/base-harnesses
 ```
 
-The installer reuses the installed Codex CLI and registers an updated base with
-the marketplace capability. When Console uses a custom installation root, pass
-the same directory configured by `HG_CONSOLE_HARNESS_INSTALL_ROOT`.
+The installer reuses the installed Codex CLI and prepares an adapter from the
+current repository. For a verified schema 2 installation, this also updates the
+saved adapter template. An [offline rebuild](getting-started.md#rebuild-an-experiment-adapter-offline)
+uses the saved template, which may predate marketplace support.
+Use the same `HG_HARNESS_INSTALL_ROOT` and `HG_HARNESS_BINDINGS_ROOT` as the
+Console server. In the example, `--install-root` overrides the former for one command.
 
 ## Install, replace or remove packages
 

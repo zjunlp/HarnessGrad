@@ -9,7 +9,7 @@ from harnessgrad.cli import main
 from harnessgrad.execution import node_toolchain
 from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, digest
 from tools import loop_releases as loop
-from tools.harness_setup import installation_store as store, native_release, npm_release
+from tools.harness_setup import installation_store as store, native_release, npm_release, portable
 
 
 def _run(root, *args):
@@ -56,6 +56,112 @@ def test_empty_store_and_missing_selection_create_nothing(tmp_path, capsys):
         result = _json(root, capsys, action, "pi", "--version", "1.10.0", code=1)
         assert "pi 1.10.0" in result["errors"][0]
     assert not root.exists()
+
+
+def test_binding_scope_uses_physical_installation_and_hermes_dependency_store(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(shared, target_is_directory=True)
+    monkeypatch.delenv("HG_HARNESS_BINDINGS_ROOT", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("HG_HARNESS_RUNTIME_ROOT", str(tmp_path / "python-a"))
+    pi = store.binding_root(shared, "pi")
+    hermes = store.binding_root(shared, "hermes-agent")
+    assert pi.parents[1] == tmp_path / "data/harnessgrad/harness-bindings"
+    assert store.binding_root(alias, "pi") == pi
+    assert store.binding_root(tmp_path / "other", "pi") != pi
+    monkeypatch.setenv("HG_HARNESS_RUNTIME_ROOT", str(tmp_path / "python-b"))
+    assert store.binding_root(shared, "pi") == pi
+    assert store.binding_root(shared, "hermes-agent") != hermes
+    monkeypatch.setattr(store.platform, "machine", lambda: "other")
+    assert store.binding_root(shared, "pi") != pi
+    assert not (tmp_path / "data").exists()
+
+
+@pytest.fixture
+def local_pi(tmp_path, monkeypatch):
+    root = tmp_path / "shared"
+    monkeypatch.setenv("HG_HARNESS_BINDINGS_ROOT", str(tmp_path / "local"))
+    path, entry = _runtime(root)
+    entry.chmod(0o755)
+    atomic_json(entry.parent / "package.json", {"name": "pi", "version": "1.10.0"})
+    # Simulate migration with an old selection still present on the shared volume.
+    old = path.parent / "install-fixture/harness"
+    old.mkdir()
+    manifest = {"name": "pi", "version": "0.1.0", "entrypoint": "agent.py",
+                "runtime_paths": [str(entry.parent)], "_pi_runtime": {
+                    "version": "1.10.0", "argv": [str(entry)], "runtime_paths": [str(entry.parent)]}}
+    atomic_json(old / "harness.json", manifest)
+    (old / "agent.py").write_text("# never execute\n")
+    store.publish(root, "pi", "1.10.0", "fixed", old)
+    assert store.read(root, "pi", "fixed", "1.10.0", approved=True).path == old
+    atomic_json(path, portable.seal(json.loads(path.read_bytes()), path.parent, entry.parent))
+
+    def seed(command=entry):
+        stage = tmp_path / "stage"
+        stage.mkdir()
+        (stage / "agent.py").write_text("# local adapter\n")
+        record = {**manifest["_pi_runtime"], "argv": [str(command)]}
+        atomic_json(stage / "harness.json", {**manifest, "_pi_runtime": record})
+        target = (store.binding_root(root, "pi") / "1.10.0"
+                  / store.python_harness_runtime.source_fingerprint(stage) / "harness")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return stage.rename(target)
+    return root, path, seed
+
+
+def test_local_binding_never_adopts_a_shared_selection_or_writes_to_shared_storage(local_pi, monkeypatch, capsys):
+    root, _, seed = local_pi
+    before = {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+    assert store.local_binding(root, "pi", "1.10.0") is None
+    assert not store.versions(root, "pi", "fixed")
+    assert _json(root, capsys, "info", "pi")["installations"][0]["runtime_only"]
+    with pytest.raises(ValueError, match="local experiment adapter"):
+        store.read(root, "pi", "fixed", "1.10.0", approved=True)
+    bound = seed()
+    store.publish(root, "pi", "1.10.0", "fixed", bound)
+    assert store.local_binding(root, "pi", "1.10.0") == bound
+    row, = _json(root, capsys, "list")["installations"]
+    assert row["path"] == str(bound) and not row["runtime_only"]
+    monkeypatch.setenv("HG_HARNESS_BINDINGS_ROOT", str(root.parent / "second-host"))
+    assert not store.versions(root, "pi", "fixed")
+    assert _json(root, capsys, "info", "pi")["installations"][0]["runtime_only"]
+    assert not (root.parent / "second-host").exists()
+    assert before == {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+
+
+@pytest.mark.parametrize("damage", ["source", "runtime", "index", "alias", "dangling-index", "parent", "dangling-parent"])
+def test_local_binding_refuses_modified_or_unowned_inputs(local_pi, capsys, damage):
+    root, path, seed = local_pi
+    bound = seed()
+    store.publish(root, "pi", "1.10.0", "fixed", bound)
+    if damage == "source":
+        (bound / "agent.py").write_text("# changed")
+    elif damage == "runtime":
+        atomic_json(path, {**json.loads(path.read_bytes()), "sha256": "b" * 64})
+    elif damage == "index":
+        index = bound.parents[1] / "binding.json"
+        atomic_json(index, {**json.loads(index.read_bytes()), "source_sha256": "../other"})
+    elif damage == "dangling-index":
+        index = bound.parents[1] / "binding.json"
+        index.unlink()
+        index.symlink_to(root.parent / "absent")
+    else:
+        target = bound if damage == "alias" else bound.parents[1]
+        outside = target.rename(root.parent / "outside")
+        target.symlink_to(root.parent / "absent" if damage == "dangling-parent" else outside)
+    with pytest.raises(ValueError):
+        store.local_binding(root, "pi", "1.10.0")
+    assert not _json(root, capsys, "doctor", "pi", code=1)["installations"]
+
+
+def test_local_publication_refuses_another_instance_of_the_same_release(local_pi):
+    root, path, seed = local_pi
+    wrong = seed(path.parent / "install-other/pi/pi")
+    with pytest.raises(ValueError, match="different installations"):
+        store.publish(root, "pi", "1.10.0", "fixed", wrong)
+    assert store.local_binding(root, "pi", "1.10.0") is None
 
 
 def test_inventory_merges_registered_adapters_and_runtime_without_hashing(tmp_path, monkeypatch, capsys):

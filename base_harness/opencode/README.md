@@ -9,7 +9,7 @@ HARNESS_DIR=$(harnessgrad harness install opencode)
 Use the printed directory with `harnessgrad run --harness-path`. Omitting
 `--version` selects the latest verified release for the selected mode, currently
 `2.5.1`. To pin an older release, use `--version 2.4.1`.
-`--install-root` overrides `HG_CONSOLE_HARNESS_INSTALL_ROOT`. The default store
+`--install-root` overrides `HG_HARNESS_INSTALL_ROOT`. The default store
 is `harnessgrad/base-harnesses` under the user data directory.
 
 **Fixed** is the default (`--mode fixed`). It installs a Linux x86-64 executable

@@ -92,6 +92,8 @@ def test_hermes_terminal_provider_error_reports_only_status(tmp_path, monkeypatc
 
 @pytest.fixture
 def release(tmp_path, monkeypatch):
+    monkeypatch.setenv("HG_HARNESS_BINDINGS_ROOT", str(tmp_path / "bindings"))
+    monkeypatch.setenv("HG_HARNESS_RUNTIME_ROOT", str(tmp_path / "managed"))
     upstream = tmp_path / "upstream"
     upstream.mkdir()
     git = hermes._git
@@ -133,8 +135,12 @@ def release(tmp_path, monkeypatch):
     monkeypatch.setitem(hermes.RELEASES, "1.0.2", pin)
     monkeypatch.setitem(hermes.RELEASES, "1.0.4", pin)
     monkeypatch.setitem(hermes.RELEASES, "1.0.6", pin)
-    artifact = {"python": "/usr/bin/python3", "runtime_paths": ["/usr/bin/python3"]}
+    managed = tmp_path / "artifact.json"
+    atomic_json(managed, {"base_python": {"version": hermes.hermes_runtime.PYTHON}})
+    artifact = {"python": "/usr/bin/python3", "runtime_paths": ["/usr/bin/python3"], "manifest_path": str(managed)}
     monkeypatch.setattr(hermes, "_prepare_python", lambda _: artifact)
+    monkeypatch.setattr(python_harness_runtime, "prepare", lambda harness, *, build:
+                        {"identity": {"artifact": artifact}} if not build else pytest.fail("unexpected build"))
     monkeypatch.setattr(python_harness_runtime, "admit_external_artifact", lambda *args: artifact)
     monkeypatch.setattr(hermes, "_probe", lambda candidate, artifact:
                         hermes.hermes_runtime.launch(candidate, artifact["python"]))
@@ -320,11 +326,27 @@ def test_verified_hermes_selects_the_release_lock_in_both_modes(release, monkeyp
         fixed = hermes.install(version, root, mode="fixed")
         assert prepared_locks[-1] == (expected, overrides)
         source = Path(hermes.hermes_runtime.resolve(fixed, {})["runtime_paths"][0])
-        if version != "0.23.4":
-            assert (source / "requirements.lock").read_bytes() == expected
-            assert json.loads((source / "harness.json").read_text())["runtime"]["overrides"] == overrides
-        else:
-            assert not (source / "harness.json").exists()
+        assert (source / "requirements.lock").read_bytes() == expected
+        assert json.loads((source / "harness.json").read_text())["runtime"]["overrides"] == overrides
+
+
+def test_legacy_0234_can_still_use_the_original_template_lock(release, monkeypatch):
+    root, artifact = release
+    source = hermes.install("0.23.4", root, runtime_only=True)
+    native = source.parents[2]
+    source.chmod(0o755)
+    (source / "harness.json").unlink()
+    (source / "requirements.lock").unlink()
+    hermes.freeze(source)
+    moved = source.parent.with_name(hermes.hermes_runtime.inventory(source, read_only=True))
+    source.parent.rename(moved)
+    record = hermes.hermes_runtime.fixed_installation(moved / "source", artifact, "0.23.4")
+    receipt = hermes._runtime_receipt(native, record)
+    atomic_json(native / "runtime.json", receipt)
+    seen = []
+    monkeypatch.setattr(python_harness_runtime, "admit_external_artifact", lambda *args: seen.append(args))
+    assert hermes.read_runtime(root, "0.23.4") == receipt
+    assert seen == [(moved / "source", hermes.TEMPLATE, artifact)]
 
 
 def test_unverified_hermes_uses_its_own_locked_dependencies(release, monkeypatch, capsys):
@@ -338,6 +360,9 @@ def test_unverified_hermes_uses_its_own_locked_dependencies(release, monkeypatch
     stamp = json.loads((editable / "hermes/install-stamp.json").read_text())
     record = hermes.hermes_runtime.resolve(fixed, {})
     assert stamp["verified"] is record["verified"] is False
+    receipt = json.loads((root / "hermes-agent/0.23.5/x86_64/runtime.json").read_bytes())
+    assert receipt["schema"] == 1 and receipt["verified"] is False
+    assert receipt[hermes.hermes_runtime.RECORD] == record
     assert stamp["commit"] == record["release_commit"]
     assert record["artifact"] == artifact
     expected = python_harness_runtime.descriptor(editable)

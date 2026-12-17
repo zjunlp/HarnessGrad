@@ -277,10 +277,13 @@ def _editable(version, root):
         return seed
 
 
-def install(version: str, root: Path, *, mode: str | None = None, runtime_only: bool = False) -> Path:
+def install(version: str, root: Path, *, mode: str | None = None, runtime_only: bool = False,
+            offline: bool = False) -> Path:
     version = release_version(version)
     runtime.require_v2(version)
     if mode == "editable":
+        if offline:
+            raise ValueError("OpenCode offline installation requires fixed mode")
         if runtime_only:
             raise ValueError("OpenCode runtime-only installation requires fixed mode")
         return _editable(version, root)
@@ -288,4 +291,5 @@ def install(version: str, root: Path, *, mode: str | None = None, runtime_only: 
         raise ValueError(f"Unknown OpenCode installation mode {mode!r}")
     return install_native_release(version, root, template=TEMPLATE, runtime=runtime, repository=UPSTREAM,
                                   payload_name="opencode", hash_field="archive_sha256",
-                                  download=_fixed_download, probe=_fixed_probe, runtime_only=runtime_only)
+                                  download=_fixed_download, probe=_fixed_probe, runtime_only=runtime_only,
+                                  offline=offline)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 import hashlib
 from importlib import import_module
 import json
@@ -94,10 +95,9 @@ def probe_version(record: dict, *, template: Path, argv: list[str], expected: st
                              f"{(result.stderr or result.stdout)[-1200:]}")
 
 
-def _bound_seed(harness, template, delegation_sources, record_field, record):
+def _configure(harness, record_field, record, delegation_sources=()):
     from harnessgrad.execution.python_runtime.python_artifacts import atomic_json
 
-    shutil.copytree(template, harness, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     manifest_path = harness / "harness.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for source in delegation_sources:
@@ -114,7 +114,8 @@ def _publish_seed(harness, template, delegation_sources, record_field, record, r
     instance = harness.parent
     with tempfile.TemporaryDirectory(prefix=".seed-", dir=instance) as temporary:
         prepared = Path(temporary) / "harness"
-        _bound_seed(prepared, template, delegation_sources, record_field, record)
+        shutil.copytree(template, prepared, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        _configure(prepared, record_field, record, delegation_sources)
         fingerprint = source_fingerprint(prepared)
         # Keep the original layout on first publication. Never overwrite a seed
         # that could still be referenced by a historical run.
@@ -135,12 +136,14 @@ def _publish_seed(harness, template, delegation_sources, record_field, record, r
 
 
 def _read_receipt(path, hash_field, expected):
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+    if path.resolve() != path or (path.exists() and not path.is_file()):
         raise ValueError(f"Native installation receipt must be an owned file: {path}")
     if not path.exists():
         return None
     receipt = json.loads(path.read_text(encoding="utf-8"))
-    if (not isinstance(receipt, dict) or type(receipt.get("schema")) is not int or receipt["schema"] != 1
+    schemas = (1, 2) if path.name == "runtime.json" and expected is not None else (1,)
+    if (not isinstance(receipt, dict) or type(receipt.get("schema")) is not int or receipt["schema"] not in schemas
+            or (receipt["schema"] == 2 and receipt.get("verified") is not True)
             or not isinstance(receipt.get("instance"), str)
             or not re.fullmatch(r"install-[A-Za-z0-9_-]+", receipt["instance"])
             or not isinstance(receipt.get(hash_field), str)
@@ -150,7 +153,27 @@ def _read_receipt(path, hash_field, expected):
     return receipt
 
 
-def _installed_seed(release, receipt, runtime, forbidden):
+@contextmanager
+def _publication(root, path, hash_field, expected, offline):
+    """A sealed release may live on a read-only share. Lock only to publish or adopt a legacy release."""
+    from harnessgrad.execution.python_runtime.python_artifacts import locked
+
+    native = _read_receipt(path, hash_field, expected)
+    if native and native["schema"] == 2:
+        yield native
+        return
+    if offline:
+        raise ValueError(f"Offline installation requires an existing portable runtime: {path}")
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with locked(root, timeout_s=1800):
+        # A concurrent installer may have published a complete release.
+        native = _read_receipt(path, hash_field, expected)
+        if native is None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        yield native
+
+
+def _installed_seed(release, receipt, runtime, forbidden, payload):
     from harnessgrad.execution.python_runtime.python_artifacts import digest
 
     seed = receipt.get("seed", "harness")
@@ -161,6 +184,8 @@ def _installed_seed(release, receipt, runtime, forbidden):
     if (manifest.resolve() != manifest or not manifest.is_file()
             or receipt.get("manifest_sha256") != digest(manifest)):
         raise ValueError(f"Native installed manifest changed: {harness}")
+    if json.loads(manifest.read_bytes()).get("runtime_paths") != [str(payload)]:
+        raise ValueError(f"Legacy native installation is bound to its original location: {harness}")
     return harness, runtime.resolve(harness, {}, forbidden=forbidden)
 
 
@@ -186,6 +211,17 @@ def _runtime_receipt(name, version, payload, record, hash_field, expected, verif
             "name": name, "version": version, "mode": "fixed", "verified": verified,
             "entrypoint": entry.relative_to(instance.parent).as_posix(), "sha256": checksum,
             "runtime": record}, entry
+
+
+def _seal(publication, payload, entry):
+    """Keep the validated machine-specific record exclusively in the local adapter."""
+    from tools.harness_setup import portable
+
+    relative = publication.copy()
+    record = relative.pop("runtime")
+    if relative["name"] == "pi":
+        relative["inventory_sha256"] = record["inventory_sha256"]
+    return portable.seal(relative, payload.parents[1], payload if relative["name"] == "pi" else entry)
 
 
 def validate_runtime(receipt: dict, entry: Path, *, admitted_sha256: str | None = None) -> None:
@@ -216,15 +252,20 @@ def validate_runtime(receipt: dict, entry: Path, *, admitted_sha256: str | None 
     if verified and version not in runtime.RELEASES:
         raise ValueError(f"Unknown verified {name} release: {version}")
     expected = runtime.asset(version, machine)[1] if version in runtime.RELEASES else receipt[hash_field]
-    if admitted_sha256 is None:
+    portable = receipt["schema"] == 2
+    if portable and verified is not True:
+        raise ValueError(f"Portable {name} runtime requires a verified release")
+    if portable or admitted_sha256 is None:
         platform_root = Path(__file__).resolve().parents[2]
         record = runtime.installation(payload, version, forbidden=(platform_root, main_checkout(platform_root)),
                                       unverified_sha256=None if verified else expected)
     else:
         record = receipt["runtime"]
-        if hashlib.sha256(canonical(record)).hexdigest() != admitted_sha256:
-            raise ValueError(f"{name} runtime differs from its installed adapter")
+    if admitted_sha256 is not None and hashlib.sha256(canonical(record)).hexdigest() != admitted_sha256:
+        raise ValueError(f"{name} runtime differs from its installed adapter")
     publication, actual = _runtime_receipt(name, version, payload, record, hash_field, expected, verified)
+    if portable:
+        publication = _seal(publication, payload, actual)
     if entry != actual or canonical(publication) != canonical(receipt):
         raise ValueError(f"{name} runtime differs from its receipt: {entry}")
 
@@ -232,9 +273,9 @@ def validate_runtime(receipt: dict, entry: Path, *, admitted_sha256: str | None 
 def install_native_release(version: str, root: Path, *, template: Path,
                            runtime, repository: str, payload_name: str, hash_field: str, download,
                            probe: Callable[[dict], None], delegation_sources: tuple[Path, ...] = (),
-                           runtime_only: bool = False) -> Path:
+                           runtime_only: bool = False, offline: bool = False) -> Path:
     """Return the executable directory for runtime_only, or a bound experiment seed."""
-    from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, canonical, locked
+    from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, canonical
     from harnessgrad.paths import main_checkout
 
     name = template.name
@@ -254,24 +295,24 @@ def install_native_release(version: str, root: Path, *, template: Path,
     if (root.is_relative_to("/tmp") or root.is_relative_to("/var/tmp")
             or any(root.is_relative_to(path) or path.is_relative_to(root) for path in forbidden)):
         raise ValueError("choose an installation root outside temporary storage and the platform checkout")
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     release = root / name / version / machine
-    with locked(root, timeout_s=1800):
-        if release.resolve() != release:
-            raise ValueError(f"{name} release must be stored inside the installation root: {release}")
-        release.mkdir(parents=True, exist_ok=True)
-        native_path = release / "runtime.json"
-        native = _read_receipt(native_path, hash_field, expected)
+    native_path = release / "runtime.json"
+
+    with _publication(root, native_path, hash_field, expected, offline) as native:
+        sealed = native is not None and native["schema"] == 2
         receipt_path = release / ("installation.json" if verified else runtime.UNVERIFIED_RECEIPT)
         # An independent runtime does not rely on the adapter. Older stores
         # have only a seed receipt, so authenticate that binding before adoption.
-        receipt = None if native and runtime_only else _read_receipt(receipt_path, hash_field, expected)
+        receipt = None if sealed or (native and runtime_only) else _read_receipt(receipt_path, hash_field, expected)
         # A release can become pinned after the user installed it. Preserve
         # the old unverified receipt and seed for their original experiments.
         historical = None
         if verified and not native and not receipt and hasattr(runtime, "UNVERIFIED_RECEIPT"):
             historical = _read_receipt(release / runtime.UNVERIFIED_RECEIPT, hash_field, expected)
         saved = receipt or native or historical
+        # Keep existing verified v1 installations bound in place. An earlier
+        # unverified one must match both the new pin and its original record.
+        upgrade = verified and native is not None and native.get("verified") is False
         if saved:
             expected = saved[hash_field]
         elif not verified:
@@ -285,7 +326,7 @@ def install_native_release(version: str, root: Path, *, template: Path,
             if payload.resolve() != payload:
                 raise ValueError(f"{name} payload must belong to its installation")
             if receipt:
-                harness, record = _installed_seed(release, receipt, runtime, forbidden)
+                harness, record = _installed_seed(release, receipt, runtime, forbidden, payload)
             else:
                 release_info = {} if verified else {"unverified_sha256": expected}
                 record = runtime.installation(payload, version, forbidden=(*forbidden, harness), **release_info)
@@ -295,14 +336,16 @@ def install_native_release(version: str, root: Path, *, template: Path,
             if not saved:
                 probe(record)
             if historical:
-                _, old = _installed_seed(release, historical, runtime, forbidden)
+                _, old = _installed_seed(release, historical, runtime, forbidden, payload)
                 if old != historical.get("runtime") or old != {**record, "verified": False}:
                     raise ValueError(f"{name} unverified installation differs from the selected release")
-            if native is None or (verified and native.get("verified") is False):
-                if native is not None:
-                    old = {**publication, "verified": False, "runtime": {**record, "verified": False}}
-                    if canonical(native) != canonical(old):
-                        raise ValueError(f"{name} runtime differs from its receipt: {native_path}")
+            if upgrade:
+                old = {**publication, "verified": False, "runtime": {**record, "verified": False}}
+                if canonical(native) != canonical(old):
+                    raise ValueError(f"{name} runtime differs from its receipt: {native_path}")
+            if sealed or (verified and not receipt and (native is None or upgrade)):
+                publication = _seal(publication, payload, entry)
+            if native is None or upgrade:
                 atomic_json(native_path, publication)
             elif canonical(native) != canonical(publication):
                 raise ValueError(f"{name} runtime differs from its receipt: {native_path}")
@@ -312,8 +355,13 @@ def install_native_release(version: str, root: Path, *, template: Path,
             raise
         if runtime_only:
             return entry.parent
-        binding = {"schema": 1, "instance": instance.name, hash_field: expected}
-        if not verified:
-            binding["runtime"] = record
-        return _publish_seed(harness, template, delegation_sources, runtime.RECORD,
-                             record, receipt_path, receipt or binding)
+        if publication["schema"] == 1:
+            binding = {"schema": 1, "instance": instance.name, hash_field: expected}
+            if not verified:
+                binding["runtime"] = record
+            return _publish_seed(harness, template, delegation_sources, runtime.RECORD,
+                                 record, receipt_path, receipt or binding)
+
+    from tools.harness_setup import portable
+    return portable.bind(root, publication, template, lambda seed: _configure(seed, runtime.RECORD, record),
+                         offline=offline, delegation_sources=delegation_sources)

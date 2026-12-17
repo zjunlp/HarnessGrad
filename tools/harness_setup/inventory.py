@@ -8,7 +8,7 @@ import re
 import sys
 
 from tools import loop_releases as loop
-from tools.harness_setup import installation_store as store, runtime_receipt
+from tools.harness_setup import installation_store as store, portable, runtime_receipt
 
 
 _MODES = {**store.MODES, "loop": ("source",)}
@@ -36,6 +36,8 @@ def _releases(root, name, mode):
 
 def _hermes_adapter(root, version, mode):
     # Legacy Hermes installations put the seeds of both modes in the same directory.
+    if mode == "fixed" and store._portable(root, "hermes-agent", version):
+        return True
     index = store._records(root, "hermes-agent", mode) / f"{version}.json"
     if index.exists() or index.is_symlink():
         return True
@@ -88,8 +90,13 @@ def _inspect(root, name, version, mode, *, adapter, runtime, approved, check):
         if result is None:
             raise ValueError("Missing fixed runtime receipt")
         receipt, entry = result
-        if adapter and name in store._NPM and receipt.get("instance") != path.parent.name:
-            raise ValueError("Runtime and experiment adapter use different installations")
+        if check and receipt["schema"] == 2:
+            native = root / name / version / platform.machine()
+            template = portable.archived_template(native, receipt)
+            if adapter and template is None:
+                raise ValueError("Missing archived adapter template for this installation")
+        if adapter:
+            selected.check_runtime(receipt)
         verified = verified and receipt["verified"]
         path = path or _runtime_directory(root, receipt, entry)
     return {"name": name, "version": version, "mode": mode, "verified": verified,

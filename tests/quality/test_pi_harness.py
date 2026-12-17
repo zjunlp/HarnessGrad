@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
-from types import SimpleNamespace
 
 import pytest
 
@@ -159,51 +158,13 @@ def test_omp_installer_refuses_arm64_before_creating_installation(tmp_path, monk
     assert not root.exists()
 
 
-def test_native_install_refreshes_adapter_without_replacing_the_checked_release(monkeypatch):
-    version, blob = "1.2.3", b"pinned executable"
-    downloads = []
-    with tempfile.TemporaryDirectory(prefix="hg-native-seed-", dir=Path.home()) as directory:
-        base = Path(directory)
-        template = base / "platform/base_harness/pi"
-        template.mkdir(parents=True)
-        (template / "harness.json").write_text('{"components":{"delegation":["agent.py"]}}')
-        (template / "agent.py").write_text("# original adapter\n")
-        root = base / "installs"
-        monkeypatch.setattr(native_release.platform, "system", lambda: "Linux")
-        digest = hashlib.sha256(blob).hexdigest()
-        runtime = SimpleNamespace(
-            RELEASES={version: digest}, RECORD="_record", asset=lambda *_: ("binary", digest),
-            resolve=lambda harness, *args, **kwargs: json.loads((harness / "harness.json").read_text())["_record"],
-            installation=lambda payload, *args, **kwargs: {"version": version, "runtime_paths": [str(payload)]},
-        )
-
-        def fetch(_version, _asset, _digest, instance):
-            payload = instance / "binary"
-            payload.write_bytes(blob)
-            downloads.append(payload)
-
-        def install_seed():
-            return native_release.install_native_release(
-                version, root, template=template, runtime=runtime, repository="fixture/cli",
-                payload_name="binary", hash_field="asset_sha256", download=fetch, probe=lambda _: None)
-
-        original = install_seed()
-        (template / "agent.py").write_text("# revised adapter\n")
-        refreshed = install_seed()
-        assert refreshed != original and refreshed.parent == original.parent
-        assert (original / "agent.py").read_text() == "# original adapter\n"
-        assert (refreshed / "agent.py").read_text() == "# revised adapter\n"
-        assert downloads == [original.parent / "binary"]
-        assert downloads[0].read_bytes() == blob
-        assert install_seed() == refreshed
-
-
 @pytest.mark.parametrize("name, module, asset, mode", [
     ("pi", installer, "pi-linux-x64.tar.gz", ["--mode", "fixed"]),
     ("oh-my-pi", omp_installer, "omp-linux-x64", []),
 ])
 def test_unverified_native_installation_is_admitted_only_with_its_receipt(name, module, asset, mode,
-                                                                         monkeypatch, capsys):
+                                                                         monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("HG_HARNESS_BINDINGS_ROOT", str(tmp_path / "bindings"))
     version = "99.1.0"
     payload = b"fixture"
     if name == "pi":

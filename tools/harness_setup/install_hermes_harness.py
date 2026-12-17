@@ -19,6 +19,7 @@ from eval.containers import sandbox
 from harnessgrad.execution.python_runtime import python_harness_runtime
 from harnessgrad.execution.python_runtime.python_artifacts import atomic_json, canonical, freeze, locked, remove_instance
 from harnessgrad.paths import main_checkout
+from tools.harness_setup import portable
 from tools.harness_setup.native_release import release_version, warn_unverified
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -164,19 +165,20 @@ def _probe(harness, artifact):
             raise ValueError(f"Hermes version probe failed: {(result.stderr or result.stdout)[-1200:]}")
 
 
-def _publish_source(harness, fixed, artifact, version, forbidden, *, verified=True):
+def _publish_source(harness, fixed, artifact, version, forbidden):
     manifest_path = harness / "harness.json"
     manifest = json.loads(manifest_path.read_text())
     source = harness.parent / "fixed-source" / "source"
     source.parent.mkdir()
     (harness / "hermes").rename(source)
-    if not verified or VERIFIED_REQUIREMENTS[version] != "requirements.lock":
-        declaration = source / "harness.json"
-        lock = source / manifest["runtime"]["requirements"]
-        if any(path.exists() or path.is_symlink() for path in (declaration, lock)):
-            raise ValueError("Hermes release collides with fixed dependency binding files")
-        atomic_json(declaration, {"entrypoint": "hermes_cli/main.py", "runtime": manifest["runtime"]})
-        shutil.copyfile(harness / "requirements.lock", lock)
+    # Every new release carries its own declaration, including 0.23.4. An
+    # offline machine need not have the original installer template.
+    declaration = source / "harness.json"
+    lock = source / manifest["runtime"]["requirements"]
+    if any(path.exists() or path.is_symlink() for path in (declaration, lock)):
+        raise ValueError("Hermes release collides with fixed dependency binding files")
+    atomic_json(declaration, {"entrypoint": "hermes_cli/main.py", "runtime": manifest["runtime"]})
+    shutil.copyfile(harness / "requirements.lock", lock)
     freeze(source)
     source_sha = hermes_runtime.inventory(source, read_only=True)
     published = fixed / source_sha / "source"
@@ -191,14 +193,63 @@ def _publish_source(harness, fixed, artifact, version, forbidden, *, verified=Tr
     return record
 
 
-def _runtime_receipt(native, record):
-    source = Path(record["runtime_paths"][0])
+def _release_fields(native, source, version):
     entry = source / "hermes_cli/main.py"
-    if entry.resolve(strict=True) != entry or not entry.is_file():
+    if not entry.is_file() or entry.resolve(strict=True) != entry:
         raise ValueError("Hermes entrypoint must be an owned file")
-    return {"schema": 1, "name": "hermes-agent", "version": record["version"], "mode": "fixed",
-            "entrypoint": entry.relative_to(native).as_posix(), "sha256": hermes_runtime.digest(entry),
-            "verified": record.get("verified") is not False, hermes_runtime.RECORD: record}
+    return {"name": "hermes-agent", "version": version, "mode": "fixed",
+            "entrypoint": entry.relative_to(native).as_posix(), "sha256": hermes_runtime.digest(entry)}
+
+
+def _runtime_receipt(native, record):
+    """Original machine-bound receipt for legacy and unverified installations."""
+    fields = _release_fields(native, Path(record["runtime_paths"][0]), record["version"])
+    return {"schema": 1, **fields, "verified": record.get("verified") is not False,
+            hermes_runtime.RECORD: record}
+
+
+def _declaration(source):
+    # The original 0.23.4 snapshots used the lock shipped with the adapter.
+    return source if (source / "harness.json").is_file() else TEMPLATE
+
+
+def _portable_receipt(native, source, version):
+    fields = _release_fields(native, source, version)
+    if (source / "harness.json").is_symlink():
+        raise ValueError("Hermes dependency declaration must be an owned file")
+    spec = python_harness_runtime.descriptor(source)
+    if not spec or spec["requirements"] != "requirements.lock":
+        raise ValueError("Hermes fixed runtime is missing its managed dependency declaration")
+    return portable.seal({
+        **fields, "verified": True, "release_commit": RELEASES[version],
+        "source_sha256": source.parent.name, "python": hermes_runtime.PYTHON,
+        "declaration_sha256": spec["declaration_sha256"],
+    }, native, source)
+
+
+def _local_artifact(source, *, prepare=False):
+    """Rebuild missing local dependencies only on an explicit online install."""
+    # The fixed source can contain internal links. Only stage its dependency
+    # declaration for the managed Python API, which requires a link-free tree.
+    with tempfile.TemporaryDirectory(prefix="hg-hermes-deps-") as directory:
+        staged = Path(directory)
+        spec = json.loads((source / "harness.json").read_bytes())["runtime"]
+        atomic_json(staged / "harness.json", {"entrypoint": "main.py", "runtime": spec})
+        (staged / "main.py").touch()
+        shutil.copyfile(source / "requirements.lock", staged / "requirements.lock")
+        try:
+            artifact = python_harness_runtime.prepare(staged, build=False)["identity"]["artifact"]
+        except python_harness_runtime.RuntimeUnavailable as exc:
+            if prepare and isinstance(exc.__cause__, python_harness_runtime.RuntimeNotPrepared):
+                artifact = _prepare_python(staged)
+            else:
+                raise ValueError("Hermes requires prepared local managed Python dependencies "
+                                 f"(offline lookup): {exc}") from exc
+    # The managed store key selects a Python minor. Hermes pins a patch too.
+    manifest = json.loads(Path(artifact["manifest_path"]).read_bytes())
+    if manifest["base_python"]["version"].split()[0] != hermes_runtime.PYTHON:
+        raise ValueError(f"Hermes requires managed CPython {hermes_runtime.PYTHON}")
+    return artifact
 
 
 def _legacy_record(root, native, version):
@@ -236,39 +287,61 @@ def _legacy_record(root, native, version):
     return found
 
 
+def _read_fixed(root, native, version, *, portable_only=False, prepare=False):
+    path = native / "runtime.json"
+    if path.resolve() != path:
+        raise ValueError("Hermes runtime receipt must belong to the installation root")
+    try:
+        receipt = None
+        if path.exists():
+            receipt = json.loads(path.read_bytes())
+            if not isinstance(receipt, dict):
+                raise ValueError("Invalid Hermes runtime receipt")
+        shared = receipt is not None and receipt.get("schema") == 2
+        if portable_only and not shared:
+            return None
+        if receipt is None:
+            record = _legacy_record(root, native, version)
+            if record is None:
+                return None
+        else:
+            record = receipt if shared else receipt[hermes_runtime.RECORD]
+        sha = record["source_sha256"]
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError("Invalid Hermes source digest")
+        source = native / "fixed" / sha / "source"
+        if shared:
+            if version not in RELEASES:
+                raise ValueError("Portable Hermes runtimes require a verified release")
+            if canonical(receipt) != canonical(_portable_receipt(native, source, version)):
+                raise ValueError("Hermes fixed runtime differs from its portable receipt")
+            artifact = _local_artifact(source, prepare=prepare)
+        else:
+            artifact = record["artifact"]
+        expected = hermes_runtime.fixed_installation(
+            source, artifact, version, forbidden=(ROOT, main_checkout(ROOT)))
+        if shared:
+            if expected.get("verified") is False:
+                raise ValueError("Portable Hermes runtimes require a verified release")
+            result = receipt
+        else:
+            result = _runtime_receipt(native, expected)
+            if (canonical(record) != canonical(expected) or result["verified"] != (version in RELEASES)
+                    or (receipt is not None and canonical(receipt) != canonical(result))):
+                raise ValueError("Hermes fixed runtime differs from its receipt")
+        python_harness_runtime.admit_external_artifact(source, _declaration(source), expected["artifact"])
+        return result, expected
+    except (AttributeError, IndexError, KeyError, TypeError) as exc:
+        raise ValueError("Invalid Hermes runtime binding") from exc
+
+
 def read_runtime(root, version):
     """Read and validate the fixed runtime, including legacy installations, without publishing."""
     version = release_version(version)
     root = root.expanduser().resolve()
     native = root / "hermes-agent" / version / platform.machine()
-    path = native / "runtime.json"
-    if path.resolve() != path:
-        raise ValueError("Hermes runtime receipt must belong to the installation root")
-    receipt = None
-    try:
-        if path.exists():
-            receipt = json.loads(path.read_bytes())
-            record = receipt[hermes_runtime.RECORD]
-        else:
-            record = _legacy_record(root, native, version)
-            if record is None:
-                return None
-        sha = record["source_sha256"]
-        if not re.fullmatch(r"[0-9a-f]{64}", sha):
-            raise ValueError("Invalid Hermes source digest")
-        source = native / "fixed" / sha / "source"
-        expected = hermes_runtime.fixed_installation(
-            source, record["artifact"], version, forbidden=(ROOT, main_checkout(ROOT)))
-        result = _runtime_receipt(native, expected)
-        if (canonical(record) != canonical(expected) or result["verified"] != (version in RELEASES)
-                or (receipt is not None and canonical(receipt) != canonical(result))):
-            raise ValueError("Hermes fixed runtime differs from its receipt")
-        # Original 0.23.4 snapshots used the lock shipped with the adapter.
-        declaration = source if (source / "harness.json").is_file() else TEMPLATE
-        python_harness_runtime.admit_external_artifact(source, declaration, expected["artifact"])
-        return result
-    except (AttributeError, IndexError, KeyError, TypeError) as exc:
-        raise ValueError("Invalid Hermes runtime binding") from exc
+    binding = _read_fixed(root, native, version)
+    return binding[0] if binding is not None else None
 
 
 def _copy_adapter(harness):
@@ -281,6 +354,8 @@ def _bind_adapter(harness, record):
     manifest = json.loads(manifest_path.read_text())
     manifest.pop("runtime")
     (harness / "requirements.lock").unlink()
+    for lock in harness.glob("requirements-*.lock"):
+        lock.unlink()
     manifest["components"]["reliability"].remove("requirements.lock")
     manifest.update(runtime_paths=record["runtime_paths"], **{hermes_runtime.RECORD: record})
     atomic_json(manifest_path, manifest)
@@ -313,23 +388,31 @@ def _prepare_release(stage, release, version, pin, *, fixed):
 
 def _install_fixed(root, native, version, pin, forbidden):
     path = native / "runtime.json"
-    receipt = read_runtime(root, version)
-    if receipt is None:
+    existing = _read_fixed(root, native, version)
+    if existing is not None:
+        receipt, record = existing
+    else:
         with tempfile.TemporaryDirectory(prefix=".prepare-", dir=native) as directory:
             prepared, _ = _prepare_release(Path(directory), native.parent, version, pin, fixed=True)
             artifact = _prepare_python(prepared)
-            record = _publish_source(prepared, native / "fixed", artifact, version, forbidden,
-                                     verified=pin is not None)
+            record = _publish_source(prepared, native / "fixed", artifact, version, forbidden)
             atomic_json(prepared / "harness.json", {
                 hermes_runtime.RECORD: record, "runtime_paths": record["runtime_paths"]})
             _probe(prepared, artifact)
-            receipt = _runtime_receipt(native, record)
+            receipt = (_portable_receipt(native, Path(record["runtime_paths"][0]), version)
+                       if pin is not None else _runtime_receipt(native, record))
     if not path.exists():
         atomic_json(path, receipt)
-    return receipt[hermes_runtime.RECORD]
+    return receipt, record
 
 
-def install(version, root, *, mode="fixed", runtime_only=False) -> Path:
+def _portable_install(root, receipt, record, *, runtime_only, offline):
+    if runtime_only:
+        return Path(record["runtime_paths"][0])
+    return portable.bind(root, receipt, TEMPLATE, lambda harness: _bind_adapter(harness, record), offline=offline)
+
+
+def install(version, root, *, mode="fixed", runtime_only=False, offline=False) -> Path:
     """Return the fixed source directory for runtime-only installs, otherwise an adapter seed."""
     if mode not in ("editable", "fixed"):
         raise ValueError("Hermes installation mode must be editable or fixed")
@@ -344,21 +427,32 @@ def install(version, root, *, mode="fixed", runtime_only=False) -> Path:
         hermes_runtime.require_fixed_storage(root)
     pin = RELEASES.get(version)
     verified = pin is not None
+    if offline and (mode != "fixed" or not verified):
+        raise ValueError("Offline Hermes binding requires a verified fixed release")
     if not verified:
         warn_unverified("Hermes Agent", version)
     forbidden = (ROOT, main_checkout(ROOT))
     if any(root.is_relative_to(path) or path.is_relative_to(root) for path in forbidden):
         raise ValueError("Choose an installation root outside the platform checkout")
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     release = root / "hermes-agent" / version
     native = release / machine
+    if mode == "fixed" and verified:
+        # Reuse a sealed runtime without creating even a lock file in its store.
+        existing = _read_fixed(root, native, version, portable_only=True, prepare=not offline)
+        if existing is not None:
+            return _portable_install(root, *existing, runtime_only=runtime_only, offline=offline)
+        if offline:
+            raise ValueError("Offline Hermes binding requires a verified v2 runtime and sealed adapter template")
     seeds = native / "seeds"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with locked(root, timeout_s=1800):
         if native.resolve() != native:
             raise ValueError("Hermes source storage must belong to the installation root")
         native.mkdir(parents=True, exist_ok=True)
         if mode == "fixed":
-            record = _install_fixed(root, native, version, pin, forbidden)
+            receipt, record = _install_fixed(root, native, version, pin, forbidden)
+            if receipt["schema"] == 2:
+                return _portable_install(root, receipt, record, runtime_only=runtime_only, offline=False)
             if runtime_only:
                 return Path(record["runtime_paths"][0])
         if seeds.resolve() != seeds:

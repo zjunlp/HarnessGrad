@@ -353,6 +353,21 @@ def test_default_version_excludes_newer_editable_only_releases(tmp_path, monkeyp
     assert selected == [(newest_fixed, "fixed"), ("9.9.9", "editable")]
 
 
+@pytest.mark.parametrize("linked", ["bin/node", "lib/node_modules/npm/bin/npm-cli.js", ".harnessgrad-node.json"])
+def test_bound_toolchain_must_not_reference_external_files(tmp_path, linked, monkeypatch):
+    toolchain = node_toolchain.DEFAULT
+    folder = tmp_path / toolchain.dist
+    for path in [*map(Path, install_harness._npm_argv(folder)), folder / ".harnessgrad-node.json"]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    external = tmp_path / "external"
+    (folder / linked).rename(external)
+    (folder / linked).symlink_to(external)
+    monkeypatch.setattr(install_harness, "_check_toolchain", lambda *_: pytest.fail("ran a linked tool"))
+    with pytest.raises(ValueError, match="owned Node toolchain file"):
+        install_harness._installed_toolchain(tmp_path, toolchain)
+
+
 def test_npm_install_checks_registry_integrity_before_ci(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-secret")
     monkeypatch.setattr(install_harness.sandbox, "command", lambda argv, **kwargs: argv)
@@ -516,7 +531,21 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
             "node_sha256": install_harness.digest(node), "npm_sha256": install_harness.digest(npm),
         })
         monkeypatch.setattr(node_toolchain, "DEFAULT", legacy_toolchain)
-        old = install_harness.install_harness("codex", version, root)
+        # Materialize a real schema-1 store to exercise the in-place refresh
+        # path even after new installations switch to portable bindings.
+        release = root / "codex" / version
+        instance = release / "install-v1"
+        recipe = install_harness._recipe("codex", version)
+        lock = install_package(instance, node.parents[1], recipe)
+        old = instance / "harness"
+        install_harness.shutil.copytree(template, old)
+        configure(old, str(instance / install_harness.npm_release.launcher("codex", recipe)), node=str(node))
+        record = install_harness.npm_release.runtime_record("codex", recipe, instance, legacy_toolchain)
+        install_harness._publish_npm_runtime(release / "x86_64/runtime.json", record)
+        atomic_json(release / "installation.json", {
+            **record, "manifest_sha256": install_harness.digest(old / "harness.json"),
+        })
+        install_harness.installation_store.publish(root, "codex", version, "fixed", old)
         monkeypatch.setattr(node_toolchain, "DEFAULT", default_toolchain)
         monkeypatch.setattr(install_harness, "_toolchain", lambda _: pytest.fail("unexpected Node provisioning"))
         initial_manifest = (old / "harness.json").read_bytes()
@@ -571,17 +600,20 @@ def test_codex_same_release_refreshes_adapter_without_reinstalling(monkeypatch, 
         assert len(installs) == 1
 
 
-def test_failed_preparation_does_not_publish_an_installation(monkeypatch):
+def test_failed_preparation_preserves_verified_runtime_without_publishing_adapter(monkeypatch):
     def install_package(instance, node_root, release):
         project = instance / "package"
-        project.mkdir()
+        launcher = instance / install_harness.npm_release.launcher("openclaw", release)
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("// CLI stub")
         lockfile = project / "package-lock.json"
-        lockfile.write_text("{}")
+        lockfile.write_text(json.dumps({"packages": {"node_modules/openclaw": {
+            "version": release.version, "integrity": release.integrity}}}))
         return lockfile
 
     def fail(harness, launcher, *, runtime_paths, **kwargs):
-        project = harness.parent / "package"
-        assert runtime_paths == (project,)
+        project, = runtime_paths
+        assert project.is_relative_to(root) and not harness.is_relative_to(root)
         assert Path(launcher).is_relative_to(project)
         raise ValueError("version probe failed")
 
@@ -591,7 +623,11 @@ def test_failed_preparation_does_not_publish_an_installation(monkeypatch):
     monkeypatch.setattr(install_harness, "_install_package", install_package)
     monkeypatch.setattr(install_harness.openclaw, "configure", fail)
     with tempfile.TemporaryDirectory(prefix="hg-installer-test-", dir="/var/tmp") as directory:
-        root = Path(directory)
+        root = Path(directory) / "shared"
+        monkeypatch.setenv("HG_HARNESS_BINDINGS_ROOT", str(Path(directory) / "bindings"))
         with pytest.raises(ValueError, match="version probe failed"):
             install_harness.install_harness("openclaw", "2026.11.2", root)
-        assert list((root / "openclaw" / "2026.11.2").iterdir()) == []
+        release = root / "openclaw" / "2026.11.2" / "x86_64"
+        assert (release / "runtime.json").is_file()
+        assert not (release / "adapter.json").exists()
+        assert not install_harness.installation_store.versions(root, "openclaw", "fixed")

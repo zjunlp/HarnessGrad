@@ -55,19 +55,31 @@ harnessgrad harness doctor pi
 the recorded installation for changes. Run `harnessgrad harness doctor` to check
 all local installations. For scripts, `list`, `info` and `doctor` accept `--json`.
 Use `--version` or `--mode` with `info` and `doctor` to narrow the results.
+If `list` shows `runtime only` under `ADAPTER`, this account has no local
+experiment adapter for that installation. The runtime can still pass `doctor`.
 
-Store lookups and installs use `--install-root` when supplied, then
-`HG_CONSOLE_HARNESS_INSTALL_ROOT`, then
-`${XDG_DATA_HOME:-$HOME/.local/share}/harnessgrad/base-harnesses`.
-Choose an absolute path outside the checkout and temporary storage. To share a
-custom store with Console and the customization service, export the same
-`HG_CONSOLE_HARNESS_INSTALL_ROOT` in each launch environment.
+The CLI, Console and customization service share an installation directory.
+The CLI's `--install-root` takes precedence for that command. Otherwise the
+first nonempty setting wins, in this order.
+
+1. `HG_HARNESS_INSTALL_ROOT`
+2. `HG_CONSOLE_HARNESS_INSTALL_ROOT` (legacy)
+3. `${XDG_DATA_HOME:-$HOME/.local/share}/harnessgrad/base-harnesses` (unchanged default)
+
+For new verified fixed releases, the installer writes experiment adapters with
+local paths under `HG_HARNESS_BINDINGS_ROOT`. This persistent, machine-local
+directory defaults to `${XDG_DATA_HOME:-$HOME/.local/share}/harnessgrad/harness-bindings`.
+Use separate absolute paths outside the checkout and temporary storage.
+Export the same settings when installing and launching Console. Point the
+customization service at the installation directory to use the runtimes directly.
 
 - **Experiment.** `harnessgrad harness install NAME` prints the prepared harness
   directory on stdout. Pass it to `harnessgrad run --harness-path "$HARNESS_DIR"`.
   Omitting `--version` selects the latest verified release for the chosen mode.
-  The default for external harnesses is `--mode fixed`. The adapter remains
-  editable while the runtime stays outside the candidate.
+  The default for external harnesses is `--mode fixed`. A normal install of a
+  verified fixed release saves a copy of the current adapter template alongside
+  the runtime and prepares a local adapter. Experiments can edit the candidate's
+  adapter while the runtime stays outside the candidate.
 - **Edit upstream source.** For [Pi](../base_harness/pi/README.md),
   [OpenCode](../base_harness/opencode/README.md) and
   [Hermes Agent](../base_harness/hermes-agent/README.md), add `--mode editable`
@@ -75,9 +87,57 @@ custom store with Console and the customization service, export the same
   For example, use `harnessgrad harness install pi --mode editable`.
 - **Runtime only.** `harnessgrad harness install NAME --runtime-only` prints the
   runtime directory. This option requires a fixed external runtime and excludes
-  Loop and `--mode editable`. Omit the flag to prepare an experiment directory
-  for `--harness-path`. [Customization](customization/README.md#run-locally)
+  Loop and `--mode editable`. A fresh runtime-only install creates neither a
+  saved template nor a local adapter. [Customization](customization/README.md#run-locally)
   discovers fixed Codex, Pi and OpenCode runtimes with or without an experiment adapter.
+
+### Rebuild an experiment adapter offline
+
+New verified fixed installations of `codex`, `claude-code`, `deepseek-harness`,
+`openclaw`, `pi`, `oh-my-pi`, `opencode` and `hermes-agent` use a schema 2
+runtime receipt. To move one to a different path or a compatible host with the
+same OS and CPU architecture, keep the original installation until you have
+checked the copy.
+
+1. If you previously used only `--runtime-only`, run a normal install on the
+   source host, such as `harnessgrad harness install pi --version 1.10.0`.
+   This reuses the verified runtime without downloading it again and saves the
+   current adapter template for offline use. Skip this step to keep an already
+   saved template.
+2. Copy the installation directory with its receipts, templates and toolchains.
+   Preserve relative paths, file modes and symbolic links. Leave local bindings
+   and Python virtual environments on the source host. Hermes Agent requires
+   matching managed Python dependencies on the destination. If missing, a normal
+   `harnessgrad harness install hermes-agent --version VERSION --runtime-only`
+   prepares them from the installed lock file before the offline rebuild.
+3. Run the following as the destination Console user, substituting the new
+   installation directory. Use the same environment when launching Console.
+
+```bash
+export HG_HARNESS_INSTALL_ROOT=/srv/harnessgrad/base-harnesses
+export HG_HARNESS_BINDINGS_ROOT="$HOME/.local/share/harnessgrad/harness-bindings"
+HARNESS_DIR=$(harnessgrad harness install pi --version 1.10.0 --offline)
+harnessgrad harness info pi --version 1.10.0 --mode fixed
+harnessgrad harness doctor pi --version 1.10.0 --mode fixed
+```
+
+An offline rebuild requires an exact version and uses the sealed template from
+that installation. It writes only local bindings and fails if required files
+are missing or damaged, without downloading replacements. A normal install uses
+the current repository's template. Check that `info` shows an adapter version
+and a path under the local bindings directory. Pass `"$HARNESS_DIR"` to
+`--harness-path` or select the version in Console.
+
+With `--offline --runtime-only`, the installer checks the exact installed
+runtime and returns its directory. This requires no adapter template and skips
+the adapter rebuild.
+
+Schema 1 installations remain readable in their original location. For a move,
+install the verified fixed release in a separate, empty installation directory
+to create a schema 2 copy. Editable and unverified installations keep their
+existing storage format and do not support offline relocation. Rebuilding an
+adapter leaves historical records intact. Runs with recorded scores may still
+require the original paths and identities to resume.
 
 ## Prepare the components you will use
 

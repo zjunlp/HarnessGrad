@@ -76,6 +76,8 @@ python tools/configure_harness.py --harness base_harness/loop --fetch
 
 已有运行环境请通过 `HG_HARNESS_RUNTIME_ROOT` 指向原位置。不要直接搬动已生成的虚拟环境。更多信息见[运行环境准备](../docs/getting-started.md#prepare-the-components-you-will-use)。
 
+使用外部底座做实验时，用启动 Console 的账号运行 `harnessgrad harness install pi` 等安装命令。自定义安装目录请在安装和启动时设置同一个 `HG_HARNESS_INSTALL_ROOT`，未设置时兼容 `HG_CONSOLE_HARNESS_INSTALL_ROOT`。本机实验适配器另存于 `HG_HARNESS_BINDINGS_ROOT`，请单独保留这个目录。仅用 `--runtime-only` 安装的底座可直接供定制服务答题，首次做实验前去掉该参数、指定相同版本再安装一次即可复用底座。迁移已保存适配器模板的新版固定安装后，先按[离线重建说明](../docs/getting-started.md#rebuild-an-experiment-adapter-offline)在目标机器准备本机适配器。
+
 选择内置 loop、只评测、demo、mock，核对 4 道训练题后确认启动。实验列表默认显示全部，单独筛选多轮实验可访问 `/?kind=study#/runs`。列表有运行中的实验时每 2.5 秒检查，空闲时每 6 秒检查，回到前台会立即刷新。没有任务判定时不显示分数。改进轮数为上限，方法主动停止会显示实际完成轮数。多个窗口短时间内可共享同一服务的 Loop 预检成功结果，最多 2 秒，实际启动仍单独校验。
 
 **共享资源**：同一计算资源上的所有实例、旧提交服务和 CLI 必须使用同一预算目录和容量。快速启动的默认预算只在同一用户状态目录下共享。多人在不同主机上试用可分别启动各自的本机实例。Console 没有多用户鉴权，不要公开端口或共用私有凭据。

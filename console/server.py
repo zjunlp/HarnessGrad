@@ -152,8 +152,8 @@ def _invocation_port(*, preview=False, services=None):
 
 def _harness_install_root():
     from tools import install_harness
-    custom = os.environ.get("HG_CONSOLE_HARNESS_INSTALL_ROOT")
-    return (pathlib.Path(custom).expanduser().resolve() if custom else install_harness.default_root()), bool(custom)
+    custom = os.environ.get("HG_HARNESS_INSTALL_ROOT") or os.environ.get("HG_CONSOLE_HARNESS_INSTALL_ROOT")
+    return install_harness.default_root(), bool(custom)
 
 
 _installation_previews = OrderedDict()

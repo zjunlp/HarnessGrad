@@ -29,13 +29,18 @@ def read(root: Path, name: str, version: str, *, validate: bool = True,
         return None
     receipt = json.loads(_owned_file(path).read_bytes())
     npm = name in store._NPM
-    if (not isinstance(receipt, dict) or type(receipt.get("schema")) is not int or receipt["schema"] != 1
+    if (not isinstance(receipt, dict) or type(receipt.get("schema")) is not int or receipt["schema"] not in (1, 2)
             or receipt.get("name") != name or receipt.get("version") != version or receipt.get("mode") != "fixed"
             or not isinstance(receipt.get("verified"), bool)
             or not isinstance(receipt.get("sha256"), str) or not store._SHA.fullmatch(receipt["sha256"])
             or not isinstance(receipt.get("entrypoint"), str)
             or receipt.get("base") != ("release" if npm else None)):
         raise ValueError(f"Invalid runtime receipt: {path}")
+    if receipt["schema"] == 2 and (
+            receipt.get("platform") != platform.system().lower() or receipt.get("arch") != platform.machine()
+            or receipt["verified"] is not True or not isinstance(receipt.get("payload_sha256"), str)
+            or not store._SHA.fullmatch(receipt["payload_sha256"])):
+        raise ValueError(f"Invalid portable runtime or incompatible platform: {path}")
     relative = Path(receipt["entrypoint"])
     if relative.is_absolute() or not relative.parts or ".." in relative.parts:
         raise ValueError(f"Invalid runtime entrypoint in {path}")

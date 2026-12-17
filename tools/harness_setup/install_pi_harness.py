@@ -172,8 +172,10 @@ def _editable(version: str, root: Path, provision_node) -> Path:
 
 
 def install(version: str, root: Path, *, mode: str | None = None, provision_node=None,
-            runtime_only: bool = False) -> Path:
+            runtime_only: bool = False, offline: bool = False) -> Path:
     if mode == "editable":
+        if offline:
+            raise ValueError("Pi offline installation requires fixed mode")
         if runtime_only:
             raise ValueError("Pi runtime-only installation requires fixed mode")
         if provision_node is None:
@@ -183,4 +185,4 @@ def install(version: str, root: Path, *, mode: str | None = None, provision_node
         raise ValueError(f"Unknown Pi installation mode {mode!r}")
     return install_native_release(version, root, template=TEMPLATE, runtime=pi_runtime,
                                   repository=UPSTREAM, payload_name="pi", hash_field="archive_sha256",
-                                  download=_download, probe=_probe, runtime_only=runtime_only)
+                                  download=_download, probe=_probe, runtime_only=runtime_only, offline=offline)

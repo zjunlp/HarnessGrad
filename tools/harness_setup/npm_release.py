@@ -192,9 +192,13 @@ def read_runtime(path: Path, name: str, recipe: NpmRelease) -> dict | None:
     if not isinstance(instance, str) or not re.fullmatch(r"install-[a-zA-Z0-9_-]+", instance):
         raise ValueError(f"invalid runtime receipt: {path}")
     current = runtime_record(name, recipe, path.parent.parent / instance, receipt_toolchain(receipt))
+    if receipt.get("schema") == 2:
+        from tools.harness_setup import portable
+        base = path.parent.parent
+        current = portable.seal(current, base, base / instance / "package")
     # A newly pinned version may have an old unverified receipt. Preserve its
     # status until the installation policy for this provider has been applied.
-    if receipt.get("verified") is False:
+    if receipt.get("schema") == 1 and receipt.get("verified") is False:
         current["verified"] = False
     if type(receipt.get("schema")) is not int or not isinstance(receipt.get("verified"), bool) or receipt != current:
         changed = "entrypoint" if current["sha256"] != receipt.get("sha256") else "lock or runtime"

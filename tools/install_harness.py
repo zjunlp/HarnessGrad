@@ -28,7 +28,7 @@ from tools.harness_setup import install_hermes_harness as hermes
 from tools.harness_setup import install_omp_harness as omp
 from tools.harness_setup import install_opencode_harness as opencode
 from tools.harness_setup import install_pi_harness as pi
-from tools.harness_setup import installation_store, npm_release
+from tools.harness_setup import installation_store, npm_release, portable, runtime_receipt
 from tools.harness_setup.npm_release import (
     CLAUDE_RELEASES, CODEX_PACKAGE, CODEX_RELEASES, DSH_RELEASES, NpmRelease,
     locked_integrity as _locked_integrity, recipe_for as _recipe,
@@ -42,7 +42,7 @@ TEMPLATE_IGNORES = (".git", ".env", ".state", "__pycache__", "*.pyc")
 
 
 def default_root() -> Path:
-    custom = os.environ.get("HG_CONSOLE_HARNESS_INSTALL_ROOT")
+    custom = os.environ.get("HG_HARNESS_INSTALL_ROOT") or os.environ.get("HG_CONSOLE_HARNESS_INSTALL_ROOT")
     if custom:
         return Path(custom).expanduser().resolve()
     data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
@@ -69,7 +69,11 @@ def _installed_toolchain(root: Path, toolchain: node_toolchain.NodeToolchain) ->
     if target.is_symlink() or not target.is_dir():
         raise ValueError(f"Recorded Node.js installation must be an owned directory: {target}")
     node, npm = map(Path, _npm_argv(target))
-    receipt = json.loads((target / ".harnessgrad-node.json").read_text())
+    manifest = target / ".harnessgrad-node.json"
+    for file in (node, npm, manifest):
+        if file.resolve() != file or not file.is_file():
+            raise ValueError(f"Expected an owned Node toolchain file: {file}")
+    receipt = json.loads(manifest.read_text())
     expected = {"archive_sha256": toolchain.archive_sha256, "node_sha256": digest(node), "npm_sha256": digest(npm)}
     if receipt != expected:
         raise ValueError(f"installed Node executable or npm launcher changed: {target}")
@@ -251,7 +255,7 @@ def verified_versions(name, mode=None):
 
 
 def install_harness(name: str, version: str, root: Path, *, mode: str | None = None,
-                    runtime_only: bool = False) -> Path:
+                    runtime_only: bool = False, offline: bool = False) -> Path:
     """Install a fixed runtime by default. Editable source is always opt-in."""
     if name not in LABELS:
         raise ValueError(f"unknown base harness {name!r}")
@@ -264,19 +268,29 @@ def install_harness(name: str, version: str, root: Path, *, mode: str | None = N
         raise ValueError("--runtime-only requires a fixed external harness")
     normalized_version = version.removeprefix("v")
     options = {"runtime_only": True} if runtime_only else {}
+    if offline:
+        if mode != "fixed" or normalized_version not in verified_versions(name, mode):
+            raise ValueError("--offline requires a verified fixed release")
+        found = runtime_receipt.read(root, name, normalized_version, validate=False)
+        if not found or found[0]["schema"] != 2:
+            raise ValueError("--offline requires an installed portable (schema 2) runtime at this location")
+        options["offline"] = True
     harness = _install_harness(name, version, root, mode=mode, **options)
-    # Only experiment adapters belong in .launchable. Codex publishes while
-    # holding the installation lock to serialize adapter refreshes.
-    if modes and not runtime_only and name != "codex":
+    # Portable bindings own their local index. Legacy Codex also publishes
+    # inside its lock. Keep the original selector for in-store source seeds.
+    if (modes and not runtime_only and name != "codex"
+            and harness.is_relative_to(root.expanduser().resolve())):
         installation_store.publish(root, name, normalized_version, mode, harness)
     return harness
 
 
 def _install_harness(name: str, version: str, root: Path, *, mode: str | None,
-                     runtime_only: bool = False) -> Path:
+                     runtime_only: bool = False, offline: bool = False) -> Path:
     if name == "loop":
         return loop.install(version, root)
     options = {"runtime_only": True} if runtime_only else {}
+    if offline:
+        options["offline"] = True
     if name == "pi":
         return pi.install(version, root, mode=mode, provision_node=_toolchain, **options)
     if name == "opencode":
@@ -285,10 +299,44 @@ def _install_harness(name: str, version: str, root: Path, *, mode: str | None,
         return omp.install(version, root, **options)
     if name == "hermes-agent":
         return hermes.install(version, root, mode=mode, **options)
-    return _install_npm(name, version, root, runtime_only=runtime_only)
+    return _install_npm(name, version, root, runtime_only=runtime_only, offline=offline)
 
 
-def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> Path:
+def _configure_npm(name: str, recipe: NpmRelease, instance: Path, harness: Path,
+                   node_root: Path | None) -> None:
+    version = recipe.version
+    launcher = instance / npm_release.launcher(name, recipe)
+    node = str(node_root / "bin/node") if node_root else None
+    env = {"PATH": os.defpath}
+    if name == "deepseek-harness":
+        record = dsh.configure(harness, instance / "package", node, npm_version=version)["identity"]
+    elif name == "claude-code":
+        record = claude.configure(harness, launcher, expected_version=version)
+    elif name == "codex":
+        record = codex.configure(harness, str(launcher), node=node, env=env,
+                                 sandbox_only=recipe.integrity is None)
+    else:
+        record = openclaw.configure(harness, str(launcher), node=node,
+                                     runtime_paths=(instance / "package",), env=env, version=version, warn=False)
+    argv = [str(launcher)] if name == "claude-code" else [node, str(launcher)]
+    _check_binding(record, argv, f"codex-cli {version}" if name == "codex" else version)
+
+
+def _new_npm_payload(name: str, recipe: NpmRelease, release: Path, native_path: Path, node_root: Path) -> dict:
+    instance = Path(tempfile.mkdtemp(prefix="install-", dir=release))
+    try:
+        _install_package(instance, node_root, recipe)
+        record = npm_release.runtime_record(name, recipe, instance, node_toolchain.DEFAULT)
+        payload = portable.seal(record, release, instance / "package")
+        _publish_npm_runtime(native_path, payload)
+        return payload
+    except BaseException:
+        if not native_path.exists():
+            shutil.rmtree(instance)
+        raise
+
+
+def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool, offline: bool = False) -> Path:
     recipe = _recipe(name, version)
     if name == "codex":
         template = ROOT / "base_harness/codex"
@@ -313,10 +361,28 @@ def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> 
     if root.is_relative_to("/tmp") or any(root.is_relative_to(path) or path.is_relative_to(root)
                                          for path in forbidden):
         raise ValueError("choose an installation root outside /tmp and the platform checkout")
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not offline:
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
     helper(template).validate_binding(root, forbidden=forbidden)
+    release = root / name / version
+    native_path = release / platform.machine() / "runtime.json"
+
+    def prepare(receipt, node_root=None):
+        instance = release / receipt["instance"]
+        if node_root is None and name != "claude-code" and not (runtime_only and name == "codex"):
+            node_root = _installed_toolchain(root, npm_release.receipt_toolchain(receipt))
+        if runtime_only:
+            return instance / "package"
+        return portable.bind(root, receipt, template,
+                             lambda target: _configure_npm(name, recipe, instance, target, node_root),
+                             offline=offline)
+
+    # Never create the shared installation lock when rebinding a read-only store.
+    if native_path.is_file() and installation_store._json(native_path).get("schema") == 2:
+        return prepare(npm_release.read_runtime(native_path, name, recipe))
+    if offline:
+        raise ValueError("No portable npm release available offline")
     with locked(root, timeout_s=1800):
-        release = root / name / version
         if release.resolve() != release:
             raise ValueError(f"{name} release must be stored inside the installation root: {release}")
         release.mkdir(parents=True, exist_ok=True)
@@ -326,8 +392,14 @@ def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> 
         launcher_path = npm_release.launcher(name, recipe)
         if source is None and recipe.integrity is None:
             print(f"Warning: {LABELS[name]} {version} is unverified. Trying its adapter.", file=sys.stderr)
-        native_path = release / platform.machine() / "runtime.json"
         native = npm_release.read_runtime(native_path, name, recipe)
+        if native and native["schema"] == 2:
+            return prepare(native)
+        if not native and not receipt_path.exists() and recipe.integrity is not None:
+            node_root = _toolchain(root)
+            return prepare(_new_npm_payload(name, recipe, release, native_path, node_root), node_root)
+        # A legacy release must retain its original seed, version admission and
+        # receipts. Unverified packages cannot be promoted just by rehashing.
         if runtime_only and native:
             # The native Codex and Claude executables run without Node.
             if name not in ("codex", "claude-code"):
@@ -388,31 +460,18 @@ def _install_npm(name: str, version: str, root: Path, *, runtime_only: bool) -> 
         else:
             toolchain = node_toolchain.DEFAULT
             node_root = _toolchain(root)
-        node = node_root / "bin/node"
-        prefix = [] if name == "claude-code" else [str(node)]
         instance = release / native["instance"] if reuse else Path(tempfile.mkdtemp(prefix="install-", dir=release))
         harness = instance / "harness"
         if reuse and os.path.lexists(harness):
             raise ValueError(f"unregistered experiment adapter at {harness}")
         try:
-            lockfile = instance / "package/package-lock.json" if reuse else _install_package(instance, node_root, recipe)
+            if not reuse:
+                _install_package(instance, node_root, recipe)
             if runtime_only:
                 _publish_npm_runtime(native_path, npm_release.runtime_record(name, recipe, instance, toolchain))
                 return instance / "package"
-            launcher = instance / launcher_path
             shutil.copytree(template, harness, ignore=shutil.ignore_patterns(*TEMPLATE_IGNORES))
-            env = {"PATH": os.defpath}
-            if name == "deepseek-harness":
-                record = dsh.configure(harness, lockfile.parent, str(node), npm_version=version)["identity"]
-            elif name == "claude-code":
-                record = claude.configure(harness, launcher, expected_version=version)
-            elif source is None:
-                record = codex.configure(harness, str(launcher), node=str(node), env=env,
-                                         sandbox_only=recipe.integrity is None)
-            else:
-                record = openclaw.configure(harness, str(launcher), node=str(node),
-                                             runtime_paths=(lockfile.parent,), env=env, version=version, warn=False)
-            _check_binding(record, [*prefix, str(launcher)], expected_version)
+            _configure_npm(name, recipe, instance, harness, node_root)
             payload = native if reuse else npm_release.runtime_record(name, recipe, instance, toolchain)
             receipt = {key: payload[key] for key in ("schema", "version", "node_version", "npm_version",
                                                       "instance", "package_integrity", "lock_sha256")}
@@ -471,6 +530,8 @@ def main(argv: list[str] | None = None) -> int:
     install.add_argument("--version", help="exact release version (default: latest verified version)")
     install.add_argument("--mode", choices=("fixed", "editable"),
                          help="default: fixed. Pi, OpenCode and Hermes Agent also support editable source")
+    install.add_argument("--offline", action="store_true",
+                         help="rebind a verified fixed installation from local sealed sources (requires --version)")
     install.add_argument("--runtime-only", action="store_true",
                          help="install only the fixed runtime, without preparing an experiment adapter")
     install.add_argument("--install-root", type=Path, default=default_root())
@@ -513,12 +574,16 @@ def main(argv: list[str] | None = None) -> int:
                           getattr(args, "version", None), getattr(args, "mode", None), as_json=args.json,
                           verified_versions=verified_versions, version_key=_version_key)
         version = args.version
+        if args.offline and version is None:
+            raise ValueError("--offline requires --version with an exact installed release")
         if version is None:
             versions = verified_versions(args.harness, args.mode)
             version = max(versions, key=_version_key)
             name = LABELS[args.harness]
             print(f"Using latest verified {name} version {version} (--version omitted).", file=sys.stderr)
         mode = {"mode": args.mode} if args.mode is not None else {}
+        if args.offline:
+            mode["offline"] = True
         if args.runtime_only:
             mode["runtime_only"] = True
         harness = install_harness(args.harness, version, args.install_root, **mode)

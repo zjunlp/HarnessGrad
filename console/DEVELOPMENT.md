@@ -100,16 +100,23 @@ Model tests require an explicit request.
 
 Launch preflight checks shared capacity without reserving a run namespace or
 creating a lease. For external harnesses, the launcher reads the installation
-store used by `harnessgrad harness install`. Set
-`HG_CONSOLE_HARNESS_INSTALL_ROOT` on the Console server if installations use a
-custom `--install-root`. The version selector defaults to the highest usable
+store used by `harnessgrad harness install`. Set `HG_HARNESS_INSTALL_ROOT` on the
+Console server to match a custom `--install-root`. The legacy variable
+`HG_CONSOLE_HARNESS_INSTALL_ROOT` still works when the new setting is empty.
+Use the same persistent `HG_HARNESS_BINDINGS_ROOT` as the installer for local
+experiment adapters. A fresh runtime-only install needs a normal install to
+prepare its first adapter. After moving a schema 2 installation with a sealed
+template, [rebuild the adapter offline](../docs/getting-started.md#rebuild-an-experiment-adapter-offline)
+under the server account before launching an experiment.
+
+The version selector defaults to the highest usable
 verified installation in the selected mode. Unverified versions require an
 explicit selection. A successful preview pins the installed source and runtime
 for the launch request.
 
-For OpenCode v2 fixed mode, Console prefers the registered install, then the
-architecture-specific release directory. It can also use an older npm
-installation with its original receipt and package lock.
+For legacy OpenCode fixed installations, Console also supports the original
+architecture-specific release directory and npm installations with their
+original receipt and package lock.
 
 Both OpenCode installation modes require the live solver backend. Console
 resolves `HG_AGENT_OPENCODE_WIRE` using the driver's configuration precedence

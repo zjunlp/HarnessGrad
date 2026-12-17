@@ -37,10 +37,11 @@ def _probe(record: dict) -> None:
                   expected=f"omp/{record['version']}", environment=environment)
 
 
-def install(version: str, root: Path, *, mode: str | None = None, runtime_only: bool = False) -> Path:
+def install(version: str, root: Path, *, mode: str | None = None, runtime_only: bool = False,
+            offline: bool = False) -> Path:
     if mode not in (None, "fixed"):
         raise ValueError("Oh My Pi only supports fixed mode")
     return install_native_release(version, root, template=TEMPLATE, runtime=omp_runtime,
                                   repository=UPSTREAM, payload_name="omp", hash_field="asset_sha256", download=_download,
-                                  probe=_probe, runtime_only=runtime_only,
+                                  probe=_probe, runtime_only=runtime_only, offline=offline,
                                   delegation_sources=(TEMPLATE.parent / "pi/task_support.py",))

@@ -174,7 +174,7 @@ cd HarnessGrad
 
 Open the printed URL to run the four `demo` tasks with `mock`. No API key or dataset download is required. For manual installation, see [Getting Started](docs/getting-started.md#install-the-platform).
 
-With the HarnessGrad environment active, use `harnessgrad harness list` to see local installations and `harnessgrad harness list --available` to see supported releases. For example, `harnessgrad harness install pi` prints a directory for `harnessgrad run --harness-path`. Pi, OpenCode and Hermes Agent now default to a fixed runtime. Add `--mode editable` to include upstream source in the experiment. See [installing and checking base harnesses](docs/getting-started.md#install-and-check-base-harnesses).
+With the HarnessGrad environment active, use `harnessgrad harness list` to see local installations and `harnessgrad harness list --available` to see supported releases. For example, `harnessgrad harness install pi` installs a fixed runtime and prints the local experiment adapter directory for `harnessgrad run --harness-path`. For Pi, OpenCode and Hermes Agent, add `--mode editable` to include upstream source in the experiment. See [installing and checking base harnesses](docs/getting-started.md#install-and-check-base-harnesses) and [rebuilding a local adapter after moving the installation](docs/getting-started.md#rebuild-an-experiment-adapter-offline).
 
 <a id="dataset-storage"></a>
 

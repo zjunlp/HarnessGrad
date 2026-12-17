@@ -34,7 +34,7 @@ The binding records the exact release and its unverified status. Its config
 and session format must work with that profile for evaluation to succeed.
 
 The command prints the prepared directory for `harnessgrad run --harness-path`.
-Use `--install-root` or `HG_CONSOLE_HARNESS_INSTALL_ROOT` to choose a store outside the platform
+Use `--install-root` or `HG_HARNESS_INSTALL_ROOT` to choose a store outside the platform
 checkout and `/tmp`. The default is `harnessgrad/base-harnesses` under the user
 data directory. The installer retains the npm lockfile and rechecks the binding
 when reusing an installation. It uses `npm ci --ignore-scripts` to install from
