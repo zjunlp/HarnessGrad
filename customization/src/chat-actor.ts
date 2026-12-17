@@ -49,7 +49,7 @@ type Launch = { settings: string[]; argv: string[] }
 
 type ChatTarget<Event> = {
   id: 'opencode' | 'pi'
-  installation(bin?: string, version?: string): { bin: string }
+  installation(bin?: string, version?: string, launcher?: string): { bin: string }
   localModel?: string
   tools: Set<string>
   bridge: Buffer
@@ -210,11 +210,10 @@ async function stage<E>(
   ]
 }
 
-async function invoke<E>(root: string, input: ActorInput, state: State, bin: string, target: ChatTarget<E>) {
+async function invoke<E>(root: string, input: ActorInput, state: State, bin: string, bwrap: string, target: ChatTarget<E>) {
   const name = harnessName(target.id)
   const { signal, files, onActivity } = input
   const prompt = filePrompt(input.prompt, files)
-  const bwrap = nativeBubblewrap()
   const args = await stage(root, input, state, bin, bwrap, target)
   signal.throwIfAborted()
   const child = spawn(bwrap, args, {
@@ -301,8 +300,10 @@ export async function runChatActor<E>(input: ActorInput, target: ChatTarget<E>):
   if (skills.length) validateComponents(skills, target.id)
   const endpoint = chatEndpoint(input.model.baseUrl)
   let bin: string
+  let bwrap: string
   try {
-    bin = target.installation(input.harnessBin, input.harnessVersion).bin
+    bwrap = input.launcher ?? nativeBubblewrap()
+    bin = target.installation(input.harnessBin, input.harnessVersion, bwrap).bin
   } catch (cause) {
     throw new ActorUnavailable(cause instanceof Error ? cause : new Error('所选 ' + name + ' 版本不可用。'))
   }
@@ -318,7 +319,7 @@ export async function runChatActor<E>(input: ActorInput, target: ChatTarget<E>):
     server.listen(join(root, 'model.sock'))
     await once(server, 'listening')
     input.onActivity('已创建 ' + name + ' 独立工作目录。')
-    const result = await invoke(root, input, state, bin, target)
+    const result = await invoke(root, input, state, bin, bwrap, target)
     return { ...result, skillRead: skills.length ? state.reads.size > 0 : null, skillReads: [...state.reads] }
   } finally {
     done.abort()

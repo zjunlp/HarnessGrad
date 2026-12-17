@@ -20,6 +20,7 @@ type Install = {
   skills?: Skill[]
   mcpConfig?: Uint8Array
   harnessBin?: string
+  launcher?: string
   version?: string
   signal: AbortSignal
 }
@@ -31,6 +32,7 @@ export type Reinstall = ((input: Install) => Promise<void>) & {
 type DeliveryInfo = {
   harness?: Harness
   harnessBin?: string
+  checkedLauncher?: () => string | undefined
   policy?: EvaluationPolicy
   decision: string
   checked: number
@@ -342,7 +344,8 @@ async function remove(input: Install, verify: Reinstall, info?: DeliveryInfo) {
     if (input.skills?.some((skill) => skill.kind === 'instruction')) await rm(join(project, 'AGENTS.md'))
     await checkTree(project, [])
     if (verify.verifyRemoved) {
-      await verify.verifyRemoved(input)
+      // A smoke trial can take long enough for the pinned file to change.
+      await verify.verifyRemoved({ ...input, launcher: info?.checkedLauncher?.() })
       await checkTree(project, [])
     }
     signal.throwIfAborted()
@@ -419,6 +422,7 @@ async function publish(
     const input = { project, name: names[0], signal, ...selected, skills: structuredClone(skills) }
     await verify({
       ...input, skills: structuredClone(input.skills), ...(input.names && { names: [...input.names] }),
+      launcher: info?.checkedLauncher?.(),
       mcpConfig: restored[mcpPaths(harness).archive]?.slice(),
     })
     signal.throwIfAborted()

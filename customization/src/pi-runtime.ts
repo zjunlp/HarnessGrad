@@ -28,12 +28,12 @@ function probe(bin: string, launcher: string) {
 }
 
 // Planner SDKs and editable sources cannot serve as native answer CLIs.
-export function piVersions() {
-  return fixedInstallations({ name: 'pi', launcher: nativeBubblewrap, probe })
+export function piVersions(launcher: (bin: string) => string = () => nativeBubblewrap(), onlyBin?: string) {
+  return fixedInstallations({ name: 'pi', launcher, probe }, onlyBin)
 }
 
-export function piInstallation(bin?: string, version?: string) {
-  const found = piVersions().find(
+export function piInstallation(bin?: string, version?: string, launcher = nativeBubblewrap()) {
+  const found = piVersions(() => launcher, bin).find(
     (entry) =>
       (bin === undefined || entry.bin === bin) && (version === undefined || entry.version === version),
   )

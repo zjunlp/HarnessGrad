@@ -154,7 +154,8 @@ export function sameRules(a: Run, b: Run, aCandidate?: number, bCandidate?: numb
 }
 
 export function sameExecution(a: Run, b: Run) {
-  return a.mode === b.mode && (a.harness ?? 'codex') === (b.harness ?? 'codex') &&
+  return !!a.executionEnvironment && a.executionEnvironment === b.executionEnvironment &&
+    a.mode === b.mode && (a.harness ?? 'codex') === (b.harness ?? 'codex') &&
     a.harnessVersion === b.harnessVersion && a.actor === b.actor && a.modelRoute === b.modelRoute &&
     a.actorThinkingLevel === b.actorThinkingLevel && a.planner === b.planner &&
     a.plannerThinkingLevel === b.plannerThinkingLevel

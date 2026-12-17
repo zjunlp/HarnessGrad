@@ -425,6 +425,9 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   plannerThinkingLevel?: ThinkingLevel
   actorThinkingLevel?: ThinkingLevel
   modelRoute?: string
+  // New runs pin the measured answer environment. A legacy version label
+  // alone is insufficient to establish comparable executions.
+  executionEnvironment?: string
   harnessVersion: string
   activities: Activity[]
   skill?: Skill

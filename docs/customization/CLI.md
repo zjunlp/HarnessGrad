@@ -10,6 +10,8 @@ CLI 和 Console 使用同一服务、项目历史和交付包。命令只通过�
 
 答题可选 Codex、Pi 或 OpenCode。Pi 和 OpenCode 使用流式 Chat Completions，Codex 使用流式 Responses。定制端始终需要单独安装的 Pi 1.10.0 npm SDK。若还没有答题底座，可用 `harnessgrad harness install pi --runtime-only` 或 `harnessgrad harness install opencode --runtime-only` 安装已验证的固定版。已有实验安装的固定版可以直接复用。
 
+使用自定义安装目录时，启动服务前将 `HG_HARNESS_INSTALL_ROOT` 设为安装时的 `--install-root`，命令打印的运行时目录在它的下层。迁移新版固定安装后，定制服务可直接探测兼容的原生程序。若还要用该版本做实验，请参阅[实验适配器准备和迁移](../getting-started.md#rebuild-an-experiment-adapter-offline)。
+
 ```sh
 pnpm --dir customization install --frozen-lockfile --ignore-scripts
 node customization/src/cli.ts doctor

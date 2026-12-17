@@ -518,7 +518,8 @@ test('exit after enqueue but before dispatch leaves a recoverable snapshot witho
         'process.exit(17)',
       ].join('\n'),
     ],
-    { encoding: 'utf8', env: { HOME: tmpdir() } },
+    // Pin the same isolation executable in the enqueue and recovery processes.
+    { encoding: 'utf8', env: { HOME: tmpdir(), HG_BWRAP_BIN: process.env.HG_BWRAP_BIN } },
   )
   assert.equal(child.status, 17, child.stderr)
   const { post, db, started, calls } = service(t, path, true)

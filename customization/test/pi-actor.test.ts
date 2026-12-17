@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { nativeFixture } from './native-fixture.ts'
+import { nativeFixture, pinnedLauncher } from './native-fixture.ts'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
@@ -25,6 +25,7 @@ const skill = {
     'scripts/sum.py': `from pathlib import Path
 import os
 assert not Path('/run/model.sock').exists() and not Path('/opt/pi').exists()
+assert not os.getenv('HG_HARNESS_INSTALL_ROOT')
 assert not os.getenv('HG_CONSOLE_HARNESS_INSTALL_ROOT')
 for path in ('data/input.csv', __file__):
     assert not os.access(path, os.W_OK)
@@ -585,13 +586,15 @@ test('Pi lists, calls and removes a private native MCP service alongside its ord
   ]
   const { input, requests, activities } = await fixture(t, (res, n) => reply(res, n, calls[n - 1]))
   const { version, bin } = piVersions()[0]
+  const launcher = pinnedLauncher(t, 'pi', version)
   const checks: string[] = []
   await deliverBundle([service, skill], version, input.signal, verifyPiInstall, {
     harness: 'pi', harnessBin: bin, checked: 0, passed: 0, limitations: [], decision: '核对本地服务',
+    checkedLauncher: () => launcher,
     onCheck: (step, status) => checks.push(step + '-' + status),
     async smoke(skills) {
       const files = { inputs: { 'input.txt': 'report' }, outputs: ['result.txt'] }
-      const result = await runPiActor({ ...input, harnessBin: bin, harnessVersion: version, skills, files })
+      const result = await runPiActor({ ...input, harnessBin: bin, harnessVersion: version, launcher, skills, files })
       assert.deepEqual(result.skillReads, [service.name, skill.name])
       assert.deepEqual(result.executions, [{ kind: 'mcp', component: service.name, entry: 'run', status: 'succeeded' }])
       assert.deepEqual(result.artifacts, { 'result.txt': 'report' })

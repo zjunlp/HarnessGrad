@@ -8,11 +8,6 @@ export function bubblewrap(bin: string) {
   return path
 }
 
-function helpers(bin: string) {
-  const vendor = dirname(dirname(bin))
-  return ['bin/codex-code-mode-host', 'codex-path/rg', 'codex-resources/bwrap'].map((file) => join(vendor, file))
-}
-
 function probe(bin: string, launcher: string) {
   return execFileSync(launcher, [
     '--unshare-user', '--unshare-pid', '--unshare-net', '--unshare-uts', '--unshare-ipc',
@@ -23,8 +18,8 @@ function probe(bin: string, launcher: string) {
     .trim().match(/^codex-cli (\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?)$/)?.[1]
 }
 
-export function installations() {
+export function installations(launcher = bubblewrap, onlyBin?: string) {
   return fixedInstallations({
-    name: 'codex', launcher: bubblewrap, helpers, probe, preferred: process.env.HG_CODEX_BIN,
-  })
+    name: 'codex', launcher, probe, preferred: process.env.HG_CODEX_BIN,
+  }, onlyBin)
 }

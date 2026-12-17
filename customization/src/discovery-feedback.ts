@@ -3,7 +3,7 @@ import type { Answer, Comparison, Run } from '../contract.ts'
 import { comparisonOutcome, contrastScope } from './contrast-contract.ts'
 import { publicRepetitions } from './contrast-repeats.ts'
 import { publicResult } from './diagnosis.ts'
-import { sameRules } from './knowledge-state.ts'
+import { sameExecution, sameRules } from './knowledge-state.ts'
 import type { DiscoveryCandidate, Provider, SearchCounts, DiscoverySearch } from './discovery-contract.ts'
 
 type Evidence = {
@@ -38,17 +38,7 @@ function pinnedVersion(hit: DiscoveryCandidate, receipt: NonNullable<Run['discov
 }
 
 function sameEnvironment(run: Run, current: Run) {
-  return (
-    run.mode === current.mode &&
-    (run.harness ?? 'codex') === (current.harness ?? 'codex') &&
-    run.harnessVersion === current.harnessVersion &&
-    run.actor === current.actor &&
-    run.planner === current.planner &&
-    run.actorThinkingLevel === current.actorThinkingLevel &&
-    run.plannerThinkingLevel === current.plannerThinkingLevel &&
-    run.modelRoute === current.modelRoute &&
-    run.policy === current.policy
-  )
+  return run.policy === current.policy && sameExecution(run, current)
 }
 
 function observed(answer: Answer | undefined, name: string, service = false) {

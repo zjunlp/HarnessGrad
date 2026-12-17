@@ -24,6 +24,7 @@ function run(id: string, projectId: string, extra: Partial<Run> = {}): Run {
     projectId,
     stage: 'unchanged',
     mode: 'offline',
+    executionEnvironment: 'fixture-environment',
     title: '原始项目标题',
     createdAt: 1,
     updatedAt: 2,

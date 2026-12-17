@@ -8,6 +8,7 @@ import { runActor, type ActorInput } from '../src/actor.ts'
 import { UnconfirmedArtifacts } from '../src/unconfirmed-artifacts.ts'
 import { readSkill } from '../src/catalog.ts'
 import { bubblewrap, installations } from '../src/codex.ts'
+import { pinnedLauncher } from './native-fixture.ts'
 
 const native = { skip: process.env.HG_CODEX_BIN ? false : 'Set HG_CODEX_BIN to the native Codex executable' }
 const skill = {
@@ -230,7 +231,7 @@ test('reject ambiguous bundles, unsafe attachments and arbitrary binary override
   if (process.platform !== 'linux') return
   const { input, requests } = await fixture(t, () => assert.fail())
   setEnv(t, 'HG_CODEX_BIN', '/missing/codex')
-  setEnv(t, 'HG_CONSOLE_HARNESS_INSTALL_ROOT', '/missing/root')
+  setEnv(t, 'HG_HARNESS_INSTALL_ROOT', '/missing/root')
   const full = { ...skill, summary: '颜色' }
   await assert.rejects(runActor({ ...input, skill, skills: [] }), /一组技能/)
   await assert.rejects(runActor({ ...input, skills: [full, full] }), /重复/)
@@ -321,7 +322,10 @@ with data.open(encoding='utf-8') as f:
     if (outputs.length < commands.length) return reply(res, '', commands[outputs.length], false, outputs.length + 1)
     reply(res, outputs[1].output?.includes('private-output 9') ? '琥珀色 9' : '执行失败')
   })
-  const result = await runActor({ ...input, skills, harnessBin: chosen.bin })
+  const result = await runActor({
+    ...input, skills, harnessBin: chosen.bin, harnessVersion: chosen.version,
+    launcher: pinnedLauncher(t, 'codex', chosen.version),
+  })
   assert.deepEqual(await readdir(host), [])
   assert.equal(result.output, '琥珀色 9')
   assert.equal(result.skillRead, true)

@@ -18,15 +18,16 @@ async function inspect(input: Install, phase: 'installed' | 'removed') {
   const { names, instructions, skills } = await nativeProject({ ...input, mcpConfig }, phase, 'opencode')
   const prefixes = openCodeMcpServers(input.skills ?? []).map(({ prefix }) => prefix)
   const expected = { names, prefixes, installed: phase === 'installed', rules: !!instructions }
-  const { bin } = opencodeInstallation(harnessBin, version)
+  const launcher = input.launcher ?? nativeBubblewrap()
+  const { bin } = opencodeInstallation(harnessBin, version, launcher)
   const probe = fileURLToPath(new URL('./opencode-verify-probe.ts', import.meta.url))
-  const child = spawn(nativeBubblewrap(), [
+  const child = spawn(launcher, [
     ...opencodeSandbox(bin), '--tmpfs', '/home', '--tmpfs', '/tmp', '--dir', '/home/actor',
     '--ro-bind', process.execPath, '/bin/node',
     '--ro-bind', probe, '/run/verify.ts',
     '--ro-bind', join(project, '.agents/skills'), '/work/.agents/skills',
     ...nativeProjectFiles(project, instructions),
-    ...mcpMounts(skills),
+    ...mcpMounts(skills, launcher),
     // Feed the exact verified ZIP bytes to Bubblewrap on stdin. OpenCode
     // discovers this file through the same project path used at deployment.
     ...(mcpConfig ? ['--ro-bind-data', '0', '/work/' + mcpPaths('opencode').project] : []),

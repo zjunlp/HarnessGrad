@@ -3,11 +3,11 @@ import { privateContent } from './planner-data.ts'
 import { searchStatus } from './search-config.ts'
 import { wireApi, type WireApi } from './native-search.ts'
 import { isThinkingLevel, thinkingLevels, type ThinkingLevel } from './thinking.ts'
-import { answerBinaries } from './answer-runtimes.ts'
+import { answerRuntimes, type AnswerRuntimes } from './answer-runtimes.ts'
 import { HARNESSES } from './harness.ts'
 import { accessSync, constants } from 'node:fs'
 import { searchSkills } from './catalog.ts'
-import type { Status, Harness } from '../contract.ts'
+import type { Status } from '../contract.ts'
 
 export type Model = {
   wireApi?: WireApi
@@ -16,13 +16,12 @@ export type Model = {
   apiKey: string
   thinkingLevel?: ThinkingLevel
 }
-export type Runtime = {
+export type Runtime = Partial<AnswerRuntimes> & {
   planner: Model
   actor: Model
   status: Status
   modelRoute?: string
   timeoutMs?: number
-  binaries?: Record<Harness, Map<string, string>>
 }
 export const example = {
   goal: '给青岚书店定制一个 R8 客服工单分流助手。\n收到补寄、自取、转寄工单时，分别给出店内代码 E4、L2、J7。凡标有“需复核”的工单，优先分到 Z9。其他情况回复“待确认”。\n按输入顺序每行输出“工单号 分流码”，保留前导零，别加说明。',
@@ -85,7 +84,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
       cfg.model = ''
     }
   }
-  const binaries = answerBinaries()
+  const { binaries, launchers } = answerRuntimes()
   const harnesses = HARNESSES
     .filter((id) => binaries[id].size)
     .map((id) => ({ id, versions: [...binaries[id].keys()] }))
@@ -121,5 +120,5 @@ export function configuration(env: NodeJS.ProcessEnv = process.env): Runtime {
   const modelRoute = createHash('sha256')
     .update(JSON.stringify([planner.baseUrl, planner.wireApi, actor.baseUrl]))
     .digest('hex')
-  return { planner, actor, status, timeoutMs, binaries, modelRoute }
+  return { planner, actor, status, timeoutMs, binaries, launchers, modelRoute }
 }

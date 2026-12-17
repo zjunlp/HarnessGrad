@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { nativeFixture } from './native-fixture.ts'
+import { nativeFixture, pinnedLauncher } from './native-fixture.ts'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -63,6 +63,7 @@ test('OpenCode removal checks require a manifest, honor cancellation and refuse 
 
 test('native OpenCode loads the restored project, uses its skills in a trial and verifies removal', native, async (t) => {
   const { bin, version } = opencodeInstallation()
+  const launcher = pinnedLauncher(t, 'opencode', version)
   const policy: Skill = {
     name: 'project-rule', kind: 'instruction', summary: 'Rule',
     markdown: '---\nname: project-rule\ndescription: Review reports.\n---\n\n请用中文回答。\n',
@@ -95,10 +96,11 @@ test('native OpenCode loads the restored project, uses its skills in a trial and
   assert.ok(address && typeof address !== 'string')
   const archive = await deliverBundle([policy, script], version, t.signal, verifyOpenCodeInstall, {
     harness: 'opencode', harnessBin: bin, decision: 'check', checked: 0, passed: 0, limitations: [],
+    checkedLauncher: () => launcher,
     onCheck: (step, status) => checks.push(step + ':' + status),
     async smoke(skills) {
       const answer = await runOpenCodeActor({
-        harnessBin: bin, harnessVersion: version, skills, prompt: '检查示例。', signal: t.signal, onActivity() {},
+        harnessBin: bin, harnessVersion: version, launcher, skills, prompt: '检查示例。', signal: t.signal, onActivity() {},
         model: { apiKey: 'synthetic-credential', model: 'probe', baseUrl: 'http://127.0.0.1:' + address.port + '/v1/' },
       })
       const loaded = answer.skillReads?.join(',') === 'project-rule,review' && answer.output === '已检查。'

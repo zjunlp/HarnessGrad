@@ -28,6 +28,7 @@ function task(id: string, extra: Partial<Run> = {}): Run {
     projectId: 'local',
     stage: 'unchanged',
     mode: 'offline',
+    executionEnvironment: 'fixture-environment',
     title: '客户分类',
     goal: '分类归档客户资料',
     harnessVersion: 'fixture',
@@ -414,6 +415,14 @@ test('a new answering environment keeps methods available but excludes earlier c
   assert.equal(result.records[0].executionChanged, true)
   assert.equal(result.records[0].publicPairs, undefined)
   assert.equal(result.records[0].examples[0].assessment, 'unmeasured')
+  for (const executionEnvironment of ['different-installation', undefined]) {
+    const moved = { ...second, executionEnvironment }
+    records.put(moved)
+    const old = await memoryTool(moved, records).execute({ runId: first.id }) as any
+    assert.equal(old.records[0].executionChanged, true)
+    assert.equal(old.records[0].publicPairs, undefined)
+    assert.equal((await get(saved.id, moved)).effectiveness!.tasks.total, 0)
+  }
 })
 
 test('rule versions track the cited URL and bytes, without depending on the order or number of citations', () => {

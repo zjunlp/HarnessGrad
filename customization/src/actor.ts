@@ -36,6 +36,7 @@ export type ActorInput = {
   skills?: Skill[]
   harnessBin?: string
   harnessVersion?: string
+  launcher?: string
   signal: AbortSignal
   model: Model
   onActivity: import('./activity.ts').Progress
@@ -554,10 +555,12 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
   const codex = input.harnessBin ?? process.env.HG_CODEX_BIN
   if (process.platform !== 'linux' || !codex || !isAbsolute(codex))
     throw new ActorUnavailable(new Error('需要 Linux 和 HG_CODEX_BIN 绝对路径。'))
-  if (codex !== process.env.HG_CODEX_BIN && !installations().some((item) => item.bin === codex)) {
+  const bwrap = input.launcher ?? bubblewrap(codex)
+  if ((input.harnessVersion !== undefined || codex !== process.env.HG_CODEX_BIN) &&
+      !installations(() => bwrap, codex).some(({ bin, version }) =>
+        bin === codex && (input.harnessVersion === undefined || input.harnessVersion === version))) {
     throw new ActorUnavailable(new Error('所选 Codex 版本未安装。'))
   }
-  const bwrap = bubblewrap(codex)
   const { skill, model, onActivity } = input
   if (skill && input.skills) throw new Error('请只提供一组技能。')
   if (input.skills?.length) validateComponents(input.skills, 'codex')

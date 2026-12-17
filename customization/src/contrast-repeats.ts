@@ -13,10 +13,12 @@ import { conflicts } from './assessment-score.ts'
 // A repeated tool call within one session can reuse both answers. Only a new
 // replay of the same parent runs both sides again. Preserve installation order.
 function replayKey(run: Run) {
-  if (!run.parentId || !run.reuseSkill || !(run.variant || run.omitSkill) || !run.skills?.length) return
+  if (!run.executionEnvironment || !run.parentId || !run.reuseSkill ||
+      !(run.variant || run.omitSkill) || !run.skills?.length) return
   return JSON.stringify([
     run.projectId ?? run.id,
     run.parentId,
+    run.executionEnvironment,
     run.mode,
     run.harness ?? 'codex',
     run.harnessVersion,

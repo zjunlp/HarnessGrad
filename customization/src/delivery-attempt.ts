@@ -4,6 +4,7 @@ import type { Delivery, DeliveryAttempt } from './delivery-contract.ts'
 import { effectiveStatus } from './assessment-score.ts'
 import { deliverBundle, type Reinstall } from './delivery.ts'
 import { digest, environmentDigest, execution, matchingAnswer } from './execution.ts'
+import { launcherFor } from './answer-runtimes.ts'
 
 type Summary = {
   decision: 'review' | 'recommend'
@@ -114,6 +115,7 @@ export function beginDelivery(run: Run, summary: Summary, runtime: Runtime) {
     try {
       return await deliverBundle(run.skills!, run.harnessVersion, signal, verify, {
         harness: run.harness, harnessBin, policy: run.policy, ...summary,
+        checkedLauncher: () => launcherFor(runtime, run.harness ?? 'codex', run.harnessVersion),
         onBundle(archiveSha256, packageSha256) {
           delivery.archiveSha256 = archiveSha256
           delivery.packageSha256 = packageSha256

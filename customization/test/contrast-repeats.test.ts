@@ -41,6 +41,7 @@ function trial(id: string, before = 'A', after = 'B'): Run {
     title: 'route',
     goal: 'route tickets',
     mode: 'offline',
+    executionEnvironment: 'fixture-environment',
     stage: 'ready',
     actor: 'fixture',
     planner: 'fixture',
@@ -80,6 +81,8 @@ test('only completed replays of the same parent, environment, bytes, provenance 
     { actorThinkingLevel: 'default' },
     { plannerThinkingLevel: 'default' },
     { modelRoute: 'different' },
+    { executionEnvironment: 'another-installation' },
+    { executionEnvironment: undefined },
     { harness: 'pi' },
     { harnessVersion: 'different' },
     { policy: 'trial' },
@@ -89,6 +92,9 @@ test('only completed replays of the same parent, environment, bytes, provenance 
   const history = changes.map((change, i) => ({ ...trial(String(i)), ...change }))
   history.push(altered, validation, structuredClone(current))
   assert.equal(replayReport(current, full, history).checks[0].repeats, undefined)
+  assert.equal(publicRepetitions([current, trial('legacy')].map((r) => ({
+    ...r, executionEnvironment: undefined,
+  }))).size, 0)
   const configured = { ...current, plannerThinkingLevel: 'low', actorThinkingLevel: 'high' } as const
   for (const other of [
     { ...configured, id: 'planner', plannerThinkingLevel: 'high' },
@@ -173,7 +179,7 @@ test('offline replays retain raw snapshots and count each paired trial once, exc
   }
   const unexpected = async (): Promise<never> => assert.fail('unexpected engine call')
   const runOnce = async (id: string, pass: boolean) => {
-    const run = { ...trial(id), comparisons: undefined, attempts: [], stage: 'planning' as const }
+    const run = { ...trial(id), executionEnvironment: undefined, comparisons: undefined, attempts: [], stage: 'planning' as const }
     const engines: Engines = {
       session: unexpected,
       designChecks: unexpected,

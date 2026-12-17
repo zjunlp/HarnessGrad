@@ -33,13 +33,15 @@ Use a Linux host with unprivileged user namespaces, Bubblewrap, a working Consol
 
 Use `harnessgrad harness list --available` to find a release and append `--version` to the install command to pin it. For example, `harnessgrad harness install opencode --version 2.5.1 --runtime-only` installs OpenCode 2.5.1. Each runtime must pass the service's isolated version probe. Editable source installations, the planner's Pi npm SDK and an OpenCode npm installation do not register an answering runtime.
 
+After moving a compatible schema 2 installation, set the store path below and rerun the deployment check. Customization reads the native CLI directly. Console experiments also need a local adapter. A fresh `--runtime-only` installation has no saved adapter template. Install the same version normally to prepare one before [moving an experiment installation](../getting-started.md#rebuild-an-experiment-adapter-offline).
+
 Set deployment paths and optional defaults through your process manager or local shell. The Node.js process reads its launch environment. To load a local file explicitly, start it with `node --env-file=.env customization/src/main.ts 4460`. Console and CLI runs on the same service share this configuration.
 
 | Variable | Purpose |
 |---|---|
 | `HG_CUSTOMIZATION_PI_BIN` | Absolute path to the planner's Pi 1.10.0 npm executable, e.g. the npm prefix's `node_modules/.bin/pi` |
 | `HG_CODEX_BIN` | Optional preferred Codex installation. Set the absolute path to the native Linux executable under `vendor/<target>/bin/codex` |
-| `HG_CONSOLE_HARNESS_INSTALL_ROOT` | Optional absolute path to the shared store. Defaults to `${XDG_DATA_HOME:-$HOME/.local/share}/harnessgrad/base-harnesses`. If you passed `--install-root`, use that same root here. The printed runtime directory is inside the store. |
+| `HG_HARNESS_INSTALL_ROOT` | Optional absolute path to the shared store. If unset or empty, the service checks the legacy `HG_CONSOLE_HARNESS_INSTALL_ROOT`, then `${XDG_DATA_HOME:-$HOME/.local/share}/harnessgrad/base-harnesses`. If you passed `--install-root`, use that same root here. The printed runtime directory is inside the store. |
 | `HG_CUSTOMIZATION_CATALOG_DIR` | Optional trusted [catalog](CATALOG.md) directory. A clean installation includes no business components. For examples, set this to `"$PWD/customization/examples/catalog"` from the repository root. |
 | `HG_CUSTOMIZATION_SKILLNET_URL` | Optional SkillNet HTTPS API base, without `/v1/search`. The published HTTP endpoint is available only through an explicit manual Console search. See [external sources](LIBRARY.md#发现第三方插件). |
 | `HG_CUSTOMIZATION_SKILL_PACKAGES` | Optional absolute path to a dedicated, trusted directory of dependencies for answering plugins. See [library and runtime checks](LIBRARY.md). |
@@ -192,4 +194,4 @@ npm --prefix "$repo/console/frontend" test
 npm --prefix "$repo/console/frontend" run typecheck
 ```
 
-Tests use synthetic inputs and local provider fixtures. For full native coverage, set `HG_CODEX_BIN` to the native Codex executable, `HG_CUSTOMIZATION_PI_BIN` to the planner's npm executable and `HG_CONSOLE_HARNESS_INSTALL_ROOT` to a store containing verified fixed Pi and OpenCode releases. Check the test summary for skipped native cases.
+Tests use synthetic inputs and local provider fixtures. For full native coverage, set `HG_CODEX_BIN` to the native Codex executable, `HG_CUSTOMIZATION_PI_BIN` to the planner's npm executable and `HG_HARNESS_INSTALL_ROOT` to a store containing verified fixed Pi and OpenCode releases. Check the test summary for skipped native cases.

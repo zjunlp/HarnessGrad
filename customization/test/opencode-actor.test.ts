@@ -23,6 +23,7 @@ const component: Skill = {
     'scripts/sum.py': [
       'from pathlib import Path',
       'import os, socket',
+      'assert not os.getenv("HG_HARNESS_INSTALL_ROOT")',
       'assert not os.getenv("HG_CONSOLE_HARNESS_INSTALL_ROOT")',
       'assert not Path("/run/model.sock").exists() and not Path("/opt/opencode").exists()',
       'assert not Path("/scratch/runtime").exists()',

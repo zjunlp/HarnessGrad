@@ -1,7 +1,8 @@
 import { ActorUnavailable, TrialFailure } from './trial-failure.ts'
 import { inbox, readMessage } from './conversation.ts'
 import type { ProjectMessage } from './project-contract.ts'
-import { digest, execution, matchingAnswer, priorSubmission } from './execution.ts'
+import { digest, execution, lockEnvironment, matchingAnswer, priorSubmission } from './execution.ts'
+import { launcherFor } from './answer-runtimes.ts'
 import { UnconfirmedArtifacts } from './unconfirmed-artifacts.ts'
 import { currentActivity, observe, withActivity, type Progress } from './activity.ts'
 import { beginDelivery } from './delivery-attempt.ts'
@@ -238,6 +239,7 @@ export async function runExperiment(
     }
     if (
       saved?.status === 'interrupted' &&
+      saved.environment === ticket.environment &&
       saved.late &&
       saved.version === ticket.version &&
       saved.scope === ticket.scope &&
@@ -273,6 +275,7 @@ export async function runExperiment(
             skills,
             harnessBin,
             harnessVersion: run.harnessVersion,
+            launcher: launcherFor(runtime, harness, run.harnessVersion),
             signal,
             onActivity: (text, request) =>
               progress(side)(text, {
@@ -388,6 +391,7 @@ export async function runExperiment(
     signal.throwIfAborted()
     if (!verifyWith || !answerWith || (runtime.binaries && !harnessBin))
       throw new Error('所选 ' + label + ' 答题版本不可用，请检查安装记录。')
+    lockEnvironment(run, runtime)
     // Even after a worker restart, verify already-graded rows before any
     // verdict can bypass ask(). Never patch a frozen comparison in place.
     const savedIssue = (row: Comparison, skills: Skill[]) => {

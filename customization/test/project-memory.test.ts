@@ -8,6 +8,7 @@ import { citedDocuments } from './knowledge-rules-fixture.ts'
 function run(id: string, extras: Partial<Run> = {}): Run {
   return {
     id, projectId: 'project-A', stage: 'unchanged', mode: 'offline',
+    executionEnvironment: 'fixture-environment',
     createdAt: 1, updatedAt: 2, title: 'PRIVATE title', goal: '工单按顺序分流',
     reference: 'A -> 01', harnessVersion: 'fixture', actor: 'PRIVATE actor', planner: 'PRIVATE planner',
     activities: [{ at: 1, role: 'reviewer', text: 'PRIVATE activity' }],

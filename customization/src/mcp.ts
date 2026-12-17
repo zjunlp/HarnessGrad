@@ -4,7 +4,6 @@ import type { Skill } from '../contract.ts'
 import { validateComponent, validateStoredComponent } from './components.ts'
 import type { Harness } from './harness.ts'
 import { mcpServerId } from './mcp-id.ts'
-import { nativeBubblewrap } from './sandbox-launcher.ts'
 import { pythonIsolation } from './python-isolation.ts'
 
 export { mcpServerId } from './mcp-id.ts'
@@ -120,11 +119,11 @@ export function portableMcpConfig(skills: Skill[], harness: Harness = 'codex') {
 }
 
 // Native verification must exercise the portable command exactly as shipped.
-export function mcpMounts(skills: Skill[]) {
+export function mcpMounts(skills: Skill[], launcher: string) {
   if (!skills.some((skill) => skill.kind === 'mcp')) return []
   return [
     '--ro-bind', '/usr/bin/python3', '/bin/python3',
-    '--ro-bind', nativeBubblewrap(), '/run/bwrap',
+    '--ro-bind', launcher, '/run/bwrap',
     '--symlink', '/run/bwrap', '/bin/bwrap',
   ]
 }

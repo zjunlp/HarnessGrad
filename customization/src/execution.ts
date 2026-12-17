@@ -1,5 +1,6 @@
-import { statSync } from 'node:fs'
-import { answerLauncher } from './answer-runtimes.ts'
+import { accessSync, constants, realpathSync } from 'node:fs'
+import { launcherFor } from './answer-runtimes.ts'
+import { fixedFileDigest, fixedNativeDigest } from './fixed-runtime.ts'
 import { actorWire } from './harness.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Answer, Comparison, Run, Skill } from '../contract.ts'
@@ -60,6 +61,9 @@ export function matchingAnswer(receipt: Execution | undefined, actual: Execution
     (receipt.status === 'completed' || receipt.status === 'reused') &&
     receipt.scope === actual.scope &&
     receipt.side === actual.side &&
+    receipt.environment === actual.environment &&
+    receipt.input === actual.input &&
+    receipt.components === actual.components &&
     receipt.version === actual.version &&
     receipt.answerDigest === digest(answer)
   )
@@ -74,6 +78,7 @@ export function priorSubmission(run: Run, previous: Run | undefined, row: Compar
     !run.projectId ||
     previous.projectId !== run.projectId ||
     previous.id !== run.parentId ||
+    (previous.executionEnvironment !== undefined && previous.executionEnvironment !== current.environment) ||
     run.omitSkill ||
     run.variant ||
     current.scope !== 'development' ||
@@ -114,36 +119,49 @@ export function recoverInterrupted(run: Run) {
     }
 }
 
-// Local installation changes invalidate reuse even when the version label
-// stays the same. File metadata is a change detector, not a trust signature.
-function installation(file?: string) {
-  if (!file) return
-  try {
-    const { dev, ino, mtimeNs, size } = statSync(file, { bigint: true })
-    return [file, ...[dev, ino, mtimeNs, size].map(String)]
-  } catch {
-    return [file, 'missing']
-  }
+// Byte-identical installations at different physical locations need separate
+// measurements. Only the aggregate hash goes into the receipt.
+function installation(file: string, content = fixedFileDigest(file)) {
+  accessSync(file, constants.X_OK)
+  return [realpathSync.native(file), content]
 }
 
 export function environmentDigest(run: Run, runtime: Runtime) {
   const harness = run.harness ?? 'codex'
   const { baseUrl, model, thinkingLevel } = runtime.actor
   const executable = runtime.binaries?.[harness].get(run.harnessVersion)
-  return digest({
-    format: 1,
+  if (!executable && (runtime.binaries || run.mode === 'live')) throw new Error('答题底座不可用。')
+  const launcher = launcherFor(runtime, harness, run.harnessVersion)
+  const environment = digest({
+    format: 2,
     harness,
     version: run.harnessVersion,
     mode: run.mode,
     model,
     baseUrl,
-    thinkingLevel,
+    thinkingLevel: thinkingLevel ?? run.actorThinkingLevel ?? 'default',
     wire: actorWire(harness),
     platform: process.platform,
     arch: process.arch,
-    node: process.versions.node,
-    executable: installation(executable),
-    isolation: installation(executable ? answerLauncher(harness, executable) : process.env.HG_BWRAP_BIN),
+    node: [process.versions.node, installation(process.execPath)],
+    executable: executable && installation(executable, fixedNativeDigest(harness, executable)),
+    isolation: launcher && installation(launcher),
     python: installation('/usr/bin/python3'),
   })
+  if (run.executionEnvironment !== undefined && run.executionEnvironment !== environment)
+    throw new Error('答题环境已变化，请恢复原安装位置、底座和隔离工具，或另开一次运行。')
+  return environment
+}
+
+// Never upgrade a metadata-only receipt by inferring its identity from the
+// machine doing the recovery. Leave past answers and grades intact.
+export function lockEnvironment(run: Run, runtime: Runtime) {
+  const environment = environmentDigest(run, runtime)
+  if (
+    run.executionHistory?.some(
+      (e) => (e.status === 'completed' || e.status === 'reused') && e.environment !== environment,
+    )
+  )
+    throw new Error('已有答卷与本次答题环境不一致，无法复用成绩。请另开一次运行。')
+  run.executionEnvironment = environment
 }

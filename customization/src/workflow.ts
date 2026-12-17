@@ -13,7 +13,7 @@ import type { AcceptanceCase, Comparison, Run, StartRequest, Harness, Status } f
 import { bindScoring, validateControls } from './evaluation/plan.ts'
 import { regradeSavedComparison } from './evaluation/regrade.ts'
 import { comparisonSnapshot } from './console-snapshot.ts'
-import { digest } from './execution.ts'
+import { digest, lockEnvironment } from './execution.ts'
 import type { ScoringPlan } from './evaluation/types.ts'
 import { SubmissionIssue } from './planner.ts'
 import { privateContent } from './planner-data.ts'
@@ -584,6 +584,11 @@ export class Workflow {
       comparisons: [],
       limitations: [],
     }
+    try {
+      lockEnvironment(prepared, this.runtime)
+    } catch {
+      throw new RequestError(409, '无法核对答题底座、隔离工具或 Python，请检查本次安装。')
+    }
     if (previous?.conversation && this.records.keepRevision(previous, prepared))
       prepared.conversation!.revision = previous.conversation.revision
     return prepared
@@ -652,6 +657,13 @@ export class Workflow {
       return '请恢复本次使用的模型、服务地址、协议、思考强度及答题底座版本后继续'
     const problem = thinkingProblem(this.runtime, run.harness ?? 'codex', run)
     if (problem) return problem
+    try {
+      lockEnvironment(run, this.runtime)
+    } catch {
+      if (!run.executionEnvironment && run.executionHistory?.some((e) => e.status === 'completed' || e.status === 'reused'))
+        return '无法确认旧答卷的执行环境。已保留原成绩，请另开一次运行。'
+      return '无法确认与原答题环境一致。请恢复原安装位置、底座和隔离工具，或另开一次运行。'
+    }
     if (run.baselineId && !this.records.get(run.baselineId)?.skills?.length) return '无法找到已选定的对照版本'
     if (run.parentId && !previous) return '无法找到本次依赖的历史版本'
   }

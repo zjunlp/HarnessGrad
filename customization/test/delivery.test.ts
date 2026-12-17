@@ -11,6 +11,7 @@ import { pluginPlan } from '../src/plugins.ts'
 import { deliver, deliverBundle, exportSkill, nativeProject, portableOrigin, type Reinstall } from '../src/delivery.ts'
 import { mcpPaths, portableMcpConfig } from '../src/mcp.ts'
 import { verifyInstall } from '../src/verify-install.ts'
+import { pinnedLauncher } from './native-fixture.ts'
 
 const info = {
   harnessBin: '/private/vendor/codex',
@@ -369,6 +370,26 @@ test('missing repeat is marked unverified and native removal failure blocks rele
   assert.deepEqual(checks, ['install:pass', 'smoke:uncertain', 'remove:fail'])
 })
 
+test('a launcher changed during smoke blocks the removal probe and delivery', async (t) => {
+  let changed = false
+  const checks: string[] = []
+  const verify: Reinstall = async (input) => assert.equal(input.launcher, '/private/bwrap')
+  verify.verifyRemoved = async () => assert.fail('unexpected launcher')
+  await assert.rejects(deliverBundle([base], '1.2.3', t.signal, verify, {
+    ...info,
+    checkedLauncher() {
+      if (changed) throw new Error('Bubblewrap changed')
+      return '/private/bwrap'
+    },
+    async smoke() {
+      changed = true
+      return { status: 'pass', reason: 'ok' }
+    },
+    onCheck: (step, status) => checks.push(step + ':' + status),
+  }), /Bubblewrap changed/)
+  assert.deepEqual(checks, ['install:pass', 'smoke:pass', 'remove:fail'])
+})
+
 test('legacy delivery retains its two-file archive and single-name probe', async (t) => {
   const archive = await deliver(base, 'fixture', t.signal, async ({ name, names }) => {
     assert.equal(name, 'review')
@@ -412,10 +433,12 @@ test(
     const choices = installations()
     assert.ok(choices.length)
     const { bin, version } = choices[1] ?? choices[0]
+    const launcher = pinnedLauncher(t, 'codex', version)
     const checks: string[] = []
     const archive = await deliverBundle(combination(), version, t.signal, verifyInstall, {
       ...info,
       harnessBin: bin,
+      checkedLauncher: () => launcher,
       onCheck: (step, status) => checks.push(step + ':' + status),
     })
     assert.equal(JSON.parse(strFromU8(unzipSync(archive)['manifest.json'])).harnessVersion, version)

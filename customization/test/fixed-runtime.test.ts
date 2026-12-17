@@ -12,10 +12,12 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { installations } from '../src/codex.ts'
 import { configuration } from '../src/config.ts'
+import { launcherFor } from '../src/answer-runtimes.ts'
+import { fixedFileDigest, fixedNativeDigest } from '../src/fixed-runtime.ts'
 import { nativeBubblewrap } from '../src/sandbox-launcher.ts'
 import { piInstallation, piSandbox, piVersions } from '../src/pi-runtime.ts'
 import {
@@ -55,7 +57,8 @@ function fixture(t: TestContext) {
   executable(bwrap, launcher)
   writeFileSync(bwrap + '.log', '')
   for (const key of [
-    'HOME', 'XDG_DATA_HOME', 'HG_CODEX_BIN', 'HG_BWRAP_BIN', 'HG_CONSOLE_HARNESS_INSTALL_ROOT',
+    'HOME', 'XDG_DATA_HOME', 'HG_CODEX_BIN', 'HG_BWRAP_BIN',
+    'HG_HARNESS_INSTALL_ROOT', 'HG_CONSOLE_HARNESS_INSTALL_ROOT',
     'HG_CUSTOMIZATION_PI_BIN', 'HG_CUSTOMIZATION_TIMEOUT_SECONDS',
   ]) {
     const original = process.env[key]
@@ -120,8 +123,41 @@ function fixture(t: TestContext) {
       writeFileSync(manifest, body)
       writeFileSync(legacy, JSON.stringify({ schema: 1, instance, archive_sha256, manifest_sha256: hash(body) }))
     }
+    function portable() {
+      const files: Record<string, string> = { executable: bin }
+      if (name === 'pi') files['package.json'] = metadata
+      const extra: Record<string, string> = {}
+      if (name === 'codex') {
+        const vendor = dirname(dirname(bin))
+        files.bwrap = join(vendor, 'codex-resources/bwrap')
+        files['code-mode-host'] = join(vendor, 'bin/codex-code-mode-host')
+        files.rg = join(vendor, 'codex-path/rg')
+        const pkg = join(base, instance, 'package')
+        for (const [key, path] of [
+          ['lock_sha256', 'package-lock.json'], ['launcher_sha256', 'node_modules/@openai/codex/bin/codex.js'],
+        ]) {
+          executable(join(pkg, path), path)
+          extra[key] = hash(path)
+        }
+      } else {
+        extra.archive_sha256 = archive_sha256
+        if ('inventory_sha256' in runtime) extra.inventory_sha256 = runtime.inventory_sha256
+      }
+      const native = {
+        entrypoint,
+        files: Object.entries(files).reverse().map(([role, path]) => ({
+          role, path: relative(base, path), sha256: hash(readFileSync(path)), mode: statSync(path).mode & 0o7777,
+        })),
+      }
+      const publication = {
+        ...info, ...extra, schema: 2, instance, arch, platform: 'linux',
+        payload_sha256: hash('payload'), profiles: { native },
+      }
+      writeFileSync(record, JSON.stringify(publication))
+      return { publication, files, native }
+    }
     return {
-      bin, record, info, metadata, adapter, manifest, legacy, contents, expected: { version, bin },
+      bin, record, info, metadata, adapter, portable, manifest, legacy, contents, expected: { version, bin },
       publication: { ...info, instance, archive_sha256, runtime },
     }
   }
@@ -148,6 +184,14 @@ test('the service finds standalone CLIs in the user data store and respects root
   process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT = custom
   assert.deepEqual(piVersions(), [older.expected])
   assert.throws(() => piInstallation(newer.bin), /未安装/)
+  const shared = join(home, 'shared')
+  const selected = install('pi', '1.9.0', shared)
+  process.env.HG_HARNESS_INSTALL_ROOT = shared
+  assert.deepEqual(piVersions(), [selected.expected])
+  process.env.HG_HARNESS_INSTALL_ROOT = 'relative'
+  assert.deepEqual(piVersions(), [])
+  process.env.HG_HARNESS_INSTALL_ROOT = ''
+  assert.deepEqual(piVersions(), [older.expected])
   process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT = 'relative'
   assert.deepEqual(piVersions(), [])
 })
@@ -190,9 +234,95 @@ test('Codex checks the recorded npm files and rejects a symlinked bundled launch
   assert.deepEqual(installations(), [])
 })
 
+test('preferring a managed Codex does not bypass native profile verification', linux, (t) => {
+  const { install, probes, root, home } = fixture(t)
+  const preferred = install('codex', '0.177.3')
+  const newer = install('codex', '0.178.0')
+  const { files } = preferred.portable()
+  process.env.HG_CODEX_BIN = preferred.bin
+  assert.deepEqual(installations(), [preferred.expected, newer.expected])
+  writeFileSync(files.rg, 'modified')
+  assert.deepEqual(installations(), [newer.expected])
+  renameSync(join(root, 'codex'), join(home, 'other'))
+  symlinkSync(join(home, 'other'), join(root, 'codex'))
+  assert.deepEqual(installations(), [])
+  assert.equal(probes(), 2)
+})
+
 for (const name of ['pi', 'codex', 'opencode'] as const) {
   const list = discover[name]
   const platform = { skip: linux.skip || (name === 'opencode' && arch !== 'x86_64') }
+  test(name + ' resolves a portable installation after moving the store without editing its receipt', platform, (t) => {
+    const { install, home, root, probes } = fixture(t)
+    const item = install(name, '2.5.1')
+    const before = fixedNativeDigest(name, item.bin)
+    item.portable()
+    const oldReceipt = readFileSync(item.record)
+    assert.deepEqual(list(), [item.expected])
+    const moved = join(home, 'moved')
+    renameSync(root, moved)
+    process.env.HG_HARNESS_INSTALL_ROOT = moved
+    const bin = join(moved, relative(root, item.bin))
+    assert.deepEqual(list(), [{ bin, version: item.info.version }])
+    assert.deepEqual(readFileSync(join(moved, relative(root, item.record))), oldReceipt)
+    assert.equal(fixedNativeDigest(name, bin), before)
+    assert.equal(probes(), 2)
+  })
+
+  test(name + ' rejects malformed native profiles before probing, even with a legacy adapter', platform, (t) => {
+    const { install, probes } = fixture(t)
+    const item = install(name, '2.5.1')
+    item.adapter()
+    const { publication, native } = item.portable()
+    const [first, ...others] = native.files
+    const profiles = (...files: unknown[]) => ({ profiles: { native: { ...native, files } } })
+    for (const patch of [
+      { instance: undefined }, { verified: false }, { platform: 'darwin' }, { arch: 'another' },
+      { payload_sha256: 'bad' }, { payload_sha256: undefined }, { sha256: hash('other') },
+      { profiles: undefined }, { profiles: { native: { ...native, entrypoint: item.bin } } },
+      profiles(...others), profiles(first, ...native.files), profiles({ ...first, role: 'extra' }, ...others),
+      profiles({ ...first, role: others[0]?.role ?? 'another' }, ...others),
+      profiles({ ...first, path: item.bin }, ...others), profiles({ ...first, path: './' + first.path }, ...others),
+      profiles({ ...first, path: '../' + first.path }, ...others),
+      profiles({ ...first, sha256: hash('other') }, ...others), profiles({ ...first, mode: 0 }, ...others),
+      ...(name === 'codex' ? [{ launcher_sha256: hash('other') }] : [{ archive_sha256: 'bad' }, { runtime: {} }]),
+      ...(name === 'pi' ? [{ inventory_sha256: undefined }] : []),
+    ]) {
+      writeFileSync(item.record, JSON.stringify({ ...publication, ...patch }))
+      assert.deepEqual(list(), [], JSON.stringify(patch))
+    }
+    assert.equal(probes(), 0)
+    writeFileSync(item.record, JSON.stringify(publication))
+    assert.deepEqual(list(), [item.expected])
+  })
+
+  test(name + ' rechecks the bytes, modes and paths of every mounted file on a cached selection', platform, (t) => {
+    const { install } = fixture(t)
+    const item = install(name, '2.5.1')
+    const { files } = item.portable()
+    const before = fixedNativeDigest(name, item.bin)
+    for (const [role, path] of Object.entries(files)) {
+      assert.deepEqual(list(), [item.expected])
+      const original = readFileSync(path)
+      const mode = statSync(path).mode & 0o7777
+      writeFileSync(path, Buffer.concat([original, Buffer.from(' ')]))
+      assert.deepEqual(list(), [], role)
+      assert.notEqual(fixedNativeDigest(name, item.bin), before)
+      writeFileSync(path, original)
+      chmodSync(path, mode ^ 0o020)
+      assert.deepEqual(list(), [], role)
+      assert.notEqual(fixedNativeDigest(name, item.bin), before)
+      chmodSync(path, mode)
+      renameSync(path, path + '.saved')
+      symlinkSync(path + '.saved', path)
+      assert.deepEqual(list(), [], role)
+      rmSync(path)
+      renameSync(path + '.saved', path)
+      assert.equal(fixedNativeDigest(name, item.bin), before)
+    }
+    assert.deepEqual(list(), [item.expected])
+  })
+
   test(name + ' uses a legacy instance only while the independent runtime record is absent', platform, (t) => {
     const { install } = fixture(t)
     const older = install(name, '2.2.0')
@@ -254,6 +384,15 @@ for (const name of ['pi', 'codex', 'opencode'] as const) {
   })
 }
 
+test('the runtime file digest follows an operator-selected interpreter link', linux, (t) => {
+  const { home, bwrap } = fixture(t)
+  const link = join(home, 'launcher')
+  symlinkSync(bwrap, link)
+  assert.equal(fixedFileDigest(link), hash(launcher))
+  writeFileSync(bwrap, launcher + '\n')
+  assert.equal(fixedFileDigest(link), hash(launcher + '\n'))
+})
+
 test('the fixed Pi selector never follows editable installations or SDK settings', linux, (t) => {
   const { install, root } = fixture(t)
   const { record } = install('pi', '1.10.0')
@@ -269,6 +408,20 @@ test('the fixed Pi selector never follows editable installations or SDK settings
 for (const name of ['pi', 'opencode'] as const) {
   const list = discover[name]
   const platform = { skip: linux.skip || (name === 'opencode' && arch !== 'x86_64') }
+  test(name + ' does not silently relocate absolute legacy bindings', platform, (t) => {
+    const { install, home, root } = fixture(t)
+    const item = install(name, '2.5.1')
+    item.adapter()
+    writeFileSync(item.record, JSON.stringify(item.publication))
+    assert.deepEqual(list(), [item.expected])
+    const moved = join(home, 'legacy')
+    renameSync(root, moved)
+    process.env.HG_HARNESS_INSTALL_ROOT = moved
+    assert.deepEqual(list(), [])
+    rmSync(join(moved, relative(root, item.record)))
+    assert.deepEqual(list(), [])
+  })
+
   test(name + ' checks the native binding with and without an experiment adapter', platform, (t) => {
     const { install, probes } = fixture(t)
     const item = install(name, '2.5.1')
@@ -294,6 +447,17 @@ for (const name of ['pi', 'opencode'] as const) {
     assert.equal(probes(), 1)
   })
 }
+
+test('portable Pi checks the package identity and ignores unmounted documentation', linux, (t) => {
+  const { install } = fixture(t)
+  const item = install('pi', '1.10.0')
+  item.portable()
+  writeFileSync(join(dirname(item.bin), 'README.md'), 'local notes')
+  assert.deepEqual(piVersions(), [item.expected])
+  writeFileSync(item.metadata, JSON.stringify({ name: 'other', version: item.info.version }))
+  item.portable()
+  assert.deepEqual(piVersions(), [])
+})
 
 test('Pi binds only the executable and its own matching package metadata', linux, (t) => {
   const { install } = fixture(t)
@@ -366,4 +530,74 @@ test('native launchers discover bundled Bubblewrap and respect explicit errors',
   assert.throws(() => nativeBubblewrap(), /绝对路径/)
   assert.deepEqual(piVersions(), [])
   assert.deepEqual(opencodeVersions(), [])
+})
+
+test('a new Codex release cannot change the launcher already selected for any answer target', x64, (t) => {
+  const { install } = fixture(t)
+  delete process.env.HG_BWRAP_BIN
+  const pi = install('pi', '1.10.0')
+  const open = install('opencode', '2.5.1')
+  const original = install('codex', '0.178.0')
+  const selected = configuration({})
+  const old = join(dirname(dirname(original.bin)), 'codex-resources/bwrap')
+  const upgrade = install('codex', '0.179.0')
+  const next = join(dirname(dirname(upgrade.bin)), 'codex-resources/bwrap')
+  const refreshed = configuration({})
+  assert.equal(launcherFor(selected, 'codex', '0.178.0'), old)
+  assert.equal(launcherFor(refreshed, 'codex', '0.178.0'), old)
+  assert.equal(launcherFor(refreshed, 'codex', '0.179.0'), next)
+  assert.equal(launcherFor(refreshed, 'pi', '1.10.0'), next)
+  assert.equal(launcherFor(refreshed, 'opencode', '2.5.1'), next)
+  process.env.HG_BWRAP_BIN = '/missing/bwrap'
+  const piLauncher = launcherFor(selected, 'pi', '1.10.0')
+  const openLauncher = launcherFor(selected, 'opencode', '2.5.1')
+  assert.equal(piLauncher, old)
+  assert.equal(openLauncher, old)
+  assert.deepEqual(piInstallation(pi.bin, '1.10.0', piLauncher), pi.expected)
+  assert.deepEqual(opencodeInstallation(open.bin, '2.5.1', openLauncher), open.expected)
+  assert.ok(!JSON.stringify(selected.status).includes(old))
+})
+
+test('a changed or missing bound launcher cannot fall back to another installation', linux, (t) => {
+  const { install, bwrap } = fixture(t)
+  install('pi', '1.10.0')
+  install('codex', '0.178.0')
+  const selected = configuration({})
+  delete process.env.HG_BWRAP_BIN
+  assert.equal(launcherFor(selected, 'pi', '1.10.0'), bwrap)
+  assert.throws(() => launcherFor({ binaries: selected.binaries }, 'pi', '1.10.0'), /Bubblewrap/)
+  assert.throws(() => launcherFor(selected, 'pi', '1.11.0'), /Bubblewrap/)
+  chmodSync(bwrap, 0o600)
+  assert.throws(() => launcherFor(selected, 'pi', '1.10.0'), /Bubblewrap/)
+  chmodSync(bwrap, 0o700)
+  writeFileSync(bwrap, launcher + '\n')
+  assert.throws(() => launcherFor(selected, 'pi', '1.10.0'), /Bubblewrap/)
+  rmSync(bwrap)
+  assert.throws(() => launcherFor(selected, 'codex', '0.178.0'), /Bubblewrap/)
+})
+
+test('a launcher modified by its version probe cannot supply a runtime binding', linux, (t) => {
+  const { install, bwrap } = fixture(t)
+  install('pi', '1.10.0')
+  writeFileSync(bwrap, launcher.replace('echo probe', 'echo "# changed" >> "$0"\necho probe'))
+  const selected = configuration({})
+  assert.deepEqual(selected.status.harnesses, [])
+  assert.throws(() => launcherFor(selected, 'pi', '1.10.0'), /Bubblewrap/)
+})
+
+test('rechecking a pinned answer probes no other version or preferred executable', x64, (t) => {
+  const { install, home, bwrap, probes } = fixture(t)
+  const codex = install('codex', '0.178.0')
+  const pi = install('pi', '1.10.0')
+  const open = install('opencode', '2.5.1')
+  process.env.HG_CODEX_BIN = install('codex', '0.176.0', join(home, 'manual')).bin
+  install('codex', '0.179.0')
+  install('pi', '1.11.0')
+  install('opencode', '2.6.0')
+  assert.deepEqual(installations(() => bwrap, codex.bin), [codex.expected])
+  assert.deepEqual(piInstallation(pi.bin, pi.info.version, bwrap), pi.expected)
+  assert.deepEqual(opencodeInstallation(open.bin, open.info.version, bwrap), open.expected)
+  assert.equal(probes(), 3)
+  assert.deepEqual(installations(() => bwrap, join(home, 'missing')), [])
+  assert.equal(probes(), 3)
 })

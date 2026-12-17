@@ -24,12 +24,12 @@ function probe(bin: string, launcher: string) {
     .match(/^(?:opencode v)?(2\.\d+\.\d+)$/)?.[1]
 }
 
-export function opencodeVersions() {
-  return fixedInstallations({ name: 'opencode', launcher: nativeBubblewrap, probe })
+export function opencodeVersions(launcher: (bin: string) => string = () => nativeBubblewrap(), onlyBin?: string) {
+  return fixedInstallations({ name: 'opencode', launcher, probe }, onlyBin)
 }
 
-export function opencodeInstallation(bin?: string, version?: string) {
-  const found = opencodeVersions().find((item) =>
+export function opencodeInstallation(bin?: string, version?: string, launcher = nativeBubblewrap()) {
+  const found = opencodeVersions(() => launcher, bin).find((item) =>
     (bin === undefined || bin === item.bin) && (version === undefined || version === item.version),
   )
   if (!found) throw new Error('所选 OpenCode 版本未安装或无法启动 Bubblewrap 隔离环境。')

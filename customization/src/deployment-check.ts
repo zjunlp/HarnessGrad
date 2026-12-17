@@ -297,7 +297,7 @@ export async function checkDeployment({ headless = false }: { headless?: boolean
     fail(
       'harness',
       '没有可启动的答题底座',
-      '请在默认数据目录安装已验证的 fixed 版 Codex、Pi 或 OpenCode，检查安装回执、原生程序和 Bubblewrap。自定义目录可设置 HG_CONSOLE_HARNESS_INSTALL_ROOT，也可用 HG_CODEX_BIN 指定原生 Codex。',
+      '请在默认数据目录安装已验证的 fixed 版 Codex、Pi 或 OpenCode，检查安装回执、原生程序和 Bubblewrap。自定义目录可设置 HG_HARNESS_INSTALL_ROOT，也可用 HG_CODEX_BIN 指定原生 Codex。',
     )
 
   await probe(

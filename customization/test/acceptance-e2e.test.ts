@@ -290,7 +290,8 @@ for (const harness of HARNESSES) {
 
 function exercise(harness: Harness, mcp: boolean) {
   const enabled = process.env.HG_CUSTOMIZATION_PI_BIN &&
-    (process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT || (harness === 'codex' && process.env.HG_CODEX_BIN))
+    (process.env.HG_HARNESS_INSTALL_ROOT || process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT ||
+      (harness === 'codex' && process.env.HG_CODEX_BIN))
   test('Pi planner and native ' + harnessName(harness) + ' take an independent case through ZIP delivery with ' + (mcp ? 'MCP' : 'a Skill'), {
     skip: enabled ? false : 'Requires the Pi planner SDK and a local answer runtime store',
     timeout: 90_000,
@@ -345,6 +346,7 @@ function exercise(harness: Harness, mcp: boolean) {
       HG_CUSTOMIZATION_DIR: home,
       HG_CODEX_BIN: env.HG_CODEX_BIN,
       HG_BWRAP_BIN: env.HG_BWRAP_BIN,
+      HG_HARNESS_INSTALL_ROOT: env.HG_HARNESS_INSTALL_ROOT,
       HG_CONSOLE_HARNESS_INSTALL_ROOT: env.HG_CONSOLE_HARNESS_INSTALL_ROOT,
       HG_CUSTOMIZATION_PI_BIN: env.HG_CUSTOMIZATION_PI_BIN,
       HG_CUSTOMIZATION_PYTHON: env.HG_CUSTOMIZATION_PYTHON,

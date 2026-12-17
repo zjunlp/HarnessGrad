@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
 import type { Comparison, Run, Skill } from '../contract.ts'
 import { example, type Runtime } from '../src/config.ts'
-import { digest, execution, matchingAnswer, priorSubmission } from '../src/execution.ts'
+import { digest, environmentDigest, execution, lockEnvironment, matchingAnswer, priorSubmission } from '../src/execution.ts'
+import { fixedFileDigest, fixedNativeDigest } from '../src/fixed-runtime.ts'
+import { Records } from '../src/records.ts'
+import { Workflow } from '../src/workflow.ts'
 
 const model = { model: 'fixture', baseUrl: 'https://example.invalid', apiKey: 'private-test-token' }
 const runtime: Runtime = {
@@ -83,6 +89,7 @@ test('only unambiguous public answers can be regraded across revisions in one pr
     conversation: { revision: 2, messages: [] },
   }
   assert.ok(matchingAnswer(saved, ticket, answer))
+  assert.equal(matchingAnswer({ ...saved, environment: 'other' }, ticket, answer), false)
   assert.equal(matchingAnswer(saved, ticket, { ...answer, output: 'edited' }), false)
   assert.equal(priorSubmission(next, previous, row, ticket)?.id, ticket.id)
   assert.equal(priorSubmission({ ...next, projectId: 'elsewhere' }, previous, row, ticket), undefined)
@@ -92,4 +99,105 @@ test('only unambiguous public answers can be regraded across revisions in one pr
   previous.executionHistory.push({ ...saved, id: 'repeated' })
   previous.comparisons.push({ ...measured, executionIds: { original: 'repeated' } })
   assert.equal(priorSubmission(next, previous, row, ticket), undefined)
+})
+
+// These files are byte fixtures. The tests never launch them.
+function installed(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'hg-execution-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const bin = join(root, 'bin/codex')
+  const host = join(root, 'bin/codex-code-mode-host')
+  const rg = join(root, 'codex-path/rg')
+  const path = join(root, 'codex-resources/bwrap')
+  for (const directory of ['bin', 'codex-path', 'codex-resources']) mkdirSync(join(root, directory))
+  for (const file of [bin, host, rg, path]) writeFileSync(file, 'initial', { mode: 0o755 })
+  const version = run.harnessVersion
+  const config: Runtime = {
+    ...runtime,
+    binaries: { codex: new Map([[version, bin]]), opencode: new Map(), pi: new Map() },
+    launchers: {
+      codex: new Map([[version, { bin, path, sha256: fixedFileDigest(path) }]]),
+      opencode: new Map(), pi: new Map(),
+    },
+  }
+  return { root, config, bin, host, rg, path }
+}
+
+test('environment binds native helpers and the pinned launcher, without persisting metadata churn', (t) => {
+  const { root, config, bin, host, rg, path } = installed(t)
+  const ticket = execution(run, config, row, 'original', [])
+  assert.ok(!JSON.stringify(ticket).includes(root))
+  for (const file of [bin, host, path]) {
+    utimesSync(file, 10, 10)
+    writeFileSync(file + '.new', 'initial', { mode: 0o755 })
+    renameSync(file + '.new', file)
+  }
+  assert.equal(environmentDigest(run, config), ticket.environment)
+  writeFileSync(host, 'changed')
+  assert.notEqual(environmentDigest(run, config), ticket.environment)
+  writeFileSync(host, 'initial')
+  writeFileSync(path, 'changed')
+  assert.throws(() => environmentDigest(run, config), /Bubblewrap/)
+  writeFileSync(path, 'initial')
+  rmSync(rg)
+  assert.throws(() => environmentDigest(run, config))
+})
+
+test('identical releases at distinct roots cannot resume or transfer an existing scored submission', (t) => {
+  const before = installed(t)
+  const moved = installed(t)
+  assert.equal(fixedNativeDigest('codex', before.bin), fixedNativeDigest('codex', moved.bin))
+  const previous = structuredClone(run)
+  lockEnvironment(previous, before.config)
+  const original = { output: 'unchanged', skillRead: null, durationMs: 1 }
+  const originalVerdict = { status: 'pass' as const, reason: 'checked' }
+  const ticket = execution(previous, before.config, row, 'original', [])
+  const saved = { ...ticket, status: 'completed' as const, answerDigest: digest(original) }
+  previous.executionHistory = [saved]
+  previous.comparisons = [{ ...row, original, originalVerdict, executionIds: { original: ticket.id } }]
+  const snapshot = structuredClone(previous)
+  assert.throws(() => lockEnvironment(previous, moved.config), /环境/)
+  assert.throws(() => execution(previous, moved.config, row, 'original', []), /环境/)
+  assert.deepEqual(previous, snapshot)
+  const next = { ...run, parentId: previous.id, id: 'second', conversation: { revision: 2, messages: [] } }
+  const current = execution(next, moved.config, row, 'original', [])
+  assert.notEqual(ticket.environment, current.environment)
+  assert.equal(priorSubmission(next, previous, row, current), undefined)
+  assert.equal(priorSubmission(next, previous, row, ticket)?.id, ticket.id)
+  assert.equal(priorSubmission(next, { ...previous, executionEnvironment: current.environment }, row, ticket), undefined)
+  delete previous.executionEnvironment
+  saved.environment = 'legacy-stat-only'
+  assert.throws(() => lockEnvironment(previous, before.config), /环境/)
+  assert.equal(previous.executionEnvironment, undefined)
+  assert.equal(priorSubmission(next, previous, row, ticket), undefined)
+})
+
+test('workflow refuses a moved installation before resuming, preserving the graded run and receipts', async (t) => {
+  const before = installed(t)
+  const moved = installed(t)
+  const paused: Run = {
+    ...run, resumable: true, stage: 'paused', actorThinkingLevel: 'default', plannerThinkingLevel: 'default',
+  }
+  lockEnvironment(paused, before.config)
+  const original = { output: 'saved', skillRead: null, durationMs: 1 }
+  const receipt = execution(paused, before.config, row, 'original', [])
+  paused.executionHistory = [{ ...receipt, status: 'completed', answerDigest: digest(original) }]
+  paused.comparisons = [{
+    ...row, original, originalVerdict: { status: 'pass', reason: 'checked' }, executionIds: { original: receipt.id },
+  }]
+  const records = new Records(':memory:')
+  const unexpected = (): never => assert.fail('resume must not dispatch a model call')
+  const workflow = new Workflow(moved.config, records, {
+    actors: {}, session: unexpected, designChecks: unexpected, designTool: unexpected, createTask: unexpected,
+    reviewTask: unexpected, grade: unexpected,
+  })
+  try {
+    records.put(paused)
+    const saved = records.get(paused.id)
+    assert.throws(() => workflow.resume(paused.id), /答题环境/)
+    assert.deepEqual(records.get(paused.id), saved)
+  } finally {
+    await workflow.close()
+    records.close()
+  }
 })

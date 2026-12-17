@@ -120,9 +120,10 @@ test(
   'configured native probes exercise the same offline paths as the answering and analysis tools',
   {
     skip:
-      process.env.HG_CODEX_BIN || (process.env.HG_BWRAP_BIN && process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT)
+      process.env.HG_CODEX_BIN || (process.env.HG_BWRAP_BIN &&
+        (process.env.HG_HARNESS_INSTALL_ROOT || process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT))
         ? false
-        : 'Set HG_CODEX_BIN or HG_BWRAP_BIN and HG_CONSOLE_HARNESS_INSTALL_ROOT for native isolation checks',
+        : 'Set HG_CODEX_BIN or HG_BWRAP_BIN and HG_HARNESS_INSTALL_ROOT for native isolation checks',
   },
   (t) => {
     const { root, run } = fixture(t)
@@ -131,6 +132,7 @@ test(
     writeFileSync(join(packages, 'sitecustomize.py'), 'raise RuntimeError("Do not load packages")')
     const host = {
       HG_CODEX_BIN: process.env.HG_CODEX_BIN,
+      HG_HARNESS_INSTALL_ROOT: process.env.HG_HARNESS_INSTALL_ROOT,
       HG_CONSOLE_HARNESS_INSTALL_ROOT: process.env.HG_CONSOLE_HARNESS_INSTALL_ROOT,
       HG_BWRAP_BIN: process.env.HG_BWRAP_BIN,
       HG_CUSTOMIZATION_ANALYSIS_PYTHON: '/usr/bin/python3',

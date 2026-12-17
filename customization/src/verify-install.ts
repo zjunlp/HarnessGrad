@@ -134,7 +134,7 @@ async function list(input: Install, phase: 'installed' | 'removed', instructions
   if (!expected.has(name) || expected.size !== names.length) throw new Error('请检查重装清单中的技能名称。')
   const codex = harnessBin ?? process.env.HG_CODEX_BIN
   if (!codex || !isAbsolute(codex)) throw new Error('请设置 HG_CODEX_BIN 的绝对路径。')
-  const bwrap = bubblewrap(codex)
+  const bwrap = input.launcher ?? bubblewrap(codex)
   const servers = skills.filter(s => s.kind === 'mcp').map(s => mcpServerId(s.name))
   const remaining = new Set(phase === 'installed' ? servers : [])
   const child = spawn(bwrap, sandbox(project, codex, bwrap, instructions, config), {
