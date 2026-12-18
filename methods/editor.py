@@ -955,12 +955,7 @@ _SPENT: dict = {"input": 0, "output": 0, "calls": 0, "model": None,
                 # excludes them, so adding this into the total would double-bill the cheap
                 # half and make the expensive half look smaller than it is.
                 "cache_read": 0,
-                # **Whether the spend is known at all.** A CLI improver is an agent
-                # process whose provider is built in: it prints prose, not a usage
-                # record, so nothing reports tokens. Before this field the sum stayed 0
-                # and was recorded as `generation_tokens: 0` -- a claim that the improver
-                # spent nothing, when the truth is "nobody counted". `None` is the honest
-                # value and the platform already distinguishes it from zero.
+                # Preserve missing usage across all calls in this accounting window.
                 "source": None, "unknown_endpoint_usage": False, "unknown_cli_usage": False, "unknown_transport_attempts": 0, "reported_total": 0, "total_unknown": False,
                 "cache_read_unknown": False, "fresh_input_unknown": False, "output_unknown": False}
 
@@ -999,14 +994,38 @@ _LAST_IMPROVER: dict = {}
 DASH_USAGE_PREFIX = "dsh-usage "
 
 
-def parse_usage_lines(transcript: str) -> dict | None:
-    """Aggregate complete distinct CLI observations; ambiguity remains unknown."""
-    observation = _cli_usage_observation(transcript)
+def _usage_rows(transcript, codex_usage):
+    """Yield indexed CLI observations in the platform's disjoint input/cache convention."""
+    if codex_usage is not None:
+        if codex_usage:
+            raw = codex_usage['counts']
+            prompt, cached = raw.get('input_tokens'), raw.get('cached_input_tokens')
+            payload = {key: raw[key] for key in ('output_tokens', 'total_tokens') if key in raw}
+            if prompt is not None and cached is not None and cached <= prompt:
+                payload.update(input_tokens=prompt - cached, cache_read_tokens=cached)
+            yield codex_usage['line_index'], payload
+        return
+    for index, line in enumerate((transcript or '').splitlines()):
+        line = line.strip()
+        if line.startswith(DASH_USAGE_PREFIX):
+            try:
+                payload = json.loads(line[len(DASH_USAGE_PREFIX):])
+            except (ValueError, TypeError):
+                payload = None
+            yield index, payload
+
+
+def _canonical_split(observation):
     return (observation['lower_bounds'] if observation['canonical_complete']
             and observation['cache_read_complete'] else None)
 
 
-def _cli_usage_observation(transcript, capture_complete=True):
+def parse_usage_lines(transcript: str) -> dict | None:
+    """Aggregate complete distinct CLI observations; ambiguity remains unknown."""
+    return _canonical_split(_cli_usage_observation(transcript))
+
+
+def _cli_usage_observation(transcript, capture_complete=True, *, codex_usage=None):
     """Reported lower bounds and explicit totals; no missing field becomes zero."""
     lower = {'input': 0, 'output': 0, 'cache_read': 0, 'calls': 0}
     canonical = bool(capture_complete)
@@ -1016,14 +1035,8 @@ def _cli_usage_observation(transcript, capture_complete=True):
     reported_total = 0
     found = False
     seen = {}
-    for line in (transcript or '').splitlines():
-        if not line.strip().startswith(DASH_USAGE_PREFIX):
-            continue
+    for _, value in _usage_rows(transcript, codex_usage):
         found = True
-        try:
-            value = json.loads(line.strip()[len(DASH_USAGE_PREFIX):])
-        except (ValueError, TypeError):
-            value = None
         if not isinstance(value, dict):
             canonical = totals_complete = False
             cache_complete = False
@@ -1095,6 +1108,15 @@ def _cli_usage_observation(transcript, capture_complete=True):
                     and fields.get('totalTokens') == 'observed'):
                 raw_total = next((raw[key] for key in ('total_tokens', 'totalTokens', 'total')
                                   if key in raw), None)
+        if codex_usage:
+            # Codex usually omits an explicit total. Preserve the observed components
+            # as a lower bound without relaxing the explicit-total admission gate.
+            counts = codex_usage['counts']
+            minimum = counts.get('input_tokens', 0) + counts.get('output_tokens', 0)
+            if raw_total is None or raw_total < minimum:
+                reported_total += minimum
+                totals_complete = False
+                continue
         if type(raw_total) is int and raw_total >= 0:
             reported_total += raw_total
             observed_input = value.get('input_tokens')
@@ -1113,8 +1135,8 @@ def _cli_usage_observation(transcript, capture_complete=True):
             'total_tokens': reported_total if totals_complete and found else None}
 
 
-def _account_cli_observation(transcript, capture_complete=True):
-    observation = _cli_usage_observation(transcript, capture_complete)
+def _account_cli_observation(transcript, capture_complete=True, *, codex_usage=None):
+    observation = _cli_usage_observation(transcript, capture_complete, codex_usage=codex_usage)
     lower = observation['lower_bounds']
     for key in ('input', 'output', 'cache_read', 'calls'):
         _SPENT[key] += lower[key]
@@ -1201,10 +1223,8 @@ def cache_read_tokens() -> int | None:
 def spent_tokens() -> int | None:
     """Input + output, or **`None` when nothing reported them**.
 
-    A CLI improver cannot report its spend: the provider lives inside the agent process
-    and its output is a transcript. Summing to 0 would record "the improver used no
-    tokens", which is a different and false statement -- and one a cost-aware rule would
-    act on.
+    Count fresh input and output. Cache reads are reported separately.
+    Missing CLI observations must never look like a free call.
     """
     if (_SPENT.get('fresh_input_unknown') or _SPENT.get('output_unknown') or
             spend_source() in ("cli_unreported", "endpoint_unreported", "mixed_unreported")):
@@ -1464,7 +1484,11 @@ def _keep_improver_audit(result: dict, improver_ws: Path) -> list[str]:
         return []
     transcript = str(result.get("transcript") or "")
     length = len(transcript)
-    usage = parse_usage_lines(transcript)
+    codex_usage = result.get('codex_usage')
+    observation = _cli_usage_observation(
+        transcript, (result.get('transcript_archive') or {}).get('complete', True),
+        codex_usage=codex_usage)
+    usage = _canonical_split(observation)
     # Accept only explicit SHA identities. Paths, free text and environment are
     # deliberately excluded from these machine-readable audit records.
     identities = {}
@@ -1499,16 +1523,11 @@ def _keep_improver_audit(result: dict, improver_ws: Path) -> list[str]:
     records = []
     seen_identities = {}
     duplicate_identity = False
-    for line_index, line in enumerate(transcript.splitlines()):
-        line = line.strip()
-        if not line.startswith(DASH_USAGE_PREFIX):
-            continue
+    for line_index, payload in _usage_rows(transcript, codex_usage):
         record = {"ordinal": len(records) + 1, "line_index": line_index,
                   "retries": None, "provider_seconds": None}
-        try:
-            payload = json.loads(line[len(DASH_USAGE_PREFIX):])
-        except (ValueError, TypeError):
-            payload = None
+        if codex_usage:
+            record["codex_turn_usage"] = codex_usage["counts"]
         valid = isinstance(payload, dict)
         coverage = {}
         for provider_field, field in (("input_tokens", "input"),
@@ -1550,9 +1569,8 @@ def _keep_improver_audit(result: dict, improver_ws: Path) -> list[str]:
         "status": ("reported" if complete_usage and all(v is not None for v in complete_usage.values())
                    else "partially_reported" if records else "unknown"),
         "usage": complete_usage, "canonical_usage_aggregate": usage,
-        "reported_usage_lower_bounds": _cli_usage_observation(transcript)['lower_bounds'] if records else None,
-        "observed_usage": _cli_usage_observation(transcript,
-            (result.get("transcript_archive") or {}).get("complete", True)),
+        "reported_usage_lower_bounds": observation['lower_bounds'] if records else None,
+        "observed_usage": observation,
         "records": records, "line_index_base": 0,
         "provider_completeness": "unknown",
         "retries": None, "provider_seconds": None, **identities,
@@ -1742,24 +1760,24 @@ def _ask_cli(prompt: str, base: Path, parent: Path, improver: dict, *,
         if (getattr(exc, 'terminal_stop', None) or getattr(exc, 'execution_started', False)
                 or getattr(exc, 'observed_transcript', None) is not None):
             _account_cli_observation(getattr(exc, 'observed_transcript', None) or '',
-                                     getattr(exc, 'capture_complete', False))
+                                     getattr(exc, 'capture_complete', False),
+                                     codex_usage=getattr(exc, 'codex_usage', None))
         status = stop_status.terminal_stop({'terminal_stop': getattr(exc, 'terminal_stop', None)})
         if status:
             _TERMINAL_STOP.update(status)
         raise
-    observation = _account_cli_observation(result.get('transcript') or '',
-        (result.get('transcript_archive') or {}).get('complete', True))
+    observation = _account_cli_observation(
+        result.get('transcript') or '', (result.get('transcript_archive') or {}).get('complete', True),
+        codex_usage=result.get('codex_usage'))
     try:
         result["audit_identity"] = _editor_audit_identity(parent, evidence_root)
         # **What the improver itself cost, as far as anyone can see.** `propose` returns a
         # `reported` block -- exit code, wall-clock seconds, which files moved, and what the
         # environment boundary withheld -- and `_ask_cli` used to drop it on the floor, so a
         # nine-method batch could not answer "how long did the improver take per round".
-        # Tokens are *not* in it: the CLI's provider is built in, so the honest record is the
-        # wall clock plus the prompt size we constructed ourselves.
         reported = result.get("reported") or {}
         # What the provider said it spent, if this CLI reports it at all.
-        usage = parse_usage_lines(result.get("transcript") or "")
+        usage = _canonical_split(observation)
         _LAST_IMPROVER.clear()
         _LAST_IMPROVER.update({
             "exit_code": reported.get("exit_code"),

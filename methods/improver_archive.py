@@ -291,9 +291,11 @@ def run_archived(argv, *, timeout, cwd, env, directory, credentials=()):
             logical = TranscriptArchive(directory, credentials,
                 coverage='cli_stdout_then_stderr',
                 raw_representation='subprocess_bytes_stdout_then_stderr')
-            logical.feed(''.join(_legacy_text(body) for body in bodies).encode('utf-8'))
+            stdout, stderr = map(_legacy_text, bodies)
+            logical.feed((stdout + stderr).encode('utf-8'))
             records = logical.finish(complete=complete, outcome=outcome, extra_records={
                 'streams': captured,
+                'stdout_chars': len(stdout),
                 'raw_bytes': sum(row['raw_bytes'] for row in captured.values()),
                 'raw_chars': sum(row['raw_chars'] for row in captured.values()),
                 'raw_sha256': original_hash,
