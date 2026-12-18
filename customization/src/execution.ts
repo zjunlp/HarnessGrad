@@ -10,6 +10,9 @@ import { DependencyError, matchesVersion, resolveDependencies, skillPackages } f
 import { ActorUnavailable } from './trial-failure.ts'
 import { componentDigest } from './components.ts'
 import { publicFiles, filePrompt } from './file-task.ts'
+import { serviceInput } from './service-contract.ts'
+import { planEnvironment, type EnvironmentPlan } from './environments/catalog.ts'
+import { taskBrowserStatus } from './environments/task-browser.ts'
 
 export function digest(value: unknown) {
   return createHash('sha256')
@@ -27,6 +30,13 @@ export function digest(value: unknown) {
     .digest('hex')
 }
 
+export function taskInput(check: Comparison['check']) {
+  const files = publicFiles(check)
+  const service = check.fileTask?.service
+  return digest([filePrompt(check.prompt, files), files, ...(service ? [serviceInput(service)] : []),
+    ...(check.fileTask?.environment ? [check.fileTask.environment] : [])])
+}
+
 // Keep execution, evaluation and provenance identities separate. The visible
 // task has no reference output. Component order can affect project instructions.
 export function prepareExecution(
@@ -35,15 +45,35 @@ export function prepareExecution(
   row: Comparison,
   side: Execution['side'],
   skills: Skill[],
-): { ticket: Execution; error?: DependencyError | ActorUnavailable } {
+): { ticket: Execution; plan?: EnvironmentPlan; error?: DependencyError | ActorUnavailable } {
   const at = Date.now()
-  const files = publicFiles(row.check)
-  const input = digest([filePrompt(row.check.prompt, files), files])
+  const input = taskInput(row.check)
   const components = digest(skills.map(componentDigest))
   const environment = environmentDigest(run, runtime)
+  const service = row.check.fileTask?.service
+  const profile = row.check.fileTask?.environment
+  let plan: EnvironmentPlan | undefined
+  const workspace = profile ? 'task-composition@1' : service?.browser ? 'workspace-browser@1' : service ? 'workspace-service@1' : 'workspace@1'
   let dependencies: Execution['dependencies']
   let error: DependencyError | ActorUnavailable | undefined
   try {
+    if (profile) {
+      const expected = run.taskEnvironments?.[profile]
+      if (!expected || (row.kind === 'development' && profile !== run.fileTask?.environment))
+        throw new ActorUnavailable(new Error('本次任务未授权所选环境。'))
+      plan = planEnvironment(profile)
+      if (plan.digest !== expected)
+        throw new ActorUnavailable(new Error('任务环境与本次运行开始时不一致，请恢复原配置或新建运行。'))
+    }
+    if (service?.browser) {
+      const status = taskBrowserStatus()
+      if (!status.available || !status.executable || !status.driver)
+        throw new ActorUnavailable(new Error(status.reason ?? '浏览器不可用。'))
+      const browser = digest([status.driver, installation(status.executable)])
+      if (run.browserEnvironment && browser !== run.browserEnvironment)
+        throw new ActorUnavailable(new Error('浏览器或驱动已变化，请恢复原安装，或另开一次运行。'))
+      run.browserEnvironment = browser
+    }
     // No configured store is the ordinary standard-library-only platform.
     // A configured store that disappeared instead needs operator attention.
     if (!process.env.HG_CUSTOMIZATION_SKILL_PACKAGES?.trim()) {
@@ -75,8 +105,9 @@ export function prepareExecution(
     environment,
     components,
     ...(dependencies && { dependencies }),
+    ...(plan && { taskEnvironment: plan.digest }),
     version: dependencies
-      ? digest(['workspace@1', input, environment, components, dependencies.sha256])
+      ? digest([workspace, input, environment, components, dependencies.sha256, ...(service?.browser ? [run.browserEnvironment] : []), ...(plan ? [plan.digest] : [])])
       : digest(['dependency-check@1', input, environment, components]),
     grading: row.grading?.version,
     revision: run.conversation?.revision ?? 1,
@@ -87,7 +118,7 @@ export function prepareExecution(
     ticket.endedAt = Date.now()
     ticket.failureOrigin = error instanceof DependencyError ? 'candidate' : 'platform'
   }
-  return { ticket, error }
+  return { ticket, error, ...(plan && { plan }) }
 }
 
 // Existing verification and cache callers require a complete executable
@@ -137,6 +168,8 @@ export function priorSubmission(run: Run, previous: Run | undefined, row: Compar
     run.omitSkill ||
     run.variant ||
     current.scope !== 'development' ||
+    // External sites and simulators must be exercised in the new run.
+    current.taskEnvironment ||
     row.check.scoring?.criteria.some((c) => c.trace)
   )
     return
@@ -166,6 +199,14 @@ export function priorSubmission(run: Run, previous: Run | undefined, row: Compar
 }
 
 export function recoverInterrupted(run: Run) {
+  if (run.phase === 'packaging' && run.delivery?.status === 'running') {
+    run.delivery.status = 'interrupted'
+    run.delivery.error = '服务重启中断了交付，已保留验收和重装记录。'
+    run.nextAction = run.resumable
+      ? { action: 'repair_execution', owner: 'service', reason: '保留验收结论，恢复时只重试交付。' }
+      : { action: 'finish', owner: 'service', reason: '交付已中止。' }
+    if (run.assessment) run.assessment.next = run.nextAction
+  }
   for (const receipt of run.executionHistory ?? [])
     if (receipt.status === 'running') {
       receipt.status = 'interrupted'

@@ -81,14 +81,14 @@ criteria 逐条写稳定且唯一的 id、关联的 requirement 和 kind。requi
 按 task["criteria"] 返回以 id 为键的字典，每值含 status、简短非空 reason 和 evidence 字符串。status 只能用 pass、fail、uncertain、clarify、not_applicable。仅确有量化意义时声明 metric，此时 pass 或 fail 还需给有限数值 value。可用 tests 提交模拟交付，expected 按 id 声明预期状态，values 可写预期指标。`
 
 const reviewScoringInstructions = `先独立从原始数据与用户规则推导结果，再核对参考和拟用的 proposedScoring。检查是否有漏判、误判、越权加严或放宽限制。若方案适用，省略 scoring。对自拟题可在 scoring 提交完整的替代方案，不能修改用户指定的交付或比对规则。若参考有错，按 answer 提交具体反例，不得靠换判法让错误参考通过。原始规则存在影响结论的歧义时按 evidence 处理。
-通过验题时，可在 controls 独立设计评分检查。每个 python 判据都必须有可通过及应失败的用例。按需构造等价正确表达和外观合理但有实质错误的完整交付，遗漏、重复等错误应能分别识别。不要只靠空答、缺文件或解析失败来验证业务规则。一次用例可检验多项，其他正确项不连带判错。name 简述检验点和改变的事实，output 或 artifacts 放实际模拟交付，expected 按判据 id 指定预期状态。无显式方案时内置分项按确认覆盖的要求顺序用 Q1、Q2 等，整题、逐字和文件汇总用 Q1。内置单文件用 @file:交付路径，清单及正文交付约束用 @delivery。逐个改变目标文件，保持其他交付正确，只有无法分开的判项才联合验证。`
+通过验题时，有 contrasts.changes 的内置文件任务优先只给错误推导和文件修改，程序生成用例并运行检查。其他情况可在 controls 独立设计评分检查。每个 python 判据都必须有可通过及应失败的用例。按需构造等价正确表达和外观合理但有实质错误的完整交付，遗漏、重复等错误应能分别识别。不要只靠空答、缺文件或解析失败来验证业务规则。一次用例可检验多项，其他正确项不连带判错。name 简述检验点和改变的事实，output 或 artifacts 放实际模拟交付，expected 按判据 id 指定预期状态。无显式方案时内置分项按确认覆盖的要求顺序用 Q1、Q2 等，整题、逐字和文件汇总用 Q1。内置单文件用 @file:交付路径，清单及正文交付约束用 @delivery。同一错误造成的多文件变化可联合检验，单项归因则仅改变目标文件。清单或汇总失败不能代替单项内容被检出。`
 
 export interface CriterionBinding {
   id: string
   requirement: number
 }
 
-const bindingInstructions = `proposedScoring 来自用户，评分规则与原文不可改写。核对每个判项实际能检验的结果。若每项都有明确归属，在 criterionBindings 中为每个判项提供一次 id 和 requirement。requirement 是本次 requirements 列表中的一基序号，必须属于 covers。可将多个判项归到同一要求，但不得用一项覆盖多个要求，也不能凭排列顺序、编号相似或措辞接近认定语义一致。无法可靠对应时留空，保留用户的检查，但不视作独立验收证据。`
+const bindingInstructions = `proposedScoring 来自用户，评分规则与原文不可改写。核对每个判项实际能检验的结果。若每项都有明确归属，在 criterionBindings 中为每个判项提供一次 id 和 requirement。requirement 是本次 requirements 列表中的一基序号，必须属于 origins 列出的要求。可将多个判项归到同一要求，但不得用一项覆盖多个要求，也不能凭排列顺序、编号相似或措辞接近认定语义一致。无法可靠对应时留空，保留用户的检查，但不视作独立验收证据。`
 
 export function scoringReview(check: Check, userProvided?: boolean, requirements?: string[]) {
   const plan = check.scoring

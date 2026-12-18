@@ -185,21 +185,25 @@ export function challengeTool(
     // reviewer. Recheck after the asynchronous review and before publication.
     const verifySaved = () => {
       const receipts = run.executionHistory
-      verifyBindings(row, { ...request, receipts })
-      for (const side of ['original', 'candidate'] as const) {
-        const answer = row[side]
-        const id = row.executionIds?.[side]
-        if (!answer || (!id && !environmentRoot)) continue
-        const ticket = receipts?.find((e) => e.id === id)
-        if (
-          !ticket ||
-          !environmentRoot ||
-          ticket.side !== side ||
-          ticket.answerDigest !== digest(answer) ||
-          (ticket.status !== 'completed' && ticket.status !== 'reused')
-        )
-          throw new SubmissionIssue('留存答卷的执行回执或证据目录不可用，无法复核。')
-        verifySubmission(environmentRoot, run.projectId ?? run.id, ticket, answer)
+      const program = kind === 'program' || row.revisions?.at(-1)?.dispute?.kind === 'program'
+      const targets = program ? [row, ...(row.repetitions ?? [])] : [row]
+      for (const target of targets) {
+        verifyBindings(target, { ...request, receipts })
+        for (const side of ['original', 'candidate'] as const) {
+          const answer = target[side]
+          const id = target.executionIds?.[side]
+          if (!answer || (!id && !environmentRoot)) continue
+          const ticket = receipts?.find((e) => e.id === id)
+          if (
+            !ticket ||
+            !environmentRoot ||
+            ticket.side !== side ||
+            ticket.answerDigest !== digest(answer) ||
+            (ticket.status !== 'completed' && ticket.status !== 'reused')
+          )
+            throw new SubmissionIssue('留存答卷的执行回执或证据目录不可用，无法复核。')
+          verifySubmission(environmentRoot, run.projectId ?? run.id, ticket, answer)
+        }
       }
     }
     verifySaved()
@@ -337,7 +341,7 @@ export function challengeTool(
   return {
     name: 'challenge_criterion',
     description:
-      '对已保存案例一次性申请独立复核。判据本身有误时仅限自拟文本验收题，省略 kind。两份答卷评分有误可选 grade，本轮自拟评分脚本有误可选 program，均须写明可核实的 reason。可用 criterion 指定判项 id、inputLines 指定题面行。评分错误经确认后按同一方案重评双方，复用已有裁定。',
+      '对已保存案例一次性申请独立复核。判据本身有误时仅限自拟文本验收题，省略 kind。两份答卷评分有误可选 grade，本轮自拟评分脚本有误可选 program，均须写明可核实的 reason。可用 criterion 指定判项 id、inputLines 指定题面行。评分错误经确认后按同一方案重评双方。程序更正同时核对所有已封存的复答，任一重评失败时整组保留原判。复用已有裁定。',
     parameters: {
       type: 'object',
       additionalProperties: false,

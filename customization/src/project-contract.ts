@@ -54,6 +54,7 @@ export type Execution = {
   revision: number
   input: string
   environment: string
+  taskEnvironment?: string
   components: string
   grading?: string
   answerDigest?: string

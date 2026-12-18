@@ -10,7 +10,7 @@ export function replyMode(files: { outputs: string[]; reply?: FileTask['reply'] 
 }
 
 export function hasFileReference(task?: FileTask) {
-  return !!task && Object.keys(task.outputs).length > 0
+  return !!task && (!!task.environment || Object.keys(task.outputs).length > 0 || !!task.service?.routes.some(r => r.expect))
 }
 
 // Carry a user's comparison settings only for paths requested by this case.

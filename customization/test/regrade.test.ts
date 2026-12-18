@@ -8,7 +8,8 @@ import { recordResults, workspace } from '../src/acceptance-evidence.ts'
 import { challengeTool } from '../src/challenge.ts'
 import { effectiveStatus } from '../src/assessment-score.ts'
 import { grade as builtin, summarizeFindings } from '../src/checks.ts'
-import { evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
+import { sameCheck } from '../src/evidence-overlap.ts'
+import { currentGrading, evaluateAnswers, prepareGrading } from '../src/evaluation/engine.ts'
 import { EnvironmentIntegrityError, runWorkspace } from '../src/environments/index.ts'
 import { sha256 } from '../src/environments/store.ts'
 import { digest } from '../src/execution.ts'
@@ -566,3 +567,135 @@ test('automatic script correction cannot rewrite user-supplied or archived progr
     assert.deepEqual(row, original)
   }
 })
+
+test(
+  'approved program fixes atomically regrade sealed repeats and preserve their identities on restart',
+  { skip: !process.env.HG_BWRAP_BIN && !process.env.HG_CODEX_BIN && 'Requires real Bubblewrap' },
+  async (t) => {
+    const script = (suffix: string, error = false) =>
+      [
+        'def grade(task, answer, params):',
+        '    raw = answer["output"]',
+        ...(error ? ['    if raw.startswith("tail"): raise ValueError()'] : []),
+        '    ok = raw.endswith("' + suffix + '")',
+        '    return {"digits":{"status":"pass" if ok else "fail","reason":"width","evidence":"digits"}}',
+      ].join('\n')
+    const { row, run } = sample()
+    row.source = 'agent'
+    row.kind = 'validation'
+    row.check.scoring = {
+      criteria: [
+        { id: 'digits', kind: 'python', script: 'check', requirement: 'keep digits' },
+        { id: 'other', kind: 'model', expected: 'reader check', requirement: 'other' },
+      ],
+      scripts: { check: script('9') },
+    }
+    row.review = {
+      status: 'accept',
+      reason,
+      controls: [
+        { name: 'ok', output: 'ok-009', expected: { digits: 'pass' } },
+        { name: 'wrong', output: 'bad-8', expected: { digits: 'fail' } },
+      ],
+    }
+    run.executionHistory = []
+    const ctx = {
+      ...request(t.signal),
+      receipts: run.executionHistory,
+      grade: async ({ outputs }: Parameters<typeof builtin>[0]) =>
+        outputs.map(() => ({ status: 'pass' as const, reason: 'retained model grade' })),
+    }
+    await prepareGrading(row, ctx)
+    row.repetitions = ['repeat-009', 'tail-9'].map((output) => ({
+      kind: row.kind,
+      source: row.source,
+      check: row.check,
+      review: row.review,
+      grading: row.grading,
+      candidate: { output, skillRead: true, durationMs: 1 },
+    }))
+    for (const [i, target] of [row, ...row.repetitions].entries()) {
+      for (const side of ['original', 'candidate'] as const) {
+        const answer = target[side]
+        if (!answer) continue
+        const id = side + i
+        target.executionIds = { ...target.executionIds, [side]: id }
+        run.executionHistory.push({
+          id,
+          side,
+          status: 'completed',
+          task: 'echo',
+          revision: 1,
+          version: 'actor',
+          scope: row.kind,
+          environment: 'offline',
+          components: 'fixture',
+          input: 'input',
+          at: 1,
+          endedAt: 2,
+          answerDigest: digest(answer),
+        })
+        const [verdict] = await evaluateAnswers(target, [side], ctx)
+        target[side === 'original' ? 'originalVerdict' : 'candidateVerdict'] = verdict
+      }
+    }
+    for (const scenario of ['tail-error', 'tampered', 'ok']) {
+      const saved = JSON.parse(JSON.stringify(run)) as Run
+      const target = saved.comparisons![0]
+      const previous = structuredClone(target)
+      let reviews = 0
+      const tool = challengeTool(
+        saved,
+        saved.acceptance!,
+        { ...request(t.signal), environmentRoot: tmpdir() },
+        () => {},
+        async ({ context, tool }) => {
+          reviews++
+          assert.equal(tool.name, 'submit_grading_review')
+          assert.doesNotMatch(
+            JSON.stringify(context),
+            /tail-9|repeat-009|private-command|retained model grade/,
+          )
+          return {
+            decision: 'correct',
+            ruleLines: [1],
+            reason,
+            code: script('009', scenario === 'tail-error'),
+          }
+        },
+      )
+      const review = () => tool.execute({ comparison: 1, kind: 'program', reason, criterion: 'digits' })
+      if (scenario === 'tampered') {
+        target.repetitions![0].candidate!.output = 'edited'
+        await assert.rejects(review(), /回执/)
+        assert.equal(reviews, 0)
+        continue
+      }
+      await review()
+      assert.equal(reviews, 1)
+      if (scenario === 'tail-error') {
+        assert.equal(target.reassessment?.outcome, 'unresolved')
+        assert.deepEqual(target.repetitions, previous.repetitions)
+        assert.deepEqual(target.grading, previous.grading)
+        assert.deepEqual(target.originalVerdict, previous.originalVerdict)
+        assert.deepEqual(target.candidateVerdict, previous.candidateVerdict)
+        continue
+      }
+      assert.equal(target.reassessment?.outcome, 'confirmed')
+      const resumed = JSON.parse(JSON.stringify(target)) as Comparison
+      assert.notEqual(resumed.grading!.version, previous.grading!.version)
+      assert.deepEqual(
+        resumed.repetitions!.map((r) => r.candidateVerdict?.status),
+        ['pass', 'fail'],
+      )
+      for (const [i, repeat] of resumed.repetitions!.entries()) {
+        assert.equal(sameCheck(resumed, repeat), true)
+        assert.equal(currentGrading(repeat, ctx), true)
+        assert.deepEqual(repeat.executionIds, previous.repetitions![i].executionIds)
+        assert.deepEqual(repeat.revisions![0].candidate, previous.repetitions![i].candidateVerdict)
+        assert.deepEqual(repeat.revisions![0].affected, ['digits'])
+        assert.deepEqual(repeat.revisions![0].retained, ['other'])
+      }
+    }
+  },
+)

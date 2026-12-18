@@ -6,7 +6,8 @@ import {
   saveExecutions,
   executions,
 } from './project-journal.ts'
-import { recoverInterrupted } from './execution.ts'
+import { digest, recoverInterrupted } from './execution.ts'
+import { serviceInput } from './service-contract.ts'
 import { migrate } from './migrations.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -534,6 +535,8 @@ export class Records {
     const key = caseKey(prompt, files)
     // A failed independent round may have informed the choice of a later
     // candidate. Preserve that exposure when the final comparisons change.
+    // A sealed answer stays in the workspace. Its duration is committed only
+    // after the corresponding actor has submitted, including a 0 ms response.
     const rows = this.db
       .prepare(
         `WITH project AS (SELECT data FROM runs WHERE coalesce(data->>'projectId',id)=?),
@@ -546,13 +549,27 @@ export class Records {
          FROM phases, json_each(phases.data,'$.comparisons') AS c
          WHERE c.value->>'kind'='validation'
          AND (c.value->>'original' IS NOT NULL OR c.value->>'candidate' IS NOT NULL
-           OR c.value->>'originalVerdict' IS NOT NULL OR c.value->>'candidateVerdict' IS NOT NULL)`,
+           OR c.value->>'originalVerdict' IS NOT NULL OR c.value->>'candidateVerdict' IS NOT NULL
+           OR c.value->>'$.seal.durations.original' IS NOT NULL OR c.value->>'$.seal.durations.candidate' IS NOT NULL)`,
       )
       .iterate(projectId)
     for (const row of rows) {
       if (typeof row.prompt === 'string' && caseKey(row.prompt, parseFiles(row.files)) === key) return true
     }
     return false
+  }
+  // A handoff may already have reached the author before a run was paused
+  // or cancelled. Limit reads to this project's runs with explicit handoffs.
+  *reviewHistory(run: Run) {
+    const rows = this.db.prepare(
+      `SELECT id FROM runs WHERE coalesce(data->>'projectId',id)=? AND id<>?
+       AND EXISTS (SELECT 1 FROM json_each(data,'$.rounds') AS r
+                   WHERE json_array_length(r.value,'$.acceptance.revision') > 0)`,
+    ).iterate(run.projectId ?? run.id, run.id)
+    for (const row of rows) {
+      const prior = this.get(String(row.id))
+      if (prior) yield prior
+    }
   }
   discoverySettings(): DiscoverySettings | undefined {
     const row = this.db.prepare('SELECT data FROM discovery_settings WHERE id=1').get()
@@ -698,6 +715,8 @@ export function caseKey(prompt: string, files?: FileTask) {
     Object.keys(files?.inputs ?? {})
       .sort()
       .map((path) => [path, inputDigest(files!.inputs[path], files?.encodings?.[path])]),
+    ...(files?.service ? [digest(serviceInput(files.service))] : []),
+    ...(files?.environment ? [{ environment: files.environment }] : []),
   ])
 }
 

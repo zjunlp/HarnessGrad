@@ -12,7 +12,7 @@ export function controlEvidence(record: GradingRecord | undefined, id: string, r
     for (const [i, check] of record.checks.entries()) {
       if (!check.passed || !check.source || (reviewerOnly && check.source !== 'reviewer')) continue
       if (check.expected[id] === 'pass' && check.actual[id] === 'pass') positive.push(i + 1)
-      if (check.expected[id] !== 'fail' || !check.triggered?.includes(id)) continue
+      if (check.expected[id] !== 'fail' || check.actual[id] !== 'fail' || !check.triggered?.includes(id)) continue
       if (check.joint) joint.push(i + 1)
       else negative.push(i + 1)
     }
@@ -29,7 +29,7 @@ export interface RequirementCoverage extends RequirementLink {
   kinds?: NonNullable<AcceptanceCondition['kind']>[]
   checks: number[]
   independent: number[]
-  status: 'passed' | 'failed' | 'unverified' | 'missing'
+  status: 'passed' | 'failed' | 'unverified' | 'missing' | 'not_applicable'
 }
 
 export function requiresIndependentCase(row: RequirementCoverage) {

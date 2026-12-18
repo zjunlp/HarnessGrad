@@ -1,9 +1,11 @@
-import type { Check, Comparison, Verdict } from '../../contract.ts'
+import type { Answer, Check, Comparison, Verdict } from '../../contract.ts'
 import { digest } from '../execution.ts'
 import { deliveryPaths } from '../file-contract.ts'
 import { SubmissionIssue } from '../planner.ts'
 import type { GradingContext } from './engine.ts'
 import { controlMethods, reads } from './plan.ts'
+import { serviceMethod } from './service.ts'
+import { environmentMethod } from './environment.ts'
 import type { GradeEvidenceBinding, GradingRecord } from './types.ts'
 
 type Side = GradeEvidenceBinding['side']
@@ -40,7 +42,7 @@ export function methods(check: Check, ctx: GradingContext): GradingRecord['metho
       (p) => Object.hasOwn(files.outputs, p) || check.scoring?.criteria.some((c) => c.path === p),
     ),
   }
-  return controlMethods(check).map((method) => {
+  const result: GradingRecord['methods'] = controlMethods(check).map((method) => {
     const { id, requirement, kind } = method
     const path = kind !== 'files' && method.path
     const trace = kind !== 'files' && method.trace
@@ -82,6 +84,40 @@ export function methods(check: Check, ctx: GradingContext): GradingRecord['metho
       dependency,
     }
   })
+  if (files?.environment)
+    result.push({ ...environmentMethod, reads: [...environmentMethod.reads], dependency: digest([environmentMethod, files.environment]) })
+  if (files?.service?.routes.some(r => r.expect))
+    result.push({ ...serviceMethod, reads: [...serviceMethod.reads], dependency: digest([serviceMethod, files.service]) })
+  return result
+}
+
+// Apply the same visibility rules to simulated submissions and real answers.
+export function observations(check: Check, answer: Answer, methods: GradingRecord['methods']) {
+  const files = check.fileTask
+  const paths = files ? deliveryPaths(files) : []
+  const sources: Record<string, unknown> = {
+    prompt: check.prompt,
+    inputs: files?.inputs,
+    output: answer.output,
+    service: answer.service,
+    environment: answer.environment,
+    reply: !!answer.output.trim(),
+    inventory: {
+      present: paths.filter((p) => Object.hasOwn(answer.artifacts ?? {}, p)),
+      extra:
+        (answer.extraArtifactCount ?? 0) +
+        Object.keys(answer.artifacts ?? {}).filter((p) => !paths.includes(p)).length,
+    },
+    executions: (answer.executions ?? []).map(({ kind, status }) => ({ kind, status })),
+  }
+  for (const path of paths)
+    sources['artifact:' + path] = Object.hasOwn(answer.artifacts ?? {}, path)
+      ? [answer.artifacts![path], answer.artifactEncodings?.[path] ?? files?.encodings?.[path]]
+      : null
+  return methods.map(({ id, reads }) => ({
+    id,
+    sha256: digest(reads?.map((key) => [key, sources[key]]) ?? []),
+  }))
 }
 
 export function binding(row: Comparison, side: Side, ctx: GradingContext): GradeEvidenceBinding {
@@ -102,33 +138,10 @@ export function binding(row: Comparison, side: Side, ctx: GradingContext): Grade
   const usesTrace = row.check.scoring?.criteria.some((c) => c.trace)
   if (usesTrace && !answer.executions && !receipt?.receipt?.complete)
     throw new SubmissionIssue('留存答卷缺少可核对的执行记录，不能据此核对工具调用。')
-  const files = row.check.fileTask
-  const paths = files ? deliveryPaths(files) : []
-  const sources: Record<string, unknown> = {
-    prompt: row.check.prompt,
-    inputs: files?.inputs,
-    output: answer.output,
-    reply: !!answer.output.trim(),
-    inventory: {
-      present: paths.filter((p) => Object.hasOwn(answer.artifacts ?? {}, p)),
-      extra:
-        (answer.extraArtifactCount ?? 0) +
-        Object.keys(answer.artifacts ?? {}).filter((p) => !paths.includes(p)).length,
-    },
-    executions: (answer.executions ?? []).map(({ kind, status }) => ({ kind, status })),
-  }
-  for (const path of paths)
-    sources['artifact:' + path] = Object.hasOwn(answer.artifacts ?? {}, path)
-      ? [answer.artifacts![path], answer.artifactEncodings?.[path] ?? files?.encodings?.[path]]
-      : null
-  const observations = (row.grading?.methods ?? []).map(({ id, reads }) => ({
-    id,
-    sha256: digest(reads?.map((key) => [key, sources[key]]) ?? []),
-  }))
   return {
     side,
     answerSha256,
-    observations,
+    observations: observations(row.check, answer, row.grading?.methods ?? []),
     integrity: receipt ? 'verified' : 'unverified',
     ...(usesTrace && { traceCoverage: answer.executions?.length ? 'observed' : 'none_observed' }),
     ...(executionId && { executionId }),
@@ -137,6 +150,7 @@ export function binding(row: Comparison, side: Side, ctx: GradingContext): Grade
       endedAt: receipt.endedAt,
       receiptSha256: digest({
         environment: receipt.environment,
+        ...(receipt.taskEnvironment && { taskEnvironment: receipt.taskEnvironment }),
         input: receipt.input,
         components: receipt.components,
         version: receipt.version,

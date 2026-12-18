@@ -3,7 +3,7 @@ import { grade, summarizeFindings } from '../checks.ts'
 import { digest } from '../execution.ts'
 import { SubmissionIssue } from '../planner.ts'
 import { binding, verifyBindings } from './bindings.ts'
-import { evaluateAnswers, prepareGrading, type GradingContext } from './engine.ts'
+import { currentGrading, evaluateAnswers, prepareGrading, type GradingContext } from './engine.ts'
 import type { GradeRevision, GradingRecord, ScoringPlan } from './types.ts'
 
 export function priorGrade(row: Comparison, reason: string): GradeRevision {
@@ -18,7 +18,13 @@ export function priorGrade(row: Comparison, reason: string): GradeRevision {
 }
 
 type Revision = { reason: string; scoring?: ScoringPlan }
-type Scope = { affected?: string[]; missingOnly?: boolean; named?: boolean }
+type Scope = {
+  affected?: string[]
+  missingOnly?: boolean
+  named?: boolean
+  // Repeats of this exact input share the parent's freshly validated controls.
+  validated?: GradingRecord
+}
 
 // A human-authorized replacement can cover all criteria. A narrowly approved
 // appeal cannot give any unrelated model finding another chance to change.
@@ -67,6 +73,31 @@ function compose(previous: Verdict, next: Verdict, record: GradingRecord, change
   }
 }
 
+// Only a reviewed program correction changes the method for every sealed
+// attempt. An appeal about one pair of judgments cannot reroll a repeat.
+function repeatDrafts(row: Comparison, ctx: GradingContext) {
+  const seen = new Set(Object.values(row.executionIds ?? {}))
+  if (!currentGrading(row, ctx)) throw new SubmissionIssue('复答与原评分版本不一致，已保留原判。')
+  return row.repetitions!.map((repeat) => {
+    const id = repeat.executionIds?.candidate
+    if (
+      !id ||
+      seen.has(id) ||
+      repeat.original ||
+      repeat.error ||
+      repeat.reassessment ||
+      repeat.kind !== row.kind ||
+      repeat.source !== row.source ||
+      repeat.candidateVerdict?.binding?.integrity !== 'verified' ||
+      repeat.grading?.version !== row.grading?.version ||
+      !currentGrading(repeat, ctx)
+    )
+      throw new SubmissionIssue('复答缺少独立回执或与原评分版本不一致，已保留原判。')
+    seen.add(id)
+    return structuredClone(repeat)
+  })
+}
+
 const active = new WeakSet<Comparison>()
 
 // Only stored answers are eligible. The caller supplies authority for a new
@@ -97,10 +128,12 @@ async function apply(
     ctx.verifySaved?.()
     verifyBindings(row, ctx)
     const snapshot = digest(row)
+    const repeats = revision.pendingScript && row.repetitions?.length ? repeatDrafts(row, ctx) : undefined
     const draft: Comparison = structuredClone({
       kind: row.kind,
       source: row.source,
       review: row.review,
+      grading: scope.validated,
       executionIds: row.executionIds,
       check: { ...row.check, scoring },
       original: row.original,
@@ -194,6 +227,28 @@ async function apply(
           ? compose(row[key]!, verdict, record, ids)
           : merge(row[key], verdict, { ...scope, ...(ids && { affected: ids }), named: !!scoring })
     }
+    if (repeats) {
+      for (const repeat of repeats) {
+        const previous = priorGrade(repeat, revision.reason)
+        previous.dispute = revision.dispute
+        previous.basis = revision.basis
+        previous.pendingScript = revision.pendingScript
+        // Work on detached copies. The outer transaction rechecks every
+        // original receipt and commits the whole group in one synchronous step.
+        await apply(
+          repeat,
+          previous,
+          scoring,
+          { ...ctx, verifySaved: undefined },
+          {
+            affected: scope.affected,
+            validated: record,
+          },
+        )
+      }
+      updated.repetitions = repeats
+    }
+    ctx.signal.throwIfAborted()
     ctx.verifySaved?.()
     if (snapshot !== digest(row)) throw new SubmissionIssue('重评期间原始记录发生变化，已保留原判。')
     revision.affected = ids ?? subset ?? record.methods.map((m) => m.id)

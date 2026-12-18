@@ -244,7 +244,7 @@ function validateJournal(
         brokenSeal,
       )
       if (
-        evidence.manifest.id === 'workspace' &&
+        ['workspace', 'workspace-service', 'workspace-browser', 'task-composition'].includes(evidence.manifest.id) &&
         evidence.manifest.version === '1' &&
         evidence.reason === 'completed' &&
         evidence.complete &&

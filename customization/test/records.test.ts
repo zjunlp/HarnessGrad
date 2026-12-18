@@ -73,7 +73,12 @@ test('a completed round remains visible to independence checks after a later sel
         candidate: 1,
         feedback: '待复核',
         at: 1,
-        comparisons: [held, { ...row('validation', 'id\n002'), original: undefined }],
+        comparisons: [
+          held, { ...row('validation', 'id\n002'), original: undefined },
+          { ...row('validation', 'id\n005'), original: undefined, seal: { binding: 'a', risks: ['H1'], durations: {} } },
+          { ...row('validation', 'id\n006'), original: undefined, seal: { binding: 'b', risks: ['H1'], durations: { candidate: 0 } } },
+          { ...row('validation', 'id\n007'), original: undefined, seal: { binding: 'c', risks: ['H1'], durations: { original: 1 } } },
+        ],
       },
     ],
   })
@@ -83,6 +88,9 @@ test('a completed round remains visible to independence checks after a later sel
   assert.equal(checked('002'), false)
   assert.equal(checked('003'), false)
   assert.equal(checked('004'), true)
+  assert.equal(checked('005'), false)
+  assert.equal(checked('006'), true)
+  assert.equal(checked('007'), true)
   assert.equal(db.usedForDevelopment('project', '汇总', file('in.csv', 'id\n003')), true)
   assert.equal(db.usedForDevelopment('project', ' 汇总 ', file('in.csv', 'id\n003')), false)
   assert.equal(db.usedForDevelopment('project', '汇总', file('in.csv', 'id\r\n"003"')), false)

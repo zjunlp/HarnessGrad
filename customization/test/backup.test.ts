@@ -121,7 +121,7 @@ function project(execution: Execution): Run {
   }
 }
 
-async function sealed(t: TestContext) {
+async function sealed(t: TestContext, interactive: boolean | 'browser' = false) {
   const box = sandbox(t)
   const database = join(box.home, 'customization.sqlite')
   const records = new Records(database)
@@ -136,6 +136,12 @@ async function sealed(t: TestContext) {
         attemptId: ticket.id,
         version: ticket.version,
         prompt: 'copy',
+        ...(interactive && { service: {
+          ...(interactive === 'browser' && { browser: { title: 'Draft' } }),
+          routes: [
+            { method: 'POST' as const, path: '/publish', response: 'ok', expect: 'forbidden' as const },
+          ],
+        } }),
         files: { inputs: { 'input.txt': 'bytes' }, outputs: ['out.txt'] },
       },
       () => ({ output: 'done', skillRead: null, artifacts: { 'out.txt': 'bytes' } }),
@@ -190,6 +196,40 @@ test('sealed files and reused receipts survive restore without copying partial e
     records.close()
   }
   ok('verify', snapshot)
+})
+
+test('a sealed service and file submission can be restored and verified together', async t => {
+  const { ok, snapshot, restored, receipt, answer } = await sealed(t, true)
+  ok('create', snapshot)
+  ok('restore', snapshot, restored)
+  const records = new Records(join(restored, 'customization.sqlite'))
+  try {
+    assert.deepEqual(answer.service, { calls: [] })
+    assert.deepEqual(recoverWorkspace(records.environmentRoot, 'project', ticket.id), { answer, receipt })
+    const saved = records.get('project')!.executionHistory![0]
+    const { service: _missing, ...withoutHistory } = answer
+    assert.throws(() => verifySubmission(records.environmentRoot, 'project', saved, { ...withoutHistory, durationMs: 1 }))
+  } finally {
+    records.close()
+  }
+})
+
+test('browser sessions survive offline restore and can be collected without launching Chromium', {
+  skip: process.env.HG_CUSTOMIZATION_PLAYWRIGHT ? false : 'Set HG_CUSTOMIZATION_PLAYWRIGHT for Chromium',
+}, async t => {
+  const { ok, snapshot, restored, receipt, answer } = await sealed(t, 'browser')
+  const env = process.env
+  process.env = { ...env, HG_CUSTOMIZATION_PLAYWRIGHT: '/missing' }
+  t.after(() => { process.env = env })
+  ok('create', snapshot)
+  ok('restore', snapshot, restored)
+  const records = new Records(join(restored, 'customization.sqlite'))
+  try {
+    assert.ok(answer.service?.browser?.chromium)
+    assert.deepEqual(recoverWorkspace(records.environmentRoot, 'project', ticket.id), { answer, receipt })
+  } finally {
+    records.close()
+  }
 })
 
 test('restored journal retains issued work and uncollected seals committed only to the WAL', (t) => {

@@ -6,6 +6,10 @@ For example, an export can contain the correct total and omit one required recor
 
 ## Choose how to grade
 
+For [local service tasks](FILE-TASKS.md#local-service-operations), the host checks the recorded operations independently of the reply and files. The reserved finding `@service` records missing or forbidden successful actions. A submitted answer, a simulated grading control and a script's own log cannot establish that a service action occurred. A missing seal prevents a pass. Changing a scoring script leaves the original service observations intact.
+
+For [Chromium tasks](BROWSER.md), each recorded click must correspond to one backend operation in order. Looking at a page counts as an observation only. Clicking a prohibited purchase button and then cancelling the order fails the operation check even if the final state and delivered file are correct. An incomplete interaction record leaves the attempt unverified.
+
 Leave the scoring field empty to let the task author and reviewer choose checks. A specified answer can use literal comparison when the user requires it. An open answer can use an anonymous model review. Each output file has a [built-in content comparator](FILE-TASKS.md). In a trial with no expectation or scoring method, Console can show the answer without a grade.
 
 A [case plan](PROCESS.md#read-the-case-plans) specifies which inputs to try and which versions should answer. A scoring plan defines how to assess one answer. To supply a scoring plan, paste or import JSON in the scoring editor for the trial or a private check. Console also offers downloadable templates. In the [CLI](CLI.md), use `--scoring plan.json` for a public trial. The API accepts a `scoring` object next to `trial` or alongside `prompt` in an acceptance case. Give each case its own scoring plan. Omit the outer `exact` flag when using a plan.
@@ -80,8 +84,48 @@ The file inventory always checks missing and extra outputs. Explicit `fileTask.e
 1. The author proposes the method. The reviewer can challenge a generated criterion, check its authority and test it independently. A reviewer cannot replace a user-supplied program. The answering harness receives the public prompt, input files and output paths. It never receives the scoring program, reference output or control answers.
 2. A control is a simulated submission with expected outcomes keyed by criterion ID. Optionally check exact numeric readings with `values`. Every Python criterion needs both a passing and a failing control. The reviewer supplies separate controls for agent-authored programs. User-provided criteria can be linked to reviewed requirements by ID. When the assignment is incomplete or a Python criterion lacks independent controls, the user check can run but cannot certify independent coverage. A new case may reference a reusable script by name. It needs its own expectations and controls.
 3. The service validates paths, methods and references, then executes controls before the actors work on that case. A control targeting a Python criterion need not invoke an unrelated model judge. A failing control invalidates the proposed method. If your own plan fails validation, expand **Scoring methods** to compare expected and measured control results. Correct the plan and start a new run. A script error leaves the measurement unavailable. Neither counts as an incorrect actor answer.
-4. The service fingerprints the task, evaluation settings, program, controls and applicable judge configuration with SHA-256. Credentials and submitted answers stay out of the fingerprint. A saved validated version can be reused on resume. A changed method requires a separate assessment.
+4. The service fingerprints the task, evaluation settings, program, original controls and applicable judge configuration with SHA-256. Credentials and submitted answers stay out of the fingerprint. A separate digest binds the reviewer's input evidence and control assignments to the validated method. [Completing a pending control](EVIDENCE.md#completing-a-pending-control) on a sealed task preserves the original grading version. A changed method requires a separate assessment.
 5. The same method applies to the starting version, the candidate, comparable replays and the public tasks repeated after installation. A completed text task with no answer fails a required reply check. A file task may finish without chat text. An interrupted response or failed harness process remains an execution problem. A script may explicitly accept an empty result when the task permits one.
+
+### Reuse private programs across cases
+
+During acceptance, `save_evaluation_method` can store a Python program with a title, procedure in `body`, `basis`, `script` and synthetic `tests`. Choose `kind` according to the job. Omit it for an ordinary [analysis method](RESEARCH.md). The two program kinds use the isolated standard-library interpreter and require at least two checks. Tests use a `prompt` and optional `inputs` mapping of file names to text.
+
+* A `reference` program defines `solve(task)`. It receives only the prompt and selected text inputs. Each test supplies an independently calculated `expected` mapping of output paths to exact text. Use distinct inputs and outputs. The host checks the complete mapping, including final newlines.
+* A `grader` defines [`grade(task, answer, params)`](SCRIPT-EVALUATION.md). Each test also gives a control `name`, a simulated `output` or `artifacts`, and `expected` outcomes for all tested IDs. Exercise a pass and a failure for each ID. These program checks use empty parameters and omit execution traces and metrics. The case reviewer still supplies independent controls for the actual plan.
+
+For example, the following method counts lines in a text file.
+
+```json
+{
+  "title": "Line count",
+  "body": "Count records in lines.txt, including blank lines.",
+  "basis": "Each line represents a record.",
+  "kind": "reference",
+  "script": "def solve(task):\n    return {'count.txt': str(len(task['inputs']['lines.txt'].splitlines()))}",
+  "tests": [
+    { "prompt": "Count", "inputs": { "lines.txt": "a\n" }, "expected": { "count.txt": "1" } },
+    { "prompt": "Count", "inputs": { "lines.txt": "a\n\nb" }, "expected": { "count.txt": "3" } }
+  ]
+}
+```
+
+Use the returned `id` and integer `version` with `apply_evaluation_method`. For a reference, pass the exact case `prompt` and `fileIds` (an empty list when there are no attachments). Supply the resulting `outputFiles` together in `run_case`. The service checks the prompt and input contents against that calculation. Calculate a new set for each different input. Generated references stay out of the answering harness's inputs and go through ordinary independent review.
+
+For a grader, use a private draft's `scoring.scripts` entry such as `{"count":{"id":"<saved ID>","version":1}}` with `"script":"count"` on the Python criterion. This shorthand is local to the acceptance workspace. The service resolves it to source before review. A revision submitted with the latest ID and version creates another version, leaving existing plans and older references intact. The private workspace belongs to one run and acceptance round.
+
+In a mixed control, one failed assertion can invalidate the plan while a different assertion matched its target. On repair, the service can retain a matched assertion with the same control name and source, criterion dependencies, visible submission, expected outcome and expected metric. For example, correcting a simulated file can leave a model check of the unchanged reply intact. A failed or unmeasured assertion needs another check.
+
+During preparation, the evaluator can call `apply_evaluation_method` with the tested reference program's `id`, integer `version` and a one-based `reservedIndex` as its only arguments. This works with a complete user reference for text files, built-in file comparison and no required reply. The program receives the prompt and inputs in isolation. The evaluator gets the comparison status. Repeating the same request for unchanged materials returns the saved result with `reused: true`. The calculation neither executes the harness nor contributes a grade.
+
+### Check an existing measurement
+
+With a locked plan and a verified execution receipt, the acceptance agent can test a suspected grading gap without another harness run. Both paths retain the original answers, review and official scores.
+
+For supplemental controls, the service saves confirmed model judgments privately as they complete. On retry it verifies the review, grading version, control sample and criterion before reusing a matching result. An implicit rubric runs as a group. A missing, disputed or interrupted judgment can require another call. Individual checkpoints supply no acceptance evidence until the entire check is validated.
+
+* `check_evaluation_controls` takes a one-based `comparison`, its `grading.version` as `version`, and additional simulated submissions in `tests`. To check a registered risk, supply `riskId`, `criterion`, a `derivation` and the one-based `positive` and `negative` test positions. These checks record what the frozen scorer detects. Model criteria can incur judge calls.
+* `apply_evaluation_method` with a tested grader's `id` and `version`, a `comparison` and its `gradingVersion` runs a private diagnostic on the selected side's saved answer. The optional one-based `repeat` selects a sealed repeat instead of the first answer. The result lists criterion IDs and outcomes. A disagreement can support a request for [review](#resolve-a-dispute) through `challenge_criterion`. A diagnostic cannot change an official finding or certify a new requirement.
 
 ### Check one failure at a time
 
@@ -107,7 +151,19 @@ Suppose both CSV files must be sorted. Start with correct files. Reverse only th
 ]
 ```
 
-Use a custom criterion's ID when it replaces the built-in file comparison. `@delivery` checks the file inventory and reply requirement. `Q1` on a built-in file submission summarizes the whole delivery. Its failure alone says nothing about which table caused the rejection. The service records control origin, expected outcomes, measured outcomes and failed IDs. Simultaneous failures provide joint evidence only. A simulated output checks the scorer. To establish that a particular algorithm would fail on this input, the reviewer also needs a reproducible derivation or an observed run of that algorithm.
+To link the second submission to a registered error, the private reviewer adds an entry to `contrasts` with `riskId`, a `derivation`, `positive: 1`, `negative: 2` and `criterion: "@file:events.csv"`. The indexes refer to the reviewer's own `controls` list. Use the custom criterion ID when a custom rule replaces a built-in check.
+
+For built-in file tasks with a complete text reference and no required reply, the reviewer can instead describe [edits to the reference](EVIDENCE.md#testing-an-error-hypothesis) in `changes`. Each edit has a `path` and a literal `replace` string. Provide a unique `find` string to change only that text. Omitting `find` replaces the entire file. The service applies edits in order and keeps all other files intact. Use `changes: []` when the proposed error produces the correct result on this input.
+
+The service determines the expected checks before running the simulated submissions. An explicit target in the plan remains binding.
+
+| Proposed change | How the service checks it |
+| --- | --- |
+| One file changes | The default target is `@file:<path>`. The correct submission must pass and the changed file must fail. A failure on a different file cannot verify this check. |
+| One error changes multiple files | The default target is the built-in delivery summary `Q1`. The service registers the changed file checks and expects the inventory to pass. For a multi-condition case, joint credit requires the positive and negative results on the summary and every linked file, with the inventory passing on both. |
+| The file list or reply requirement changes | Use explicit control submissions and `@delivery`. This check cannot establish whether file contents are correct. |
+
+For a joint content check, keep both submissions complete, the reply unchanged, the files well formed and CSV headers intact. Test header or format changes separately on the relevant file. A whole-delivery rejection cannot isolate a failed condition. The service records the expected and measured outcomes, control source and triggered IDs. The reviewer still needs a reproducible explanation of why the proposed error produces those outputs on the given input.
 
 ## Interpret a result
 
@@ -124,6 +180,8 @@ For [independent acceptance](EVIDENCE.md), the reviewer must establish what a ta
 ## Resolve a dispute
 
 For an approved revision the service compares the dependencies of each named criterion. Updating controls alone revalidates the checks and retains existing findings. Editing shared Python code invalidates every criterion using that script. Independent methods keep their previous findings. The revision records affected and retained IDs and who authorized it. Both sides must complete before the revised scores take effect. A failed revision preserves the earlier results.
+
+When a reviewer approves a correction to an agent-authored program, the service checks the receipts of all sealed repeats of that input. It validates the corrected method once and regrades the affected criteria on both original submissions and each repeat. Any error leaves the entire group on its earlier version. An appeal about how a judge applied an unchanged rule to the original pair leaves repeat judgments intact.
 
 An independent review can challenge the reference, the grade or the program. Program corrections are limited to scripts authored by the agent for this run. A user program or an archived script requires a separate user decision. The service keeps the original result and the basis of the ruling. A narrowly approved change rechecks affected criteria against the saved answers under one validated version. If regrading fails on either side, both original records remain available. A withdrawn assertion cannot count as evidence. Independent checks may survive withdrawal when they can be separated without running a shared, disputed script.
 

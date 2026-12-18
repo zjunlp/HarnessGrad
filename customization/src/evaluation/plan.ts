@@ -1,8 +1,10 @@
 import { SubmissionIssue } from '../planner.ts'
 import { fileEvaluator } from '../file-evaluator.ts'
 import { deliveryPaths } from '../file-contract.ts'
+import { serviceMethod } from './service.ts'
+import { environmentMethod } from './environment.ts'
 import { validateExpectedFile } from '../file-content.ts'
-import type { Check, FileEvaluator } from '../../contract.ts'
+import type { Check, FileEvaluator, TaskReview } from '../../contract.ts'
 import type { Criterion, Control, ScoringPlan } from './types.ts'
 
 function check(ok: unknown, message: string): asserts ok {
@@ -102,7 +104,7 @@ export function readScoring(input: unknown): ScoringPlan {
     check(record(item), '评分判项应为对象。')
     const { kind, id, requirement, path, expected, script, params, trace, metric } = item
     check(
-      key(id) && id !== '@delivery' && !id.startsWith('@file:') && !ids.has(id),
+      key(id) && id !== '@delivery' && id !== serviceMethod.id && id !== environmentMethod.id && !id.startsWith('@file:') && !ids.has(id),
       '评分判项编号应非空且唯一。',
     )
     ids.add(id)
@@ -177,13 +179,27 @@ export function readScoring(input: unknown): ScoringPlan {
   return structuredClone(input) as unknown as ScoringPlan
 }
 
+// A reviewed environment requirement has its own host-side method. It does
+// not need a second, model-authored criterion to cover the same requirement.
+export function reviewedEnvironmentRequirements(task: Pick<Check, 'fileTask'>, review?: TaskReview) {
+  const requirements = new Set<string>()
+  if (task.fileTask?.environment && review?.status === 'accept') {
+    for (const origin of review.origins ?? [])
+      if (origin.delivery === environmentMethod.id && review.covers?.includes(origin.requirement))
+        requirements.add(origin.requirement)
+  }
+  return requirements
+}
+
 // Resolve aliases once, before running controls. Frozen comparisons keep the reviewed scope.
 export function bindScoring(
   task: Pick<Check, 'scoring' | 'fileTask' | 'protocol'>,
-  scope?: string[],
+  coverage?: string[] | TaskReview,
   aliases = new Map<string, string>(),
 ): ScoringPlan | undefined {
   if (!task.scoring) return
+  const scope = Array.isArray(coverage) ? coverage : coverage?.covers
+  const environment = reviewedEnvironmentRequirements(task, Array.isArray(coverage) ? undefined : coverage)
   const plan = readScoring(task.scoring)
   for (const rule of task.protocol?.requirements ?? [])
     if (!aliases.has(rule.id)) aliases.set(rule.id, rule.quote + '（' + rule.comparison + '）')
@@ -221,7 +237,7 @@ export function bindScoring(
   }
   for (const r of scope ?? [])
     check(
-      plan.criteria.some((item) => item.requirement === r),
+      environment.has(r) || plan.criteria.some((item) => item.requirement === r),
       '评分方案漏掉了已确认的要求 ' + r + '。',
     )
   return plan
@@ -290,13 +306,12 @@ export function reads(method: Method, paths: string[]) {
 
 export function scoringInputs(check: Task) {
   const paths = check.fileTask ? deliveryPaths(check.fileTask) : []
-  return {
-    deliveryPaths: paths,
-    methods: controlMethods(check).map((method) => ({
-      id: method.id,
-      reads: reads(method, paths),
-    })),
-  }
+  const methods = controlMethods(check).map(method => ({ id: method.id, reads: reads(method, paths) }))
+  if (check.fileTask?.environment)
+    methods.push({ id: environmentMethod.id, reads: [...environmentMethod.reads] })
+  if (check.fileTask?.service?.routes.some(r => r.expect))
+    methods.push({ id: serviceMethod.id, reads: [...serviceMethod.reads] })
+  return { deliveryPaths: paths, methods }
 }
 
 export function validateControls(criteria: Method[], samples: Control[]) {

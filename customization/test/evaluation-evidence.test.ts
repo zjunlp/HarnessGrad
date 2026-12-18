@@ -309,3 +309,51 @@ test(
     assert.deepEqual(structuredClone(row), before)
   },
 )
+
+test('a mixed failed control retains only the matching assertion on identical visible evidence', async () => {
+  const row = tables([])
+  row.check.scoring = {
+    criteria: [
+      { id: 'meaning', requirement: 'explanation', kind: 'model', expected: 'explain' },
+      { id: 'event', requirement: 'records', kind: 'text', path: 'events.csv', expected: good['events.csv'] },
+    ],
+    tests: [
+      { name: 'mixed', output: 'yes', artifacts: wrongEvents, expected: { meaning: 'pass', event: 'pass' } },
+    ],
+  }
+  const calls: string[] = []
+  const context: GradingContext = {
+    ...ctx,
+    grade: async ({ outputs }) => {
+      calls.push(...outputs)
+      return outputs.map(() => ({ status: 'pass', reason: 'explained' }))
+    },
+  }
+  const failed = await prepareGrading(row, context)
+  assert.equal(failed.status, 'invalid')
+  row.check.scoring.tests![0].artifacts = good
+  const restored = JSON.parse(JSON.stringify(failed))
+  delete row.grading
+  const repaired = await prepareGrading(row, ctx, restored)
+  assert.equal(repaired.status, 'validated')
+  assert.equal(repaired.checks[0].reusedFrom, failed.version)
+  assert.deepEqual(repaired.checks[0].retained, ['meaning'])
+  assert.equal(repaired.checks[0].actual.event, 'pass')
+  assert.deepEqual(calls, ['yes'])
+
+  for (const change of ['answer', 'expected', 'origin', 'method']) {
+    const copy = structuredClone(row)
+    delete copy.grading
+    const plan = copy.check.scoring!
+    if (change === 'answer') plan.tests![0].output = 'changed'
+    if (change === 'expected') plan.tests![0].expected.meaning = 'fail'
+    if (change === 'origin') {
+      copy.review!.controls = plan.tests
+      delete plan.tests
+    }
+    if (change === 'method') plan.criteria[0].expected = 'different'
+    const result = await prepareGrading(copy, context, restored)
+    assert.equal(result.checks[0].reusedFrom, undefined)
+  }
+  assert.deepEqual(calls, ['yes', 'changed', 'yes', 'yes', 'yes'])
+})

@@ -293,5 +293,7 @@ test('doctor can check an unconfigured local host before the service starts', as
   const report = JSON.parse(check.stdout)
   assert.equal(report.running, false)
   assert.equal(report.available, false)
+  assert.equal(typeof report.browser.available, 'boolean')
+  assert.equal('executable' in report.browser, false)
   assert.deepEqual(await readdir(dir), [])
 })

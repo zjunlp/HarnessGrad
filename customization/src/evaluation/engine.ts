@@ -1,11 +1,15 @@
 import { digest } from '../execution.ts'
 import type { Execution } from '../project-contract.ts'
-import { binding, methods, verifyBindings, version } from './bindings.ts'
+import { binding, methods, observations, verifyBindings, version } from './bindings.ts'
+import type { ControlProgress } from './control-progress.ts'
+import { riskBinding } from './risk-binding.ts'
+import { checkOperations, serviceMethod } from './service.ts'
+import { checkTaskEnvironment, environmentMethod } from './environment.ts'
 export { rebindVerdict } from './bindings.ts'
 import type { Answer, Check, Comparison, Verdict } from '../../contract.ts'
 import { grade, summarizeFindings } from '../checks.ts'
 import { compareFile } from '../file-content.ts'
-import { gradeFiles, replyIssue, validateFileTask } from '../file-task.ts'
+import { gradeFiles, replyIssue, submittedFileIssue, validateFileTask } from '../file-task.ts'
 import { deliveryPaths } from '../file-contract.ts'
 import { SubmissionIssue, type DecisionInput } from '../planner.ts'
 import {
@@ -87,7 +91,8 @@ function absent(method: Criterion): Finding {
 function compare(method: Criterion, answer: Answer): Finding {
   const actual = content(method, answer)
   if (actual === undefined) return absent(method)
-  const difference = compareFile(method.path ?? 'output', method.expected!, actual, comparator(method))
+  const invalid = method.path && submittedFileIssue(answer, method.path, method.kind === 'bytes' ? 'base64' : undefined)
+  const difference = invalid || compareFile(method.path ?? 'output', method.expected!, actual, comparator(method))
   return {
     ...info(method),
     status: difference ? 'fail' : 'pass',
@@ -100,9 +105,13 @@ function report(findings: Finding[]): Verdict {
   return { ...summarizeFindings(findings), findings }
 }
 
+type ControlContext = GradingContext & {
+  onJudgment?: (id: string, status: Verdict['status']) => void
+}
+
 // Model judges only see their own criterion and anonymized text. Group the
 // sides, as in the standard rubric path, so identical outputs are graded once.
-async function judge(method: Criterion, task: Check, answers: Answer[], ctx: GradingContext) {
+async function judge(method: Criterion, task: Check, answers: Answer[], ctx: ControlContext) {
   const values = answers.map((answer) => content(method, answer))
   const outputs = values.filter((v): v is string => !!v?.trim())
   const wording = task.originalRequirements?.[method.id] ?? method.requirement
@@ -136,6 +145,9 @@ async function judge(method: Criterion, task: Check, answers: Answer[], ctx: Gra
     const initial = result?.initialFindings?.[0]
     if (!part)
       return { part: { ...info(method), status: 'uncertain', outcome: 'error', reason: '缺少模型判定。' } }
+    if (!result.invalidCriterion && !part.invalidCriterion && !result.ungraded && result.status === part.status &&
+        (!result.findings || (result.findings.length === 1 && !result.findings[0].outcome)))
+      ctx.onJudgment?.(method.id, part.status)
     return {
       part: {
         ...info(method),
@@ -270,7 +282,7 @@ async function testControl(
   test: Control,
   ctx: GradingContext,
   ids: string[],
-  saved?: GradingRecord['checks'][number],
+  saved?: Pick<GradingRecord['checks'][number], 'actual' | 'actualValues'>,
   retained: string[] = [],
 ): Promise<GradingRecord['checks'][number]> {
   const answer = sampleAnswer(test, check)
@@ -296,7 +308,7 @@ async function testControl(
   for (const [id, wanted] of Object.entries(test.expected)) {
     const result = findings?.find((item) => item.id === id)
     const outcome = actual[id]
-    if (!outcome || result?.invalidCriterion || verdict?.invalidCriterion) {
+    if (!outcome || result?.invalidCriterion || (!check.scoring && verdict?.invalidCriterion)) {
       delete actual[id]
       errors.push(id + ' 未取得可核对的实测结果。')
       continue
@@ -322,6 +334,56 @@ async function testControl(
     ...(test.values && { expectedValues: test.values, actualValues }),
     ...(errors.length && { reason: errors.join(' ') }),
   }
+}
+
+// Exercise the already locked evaluator with additional submissions. Do not
+// validate a replacement plan, modify the review, or reroll any real grade.
+export async function diagnosticControls(
+  row: Comparison, tests: Control[], ctx: GradingContext, progress?: ControlProgress,
+) {
+  if (!currentGrading(row, ctx)) throw new SubmissionIssue('请先核实评分版本和封存的答卷。')
+  const { check, review } = row
+  validateControls(controlMethods(check), [
+    ...(check.scoring?.tests ?? []),
+    ...(review?.controls ?? []),
+    ...tests,
+  ])
+  const checks: GradingRecord['checks'] = []
+  const grading = row.grading!
+  // An implicit rubric is one model request, including its untargeted
+  // findings. A custom plan instead dispatches each model method separately.
+  const rubric = !check.scoring && !check.fileTask && check.match === 'rubric'
+  for (const test of tests) {
+    ctx.signal.throwIfAborted()
+    const sample = digest({ test, source: 'author' })
+    const ids = controlIds(check, test)
+    const models = grading.methods.filter(m => m.kind === 'model' && (rubric || ids.includes(m.id)))
+    const actual: Control['expected'] = Object.create(null)
+    for (const { id } of models) {
+      const status = progress?.read(sample, id)
+      if (status && (!Object.hasOwn(test.expected, id) || test.expected[id] === status)) actual[id] = status
+    }
+    const retained = rubric && Object.keys(actual).length !== models.length ? [] : Object.keys(actual)
+    const attempt: ControlContext = {
+      ...ctx,
+      onJudgment: (id, status) => {
+        ctx.signal.throwIfAborted()
+        if ((status === 'pass' || status === 'fail') && test.expected[id] === status)
+          progress?.save(sample, { [id]: status })
+      },
+    }
+    const result = await testControl(check, test, attempt, ids, { actual }, retained)
+    ctx.signal.throwIfAborted()
+    if (rubric && result.passed && !retained.length && models.length &&
+        Object.keys(result.actual).length === models.length &&
+        models.every(m => result.actual[m.id] === 'pass' || result.actual[m.id] === 'fail'))
+      progress?.save(sample, result.actual)
+    checks.push({
+      ...result, source: 'author', sample,
+      ...(retained.length && { reusedFrom: grading.version, retained }),
+    })
+  }
+  return checks
 }
 
 // Resuming must not start work on an unselected candidate just to determine
@@ -358,11 +420,12 @@ export async function prepareGrading(
   }
   try {
     if (check.fileTask) validateFileTask(check.fileTask)
-    const bound = bindScoring(check, row.review?.covers)
+    const bound = bindScoring(check, row.review)
     if (bound) check.scoring = bound
     record.version = version(row, ctx)
     record.explicit = !!bound
     record.methods = methods(check, ctx)
+    if (row.review?.origins?.length) record.riskBinding = riskBinding(row, record)
     const tests = readControls([...(bound?.tests ?? []), ...controls])
     validateControls(controlMethods(check), tests)
     for (const [i, test] of tests.entries()) {
@@ -371,19 +434,39 @@ export async function prepareGrading(
       const sample = digest({ test, source })
       const dependency = digest({ sample, methods: record.methods.filter((m) => ids.includes(m.id)) })
       const priorRecord = prior ?? previous
-      const saved = priorRecord?.checks.find((c) => c.passed && c.sample === sample)
-      // A single sample can target independent methods. Rechecking its file
-      // comparator must not elicit a fresh vote on an unchanged model rule.
+      const visible = observations(check, sampleAnswer(test, check), record.methods).filter((m) =>
+        ids.includes(m.id),
+      )
+      const candidates = priorRecord?.checks.filter((c) => c.source === source && c.name === test.name)
+      const saved =
+        candidates?.find((c) => c.sample === sample) ?? (candidates?.length === 1 ? candidates[0] : undefined)
+      // A failed sample can contain a successful independent assertion. Keep
+      // only a measured match on the same visible data and unchanged target,
+      // including any expected metric. Never carry an author's vote to review.
       const retained =
         saved && bound
-          ? ids.filter(
-              (id) =>
-                Object.hasOwn(saved.actual, id) &&
-                priorRecord!.methods.find((m) => m.id === id)?.dependency ===
-                  record.methods.find((m) => m.id === id)?.dependency,
-            )
+          ? ids.filter((id) => {
+              const before = priorRecord!.methods.find((m) => m.id === id)?.dependency
+              if (
+                !before ||
+                before !== record.methods.find((m) => m.id === id)?.dependency ||
+                !Object.hasOwn(saved.actual, id)
+              )
+                return false
+              if (saved.passed && saved.sample === sample) return true
+              const evidence = saved.observations?.find((m) => m.id === id)?.sha256
+              return (
+                !!evidence &&
+                evidence === visible.find((m) => m.id === id)?.sha256 &&
+                Object.hasOwn(test.expected, id) &&
+                saved.expected[id] === test.expected[id] &&
+                saved.actual[id] === test.expected[id] &&
+                saved.expectedValues?.[id] === test.values?.[id] &&
+                saved.actualValues?.[id] === test.values?.[id]
+              )
+            })
           : []
-      const complete = saved?.dependency === dependency
+      const complete = saved?.passed && saved.dependency === dependency
       const result = complete
         ? structuredClone(saved)
         : await testControl(check, test, ctx, ids, saved, retained)
@@ -392,6 +475,7 @@ export async function prepareGrading(
         ...result,
         source,
         sample,
+        observations: visible,
         dependency,
         ...((complete || retained.length) && {
           reusedFrom: priorRecord!.version,
@@ -430,7 +514,15 @@ export async function evaluateAnswers(
     return row[side]
   })
   const evidence = sides.map((side) => binding(row, side, ctx))
-  const result = await run(row.check, answers, ctx, ids)
+  const service = row.check.fileTask?.service
+  const checkService = service?.routes.some(r => r.expect) && (!ids || ids.includes(serviceMethod.id))
+  const environment = row.check.fileTask?.environment
+  const checkEnvironment = environment && (!ids || ids.includes(environmentMethod.id))
+  // When operations also count, compose individual file and inventory
+  // findings once. The file-only aggregate cannot judge an operation.
+  const result = (checkService || checkEnvironment) && wholeDelivery(row.check)
+    ? await custom(row.check, { criteria: [] }, answers, ctx, ids)
+    : await run(row.check, answers, ctx, ids)
   ctx.signal.throwIfAborted()
   if (result.length !== sides.length) throw new SubmissionIssue('未收到完整的检查结果。')
   if (
@@ -438,5 +530,20 @@ export async function evaluateAnswers(
     sides.some((side, i) => digest(evidence[i]) !== digest(binding(row, side, ctx)))
   )
     throw new SubmissionIssue('评分期间证据或判据发生变化，已停止写入结果。')
-  return result.map((v, i) => ({ ...v, version: record.version, binding: evidence[i] }))
+  return result.map((v, i) => {
+    if (checkService || checkEnvironment) {
+      const receipt = evidence[i].integrity === 'verified' ? ctx.receipts?.find(r =>
+        r.id === evidence[i].executionId && r.receipt?.complete) : undefined
+      const operations = [
+        ...(service && checkService ? [checkOperations(service, answers[i], !!receipt)] : []),
+        ...(environment && checkEnvironment ? [checkTaskEnvironment(environment, answers[i], receipt?.taskEnvironment)] : []),
+      ]
+      if (!v.findings) throw new SubmissionIssue('缺少与操作记录一起核对的判项。')
+      v = {
+        ...report([...v.findings, ...operations]),
+        ...(v.initialFindings && { initialFindings: [...v.initialFindings, ...operations] }),
+      }
+    }
+    return { ...v, version: record.version, binding: evidence[i] }
+  })
 }

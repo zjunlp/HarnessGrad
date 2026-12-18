@@ -89,6 +89,7 @@ function project(
     mode: run.mode === 'live' ? 'live' : 'offline',
     stage: run.stage,
     decision:
+      decision === 'adopt' || decision === 'no_selection' || decision === 'alternatives' ||
       decision === 'recommend' || decision === 'review' || decision === 'keep' || decision === 'clarify'
         ? decision
         : undefined,

@@ -58,6 +58,30 @@ const row: Comparison = {
 const one: Skill = { name: 'one', summary: 'One', markdown: 'First' }
 const two: Skill = { name: 'two', summary: 'Two', markdown: 'Second' }
 
+test('only browser trials require a matching browser installation, grading-only edits preserve inputs', {
+  skip: process.env.HG_CUSTOMIZATION_PLAYWRIGHT ? false : 'Set HG_CUSTOMIZATION_PLAYWRIGHT for Chromium',
+}, () => {
+  const project = structuredClone(run)
+  const task = structuredClone(row)
+  task.check.fileTask!.service = {
+    browser: { title: 'Report' },
+    routes: [{ method: 'GET', path: '/report', label: 'Download', response: 'hidden' }],
+  }
+  const issue = () => execution(project, runtime, task, 'candidate', [])
+  const ticket = issue()
+  assert.match(project.browserEnvironment!, /^[a-f0-9]{64}$/)
+  assert.doesNotMatch(JSON.stringify(ticket), /hidden|Download|\.sock/)
+  task.check.fileTask!.service.routes[0].expect = 'required'
+  assert.equal(issue().version, ticket.version)
+  task.check.fileTask!.service.routes[0].label = 'View'
+  assert.notEqual(issue().version, ticket.version)
+  project.browserEnvironment = digest('different runtime')
+  const changed = prepareExecution(project, runtime, task, 'candidate', [])
+  assert.equal(changed.ticket.failureOrigin, 'platform')
+  assert.match(changed.error!.message, /浏览器/)
+  assert.ok(execution(project, runtime, row, 'original', []))
+})
+
 test('an unsatisfied Python requirement on the default platform cannot yield a usable execution identity', t => {
   const saved = process.env
   process.env = { ...saved }

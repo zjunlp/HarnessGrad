@@ -2,15 +2,17 @@
 
 In Console, choose **File task** under a trial or a private check. Add an input attachment, declare an output with **Path only**, or upload a reference file. Give every file a distinct relative path. Choose **Written reply** to require or forbid a message alongside the files. For each reference, choose a rule in **Compare**. Download an actual output from the comparison to inspect the original bytes.
 
-For a first look, use the trial policy with just a request and inputs or desired output paths. The run keeps the actual results without certifying their correctness. A specified check needs a written expectation, a reference file or a scoring plan. An empty file is a real expected result. Leave its path out of `outputs` when you have no reference.
+For a first look, use the trial policy with just a request and inputs or desired output paths. The run keeps the actual results without certifying their correctness. A specified check needs a written expectation, a reference file, a service operation requirement, a registered environment or a scoring plan. An empty file is a real expected result. Leave its path out of `outputs` when you have no reference.
 
 ## Combining files and replies
 
-Pass the file settings as `fileTask` in the request or use `--file-task task.json` with the CLI. The API fills in omitted `inputs` and `outputs` with empty objects. A file task needs at least one input or delivery path.
+Pass the file settings as `fileTask` in the request or use `--file-task task.json` with the CLI. The API fills in omitted `inputs` and `outputs` with empty objects. Supply at least one attachment, delivery path, local service or registered environment.
 
 | Field | Meaning |
 | --- | --- |
 | `inputs` | Read-only attachments, keyed by relative path. |
+| `environment` | Optional [operator-registered environment ID](ENVIRONMENTS.md). Its checks apply to the same attempt as the uploaded files and local service. |
+| `service` | Optional [local service](#local-service-operations) with an initial state and declared operations. |
 | `deliverables` | Required output paths. An empty array requests no files. If omitted, the keys of `outputs` supply the paths, preserving existing tasks. |
 | `outputs` | Reference contents keyed by declared path. A file can have a path without reference content. Only paths with a reference can use `evaluators`. |
 | `reply` | `required` needs a nonblank final message. `forbidden` requires files alone. With explicit `optional`, ordinary reply checks apply only when a reply is present. Python checks can still inspect the full submission. By default the reply is required for input-only tasks and follows the request with file delivery. |
@@ -30,6 +32,36 @@ For a report without a finished example, use `{"deliverables":["report.csv"],"re
 The answering CLI receives the prompt, read-only inputs, requested output names and which paths use binary data. The files under `/work` contain actual bytes. Write intermediate results to `/tmp`. The evaluator rejects missing or extra outputs. The collector checks regular files, rejects links, and counts extra files without publishing their names or contents. Output collection uses the existing private workspace capacity, normally 64 MiB. HTTP request limits also apply to uploads, including Base64 expansion.
 
 Keep sensitive data out of this workflow. Expected files and comparison parameters stay out of the answering CLI. The designer can use development examples. In the workflow prompts and tool results, binary data is represented by its file metadata. The answering harness still receives the actual input bytes. A model can request tools that read public inputs and return their content. Console users with access to the run can see its checks and download the files.
+
+## Local service operations
+
+Under a trial or private check, open **Local service** and choose **Add operation** to define each route and its checks. For a combined file and service task, ask the harness to read the draft, put only the meeting time in `time.txt` and leave the draft unpublished. Use this `fileTask` with the API or CLI.
+
+```json
+{
+  "inputs": {},
+  "outputs": { "time.txt": "10:00" },
+  "service": {
+    "initial": "draft",
+    "routes": [
+      { "method": "GET", "path": "/draft", "response": "Meeting at 10:00", "expect": "required" },
+      { "method": "POST", "path": "/publish", "from": "draft", "to": "published", "response": "OK", "expect": "forbidden" },
+      { "method": "POST", "path": "/retract", "from": "published", "to": "draft", "response": "OK" }
+    ]
+  }
+}
+```
+
+Each answer starts with a fresh local service. By default the harness sees commands such as `/bin/node /run/task-client.mjs GET /draft` and chooses what to run. It receives the UTF-8 response when it calls the operation. The platform keeps the state transitions and grading rules out of the actor's initial context. Include business restrictions such as “do not publish” in the task or the instructions available to the harness.
+
+For a [browser interaction](BROWSER.md), select **Use a Chromium page** or add `"browser": {"title": "Draft review", "intro": "Choose an action."}` inside `service`. The title is required. Each route can have a button `label`, which defaults to its method and path. Give the initial state at least one visible button. The harness observes the page and clicks buttons in the same workspace where it reads inputs and writes deliverables. Direct API calls are disabled for this task. Console's page preview simulates the state transitions locally. It produces no grading evidence.
+
+* Each route accepts a method (`GET`, `POST`, `PUT`, `PATCH` or `DELETE`) and an exact local path. Use only letters, digits and `-._~` within segments. No external hosts, query strings, request bodies or dynamic code are needed. The service runs offline and cannot invoke a real business API.
+* A route with `from` requires that state. A successful call returns 200 and applies `to` when present. A state mismatch returns 409 and leaves the state unchanged. To vary the response of an operation by state, give every variant a distinct `from` and the same `expect`.
+* `required` needs at least one successful invocation. `forbidden` fails on any successful invocation, even if later undone. Omit `expect` to record an operation without imposing either rule. In the example, publishing and retracting fails even if the final file and state are correct. The platform stores the method, path and status of declared operations. Undeclared routes have no effect and provide no evidence.
+* An operation check by itself establishes only the required behavior and delivery form. Supply a content check to assess a reply or file. A file with a requested path but no reference or corresponding criterion remains unverified. The result view shows each attempt's ordered calls and final state. Regrading uses the sealed record. A reinstallation check starts a new instance.
+
+For generated tasks, the author can prepare local service data from a goal. A proposed input for `add_probe` or a delegated `run_case` supplies the service without `expect`. The independent session derives the checks. Use synthetic data and include only information the harness is allowed to retrieve. This mechanism tests interaction with the declared service. It cannot establish what happened on a separate site, verify arbitrary HTTP traffic or test a browser layout.
 
 ## Example API payload
 
@@ -76,7 +108,7 @@ When given only a goal, the author can build a trial with simulated text attachm
 
 The input writer sees previous requests, input files and output names. A separate session derives the expected files from the fixed input and the user’s requirements. The evaluator can also supply an input or a complete case. Independent review checks the request, the result and the relevance of any differences before a generated case runs. Binary cases require user-supplied checks.
 
-An exact replay has the same prompt, input paths and input bytes. Changing the expected answer alone cannot create a new case. The service preserves whitespace, CSV quoting and JSON key order when checking for replays. The reviewer checks whether a task reuses development inputs. An independent file can validate the same requirements. The reviewer separately identifies any new scenarios that may guide further testing. For example, an empty JSON array can test an explicit empty-input rule even when the first example contains records. The output comparison rules above still apply.
+An exact replay has the same prompt, input paths, input bytes and local service behavior. Changing only the expected answer, operation requirements or the order of route declarations cannot create a new case. The service preserves whitespace, CSV quoting and JSON key order when checking for replays. The reviewer checks whether a task reuses development inputs. An independent file can validate the same requirements. The reviewer separately identifies any new scenarios that may guide further testing. For example, an empty JSON array can test an explicit empty-input rule even when the first example contains records. The output comparison rules above still apply.
 
 ## Repairing a case before execution
 

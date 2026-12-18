@@ -1,3 +1,4 @@
+import type { ControlScratch } from './src/evaluation/control-contract.ts'
 import type { ActorWire, Harness } from './src/harness.ts'
 import type { ScoringPlan, FindingDetails, GradingRecord, GradeRevision, Control } from './src/evaluation/types.ts'
 import type { StepDetails } from './src/step-contract.ts'
@@ -323,6 +324,8 @@ export interface Verdict {
   reason: string
 }
 export interface TaskReview {
+  // Incomplete supplementary controls, never evidence of a passing check.
+  pendingEvidence?: { code: string; path: string; riskId?: string }[]
   // Private input witnesses, indexed against the immutable task materials.
   origins?: import('./src/acceptance-contract.ts').RequirementOrigin[]
   sourceEvidenceIds?: string[]
@@ -335,13 +338,25 @@ export interface TaskReview {
   status: 'accept' | 'revise' | 'clarify' | 'overlap'
   reason: string
 }
+export interface AnswerSeal extends ControlScratch {
+  binding: string
+  risks: string[]
+  durations: Partial<Record<'original' | 'candidate', number>>
+}
 export interface Comparison {
+  // Public, redacted view only.
+  sealed?: true
+  reservedIndex?: number
+  // Answers stay in the execution store, outside the reviewer and author contexts.
+  seal?: AnswerSeal
   // Earlier private rounds that informed the choice of this version.
   usedInReview?: number[]
   planId?: string
   planSample?: number
   // Fresh selected-side executions for the same input, excluded from case totals.
   repetitions?: Comparison[]
+  // Private evaluator requests are cumulative and idempotent across restarts.
+  repeatRequests?: { total: number; reason: string }[]
   candidateOnly?: boolean
   executionIds?: Partial<Record<'original' | 'candidate', string>>
   grading?: GradingRecord
@@ -536,6 +551,8 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   unmeasuredProbes?: (Comparison & { caseNo?: number })[]
   pendingSelection?: number
   reservedChecks?: Comparison[]
+  reservedDrafts?: IndependentDraft[]
+  pendingReviews?: number[]
   resumable?: boolean
   elapsedMs?: number
   resumedAt?: number
@@ -543,7 +560,9 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   selectedAttempt?: number
   attempts?: Attempt[]
   question?: string
-  decision?: 'recommend' | 'keep' | 'review' | 'clarify'
+  /** recommend/review are historical records. Pending questions have no selection. */
+  decision?: import('./src/decision-contract.ts').Selection | 'recommend' | 'review' | 'clarify'
+  nextAction?: import('./src/decision-contract.ts').NextAction
   conclusion?: string
   limitations?: string[]
   plannerMetrics?: PlannerMetrics

@@ -22,7 +22,7 @@ const help = `用法  node customization/src/cli.ts 命令 [选项]
   status                       查看可用的答题底座和版本
   list [--project 项目编号]    列出版本，* 表示当前选用版本
   start --input 文件           从请求 JSON 新建项目，用 - 读取标准输入
-  start --goal 需求            可用 --trial、--expected、--exact、--reference、--scoring 文件、--file-task 文件
+  start --goal 需求            可用 --trial、--expected、--exact、--reference、--scoring 文件、--file-task 文件、--environment 名称
   message 编号 消息 [--operation-id UUID]  向当前版本提问、补充要求或回答待澄清的问题
   continue 编号 [--answer 答复]  根据已有版本创建新版本，可使用 start 参数
   show 编号                    查看运行详情
@@ -58,6 +58,7 @@ function argumentsOf(args: string[]) {
         expected: string,
         scoring: string,
         'file-task': string,
+        environment: string,
         exact: boolean,
         reference: string,
         harness: string,
@@ -165,6 +166,8 @@ async function submit(options: Options, parentId?: string) {
   for (const key of ['goal', 'trial', 'expected', 'reference', 'exact', 'harness', 'policy'] as const) {
     if (options[key] !== undefined) Object.assign(body, { [key]: options[key] })
   }
+  if (options.environment !== undefined)
+    body.fileTask = { inputs: {}, outputs: {}, ...body.fileTask, environment: options.environment }
   if (options.version !== undefined) body.harnessVersion = options.version
   const protocol = options['actor-wire-api'] ?? body.actorWireApi
   if (protocol !== undefined) {
@@ -236,6 +239,8 @@ function statusText(status: Status) {
   return [
     status.available ? '环境就绪' : (status.problem ?? '服务未就绪'),
     ...(search ? ['联网搜索  ' + search.label + '  ' + searchState(search)] : []),
+    ...(status.browser ? ['浏览器任务  ' + (status.browser.available ? '已找到 Chromium' : (status.browser.reason ?? '不可用'))] : []),
+    ...(status.environments ?? []).map(env => '任务环境  ' + env.id + '  ' + env.title),
     ...status.harnesses.map(({ id, versions, wireApis }) =>
       [id, versions.join(', '), wireApis?.join(' / ')].filter(Boolean).join('  ')),
   ].join('\n')
@@ -262,14 +267,16 @@ async function doctor(json?: boolean) {
       // Keep the credential-bearing Runtime out of the command's output.
       const { configuration } = await import('./config.ts')
       const { Settings } = await import('./settings.ts')
-      status = configuration(new Settings(home).current).status
+      const { publicTaskBrowserStatus } = await import('./environments/task-browser.ts')
+      const { taskEnvironments } = await import('./environments/catalog.ts')
+      status = { environments: taskEnvironments(), ...configuration(new Settings(home).current).status, browser: publicTaskBrowserStatus() }
     } catch {
       throw new CliError('本机预检失败，请检查依赖、技能目录和服务环境配置。')
     }
   }
   const { available, harnesses, problem } = status
   print(
-    { running, available, harnesses, problem, search: status.search, node: process.versions.node },
+    { running, available, harnesses, problem, environments: status.environments, search: status.search, browser: status.browser, node: process.versions.node },
     (running ? '已连接本地服务' : '服务未启动，使用当前进程环境预检') + '\n' + statusText(status),
     json,
   )

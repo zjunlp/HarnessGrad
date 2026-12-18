@@ -33,6 +33,12 @@ node customization/src/main.ts --headless
 
 服务运行时，`doctor` 读取服务报告的就绪状态。服务还没有生成描述文件时，它检查当前进程的配置并探测底座版本。预检不会向模型发请求，也无法确认上游凭据有效。启动、继续修改或恢复运行可能产生费用。
 
+`doctor` 和 `status` 单独显示[浏览器任务](BROWSER.md)的环境检查结果，JSON 中对应 `browser.available`。检查只确认能找到驱动和可执行文件。可用性还取决于 Chromium 沙箱和系统依赖。缺少浏览器不会阻止其他任务。
+
+## 选择任务环境
+
+在启动服务前，将 `HG_CUSTOMIZATION_ENVIRONMENTS` 设为[组件注册表](ENVIRONMENTS.md)的绝对路径。用 `status --json` 查看 `environments` 中的公开名称和组件。创建项目时可以使用 `start --goal "项目目标" --trial "试用要求" --environment 任务环境ID`，也可以和 `--file-task` 组合。保留验收案例的环境由相应的 `fileTask.environment` 单独指定。配置和工具版本改变后，需要恢复原环境或新建运行。
+
 ## 创建项目与跟踪
 
 ```sh
@@ -108,10 +114,12 @@ node customization/src/cli.ts select "$RUN"
 node customization/src/cli.ts download "$RUN" ./plugin.zip
 ```
 
+用 `show "$RUN" --json` 查看结果。运行中的 `nextAction` 说明下一步由谁做什么。评测完成后，`assessment.fulfillment` 和 `assessment.baseline` 分别说明受测版本和起始版本是否达标。`assessment.comparison` 说明同题表现的变化。`decision` 给出[选版建议](DELIVERY.md#如何决定是否采用)，`assessment.next` 说明后续行动。
+
 按当前状态选择命令。
 
 - `events` 从已保存的最新快照开始，随后输出活动和阶段变化。Ctrl+C 只结束客户端跟踪。断线后可再次运行 `events`。创建、修改和恢复时可加 `--follow`。
-- `pause` 保存进度，`resume` 使用相同编号恢复可继续的任务。中断前未保存的调用可能再次计费。`stop` 终止这次运行。
+- `pause` 保存进度，`resume` 使用相同编号恢复可继续的任务。若[交付失败](DELIVERY.md#交付失败后继续)且已保存完整验收结果，恢复时只重试交付。中断前未保存的调用可能再次计费。`stop` 终止这次运行。
 - `continue` 用指定版本创建同一项目下的新运行。默认沿用需求、参考资料和公开试用条件。明确传入新试用输入时，需重新提供对应的期望答案和文件。新的迭代请使用新的验收案例。
 - 对于 `waiting`，可用 `continue "$RUN" --answer "缺少信息时用 X"` 补充规则，或通过 `--input` 传入带有 `answer` 的 JSON。此时保留原来的独立验收设置。
 - `select` 将已完成的交付版或保留原版的结果记为选用版本，列表中以星号标记。它不会修改本地项目文件。只有已生成交付包的版本可下载。目标文件必须不存在。

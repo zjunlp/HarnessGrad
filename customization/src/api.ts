@@ -1,3 +1,6 @@
+import { taskEnvironments } from './environments/catalog.ts'
+import { serviceSchema } from './service-contract.ts'
+import { publicTaskBrowserStatus } from './environments/task-browser.ts'
 import { expandedArchive } from './delivery-export.ts'
 import { inspectZip } from './deploy.ts'
 import { ACTOR_WIRES, HARNESSES } from './harness.ts'
@@ -28,6 +31,8 @@ const fileTask = {
   properties: {
     inputs: files,
     outputs: files,
+    service: serviceSchema,
+    environment: { type: 'string', pattern: '^[a-z][a-z0-9_-]*$' },
     deliverables: { type: 'array', items: { type: 'string' } },
     reply: { enum: ['required', 'optional', 'forbidden'] },
     encodings: { type: 'object', additionalProperties: { enum: ['base64'] } },
@@ -98,6 +103,8 @@ export function api(flow: Workflow, settings?: Settings) {
     const search = settings && status.search ? settings.nativeProbe.apply(status.search) : status.search
     return {
       ...status,
+      browser: publicTaskBrowserStatus(),
+      environments: taskEnvironments(),
       search,
       timeoutMs: flow.runtime.timeoutMs,
       catalog: searchSkills('', run?.projectId ?? run?.id, {

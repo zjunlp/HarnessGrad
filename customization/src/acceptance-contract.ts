@@ -6,6 +6,8 @@ export interface RequirementOrigin {
   requirement: string
   method: 'original' | 'derived' | 'reused' | 'unknown'
   records: { source: string; lines: number[]; digest: string }[]
+  // The reviewed delivery check for a predeclared fixed constraint.
+  delivery?: string
   // Private derivation, plus one-based positions in the reviewer's controls.
   // Equal positions explicitly report that the two behaviors look the same.
   contrast?: {

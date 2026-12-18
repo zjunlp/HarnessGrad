@@ -13,7 +13,7 @@ export function verifySubmission(root: string, project: string, ticket: Executio
     return
   }
   const { durationMs: _duration, ...body } = answer
-  if (ticket.version !== seal.version || seal.attemptId !== seal.operationId ||
+  if (ticket.taskEnvironment !== body.environment?.digest || ticket.version !== seal.version || seal.attemptId !== seal.operationId ||
       (!ticket.reusedFrom && ticket.id !== seal.operationId) ||
       digest(readWorkspace(root, project, seal)) !== digest(body))
     throw new EnvironmentIntegrityError()
@@ -40,6 +40,7 @@ export function recoverSubmission(root: string, project: string, ticket: Executi
       if (!ticket.receipt && (status.reason === 'cancelled' || status.reason === 'failed' || status.reason === 'budget')) return
       throw new EnvironmentIntegrityError()
     }
+    if (ticket.taskEnvironment !== saved.answer.environment?.digest) throw new EnvironmentIntegrityError()
     const { sealedAt } = engine.read(saved.receipt)
     const answer = { ...saved.answer, durationMs: ticket.late?.durationMs ?? Math.max(0, sealedAt - ticket.at) }
     if (ticket.answerDigest && ticket.answerDigest !== digest(answer)) throw new EnvironmentIntegrityError()
