@@ -1,6 +1,7 @@
 """Frozen v1 engineering transfer suite. Never average native objective values."""
 
 import csv
+import os
 from pathlib import Path
 
 from data.scaffolds import command_verifier
@@ -84,6 +85,8 @@ def setup(row):
                 ".git",
                 ".venv",
                 "gold",
+                "resources_cache",
+                "resources_truth",
             }.intersection(name.parts):
                 files[str(name)] = command_verifier.public_file(row["src"], name)
     return {"files": list(files.values())}
@@ -93,24 +96,51 @@ def verify(row):
     fr = row["frontier"]
     source = row["src"]
     inputs = [command_verifier.private_input("_verifier_native", source)]
+    # The upstream verifiers discover their task by directory name and import
+    # isolation helpers from the benchmark tree. Stage these only after actor exit.
+    domain = fr["task_rel"].split("/")[0]
+    support = ["benchmarks/_shared"]
     if "{repo_root}" in fr["eval_command"]:
-        domain = fr["task_rel"].split("/")[0]
-        shared = f"benchmarks/{domain}/frontier_eval"
+        support.append(f"benchmarks/{domain}/frontier_eval")
+    support.extend({
+        "JobShop": ["benchmarks/JobShop/data"],
+        "Optics": ["benchmarks/Optics/_shared"],
+        "ReactionOptimisation": ["benchmarks/ReactionOptimisation/shared"],
+        "Aerodynamics": ["third_party/PhySense/Car-Aerodynamics"],
+    }.get(domain, []))
+    for index, rel in enumerate(support):
         inputs.append(
             command_verifier.private_input(
-                "_verifier_repo/" + shared, command_verifier.inside(DATASET_ROOT, shared)
+                f"_verifier_support_{index}", command_verifier.inside(DATASET_ROOT, rel)
             )
         )
     case = {
         "kind": "frontier_eng",
+        "task_rel": fr["task_rel"],
+        "support": support,
         "task_id": row["task_id"],
         "dest": fr["candidate_destination"],
         "command": fr["eval_command"],
         "medals": row["medals"],
     }
-    return command_verifier.command(
+    # Include deployment choices in the hashed verifier case. The solver
+    # receives neither the runtime directories nor the device allocation.
+    extras = []
+    if domain == "Astrodynamics" and os.environ.get("HG_DATA_FRONTIER_OCTAVE"):
+        case["octave"] = str(Path(os.environ["HG_DATA_FRONTIER_OCTAVE"]).resolve())
+        extras.append(case["octave"])
+    if domain == "ComputerSystems" and os.environ.get("HG_DATA_FRONTIER_WASM"):
+        case["malloc_wasm"] = str(Path(os.environ["HG_DATA_FRONTIER_WASM"]).resolve())
+        extras.append(case["malloc_wasm"])
+    if domain in {"Aerodynamics", "KernelEngineering"} and os.environ.get("HG_VERIFIER_NVIDIA_DEVICE"):
+        case["nvidia_device"] = int(os.environ["HG_VERIFIER_NVIDIA_DEVICE"])
+    spec = command_verifier.command(
         case, inputs, grader=GRADER, runtime=DATASET_ROOT / ".venvs" / fr["env_name"], timeout=3600
     )
+    spec["runtime_paths"].extend(extras)
+    if "nvidia_device" in case:
+        spec["nvidia_device"] = case["nvidia_device"]
+    return spec
 
 
 def __getattr__(name):

@@ -67,6 +67,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from eval.containers.immutable_runtime import ImmutableRuntimeUnavailable, targets
@@ -81,7 +82,8 @@ from harnessgrad.config import load as load_config
 #: A curve made under plan 1 and one made under plan 2 are measurements of a
 #: harness in two different worlds, so `run_meta.json` records this number and
 #: `tools/analysis/plot_curve.py` refuses to put them on the same axis without saying so.
-PLAN_VERSION = 14  # 14 hides base Python global third-party sites;
+PLAN_VERSION = 15  # 15 adds opt-in, verifier-only NVIDIA device bindings.
+                   # 14 hides base Python global third-party sites;
                    # 13 restores required traversal structure after platform/temporary hides;
                    # 12 preserves empty traversal directories needed by relative runtime links;
                    # 11 refuses declared runtimes overlapping writable task/state storage;
@@ -371,6 +373,7 @@ def command(argv: list[str], *, platform: Path, work_root: Path,
             state_dirs: tuple[Path, ...] = (),
             task_dir_writable: bool = True,
             runtime_paths: tuple[Path, ...] = (),
+            verifier_gpu: int | None = None,
             visible_paths: tuple[Path, ...] = (),
             writable_paths: tuple[Path, ...] = (),
             network: str | None = None,
@@ -401,6 +404,23 @@ def command(argv: list[str], *, platform: Path, work_root: Path,
         raise ValueError(f"unsupported native sandbox network policy: {network!r}")
     if network == "none":
         plan += ["--unshare-net"]
+
+    # Nested offline checks may bind /sys even when using only the CPU.
+    if not task_dir_writable and network == "none":
+        plan += ["--dir", "/sys"]
+    if verifier_gpu is not None:
+        if (type(verifier_gpu) is not int or verifier_gpu < 0 or task_dir_writable
+                or network != "none" or model_socket or tool_socket
+                or os.environ.get("HG_VERIFIER_NVIDIA_DEVICE") != str(verifier_gpu)):
+            raise ValueError("GPU access requires an explicitly allocated, offline read-only verifier")
+        plan += ["--tmpfs", "/dev/shm"]
+        for sys_path in ("/sys/bus", "/sys/class", "/sys/dev", "/sys/devices", "/sys/module"):
+            plan += ["--ro-bind", sys_path, sys_path]
+        for name in ("nvidiactl", "nvidia-uvm", f"nvidia{verifier_gpu}"):
+            node = Path("/dev") / name
+            if node.is_symlink() or not node.is_char_device():
+                raise SandboxUnavailable(f"Missing NVIDIA device: {node}")
+            plan += ["--dev-bind", str(node), str(node)]
 
     prefixes = (_interpreter_mounts(platform, work_root, task_dir, writable_paths, state_dirs)
                 if platform_interpreter else ())
@@ -917,6 +937,7 @@ def run(argv: list[str], *, platform: Path, work_root: Path, task_dir: Path,
         repo: Path | None = None, state_dirs: tuple[Path, ...] = (),
         task_dir_writable: bool = True,
         runtime_paths: tuple[Path, ...] = (),
+        verifier_gpu: int | None = None,
         visible_paths: tuple[Path, ...] = (),
         writable_paths: tuple[Path, ...] = (),
         input_text: str | None = None,
@@ -960,7 +981,7 @@ def run(argv: list[str], *, platform: Path, work_root: Path, task_dir: Path,
                           task_dir=task_dir, env=env, repo=repo,
                           state_dirs=state_dirs,
                           task_dir_writable=task_dir_writable,
-                          runtime_paths=runtime_paths,
+                          runtime_paths=runtime_paths, verifier_gpu=verifier_gpu,
                           visible_paths=visible_paths,
                           writable_paths=writable_paths,
                           network=network, package_overlays=package_overlays,
@@ -991,8 +1012,15 @@ def run(argv: list[str], *, platform: Path, work_root: Path, task_dir: Path,
         # property this host refused.
         wrapped = [state["tool"], *SCOPE_FLAGS, *state["properties"], "--"] + wrapped
     try:
-        proc = run_process(wrapped, input_text=input_text,
-                           timeout_s=timeout_s, cwd=cwd, env=launch_env)
+        with ExitStack() as stack:
+            # Serialize timed GPU checks across cooperating drivers. Queueing
+            # happens on the host, outside the individual verifier timeout.
+            if verifier_gpu is not None and os.environ.get("HG_VERIFIER_GPU_LOCK"):
+                import fcntl
+                handle = stack.enter_context(open(os.environ["HG_VERIFIER_GPU_LOCK"], "rb"))
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            proc = run_process(wrapped, input_text=input_text,
+                               timeout_s=timeout_s, cwd=cwd, env=launch_env)
     except OSError as exc:
         if immutable_runtimes:
             raise ImmutableRuntimeUnavailable(str(exc)) from exc

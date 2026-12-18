@@ -160,6 +160,16 @@ def test_the_batch_never_exceeds_the_budget(tmp_path, monkeypatch):
     assert reply["steps"] == 2
 
 
+@pytest.mark.parametrize("measured,expected", [(0, 3), (3, 3), (6, 3), (9, 1), (10, 0)])
+def test_unified_round_budget_caps_editor_calls(tmp_path, monkeypatch, measured, expected):
+    mod = _load()
+    base = _base(tmp_path, _history()[:measured + 1])
+    req = _request(base, tmp_path / "ws", tmp_path / "traj.json", round_index=measured + 1)
+    req["epochs_total"] = 10
+    reply, calls = _run(mod, req, monkeypatch, children=3)
+    assert len(calls) == reply.get("steps", 0) == expected
+
+
 def test_the_parent_rule_runs_once_per_child(tmp_path, monkeypatch):
     """规则是抽样,不是 argmax:k 个子代各自选父代,所以每个 prompt 都点名了父代轮次。"""
     mod = _load()

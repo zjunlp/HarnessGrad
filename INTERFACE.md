@@ -1512,6 +1512,13 @@ last, is not about telling runs apart but about telling *candidates* apart:
   `method_generation_tokens` (which stays the single number a cost-aware rule reads). *The
   split is what distinguishes "read a lot" from "thought a lot": our own improver's round is
   ~24 KB of harness sources in and ~200 tokens out.*
+  Codex improvers run with `exec --json`. Each `*-usage-ledger.log` retains the
+  numeric `turn.completed` counters in `records[].codex_turn_usage`. Codex input
+  includes cached tokens. HarnessGrad splits it into fresh input and cache reads.
+  Reasoning tokens are part of output. A turn counts as one usage observation
+  and may involve multiple provider requests. If the CLI omits `total_tokens`,
+  input plus output contributes to the observed lower bound. Explicit-total
+  budget checks still treat the total as unknown.
 * **`env.model_gateway`** carries the gateway's own connection counts (`connections`,
   `upstream_connect_failed`, `upstream_connect_error`, `upstream_closed_first`,
   `client_closed_first`, `bytes_to_upstream`, `bytes_to_client`, `read_errors`) beside

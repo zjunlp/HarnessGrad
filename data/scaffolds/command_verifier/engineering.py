@@ -43,6 +43,12 @@ def check(case, tools):
         return 0.0, {"no_submission": True}
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp) / case["task_id"]
+        if case["kind"] == "frontier_eng":
+            root = Path(temp) / "repo"
+            (root / "frontier_eval").mkdir(parents=True)
+            for index, rel in enumerate(case["support"]):
+                shutil.copytree(f"_verifier_support_{index}", root / rel)
+            work = root / "benchmarks" / case["task_rel"]
         shutil.copytree("_verifier_native", work)
         dest = work / case["dest"]
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -71,7 +77,8 @@ def check(case, tools):
                     python=sys.executable,
                     benchmark=work,
                     candidate=dest,
-                    repo_root=Path("_verifier_repo").resolve(),
+                    repo_root=root,
+                    benchmark_source=Path("_verifier_native").resolve(),
                 )
                 for part in shlex.split(case["command"], comments=True)
             ]
@@ -81,6 +88,16 @@ def check(case, tools):
             "PYTHONNOUSERSITE": "1",
             "OPENBLAS_NUM_THREADS": "1",
         }
+        if case["kind"] == "frontier_eng":
+            env["FRONTIER_ENGINEERING_ROOT"] = str(root)
+            # The Octave validator emits a Chinese completion marker.
+            env["LANG"] = env["LC_ALL"] = "C.UTF-8"
+            if case.get("octave"):
+                env["FRONTIER_EVAL_UNIFIED_OCTAVE_EXECUTABLE"] = str(
+                    Path(case["octave"]) / "bin/octave-cli"
+                )
+            if case.get("malloc_wasm"):
+                env["FRONTIER_MALLOC_TOOLCHAIN"] = case["malloc_wasm"]
         subprocess.run(cmd, cwd=work, env=env, check=True, stdout=subprocess.DEVNULL)
         result = json.loads(metrics.read_text())
         return engineering_score(case, result), {

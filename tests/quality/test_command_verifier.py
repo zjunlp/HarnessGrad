@@ -126,6 +126,39 @@ def test_engineering_credit_and_invalid_metrics():
         assert engineering.engineering_score({"kind": "engdesign"}, {"passed": passed}) == int(passed)
 
 
+def test_frontier_evaluator_layout_and_placeholders(tmp_path, monkeypatch):
+    from data.scaffolds.command_verifier import check, engineering
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "_verifier_native").mkdir()
+    (tmp_path / "_verifier_support_0").mkdir()
+    (tmp_path / "_verifier_support_0" / "helper.py").write_text("ok")
+    (tmp_path / "submission.py").write_text("submitted")
+    case = {
+        "kind": "frontier_eng", "task_id": "frontier__Domain__Example",
+        "task_rel": "Domain/Example", "support": ["benchmarks/_shared"],
+        "octave": "/opt/octave", "malloc_wasm": "/opt/wasm",
+        "command": "{python} {benchmark_source}/score.py {candidate} {benchmark} {repo_root}",
+        "dest": "submission.py", "medals": [5, 3, 1],
+    }
+
+    def run(argv, *, cwd, env, **kwargs):
+        root = Path(env["FRONTIER_ENGINEERING_ROOT"])
+        assert env["FRONTIER_EVAL_UNIFIED_OCTAVE_EXECUTABLE"] == "/opt/octave/bin/octave-cli"
+        assert env["FRONTIER_MALLOC_TOOLCHAIN"] == "/opt/wasm"
+        assert env["LC_ALL"] == "C.UTF-8"
+        assert cwd == root / "benchmarks/Domain/Example"
+        assert (root / "frontier_eval").is_dir()
+        assert (root / "benchmarks/_shared/helper.py").read_text() == "ok"
+        assert Path(argv[1]) == tmp_path / "_verifier_native/score.py"
+        assert Path(argv[2]).read_text() == "submitted"
+        assert argv[3:] == [str(cwd), str(root)]
+        (cwd / "metrics.json").write_text('{"valid": 1, "combined_score": 3}')
+
+    monkeypatch.setattr(engineering.subprocess, "run", run)
+    assert engineering.check(case, check)[0] == 0.67
+
+
 def test_missing_office_work_and_two_order_votes(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     lab = check.load_module(harvey_lab.GRADER, "harvey_grader")
@@ -362,3 +395,18 @@ def test_swe_source_check_detects_changes_without_reading_solutions(tmp_path, mo
     (tmp_path / "fixture/tests/test.sh").write_bytes(b"changed")
     with pytest.raises(ValueError, match="pinned snapshot"):
         swe_bench_verified.source_manifest(tmp_path)
+
+
+def test_frontier_modality_data_is_private(tmp_path):
+    root = tmp_path / "suite"
+    src = root / "benchmarks/SingleCellAnalysis/predict_modality"
+    src.mkdir(parents=True)
+    (root / "benchmarks/_shared").mkdir()
+    (src / "Task.md").write_text("task")
+    (src / "resources_truth").mkdir()
+    (src / "resources_truth/test_mod2.h5ad").write_text("private")
+    row = dict(src=src, task_id="example", description="Task.md", medals=[1, 0.5, 0.1],
+               frontier=dict(copy_files=["."], candidate_destination="submission.py",
+                             task_rel="SingleCellAnalysis/predict_modality",
+                             eval_command="{python} run.py", env_name="example"))
+    assert [f["path"] for f in frontier_eng.setup(row)["files"]] == ["Task.md"]

@@ -343,11 +343,12 @@ def test_self_check_notices_a_plan_that_leaks(tmp_path):
     real_command = sandbox.command
 
     def leaky(argv, **kwargs):
-        # `--bind / /` makes the host root visible, and the platform with it. The
+        # `--ro-bind / /` makes the host root visible, and the platform with it. The
         # real platform's `.env` is never read: the check only asks whether the
         # path exists, and the assertion below runs against a stand-in.
         return real_command(argv, **kwargs)[:-len(argv) - 1] + [
-            "--bind", "/", "/", "--"] + argv
+            # Retain /dev/urandom so the interpreter can actually run the leak probe.
+            "--ro-bind", "/", "/", "--dev", "/dev", "--"] + argv
 
     sandbox.command = leaky
     try:
@@ -532,3 +533,34 @@ def test_a_tool_that_will_not_say_its_version_is_recorded_as_null(monkeypatch):
     for name in ("python", "node", "bun"):
         entry = state["interpreters"][name]
         assert set(entry) == {"path", "version"}
+
+
+@needs_bwrap
+def test_verifier_gpu_requires_specific_offline_allocation(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    task = work / "task"
+    task.mkdir(parents=True)
+    options = dict(platform=ROOT, work_root=work, task_dir=task, env={},
+                   task_dir_writable=False, network="none")
+    monkeypatch.delenv("HG_VERIFIER_NVIDIA_DEVICE", raising=False)
+    with pytest.raises(ValueError, match="explicitly allocated"):
+        sandbox.command(["true"], verifier_gpu=1, **options)
+    monkeypatch.setenv("HG_VERIFIER_NVIDIA_DEVICE", "1")
+    for bad in ({"task_dir_writable": True}, {"network": None}, {"verifier_gpu": 2},
+                {"verifier_gpu": True}, {"verifier_gpu": "1"}):
+        with pytest.raises(ValueError, match="explicitly allocated"):
+            sandbox.command(["true"], **{**options, "verifier_gpu": 1, **bad})
+    default = sandbox.command(["true"], **options)
+    assert "--dev-bind" not in default
+    monkeypatch.setattr(Path, "is_char_device", lambda self: True)
+    monkeypatch.setattr(Path, "is_symlink", _fake_nvidia_device_links(Path.is_symlink))
+    plan = sandbox.command(["true"], verifier_gpu=1, **options)
+    assert [plan[i+1] for i, opt in enumerate(plan) if opt == "--dev-bind"] == [
+        "/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia1"]
+    assert "--unshare-net" in plan
+
+
+def _fake_nvidia_device_links(original):
+    def is_link(path):
+        return False if str(path).startswith("/dev/nvidia") else original(path)
+    return is_link

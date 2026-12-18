@@ -468,8 +468,14 @@ def main() -> int:
     # The budget knows how many states this run still buys; never submit more than that,
     # because the platform truncates and a truncated batch is a batch the method planned
     # wrong.
-    remaining = int(req.get("epochs_remaining") or req.get("epochs_total") or children)
-    children = max(1, min(children, remaining))
+    # Unified runs send the total and measured counts, not epochs_remaining.
+    remaining = children
+    if req.get("epochs_remaining") is not None:
+        remaining = int(req["epochs_remaining"])
+    if req.get("epochs_total") is not None:
+        available = int(req["epochs_total"]) - int(req.get("epochs_measured") or 0)
+        remaining = min(remaining, available)
+    children = max(0, min(children, remaining))
 
     steps: list[dict] = []
     reports: list[dict] = []
@@ -620,7 +626,7 @@ def main() -> int:
                          "the method; the platform's measurement decides the score"),
         # **A finished batch ends the batch, not the run.** The platform's budget counts
         # measured states (`mode_a.py`: "measured states, not method calls"), and
-        # `children = max(1, min(children, remaining))` above exists so one batch tiles
+        # the cap ensures that each batch consumes at most
         # the remaining budget. `stop` here therefore says only "this call has nothing
         # more to add"; the macro iteration continues until the budget or a real
         # convergence rule ends it. Measured 2026-10-20: `stop=True` on this path ended the
