@@ -265,6 +265,8 @@ def _cli_argv(req: dict, candidate: Path, task: str) -> list[str]:
         argv = command + ["exec", "--skip-git-repo-check",
                           "--sandbox", "danger-full-access",
                           "-C", str(candidate)]
+        if "--json" not in extra:
+            argv.append("--json")
         if model := os.environ.get("HG_IMPROVER_MODEL"):
             argv += ["-c", f'model="{model}"']
         if effort := os.environ.get("HG_IMPROVER_EFFORT"):
@@ -658,6 +660,54 @@ def _dsh_output_truncated(workspace: Path) -> bool:
     return False
 
 
+def _codex_output(stdout: str) -> tuple[str, dict]:
+    """Extract one exec turn. Never treat tool text or reasoning as an agent reply."""
+    summary = ""
+    usage = {}
+    valid = True
+    started = False
+    for index, line in enumerate(stdout.split("\n")):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            valid = False
+            continue
+        if not isinstance(event, dict):
+            valid = False
+            continue
+        kind = event.get("type")
+        item = event.get("item")
+        if isinstance(item, dict):
+            if (item.get("type") in ("collab_tool_call", "collab_agent_tool_call")
+                    and item.get("tool") in ("spawn_agent", "send_input", "resume_agent")):
+                # The parent stream cannot account for delegated work.
+                valid = False
+            if kind == "item.completed" and item.get("type") == "agent_message":
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    summary = text.strip()[:400]
+        if kind == "turn.started":
+            if started or usage:
+                valid = False
+            started = True
+        if kind == "turn.failed":
+            valid = False
+        if kind != "turn.completed":
+            continue
+        raw = event.get("usage")
+        if usage or not isinstance(raw, dict):
+            # A fresh exec has one terminal usage report. Replays are ambiguous.
+            valid = False
+            continue
+        fields = ("input_tokens", "cached_input_tokens", "output_tokens",
+                  "reasoning_output_tokens", "cache_write_input_tokens", "total_tokens")
+        counts = {k: raw[k] for k in fields if type(raw.get(k)) is int and raw[k] >= 0}
+        usage = {"line_index": index, "counts": counts}
+    return summary, usage if valid else {}
+
+
 def _summary_of(transcript: str) -> str:
     """Return the last substantial prose line from the improver transcript.
 
@@ -786,6 +836,7 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
     env['HG_IMPROVER_ARTIFACT_ROOT'] = str(artifact_root)
     env['HG_IMPROVER_ARTIFACT_MANIFEST'] = str(artifact_root / 'artifact-manifest.json')
     transcript = ""
+    codex_usage = {} if style == "codex" and "--json" in argv[:-1] else None
     archive_records = None
     credential_names = {str((req.get("improver") or {}).get("api_key_env") or ""),
                         "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "HG_AGENT_API_KEY",
@@ -808,11 +859,13 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
         else:
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
                                   cwd=str(candidate), env=env)
+        stdout_chars = len(proc.stdout or "")
         transcript = (proc.stdout or "") + (proc.stderr or "")
         code = proc.returncode
     except subprocess.TimeoutExpired as exc:
         def decoded(value):
             return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
+        stdout_chars = len(decoded(exc.stdout))
         transcript = decoded(exc.stdout) + decoded(exc.stderr)
         code = -1
     try:
@@ -864,7 +917,16 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
         protected = [f for f in changed if Path(f).name == "harness.json"]
         # DSH sends private reasoning to stderr after the collected stdout.
         # Keep raw receipts intact, but never use that stream as a public error.
-        summary = _summary_of(transcript.partition("dsh: reasoning:")[0] if style == "dsh" else transcript)
+        if codex_usage is not None:
+            # run_archived returns redacted stdout followed by stderr. Only stdout is JSONL.
+            end = archive_records.get("stdout_chars", stdout_chars)
+            summary, codex_usage = _codex_output(transcript[:end])
+            # JSON decoding may restore escaped characters in a credential.
+            for value in credentials:
+                if value:
+                    summary = summary.replace(value, "[REDACTED]")
+        else:
+            summary = _summary_of(transcript.partition("dsh: reasoning:")[0] if style == "dsh" else transcript)
         improver = req.get("improver") or {}
         limit = None
         if (style == "dsh" and code == 1 and improver.get("provider") == "harnessgrad-console"
@@ -892,6 +954,7 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
         return {"candidate": candidate, "changed": changed, "files": changed,
                 "protected": protected, "exit_code": code, "seconds": reported["seconds"],
                 "note": summary, "reported": reported, "transcript": transcript,
+                "codex_usage": codex_usage,
                 "transcript_archive": archive_records, "artifact_archive": artifact_records,
                 **({'terminal_stop': terminal} if terminal else {})}
     except Exception as original:
@@ -901,6 +964,7 @@ def propose(req: dict, parent: Path, *, prompt: str | None = None,
         for credential in sorted(credentials, key=len, reverse=True):
             safe_transcript = safe_transcript.replace(credential, '[REDACTED]')
         exc.observed_transcript = safe_transcript
+        exc.codex_usage = codex_usage
         exc.capture_complete = bool((archive_records or {}).get('complete', code != -1))
         exc.transcript_archive = archive_records
         if exc is original:
