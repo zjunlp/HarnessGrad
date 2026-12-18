@@ -1,15 +1,28 @@
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, realpath, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join } from 'node:path'
 import { readFileSync } from 'node:fs'
-import type { Answer, Check, FileTask, Verdict } from '../contract.ts'
+import type { Answer, Check, FileTask, TaskRoute, Verdict } from '../contract.ts'
 import type { ActorInput } from './actor.ts'
+import { validName } from './environments/catalog.ts'
+import type { ComponentMount, TaskTools } from './environments/component.ts'
 import { compareFile, validateExpectedFile } from './file-content.ts'
 import { fileEvaluator, isBase64 } from './file-evaluator.ts'
 import { deliveryPaths, replyMode } from './file-contract.ts'
 import { privateContent } from './planner-data.ts'
+import { publicService, validateTaskService } from './service-contract.ts'
 
 const runnerSource = readFileSync(new URL('./file-runner.ts', import.meta.url))
-export type ActorFiles = Pick<FileTask, 'inputs' | 'encodings' | 'reply'> & { outputs: string[] }
+const clientSource = readFileSync(new URL('./task-client.mjs', import.meta.url))
+export type ActorFiles = Pick<FileTask, 'inputs' | 'encodings' | 'reply'> & {
+  outputs: string[]
+  service?: Pick<TaskRoute, 'method' | 'path'>[]
+  browser?: { controls: number }
+  // Supplied only by the live workspace. Never copy a socket from a case.
+  serviceSocket?: string
+  components?: { id: string; instructions?: string; tools?: TaskTools }[]
+  mounts?: ComponentMount[]
+  componentSocket?: string
+}
 
 function record(value: unknown): value is Record<string, string> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -59,9 +72,9 @@ function own<T>(map: Record<string, T> | undefined, path: string) {
   return map && Object.hasOwn(map, path) ? map[path] : undefined
 }
 
-function validatePublic(files: ActorFiles) {
+function validateFiles(files: ActorFiles, hasEnvironment: boolean) {
   if (!record(files.inputs) || !Array.isArray(files.outputs) ||
-      (!files.outputs.length && !Object.keys(files.inputs).length))
+      (!hasEnvironment && !files.outputs.length && !Object.keys(files.inputs).length))
     throw new Error('请提供至少一个输入文件或交付路径。')
   if (files.reply !== undefined && !['optional', 'required', 'forbidden'].includes(files.reply))
     throw new Error('请指定有效的正文要求。')
@@ -81,12 +94,60 @@ function validatePublic(files: ActorFiles) {
   }
 }
 
+function validateComponents({ components, mounts, componentSocket }: ActorFiles) {
+  if (!components) {
+    if (components !== undefined || mounts !== undefined || componentSocket !== undefined)
+      throw new Error('未声明任务环境组件。')
+    return
+  }
+  if (!Array.isArray(components) || !components.length) throw new Error('任务环境组件清单无效。')
+  const ids = new Set<string>()
+  for (const component of components) {
+    if (!validName(component?.id) || ids.has(component.id)) throw new Error('任务环境组件名无效或重复。')
+    ids.add(component.id)
+    const { instructions, tools } = component
+    if ((instructions !== undefined && !text(instructions)) ||
+        (tools !== undefined && (!record(tools) || Object.entries(tools).some(([name, hint]) =>
+          !validName(name) || !text(hint))))) throw new Error('任务环境的说明或工具清单无效。')
+  }
+  if (mounts === undefined) return
+  if (!Array.isArray(mounts)) throw new Error('任务环境的挂载清单无效。')
+  validatePaths(mounts.map(mount => {
+    const target = mount?.target
+    if (!text(target) || (target !== '/repo' && !target.startsWith('/tools/')) ||
+        (mount.writable !== undefined && typeof mount.writable !== 'boolean') ||
+        (mount.writable && target !== '/repo')) throw new Error('任务环境只可挂载 /repo 和只读的 /tools 下的路径。')
+    return target.slice(1)
+  }))
+}
+
+function validatePublic(files: ActorFiles, projection = false) {
+  validateComponents(files)
+  // Execution identity is computed before the live environment is attached.
+  validateFiles(files, projection || !!files.components || files.service !== undefined || files.browser !== undefined)
+  if (files.browser !== undefined) {
+    const controls = files.browser?.controls
+    if (files.service !== undefined || !Number.isSafeInteger(controls) || controls < 1)
+      throw new Error('浏览器任务只允许指定有效的按钮数量。')
+    return { controls }
+  }
+  if (files.service === undefined) return
+  if (!Array.isArray(files.service)) throw new Error('任务服务的操作清单无效。')
+  // Re-project even when an adapter passes a larger object.
+  return publicService({
+    routes: files.service.map(op => ({ method: op?.method, path: op?.path, response: '' })),
+  })
+}
+
 export function validateFileTask(task: FileTask): void {
   if (!task || !record(task.outputs) ||
       (task.deliverables !== undefined && !Array.isArray(task.deliverables)))
     throw new Error('请提供文件清单，没有参考文件时 outputs 填空对象。')
   const paths = deliveryPaths(task)
-  validatePublic({ inputs: task.inputs, outputs: paths, encodings: task.encodings, reply: task.reply })
+  if (task.environment !== undefined && !validName(task.environment)) throw new Error('任务环境名称无效。')
+  if (task.service !== undefined) validateTaskService(task.service)
+  validateFiles({ inputs: task.inputs, outputs: paths, encodings: task.encodings, reply: task.reply },
+    task.service !== undefined || task.environment !== undefined)
   if (Object.keys(task.outputs).some(path => !paths.includes(path)))
     throw new Error('参考文件必须对应已声明的交付路径。')
   if (task.evaluators !== undefined && (!record(task.evaluators) ||
@@ -102,17 +163,25 @@ export function validateFileTask(task: FileTask): void {
 export function publicFiles(check: Check): ActorInput['files'] {
   if (!check.fileTask) return undefined
   validateFileTask(check.fileTask)
-  const { inputs, encodings, reply } = check.fileTask
+  const { inputs, encodings, reply, service } = check.fileTask
   return {
     inputs: { ...inputs },
     outputs: [...deliveryPaths(check.fileTask)],
     ...(reply && { reply }),
     ...(encodings && { encodings: { ...encodings } }),
+    ...(service && (service.browser
+      ? { browser: { controls: publicService(service).length } }
+      : { service: publicService(service) })),
   }
 }
 
 // A host-side entry probe has the same artifacts but no recorded trial duration.
 type FileSubmission = Omit<Answer, 'durationMs'> & { durationMs?: number }
+
+export function submittedFileIssue(answer: FileSubmission, path: string, encoding?: 'base64') {
+  if (!text(answer.artifacts?.[path])) return encoding ? '二进制文件编码无效。' : '不是有效的 UTF-8 文本。'
+  if (answer.artifactEncodings && own(answer.artifactEncodings, path) !== encoding) return '文件编码不符。'
+}
 
 export function replyIssue(task: FileTask, answer: FileSubmission) {
   const mode = replyMode({ outputs: deliveryPaths(task), reply: task.reply })
@@ -150,11 +219,8 @@ export function gradeFiles(check: Pick<Check, 'fileTask'>, answer: FileSubmissio
     if (!Object.hasOwn(outputs, name)) continue
     const expected = outputs[name]
     const encoding = own(encodings, name)
-    let difference: string | undefined
-    if (!text(actual[name])) difference = encoding ? '二进制文件编码无效。' : '不是有效的 UTF-8 文本。'
-    else if (answer.artifactEncodings && own(answer.artifactEncodings, name) !== encoding)
-      difference = '文件编码不符。'
-    else {
+    let difference = submittedFileIssue(answer, name, encoding)
+    if (!difference) {
       const rule = fileEvaluator(name, own(evaluators, name), encoding)
       difference = compareFile(name, expected, actual[name], rule)
     }
@@ -179,13 +245,34 @@ export function gradeFiles(check: Pick<Check, 'fileTask'>, answer: FileSubmissio
 
 export function filePrompt(prompt: string, files?: ActorFiles): string {
   if (!files) return prompt
-  validatePublic(files)
+  const service = validatePublic(files, true)
   const binary = Object.keys(files.encodings ?? {})
+  const inputs = Object.keys(files.inputs)
+  const hasFiles = files.outputs.length > 0 || inputs.length > 0
   return [
     prompt,
     '',
-    '工作目录为 /work，以下路径均相对 /work。',
-    '只读输入文件 ' + JSON.stringify(Object.keys(files.inputs)),
+    ...(files.mounts ?? []).map(({ target, writable }) => '终端环境路径 ' + target + (writable ? '（可读写）' : '（只读）')),
+    ...(files.components?.some(c => Object.keys(c.tools ?? {}).length) ? [
+      '在终端调用下列环境工具。可在命令末尾加一个用单引号包住的 JSON 参数，省略时传入 {}。结果为 JSON。',
+    ] : []),
+    ...(files.components ?? []).flatMap(({ id, instructions, tools }) => [
+      ...(instructions ? [instructions] : []),
+      ...Object.entries(tools ?? {}).flatMap(([name, hint]) => [hint, `/bin/node /run/task-client.mjs env ${id} ${name}`]),
+    ]),
+    ...(Array.isArray(service) ? [
+      '离线任务服务可用操作（按题意选择，无请求体，成功时输出响应正文）',
+      ...service.map(({ method, path }) => `/bin/node /run/task-client.mjs ${method} ${path}`),
+    ] : service ? [
+      '先查看离线浏览器页面。查看和点击都返回 JSON，含标题 title、正文 text 和当前可见按钮 buttons。',
+      '/bin/node /run/task-client.mjs browser observe',
+      '按题意选择按钮，将 ID 替换为该按钮的 id 后点击。',
+      '/bin/node /run/task-client.mjs browser click ID',
+    ] : []),
+    ...(hasFiles ? [
+      '工作目录为 /work，以下路径均相对 /work。',
+      '只读输入文件 ' + JSON.stringify(inputs),
+    ] : []),
     files.outputs.length
       ? '请仅生成以下' + (binary.length ? '' : ' UTF-8 ') + '文件 ' + JSON.stringify(files.outputs)
       : '无需生成交付文件。',
@@ -193,19 +280,34 @@ export function filePrompt(prompt: string, files?: ActorFiles): string {
       '这些路径使用原始二进制字节，请用脚本读写，不要向模型打印或回传文件内容 ' + JSON.stringify(binary),
       '其他文件均为 UTF-8 文本。',
     ] : []),
-    '按需创建子目录。中间文件放到 /tmp。',
+    hasFiles ? '按需创建子目录。中间文件放到 /tmp。' : '中间文件放到 /tmp。',
     ...(replyMode(files) === 'required' ? ['请按题面要求提交回答正文。'] : []),
     ...(replyMode(files) === 'forbidden' ? ['只交付文件，不提交回答正文。'] : []),
   ].join('\n')
 }
 
-// Only numbered, read-only files leave the private staging directory. The
-// output directory is the sandbox's existing tmpfs, never a writable host bind.
+async function checkedSocket(path?: string) {
+  try {
+    if (!path || !isAbsolute(path) || await realpath(path) !== path) throw new Error()
+    const dir = await lstat(dirname(path))
+    const target = await lstat(path)
+    if (!dir.isDirectory() || dir.mode & 0o077 || dir.uid !== process.getuid?.() ||
+        !target.isSocket() || target.uid !== dir.uid) throw new Error()
+    return path
+  } catch {
+    throw new Error('无法确认本轮任务服务的专用套接字。')
+  }
+}
+
+// The only writable bind is a provider's disposable repository. All other
+// mounts are immutable. Deliverables still come exclusively from /work.
 export async function stageInputFiles(root: string, files?: ActorFiles, hasInstructions = false): Promise<string[]> {
   if (!files) return []
-  validatePublic(files)
+  const service = validatePublic(files)
+  if (!service && files.serviceSocket !== undefined) throw new Error('未声明任务服务。')
+  const socket = service && await checkedSocket(files.serviceSocket)
+  const componentSocket = files.components && await checkedSocket(files.componentSocket)
   const runner = join(root, 'file-runner.ts')
-  await writeFile(runner, runnerSource, { flag: 'wx', mode: 0o400 })
   const manifest = join(root, 'input-manifest.json')
   const names = Object.keys(files.inputs)
   const options = [
@@ -217,6 +319,33 @@ export async function stageInputFiles(root: string, files?: ActorFiles, hasInstr
     '/run/input-manifest.json',
   ]
   const config = { flag: 'wx', mode: 0o400 }
+  for (const { source, target, writable } of files.mounts ?? []) {
+    try {
+      if (!isAbsolute(source) || source === '/' || await realpath(source) !== source) throw new Error()
+      const info = await lstat(source)
+      if (!info.isDirectory() && (target === '/repo' || !info.isFile())) throw new Error()
+    } catch {
+      throw new Error('任务环境挂载来源无效或不可用。')
+    }
+    options.push(writable ? '--bind' : '--ro-bind', source, target)
+  }
+  await writeFile(runner, runnerSource, config)
+  if (socket || componentSocket) {
+    const client = join(root, 'task-client.mjs')
+    await writeFile(client, clientSource, config)
+    options.push('--ro-bind', client, '/run/task-client.mjs')
+  }
+  if (socket) {
+    const operations = join(root, 'task-operations.json')
+    await writeFile(operations, JSON.stringify(service), config)
+    options.push('--ro-bind', operations, '/run/task-operations.json', '--ro-bind', socket, '/run/task.sock')
+  }
+  if (componentSocket) {
+    const tools = join(root, 'task-tools.json')
+    const paths = files.components!.flatMap(({ id, tools }) => Object.keys(tools ?? {}).map(name => '/' + id + '/' + name))
+    await writeFile(tools, JSON.stringify(paths), config)
+    options.push('--ro-bind', tools, '/run/task-tools.json', '--ro-bind', componentSocket, '/run/component.sock')
+  }
   // Only the optional read-only mount is exempt from output grading.
   const inputs = hasInstructions ? [...names, 'AGENTS.md'] : names
   const binary = files.outputs.filter(path => own(files.encodings, path) === 'base64')

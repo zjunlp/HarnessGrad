@@ -19,6 +19,8 @@ export interface InstanceRequest {
   version: string
   manifest: Manifest
   initial: unknown
+  // Candidate-specific inputs bind retries without constraining a paired initial state.
+  executionIdentity?: unknown
   externalCleanup?: boolean
 }
 

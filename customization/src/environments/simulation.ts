@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { nativeBubblewrap } from '../sandbox-launcher.ts'
 import { EnvironmentIntegrityError, type EvidenceManifest, type Manifest } from './protocol.ts'
@@ -22,8 +21,8 @@ export const simulationManifest = {
   recovery: 'collect',
 } as const satisfies Manifest
 
-const cameras = ['video.robot0_agentview_left', 'video.robot0_agentview_right', 'video.robot0_eye_in_hand'] as const
-type Camera = typeof cameras[number]
+export const simulationCameras = ['video.robot0_agentview_left', 'video.robot0_agentview_right', 'video.robot0_eye_in_hand'] as const
+type Camera = typeof simulationCameras[number]
 
 export interface SimulationRequest extends Attempt {
   python: string
@@ -63,37 +62,126 @@ export interface SimulationResult {
   registryHorizon: number
 }
 
-function runtime(request: SimulationRequest) {
-  const { python, dataset, launcher = nativeBubblewrap() } = request
-  if (![python, dataset, launcher].every(isAbsolute) || basename(dirname(python)) !== 'bin')
-    throw new Error('请提供仿真虚拟环境解释器、数据目录和隔离工具的绝对路径。')
-  const base = dirname(dirname(realpathSync(python)))
-  const venv = dirname(dirname(python))
-  if (base === '/' || venv === '/' || !readFileSync(join(venv, 'pyvenv.cfg'), 'utf8').includes('home ='))
-    throw new Error('请使用独立的仿真 Python 虚拟环境。')
+// Both operator adapters and the built-in worker use a separate mount and
+// network namespace. Never mount the actor's workspace or inherit its env.
+export function simulationSandbox(worker: string, python?: string, mounts: [string, string][] = [], launcher = nativeBubblewrap()) {
+  const args = [
+    '--die-with-parent', '--unshare-all', '--clearenv', '--cap-drop', 'ALL',
+    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+    '--symlink', 'usr/bin', '/bin',
+  ]
+  let interpreter = '/usr/bin/python3'
+  if (python !== undefined) {
+    if (!isAbsolute(python) || basename(dirname(python)) !== 'bin')
+      throw new Error('请提供仿真虚拟环境解释器的绝对路径。')
+    const base = dirname(dirname(realpathSync(python)))
+    const venv = dirname(dirname(python))
+    if (base === '/' || venv === '/' || !readFileSync(join(venv, 'pyvenv.cfg'), 'utf8').includes('home ='))
+      throw new Error('请使用独立的仿真 Python 虚拟环境。')
+    if (base !== '/usr') args.push('--ro-bind', base, base)
+    args.push('--ro-bind', venv, '/venv')
+    interpreter = '/venv/bin/' + basename(python)
+  }
+  if (![launcher, worker, ...mounts.flat()].every(isAbsolute)) throw new Error('仿真资源请使用绝对路径。')
+  return {
+    launcher,
+    identity: { python: sha256(readFileSync(python ?? interpreter)), worker: sha256(readFileSync(worker)) },
+    args: [
+      ...args, ...mounts.flatMap(([source, target]) => ['--ro-bind', source, target]),
+      '--ro-bind', worker, '/worker.py', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+      '--setenv', 'HOME', '/tmp', '--setenv', 'XDG_CACHE_HOME', '/tmp/cache',
+      '--setenv', 'PATH', '/usr/bin', '--setenv', 'LANG', 'C.UTF-8', '--chdir', '/tmp',
+      '--', interpreter, '-I', '-B', '-u', '/worker.py',
+    ],
+  }
+}
+
+export function simulationRuntime({ python, dataset, launcher }: Pick<SimulationRequest, 'python' | 'dataset' | 'launcher'>) {
+  if (!python || !isAbsolute(dataset)) throw new Error('请提供仿真虚拟环境解释器和数据目录的绝对路径。')
   const prepared = join(dataset, 'prepared-v1')
   const mesa = join(dataset, 'native/libOSMesa.so.8')
   const worker = fileURLToPath(new URL('./simulation.py', import.meta.url))
   const bridge = fileURLToPath(new URL('../../../data/datasets/robocasa365/', import.meta.url))
   const files = ['simulator.py', 'protocol.py', 'bundle.py', 'archives.json', 'tasks.json']
   const hash = (path: string) => sha256(readFileSync(path))
+  const sandbox = simulationSandbox(worker, python, [
+    [prepared, '/prepared'], [mesa, '/libOSMesa.so.8'],
+    ...files.map((name): [string, string] => [join(bridge, name), '/bridge/' + name]),
+  ], launcher)
   return {
-    launcher,
+    ...sandbox,
     identity: {
-      python: hash(python), renderer: hash(mesa), preparation: hash(join(prepared, 'prepared.json')),
-      worker: hash(worker), bridge: files.map(file => hash(join(bridge, file))),
+      ...sandbox.identity, renderer: hash(mesa), preparation: hash(join(prepared, 'prepared.json')),
+      bridge: files.map(file => hash(join(bridge, file))),
     },
-    args: [
-      '--die-with-parent', '--unshare-all', '--clearenv', '--cap-drop', 'ALL',
-      '--ro-bind', '/usr', '/usr', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
-      '--symlink', 'usr/bin', '/bin', ...(base === '/usr' ? [] : ['--ro-bind', base, base]),
-      '--ro-bind', venv, '/venv', '--ro-bind', prepared, '/prepared', '--ro-bind', mesa, '/libOSMesa.so.8',
-      ...files.flatMap(name => ['--ro-bind', join(bridge, name), '/bridge/' + name]),
-      '--ro-bind', worker, '/worker.py', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
-      '--setenv', 'HOME', '/tmp', '--setenv', 'XDG_CACHE_HOME', '/tmp/cache',
-      '--setenv', 'PATH', '/usr/bin', '--setenv', 'LANG', 'C.UTF-8', '--chdir', '/tmp',
-      '--', '/venv/bin/' + basename(python), '-I', '-B', '-u', '/worker.py',
-    ],
+  }
+}
+
+// One in-flight request and one bounded JSON line per reply. A timeout or
+// malformed stream makes the episode unusable. Never retry an action batch.
+export function simulationWorker({ launcher, args }: { launcher: string; args: string[] }, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  const child = spawn(launcher, args, { signal, env: {}, stdio: ['pipe', 'pipe', 'ignore'], killSignal: 'SIGKILL' })
+  let pending: ((line?: string) => void) | undefined
+  let failed = false
+  let size = 0
+  const chunks: Buffer[] = []
+  const closed = new Promise<number | null>(resolve => child.once('close', code => {
+    pending?.()
+    resolve(code)
+  }))
+  function stop() {
+    failed = true
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+  }
+  child.once('error', stop)
+  child.stdin.on('error', stop)
+  child.stdout.on('error', stop)
+  child.stdout.on('data', (chunk: Buffer) => {
+    const newline = chunk.indexOf(10)
+    size += chunk.length
+    if (!pending || size > 32 * 1024 * 1024 || (newline >= 0 && newline !== chunk.length - 1)) return stop()
+    chunks.push(chunk)
+    if (newline < 0) return
+    pending(Buffer.concat(chunks).toString('utf8'))
+    chunks.length = size = 0
+    pending = undefined
+  })
+  return {
+    async exchange(message: unknown): Promise<unknown> {
+      signal?.throwIfAborted()
+      if (failed || pending || !child.stdin.writable) throw new EnvironmentIntegrityError()
+      const timer = setTimeout(stop, 240_000)
+      try {
+        const line = await new Promise<string | undefined>(resolve => {
+          pending = resolve
+          child.stdin.write(encode(message) + '\n')
+        })
+        signal?.throwIfAborted()
+        if (failed || !line) throw new Error('未收到完整仿真记录，请核对运行环境、场景和动作。')
+        try {
+          return JSON.parse(line)
+        } catch {
+          throw new EnvironmentIntegrityError()
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+    async finish() {
+      const timer = setTimeout(stop, 15_000)
+      try {
+        child.stdin.end()
+        if (await closed !== 0 || failed) throw new EnvironmentIntegrityError()
+        signal?.throwIfAborted()
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+    async close() {
+      stop()
+      await closed
+    },
   }
 }
 
@@ -114,52 +202,36 @@ export function runSimulation(
   requireId(task)
   requireId(policyVersion)
   if (!Number.isSafeInteger(seed) || seed < 0 || !Number.isSafeInteger(limit) || limit < 1 ||
-      !Array.isArray(request.cameras) || request.cameras.some(c => !cameras.includes(c)) ||
+      !Array.isArray(request.cameras) || request.cameras.some(c => !simulationCameras.includes(c)) ||
       new Set(request.cameras).size !== request.cameras.length)
     throw new Error('请核对仿真种子、步数与摄像头选择。')
   const scene = { task, seed, limit, cameras: [...request.cameras] }
-  const { launcher, args, identity } = runtime(request)
-  const initial = { ...scene, policyVersion, runtime: identity }
-  return runEnvironment<SimulationResult>({ ...request, initial, manifest: simulationManifest }, async session => {
-    const child = spawn(launcher, args, { signal, env: {}, stdio: ['pipe', 'pipe', 'ignore'], killSignal: 'SIGKILL' })
-    const closed = new Promise<number | null>(resolve => {
-      child.once('error', () => child.kill('SIGKILL'))
-      child.once('close', resolve)
-    })
-    child.stdin.on('error', () => child.kill('SIGKILL'))
-    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-    async function exchange(message: unknown) {
-      signal?.throwIfAborted()
-      child.stdin.write(encode(message) + '\n')
-      const line = await lines.next()
-      signal?.throwIfAborted()
-      if (line.done) throw new Error('未收到完整仿真记录，请核对运行环境、场景和动作。')
-      try {
-        return JSON.parse(line.value) as Reply
-      } catch {
-        throw new EnvironmentIntegrityError()
-      }
-    }
+  const { launcher, args, identity } = simulationRuntime(request)
+  const initial = { ...scene, runtime: identity }
+  const executionIdentity = { policyVersion }
+  return runEnvironment<SimulationResult>({ ...request, initial, executionIdentity, manifest: simulationManifest }, async session => {
+    const worker = simulationWorker({ launcher, args }, signal)
     try {
-      let reply = await exchange(scene)
+      let reply = await worker.exchange(scene) as Reply
       const reset = reply.reset
       if (!reset || reply.observation.step !== 0 || reply.observation.horizon !== limit)
         throw new EnvironmentIntegrityError()
-      session.record('reset', { ...initial, ...reset, ...sample(reply.observation) })
+      session.record('reset', {
+        ...initial, ...reset, policyVersion, instruction: reply.observation.instruction, ...sample(reply.observation),
+      })
       while (!reply.observation.ended) {
         const step = reply.observation.step
         const actions = structuredClone(await policy(structuredClone(reply.observation)))
         if (!Array.isArray(actions) || !actions.length || actions.length > 32 || actions.length > limit - step)
           throw new Error('动作批次须包含 1 至 32 步且不能超过剩余步数。')
-        reply = await exchange(actions)
+        reply = await worker.exchange(actions) as Reply
         const executed = reply.observation.step - step
         if (executed <= 0 || executed > actions.length) throw new EnvironmentIntegrityError()
         session.record('batch/' + (step + 1), {
           actions: actions.slice(0, executed), firstSuccessStep: reply.firstSuccessStep, ...sample(reply.observation),
         })
       }
-      child.stdin.end()
-      if (await closed !== 0) throw new EnvironmentIntegrityError()
+      await worker.finish()
       const result = {
         firstSuccessStep: reply.firstSuccessStep, steps: reply.observation.step,
         limit, registryHorizon: reset.horizon,
@@ -167,10 +239,22 @@ export function runSimulation(
       session.seal('environment', result)
       return result
     } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-      await closed
+      await worker.close()
     }
   })
+}
+
+// The candidate's policy is recorded at reset for traceability. Everything
+// else in the reset event describes the scene before any policy action.
+export function simulationConditions(evidence: EvidenceManifest) {
+  const event = evidence.events[0]
+  if (event?.id !== 'reset' || event.seq !== 1 || !event.data) return
+  const { policyVersion, ...reset } = event.data as Record<string, unknown>
+  if (typeof policyVersion !== 'string' || !policyVersion.trim() || reset.step !== 0 ||
+      typeof reset.physics !== 'string' || !/^[\da-f]{64}$/.test(reset.physics) ||
+      !reset.bundle || !reset.revision || !reset.horizon || !reset.state || !reset.frameDigests ||
+      typeof reset.instruction !== 'string') return
+  return reset
 }
 
 // This checks the declared window only. A trace of first success cannot

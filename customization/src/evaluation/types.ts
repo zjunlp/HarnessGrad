@@ -37,7 +37,7 @@ export interface ScoringPlan {
 }
 export interface FindingDetails {
   id?: string
-  kind?: Criterion['kind'] | 'files'
+  kind?: Criterion['kind'] | 'files' | 'service' | 'environment'
   path?: string
   observation?: string
   outcome?: Outcome | 'error'
@@ -58,10 +58,12 @@ export interface GradeEvidenceBinding {
 }
 export interface GradingRecord {
   version: string
+  // Private links to controls are frozen independently of the scoring plan.
+  riskBinding?: string
   status: 'validated' | 'invalid' | 'error'
   explicit?: boolean
   methods: (Pick<Criterion, 'id' | 'requirement' | 'path' | 'trace'> & {
-    kind: Criterion['kind'] | 'files'
+    kind: Criterion['kind'] | 'files' | 'service' | 'environment'
     dependency?: string
     reads?: string[]
   })[]
@@ -70,6 +72,7 @@ export interface GradingRecord {
     source?: 'author' | 'reviewer'
     reusedFrom?: string
     sample?: string
+    observations?: GradeEvidenceBinding['observations']
     retained?: string[]
     dependency?: string
     triggered?: string[]

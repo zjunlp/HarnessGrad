@@ -116,7 +116,9 @@ async function configure(root: string, input: ActorInput, instructions: string |
       ...piFlags(instructions, !!config), '--mode', 'json', '--print',
       '--provider', 'customization', '--model', model, '--thinking', piThinking(input.model.thinkingLevel),
       '--tools', [...tools, ...services].join(','),
-      '--append-system-prompt', 'All task materials are in the prompt or /work. Look only there. Use /work for deliverables.',
+      '--append-system-prompt', input.files?.components
+        ? 'Use the prompt, /work and the listed task environment tools and paths. Use /work for deliverables.'
+        : 'All task materials are in the prompt or /work. Look only there. Use /work for deliverables.',
     ],
   }
 }

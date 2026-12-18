@@ -431,7 +431,8 @@ async function sandbox(root: string, codex: string, skills: Skill[], files?: Act
     '--',
     '/bin/prlimit',
     '--nproc=2048',
-    ...fileCommand(['/bin/node', '--experimental-strip-types', '/run/actor-bridge.ts', '--scratch'], files),
+    ...fileCommand(['/bin/node', '--experimental-strip-types', '/run/actor-bridge.ts', '--scratch',
+      ...(files?.mounts?.some(m => m.target === '/repo' && m.writable) ? ['--repo'] : [])], files),
   ]
 }
 
@@ -574,7 +575,9 @@ export async function runActor(input: ActorInput): Promise<ActorResult> {
       join(root, 'config.toml'),
       `model = ${JSON.stringify(model.model)}
 model_provider = "customization"
-developer_instructions = "All task-specific inputs and any installed project Skills are in the prompt or under /work. Search only there for task materials. Other directories contain no additional business data."
+developer_instructions = "${input.files?.components
+  ? 'Use the prompt, /work and the listed task environment tools and paths. Use /work for deliverables.'
+  : 'All task-specific inputs and any installed project Skills are in the prompt or under /work. Search only there for task materials. Other directories contain no additional business data.'}"
 approval_policy = "never"
 web_search = "disabled"
 check_for_update_on_startup = false

@@ -3,11 +3,22 @@
 # cannot reach the CLI, the model bridge, its socket, or the outer home directory.
 workdir=$(pwd -P) || exit 1
 case "$workdir" in
-  /work|/work/*|/tmp|/tmp/*) ;;
+  /work|/work/*|/tmp|/tmp/*|/repo|/repo/*) ;;
   *) exit 1 ;;
 esac
 flags=()
 if [[ "$HG_DISABLE_USERNS" == 1 ]]; then flags+=(--disable-userns); fi
+if [[ -d /repo ]]; then
+  if [[ -w /repo ]]; then flags+=(--bind /repo /repo); else flags+=(--ro-bind /repo /repo); fi
+fi
+if [[ -d /tools ]]; then flags+=(--ro-bind /tools /tools); fi
+if [[ -f /run/task-client.mjs ]]; then flags+=(--ro-bind /run/task-client.mjs /run/task-client.mjs); fi
+if [[ -S /run/task.sock ]]; then
+  flags+=(--ro-bind /run/task.sock /run/task.sock --ro-bind /run/task-operations.json /run/task-operations.json)
+fi
+if [[ -S /run/component.sock ]]; then
+  flags+=(--ro-bind /run/component.sock /run/component.sock --ro-bind /run/task-tools.json /run/task-tools.json)
+fi
 exec /run/bwrap --unshare-user "${flags[@]}" --unshare-pid --unshare-net --unshare-ipc --unshare-uts \
   --cap-drop ALL --clearenv --die-with-parent --new-session --proc /proc --dev /dev \
   --ro-bind /usr/lib /usr/lib --ro-bind /usr/lib64 /usr/lib64 \

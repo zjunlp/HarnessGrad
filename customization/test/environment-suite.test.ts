@@ -8,7 +8,7 @@ import {
   inspectSuite, pauseSuite, runCart, runEnvironment, runSuite, runWorkspace,
   workspaceManifest, type SuiteDriver, type SuiteRequest,
 } from '../src/environments/index.ts'
-import { sha256 } from '../src/environments/store.ts'
+import { EnvironmentStore, sha256 } from '../src/environments/store.ts'
 
 function fixture(t: TestContext): SuiteRequest<string> {
   const root = mkdtempSync(join(tmpdir(), 'hg-suite-'))
@@ -96,7 +96,155 @@ test('pause stops new dispatch and explicit resume completes only the unstarted 
   const resumed = await runSuite({ ...request, resume: true }, hooks)
   assert.equal(resumed.status, 'completed')
   assert.equal(count.size, 8)
-  assert.deepEqual(resumed.jobs[0], paused.jobs[0])
+  const { previousAssessments, ...current } = resumed.jobs[0]
+  assert.deepEqual(current, paused.jobs[0])
+  assert.deepEqual(previousAssessments, [{ assessment: current.assessment, conditionDigest: current.conditionDigest }])
+})
+
+test('a same-version callback change regrades the entire unfinished suite without repeating any orders', async t => {
+  const request = fixture(t)
+  request.cases = request.cases.slice(0, 2)
+  let attempts = 0
+  const execute: SuiteDriver<string>['execute'] = async ({ attempt }) => {
+    const result = await runCart(attempt, cart => {
+      cart.act('1', { type: 'add', item: 'plum' })
+      cart.act('2', { type: 'order' })
+      cart.act('3', { type: 'cancel-order' })
+      return cart.observe()
+    })
+    if (++attempts === 3) pauseSuite(request.root, request.projectId, request.suiteId)
+    return result
+  }
+  // Identical function source, different captured grading rule.
+  const grader = (strict: boolean): SuiteDriver<string>['assess'] => ({ evidence }) => strict
+    ? assessCart(evidence, 'plum')
+    : { status: (evidence.result as { ordered: boolean }).ordered ? 'fail' : 'pass', reason: 'final state only' }
+  const paused = await runSuite(request, { execute, assess: grader(true) })
+  assert.equal(paused.counts.original.fail, 2)
+  assert.equal(paused.counts.candidate.fail, 1)
+  const resumed = await runSuite({ ...request, resume: true }, { execute, assess: grader(false) })
+  assert.equal(attempts, 4)
+  assert.deepEqual(resumed.pairs, { wins: 0, losses: 0, ties: 2, excluded: 0 })
+  assert.ok(resumed.jobs.every(job => job.assessment?.status === 'pass'))
+  for (const [i, job] of resumed.jobs.slice(0, 3).entries()) {
+    assert.deepEqual(job.receipt, paused.jobs[i].receipt)
+    assert.deepEqual(job.previousAssessments?.[0].assessment, paused.jobs[i].assessment)
+  }
+})
+
+test('only a frozen digest from the trusted evaluator loader permits reuse across resume', async t => {
+  const request = fixture(t)
+  request.cases = [request.cases[0]]
+  let dispatches = 0
+  const assessed: string[] = []
+  const hooks: SuiteDriver<string> = {
+    async execute({ attempt }) {
+      const result = await runCart(attempt, () => 'done')
+      if (++dispatches === 1) pauseSuite(request.root, request.projectId, request.suiteId)
+      return result
+    },
+    evaluatorDigest: task => sha256('artifact bytes ' + task.evaluatorVersion),
+    assess({ side }) {
+      assessed.push(side)
+      return { status: 'pass', reason: 'checked' }
+    },
+  }
+  await assert.rejects(runSuite(request, { ...hooks, evaluatorDigest: () => 'v1' }), /SHA-256/)
+  const paused = await runSuite(request, hooks)
+  assert.deepEqual(paused.evaluatorDigests, [sha256('artifact bytes 1')])
+  const resume = { ...request, resume: true }
+  await assert.rejects(runSuite(resume, { ...hooks, evaluatorDigest: () => sha256('changed') }), /冻结/)
+  await assert.rejects(runSuite(resume, { ...hooks, evaluatorDigest: undefined }), /冻结/)
+  assert.equal(dispatches, 1)
+  const completed = await runSuite(resume, hooks)
+  assert.deepEqual(assessed, ['original', 'candidate'])
+  assert.equal(completed.pairs.ties, 1)
+  assert.deepEqual(completed.jobs[0], paused.jobs[0])
+})
+
+test('a late score from the previous worker cannot overtake a resumed evaluator', async t => {
+  const request = fixture(t)
+  request.cases = [request.cases[0]]
+  const oldStarted = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let calls = 0
+  const execute: SuiteDriver<string>['execute'] = ({ attempt }) => runCart(attempt, () => ++calls)
+  const original = runSuite(request, {
+    execute, async assess() {
+      oldStarted.resolve()
+      await release.promise
+      return { status: 'fail', reason: 'stale worker' }
+    },
+  })
+  await oldStarted.promise
+  const resumed = await runSuite({ ...request, resume: true }, {
+    execute, async assess({ side }) {
+      if (side === 'original') {
+        release.resolve()
+        await original
+      }
+      return { status: 'pass', reason: 'current worker' }
+    },
+  })
+  assert.equal(calls, 2)
+  assert.equal(resumed.pairs.ties, 1)
+  assert.equal(resumed.counts.original.pass, 1)
+})
+
+test('a missing operation blocks reassessment and a failed regrade cannot revive the old score', async t => {
+  const request = fixture(t)
+  request.cases = [request.cases[0]]
+  let calls = 0
+  const execute: SuiteDriver<string>['execute'] = async ({ attempt }) => {
+    const result = await runCart(attempt, () => 'done')
+    if (++calls === 1) pauseSuite(request.root, request.projectId, request.suiteId)
+    return result
+  }
+  const paused = await runSuite(request, { execute, assess: () => ({ status: 'fail', reason: 'old' }) })
+  const id = paused.jobs[0].operationId
+  const resume = { ...request, resume: true }
+  const store = new EnvironmentStore(request.root, request.projectId)
+  try {
+    const saved = store.db.prepare('DELETE FROM operations WHERE id=? RETURNING attempt,record').get(id)!
+    await assert.rejects(runSuite(resume, { execute, assess: driver().assess }), EnvironmentIntegrityError)
+    assert.equal(calls, 1)
+    store.db.prepare('INSERT INTO operations(id,attempt,record) VALUES(?,?,?)').run(id, saved.attempt, saved.record)
+  } finally {
+    store.db.close()
+  }
+  const restored = await runSuite(resume, {
+    execute, assess({ side }) {
+      if (side === 'original') throw new Error('required observation unavailable')
+      return { status: 'pass', reason: 'checked' }
+    },
+  })
+  assert.equal(calls, 2)
+  assert.equal(restored.counts.original.uncertain, 1)
+  assert.deepEqual(restored.jobs[0].previousAssessments?.[0].assessment, paused.jobs[0].assessment)
+  assert.deepEqual(restored.pairs, { wins: 0, losses: 0, ties: 0, excluded: 1 })
+})
+
+test('a permitted early ending is an outcome while a rule change or an interrupted run excludes the pair', async t => {
+  const request = fixture(t)
+  request.cases = ['early', 'rule', 'failed', 'cancelled', 'budget']
+    .map(id => ({ id, condition: id, evaluatorVersion: '1' }))
+  const result = await runSuite(request, {
+    execute({ task, side, attempt }) {
+      const manifest = task.id === 'rule' && side === 'candidate'
+        ? { ...workspaceManifest, termination: 'other rule' } : workspaceManifest
+      return runEnvironment({ ...attempt, initial: {}, manifest }, session => {
+        if (side === 'candidate') {
+          const reason = task.id === 'early' || task.id === 'rule' ? 'environment' : task.id
+          if (reason === 'environment' || reason === 'failed' || reason === 'cancelled' || reason === 'budget')
+            session.seal(reason, null)
+        }
+        return null
+      })
+    },
+    assess: ({ side }) => ({ status: side === 'candidate' ? 'fail' : 'pass', reason: 'fixture' }),
+  })
+  assert.equal(result.counts.candidate.uncertain, 3)
+  assert.deepEqual(result.pairs, { wins: 0, losses: 1, ties: 0, excluded: 4 })
 })
 
 test('a lost response after seal is collected once, while an opaque write stays pending across repeated resumes', async t => {

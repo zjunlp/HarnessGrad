@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -33,12 +34,16 @@ export interface BrowserClient {
 // importing another environment never requires browser or driver packages.
 type Page = {
   route(pattern: string, handler: (route: {
-    request(): { url(): string }
+    request(): { url(): string; method(): string; isNavigationRequest(): boolean }
+    fulfill(options: { status: number; headers: Record<string, string>; body: string }): Promise<void>
     continue(): Promise<void>
     abort(): Promise<void>
   }) => Promise<void>): Promise<void>
   goto(url: string): Promise<{ ok(): boolean } | null>
-  locator(selector: string): { allTextContents(): Promise<string[]> }
+  locator(selector: string): {
+    allTextContents(): Promise<string[]>
+    click(): Promise<void>
+  }
   getByRole(role: string, options: { name: string; exact: boolean }): { click(): Promise<void> }
 }
 type Browser = {
@@ -46,23 +51,60 @@ type Browser = {
   version(): string
   close(): Promise<void>
 }
-type Driver = { chromium: { launch(options: object): Promise<Browser> } }
+type Driver = { chromium: { executablePath(): string; launch(options: object): Promise<Browser> } }
 
-async function launch(home: string) {
+export function browserInstallation() {
   const path = process.env.HG_CUSTOMIZATION_PLAYWRIGHT
   if (!path || !isAbsolute(path)) throw new Error('请将 HG_CUSTOMIZATION_PLAYWRIGHT 设为可信 Playwright Core 目录。')
   try {
     const load = createRequire(import.meta.url)
     const pkg = load(join(path, 'package.json'))
-    if (pkg.name !== 'playwright-core' || typeof pkg.version !== 'string') throw new Error()
+    if (pkg.name !== 'playwright-core' || typeof pkg.version !== 'string' || !pkg.version.trim()) throw new Error()
     const { chromium } = load(path) as Driver
-    const browser = await chromium.launch({
-      headless: true, chromiumSandbox: true,
+    if (typeof chromium?.launch !== 'function') throw new Error()
+    // executablePath() names the full browser, which may be absent in an
+    // offline headless-only installation. Resolve the shell via its driver.
+    let shell: string | undefined
+    for (const module of ['lib/coreBundle.js', 'lib/server/registry/index.js']) {
+      try {
+        const { registry } = load(join(path, module))
+        shell = (registry.registry ?? registry).findExecutable('chromium-headless-shell')?.executablePath()
+        if (shell) break
+      } catch { /* Bundled and unbundled drivers use different registry locations. */ }
+    }
+    for (const candidate of [shell, chromium.executablePath()]) {
+      if (!candidate || !isAbsolute(candidate)) continue
+      try {
+        const executable = realpathSync(candidate)
+        accessSync(executable, constants.X_OK)
+        if (statSync(executable).isFile()) return { driver: pkg.version as string, executable, chromium }
+      } catch { /* Try the next installed browser. */ }
+    }
+  } catch { /* Keep host installation details out of task errors. */ }
+  throw new Error('未找到可用的 Playwright Core 和离线 Chromium，请检查本地安装。')
+}
+
+export async function openBrowserPage() {
+  const { chromium, executable, driver } = browserInstallation()
+  const home = await mkdtemp(join(tmpdir(), 'hg-browser-'))
+  let browser: Browser | undefined
+  async function close() {
+    try {
+      await browser?.close()
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  }
+  try {
+    browser = await chromium.launch({
+      executablePath: executable, headless: true, chromiumSandbox: true,
       env: { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
       args: ['--no-proxy-server', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
     })
-    return { browser, runtime: { driver: pkg.version as string, chromium: browser.version() } }
+    const page = await browser.newPage({ javaScriptEnabled: false, serviceWorkers: 'block', acceptDownloads: false })
+    return { page, runtime: { driver, chromium: browser.version() }, close }
   } catch {
+    await close()
     throw new Error('无法启动已安装的 Chromium，请检查 Playwright Core、离线浏览器和系统沙箱。')
   }
 }
@@ -217,27 +259,30 @@ export function runBrowser<T>(
       throw new Error('请核对测试站点的商品名称和初始购物车。')
   }
   return runEnvironment({ ...request, manifest: browserManifest, initial: { catalog, items } }, async session => {
-    const home = await mkdtemp(join(tmpdir(), 'hg-browser-'))
+    const { page, runtime, close } = await openBrowserPage()
     try {
-      const { browser, runtime } = await launch(home)
+      request.signal?.throwIfAborted()
+      const cart = cartClient(session, items)
+      const site = await testSite(cart, catalog, request.signal)
       try {
-        request.signal?.throwIfAborted()
-        const cart = cartClient(session, items)
-        const page = await browser.newPage({ javaScriptEnabled: false, serviceWorkers: 'block', acceptDownloads: false })
-        const site = await testSite(cart, catalog, request.signal)
-        try {
-          const answer = await interact(page, site, actor, request.signal)
-          return { answer: answer ?? null, state: cart.observe(), runtime }
-        } finally {
-          site.close()
-        }
+        const answer = await interact(page, site, actor, request.signal)
+        return { answer: answer ?? null, state: cart.observe(), runtime }
       } finally {
-        await browser.close()
+        site.close()
       }
     } finally {
-      await rm(home, { recursive: true, force: true })
+      await close()
     }
   })
+}
+
+// These versions are known only after launch. Neither the actor's answer nor
+// the final cart state is part of the comparison conditions.
+export function browserConditions(evidence: EvidenceManifest) {
+  const runtime = (evidence.result as { runtime?: { driver?: string; chromium?: string } } | null)?.runtime
+  if (typeof runtime?.driver !== 'string' || !runtime.driver.trim() ||
+      typeof runtime.chromium !== 'string' || !runtime.chromium.trim()) return
+  return { driver: runtime.driver, chromium: runtime.chromium }
 }
 
 export function assessBrowser(evidence: EvidenceManifest, item: string) {

@@ -87,6 +87,7 @@ export class EnvironmentEngine {
     const initialDigest = sha256(encode(request.initial))
     const requestDigest = sha256(encode({
       project: this.#store.projectDigest, attemptId, version, manifest, initialDigest,
+      executionIdentity: request.executionIdentity,
       externalCleanup: !!request.externalCleanup,
     }))
     this.#store.transaction(() => {

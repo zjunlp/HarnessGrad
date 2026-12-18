@@ -1,0 +1,196 @@
+import { observe, type Progress } from '../activity.ts'
+import { once } from 'node:events'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { json } from 'node:stream/consumers'
+import type { Answer, TaskComponentReport, TaskReport } from '../../contract.ts'
+import type { ActorFiles } from '../file-task.ts'
+import { ActorUnavailable } from '../trial-failure.ts'
+import { validName, type EnvironmentPlan } from './catalog.ts'
+import { ComponentInputError, type ComponentMount, type LiveComponent, type ObservedOperation } from './component.ts'
+import type { ExecutionSession } from './engine.ts'
+import type { Attempt } from './runner.ts'
+import { EnvironmentIntegrityError, type EnvironmentEvent } from './protocol.ts'
+import { encode, sha256 } from './store.ts'
+
+const rejected = (value: unknown) => !!value && typeof value === 'object' && 'error' in value
+
+type Active = Pick<TaskComponentReport, 'id' | 'type' | 'calls'> & { live: LiveComponent }
+type ToolCall = TaskComponentReport['calls'][number]
+type Body = Omit<Answer, 'durationMs'>
+type Guest = Pick<ActorFiles, 'components' | 'componentSocket' | 'mounts'>
+const hash = (value: unknown) => sha256(encode(value))
+
+// Keep the sequence global across components. The journal binds both ends of
+// each operation without persisting login fields, terminal content or frames.
+async function transport(active: Active[], session: ExecutionSession, history: ObservedOperation[], signal?: AbortSignal, notify?: Progress) {
+  let stopped = false
+  let failure = false
+  let sequence = 0
+  let pending: Promise<void> | undefined
+  const server = createServer((request, response) => {
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      response.end(encode(body))
+    }
+    const match = request.method === 'POST' && /^\/([a-z][a-z0-9_-]*)\/([a-z][a-z0-9_-]*)$/.exec(request.url ?? '')
+    const item = match && active.find(x => x.id === match[1])
+    if (!match || !item || !item.live.invoke || !Object.hasOwn(item.live.tools ?? {}, match[2]))
+      return send(404, { error: '未知任务工具。' })
+    if (failure || stopped || signal?.aborted) return send(503, { error: '任务工具已停止。' })
+    if (pending) return send(409, { error: '请先等当前操作完成。' })
+    const tool = match[2]
+    const invoke = item.live.invoke.bind(item.live)
+    const perform = async () => {
+      let input
+      try { input = await json(request) } catch { return send(400, { error: '请提供有效的 JSON 参数。' }) }
+      if (stopped || signal?.aborted) return
+      const id = ++sequence
+      const start = { id: item.id, tool, input: hash(input) }
+      session.record('component-request-' + id, start)
+      const started = Date.now()
+      const handle = async () => {
+        try { return await invoke(tool, input) } catch (err) {
+          if (!(err instanceof ComponentInputError)) throw err
+          return { error: err.message }
+        }
+      }
+      const name = item.id + '.' + tool
+      const result = notify
+        ? await observe(notify, { tool: name }, '执行任务环境操作 ' + name, handle, rejected)
+        : await handle()
+      const ok = !rejected(result)
+      const call = { sequence: id, durationMs: Math.max(0, Date.now() - started), tool, ok, digest: hash([start, result]) }
+      session.record('component-response-' + id, call)
+      item.calls.push(call)
+      history.push({ component: item.id, tool, ok })
+      send(ok ? 200 : 400, result)
+    }
+    pending = perform().catch(() => {
+      failure = true
+      if (!response.headersSent) send(503, { error: '环境工具执行结果无法核实。' })
+      else response.destroy()
+    }).finally(() => { pending = undefined })
+  })
+  const directory = await mkdtemp(join(await realpath(tmpdir()), 'hg-env-'))
+  const socket = join(directory, 'rpc.sock')
+  try {
+    server.listen({ path: socket })
+    await once(server, 'listening')
+  } catch (cause) {
+    server.close()
+    await rm(directory, { recursive: true, force: true })
+    throw cause
+  }
+  server.on('error', () => { failure = true })
+  return {
+    socket,
+    async stop() {
+      stopped = true
+      const closed = once(server, 'close')
+      server.close()
+      server.closeAllConnections()
+      try {
+        await pending
+        await closed
+        if (failure) throw new EnvironmentIntegrityError()
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    },
+  }
+}
+
+function signature(report: TaskReport) {
+  return { id: report.id, digest: report.digest, components: report.components.map(({ id, type }) => ({ id, type })) }
+}
+
+export async function withComponents(
+  attempt: Attempt & { onComponent?: Progress }, plan: EnvironmentPlan, session: ExecutionSession, answer: (guest: Guest) => Promise<Body>,
+): Promise<Body> {
+  const active: Active[] = []
+  const mounts: ComponentMount[] = []
+  const components: NonNullable<Guest['components']> = []
+  let stage: 'opening' | 'acting' | 'checking' = 'opening'
+  try {
+    session.record('component-open', { id: plan.id, digest: plan.digest,
+      components: plan.components.map(({ id, type }) => ({ id, type })) })
+    for (const { id, type, open } of plan.components) {
+      attempt.signal?.throwIfAborted()
+      const { root, projectId, attemptId, operationId, signal, version } = attempt
+      const live = await open({ root, projectId, attemptId, operationId, signal, version, id, mounts: structuredClone(mounts) })
+      active.push({ id, type, live, calls: [] })
+      const { instructions, tools } = live
+      if (tools && (typeof live.invoke !== 'function' ||
+          Object.entries(tools).some(([key, doc]) => !validName(key) || typeof doc !== 'string')))
+        throw new Error('环境组件没有提供有效的工具。')
+      components.push({ id, ...(instructions && { instructions }), ...(tools && { tools: structuredClone(tools) }) })
+      for (const mount of live.mounts ?? []) {
+        const path = mount.target
+        if (mounts.some(m => path === m.target || path.startsWith(m.target + '/') || m.target.startsWith(path + '/')))
+          throw new Error('任务组件挂载路径冲突。')
+        mounts.push(mount)
+      }
+    }
+    attempt.signal?.throwIfAborted()
+    const available = new Set(active.flatMap(x => Object.keys(x.live.tools ?? {}).map(tool => x.id + '.' + tool)))
+    for (const component of plan.components) component.checkTools?.(available)
+    const history: ObservedOperation[] = []
+    const rpc = await transport(active, session, history, attempt.signal, attempt.onComponent)
+    const started = Date.now()
+    let body
+    try {
+      stage = 'acting'
+      body = await answer({ components, componentSocket: rpc.socket, mounts })
+    } finally {
+      await rpc.stop()
+    }
+    stage = 'checking'
+    const durationMs = Date.now() - started
+    const report: TaskReport = { id: plan.id, digest: plan.digest, components: [] }
+    for (const { id, type, calls, live } of active.toReversed()) {
+      attempt.signal?.throwIfAborted()
+      const result = await live.finish({ ...body, durationMs }, history)
+      if (!result || !['pass', 'fail', 'uncertain'].includes(result.status) || typeof result.reason !== 'string')
+        throw new EnvironmentIntegrityError()
+      report.components.unshift({ ...result, id, type, calls })
+    }
+    session.record('component-result', hash(report))
+    return { ...body, environment: report }
+  } catch (error) {
+    attempt.signal?.throwIfAborted()
+    if (stage === 'acting' || error instanceof EnvironmentIntegrityError) throw error
+    throw new ActorUnavailable(new Error(stage === 'opening' ? '任务组件启动失败，请检查已登记的环境。' :
+      '任务组件未完成验收。', { cause: error }))
+  } finally {
+    let failed = false
+    for (const { live } of active.toReversed()) {
+      try { await live.close() } catch { failed = true }
+    }
+    if (failed) throw new EnvironmentIntegrityError()
+  }
+}
+
+export function checkComponentHistory(events: EnvironmentEvent[], report: TaskReport) {
+  const journal = events.filter(e => e.id.startsWith('component-'))
+  if (!report.components.length || journal[0]?.id !== 'component-open' ||
+      hash(journal[0].data) !== hash(signature(report)) ||
+      journal.at(-1)?.id !== 'component-result' || journal.at(-1)?.data !== hash(report))
+    throw new EnvironmentIntegrityError()
+  const calls = new Map(report.components.map(c => [c.id, c.calls.values()]))
+  if (calls.size !== report.components.length) throw new EnvironmentIntegrityError()
+  for (let i = 1; i < journal.length - 1; i += 2) {
+    const request = journal[i]
+    const response = journal[i+1]
+    const n = (i+1)/2
+    const data = request.data as { id: string; tool: string }
+    const call: ToolCall | undefined = calls.get(data?.id)?.next().value
+    if (request.id !== 'component-request-' + n || response?.id !== 'component-response-' + n ||
+        !call || (call.sequence !== undefined && call.sequence !== n) || call.tool !== data.tool || hash(call) !== hash(response.data))
+      throw new EnvironmentIntegrityError()
+  }
+  for (const remaining of calls.values()) if (!remaining.next().done) throw new EnvironmentIntegrityError()
+  return events.filter(e => !e.id.startsWith('component-'))
+}

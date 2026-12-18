@@ -1,12 +1,65 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { assessSimulation, readEvidence, runEnvironment, runSimulation, simulationManifest, type SimulationRequest } from '../src/environments/index.ts'
+import {
+  assessSimulation, readEvidence, runEnvironment, runSimulation, runSuite, simulationManifest,
+  type EvidenceManifest, type SimulationRequest, type SimulationResult,
+} from '../src/environments/index.ts'
 
 const dataset = process.env.HG_DATA_ROBOCASA365
 const python = process.env.HG_ROBOCASA_PYTHON
+const idle = {
+  'action.end_effector_position': [0, 0, 0],
+  'action.end_effector_rotation': [0, 0, 0],
+  'action.gripper_close': [0], 'action.base_motion': [0, 0, 0, 0], 'action.control_mode': [0],
+}
+
+test('the adapter binds policy retries separately and pairs only matching observed resets', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hg-simulation-pair-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  // Stand in for the isolated worker at its line protocol. No Gym installation or real data.
+  for (const dir of ['venv/bin', 'prepared-v1', 'native']) mkdirSync(join(root, dir), { recursive: true })
+  for (const file of ['venv/bin/python', 'prepared-v1/prepared.json', 'native/libOSMesa.so.8'])
+    writeFileSync(join(root, file), 'fixture')
+  writeFileSync(join(root, 'venv/pyvenv.cfg'), 'home = fixture')
+  const launcher = join(root, 'worker.cjs')
+  writeFileSync(launcher, `#!${process.execPath}
+    const physics = require('node:fs').readFileSync(__dirname + '/physics', 'utf8')
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const message = JSON.parse(line)
+      const ended = Array.isArray(message)
+      console.log(JSON.stringify({
+        observation: { instruction: 'test', step: Number(ended), horizon: 1, ended, images: {}, state: { x: [0] } },
+        reset: ended ? undefined : { physics, horizon: 10, bundle: 'fixture', revision: 'r1' },
+        firstSuccessStep: ended && message[0]['action.gripper_close'][0] ? 1 : null,
+      }))
+    })
+  `, { mode: 0o700 })
+  let first: SimulationRequest | undefined
+  const result = await runSuite({
+    root, projectId: 'kitchen', suiteId: 'compare', original: 'old', candidate: 'new',
+    cases: ['same', 'changed-physics'].map(id => ({ id, condition: id, evaluatorVersion: '1' })),
+  }, {
+    execute({ attempt, side, task }) {
+      const changed = task.id === 'changed-physics' && side === 'candidate'
+      writeFileSync(join(root, 'physics'), (changed ? 'b' : 'a').repeat(64))
+      const request: SimulationRequest = {
+        ...attempt, python: join(root, 'venv/bin/python'), dataset: root, launcher,
+        task: 'fixture', seed: 7, limit: 1, cameras: [], policyVersion: 'policy-' + side,
+      }
+      first ??= request
+      return runSimulation(request, () => [{ ...idle, 'action.gripper_close': [Number(side === 'candidate')] }])
+    },
+    assess: ({ evidence }) => assessSimulation(evidence as EvidenceManifest<SimulationResult>, 'firstSuccess'),
+  })
+  assert.deepEqual(result.pairs, { wins: 1, losses: 0, ties: 0, excluded: 1 })
+  const records = result.jobs.map(job => readEvidence(root, 'kitchen', job.receipt!))
+  assert.equal(new Set(records.map(record => record.initialDigest)).size, 1)
+  assert.equal((records[0].events[0].data as { policyVersion: string }).policyVersion, 'policy-original')
+  await assert.rejects(runSimulation({ ...first!, policyVersion: 'other' }, () => assert.fail('dispatched')), /摘要冲突/)
+})
 
 test('an isolated synthetic kitchen episode records native success and batch sampling', {
   skip: dataset && python ? false : 'Set HG_DATA_ROBOCASA365 and HG_ROBOCASA_PYTHON for the isolated simulator',
@@ -18,11 +71,6 @@ test('an isolated synthetic kitchen episode records native success and batch sam
     python: python!, dataset: dataset!, task: 'NavigateKitchen', seed: 120122, limit: 2,
     policyVersion: 'synthetic-zero-v1', cameras: ['video.robot0_agentview_left'],
     signal: AbortSignal.timeout(240_000),
-  }
-  const idle = {
-    'action.end_effector_position': [0, 0, 0],
-    'action.end_effector_rotation': [0, 0, 0],
-    'action.gripper_close': [0], 'action.base_motion': [0, 0, 0, 0], 'action.control_mode': [0],
   }
   const run = await runSimulation(request, view => {
     assert.equal(view.step, 0)

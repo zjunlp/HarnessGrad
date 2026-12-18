@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, "/bridge")
 from bundle import identify
-from protocol import CAMERAS, GROUPS, REVISION
+from protocol import ACTION_SIZES, CAMERAS, GROUPS, REVISION
 from simulator import Episode, open_env
 
 
@@ -34,10 +34,13 @@ def run():
         episode = Episode(env, initial, limit)
         physics = env.unwrapped.env.sim.get_state().flatten().tobytes()
         emit(observation=episode.observe(cameras), firstSuccessStep=None,
-             reset=dict(bundle=bundle, revision=REVISION, horizon=horizon,
+             reset=dict(actionSizes=ACTION_SIZES, bundle=bundle, revision=REVISION, horizon=horizon,
                         physics=sha256(physics).hexdigest()))
         while not episode.ended:
-            actions = receive()
+            line = sys.stdin.readline()
+            if not line:  # The actor submitted before the step limit.
+                break
+            actions = json.loads(line)
             result = episode.handle("step_many", dict(actions=actions, cameras=cameras))
             if "error" in result:
                 raise ValueError("invalid action batch")

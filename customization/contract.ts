@@ -37,7 +37,55 @@ export type { Harness }
 export type FileEvaluator =
   | { kind: 'text' | 'bytes' }
   | { kind: 'csv' | 'json'; absoluteTolerance?: number; relativeTolerance?: number; key?: string }
+export interface TaskRoute {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  path: string
+  label?: string
+  response: string
+  expect?: 'required' | 'forbidden'
+  from?: string
+  to?: string
+}
+export interface TaskService {
+  initial?: string
+  browser?: { title: string; intro?: string }
+  routes: TaskRoute[]
+}
+export type BrowserAction = {
+  pageDigest: string
+} & ({ action: 'observe' } | { action: 'click'; button: number; label: string; call: number })
+export interface ServiceCall {
+  method: TaskRoute['method']
+  path: string
+  status: number
+}
+export interface ServiceEvidence {
+  calls: ServiceCall[]
+  state?: string
+  browser?: { driver: string; chromium: string; actions: BrowserAction[] }
+}
+export interface TaskEnvironmentInfo {
+  id: string
+  title: string
+  description: string
+  components: { id: string; type: string }[]
+}
+export interface TaskComponentReport {
+  id: string
+  type: string
+  status: 'pass' | 'fail' | 'uncertain'
+  reason: string
+  calls: { tool: string; ok: boolean; digest: string; sequence?: number; durationMs?: number }[]
+  details?: Record<string, unknown>
+}
+export interface TaskReport {
+  id: string
+  digest: string
+  components: TaskComponentReport[]
+}
 export interface FileTask {
+  environment?: string
+  service?: TaskService
   // Declared paths are public. Only the evaluator receives output references.
   // Older tasks implicitly declare exactly the reference paths.
   deliverables?: string[]
@@ -124,6 +172,8 @@ export interface SearchStatus {
   reason?: string
 }
 export interface Status {
+  environments?: TaskEnvironmentInfo[]
+  browser?: { available: boolean; reason?: string }
   timeoutMs?: number
   search?: SearchStatus
   harnesses: { id: Harness; versions: string[]; wireApis?: ActorWire[] }[]
@@ -197,6 +247,8 @@ export interface AnswerUsage {
 }
 
 export interface Answer {
+  environment?: TaskReport
+  service?: ServiceEvidence
   usage?: AnswerUsage
   executions?: {
     kind: 'python' | 'node' | 'mcp'
@@ -238,6 +290,8 @@ export interface Check {
   originalRequirements?: Record<string, string>
   scoring?: ScoringPlan
   inputSource?: 'user' | 'agent'
+  // A user may supply the prompt while the task designer supplies the service.
+  serviceSource?: 'user' | 'agent'
   protocol?: EvaluationProtocol
   requirements?: string[]
   requestedMatch?: 'exact' | 'rubric'
@@ -456,6 +510,10 @@ export interface Run extends RunSummary, Omit<Inputs, 'parentId' | 'harnessVersi
   // New runs pin the measured answer environment. A legacy version label
   // alone is insufficient to establish comparable executions.
   executionEnvironment?: string
+  // Bound lazily when the first browser task is dispatched. Plain file
+  // and service tasks have no dependency on a local browser installation.
+  browserEnvironment?: string
+  taskEnvironments?: Record<string, string>
   harnessVersion: string
   activities: Activity[]
   skill?: Skill

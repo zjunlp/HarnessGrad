@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { browserConditions, browserManifest } from './browser.ts'
 import { EnvironmentEngine } from './engine.ts'
 import {
   EnvironmentIntegrityError, EnvironmentPending, type EvidenceManifest, type WorkspaceReceipt,
 } from './protocol.ts'
 import { type Attempt } from './runner.ts'
+import { simulationConditions, simulationManifest } from './simulation.ts'
 import { encode, EnvironmentStore, requireId, sha256 } from './store.ts'
 
 type Side = 'original' | 'candidate'
@@ -19,6 +21,9 @@ interface Plan<C> {
   original: string
   candidate: string
   cases: SuiteCase<C>[]
+}
+interface FrozenPlan<C> extends Plan<C> {
+  evaluatorDigests?: string[]
 }
 export interface SuiteRequest<C> extends Plan<C> {
   root: string
@@ -43,6 +48,9 @@ interface Context<C> {
 }
 export interface SuiteDriver<C> {
   execute(context: Context<C>): Promise<{ receipt: WorkspaceReceipt }>
+  // Trusted loader's SHA-256 of the actual grading artifacts for this case.
+  // An opaque callback alone cannot establish identity across invocations.
+  evaluatorDigest?(task: SuiteCase<C>): string
   assess(context: Context<C> & {
     evidence: EvidenceManifest
     receipt: WorkspaceReceipt
@@ -60,6 +68,7 @@ interface Job {
   receipt?: WorkspaceReceipt
   assessment?: SuiteAssessment
   conditionDigest?: string
+  previousAssessments?: { assessment: SuiteAssessment; conditionDigest?: string }[]
 }
 
 const active = new Map<string, Set<AbortController>>()
@@ -77,7 +86,18 @@ function tables(store: EnvironmentStore) {
     ) STRICT;`)
 }
 
-function freeze<C>(store: EnvironmentStore, input: SuiteRequest<C>) {
+function readJobs(store: EnvironmentStore, suiteId: string, cases: SuiteCase[]) {
+  const rows = store.db.prepare('SELECT body FROM environment_jobs WHERE suite=? ORDER BY position').all(suiteId)
+  if (rows.length !== cases.length * 2) throw new EnvironmentIntegrityError()
+  return rows.map((row, i) => {
+    const job = JSON.parse(String(row.body)) as Job
+    if (job.side !== sides[i % 2] || job.caseId !== cases[Math.floor(i / 2)].id)
+      throw new EnvironmentIntegrityError()
+    return job
+  })
+}
+
+function freeze<C>(store: EnvironmentStore, input: SuiteRequest<C>, driver: SuiteDriver<C>) {
   const { suiteId, original, candidate } = input
   for (const id of [suiteId, original, candidate]) requireId(id)
   if (!input.cases.length || new Set(input.cases.map(t => t.id)).size !== input.cases.length)
@@ -88,7 +108,14 @@ function freeze<C>(store: EnvironmentStore, input: SuiteRequest<C>) {
     encode(condition)
     return { id, evaluatorVersion, condition }
   })
-  const plan = encode({ original, candidate, cases })
+  const resolve = driver.evaluatorDigest?.bind(driver)
+  const evaluatorDigests = resolve && cases.map(task => {
+    const digest = resolve(structuredClone(task))
+    if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest))
+      throw new Error('评分制品摘要必须为 SHA-256。')
+    return digest
+  })
+  const plan = encode({ original, candidate, cases, evaluatorDigests })
   const digest = sha256(plan)
   return store.transaction(() => {
     const row = store.db.prepare('SELECT * FROM environment_suites WHERE id=?').get(suiteId)
@@ -102,13 +129,29 @@ function freeze<C>(store: EnvironmentStore, input: SuiteRequest<C>) {
           insert.run(suiteId, position++, encode(job))
         }
       }
-    } else if (row.digest !== digest || row.plan !== plan) {
-      throw new Error('实验计划已冻结，改变条件需要新的实验编号。')
+    } else {
+      if (row.digest !== digest || row.plan !== plan)
+        throw new Error('实验计划已冻结，改变条件需要新的实验编号。')
+      if (!input.resume) return
+      const jobs = readJobs(store, suiteId, cases)
+      if (jobs.every(job => job.phase === 'done')) return
+      // Invalidate the old scores atomically before another worker can pair
+      // them with new ones. The receipt makes this a read-only reassessment.
+      if (!evaluatorDigests) {
+        const save = store.db.prepare('UPDATE environment_jobs SET body=? WHERE suite=? AND position=?')
+        for (const [position, job] of jobs.entries()) {
+          if (job.phase !== 'done' || !job.receipt || !job.assessment) continue
+          job.previousAssessments ??= []
+          job.previousAssessments.push({ assessment: job.assessment, conditionDigest: job.conditionDigest })
+          delete job.assessment
+          delete job.conditionDigest
+          job.phase = 'queued'
+          save.run(encode(job), suiteId, position)
+        }
+      }
+      store.db.prepare('UPDATE environment_suites SET paused=0,generation=generation+1 WHERE id=?').run(suiteId)
     }
-    if (input.resume) store.db.prepare(
-      'UPDATE environment_suites SET paused=0,generation=generation+1 WHERE id=?',
-    ).run(suiteId)
-    return { plan: JSON.parse(plan) as Plan<C>, generation: Number(row?.generation ?? 0) + Number(!!input.resume) }
+    return { plan: JSON.parse(plan) as FrozenPlan<C>, generation: row ? Number(row.generation) + 1 : 0 }
   })
 }
 
@@ -140,10 +183,8 @@ export function inspectSuite(root: string, projectId: string, suiteId: string) {
       const suite = store.db.prepare('SELECT * FROM environment_suites WHERE id=?').get(suiteId)
       if (!suite) throw new Error('找不到此实验。')
       if (sha256(String(suite.plan)) !== suite.digest) throw new EnvironmentIntegrityError()
-      const jobs = store.db.prepare('SELECT body FROM environment_jobs WHERE suite=? ORDER BY position').all(suiteId)
-        .map(row => JSON.parse(String(row.body)) as Job)
-      const plan = JSON.parse(String(suite.plan)) as Plan<unknown>
-      if (jobs.length !== plan.cases.length * 2) throw new EnvironmentIntegrityError()
+      const plan = JSON.parse(String(suite.plan)) as FrozenPlan<unknown>
+      const jobs = readJobs(store, suiteId, plan.cases)
       return { jobs, plan, digest: String(suite.digest), paused: !!suite.paused }
     })
     const { jobs, plan, digest, paused } = snapshot
@@ -152,8 +193,6 @@ export function inspectSuite(root: string, projectId: string, suiteId: string) {
     const engine = new EnvironmentEngine(root, projectId)
     try {
       for (const [i, job] of jobs.entries()) {
-        if (job.side !== sides[i % 2] || job.caseId !== plan.cases[Math.floor(i / 2)].id)
-          throw new EnvironmentIntegrityError()
         if (job.receipt) {
           const sealed = engine.read(job.receipt)
           if (sealed.operationId !== job.operationId || sealed.version !== plan[job.side])
@@ -184,7 +223,10 @@ export function inspectSuite(root: string, projectId: string, suiteId: string) {
     }
     const status = jobs.every(job => job.phase === 'done') ? 'completed'
       : paused ? 'paused' : jobs.some(job => job.phase === 'pending') ? 'pending' : 'running'
-    return { suiteId, digest, status, original: plan.original, candidate: plan.candidate, counts, pairs, jobs }
+    return {
+      suiteId, digest, status, original: plan.original, candidate: plan.candidate,
+      ...(plan.evaluatorDigests && { evaluatorDigests: plan.evaluatorDigests }), counts, pairs, jobs,
+    }
   } finally {
     store.db.close()
   }
@@ -202,9 +244,7 @@ function checked(assessment: SuiteAssessment): SuiteAssessment {
   return { status, reason, usage, conditionDigest }
 }
 
-// Keep the scoring callback separate: after a crash a sealed operation needs
-// only its evaluator. All side effects must be inside the environment adapter.
-async function evaluate<C>(engine: EnvironmentEngine, context: Context<C>, job: Job, driver: SuiteDriver<C>) {
+async function execute<C>(engine: EnvironmentEngine, context: Context<C>, job: Job, driver: SuiteDriver<C>) {
   const { operationId } = job
   let status = engine.lookup(operationId)
   if (!status || status.phase === 'reserved' || (status.phase === 'active' && !status.generation)) {
@@ -213,31 +253,45 @@ async function evaluate<C>(engine: EnvironmentEngine, context: Context<C>, job: 
       if (returned.receipt.operationId !== operationId) throw new EnvironmentIntegrityError()
     } catch (error) {
       if (error instanceof EnvironmentIntegrityError) throw error
-      if (error instanceof EnvironmentPending && !engine.lookup(operationId)?.seal)
-        return { ...job, phase: 'pending' } as Job
+      if (error instanceof EnvironmentPending && !engine.lookup(operationId)?.seal) return 'pending'
       // A typed actor failure may already have been sealed. Consult the
       // authority before deciding whether this operation can be measured.
     }
     status = engine.lookup(operationId)
   }
-  if (status && !status.seal) return { ...job, phase: 'pending' } as Job
+  if (!status) return
+  return status.seal ?? 'pending'
+}
+
+// Once a receipt exists, a missing or damaged object is an integrity failure,
+// never a reason to issue another operation.
+async function evaluate<C>(engine: EnvironmentEngine, context: Context<C>, job: Job, driver: SuiteDriver<C>): Promise<Job> {
+  const seal = job.receipt ?? await execute(engine, context, job, driver)
+  if (seal === 'pending') return { ...job, phase: 'pending' }
   const done: Job = { ...job, phase: 'done', assessment: { status: 'uncertain', reason: '没有有效的已完成记录。' } }
-  if (!status?.seal) return done
-  const evidence = engine.collect(status.seal)
-  if (evidence.version !== context.attempt.version || evidence.attemptId !== context.attempt.attemptId)
+  if (!seal) return done
+  const evidence = job.receipt ? engine.read(seal) : engine.collect(seal)
+  if (evidence.operationId !== job.operationId || evidence.version !== context.attempt.version ||
+      evidence.attemptId !== context.attempt.attemptId)
     throw new EnvironmentIntegrityError()
-  done.receipt = { ...status.seal, ...engine.close(operationId) }
+  const receipt = job.receipt ?? { ...seal, ...engine.close(job.operationId) }
+  done.receipt = receipt
   done.usage = evidence.usage && { ...evidence.usage }
   done.durationMs = Math.max(0, evidence.sealedAt - job.startedAt!)
   if (evidence.reason !== 'completed' && evidence.reason !== 'environment') return done
-  const fixed = sha256(encode({ initial: evidence.initialDigest, manifest: evidence.manifest, reason: evidence.reason }))
+  // The manifest fixes termination rules. Which permitted ending occurred
+  // is an outcome, like the actions or final state.
+  const observed = evidence.manifest.id === simulationManifest.id ? simulationConditions(evidence)
+    : evidence.manifest.id === browserManifest.id ? browserConditions(evidence) : null
+  const fixed = observed === undefined ? undefined
+    : sha256(encode({ initial: evidence.initialDigest, manifest: evidence.manifest, observed }))
   try {
     done.assessment = checked(await driver.assess({
-      ...structuredContext(context), receipt: { ...done.receipt }, evidence,
+      ...structuredContext(context), receipt: { ...receipt }, evidence,
     }))
-    if (!status.seal.complete && done.assessment.status === 'pass')
+    if (!receipt.complete && done.assessment.status === 'pass')
       done.assessment = { status: 'uncertain', reason: '证据覆盖不足。', usage: done.assessment.usage }
-    done.conditionDigest = sha256(encode({ fixed, observed: done.assessment.conditionDigest }))
+    if (fixed) done.conditionDigest = sha256(encode({ fixed, observed: done.assessment.conditionDigest }))
   } catch {
     done.assessment = { status: 'uncertain', reason: '评分未完成。' }
   }
@@ -257,7 +311,10 @@ export async function runSuite<C>(request: SuiteRequest<C>, driver: SuiteDriver<
   const stop = () => pauseSuite(root, projectId, suiteId)
   try {
     tables(store)
-    const { plan, generation } = freeze(store, request)
+    const callbacks = { execute: driver.execute.bind(driver), assess: driver.assess.bind(driver) }
+    const frozen = freeze(store, request, driver)
+    if (!frozen) return inspectSuite(root, projectId, suiteId)
+    const { plan, generation } = frozen
     const controllers = active.get(name) ?? new Set<AbortController>()
     controllers.add(controller)
     active.set(name, controllers)
@@ -288,10 +345,10 @@ export async function runSuite<C>(request: SuiteRequest<C>, driver: SuiteDriver<
           version: plan[job.side], signal: controller.signal,
         }
         const context = { attempt, task: plan.cases[Math.floor(position / 2)], side: job.side }
-        const result = await evaluate(engine, context, job, driver)
+        const result = await evaluate(engine, context, job, callbacks)
         store.transaction(() => {
           const current = JSON.parse(String(read.get(suiteId, position)!.body)) as Job
-          if (current.phase !== 'done' && (result.phase === 'done' || state.get(suiteId)!.generation === generation))
+          if (current.phase !== 'done' && state.get(suiteId)!.generation === generation)
             save.run(encode(result), suiteId, position)
         })
       }

@@ -141,8 +141,9 @@ export function treeDigest(tree: Tree) {
   })))
 }
 
-export async function withTree<T>(tree: Tree, limits: Limits, run: (directory: string) => Promise<T>) {
+export function openTree(tree: Tree, limits: Limits) {
   const directory = mkdtempSync(join(tmpdir(), 'hg-repository-'))
+  const close = () => rmSync(directory, { recursive: true, force: true })
   try {
     for (const [path, item] of tree) {
       const file = join(directory, repositoryPath(path))
@@ -151,15 +152,27 @@ export async function withTree<T>(tree: Tree, limits: Limits, run: (directory: s
       chmodSync(file, item.mode === '100755' ? 0o755 : 0o644)
     }
     check(treeDigest(readTree(directory, limits)) === treeDigest(tree))
-    return await run(directory)
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
+    return { directory, close }
+  } catch (error) {
+    close()
+    throw error
   }
 }
 
+export async function withTree<T>(tree: Tree, limits: Limits, run: (directory: string) => Promise<T>) {
+  const copy = openTree(tree, limits)
+  try {
+    return await run(copy.directory)
+  } finally {
+    copy.close()
+  }
+}
+
+export class RepositoryPathError extends Error {}
+
 function allowed(path: string, paths: string[]) {
   if (!paths.some(base => base === '.' || path === base || path.startsWith(base + '/')))
-    throw new Error('仓库变更超出授权路径。')
+    throw new RepositoryPathError('仓库变更超出授权路径。')
 }
 
 export function changes(base: Tree, directory: string, paths: string[], limits: Limits) {

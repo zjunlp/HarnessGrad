@@ -1,14 +1,61 @@
 # Task environments
 
-The TypeScript [environment API](../../customization/src/environments/index.ts) runs text, file, service, repository, [browser](BROWSER.md) and [simulation](SIMULATION.md) attempts. It requires Node 26 and a private local state directory. The normal customization workflow wraps each answering harness with `runWorkspace`. The other adapters expose the same lifecycle to trusted service code.
+The TypeScript [environment API](../../customization/src/environments/index.ts) runs text, file, service, repository, [browser](BROWSER.md) and [simulation](SIMULATION.md) attempts. It requires Node 26 and a private local state directory. The normal customization workflow calls `runTask` (also exported as `runWorkspace`) for trials, comparisons, independent checks and reinstallation. The standalone experiment interfaces remain available to trusted service code.
 
 The controller chooses an absolute state root and authenticated project ID. It must authorize the caller for that project and the requested evidence before calling this API. Do not expose a root path, an unrestricted repository source, a callback, a service session or an evidence store to the answering model. Set the attempt version from the locked candidate and runtime, including the effective tool permissions.
 
+## Register a combination for normal customization
+
+Set `HG_CUSTOMIZATION_ENVIRONMENTS` to an absolute JSON file path in the service environment. Omit it when you only need ordinary file or local service tasks. Keep the registration file and any provider code under the operator’s control. Use an isolated service for each trust boundary. Every authorized user of that service can select the published profiles and use their delegated permissions.
+
+1. On Linux, prepare the resources for the components you need. Choose a [Git commit and private verification tests](REPOSITORY-COMPONENT.md), [website and allowed operations](WEB-COMPONENT.md), [pinned runtime and dependencies](RUNTIME-COMPONENT.md) or [simulation adapter, seed and horizon](SIMULATION-COMPONENT.md). Each guide contains a complete registration. Combine entries in a single `components` list.
+2. In Console, select **Task environment** in the trial or private check. With the CLI, use `--environment ID`. The API accepts `"fileTask": {"environment":"ID","inputs":{},"outputs":{}}`. Add other files, output rules and local services as needed. If no file is due, set `reply` to `optional` when the required action alone suffices.
+3. Give the actor a task and explain any required order. The harness receives only its permitted tools, paths and instructions. The workflow records task conditions when a run starts and checks the current profile before each attempt. Changing the registered program, test, dependency or configuration invalidates that identity. New tasks made by the planner inherit the public trial profile. A private check may use a different profile named by the user.
+4. Review **Environment report** for each answer. The host-issued `@environment` finding checks the component results alongside the reply, file inventory, content and local service. Missing or unverified execution evidence cannot earn a pass. Inspect the ordered tool calls, changes and checks before using submitted code. Use the [delivery guide](DELIVERY.md) to distinguish redistributable runtime files from operator-managed services.
+
+Each environment has a unique `id`, a `title`, an optional public `description` and an ordered nonempty list of components. A component requires `id`, `type` and `config`. Optional `needs` lists earlier component IDs. Names start with a lowercase ASCII letter, followed by lowercase ASCII letters, digits, underscores or hyphens. For example, put a repository named `code` first and then add these entries to preview its application and require interaction in order.
+
+```json
+[
+  {
+    "id": "site", "type": "web", "needs": ["code"],
+    "config": {
+      "staticRoot": ".", "start": "/index.html",
+      "checks": [{"name":"ready","selector":"#result","text":"Ready","expect":"required"}]
+    }
+  },
+  {
+    "id": "process", "type": "audit",
+    "config": {
+      "required": ["site.fill", "site.click"],
+      "before": [["site.fill", "site.click"]]
+    }
+  }
+]
+```
+
+The optional `audit` component reads the cross-component operation sequence. Each `required` name needs a successful call. Any attempt to invoke a `forbidden` tool fails the audit, even if that call returned an error. A pair in `before` requires the first operation to succeed before each attempt of the second. Require the second explicitly when it must occur. A response from a click tool alone cannot certify a purchase, save or other server effect. Use a web request or state check for that evidence. Restrict access in the provider before issuing a write. Audit checks happen after the work and cannot prevent or undo side effects.
+
+Operation records include a global sequence, tool name, duration, status and hashes. The host journals the input hash before dispatch and the result hash after acknowledgement. It does not record raw form arguments or responses in that journal. A provider must signal unknown outcomes as errors. A lost acknowledgement interrupts the attempt. Reopening a sealed attempt loads its result without calling the providers. For live integrations, use disposable accounts and a resettable backend. A fresh browser session cannot reset a remote database. Inspect any uncertain writes before authorizing a new attempt.
+
+## Add a provider
+
+The optional top-level `providers` object maps a new type to a `path` (absolute) and `sha256` (lowercase file digest). Use a single, audited Node module with a default export, or `module.exports` in a CJS file. This module runs with **service privileges**. Keep it immutable, pin external inputs and transitive dependencies in its identity, and restart the service when updating it. A user request may only select a profile by ID.
+
+The [provider interface](../../customization/src/environments/component.ts) separates the following steps.
+
+- Resolve the configuration to JSON-serializable `identity`, optional `requiredOutputs` and an `open` factory. Use `checkTools` to validate names against all available operations before answering.
+- During `open`, initialize a new instance. Use the provided abort signal. A component can see mounts from earlier components. Return an optional guest instruction, tools with an `invoke` handler, and supported mounts. Only `/repo` may be writable. Tool calls use JSON and go through the task socket. Throw `ComponentInputError` for a recoverable invalid argument with a safe message.
+- In `finish`, inspect the collected submission and observed operations. Return `pass`, `fail` or `uncertain`, a public reason, and optionally a JSON report with safe measurements. Use `details.resetDigest` for any observed initial state that must match across paired runs. Keep credentials, private tests and private host paths out of all reports. Return `uncertain` for unmeasured conditions.
+- Components finish and close in reverse order. Clean up partial allocations inside the provider if `open` throws. Previously opened providers are closed by the host, including on cancellation.
+
 ## Running an attempt
 
-`runEnvironment(request, adapter)` takes the attempt identity, a provider manifest and the initial conditions. The callback belongs to the trusted adapter. It receives an execution session. Only its narrow actor view goes to the target harness. For a custom adapter, include all material protocol choices in the manifest or initial conditions, including any termination rules or feedback that can change later actions.
+`runEnvironment(request, adapter)` takes the attempt identity, a provider manifest and the initial conditions. The callback belongs to the trusted adapter. It receives an execution session. Only its narrow actor view goes to the target harness. For a custom adapter, include all material protocol choices in the manifest or initial conditions, including any termination rules or feedback that can change later actions. The optional `executionIdentity` binds candidate-specific inputs, such as a policy version, to the operation's request digest. Keep conditions that must match across candidates in `initial`.
 
 - `runWorkspace(request, answerWith)` projects the prompt, input files, encodings, reply policy and output paths. It uses the existing [file runner](FILE-TASKS.md) and actor sandbox for staging and collection. It returns the answer and an opaque receipt. The scheduler adds elapsed time. A complete receipt can still contain a wrong answer or missing deliverables.
+- When the same request includes a [local service](FILE-TASKS.md#local-service-operations), the `workspace-service` manifest covers both the workspace and the service. The trusted host opens a fresh Unix socket, journals each declared request before replying and closes the service before sealing the answer. The sandbox receives an operation list and a client. For Codex, the outer adapter relays indices from the read-only list so terminal commands can keep their socket restrictions. The host discards any actor-supplied service history. Recovery checks the service's open, ordered calls and close events against the sealed result.
+- Setting `service.browser` selects `workspace-browser@1` for that same attempt. The trusted host opens [Chromium](BROWSER.md), exposes only page observations and clicks and journals each service operation before returning the new page. A click references its call by sequence number. The receipt covers both the browser actions and the delivered files. A missing acknowledgement prevents successful sealing even when the service already recorded a write. The workflow binds execution reuse to the driver version and browser installation.
 - `runCart(request, actor)` supplies `act(id, action, options?)` and `observe()`. A fresh account starts with the requested items. The account accepts add, remove, order and cancel-order actions. A deferred write is durable when acknowledged. The next synchronous write or seal drains the queue. `assessCart(evidence, item)` uses the resulting event history. An observed order violates the rule even after cancellation. An unexplained gap leaves the absence of an order unverified.
 - `runRepository` creates an editable copy from a pinned Git commit. See the example below.
 
@@ -36,7 +83,7 @@ Use `externalCleanup: true` if cleanup needs a provider action. After collection
 
 ## Comparing multiple scenarios
 
-The service freezes both versions, the ordered cases, their ordinary conditions and evaluator versions before starting either side. Supply ordinary JSON as conditions. The evaluator version identifies the separately held grading configuration. Avoid placing credentials or private grading data in a case visible to the actor.
+The service freezes both versions, the ordered cases, their ordinary conditions and declared evaluator versions before starting either side. Supply ordinary JSON as conditions. Keep credentials and private grading data out of cases visible to the actor.
 
 ```ts
 import {
@@ -58,9 +105,15 @@ const report = await runSuite(plan, {
 })
 ```
 
-Choose the adapter per case in `execute`. Use the supplied attempt identity and keep all actor dispatch inside the adapter. A running suite can be paused with `pauseSuite(root, projectId, suiteId)`. This stops new dispatch, signals local workers and lets a confirmed result finish. A worker in another service process reads the durable pause flag before its next claim. To continue, call `runSuite({ ...plan, resume: true }, driver)`. Keep the evaluator implementation fixed for each declared version. An interrupted evaluator may run again on the sealed result, so its work must be safe to repeat.
+Choose the adapter per case in `execute`. Use the supplied attempt identity and keep all actor dispatch inside the adapter. A running suite can be paused with `pauseSuite(root, projectId, suiteId)`. This stops new dispatch, signals local workers and lets a confirmed result finish. A worker in another service process reads the durable pause flag before its next claim. Repeating a call with an existing plan returns the current report. To continue an unfinished suite, call `runSuite({ ...plan, resume: true }, driver)`. Completed suites remain read-only.
 
-`inspectSuite(root, projectId, suiteId)` verifies referenced evidence and returns each job, counts by side and matched wins, losses, ties and exclusions from the candidate's perspective. Complete pairs require identical observed initial digests, provider manifests, termination reasons and any additional condition digest supplied by the evaluator. Include a `conditionDigest` when actual runtime or scene details appear only in provider-specific evidence. Unknown results and incomplete pairs are excluded. Parallel attempt durations are summed, so that total can exceed wall time. The evaluator may report numeric `usage` in explicit units, such as model tokens or simulator steps. `usageCoverage` identifies how many measurements supplied each quantity. An absent measurement is never counted as zero.
+By default, resuming archives prior scores in each job's `previousAssessments` and reassesses the sealed evidence for both sides with the current callback. This includes pairs already scored within an unfinished suite. A version label alone cannot identify the code, captured state or dependencies of a JavaScript callback. Keep those inputs fixed throughout a call and make grading safe to repeat. Missing or corrupted evidence blocks recovery. Reassessment never dispatches an actor again. A failed evaluator leaves an uncertain result.
+
+To reuse completed assessments, a trusted loader may supply `driver.evaluatorDigest(task)` from the first call. It must return the lowercase SHA-256 of the actual grading artifacts loaded for that case, including dependencies, configuration and test definitions. Use the default behavior if the loader cannot bind all relevant inputs. The service validates the digest format and freezes the values in case order alongside `evaluatorVersion`. The report exposes them as `evaluatorDigests`. The loader is responsible for ensuring that `assess` uses exactly those artifacts. Changing the version, changing a digest or adding or removing the loader requires a new suite ID.
+
+`inspectSuite(root, projectId, suiteId)` verifies referenced evidence and returns each job, counts by side and matched wins, losses, ties and exclusions from the candidate's perspective. Pairs require matching initial digests, provider manifests and any additional `conditionDigest` supplied by the evaluator. The suite also checks the recorded Playwright and Chromium versions for browsers and the observed reset for [simulations](SIMULATION.md). Missing required observations exclude a pair. For other adapters, include a `conditionDigest` for additional observed conditions. The manifest fixes termination rules. An actor completion and an environment-triggered ending can be compared when the evaluator can score both. Failed, cancelled and budget-stopped operations, unknown results and incomplete pairs are excluded.
+
+Parallel attempt durations are summed, so that total can exceed wall time. The evaluator may report numeric `usage` in explicit units, such as model tokens or simulator steps. `usageCoverage` identifies how many measurements supplied each quantity. An absent measurement is never counted as zero.
 
 Workspace receipts automatically retain `inputTokens`, `outputTokens`, `reportedRequests` and `requests` when the provider supplied usage. These measurements take precedence over identically named evaluator metrics. Compare the reported request count with the total before interpreting token sums. Incomplete coverage leaves some costs unknown.
 
@@ -93,7 +146,8 @@ From the `customization` directory run the focused controls with an external tem
 ```sh
 TMPDIR="$(mktemp -d /tmp/hg-environment.XXXXXXXX)" node --test \
   test/environment.test.ts test/environment-recovery.test.ts \
-  test/environment-repository.test.ts test/environment-suite.test.ts
+  test/environment-repository.test.ts test/environment-suite.test.ts \
+  test/environment-browser.test.ts test/simulation.test.ts
 ```
 
 The tests use synthetic data, disposable Git repositories and independent child processes. The Git and Python checks require Linux, `/usr/bin/git`, `/usr/bin/python3`, libseccomp and a Bubblewrap build that supports `--disable-userns`. The environment journal uses local SQLite with full synchronization. This is a local trusted-service protocol. Remote providers must supply their own dispatch reconciliation and write fencing.

@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import {
-  assessBrowser, assessCart, EnvironmentEngine, readEvidence, runBrowser, type BrowserClient,
+  assessBrowser, assessCart, browserManifest, EnvironmentEngine, readEvidence, runBrowser,
+  runEnvironment, runSuite, type BrowserClient,
 } from '../src/environments/index.ts'
 import { sha256 } from '../src/environments/store.ts'
 
@@ -34,6 +35,22 @@ test('unavailable offline browser and invalid catalog do not dispatch the actor'
   } finally {
     engine.dispose()
   }
+})
+
+test('paired browser results require both observed runtime versions even if the evaluator omits them', async t => {
+  const { root, projectId } = fixture(t)('runtime')
+  const result = await runSuite({
+    root, projectId, suiteId: 'runtimes', original: 'old', candidate: 'new',
+    cases: ['same', 'driver', 'chromium', 'missing'].map(id => ({ id, condition: id, evaluatorVersion: '1' })),
+  }, {
+    execute: ({ attempt, side, task }) => runEnvironment({ ...attempt, manifest: browserManifest, initial: {} }, () => {
+      const runtime = { driver: '1', chromium: '2' }
+      if (side === 'candidate' && (task.id === 'driver' || task.id === 'chromium')) runtime[task.id] = '3'
+      return { answer: side, runtime: task.id === 'missing' ? undefined : runtime }
+    }),
+    assess: () => ({ status: 'pass', reason: 'fixture' }),
+  })
+  assert.deepEqual(result.pairs, { wins: 0, losses: 0, ties: 1, excluded: 3 })
 })
 
 test('real Chromium on a private test site uses scoped observations and independent order history', installed, async t => {

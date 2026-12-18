@@ -12,6 +12,7 @@ export interface PythonRepositoryTest {
   stdin: string
   stdout: string
 }
+export type RepositoryScriptTest = PythonRepositoryTest & { runtime: 'python' | 'node' }
 
 interface TestLimits {
   timeoutMs?: number
@@ -21,6 +22,7 @@ interface TestLimits {
 }
 
 const launch = promisify(execFile)
+const nodeStart = 'data:text/javascript,' + encodeURIComponent("import fs from 'node:fs';fs.writeSync(2, Buffer.of(1))")
 const bootstrap = `
 import os, resource, runpy, sys
 memory = int(sys.argv.pop())
@@ -38,7 +40,11 @@ runpy.run_path(entry, run_name='__main__')
 // stdout is untrusted data. No project runner, import hook or package installer
 // is invoked on the host.
 export function pythonRepositoryVerifier(cases: PythonRepositoryTest[], limits: TestLimits = {}): RepositoryVerifier {
-  const selected = new Map<string, PythonRepositoryTest>()
+  return scriptRepositoryVerifier(cases.map(test => ({ ...test, runtime: 'python' })), limits)
+}
+
+export function scriptRepositoryVerifier(cases: RepositoryScriptTest[], limits: TestLimits = {}): RepositoryVerifier {
+  const selected = new Map<string, RepositoryScriptTest>()
   for (const test of cases) {
     requireId(test.id)
     if (selected.has(test.id)) throw new Error('仓库测试编号重复。')
@@ -56,15 +62,23 @@ export function pythonRepositoryVerifier(cases: PythonRepositoryTest[], limits: 
       limits.signal?.throwIfAborted()
       const test = selected.get(id)
       if (!test) continue
+      const node = test.runtime === 'node'
+      const entry = '/work/' + test.entry
+      // Node reserves a larger virtual address space at startup. Apply an
+      // OS address-space limit to the entire process, including native buffers.
+      const args = node ? [
+        '/bin/prlimit', '--core=0', '--as=' + (limits.memoryBytes ?? 2 * 1024 ** 3),
+        '/bin/node', '--permission', '--allow-fs-read=/work', '--no-addons', '--no-warnings',
+        '--import=' + nodeStart, entry,
+      ] : ['/bin/python3', '-I', '-S', '-B', '-u', '-X', 'utf8', '-c', bootstrap, entry, String(memory)]
       const child = launch(launcher, [
         '--unshare-user', '--unshare-pid', '--unshare-net', '--unshare-ipc', '--unshare-uts',
         '--disable-userns', '--cap-drop', 'ALL', '--clearenv', '--die-with-parent', '--new-session',
         '--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind-try', '/usr/lib64', '/usr/lib64',
         '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
-        '--ro-bind', '/usr/bin/python3', '/bin/python3', '--ro-bind', directory, '/work',
-        '--chdir', '/work', '--remount-ro', '/', '--',
-        '/bin/python3', '-I', '-S', '-B', '-u', '-X', 'utf8', '-c', bootstrap,
-        '/work/' + test.entry, String(memory),
+        ...(node ? ['--ro-bind', process.execPath, '/bin/node', '--ro-bind', '/usr/bin/prlimit', '/bin/prlimit']
+          : ['--ro-bind', '/usr/bin/python3', '/bin/python3']),
+        '--ro-bind', directory, '/work', '--chdir', '/work', '--remount-ro', '/', '--', ...args,
       ], {
         cwd: '/', env: {}, encoding: 'buffer', timeout: limits.timeoutMs, killSignal: 'SIGKILL',
         signal: limits.signal, maxBuffer,
